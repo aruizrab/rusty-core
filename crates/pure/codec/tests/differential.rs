@@ -77,7 +77,7 @@ fn diagnostics() -> CriticalityDiagnostics {
         procedure_criticality: Some(Criticality::Notify),
         ies_criticality_diagnostics: Some(CriticalityDiagnosticsIEList(vec![
             item(Criticality::Reject, 27, TypeOfError::not_understood),
-            item(Criticality::Notify, 0x1234, TypeOfError::missing),
+            item(Criticality::Notify, 121, TypeOfError::missing),
         ])),
         ie_extensions: None,
     }
@@ -283,6 +283,51 @@ fn every_cause_has_the_same_name() {
         let theirs = plain(&their_cause(&theirs).unwrap()).replace("unkown", "unknown");
         assert_eq!(plain(&cause), theirs);
     }
+}
+
+/// A later release may add to every structure. Both sides skip that and read the
+/// same value.
+#[test]
+fn additions_of_a_later_release() {
+    let slice = |value: &str| -> Result<_, Box<dyn std::error::Error>> {
+        let head = common::octets("00 04 40");
+        let elements =
+            common::octets("00 0004 000A00020001 005500020001 0026000403 7E0043 0000 00");
+        let value = common::octets(value);
+        let mut message = head;
+        message.push(u8::try_from(elements.len() + 1 + value.len())?);
+        message.extend(elements);
+        message.push(u8::try_from(value.len())?);
+        message.extend(value);
+
+        let pdu = NGAPPDU::decode(&message)?;
+        extract_ngap_ies!(pdu, DownlinkNASTransport,
+            req slices: AllowedNSSAI = AllowedNSSAI(slices));
+        let [slice] = &slices.0[..] else {
+            panic!("{slices:?}");
+        };
+        let theirs = (
+            slice.s_nssai.sst.0,
+            slice.s_nssai.sd.as_ref().map(|sd| sd.0),
+        );
+        assert_eq!(theirs, ([1], None));
+
+        let ours::Message::DownlinkNasTransport(ours) = ours::Message::decode(&message)?.message
+        else {
+            panic!("another message");
+        };
+        Ok(ours.allowed_slices.unwrap())
+    };
+    let expected = [rusty_core_types::Snssai::new(1, None)];
+    // One slice, of type 1: as it is, with an addition after the extension marker,
+    // and with an element 999 in `iE-Extensions` that may be ignored.
+    assert_eq!(slice("00 01").unwrap(), expected);
+    assert_eq!(slice("04 01 01 01 00").unwrap(), expected);
+    assert_eq!(slice("01 01 0000 03E7 40 01 00").unwrap(), expected);
+    // One that may not be ignored.
+    let error = slice("01 01 0000 03E7 00 01 00").unwrap_err();
+    let error = error.downcast::<ours::DecodeError>().unwrap();
+    assert_eq!(error.elements()[0].id, 999);
 }
 
 proptest! {

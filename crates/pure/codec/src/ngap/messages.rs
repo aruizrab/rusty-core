@@ -2,6 +2,8 @@
 //!
 //! The rows are in the order of §9.4.4 and hold the identifier, the criticality
 //! and the presence that it gives. Adding an element is adding a row.
+//!
+//! Then add it to `samples.rs` and `any.rs` of the tests, which every check uses.
 
 use alloc::vec::Vec;
 

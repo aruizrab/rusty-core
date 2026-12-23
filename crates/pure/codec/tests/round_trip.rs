@@ -13,10 +13,13 @@ use rusty_core_codec::{nas, ngap};
 /// Decodes any octets. What was accepted has to survive a round trip.
 fn read(octets: &[u8]) {
     if let Ok(received) = ngap::Message::decode(octets) {
-        // Encoding fails if the sender left out a mandatory element.
-        if let Ok(again) = received.message.encode() {
-            let again = ngap::Message::decode(&again).unwrap();
-            assert_eq!(again.message, received.message);
+        match received.message.encode() {
+            Ok(again) => {
+                let again = ngap::Message::decode(&again).unwrap();
+                assert_eq!(again.message, received.message);
+            }
+            // A receiver may do without some mandatory elements.
+            Err(error) => assert!(matches!(error, ngap::EncodeError::Missing(_)), "{error}"),
         }
     }
     if let Ok(message) = nas::Message::decode(octets) {

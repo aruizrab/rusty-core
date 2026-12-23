@@ -11,6 +11,8 @@ vulnerability name its CVE or advisory.
 
 - Milenage and the 5G-AKA key hierarchy down to the NAS and gNB keys, as a
   library that nothing uses yet.
+- The NGAP and NAS messages of a registration, decoded and encoded through types
+  of our own, as a library that nothing uses yet.
 - The interface of state machines and a deterministic scheduler on virtual time,
   whose whole state can be saved and copied.
 - [Scenario files](docs/scenarios.md) that describe an experiment, and

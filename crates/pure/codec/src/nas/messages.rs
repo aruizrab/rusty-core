@@ -1,4 +1,7 @@
 //! The messages of mobility management (TS 24.501 §8.2).
+//!
+//! To add one, write its type and its [`Convert`], and add a row to `messages!`.
+//! Then add it to `samples.rs` and `any.rs` of the tests, which every check uses.
 
 use alloc::vec::Vec;
 use core::fmt;

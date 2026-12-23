@@ -43,6 +43,8 @@ cargo clippy --workspace --all-targets --all-features -- -D warnings
 cargo test --workspace --all-features
 scripts/check-layers.sh
 scripts/check-layers-tests.sh # After changing a rule.
+scripts/check-wireshark.sh    # After changing the codec. Needs tshark.
+scripts/fuzz.sh               # The same. Needs cargo-fuzz.
 ```
 
 CI also builds the documentation, checks dependencies with

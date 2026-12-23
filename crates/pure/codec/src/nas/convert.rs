@@ -78,7 +78,11 @@ fn suci_from_wire(suci: &wire_id::ImsiSuci) -> Option<Suci> {
         )
     };
     let routing_indicator: RoutingIndicator = suci.routing_indicator().as_str().parse().ok()?;
-    Suci::new(plmn_from_wire(suci.plmn())?, routing_indicator, output).ok()
+    let suci = Suci::new(plmn_from_wire(suci.plmn())?, routing_indicator, output).ok()?;
+    // Reading does not check that the output has a length that the scheme gives,
+    // but writing does.
+    suci_to_wire(&suci)?;
+    Some(suci)
 }
 
 fn suci_to_wire(suci: &Suci) -> Option<wire_id::ImsiSuci> {

@@ -58,7 +58,7 @@ fn diagnostics() -> ngap::CriticalityDiagnostics {
             },
             ngap::IeDiagnostics {
                 criticality: ngap::Criticality::Notify,
-                id: 0x1234,
+                id: 121,
                 error: ngap::IeError::Missing,
             },
         ],
@@ -268,7 +268,11 @@ pub fn nas() -> Vec<nas::Message> {
         }
         .into(),
         nas::IdentityResponse {
-            identity: Some(suci("suci-0-001-001-0012-c-254-00ff")),
+            // Profile A: a public key, 5 octets and a tag of 8.
+            identity: Some(suci(&format!(
+                "suci-0-001-001-0012-1-254-{}",
+                "5a".repeat(45)
+            ))),
         }
         .into(),
         nas::IdentityResponse { identity: None }.into(),

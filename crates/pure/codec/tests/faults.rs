@@ -251,6 +251,13 @@ fn nas_faults() {
             E::InvalidMandatory,
             Some(GmmCause::InvalidMandatoryInformation),
         ),
+        // A Registration Request whose SUCI is too short for Profile A. Found by
+        // fuzzing.
+        (
+            "7E004179 000B 01 99F907 F0FF 01 01 5A5A5A",
+            E::InvalidMandatory,
+            Some(GmmCause::InvalidMandatoryInformation),
+        ),
         // An Authentication Request without RAND and AUTN.
         (
             "7E005600020000",

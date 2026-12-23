@@ -1,5 +1,10 @@
 //! Messages that other implementations sent.
 
+#![allow(
+    clippy::unwrap_used,
+    reason = "clippy.toml allows it in tests, but not in what tests call"
+)]
+
 mod common;
 
 use common::{octets, rows};
@@ -7,6 +12,36 @@ use rusty_core_codec::{
     nas::{self, Pdu},
     ngap::{self, Fault},
 };
+
+/// The elements of an NGAP message: number, criticality and value of each.
+fn elements(message: &[u8]) -> Vec<(u16, u8, Vec<u8>)> {
+    fn take<'a>(from: &mut &'a [u8], count: usize) -> &'a [u8] {
+        let (taken, rest) = from.split_at(count);
+        *from = rest;
+        taken
+    }
+    // Lengths up to 16,383, which take one or two octets.
+    fn length(from: &mut &[u8]) -> usize {
+        let first = usize::from(take(from, 1)[0]);
+        if first < 0x80 {
+            return first;
+        }
+        assert!(first < 0xC0, "too long for this test");
+        (first & 0x3F) << 8 | usize::from(take(from, 1)[0])
+    }
+
+    let mut rest = &message[3..];
+    assert_eq!(length(&mut rest), rest.len());
+    let start = take(&mut rest, 3);
+    let count = u16::from_be_bytes([start[1], start[2]]);
+    let elements = (0..count).map(|_| {
+        let start = take(&mut rest, 3);
+        let id = u16::from_be_bytes([start[0], start[1]]);
+        let length = length(&mut rest);
+        (id, start[2], take(&mut rest, length).to_vec())
+    });
+    elements.collect()
+}
 
 /// Name of the message, as the tables have it.
 fn name(message: &impl std::fmt::Debug) -> String {
@@ -32,12 +67,26 @@ fn ngap() {
         let received = decoded.expect(&context);
         assert_eq!(name(&received.message), message.to_lowercase(), "{context}");
         let written = received.message.encode().expect(&context);
+        let again = ngap::Message::decode(&written).expect(&context);
+        assert_eq!(again.message, received.message, "{context}");
         if expected == "same" {
             assert_eq!(written, sent, "{context}");
+        } else if let Some(ids) = expected.strip_prefix("drops ") {
+            let dropped: Vec<u16> = ids.split(' ').map(|id| id.parse().unwrap()).collect();
+            let mut kept = elements(&sent);
+            for id in dropped {
+                let place = kept.iter().position(|element| element.0 == id);
+                kept.remove(place.expect(&context));
+            }
+            assert_eq!(elements(&written), kept, "{context}");
         } else {
-            assert_ne!(written, sent, "{context}");
-            let again = ngap::Message::decode(&written).expect(&context);
-            assert_eq!(again.message, received.message, "{context}");
+            assert_eq!(expected, "differs", "{context}");
+            let values = |message| {
+                elements(message)
+                    .into_iter()
+                    .map(|(id, _, value)| (id, value))
+            };
+            assert!(values(&written).eq(values(&sent)), "{context}");
         }
     }
 }
