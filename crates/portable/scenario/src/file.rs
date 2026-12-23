@@ -168,7 +168,6 @@ pub(crate) fn parse(yaml: &str) -> Result<Scenario, Vec<Problem>> {
         merge_keys: MergeKeyPolicy::Error,
         strict_booleans: true,
         reject_unsupported_tags: true,
-        leading_zero_numbers_as_strings: true,
         with_snippet: false,
     };
     let file: File = serde_saphyr::from_str_with_options(yaml, options).map_err(|error| {
@@ -315,7 +314,7 @@ impl File {
             if at < latest {
                 problems.add(
                     step.at.referenced,
-                    "this step is earlier than the one before it".to_owned(),
+                    "this step is earlier than a step before it".to_owned(),
                 );
             }
             latest = latest.max(at);
