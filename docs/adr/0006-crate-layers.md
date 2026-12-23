@@ -34,8 +34,8 @@ Smaller checks cover what a `no_std` build lets through:
   below a pure crate, build scripts, and local crates outside the layers.
 - `crates/pure/clippy.toml` forbids atomics and the types needed to poll a future.
 
-`unsafe_code` and the Clippy lint are set to `forbid`, which an `allow` in the
-code cannot undo. `scripts/check-layers-tests.sh` breaks each rule on purpose
+`unsafe_code` is set to `forbid`, and so is the Clippy lint in pure crates. An
+`allow` in the code cannot undo that. `scripts/check-layers-tests.sh` breaks each rule on purpose
 and expects a failure.
 
 Each function is its own crate, so that dependencies between functions are
