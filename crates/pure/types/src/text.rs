@@ -16,10 +16,9 @@ pub(crate) fn byte(text: &str) -> Option<u8> {
 /// Implements Serde through `Display` and `FromStr`. Types after `secret:` hold
 /// permanent identities.
 ///
-/// A format reports input of the wrong type, such as a number, by quoting it and
-/// then asking the visitor what it expected. For a secret type, an error for which
-/// the visitor was asked is therefore replaced, at the cost of its position. All
-/// others, such as failed reads, are passed on.
+/// Formats quote input of the wrong type, such as a number, in their errors. For a
+/// secret type, every error that is not from our own parser is therefore replaced.
+/// That also hides the cause of a failed read, but no format can leak an identity.
 macro_rules! serde_as_text {
     (secret: $($type:ty),+) => { $crate::text::serde_as_text!(@ true, $($type),+); };
     ($($type:ty),+) => { $crate::text::serde_as_text!(@ false, $($type),+); };
@@ -38,19 +37,19 @@ macro_rules! serde_as_text {
                     type Value = $type;
 
                     fn expecting(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-                        self.0.set(true);
                         f.write_str(concat!("the text form of ", stringify!($type)))
                     }
 
                     fn visit_str<E: serde::de::Error>(self, text: &str) -> Result<$type, E> {
+                        self.0.set(true);
                         text.parse().map_err(E::custom)
                     }
                 }
 
-                let quoted = core::cell::Cell::new(false);
-                from.deserialize_str(Visitor(&quoted)).map_err(|error| {
-                    if $secret && quoted.get() {
-                        serde::de::Error::custom(concat!("expected the text form of ", stringify!($type)))
+                let ours = core::cell::Cell::new(false);
+                from.deserialize_str(Visitor(&ours)).map_err(|error| {
+                    if $secret && !ours.get() {
+                        serde::de::Error::custom(concat!("cannot read the text form of ", stringify!($type)))
                     } else {
                         error
                     }
