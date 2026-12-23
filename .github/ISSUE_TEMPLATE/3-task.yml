@@ -1,0 +1,15 @@
+name: Task
+description: Documentation, tooling, CI, refactoring or tests
+labels: ["type:chore", "status:triage"]
+body:
+  - type: textarea
+    attributes:
+      label: What needs doing, and why
+    validations:
+      required: true
+  - type: textarea
+    attributes:
+      label: Acceptance criteria
+      placeholder: "- [ ] "
+    validations:
+      required: true
