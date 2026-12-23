@@ -52,6 +52,8 @@ visible in the manifests. Pure crates may depend only on `types`, `codec`,
 - Adding a dependency to a pure crate means editing a shared list.
 - The source checks read lines, not syntax. They catch honest mistakes, not
   someone who sets out to defeat them, for example with a macro.
+- Memory addresses differ between runs, and nothing stops a pure crate from
+  reading one. State machines must not use them, for example as an identifier.
 - An allowed crate can start to do something forbidden in a later version. Review
   has to catch that, and the comparison of checksums between runs is the last
   line of defense.

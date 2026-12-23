@@ -69,6 +69,21 @@ extern crate std;'
 probe "code for one platform" "must not vary by platform" '#![no_std]
 #[cfg(not(target_family = "wasm"))]
 mod probe {}'
+probe "code for Unix" "must not vary by platform" '#![no_std]
+#[cfg(unix)]
+mod probe {}'
+probe "code for when a feature is off" "must not vary by platform" '#![no_std]
+#[cfg(not(feature = "x"))]
+mod probe {}'
+probe "names that start with target" pass '#![no_std]
+/// Probe.
+pub struct Handover {
+    /// Probe.
+    pub target_gnb: u8,
+}'
+probe "code outside src" "must keep its code under src" '#![no_std]
+#[path = "../outside.rs"]
+mod outside;'
 probe "code for one build type" "must not vary by platform" '#![no_std]
 #[cfg(debug_assertions)]
 mod probe {}'
@@ -81,6 +96,10 @@ probe "an allow that undoes a rule" "incompatible with previous forbid" \
 probe "unsafe code" "declaration of an \`unsafe\` function" '#![no_std]
 /// Probe.
 pub unsafe fn probe() {}'
+probe "unsafe code behind an allow" "incompatible with previous forbid" '#![no_std]
+#![allow(unsafe_code)]'
+probe "awaiting a future" "must not use async" '#![no_std]
+mod probe { x.await }'
 probe "an async function" "must not use async" '#![no_std]
 /// Probe.
 pub async fn probe() -> u8 { core::future::ready(1).await }'

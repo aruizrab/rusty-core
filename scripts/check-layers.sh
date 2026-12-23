@@ -10,6 +10,11 @@ shared='rusty-core-types rusty-core-codec rusty-core-crypto rusty-core-node'
 # bridge to JavaScript, which offers a clock and random numbers.
 runtimes='tokio|async_.*|futures.*|embassy_.*|embedded_io_async|smol|mio|pollster|js_sys|web_sys|wasm_bindgen.*'
 
+# Conditions that make code differ between builds. CI builds with all features, so
+# it never sees code for when a feature is off.
+varies='\btarget_(abi|arch|endian|env|family|feature|has_atomic|os|pointer_width|vendor)\b|\bdebug_assertions\b'
+varies+='|\bcfg(_attr)?!?\(.*(\b(unix|windows|clippy)\b|\bnot\(.*\bfeature\b)'
+
 failed=0
 fail() { echo "error: $1" >&2; failed=1; }
 # Prints "file:line:code" without strings and comments.
@@ -56,8 +61,11 @@ while IFS=$'\t' read -r name manifest; do
       { previous = $0 } END { exit !n }' <<<"$source"); then
       fail "$name may use std only in tests: $found"
     fi
-    if found=$(grep -E '\btarget_[a-z_]+\b|\bdebug_assertions\b|\bcfg(_attr)?!?\(.*\b(unix|windows|clippy)\b' <<<"$source"); then
+    if found=$(grep -E "$varies" <<<"$source"); then
       fail "$name must not vary by platform or build type: $found"
+    fi
+    if found=$(grep -E '#!?\[path\b' <<<"$source"); then
+      fail "$name must keep its code under src: $found"
     fi
     # Clippy has no lint for this.
     if found=$(grep -E '\basync (fn|move|unsafe|\{|\|)|\.await\b' <<<"$source"); then
