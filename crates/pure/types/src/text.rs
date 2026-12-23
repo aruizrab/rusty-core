@@ -14,31 +14,43 @@ pub(crate) fn byte(text: &str) -> Option<u8> {
 }
 
 /// Implements Serde through `Display` and `FromStr`.
+///
+/// A format reports input of the wrong type, such as a number, by quoting it,
+/// and does so without asking the visitor. That could be a permanent identity, so
+/// an error is only passed on if it is known to be ours.
 macro_rules! serde_as_text {
     ($($type:ty),+ $(,)?) => {$(
-        impl serde_core::Serialize for $type {
-            fn serialize<S: serde_core::Serializer>(&self, to: S) -> Result<S::Ok, S::Error> {
+        impl serde::Serialize for $type {
+            fn serialize<S: serde::Serializer>(&self, to: S) -> Result<S::Ok, S::Error> {
                 to.collect_str(self)
             }
         }
 
-        impl<'de> serde_core::Deserialize<'de> for $type {
-            fn deserialize<D: serde_core::Deserializer<'de>>(from: D) -> Result<Self, D::Error> {
-                struct Visitor;
+        impl<'de> serde::Deserialize<'de> for $type {
+            fn deserialize<D: serde::Deserializer<'de>>(from: D) -> Result<Self, D::Error> {
+                struct Visitor<'a>(&'a core::cell::Cell<bool>);
 
-                impl serde_core::de::Visitor<'_> for Visitor {
+                impl serde::de::Visitor<'_> for Visitor<'_> {
                     type Value = $type;
 
                     fn expecting(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
                         f.write_str(concat!("the text form of ", stringify!($type)))
                     }
 
-                    fn visit_str<E: serde_core::de::Error>(self, text: &str) -> Result<$type, E> {
+                    fn visit_str<E: serde::de::Error>(self, text: &str) -> Result<$type, E> {
+                        self.0.set(true);
                         text.parse().map_err(E::custom)
                     }
                 }
 
-                from.deserialize_str(Visitor)
+                let is_text = core::cell::Cell::new(false);
+                from.deserialize_str(Visitor(&is_text)).map_err(|error| {
+                    if is_text.get() {
+                        error
+                    } else {
+                        serde::de::Error::custom(concat!("expected the text form of ", stringify!($type)))
+                    }
+                })
             }
         }
     )+};

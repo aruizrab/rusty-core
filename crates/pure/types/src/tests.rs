@@ -16,7 +16,7 @@ use crate::{
     Supi, Tac, Tai, Tmsi,
 };
 use proptest::{collection::vec, option, prelude::*};
-use serde_core::{Serialize, de::DeserializeOwned};
+use serde::{Serialize, de::DeserializeOwned};
 
 fn parse<T: FromStr<Err = InvalidIdentifier>>(text: &str) -> T {
     text.parse()
@@ -75,6 +75,7 @@ fn supi() {
     assert_eq!(imsi.msin(parse("234-16")), None);
     assert_eq!(parse::<Imsi>("23415").msin(parse("234-15")), None);
     assert_eq!(parse::<Imsi>("23415").msin(parse("234-150")), None);
+    rejects::<Msin>(&["", "12345678901"]);
     rejects::<Supi>(&[
         "",
         "imsi-",
@@ -206,6 +207,20 @@ fn gnb() {
     rejects::<GnbId>(&["", "2A3F47", "02A3F47/22", "2A3F4/22", "7FFFFF/22", "0/255"]);
 }
 
+/// Checks that Serde errors do not contain the identity they reject.
+fn check_error<T: DeserializeOwned + Debug>() {
+    for input in [
+        "\"imsi-234150999999999x\"",
+        "234150999999999",
+        "-234150999999999",
+        "234150999999999.5",
+        "[234150999999999]",
+    ] {
+        let error = serde_json::from_str::<T>(input).unwrap_err();
+        assert!(!format!("{error} {error:?}").contains("99999"), "{error}");
+    }
+}
+
 #[test]
 fn permanent_identities_are_hidden() {
     const SECRET: &str = "0999999999";
@@ -223,9 +238,10 @@ fn permanent_identities_are_hidden() {
         assert!(text.contains("<redacted>"), "{text}");
     }
 
-    let bad = "\"imsi-234150999999999x\"";
-    let error = serde_json::from_str::<Supi>(bad).unwrap_err();
-    assert!(!format!("{error} {error:?}").contains("99999"));
+    check_error::<Supi>();
+    check_error::<Imsi>();
+    check_error::<Msin>();
+    check_error::<Suci>();
 }
 
 fn digits(size: std::ops::RangeInclusive<usize>) -> impl Strategy<Value = Vec<u8>> {
