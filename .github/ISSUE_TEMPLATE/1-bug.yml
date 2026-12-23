@@ -1,0 +1,25 @@
+name: Bug
+description: Something behaves incorrectly
+labels: ["type:bug", "status:triage"]
+body:
+  - type: textarea
+    attributes:
+      label: What happens, and what should happen instead
+      description: Cite the 3GPP clause if the expected behavior comes from a spec.
+    validations:
+      required: true
+  - type: textarea
+    attributes:
+      label: Steps to reproduce
+      description: Include configuration, logs or a packet capture. Remove subscriber data and keys first.
+    validations:
+      required: true
+  - type: input
+    attributes:
+      label: Version or commit
+    validations:
+      required: true
+  - type: input
+    attributes:
+      label: Environment
+      description: Operating system, and the RAN or UE simulator if one is involved

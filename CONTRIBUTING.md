@@ -1,0 +1,65 @@
+# Contributing
+
+Contributions are welcome. The project is at an early stage, so please agree on
+an approach in an issue before writing a large change.
+
+## Workflow
+
+1. Find or [open an issue](https://github.com/aruizrab/rusty-core/issues/new/choose).
+   [Tracking](docs/tracking.md) explains labels, status and when to comment.
+2. Branch from `main`, or from your fork.
+3. Open a pull request, as a draft while it is unfinished. Its description must
+   say `Closes #N`.
+4. Get the checks green and resolve every review comment.
+5. The maintainer squash-merges it. Nobody pushes to `main` directly.
+
+## What a change needs
+
+- **One purpose.** Split unrelated changes.
+- **Tests.** New behavior and bug fixes come with automated tests. A change that
+  adds major functionality without them is not accepted.
+- **Documentation**, updated in the same pull request. Changes that users notice
+  get a line in the [changelog](CHANGELOG.md).
+- **Spec references.** Code that implements 3GPP behavior cites the document and
+  clause, for example `TS 23.502 §4.2.2.2`. Paraphrase the specs; do not paste
+  their text, which is copyrighted.
+- **An ADR** in [`docs/adr`](docs/adr) for decisions that are costly to reverse.
+- **No secrets, subscriber data or binaries.**
+
+Titles of pull requests become commits on `main` and follow
+[Conventional Commits](https://www.conventionalcommits.org/en/v1.0.0/):
+`type(scope): summary`. Types are `feat`, `fix`, `docs`, `refactor`, `perf`,
+`test`, `build`, `ci`, `chore` and `revert`. The scope is optional. Mark breaking
+changes with `!`.
+
+## Checks
+
+```sh
+cargo fmt --all --check
+cargo clippy --workspace --all-targets --all-features -- -D warnings
+cargo test --workspace --all-features
+```
+
+CI also builds the documentation, checks dependencies with
+[cargo-deny](https://embarkstudios.github.io/cargo-deny/), lints the scripts and
+workflows, and runs CodeQL.
+
+## Dependencies
+
+Prefer the standard library, then a well-maintained crate. In the pull request,
+say why a new dependency is worth it. It must come from crates.io, have a license
+allowed in [`deny.toml`](deny.toml) and have no open advisory. Versions are
+locked in `Cargo.lock`, GitHub Actions are pinned by commit, and Dependabot
+proposes updates weekly.
+
+## Sign-off
+
+Contributors certify the
+[Developer Certificate of Origin](https://developercertificate.org), which says
+you have the right to submit the work. Do so on each commit with
+`git commit --signoff`. CI checks this on pull requests from forks.
+
+You may use AI tools. You are responsible for what you submit: review it,
+understand it, and sign it off yourself. An AI agent must not add a
+`Signed-off-by` line. For work agents do on branches in this repository, the
+maintainer certifies it by merging.
