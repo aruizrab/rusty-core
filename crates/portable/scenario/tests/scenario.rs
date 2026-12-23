@@ -186,10 +186,11 @@ fn timeline(actions: &[&str]) -> String {
     let (before, rest) = EXAMPLE.split_once("timeline:").expect("a timeline");
     let (_, after) = rest.split_once("capture:").expect("a capture section");
     let steps = actions.iter().enumerate();
-    let steps: String = steps
-        .map(|(at, action)| format!("  - {{at: {at}s, phone: phone-1, do: {action}}}\n"))
+    let steps: Vec<_> = steps
+        .map(|(at, action)| format!("  - {{at: {at}s, phone: phone-1, do: {action}}}"))
         .collect();
-    format!("{before}timeline:\n{steps}capture:{after}")
+    let steps = steps.join("\n");
+    format!("{before}timeline:\n{steps}\ncapture:{after}")
 }
 
 #[test]
