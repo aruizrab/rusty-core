@@ -38,11 +38,31 @@ changes with `!`.
 cargo fmt --all --check
 cargo clippy --workspace --all-targets --all-features -- -D warnings
 cargo test --workspace --all-features
+scripts/check-layers.sh
 ```
 
 CI also builds the documentation, checks dependencies with
 [cargo-deny](https://embarkstudios.github.io/cargo-deny/), lints the scripts and
 workflows, and runs CodeQL.
+
+## Where code goes
+
+The directory of a crate decides its rules, and CI enforces them.
+[ADR 6](docs/adr/0006-crate-layers.md) gives the reasons.
+
+| Directory | For | Rules |
+|---|---|---|
+| `crates/pure` | Functions, simulated nodes, codecs, crypto, the scheduler | `no_std`. No I/O, clock, random source, async, global state or unordered map |
+| `crates/portable` | Code that needs the standard library and runs in the browser | Compiles to `wasm32-unknown-unknown` |
+| `crates/native` | The binary, sockets | None beyond the workspace lints |
+
+A new crate copies the manifest of a neighbor. In a pure crate, use `alloc` for
+`Vec`, `String` and `BTreeMap`, `libm` for math such as `ln`, and turn off the
+default features of dependencies that need `std`. Unit tests may use the
+standard library after `#[cfg(test)] extern crate std;`.
+
+`unsafe` is forbidden in every crate. A crate that must wrap the system needs an
+ADR and an exception by name in `scripts/check-layers.sh`.
 
 ## Dependencies
 

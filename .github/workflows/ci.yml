@@ -33,6 +33,8 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: cargo fmt --all --check
       - run: cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
+      - run: scripts/check-layers.sh
+      - run: scripts/check-layers-tests.sh
       - run: cargo test --workspace --all-features --locked
       - run: cargo doc --workspace --all-features --no-deps --locked
         env:

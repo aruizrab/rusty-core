@@ -5,3 +5,47 @@ version = 4
 [[package]]
 name = "rusty-core"
 version = "0.0.0"
+
+[[package]]
+name = "rusty-core-amf"
+version = "0.0.0"
+
+[[package]]
+name = "rusty-core-ausf"
+version = "0.0.0"
+
+[[package]]
+name = "rusty-core-codec"
+version = "0.0.0"
+
+[[package]]
+name = "rusty-core-crypto"
+version = "0.0.0"
+
+[[package]]
+name = "rusty-core-gnb"
+version = "0.0.0"
+
+[[package]]
+name = "rusty-core-node"
+version = "0.0.0"
+
+[[package]]
+name = "rusty-core-scenario"
+version = "0.0.0"
+
+[[package]]
+name = "rusty-core-sim"
+version = "0.0.0"
+
+[[package]]
+name = "rusty-core-types"
+version = "0.0.0"
+
+[[package]]
+name = "rusty-core-udm"
+version = "0.0.0"
+
+[[package]]
+name = "rusty-core-ue"
+version = "0.0.0"

@@ -18,6 +18,7 @@ unused-allowed-license = "allow"
 [bans]
 multiple-versions = "warn"
 wildcards = "deny"
+allow-wildcard-paths = true # Crates of this workspace refer to each other by path.
 
 [sources]
 unknown-registry = "deny"
