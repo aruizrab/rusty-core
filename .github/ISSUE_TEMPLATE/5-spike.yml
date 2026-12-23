@@ -1,0 +1,21 @@
+name: Spike
+description: Time-boxed research that ends in a written answer
+labels: ["type:spike", "status:triage"]
+body:
+  - type: textarea
+    attributes:
+      label: Question to answer
+      description: And the decision or issue that depends on it
+    validations:
+      required: true
+  - type: input
+    attributes:
+      label: Time box
+    validations:
+      required: true
+  - type: textarea
+    attributes:
+      label: Expected output
+      description: Where the answer will live, such as a comment here or an ADR
+    validations:
+      required: true
