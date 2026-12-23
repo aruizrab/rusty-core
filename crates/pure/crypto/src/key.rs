@@ -2,8 +2,9 @@
 //!
 //! Each type:
 //!
-//! - is overwritten with zeros when dropped. The compiler may still have left
-//!   copies on the stack when the value was moved, which safe Rust cannot reach;
+//! - is overwritten with zeros when dropped, by [`Zeroizing`]. The compiler may
+//!   still have left copies on the stack when the value was moved, which safe
+//!   Rust cannot reach;
 //! - prints only its name with `{:?}`, and has no `Display`;
 //! - is compared in constant time;
 //! - is copied only by an explicit `clone`, which saving and forking a
@@ -12,13 +13,13 @@
 use core::fmt;
 
 use subtle::ConstantTimeEq;
-use zeroize::{Zeroize, ZeroizeOnDrop};
+use zeroize::Zeroizing;
 
 macro_rules! secrets {
     ($($(#[$doc:meta])* $name:ident: $len:literal;)*) => {$(
         $(#[$doc])*
         #[derive(Clone)]
-        pub struct $name([u8; $len]);
+        pub struct $name(Zeroizing<[u8; $len]>);
 
         impl $name {
             /// Length in octets.
@@ -26,28 +27,20 @@ macro_rules! secrets {
 
             /// Takes the octets as they are; every value is valid.
             #[must_use]
-            pub const fn from_bytes(bytes: [u8; $len]) -> Self {
-                Self(bytes)
+            pub fn from_bytes(bytes: [u8; $len]) -> Self {
+                Self(Zeroizing::new(bytes))
             }
 
             /// The secret itself. Do not log it.
             #[must_use]
-            pub const fn as_bytes(&self) -> &[u8; $len] {
+            pub fn as_bytes(&self) -> &[u8; $len] {
                 &self.0
             }
         }
 
-        impl Drop for $name {
-            fn drop(&mut self) {
-                self.0.zeroize();
-            }
-        }
-
-        impl ZeroizeOnDrop for $name {}
-
         impl ConstantTimeEq for $name {
             fn ct_eq(&self, other: &Self) -> subtle::Choice {
-                self.0.ct_eq(&other.0)
+                self.as_bytes().ct_eq(other.as_bytes())
             }
         }
 
@@ -133,12 +126,11 @@ mod tests {
     }
 
     #[test]
-    fn dropping_runs_the_erasure() {
-        // That the memory is zero afterwards cannot be observed without `unsafe`.
-        fn erased<T: ZeroizeOnDrop>() -> bool {
-            core::mem::needs_drop::<T>()
-        }
-        assert!(erased::<K>() && erased::<Ck>() && erased::<KAmf>() && erased::<Res>());
+    fn values_are_held_in_a_type_that_erases_them() {
+        // Checked when compiled. All types come from one macro, so one stands
+        // for the rest.
+        fn erases_on_drop<T: zeroize::ZeroizeOnDrop>(_: &T) {}
+        erases_on_drop(&KAmf::from_bytes([1; 32]).0);
     }
 
     #[test]
