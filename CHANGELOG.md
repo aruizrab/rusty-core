@@ -7,6 +7,9 @@ vulnerability name its CVE or advisory.
 
 ## [Unreleased]
 
-Nothing yet.
+### Added
+
+- The interface of state machines and a deterministic scheduler on virtual time,
+  whose whole state can be saved and copied.
 
 [Unreleased]: https://github.com/aruizrab/rusty-core/commits/main
