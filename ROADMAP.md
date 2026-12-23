@@ -29,14 +29,19 @@ track record yet to base them on.
 
 | Milestone | Done when |
 |---|---|
-| **v0.1.0: One phone registers, reproducibly** | A YAML scenario registers a simulated phone; Wireshark decodes the capture, and running it again, natively or as wasm, gives the same bytes |
+| **v0.1.0: One phone registers, reproducibly** | One command runs a YAML scenario in which a simulated phone registers; Wireshark decodes the capture, and running it again, natively or as wasm, gives the same bytes |
 | **v0.2.0: Sessions, faults and datasets** | A population of phones opens data sessions while faults are injected, and the run produces events, KPIs, ground-truth labels and a manifest |
-| **v0.3.0: External simulators attach** | UERANSIM and PacketRusher register and pass traffic against an unprivileged container that needs no kernel module |
+| **v0.3.0: External simulators attach** | UERANSIM and PacketRusher register and pass traffic against an unprivileged container that needs no kernel module; a first web viewer opens a saved run |
 | **v0.4.0: A live core in the browser** | The landing page runs a real scenario in the visitor's browser, which can be paused, stepped and forked from the web console |
 | **v0.5.0: Agents operate the core** | An LLM agent diagnoses and repairs an injected fault through MCP, and every action it took is in the audit log |
 | **v0.6.0: Mobility, radio and 3GPP releases** | Phones move between cells under a radio model, slices and policy are dynamic, and one scenario mixes releases |
 | **v0.7.0: Distributed on Kubernetes** | One container per function, using the standard HTTP/2 interfaces, passes the same scenarios |
 | **v1.0.0: Measured scale and stable formats** | Scale results are published, and the scenario, dataset and API formats have compatibility guarantees |
+
+**v0.1.0 is the minimum core that runs**, and nothing more: one gNB, one phone, one successful
+registration, and proof that it repeats. It first runs even earlier, as soon as the gNB can connect.
+Everything after it is a feature added to a core that already works. It is for people who build from
+source; the first published release is v0.2.0.
 
 Only v0.1.0 and v0.2.0 are split into detailed issues. Each later milestone has a tracking issue that is
 broken down when its turn comes, because a detailed plan made now would be a guess.
