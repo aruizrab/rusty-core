@@ -3,6 +3,8 @@
 # and keeps no global state. Say so in the pull request.
 aes
 hmac
+oxirush-aper
+oxirush-nas
 p256
 rand_chacha
 rand_core

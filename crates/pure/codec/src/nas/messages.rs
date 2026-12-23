@@ -1,0 +1,559 @@
+//! The messages of mobility management (TS 24.501 §8.2).
+
+use alloc::vec::Vec;
+use core::fmt;
+
+use oxirush_nas::{Error as WireError, nas_5gs as wire};
+use rusty_core_types::{Guti, Snssai, Tai};
+use wire::GmmMessage as Wire;
+
+use super::{
+    AccessType, Algorithm, DecodeError, EncodeError, GmmCause, IdentityType, KeySet,
+    MobileIdentity, NasContainer, RegistrationKind, Timer, UeSecurityCapability,
+    convert::{
+        access_from_wire, access_to_wire, algorithm_from_wire, areas_from_wire, areas_to_wire,
+        capability_from_wire, capability_to_wire, cause_from_wire, cause_to_wire,
+        identity_from_wire, identity_to_wire, identity_type_from_wire, identity_type_to_wire,
+        key_set_from_wire, key_set_to_wire, kind_from_wire, kind_to_wire, slices_from_wire,
+        slices_to_wire, timer_from_wire, timer_to_wire,
+    },
+    envelope::Pdu,
+};
+
+/// Octets that ABBA has at least (TS 24.501 §9.11.3.10).
+const MIN_ABBA_LEN: usize = 2;
+
+/// One message, between our type and that of the crate that knows the octets.
+trait Convert: Sized {
+    type Wire;
+
+    fn from_wire(wire: Self::Wire) -> Result<Self, DecodeError>;
+    fn to_wire(&self) -> Result<Self::Wire, EncodeError>;
+}
+
+macro_rules! messages {
+    ($($name:ident = $code:literal is $wire:ident,)*) => {
+        /// Every message that is implemented, without protection.
+        #[derive(Clone, Debug, PartialEq, Eq)]
+        #[non_exhaustive]
+        pub enum Message {
+            $(
+                #[doc = concat!("See [`", stringify!($name), "`].")]
+                $name($name),
+            )*
+        }
+
+        impl Message {
+            fn from_wire(message: Wire, code: u8) -> Result<Self, DecodeError> {
+                match message {
+                    $(Wire::$wire(message) => $name::from_wire(*message).map(Self::$name),)*
+                    _ => Err(DecodeError::UnknownType(code)),
+                }
+            }
+
+            fn to_wire(&self) -> Result<Wire, EncodeError> {
+                match self {
+                    $(Self::$name(message) => message.to_wire().map(|m| Wire::$wire(m.into())),)*
+                }
+            }
+        }
+
+        $(
+            impl $name {
+                /// Number of the message (TS 24.501 §9.7).
+                pub const MESSAGE_TYPE: u8 = $code;
+            }
+
+            impl From<$name> for Message {
+                fn from(message: $name) -> Self {
+                    Self::$name(message)
+                }
+            }
+        )*
+    };
+}
+
+messages! {
+    RegistrationRequest = 65 is RegistrationRequest,
+    RegistrationAccept = 66 is RegistrationAccept,
+    RegistrationComplete = 67 is RegistrationComplete,
+    RegistrationReject = 68 is RegistrationReject,
+    AuthenticationRequest = 86 is AuthenticationRequest,
+    AuthenticationResponse = 87 is AuthenticationResponse,
+    AuthenticationReject = 88 is AuthenticationReject,
+    AuthenticationFailure = 89 is AuthenticationFailure,
+    IdentityRequest = 91 is IdentityRequest,
+    IdentityResponse = 92 is IdentityResponse,
+    SecurityModeCommand = 93 is SecurityModeCommand,
+    SecurityModeComplete = 94 is SecurityModeComplete,
+    SecurityModeReject = 95 is SecurityModeReject,
+    GmmStatus = 100 is FiveGmmStatus,
+}
+
+impl Message {
+    /// Decodes a message without a security envelope, which must take up all the
+    /// octets.
+    ///
+    /// # Errors
+    ///
+    /// If the message cannot be accepted. [`DecodeError::answer`] gives the message
+    /// to answer with.
+    pub fn decode(octets: &[u8]) -> Result<Self, DecodeError> {
+        let Pdu::Plain(octets) = Pdu::decode(octets)? else {
+            return Err(DecodeError::WrongEnvelope);
+        };
+        let [_, _, code, ..] = *octets else {
+            return Err(DecodeError::TooShort);
+        };
+        let message = wire::Message::decode(octets).map_err(|error| match error {
+            WireError::UnknownMessageType(code) => DecodeError::UnknownType(code),
+            WireError::InvalidMandatoryIe { .. } | WireError::UnknownIeCutShort { .. } => {
+                DecodeError::InvalidMandatory
+            }
+            _ => DecodeError::Malformed,
+        })?;
+        let wire::Message::Gmm(_, message) = message else {
+            return Err(DecodeError::WrongEnvelope);
+        };
+        let mut unknown = message.unknown_ies().iter();
+        if unknown.any(|element| element.is_comprehension_required()) {
+            return Err(DecodeError::InvalidMandatory);
+        }
+        Self::from_wire(message, code)
+    }
+
+    /// Encodes the message. The same message always gives the same octets.
+    ///
+    /// # Errors
+    ///
+    /// If a field does not fit, such as a list that is empty or too long.
+    pub fn encode(&self) -> Result<Vec<u8>, EncodeError> {
+        wire::Message::new_5gmm(self.to_wire()?)
+            .encode()
+            .map_err(|_| EncodeError::Invalid("length"))
+    }
+}
+
+/// A phone wants to register (TS 24.501 §8.2.6).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RegistrationRequest {
+    /// What for.
+    pub kind: RegistrationKind,
+    /// Whether it has more to say right after, so that the network keeps the
+    /// connection.
+    pub follow_on: bool,
+    /// The keys it still has.
+    pub key_set: Option<KeySet>,
+    /// Who it is.
+    pub identity: MobileIdentity,
+    /// The algorithms it supports.
+    pub security_capability: Option<UeSecurityCapability>,
+    /// The slices it asks for, 1 to 8.
+    pub requested_slices: Option<Vec<Snssai>>,
+    /// The whole request, if this one is only the part that may be sent without
+    /// ciphering (TS 24.501 §4.4.6).
+    pub container: Option<NasContainer>,
+}
+
+impl Convert for RegistrationRequest {
+    type Wire = wire::RegistrationRequest;
+
+    fn from_wire(wire: Self::Wire) -> Result<Self, DecodeError> {
+        let kind = wire.fgs_registration_type;
+        Ok(Self {
+            kind: kind_from_wire(kind.registration_type()).ok_or(DecodeError::InvalidMandatory)?,
+            follow_on: kind.follow_on_request(),
+            key_set: key_set_from_wire(wire.ngksi),
+            identity: identity_from_wire(&wire.fgs_mobile_identity)?
+                .ok_or(DecodeError::InvalidMandatory)?,
+            // A faulty optional element counts as absent (§7.7.1).
+            security_capability: (wire.ue_security_capability.as_ref())
+                .and_then(capability_from_wire),
+            requested_slices: wire.requested_nssai.as_ref().and_then(slices_from_wire),
+            container: container_from_wire(wire.nas_message_container),
+        })
+    }
+
+    fn to_wire(&self) -> Result<Self::Wire, EncodeError> {
+        let mut kind = wire::RegistrationType::from_registration_type(kind_to_wire(self.kind));
+        kind.set_follow_on_request(self.follow_on);
+        let mut wire = Self::Wire::new(
+            kind,
+            key_set_to_wire(self.key_set),
+            identity_to_wire(&self.identity)?,
+        );
+        wire.ue_security_capability = self.security_capability.as_ref().map(capability_to_wire);
+        wire.requested_nssai = (self.requested_slices.as_ref())
+            .map(|slices| slices_to_wire(slices, "requested_slices"))
+            .transpose()?;
+        wire.nas_message_container = container_to_wire(self.container.as_ref())?;
+        Ok(wire)
+    }
+}
+
+fn container_from_wire(container: Option<wire::MessageContainer>) -> Option<NasContainer> {
+    container.map(|container| NasContainer(container.value.to_vec()))
+}
+
+fn container_to_wire(
+    container: Option<&NasContainer>,
+) -> Result<Option<wire::MessageContainer>, EncodeError> {
+    let Some(NasContainer(octets)) = container else {
+        return Ok(None);
+    };
+    if octets.is_empty() || octets.len() > usize::from(u16::MAX) {
+        return Err(EncodeError::Invalid("container"));
+    }
+    Ok(Some(wire::MessageContainer::new(octets.clone())))
+}
+
+/// The network accepts a phone (TS 24.501 §8.2.7).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RegistrationAccept {
+    /// Where the phone is registered now.
+    pub access: AccessType,
+    /// Its new temporary identity.
+    pub guti: Option<Guti>,
+    /// Where it can move without telling the network, 1 to 16 areas.
+    pub tracking_areas: Option<Vec<Tai>>,
+    /// The slices it may use, 1 to 8.
+    pub allowed_slices: Option<Vec<Snssai>>,
+    /// How often it has to say that it is still there, T3512.
+    pub periodic_update_timer: Option<Timer>,
+}
+
+impl Convert for RegistrationAccept {
+    type Wire = wire::RegistrationAccept;
+
+    fn from_wire(wire: Self::Wire) -> Result<Self, DecodeError> {
+        let guti = wire.fg_guti.as_ref().map(identity_from_wire);
+        Ok(Self {
+            access: access_from_wire(wire.fgs_registration_result.result())
+                .ok_or(DecodeError::InvalidMandatory)?,
+            guti: match guti {
+                Some(Ok(Some(MobileIdentity::Guti(guti)))) => Some(guti),
+                _ => None,
+            },
+            tracking_areas: wire.tai_list.as_ref().and_then(areas_from_wire),
+            allowed_slices: wire.allowed_nssai.as_ref().and_then(slices_from_wire),
+            periodic_update_timer: wire.t3512_value.as_ref().and_then(timer_from_wire),
+        })
+    }
+
+    fn to_wire(&self) -> Result<Self::Wire, EncodeError> {
+        let result = wire::RegistrationResult::from_result(access_to_wire(self.access));
+        let mut wire = Self::Wire::new(result);
+        wire.fg_guti = (self.guti)
+            .map(|guti| identity_to_wire(&MobileIdentity::Guti(guti)))
+            .transpose()?;
+        wire.tai_list = (self.tracking_areas.as_ref())
+            .map(|areas| areas_to_wire(areas))
+            .transpose()?;
+        wire.allowed_nssai = (self.allowed_slices.as_ref())
+            .map(|slices| slices_to_wire(slices, "allowed_slices"))
+            .transpose()?;
+        wire.t3512_value = self.periodic_update_timer.map(timer_to_wire).transpose()?;
+        Ok(wire)
+    }
+}
+
+/// Defines a message that has no elements which are implemented.
+macro_rules! empty_messages {
+    ($($(#[$doc:meta])* $name:ident,)*) => {$(
+        $(#[$doc])*
+        #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+        pub struct $name;
+
+        impl Convert for $name {
+            type Wire = wire::$name;
+
+            fn from_wire(_: Self::Wire) -> Result<Self, DecodeError> {
+                Ok(Self)
+            }
+
+            fn to_wire(&self) -> Result<Self::Wire, EncodeError> {
+                Ok(Self::Wire::new())
+            }
+        }
+    )*};
+}
+
+empty_messages! {
+    /// The phone took over what the network assigned (TS 24.501 §8.2.8).
+    RegistrationComplete,
+    /// The network does not believe the phone (TS 24.501 §8.2.5).
+    AuthenticationReject,
+}
+
+/// Defines a message that has a cause and nothing else that is implemented.
+macro_rules! cause_messages {
+    ($($(#[$doc:meta])* $name:ident,)*) => {$(
+        $(#[$doc])*
+        #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+        pub struct $name {
+            /// Why.
+            pub cause: GmmCause,
+        }
+
+        impl Convert for $name {
+            type Wire = wire::$name;
+
+            fn from_wire(wire: Self::Wire) -> Result<Self, DecodeError> {
+                Ok(Self { cause: cause_from_wire(wire.fgmm_cause) })
+            }
+
+            fn to_wire(&self) -> Result<Self::Wire, EncodeError> {
+                Ok(Self::Wire::new(cause_to_wire(self.cause)))
+            }
+        }
+    )*};
+}
+
+cause_messages! {
+    /// The network refuses a phone (TS 24.501 §8.2.9).
+    RegistrationReject,
+    /// The phone refuses the security mode (TS 24.501 §8.2.27).
+    SecurityModeReject,
+    /// Reports an error (TS 24.501 §8.2.29).
+    GmmStatus,
+}
+
+/// The network challenges a phone with 5G AKA (TS 24.501 §8.2.1).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AuthenticationRequest {
+    /// The number of the keys that this will make.
+    pub key_set: KeySet,
+    /// ABBA, which binds the keys to the features of the network
+    /// (TS 33.501 §A.7.1). At least 2 octets.
+    pub abba: Vec<u8>,
+    /// RAND.
+    pub rand: [u8; 16],
+    /// AUTN.
+    pub autn: [u8; 16],
+}
+
+impl Convert for AuthenticationRequest {
+    type Wire = wire::AuthenticationRequest;
+
+    fn from_wire(wire: Self::Wire) -> Result<Self, DecodeError> {
+        let abba = wire.abba.value.to_vec();
+        if abba.len() < MIN_ABBA_LEN {
+            return Err(DecodeError::InvalidMandatory);
+        }
+        let rand = wire.authentication_parameter_rand;
+        let autn = wire.authentication_parameter_autn;
+        Ok(Self {
+            key_set: key_set_from_wire(wire.ngksi).ok_or(DecodeError::Semantic)?,
+            abba,
+            // Both are there unless the network uses EAP (§8.2.1.2, §8.2.1.3),
+            // which is not implemented.
+            rand: (rand.as_ref().and_then(|rand| rand.rand().copied()))
+                .ok_or(DecodeError::Conditional)?,
+            autn: (autn.as_ref().and_then(|autn| autn.autn().copied()))
+                .ok_or(DecodeError::Conditional)?,
+        })
+    }
+
+    fn to_wire(&self) -> Result<Self::Wire, EncodeError> {
+        if !(MIN_ABBA_LEN..=255).contains(&self.abba.len()) {
+            return Err(EncodeError::Invalid("abba"));
+        }
+        let abba = wire::Abba::new(self.abba.clone());
+        let mut wire = Self::Wire::new(key_set_to_wire(Some(self.key_set)), abba);
+        wire.authentication_parameter_rand =
+            Some(wire::AuthenticationParameterRand::from_rand(self.rand));
+        wire.authentication_parameter_autn =
+            Some(wire::AuthenticationParameterAutn::from_autn(self.autn));
+        Ok(wire)
+    }
+}
+
+/// The phone answers the challenge (TS 24.501 §8.2.2).
+///
+/// `Debug` does not show the answer.
+#[derive(Clone, PartialEq, Eq)]
+pub struct AuthenticationResponse {
+    /// RES*.
+    pub res_star: [u8; 16],
+}
+
+impl fmt::Debug for AuthenticationResponse {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("AuthenticationResponse(..)")
+    }
+}
+
+impl Convert for AuthenticationResponse {
+    type Wire = wire::AuthenticationResponse;
+
+    fn from_wire(wire: Self::Wire) -> Result<Self, DecodeError> {
+        let parameter = wire.authentication_response_parameter;
+        Ok(Self {
+            res_star: (parameter.as_ref().and_then(|p| p.res_star().copied()))
+                .ok_or(DecodeError::Conditional)?,
+        })
+    }
+
+    fn to_wire(&self) -> Result<Self::Wire, EncodeError> {
+        let mut wire = Self::Wire::new();
+        wire.authentication_response_parameter = Some(
+            wire::AuthenticationResponseParameter::from_res_star(self.res_star),
+        );
+        Ok(wire)
+    }
+}
+
+/// The phone does not accept the challenge (TS 24.501 §8.2.4).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct AuthenticationFailure {
+    /// Why.
+    pub cause: GmmCause,
+    /// AUTS, with which the network can catch up. It goes with
+    /// [`GmmCause::SynchronizationFailure`].
+    pub auts: Option<[u8; 14]>,
+}
+
+impl Convert for AuthenticationFailure {
+    type Wire = wire::AuthenticationFailure;
+
+    fn from_wire(wire: Self::Wire) -> Result<Self, DecodeError> {
+        let cause = cause_from_wire(wire.fgmm_cause);
+        if cause != GmmCause::SynchronizationFailure {
+            return Ok(Self { cause, auts: None });
+        }
+        let parameter = wire.authentication_failure_parameter;
+        let auts = parameter.as_ref().and_then(|p| p.auts().copied());
+        Ok(Self {
+            cause,
+            auts: Some(auts.ok_or(DecodeError::Conditional)?),
+        })
+    }
+
+    fn to_wire(&self) -> Result<Self::Wire, EncodeError> {
+        if (self.cause == GmmCause::SynchronizationFailure) != self.auts.is_some() {
+            return Err(EncodeError::Invalid("auts"));
+        }
+        let mut wire = Self::Wire::new(cause_to_wire(self.cause));
+        wire.authentication_failure_parameter =
+            (self.auts).map(wire::AuthenticationFailureParameter::from_auts);
+        Ok(wire)
+    }
+}
+
+/// The network asks who a phone is (TS 24.501 §8.2.21).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct IdentityRequest {
+    /// The kind of identity it wants.
+    pub identity: IdentityType,
+}
+
+impl Convert for IdentityRequest {
+    type Wire = wire::IdentityRequest;
+
+    fn from_wire(wire: Self::Wire) -> Result<Self, DecodeError> {
+        // A phone takes an unknown type for a SUCI (§9.11.3.3).
+        let identity = (wire.identity_type.identity_type())
+            .and_then(identity_type_from_wire)
+            .unwrap_or(IdentityType::Suci);
+        Ok(Self { identity })
+    }
+
+    fn to_wire(&self) -> Result<Self::Wire, EncodeError> {
+        wire::IdentityType::from_identity_type(identity_type_to_wire(self.identity))
+            .map(Self::Wire::new)
+            .map_err(|_| EncodeError::Invalid("identity"))
+    }
+}
+
+/// The phone says who it is (TS 24.501 §8.2.22).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct IdentityResponse {
+    /// Its identity, or `None` if it does not have the one it was asked for.
+    pub identity: Option<MobileIdentity>,
+}
+
+impl Convert for IdentityResponse {
+    type Wire = wire::IdentityResponse;
+
+    fn from_wire(wire: Self::Wire) -> Result<Self, DecodeError> {
+        identity_from_wire(&wire.mobile_identity).map(|identity| Self { identity })
+    }
+
+    fn to_wire(&self) -> Result<Self::Wire, EncodeError> {
+        let identity = match &self.identity {
+            Some(identity) => identity_to_wire(identity)?,
+            None => wire::MobileIdentity::from_no_identity(),
+        };
+        Ok(Self::Wire::new(identity))
+    }
+}
+
+/// The network starts to protect messages (TS 24.501 §8.2.25).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SecurityModeCommand {
+    /// The algorithm for ciphering.
+    pub ciphering: Algorithm,
+    /// The algorithm for integrity.
+    pub integrity: Algorithm,
+    /// The keys to use.
+    pub key_set: KeySet,
+    /// What the phone said it supports, so that it can tell whether someone
+    /// changed it on the way.
+    pub replayed_capability: UeSecurityCapability,
+    /// Whether the phone has to send its whole request again, because the network
+    /// got only a part or could not check it (RINMR, TS 24.501 §9.11.3.12).
+    pub resend_request: bool,
+}
+
+impl Convert for SecurityModeCommand {
+    type Wire = wire::SecurityModeCommand;
+
+    fn from_wire(wire: Self::Wire) -> Result<Self, DecodeError> {
+        let algorithms = wire.selected_nas_security_algorithms.value;
+        let algorithm = |number| algorithm_from_wire(number).ok_or(DecodeError::Semantic);
+        Ok(Self {
+            ciphering: algorithm(algorithms >> 4)?,
+            integrity: algorithm(algorithms & 0x0F)?,
+            key_set: key_set_from_wire(wire.ngksi).ok_or(DecodeError::Semantic)?,
+            replayed_capability: capability_from_wire(&wire.replayed_ue_security_capabilities)
+                .ok_or(DecodeError::InvalidMandatory)?,
+            resend_request: (wire.additional_5g_security_information)
+                .is_some_and(|information| information.rinmr()),
+        })
+    }
+
+    fn to_wire(&self) -> Result<Self::Wire, EncodeError> {
+        let algorithms = (self.ciphering as u8) << 4 | self.integrity as u8;
+        let mut wire = Self::Wire::new(
+            wire::SecurityAlgorithms::new(algorithms),
+            key_set_to_wire(Some(self.key_set)),
+            capability_to_wire(&self.replayed_capability),
+        );
+        wire.additional_5g_security_information = (self.resend_request)
+            .then(|| wire::Additional5gSecurityInformation::from_flags(true, false));
+        Ok(wire)
+    }
+}
+
+/// The phone protects its messages from now on (TS 24.501 §8.2.26).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SecurityModeComplete {
+    /// The whole request that the phone started with.
+    pub container: Option<NasContainer>,
+}
+
+impl Convert for SecurityModeComplete {
+    type Wire = wire::SecurityModeComplete;
+
+    fn from_wire(wire: Self::Wire) -> Result<Self, DecodeError> {
+        Ok(Self {
+            container: container_from_wire(wire.nas_message_container),
+        })
+    }
+
+    fn to_wire(&self) -> Result<Self::Wire, EncodeError> {
+        let mut wire = Self::Wire::new();
+        wire.nas_message_container = container_to_wire(self.container.as_ref())?;
+        Ok(wire)
+    }
+}

@@ -1,0 +1,298 @@
+//! Our NGAP octets against those of another implementation, which was generated
+//! from the ASN.1 of the specification.
+
+#![allow(
+    clippy::unwrap_used,
+    reason = "clippy.toml allows it in tests, but not in what tests call"
+)]
+
+mod common;
+
+use common::samples;
+use oxirush_ngap::{
+    build_ngap, extract_ngap_ies,
+    helpers::{global_gnb_id, guami, nr_cgi, plmn, s_nssai, tai},
+    ngap::*,
+};
+use proptest::prelude::*;
+use rusty_core_codec::ngap as ours;
+
+const AMF_UE_ID: u64 = 0xFF_0000_0001;
+const RAN_UE_ID: u32 = 0x8000_0001;
+const NAS: [u8; 3] = [0x7E, 0x00, 0x43];
+
+fn slices() -> Vec<SNSSAI> {
+    vec![s_nssai(1, None), s_nssai(2, Some([0x00, 0xAB, 0xCD]))]
+}
+
+fn allowed() -> AllowedNSSAI {
+    let items = slices().into_iter().map(|s_nssai| AllowedNSSAIItem {
+        s_nssai,
+        ie_extensions: None,
+    });
+    AllowedNSSAI(items.collect())
+}
+
+fn support() -> SliceSupportList {
+    let items = slices().into_iter().map(|s_nssai| SliceSupportItem {
+        s_nssai,
+        ie_extensions: None,
+    });
+    SliceSupportList(items.collect())
+}
+
+fn plmns() -> [PLMNIdentity; 2] {
+    [plmn("999", "70").unwrap(), plmn("001", "001").unwrap()]
+}
+
+fn plmn_support() -> PLMNSupportList {
+    let items = plmns().map(|plmn_identity| PLMNSupportItem {
+        plmn_identity,
+        slice_support_list: support(),
+        ie_extensions: None,
+    });
+    PLMNSupportList(items.into())
+}
+
+fn location() -> UserLocationInformation<'static> {
+    let [home, other] = plmns();
+    UserLocationInformation::userLocationInformationNR(UserLocationInformationNR {
+        nr_cgi: nr_cgi(home, 0x12_3456, 24, 0x789).unwrap(),
+        tai: tai(other, [1, 2, 3]),
+        time_stamp: Some(TimeStamp([4, 5, 6, 7])),
+        ie_extensions: None,
+    })
+}
+
+fn diagnostics() -> CriticalityDiagnostics {
+    let item = |ie_criticality, id, type_of_error| CriticalityDiagnosticsIEItem {
+        ie_criticality,
+        ie_id: ProtocolIEID(id),
+        type_of_error,
+        ie_extensions: None,
+    };
+    CriticalityDiagnostics {
+        procedure_code: Some(ProcedureCode(21)),
+        triggering_message: Some(TriggeringMessage::successful_outcome),
+        procedure_criticality: Some(Criticality::Notify),
+        ies_criticality_diagnostics: Some(CriticalityDiagnosticsIEList(vec![
+            item(Criticality::Reject, 27, TypeOfError::not_understood),
+            item(Criticality::Notify, 0x1234, TypeOfError::missing),
+        ])),
+        ie_extensions: None,
+    }
+}
+
+fn s_tmsi() -> FiveGSTMSI {
+    let guami = guami(plmns()[0], 0, 0x3FF, 1).unwrap();
+    FiveGSTMSI {
+        amf_set_id: guami.amf_set_id,
+        amf_pointer: guami.amf_pointer,
+        five_g_tmsi: FiveGTMSI([1, 2, 3, 4]),
+        ie_extensions: None,
+    }
+}
+
+fn capabilities() -> UESecurityCapabilities<'static> {
+    let bits = |first: u8| oxirush_ngap::aper::BitString::from([first, 0]);
+    UESecurityCapabilities {
+        nr_encryption_algorithms: NRencryptionAlgorithms(bits(0xE0)),
+        nr_integrity_protection_algorithms: NRintegrityProtectionAlgorithms(bits(0x60)),
+        eutra_encryption_algorithms: EUTRAencryptionAlgorithms(bits(0x80)),
+        eutra_integrity_protection_algorithms: EUTRAintegrityProtectionAlgorithms(bits(0x40)),
+        ie_extensions: None,
+    }
+}
+
+/// The messages of [`samples::ngap`], built by hand with the other implementation.
+/// It sets the criticalities on its own.
+#[expect(clippy::too_many_lines, reason = "a table with one entry per message")]
+fn theirs() -> Vec<NGAPPDU<'static>> {
+    let [home, other] = plmns();
+    let area = SupportedTAItem {
+        tac: TAC([1, 2, 3]),
+        broadcast_plmn_list: BroadcastPLMNList(
+            plmns()
+                .map(|plmn_identity| BroadcastPLMNItem {
+                    plmn_identity,
+                    tai_slice_support_list: support(),
+                    ie_extensions: None,
+                })
+                .into(),
+        ),
+        ie_extensions: None,
+    };
+    let served = |guami, backup: Option<&'static str>| ServedGUAMIItem {
+        guami,
+        backup_amf_name: backup.map(|name| AMFName(name.into())),
+        ie_extensions: None,
+    };
+    let messages = [
+        build_ngap!(
+            NGSetupRequest,
+            GlobalRANNodeID(GlobalRANNodeID::globalGNB_ID(
+                global_gnb_id(home, 0x2A_BCDE, 22).unwrap()
+            )),
+            RANNodeName("gNB (1)"),
+            SupportedTAList(SupportedTAList(vec![area])),
+            DefaultPagingDRX(PagingDRX::v128),
+        ),
+        build_ngap!(
+            NGSetupResponse,
+            AMFName("amf.example"),
+            ServedGUAMIList(ServedGUAMIList(vec![
+                served(guami(home, 1, 1, 1).unwrap(), Some("spare")),
+                served(guami(other, 0xFF, 0x1FF, 0).unwrap(), None),
+            ])),
+            RelativeAMFCapacity(RelativeAMFCapacity(254)),
+            PLMNSupportList(plmn_support()),
+            CriticalityDiagnostics(diagnostics()),
+        ),
+        build_ngap!(
+            NGSetupFailure,
+            Cause(Cause::misc(CauseMisc::unknown_PLMN_or_SNPN)),
+            TimeToWait(TimeToWait::v20s),
+            CriticalityDiagnostics(diagnostics()),
+        ),
+        build_ngap!(
+            InitialUEMessage,
+            RAN_UE_NGAP_ID(RAN_UE_ID),
+            NAS_PDU(NAS.to_vec()),
+            UserLocationInformation(location()),
+            RRCEstablishmentCause(RRCEstablishmentCause::notAvailable),
+            FiveG_S_TMSI(s_tmsi()),
+            UEContextRequest(UEContextRequest::requested),
+            AllowedNSSAI(allowed()),
+        ),
+        build_ngap!(
+            DownlinkNASTransport,
+            AMF_UE_NGAP_ID(AMF_UE_ID),
+            RAN_UE_NGAP_ID(RAN_UE_ID),
+            NAS_PDU(NAS.to_vec()),
+            AllowedNSSAI(allowed()),
+        ),
+        build_ngap!(
+            UplinkNASTransport,
+            AMF_UE_NGAP_ID(AMF_UE_ID),
+            RAN_UE_NGAP_ID(RAN_UE_ID),
+            NAS_PDU(NAS.to_vec()),
+            UserLocationInformation(location()),
+        ),
+        build_ngap!(
+            InitialContextSetupRequest,
+            AMF_UE_NGAP_ID(AMF_UE_ID),
+            RAN_UE_NGAP_ID(RAN_UE_ID),
+            GUAMI(guami(home, 1, 1, 1).unwrap()),
+            AllowedNSSAI(allowed()),
+            UESecurityCapabilities(capabilities()),
+            SecurityKey(samples::KEY),
+            NAS_PDU(NAS.to_vec()),
+        ),
+        build_ngap!(
+            InitialContextSetupResponse,
+            AMF_UE_NGAP_ID(AMF_UE_ID),
+            RAN_UE_NGAP_ID(RAN_UE_ID),
+            CriticalityDiagnostics(diagnostics()),
+        ),
+        build_ngap!(
+            InitialContextSetupFailure,
+            AMF_UE_NGAP_ID(AMF_UE_ID),
+            RAN_UE_NGAP_ID(RAN_UE_ID),
+            Cause(Cause::radioNetwork(
+                CauseRadioNetwork::radio_resources_not_available
+            )),
+            CriticalityDiagnostics(diagnostics()),
+        ),
+        build_ngap!(
+            UEContextReleaseCommand,
+            UE_NGAP_IDs(UENGAPIDs::uE_NGAP_ID_pair(UENGAPIDPair {
+                amf_ue_ngap_id: AMFUENGAPID(AMF_UE_ID),
+                ran_ue_ngap_id: RANUENGAPID(RAN_UE_ID),
+                ie_extensions: None,
+            })),
+            Cause(Cause::nas(CauseNas::uE_not_in_PLMN_serving_area)),
+        ),
+        build_ngap!(
+            UEContextReleaseComplete,
+            AMF_UE_NGAP_ID(AMF_UE_ID),
+            RAN_UE_NGAP_ID(RAN_UE_ID),
+            UserLocationInformation(location()),
+            CriticalityDiagnostics(diagnostics()),
+        ),
+        build_ngap!(
+            ErrorIndication,
+            AMF_UE_NGAP_ID(AMF_UE_ID),
+            RAN_UE_NGAP_ID(RAN_UE_ID),
+            Cause(Cause::protocol(CauseProtocol::semantic_error)),
+            CriticalityDiagnostics(diagnostics()),
+            FiveG_S_TMSI(s_tmsi()),
+        ),
+    ];
+    messages.map(Result::unwrap).into()
+}
+
+#[test]
+fn every_message_has_the_same_octets() {
+    let (ours, theirs) = (samples::ngap(), theirs());
+    assert_eq!(ours.len(), theirs.len());
+    for (ours, theirs) in ours.iter().zip(theirs) {
+        assert_eq!(ours.encode().unwrap(), theirs.encode().unwrap(), "{ours:?}");
+        // The other implementation knows which elements a message may have.
+        assert!(theirs.check().unwrap().is_empty(), "{theirs}");
+    }
+}
+
+/// Only the letters and digits, because both sides write names in their own way.
+fn plain(name: &impl std::fmt::Debug) -> String {
+    let name = format!("{name:?}").to_lowercase();
+    name.chars().filter(char::is_ascii_alphanumeric).collect()
+}
+
+fn their_cause(failure: &NGAPPDU<'_>) -> Result<Cause, Box<dyn std::error::Error>> {
+    extract_ngap_ies!(failure, NGSetupFailure, req cause: Cause = Cause(cause));
+    Ok(cause)
+}
+
+#[test]
+fn every_cause_has_the_same_name() {
+    let causes = (ours::CauseRadioNetwork::ALL.iter().copied())
+        .map(ours::Cause::RadioNetwork)
+        .chain(
+            ours::CauseTransport::ALL
+                .iter()
+                .copied()
+                .map(ours::Cause::Transport),
+        )
+        .chain(ours::CauseNas::ALL.iter().copied().map(ours::Cause::Nas))
+        .chain(
+            ours::CauseProtocol::ALL
+                .iter()
+                .copied()
+                .map(ours::Cause::Protocol),
+        )
+        .chain(ours::CauseMisc::ALL.iter().copied().map(ours::Cause::Misc));
+    for cause in causes {
+        let message = ours::Message::from(ours::NgSetupFailure {
+            cause: Some(cause),
+            time_to_wait: None,
+            diagnostics: None,
+        });
+        let octets = message.encode().unwrap();
+        let theirs = NGAPPDU::decode(&octets).unwrap();
+        // The ASN.1 has this misspelled.
+        let theirs = plain(&their_cause(&theirs).unwrap()).replace("unkown", "unknown");
+        assert_eq!(plain(&cause), theirs);
+    }
+}
+
+proptest! {
+    /// The other implementation reads whatever we write, finds nothing wrong with
+    /// it, and writes it in the same way.
+    #[test]
+    fn any_message(message in common::any::ngap_message()) {
+        let octets = message.encode().unwrap();
+        let theirs = NGAPPDU::decode(&octets).unwrap();
+        prop_assert!(theirs.check().unwrap().is_empty());
+        prop_assert_eq!(theirs.encode().unwrap(), octets);
+    }
+}
