@@ -46,15 +46,18 @@ impl fmt::Display for NodeId {
     }
 }
 
-/// Identifies one input within a run. A later request has a higher number.
+/// Identifies one event within a run, see [`RunEvent`](crate::RunEvent).
+///
+/// What happens later has a higher number. Numbers can be missing from the
+/// stream, because some are taken for things that turn out not to be events.
 #[derive(
     Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize,
 )]
 #[serde(transparent)]
-pub struct InputId(u64);
+pub struct EventId(u64);
 
-impl InputId {
-    /// The number of the input.
+impl EventId {
+    /// The number of the event.
     #[must_use]
     pub const fn as_u64(self) -> u64 {
         self.0
@@ -75,7 +78,7 @@ impl InputId {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub struct TimerId {
     pub(crate) at: Time,
-    pub(crate) input: InputId,
+    pub(crate) event: EventId,
 }
 
 impl TimerId {
@@ -85,10 +88,10 @@ impl TimerId {
         self.at
     }
 
-    /// The input that the node receives when the timer expires.
+    /// The event of setting the timer.
     #[must_use]
-    pub const fn input(self) -> InputId {
-        self.input
+    pub const fn event(self) -> EventId {
+        self.event
     }
 }
 

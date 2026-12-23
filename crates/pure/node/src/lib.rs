@@ -6,6 +6,9 @@
 //! else through [`Ctx`], which records each request as an [`Effect`]. The
 //! runtime applies the effects after `handle` returns.
 //!
+//! A runtime publishes everything that happens as one stream of [`RunEvent`]s,
+//! which an [`Observer`] can read.
+//!
 //! ```
 //! use core::time::Duration;
 //! use rusty_core_node::{Ctx, Input, Node, NodeId, TimerId};
@@ -59,11 +62,13 @@
 extern crate alloc;
 
 mod ctx;
+mod event;
 mod id;
 mod time;
 
 pub use ctx::{Ctx, Effect};
-pub use id::{InputId, NodeId, TimerId};
+pub use event::{EventKind, Observer, RunEvent};
+pub use id::{EventId, NodeId, TimerId};
 pub use time::Time;
 
 use serde::{Serialize, de::DeserializeOwned};
@@ -81,7 +86,9 @@ pub trait Node: Clone + Serialize + DeserializeOwned {
     type Message: Clone + Serialize + DeserializeOwned;
     /// Says what a timer is for, such as the procedure that it guards.
     type Timer: Clone + Serialize + DeserializeOwned;
-    /// What the node reports about itself. Events never influence a node.
+    /// What the node reports about itself, such as a change of state. It never
+    /// influences a node, and reaches observers as [`EventKind::Reported`]. It
+    /// must not contain a key.
     type Event;
 
     /// Handles one input. It must not panic, whatever a peer sends.

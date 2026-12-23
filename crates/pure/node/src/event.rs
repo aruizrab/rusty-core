@@ -1,0 +1,77 @@
+use crate::{EventId, Input, Node, NodeId, Time};
+
+/// One entry in the stream of everything that happens in a run.
+///
+/// It borrows its content, so a reader pays only for what it copies or encodes.
+/// `M`, `T` and `E` are the message, timer and event types of the [`Node`].
+///
+/// Messages are included as they were sent. If a message carries a key, a reader
+/// that stores or shows it must leave the key out.
+#[derive(Debug, PartialEq, Eq)]
+pub struct RunEvent<'a, M, T, E> {
+    /// Identifies the event. It is higher than in all events before.
+    pub id: EventId,
+    /// The event that led to this one: the send for a message, the setting for a
+    /// timer that expires, and the input being handled for all that a node does.
+    /// `None` if the reason lies outside the run.
+    pub cause: Option<EventId>,
+    /// When it happened.
+    pub time: Time,
+    /// The node that it happened to, or that did it.
+    pub node: NodeId,
+    /// What happened.
+    pub kind: EventKind<'a, M, T, E>,
+}
+
+/// What happened in a [`RunEvent`].
+#[derive(Debug, PartialEq, Eq)]
+pub enum EventKind<'a, M, T, E> {
+    /// The node was started, got a message, or one of its timers expired.
+    Input(&'a Input<M, T>),
+    /// An input was discarded because its receiver does not exist.
+    Lost(&'a Input<M, T>),
+    /// The node sent a message.
+    Sent {
+        /// The receiver.
+        to: NodeId,
+        /// The message.
+        message: &'a M,
+    },
+    /// The node set a timer.
+    TimerSet {
+        /// When it expires.
+        at: Time,
+        /// What it is for.
+        timer: &'a T,
+    },
+    /// The node cancelled a timer before it expired.
+    TimerCancelled {
+        /// The event that set the timer.
+        set: EventId,
+    },
+    /// The node reported something about itself through
+    /// [`Ctx::emit`](crate::Ctx::emit).
+    Reported(&'a E),
+}
+
+/// Watches a run. It cannot influence it.
+///
+/// `()` watches nothing.
+pub trait Observer<N: Node> {
+    /// Whether to call [`Observer::event`]. If not, nodes do not even build what
+    /// they would report. The answer may change during a run.
+    fn wants_events(&self) -> bool {
+        true
+    }
+
+    /// Something happened.
+    fn event(&mut self, event: &RunEvent<'_, N::Message, N::Timer, N::Event>);
+}
+
+impl<N: Node> Observer<N> for () {
+    fn wants_events(&self) -> bool {
+        false
+    }
+
+    fn event(&mut self, _: &RunEvent<'_, N::Message, N::Timer, N::Event>) {}
+}

@@ -19,10 +19,18 @@ costly to change later.
 - **A runtime holds one node type.** A mixed simulation uses an enum of nodes,
   and `Ctx::delegate` converts the effects of the inner node.
 - **Inputs are delivered by time, then by request.** Each request takes the next
-  number of one counter. That number also identifies the input, so that events
-  can name their cause.
-- **Messages take no time by themselves.** Delay and loss belong to the hooks of
-  the event bus and to the radio model.
+  number of one counter.
+- **The same counter numbers every event.** Sending and receiving a message are
+  two events, and the second names the first as its cause. Setting a timer and
+  its expiry work the same way. What a node does names the input it was handling.
+- **Numbers do not depend on observers.** A node's report takes a number even if
+  nobody listens. Otherwise watching a run would change its saved state.
+- **Observers borrow events and cannot influence a run.** Nothing is copied or
+  encoded unless a reader does it, and nodes do not build reports without one.
+- **Messages take no time by themselves.** Delay and loss belong to hooks and to
+  the radio model. A hook that changes, delays or drops a message will be part of
+  the runtime, between sending a message and queueing it. It is not an observer,
+  because its state must be in snapshots.
 - **Node identifiers come from the scenario**, not from the order of creation,
   and select a `ChaCha8` stream under the seed of the run. A new node leaves the
   random numbers of the others unchanged.
@@ -34,6 +42,10 @@ costly to change later.
   virtual time still forever. Callers can limit the number of steps.
 - A new node leaves the random numbers of others alone, but its messages can
   still change what they do.
+- Numbers in the stream rise but have gaps, for example where a node was added or
+  a timer to cancel was already gone.
+- Observers see messages as they are. Whatever stores or shows a message that
+  carries a key must leave the key out.
 - Changing the generator, the way streams are chosen or the order changes the
   output of every scenario.
 
@@ -43,5 +55,7 @@ costly to change later.
   every signature generic and every test need a fake runtime.
 - **Boxed trait objects instead of an enum.** Easier to combine, but they cannot
   be restored from a snapshot without a registry of types.
+- **A counter in each observer.** Simpler nodes, but a snapshot would lose it, and
+  two observers of one run could not refer to the same event.
 - **One random generator for the run.** Less memory, but any change to one node
   changes all others.

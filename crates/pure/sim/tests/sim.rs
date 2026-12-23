@@ -3,8 +3,10 @@
 
 use std::time::Duration;
 
-use rusty_core_node::{Ctx, Input, InputId, Node, NodeId, Time, TimerId};
-use rusty_core_sim::{Delivery, DuplicateNode, Observer, Sim};
+use rusty_core_node::{
+    Ctx, EventId, EventKind, Input, Node, NodeId, Observer, RunEvent, Time, TimerId,
+};
+use rusty_core_sim::{DuplicateNode, Sim};
 use serde::{Deserialize, Serialize};
 
 const SERVER: NodeId = NodeId::new(1, 0);
@@ -120,25 +122,62 @@ impl Node for TestNode {
     }
 }
 
-/// Records everything as text or values.
+/// Where and when something happened, and why.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Origin {
+    id: EventId,
+    cause: Option<EventId>,
+    time: Time,
+    node: NodeId,
+}
+
+/// Keeps a copy of everything.
 #[derive(Clone, Debug, Default, PartialEq)]
 struct Log {
-    inputs: Vec<(Delivery, Input<Message, Timer>)>,
-    lost: Vec<Delivery>,
+    inputs: Vec<(Origin, Input<Message, Timer>)>,
+    lost: Vec<Origin>,
     events: Vec<(Time, NodeId, Event)>,
+    /// All events, as text without their content.
+    all: Vec<(Origin, String)>,
 }
 
 impl Observer<TestNode> for Log {
-    fn input(&mut self, delivery: &Delivery, input: &Input<Message, Timer>) {
-        self.inputs.push((*delivery, input.clone()));
-    }
-
-    fn undeliverable(&mut self, delivery: &Delivery, _: &Input<Message, Timer>) {
-        self.lost.push(*delivery);
-    }
-
-    fn event(&mut self, delivery: &Delivery, event: Event) {
-        self.events.push((delivery.time, delivery.node, event));
+    fn event(&mut self, event: &RunEvent<'_, Message, Timer, Event>) {
+        let &RunEvent {
+            id,
+            cause,
+            time,
+            node,
+            ref kind,
+        } = event;
+        let origin = Origin {
+            id,
+            cause,
+            time,
+            node,
+        };
+        let text = match *kind {
+            EventKind::Input(input) => {
+                self.inputs.push((origin, input.clone()));
+                match input {
+                    Input::Start => "start".into(),
+                    Input::Message { from, .. } => format!("received from {from}"),
+                    Input::Timer(_) => "timer expired".into(),
+                }
+            }
+            EventKind::Lost(_) => {
+                self.lost.push(origin);
+                "lost".into()
+            }
+            EventKind::Sent { to, .. } => format!("sent to {to}"),
+            EventKind::TimerSet { at, .. } => format!("timer set for {at}"),
+            EventKind::TimerCancelled { set } => format!("timer {} cancelled", set.as_u64()),
+            EventKind::Reported(report) => {
+                self.events.push((time, node, report.clone()));
+                format!("reported {report:?}")
+            }
+        };
+        self.all.push((origin, text));
     }
 }
 
@@ -249,7 +288,7 @@ fn a_node_cannot_cancel_the_timer_of_another() {
     assert!(
         log.inputs
             .iter()
-            .any(|(delivery, _)| delivery.id == target.input())
+            .any(|(origin, _)| origin.cause == Some(target.event()))
     );
 }
 
@@ -257,11 +296,11 @@ fn a_node_cannot_cancel_the_timer_of_another() {
 fn cancelling_a_timer_cannot_remove_a_message() {
     let meddler = NodeId::new(3, 0);
     let mut sim = Sim::new(1);
-    let target: TimerId = serde_json::from_str(r#"{"at":0,"input":1}"#).unwrap();
+    let target: TimerId = serde_json::from_str(r#"{"at":0,"event":1}"#).unwrap();
     sim.insert(meddler, TestNode::Meddler { target }, Time::ZERO)
         .unwrap();
-    let message = sim.send(SERVER, meddler, Message::Answer(0));
-    assert_eq!(message, target.input());
+    let message = sim.send(SERVER, meddler, Message::Answer(0), &mut ());
+    assert_eq!(message, target.event());
     // The start, which tries to cancel, and the message.
     assert_eq!(finish(&mut sim).inputs.len(), 2);
 }
@@ -280,17 +319,19 @@ fn inputs_at_the_same_instant_keep_the_order_of_their_requests() {
         .unwrap();
     let log = finish(&mut sim);
 
+    // A start has no cause, and its position is checked below.
     let order: Vec<_> = log
         .inputs
         .iter()
-        .map(|(delivery, _)| (delivery.time, delivery.id))
+        .filter(|(origin, _)| origin.cause.is_some())
+        .map(|(origin, _)| (origin.time, origin.cause))
         .collect();
     assert!(order.is_sorted(), "{order:?}");
     let started = log
         .inputs
         .iter()
         .filter(|(_, input)| *input == Input::Start);
-    let started: Vec<_> = started.map(|(delivery, _)| delivery.node.index()).collect();
+    let started: Vec<_> = started.map(|(origin, _)| origin.node.index()).collect();
     assert_eq!(started, [0, 0, 3, 1, 2]);
     let answered = log
         .events
@@ -301,34 +342,102 @@ fn inputs_at_the_same_instant_keep_the_order_of_their_requests() {
 }
 
 #[test]
-fn every_input_names_its_cause() {
+fn every_event_names_its_cause() {
+    let client = NodeId::new(2, 0);
+    let (nobody, outside) = (NodeId::new(9, 0), NodeId::new(9, 9));
+    let mut log = Log::default();
     let mut sim = Sim::new(1);
+    sim.insert(client, TestNode::client(), Time::ZERO).unwrap();
+    // The reply takes no time, because the only number below 1 is 0.
     sim.insert(SERVER, TestNode::Server { max_delay: 1 }, Time::ZERO)
         .unwrap();
-    sim.insert(NodeId::new(2, 0), TestNode::client(), Time::ZERO)
-        .unwrap();
-    let outside = sim.send(NodeId::new(9, 9), SERVER, Message::Answer(0));
-    let log = finish(&mut sim);
+    sim.send(outside, nobody, Message::Answer(0), &mut log);
+    while sim.step(&mut log) {}
 
-    let chain: Vec<_> = log
-        .inputs
+    let Some((_, _, Event::Sent(number))) = log.events.first() else {
+        panic!("the client sent nothing");
+    };
+    let sent = format!("reported Sent({number})");
+    let all: Vec<_> = log
+        .all
         .iter()
-        .map(|(delivery, _)| (delivery.id.as_u64(), delivery.cause.map(InputId::as_u64)))
+        .map(|(origin, text)| {
+            let cause = origin.cause.map(EventId::as_u64);
+            (origin.id.as_u64(), cause, origin.node, text.as_str())
+        })
         .collect();
-    // Two starts and the message from outside. Then the request, the server's
-    // timer and the answer. Number 4 was the timeout, which never happened.
-    assert_eq!(outside.as_u64(), 2);
+    // Numbers 0 and 1 went to the insertions, which are not events.
     assert_eq!(
-        chain,
+        all,
         [
-            (0, None),
-            (1, None),
-            (2, None),
-            (3, Some(1)),
-            (5, Some(3)),
-            (6, Some(5))
+            (2, None, outside, "sent to 9.0"),
+            (3, None, client, "start"),
+            (4, Some(3), client, "sent to 1.0"),
+            (5, Some(3), client, "timer set for 15.000000000"),
+            (6, Some(3), client, sent.as_str()),
+            (7, None, SERVER, "start"),
+            (8, Some(2), nobody, "lost"),
+            (9, Some(4), SERVER, "received from 2.0"),
+            (10, Some(9), SERVER, "timer set for 0.000000000"),
+            (11, Some(10), SERVER, "timer expired"),
+            (12, Some(11), SERVER, "sent to 2.0"),
+            (13, Some(12), client, "received from 1.0"),
+            (14, Some(13), client, "timer 5 cancelled"),
+            (15, Some(13), client, "reported Answered"),
         ]
     );
+}
+
+#[test]
+fn numbers_rise_and_causes_come_first() {
+    let log = finish(&mut busy(7, 0..50));
+    let mut seen = std::collections::BTreeSet::new();
+    for (origin, text) in &log.all {
+        assert!(seen.last() < Some(&origin.id), "{origin:?} {text}");
+        assert_eq!(origin.cause.is_none(), text == "start", "{origin:?} {text}");
+        if let Some(cause) = origin.cause {
+            assert!(seen.contains(&cause), "{origin:?} {text}");
+        }
+        seen.insert(origin.id);
+    }
+}
+
+#[test]
+fn cancelling_a_timer_that_is_gone_is_not_an_event() {
+    let target = serde_json::from_str(r#"{"at":0,"event":99}"#).unwrap();
+    let mut sim = Sim::new(1);
+    sim.insert(SERVER, TestNode::Meddler { target }, Time::ZERO)
+        .unwrap();
+    let log = finish(&mut sim);
+    assert_eq!(log.all.len(), 1, "only the start: {:?}", log.all);
+}
+
+#[test]
+fn a_late_observer_sees_the_same_events() {
+    let whole = finish(&mut busy(7, 0..50));
+    let mut sim = busy(7, 0..50);
+    sim.run_until(seconds(20), &mut ());
+    let rest = finish(&mut sim);
+
+    assert!(!rest.all.is_empty() && rest.all.len() < whole.all.len());
+    assert!(whole.all.ends_with(&rest.all));
+}
+
+#[test]
+fn an_observer_that_wants_nothing_gets_nothing() {
+    struct Asleep;
+    impl Observer<TestNode> for Asleep {
+        fn wants_events(&self) -> bool {
+            false
+        }
+
+        fn event(&mut self, event: &RunEvent<'_, Message, Timer, Event>) {
+            panic!("nobody wanted {event:?}");
+        }
+    }
+    let mut sim = busy(7, 0..3);
+    sim.send(SERVER, SERVER, Message::Answer(0), &mut Asleep);
+    while sim.step(&mut Asleep) {}
 }
 
 #[test]
