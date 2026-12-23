@@ -8,22 +8,33 @@ work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 mkdir -p "$work/crates/pure/probe/src" "$work/stubs"
 cp -R scripts Cargo.toml rust-toolchain.toml clippy.toml "$work/"
-cp crates/pure/clippy.toml "$work/crates/pure/"
+cp crates/pure/clippy.toml crates/pure/allowed-dependencies.txt "$work/crates/pure/"
 sed 's/rusty-core-types/probe/' crates/pure/types/Cargo.toml >"$work/crates/pure/probe/Cargo.toml"
 cd "$work"
 sed -i 's|^members = .*|members = ["crates/pure/*"]|' Cargo.toml
 export CARGO_TARGET_DIR=$work/target CARGO_NET_OFFLINE=true
 cp crates/pure/probe/Cargo.toml manifest
 
-for name in tokio hashbrown; do # Empty crates with the real names.
-  mkdir -p "stubs/$name/src"
-  printf '[package]\nname = "%s"\nedition = "2024"\n' "$name" >"stubs/$name/Cargo.toml"
-  printf '#![no_std]\n' >"stubs/$name/src/lib.rs"
-done
+crate() { # directory, name, extra manifest lines
+  mkdir -p "$1/src"
+  { sed "s/^name = .*/name = \"$2\"/" manifest; printf '%s\n' "${3:-}"; } >"$1/Cargo.toml"
+  printf '//! Stub.\n#![no_std]\n' >"$1/src/lib.rs"
+}
+# Empty crates, some with the names of real ones.
+crate stubs/js-sys js-sys
+crate stubs/tokio tokio
+crate stubs/serde serde $'[dependencies]\ntokio = { path = "../tokio" }'
+crate crates/common common
+crate crates/portable/helper helper
+crate crates/pure/amf rusty-core-amf
+crate crates/pure/types rusty-core-types
+mv crates/pure/amf crates/pure/types stubs/ # Members only when a probe needs them.
 
 probe() { # name, expected text in the output or "pass", code, extra manifest lines
   printf '//! Probe.\n%s\n' "$3" >crates/pure/probe/src/lib.rs
   { cat manifest; printf '%s\n' "${4:-}"; } >crates/pure/probe/Cargo.toml
+  rm -f Cargo.lock
+  cargo generate-lockfile --quiet
   local output result=pass
   output=$({ scripts/check-layers.sh . && cargo clippy --quiet --all-features -- -D warnings; } 2>&1) || result=fail
   if [[ $2 == pass && $result == pass ]] || [[ $2 != pass && $result == fail && $output == *"$2"* ]]; then
@@ -54,10 +65,21 @@ probe "an allow that undoes a rule" "incompatible with previous forbid" \
 probe "unsafe code" "declaration of an \`unsafe\` function" '#![no_std]
 /// Probe.
 pub unsafe fn probe() {}'
-probe "an async runtime" "must not depend on: tokio" "$(use_type u8)" '[dependencies]
-tokio = { path = "../../../stubs/tokio" }'
-probe "an unordered map crate" "must not depend on: hashbrown" "$(use_type u8)" '[dependencies]
-hashbrown = { path = "../../../stubs/hashbrown" }'
+probe "an async function" "must not use async" '#![no_std]
+/// Probe.
+pub async fn probe() -> u8 { core::future::ready(1).await }'
+probe "the word async in a comment" pass "$(use_type u8 '// An async fn { } is .await-ed elsewhere.')"
+
+needs() { printf '[dependencies]\n%s = { path = "%s" }' "$1" "$2"; }
+mv stubs/amf stubs/types crates/pure/
+probe "a shared crate" pass "$(use_type u8)" "$(needs rusty-core-types ../types)"
+probe "another function" "must not depend on rusty-core-amf" "$(use_type u8)" "$(needs rusty-core-amf ../amf)"
+probe "a crate of a looser layer" "must not depend on helper" "$(use_type u8)" "$(needs helper ../../portable/helper)"
+probe "a crate outside the layers" "not a known layer" "$(use_type u8)" "$(needs common ../../common)"
+probe "an async runtime behind another crate" "through its dependencies: tokio" \
+  "$(use_type u8)" "$(needs serde ../../../stubs/serde)"
+probe "the clock of JavaScript" "through its dependencies: js_sys" \
+  "$(use_type u8)" "$(needs js-sys ../../../stubs/js-sys)"
 
 sed -i '/^\[lints\]/,$d' manifest
 probe "a crate without the workspace lints" "must inherit the workspace lints" "$(use_type u8)"

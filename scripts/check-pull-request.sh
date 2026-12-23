@@ -15,8 +15,8 @@ if [[ $PR_AUTHOR != 'dependabot[bot]' && -z $("$(dirname "$0")/linked-issues.sh"
   fail "Link the issue this closes in the description, for example 'Closes #12'."
 fi
 
-# Contributors certify the DCO on every commit. Branches in this repository are
-# certified by the maintainer who merges them.
+# Contributors certify the DCO on every commit. The maintainer answers for
+# branches in this repository.
 if [[ $PR_IS_FORK == true ]]; then
   while IFS= read -r sha; do
     [[ -z $sha ]] && continue
