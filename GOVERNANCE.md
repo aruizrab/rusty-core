@@ -2,6 +2,7 @@
 
 Rusty Core has one maintainer, who has the final say on everything and has
 delegated routine merges to AI agents.
+
 Decisions that are costly to reverse are discussed in an issue and recorded in
 [`docs/adr`](docs/adr).
 
@@ -23,7 +24,8 @@ An agent may merge a pull request, its own included, when all of this is true:
 - the `ci` and `pr-policy` checks passed on its latest commit, and the branch is
   up to date with `main`;
 - the latest [independent review](docs/review.md) is a `PASS` that covers that
-  commit;
+  commit and was posted by the maintainer's account, which agents use. Anyone can
+  post a review on a public repository, so one from another account never counts;
 - every review comment is resolved.
 
 The agent that merges checks each point on GitHub first and squash-merges with
@@ -37,8 +39,14 @@ These wait for the maintainer, who decides on the issue or pull request:
 - promises made in the maintainer's name, such as response times and support
   periods.
 
+Two more follow from delegating at all. Agents cannot extend their own
+authority, so a change that removes or weakens this section, the review rules or
+a required check waits for the maintainer; one that tightens them does not. And
+a pull request from a fork waits too, because its checks run the workflow files
+it brings with it.
+
 If it is unclear whether a change is one of these, treat it as one. The
-maintainer set these limits on 2026-12-23, and only the maintainer changes them.
+maintainer delegated merging on 2026-12-23.
 
 ## What a single maintainer means
 

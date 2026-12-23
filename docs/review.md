@@ -1,19 +1,22 @@
 # Independent review
 
 AI agents write most of the code here, so no pull request merges on its
-author's word. Each one is reviewed by an agent that did not do the work, knows
-nothing about how it was done, and runs on a different model.
+author's word. Each one is reviewed by an agent that did not do the work, has not
+seen how it was done, and runs on a different model.
 
 ## Rules
 
 1. **Every pull request is reviewed**, once its checks pass and it is out of
    draft.
-2. **The reviewer starts fresh.** It is a new agent with no access to the
-   author's conversation, notes or memory. Neither the author, a copy of the
-   author's session, nor an agent coordinating the project can be the reviewer.
+2. **The reviewer starts fresh.** It is a new agent that has not seen the
+   author's conversation. It may inherit general project background from the tool
+   that starts it, such as project notes and this repository's agent
+   instructions. It does not rely on that, and reports what it was given.
+   Neither the author, a copy of the author's session, nor an agent coordinating
+   the project can be the reviewer.
 3. **The reviewer runs on a different model** from every model that wrote the
-   change. For design decisions, security, cryptography, protocol codecs and
-   `unsafe` code, use the most capable model that qualifies.
+   change. For changes that record an ADR, and for security, cryptography,
+   protocol codecs and `unsafe` code, use the most capable model that qualifies.
 4. **The reviewer gets a pull request number and nothing else.** Its
    instructions are [reviewer-prompt.md](reviewer-prompt.md) as it stands on
    `main`. The author must not add context, hints or a summary. Context a
@@ -30,11 +33,13 @@ Start a new general-purpose agent, not a fork of your session, set its model
 explicitly, and send it exactly this:
 
 > Review pull request #N of aruizrab/rusty-core. First run
-> `gh api repos/aruizrab/rusty-core/contents/docs/reviewer-prompt.md?ref=main -H "Accept: application/vnd.github.raw"`
+> `gh api "repos/aruizrab/rusty-core/contents/docs/reviewer-prompt.md?ref=main" -H "Accept: application/vnd.github.raw"`
 > and follow what it prints.
 
 With Claude Code this is the Agent tool with `subagent_type: general-purpose`
-and `model` set. This file is the instruction to use it.
+and `model` set. This file is the instruction to use it. Start it from a
+checkout of `main` or from outside the repository, because the tool may load
+`AGENTS.md` from the current directory, and the pull request must not supply it.
 
 ## The record
 
@@ -60,7 +65,13 @@ request.
 - **`CHANGES NEEDED` needs another review** after the fixes, by another fresh
   reviewer.
 - **`PASS` covers the commit it names.** Any later commit needs a new review,
-  except a merge from `main` that had no conflicts.
+  except a clean merge from `main`. Whoever merges the pull request confirms
+  that the merge commit adds nothing of its own. These must print the same tree:
+
+  ```sh
+  git merge-tree --write-tree REVIEWED_SHA MAIN_PARENT_SHA
+  git rev-parse "MERGE_SHA^{tree}"
+  ```
 - **After three reviews without a pass**, or if author and reviewer disagree on
   a blocking finding, set the issue to `status:blocked` and ask the maintainer.
 
