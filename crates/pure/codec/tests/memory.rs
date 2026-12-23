@@ -50,6 +50,11 @@ fn memory_is_bounded() {
         assert!(peak(&octets) < 1024, "{claim}: {}", peak(&octets));
     }
 
+    // The exception: 255 applications in an operator-defined access category (TS
+    // 24.501 §9.11.3.38). `oxirush-nas` makes room for them before it reads them.
+    let list = octets("7E00420101 76 0006 05 00 00 02 01 FF");
+    assert!(peak(&list) < 16 * 1024, "{}", peak(&list));
+
     // Messages full of the smallest things that take the most memory.
     let elements = {
         let mut body = vec![0, 0x0F, 0xFF];
