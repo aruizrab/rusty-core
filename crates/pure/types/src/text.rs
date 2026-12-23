@@ -18,7 +18,8 @@ pub(crate) fn byte(text: &str) -> Option<u8> {
 ///
 /// Formats quote input of the wrong type, such as a number, in their errors. For a
 /// secret type, every error that is not from our own parser is therefore replaced.
-/// That also hides the cause of a failed read, but no format can leak an identity.
+/// That also hides the cause of a failed read. What a format or a containing type
+/// adds outside this function, such as an excerpt of a file, is beyond our control.
 macro_rules! serde_as_text {
     (secret: $($type:ty),+) => { $crate::text::serde_as_text!(@ true, $($type),+); };
     ($($type:ty),+) => { $crate::text::serde_as_text!(@ false, $($type),+); };
