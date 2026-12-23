@@ -9,7 +9,9 @@ trap 'rm -rf "$work"' EXIT
 mkdir -p "$work/crates/pure/probe/src" "$work/stubs"
 cp -R scripts Cargo.toml rust-toolchain.toml clippy.toml "$work/"
 cp crates/pure/clippy.toml crates/pure/allowed-dependencies.txt "$work/crates/pure/"
-sed 's/rusty-core-types/probe/' crates/pure/types/Cargo.toml >"$work/crates/pure/probe/Cargo.toml"
+# Without its dependencies: some probes add their own table of that name.
+awk '/^\[/ { skip = /dependencies/ } !skip' crates/pure/types/Cargo.toml |
+  sed 's/rusty-core-types/probe/' >"$work/crates/pure/probe/Cargo.toml"
 cd "$work"
 sed -i 's|^members = .*|members = ["crates/pure/*"]|' Cargo.toml
 export CARGO_TARGET_DIR=$work/target CARGO_NET_OFFLINE=true
