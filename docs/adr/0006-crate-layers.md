@@ -27,14 +27,15 @@ Smaller checks cover what a `no_std` build lets through:
   crates may use directly. A crate can offer I/O or global state without the
   standard library, as `smoltcp` and `portable-atomic` do, so a person or agent
   has to look at each one.
-- `scripts/check-layers.sh` rejects `async` in the source, async runtimes and
-  the JavaScript bridge anywhere below a pure crate, and local crates outside
-  the layers.
-- `crates/pure/clippy.toml` forbids atomics, types needed to poll a future, and
-  standard library types hidden from the wasm build by `cfg`.
+- `scripts/check-layers.sh` requires an unconditional `no_std`, allows `std` only
+  in tests, and rejects code or dependencies that vary by platform or build
+  type. Without this, a native build could do what the wasm build cannot see.
+- It also rejects `async`, async runtimes and the JavaScript bridge anywhere
+  below a pure crate, build scripts, and local crates outside the layers.
+- `crates/pure/clippy.toml` forbids atomics and the types needed to poll a future.
 
-`unsafe_code` and both Clippy lints are set to `forbid`, which an `allow` in the
-code cannot undo. `scripts/check-layers-tests.sh` breaks each rule on purpose
+`unsafe_code` is set to `forbid`, and so is the Clippy lint in pure crates. An
+`allow` in the code cannot undo that. `scripts/check-layers-tests.sh` breaks each rule on purpose
 and expects a failure.
 
 Each function is its own crate, so that dependencies between functions are
@@ -49,10 +50,13 @@ visible in the manifests. Pure crates may depend only on `types`, `codec`,
 - Dependencies of pure crates must support `no_std`. Good candidates sometimes
   will not. That code goes in `crates/portable`, or we choose another crate.
 - Adding a dependency to a pure crate means editing a shared list.
-- Two gaps remain for review. An allowed crate can start to do something
-  forbidden in a later version. And Clippy sees only the configuration it runs
-  in, so code behind `cfg` for release builds or another system is not checked.
-  The comparison of checksums between runs is the last line of defense.
+- The source checks read lines, not syntax. They catch honest mistakes, not
+  someone who sets out to defeat them, for example with a macro.
+- Memory addresses differ between runs, and nothing stops a pure crate from
+  reading one. State machines must not use them, for example as an identifier.
+- An allowed crate can start to do something forbidden in a later version. Review
+  has to catch that, and the comparison of checksums between runs is the last
+  line of defense.
 
 ## Alternatives
 
