@@ -1,0 +1,334 @@
+{
+  "$defs": {
+    "Action": {
+      "description": "Something that happens to a phone.",
+      "oneOf": [
+        {
+          "const": "register",
+          "description": "The phone starts an initial registration (TS 23.502 §4.2.2.2).",
+          "type": "string"
+        },
+        {
+          "const": "deregister",
+          "description": "The phone deregisters and stays on (TS 24.501 §5.5.2.2).",
+          "type": "string"
+        },
+        {
+          "const": "switch_off",
+          "description": "The phone deregisters because it is being switched off, so it does not\nwait for an answer (TS 24.501 §5.5.2.2).",
+          "type": "string"
+        },
+        {
+          "const": "network_deregister",
+          "description": "The network deregisters the phone (TS 24.501 §5.5.2.3).",
+          "type": "string"
+        }
+      ]
+    },
+    "CaptureFile": {
+      "additionalProperties": false,
+      "properties": {
+        "export_keys": {
+          "default": false,
+          "description": "Write the generated test keys to the dataset, so that encrypted\nsignaling can be read.",
+          "type": "boolean"
+        },
+        "interfaces": {
+          "description": "Interfaces to capture. Each gets its own pcapng file.",
+          "items": {
+            "$ref": "#/$defs/Interface"
+          },
+          "type": "array",
+          "uniqueItems": true
+        }
+      },
+      "required": [
+        "interfaces"
+      ],
+      "type": "object"
+    },
+    "Ciphering": {
+      "description": "Encryption of NAS signaling (TS 33.501 §5.5).",
+      "oneOf": [
+        {
+          "const": "nea2",
+          "description": "128-NEA2, which is AES in counter mode.",
+          "type": "string"
+        },
+        {
+          "const": "nea0",
+          "description": "No encryption, so that captures are readable without keys.",
+          "type": "string"
+        }
+      ]
+    },
+    "Concealment": {
+      "description": "Protection scheme for the permanent identity (TS 33.501 Annex C).",
+      "oneOf": [
+        {
+          "const": "profile_a",
+          "description": "ECIES profile A.",
+          "type": "string"
+        },
+        {
+          "const": "profile_b",
+          "description": "ECIES profile B.",
+          "type": "string"
+        },
+        {
+          "const": "none",
+          "description": "The null scheme: the identity is sent in the clear.",
+          "type": "string"
+        }
+      ]
+    },
+    "GnbFile": {
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "description": "gNB ID, unique in the network: hexadecimal digits, a slash and its size\nfrom 22 to 32 bits, such as \"000001/24\".",
+          "pattern": "^[0-9A-Fa-f]{6,8}/(2[2-9]|3[0-2])$",
+          "type": "string"
+        },
+        "tracking_area": {
+          "description": "Tracking area code of its cell: six hexadecimal digits.",
+          "pattern": "^[0-9A-Fa-f]{6}$",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "tracking_area"
+      ],
+      "type": "object"
+    },
+    "Interface": {
+      "description": "An interface whose messages can be captured.",
+      "oneOf": [
+        {
+          "const": "n1",
+          "description": "Between phone and AMF.",
+          "type": "string"
+        },
+        {
+          "const": "n2",
+          "description": "Between gNB and AMF.",
+          "type": "string"
+        }
+      ]
+    },
+    "Name": {
+      "description": "Name of a gNB or phone: 1 to 63 lowercase letters, digits and hyphens.",
+      "pattern": "^[a-z0-9-]{1,63}$",
+      "type": "string"
+    },
+    "NetworkFile": {
+      "additionalProperties": false,
+      "properties": {
+        "plmn": {
+          "description": "Mobile country code and network code, such as \"999-70\".",
+          "pattern": "^[0-9]{3}-[0-9]{2,3}$",
+          "type": "string"
+        },
+        "security": {
+          "$ref": "#/$defs/Security",
+          "default": {
+            "ciphering": "nea2",
+            "concealment": "profile_a"
+          },
+          "description": "How signaling is protected."
+        },
+        "slices": {
+          "description": "Slices that every gNB supports and every phone may use.",
+          "items": {
+            "$ref": "#/$defs/SliceText"
+          },
+          "minItems": 1,
+          "type": "array",
+          "uniqueItems": true
+        }
+      },
+      "required": [
+        "plmn",
+        "slices"
+      ],
+      "type": "object"
+    },
+    "PhoneFile": {
+      "additionalProperties": false,
+      "properties": {
+        "gnb": {
+          "$ref": "#/$defs/Name",
+          "description": "Name of the gNB it connects to."
+        },
+        "subscription": {
+          "$ref": "#/$defs/Subscription",
+          "default": "valid",
+          "description": "What the core knows about this phone."
+        },
+        "supi": {
+          "description": "Permanent identity: \"imsi-\" and up to 15 digits that start with the\nPLMN of the network.",
+          "pattern": "^imsi-[0-9]{5,15}$",
+          "type": "string"
+        }
+      },
+      "required": [
+        "supi",
+        "gnb"
+      ],
+      "type": "object"
+    },
+    "Security": {
+      "additionalProperties": false,
+      "description": "How signaling is protected. Integrity protection is always 128-NIA2.",
+      "properties": {
+        "ciphering": {
+          "$ref": "#/$defs/Ciphering",
+          "default": "nea2",
+          "description": "Encryption of NAS signaling."
+        },
+        "concealment": {
+          "$ref": "#/$defs/Concealment",
+          "default": "profile_a",
+          "description": "Concealment of the permanent identity when a phone sends it."
+        }
+      },
+      "type": "object"
+    },
+    "SliceText": {
+      "description": "A slice: its type (SST) in decimal, optionally followed by a hyphen and a\ndifferentiator (SD) of six hexadecimal digits. Examples: \"1\", \"1-0000FF\".",
+      "pattern": "^[0-9]{1,3}(-[0-9A-Fa-f]{6})?$",
+      "type": "string"
+    },
+    "StepFile": {
+      "additionalProperties": false,
+      "properties": {
+        "at": {
+          "$ref": "#/$defs/Time",
+          "description": "Virtual time since the start of the run, such as \"250ms\"."
+        },
+        "do": {
+          "$ref": "#/$defs/Action",
+          "description": "What happens."
+        },
+        "phone": {
+          "$ref": "#/$defs/Name",
+          "description": "Name of the phone it concerns."
+        }
+      },
+      "required": [
+        "at",
+        "phone",
+        "do"
+      ],
+      "type": "object"
+    },
+    "StopFile": {
+      "additionalProperties": false,
+      "properties": {
+        "at": {
+          "$ref": "#/$defs/Time",
+          "description": "Virtual time at which the run ends. Every step happens before it."
+        }
+      },
+      "required": [
+        "at"
+      ],
+      "type": "object"
+    },
+    "Subscription": {
+      "description": "What the core knows about a phone.",
+      "oneOf": [
+        {
+          "const": "valid",
+          "description": "Phone and core share the same key, derived from the seed.",
+          "type": "string"
+        },
+        {
+          "const": "wrong_key",
+          "description": "The core has a different key for this phone.",
+          "type": "string"
+        },
+        {
+          "const": "unknown",
+          "description": "The core does not know this phone.",
+          "type": "string"
+        }
+      ]
+    },
+    "Time": {
+      "description": "Virtual time: a whole number and one of the units ns, us, ms, s, min and h.",
+      "pattern": "^[0-9]+(ns|us|ms|s|min|h)$",
+      "type": "string"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "A Rusty Core scenario: one complete experiment.",
+  "properties": {
+    "capture": {
+      "$ref": "#/$defs/CaptureFile",
+      "description": "What to record."
+    },
+    "format": {
+      "const": 1,
+      "description": "Version of this file format. Always 1 for now.",
+      "format": "uint32",
+      "minimum": 0,
+      "type": "integer"
+    },
+    "gnbs": {
+      "additionalProperties": false,
+      "description": "Simulated base stations by name.",
+      "patternProperties": {
+        "^[a-z0-9-]{1,63}$": {
+          "$ref": "#/$defs/GnbFile"
+        }
+      },
+      "type": "object"
+    },
+    "network": {
+      "$ref": "#/$defs/NetworkFile",
+      "description": "The core network."
+    },
+    "phones": {
+      "additionalProperties": false,
+      "description": "Simulated phones by name.",
+      "patternProperties": {
+        "^[a-z0-9-]{1,63}$": {
+          "$ref": "#/$defs/PhoneFile"
+        }
+      },
+      "type": "object"
+    },
+    "seed": {
+      "description": "Start of every random stream. The same scenario, seed and version give\nthe same bytes.",
+      "format": "uint64",
+      "minimum": 0,
+      "type": "integer"
+    },
+    "stop": {
+      "$ref": "#/$defs/StopFile",
+      "description": "When the run ends."
+    },
+    "timeline": {
+      "description": "What happens, in order of time. Steps at the same time happen in the\norder written.",
+      "items": {
+        "$ref": "#/$defs/StepFile"
+      },
+      "type": "array"
+    }
+  },
+  "required": [
+    "format",
+    "seed",
+    "network",
+    "gnbs",
+    "phones",
+    "timeline",
+    "capture",
+    "stop"
+  ],
+  "title": "Rusty Core scenario",
+  "type": "object"
+}
