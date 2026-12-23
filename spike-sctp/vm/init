@@ -1,0 +1,7 @@
+#!/bin/busybox sh
+/bin/busybox --install -s /bin
+mount -t proc p /proc; mount -t sysfs s /sys; mount -t devtmpfs d /dev
+ip link set lo up
+for w in $(cat /proc/cmdline); do case $w in a0=*) ip addr add ${w#a0=}/24 dev eth0; ip link set eth0 up;; a1=*) ip addr add ${w#a1=}/24 dev eth1; ip link set eth1 up;; mod=1) for m in libcrc32c udp_tunnel ip6_udp_tunnel sctp; do insmod /m/$m.ko; done;; esac; done
+echo VM-READY
+while :; do nc -l -p 99 -e sh; done
