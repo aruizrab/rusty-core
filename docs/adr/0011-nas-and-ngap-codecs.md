@@ -1,4 +1,4 @@
-# 6. Use the oxirush crates for NAS and NGAP, behind our own types
+# 11. Use the oxirush crates for NAS and NGAP, behind our own types
 
 Date: 2026-12-23. Status: accepted.
 
