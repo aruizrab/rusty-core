@@ -3,78 +3,119 @@
 This is the intended design. Nothing here is implemented yet. The reasons behind the main choices are in
 the [decision records](adr/).
 
-## Baseline
+## Overview
 
-- 5G standalone only, on Linux.
-- Specification text: 3GPP Release 19, the latest frozen release. Implemented behavior: the basic
-  procedures that have existed since Release 15. Later features are added one at a time, by issue.
+```mermaid
+flowchart TB
+  Scenario[Scenario: one YAML file and a seed] --> Runtime
+  Clients[Console, agents, scripts] --> API[Control API]
+  API -- "recorded actions" --> Runtime
+  subgraph Runtime [Runtime: scheduler and Ctx]
+    RAN[Simulated gNBs and phones]
+    NF[Core functions]
+    RAN <-- "N1, N2, N3" --> NF
+  end
+  Runtime -- "every event" --> Bus[Event bus and hooks]
+  Bus --> Data[Dataset: pcapng, JSONL, Parquet, KPIs, labels, manifest]
+  Bus -- "filtered stream" --> API
+```
+
+Every core function, gNB and phone is a state machine with one entry point,
+`handle(input, &mut Ctx)`. Time, timers, randomness, outgoing messages and events all go through `Ctx`.
+Nothing else reaches the outside world.
+
+## Modes
+
+| | `sim` | `run` | `distributed` |
+|---|---|---|---|
+| Clock | Virtual | Wall clock | Wall clock |
+| Processes | One | One | One per function |
+| Outside peers | None | Radio and phone simulators over N2 and N3 | The same |
+| Between functions | Direct calls | Direct calls | HTTP/2, PFCP |
+| Same bytes every time | Yes | No | No |
+| Pause, step, snapshot, fork | Yes | No | No |
+| In a browser | Yes | No, browsers have no raw sockets | No |
+
+Snapshots stop at `sim` because a peer outside the process keeps its own state and timers, which we
+cannot save or rewind.
 
 ## Functions
 
-| Function | Role in Rusty Core | From |
-|---|---|---|
-| AMF | Terminates signaling from radios (N2) and phones (N1); registration, mobility | v0.1.0 |
-| AUSF, UDM, UDR | Authentication and subscriber data, stored in an embedded database | v0.1.0 |
-| SMF | Data sessions, IP addresses, control of the UPF | v0.2.0 |
-| UPF | Forwards user traffic between the radio (N3) and the data network (N6) | v0.2.0 |
-| NRF | Discovery and access tokens, needed only when functions run separately | v0.4.0 |
-| PCF | Dynamic policy; until it exists the SMF applies local policy, which [TS 23.502 clause 4.3.2](https://itecspec.com/spec/3gpp-23-502-4-3-2-pdu-session-establishment) allows | v0.5.0 or later |
+| Function | From |
+|---|---|
+| AMF, AUSF, UDM/UDR, simulated gNB and phone | v0.1.0 |
+| SMF, UPF | v0.2.0 |
+| PCF, NSSF | v0.6.0; until then policy and slice selection come from the scenario |
+| NRF | v0.7.0, when functions first need to find each other |
+| NWDAF subset | After 1.0 |
 
-## Shape
-
-```mermaid
-flowchart LR
-  UE[Phone] -. N1 .-> gNB
-  gNB -- "N2: NGAP / SCTP" --> AMF
-  gNB -- "N3: GTP-U / UDP" --> DP
-  subgraph control [rusty-core, control plane process]
-    AMF <--> AUSF
-    AMF <--> SMF
-    AUSF <--> UDM
-    AMF <--> UDM
-    SMF <--> UDM
-    UDM <--> UDR[(UDR: SQLite)]
-  end
-  subgraph user [rusty-core-upf, user plane process]
-    PFCP[PFCP agent] --> DP[Datapath]
-  end
-  SMF -- "N4: PFCP / UDP" --> PFCP
-  DP -- N6 --> DN[Data network]
-```
-
-There are two processes. The control plane needs no special privileges. The user plane needs network
-administration rights, so it is isolated and speaks standard PFCP from the start.
+[TS 23.502 clause 4.3.2](https://itecspec.com/spec/3gpp-23-502-4-3-2-pdu-session-establishment) lets the
+SMF apply local policy when there is no dynamic policy.
 
 ## Rules
 
-1. **Protocol logic does no I/O.** Each function is a state machine that takes an event (a message, or a
-   timer that fired) and returns effects (send this, start that timer). Sockets, clocks, randomness and
-   storage are supplied from outside, so any call flow can be replayed in a fast, repeatable unit test.
-2. **Functions talk through service traits.** The traits follow the operations of the 3GPP service
-   specifications (TS 29.5xx). The first implementation is a direct call in the same process. The HTTP/2
-   implementation comes in v0.4.0 without changes to the logic.
-3. **Codecs stay behind our own boundary.** Types from third-party codec crates do not leak into the
-   functions, so a codec can be replaced.
-4. **All network input is hostile.** Decoders never panic and never allocate from an unchecked length.
-   Every decoder has a fuzz target before it is used. `unsafe` is denied except in the crates that
-   talk to the kernel.
-5. **Secrets are typed.** Long-term keys, session keys and permanent subscriber identities cannot be
-   logged by accident, and long-term keys are encrypted at rest.
-6. **Every procedure names its clause.** Code and tests cite the specification number and clause that
-   they implement, and the pinned specification version is recorded in the repository.
+1. **Pure function crates.** No I/O, async runtime, wall clock, global state or unordered map iteration
+   inside a function or simulated node. CI enforces it.
+2. **Reproducible arithmetic.** Rust documents the precision of functions such as `ln` and `powf` as
+   [varying by platform](https://doc.rust-lang.org/nightly/std/primitive.f64.html). State machines use
+   integers. The radio model uses one bundled math library on every platform.
+3. **Real bytes.** N1, N2, N3 and N4 messages are always encoded and decoded, never passed as structures.
+   Calls between functions are passed directly and rendered as HTTP/2 when captured. A test keeps that
+   rendering equal to what `distributed` mode sends.
+4. **State can be saved.** All state serializes, including random generators and pending timers.
+5. **No required kernel features.** See
+   [ADR 4](adr/0004-no-kernel-dependencies.md). Optional accelerators may exist, but every feature works
+   without them.
+6. **All input is hostile.** Decoders return errors, never panic, and never allocate from an unchecked
+   length. Each has a fuzz target. `unsafe` is denied outside a few named crates that wrap the system.
+7. **Secrets stay out of the data.** Keys are redacted from logs, events and API responses. Captures of
+   encrypted signaling need keys to be readable, so a scenario can explicitly export its keys, which are
+   always generated test keys.
+8. **Procedures cite their clause**, and the specification versions are pinned in the repository.
+
+## Datasets
+
+A run directory holds one pcapng file per interface, event tables in JSONL and Parquet, KPIs named after
+TS 28.552, ground-truth labels, and `manifest.json` with the scenario hash, seed, version, per-node 3GPP
+release and checksums.
+
+- Every event has an identifier, a virtual time and the identifier of the event that caused it.
+- Hooks may observe, change, delay or drop a message. Whatever a hook does is itself an event, and is
+  where the labels come from.
+- The manifest checksum covers the content. Wall-clock times and host details stay outside it.
+- Parquet files are only identical with the same writer version, so that version is pinned and recorded.
+
+## Control API
+
+- One protobuf definition is the source for gRPC, REST and MCP. The browser build exposes the same calls
+  over messages to a Web Worker.
+- Only unary and server-streaming calls, because browsers cannot do bidirectional gRPC.
+- A first call returns the mode, role and capabilities, so clients hide what a core cannot do.
+- Streams are filtered on the server, resume from a cursor and report what they dropped.
+- Permissions separate reading, operator actions and scenario actions. Every action is written to a
+  hash-chained audit log.
+- In `sim`, each action is recorded with its virtual time. Replaying the log reproduces the session.
+
+## 3GPP releases
+
+Release 17 is the baseline. Release 18 and 19 are profiles set per node. Codecs may understand newer
+information elements than a profile allows, so a check after encoding rejects anything the profile does
+not permit.
 
 ## Testing
 
-| Level | What | When |
-|---|---|---|
-| Unit | State machines, published cryptographic test vectors | Every pull request |
-| Fuzzing | Every decoder that reads from the network | Short run on every pull request, long run on a schedule |
-| End to end | [UERANSIM](https://github.com/aligungr/UERANSIM), then [PacketRusher](https://github.com/HewlettPackard/PacketRusher), run as separate unmodified programs | Every pull request, if CI runners allow it |
-| Real stack | [OCUDU](https://docs.ocudu.org/pdf/ocudu-tutorials.pdf) gNB, first without radio hardware, then with a phone | From v0.3.0 |
+| Level | What |
+|---|---|
+| Unit | State machines with controlled time, published cryptographic test vectors |
+| Reproducibility | Each reference scenario twice natively and once as wasm, comparing checksums |
+| Independent decoding | `tshark` reports no malformed packets; decode and re-encode gives equal bytes |
+| Fuzzing | Every decoder, briefly on each pull request and longer on a schedule |
+| Interoperability | [UERANSIM](https://github.com/aligungr/UERANSIM), [PacketRusher](https://github.com/HewlettPackard/PacketRusher) and [OCUDU](https://docs.ocudu.org/pdf/ocudu-tutorials.pdf), the successor of srsRAN, as separate unmodified programs |
+| Performance | A fixed scenario tracked over time |
 
 ## Open questions
 
-- Do CI runners allow kernel SCTP? End-to-end tests depend on it.
-- Adopt existing Rust codecs for NAS and NGAP, or generate our own?
-- May 3GPP's ASN.1 and OpenAPI files be redistributed here? Until that is confirmed, none of them are
-  committed.
+- Adopt existing Rust codecs for NAS, NGAP and PFCP, or write our own?
+- Can an existing Rust SCTP library built for WebRTC serve N2, or do we need our own?
+- May 3GPP's ASN.1 and OpenAPI files be redistributed here? Until confirmed, none are committed.
+- How many messages does one phone really need, and what does capture cost?

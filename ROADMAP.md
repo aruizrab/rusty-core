@@ -4,34 +4,23 @@ This file explains where Rusty Core is going and why. It does not track progress
 [milestones](https://github.com/aruizrab/rusty-core/milestones) and
 [issues](https://github.com/aruizrab/rusty-core/issues) do, and they win if they disagree with this file.
 
-## Who it is for
+## What it is
 
-> **Assumption, open to correction.** The first users are people running a small private 5G network:
-> first in a lab with simulators, then at one site with real radios and phones.
+Rusty Core is a 5G core you can experiment on. It runs the core network functions together with a
+simulated radio network, and every run is a dataset: the same scenario, seed and version give the same
+bytes. You can pause it, step it, copy it, break it on purpose, and let a program or an LLM agent
+operate it.
 
-Version 1.0 means that one person can install Rusty Core on one Linux server, connect a standard 5G
-radio (gNB), add SIM cards, and give phones a working and reasonably secure IP connection.
+It is for:
 
-It does not mean a telecom operator can run it. Operators need redundancy, roaming, charging, lawful
-interception and formal security assurance, and none of those are planned.
+- **telecom R&D**, to exercise procedures, mobility and faults on a core that can be stopped and inspected;
+- **machine learning and data work**, for labelled, reproducible traces and KPI time series;
+- **LLM agents**, as an environment with tools, observations and ground truth;
+- **interoperability testing**, against other people's radio and phone simulators.
 
-## Why build another core
-
-Mature open source cores exist, and today they are the better choice for almost everyone:
-
-| Project | Language | License | Notes |
-|---|---|---|---|
-| [Open5GS](https://github.com/open5gs/open5gs) | C | AGPL-3.0 | 4G and 5G |
-| [free5GC](https://github.com/free5gc/free5gc) | Go | Apache-2.0 | 5G, one process per function |
-| [Ella Core](https://github.com/ellanetworks/core) | Go | BUSL-1.1 | 4G and 5G in one binary; production use needs a license |
-| [NextGCore](https://github.com/NextgCoreLab/nextgcore) | Rust | AGPL-3.0 | 4G and 5G; tested with its own simulator |
-
-Rusty Core aims for a combination none of these four offers: permissively licensed, memory safe
-without a garbage collector, and simple to run as one binary. Being written in Rust is not enough by
-itself. Researchers keep finding crashes that an attacker can trigger
-[before authentication](https://arxiv.org/html/2608.30112v1) in established cores. Safe Rust prevents
-memory corruption, but it does not prevent panics, unbounded allocation or logic errors, so robustness
-against hostile input is a requirement from the first parser.
+It is not a production core. Running a real network needs hardening, redundancy and operations work
+that would compete with everything above. If you need one, use
+[Open5GS](https://github.com/open5gs/open5gs) or [free5GC](https://github.com/free5gc/free5gc).
 
 ## Milestones
 
@@ -40,36 +29,48 @@ track record yet to base them on.
 
 | Milestone | Done when |
 |---|---|
-| **v0.1.0: A simulated phone registers** | An unmodified third-party simulator completes registration with 5G-AKA and encrypted signaling, in CI |
-| **v0.2.0: A simulated phone gets data** | The same simulator opens an IPv4 session and passes traffic to an external network, in CI |
-| **v0.3.0: A real phone stays connected** | A commercial phone on a real gNB browses, goes idle, is paged, and moves between two cells |
-| **v0.4.0: Standard interfaces between functions** | Functions can run as separate processes over the 3GPP HTTP/2 interfaces with mutual TLS, and one is exchanged with another project's |
-| **v0.5.0: A fast user plane with QoS** | Packets are forwarded in the kernel with eBPF, rate limits are enforced, and results are published with the method to reproduce them |
-| **v1.0.0: Ready for a small private network** | Upgrade, backup, a long soak test, security test cases and operator documentation are all in place |
+| **v0.1.0: One phone registers, reproducibly** | A YAML scenario registers a simulated phone; Wireshark decodes the capture, and running it again, natively or as wasm, gives the same bytes |
+| **v0.2.0: Sessions, faults and datasets** | A population of phones opens data sessions while faults are injected, and the run produces events, KPIs, ground-truth labels and a manifest |
+| **v0.3.0: External simulators attach** | UERANSIM and PacketRusher register and pass traffic against an unprivileged container that needs no kernel module |
+| **v0.4.0: A live core in the browser** | The landing page runs a real scenario in the visitor's browser, which can be paused, stepped and forked from the web console |
+| **v0.5.0: Agents operate the core** | An LLM agent diagnoses and repairs an injected fault through MCP, and every action it took is in the audit log |
+| **v0.6.0: Mobility, radio and 3GPP releases** | Phones move between cells under a radio model, slices and policy are dynamic, and one scenario mixes releases |
+| **v0.7.0: Distributed on Kubernetes** | One container per function, using the standard HTTP/2 interfaces, passes the same scenarios |
+| **v1.0.0: Measured scale and stable formats** | Scale results are published, and the scenario, dataset and API formats have compatibility guarantees |
 
-Only the next two milestones are split into detailed issues. Each later one has a single tracking
-issue that is broken down when its turn comes, because a detailed plan made now would be a guess.
+Only v0.1.0 and v0.2.0 are split into detailed issues. Each later milestone has a tracking issue that is
+broken down when its turn comes, because a detailed plan made now would be a guess.
 
-## Not planned before 1.0
+**Why outside simulators come before the browser.** Our phones, radios and core share one codebase, so
+they can all misread the specification in the same way and still agree with each other. Wireshark checks
+that messages are well formed, not that the behavior is right. Datasets from a core that has never
+talked to anyone else would be hard to trust.
 
-4G and interworking with it, roaming, voice (IMS), SMS, non-3GPP access such as Wi-Fi, charging, lawful
-interception, network analytics, high availability across servers, and any 6G work.
+**Later than 1.0:** the NWDAF subset, a Kubernetes operator, 4G, roaming, voice and real radio hardware.
 
 ## What is hard
 
-- **Breadth.** The specifications are huge and even a minimal core touches about a dozen of them. Scope
-  discipline matters more than speed.
-- **Real phones.** Simulators are forgiving and phones are not. v0.3.0 also needs things software cannot
-  provide: a software-defined radio, programmable test SIMs, a 5G standalone phone, and either
-  shielding or the legal right to transmit.
-- **Full algorithm compliance costs money.** The AMF
-  [must support](https://itecspec.com/spec/3gpp-33-501-5-security-requirements-and-features) 128-NEA1 and
-  128-NIA1, which are built on SNOW 3G. The GSMA asks implementers of the underlying algorithms to
-  [sign an undertaking, with a EUR 4,000 fee for non-members](https://www.gsma.com/solutions-and-impact/technologies/security/security-algorithms/).
-  Until that is resolved, only the AES-based algorithms are implemented, and the project must not claim
-  full compliance with TS 33.501.
-- **There is no "3GPP certified" label to earn cheaply.** The closest thing is GSMA NESAS, which
-  [audits the vendor and evaluates the product](https://www.3gpp.org/technologies/scas-cert). The public
-  test cases can still be used, and that is the plan.
-- **Production readiness for a solo project is a claim to earn.** Version 1.0 will state what was tested
-  and on what hardware, and nothing beyond that.
+- **"Same bytes" has limits.** It can hold in simulation. It cannot hold in real time or distributed
+  mode, where outside programs and networks decide the timing. A session steered by a person or an agent
+  is reproducible only by replaying its recorded actions, since an LLM does not repeat itself.
+- **The scale target leaves very little room.** 100,000 phones registering and opening a session within
+  60 seconds on one CPU core is 600 microseconds per phone, for the phone, the radio and the core
+  together. Concealing and revealing identities alone takes about three elliptic curve operations per
+  phone, or roughly 150 microseconds at the 19,773 per second that OpenSSL reached on one 2.1 GHz test
+  machine. One GiB of memory is about 10 KB per phone. This might be possible with capture turned off.
+  With every message captured, it probably is not. Both cases will be measured and published.
+- **The message rate and the registration target may disagree.** 50,000 messages per second gives 30
+  messages per phone in 60 seconds. If calls between core functions count, one phone probably needs more
+  than that. The budget is settled by measuring in v0.2.0.
+- **Breadth.** The specifications are huge, and this plan adds a simulator, a data pipeline, an agent
+  interface and a web console to a core. For a small project this is the largest risk. Every milestone
+  has to be useful if the next one never comes.
+- **Novelty is narrower than it looks.** [Another Rust core](https://github.com/NextgCoreLab/nextgcore)
+  exists, [another core has an MCP server](https://github.com/francurieses/claudia-5gc), and
+  [labelled 5G datasets](https://github.com/DLTeamTUC/5GDatasets) are published. What we did not find is
+  one that can be reproduced exactly, forked in the middle, and run in a browser. That is the part to
+  protect when something has to be cut.
+- **Some security algorithms have a price.** 128-NEA1 and 128-NIA1 build on SNOW 3G, whose
+  [published terms](https://www.gsma.com/solutions-and-impact/technologies/security/security-algorithms/)
+  include a signed undertaking and a EUR 4,000 fee for non-members of the GSMA. Until that is resolved
+  only the AES algorithms are implemented, and the project must not claim full compliance with TS 33.501.
