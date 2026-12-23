@@ -7,7 +7,7 @@ pub trait Engine{fn input(&mut self,now:u64,src:Ipv4Addr,dst:Ipv4Addr,b:Bytes,o:
 fn hex(s:&str)->Bytes{(0..s.len()/2).map(|i|u8::from_str_radix(&s[2*i..2*i+2],16).unwrap()).collect::<Vec<_>>().into()}
 fn main(){
  let v:Vec<String>=std::env::args().collect();let mut it=include_str!("../../ngap.hex").split_whitespace();let(req,resp)=(hex(it.next().unwrap()),hex(it.next().unwrap()));
- if v[1]=="raw"{for l in std::fs::read_to_string("/proc/self/status").unwrap().lines().filter(|l|l.starts_with("CapEff")||l.starts_with("Uid")){println!("{l}")}println!("raw socket: {}",raw::Raw::open().map(|_|"ok".into()).unwrap_or_else(|e|e.to_string()));return}
+ if v[1]=="raw"{unsafe{let h=[0x20080522u32,0];let d=[1u32<<13,1<<13,0,0,0,0];println!("raise NET_RAW: {}",libc::syscall(libc::SYS_capset,h.as_ptr(),d.as_ptr())==0);}for l in std::fs::read_to_string("/proc/self/status").unwrap().lines().filter(|l|l.starts_with("CapEff")||l.starts_with("Uid")){println!("{l}")}println!("raw socket: {}",raw::Raw::open().map(|_|"ok".into()).unwrap_or_else(|e|e.to_string()));return}
  if v[1]=="caps"{let s=std::fs::read_to_string("/proc/self/status").unwrap();for l in s.lines().filter(|l|l.starts_with("CapEff")||l.starts_with("Uid")||l.starts_with("NoNew")){println!("{l}")}
   println!("kernel sctp socket: {}",unsafe{if libc::socket(2,1,132)<0{std::io::Error::last_os_error().to_string()}else{"available".into()}});println!("raw socket: {}",raw::Raw::open().map(|_|"ok".into()).unwrap_or_else(|e|e.to_string()));return}
  let client=v[2]=="client";let ads=|s:&str|s.split(',').map(|x|x.parse().unwrap()).collect::<Vec<Ipv4Addr>>();let(la,ra)=(ads(&v[3]),ads(&v[4]));let port:u16=v[5].parse().unwrap();
