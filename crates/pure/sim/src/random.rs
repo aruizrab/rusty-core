@@ -58,9 +58,7 @@ impl From<Position> for RandomStream {
 
 #[cfg(test)]
 mod tests {
-    extern crate std;
-
-    use std::vec::Vec;
+    use alloc::vec::Vec;
 
     use rand_core::Rng;
 

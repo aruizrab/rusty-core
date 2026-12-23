@@ -254,6 +254,19 @@ fn a_node_cannot_cancel_the_timer_of_another() {
 }
 
 #[test]
+fn cancelling_a_timer_cannot_remove_a_message() {
+    let meddler = NodeId::new(3, 0);
+    let mut sim = Sim::new(1);
+    let target: TimerId = serde_json::from_str(r#"{"at":0,"input":1}"#).unwrap();
+    sim.insert(meddler, TestNode::Meddler { target }, Time::ZERO)
+        .unwrap();
+    let message = sim.send(SERVER, meddler, Message::Answer(0));
+    assert_eq!(message, target.input());
+    // The start, which tries to cancel, and the message.
+    assert_eq!(finish(&mut sim).inputs.len(), 2);
+}
+
+#[test]
 fn inputs_at_the_same_instant_keep_the_order_of_their_requests() {
     let mut sim = Sim::new(1);
     // The identifiers of the nodes run against the order of insertion.
