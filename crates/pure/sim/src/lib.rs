@@ -259,10 +259,13 @@ impl<N: Node> Sim<N> {
                         .insert((id.at(), id.input()), Pending { to, cause, input });
                 }
                 Effect::CancelTimer(id) => {
-                    // A node can only have got hold of a foreign timer by
-                    // mistake. Leave that one alone.
+                    // Leave alone what is not a timer of this node. A node can
+                    // only have such an identifier by mistake.
                     let key = (id.at(), id.input());
-                    if self.queue.get(&key).is_some_and(|pending| pending.to == to) {
+                    let own = |pending: &Pending<_, _>| {
+                        pending.to == to && matches!(pending.input, Input::Timer(_))
+                    };
+                    if self.queue.get(&key).is_some_and(own) {
                         self.queue.remove(&key);
                     }
                 }
@@ -275,9 +278,9 @@ impl<N: Node> Sim<N> {
     /// Delivers everything due up to and including `end`, then advances the time
     /// to `end`.
     ///
-    /// This does not return if nodes keep answering each other without a timer,
-    /// because time then stands still. Call [`Sim::step`] to limit the number of
-    /// inputs instead.
+    /// This does not return if nodes keep causing inputs for the same instant, by
+    /// answering each other or with timers that have no delay, because time then
+    /// stands still. Call [`Sim::step`] to limit the number of inputs instead.
     pub fn run_until(&mut self, end: Time, observer: &mut (impl Observer<N> + ?Sized)) {
         while self.next_time().is_some_and(|time| time <= end) {
             self.step(observer);

@@ -30,8 +30,8 @@ costly to change later.
 ## Consequences
 
 - A node learns nothing about the result of a send, as on a real network.
-- Nodes that answer each other without a timer keep virtual time still forever.
-  Callers can limit the number of steps.
+- Nodes that answer each other at once, or set timers without a delay, can keep
+  virtual time still forever. Callers can limit the number of steps.
 - A new node leaves the random numbers of others alone, but its messages can
   still change what they do.
 - Changing the generator, the way streams are chosen or the order changes the
