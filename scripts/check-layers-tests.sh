@@ -13,7 +13,7 @@ cp crates/pure/clippy.toml crates/pure/allowed-dependencies.txt "$work/crates/pu
 awk '/^\[/ { skip = /dependencies/ } !skip' crates/pure/types/Cargo.toml |
   sed 's/rusty-core-types/probe/' >"$work/crates/pure/probe/Cargo.toml"
 cd "$work"
-sed -i 's|^members = .*|members = ["crates/pure/*"]|' Cargo.toml
+sed -i 's|^members = .*|members = ["crates/pure/*", "crates/native/*"]|' Cargo.toml
 export CARGO_TARGET_DIR=$work/target CARGO_NET_OFFLINE=true
 cp crates/pure/probe/Cargo.toml manifest
 
@@ -23,6 +23,9 @@ crate() { # directory, name, extra manifest lines
   printf '//! Stub.\n#![no_std]\n' >"$1/src/lib.rs"
 }
 # Empty crates, some with the names of real ones.
+# Always present: derive macros write such an `allow`, and only pure crates forbid it.
+crate crates/native/tool tool
+printf '//! Stub.\n/// Stub.\n#[allow(clippy::style)]\npub fn stub() {}\n' >crates/native/tool/src/lib.rs
 crate stubs/js-sys js-sys
 crate stubs/tokio tokio
 crate stubs/serde serde $'[dependencies]\ntokio = { path = "../tokio" }'
@@ -77,6 +80,9 @@ mod probe {}'
 probe "code for when a feature is off" "must not vary by platform" '#![no_std]
 #[cfg(not(feature = "x"))]
 mod probe {}'
+probe "code for a feature outside tests" pass '#![no_std]
+#[cfg(all(not(test), feature = "x"))]
+mod probe {}' $'[features]\nx = []'
 probe "names that start with target" pass '#![no_std]
 /// Probe.
 pub struct Handover {
@@ -86,6 +92,8 @@ pub struct Handover {
 probe "code outside src" "must keep its code under src" '#![no_std]
 #[path = "../outside.rs"]
 mod outside;'
+probe "included code" "must keep its code under src" '#![no_std]
+include!("../outside.rs");'
 probe "code for one build type" "must not vary by platform" '#![no_std]
 #[cfg(debug_assertions)]
 mod probe {}'

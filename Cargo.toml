@@ -25,5 +25,5 @@ unsafe_code = "forbid"
 [workspace.lints.clippy]
 all = { level = "warn", priority = -1 }
 pedantic = { level = "warn", priority = -1 }
-disallowed_types = "forbid"
+disallowed_types = "deny" # scripts/check-layers.sh makes it "forbid" for pure crates.
 unwrap_used = "warn"
