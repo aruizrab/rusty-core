@@ -10,8 +10,11 @@ an approach in an issue before writing a large change.
 2. Branch from `main`, or from your fork.
 3. Open a pull request, as a draft while it is unfinished. Its description must
    say `Closes #N`.
-4. Get the checks green and resolve every review comment.
-5. The maintainer squash-merges it. Nobody pushes to `main` directly.
+4. Get the checks green.
+5. An independent reviewer that did not work on the change
+   [reviews it](docs/review.md). Resolve every comment.
+6. It is squash-merged under the [merging rules](GOVERNANCE.md#merging). Nobody
+   pushes to `main` directly.
 
 ## What a change needs
 
@@ -85,5 +88,5 @@ you have the right to submit the work. Do so on each commit with
 
 You may use AI tools. You are responsible for what you submit: review it,
 understand it, and sign it off yourself. An AI agent must not add a
-`Signed-off-by` line. For work agents do on branches in this repository, the
-maintainer certifies it by merging.
+`Signed-off-by` line. Work that agents do on branches in this repository is submitted
+on the maintainer's behalf, and the maintainer answers for it.
