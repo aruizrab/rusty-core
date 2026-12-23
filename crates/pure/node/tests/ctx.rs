@@ -2,27 +2,26 @@
 
 use std::{convert::Infallible, time::Duration};
 
-use rand_core::{Rng, TryRng};
+use rand_core::TryRng;
 use rusty_core_node::{Ctx, Effect, Input, InputId, Node, NodeId, Time};
 use serde::{Deserialize, Serialize};
 
 /// Returns the listed numbers in order.
-struct Script(std::vec::IntoIter<u64>);
+struct Script<'a>(std::slice::Iter<'a, u64>);
 
-impl TryRng for Script {
+impl TryRng for Script<'_> {
     type Error = Infallible;
 
     fn try_next_u32(&mut self) -> Result<u32, Infallible> {
-        Ok(u32::try_from(self.next_u64() >> 32).unwrap())
+        unimplemented!("Ctx does not use this")
     }
 
     fn try_next_u64(&mut self) -> Result<u64, Infallible> {
-        Ok(self.0.next().expect("the script has ended"))
+        Ok(*self.0.next().expect("the script has ended"))
     }
 
-    fn try_fill_bytes(&mut self, bytes: &mut [u8]) -> Result<(), Infallible> {
-        bytes.fill(u8::try_from(self.next_u64()).unwrap());
-        Ok(())
+    fn try_fill_bytes(&mut self, _: &mut [u8]) -> Result<(), Infallible> {
+        unimplemented!("no test needs this")
     }
 }
 
@@ -64,7 +63,7 @@ fn with_ctx<R>(
     wants_events: bool,
     run: impl FnOnce(&mut Ctx<'_, Outer>) -> R,
 ) -> (R, Vec<Effect<u32, u32, u32>>) {
-    let mut rng = Script(random.to_vec().into_iter());
+    let mut rng = Script(random.iter());
     let mut next_id = InputId::default();
     let mut effects = Vec::new();
     let now = Time::from_nanos(100);
@@ -83,7 +82,7 @@ fn with_ctx<R>(
 
 #[test]
 fn a_delegated_node_acts_as_its_owner() {
-    let (_, effects) = with_ctx(&[], true, |ctx| Outer(Inner).handle(Input::Start, ctx));
+    let ((), effects) = with_ctx(&[], true, |ctx| Outer(Inner).handle(Input::Start, ctx));
 
     let [
         Effect::Send {
