@@ -6,7 +6,8 @@ use crate::{InvalidIdentifier, text::byte};
 /// (TS 24.007 §11.2.3.1b).
 ///
 /// In NAS, 0 means that no session is identified, which is an `Option` here. The
-/// values 64 to 95 are for sessions moved from 4G, which is not supported.
+/// core network assigns 64 to 95 for phones that do not use N1 (TS 29.571 §5.4),
+/// which is not supported.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct PduSessionId(u8);
 
@@ -45,15 +46,15 @@ impl fmt::Display for PduSessionId {
     }
 }
 
-impl serde_core::Serialize for PduSessionId {
-    fn serialize<S: serde_core::Serializer>(&self, to: S) -> Result<S::Ok, S::Error> {
+impl serde::Serialize for PduSessionId {
+    fn serialize<S: serde::Serializer>(&self, to: S) -> Result<S::Ok, S::Error> {
         to.serialize_u8(self.0)
     }
 }
 
-impl<'de> serde_core::Deserialize<'de> for PduSessionId {
-    fn deserialize<D: serde_core::Deserializer<'de>>(from: D) -> Result<Self, D::Error> {
+impl<'de> serde::Deserialize<'de> for PduSessionId {
+    fn deserialize<D: serde::Deserializer<'de>>(from: D) -> Result<Self, D::Error> {
         let id = u8::deserialize(from)?;
-        Self::new(id).map_err(serde_core::de::Error::custom)
+        Self::new(id).map_err(serde::de::Error::custom)
     }
 }

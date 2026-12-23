@@ -339,7 +339,7 @@ name = "rusty-core-types"
 version = "0.0.0"
 dependencies = [
  "proptest",
- "serde_core",
+ "serde",
  "serde_json",
 ]
 
