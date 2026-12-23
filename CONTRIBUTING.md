@@ -10,8 +10,11 @@ an approach in an issue before writing a large change.
 2. Branch from `main`, or from your fork.
 3. Open a pull request, as a draft while it is unfinished. Its description must
    say `Closes #N`.
-4. Get the checks green and resolve every review comment.
-5. The maintainer squash-merges it. Nobody pushes to `main` directly.
+4. Get the checks green.
+5. An independent reviewer that did not work on the change
+   [reviews it](docs/review.md). Resolve every comment.
+6. It is squash-merged under the [merging rules](GOVERNANCE.md#merging). Nobody
+   pushes to `main` directly.
 
 ## What a change needs
 
@@ -39,6 +42,7 @@ cargo fmt --all --check
 cargo clippy --workspace --all-targets --all-features -- -D warnings
 cargo test --workspace --all-features
 scripts/check-layers.sh
+scripts/check-layers-tests.sh # After changing a rule.
 ```
 
 CI also builds the documentation, checks dependencies with
@@ -52,17 +56,20 @@ The directory of a crate decides its rules, and CI enforces them.
 
 | Directory | For | Rules |
 |---|---|---|
-| `crates/pure` | Functions, simulated nodes, codecs, crypto, the scheduler | `no_std`. No I/O, clock, random source, async, global state or unordered map |
+| `crates/pure` | Functions, simulated nodes, codecs, crypto, the scheduler | `no_std`. No I/O, clock, random source, async, global state or unordered map. Only [listed](crates/pure/allowed-dependencies.txt) external crates |
 | `crates/portable` | Code that needs the standard library and runs in the browser | Compiles to `wasm32-unknown-unknown` |
 | `crates/native` | The binary, sockets | None beyond the workspace lints |
 
 A new crate copies the manifest of a neighbor. In a pure crate, use `alloc` for
 `Vec`, `String` and `BTreeMap`, `libm` for math such as `ln`, and turn off the
 default features of dependencies that need `std`. Unit tests may use the
-standard library after `#[cfg(test)] extern crate std;`.
+standard library after `#[cfg(test)] extern crate std;`, apart from the types in
+[`crates/pure/clippy.toml`](crates/pure/clippy.toml). Pure crates depend only on
+`types`, `codec`, `crypto` and `node`, never on each other's functions or on a
+runtime.
 
-`unsafe` is forbidden in every crate. A crate that must wrap the system needs an
-ADR and an exception by name in `scripts/check-layers.sh`.
+`unsafe` is forbidden in every crate. The first crate that must wrap the system
+needs an ADR, and adds an exception for its name to `scripts/check-layers.sh`.
 
 ## Dependencies
 
@@ -81,5 +88,5 @@ you have the right to submit the work. Do so on each commit with
 
 You may use AI tools. You are responsible for what you submit: review it,
 understand it, and sign it off yourself. An AI agent must not add a
-`Signed-off-by` line. For work agents do on branches in this repository, the
-maintainer certifies it by merging.
+`Signed-off-by` line. Work that agents do on branches in this repository is submitted
+on the maintainer's behalf, and the maintainer answers for it.
