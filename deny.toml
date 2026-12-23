@@ -14,6 +14,9 @@ allow = [
   "Zlib",
 ]
 unused-allowed-license = "allow"
+# libFuzzer itself, whose license is permissive too. Only fuzz/ uses it, and
+# nothing of that is shipped.
+exceptions = [{ crate = "libfuzzer-sys", allow = ["NCSA"] }]
 
 [bans]
 multiple-versions = "warn"

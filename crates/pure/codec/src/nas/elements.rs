@@ -113,6 +113,33 @@ pub enum Algorithm {
     Aes = 2,
     /// 128-NEA3 or 128-NIA3.
     Zuc = 3,
+    /// 5G-EA4 or 5G-IA4. Release 17 numbers this one and the next, but does not
+    /// say what they are. A phone refuses a Security Mode Command that has one.
+    Number4 = 4,
+    /// 5G-EA5 or 5G-IA5.
+    Number5 = 5,
+    /// 5G-EA6 or 5G-IA6.
+    Number6 = 6,
+    /// 5G-EA7 or 5G-IA7.
+    Number7 = 7,
+}
+
+impl Algorithm {
+    /// Every algorithm, in the order of the numbers.
+    pub const ALL: [Self; 8] = [
+        Self::Null,
+        Self::Snow3g,
+        Self::Aes,
+        Self::Zuc,
+        Self::Number4,
+        Self::Number5,
+        Self::Number6,
+        Self::Number7,
+    ];
+
+    pub(super) fn from_number(number: u8) -> Option<Self> {
+        Self::ALL.get(usize::from(number)).copied()
+    }
 }
 
 /// The security algorithms that a phone supports (TS 24.501 §9.11.3.54).

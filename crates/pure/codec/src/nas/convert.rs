@@ -13,8 +13,8 @@ use rusty_core_types::{
 };
 
 use super::{
-    AccessType, Algorithm, DecodeError, EncodeError, GmmCause, IdentityType, KeySet,
-    MobileIdentity, RegistrationKind, Timer, UeSecurityCapability,
+    AccessType, DecodeError, EncodeError, GmmCause, IdentityType, KeySet, MobileIdentity,
+    RegistrationKind, Timer, UeSecurityCapability,
 };
 
 /// Slices in an allowed or requested NSSAI (TS 24.501 §9.11.3.37).
@@ -214,16 +214,6 @@ pub(super) fn capability_to_wire(capability: &UeSecurityCapability) -> wire::UeS
     let mut value = [capability.nr_encryption, capability.nr_integrity].to_vec();
     value.extend_from_slice(&capability.rest);
     wire::UeSecurityCapability::new(value)
-}
-
-pub(super) const fn algorithm_from_wire(number: u8) -> Option<Algorithm> {
-    Some(match number {
-        0 => Algorithm::Null,
-        1 => Algorithm::Snow3g,
-        2 => Algorithm::Aes,
-        3 => Algorithm::Zuc,
-        _ => return None,
-    })
 }
 
 fn three_octets(value: u32) -> [u8; 3] {

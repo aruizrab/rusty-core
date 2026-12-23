@@ -393,14 +393,7 @@ pub fn nas_message() -> impl Strategy<Value = nas::Message> {
 
     let container = || of(nas_octets().prop_map(nas::NasContainer));
     let gmm_cause = || select(nas::GmmCause::ALL);
-    let algorithm = || {
-        select(&[
-            Algorithm::Null,
-            Algorithm::Snow3g,
-            Algorithm::Aes,
-            Algorithm::Zuc,
-        ])
-    };
+    let algorithm = || select(&Algorithm::ALL);
     let kind = select(&[
         RegistrationKind::Initial,
         RegistrationKind::MobilityUpdate,

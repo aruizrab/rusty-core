@@ -14,11 +14,11 @@ use super::{
     AccessType, Algorithm, DecodeError, EncodeError, GmmCause, IdentityType, KeySet,
     MobileIdentity, NasContainer, RegistrationKind, Timer, UeSecurityCapability,
     convert::{
-        access_from_wire, access_to_wire, algorithm_from_wire, areas_from_wire, areas_to_wire,
-        capability_from_wire, capability_to_wire, cause_from_wire, cause_to_wire,
-        identity_from_wire, identity_to_wire, identity_type_from_wire, identity_type_to_wire,
-        key_set_from_wire, key_set_to_wire, kind_from_wire, kind_to_wire, slices_from_wire,
-        slices_to_wire, timer_from_wire, timer_to_wire,
+        access_from_wire, access_to_wire, areas_from_wire, areas_to_wire, capability_from_wire,
+        capability_to_wire, cause_from_wire, cause_to_wire, identity_from_wire, identity_to_wire,
+        identity_type_from_wire, identity_type_to_wire, key_set_from_wire, key_set_to_wire,
+        kind_from_wire, kind_to_wire, slices_from_wire, slices_to_wire, timer_from_wire,
+        timer_to_wire,
     },
     envelope::Pdu,
 };
@@ -508,9 +508,10 @@ impl Convert for SecurityModeCommand {
 
     fn from_wire(wire: Self::Wire) -> Result<Self, DecodeError> {
         let algorithms = wire.selected_nas_security_algorithms.value;
-        // Reserved values make an element incorrect (TS 24.007 §11.4.2). There are
-        // no algorithms behind the numbers 4 to 7.
-        let algorithm = |number| algorithm_from_wire(number).ok_or(DecodeError::InvalidMandatory);
+        // The numbers above 7 are reserved, which makes an element incorrect
+        // (TS 24.007 §11.4.2).
+        let algorithm =
+            |number| Algorithm::from_number(number).ok_or(DecodeError::InvalidMandatory);
         Ok(Self {
             ciphering: algorithm(algorithms >> 4)?,
             integrity: algorithm(algorithms & 0x0F)?,

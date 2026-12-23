@@ -302,6 +302,13 @@ fn nas_tolerance() {
     let complete = Ok(nas::RegistrationComplete.into());
     // An unknown element that need not be understood (TS 24.501 §7.6.1).
     assert_eq!(nas::Message::decode(&octets("7E0043 2F0100")), complete);
+    // Numbered, but not specified, so the message is valid (§9.11.3.34).
+    let command = nas::Message::decode(&octets("7E005D420002F070"));
+    let Ok(nas::Message::SecurityModeCommand(command)) = command else {
+        panic!("{command:?}");
+    };
+    assert_eq!(command.ciphering, nas::Algorithm::Number4);
+    assert_eq!(command.integrity, nas::Algorithm::Aes);
     // Values that are not in use (§9.11.3.3, §9.11.3.2).
     let request = nas::IdentityRequest {
         identity: nas::IdentityType::Suci,
@@ -325,4 +332,6 @@ fn debug_hides_secrets() {
     assert!(ngap.contains("NasPdu(3 octets)"));
     assert!(nas.contains("AuthenticationResponse(..)"));
     assert!(nas.contains("NasContainer(3 octets)"));
+    // The subscriber number of a SUCI that is not concealed.
+    assert!(nas.contains("Null(Msin(<redacted>))") && !nas.contains("0000000001"));
 }
