@@ -22,9 +22,8 @@ seconds=${1:-60}
 done
 
 # No sanitizer: they need a nightly compiler, and without unsafe code they find
-# little. A single allocation above 16 MB is a finding, because no message is
-# larger than 128 KiB.
+# little. The targets themselves measure the memory that decoding takes.
 for target in $(cd fuzz && cargo fuzz list); do
   cargo fuzz run --sanitizer none "$target" -- \
-    -max_total_time="$seconds" -max_len=4096 -malloc_limit_mb=16 -timeout=5 -print_final_stats=1
+    -max_total_time="$seconds" -max_len=4096 -timeout=5 -print_final_stats=1
 done

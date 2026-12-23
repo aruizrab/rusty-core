@@ -106,8 +106,12 @@ impl DecodeError {
     ///
     /// That is the failure message of the procedure if it has one and enough was
     /// understood to fill it, and an Error Indication otherwise (§10.3.4.2,
-    /// §10.3.5, §10.3.6). A faulty answer is not answered, and neither is a faulty
-    /// Error Indication (§10.5).
+    /// §10.3.5, §10.3.6).
+    ///
+    /// Two faults get no answer: any in an Error Indication (§10.5), and wrong
+    /// elements in a message that is an answer itself (§10.3.4.2, §10.3.5). Such a
+    /// message that cannot even be decoded gets an Error Indication like any other
+    /// (§10.2).
     #[must_use]
     pub fn answer(&self) -> Option<Message> {
         let cause = self.cause()?;

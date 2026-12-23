@@ -116,11 +116,19 @@ fn nas() {
         let decoded = nas::Message::decode(&plain).expect(&context);
         assert_eq!(name(&decoded), message.to_lowercase(), "{context}");
         let written = decoded.encode().expect(&context);
-        if expected == "same" {
-            assert_eq!(written, plain, "{context}");
+        let mut kept = plain;
+        if let Some(dropped) = expected.strip_prefix("drops ") {
+            for change in dropped.split(' ') {
+                let (from, to) = change.split_once('>').unwrap_or((change, ""));
+                let from = octets(from);
+                let place = kept.windows(from.len()).position(|part| part == from);
+                let place = place.expect(&context);
+                kept.splice(place..place + from.len(), octets(to));
+            }
         } else {
-            assert_ne!(written, plain, "{context}");
-            assert_eq!(nas::Message::decode(&written), Ok(decoded), "{context}");
+            assert_eq!(expected, "same", "{context}");
         }
+        assert_eq!(written, kept, "{context}");
+        assert_eq!(nas::Message::decode(&written), Ok(decoded), "{context}");
     }
 }

@@ -3,6 +3,7 @@
 
 use libfuzzer_sys::fuzz_target;
 use rusty_core_codec::nas::{Message, Pdu, protect};
+use rusty_core_fuzz::bounded;
 
 fuzz_target!(|octets: &[u8]| {
     let plain = match Pdu::decode(octets) {
@@ -19,7 +20,7 @@ fuzz_target!(|octets: &[u8]| {
         }
         _ => octets,
     };
-    match Message::decode(plain) {
+    match bounded(plain, Message::decode) {
         Ok(message) => {
             let again = message.encode().expect("what was read can be written");
             assert_eq!(Message::decode(&again), Ok(message));

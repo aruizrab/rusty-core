@@ -3,9 +3,10 @@
 
 use libfuzzer_sys::fuzz_target;
 use rusty_core_codec::ngap::{EncodeError, Message};
+use rusty_core_fuzz::bounded;
 
 fuzz_target!(|octets: &[u8]| {
-    match Message::decode(octets) {
+    match bounded(octets, Message::decode) {
         Ok(received) => {
             match received.message.encode() {
                 Ok(again) => {

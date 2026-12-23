@@ -47,7 +47,8 @@ impl DecodeError {
     /// The status message to answer with, if there is a cause to report.
     ///
     /// A phone has to send it. For the network it is a "should" in most cases, so
-    /// the AMF decides. Never answer a faulty [`GmmStatus`] with it.
+    /// the AMF decides. Clause 7 makes no exception for a faulty [`GmmStatus`]. Two
+    /// sides cannot answer each other forever, because this message has no fault.
     #[must_use]
     pub fn answer(self) -> Option<Message> {
         self.cause().map(|cause| GmmStatus { cause }.into())

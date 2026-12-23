@@ -196,8 +196,13 @@ fn no_answer_to_an_answer() {
     // Cut off after the procedure.
     assert_eq!(Message::decode(&indication).unwrap_err().answer(), None);
     // An NG Setup Response without its elements.
-    let error = Message::decode(&ngap([0x20, 21, 0], &[])).unwrap_err();
+    let response = ngap([0x20, 21, 0], &[]);
+    let error = Message::decode(&response).unwrap_err();
     assert_eq!(error.answer(), None);
+    // The same, cut off. That is a transfer syntax error, which clause 10.2 answers
+    // whatever the message was.
+    let error = Message::decode(&response[..4]).unwrap_err();
+    assert!(matches!(error.answer(), Some(Message::ErrorIndication(_))));
 }
 
 /// Every answer can be sent, whatever was wrong.
@@ -241,6 +246,13 @@ fn nas_faults() {
         // A Registration Reject without its cause.
         (
             "7E0044",
+            E::InvalidMandatory,
+            Some(GmmCause::InvalidMandatoryInformation),
+        ),
+        // A 5GMM Status without its cause. The specification makes no exception for
+        // it, and the answer has no fault, so nobody answers that.
+        (
+            "7E0064",
             E::InvalidMandatory,
             Some(GmmCause::InvalidMandatoryInformation),
         ),
