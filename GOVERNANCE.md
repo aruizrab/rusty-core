@@ -17,9 +17,10 @@ else. The maintainer is accountable for what is merged.
 
 ## What a single maintainer means
 
-No second person approves changes, so automated checks carry more weight than
-they should. If the maintainer becomes unavailable, nobody else can merge or
-release; the license allows anyone to continue in a fork.
+No second person approves changes. An agent with no part in the work
+[reviews each one](docs/review.md) instead, which is weaker than a review by
+another experienced person. If the maintainer becomes unavailable, nobody else
+can merge or release; the license allows anyone to continue in a fork.
 
 ## Becoming a maintainer
 

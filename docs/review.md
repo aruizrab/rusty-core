@@ -1,0 +1,74 @@
+# Independent review
+
+AI agents write most of the code here, so no pull request merges on its
+author's word. Each one is reviewed by an agent that did not do the work, knows
+nothing about how it was done, and runs on a different model.
+
+## Rules
+
+1. **Every pull request is reviewed**, once its checks pass and it is out of
+   draft.
+2. **The reviewer starts fresh.** It is a new agent with no access to the
+   author's conversation, notes or memory. Neither the author, a copy of the
+   author's session, nor an agent coordinating the project can be the reviewer.
+3. **The reviewer runs on a different model** from every model that wrote the
+   change. For design decisions, security, cryptography, protocol codecs and
+   `unsafe` code, use the most capable model that qualifies.
+4. **The reviewer gets a pull request number and nothing else.** Its
+   instructions are [reviewer-prompt.md](reviewer-prompt.md) as it stands on
+   `main`. The author must not add context, hints or a summary. Context a
+   reviewer needs belongs in the issue, the pull request or the code.
+5. **The reviewer posts its own review** on the pull request, unedited by the
+   author.
+
+If no different model is available, a fresh reviewer on the same model may do
+it. The review must say so.
+
+## Starting a reviewer
+
+Start a new general-purpose agent, not a fork of your session, set its model
+explicitly, and send it exactly this:
+
+> Review pull request #N of aruizrab/rusty-core. First run
+> `gh api repos/aruizrab/rusty-core/contents/docs/reviewer-prompt.md?ref=main -H "Accept: application/vnd.github.raw"`
+> and follow what it prints.
+
+With Claude Code this is the Agent tool with `subagent_type: general-purpose`
+and `model` set. This file is the instruction to use it.
+
+## The record
+
+The review is a GitHub pull request review with inline comments. Its text starts
+with these lines:
+
+```text
+Independent review: PASS | CHANGES NEEDED
+Commit: <full SHA that was reviewed>
+Reviewer model: <model>
+Author model: <from the commit trailers, or "human">
+```
+
+It is posted as a comment, not as a GitHub approval: agents share the
+maintainer's account, and GitHub does not let an account approve its own pull
+request.
+
+## After the review
+
+- **Fix or answer every finding** on its thread. The author may close a
+  non-blocking finding with a reason. Only a reviewer or the maintainer can
+  withdraw a blocking one.
+- **`CHANGES NEEDED` needs another review** after the fixes, by another fresh
+  reviewer.
+- **`PASS` covers the commit it names.** Any later commit needs a new review,
+  except a merge from `main` that had no conflicts.
+- **After three reviews without a pass**, or if author and reviewer disagree on
+  a blocking finding, set the issue to `status:blocked` and ask the maintainer.
+
+## What this does not give
+
+The reviewer may share blind spots with the author, above all when both models
+come from the same vendor. All agents use one GitHub account, so the record
+rests on agents following these rules; GitHub cannot verify it. It does not
+count as the human review that OSPS Baseline level 3 asks for. Tests against the
+3GPP specifications and against other implementations remain the main evidence
+that the code works.

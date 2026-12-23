@@ -10,8 +10,10 @@ an approach in an issue before writing a large change.
 2. Branch from `main`, or from your fork.
 3. Open a pull request, as a draft while it is unfinished. Its description must
    say `Closes #N`.
-4. Get the checks green and resolve every review comment.
-5. The maintainer squash-merges it. Nobody pushes to `main` directly.
+4. Get the checks green.
+5. An independent reviewer that did not work on the change
+   [reviews it](docs/review.md). Resolve every comment.
+6. The maintainer squash-merges it. Nobody pushes to `main` directly.
 
 ## What a change needs
 
