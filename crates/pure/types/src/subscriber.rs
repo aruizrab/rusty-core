@@ -305,4 +305,5 @@ impl fmt::Display for Suci {
     }
 }
 
-serde_as_text!(Supi, Suci);
+serde_as_text!(RoutingIndicator);
+serde_as_text!(secret: Imsi, Msin, Supi, Suci);

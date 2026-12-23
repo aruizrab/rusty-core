@@ -13,13 +13,17 @@ pub(crate) fn byte(text: &str) -> Option<u8> {
     valid.then(|| text.parse().ok()).flatten()
 }
 
-/// Implements Serde through `Display` and `FromStr`.
+/// Implements Serde through `Display` and `FromStr`. Types after `secret:` hold
+/// permanent identities.
 ///
-/// A format reports input of the wrong type, such as a number, by quoting it,
-/// and does so without asking the visitor. That could be a permanent identity, so
-/// an error is only passed on if it is known to be ours.
+/// A format reports input of the wrong type, such as a number, by quoting it and
+/// then asking the visitor what it expected. For a secret type, an error for which
+/// the visitor was asked is therefore replaced, at the cost of its position. All
+/// others, such as failed reads, are passed on.
 macro_rules! serde_as_text {
-    ($($type:ty),+ $(,)?) => {$(
+    (secret: $($type:ty),+) => { $crate::text::serde_as_text!(@ true, $($type),+); };
+    ($($type:ty),+) => { $crate::text::serde_as_text!(@ false, $($type),+); };
+    (@ $secret:literal, $($type:ty),+) => {$(
         impl serde::Serialize for $type {
             fn serialize<S: serde::Serializer>(&self, to: S) -> Result<S::Ok, S::Error> {
                 to.collect_str(self)
@@ -34,21 +38,21 @@ macro_rules! serde_as_text {
                     type Value = $type;
 
                     fn expecting(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+                        self.0.set(true);
                         f.write_str(concat!("the text form of ", stringify!($type)))
                     }
 
                     fn visit_str<E: serde::de::Error>(self, text: &str) -> Result<$type, E> {
-                        self.0.set(true);
                         text.parse().map_err(E::custom)
                     }
                 }
 
-                let is_text = core::cell::Cell::new(false);
-                from.deserialize_str(Visitor(&is_text)).map_err(|error| {
-                    if is_text.get() {
-                        error
-                    } else {
+                let quoted = core::cell::Cell::new(false);
+                from.deserialize_str(Visitor(&quoted)).map_err(|error| {
+                    if $secret && quoted.get() {
                         serde::de::Error::custom(concat!("expected the text form of ", stringify!($type)))
+                    } else {
+                        error
                     }
                 })
             }
