@@ -1,4 +1,4 @@
-# 11. Use the oxirush crates for NAS and NGAP, behind our own types
+# 11. Use the oxirush codecs for NAS and NGAP, behind our own types
 
 Date: 2026-12-23. Status: accepted.
 
@@ -6,70 +6,80 @@ Date: 2026-12-23. Status: accepted.
 
 NGAP (TS 38.413) is ASN.1 in aligned PER. NAS (TS 24.501) has its own format. A mistake in either makes
 every dataset wrong while our own functions still agree with each other. The codec must also survive
-hostile input, compile to wasm, always write the same bytes for the same value, and keep to Release 17
-unless a profile says otherwise.
+hostile input, always write the same bytes for the same value, and keep to Release 17 unless a profile says
+otherwise. It must build for wasm without the standard library, as ADR 6 proposes
+([#62](https://github.com/aruizrab/rusty-core/pull/62), not merged when this was written).
 
 We tested the candidates instead of comparing their descriptions. The method, scripts and full numbers
 are in [issue 8](https://github.com/aruizrab/rusty-core/issues/8).
 
 ## Decision
 
-Use `oxirush-nas` and `oxirush-ngap`, pinned to exactly 0.8.0.
+- **NAS:** use `oxirush-nas` 0.8.0 without its default features.
+- **NGAP:** use `oxirush-aper` 0.4.0, the aligned PER encoder underneath `oxirush-ngap`, and write the
+  definitions of the messages we need on top of it. `oxirush-ngap` 0.8.0 itself needs the standard library.
+  It stays a test dependency: every message we define must give the same bytes as it does.
+- **One crate of ours wraps them.** No other crate names a codec type. This keeps the choice reversible.
+- **Versions are pinned exactly, and an upgrade is a change of output.** It must pass the byte comparisons,
+  and the changelog says if any byte moved.
+- **The product does not use the crates' JSON trees.** Rebuilding a NAS message from its tree changed 9 of 83
+  captured messages. In four, an element lost its last octet, which was zero. In five, the session bit rate
+  came back in another unit: the same rate in different bytes. The normal encoder kept every byte.
 
-1. **One crate of ours wraps both.** No other crate names a codec type. This is what makes the choice
-   reversible.
-2. **Default features off for NAS, no JSON trees in the product.** Rebuilding a NAS message from its tree
-   changed 9 of 83 captured messages. In four, an element lost its last octet, which was zero. In five,
-   the session bit rate came back in another unit: the same rate in different bytes. The normal encoder
-   kept every byte.
-3. **An upgrade is a change of output.** Bytes are part of what we promise, so an upgrade must pass the
-   byte comparisons and says in the changelog if any byte moved.
-4. **We keep Release 17 ourselves**, as described below. The crates do not.
+Writing definitions by hand suits the dozen or so messages of registration. It scales badly to all of NGAP.
+Three added lines were enough to build `oxirush-ngap` without the standard library. If its author adopts
+such a change, we should reconsider using it directly before adding many more messages.
 
 ## What the tests showed
 
-| | oxirush 0.8.0 | rasn 0.30 with rasn-compiler 0.16 | hampi (`asn1-codecs`, `asn1-compiler` 0.7.2) |
+These runs used the complete `oxirush-ngap`. They support its encoder, which we use. They say nothing about
+the definitions we write, which is why the comparison above is required.
+
+| | oxirush | rasn 0.30 with rasn-compiler 0.16 | hampi (`asn1-codecs`, `asn1-compiler` 0.7.2) |
 |---|---|---|---|
 | Protocols | NAS and NGAP | NGAP only | NGAP only |
 | 3,716 generated Release 17 PDUs, decoded and encoded again | all identical | 3,711 identical | 3,384 identical, 227 wrong, 105 rejected |
 | 3,726 generated Release 18 PDUs | all identical | not run | not run |
-| 165 NGAP PDUs captured from other implementations | all identical | all identical | all identical |
+| 165 captured NGAP PDUs | all identical | all identical | all identical |
 | Panics on 300,000 damaged PDUs | 0 | 0 | 0 |
-| Work left to us | Wrapper | Wrapper, and choosing the type of each information element | The same as oxirush, plus fixing the encoder |
 
 - The generated PDUs were made by `pycrate`, an unrelated Python implementation, from the ASN.1. They
   cover 118 of the 120 Release 17 message types and 129 of the 131 Release 18 ones, with random contents.
-- **Nothing independent checked Release 19.** `pycrate` stops at Release 18. The 13 message types and other
-  additions that are new in Release 19 rest on the crate's own tests, so the Release 19 profile needs an
-  independent check before we offer it (issue 92).
+- The captured messages come from Open5GS, free5GC and PacketRusher, but they are the test files of the
+  oxirush crates. Their author already tests against them, so they weigh less than the generated ones.
+- **We did not check Release 19 independently.** The definitions that `pycrate` ships stop at Release 18.
+  This has to happen before we offer a Release 19 profile
+  ([#92](https://github.com/aruizrab/rusty-core/issues/92)).
 - The five `rasn` differences are one bug: `rasn-compiler` turns the range `1..30|40|50|…|181` into
   `1..181`. It only affects values that Release 17 does not define.
 - **NAS has less evidence than NGAP.** 83 captured messages and 86 of 100 byte strings from free5GC's
   tests came back identical. The other 14 were rejected: ten are cut short or invalid on purpose, and four
   carry an identity discussed under Consequences. We had no independent generator for NAS.
-- **Hostile input:** 71 million damaged messages in total, no panic. The most memory one message
-  needed in these runs was 13 KB for NGAP and 3 KB for NAS, without trees. That is what we saw, not a limit.
-- **wasm:** the wasm and native builds gave the same output for all 7,967 test messages, errors
-  included: those above, 72 from free5GC's NGAP tests and 105 from the NAS crate's. A module that uses both codecs is 911 KB, or 223 KB compressed.
-- Both crates forbid or deny `unsafe` and bring in three other crates, all under licenses we allow.
+- **Hostile input:** 71 million damaged messages in total, no panic. The most memory one message needed in
+  these runs was 13 KB for NGAP and 3 KB for NAS, without trees. That is what we saw, not a limit.
+- **wasm:** the wasm and native builds gave the same output for all 7,967 test messages, errors included:
+  those above, 72 from free5GC's NGAP tests and 105 from the NAS crate's. This used the target with the
+  standard library. `oxirush-nas` and `oxirush-aper` also build for `wasm32v1-none`, which has none.
+- The crates forbid or deny `unsafe`. They bring in two others, `oxirush-utils` and `pastey`. All have
+  licenses we allow.
 
 ## Keeping to Release 17
 
-The crates know Release 19, and two NAS details follow Release 20. They encode newer elements without
-complaint. Compared with TS 38.413 V17.5, the NGAP crate has 24 more messages and 80 more information
-elements in existing messages, plus additions deep inside older elements.
+`oxirush-nas` knows Release 19, and two of its details follow Release 20. It encodes newer elements without
+complaint, and so does `oxirush-ngap`. The guarantee therefore has to come from us:
 
-A check of the top-level elements after encoding is needed but not enough. Of 863 generated PDUs with
-Release 18 content, it caught 648. The other 215 had it nested. So there are three layers:
-
-1. Our own types carry the release of every field, and building one outside the profile is an error. This
-   is the real guarantee.
-2. After encoding, the top-level elements are checked against a table per message and release, written by
-   hand from the specification.
-3. CI decodes our output with a decoder that only knows Release 17, and fails on anything it does not
-   recognize. Wireshark 4.2 implements TS 38.413 V17.5.0 and TS 24.501 V17.11.0. It does not report newer
-   content as an error: "no malformed packets" flagged 110 of the 863, while searching the output for
-   `Unknown (` found 836. The check must do the latter.
+1. **Our own types hold only what the profile allows.** Until there is a second profile, they contain
+   Release 17 fields and nothing else, so newer content cannot be expressed. Later fields will carry their
+   release, and building one outside the profile will be an error.
+2. **After encoding, the top-level elements are checked** against a table per message and release, written
+   by hand from the specification. This alone is not enough: of 863 generated PDUs with Release 18 content,
+   it caught 648. The other 215 had it nested.
+3. **CI reads our output with Wireshark 4.2**, which knows TS 38.413 V17.5.0 and TS 24.501 V17.11.0. This is a
+   safety net with two traps. Newer content is not reported as malformed: only 110 of the 863 were. It
+   shows up as `Unknown (` in the text, which caught 836 but also appeared in 1,069 of the 2,863 PDUs
+   without newer content, for example for a PLMN that Wireshark has no name for. So the check must look
+   at element identifiers, procedures and enumerated values, and leave out PLMN names and identifiers
+   quoted in criticality diagnostics.
 
 ## 3GPP's files are not redistributed here
 
@@ -81,25 +91,27 @@ So neither the ASN.1 nor the OpenAPI files are committed. Tools that need them g
 This is our reading, not legal advice.
 
 The source of `oxirush-ngap` quotes ASN.1 definitions in about 1,350 comments. Depending on it copies
-nothing into this repository. Vendoring it would, so those comments must be removed first.
+nothing into this repository. Vendoring it would, so those comments must be removed first. For the same
+reason our own definitions cite the clause and do not paste the ASN.1.
 
 ## Consequences
 
-- We write a wrapper and tables, not a codec, and the first phone can register sooner.
+- We write no encoder, but we do write NGAP definitions, and each one is a chance to misread the
+  specification.
 - **One person maintains the crates**, and the interface broke in nearly every release this autumn. We
-  stay on 0.8.0 until there is a reason to move. The code is Apache-2.0, so we can fork it.
+  stay on these versions until there is a reason to move. The code is Apache-2.0, so we can fork it.
+- NAS has no ready replacement, only a fork. For NGAP, `rasn` works today.
 - The NGAP decoder sets no size limit. The wrapper must limit what it hands over.
-- If NGAP has to be replaced, `rasn` works today. NAS has no ready replacement, only a fork.
 - The NAS decoder is strict. It rejects an identity whose routing indicator is written `0f ff`, as in four
   of free5GC's test messages, although Wireshark reads it. The crate's lenient mode accepts it. The wrapper
   must decide when to use that, or some phones may be refused.
-- `rasn` and `pycrate` stay useful as independent checks in tests, outside the product.
 
 ## Alternatives
 
-- **Generate NGAP with `rasn`.** The best fallback. It would still leave NAS open, and its typed access to information elements did not compile with the current
-  runtime, so we would write that layer.
+- **`oxirush-ngap` in the product.** Complete and the best tested, but it breaks ADR 6. A patched copy
+  would mean maintaining 66,000 generated lines.
+- **Generate NGAP with `rasn`.** The best fallback. It would still leave NAS open. Its typed access to
+  information elements did not compile with the current runtime, so we would write that layer. We did
+  not check whether its output builds without the standard library.
 - **hampi.** It wrote wrong bytes for valid input.
-- **Write our own.** Full control, but a new aligned PER encoder would have to earn the evidence above from
-  nothing, and generated NGAP alone is 66,000 lines in `oxirush-ngap`. For NAS it is possible later,
-  message by message, behind the same wrapper.
+- **Write our own encoder.** It would have to earn the evidence above from nothing.
