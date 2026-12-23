@@ -304,7 +304,12 @@ impl File {
 
     fn check_timeline(&self, problems: &mut Problems) {
         let mut latest = Duration::ZERO;
-        let mut registered = BTreeSet::new();
+        // Phones that can still end their latest registration, and phones whose
+        // registration the network can still end. These are apart because the
+        // two may collide (TS 24.501 §5.5.2.2.6 and §5.5.2.3.5), which is worth
+        // simulating.
+        let mut by_phone = BTreeSet::new();
+        let mut by_network = BTreeSet::new();
         for step in &self.timeline {
             let at = step.at.value.0;
             if at < latest {
@@ -327,12 +332,21 @@ impl File {
                     step.phone.referenced,
                     format!("there is no phone named {phone}"),
                 );
-            } else if step.action.value == Action::Register {
-                registered.insert(phone);
-            } else if !registered.contains(phone) {
+                continue;
+            }
+            let possible = match step.action.value {
+                Action::Register => {
+                    by_phone.insert(phone);
+                    by_network.insert(phone);
+                    true
+                }
+                Action::Deregister | Action::SwitchOff => by_phone.remove(phone),
+                Action::NetworkDeregister => by_network.remove(phone),
+            };
+            if !possible {
                 problems.add(
                     step.action.referenced,
-                    format!("phone {phone} has not been told to register before this step"),
+                    format!("{phone} has no registration left that this step could end"),
                 );
             }
         }

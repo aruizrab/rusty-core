@@ -32,14 +32,20 @@ that support JSON Schema use it for completion when the file starts with:
 | `capture` | Interfaces to record, and whether to export the test keys |
 | `stop` | When the run ends |
 
+Quote identifiers that consist only of digits, such as `"1"` or `"000001"`.
+`validate` also reads them without quotes, but an editor takes them for numbers
+and marks them as wrong.
+
 Every section is required, and unknown keys are errors, so a file never relies
 on something that this version ignores.
 
 Subscriber keys are not in the file. They are generated from the seed.
 
 A scenario must also make sense as a whole. For example, a phone must connect to
-a gNB that exists, and no step may come after the end of the run. The schema
-cannot express these rules, so use `validate` to be sure.
+a gNB that exists, and no step may come after the end of the run. After each
+`register`, the phone can leave once and the network can remove it once. Both may
+happen, so that they can collide. The schema cannot express these rules, so use
+`validate` to be sure.
 
 ## Hash
 

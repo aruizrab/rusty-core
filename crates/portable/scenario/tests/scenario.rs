@@ -179,13 +179,73 @@ fn rejects_contradictions() {
     for (from, to, line, message) in cases {
         rejects(&edited(from, to), &[(line, message)]);
     }
-    // Without the first registration, the second step has nothing to undo.
-    let yaml = edited("do: register", "do: switch_off");
-    let message = "has not been told to register";
-    rejects(
-        &yaml,
-        &[("do: switch_off", message), ("do: deregister", message)],
-    );
+}
+
+/// The example with these actions as its timeline, one second apart.
+fn timeline(actions: &[&str]) -> String {
+    let (before, rest) = EXAMPLE.split_once("timeline:").expect("a timeline");
+    let (_, after) = rest.split_once("capture:").expect("a capture section");
+    let steps = actions.iter().enumerate();
+    let steps: String = steps
+        .map(|(at, action)| format!("  - {{at: {at}s, phone: phone-1, do: {action}}}\n"))
+        .collect();
+    format!("{before}timeline:\n{steps}capture:{after}")
+}
+
+#[test]
+fn rejects_ending_a_registration_that_does_not_exist() {
+    let (on, off) = ("register", "deregister");
+    let (power, network) = ("switch_off", "network_deregister");
+    // The actions, and the position of the one that cannot happen.
+    for (actions, wrong) in [
+        (&[off][..], 0),
+        (&[power], 0),
+        (&[network], 0),
+        (&[on, off, off], 2),
+        (&[on, power, off], 2),
+        (&[on, off, power], 2),
+        (&[on, network, network], 2),
+        (&[on, power, network, off], 3),
+        (&[on, off, on, off, off], 4),
+    ] {
+        let line = format!("- {{at: {wrong}s");
+        rejects(&timeline(actions), &[(&line, "no registration left")]);
+    }
+    // Registering again, and both sides ending a registration at once.
+    for actions in [
+        &[on, on, off][..],
+        &[on, off, on, power, on],
+        &[on, off, network],
+        &[on, network, power],
+        &[on, network, on, network],
+    ] {
+        assert!(Scenario::parse(&timeline(actions)).is_ok(), "{actions:?}");
+    }
+}
+
+#[test]
+fn rejects_yaml_that_hides_its_meaning() {
+    let merge = edited("    gnb: gnb-1", "    <<: {gnb: gnb-1}");
+    rejects(&merge, &[("<<:", "merge")]);
+    let tag = edited("do: register", "do: !custom register");
+    rejects(&tag, &[("do: !custom", "tag")]);
+}
+
+#[test]
+fn names_the_column() {
+    let position = |yaml: &str| {
+        let problems = Scenario::parse(yaml).unwrap_err();
+        (problems[0].line, problems[0].column)
+    };
+    // One error from the parser and one contradiction.
+    assert_eq!(position(&edited("seed: 1", "seed: x")), (6, 7));
+    assert_eq!(position(&edited("[n1, n2]", "[n2, n2]")), (31, 20));
+}
+
+#[test]
+fn hash_ignores_the_order_of_slices() {
+    let hash = |slices| Scenario::parse(&edited("[\"1\"]", slices)).unwrap().hash();
+    assert_eq!(hash("[1, 2-0000AB]"), hash("[2-0000AB, 1]"));
 }
 
 #[test]
