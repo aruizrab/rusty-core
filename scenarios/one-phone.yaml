@@ -1,0 +1,35 @@
+# yaml-language-server: $schema=../docs/scenario.schema.json
+#
+# One phone registers, stays for five seconds and leaves.
+# The format is described in docs/scenarios.md.
+format: 1
+seed: 1
+
+network:
+  plmn: 999-70 # Country code 999 is for internal use, so it matches no operator.
+  slices: ["1"]
+
+gnbs:
+  gnb-1:
+    id: 000001/24
+    tracking_area: "000001"
+
+phones:
+  phone-1:
+    supi: imsi-999700000000001
+    gnb: gnb-1
+
+timeline:
+  - at: 1s
+    phone: phone-1
+    do: register
+  - at: 6s
+    phone: phone-1
+    do: deregister
+
+capture:
+  interfaces: [n1, n2]
+  export_keys: true
+
+stop:
+  at: 10s
