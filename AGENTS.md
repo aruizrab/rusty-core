@@ -11,7 +11,10 @@ access to your conversation must be able to continue from the issue alone.
 - Get every pull request reviewed by a fresh agent on a different model, as
   [docs/review.md](docs/review.md) says. Do not review your own work.
 - Put work you discover but do not do in a new issue.
-- Never push to `main`, merge without the maintainer's approval, weaken a check
-  to make it pass, or add a `Signed-off-by` line.
+- Merge a pull request yourself once it meets the conditions in
+  [GOVERNANCE.md](GOVERNANCE.md#merging). Check them yourself, because GitHub may
+  not enforce them. The decisions listed there wait for the maintainer.
+- Never push to `main`, weaken a check to make it pass, or add a
+  `Signed-off-by` line.
 - Do not state 3GPP behavior from memory. Check the specification and cite it.
 - Run the checks listed in CONTRIBUTING.md before pushing.

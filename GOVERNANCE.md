@@ -1,12 +1,13 @@
 # Governance
 
-Rusty Core has one maintainer, who makes the final decision on every change.
+Rusty Core has one maintainer, who has the final say on everything and has
+delegated routine merges to AI agents.
 Decisions that are costly to reverse are discussed in an issue and recorded in
 [`docs/adr`](docs/adr).
 
 | Role | Who | Responsibilities | Access |
 |---|---|---|---|
-| Maintainer | [@aruizrab](https://github.com/aruizrab) | Direction, review, merging, releases, vulnerability response, conduct | Repository admin |
+| Maintainer | [@aruizrab](https://github.com/aruizrab) | Direction, decisions listed under [Merging](#merging), releases, vulnerability response, conduct | Repository admin |
 | Contributor | Anyone | Issues, pull requests, review comments | None needed |
 
 ## AI agents
@@ -15,12 +16,37 @@ Much of this project is written by AI agents that the maintainer directs. They
 work through the maintainer's GitHub access and follow the same rules as anyone
 else. The maintainer is accountable for what is merged.
 
+## Merging
+
+An agent may merge a pull request, its own included, when all of this is true:
+
+- the `ci` and `pr-policy` checks passed on its latest commit, and the branch is
+  up to date with `main`;
+- the latest [independent review](docs/review.md) is a `PASS` that covers that
+  commit;
+- every review comment is resolved.
+
+The agent that merges checks each point on GitHub first and squash-merges with
+the head commit pinned, so nothing slips in after the review.
+
+These wait for the maintainer, who decides on the issue or pull request:
+
+- the scope of the project;
+- the roadmap;
+- the license;
+- promises made in the maintainer's name, such as response times and support
+  periods.
+
+If it is unclear whether a change is one of these, treat it as one. The
+maintainer set these limits on 2026-12-23, and only the maintainer changes them.
+
 ## What a single maintainer means
 
 No second person approves changes. An agent with no part in the work
 [reviews each one](docs/review.md) instead, which is weaker than a review by
-another experienced person. If the maintainer becomes unavailable, nobody else
-can merge or release; the license allows anyone to continue in a fork.
+another experienced person. Agents act only through the maintainer's access, so
+if the maintainer becomes unavailable, nobody can take over this repository; the
+license allows anyone to continue in a fork.
 
 ## Becoming a maintainer
 
