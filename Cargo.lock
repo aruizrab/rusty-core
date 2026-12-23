@@ -402,6 +402,8 @@ dependencies = [
  "aes",
  "hex-literal",
  "hmac",
+ "serde",
+ "serde_json",
  "sha2",
  "subtle",
  "zeroize",
@@ -433,6 +435,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "rusty-core-setup"
+version = "0.0.0"
+dependencies = [
+ "rusty-core-crypto",
+ "rusty-core-scenario",
+ "rusty-core-types",
+ "rusty-core-udm",
+ "serde_json",
+ "sha2",
+]
+
+[[package]]
 name = "rusty-core-sim"
 version = "0.0.0"
 dependencies = [
@@ -455,6 +469,12 @@ dependencies = [
 [[package]]
 name = "rusty-core-udm"
 version = "0.0.0"
+dependencies = [
+ "rusty-core-crypto",
+ "rusty-core-types",
+ "serde",
+ "serde_json",
+]
 
 [[package]]
 name = "rusty-core-ue"

@@ -15,6 +15,8 @@ vulnerability name its CVE or advisory.
   whose whole state can be saved and copied.
 - [Scenario files](docs/scenarios.md) that describe an experiment, and
   `rusty-core validate` to check them. Nothing runs them yet.
+- Subscribers with test keys that come from the seed of the scenario, as a library
+  that nothing uses yet.
 
 ### Changed
 

@@ -39,7 +39,9 @@ and marks them as wrong.
 Every section is required, and unknown keys are errors, so a file never relies
 on something that this version ignores.
 
-Subscriber keys are not in the file. They are generated from the seed.
+Subscriber keys are not in the file. They are generated from the seed. Every
+phone may use all slices of the network, at most 16. The lowest one is its
+default, which it gets when it does not ask for a slice.
 
 A scenario must also make sense as a whole. For example, a phone must connect to
 a gNB that exists, and no step may come after the end of the run. After each
