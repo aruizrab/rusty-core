@@ -11,5 +11,7 @@ vulnerability name its CVE or advisory.
 
 - Milenage and the 5G-AKA key hierarchy down to the NAS and gNB keys, as a
   library that nothing uses yet.
+- Encryption and integrity of NAS signaling with AES (128-NEA2 and 128-NIA2), in
+  the same library.
 
 [Unreleased]: https://github.com/aruizrab/rusty-core/commits/main
