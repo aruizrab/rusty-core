@@ -1,0 +1,409 @@
+//! The file as written, with the position of every value that a later check
+//! can complain about.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::time::Duration;
+
+use rusty_core_types::{GnbId, Plmn, Snssai, Supi, Tac};
+use schemars::JsonSchema;
+use serde::Deserialize;
+use serde_saphyr::options::MergeKeyPolicy;
+use serde_saphyr::{Location, Spanned, UserMessageFormatter};
+
+use crate::{
+    Action, Capture, Gnb, Interface, Name, Network, Phone, Problem, Scenario, Security, Step, Stop,
+    Subscription,
+};
+
+const FORMAT: u32 = 1;
+
+/// A Rusty Core scenario: one complete experiment.
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+#[schemars(title = "Rusty Core scenario")]
+pub(crate) struct File {
+    /// Version of this file format. Always 1 for now.
+    #[schemars(with = "u32", extend("const" = FORMAT))]
+    format: Spanned<u32>,
+    /// Start of every random stream. The same scenario, seed and version give
+    /// the same bytes.
+    seed: u64,
+    /// The core network.
+    network: NetworkFile,
+    /// Simulated base stations by name.
+    gnbs: BTreeMap<Name, GnbFile>,
+    /// Simulated phones by name.
+    phones: BTreeMap<Name, PhoneFile>,
+    /// What happens, in order of time. Steps at the same time happen in the
+    /// order written.
+    timeline: Vec<StepFile>,
+    /// What to record.
+    capture: CaptureFile,
+    /// When the run ends.
+    stop: StopFile,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct NetworkFile {
+    /// Mobile country code and network code, such as "999-70".
+    #[schemars(with = "String", regex(pattern = r"^[0-9]{3}-[0-9]{2,3}$"))]
+    plmn: Plmn,
+    /// Slices that every gNB supports and every phone may use.
+    #[schemars(with = "Vec<SliceText>", length(min = 1), extend("uniqueItems" = true))]
+    slices: Spanned<Vec<Spanned<Snssai>>>,
+    /// How signaling is protected.
+    #[serde(default)]
+    security: Security,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct GnbFile {
+    /// gNB ID, unique in the network: hexadecimal digits, a slash and its size
+    /// from 22 to 32 bits, such as "000001/24".
+    #[schemars(
+        with = "String",
+        regex(pattern = r"^[0-9A-Fa-f]{6,8}/(2[2-9]|3[0-2])$")
+    )]
+    id: Spanned<GnbId>,
+    /// Tracking area code of its cell: six hexadecimal digits.
+    #[schemars(with = "String", regex(pattern = r"^[0-9A-Fa-f]{6}$"))]
+    tracking_area: Spanned<Tac>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct PhoneFile {
+    /// Permanent identity: "imsi-" and up to 15 digits that start with the
+    /// PLMN of the network.
+    #[schemars(with = "String", regex(pattern = r"^imsi-[0-9]{5,15}$"))]
+    supi: Spanned<Supi>,
+    /// Name of the gNB it connects to.
+    #[schemars(with = "Name")]
+    gnb: Spanned<Name>,
+    /// What the core knows about this phone.
+    #[serde(default)]
+    subscription: Subscription,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct StepFile {
+    /// Virtual time since the start of the run, such as "250ms".
+    #[schemars(with = "Time")]
+    at: Spanned<Time>,
+    /// Name of the phone it concerns.
+    #[schemars(with = "Name")]
+    phone: Spanned<Name>,
+    /// What happens.
+    #[serde(rename = "do")]
+    #[schemars(with = "Action")]
+    action: Spanned<Action>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct CaptureFile {
+    /// Interfaces to capture. Each gets its own pcapng file.
+    #[schemars(with = "Vec<Interface>", extend("uniqueItems" = true))]
+    interfaces: Vec<Spanned<Interface>>,
+    /// Write the generated test keys to the dataset, so that encrypted
+    /// signaling can be read.
+    #[serde(default)]
+    export_keys: bool,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct StopFile {
+    /// Virtual time at which the run ends. Every step happens before it.
+    at: Time,
+}
+
+/// A slice: its type (SST) in decimal, optionally followed by a hyphen and a
+/// differentiator (SD) of six hexadecimal digits. Examples: "1", "1-0000FF".
+#[derive(JsonSchema)]
+#[expect(dead_code, reason = "only describes the text of a slice in the schema")]
+struct SliceText(#[schemars(regex(pattern = r"^[0-9]{1,3}(-[0-9A-Fa-f]{6})?$"))] String);
+
+/// Virtual time: a whole number and one of the units ns, us, ms, s, min and h.
+#[derive(Deserialize, JsonSchema)]
+#[serde(try_from = "String")]
+#[schemars(!try_from)]
+struct Time(#[schemars(with = "String", regex(pattern = r"^[0-9]+(ns|us|ms|s|min|h)$"))] Duration);
+
+impl TryFrom<String> for Time {
+    type Error = String;
+
+    fn try_from(text: String) -> Result<Self, String> {
+        let digits = text.bytes().take_while(u8::is_ascii_digit).count();
+        let (number, unit) = text.split_at(digits);
+        let nanos: u64 = match unit {
+            "ns" => 1,
+            "us" => 1_000,
+            "ms" => 1_000_000,
+            "s" => 1_000_000_000,
+            "min" => 60_000_000_000,
+            "h" => 3_600_000_000_000,
+            _ => 0,
+        };
+        if number.is_empty() || nanos == 0 {
+            return Err(format!(
+                "invalid time {text:?}, expected a whole number and a unit (ns, us, ms, s, min, h), such as 250ms"
+            ));
+        }
+        number
+            .parse::<u64>()
+            .ok()
+            .and_then(|number| number.checked_mul(nanos))
+            .map(|nanos| Self(Duration::from_nanos(nanos)))
+            .ok_or_else(|| format!("time {text:?} is too long, the limit is about 584 years"))
+    }
+}
+
+pub(crate) fn parse(yaml: &str) -> Result<Scenario, Vec<Problem>> {
+    let options = serde_saphyr::options! {
+        // YAML features that let a file mean something other than it seems to.
+        merge_keys: MergeKeyPolicy::Error,
+        strict_booleans: true,
+        reject_unsupported_tags: true,
+        leading_zero_numbers_as_strings: true,
+        with_snippet: false,
+    };
+    let file: File = serde_saphyr::from_str_with_options(yaml, options).map_err(|error| {
+        let at = error.location().unwrap_or(Location::UNKNOWN);
+        let (line, column) = (at.line().max(1), at.column().max(1));
+        let text = error.render_with_formatter(&UserMessageFormatter);
+        let suffix = format!(" at line {line}, column {column}");
+        let message = text.strip_suffix(&suffix).unwrap_or(&text).to_owned();
+        vec![Problem {
+            line,
+            column,
+            message,
+        }]
+    })?;
+    file.check()
+}
+
+/// Contradictions found so far.
+#[derive(Default)]
+struct Problems(Vec<Problem>);
+
+impl Problems {
+    fn add(&mut self, at: Location, message: String) {
+        let (line, column) = (at.line(), at.column());
+        self.0.push(Problem {
+            line,
+            column,
+            message,
+        });
+    }
+
+    /// Reports each value that repeats an earlier one in the file.
+    fn repeats<T: Ord>(
+        &mut self,
+        mut values: Vec<(Location, T)>,
+        message: impl Fn(&T, u64) -> String,
+    ) {
+        values.sort_by_key(|(at, _)| (at.line(), at.column()));
+        let mut seen = BTreeMap::new();
+        for (at, value) in values {
+            if let Some(first) = seen.get(&value) {
+                self.add(at, message(&value, *first));
+            } else {
+                seen.insert(value, at.line());
+            }
+        }
+    }
+}
+
+impl File {
+    fn check(self) -> Result<Scenario, Vec<Problem>> {
+        let mut problems = Problems::default();
+
+        if self.format.value != FORMAT {
+            let found = self.format.value;
+            problems.add(
+                self.format.referenced,
+                format!("format {found} is not supported, this version reads format {FORMAT}"),
+            );
+        }
+        if self.network.slices.value.is_empty() {
+            problems.add(
+                self.network.slices.referenced,
+                "a network needs at least one slice".to_owned(),
+            );
+        }
+
+        let slices = self.network.slices.value.iter();
+        problems.repeats(
+            slices
+                .map(|slice| (slice.referenced, &slice.value))
+                .collect(),
+            |slice, line| format!("slice {slice} is already on line {line}"),
+        );
+        let gnbs = self.gnbs.values();
+        problems.repeats(
+            gnbs.map(|gnb| (gnb.id.referenced, gnb.id.value)).collect(),
+            |id, line| format!("gNB ID {id} is already used on line {line}"),
+        );
+        for gnb in self.gnbs.values() {
+            let area = gnb.tracking_area.value;
+            if area.is_reserved() {
+                problems.add(
+                    gnb.tracking_area.referenced,
+                    format!("{area} is reserved and cannot be the code of a tracking area"),
+                );
+            }
+        }
+        let phones = self.phones.values();
+        problems.repeats(
+            phones
+                .map(|phone| (phone.supi.referenced, &phone.supi.value))
+                .collect(),
+            |_, line| format!("this SUPI is already used on line {line}"),
+        );
+        let interfaces = self.capture.interfaces.iter();
+        problems.repeats(
+            interfaces
+                .map(|interface| (interface.referenced, interface.value))
+                .collect(),
+            |_, line| format!("this interface is already on line {line}"),
+        );
+
+        let plmn = self.network.plmn;
+        for phone in self.phones.values() {
+            let supi = phone.supi.value;
+            if !matches!(supi, Supi::Imsi(imsi) if imsi.msin(plmn).is_some()) {
+                problems.add(
+                    phone.supi.referenced,
+                    format!(
+                        "this SUPI does not belong to network {plmn}, and roaming is not supported"
+                    ),
+                );
+            }
+            if !self.gnbs.contains_key(&phone.gnb.value) {
+                problems.add(
+                    phone.gnb.referenced,
+                    format!("there is no gNB named {}", phone.gnb.value),
+                );
+            }
+        }
+        self.check_timeline(&mut problems);
+
+        problems
+            .0
+            .sort_by_key(|problem| (problem.line, problem.column));
+        if problems.0.is_empty() {
+            Ok(self.into_scenario())
+        } else {
+            Err(problems.0)
+        }
+    }
+
+    fn check_timeline(&self, problems: &mut Problems) {
+        let mut latest = Duration::ZERO;
+        // Phones that can still end their latest registration, and phones whose
+        // registration the network can still end. These are apart because the
+        // two may collide (TS 24.501 §5.5.2.2.6 and §5.5.2.3.5), which is worth
+        // simulating.
+        let mut by_phone = BTreeSet::new();
+        let mut by_network = BTreeSet::new();
+        for step in &self.timeline {
+            let at = step.at.value.0;
+            if at < latest {
+                problems.add(
+                    step.at.referenced,
+                    "this step is earlier than the one before it".to_owned(),
+                );
+            }
+            latest = latest.max(at);
+            if at >= self.stop.at.0 {
+                problems.add(
+                    step.at.referenced,
+                    "this step never happens, because the run stops first".to_owned(),
+                );
+            }
+
+            let phone = &step.phone.value;
+            if !self.phones.contains_key(phone) {
+                problems.add(
+                    step.phone.referenced,
+                    format!("there is no phone named {phone}"),
+                );
+                continue;
+            }
+            let possible = match step.action.value {
+                Action::Register => {
+                    by_phone.insert(phone);
+                    by_network.insert(phone);
+                    true
+                }
+                Action::Deregister | Action::SwitchOff => by_phone.remove(phone),
+                Action::NetworkDeregister => by_network.remove(phone),
+            };
+            if !possible {
+                problems.add(
+                    step.action.referenced,
+                    format!("{phone} has no registration left that this step could end"),
+                );
+            }
+        }
+    }
+
+    fn into_scenario(self) -> Scenario {
+        let mut slices: Vec<_> = self
+            .network
+            .slices
+            .value
+            .into_iter()
+            .map(|slice| slice.value)
+            .collect();
+        slices.sort();
+        let mut interfaces: Vec<_> = self
+            .capture
+            .interfaces
+            .into_iter()
+            .map(|interface| interface.value)
+            .collect();
+        interfaces.sort();
+        let gnbs = self.gnbs.into_iter().map(|(name, gnb)| {
+            let gnb = Gnb {
+                id: gnb.id.value,
+                tracking_area: gnb.tracking_area.value,
+            };
+            (name, gnb)
+        });
+        let phones = self.phones.into_iter().map(|(name, phone)| {
+            let phone = Phone {
+                supi: phone.supi.value,
+                gnb: phone.gnb.value,
+                subscription: phone.subscription,
+            };
+            (name, phone)
+        });
+        let timeline = self.timeline.into_iter().map(|step| Step {
+            at: step.at.value.0,
+            phone: step.phone.value,
+            action: step.action.value,
+        });
+        Scenario {
+            format: self.format.value,
+            seed: self.seed,
+            network: Network {
+                plmn: self.network.plmn,
+                slices,
+                security: self.network.security,
+            },
+            gnbs: gnbs.collect(),
+            phones: phones.collect(),
+            timeline: timeline.collect(),
+            capture: Capture {
+                interfaces,
+                export_keys: self.capture.export_keys,
+            },
+            stop: Stop { at: self.stop.at.0 },
+        }
+    }
+}
