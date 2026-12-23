@@ -13,7 +13,7 @@ runtimes='tokio|async_.*|futures.*|embassy_.*|embedded_io_async|smol|mio|pollste
 # Conditions that make code differ between builds. CI builds with all features, so
 # it never sees code for when a feature is off.
 varies='\btarget_(abi|arch|endian|env|family|feature|has_atomic|os|pointer_width|vendor)\b|\bdebug_assertions\b'
-varies+='|\bcfg(_attr)?!?\(.*(\b(unix|windows|clippy)\b|\bnot\(.*\bfeature\b)'
+varies+='|\bcfg(_attr)?!?\(.*(\b(unix|windows|clippy|panic)\b|\bnot\([^)]*\bfeature\b)'
 
 failed=0
 fail() { echo "error: $1" >&2; failed=1; }
@@ -35,7 +35,7 @@ crates=$(jq -r '.packages[] | select(.source == null) | [.name, .manifest_path] 
 while IFS=$'\t' read -r name manifest; do
   dir=$(dirname "${manifest#"$root"/}")
 
-  grep -A1 '^\[lints\]' "$manifest" | grep -q '^workspace = true' ||
+  grep -A1 '^\[lints\]' "$manifest" | grep '^workspace = true' >/dev/null ||
     fail "$name must inherit the workspace lints"
 
   case $dir in
@@ -59,12 +59,12 @@ while IFS=$'\t' read -r name manifest; do
     source=$(code "$dir")
     if found=$(awk '/extern +crate +std/ && !/#\[cfg\(test\)\]/ && previous !~ /#\[cfg\(test\)\]/ { print; n = 1 }
       { previous = $0 } END { exit !n }' <<<"$source"); then
-      fail "$name may use std only in tests: $found"
+      fail "$name may use std only in tests, after #[cfg(test)] extern crate std: $found"
     fi
     if found=$(grep -E "$varies" <<<"$source"); then
       fail "$name must not vary by platform or build type: $found"
     fi
-    if found=$(grep -E '#!?\[path\b' <<<"$source"); then
+    if found=$(grep -E '#!?\[path\b|\binclude!' <<<"$source"); then
       fail "$name must keep its code under src: $found"
     fi
     # Clippy has no lint for this.
@@ -98,6 +98,12 @@ while IFS=$'\t' read -r name manifest; do
   # One crate at a time, so that one crate's features cannot hide another's gap.
   cargo build --locked --quiet --lib -p "$name" --all-features --target "$target" ||
     fail "$name must compile for $target"
+
+  # `forbid` for the whole workspace would break derives that expand to an `allow`
+  # of Clippy groups, as those of clap do.
+  [[ $dir != crates/pure/* ]] ||
+    cargo clippy --locked --quiet --lib -p "$name" --all-features -- -F clippy::disallowed_types ||
+    fail "$name must pass Clippy with crates/pure/clippy.toml"
 done <<<"$crates"
 
 exit "$failed"
