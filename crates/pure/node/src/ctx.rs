@@ -87,6 +87,9 @@ impl<'a, N: Node> Ctx<'a, N> {
     }
 
     /// Delivers `timer` back to this node after `delay`.
+    ///
+    /// A delay that is too long to express ends at [`Time::MAX`]. To wait
+    /// forever, set no timer.
     pub fn set_timer(&mut self, delay: Duration, timer: N::Timer) -> TimerId {
         let id = TimerId {
             at: self.now.after(delay),

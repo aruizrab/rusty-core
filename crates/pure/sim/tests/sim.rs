@@ -42,6 +42,8 @@ enum TestNode {
     Server { max_delay: u64 },
     /// Cancels its second timer when the first one expires.
     Canceller { second: Option<TimerId> },
+    /// Cancels a timer that belongs to another node.
+    Meddler { target: TimerId },
 }
 
 impl TestNode {
@@ -112,6 +114,7 @@ impl Node for TestNode {
             (Self::Canceller { second }, Input::Timer(_)) => {
                 ctx.cancel_timer(second.take().expect("the second timer was cancelled"));
             }
+            (Self::Meddler { target }, Input::Start) => ctx.cancel_timer(*target),
             _ => {}
         }
     }
@@ -223,6 +226,31 @@ fn a_timer_due_now_can_still_be_cancelled() {
         .unwrap();
     // The start and the first timer. The second timer would panic.
     assert_eq!(finish(&mut sim).inputs.len(), 2);
+}
+
+#[test]
+fn a_node_cannot_cancel_the_timer_of_another() {
+    let (client, meddler) = (NodeId::new(2, 0), NodeId::new(3, 0));
+    let mut sim = Sim::new(1);
+    sim.insert(client, TestNode::client(), Time::ZERO).unwrap();
+    sim.step(&mut ());
+    let Some(TestNode::Client {
+        retry: Some(target),
+        ..
+    }) = sim.node(client)
+    else {
+        panic!("the client has no timer");
+    };
+    let target = *target;
+    sim.insert(meddler, TestNode::Meddler { target }, Time::ZERO)
+        .unwrap();
+    let log = finish(&mut sim);
+
+    assert!(
+        log.inputs
+            .iter()
+            .any(|(delivery, _)| delivery.id == target.input())
+    );
 }
 
 #[test]
@@ -386,6 +414,36 @@ fn time_advances_to_the_requested_moment() {
     sim.insert(NodeId::new(2, 0), TestNode::client(), seconds(1))
         .unwrap();
     assert_eq!(sim.next_time(), Some(seconds(5)));
+}
+
+#[test]
+fn running_to_a_moment_includes_what_is_due_then() {
+    let mut sim = Sim::new(1);
+    sim.insert(NodeId::new(2, 0), TestNode::client(), seconds(5))
+        .unwrap();
+    let mut log = Log::default();
+    sim.run_until(Time::from_nanos(4_999_999_999), &mut log);
+    assert_eq!(log.inputs.len(), 0);
+    // Also through a trait object.
+    let observer: &mut dyn Observer<TestNode> = &mut log;
+    sim.run_until(seconds(5), observer);
+    assert_eq!(log.inputs.len(), 1);
+}
+
+/// serde reads the content of a tagged enum through a buffer, which supports
+/// fewer types than reading it directly.
+#[test]
+fn a_saved_run_can_be_part_of_a_tagged_document() {
+    #[derive(Serialize, Deserialize)]
+    #[serde(tag = "kind")]
+    enum Document {
+        Snapshot(Sim<TestNode>),
+    }
+    let mut sim = busy(7, 0..3);
+    sim.run_until(seconds(20), &mut ());
+    let saved = serde_json::to_string(&Document::Snapshot(sim)).unwrap();
+    let restored: Document = serde_json::from_str(&saved).unwrap();
+    assert_eq!(serde_json::to_string(&restored).unwrap(), saved);
 }
 
 #[test]

@@ -17,7 +17,7 @@ struct Position {
     seed: u64,
     stream: u64,
     /// In words of 32 bits from the start.
-    word: u128,
+    word: u64,
 }
 
 impl RandomStream {
@@ -40,7 +40,7 @@ impl From<RandomStream> for Position {
         Self {
             seed,
             stream: rng.get_stream(),
-            word: rng.get_word_pos(),
+            word: u64::try_from(rng.get_word_pos()).expect("nobody draws 2^64 words"),
         }
     }
 }
@@ -51,7 +51,7 @@ impl From<Position> for RandomStream {
         key[..8].copy_from_slice(&seed.to_le_bytes());
         let mut rng = ChaCha8Rng::from_seed(key);
         rng.set_stream(stream);
-        rng.set_word_pos(word);
+        rng.set_word_pos(word.into());
         Self { seed, rng }
     }
 }

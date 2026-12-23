@@ -43,6 +43,7 @@ pub struct Sim<N: Node> {
     seed: u64,
     now: Time,
     next_id: InputId,
+    #[serde(with = "pairs")]
     nodes: BTreeMap<NodeId, Slot<N>>,
     #[serde(with = "pairs")]
     queue: Queue<N>,
@@ -207,7 +208,7 @@ impl<N: Node> Sim<N> {
 
     /// Delivers the next input and advances the time to it. Returns `false` if
     /// nothing is left to do.
-    pub fn step(&mut self, observer: &mut impl Observer<N>) -> bool {
+    pub fn step(&mut self, observer: &mut (impl Observer<N> + ?Sized)) -> bool {
         let Some(((time, id), Pending { to, cause, input })) = self.queue.pop_first() else {
             return false;
         };
@@ -277,7 +278,7 @@ impl<N: Node> Sim<N> {
     /// This does not return if nodes keep answering each other without a timer,
     /// because time then stands still. Call [`Sim::step`] to limit the number of
     /// inputs instead.
-    pub fn run_until(&mut self, end: Time, observer: &mut impl Observer<N>) {
+    pub fn run_until(&mut self, end: Time, observer: &mut (impl Observer<N> + ?Sized)) {
         while self.next_time().is_some_and(|time| time <= end) {
             self.step(observer);
         }
@@ -285,8 +286,8 @@ impl<N: Node> Sim<N> {
     }
 }
 
-/// Saves a map as a list of pairs, because formats such as JSON only allow text
-/// as keys.
+/// Saves a map as a list of pairs. Formats such as JSON only allow text as keys,
+/// and serde cannot always turn that back into a number.
 mod pairs {
     use alloc::{collections::BTreeMap, vec::Vec};
 
