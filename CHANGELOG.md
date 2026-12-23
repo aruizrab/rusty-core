@@ -13,5 +13,12 @@ vulnerability name its CVE or advisory.
   library that nothing uses yet.
 - The interface of state machines and a deterministic scheduler on virtual time,
   whose whole state can be saved and copied.
+- [Scenario files](docs/scenarios.md) that describe an experiment, and
+  `rusty-core validate` to check them. Nothing runs them yet.
+
+### Changed
+
+- `rusty-core` without arguments prints its usage. `rusty-core --version` prints
+  the version.
 
 [Unreleased]: https://github.com/aruizrab/rusty-core/commits/main

@@ -1,1 +1,302 @@
 //! Scenario files: parsing, validation and hashing.
+//!
+//! [`Scenario::parse`] turns a YAML file into a [`Scenario`] in which every
+//! reference is known to resolve. `docs/scenarios.md` describes the format.
+
+use std::borrow::Borrow;
+use std::collections::BTreeMap;
+use std::fmt::{self, Write as _};
+use std::str::FromStr;
+use std::time::Duration;
+
+use rusty_core_types::{GnbId, Plmn, Snssai, Supi, Tac};
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize, Serializer};
+use sha2::{Digest, Sha256};
+
+mod file;
+
+/// A validated experiment. Together with the version of the program, it
+/// determines every byte of a simulated run.
+///
+/// The hash covers the serialized form, so adding, renaming or reordering a
+/// field changes the hash of every scenario. Give a new optional field
+/// `skip_serializing_if` for its default, so that older files keep their hash.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[non_exhaustive]
+pub struct Scenario {
+    /// Version of the file format.
+    pub format: u32,
+    /// Start of every random stream. Not part of the hash.
+    #[serde(skip)]
+    pub seed: u64,
+    /// The core network.
+    pub network: Network,
+    /// Simulated base stations by name.
+    pub gnbs: BTreeMap<Name, Gnb>,
+    /// Simulated phones by name.
+    pub phones: BTreeMap<Name, Phone>,
+    /// What happens, in order. Steps at the same time keep this order.
+    pub timeline: Vec<Step>,
+    /// What to record.
+    pub capture: Capture,
+    /// When the run ends.
+    pub stop: Stop,
+}
+
+/// The core network.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[non_exhaustive]
+pub struct Network {
+    /// The network's identity, which every gNB broadcasts.
+    pub plmn: Plmn,
+    /// Slices that every gNB supports and every phone may use, sorted.
+    pub slices: Vec<Snssai>,
+    /// How signaling is protected.
+    pub security: Security,
+}
+
+/// A simulated base station with one cell.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[non_exhaustive]
+pub struct Gnb {
+    /// gNB ID, unique in the network.
+    pub id: GnbId,
+    /// Tracking area of its cell.
+    pub tracking_area: Tac,
+}
+
+/// A simulated phone.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[non_exhaustive]
+pub struct Phone {
+    /// Permanent identity, which belongs to the network of the scenario.
+    pub supi: Supi,
+    /// The gNB it connects to: a key of [`Scenario::gnbs`].
+    pub gnb: Name,
+    /// What the core knows about it.
+    pub subscription: Subscription,
+}
+
+/// One entry of the timeline.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[non_exhaustive]
+pub struct Step {
+    /// Virtual time since the start of the run.
+    #[serde(serialize_with = "as_nanos")]
+    pub at: Duration,
+    /// The phone it concerns: a key of [`Scenario::phones`].
+    pub phone: Name,
+    /// What happens.
+    #[serde(rename = "do")]
+    pub action: Action,
+}
+
+/// When the run ends.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[non_exhaustive]
+pub struct Stop {
+    /// Virtual time since the start of the run.
+    #[serde(serialize_with = "as_nanos")]
+    pub at: Duration,
+}
+
+/// What to record.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[non_exhaustive]
+pub struct Capture {
+    /// Interfaces to capture, sorted.
+    pub interfaces: Vec<Interface>,
+    /// Whether the dataset contains the generated test keys.
+    pub export_keys: bool,
+}
+
+/// How signaling is protected. Integrity protection is always 128-NIA2.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+#[non_exhaustive]
+pub struct Security {
+    /// Encryption of NAS signaling.
+    #[serde(default)]
+    pub ciphering: Ciphering,
+    /// Concealment of the permanent identity when a phone sends it.
+    #[serde(default)]
+    pub concealment: Concealment,
+}
+
+/// Encryption of NAS signaling (TS 33.501 §5.5).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum Ciphering {
+    /// 128-NEA2, which is AES in counter mode.
+    #[default]
+    Nea2,
+    /// No encryption, so that captures are readable without keys.
+    Nea0,
+}
+
+/// Protection scheme for the permanent identity (TS 33.501 Annex C).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum Concealment {
+    /// ECIES profile A.
+    #[default]
+    ProfileA,
+    /// ECIES profile B.
+    ProfileB,
+    /// The null scheme: the identity is sent in the clear.
+    None,
+}
+
+/// What the core knows about a phone.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum Subscription {
+    /// Phone and core share the same key, derived from the seed.
+    #[default]
+    Valid,
+    /// The core has a different key for this phone.
+    WrongKey,
+    /// The core does not know this phone.
+    Unknown,
+}
+
+/// Something that happens to a phone.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum Action {
+    /// The phone starts an initial registration (TS 23.502 §4.2.2.2).
+    Register,
+    /// The phone deregisters and stays on (TS 24.501 §5.5.2.2).
+    Deregister,
+    /// The phone deregisters because it is being switched off, so it does not
+    /// wait for an answer (TS 24.501 §5.5.2.2).
+    SwitchOff,
+    /// The network deregisters the phone (TS 24.501 §5.5.2.3).
+    NetworkDeregister,
+}
+
+/// An interface whose messages can be captured.
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, JsonSchema,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum Interface {
+    /// Between phone and AMF.
+    N1,
+    /// Between gNB and AMF.
+    N2,
+}
+
+/// Name of a gNB or phone: 1 to 63 lowercase letters, digits and hyphens.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, JsonSchema)]
+#[serde(try_from = "String")]
+#[schemars(!try_from)]
+pub struct Name(#[schemars(regex(pattern = r"^[a-z0-9-]{1,63}$"))] String);
+
+impl Name {
+    /// The name as text.
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl TryFrom<String> for Name {
+    type Error = String;
+
+    fn try_from(text: String) -> Result<Self, String> {
+        let allowed = |b: u8| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-';
+        if (1..=63).contains(&text.len()) && text.bytes().all(allowed) {
+            Ok(Self(text))
+        } else {
+            Err(format!(
+                "invalid name {text:?}, expected 1 to 63 lowercase letters, digits and hyphens"
+            ))
+        }
+    }
+}
+
+impl FromStr for Name {
+    type Err = String;
+
+    fn from_str(text: &str) -> Result<Self, String> {
+        text.to_owned().try_into()
+    }
+}
+
+/// Lets maps with this key be searched by `&str`.
+impl Borrow<str> for Name {
+    fn borrow(&self) -> &str {
+        &self.0
+    }
+}
+
+impl fmt::Display for Name {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+/// One reason why a file is not a valid scenario.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Problem {
+    /// Line in the file, starting at 1.
+    pub line: u64,
+    /// Column in characters, starting at 1.
+    pub column: u64,
+    /// What is wrong.
+    pub message: String,
+}
+
+/// Formats as `line:column: message`.
+impl fmt::Display for Problem {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}:{}: {}", self.line, self.column, self.message)
+    }
+}
+
+impl std::error::Error for Problem {}
+
+impl Scenario {
+    /// Parses and validates a scenario file.
+    ///
+    /// # Errors
+    ///
+    /// Returns the first syntax or type error, or else every contradiction
+    /// between parts of the file, ordered by line.
+    pub fn parse(yaml: &str) -> Result<Self, Vec<Problem>> {
+        file::parse(yaml)
+    }
+
+    /// SHA-256 of what the scenario means, in hexadecimal.
+    ///
+    /// Formatting, comments, the order of names and spelling out a default do
+    /// not change it. The seed is not included, because a run is identified by
+    /// scenario, seed and version separately.
+    ///
+    /// # Panics
+    ///
+    /// Never: a scenario always serializes.
+    #[must_use]
+    pub fn hash(&self) -> String {
+        let json = serde_json::to_vec(self).expect("a scenario always serializes");
+        let mut text = String::new();
+        for byte in Sha256::digest(json) {
+            write!(text, "{byte:02x}").expect("writing to a string never fails");
+        }
+        text
+    }
+}
+
+/// The JSON Schema of the file format, for editors and other tools.
+///
+/// It cannot express every rule: only [`Scenario::parse`] finds contradictions.
+#[must_use]
+pub fn json_schema() -> String {
+    format!("{:#}\n", schemars::schema_for!(file::File).as_value())
+}
+
+fn as_nanos<S: Serializer>(value: &Duration, serializer: S) -> Result<S::Ok, S::Error> {
+    serializer.serialize_u128(value.as_nanos())
+}
