@@ -36,8 +36,9 @@ library, so ADR 6 rules it out of the codec crate.
 ## Decision
 
 - **PFCP:** use `oxirush-pfcp`, for encoding and decoding only. Pin its exact version and that of
-  `oxirush-utils`, which holds part of the codec. Keep their types inside our codec crate. Do not use its `node` feature: its state cannot be serialized, which snapshots
-  need, and retransmission belongs to our own state machines.
+  `oxirush-utils`, which holds part of the codec. Keep their types inside our codec crate. Do not use the
+  `node` feature of `oxirush-pfcp`: its state cannot be serialized, which snapshots need, and retransmission
+  belongs to our own state machines.
 - **GTP-U:** write our own codec for the header, extension headers and the PDU Session Container.
   `oxirush-gtp-u` is a test dependency that ours is compared with, without its default features, which
   bring in an async runtime. This choice rests on ADR 6: if the codec crate may use the standard library
@@ -60,11 +61,11 @@ The first corpus is captures and vectors that we may redistribute.
 
 ## Consequences
 
-- We depend on two very young crates, `oxirush-pfcp` and `oxirush-utils`, from the same author as the NAS and NGAP candidates in
-  [#8](https://github.com/aruizrab/rusty-core/issues/8). If they are abandoned we fork them, which
-  their license allows. Our own types keep the change in one crate.
-- `oxirush-pfcp` covers Release 19 and does not record which release introduced an element. The check that keeps
-  output within a node's release profile is ours to write.
+- We depend on two very young crates, `oxirush-pfcp` and `oxirush-utils`, from the same author as the NAS
+  and NGAP candidates in [#8](https://github.com/aruizrab/rusty-core/issues/8). If they are abandoned we
+  fork them, which their license allows. Our own types keep the change in one crate.
+- `oxirush-pfcp` covers Release 19 and does not record which release introduced an element. The check that
+  keeps output within a node's release profile is ours to write.
 - Its authors measured that a decoded message can take 242 times its size in memory, so the wrapper needs
   a limit on message size.
 - It adds about 1.4 MB to the wasm file, 310 KB compressed, when built with `opt-level = "s"` and
