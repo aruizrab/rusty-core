@@ -5,8 +5,8 @@ Date: 2026-12-23. Status: accepted.
 ## Context
 
 N2 runs over SCTP. [ADR 4, proposed in #42](https://github.com/aruizrab/rusty-core/pull/42), says that
-no kernel module may be required, so SCTP runs in user space over a raw IP socket. That had never been
-tested with a full association. [Issue #9](https://github.com/aruizrab/rusty-core/issues/9) tested it
+no kernel module may be required, so SCTP runs in user space over a raw IP socket. This record amends
+that decision for N2: user space alone is not enough. A full association had never been tested. [Issue #9](https://github.com/aruizrab/rusty-core/issues/9) tested it
 against the SCTP of a stock Ubuntu kernel (6.8) in a virtual machine.
 
 **It works where the kernel has no SCTP.** On a host built without it, a container with only `NET_RAW`
@@ -68,6 +68,9 @@ second implementation to test against until then.
 
 For a normal user, the program file must carry `cap_net_raw+p` and the program must enable the capability
 itself. With the more common `+ep`, the container does not start at all where `NET_RAW` is not granted.
+This also works with `allowPrivilegeEscalation: false`, but only if the runtime starts the program directly:
+that setting makes Linux ignore the file's capability when a shell or wrapper starts it. Tested in pods on
+containerd 2.3.
 
 ## Consequences
 
