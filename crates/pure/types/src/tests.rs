@@ -111,6 +111,7 @@ fn suci() {
         "suci-0-234-15-678-0-0-",
         "suci-0-234-15-678-0-1-0999999999", // The null scheme has no key.
         "suci-0-234-15-678-1-0-00FF",       // The others need one.
+        "suci-0-234-15-678-1-0-0999999999", // Also if the output looks like an MSIN.
         "suci-0-234-15-678-1-007-00FF",
         "suci-0-234-15-678-1-256-00FF",
         "suci-0-234-15-678-1-1-",
@@ -138,7 +139,12 @@ fn guti() {
     assert_eq!(guti.guami.amf, AmfId::new(1, 1, 1).unwrap());
     assert_eq!(guti.tmsi, Tmsi(1));
     assert_eq!(guti.s_tmsi(), parse("004100000001"));
-    assert_eq!(guti.s_tmsi(), STmsi::new(1, 1, Tmsi(1)).unwrap());
+    let short = STmsi::new(1023, 62, Tmsi(7)).unwrap();
+    assert_eq!(
+        (short.set(), short.pointer(), short.tmsi()),
+        (1023, 62, Tmsi(7))
+    );
+    assert_eq!(short, parse("FFFE00000007"));
 
     let longer: Guti = parse("5g-guti-99907001004100000001");
     assert_eq!(longer.guami.plmn, parse("999-070"));
@@ -178,6 +184,7 @@ fn slice() {
     // Examples of TS 29.571 §5.4.
     let slice: Snssai = parse("255-19CDE0");
     assert_eq!((slice.sst(), slice.sd()), (255, Some(parse("19CDE0"))));
+    assert_eq!(parse::<Sd>("19CDE0").get(), 0x19_CDE0);
     assert_eq!(parse::<Snssai>("29"), Snssai::new(29, None));
     // TS 23.003 §28.4.2: this value means that there is none.
     assert_eq!(parse::<Snssai>("1-FFFFFF"), parse("1"));
@@ -201,6 +208,8 @@ fn gnb() {
     // Examples of TS 29.571 §5.4, `GNbId`.
     round_trip(&GnbId::new(0x382A_3F47, 30).unwrap(), "382A3F47/30");
     round_trip(&GnbId::new(0x2A_3F47, 22).unwrap(), "2A3F47/22");
+    let id: GnbId = parse("2A3F47/22");
+    assert_eq!((id.value(), id.bits()), (0x2A_3F47, 22));
     assert!(GnbId::new(0, 21).is_err());
     assert!(GnbId::new(0, 33).is_err());
     assert!(GnbId::new(1 << 22, 22).is_err());
