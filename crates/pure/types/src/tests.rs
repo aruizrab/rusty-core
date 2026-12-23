@@ -351,12 +351,53 @@ proptest! {
 
 #[test]
 fn serde_errors_keep_their_cause() {
-    let error = |input| serde_json::from_str::<Supi>(input).unwrap_err();
-    assert!(error("").is_eof());
-    assert!(error("\"imsi-2341").is_eof());
+    // Input that fails before our parser sees it: only secret types hide why.
+    let error = |input| serde_json::from_str::<Tac>(input).unwrap_err();
+    assert!(error("\"0000").is_eof());
     assert!(error("\n?").is_syntax());
-    assert_eq!(error("\n?").line(), 2);
-    assert!(error("\n\"imsi-1\"").is_data());
-    assert_eq!(error("\n\"imsi-1\"").line(), 2);
-    assert_eq!(serde_json::from_str::<Tac>("\n5").unwrap_err().line(), 2);
+    assert_eq!(error("\n5").line(), 2);
+    let hidden = serde_json::from_str::<Supi>("5").unwrap_err();
+    assert!(
+        hidden
+            .to_string()
+            .starts_with("cannot read the text form of Supi")
+    );
+
+    // Input that our parser rejects keeps its position for every type.
+    let error = serde_json::from_str::<Supi>("\n\"imsi-1\"").unwrap_err();
+    assert!(error.to_string().starts_with("invalid SUPI"));
+    assert_eq!(error.line(), 2);
+}
+
+#[test]
+fn a_format_that_quotes_without_asking_cannot_leak() {
+    struct Quoting;
+
+    impl<'de> serde::Deserializer<'de> for Quoting {
+        type Error = serde::de::value::Error;
+
+        fn deserialize_any<V: serde::de::Visitor<'de>>(
+            self,
+            _: V,
+        ) -> Result<V::Value, Self::Error> {
+            // As ciborium does for CBOR.
+            Err(serde::de::Error::custom(
+                "integer `234150999999999`, expected str",
+            ))
+        }
+
+        serde::forward_to_deserialize_any! {
+            bool i8 i16 i32 i64 u8 u16 u32 u64 f32 f64 char str string bytes byte_buf option unit
+            unit_struct newtype_struct seq tuple tuple_struct map struct enum identifier ignored_any
+        }
+    }
+
+    fn check<T: DeserializeOwned + Debug>() {
+        let error = T::deserialize(Quoting).unwrap_err();
+        assert!(!format!("{error} {error:?}").contains("99999"), "{error}");
+    }
+    check::<Supi>();
+    check::<Imsi>();
+    check::<Msin>();
+    check::<Suci>();
 }
