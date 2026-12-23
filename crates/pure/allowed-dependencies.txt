@@ -5,6 +5,7 @@ aes
 hmac
 p256
 rand_chacha
+rand_core
 serde
 sha2
 subtle
