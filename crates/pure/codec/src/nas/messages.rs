@@ -35,7 +35,7 @@ trait Convert: Sized {
 }
 
 macro_rules! messages {
-    ($($name:ident = $code:literal is $wire:ident,)*) => {
+    ($($name:ident is $wire:ident,)*) => {
         /// Every message that is implemented, without protection.
         #[derive(Clone, Debug, PartialEq, Eq)]
         #[non_exhaustive]
@@ -62,11 +62,6 @@ macro_rules! messages {
         }
 
         $(
-            impl $name {
-                /// Number of the message (TS 24.501 §9.7).
-                pub const MESSAGE_TYPE: u8 = $code;
-            }
-
             impl From<$name> for Message {
                 fn from(message: $name) -> Self {
                     Self::$name(message)
@@ -77,20 +72,20 @@ macro_rules! messages {
 }
 
 messages! {
-    RegistrationRequest = 65 is RegistrationRequest,
-    RegistrationAccept = 66 is RegistrationAccept,
-    RegistrationComplete = 67 is RegistrationComplete,
-    RegistrationReject = 68 is RegistrationReject,
-    AuthenticationRequest = 86 is AuthenticationRequest,
-    AuthenticationResponse = 87 is AuthenticationResponse,
-    AuthenticationReject = 88 is AuthenticationReject,
-    AuthenticationFailure = 89 is AuthenticationFailure,
-    IdentityRequest = 91 is IdentityRequest,
-    IdentityResponse = 92 is IdentityResponse,
-    SecurityModeCommand = 93 is SecurityModeCommand,
-    SecurityModeComplete = 94 is SecurityModeComplete,
-    SecurityModeReject = 95 is SecurityModeReject,
-    GmmStatus = 100 is FiveGmmStatus,
+    RegistrationRequest is RegistrationRequest,
+    RegistrationAccept is RegistrationAccept,
+    RegistrationComplete is RegistrationComplete,
+    RegistrationReject is RegistrationReject,
+    AuthenticationRequest is AuthenticationRequest,
+    AuthenticationResponse is AuthenticationResponse,
+    AuthenticationReject is AuthenticationReject,
+    AuthenticationFailure is AuthenticationFailure,
+    IdentityRequest is IdentityRequest,
+    IdentityResponse is IdentityResponse,
+    SecurityModeCommand is SecurityModeCommand,
+    SecurityModeComplete is SecurityModeComplete,
+    SecurityModeReject is SecurityModeReject,
+    GmmStatus is FiveGmmStatus,
 }
 
 impl Message {
@@ -346,7 +341,7 @@ impl Convert for AuthenticationRequest {
         let rand = wire.authentication_parameter_rand;
         let autn = wire.authentication_parameter_autn;
         Ok(Self {
-            key_set: key_set_from_wire(wire.ngksi).ok_or(DecodeError::Semantic)?,
+            key_set: key_set_from_wire(wire.ngksi).ok_or(DecodeError::InvalidMandatory)?,
             abba,
             // Both are there unless the network uses EAP (§8.2.1.2, §8.2.1.3),
             // which is not implemented.
@@ -513,11 +508,13 @@ impl Convert for SecurityModeCommand {
 
     fn from_wire(wire: Self::Wire) -> Result<Self, DecodeError> {
         let algorithms = wire.selected_nas_security_algorithms.value;
-        let algorithm = |number| algorithm_from_wire(number).ok_or(DecodeError::Semantic);
+        // Reserved values make an element incorrect (TS 24.007 §11.4.2). There are
+        // no algorithms behind the numbers 4 to 7.
+        let algorithm = |number| algorithm_from_wire(number).ok_or(DecodeError::InvalidMandatory);
         Ok(Self {
             ciphering: algorithm(algorithms >> 4)?,
             integrity: algorithm(algorithms & 0x0F)?,
-            key_set: key_set_from_wire(wire.ngksi).ok_or(DecodeError::Semantic)?,
+            key_set: key_set_from_wire(wire.ngksi).ok_or(DecodeError::InvalidMandatory)?,
             replayed_capability: capability_from_wire(&wire.replayed_ue_security_capabilities)
                 .ok_or(DecodeError::InvalidMandatory)?,
             resend_request: (wire.additional_5g_security_information)

@@ -273,8 +273,8 @@ fn nas_faults() {
         // A Security Mode Command with the reserved algorithm 8.
         (
             "7E005D820002F070",
-            E::Semantic,
-            Some(GmmCause::SemanticallyIncorrectMessage),
+            E::InvalidMandatory,
+            Some(GmmCause::InvalidMandatoryInformation),
         ),
         // An Identity Response with an IMEI.
         (

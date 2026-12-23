@@ -23,8 +23,6 @@ pub enum DecodeError {
     InvalidMandatory,
     /// An element is missing that this case requires (§7.7.2).
     Conditional,
-    /// Its elements are fine one by one, but make no sense (§7.8).
-    Semantic,
     /// It has a kind of mobile identity that is not implemented.
     UnsupportedIdentity,
     /// Any other fault.
@@ -40,7 +38,6 @@ impl DecodeError {
             Self::UnknownType(_) => GmmCause::MessageTypeNotImplemented,
             Self::InvalidMandatory => GmmCause::InvalidMandatoryInformation,
             Self::Conditional => GmmCause::ConditionalIeError,
-            Self::Semantic => GmmCause::SemanticallyIncorrectMessage,
             Self::TooLong | Self::UnsupportedIdentity | Self::Malformed => {
                 GmmCause::ProtocolErrorUnspecified
             }
@@ -68,7 +65,6 @@ impl fmt::Display for DecodeError {
             }
             Self::InvalidMandatory => "NAS message has invalid mandatory information",
             Self::Conditional => "NAS message lacks an element that this case requires",
-            Self::Semantic => "NAS message is semantically incorrect",
             Self::UnsupportedIdentity => "NAS message has a kind of identity that is not supported",
             Self::Malformed => "NAS message is malformed",
         })

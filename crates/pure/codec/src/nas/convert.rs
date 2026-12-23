@@ -151,7 +151,7 @@ macro_rules! same {
         pub(super) const fn $from_wire(wire: $wire) -> Option<$ours> {
             match wire {
                 $(<$wire>::$their => Some($ours::$our),)*
-                #[allow(unreachable_patterns)]
+                #[allow(unreachable_patterns, reason = "where every value has a pair")]
                 _ => None,
             }
         }
