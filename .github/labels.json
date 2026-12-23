@@ -24,6 +24,7 @@
   {"name": "area:sbi", "color": "bfd4f2", "description": "Service-based interfaces between functions"},
   {"name": "area:security", "color": "bfd4f2", "description": "Security of the software and its interfaces"},
   {"name": "area:ops", "color": "bfd4f2", "description": "Deployment, configuration and observability"},
+  {"name": "area:console", "color": "bfd4f2", "description": "Web console and landing page"},
   {"name": "area:ci", "color": "bfd4f2", "description": "Continuous integration, tests and releases"},
   {"name": "area:repo", "color": "bfd4f2", "description": "Process, tooling and community files"},
   {"name": "breaking-change", "color": "b60205", "description": "Requires action from users when upgrading"},

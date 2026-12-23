@@ -23,6 +23,7 @@ cargo test --workspace
   and [issues](https://github.com/aruizrab/rusty-core/issues). They are the
   only record of what is planned, under way and done.
   [How tracking works](docs/tracking.md).
+- **Direction:** [roadmap](ROADMAP.md) and [architecture](docs/architecture.md).
 - **Questions and bugs:** [open an issue](https://github.com/aruizrab/rusty-core/issues/new/choose).
 - **Vulnerabilities:** [report them privately](SECURITY.md).
 - **Contributing:** [contribution guide](CONTRIBUTING.md) and

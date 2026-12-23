@@ -80,6 +80,8 @@ TS 28.552, ground-truth labels, and `manifest.json` with the scenario hash, seed
 release and checksums.
 
 - Every event has an identifier, a virtual time and the identifier of the event that caused it.
+- Datasets store message bytes, not decoded fields. The same codec decodes them on demand, including in
+  the browser.
 - Hooks may observe, change, delay or drop a message. Whatever a hook does is itself an event, and is
   where the labels come from.
 - The manifest checksum covers the content. Wall-clock times and host details stay outside it.
@@ -94,6 +96,8 @@ release and checksums.
 - Streams are filtered on the server, resume from a cursor and report what they dropped.
 - Permissions separate reading, operator actions and scenario actions. Every action is written to a
   hash-chained audit log.
+- Even a core on the user's own machine checks the `Host` and `Origin` headers and asks for a token.
+  Otherwise any website the user visits could try to drive it.
 - In `sim`, each action is recorded with its virtual time. Replaying the log reproduces the session.
 
 ## 3GPP releases
