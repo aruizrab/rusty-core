@@ -12,11 +12,11 @@ runtimes='tokio|async_.*|futures.*|embassy_.*|embedded_io_async|smol|mio|pollste
 
 failed=0
 fail() { echo "error: $1" >&2; failed=1; }
-# Prints "file:line: code" without strings and comments.
+# Prints "file:line:code" without strings and comments.
 code() {
-  find "$1/src" -name '*.rs' -print0 | sort -z | xargs -0 awk '{
+  grep -rn --include='*.rs' '' "$1/src" | awk '{
     gsub(/\047"\047/, ""); gsub(/"([^"\\]|\\.)*"/, "\"\""); sub(/\/\/.*/, "")
-    print FILENAME ":" FNR ": " $0
+    print
   }'
 }
 listed() { grep -Fxq -- "$1" <<<"$2"; }
