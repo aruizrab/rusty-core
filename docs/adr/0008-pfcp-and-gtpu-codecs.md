@@ -41,8 +41,8 @@ library, so it cannot be used in a function crate.
   `oxirush-gtp-u` is a test dependency that ours is compared with.
 
 A throwaway GTP-U prototype took 76 lines. On three million mutated packets, wherever both it and
-`oxirush-gtp-u` accepted the input, they read the same type, tunnel, QoS flow and payload. It was laxer about wrong lengths, which the
-real one must reject.
+`oxirush-gtp-u` accepted the input, they read the same type, tunnel, QoS flow and payload. It was laxer
+about wrong lengths, which the real one must reject.
 
 ### Fuzz targets
 
