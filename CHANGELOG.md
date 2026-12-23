@@ -7,6 +7,9 @@ vulnerability name its CVE or advisory.
 
 ## [Unreleased]
 
-Nothing yet.
+### Added
+
+- Milenage and the 5G-AKA key hierarchy down to the NAS and gNB keys, as a
+  library that nothing uses yet.
 
 [Unreleased]: https://github.com/aruizrab/rusty-core/commits/main
