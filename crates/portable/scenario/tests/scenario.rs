@@ -153,7 +153,7 @@ fn rejects_contradictions() {
             "at: 6s",
             "at: 999ms",
             "- at: 999ms",
-            "earlier than the one before it",
+            "earlier than a step before it",
         ),
         (
             "[\"1\"]",
@@ -228,8 +228,26 @@ fn rejects_ending_a_registration_that_does_not_exist() {
 fn rejects_yaml_that_hides_its_meaning() {
     let merge = edited("    gnb: gnb-1", "    <<: {gnb: gnb-1}");
     rejects(&merge, &[("<<:", "merge")]);
-    let tag = edited("do: register", "do: !custom register");
-    rejects(&tag, &[("do: !custom", "tag")]);
+    // Without the check, a tag on text is ignored rather than refused.
+    let tag = edited("gnb: gnb-1", "gnb: !include gnb-1");
+    rejects(&tag, &[("gnb: !include", "unsupported tag")]);
+}
+
+#[test]
+fn problems_do_not_repeat_identities() {
+    for supi in [
+        "999700000000001",
+        "imsi-99970000000000x",
+        "imsi-001010000000001",
+    ] {
+        let problems = Scenario::parse(&edited("imsi-999700000000001", supi)).unwrap_err();
+        assert_eq!(problems.len(), 1);
+        let message = &problems[0].message;
+        assert!(
+            !message.contains(supi) && !message.contains('\n'),
+            "{message}"
+        );
+    }
 }
 
 #[test]
@@ -256,6 +274,50 @@ fn reports_every_contradiction_in_order() {
         &yaml,
         &[("gnb: gnb-2", "no gNB"), ("- at: 60s", "never happens")],
     );
+    // The check finds these two in the opposite order.
+    let yaml = edited("gnb: gnb-1", "gnb: gnb-2").replace("[n1, n2]", "[n1, n1]");
+    rejects(
+        &yaml,
+        &[("gnb: gnb-2", "no gNB"), ("interfaces:", "already on line")],
+    );
+}
+
+#[test]
+fn compares_each_step_with_the_latest_one() {
+    let first = "  - at: 1s";
+    let step = |at| format!("  - {{at: {at}, phone: phone-1, do: register}}\n");
+    let yaml = edited(
+        first,
+        &format!("{}{}{}{first}", step("5s"), step("2s"), step("3s")),
+    );
+    let message = "earlier than a step before it";
+    rejects(
+        &yaml,
+        &[
+            ("- {at: 2s", message),
+            ("- {at: 3s", message),
+            ("- at: 1s", message),
+        ],
+    );
+}
+
+#[test]
+fn reads_every_unit_of_time() {
+    for (text, nanos) in [
+        ("0s", 0),
+        ("7ns", 7),
+        ("7us", 7_000),
+        ("7ms", 7_000_000),
+        ("7s", 7_000_000_000),
+        ("7min", 420_000_000_000),
+        ("7h", 25_200_000_000_000),
+    ] {
+        let yaml = timeline(&[])
+            .replace("timeline:", "timeline: []")
+            .replace("at: 10s", &format!("at: {text}"));
+        let stop = Scenario::parse(&yaml).unwrap().stop.at;
+        assert_eq!(stop.as_nanos(), nanos, "{text}");
+    }
 }
 
 /// A changed value here means that every published hash changes. Do it only on

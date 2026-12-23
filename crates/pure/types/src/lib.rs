@@ -28,9 +28,12 @@
 //! # Privacy
 //!
 //! [`Debug`](core::fmt::Debug) hides the subscriber in a [`Supi`], [`Imsi`],
-//! [`Msin`] and in a [`Suci`] that uses the null scheme, and errors never repeat
-//! their input. [`Display`] and Serde write the full value, because messages and
-//! snapshots need it. Do not use them for logs.
+//! [`Msin`] and in a [`Suci`] that uses the null scheme, and the errors of
+//! this crate never repeat their input. [`Display`] and Serde write the full value,
+//! because messages and snapshots need it. Do not use them for logs.
+//!
+//! Do not log the errors of a file format as they are either. Some add an excerpt of
+//! the file, and a type that contains ours can quote a value it did not expect.
 //!
 //! [`FromStr`]: core::str::FromStr
 //! [`Display`]: core::fmt::Display
