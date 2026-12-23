@@ -348,3 +348,15 @@ proptest! {
         check!(Plmn, Supi, Suci, AmfId, Guami, Guti, STmsi, Tac, Tai, Snssai, PduSessionId, GnbId);
     }
 }
+
+#[test]
+fn serde_errors_keep_their_cause() {
+    let error = |input| serde_json::from_str::<Supi>(input).unwrap_err();
+    assert!(error("").is_eof());
+    assert!(error("\"imsi-2341").is_eof());
+    assert!(error("\n?").is_syntax());
+    assert_eq!(error("\n?").line(), 2);
+    assert!(error("\n\"imsi-1\"").is_data());
+    assert_eq!(error("\n\"imsi-1\"").line(), 2);
+    assert_eq!(serde_json::from_str::<Tac>("\n5").unwrap_err().line(), 2);
+}

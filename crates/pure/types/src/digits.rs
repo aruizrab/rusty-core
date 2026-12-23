@@ -89,8 +89,6 @@ macro_rules! digit_string {
                 core::fmt::Display::fmt(&self.0, f)
             }
         }
-
-        crate::text::serde_as_text!($type);
     };
 }
 pub(crate) use digit_string;

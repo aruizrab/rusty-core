@@ -59,4 +59,4 @@ impl fmt::Display for Plmn {
     }
 }
 
-serde_as_text!(Plmn);
+serde_as_text!(Mcc, Mnc, Plmn);
