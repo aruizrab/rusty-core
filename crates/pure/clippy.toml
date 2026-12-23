@@ -1,20 +1,8 @@
-# Replaces the clippy.toml at the root for the crates in this directory.
-# Most of what is listed here does not exist in a `no_std` crate. It is listed
-# because code behind `cfg` is invisible to the wasm build that checks that.
+# Replaces the clippy.toml at the root for the crates in this directory. It
+# covers what the `core` library offers. scripts/check-layers.sh keeps out `std`.
 allow-unwrap-in-tests = true
 
 disallowed-types = [
-  # Unordered. Use BTreeMap and BTreeSet.
-  { path = "std::collections::HashMap", reason = "iteration order is random; use BTreeMap" },
-  { path = "std::collections::HashSet", reason = "iteration order is random; use BTreeSet" },
-  { path = "hashbrown::HashMap", reason = "iteration order is random; use BTreeMap", allow-invalid = true },
-  { path = "hashbrown::HashSet", reason = "iteration order is random; use BTreeSet", allow-invalid = true },
-  { path = "hashbrown::HashTable", reason = "iteration order is random; use BTreeMap", allow-invalid = true },
-  # Clocks.
-  { path = "std::time::Instant", reason = "time comes from Ctx" },
-  { path = "std::time::SystemTime", reason = "time comes from Ctx" },
-  # Random sources.
-  { path = "std::hash::RandomState", reason = "randomness comes from Ctx" },
   # Polling a future needs one of these. State held in a future cannot be saved.
   { path = "core::task::Context", reason = "state machines are not async" },
   { path = "core::task::Waker", reason = "state machines are not async" },
@@ -31,20 +19,4 @@ disallowed-types = [
   { path = "core::sync::atomic::AtomicU32", reason = "no global state; keep it in the state machine" },
   { path = "core::sync::atomic::AtomicU64", reason = "no global state; keep it in the state machine" },
   { path = "core::sync::atomic::AtomicUsize", reason = "no global state; keep it in the state machine" },
-  { path = "std::sync::Mutex", reason = "no global state; keep it in the state machine" },
-  { path = "std::sync::RwLock", reason = "no global state; keep it in the state machine" },
-  { path = "std::sync::OnceLock", reason = "no global state; keep it in the state machine" },
-  { path = "std::sync::LazyLock", reason = "no global state; keep it in the state machine" },
-  # I/O.
-  { path = "std::fs::File", reason = "no I/O; send through Ctx" },
-  { path = "std::net::TcpListener", reason = "no I/O; send through Ctx" },
-  { path = "std::net::TcpStream", reason = "no I/O; send through Ctx" },
-  { path = "std::net::UdpSocket", reason = "no I/O; send through Ctx" },
-]
-
-disallowed-methods = [
-  { path = "std::thread::spawn", reason = "one simulation runs on one thread" },
-  { path = "std::env::var", reason = "configuration is an input" },
-  { path = "std::fs::read", reason = "no I/O; send through Ctx" },
-  { path = "std::fs::write", reason = "no I/O; send through Ctx" },
 ]

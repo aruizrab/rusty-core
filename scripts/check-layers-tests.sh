@@ -26,10 +26,21 @@ crate() { # directory, name, extra manifest lines
 crate stubs/js-sys js-sys
 crate stubs/tokio tokio
 crate stubs/serde serde $'[dependencies]\ntokio = { path = "../tokio" }'
+crate stubs/std serde
+printf '//! Stub.\n' >stubs/std/src/lib.rs
+printf '/// Stub.\npub fn stub() { std::thread::yield_now(); }\n' >>stubs/std/src/lib.rs
+crate crates/portable/native native
+printf '//! Stub.\n/// Stub.\npub use std::os::unix::process::parent_id;\n' >crates/portable/native/src/lib.rs
 crate crates/common common
 crate crates/portable/helper helper
 crate crates/pure/amf rusty-core-amf
 crate crates/pure/types rusty-core-types
+# This one looks as if it came from crates.io.
+mkdir -p vendor/unlisted/src .cargo
+printf '[package]\nname = "unlisted"\nversion = "1.0.0"\n' >vendor/unlisted/Cargo.toml
+printf '#![no_std]\n' >vendor/unlisted/src/lib.rs
+echo '{"files":{}}' >vendor/unlisted/.cargo-checksum.json
+printf '[source.crates-io]\nreplace-with = "vendor"\n[source.vendor]\ndirectory = "vendor"\n' >.cargo/config.toml
 mv crates/pure/amf crates/pure/types stubs/ # Members only when a probe needs them.
 
 probe() { # name, expected text in the output or "pass", code, extra manifest lines
@@ -46,18 +57,38 @@ probe() { # name, expected text in the output or "pass", code, extra manifest li
     exit 1
   fi
 }
-hidden='#[cfg(not(target_family = "wasm"))] extern crate std;'
-use_type() { printf '#![no_std]\n%s\n%s\n/// Probe.\npub fn probe(_: &%s) {}\n' "${2:-}" "${3:-}" "$1"; }
+use_type() { printf '#![no_std]\n%s\n/// Probe.\npub fn probe(_: &%s) {}\n' "${2:-}" "$1"; }
 
 probe "a clean pure crate" pass "$(use_type u8)"
-probe "the standard library" "can't find crate for \`std\`" '/// Probe.
-pub fn probe() { std::thread::yield_now(); }'
-probe "a clock hidden by cfg" "time comes from Ctx" \
-  "$(use_type std::time::Instant "$hidden" '#[cfg(not(target_family = "wasm"))]')"
-probe "a random source hidden by cfg" "randomness comes from Ctx" \
-  "$(use_type std::hash::RandomState "$hidden" '#[cfg(not(target_family = "wasm"))]')"
-probe "an unordered map hidden by cfg" "use BTreeMap" \
-  "$(use_type 'std::collections::HashMap<u8, u8>' "$hidden" '#[cfg(not(target_family = "wasm"))]')"
+probe "a missing no_std" "must have the line #![no_std]" '/// Probe.
+pub fn probe() {}'
+probe "a conditional no_std" "must have the line #![no_std]" '#![cfg_attr(target_family = "wasm", no_std)]'
+probe "std outside tests" "may use std only in tests" '#![no_std]
+extern crate std;'
+probe "std in tests" pass '#![no_std]
+#[cfg(test)]
+extern crate std;'
+probe "code for one platform" "must not vary by platform" '#![no_std]
+#[cfg(not(target_family = "wasm"))]
+mod probe {}'
+probe "code for Unix" "must not vary by platform" '#![no_std]
+#[cfg(unix)]
+mod probe {}'
+probe "code for when a feature is off" "must not vary by platform" '#![no_std]
+#[cfg(not(feature = "x"))]
+mod probe {}'
+probe "names that start with target" pass '#![no_std]
+/// Probe.
+pub struct Handover {
+    /// Probe.
+    pub target_gnb: u8,
+}'
+probe "code outside src" "must keep its code under src" '#![no_std]
+#[path = "../outside.rs"]
+mod outside;'
+probe "code for one build type" "must not vary by platform" '#![no_std]
+#[cfg(debug_assertions)]
+mod probe {}'
 probe "global state" "no global state" '#![no_std]
 /// Probe.
 pub static COUNT: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);'
@@ -67,9 +98,16 @@ probe "an allow that undoes a rule" "incompatible with previous forbid" \
 probe "unsafe code" "declaration of an \`unsafe\` function" '#![no_std]
 /// Probe.
 pub unsafe fn probe() {}'
+probe "unsafe code behind an allow" "incompatible with previous forbid" '#![no_std]
+#![allow(unsafe_code)]'
+probe "awaiting a future" "must not use async" '#![no_std]
+mod probe { x.await }'
 probe "an async function" "must not use async" '#![no_std]
 /// Probe.
 pub async fn probe() -> u8 { core::future::ready(1).await }'
+probe "an async function after a string with slashes" "must not use async" '#![no_std]
+/// Probe.
+pub const U: &str = "a://b"; async fn probe() {}'
 probe "the word async in a comment" pass "$(use_type u8 '// An async fn { } is .await-ed elsewhere.')"
 
 needs() { printf '[dependencies]\n%s = { path = "%s" }' "$1" "$2"; }
@@ -78,10 +116,25 @@ probe "a shared crate" pass "$(use_type u8)" "$(needs rusty-core-types ../types)
 probe "another function" "must not depend on rusty-core-amf" "$(use_type u8)" "$(needs rusty-core-amf ../amf)"
 probe "a crate of a looser layer" "must not depend on helper" "$(use_type u8)" "$(needs helper ../../portable/helper)"
 probe "a crate outside the layers" "not a known layer" "$(use_type u8)" "$(needs common ../../common)"
+probe "an unlisted external crate" "unlisted, which is not in crates/pure/allowed-dependencies.txt" \
+  "$(use_type u8)" $'[dependencies]\nunlisted = "1"'
+probe "a dependency for one platform" "must not have dependencies for one platform: rusty-core-types" \
+  "$(use_type u8)" $'[target.\'cfg(unix)\'.dependencies]\nrusty-core-types = { path = "../types" }'
+probe "a dependency that needs std" "probe must compile for wasm32v1-none" \
+  "$(use_type u8)" "$(needs serde ../../../stubs/std)"
+probe "a portable crate that does not compile to wasm" "native must compile for wasm32-unknown-unknown" \
+  "$(use_type u8)" "$(needs native ../../portable/native)"
 probe "an async runtime behind another crate" "through its dependencies: tokio" \
   "$(use_type u8)" "$(needs serde ../../../stubs/serde)"
 probe "the clock of JavaScript" "through its dependencies: js_sys" \
   "$(use_type u8)" "$(needs js-sys ../../../stubs/js-sys)"
+
+echo 'fn main() {}' >crates/pure/probe/build.rs
+probe "a build script" "must be a plain library, without: custom-build" "$(use_type u8)"
+rm crates/pure/probe/build.rs
+touch crates/pure/probe/clippy.toml
+probe "its own Clippy rules" "must not replace crates/pure/clippy.toml" "$(use_type u8)"
+rm crates/pure/probe/clippy.toml
 
 sed -i '/^\[lints\]/,$d' manifest
 probe "a crate without the workspace lints" "must inherit the workspace lints" "$(use_type u8)"
