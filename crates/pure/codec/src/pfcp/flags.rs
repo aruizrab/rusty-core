@@ -106,7 +106,7 @@ fn write(flags: u64, lengths: &[usize], to: &mut Vec<u8>) {
     let (octets, used) = (flags.to_le_bytes(), 8 - flags.leading_zeros() as usize / 8);
     // The longest one has room for every flag.
     let length = lengths.iter().find(|length| **length >= used);
-    to.extend(&octets[..*length.unwrap_or(&used)]);
+    to.extend(octets.iter().take(*length.unwrap_or(&used)));
 }
 
 /// For sets that need at least one flag.

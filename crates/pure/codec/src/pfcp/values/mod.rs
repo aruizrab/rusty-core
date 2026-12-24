@@ -83,7 +83,7 @@ impl Timestamp {
     #[must_use]
     pub const fn from_unix(seconds: u64) -> Self {
         // The seconds from 1900 to 1970 (IETF RFC 5905, figure 4).
-        #[allow(clippy::cast_possible_truncation, reason = "eras are meant to be lost")]
+        #[expect(clippy::cast_possible_truncation, reason = "eras are meant to be lost")]
         Self(seconds.wrapping_add(2_208_988_800) as u32)
     }
 }

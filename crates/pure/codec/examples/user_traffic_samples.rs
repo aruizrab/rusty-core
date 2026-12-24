@@ -2,7 +2,7 @@
 //! `scripts/check-wireshark.sh`: the protocol, and hexadecimal digits.
 
 #[path = "../tests/common/user_traffic.rs"]
-#[allow(
+#[expect(
     clippy::unwrap_used,
     clippy::wildcard_imports,
     reason = "shared with the tests"

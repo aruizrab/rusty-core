@@ -128,22 +128,24 @@ impl Message {
                 start: None,
             });
         }
+        let too_short = DecodeError {
+            fault: DecodeFault::TooShort,
+            start: None,
+        };
+        let [_, _, high, low, after_length @ ..] = octets else {
+            return Err(too_short);
+        };
         let (wire, message_type, fits) = match framing::message_ies(octets) {
             Ok((header, message_type, _)) => {
-                let length = usize::from(u16::from_be_bytes([octets[2], octets[3]]));
-                (header, message_type, length == octets.len() - 4)
+                let length = usize::from(u16::from_be_bytes([*high, *low]));
+                (header, message_type, length == after_length.len())
             }
             Err(Error::MessageLength {
                 header,
                 message_type,
                 ..
             }) => (header, message_type, false),
-            Err(_) => {
-                return Err(DecodeError {
-                    fault: DecodeFault::TooShort,
-                    start: None,
-                });
-            }
+            Err(_) => return Err(too_short),
         };
         let header = Header {
             sequence: wire.sequence,
@@ -165,11 +167,11 @@ impl Message {
         if messages::is_about_session(message_type) != header.session.is_some() {
             return refuse(DecodeFault::Session);
         }
-        if !fits {
+        let elements = octets.get(wire.encoded_len()..).filter(|_| fits);
+        let Some(elements) = elements else {
             return refuse(DecodeFault::Length);
-        }
+        };
         let mut notes = Notes::default();
-        let elements = &octets[wire.encoded_len()..];
         match Body::read(message_type, elements, &mut notes) {
             Some(Ok(body)) => Ok(Received {
                 message: Self { header, body },
@@ -226,7 +228,7 @@ impl Message {
             return Err(EncodeError::TooLong);
         }
         let length = u16::try_from(octets.len() - 4).map_err(|_| EncodeError::TooLong)?;
-        octets[2..4].copy_from_slice(&length.to_be_bytes());
+        octets.splice(2..4, length.to_be_bytes());
         Ok(octets)
     }
 }

@@ -22,7 +22,7 @@ use rusty_core_codec::gtpu::{
 use rusty_core_types::Qfi;
 
 /// Decodes the octets, checks the result, and gives it back.
-pub fn check(octets: &[u8]) -> Option<Packet<'_>> {
+pub(crate) fn check(octets: &[u8]) -> Option<Packet<'_>> {
     let result = Packet::decode(octets);
     match (
         &result,

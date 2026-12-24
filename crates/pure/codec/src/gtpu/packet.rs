@@ -252,17 +252,18 @@ impl<'a> Packet<'a> {
             octets.push(self.container.map_or(0, |_| PduSessionContainer::TYPE));
         }
         if let Some(container) = self.container {
-            let start = octets.len();
+            let mut content = Vec::new();
+            container.encode(&mut content)?;
+            // Before the content is the length of it all, after it that no further
+            // extension header follows.
+            let units = (content.len() + 2) / 4;
+            octets.push(u8::try_from(units).map_err(|_| EncodeError::TooLong)?);
+            octets.extend(content);
             octets.push(0);
-            container.encode(&mut octets)?;
-            // No further extension header.
-            octets.push(0);
-            let units = (octets.len() - start) / 4;
-            octets[start] = u8::try_from(units).map_err(|_| EncodeError::TooLong)?;
         }
         self.message.encode(&mut octets)?;
         let length = u16::try_from(octets.len() - 8).map_err(|_| EncodeError::TooLong)?;
-        octets[2..4].copy_from_slice(&length.to_be_bytes());
+        octets.splice(2..4, length.to_be_bytes());
         Ok(octets)
     }
 }
