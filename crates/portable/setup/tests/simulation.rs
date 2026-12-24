@@ -153,6 +153,45 @@ fn a_gnb_of_another_network_is_refused_and_stays_down() {
     );
 }
 
+/// The AMF never says when to try again, so the test speaks for it.
+#[test]
+fn a_gnb_that_was_told_to_wait_tries_again() {
+    let original = simulation(ONE_GNB);
+    let (amf, gnb) = (node(&original, "amf"), node(&original, "gnb-1"));
+    let mut sim = Sim::new(1);
+    let alone = original.sim.node(gnb).unwrap().clone();
+    sim.insert(gnb, alone, Time::ZERO).unwrap();
+    sim.run_until(Time::ZERO, &mut ());
+    let refusal = ngap::NgSetupFailure {
+        cause: Some(Cause::Misc(CauseMisc::Unspecified)),
+        time_to_wait: Some(ngap::TimeToWait::Seconds1),
+        diagnostics: None,
+    };
+    let refusal = ngap::Message::from(refusal).encode().unwrap();
+    sim.send(amf, gnb, Message::N2(refusal), &mut ());
+    sim.run_until(Time::from_nanos(999_999_999), &mut ());
+
+    let mut requests = Requests::default();
+    sim.run_until(Time::from_nanos(1_000_000_000), &mut requests);
+
+    assert_eq!(requests.0, 1);
+}
+
+/// Counts the NG Setup Requests that gNBs send.
+#[derive(Default)]
+struct Requests(usize);
+
+impl Observer<AnyNode> for Requests {
+    fn event(&mut self, event: &RunEvent<'_, Message, Timer, Event>) {
+        if let EventKind::Sent { message, .. } = event.kind
+            && let Message::N2(octets) = message.without_keys()
+        {
+            let message = ngap::Message::decode(&octets).expect("valid NGAP").message;
+            self.0 += usize::from(matches!(message, ngap::Message::NgSetupRequest(_)));
+        }
+    }
+}
+
 /// This one is cut short. The registration of a phone is tested in registration.rs.
 #[test]
 fn a_phone_whose_first_message_is_broken_is_released() {
@@ -250,6 +289,20 @@ fn refuses_what_it_would_have_to_leave_out() {
         let scenario = Scenario::parse(yaml).expect("a valid scenario");
         assert_eq!(Simulation::new(&scenario).err(), Some(error));
     }
+}
+
+#[test]
+fn refuses_two_nodes_with_one_name() {
+    for name in ["amf", "ausf", "udm", "timeline", "phone-1"] {
+        let yaml = ONE_REGISTRATION.replace("gnb-1", name);
+        let scenario = Scenario::parse(&yaml).expect("a valid scenario");
+        let error = SetupError::NameInUse(name.parse().unwrap());
+        assert_eq!(Simulation::new(&scenario).err(), Some(error));
+    }
+    let yaml = ONE_REGISTRATION.replace("phone-1", "udm");
+    let scenario = Scenario::parse(&yaml).expect("a valid scenario");
+    let error = SetupError::NameInUse("udm".parse().unwrap());
+    assert_eq!(Simulation::new(&scenario).err(), Some(error));
 }
 
 /// The test speaks for the AMF, so that it knows the key.

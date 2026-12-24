@@ -95,8 +95,8 @@ impl<'a, W: Write, F: FnMut(&str) -> io::Result<W>> Recorder<'a, W, F> {
         Ok(recorder)
     }
 
-    /// Completes the dataset. The manifest comes last, so a dataset without one is
-    /// not complete.
+    /// Completes the dataset. The manifest comes last, so a dataset without a whole
+    /// one is not complete.
     ///
     /// # Errors
     ///

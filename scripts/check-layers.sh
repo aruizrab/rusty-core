@@ -42,8 +42,10 @@ while IFS=$'\t' read -r name manifest; do
   # shellcheck disable=SC2016 # The variables are Perl's.
   found=$(find "$dir" -name '*.rs' -print0 | xargs -0 perl -0777 -ne '
     while (/^[ \t]*(#!\[[^\]]*\ballow\s*\([^\]]*\])/mg) {
-      next if index($1, "clippy::allow_attributes") >= 0;
-      print "$ARGV:", 1 + (substr($_, 0, $-[1]) =~ tr/\n//), "\n";
+      my ($attribute, $start) = ($1, $-[1]);
+      $attribute =~ s/"([^"\\]|\\.)*"//g;
+      next if $attribute =~ /\bclippy::allow_attributes\b/;
+      print "$ARGV:", 1 + (substr($_, 0, $start) =~ tr/\n//), "\n";
     }')
   [[ -z $found ]] || fail "$name must use #![expect] instead of #![allow]: $found"
 

@@ -25,7 +25,9 @@ than leave it out:
 
 - phones, unless `concealment` in `network.security` is `none`;
 - steps other than one `register` for each phone;
-- capturing `n1` by itself. Its messages are inside those of `n2`.
+- capturing `n1` by itself. Its messages are inside those of `n2`;
+- a gNB or phone named `amf`, `ausf`, `udm` or `timeline`, or a gNB and a phone with
+  the same name. The output could not tell them apart.
 
 With a directory, the run is also [recorded](datasets.md) there.
 

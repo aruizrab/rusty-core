@@ -200,6 +200,10 @@ portable "a function that reads the environment" "a browser has no environment" 
 #[must_use]
 pub fn stub() -> bool { std::env::var("X").is_ok() }'
 
+mkdir -p crates/portable/probe
+touch crates/portable/probe/clippy.toml
+portable "its own Clippy rules in a portable crate" \
+  "portable must not replace crates/portable/clippy.toml" ''
 portable "a dependency on the program" "portable must not depend on a higher layer: crates/native/tool" \
   '' $'[dependencies]\ntool = { path = "../../native/tool" }'
 beside crates/pure/codec rusty-core-codec "a slice of text in the codec" "indexing into a string may panic" '#![no_std]
@@ -231,6 +235,10 @@ probe "an allow for a whole file" "probe must use #![expect] instead of #![allow
     dead_code,
     reason = "a probe"
 )]'
+probe "an allow for a whole file without a reason" "probe must use #![expect]" '#![no_std]
+#![allow(clippy::allow_attributes_without_reason, dead_code)]'
+probe "an allow whose reason names the lint" "probe must use #![expect]" '#![no_std]
+#![allow(dead_code, reason = "not clippy::allow_attributes")]'
 probe "an allow that says it has to be one" pass '#![no_std]
 #![allow(clippy::allow_attributes, dead_code, reason = "a probe")]'
 
