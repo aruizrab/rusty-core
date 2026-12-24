@@ -1,4 +1,7 @@
-use alloc::vec::Vec;
+use alloc::{
+    string::{String, ToString},
+    vec::Vec,
+};
 use core::{fmt, num::NonZeroU8, str::FromStr};
 
 use crate::{
@@ -65,6 +68,17 @@ impl Imsi {
 pub enum Supi {
     /// An IMSI.
     Imsi(Imsi),
+}
+
+impl Supi {
+    /// The identity without the prefix that says its type. The key of the AMF is
+    /// derived from this form (TS 33.501 §A.7).
+    #[must_use]
+    pub fn without_prefix(self) -> String {
+        match self {
+            Self::Imsi(imsi) => imsi.to_string(),
+        }
+    }
 }
 
 impl FromStr for Supi {

@@ -469,6 +469,16 @@ version = "0.0.0"
 [[package]]
 name = "rusty-core-ausf"
 version = "0.0.0"
+dependencies = [
+ "rusty-core-codec",
+ "rusty-core-crypto",
+ "rusty-core-node",
+ "rusty-core-sim",
+ "rusty-core-types",
+ "rusty-core-udm",
+ "serde",
+ "serde_json",
+]
 
 [[package]]
 name = "rusty-core-codec"
@@ -479,7 +489,10 @@ dependencies = [
  "oxirush-ngap",
  "peak_alloc",
  "proptest",
+ "rusty-core-crypto",
  "rusty-core-types",
+ "serde",
+ "serde_json",
  "zeroize",
 ]
 
@@ -560,7 +573,11 @@ dependencies = [
 name = "rusty-core-udm"
 version = "0.0.0"
 dependencies = [
+ "hex-literal",
+ "rusty-core-codec",
  "rusty-core-crypto",
+ "rusty-core-node",
+ "rusty-core-sim",
  "rusty-core-types",
  "serde",
  "serde_json",

@@ -12,8 +12,8 @@ use std::{
 
 use crate::{
     AmfId, ConcealedMsin, GnbId, Guami, Guti, Imsi, InvalidIdentifier, Mcc, Mnc, Msin,
-    PduSessionId, Plmn, ProtectionScheme, RoutingIndicator, STmsi, SchemeOutput, Sd, Snssai, Suci,
-    Supi, Tac, Tai, Tmsi,
+    PduSessionId, Plmn, ProtectionScheme, RoutingIndicator, STmsi, SchemeOutput, Sd,
+    ServingNetworkName, Snssai, Suci, Supi, Tac, Tai, Tmsi,
 };
 use proptest::{collection::vec, option, prelude::*};
 use serde::{Serialize, de::DeserializeOwned};
@@ -66,7 +66,30 @@ fn plmn() {
 }
 
 #[test]
+fn serving_network_name() {
+    // The example of TS 24.501 §9.12.1.
+    let name = ServingNetworkName::from(parse::<Plmn>("234-15"));
+    round_trip(&name, "5G:mnc015.mcc234.3gppnetwork.org");
+    assert_eq!(name, parse::<Plmn>("234-015").into());
+    let name = ServingNetworkName::from(parse::<Plmn>("302-720"));
+    round_trip(&name, "5G:mnc720.mcc302.3gppnetwork.org");
+    rejects::<ServingNetworkName>(&[
+        "",
+        "5G",
+        "5G:mnc15.mcc234.3gppnetwork.org",
+        "5G:mnc0015.mcc234.3gppnetwork.org",
+        "5G:mnc015.mcc23.3gppnetwork.org",
+        "5G:mcc234.mnc015.3gppnetwork.org",
+        "5g:mnc015.mcc234.3gppnetwork.org",
+        "5G:mnc015.mcc234.3gppnetwork.org:123456ABCDE",
+        "mnc015.mcc234.3gppnetwork.org",
+    ]);
+}
+
+#[test]
 fn supi() {
+    let supi: Supi = parse("imsi-001010000000001");
+    assert_eq!(supi.without_prefix(), "001010000000001");
     let Supi::Imsi(imsi) = parse("imsi-234150999999999");
     // The example of TS 23.003 §2.2B.
     assert_eq!(imsi.msin(parse("234-15")), Some(parse("0999999999")));
