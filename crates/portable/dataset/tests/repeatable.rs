@@ -1,8 +1,8 @@
 //! The central promise: a scenario gives the same bytes in every process and on every
 //! platform.
 //!
-//! The log of a run has a line for each event and ends with the checksum of the
-//! dataset. `cargo test` compares two runs in one process.
+//! The log of a run has a line for each event, then one with the checksum of each file
+//! but the manifest, and ends with the checksum of the dataset. `cargo test` compares two runs in one process.
 //! `scripts/check-repeatable.sh` sets `RUN_LOG` to the name of a file, so that runs in
 //! several processes, one of them on wasm, compare with the same log.
 
@@ -81,6 +81,15 @@ fn run(yaml: &str) -> String {
     simulation.sim.run_until(end, &mut observers);
     let (Log(mut log), recorder) = observers;
     let dataset = recorder.finish().expect("memory can be written");
+    // The manifest differs whenever another file does, so it is not worth naming.
+    for (name, file) in dataset
+        .files
+        .iter()
+        .filter(|(name, _)| **name != "manifest.json")
+    {
+        let checksum = hexadecimal(&Sha256::digest(file));
+        writeln!(log, "file {name} sha256:{checksum}").unwrap();
+    }
     writeln!(log, "dataset sha256:{}", dataset.checksum).unwrap();
     log
 }
@@ -148,6 +157,22 @@ fn a_difference_names_the_first_event() {
     assert!(line.starts_with("event "), "{line}");
     assert!(line.contains("GenerateAuthDataResponse"), "{line}");
     assert!(difference.contains(line), "{difference}");
+}
+
+/// Changes a comment of the scenario, which no event depends on.
+#[cfg(not(target_family = "wasm"))]
+#[test]
+fn a_difference_in_a_file_names_the_file() {
+    let expected = run(REGISTRATION);
+    let actual = run(&format!("{REGISTRATION}# The end.\n"));
+
+    let difference = first_difference(&expected, &actual).expect("another file");
+
+    assert_eq!(
+        difference.matches("file scenario.yaml").count(),
+        2,
+        "{difference}"
+    );
 }
 
 #[cfg(not(target_family = "wasm"))]

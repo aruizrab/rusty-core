@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Run a registration in three processes, one of them on wasm as in a browser, and
-# compare every event and the checksum of the dataset. Needs Node.js and
+# compare every event and every file of the dataset. Needs Node.js and
 # wasm-bindgen-test-runner, which comes with wasm-bindgen-cli in the version of
 # wasm-bindgen in Cargo.lock.
 set -euo pipefail
@@ -29,8 +29,9 @@ CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUNNER=wasm-bindgen-test-runner \
 
 # The command records the same as the test.
 checksum=$(sed -n 's/^dataset //p' "$RUN_LOG")
-cargo run --quiet --locked -- sim scenarios/one-registration.yaml "$work/dataset" |
-  grep -F "$checksum" >/dev/null ||
-  { echo "error: sim does not give a dataset with $checksum" >&2; exit 1; }
+recorded=$(cargo run --quiet --locked -- sim scenarios/one-registration.yaml "$work/dataset" |
+  sed -n 's/^recorded in .*, //p')
+[[ $recorded == "$checksum" ]] ||
+  { echo "error: sim records $recorded, but the test $checksum" >&2; exit 1; }
 
 echo "Two native runs and one on wasm are the same: $checksum"

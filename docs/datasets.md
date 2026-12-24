@@ -27,8 +27,8 @@ reason. Until the first release every build has the version 0.0.0, so also note 
 commit that you used.
 
 CI runs a registration twice as a native program and once as wasm, as a browser would,
-and compares every event and the checksum of the manifest. If this check fails, it
-prints the first event that differs. Run it with `scripts/check-repeatable.sh`.
+and compares every event and every file but `host.json`. If this check fails, it
+prints the first event that differs, or the first file if all events are the same. Run it with `scripts/check-repeatable.sh`.
 
 | Key in `manifest.json` | Says |
 |---|---|
