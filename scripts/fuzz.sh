@@ -13,6 +13,10 @@ seconds=${1:-60}
   grep -v '^#' crates/pure/codec/tests/fixtures/ngap.tsv | cut -f3 | sed 's/^/ngap /'
   grep -v '^#' crates/pure/codec/tests/fixtures/nas.tsv | cut -f3 | sed 's/^/nas /'
   grep -v '^#' crates/pure/codec/tests/fixtures/nas.tsv | cut -f4 | sed 's/^/nas /'
+  grep -v '^#' crates/pure/codec/tests/fixtures/sm.tsv | cut -f3 | sed 's/^/session /'
+  # The transfers of a setup request and its response, from two of those messages.
+  echo 'session 0000040082000a0c3b9aca00303b9aca00008b000a01f07f000007000066a600860001000088000700010000091c40'
+  echo 'session 0003e07f000001000000010001'
 } | while read -r target message; do
   seeds=fuzz/corpus/$target
   mkdir -p "$seeds"

@@ -2,7 +2,8 @@
 //! based interfaces.
 //!
 //! - [`nausf`]: what the AMF asks the AUSF (TS 29.509).
-//! - [`nudm`]: what the AUSF and the AMF ask the UDM (TS 29.503).
+//! - [`nsmf`]: what the AMF asks the SMF (TS 29.502).
+//! - [`nudm`]: what the AUSF, the AMF and the SMF ask the UDM (TS 29.503).
 //!
 //! Inside one process these types are the messages themselves, so there are no
 //! octets here yet. They leave out what the specifications make optional and
@@ -16,6 +17,7 @@
 //! [`HideKeys`]: rusty_core_node::HideKeys
 
 pub mod nausf;
+pub mod nsmf;
 pub mod nudm;
 mod slices;
 

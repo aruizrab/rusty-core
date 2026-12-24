@@ -190,8 +190,8 @@ impl Sending {
         Ok(())
     }
 
-    /// Encodes the message around the elements.
-    pub(super) fn finish(self, header: Header) -> Result<Vec<u8>, EncodeError> {
+    /// Encodes the elements, which are all that some parts of a message consist of.
+    pub(super) fn elements(self) -> Result<Vec<u8>, EncodeError> {
         let too_long = |_| EncodeError::TooLong;
         let mut message = Vec::new();
         let mut to = Writer::new(&mut message);
@@ -206,12 +206,17 @@ impl Sending {
                 .map_err(|_| EncodeError::TooLong)?;
             to.open_type(value);
         }
+        Ok(message)
+    }
 
+    /// Encodes the message around the elements.
+    pub(super) fn finish(self, header: Header) -> Result<Vec<u8>, EncodeError> {
+        let message = self.elements()?;
         let mut octets = Vec::new();
         let mut to = Writer::new(&mut octets);
         to.index(header.triggering_message as u64, 3, true);
         to.unsigned(header.procedure_code.into(), 0, u8::MAX.into(), false)
-            .map_err(too_long)?;
+            .map_err(|_| EncodeError::TooLong)?;
         header
             .criticality
             .write(&mut to)

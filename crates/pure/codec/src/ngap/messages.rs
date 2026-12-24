@@ -12,12 +12,13 @@ use rusty_core_types::{Guami, STmsi, Snssai};
 use super::{
     AmfUeNgapId, Cause, Criticality, CriticalityDiagnostics, DecodeError, EncodeError, Fault,
     GlobalGnbId, KGnb, NasPdu, NodeName, PagingDrx, PlmnSupport, RanUeNgapId,
-    RrcEstablishmentCause, ServedGuami, SupportedTa, TimeToWait, TriggeringMessage, UeNgapIds,
-    UeSecurityCapabilities, UserLocation,
+    RrcEstablishmentCause, ServedGuami, SessionItem, SessionToSetUp, SupportedTa, TimeToWait,
+    TriggeringMessage, UeNgapIds, UeSecurityCapabilities, UserLocation,
     elements::Requested,
     error::Header,
     ies::{self, Presence, Sending},
 };
+use crate::session::Ambr;
 
 /// A message that was decoded.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -321,6 +322,67 @@ messages! {
         19 Ignore Optional diagnostics: CriticalityDiagnostics,
     }
 
+    /// The AMF asks the gNB for the radio part of data sessions
+    /// (TS 38.413 §9.2.1.1). There is no failure message: the answer says for each
+    /// session how it went.
+    PduSessionResourceSetupRequest = 29 Initiating Reject {
+        /// The number that the AMF gave the phone.
+        10 Reject Required amf_ue_id: AmfUeNgapId,
+        /// The number that the gNB gave the phone.
+        85 Reject Required ran_ue_id: RanUeNgapId,
+        /// A NAS message for the phone that is not about one of the sessions.
+        38 Reject Optional nas: NasPdu,
+        /// The sessions, 1 to 256.
+        74 Reject Required sessions: Vec<SessionToSetUp>,
+        /// The most that all sessions of the phone may use together, for flows
+        /// without a guaranteed rate.
+        110 Ignore Optional ue_ambr: Ambr,
+    }
+
+    /// The gNB says which sessions it set up (TS 38.413 §9.2.1.2).
+    PduSessionResourceSetupResponse = 29 SuccessfulOutcome Reject {
+        /// The number that the AMF gave the phone.
+        10 Ignore Required amf_ue_id: AmfUeNgapId,
+        /// The number that the gNB gave the phone.
+        85 Ignore Required ran_ue_id: RanUeNgapId,
+        /// The sessions that are set up, 1 to 256, each with a
+        /// [`SetupResponseTransfer`](super::SetupResponseTransfer).
+        75 Ignore Optional set_up: Vec<SessionItem>,
+        /// The sessions that failed, 1 to 256, each with a
+        /// [`SetupFailureTransfer`](super::SetupFailureTransfer).
+        58 Ignore Optional failed: Vec<SessionItem>,
+        /// What the gNB did not understand in the request.
+        19 Ignore Optional diagnostics: CriticalityDiagnostics,
+    }
+
+    /// The AMF asks the gNB to let sessions go (TS 38.413 §9.2.1.3).
+    PduSessionResourceReleaseCommand = 28 Initiating Reject {
+        /// The number that the AMF gave the phone.
+        10 Reject Required amf_ue_id: AmfUeNgapId,
+        /// The number that the gNB gave the phone.
+        85 Reject Required ran_ue_id: RanUeNgapId,
+        /// A NAS message for the phone, such as the one that releases the session.
+        38 Ignore Optional nas: NasPdu,
+        /// The sessions, 1 to 256, each with a
+        /// [`ReleaseCommandTransfer`](super::ReleaseCommandTransfer).
+        79 Reject Required sessions: Vec<SessionItem>,
+    }
+
+    /// The gNB let sessions go (TS 38.413 §9.2.1.4).
+    PduSessionResourceReleaseResponse = 28 SuccessfulOutcome Reject {
+        /// The number that the AMF gave the phone.
+        10 Ignore Required amf_ue_id: AmfUeNgapId,
+        /// The number that the gNB gave the phone.
+        85 Ignore Required ran_ue_id: RanUeNgapId,
+        /// The sessions, 1 to 256, each with a
+        /// [`ReleaseResponseTransfer`](super::ReleaseResponseTransfer).
+        70 Ignore Expected released: Vec<SessionItem>,
+        /// Where the phone is.
+        121 Ignore Optional location: UserLocation,
+        /// What the gNB did not understand in the command.
+        19 Ignore Optional diagnostics: CriticalityDiagnostics,
+    }
+
     /// Reports a fault in a message that has no answer of its own
     /// (TS 38.413 §9.2.6.13). A sender sets the cause, the diagnostics or both
     /// (§8.7.5.2).
@@ -353,7 +415,11 @@ impl Message {
             | Self::InitialContextSetupFailure(_)
             | Self::UeContextReleaseRequest(_)
             | Self::UeContextReleaseCommand(_)
-            | Self::UeContextReleaseComplete(_) => true,
+            | Self::UeContextReleaseComplete(_)
+            | Self::PduSessionResourceSetupRequest(_)
+            | Self::PduSessionResourceSetupResponse(_)
+            | Self::PduSessionResourceReleaseCommand(_)
+            | Self::PduSessionResourceReleaseResponse(_) => true,
             // It answers in the way of the faulty message, and must name the phone if
             // that was about one (TS 38.413 §8.7.5.1 and §8.7.5.2).
             Self::ErrorIndication(error) => error.amf_ue_id.is_some() || error.ran_ue_id.is_some(),
