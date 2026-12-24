@@ -55,7 +55,7 @@ pub struct Message {
 }
 
 macro_rules! bodies {
-    ($($name:ident is $wire:ident,)*) => {
+    ($($name:ident is $wire:ident = $code:expr,)*) => {
         /// What a message says. Every type that is implemented is here.
         #[derive(Clone, Debug, PartialEq, Eq)]
         #[non_exhaustive]
@@ -67,6 +67,9 @@ macro_rules! bodies {
         }
 
         impl Body {
+            /// The type of each message (TS 24.501 §9.7).
+            const CODES: &[u8] = &[$($code),*];
+
             fn from_wire(message: Wire, code: u8) -> Result<Self, Fault> {
                 match message {
                     $(Wire::$wire(message) => $name::from_wire(*message).map(Self::$name),)*
@@ -92,14 +95,14 @@ macro_rules! bodies {
 }
 
 bodies! {
-    EstablishmentRequest is PduSessionEstablishmentRequest,
-    EstablishmentAccept is PduSessionEstablishmentAccept,
-    EstablishmentReject is PduSessionEstablishmentReject,
-    ReleaseRequest is PduSessionReleaseRequest,
-    ReleaseReject is PduSessionReleaseReject,
-    ReleaseCommand is PduSessionReleaseCommand,
-    ReleaseComplete is PduSessionReleaseComplete,
-    Status is FiveGsmStatus,
+    EstablishmentRequest is PduSessionEstablishmentRequest = Message::ESTABLISHMENT_REQUEST,
+    EstablishmentAccept is PduSessionEstablishmentAccept = Message::ESTABLISHMENT_ACCEPT,
+    EstablishmentReject is PduSessionEstablishmentReject = 195,
+    ReleaseRequest is PduSessionReleaseRequest = Message::RELEASE_REQUEST,
+    ReleaseReject is PduSessionReleaseReject = 210,
+    ReleaseCommand is PduSessionReleaseCommand = Message::RELEASE_COMMAND,
+    ReleaseComplete is PduSessionReleaseComplete = 212,
+    Status is FiveGsmStatus = 214,
 }
 
 impl Message {
@@ -153,10 +156,12 @@ impl Message {
         if octets.len() > MAX_LEN {
             return Err(Fault::TooLong);
         }
+        // This comes before what is wrong with the content (§7.1), and `oxirush-nas` knows
+        // more types.
+        if !Body::CODES.contains(&code) {
+            return Err(Fault::UnknownType(code));
+        }
         let message = wire::Message::decode(octets).map_err(|error| match error {
-            WireError::UnknownSessionMessageType { message_type, .. } => {
-                Fault::UnknownType(message_type)
-            }
             WireError::InvalidMandatoryIe { .. } | WireError::UnknownIeCutShort { .. } => {
                 Fault::InvalidMandatory
             }
@@ -246,7 +251,8 @@ pub struct EstablishmentAccept {
     pub address: Option<PduAddress>,
     /// The slice. Only a session for emergencies has none.
     pub slice: Option<Snssai>,
-    /// The flows whose number is not their 5QI, each once.
+    /// The flows whose number is not their 5QI, each once. For a session of unstructured
+    /// data, only the flow of the default rule.
     pub flows: Vec<FlowDescription>,
     /// The data network. Only a session for emergencies has none.
     pub dnn: Option<Dnn>,
@@ -261,7 +267,7 @@ impl Convert for EstablishmentAccept {
         let qos_rules = rules_from_wire(&wire.authorized_qos_rules, session_type)?;
         let flows = (wire.authorized_qos_flow_descriptions.as_ref())
             .map_or(Ok(Vec::new()), flows_from_wire)?;
-        check_flows(&qos_rules, &flows)?;
+        check_flows(&qos_rules, &flows, session_type)?;
         Ok(Self {
             session_type,
             ssc_mode: ssc_mode_from_wire(wire.selected_ssc_mode).ok_or(Fault::InvalidMandatory)?,
@@ -286,7 +292,8 @@ impl Convert for EstablishmentAccept {
         wire.fgsm_cause = self.cause.map(cause_to_wire);
         wire.pdu_address = self.address.map(address_to_wire);
         wire.s_nssai = self.slice.map(slice_to_wire);
-        wire.authorized_qos_flow_descriptions = flows_to_wire(&self.qos_rules, &self.flows)?;
+        wire.authorized_qos_flow_descriptions =
+            flows_to_wire(&self.qos_rules, &self.flows, self.session_type)?;
         wire.dnn = self.dnn.as_ref().map(dnn_to_wire).transpose()?;
         Ok(wire)
     }

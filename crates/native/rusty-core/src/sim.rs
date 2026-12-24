@@ -1,18 +1,19 @@
 //! Runs a scenario on virtual time and tells what happens, one line per event.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::{self, Write};
 
 use rusty_core_node::{NodeId, Observer, RunEvent, Time};
 use rusty_core_setup::{AnyNode, Event, Message, Simulation, Timer};
+use rusty_core_types::PduSessionId;
 
 use crate::describe::describe;
 
 /// Runs until `end` and writes what happens to `out`, while `observer` watches too.
 ///
 /// The list says what is not as it should be at the end: a gNB that is not
-/// connected to the core, or a phone that is not registered and should be, or the
-/// other way around. If it is empty, the run was a success.
+/// connected to the core, or a phone or data session that is not registered or open and
+/// should be, or the other way around. If it is empty, the run was a success.
 ///
 /// # Errors
 ///
@@ -27,6 +28,7 @@ pub(crate) fn run(
         sim,
         names,
         registered_at_end,
+        sessions_at_end,
     } = simulation;
     let printer = Printer {
         names,
@@ -42,6 +44,7 @@ pub(crate) fn run(
     result?;
 
     let (mut gnbs, mut connected, mut phones, mut registered) = (0, 0, 0, 0);
+    let mut sessions = BTreeSet::new();
     let mut failed = Vec::new();
     for (id, node) in sim.nodes() {
         let name = || name(names, id);
@@ -61,13 +64,18 @@ pub(crate) fn run(
                     (true, false) => failed.push(format!("{} is registered", name())),
                     (true, true) | (false, false) => {}
                 }
+                sessions.extend(phone.data_sessions().map(|(session, _)| (id, session)));
             }
             AnyNode::Amf(_) | AnyNode::Ausf(_) | AnyNode::Udm(_) | AnyNode::Timeline(_) => {}
         }
     }
+    failed.extend(wrong_sessions(sessions_at_end, &sessions, names));
     write!(out, "{end}  end: {connected} of {gnbs} gNBs connected")?;
     if phones > 0 {
         write!(out, ", {registered} of {phones} phones registered")?;
+    }
+    if !sessions.is_empty() {
+        write!(out, ", {} data sessions open", sessions.len())?;
     }
     writeln!(out)?;
     out.flush()?;
@@ -105,6 +113,23 @@ impl<W: Write> Observer<AnyNode> for Printer<'_, W> {
             self.result = writeln!(self.out, "{time}  {name:width$}  {text}");
         }
     }
+}
+
+/// The data sessions that are missing and those that should not be there.
+fn wrong_sessions(
+    expected: &BTreeSet<(NodeId, PduSessionId)>,
+    open: &BTreeSet<(NodeId, PduSessionId)>,
+    names: &BTreeMap<NodeId, String>,
+) -> Vec<String> {
+    let missing = expected.difference(open).map(|(phone, session)| {
+        let name = name(names, *phone);
+        format!("{name} does not have data session {session}")
+    });
+    let extra = open.difference(expected).map(|(phone, session)| {
+        let name = name(names, *phone);
+        format!("{name} has data session {session}")
+    });
+    missing.chain(extra).collect()
 }
 
 #[cfg(test)]
@@ -155,6 +180,45 @@ mod tests {
         simulation.registered_at_end.clear();
         let failed = run(&mut simulation, END, Vec::new(), ()).unwrap();
         assert_eq!(failed, ["phone-1 is registered"]);
+    }
+
+    #[test]
+    fn names_data_sessions_that_are_not_as_they_should_be() {
+        let phone = NodeId::new(1000, 1);
+        let names = [(phone, "phone-1".to_owned())].into();
+        let sessions = |numbers: [u8; 2]| {
+            let id = |number| PduSessionId::new(number).unwrap();
+            numbers.map(|number| (phone, id(number))).into()
+        };
+        assert_eq!(
+            wrong_sessions(&sessions([1, 2]), &sessions([2, 3]), &names),
+            [
+                "phone-1 does not have data session 1",
+                "phone-1 has data session 3"
+            ]
+        );
+    }
+
+    /// The core does not answer such requests yet.
+    #[test]
+    fn a_session_that_does_not_open_is_a_failure() {
+        let open = "do: register\n  - {at: 1500ms, phone: phone-1, do: open_session}";
+        let scenario = Scenario::parse(&EXAMPLE.replace("do: register", open));
+        let mut simulation = Simulation::new(&scenario.unwrap()).unwrap();
+        let end = Time::from_nanos(90_000_000_000);
+        let mut out = Vec::new();
+
+        let failed = run(&mut simulation, end, &mut out, ()).unwrap();
+
+        assert_eq!(failed, ["phone-1 does not have data session 1"]);
+        let text = String::from_utf8(out).unwrap();
+        for line in [
+            "1.500000000  timeline  sends command to open data session 1 to phone-1\n",
+            "81.500000000  phone-1   could not open data session 1: the network did not answer\n",
+            "end: 1 of 1 gNBs connected, 1 of 1 phones registered\n",
+        ] {
+            assert!(text.contains(line), "{line} is not in {text}");
+        }
     }
 
     #[test]

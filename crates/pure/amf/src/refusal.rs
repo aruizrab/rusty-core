@@ -1,4 +1,4 @@
-//! How the AMF refuses a phone, and with which cause.
+//! How the AMF refuses a phone, and with which cause (TS 24.501 §5.5.1.2.5).
 
 use rusty_core_codec::{
     nas::{AuthenticationReject, GmmCause, RegistrationReject},
@@ -75,9 +75,10 @@ pub(crate) fn refusal_by_ausf(error: nausf::Error) -> GmmCause {
 pub(crate) fn refusal_by_udm(error: nudm::Error) -> GmmCause {
     match error {
         nudm::Error::UserNotFound => GmmCause::IllegalUe,
-        // The clause has no cause for a wrong scheme or a failure. The other is only an
-        // answer to an SMF.
+        // The clause has no cause for a wrong scheme or a failure. The others are only
+        // answers to an SMF.
         nudm::Error::DataNotFound
+        | nudm::Error::ContextNotFound
         | nudm::Error::UnsupportedProtectionScheme
         | nudm::Error::SystemFailure => GmmCause::ProtocolErrorUnspecified,
     }

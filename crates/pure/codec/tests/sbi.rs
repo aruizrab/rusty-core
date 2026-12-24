@@ -11,12 +11,16 @@ use rusty_core_codec::{
     ngap::Transfer,
     sbi::{
         Challenge, Request, RequestId, Response, Resynchronization,
+        namf::{self, N1N2MessageTransfer, Transferred},
         nausf::{self, Answer, AuthCtxId, Authentication, Confirm, Confirmation},
         nsmf::{
-            self, CreateError, CreateSmContext, Error, FromGnb, ReleaseSmContext, SmContextRef,
-            ToGnb, UpdateError, UpdateSmContext, Updated,
+            self, CreateError, CreateSmContext, Error, FromGnb, NotifySmContextStatus,
+            ReleaseSmContext, SmContextRef, ToGnb, UpdateError, UpdateSmContext, Updated,
         },
-        nudm::{self, Allowed, AuthData, DefaultQos, GetSessionData, HomeVector, SessionData},
+        nudm::{
+            self, Allowed, AuthData, DefaultQos, DeregisterSmf, GetSessionData, HomeVector,
+            RegisterSmf, SessionData,
+        },
     },
     session::{Ambr, Arp, ArpPriority, BitRate, FiveQi, SessionType, SscMode},
 };
@@ -189,6 +193,69 @@ fn session_operations_are_saved_and_have_no_keys() {
         nudm::Message::GetSessionDataResponse(get.respond(Ok(data))),
         nudm::Message::GetSessionDataResponse(get.respond(Err(nudm::Error::DataNotFound))),
         nudm::Message::GetSessionData(get),
+    ]);
+}
+
+/// Everything that an SMF says about its sessions without being asked.
+#[test]
+fn what_an_smf_starts_is_saved_and_has_no_keys() {
+    let supi = "imsi-999700000000001".parse().unwrap();
+    let session = "5".parse().unwrap();
+    let slice = "1".parse().unwrap();
+    let transfer = |nas, gnb| Request {
+        id: ID,
+        operation: N1N2MessageTransfer {
+            supi,
+            session,
+            slice,
+            nas,
+            gnb,
+            skip_if_idle: true,
+        },
+    };
+    let nas = Some(NasContainer(vec![0x2E, 5, 1, 0xC2]));
+    let gnb = Some(ToGnb::SetUp(Transfer(vec![0])));
+    let both = transfer(nas, gnb);
+    check_without_keys(vec![
+        namf::Message::N1N2MessageTransferResponse(both.respond(Ok(Transferred::Initiated))),
+        namf::Message::N1N2MessageTransferResponse(both.respond(Err(namf::Error::UeNotReachable))),
+        namf::Message::N1N2MessageTransfer(both),
+        namf::Message::N1N2MessageTransfer(transfer(None, None)),
+    ]);
+
+    let gone = Request {
+        id: ID,
+        operation: NotifySmContextStatus {
+            supi,
+            session,
+            context: SmContextRef(7),
+        },
+    };
+    check_without_keys(vec![
+        nsmf::Message::NotifySmContextStatusResponse(gone.respond(Ok(()))),
+        nsmf::Message::NotifySmContextStatusResponse(gone.respond(Err(Error::ContextNotFound))),
+        nsmf::Message::NotifySmContextStatus(gone),
+    ]);
+
+    let register = Request {
+        id: ID,
+        operation: RegisterSmf {
+            supi,
+            session,
+            slice,
+            dnn: "internet".parse().unwrap(),
+            plmn: "999-70".parse().unwrap(),
+        },
+    };
+    let deregister = Request {
+        id: ID,
+        operation: DeregisterSmf { supi, session },
+    };
+    check_without_keys(vec![
+        nudm::Message::RegisterSmfResponse(register.respond(Ok(()))),
+        nudm::Message::RegisterSmf(register),
+        nudm::Message::DeregisterSmfResponse(deregister.respond(Err(nudm::Error::ContextNotFound))),
+        nudm::Message::DeregisterSmf(deregister),
     ]);
 }
 

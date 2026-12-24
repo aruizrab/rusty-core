@@ -1,5 +1,11 @@
 //! Associations with SMFs (TS 29.244 §6.2.6 to §6.2.8), and whether they still work
 //! (TS 23.527 §4.2).
+//!
+//! TS 23.007 §19A says how the start time in heartbeats shows a restart, and we are
+//! stricter: only the answer to our own heartbeat counts. It is newer than everything
+//! before it, so any other time than the last one means a restart, even an earlier one.
+//! A request can have been under way since before a restart. If its time is unexpected,
+//! we ask at once.
 
 use alloc::vec::Vec;
 use core::time::Duration;
@@ -7,8 +13,8 @@ use core::time::Duration;
 use rusty_core_codec::pfcp::{
     self, AssociationReleaseRequest, AssociationReleaseResponse, AssociationSetupRequest,
     AssociationSetupResponse, AssociationUpdateRequest, AssociationUpdateResponse, Body, Cause,
-    CpFeatures, HeartbeatRequest, HeartbeatResponse, UpFeatures,
-    delivery::{Failure, Recovery, ReplyTo, Sign},
+    CpFeatures, HeartbeatRequest, HeartbeatResponse, Timestamp, UpFeatures,
+    delivery::{Failure, ReplyTo},
 };
 use rusty_core_node::{Ctx, NodeId, Time, TimerId};
 use serde::{Deserialize, Serialize};
@@ -32,8 +38,8 @@ const UNREACHABLE_AFTER: Duration = Duration::from_secs(120);
 pub(crate) struct Association {
     /// Name of the SMF.
     name: pfcp::NodeId,
-    /// `None` until it answers a heartbeat.
-    recovery: Option<Recovery>,
+    /// When it started, from its last answer to a heartbeat.
+    started: Option<Timestamp>,
     /// The next heartbeat. `None` while one is under way.
     heartbeat: Option<TimerId>,
     /// When the last message came.
@@ -72,7 +78,7 @@ impl Upf {
         }
         let association = Association {
             name: request.node,
-            recovery: None,
+            started: None,
             heartbeat: None,
             heard: ctx.now(),
         };
@@ -202,30 +208,22 @@ impl Upf {
         let Some(association) = self.associations.get_mut(&smf) else {
             return;
         };
-        let sign = match result {
+        match result {
             Ok(Body::HeartbeatResponse(response)) => {
-                let started = response.started;
-                let recovery = association.recovery.get_or_insert(Recovery::new(started));
-                recovery.heartbeat(started)
+                if *association.started.get_or_insert(response.started) != response.started {
+                    // TS 23.527 §4.4.2.
+                    return self.end(smf, End::Restarted, ctx);
+                }
+            }
+            Err(reason) if ctx.now().since(association.heard) >= UNREACHABLE_AFTER => {
+                // TS 23.527 §4.4.3.
+                return self.end(smf, End::Failed(reason), ctx);
             }
             // The delivery only passes on a response of the right kind.
-            Ok(_) => Sign::Outdated,
-            Err(reason) => {
-                if ctx.now().since(association.heard) >= UNREACHABLE_AFTER {
-                    // TS 23.527 §4.4.3.
-                    return self.end(smf, End::Failed(reason), ctx);
-                }
-                Sign::Alive
-            }
-        };
-        match sign {
-            Sign::Alive | Sign::Outdated => {
-                let timer = ctx.set_timer(HEARTBEAT_PERIOD, Timer::Heartbeat(smf));
-                association.heartbeat = Some(timer);
-            }
-            // TS 23.527 §4.4.2.
-            Sign::Restarted => self.end(smf, End::Restarted, ctx),
+            Ok(_) | Err(_) => {}
         }
+        let timer = ctx.set_timer(HEARTBEAT_PERIOD, Timer::Heartbeat(smf));
+        association.heartbeat = Some(timer);
     }
 
     /// Answers also peers that the UPF does not know (TS 29.244 §6.2.2.2).
@@ -236,22 +234,16 @@ impl Upf {
         reply: ReplyTo,
         ctx: &mut Ctx<'_, Self>,
     ) {
-        let association = self.associations.get_mut(&smf);
-        // TS 23.007 §19A would store the time of a first request too. We depart from that,
-        // because the request can be from before a restart, see `Recovery::new`.
-        let recovery = association.and_then(|association| association.recovery.as_mut());
-        let sign = recovery.map_or(Sign::Alive, |recovery| recovery.heartbeat(request.started));
-        if sign == Sign::Outdated {
-            // TS 23.007 §19A.
-            ctx.emit(|| Event::Ignored);
-            return;
-        }
         let response = HeartbeatResponse {
             started: self.started,
         };
         self.answer(reply, None, response, ctx);
-        if sign == Sign::Restarted {
-            self.end(smf, End::Restarted, ctx);
+        if let Some(association) = self.associations.get_mut(&smf)
+            && association.started != Some(request.started)
+            && let Some(timer) = association.heartbeat.take()
+        {
+            ctx.cancel_timer(timer);
+            self.send_heartbeat(smf, ctx);
         }
     }
 }

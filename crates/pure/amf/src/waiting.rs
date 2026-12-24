@@ -1,4 +1,4 @@
-//! What the AMF does when nobody answers.
+//! What the AMF does when nobody answers (TS 24.501 §10.2).
 //!
 //! A phone waits for one thing at a time, its [`Step`], so it has one timer at most.
 //! [`Amf::enter`] starts the right one with each step.
@@ -58,7 +58,12 @@ impl Amf {
         // It could have been let go because no message can be sent to it any more.
         if !self.phones.is_released(id) {
             self.start_timer(id, &step, ctx);
+            let is_changing_keys = matches!(step, Step::SecurityMode { .. });
             self.phones.set_step(id, step);
+            if !is_changing_keys {
+                let held = self.phones.take_held(id);
+                self.transfer_held(held, ctx);
+            }
         }
     }
 

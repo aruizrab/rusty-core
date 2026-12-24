@@ -13,7 +13,7 @@ use rusty_core_codec::{
     ngap::{Cause, CauseNas, CauseRadioNetwork, UeContextReleaseRequest},
     sbi::{
         Resynchronization, SupiOrSuci,
-        nausf::{self, Answer},
+        nausf::{self, Answer, Confirmation},
         nudm,
     },
 };
@@ -52,7 +52,7 @@ fn wait_in_vain(network: &mut Network, mut check: impl FnMut(&Log)) -> Log {
     log
 }
 
-fn protected(phone: &mut SecurityContext, message: impl Into<nas::Message>) -> Vec<u8> {
+pub(crate) fn protected(phone: &mut SecurityContext, message: impl Into<nas::Message>) -> Vec<u8> {
     phone.protect(&message.into()).unwrap()
 }
 
@@ -83,8 +83,14 @@ fn accepted() -> (Network, SecurityContext, Guti) {
     (network, phone, guti)
 }
 
+/// Whether the AMF has the keys of any phone, connected or not.
+fn has_keys(network: &Network) -> bool {
+    let saved = serde_json::to_string(network.amf()).unwrap();
+    saved.contains("next_received")
+}
+
 /// Moves the message counters of the AMF and the phone close to their end.
-fn age(network: &mut Network, phone: &mut SecurityContext, count: u32) {
+pub(crate) fn age(network: &mut Network, phone: &mut SecurityContext, count: u32) {
     fn change(value: &mut serde_json::Value, count: u32) -> usize {
         match value {
             serde_json::Value::Object(fields) => (fields.iter_mut())
@@ -511,6 +517,18 @@ fn a_gnb_can_ask_to_let_a_phone_go() {
 /// Plays the phone from a new challenge to the use of the new keys, which are the same
 /// as before here, but with new counters.
 fn renew(network: &mut Network, old: &mut SecurityContext, asked: &Log) -> (SecurityContext, Log) {
+    let mut new = offer_new_keys(network, old, asked);
+    let complete = protected(&mut new, SecurityModeComplete::default());
+    let log = network.uplink(complete);
+    (new, log)
+}
+
+/// Like [`renew`], until the phone was told to use the new keys. Returns those.
+pub(crate) fn offer_new_keys(
+    network: &mut Network,
+    old: &mut SecurityContext,
+    asked: &Log,
+) -> SecurityContext {
     let [nausf::Message::Authenticate(question)] = &asked.ausf[..] else {
         panic!("unexpected {:?}", asked.ausf);
     };
@@ -527,9 +545,7 @@ fn renew(network: &mut Network, old: &mut SecurityContext, asked: &Log) -> (Secu
     let log = network.confirm(&asked, Ok(genuine()));
     let mut new = phone(NasAlgorithm::Aes);
     new.open(log.nas()).unwrap();
-    let complete = protected(&mut new, SecurityModeComplete::default());
-    let log = network.uplink(complete);
-    (new, log)
+    new
 }
 
 /// TS 24.501 §4.4.3.5.
@@ -596,9 +612,37 @@ fn a_phone_without_counts_left_has_to_start_from_the_beginning() {
     assert!(matches!(asked.reported[..], [Event::NasNotSent { .. }]));
     assert_eq!(asked.release_cause(), GAVE_UP);
     network.assert_released();
+    assert!(!has_keys(&network));
     let mut fresh = self::phone(NasAlgorithm::Aes);
     let log = network.connect_in(1, fresh.protect_initial(&request).unwrap());
     assert!(!is_recognized(&log));
+}
+
+/// TS 24.501 §5.4.1.3.5: the phone deletes its temporary identity and the number of its
+/// keys, so the AMF has no use for them either.
+#[test]
+fn a_phone_that_fails_to_get_new_keys_loses_its_old_ones() {
+    let (mut network, mut phone) = Network::registered();
+    let request = returning(&network);
+    age(&mut network, &mut phone, (1 << 24) - 1000);
+    let asked = network.uplink(protected(&mut phone, RegistrationComplete));
+    network.give_challenge(&asked);
+    let answer = nas::AuthenticationResponse { res_star: RES_STAR };
+    let asked = network.uplink(protected(&mut phone, answer));
+    let log = network.confirm(&asked, Ok(Confirmation::Failure));
+    assert_eq!(log.failure(), Failure::Authentication);
+    network.assert_released();
+    assert!(!has_keys(&network));
+    // Its counters go on where they were, so only the missing keys can stop it.
+    let log = network.connect_in(1, phone.protect_initial(&request).unwrap());
+    assert!(!is_recognized(&log));
+}
+
+#[test]
+fn a_phone_that_left_keeps_its_keys() {
+    let (mut network, _) = Network::registered();
+    network.leave();
+    assert!(has_keys(&network));
 }
 
 /// A phone that connects elsewhere while the AMF still waits on the old connection.

@@ -5,6 +5,7 @@ use alloc::{collections::BTreeSet, vec::Vec};
 
 use oxirush_nas::nas_5gs as wire;
 use rusty_core_types::Qfi;
+use serde::{Deserialize, Serialize};
 
 use super::{EncodeError, Fault, SmCause};
 use crate::session::{FiveQi, SessionType};
@@ -19,7 +20,7 @@ const MAX_FILTERS: usize = 15;
 const MATCH_ALL: [u8; 1] = [1];
 
 /// Says which packets belong to a flow (TS 24.501 §9.11.4.13).
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct QosRule {
     /// Number of the rule, not 0.
     pub id: u8,
@@ -35,7 +36,7 @@ pub struct QosRule {
 }
 
 /// Says which packets a rule is about.
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct PacketFilter {
     /// Number of the filter, from 0 to 15, which no other one of the rule has.
     pub id: u8,
@@ -46,7 +47,7 @@ pub struct PacketFilter {
 }
 
 /// Which way packets go.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum Direction {
     /// To the phone.
     Downlink = 1,
@@ -57,7 +58,7 @@ pub enum Direction {
 }
 
 /// What packets look like.
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum Matches {
     /// Any packet.
     All,
@@ -75,8 +76,7 @@ fn fault(cause: wire::GsmCauseValue) -> Fault {
 
 /// Checks the rules of a new session as a phone does (§6.4.1.3).
 ///
-/// That no packet can match a filter, and that only the default rule may match all
-/// packets, is not checked.
+/// That no packet can match a filter is not checked.
 fn check_rules(rules: &[QosRule], session_type: SessionType) -> Result<(), Fault> {
     let unstructured = session_type == SessionType::Unstructured;
     let wrong_filters = |rule: &QosRule| {
@@ -126,6 +126,10 @@ fn read_rule(from: &mut &[u8]) -> Option<Result<QosRule, Fault>> {
     *from = rest;
 
     let (start, mut rest) = rule.split_first()?;
+    // 0 and 7 are reserved. The others change rules, of which a new session has none.
+    if (2..=6).contains(&(start >> 5)) {
+        return Some(Err(Fault::QosSemantics));
+    }
     let mut filters = Vec::new();
     for _ in 0..start & 0x0F {
         let ([start, length], after) = rest.split_first_chunk::<2>()?;
@@ -213,7 +217,7 @@ pub(super) fn rules_to_wire(
 ///
 /// Flows with a guaranteed rate are not implemented. A description that has one, or a
 /// 5QI that needs one, is refused in both directions, although it can be correct.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct FlowDescription {
     /// The flow, not 0.
     pub flow: Qfi,
@@ -222,7 +226,8 @@ pub struct FlowDescription {
 }
 
 /// Reads the descriptions of a new session. A later one of the same flow replaces the
-/// earlier one (§6.4.1.3).
+/// earlier one, as when a session changes (§6.3.2.3). For a new session, §6.4.1.3 does
+/// not say what happens.
 pub(super) fn flows_from_wire(
     flows: &wire::QosFlowDescriptions,
 ) -> Result<Vec<FlowDescription>, Fault> {
@@ -237,8 +242,12 @@ pub(super) fn flows_from_wire(
 
 fn read_flow(description: &wire::QosFlowDescription) -> Result<FlowDescription, Fault> {
     use wire::QosFlowParameter::{FiveQi as Number, GfbrDl, GfbrUl, MfbrDl, MfbrUl};
-    if description.op_code != wire::QosFlowOpCode::Create {
-        return Err(Fault::Qos);
+    match description.op_code {
+        wire::QosFlowOpCode::Create => {}
+        wire::QosFlowOpCode::Modify | wire::QosFlowOpCode::Delete => {
+            return Err(Fault::QosSemantics);
+        }
+        _ => return Err(Fault::Qos),
     }
     let mut number = None;
     for parameter in &description.params {
@@ -257,16 +266,28 @@ fn read_flow(description: &wire::QosFlowDescription) -> Result<FlowDescription, 
     Ok(FlowDescription { flow, five_qi })
 }
 
-/// Checks that each flow of a rule is described if it has to be. The number of a flow
-/// without a description is its 5QI, which must not stand for a guaranteed rate, as
-/// nothing says the rate (§6.4.1.3).
-pub(super) fn check_flows(rules: &[QosRule], flows: &[FlowDescription]) -> Result<(), Fault> {
+/// Checks that the rules and the descriptions go together (§6.4.1.3).
+///
+/// The number of a flow without a description is its 5QI, which must not stand for a
+/// guaranteed rate, as nothing says the rate. A session of unstructured data has only
+/// the flow of its default rule.
+pub(super) fn check_flows(
+    rules: &[QosRule],
+    flows: &[FlowDescription],
+    session_type: SessionType,
+) -> Result<(), Fault> {
     let lacks_rate = |flow: Qfi| {
         FiveQi::new(flow.get()).is_some_and(FiveQi::has_guaranteed_rate)
             && flows.iter().all(|description| description.flow != flow)
     };
     if rules.iter().any(|rule| lacks_rate(rule.flow)) {
         return Err(Fault::Qos);
+    }
+    let unused = |description: &FlowDescription| {
+        (rules.iter()).all(|rule| !rule.default || rule.flow != description.flow)
+    };
+    if session_type == SessionType::Unstructured && flows.iter().any(unused) {
+        return Err(Fault::QosSemantics);
     }
     Ok(())
 }
@@ -275,9 +296,10 @@ pub(super) fn check_flows(rules: &[QosRule], flows: &[FlowDescription]) -> Resul
 pub(super) fn flows_to_wire(
     rules: &[QosRule],
     flows: &[FlowDescription],
+    session_type: SessionType,
 ) -> Result<Option<wire::QosFlowDescriptions>, EncodeError> {
     let invalid = EncodeError::Invalid("flows");
-    check_flows(rules, flows).map_err(|_| invalid)?;
+    check_flows(rules, flows, session_type).map_err(|_| invalid)?;
     if flows.is_empty() {
         return Ok(None);
     }

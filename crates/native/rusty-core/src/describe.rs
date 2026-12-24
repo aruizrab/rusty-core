@@ -3,12 +3,14 @@
 //! Of a message, this shows only its name and length.
 
 use std::collections::BTreeMap;
+use std::net::Ipv6Addr;
 
 use rusty_core_amf as amf;
 use rusty_core_ausf as ausf;
 use rusty_core_codec::{
+    nas::sm::PduAddress,
     ngap,
-    sbi::{Response, nausf, nudm},
+    sbi::{Response, namf, nausf, nsmf, nudm},
 };
 use rusty_core_crypto::NasAlgorithm;
 use rusty_core_gnb as gnb;
@@ -57,6 +59,39 @@ fn message_name(message: &Message) -> String {
             };
             format!("{name} ({} octets)", octets.len())
         }
+        Message::Namf(message) => match message {
+            namf::Message::N1N2MessageTransfer(_) => "message transfer request",
+            namf::Message::N1N2MessageTransferResponse(Response { result: Ok(_), .. }) => {
+                "message transfer response"
+            }
+            namf::Message::N1N2MessageTransferResponse(Response { result: Err(_), .. }) => {
+                "message transfer error"
+            }
+        }
+        .to_owned(),
+        Message::Nsmf(message) => match message {
+            nsmf::Message::CreateSmContext(_) => "session request",
+            nsmf::Message::CreateSmContextResponse(Response { result: Ok(_), .. }) => {
+                "session response"
+            }
+            nsmf::Message::CreateSmContextResponse(Response { result: Err(_), .. }) => {
+                "session error"
+            }
+            nsmf::Message::UpdateSmContext(_) => "session update request",
+            nsmf::Message::UpdateSmContextResponse(Response { result: Ok(_), .. }) => {
+                "session update response"
+            }
+            nsmf::Message::UpdateSmContextResponse(Response { result: Err(_), .. }) => {
+                "session update error"
+            }
+            nsmf::Message::ReleaseSmContext(_) => "session release request",
+            nsmf::Message::ReleaseSmContextResponse(_) => "session release response",
+            nsmf::Message::NotifySmContextStatus(_) => "notice that a session is gone",
+            nsmf::Message::NotifySmContextStatusResponse(_) => {
+                "answer to the notice that a session is gone"
+            }
+        }
+        .to_owned(),
         Message::Nausf(message) => match message {
             nausf::Message::Authenticate(_) => "authentication request",
             nausf::Message::AuthenticateResponse(Response { result: Ok(_), .. }) => {
@@ -86,6 +121,10 @@ fn message_name(message: &Message) -> String {
             nudm::Message::ConfirmAuthResponse(_) => "authentication report response",
             nudm::Message::RegisterAmf(_) => "AMF registration request",
             nudm::Message::RegisterAmfResponse(_) => "AMF registration response",
+            nudm::Message::RegisterSmf(_) => "SMF registration request",
+            nudm::Message::RegisterSmfResponse(_) => "SMF registration response",
+            nudm::Message::DeregisterSmf(_) => "SMF deregistration request",
+            nudm::Message::DeregisterSmfResponse(_) => "SMF deregistration response",
             nudm::Message::GetAccessData(_) => "access data request",
             nudm::Message::GetAccessDataResponse(Response { result: Ok(_), .. }) => "access data",
             nudm::Message::GetAccessDataResponse(Response { result: Err(_), .. }) => {
@@ -105,7 +144,17 @@ fn message_name(message: &Message) -> String {
         }
         Message::Downlink(gnb::Downlink::Reject) => "radio connection reject".to_owned(),
         Message::Downlink(gnb::Downlink::Release) => "radio connection release".to_owned(),
-        Message::Command(ue::Command::Register) => "command to register".to_owned(),
+        Message::Command(command) => command_name(command),
+    }
+}
+
+fn command_name(command: &ue::Command) -> String {
+    match command {
+        ue::Command::Register => "command to register".to_owned(),
+        ue::Command::OpenSession { session, .. } => {
+            format!("command to open data session {session}")
+        }
+        ue::Command::CloseSession(session) => format!("command to close data session {session}"),
     }
 }
 
@@ -153,6 +202,13 @@ fn amf_event(event: &amf::Event, names: &BTreeMap<NodeId, String>) -> String {
         amf::Event::GnbRefused { gnb, cause } => {
             format!("refused gNB {} of network {}: {cause:?}", gnb.gnb, gnb.plmn)
         }
+        amf::Event::TransferRefused(error) => {
+            format!("could not pass on a message of an SMF: {error:?}")
+        }
+        // Leaves out which subscriber it is about.
+        amf::Event::SessionReleased { session, .. } => {
+            format!("learned that session {session} of a phone is gone")
+        }
         amf::Event::Unreadable(error) => format!("got a message it cannot read: {error}"),
         amf::Event::Ignored => "ignored a message that it does not handle yet".to_owned(),
         amf::Event::NotSent(error) => format!("could not send a message: {error}"),
@@ -186,6 +242,12 @@ fn udm_event(event: &udm::Event) -> String {
         udm::Event::ResultRecorded(_) => "recorded a failed authentication".to_owned(),
         udm::Event::AmfRegistered { guami, .. } => {
             format!("recorded that AMF {guami} serves a phone")
+        }
+        udm::Event::SmfRegistered { session, .. } => {
+            format!("recorded which SMF serves session {session} of a phone")
+        }
+        udm::Event::SmfDeregistered { session, .. } => {
+            format!("recorded that session {session} of a phone is gone")
         }
         udm::Event::Refused(error) => format!("refused a request: {error:?}"),
         udm::Event::Ignored => "ignored a message that it does not expect".to_owned(),
@@ -256,6 +318,49 @@ fn phone_event(event: &ue::Event, names: &BTreeMap<NodeId, String>) -> String {
         }
         ue::Event::ReportedByCore(cause) => format!("got an error from the core: {cause:?}"),
         ue::Event::NotSent(error) => format!("could not send a message: {error}"),
+        ue::Event::SessionOpened {
+            session,
+            session_type,
+            address,
+            dnn,
+        } => {
+            let network = dnn.as_ref().map(|dnn| format!(" to {}", dnn.as_str()));
+            let address = address.map(|address| format!(" with address {}", show(address)));
+            format!(
+                "has data session {session} ({session_type:?}){}{}",
+                network.unwrap_or_default(),
+                address.unwrap_or_default()
+            )
+        }
+        ue::Event::SessionNotOpened { session, reason } => {
+            format!("could not open data session {session}: {reason}")
+        }
+        ue::Event::SessionClosed { session, reason } => {
+            format!("has no data session {session} any more: {reason}")
+        }
+        ue::Event::SessionNotClosed { session, reason } => {
+            format!("could not close data session {session}: {reason}")
+        }
+        ue::Event::UndecodableSession(error) => {
+            format!("got a message it cannot read: {error}")
+        }
+        ue::Event::ReportedBySmf { session, cause } => {
+            format!("got an error from the core about data session {session}: {cause:?}")
+        }
+    }
+}
+
+/// An IPv6 address is not complete yet, so this shows the link-local one
+/// (TS 24.501 §9.11.4.10).
+fn show(address: PduAddress) -> String {
+    let link_local = |identifier: [u8; 8]| {
+        let bits = 0xFE80 << 112 | u128::from(u64::from_be_bytes(identifier));
+        Ipv6Addr::from_bits(bits)
+    };
+    match address {
+        PduAddress::V4(v4) => v4.to_string(),
+        PduAddress::V6(v6) => link_local(v6).to_string(),
+        PduAddress::V4v6(v4, v6) => format!("{v4} and {}", link_local(v6)),
     }
 }
 
@@ -264,4 +369,81 @@ fn reason(cause: Option<ngap::Cause>) -> String {
         || "no reason given".to_owned(),
         |cause| format!("{cause:?}"),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use rusty_core_codec::{nas::sm::SmCause, session::SessionType};
+    use rusty_core_types::PduSessionId;
+    use rusty_core_ue::{Event, SessionEnd, SessionFailure};
+
+    use super::*;
+
+    /// No scenario leads to most of these yet, because the core does not answer.
+    #[test]
+    fn tells_what_happens_to_data_sessions() {
+        let session = PduSessionId::new(1).unwrap();
+        let identifier = [0, 0, 0, 0, 0, 0, 0, 1];
+        let opened = |session_type, address, dnn: Option<&str>| Event::SessionOpened {
+            session,
+            session_type,
+            address,
+            dnn: dnn.map(|dnn| dnn.parse().unwrap()),
+        };
+        let v4 = [10, 0, 0, 1].into();
+        let cause = SmCause::NetworkFailure;
+        for (event, text) in [
+            (
+                opened(SessionType::Ipv4, Some(PduAddress::V4(v4)), Some("ims")),
+                "has data session 1 (Ipv4) to ims with address 10.0.0.1",
+            ),
+            (
+                opened(SessionType::Ipv6, Some(PduAddress::V6(identifier)), None),
+                "has data session 1 (Ipv6) with address fe80::1",
+            ),
+            (
+                opened(
+                    SessionType::Ipv4v6,
+                    Some(PduAddress::V4v6(v4, identifier)),
+                    None,
+                ),
+                "has data session 1 (Ipv4v6) with address 10.0.0.1 and fe80::1",
+            ),
+            (
+                opened(SessionType::Ethernet, None, None),
+                "has data session 1 (Ethernet)",
+            ),
+            (
+                Event::SessionNotOpened {
+                    session,
+                    reason: SessionFailure::Rejected(cause),
+                },
+                "could not open data session 1: the network rejected it (NetworkFailure)",
+            ),
+            (
+                Event::SessionClosed {
+                    session,
+                    reason: SessionEnd::Released(cause),
+                },
+                "has no data session 1 any more: the network released it (NetworkFailure)",
+            ),
+            (
+                Event::SessionClosed {
+                    session,
+                    reason: SessionEnd::ReleasedWithFault(SmCause::InvalidMandatoryInformation),
+                },
+                "has no data session 1 any more: the network released it with a faulty command \
+                 (InvalidMandatoryInformation)",
+            ),
+            (
+                Event::SessionNotClosed {
+                    session,
+                    reason: SessionFailure::NotOpen,
+                },
+                "could not close data session 1: the session is not open",
+            ),
+        ] {
+            assert_eq!(phone_event(&event, &BTreeMap::new()), text);
+        }
+    }
 }

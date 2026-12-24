@@ -9,7 +9,7 @@ use rusty_core_amf::{self as amf, Amf};
 use rusty_core_ausf::{self as ausf, Ausf};
 use rusty_core_codec::{
     ngap,
-    sbi::{nausf, nudm},
+    sbi::{namf, nausf, nsmf, nudm},
 };
 use rusty_core_gnb::{self as gnb, Downlink, Gnb, Uplink};
 use rusty_core_node::{Ctx, HideKeys, Input, Node, NodeId};
@@ -41,8 +41,12 @@ pub enum AnyNode {
 pub enum Message {
     /// The octets of one NGAP message, between a gNB and the AMF.
     N2(Vec<u8>),
+    /// Between the AMF and an SMF that asks it.
+    Namf(namf::Message),
     /// Between the AMF and the AUSF.
     Nausf(nausf::Message),
+    /// Between the AMF and an SMF, about its sessions.
+    Nsmf(nsmf::Message),
     /// Between the UDM and a function that asks it.
     Nudm(nudm::Message),
     /// From a phone to a gNB.
@@ -57,12 +61,16 @@ impl HideKeys for Message {
     fn without_keys(&self) -> Self {
         match self {
             Self::N2(octets) => Self::N2(ngap::without_keys(octets)),
+            Self::Namf(message) => Self::Namf(message.without_keys()),
             Self::Nausf(message) => Self::Nausf(message.without_keys()),
+            Self::Nsmf(message) => Self::Nsmf(message.without_keys()),
             Self::Nudm(message) => Self::Nudm(message.without_keys()),
             Self::Uplink(uplink) => Self::Uplink(uplink.without_keys()),
             Self::Downlink(downlink) => Self::Downlink(downlink.without_keys()),
-            // Carries no key.
-            Self::Command(Command::Register) => self.clone(),
+            // Carry no key.
+            Self::Command(
+                Command::Register | Command::OpenSession { .. } | Command::CloseSession(_),
+            ) => self.clone(),
         }
     }
 }
@@ -73,7 +81,9 @@ impl std::fmt::Debug for Message {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::N2(octets) => write!(f, "N2({} octets)", octets.len()),
+            Self::Namf(message) => message.fmt(f),
             Self::Nausf(message) => message.fmt(f),
+            Self::Nsmf(message) => message.fmt(f),
             Self::Nudm(message) => message.fmt(f),
             Self::Uplink(uplink) => uplink.fmt(f),
             Self::Downlink(downlink) => downlink.fmt(f),
@@ -186,7 +196,9 @@ fn accept<M, T>(
 fn to_amf(message: Message) -> Option<amf::Message> {
     match message {
         Message::N2(octets) => Some(amf::Message::N2(octets)),
+        Message::Namf(message) => Some(amf::Message::Namf(message)),
         Message::Nausf(message) => Some(amf::Message::Nausf(message)),
+        Message::Nsmf(message) => Some(amf::Message::Nsmf(message)),
         Message::Nudm(message) => Some(amf::Message::Nudm(message)),
         Message::Uplink(_) | Message::Downlink(_) | Message::Command(_) => None,
     }
@@ -196,7 +208,12 @@ fn to_ausf(message: Message) -> Option<ausf::Message> {
     match message {
         Message::Nausf(message) => Some(ausf::Message::Nausf(message)),
         Message::Nudm(message) => Some(ausf::Message::Nudm(message)),
-        Message::N2(_) | Message::Uplink(_) | Message::Downlink(_) | Message::Command(_) => None,
+        Message::N2(_)
+        | Message::Namf(_)
+        | Message::Nsmf(_)
+        | Message::Uplink(_)
+        | Message::Downlink(_)
+        | Message::Command(_) => None,
     }
 }
 
@@ -204,7 +221,9 @@ fn to_udm(message: Message) -> Option<udm::Message> {
     match message {
         Message::Nudm(message) => Some(message),
         Message::N2(_)
+        | Message::Namf(_)
         | Message::Nausf(_)
+        | Message::Nsmf(_)
         | Message::Uplink(_)
         | Message::Downlink(_)
         | Message::Command(_) => None,
@@ -216,7 +235,11 @@ fn to_gnb(message: Message) -> Option<gnb::Message> {
         Message::N2(octets) => Some(gnb::Message::N2(octets)),
         Message::Uplink(uplink) => Some(gnb::Message::Uplink(uplink)),
         Message::Downlink(downlink) => Some(gnb::Message::Downlink(downlink)),
-        Message::Nausf(_) | Message::Nudm(_) | Message::Command(_) => None,
+        Message::Namf(_)
+        | Message::Nausf(_)
+        | Message::Nsmf(_)
+        | Message::Nudm(_)
+        | Message::Command(_) => None,
     }
 }
 
@@ -224,7 +247,12 @@ fn to_phone(message: Message) -> Option<ue::Message> {
     match message {
         Message::Downlink(downlink) => Some(ue::Message::Downlink(downlink_to_phone(downlink))),
         Message::Command(command) => Some(ue::Message::Command(command)),
-        Message::N2(_) | Message::Nausf(_) | Message::Nudm(_) | Message::Uplink(_) => None,
+        Message::N2(_)
+        | Message::Namf(_)
+        | Message::Nausf(_)
+        | Message::Nsmf(_)
+        | Message::Nudm(_)
+        | Message::Uplink(_) => None,
     }
 }
 
@@ -285,7 +313,9 @@ impl From<amf::Message> for Message {
     fn from(message: amf::Message) -> Self {
         match message {
             amf::Message::N2(octets) => Self::N2(octets),
+            amf::Message::Namf(message) => Self::Namf(message),
             amf::Message::Nausf(message) => Self::Nausf(message),
+            amf::Message::Nsmf(message) => Self::Nsmf(message),
             amf::Message::Nudm(message) => Self::Nudm(message),
         }
     }

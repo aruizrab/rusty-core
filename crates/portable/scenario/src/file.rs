@@ -4,7 +4,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
-use rusty_core_types::{GnbId, Plmn, Snssai, Supi, Tac};
+use rusty_core_types::{Dnn, GnbId, PduSessionId, Plmn, Snssai, Supi, Tac};
 use schemars::JsonSchema;
 use serde::de::value::Error as ValueError;
 use serde::de::{Error as _, IntoDeserializer as _};
@@ -13,14 +13,19 @@ use serde_saphyr::options::MergeKeyPolicy;
 use serde_saphyr::{Location, Spanned, UserMessageFormatter};
 
 use crate::{
-    Action, Capture, Gnb, Interface, Name, Network, Phone, Problem, Scenario, Security, Step, Stop,
-    Subscription,
+    Action, Capture, Gnb, Interface, Name, Network, OpenSession, Phone, Problem, Scenario,
+    Security, SessionType, Step, Stop, Subscription,
 };
 
 const FORMAT: u32 = 1;
 /// The most slices that the subscription of one phone can have. This is our
 /// choice: TS 23.501 §5.15.3 only limits how many the UDM sends to an AMF.
 const MAX_SLICES: usize = 16;
+/// The data session that a step is about if it does not say which.
+const DEFAULT_SESSION: PduSessionId = match PduSessionId::new(1) {
+    Ok(session) => session,
+    Err(_) => panic!("1 is a valid number"),
+};
 
 /// A Rusty Core scenario: one complete experiment.
 #[derive(Deserialize, JsonSchema)]
@@ -103,14 +108,54 @@ struct StepFile {
     phone: Spanned<Name>,
     /// What happens.
     #[serde(rename = "do")]
-    #[schemars(with = "Action")]
-    action: Spanned<Word<Action>>,
+    #[schemars(with = "ActionWord")]
+    action: Spanned<Word<ActionWord>>,
+    /// Number of the data session that `open_session` or `close_session` is about. 1 if
+    /// absent.
+    #[serde(default, deserialize_with = "present")]
+    #[schemars(with = "u8", range(min = 1, max = 15), extend("default" = DEFAULT_SESSION.get()))]
+    session: Option<Spanned<PduSessionId>>,
+    /// What the session of `open_session` should carry. `ipv4` if absent.
+    #[serde(default, deserialize_with = "present")]
+    #[schemars(with = "SessionType", extend("default" = SessionType::default()))]
+    session_type: Option<Spanned<Word<SessionType>>>,
+    /// Name of the data network that `open_session` asks for, such as "internet". The
+    /// core chooses if it is absent.
+    #[serde(default, deserialize_with = "present")]
+    #[schemars(with = "DnnText", transform = without_default)]
+    dnn: Option<Spanned<Dnn>>,
+}
+
+/// Takes out the default `null`, which the key does not accept.
+fn without_default(schema: &mut schemars::Schema) {
+    schema.remove("default");
+}
+
+/// Something that happens to a phone.
+#[derive(Clone, Copy, PartialEq, Eq, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+#[schemars(rename = "Action")]
+enum ActionWord {
+    /// The phone starts an initial registration (TS 23.502 §4.2.2.2).
+    Register,
+    /// The phone deregisters and stays on (TS 24.501 §5.5.2.2).
+    Deregister,
+    /// The phone deregisters because it is being switched off, so it does not
+    /// wait for an answer (TS 24.501 §5.5.2.2).
+    SwitchOff,
+    /// The network deregisters the phone (TS 24.501 §5.5.2.3).
+    NetworkDeregister,
+    /// The phone asks for a data session (TS 24.501 §6.4.1).
+    OpenSession,
+    /// The phone asks to release a data session (TS 24.501 §6.4.3).
+    CloseSession,
 }
 
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct CaptureFile {
-    /// Interfaces to capture. Each gets its own pcapng file.
+    /// Interfaces to capture. `n2` has the messages of `n1` inside. `n1` by itself
+    /// cannot be captured yet.
     #[schemars(with = "Vec<Interface>", extend("uniqueItems" = true))]
     interfaces: Vec<Spanned<Word<Interface>>>,
     /// Write the generated test keys to the dataset, so that encrypted
@@ -131,6 +176,20 @@ struct StopFile {
 #[derive(JsonSchema)]
 #[expect(dead_code, reason = "only describes the text of a slice in the schema")]
 struct SliceText(#[schemars(regex(pattern = r"^[0-9]{1,3}(-[0-9A-Fa-f]{6})?$"))] String);
+
+/// Labels of letters, digits and hyphens with dots in between. A label has at most 63
+/// characters, and all of them 99.
+#[derive(JsonSchema)]
+#[expect(dead_code, reason = "only describes the text of a name in the schema")]
+struct DnnText(
+    #[schemars(
+        length(max = 99),
+        regex(
+            pattern = r"^[0-9A-Za-z]([0-9A-Za-z-]{0,61}[0-9A-Za-z])?(\.[0-9A-Za-z]([0-9A-Za-z-]{0,61}[0-9A-Za-z])?)*$"
+        )
+    )]
+    String,
+);
 
 /// Virtual time: a whole number and one of the units ns, us, ms, s, min and h.
 #[derive(Deserialize, JsonSchema)]
@@ -188,6 +247,16 @@ where
     T::deserialize(text.into_deserializer()).map_err(|error: ValueError| D::Error::custom(error))
 }
 
+/// Reads a key that may be absent. Without this, it could also be there without a value,
+/// which the schema does not allow.
+fn present<'de, T, D>(deserializer: D) -> Result<Option<T>, D::Error>
+where
+    T: Deserialize<'de>,
+    D: Deserializer<'de>,
+{
+    T::deserialize(deserializer).map(Some)
+}
+
 pub(crate) fn parse(yaml: &str) -> Result<Scenario, Vec<Problem>> {
     let options = serde_saphyr::options! {
         // YAML features that let a file mean something other than it seems to.
@@ -239,6 +308,62 @@ impl Problems {
             } else {
                 seen.insert(value, at.line());
             }
+        }
+    }
+}
+
+fn no_registration(phone: &Name) -> String {
+    format!("{phone} has no registration left that this step could end")
+}
+
+impl StepFile {
+    fn session(&self) -> PduSessionId {
+        let written = self.session.as_ref().map(|session| session.value);
+        written.unwrap_or(DEFAULT_SESSION)
+    }
+
+    /// Reports the keys that mean nothing in this step.
+    fn check_keys(&self, problems: &mut Problems) {
+        let action = self.action.value.0;
+        let opens = action == ActionWord::OpenSession;
+        let closes = action == ActionWord::CloseSession;
+        let session = self.session.as_ref().map(|session| session.referenced);
+        let session_type = (self.session_type.as_ref()).map(|found| found.referenced);
+        let dnn = self.dnn.as_ref().map(|dnn| dnn.referenced);
+        for (key, found, allowed, only) in [
+            (
+                "session",
+                session,
+                opens || closes,
+                "`open_session` and `close_session`",
+            ),
+            ("session_type", session_type, opens, "`open_session`"),
+            ("dnn", dnn, opens, "`open_session`"),
+        ] {
+            if let Some(at) = found
+                && !allowed
+            {
+                problems.add(at, format!("`{key}` only belongs to {only}"));
+            }
+        }
+    }
+
+    fn action(&self) -> Action {
+        match self.action.value.0 {
+            ActionWord::Register => Action::Register,
+            ActionWord::Deregister => Action::Deregister,
+            ActionWord::SwitchOff => Action::SwitchOff,
+            ActionWord::NetworkDeregister => Action::NetworkDeregister,
+            ActionWord::OpenSession => {
+                let session_type = self.session_type.as_ref();
+                Action::OpenSession(OpenSession {
+                    session: self.session(),
+                    session_type: session_type
+                        .map_or_else(SessionType::default, |found| found.value.0),
+                    dnn: self.dnn.as_ref().map(|dnn| dnn.value.clone()),
+                })
+            }
+            ActionWord::CloseSession => Action::CloseSession(self.session()),
         }
     }
 }
@@ -343,6 +468,8 @@ impl File {
         // simulating.
         let mut by_phone = BTreeSet::new();
         let mut by_network = BTreeSet::new();
+        // Data sessions that a phone can still close.
+        let mut sessions = BTreeSet::new();
         for step in &self.timeline {
             let at = step.at.value.0;
             if at < latest {
@@ -367,20 +494,39 @@ impl File {
                 );
                 continue;
             }
-            let possible = match step.action.value.0 {
-                Action::Register => {
+            step.check_keys(problems);
+            let session = step.session();
+            let problem = match step.action.value.0 {
+                ActionWord::Register => {
                     by_phone.insert(phone);
                     by_network.insert(phone);
-                    true
+                    sessions.retain(|(other, _)| *other != phone);
+                    None
                 }
-                Action::Deregister | Action::SwitchOff => by_phone.remove(phone),
-                Action::NetworkDeregister => by_network.remove(phone),
+                ActionWord::Deregister | ActionWord::SwitchOff => {
+                    sessions.retain(|(other, _)| *other != phone);
+                    (!by_phone.remove(phone)).then(|| no_registration(phone))
+                }
+                ActionWord::NetworkDeregister => {
+                    (!by_network.remove(phone)).then(|| no_registration(phone))
+                }
+                ActionWord::OpenSession => {
+                    // Also if it is open, because the network may have refused or closed it.
+                    if by_phone.contains(phone) {
+                        sessions.insert((phone, session));
+                        None
+                    } else {
+                        Some(format!(
+                            "{phone} is not registered, so it cannot open a session"
+                        ))
+                    }
+                }
+                ActionWord::CloseSession => (!sessions.remove(&(phone, session))).then(|| {
+                    format!("{phone} has no session {session} that this step could close")
+                }),
             };
-            if !possible {
-                problems.add(
-                    step.action.referenced,
-                    format!("{phone} has no registration left that this step could end"),
-                );
+            if let Some(problem) = problem {
+                problems.add(step.action.referenced, problem);
             }
         }
     }
@@ -418,8 +564,8 @@ impl File {
         });
         let timeline = self.timeline.into_iter().map(|step| Step {
             at: step.at.value.0,
+            action: step.action(),
             phone: step.phone.value,
-            action: step.action.value.0,
         });
         Scenario {
             format: self.format.value,

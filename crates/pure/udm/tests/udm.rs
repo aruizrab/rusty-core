@@ -10,8 +10,8 @@ use std::{collections::BTreeMap, time::Duration};
 use rusty_core_codec::sbi::{
     Request, RequestId, Response, Resynchronization, SupiOrSuci,
     nudm::{
-        AccessData, AuthData, AuthEvent, Error, GenerateAuthData, GetAccessData, GetSessionData,
-        RegisterAmf,
+        AccessData, AuthData, AuthEvent, DeregisterSmf, Error, GenerateAuthData, GetAccessData,
+        GetSessionData, RegisterAmf, RegisterSmf,
     },
 };
 use rusty_core_crypto::{
@@ -22,7 +22,8 @@ use rusty_core_node::{EventKind, NodeId, Observer, RunEvent, Time};
 use rusty_core_sim::Sim;
 use rusty_core_types::{Plmn, ServingNetworkName, Supi};
 use rusty_core_udm::{
-    Authentication, Event, Message, SequenceNumber, SubscribedSlices, Subscriber, Timer, Udm,
+    Authentication, Event, Message, SequenceNumber, ServingSmf, SubscribedSlices, Subscriber,
+    Timer, Udm,
 };
 
 const UDM: NodeId = NodeId::new(1, 0);
@@ -48,20 +49,26 @@ fn subscriber(sqn: u64) -> Subscriber {
     }
 }
 
-/// What the UDM sent to the AUSF, and what it reported.
+/// What the UDM sent in answer to one message, and what it reported.
 #[derive(Default)]
 struct Log {
     sent: Vec<Message>,
     reported: Vec<Event>,
 }
 
-impl Observer<Udm> for Log {
+/// Fills a log with what the UDM sent to one node.
+struct Answers {
+    to: NodeId,
+    log: Log,
+}
+
+impl Observer<Udm> for Answers {
     fn event(&mut self, event: &RunEvent<'_, Message, Timer, Event>) {
         match event.kind {
-            EventKind::Sent { to: AUSF, message } if event.node == UDM => {
-                self.sent.push(message.with_keys().clone());
+            EventKind::Sent { to, message } if event.node == UDM && to == self.to => {
+                self.log.sent.push(message.with_keys().clone());
             }
-            EventKind::Reported(report) => self.reported.push(report.clone()),
+            EventKind::Reported(report) => self.log.reported.push(report.clone()),
             _ => {}
         }
     }
@@ -78,10 +85,15 @@ impl Network {
     }
 
     fn send(&mut self, message: Message) -> Log {
-        let mut log = Log::default();
-        self.0.send(AUSF, UDM, message, &mut log);
-        self.0.run_until(Time::ZERO, &mut log);
-        log
+        self.send_from(AUSF, message)
+    }
+
+    fn send_from(&mut self, from: NodeId, message: Message) -> Log {
+        let log = Log::default();
+        let mut answers = Answers { to: from, log };
+        self.0.send(from, UDM, message, &mut answers);
+        self.0.run_until(Time::ZERO, &mut answers);
+        answers.log
     }
 
     fn generate(&mut self, identity: SupiOrSuci) -> (Result<AuthData, Error>, Vec<Event>) {
@@ -264,6 +276,74 @@ fn tells_the_amf_what_a_phone_may_do_and_remembers_the_amf() {
     }
 }
 
+/// Two SMFs, of which the second takes a session over from the first.
+#[test]
+fn remembers_which_smf_serves_a_session() {
+    fn ask(network: &mut Network, smf: NodeId, message: Message) -> (Vec<Message>, Vec<Event>) {
+        let log = network.send_from(smf, message);
+        (log.sent, log.reported)
+    }
+    let (first, second) = (NodeId::new(3, 0), NodeId::new(3, 1));
+    let session = "5".parse().unwrap();
+    let register = |supi| {
+        let operation = RegisterSmf {
+            supi,
+            session,
+            slice: "1".parse().unwrap(),
+            dnn: "internet".parse().unwrap(),
+            plmn: "999-70".parse().unwrap(),
+        };
+        Message::RegisterSmf(Request { id: ID, operation })
+    };
+    let registered = |result| Message::RegisterSmfResponse(Response { id: ID, result });
+    let deregister = |supi, session: &str| {
+        let session = session.parse().unwrap();
+        let operation = DeregisterSmf { supi, session };
+        Message::DeregisterSmf(Request { id: ID, operation })
+    };
+    let deregistered = |result| Message::DeregisterSmfResponse(Response { id: ID, result });
+    let mut network = Network::new(subscriber(0));
+
+    for smf in [first, second] {
+        let (sent, reported) = ask(&mut network, smf, register(supi()));
+        assert_eq!(sent, [registered(Ok(()))]);
+        let supi = supi();
+        assert_eq!(reported, [Event::SmfRegistered { supi, session, smf }]);
+        let serving = ServingSmf {
+            smf,
+            slice: "1".parse().unwrap(),
+            dnn: "internet".parse().unwrap(),
+            plmn: "999-70".parse().unwrap(),
+        };
+        assert_eq!(network.udm().serving_smf(supi, session), Some(&serving));
+    }
+
+    // The first one does not serve it any more, and nobody serves another session.
+    for (smf, number) in [(first, "5"), (second, "6")] {
+        let (sent, reported) = ask(&mut network, smf, deregister(supi(), number));
+        assert_eq!(sent, [deregistered(Err(Error::ContextNotFound))]);
+        assert_eq!(reported, [Event::Refused(Error::ContextNotFound)]);
+        assert!(network.udm().serving_smf(supi(), session).is_some());
+    }
+
+    let (sent, reported) = ask(&mut network, second, deregister(supi(), "5"));
+    assert_eq!(sent, [deregistered(Ok(()))]);
+    let gone = Event::SmfDeregistered {
+        supi: supi(),
+        session,
+    };
+    assert_eq!(reported, [gone]);
+    assert_eq!(network.udm().serving_smf(supi(), session), None);
+    let (sent, _) = ask(&mut network, second, deregister(supi(), "5"));
+    assert_eq!(sent, [deregistered(Err(Error::ContextNotFound))]);
+
+    let stranger = "imsi-999700000000002".parse().unwrap();
+    let (sent, _) = ask(&mut network, first, register(stranger));
+    assert_eq!(sent, [registered(Err(Error::UserNotFound))]);
+    let (sent, _) = ask(&mut network, first, deregister(stranger, "5"));
+    assert_eq!(sent, [deregistered(Err(Error::UserNotFound))]);
+}
+
 /// No subscription names a data network yet.
 #[test]
 fn tells_an_smf_that_a_phone_may_not_open_sessions() {
@@ -333,8 +413,9 @@ fn goes_on_with_the_number_of_a_phone_that_cannot_use_its_own() {
 fn keeps_its_number_if_it_fits_or_the_request_is_forged() {
     let mut forged = behind(40 << 5);
     forged.auts[13] ^= 1;
-    // The second is a phone that got two challenges in the wrong order.
-    for request in [forged, behind(5 << 5)] {
+    // The second is a phone that got two challenges in the wrong order, the third one
+    // that missed two.
+    for request in [forged, behind(5 << 5), behind(3 << 5)] {
         let mut network = Network::new(subscriber(5 << 5));
         let (_, reported) = network.generate_after(SupiOrSuci::Supi(supi()), Some(request));
         assert_eq!(reported, [Event::ChallengeMade(supi())]);

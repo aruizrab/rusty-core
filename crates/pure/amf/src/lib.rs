@@ -22,6 +22,16 @@
 //! A phone that was registered before can protect its request with the keys from then.
 //! If that is in order, the AMF goes on with `RegisterAmf` at once (TS 24.501 §4.4.2.5).
 //!
+//! For a phone that is registered, it passes on what an SMF has for the phone and its gNB
+//! (TS 23.502 §4.3.2.2.1, steps 11 and 12):
+//!
+//! ```text
+//! phone            gNB                    AMF                      SMF
+//!  │                │                      │<─ N1N2MessageTransfer ─│
+//!  │                │<─ session request ───│── what became of it ──>│
+//!  │<─ NAS message ─│                      │                        │
+//! ```
+//!
 //! # When something goes wrong
 //!
 //! The AMF sends a message again if the phone does not answer, and gives up after a
@@ -38,8 +48,14 @@
 //! When the counters of the messages of a phone get close to their end, the AMF
 //! authenticates it again, which gives new keys (TS 24.501 §4.4.3.5).
 //!
+//! While a registered phone switches to new keys, it cannot read messages with the old ones.
+//! What an SMF has for it waits until that is over.
+//!
 //! # What it leaves out
 //!
+//! - There is no paging. A phone without a connection counts as not reachable.
+//! - It does not know which SMF serves which session, so it passes nothing on to an SMF, and
+//!   does not refuse a message from the wrong one (issue #31).
 //! - A registered phone can only register from the start again. There are no periodic
 //!   registrations, so the AMF does not notice that a phone is gone unless the gNB says
 //!   so.
@@ -48,10 +64,12 @@
 //! - There is no PCF, so the steps with it are skipped (TS 23.502 §4.2.2.2.2, steps
 //!   15, 16 and 21b).
 //! - It does not subscribe to changes in the UDM (step 14c).
-//! - It keeps the temporary identity and the keys of a phone that left until the phone is
-//!   authenticated again or rejected, however long that takes. That is one entry at most
-//!   for each subscriber. The UDM is not told that a phone left, and goes on naming this
-//!   AMF, also for one that is rejected after step 14a.
+//! - It keeps the temporary identity and the keys of a phone that left, also if the AMF
+//!   ended the connection itself. They go when the phone is authenticated again or
+//!   rejected, or when its message counters are used up, however long that takes. That is
+//!   one entry at most for each subscriber.
+//! - The UDM is not told that a phone left, and goes on naming this AMF, also for one that
+//!   is rejected after step 14a.
 
 #![no_std]
 
@@ -67,6 +85,7 @@ mod ng_setup;
 mod phones;
 mod refusal;
 mod registration;
+mod sessions;
 mod slices;
 mod waiting;
 
@@ -168,6 +187,8 @@ impl Node for Amf {
             Input::Start => {}
             Input::Message { from, message } => match message {
                 Message::N2(octets) => self.receive_ngap(from, &octets, ctx),
+                Message::Namf(message) => self.receive_namf(from, message, ctx),
+                Message::Nsmf(message) => self.receive_nsmf(from, message, ctx),
                 Message::Nausf(message) if from == self.config.ausf => {
                     self.receive_nausf(message, ctx);
                 }

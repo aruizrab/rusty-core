@@ -3,14 +3,18 @@ use std::fmt;
 
 use rusty_core_amf::{self as amf, Amf};
 use rusty_core_ausf::{self as ausf, Ausf};
-use rusty_core_codec::ngap::{EncodeError, InvalidElement, NodeName};
+use rusty_core_codec::{
+    ngap::{EncodeError, InvalidElement, NodeName},
+    session::SessionType,
+};
 use rusty_core_gnb::{self as gnb, Gnb};
 use rusty_core_node::{NodeId, Time};
 use rusty_core_scenario::{
-    Action, Concealment, Interface, Phone as PhoneSection, Scenario, Subscription,
+    self as scenario, Action, Concealment, Interface, Name, Phone as PhoneSection, Scenario,
+    Subscription,
 };
 use rusty_core_sim::{DuplicateNode, Sim};
-use rusty_core_types::{AmfId, GnbId, Guami, InvalidIdentifier, Supi};
+use rusty_core_types::{AmfId, GnbId, Guami, InvalidIdentifier, PduSessionId, Supi};
 use rusty_core_udm::{InvalidSlices, Udm};
 use rusty_core_ue::{self as ue, Command, Phone, WrongNetwork};
 
@@ -28,6 +32,8 @@ const AMF: NodeId = NodeId::new(1, 0);
 const AUSF: NodeId = NodeId::new(2, 0);
 const UDM: NodeId = NodeId::new(3, 0);
 const AMF_NAME: &str = "amf";
+const AUSF_NAME: &str = "ausf";
+const UDM_NAME: &str = "udm";
 
 /// gNB IDs of different sizes can have the same value, so each size, from 22 to
 /// 32 bits, is a group of its own.
@@ -45,6 +51,9 @@ pub struct Simulation {
     /// The phones that should be registered when the run ends. No other phone
     /// should be.
     pub registered_at_end: BTreeSet<NodeId>,
+    /// The data sessions that should be open when the run ends, with their phones. No
+    /// other one should be.
+    pub sessions_at_end: BTreeSet<(NodeId, PduSessionId)>,
 }
 
 impl Simulation {
@@ -58,11 +67,13 @@ impl Simulation {
     /// [`Scenario::parse`].
     pub fn new(scenario: &Scenario) -> Result<Self, SetupError> {
         check_support(scenario)?;
+        check_names(scenario)?;
         let network = &scenario.network;
         let mut simulation = Self {
             sim: Sim::new(scenario.seed),
             names: BTreeMap::new(),
             registered_at_end: BTreeSet::new(),
+            sessions_at_end: BTreeSet::new(),
         };
 
         let amf = Amf::new(amf::Config {
@@ -81,9 +92,9 @@ impl Simulation {
             udm: UDM,
             serving_networks: BTreeSet::from([network.plmn.into()]),
         });
-        simulation.add(AUSF, "ausf", AnyNode::Ausf(ausf))?;
+        simulation.add(AUSF, AUSF_NAME, AnyNode::Ausf(ausf))?;
         let udm = Udm::new(subscribers(scenario)?);
-        simulation.add(UDM, "udm", AnyNode::Udm(udm))?;
+        simulation.add(UDM, UDM_NAME, AnyNode::Udm(udm))?;
 
         for (name, gnb) in &scenario.gnbs {
             let node = Gnb::new(gnb::Config {
@@ -112,18 +123,40 @@ impl Simulation {
             let phone = scenario.phones.get(&step.phone);
             let phone = phone.ok_or(SetupError::UnknownName)?;
             let node = phone_node(phone.supi);
-            // A phone can do nothing else yet.
-            if step.action != Action::Register {
-                return Err(SetupError::NotSupported("timeline"));
-            }
+            let is_valid = phone.subscription == Subscription::Valid;
+            let command = match &step.action {
+                Action::Register => {
+                    if is_valid {
+                        self.registered_at_end.insert(node);
+                    }
+                    // It starts without any session.
+                    self.sessions_at_end.retain(|(phone, _)| *phone != node);
+                    Command::Register
+                }
+                Action::OpenSession(open) => {
+                    if is_valid {
+                        self.sessions_at_end.insert((node, open.session));
+                    }
+                    Command::OpenSession {
+                        session: open.session,
+                        session_type: session_type(open.session_type),
+                        dnn: open.dnn.clone(),
+                    }
+                }
+                Action::CloseSession(session) => {
+                    self.sessions_at_end.remove(&(node, *session));
+                    Command::CloseSession(*session)
+                }
+                // A phone cannot do this yet.
+                Action::Deregister | Action::SwitchOff | Action::NetworkDeregister => {
+                    return Err(SetupError::NotSupported("timeline"));
+                }
+            };
             steps.push(Step {
                 at: step.at,
                 phone: node,
-                command: Command::Register,
+                command,
             });
-            if phone.subscription == Subscription::Valid {
-                self.registered_at_end.insert(node);
-            }
         }
         if steps.is_empty() {
             return Ok(());
@@ -137,6 +170,16 @@ impl Simulation {
         self.sim.insert(id, node, Time::ZERO)?;
         self.names.insert(id, name.to_owned());
         Ok(())
+    }
+}
+
+const fn session_type(session_type: scenario::SessionType) -> SessionType {
+    match session_type {
+        scenario::SessionType::Ipv4 => SessionType::Ipv4,
+        scenario::SessionType::Ipv6 => SessionType::Ipv6,
+        scenario::SessionType::Ipv4v6 => SessionType::Ipv4v6,
+        scenario::SessionType::Ethernet => SessionType::Ethernet,
+        scenario::SessionType::Unstructured => SessionType::Unstructured,
     }
 }
 
@@ -188,6 +231,18 @@ fn check_support(scenario: &Scenario) -> Result<(), SetupError> {
     Ok(())
 }
 
+/// People tell nodes apart by name in the output and in a capture, so no two may
+/// share one.
+fn check_names(scenario: &Scenario) -> Result<(), SetupError> {
+    let core = [TIMELINE_NAME, AMF_NAME, AUSF_NAME, UDM_NAME];
+    let mut names = scenario.gnbs.keys().chain(scenario.phones.keys());
+    let taken = names.find(|name| {
+        let both = scenario.gnbs.contains_key(*name) && scenario.phones.contains_key(*name);
+        both || core.contains(&name.as_str())
+    });
+    taken.map_or(Ok(()), |name| Err(SetupError::NameInUse(name.clone())))
+}
+
 /// Why a scenario cannot run.
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
@@ -200,6 +255,8 @@ pub enum SetupError {
     CaptureN1,
     /// Something refers to a gNB or a phone that does not exist.
     UnknownName,
+    /// A gNB or a phone has the name of another node.
+    NameInUse(Name),
     /// A phone belongs to another network.
     Phone(WrongNetwork),
     /// A node cannot introduce itself with the configuration that it gets.
@@ -230,6 +287,11 @@ impl fmt::Display for SetupError {
                  `n2`, so `interfaces: [n2]` in `capture` records them",
             ),
             Self::UnknownName => f.write_str("there is no gNB or phone with this name"),
+            Self::NameInUse(name) => write!(
+                f,
+                "two nodes would be called `{}`, so give the gNB or phone another name",
+                name.as_str()
+            ),
             Self::Phone(error) => error.fmt(f),
             Self::Encode(error) => error.fmt(f),
             Self::Name(error) => error.fmt(f),

@@ -1,5 +1,4 @@
-//! Reliable delivery of messages (TS 29.244 §6.4), and what shows that a peer lost its
-//! state (TS 23.007 §19A).
+//! Reliable delivery of messages (TS 29.244 §6.4).
 //!
 //! The SMF and the UPF both need this, and neither may depend on the other, so it is
 //! here beside the messages. It keeps state but decides nothing: a function keeps one
@@ -19,7 +18,7 @@ use core::time::Duration;
 use rusty_core_node::{Ctx, HideKeys, Node, NodeId, Time, TimerId};
 use serde::{Deserialize, Serialize};
 
-use super::{Body, DecodeError, EncodeError, Header, Message, Received, Seid, Timestamp, messages};
+use super::{Body, DecodeError, EncodeError, Header, Message, Received, Seid, messages};
 
 /// How long to wait for an answer before the request is sent again. This is T1, which
 /// the specification leaves to us.
@@ -428,75 +427,9 @@ const fn after(sequence: u32) -> u32 {
     (sequence + 1) & MAX_SEQUENCE
 }
 
-/// Tells from the heartbeats of a peer whether it restarted (TS 23.007 §19A).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Recovery {
-    started: Timestamp,
-}
-
-/// What a heartbeat says about the peer.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Sign {
-    /// It still has its state, as far as one can tell.
-    Alive,
-    /// It restarted since the last heartbeat, so it lost its state.
-    Restarted,
-    /// The heartbeat is from before a restart that is already known, and says nothing.
-    Outdated,
-}
-
-impl Recovery {
-    /// Remembers when the peer started, from its answer to a heartbeat.
-    ///
-    /// The time in the messages that set up an association has to be ignored
-    /// (TS 23.527 §4.2). That in a heartbeat request can be from before a restart, if the
-    /// request was long under way. An answer cannot be older than its request.
-    #[must_use]
-    pub const fn new(started: Timestamp) -> Self {
-        Self { started }
-    }
-
-    /// Compares when the peer says it started with what it said before.
-    pub const fn heartbeat(&mut self, started: Timestamp) -> Sign {
-        if self.started.is_after(started) {
-            return Sign::Outdated;
-        }
-        let restarted = started.is_after(self.started);
-        self.started = started;
-        if restarted {
-            Sign::Restarted
-        } else {
-            Sign::Alive
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn a_later_start_is_a_restart_and_an_earlier_one_is_old_news() {
-        let mut recovery = Recovery::new(Timestamp(7));
-        let steps = [
-            (7, Sign::Alive),
-            (9, Sign::Restarted),
-            (7, Sign::Outdated),
-            (9, Sign::Alive),
-        ];
-        for (started, sign) in steps {
-            assert_eq!(recovery.heartbeat(Timestamp(started)), sign);
-        }
-    }
-
-    #[test]
-    fn a_new_era_is_later() {
-        let mut recovery = Recovery::new(Timestamp(u32::MAX));
-        let restarted = Timestamp(u32::MAX).after(Duration::from_millis(1500));
-        assert_eq!(restarted, Timestamp(0));
-        assert_eq!(recovery.heartbeat(restarted), Sign::Restarted);
-        assert_eq!(recovery.heartbeat(Timestamp(u32::MAX)), Sign::Outdated);
-    }
 
     #[test]
     fn a_peer_cannot_fill_the_memory_with_answers() {

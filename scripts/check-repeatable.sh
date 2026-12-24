@@ -33,4 +33,9 @@ sed -n 's/^file \(.*\) sha256:\(.*\)$/\2  \1/p' "$RUN_LOG" >"$work/checksums"
 (cd "$work/dataset" && sha256sum --check --strict --quiet "$work/checksums") ||
   { echo 'error: rusty-core sim records other files than the test' >&2; exit 1; }
 
+# host.json says when and where the run took place, so the test does not have it.
+diff <(cut -c 67- "$work/checksums" | sort) \
+  <(find "$work/dataset" -type f ! -name host.json -printf '%P\n' | sort) ||
+  { echo 'error: rusty-core sim records a file that the test does not, or the reverse' >&2; exit 1; }
+
 echo "Two native runs, one on wasm and rusty-core sim are the same: $(tail -n 1 "$RUN_LOG")"

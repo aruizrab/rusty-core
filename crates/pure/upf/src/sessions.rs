@@ -4,7 +4,7 @@ use alloc::vec::Vec;
 
 use rusty_core_codec::{
     pfcp::{
-        Addresses, Cause, CreatedPdr, FSeid, FailedRuleId, Ignored, MAX_IGNORED, PdnType, Seid,
+        Addresses, Cause, CreatedPdr, FSeid, FailedRuleId, Ignored, PdnType, Seid,
         SessionDeletionResponse, SessionEstablishmentRequest, SessionEstablishmentResponse,
         SessionModificationRequest, SessionModificationResponse, delivery::ReplyTo,
     },
@@ -76,15 +76,19 @@ impl Session {
     }
 }
 
-/// Whether the UPF read every part of every rule. If not, it cannot apply the rules as
-/// the SMF meant them. Elements next to the rules are ignored.
+/// The groups of a request that create, change or remove a rule, by their number
+/// (TS 29.244 §8.1.2).
+const RULES: [u16; 15] = [1, 3, 6, 7, 9, 10, 13, 14, 15, 16, 17, 18, 85, 86, 87];
+
+/// Whether the UPF read every rule, and every part of it. If not, it cannot apply the
+/// rules as the SMF meant them. Elements next to the rules are ignored.
 ///
 /// This departs from TS 29.244 §7.6.1 on purpose, which wants unknown elements ignored
 /// everywhere: a rule could then apply to packets that the SMF excluded.
-///
-/// A list that is full may have left out some.
 pub(crate) fn understood(ignored: &[Ignored]) -> bool {
-    ignored.len() < MAX_IGNORED && ignored.iter().all(|ignored| ignored.within.is_none())
+    ignored
+        .iter()
+        .all(|ignored| ignored.within.is_none() && !RULES.contains(&ignored.element))
 }
 
 impl Upf {

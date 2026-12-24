@@ -118,8 +118,9 @@ fn tunnel(address: &[u8], teid: [u8; 4]) -> UPTransportLayerInformation<'static>
     })
 }
 
-/// The part of [`samples::setup_request_transfer`].
-fn setup_request_transfer() -> Vec<u8> {
+/// The part of [`samples::setup_request_transfer`], on request with everything set that
+/// is dropped.
+fn setup_request_transfer(dropped: bool) -> Vec<u8> {
     use PreEmptionCapability::{may_trigger_pre_emption, shall_not_trigger_pre_emption};
     use PreEmptionVulnerability::{not_pre_emptable, pre_emptable};
     type Transfer = PDUSessionResourceSetupRequestTransfer<'static>;
@@ -129,9 +130,9 @@ fn setup_request_transfer() -> Vec<u8> {
         qos_flow_level_qos_parameters: QosFlowLevelQosParameters {
             qos_characteristics: QosCharacteristics::nonDynamic5QI(NonDynamic5QIDescriptor {
                 five_qi: FiveQI(five_qi),
-                priority_level_qos: None,
-                averaging_window: None,
-                maximum_data_burst_volume: None,
+                priority_level_qos: dropped.then_some(PriorityLevelQos(127)),
+                averaging_window: dropped.then_some(AveragingWindow(2000)),
+                maximum_data_burst_volume: dropped.then_some(MaximumDataBurstVolume(4095)),
                 ie_extensions: None,
             }),
             allocation_and_retention_priority: AllocationAndRetentionPriority {
@@ -141,11 +142,12 @@ fn setup_request_transfer() -> Vec<u8> {
                 ie_extensions: None,
             },
             gbr_qos_information: None,
-            reflective_qos_attribute: None,
-            additional_qos_flow_information: None,
+            reflective_qos_attribute: dropped.then_some(ReflectiveQosAttribute::subject_to),
+            additional_qos_flow_information: dropped
+                .then_some(AdditionalQosFlowInformation::more_likely),
             ie_extensions: None,
         },
-        e_rab_id: None,
+        e_rab_id: dropped.then_some(ERABID(15)),
         ie_extensions: None,
     };
     let [downlink, uplink] = rates();
@@ -178,10 +180,11 @@ fn setup_request_transfer() -> Vec<u8> {
     octets
 }
 
-fn setup_response_transfer() -> Vec<u8> {
+fn setup_response_transfer(dropped: bool) -> Vec<u8> {
     let used = |id| AssociatedQosFlowItem {
         qos_flow_identifier: QosFlowIdentifier(id),
-        qos_flow_mapping_indication: None,
+        qos_flow_mapping_indication: dropped
+            .then_some(AssociatedQosFlowItemQosFlowMappingIndication::dl),
         ie_extensions: None,
     };
     let failed = QosFlowWithCauseItem {
@@ -236,7 +239,7 @@ fn to_set_up(
         pdu_session_id: PDUSessionID(session),
         pdu_session_nas_pdu: nas.map(|nas| NASPDU(nas.into())),
         s_nssai,
-        pdu_session_resource_setup_request_transfer: setup_request_transfer().into(),
+        pdu_session_resource_setup_request_transfer: setup_request_transfer(false).into(),
         ie_extensions: None,
     }
 }
@@ -388,7 +391,8 @@ fn theirs() -> Vec<NGAPPDU<'static>> {
             PDUSessionResourceSetupListSURes(PDUSessionResourceSetupListSURes(vec![
                 PDUSessionResourceSetupItemSURes {
                     pdu_session_id: PDUSessionID(5),
-                    pdu_session_resource_setup_response_transfer: setup_response_transfer().into(),
+                    pdu_session_resource_setup_response_transfer: setup_response_transfer(false)
+                        .into(),
                     ie_extensions: None,
                 }
             ])),
@@ -540,6 +544,21 @@ fn additions_of_a_later_release() {
     let error = slice("01 01 0000 03E7 00 01 00").unwrap_err();
     let error = error.downcast::<ours::DecodeError>().unwrap();
     assert_eq!(error.elements()[0].id, 999);
+}
+
+/// What replaces the values of a 5QI, hints about the traffic, the number of a 4G
+/// bearer and the direction of a flow.
+#[test]
+fn dropped_parts_of_flows_change_nothing() {
+    let octets = setup_request_transfer(true);
+    assert_ne!(octets, setup_request_transfer(false));
+    let request = ours::SetupRequestTransfer::decode(&octets).unwrap();
+    assert_eq!(request, samples::setup_request_transfer());
+
+    let octets = setup_response_transfer(true);
+    assert_ne!(octets, setup_response_transfer(false));
+    let response = ours::SetupResponseTransfer::decode(&octets).unwrap();
+    assert_eq!(response, samples::setup_response_transfer());
 }
 
 proptest! {

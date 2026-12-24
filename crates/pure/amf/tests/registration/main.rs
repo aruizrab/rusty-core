@@ -10,6 +10,7 @@
 
 mod network;
 mod recovery;
+mod sessions;
 
 use rusty_core_amf::{Amf, Event, Failure, Message as Sent, Registration};
 use rusty_core_codec::{

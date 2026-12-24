@@ -75,8 +75,8 @@ pub(crate) fn smf_config() -> smf::Config {
     }
 }
 
-fn new_upf() -> Upf {
-    Upf::new(upf::Config {
+fn upf_config() -> upf::Config {
+    upf::Config {
         name: pfcp::NodeId::Name("upf.example".into()),
         n4_address: Ipv4Addr::new(192, 0, 2, 4),
         n3_address: Ipv4Addr::new(192, 0, 2, 5),
@@ -85,7 +85,14 @@ fn new_upf() -> Upf {
         data_networks: BTreeMap::from([(INTERNET, NetworkInstance(b"internet".into()))]),
         silence_after_start: Duration::ZERO,
         epoch: EPOCH,
-    })
+    }
+}
+
+/// The clock of the UPF is an hour behind.
+pub(crate) fn earlier_upf_config() -> upf::Config {
+    let mut config = upf_config();
+    config.epoch.0 -= 3600;
+    config
 }
 
 /// Arrives at once.
@@ -120,7 +127,7 @@ impl Network {
         let mut network = Self {
             now: Time::ZERO,
             smf: Smf::new(config),
-            upf: new_upf(),
+            upf: Upf::new(upf_config()),
             smf_events: Vec::new(),
             upf_events: Vec::new(),
             sent: Vec::new(),
@@ -153,8 +160,12 @@ impl Network {
     }
 
     pub(crate) fn restart_upf(&mut self, downtime: Duration) {
+        self.restart_upf_with(upf_config(), downtime);
+    }
+
+    pub(crate) fn restart_upf_with(&mut self, config: upf::Config, downtime: Duration) {
         self.stop(1, downtime);
-        self.upf = new_upf();
+        self.upf = Upf::new(config);
         self.upf_does(|upf, ctx| upf.handle(Input::Start, ctx));
     }
 

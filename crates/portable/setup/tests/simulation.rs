@@ -12,6 +12,7 @@ use rusty_core_codec::{
         nausf::{self, Confirmation},
         nudm,
     },
+    session::SessionType,
 };
 use rusty_core_crypto::{
     Milenage, NasAlgorithm,
@@ -24,6 +25,7 @@ use rusty_core_setup::{
     AnyNode, Event, Message, SetupError, SimKeys, Simulation, Timer, subscribers,
 };
 use rusty_core_sim::Sim;
+use rusty_core_types::PduSessionId;
 use rusty_core_ue::{self as ue, Command};
 
 const ONE_GNB: &str = include_str!("../../../../scenarios/one-gnb.yaml");
@@ -153,6 +155,45 @@ fn a_gnb_of_another_network_is_refused_and_stays_down() {
     );
 }
 
+/// The AMF never says when to try again, so the test speaks for it.
+#[test]
+fn a_gnb_that_was_told_to_wait_tries_again() {
+    let original = simulation(ONE_GNB);
+    let (amf, gnb) = (node(&original, "amf"), node(&original, "gnb-1"));
+    let mut sim = Sim::new(1);
+    let alone = original.sim.node(gnb).unwrap().clone();
+    sim.insert(gnb, alone, Time::ZERO).unwrap();
+    sim.run_until(Time::ZERO, &mut ());
+    let refusal = ngap::NgSetupFailure {
+        cause: Some(Cause::Misc(CauseMisc::Unspecified)),
+        time_to_wait: Some(ngap::TimeToWait::Seconds1),
+        diagnostics: None,
+    };
+    let refusal = ngap::Message::from(refusal).encode().unwrap();
+    sim.send(amf, gnb, Message::N2(refusal), &mut ());
+    sim.run_until(Time::from_nanos(999_999_999), &mut ());
+
+    let mut requests = Requests::default();
+    sim.run_until(Time::from_nanos(1_000_000_000), &mut requests);
+
+    assert_eq!(requests.0, 1);
+}
+
+/// Counts the NG Setup Requests that gNBs send.
+#[derive(Default)]
+struct Requests(usize);
+
+impl Observer<AnyNode> for Requests {
+    fn event(&mut self, event: &RunEvent<'_, Message, Timer, Event>) {
+        if let EventKind::Sent { message, .. } = event.kind
+            && let Message::N2(octets) = message.without_keys()
+        {
+            let message = ngap::Message::decode(&octets).expect("valid NGAP").message;
+            self.0 += usize::from(matches!(message, ngap::Message::NgSetupRequest(_)));
+        }
+    }
+}
+
 /// This one is cut short. The registration of a phone is tested in registration.rs.
 #[test]
 fn a_phone_whose_first_message_is_broken_is_released() {
@@ -248,6 +289,20 @@ fn refuses_what_it_would_have_to_leave_out() {
         let scenario = Scenario::parse(yaml).expect("a valid scenario");
         assert_eq!(Simulation::new(&scenario).err(), Some(error));
     }
+}
+
+#[test]
+fn refuses_two_nodes_with_one_name() {
+    for name in ["amf", "ausf", "udm", "timeline", "phone-1"] {
+        let yaml = ONE_REGISTRATION.replace("gnb-1", name);
+        let scenario = Scenario::parse(&yaml).expect("a valid scenario");
+        let error = SetupError::NameInUse(name.parse().unwrap());
+        assert_eq!(Simulation::new(&scenario).err(), Some(error));
+    }
+    let yaml = ONE_REGISTRATION.replace("phone-1", "udm");
+    let scenario = Scenario::parse(&yaml).expect("a valid scenario");
+    let error = SetupError::NameInUse("udm".parse().unwrap());
+    assert_eq!(Simulation::new(&scenario).err(), Some(error));
 }
 
 /// The test speaks for the AMF, so that it knows the key.
@@ -413,6 +468,89 @@ fn a_phone_registers_when_the_timeline_says_so() {
         let registered = Event::Phone(ue::Event::Registered { guti });
         assert!(reports.contains(&registered), "{reports:?}");
     }
+}
+
+/// `ONE_REGISTRATION` with these steps after the registration.
+fn with_steps(steps: &[&str]) -> String {
+    let steps = steps.iter();
+    let steps: Vec<_> = steps
+        .map(|step| format!("  - {{phone: phone-1, {step}}}\n"))
+        .collect();
+    ONE_REGISTRATION.replace("\ncapture:", &format!("{}\ncapture:", steps.concat()))
+}
+
+/// The commands that phones get.
+#[derive(Default)]
+struct Commands(Vec<(u64, Command)>);
+
+impl Observer<AnyNode> for Commands {
+    fn event(&mut self, event: &RunEvent<'_, Message, Timer, Event>) {
+        if let EventKind::Input(Input::Message { message, .. }) = event.kind
+            && let Message::Command(command) = message.with_keys()
+        {
+            self.0.push((event.time.as_nanos(), command.clone()));
+        }
+    }
+}
+
+#[test]
+fn a_phone_asks_for_data_sessions_when_the_timeline_says_so() {
+    let id = |number| PduSessionId::new(number).unwrap();
+    let open = |session, session_type, dnn: Option<&str>| Command::OpenSession {
+        session: id(session),
+        session_type,
+        dnn: dnn.map(|dnn| dnn.parse().unwrap()),
+    };
+    let mut simulation = simulation(&with_steps(&[
+        "at: 1100ms, do: open_session",
+        "at: 1200ms, do: open_session, session: 2, session_type: ipv6, dnn: ims",
+        "at: 1300ms, do: open_session, session: 3, session_type: ipv4v6",
+        "at: 1400ms, do: open_session, session: 4, session_type: ethernet",
+        "at: 1500ms, do: open_session, session: 5, session_type: unstructured",
+        "at: 1600ms, do: close_session, session: 2",
+    ]));
+    let phone = node(&simulation, "phone-1");
+    let expected = [1, 3, 4, 5].map(|session| (phone, id(session)));
+    assert_eq!(simulation.sessions_at_end, expected.into());
+
+    let mut commands = Commands::default();
+    while simulation.sim.step(&mut commands) {}
+
+    let expected = [
+        (1000, Command::Register),
+        (1100, open(1, SessionType::Ipv4, None)),
+        (1200, open(2, SessionType::Ipv6, Some("ims"))),
+        (1300, open(3, SessionType::Ipv4v6, None)),
+        (1400, open(4, SessionType::Ethernet, None)),
+        (1500, open(5, SessionType::Unstructured, None)),
+        (1600, Command::CloseSession(id(2))),
+    ];
+    let expected = expected.map(|(millis, command)| (millis * 1_000_000, command));
+    assert_eq!(commands.0, expected);
+}
+
+#[test]
+fn knows_which_data_sessions_should_be_open_at_the_end() {
+    let open = "at: 1500ms, do: open_session";
+    let again = simulation(&with_steps(&[open, "at: 1600ms, do: register"]));
+    assert_eq!(again.sessions_at_end, [].into());
+    let yaml = with_steps(&[open]);
+    let refused = yaml.replace("gnb: gnb-1", "gnb: gnb-1\n    subscription: wrong_key");
+    assert_eq!(simulation(&refused).sessions_at_end, [].into());
+}
+
+/// The core drops the request, and the phone gives up in the end.
+#[test]
+fn a_phone_survives_a_core_that_does_not_answer() {
+    let mut simulation = simulation(&with_steps(&["at: 1500ms, do: open_session"]));
+    let phone = node(&simulation, "phone-1");
+    let reports = run(&mut simulation.sim).reports;
+    let given_up = Event::Phone(ue::Event::SessionNotOpened {
+        session: PduSessionId::new(1).unwrap(),
+        reason: ue::SessionFailure::NoAnswer,
+    });
+    assert_eq!(reports.last(), Some(&given_up));
+    assert!(is_registered(&simulation.sim, phone));
 }
 
 /// The radio fails, and neither the gNB nor the core notices before the phone connects

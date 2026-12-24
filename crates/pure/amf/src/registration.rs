@@ -1,4 +1,4 @@
-//! Initial registration of a phone (TS 23.502 §4.2.2.2.2, TS 24.501 §5.5.1.2).
+//! Initial registration of a phone (TS 24.501 §5.5.1.2, TS 23.502 §4.2.2.2.2).
 //!
 //! Each answer that arrives takes the [`Step`] of its phone, which holds what is
 //! needed to go on, and puts the next one in its place.
@@ -400,6 +400,10 @@ impl Amf {
             | nudm::Message::ConfirmAuth(_)
             | nudm::Message::ConfirmAuthResponse(_)
             | nudm::Message::RegisterAmf(_)
+            | nudm::Message::RegisterSmf(_)
+            | nudm::Message::RegisterSmfResponse(_)
+            | nudm::Message::DeregisterSmf(_)
+            | nudm::Message::DeregisterSmfResponse(_)
             | nudm::Message::GetAccessData(_)
             | nudm::Message::GetSessionData(_)
             | nudm::Message::GetSessionDataResponse(_) => ctx.emit(|| Event::Ignored),
