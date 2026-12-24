@@ -98,14 +98,6 @@ impl Timestamp {
         #[expect(clippy::cast_possible_truncation, reason = "eras are meant to be lost")]
         Self(self.0.wrapping_add(time.as_secs() as u32))
     }
-
-    /// Whether this moment is later than the other one, if less than 68 years lie
-    /// between them. So the start of a new era does not matter.
-    #[must_use]
-    pub const fn is_after(self, other: Self) -> bool {
-        let ahead = self.0.wrapping_sub(other.0);
-        ahead != 0 && ahead < 1 << 31
-    }
 }
 
 /// Text or octets that the two functions have agreed on.

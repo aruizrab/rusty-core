@@ -1,5 +1,11 @@
 //! Associations with user plane functions (TS 29.244 §6.2.6 to §6.2.9), and whether they
 //! still work (TS 23.527 §4.2).
+//!
+//! TS 23.007 §19A says how the start time in heartbeats shows a restart, and we are
+//! stricter: only the answer to our own heartbeat counts. It is newer than everything
+//! before it, so any other time than the last one means a restart, even an earlier one.
+//! A request can have been under way since before a restart. If its time is unexpected,
+//! we ask at once.
 
 use alloc::boxed::Box;
 use core::time::Duration;
@@ -7,8 +13,8 @@ use core::time::Duration;
 use rusty_core_codec::pfcp::{
     AssociationReleaseRequest, AssociationSetupRequest, AssociationSetupResponse,
     AssociationUpdateRequest, AssociationUpdateResponse, Body, Cause, CpFeatures, HeartbeatRequest,
-    HeartbeatResponse, NodeReportRequest, NodeReportResponse, UpFeatures,
-    delivery::{Failure, Recovery, ReplyTo, Sign},
+    HeartbeatResponse, NodeReportRequest, NodeReportResponse, Timestamp, UpFeatures,
+    delivery::{Failure, ReplyTo},
 };
 use rusty_core_node::{Ctx, NodeId, TimerId};
 use serde::{Deserialize, Serialize};
@@ -29,12 +35,13 @@ pub(crate) enum Association {
     /// The UPF was asked whether it works, and so when it started.
     Asked,
     /// The UPF was asked for an association.
-    Requested { recovery: Recovery },
+    Requested { started: Timestamp },
     /// The last try failed or the association was lost. The timer starts the next try.
     Waiting(TimerId),
     /// It works.
     Up {
-        recovery: Recovery,
+        /// When the UPF started, from its last answer to a heartbeat.
+        started: Timestamp,
         /// The next heartbeat. `None` while one is under way.
         heartbeat: Option<TimerId>,
     },
@@ -71,7 +78,7 @@ impl Smf {
     }
 
     /// The UPF works.
-    fn request_setup(&mut self, upf: NodeId, recovery: Recovery, ctx: &mut Ctx<'_, Self>) {
+    fn request_setup(&mut self, upf: NodeId, started: Timestamp, ctx: &mut Ctx<'_, Self>) {
         let request = AssociationSetupRequest {
             node: self.config.name.clone(),
             started: self.started,
@@ -79,7 +86,7 @@ impl Smf {
             cp_features: CpFeatures::default(),
         };
         if self.request(upf, request, Purpose::Associate, ctx) {
-            let requested = Association::Requested { recovery };
+            let requested = Association::Requested { started };
             self.associations.insert(upf, requested);
         } else {
             self.associations.remove(&upf);
@@ -181,16 +188,13 @@ impl Smf {
         result: Result<Body, Failure>,
         ctx: &mut Ctx<'_, Self>,
     ) {
-        let Some(&Association::Requested { recovery }) = self.associations.get(&upf) else {
+        let Some(&Association::Requested { started }) = self.associations.get(&upf) else {
             return;
         };
         match result {
             Ok(Body::AssociationSetupResponse(response)) if response.cause.is_accepted() => {
                 let heartbeat = Some(ctx.set_timer(HEARTBEAT_PERIOD, Timer::Heartbeat(upf)));
-                let up = Association::Up {
-                    recovery,
-                    heartbeat,
-                };
+                let up = Association::Up { started, heartbeat };
                 self.associations.insert(upf, up);
                 ctx.emit(|| Event::Associated(upf));
             }
@@ -230,25 +234,19 @@ impl Smf {
         result: Result<Body, Failure>,
         ctx: &mut Ctx<'_, Self>,
     ) {
-        let (recovery, heartbeat) = match self.associations.get_mut(&upf) {
-            Some(Association::Up {
-                recovery,
-                heartbeat,
-            }) => (recovery, heartbeat),
+        let (known, heartbeat) = match self.associations.get_mut(&upf) {
+            Some(Association::Up { started, heartbeat }) => (*started, heartbeat),
             Some(Association::Asked) => return self.found(upf, result, ctx),
             _ => return,
         };
-        let sign = match result {
-            Ok(Body::HeartbeatResponse(response)) => recovery.heartbeat(response.started),
-            // The delivery only passes on a response of the right kind.
-            Ok(_) => Sign::Outdated,
-            Err(reason) => return self.lose(upf, Loss::Failed(reason), ctx),
-        };
-        match sign {
-            Sign::Alive | Sign::Outdated => {
+        match result {
+            Ok(Body::HeartbeatResponse(response)) if response.started != known => {
+                self.lose(upf, Loss::Restarted, ctx);
+            }
+            Ok(_) => {
                 *heartbeat = Some(ctx.set_timer(HEARTBEAT_PERIOD, Timer::Heartbeat(upf)));
             }
-            Sign::Restarted => self.lose(upf, Loss::Restarted, ctx),
+            Err(reason) => self.lose(upf, Loss::Failed(reason), ctx),
         }
     }
 
@@ -256,7 +254,7 @@ impl Smf {
     fn found(&mut self, upf: NodeId, result: Result<Body, Failure>, ctx: &mut Ctx<'_, Self>) {
         match result {
             Ok(Body::HeartbeatResponse(response)) => {
-                self.request_setup(upf, Recovery::new(response.started), ctx);
+                self.request_setup(upf, response.started, ctx);
             }
             // The delivery only passes on a response of the right kind.
             Ok(_) => self.wait(upf, ctx),
@@ -272,21 +270,16 @@ impl Smf {
         reply: ReplyTo,
         ctx: &mut Ctx<'_, Self>,
     ) {
-        let sign = match self.associations.get_mut(&upf) {
-            Some(Association::Up { recovery, .. }) => recovery.heartbeat(request.started),
-            _ => Sign::Alive,
-        };
-        if sign == Sign::Outdated {
-            // TS 23.007 §19A.
-            ctx.emit(|| Event::Ignored);
-            return;
-        }
         let response = HeartbeatResponse {
             started: self.started,
         };
         self.answer(reply, None, response, ctx);
-        if sign == Sign::Restarted {
-            self.lose(upf, Loss::Restarted, ctx);
+        if let Some(Association::Up { started, heartbeat }) = self.associations.get_mut(&upf)
+            && *started != request.started
+            && let Some(timer) = heartbeat.take()
+        {
+            ctx.cancel_timer(timer);
+            self.send_heartbeat(upf, ctx);
         }
     }
 
