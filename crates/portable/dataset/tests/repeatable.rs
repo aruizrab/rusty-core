@@ -7,7 +7,7 @@
 //! `scripts/check-repeatable.sh` sets `RUN_LOG` to the name of a file, so that runs in
 //! several processes, one of them on wasm, compare with the same log.
 
-#![allow(
+#![expect(
     clippy::unwrap_used,
     reason = "clippy.toml allows it in tests, but not in what tests call"
 )]
@@ -112,6 +112,10 @@ fn first_difference(expected: &str, actual: &str) -> Option<String> {
 /// What the run has to match: the log that `RUN_LOG` names, or else another run. If
 /// there is no such file yet, `actual` becomes it.
 #[cfg(not(target_family = "wasm"))]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "only the native build of this test reads files"
+)]
 fn expected(actual: &str) -> String {
     let Some(path) = std::env::var_os("RUN_LOG") else {
         return run(REGISTRATION);

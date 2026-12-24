@@ -3,7 +3,7 @@
 use super::Direction::{self, Downlink, Uplink};
 use hex_literal::hex;
 
-pub struct EncryptionSet {
+pub(super) struct EncryptionSet {
     pub number: u8,
     pub key: &'static [u8; 16],
     pub count: u32,
@@ -14,7 +14,7 @@ pub struct EncryptionSet {
     pub ciphertext: &'static [u8],
 }
 
-pub struct IntegritySet {
+pub(super) struct IntegritySet {
     pub number: u8,
     pub key: &'static [u8; 16],
     pub count: u32,
@@ -25,7 +25,7 @@ pub struct IntegritySet {
 }
 
 /// Annex C.1, all sets.
-pub const EEA2: &[EncryptionSet] = &[
+pub(super) const EEA2: &[EncryptionSet] = &[
     EncryptionSet {
         number: 1,
         key: &hex!("d3c5d592327fb11c4035c6680af8c6d1"),
@@ -162,7 +162,7 @@ pub const EEA2: &[EncryptionSet] = &[
 
 /// Annex C.2, the sets whose length is a whole number of octets. The others
 /// (1, 3, 4, 6 and 7) end within an octet, which a NAS message never does.
-pub const EIA2: &[IntegritySet] = &[
+pub(super) const EIA2: &[IntegritySet] = &[
     IntegritySet {
         number: 2,
         key: &hex!("d3c5d592327fb11c4035c6680af8c6d1"),

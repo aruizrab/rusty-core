@@ -16,7 +16,8 @@ The directory must not exist yet, so a run never overwrites another.
 | `manifest.json` | What ran, and a checksum of each file above | Always, last |
 | `host.json` | When the run started, how long it took and on what kind of machine | Always |
 
-If `manifest.json` is missing, the run was cut short.
+If `manifest.json` is missing, empty or not valid JSON, the recording was cut short,
+for example by a full disk.
 
 ## Repeat a run
 

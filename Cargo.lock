@@ -664,7 +664,6 @@ dependencies = [
  "rusty-core-node",
  "rusty-core-scenario",
  "rusty-core-setup",
- "rusty-core-sim",
  "rusty-core-types",
  "serde",
  "serde_json",
@@ -690,7 +689,6 @@ version = "0.0.0"
 dependencies = [
  "rand_core",
  "serde",
- "serde_json",
 ]
 
 [[package]]

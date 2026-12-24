@@ -18,7 +18,8 @@ The directory of a crate decides its rules.
   threads, clocks, `HashMap` and operating system randomness are out of reach
   of our own code. Only a dependency can bring them back.
 - **`crates/portable`** may use the standard library but must compile for
-  `wasm32-unknown-unknown`.
+  `wasm32-unknown-unknown`. [ADR 12](0012-code-checks.md) adds what it must not
+  use, because much of the library compiles to wasm but fails in a browser.
 - **`crates/native`** is everything else.
 
 Smaller checks cover what a `no_std` build lets through:

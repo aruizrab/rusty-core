@@ -14,7 +14,7 @@ use rusty_core_setup::AnyNode;
 use serde::Serialize;
 
 /// A run that is being recorded.
-pub struct Recording<'a> {
+pub(crate) struct Recording<'a> {
     directory: PathBuf,
     recorder: Recorder<'a, BufWriter<File>, Create>,
     started_at: SystemTime,
@@ -38,7 +38,7 @@ type Create = Box<dyn FnMut(&str) -> io::Result<BufWriter<File>>>;
 impl<'a> Recording<'a> {
     /// Creates the directory, which must not exist yet, so that no run is ever
     /// overwritten or mixed with another.
-    pub fn start(
+    pub(crate) fn start(
         directory: &Path,
         scenario: &Scenario,
         yaml: &str,
@@ -61,12 +61,12 @@ impl<'a> Recording<'a> {
     }
 
     /// What has to watch the run.
-    pub fn observer(&mut self) -> impl Observer<AnyNode> {
+    pub(crate) fn observer(&mut self) -> impl Observer<AnyNode> {
         &mut self.recorder
     }
 
     /// Completes the directory and returns the checksum of the dataset.
-    pub fn finish(self) -> io::Result<String> {
+    pub(crate) fn finish(self) -> io::Result<String> {
         let since_1970 = self.started_at.duration_since(UNIX_EPOCH);
         let host = Host {
             started_at: since_1970.map_or(0, |time| time.as_secs()),
