@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Enforce the crate layers of docs/adr/0006-crate-layers.md, together with
-# crates/pure/clippy.toml. Usage: scripts/check-layers.sh [workspace directory]
+# the clippy.toml of the layers. Usage: scripts/check-layers.sh [workspace directory]
 set -euo pipefail
 cd "${1:-$(dirname "$0")/..}"
 
@@ -45,12 +45,33 @@ while IFS=$'\t' read -r name manifest; do
     *) fail "$name is in $dir, which is not a known layer"; continue ;;
   esac
 
-  if [[ $dir == crates/pure/* ]]; then
-    [[ ! -e $dir/clippy.toml && ! -e $dir/.clippy.toml ]] ||
-      fail "$name must not replace crates/pure/clippy.toml"
+  layer=${dir%/*}
+  package=$(jq --arg name "$name" '.packages[] | select(.source == null and .name == $name)' <<<"$metadata")
+  [[ ! -e $dir/clippy.toml && ! -e $dir/.clippy.toml ]] ||
+    fail "$name must not replace $layer/clippy.toml"
 
-    package=$(jq --arg name "$name" '.packages[] | select(.source == null and .name == $name)' <<<"$metadata")
+  # Dependencies point from native to portable to pure, those of tests too.
+  higher=crates/native/
+  [[ $layer != crates/pure ]] || higher='crates/(native|portable)/'
+  paths=$(jq -r --arg root "$root/" '.dependencies[].path // empty | ltrimstr($root)' <<<"$package")
+  if bad=$(grep -E "^$higher" <<<"$paths" | paste -sd ' '); then
+    fail "$name must not depend on a higher layer: $bad"
+  fi
 
+  # Lints for the code that ships. Tests may do all of this. An exception needs
+  # `#[expect]` with a reason, except for `disallowed_types` in pure crates.
+  lints=(-D clippy::print_stdout -D clippy::print_stderr)
+  if [[ $layer == crates/pure ]]; then
+    # `forbid` for the whole workspace would break derives that expand to an
+    # `allow` of Clippy groups, as those of clap do.
+    lints+=(-F clippy::disallowed_types -D clippy::panic -D clippy::unreachable)
+  fi
+  if [[ $name == rusty-core-codec ]]; then
+    # It reads octets from strangers, and an index out of range panics.
+    lints+=(-D clippy::indexing_slicing -D clippy::string_slice)
+  fi
+
+  if [[ $layer == crates/pure ]]; then
     # The wasm build proves nothing about code that only other builds see. So
     # `no_std` must be unconditional, `std` is for tests only, and code must not
     # vary by platform or build type.
@@ -99,11 +120,8 @@ while IFS=$'\t' read -r name manifest; do
   cargo build --locked --quiet --lib -p "$name" --all-features --target "$target" ||
     fail "$name must compile for $target"
 
-  # `forbid` for the whole workspace would break derives that expand to an `allow`
-  # of Clippy groups, as those of clap do.
-  [[ $dir != crates/pure/* ]] ||
-    cargo clippy --locked --quiet --lib -p "$name" --all-features -- -F clippy::disallowed_types ||
-    fail "$name must pass Clippy with crates/pure/clippy.toml"
+  cargo clippy --locked --quiet --lib --no-deps -p "$name" --all-features -- "${lints[@]}" ||
+    fail "$name must pass Clippy with the lints of $layer"
 done <<<"$crates"
 
 exit "$failed"

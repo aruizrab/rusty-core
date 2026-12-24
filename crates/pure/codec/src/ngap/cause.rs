@@ -60,7 +60,7 @@ impl Aper for Cause {
 
 enumerated! {
     /// Causes in the radio network layer.
-    CauseRadioNetwork {
+    pub CauseRadioNetwork {
         /// Unspecified.
         Unspecified,
         /// The timer `TXnRELOCoverall` expired.
@@ -181,7 +181,7 @@ enumerated! {
 
 enumerated! {
     /// Causes in the transport layer.
-    CauseTransport {
+    pub CauseTransport {
         /// Transport resource unavailable.
         TransportResourceUnavailable,
         /// Unspecified.
@@ -192,7 +192,7 @@ enumerated! {
 
 enumerated! {
     /// Causes in the NAS layer.
-    CauseNas {
+    pub CauseNas {
         /// Normal release.
         NormalRelease,
         /// Authentication failure.
@@ -209,7 +209,7 @@ enumerated! {
 
 enumerated! {
     /// Causes in the protocol itself.
-    CauseProtocol {
+    pub CauseProtocol {
         /// Transfer syntax error.
         TransferSyntaxError,
         /// Abstract syntax error reject.
@@ -230,7 +230,7 @@ enumerated! {
 
 enumerated! {
     /// Causes that fit nowhere else.
-    CauseMisc {
+    pub CauseMisc {
         /// Control processing overload.
         ControlProcessingOverload,
         /// Not enough user plane processing resources.

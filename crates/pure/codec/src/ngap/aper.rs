@@ -221,7 +221,7 @@ pub(super) fn read_id(from: &mut Reader<'_>) -> Read<u16> {
 /// Defines an ENUMERATED, with its values in the order of the specification.
 /// Those after `...` follow the extension marker.
 macro_rules! enumerated {
-    ($(#[$doc:meta])* $name:ident {
+    ($(#[$doc:meta])* $vis:vis $name:ident {
         $($(#[$root_doc:meta])* $root:ident,)*
         ...
         $(, $(#[$addition_doc:meta])* $addition:ident)* $(,)?
@@ -229,14 +229,14 @@ macro_rules! enumerated {
         $(#[$doc])*
         #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
         #[non_exhaustive]
-        pub enum $name {
+        $vis enum $name {
             $($(#[$root_doc])* $root,)*
             $($(#[$addition_doc])* $addition,)*
         }
 
         impl $name {
             /// Every value, in the order of the specification.
-            pub const ALL: &[Self] = &[$(Self::$root,)* $(Self::$addition,)*];
+            $vis const ALL: &[Self] = &[$(Self::$root,)* $(Self::$addition,)*];
             const ROOT: u64 = [$(Self::$root),*].len() as u64;
         }
 

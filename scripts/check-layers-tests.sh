@@ -6,9 +6,10 @@ cd "$(dirname "$0")/.."
 
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
-mkdir -p "$work/crates/pure/probe/src" "$work/stubs"
+mkdir -p "$work/crates/pure/probe/src" "$work/crates/portable" "$work/stubs"
 cp -R scripts Cargo.toml rust-toolchain.toml clippy.toml "$work/"
 cp crates/pure/clippy.toml crates/pure/allowed-dependencies.txt "$work/crates/pure/"
+cp crates/portable/clippy.toml "$work/crates/portable/"
 # Without its dependencies: some probes add their own table of that name.
 awk '/^\[/ { skip = /dependencies/ } !skip' crates/pure/types/Cargo.toml |
   sed 's/rusty-core-types/probe/' >"$work/crates/pure/probe/Cargo.toml"
@@ -25,7 +26,7 @@ crate() { # directory, name, extra manifest lines
 # Empty crates, some with the names of real ones.
 # Always present: derive macros write such an `allow`, and only pure crates forbid it.
 crate crates/native/tool tool
-printf '//! Stub.\n/// Stub.\n#[allow(clippy::style)]\npub fn stub() {}\n' >crates/native/tool/src/lib.rs
+printf '//! Stub.\n/// Stub.\n#[allow(clippy::style, clippy::allow_attributes, reason = "a stub")]\npub fn stub() {}\n' >crates/native/tool/src/lib.rs
 crate stubs/js-sys js-sys
 crate stubs/tokio tokio
 crate stubs/serde serde $'[dependencies]\ntokio = { path = "../tokio" }'
@@ -143,6 +144,72 @@ rm crates/pure/probe/build.rs
 touch crates/pure/probe/clippy.toml
 probe "its own Clippy rules" "must not replace crates/pure/clippy.toml" "$(use_type u8)"
 rm crates/pure/probe/clippy.toml
+
+
+# Rules for one kind of crate. Each is broken in a crate that the probe needs only
+# for its tests, or that sits beside it.
+probe "a panic" "\`panic\` should not be present" '#![no_std]
+/// Probe.
+pub fn probe() { panic!("no") }'
+probe "a panic in tests" pass '#![no_std]
+#[cfg(test)]
+mod tests { #[test] fn probe() { panic!("no") } }'
+probe "code that should never run" "usage of the \`unreachable!\` macro" '#![no_std]
+/// Probe.
+pub fn probe() { unreachable!() }'
+probe "an expected panic with a reason" pass '#![no_std]
+/// Probe.
+///
+/// # Panics
+///
+/// Always.
+pub fn probe() {
+    #[expect(clippy::panic, reason = "a probe")]
+    { panic!("no") }
+}'
+probe "a test that needs a higher layer" "probe must not depend on a higher layer: crates/portable/native" \
+  "$(use_type u8)" $'[dev-dependencies]\nnative = { path = "../../portable/native" }'
+
+beside() { # directory, name, probe name, expected text or "pass", code
+  crate "$1" "$2"
+  printf '//! Stub.\n%s\n' "$5" >"$1/src/lib.rs"
+  cp Cargo.toml workspace
+  sed -i "s|^members = \[|&\"$1\", |" Cargo.toml
+  probe "$3" "$4" "$(use_type u8)"
+  mv workspace Cargo.toml
+  rm -r "$1"
+}
+index='#![no_std]
+/// Stub.
+#[must_use]
+pub fn stub(octets: &[u8]) -> u8 { octets[0] }'
+beside crates/pure/codec rusty-core-codec "an index in the codec" "indexing may panic" "$index"
+beside crates/pure/other other "an index elsewhere" pass "$index"
+portable() { beside crates/portable/probe portable "$@"; }
+portable "a clean portable crate" pass '/// Stub.
+pub fn stub(_: &std::collections::BTreeMap<u8, u8>) {}'
+portable "printing in a library" "use of \`println!\`" '/// Stub.
+pub fn stub() { println!(); }'
+portable "a file in a library" "a browser has no files" '/// Stub.
+pub fn stub(_: &std::fs::File) {}'
+portable "a clock in a library" "use virtual time" '/// Stub.
+pub fn stub(_: std::time::Instant) {}'
+portable "an unordered map in a library" "its order differs between runs" '/// Stub.
+pub fn stub(_: &std::collections::HashMap<u8, u8>) {}'
+portable "a function that reads the environment" "a browser has no environment" '/// Stub.
+#[must_use]
+pub fn stub() -> bool { std::env::var("X").is_ok() }'
+
+probe "an exception without a reason" "attribute without specifying a reason" '#![no_std]
+#[expect(dead_code)]
+fn probe() {}'
+probe "an exception that no longer applies" "this lint expectation is unfulfilled" '#![no_std]
+/// Probe.
+#[expect(dead_code, reason = "a probe")]
+pub fn probe() {}'
+probe "an allow instead of an expect" "#[allow] attribute found" '#![no_std]
+#[allow(dead_code, reason = "a probe")]
+fn probe() {}'
 
 sed -i '/^\[lints\]/,$d' manifest
 probe "a crate without the workspace lints" "must inherit the workspace lints" "$(use_type u8)"

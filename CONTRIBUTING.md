@@ -42,6 +42,7 @@ cargo fmt --all --check
 cargo clippy --workspace --all-targets --all-features -- -D warnings
 cargo test --workspace --all-features
 scripts/check-layers.sh
+cargo shear --deny-warnings    # Needs cargo-shear.
 scripts/check-layers-tests.sh # After changing a rule.
 scripts/check-repeatable.sh   # Needs Node.js and wasm-bindgen-cli.
 scripts/check-wireshark.sh    # After changing the codec. Needs tshark.
@@ -61,7 +62,7 @@ The directory of a crate decides its rules, and CI enforces them.
 | Directory | For | Rules |
 |---|---|---|
 | `crates/pure` | Functions, simulated nodes, codecs, crypto, the scheduler | `no_std`. No I/O, clock, random source, async, global state or unordered map. Only [listed](crates/pure/allowed-dependencies.txt) external crates |
-| `crates/portable` | Code that needs the standard library and runs in the browser | Compiles to `wasm32-unknown-unknown` |
+| `crates/portable` | Code that needs the standard library and runs in the browser | Compiles to `wasm32-unknown-unknown`. No files, sockets, threads, clock, environment or unordered map, except in tests |
 | `crates/native` | The binary, sockets | None beyond the workspace lints |
 
 A new crate copies the manifest of a neighbor. In a pure crate, use `alloc` for
@@ -70,6 +71,14 @@ dependencies that need `std`. Code must not vary by platform or build type. Unit
 tests may use the standard library after `#[cfg(test)] extern crate std;`. Pure crates depend only on
 `types`, `codec`, `crypto` and `node`, never on each other's functions or on a
 runtime.
+
+Dependencies never point to a higher layer, not even those of tests.
+
+[ADR 12](docs/adr/0012-code-checks.md) lists the lints and why we chose them. When
+one is wrong about your code, write `#[expect(the_lint, reason = "why")]` on the
+smallest item that needs it. `#[allow]` and exceptions without a reason fail.
+Library code does not print, pure crates do not call `panic!`, and `pub` is only
+for what other crates can use.
 
 `unsafe` is forbidden in every crate. The first crate that must wrap the system
 needs an ADR, and adds an exception for its name to `scripts/check-layers.sh`.

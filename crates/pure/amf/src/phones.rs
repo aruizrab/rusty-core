@@ -121,7 +121,7 @@ pub(crate) struct Phones {
 }
 
 impl Phones {
-    pub fn len(&self) -> usize {
+    pub(crate) fn len(&self) -> usize {
         self.by_id.len()
     }
 
@@ -129,7 +129,7 @@ impl Phones {
     ///
     /// Numbers count up, so that one is not used again soon after it became free
     /// (TS 38.413 §10.6).
-    pub fn connect(&mut self, connection: Connection, step: Step) -> AmfUeNgapId {
+    pub(crate) fn connect(&mut self, connection: Connection, step: Step) -> AmfUeNgapId {
         let id = loop {
             let Ok(id) = AmfUeNgapId::try_from(self.next_id) else {
                 self.next_id = 0;
@@ -152,7 +152,7 @@ impl Phones {
     }
 
     /// Forgets a phone. Returns whether it was known.
-    pub fn remove(&mut self, id: AmfUeNgapId) -> bool {
+    pub(crate) fn remove(&mut self, id: AmfUeNgapId) -> bool {
         let Some(phone) = self.by_id.remove(&id) else {
             return false;
         };
@@ -171,13 +171,13 @@ impl Phones {
     }
 
     /// The phones that are connected to a gNB.
-    pub fn at(&self, gnb: NodeId) -> Vec<AmfUeNgapId> {
+    pub(crate) fn at(&self, gnb: NodeId) -> Vec<AmfUeNgapId> {
         let there =
             |(id, phone): (&AmfUeNgapId, &Phone)| (phone.connection.gnb == gnb).then_some(*id);
         self.by_id.iter().filter_map(there).collect()
     }
 
-    pub fn connection(&self, id: AmfUeNgapId) -> Option<Connection> {
+    pub(crate) fn connection(&self, id: AmfUeNgapId) -> Option<Connection> {
         self.by_id.get(&id).map(|phone| phone.connection)
     }
 
@@ -187,7 +187,7 @@ impl Phones {
     ///
     /// If the numbers do not belong together (TS 38.413 §10.6), with the cause to
     /// report.
-    pub fn identify(
+    pub(crate) fn identify(
         &self,
         gnb: NodeId,
         id: AmfUeNgapId,
@@ -207,12 +207,12 @@ impl Phones {
 
     /// Takes the step out, so that its content can move to the next one. Put that
     /// back with [`Self::set_step`].
-    pub fn take_step(&mut self, id: AmfUeNgapId) -> Option<Step> {
+    pub(crate) fn take_step(&mut self, id: AmfUeNgapId) -> Option<Step> {
         let phone = self.by_id.get_mut(&id)?;
         Some(core::mem::replace(&mut phone.step, Step::Release))
     }
 
-    pub fn set_step(&mut self, id: AmfUeNgapId, step: Step) {
+    pub(crate) fn set_step(&mut self, id: AmfUeNgapId, step: Step) {
         if let Some(phone) = self.by_id.get_mut(&id) {
             phone.step = step;
         }
@@ -220,7 +220,7 @@ impl Phones {
 
     /// A number for a question to another function about this phone. It replaces the
     /// last one.
-    pub fn ask(&mut self, id: AmfUeNgapId) -> RequestId {
+    pub(crate) fn ask(&mut self, id: AmfUeNgapId) -> RequestId {
         let question = RequestId(self.next_question);
         self.next_question += 1;
         if let Some(phone) = self.by_id.get_mut(&id) {
@@ -233,25 +233,25 @@ impl Phones {
     }
 
     /// The phone that waits for this answer. Each question has one answer.
-    pub fn answered(&mut self, question: RequestId) -> Option<AmfUeNgapId> {
+    pub(crate) fn answered(&mut self, question: RequestId) -> Option<AmfUeNgapId> {
         let id = self.by_question.remove(&question)?;
         self.by_id.get_mut(&id)?.question = None;
         Some(id)
     }
 
     /// Records who a phone is. Returns the connection that the same phone had before.
-    pub fn authenticated(&mut self, id: AmfUeNgapId, supi: Supi) -> Option<AmfUeNgapId> {
+    pub(crate) fn authenticated(&mut self, id: AmfUeNgapId, supi: Supi) -> Option<AmfUeNgapId> {
         self.by_id.get_mut(&id)?.supi = Some(supi);
         self.by_supi.insert(supi, id)
     }
 
-    pub fn supi(&self, id: AmfUeNgapId) -> Option<Supi> {
+    pub(crate) fn supi(&self, id: AmfUeNgapId) -> Option<Supi> {
         self.by_id.get(&id)?.supi
     }
 
     /// Gives a phone a temporary number that no other phone has, out of `numbers`.
     /// Returns `None` if the phone is not connected.
-    pub fn assign_tmsi(
+    pub(crate) fn assign_tmsi(
         &mut self,
         id: AmfUeNgapId,
         mut numbers: impl FnMut() -> u32,
@@ -269,7 +269,7 @@ impl Phones {
         Some(tmsi)
     }
 
-    pub fn registration(&self, supi: Supi) -> Option<&Registration> {
+    pub(crate) fn registration(&self, supi: Supi) -> Option<&Registration> {
         let id = self.by_supi.get(&supi)?;
         match &self.by_id.get(id)?.step {
             Step::Registered { registration, .. } => Some(registration),

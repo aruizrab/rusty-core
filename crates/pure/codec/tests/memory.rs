@@ -17,6 +17,10 @@ use rusty_core_codec::{MAX_MESSAGE_LEN, nas, ngap};
 static MEMORY: PeakAlloc = PeakAlloc;
 
 /// Most memory that decoding took at any time, in octets.
+#[expect(
+    clippy::let_underscore_must_use,
+    reason = "only the memory counts, not the result"
+)]
 fn peak(octets: &[u8]) -> usize {
     MEMORY.reset_peak_usage();
     let before = MEMORY.current_usage();

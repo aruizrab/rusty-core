@@ -87,6 +87,22 @@ jobs:
           cargo install wasm-bindgen-cli --version "$version" --locked
       - run: scripts/check-repeatable.sh
 
+  unused:
+    name: Unused dependencies and files
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install # Reads rust-toolchain.toml.
+      - run: cargo install cargo-shear --version 1.14.1 --locked
+      - run: cargo shear --deny-warnings --locked
+      - run: cargo shear --deny-warnings --locked
+        working-directory: fuzz # A workspace of its own.
+
   dependencies:
     name: Dependency licenses and advisories
     runs-on: ubuntu-24.04
@@ -122,7 +138,7 @@ jobs:
   ci:
     name: ci
     if: always()
-    needs: [rust, codec, repeatable, dependencies, workflows]
+    needs: [rust, codec, repeatable, unused, dependencies, workflows]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions: {}

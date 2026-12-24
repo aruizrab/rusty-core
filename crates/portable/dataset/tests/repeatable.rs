@@ -112,6 +112,10 @@ fn first_difference(expected: &str, actual: &str) -> Option<String> {
 /// What the run has to match: the log that `RUN_LOG` names, or else another run. If
 /// there is no such file yet, `actual` becomes it.
 #[cfg(not(target_family = "wasm"))]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "only the native build of this test reads files"
+)]
 fn expected(actual: &str) -> String {
     let Some(path) = std::env::var_os("RUN_LOG") else {
         return run(REGISTRATION);

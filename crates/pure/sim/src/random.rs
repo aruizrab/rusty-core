@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 /// The random numbers of one node.
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(into = "Position", from = "Position")]
-pub struct RandomStream {
+pub(crate) struct RandomStream {
     seed: u64,
     rng: ChaCha8Rng,
 }
@@ -21,7 +21,7 @@ struct Position {
 }
 
 impl RandomStream {
-    pub fn new(seed: u64, node: NodeId) -> Self {
+    pub(crate) fn new(seed: u64, node: NodeId) -> Self {
         Position {
             seed,
             stream: node.as_u64(),
@@ -30,7 +30,7 @@ impl RandomStream {
         .into()
     }
 
-    pub fn rng(&mut self) -> &mut ChaCha8Rng {
+    pub(crate) fn rng(&mut self) -> &mut ChaCha8Rng {
         &mut self.rng
     }
 }
