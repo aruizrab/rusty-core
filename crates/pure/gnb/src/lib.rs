@@ -135,25 +135,29 @@ impl Gnb {
         self.send_n2(self.config.setup_request(), ctx);
     }
 
-    fn send_n2(&self, message: impl Into<ngap::Message>, ctx: &mut Ctx<'_>) {
+    /// Sends a message to the AMF. Returns whether it could be encoded, which
+    /// only a phone that sends too much can prevent.
+    fn send_n2(&self, message: impl Into<ngap::Message>, ctx: &mut Ctx<'_>) -> bool {
         match message.into().encode() {
-            Ok(octets) => ctx.send(self.config.amf, Message::N2(octets)),
-            Err(error) => ctx.emit(|| Event::Unsendable(error)),
+            Ok(octets) => {
+                ctx.send(self.config.amf, Message::N2(octets));
+                true
+            }
+            Err(error) => {
+                ctx.emit(|| Event::Unsendable(error));
+                false
+            }
         }
     }
 
     fn handle_uplink(&mut self, phone: NodeId, uplink: Uplink, ctx: &mut Ctx<'_>) {
         match uplink {
-            Uplink::Connect { .. } if !self.is_ready() => {
-                ctx.send(phone, Message::Downlink(Downlink::Reject));
-                ctx.emit(|| Event::PhoneRejected { phone });
-            }
+            Uplink::Connect { .. } if !self.is_ready() => reject(phone, ctx),
             Uplink::Connect { cause, s_tmsi, nas } => {
                 if let Some(old) = self.connections.of_phone(phone) {
                     self.forget(old.ran_id, ReleaseReason::Reconnected, ctx);
                 }
                 let ran_ue_id = self.connections.add(phone);
-                ctx.emit(|| Event::PhoneConnected { phone, ran_ue_id });
                 let message = InitialUeMessage {
                     ran_ue_id,
                     nas,
@@ -164,7 +168,12 @@ impl Gnb {
                     context_requested: true,
                     allowed_slices: None,
                 };
-                self.send_n2(message, ctx);
+                if self.send_n2(message, ctx) {
+                    ctx.emit(|| Event::PhoneConnected { phone, ran_ue_id });
+                } else {
+                    self.connections.remove(ran_ue_id);
+                    reject(phone, ctx);
+                }
             }
             Uplink::Nas(nas) => {
                 let connection = self.connections.of_phone(phone);
@@ -214,6 +223,12 @@ impl Gnb {
     }
 }
 
+/// Turns away a phone that is not connected.
+fn reject(phone: NodeId, ctx: &mut Ctx<'_>) {
+    ctx.send(phone, Message::Downlink(Downlink::Reject));
+    ctx.emit(|| Event::PhoneRejected { phone });
+}
+
 impl Node for Gnb {
     type Message = Message;
     type Timer = Timer;
@@ -229,8 +244,12 @@ impl Node for Gnb {
             }
             Input::Message { from, message } => match message {
                 Message::N2(octets) if from == self.config.amf => self.handle_n2(&octets, ctx),
-                Message::Uplink(uplink) => self.handle_uplink(from, uplink, ctx),
-                Message::N2(_) | Message::Downlink(_) => ctx.emit(|| Event::Unexpected { from }),
+                Message::Uplink(uplink) if from != self.config.amf && from != ctx.node() => {
+                    self.handle_uplink(from, uplink, ctx);
+                }
+                Message::N2(_) | Message::Uplink(_) | Message::Downlink(_) => {
+                    ctx.emit(|| Event::Unexpected { from });
+                }
             },
         }
     }

@@ -210,7 +210,7 @@ fn carries_messages_both_ways() {
     };
     assert_eq!(
         bench.phone(PHONE, connect()),
-        [Did::Reported(connected), to_amf(first)]
+        [to_amf(first), Did::Reported(connected)]
     );
     assert_eq!(
         bench.amf(downlink_nas(7, 0)),
@@ -269,19 +269,9 @@ fn drops_what_it_cannot_pass_on() {
     // Connected, but the AMF has not given it a number.
     bench.phone(PHONE, connect());
     assert_eq!(bench.phone(PHONE, more()), [unexpected(PHONE)]);
-    // More than fits in a message.
-    let long = Uplink::Connect {
-        cause: ngap::RrcEstablishmentCause::MoSignalling,
-        s_tmsi: None,
-        nas: ngap::NasPdu(vec![0; 200_000]),
-    };
-    assert!(matches!(
-        bench.phone(OTHER_PHONE, long)[..],
-        [
-            Did::Reported(Event::PhoneConnected { .. }),
-            Did::Reported(Event::Unsendable(_))
-        ]
-    ));
+    // Not a phone.
+    assert_eq!(bench.phone(AMF, connect()), [unexpected(AMF)]);
+    assert_eq!(bench.phone(GNB, connect()), [unexpected(GNB)]);
     // Not from where it should come.
     let octets = ngap::Message::from(setup_response()).encode().unwrap();
     assert_eq!(bench.send(PHONE, Message::N2(octets)), [unexpected(PHONE)]);
@@ -289,6 +279,38 @@ fn drops_what_it_cannot_pass_on() {
         bench.send(PHONE, Message::Downlink(Downlink::Release)),
         [unexpected(PHONE)]
     );
+}
+
+#[test]
+fn turns_away_a_phone_whose_first_message_is_too_long() {
+    let too_long = || ngap::NasPdu(vec![0; 200_000]);
+    let connect_with_too_much = Uplink::Connect {
+        cause: ngap::RrcEstablishmentCause::MoSignalling,
+        s_tmsi: None,
+        nas: too_long(),
+    };
+    let unsendable = Did::Reported(Event::Unsendable(ngap::EncodeError::TooLong));
+    let mut bench = Bench::ready();
+    assert_eq!(
+        bench.phone(PHONE, connect_with_too_much),
+        [
+            unsendable,
+            Did::ToPhone(PHONE, Downlink::Reject),
+            Did::Reported(Event::PhoneRejected { phone: PHONE }),
+        ]
+    );
+    // It is not connected, and can try again.
+    assert_eq!(
+        bench.phone(PHONE, Uplink::Nas(nas(0x57)))[0],
+        Did::ToPhone(PHONE, Downlink::Release)
+    );
+    assert_eq!(bench.phone(PHONE, connect()).len(), 2);
+
+    // A later message that is too long is only lost.
+    let mut bench = Bench::with_phone(7);
+    let did = bench.phone(PHONE, Uplink::Nas(too_long()));
+    assert!(matches!(did[..], [Did::Reported(Event::Unsendable(_))]));
+    assert_eq!(bench.phone(PHONE, Uplink::Nas(nas(0x57))).len(), 1);
 }
 
 #[test]

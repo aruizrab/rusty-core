@@ -54,7 +54,7 @@ pub enum Uplink {
 /// What the gNB tells a phone over the radio. See [`Uplink`].
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Downlink {
-    /// The phone cannot connect, because the gNB has no core.
+    /// The phone cannot connect, because the gNB cannot pass its first message on.
     Reject,
     /// A message from the core.
     Nas(NasPdu),
@@ -91,7 +91,8 @@ pub enum Event {
         /// The number that the gNB gave it.
         ran_ue_id: RanUeNgapId,
     },
-    /// A phone was turned away, because the AMF has not accepted the gNB.
+    /// A phone was turned away, because the AMF has not accepted the gNB or the
+    /// first message of the phone is too long.
     PhoneRejected {
         /// The phone.
         phone: NodeId,
@@ -121,8 +122,7 @@ pub enum Event {
     WrongPhone(Cause),
     /// The AMF reports a fault in what the gNB sent.
     ReportedByAmf(Option<Cause>),
-    /// The gNB could not encode a message, for example because a phone sent too
-    /// much.
+    /// The gNB could not encode a message, because a phone sent too much.
     Unsendable(EncodeError),
 }
 
