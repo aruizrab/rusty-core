@@ -38,6 +38,15 @@ vulnerability name its CVE or advisory.
   identity without protection.
 - Registration of phones in the core: authentication, protection of signaling, the
   slices that a phone may use and a temporary identity.
+- A phone that comes back with its temporary identity and its keys is registered
+  without a new authentication. Only its first message can be read on the way, and
+  without the slices that it asks for.
+- Recovery from lost messages, silence and collisions during a registration. The AMF
+  repeats what a phone does not answer and then gives up, the UDM corrects its
+  sequence number if the SIM is ahead of it, and phones get new keys before their
+  message counters run out.
+- A simulated phone tries again by itself after a failed registration, and a scenario
+  can make it `register` several times.
 - Subscribers with test keys that come from the seed of the scenario.
 - An AMF that accepts a gNB with NG Setup, or refuses it if they serve no common
   network.

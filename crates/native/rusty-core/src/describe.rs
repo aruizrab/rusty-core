@@ -94,6 +94,7 @@ fn message_name(message: &Message) -> String {
         }
         .to_owned(),
         Message::Uplink(gnb::Uplink::Connect { .. }) => "radio connection request".to_owned(),
+        Message::Uplink(gnb::Uplink::Release) => "loss of the radio connection".to_owned(),
         Message::Uplink(gnb::Uplink::Nas(_)) | Message::Downlink(gnb::Downlink::Nas(_)) => {
             "NAS message".to_owned()
         }
@@ -113,11 +114,17 @@ fn amf_event(event: &amf::Event, names: &BTreeMap<NodeId, String>) -> String {
             )
         }
         amf::Event::Authenticated(phone) => format!("authenticated phone {}", phone.get()),
+        amf::Event::Recognized(phone) => {
+            format!("recognized phone {} by its keys", phone.get())
+        }
         amf::Event::Registered { phone, guti } => {
             format!("registered phone {} as {guti}", phone.get())
         }
         amf::Event::NotRegistered { phone, reason } => {
             format!("did not register phone {}: {reason:?}", phone.get())
+        }
+        amf::Event::PhoneSilent(phone) => {
+            format!("got no answer from phone {} and gives up", phone.get())
         }
         amf::Event::PhoneReleased(phone) => format!("released phone {}", phone.get()),
         amf::Event::UnreadableNas { phone, error } => {
@@ -167,6 +174,7 @@ fn ausf_event(event: &ausf::Event) -> String {
 fn udm_event(event: &udm::Event) -> String {
     match event {
         udm::Event::ChallengeMade(_) => "made a challenge".to_owned(),
+        udm::Event::Resynchronized(_) => "goes on with the sequence number of the phone".to_owned(),
         udm::Event::ResultRecorded(result) if result.success => {
             "recorded a successful authentication".to_owned()
         }
@@ -233,6 +241,9 @@ fn phone_event(event: &ue::Event, names: &BTreeMap<NodeId, String>) -> String {
         ue::Event::Registered { guti: Some(guti) } => format!("is registered as {guti}"),
         ue::Event::Registered { guti: None } => "is registered".to_owned(),
         ue::Event::RegistrationFailed(failure) => format!("could not register: {failure}"),
+        ue::Event::WillRetry { after } => format!("will try to register again in {after:?}"),
+        ue::Event::Disconnected(failure) => format!("dropped its connection: {failure}"),
+        ue::Event::Deregistered(failure) => format!("is not registered any more: {failure}"),
         ue::Event::Untrusted => "dropped a message that it cannot trust".to_owned(),
         ue::Event::Undecodable(error) => format!("got a message it cannot read: {error}"),
         ue::Event::Unexpected { from } => {

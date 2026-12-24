@@ -7,7 +7,7 @@
 )]
 
 use rusty_core_codec::sbi::{
-    Challenge, Request, RequestId, Response,
+    Challenge, Request, RequestId, Response, Resynchronization,
     nausf::{self, Answer, AuthCtxId, Authentication, Confirm, Confirmation},
     nudm::{self, AuthData, HomeVector},
 };
@@ -98,4 +98,16 @@ fn a_challenge_is_shown_as_it_is_sent() {
     let rand = "01010101010101010101010101010101";
     let autn = "02020202020202020202020202020202";
     assert_eq!(shown, format!("Challenge {{ rand: {rand}, autn: {autn} }}"));
+}
+
+#[test]
+fn a_resynchronization_is_shown_as_it_is_sent() {
+    let request = Resynchronization {
+        rand: [1; 16],
+        auts: [0x0A; 14],
+    };
+    let rand = "01010101010101010101010101010101";
+    let auts = "0a0a0a0a0a0a0a0a0a0a0a0a0a0a";
+    let expected = format!("Resynchronization {{ rand: {rand}, auts: {auts} }}");
+    assert_eq!(format!("{request:?}"), expected);
 }

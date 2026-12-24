@@ -47,5 +47,5 @@ pub use messages::{
     DownlinkNasTransport, ErrorIndication, InitialContextSetupFailure, InitialContextSetupRequest,
     InitialContextSetupResponse, InitialUeMessage, Message, NgSetupFailure, NgSetupRequest,
     NgSetupResponse, Received, UeContextReleaseCommand, UeContextReleaseComplete,
-    UplinkNasTransport,
+    UeContextReleaseRequest, UplinkNasTransport,
 };

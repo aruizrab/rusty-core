@@ -110,14 +110,13 @@ impl Simulation {
 
     /// Adds what makes the steps happen, unless there are none.
     fn add_timeline(&mut self, scenario: &Scenario) -> Result<(), SetupError> {
-        let mut registering = BTreeSet::new();
         let mut steps = Vec::new();
         for step in &scenario.timeline {
             let phone = scenario.phones.get(&step.phone);
             let phone = phone.ok_or(SetupError::UnknownName)?;
             let node = phone_node(phone.supi);
-            // A phone can only register, and only once.
-            if step.action != Action::Register || !registering.insert(node) {
+            // A phone can do nothing else yet.
+            if step.action != Action::Register {
                 return Err(SetupError::NotSupported("timeline"));
             }
             steps.push(Step {
