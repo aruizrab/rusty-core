@@ -31,13 +31,12 @@ pub enum Message {
     Downlink(Downlink),
 }
 
-/// NAS messages carry no keys, so what a phone hears and says stays as it is.
 impl HideKeys for Message {
     fn without_keys(&self) -> Self {
         match self {
             Self::N2(octets) => Self::N2(ngap::without_keys(octets)),
-            Self::Uplink(uplink) => Self::Uplink(uplink.clone()),
-            Self::Downlink(downlink) => Self::Downlink(downlink.clone()),
+            Self::Uplink(uplink) => Self::Uplink(uplink.without_keys()),
+            Self::Downlink(downlink) => Self::Downlink(downlink.without_keys()),
         }
     }
 }

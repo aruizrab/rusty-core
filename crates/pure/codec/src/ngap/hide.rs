@@ -1,6 +1,10 @@
 use alloc::{vec, vec::Vec};
 
-use super::{InitialContextSetupRequest, KGnb, Message};
+use super::{
+    DownlinkNasTransport, ErrorIndication, InitialContextSetupFailure, InitialContextSetupRequest,
+    InitialContextSetupResponse, InitialUeMessage, KGnb, Message, NgSetupFailure, NgSetupRequest,
+    NgSetupResponse, UeContextReleaseCommand, UeContextReleaseComplete, UplinkNasTransport,
+};
 
 /// A copy of an encoded message with zeros in place of `K_gNB`. Everything else
 /// stays as it was, so the copy has the same length and still decodes.
@@ -15,6 +19,7 @@ pub fn without_keys(octets: &[u8]) -> Vec<u8> {
     let Ok(received) = Message::decode(octets) else {
         return vec![0; octets.len()];
     };
+    // Without `..`, so that a new element has to be considered here.
     match &received.message {
         Message::InitialContextSetupRequest(InitialContextSetupRequest {
             amf_ue_id: _,
@@ -26,17 +31,73 @@ pub fn without_keys(octets: &[u8]) -> Vec<u8> {
             nas: _,
         }) => without(key, octets),
         // None of these has an element for a key.
-        Message::NgSetupRequest(_)
-        | Message::NgSetupResponse(_)
-        | Message::NgSetupFailure(_)
-        | Message::InitialUeMessage(_)
-        | Message::DownlinkNasTransport(_)
-        | Message::UplinkNasTransport(_)
-        | Message::InitialContextSetupResponse(_)
-        | Message::InitialContextSetupFailure(_)
-        | Message::UeContextReleaseCommand(_)
-        | Message::UeContextReleaseComplete(_)
-        | Message::ErrorIndication(_) => octets.to_vec(),
+        Message::NgSetupRequest(NgSetupRequest {
+            gnb: _,
+            name: _,
+            tracking_areas: _,
+            default_paging_drx: _,
+        })
+        | Message::NgSetupResponse(NgSetupResponse {
+            name: _,
+            served_guamis: _,
+            relative_capacity: _,
+            plmns: _,
+            diagnostics: _,
+        })
+        | Message::NgSetupFailure(NgSetupFailure {
+            cause: _,
+            time_to_wait: _,
+            diagnostics: _,
+        })
+        | Message::InitialUeMessage(InitialUeMessage {
+            ran_ue_id: _,
+            nas: _,
+            location: _,
+            establishment_cause: _,
+            s_tmsi: _,
+            context_requested: _,
+            allowed_slices: _,
+        })
+        | Message::DownlinkNasTransport(DownlinkNasTransport {
+            amf_ue_id: _,
+            ran_ue_id: _,
+            nas: _,
+            allowed_slices: _,
+        })
+        | Message::UplinkNasTransport(UplinkNasTransport {
+            amf_ue_id: _,
+            ran_ue_id: _,
+            nas: _,
+            location: _,
+        })
+        | Message::InitialContextSetupResponse(InitialContextSetupResponse {
+            amf_ue_id: _,
+            ran_ue_id: _,
+            diagnostics: _,
+        })
+        | Message::InitialContextSetupFailure(InitialContextSetupFailure {
+            amf_ue_id: _,
+            ran_ue_id: _,
+            cause: _,
+            diagnostics: _,
+        })
+        | Message::UeContextReleaseCommand(UeContextReleaseCommand {
+            ue_ids: _,
+            cause: _,
+        })
+        | Message::UeContextReleaseComplete(UeContextReleaseComplete {
+            amf_ue_id: _,
+            ran_ue_id: _,
+            location: _,
+            diagnostics: _,
+        })
+        | Message::ErrorIndication(ErrorIndication {
+            amf_ue_id: _,
+            ran_ue_id: _,
+            cause: _,
+            diagnostics: _,
+            s_tmsi: _,
+        }) => octets.to_vec(),
     }
 }
 

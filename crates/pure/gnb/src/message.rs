@@ -21,13 +21,12 @@ pub enum Message {
     Downlink(Downlink),
 }
 
-/// NAS messages carry no keys, so what a phone hears and says stays as it is.
 impl HideKeys for Message {
     fn without_keys(&self) -> Self {
         match self {
             Self::N2(octets) => Self::N2(ngap::without_keys(octets)),
-            Self::Uplink(uplink) => Self::Uplink(uplink.clone()),
-            Self::Downlink(downlink) => Self::Downlink(downlink.clone()),
+            Self::Uplink(uplink) => Self::Uplink(uplink.without_keys()),
+            Self::Downlink(downlink) => Self::Downlink(downlink.without_keys()),
         }
     }
 }
@@ -62,6 +61,20 @@ pub enum Uplink {
     Nas(NasPdu),
 }
 
+/// NAS messages carry no keys, so this changes nothing.
+impl HideKeys for Uplink {
+    fn without_keys(&self) -> Self {
+        match self {
+            Self::Connect {
+                cause: _,
+                s_tmsi: _,
+                nas: NasPdu(_),
+            }
+            | Self::Nas(NasPdu(_)) => self.clone(),
+        }
+    }
+}
+
 /// What the gNB tells a phone over the radio. See [`Uplink`].
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Downlink {
@@ -71,6 +84,15 @@ pub enum Downlink {
     Nas(NasPdu),
     /// The connection ends, or there was none.
     Release,
+}
+
+/// NAS messages carry no keys, so this changes nothing.
+impl HideKeys for Downlink {
+    fn without_keys(&self) -> Self {
+        match self {
+            Self::Reject | Self::Nas(NasPdu(_)) | Self::Release => self.clone(),
+        }
+    }
 }
 
 /// What a timer of a gNB is for.
