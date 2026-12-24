@@ -210,15 +210,34 @@ impl UeSecurityCapability {
 pub enum Timer {
     /// It never expires.
     Deactivated,
-    /// It runs for this many seconds, which are not 0.
+    /// It runs for this many seconds. Only a time to wait can be 0.
     Seconds(u64),
 }
 
+/// What a phone wants with the session of a message that it sends
+/// (TS 24.501 §9.11.3.47).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum RequestType {
+    /// A new session.
+    Initial,
+    /// To move a session here from another access or from 4G.
+    Existing,
+    /// A new session for an emergency.
+    InitialEmergency,
+    /// To move a session for an emergency.
+    ExistingEmergency,
+    /// To change a session.
+    Modification,
+    /// A session over several accesses at once.
+    MultiAccess,
+}
+
 /// A whole NAS message inside another one, of 1 to 65,535 octets
-/// (TS 24.501 §9.11.3.33).
+/// (TS 24.501 §9.11.3.33, §9.11.3.39).
 ///
 /// `Debug` shows only the length, because nothing here knows what the octets hold.
-#[derive(Clone, PartialEq, Eq, Hash)]
+#[derive(Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct NasContainer(pub Vec<u8>);
 
 impl fmt::Debug for NasContainer {

@@ -19,6 +19,8 @@ vulnerability name its CVE or advisory.
 - Encryption and integrity of NAS signaling with AES (128-NEA2 and 128-NIA2).
 - The NGAP and NAS messages of a registration, decoded and encoded through types
   of our own.
+- The messages that open and close a data session: between phone, gNB and core in
+  NGAP and NAS, and between the AMF, the SMF and the UDM. Nothing sends them yet.
 - Protection of NAS messages against changes, replay and reading. A scenario
   can turn the encryption off.
 - The interface of state machines and a deterministic scheduler on virtual time,

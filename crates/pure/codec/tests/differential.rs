@@ -10,8 +10,9 @@ mod common;
 
 use common::samples;
 use oxirush_ngap::{
-    build_ngap, extract_ngap_ies,
+    Ie, build_ngap, extract_ngap_ies,
     helpers::{global_gnb_id, guami, nr_cgi, plmn, s_nssai, tai},
+    ie,
     ngap::*,
 };
 use proptest::prelude::*;
@@ -104,6 +105,142 @@ fn capabilities() -> UESecurityCapabilities<'static> {
     }
 }
 
+fn rates() -> [BitRate; 2] {
+    [BitRate(1_000_000_000), BitRate(500_000)]
+}
+
+fn tunnel(address: &[u8], teid: [u8; 4]) -> UPTransportLayerInformation<'static> {
+    let bits = oxirush_ngap::aper::BitString::from_octets(address.to_vec());
+    UPTransportLayerInformation::gTPTunnel(GTPTunnel {
+        transport_layer_address: TransportLayerAddress(bits),
+        gtp_teid: GTPTEID(teid),
+        ie_extensions: None,
+    })
+}
+
+/// The part of [`samples::setup_request_transfer`].
+fn setup_request_transfer() -> Vec<u8> {
+    use PreEmptionCapability::{may_trigger_pre_emption, shall_not_trigger_pre_emption};
+    use PreEmptionVulnerability::{not_pre_emptable, pre_emptable};
+    type Transfer = PDUSessionResourceSetupRequestTransfer<'static>;
+
+    let flow = |id, five_qi, level, capability, vulnerability| QosFlowSetupRequestItem {
+        qos_flow_identifier: QosFlowIdentifier(id),
+        qos_flow_level_qos_parameters: QosFlowLevelQosParameters {
+            qos_characteristics: QosCharacteristics::nonDynamic5QI(NonDynamic5QIDescriptor {
+                five_qi: FiveQI(five_qi),
+                priority_level_qos: None,
+                averaging_window: None,
+                maximum_data_burst_volume: None,
+                ie_extensions: None,
+            }),
+            allocation_and_retention_priority: AllocationAndRetentionPriority {
+                priority_level_arp: PriorityLevelARP(level),
+                pre_emption_capability: capability,
+                pre_emption_vulnerability: vulnerability,
+                ie_extensions: None,
+            },
+            gbr_qos_information: None,
+            reflective_qos_attribute: None,
+            additional_qos_flow_information: None,
+            ie_extensions: None,
+        },
+        e_rab_id: None,
+        ie_extensions: None,
+    };
+    let [downlink, uplink] = rates();
+    let ambr = PDUSessionAggregateMaximumBitRate {
+        pdu_session_aggregate_maximum_bit_rate_dl: downlink,
+        pdu_session_aggregate_maximum_bit_rate_ul: uplink,
+        ie_extensions: None,
+    };
+    let v4 = [192, 0, 2, 1];
+    let v6 = [0x20, 1, 0x0D, 0xB8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1];
+    let flows = QosFlowSetupRequestList(vec![
+        flow(1, 9, 15, shall_not_trigger_pre_emption, pre_emptable),
+        flow(63, 254, 1, may_trigger_pre_emption, not_pre_emptable),
+    ]);
+    let elements = [
+        ie::PDUSessionAggregateMaximumBitRate::field_of::<Transfer>(ambr),
+        ie::UL_NGU_UP_TNLInformation::field_of::<Transfer>(tunnel(
+            &[&v4[..], &v6].concat(),
+            [1, 2, 3, 4],
+        )),
+        ie::PDUSessionType::field_of::<Transfer>(PDUSessionType::ipv4v6),
+        ie::QosFlowSetupRequestList::field_of::<Transfer>(flows),
+    ];
+    let transfer = PDUSessionResourceSetupRequestTransfer {
+        protocol_ies: ProtocolIEContainer(elements.map(Result::unwrap).into()),
+    };
+    let octets = oxirush_ngap::encode(&transfer).unwrap();
+    let deviations = Transfer::check(&octets).unwrap();
+    assert!(deviations.is_empty(), "{deviations:?}");
+    octets
+}
+
+fn setup_response_transfer() -> Vec<u8> {
+    let used = |id| AssociatedQosFlowItem {
+        qos_flow_identifier: QosFlowIdentifier(id),
+        qos_flow_mapping_indication: None,
+        ie_extensions: None,
+    };
+    let failed = QosFlowWithCauseItem {
+        qos_flow_identifier: QosFlowIdentifier(63),
+        cause: Cause::radioNetwork(CauseRadioNetwork::not_supported_5QI_value),
+        ie_extensions: None,
+    };
+    oxirush_ngap::encode(&PDUSessionResourceSetupResponseTransfer {
+        dl_qos_flow_per_tnl_information: QosFlowPerTNLInformation {
+            up_transport_layer_information: tunnel(&[192, 0, 2, 2], [0xFF; 4]),
+            associated_qos_flow_list: AssociatedQosFlowList(vec![used(1), used(2)]),
+            ie_extensions: None,
+        },
+        additional_dl_qos_flow_per_tnl_information: None,
+        security_result: None,
+        qos_flow_failed_to_setup_list: Some(QosFlowListWithCause(vec![failed])),
+        ie_extensions: None,
+    })
+    .unwrap()
+}
+
+fn setup_failure_transfer() -> Vec<u8> {
+    oxirush_ngap::encode(&PDUSessionResourceSetupUnsuccessfulTransfer {
+        cause: Cause::transport(CauseTransport::transport_resource_unavailable),
+        criticality_diagnostics: Some(diagnostics()),
+        ie_extensions: None,
+    })
+    .unwrap()
+}
+
+fn release_command_transfer() -> Vec<u8> {
+    oxirush_ngap::encode(&PDUSessionResourceReleaseCommandTransfer {
+        cause: Cause::nas(CauseNas::normal_release),
+        ie_extensions: None,
+    })
+    .unwrap()
+}
+
+fn release_response_transfer() -> Vec<u8> {
+    let nothing = PDUSessionResourceReleaseResponseTransfer {
+        ie_extensions: None,
+    };
+    oxirush_ngap::encode(&nothing).unwrap()
+}
+
+fn to_set_up(
+    session: u8,
+    nas: Option<Vec<u8>>,
+    s_nssai: SNSSAI,
+) -> PDUSessionResourceSetupItemSUReq<'static> {
+    PDUSessionResourceSetupItemSUReq {
+        pdu_session_id: PDUSessionID(session),
+        pdu_session_nas_pdu: nas.map(|nas| NASPDU(nas.into())),
+        s_nssai,
+        pdu_session_resource_setup_request_transfer: setup_request_transfer().into(),
+        ie_extensions: None,
+    }
+}
+
 /// The messages of [`samples::ngap`], built by hand with the other implementation.
 /// It sets the criticalities on its own.
 #[expect(clippy::too_many_lines, reason = "a table with one entry per message")]
@@ -127,6 +264,8 @@ fn theirs() -> Vec<NGAPPDU<'static>> {
         backup_amf_name: backup.map(|name| AMFName(name.into())),
         ie_extensions: None,
     };
+    let [downlink, uplink] = rates();
+    let [first, second] = slices().try_into().unwrap();
     let messages = [
         build_ngap!(
             NGSetupRequest,
@@ -224,6 +363,71 @@ fn theirs() -> Vec<NGAPPDU<'static>> {
             UEContextReleaseComplete,
             AMF_UE_NGAP_ID(AMF_UE_ID),
             RAN_UE_NGAP_ID(RAN_UE_ID),
+            UserLocationInformation(location()),
+            CriticalityDiagnostics(diagnostics()),
+        ),
+        build_ngap!(
+            PDUSessionResourceSetupRequest,
+            AMF_UE_NGAP_ID(AMF_UE_ID),
+            RAN_UE_NGAP_ID(RAN_UE_ID),
+            NAS_PDU(NAS.to_vec()),
+            PDUSessionResourceSetupListSUReq(PDUSessionResourceSetupListSUReq(vec![
+                to_set_up(5, Some(NAS.to_vec()), second),
+                to_set_up(15, None, first),
+            ])),
+            UEAggregateMaximumBitRate(UEAggregateMaximumBitRate {
+                ue_aggregate_maximum_bit_rate_dl: downlink,
+                ue_aggregate_maximum_bit_rate_ul: uplink,
+                ie_extensions: None,
+            }),
+        ),
+        build_ngap!(
+            PDUSessionResourceSetupResponse,
+            AMF_UE_NGAP_ID(AMF_UE_ID),
+            RAN_UE_NGAP_ID(RAN_UE_ID),
+            PDUSessionResourceSetupListSURes(PDUSessionResourceSetupListSURes(vec![
+                PDUSessionResourceSetupItemSURes {
+                    pdu_session_id: PDUSessionID(5),
+                    pdu_session_resource_setup_response_transfer: setup_response_transfer().into(),
+                    ie_extensions: None,
+                }
+            ])),
+            PDUSessionResourceFailedToSetupListSURes(PDUSessionResourceFailedToSetupListSURes(
+                vec![PDUSessionResourceFailedToSetupItemSURes {
+                    pdu_session_id: PDUSessionID(15),
+                    pdu_session_resource_setup_unsuccessful_transfer: setup_failure_transfer()
+                        .into(),
+                    ie_extensions: None,
+                }]
+            )),
+            CriticalityDiagnostics(diagnostics()),
+        ),
+        build_ngap!(
+            PDUSessionResourceReleaseCommand,
+            AMF_UE_NGAP_ID(AMF_UE_ID),
+            RAN_UE_NGAP_ID(RAN_UE_ID),
+            NAS_PDU(NAS.to_vec()),
+            PDUSessionResourceToReleaseListRelCmd(PDUSessionResourceToReleaseListRelCmd(vec![
+                PDUSessionResourceToReleaseItemRelCmd {
+                    pdu_session_id: PDUSessionID(5),
+                    pdu_session_resource_release_command_transfer: release_command_transfer()
+                        .into(),
+                    ie_extensions: None,
+                }
+            ])),
+        ),
+        build_ngap!(
+            PDUSessionResourceReleaseResponse,
+            AMF_UE_NGAP_ID(AMF_UE_ID),
+            RAN_UE_NGAP_ID(RAN_UE_ID),
+            PDUSessionResourceReleasedListRelRes(PDUSessionResourceReleasedListRelRes(vec![
+                PDUSessionResourceReleasedItemRelRes {
+                    pdu_session_id: PDUSessionID(5),
+                    pdu_session_resource_release_response_transfer: release_response_transfer()
+                        .into(),
+                    ie_extensions: None,
+                }
+            ])),
             UserLocationInformation(location()),
             CriticalityDiagnostics(diagnostics()),
         ),
@@ -347,5 +551,31 @@ proptest! {
         let theirs = NGAPPDU::decode(&octets).unwrap();
         prop_assert!(theirs.check().unwrap().is_empty());
         prop_assert_eq!(theirs.encode().unwrap(), octets);
+    }
+
+    /// The same for the parts that only the SMF and the gNB read.
+    #[test]
+    fn any_transfer(
+        request in common::any::setup_request_transfer(),
+        response in common::any::setup_response_transfer(),
+        failure in common::any::setup_failure_transfer(),
+        cause in common::any::cause(),
+    ) {
+        macro_rules! check {
+            ($ours:expr, $theirs:ident) => {
+                let ours::Transfer(octets) = $ours.encode().unwrap();
+                let theirs: $theirs = oxirush_ngap::decode(&octets).unwrap();
+                prop_assert_eq!(oxirush_ngap::encode(&theirs).unwrap(), octets);
+            };
+        }
+        // Only this one is made of elements that can be there or not.
+        let octets = request.encode().unwrap().0;
+        let deviations = PDUSessionResourceSetupRequestTransfer::check(&octets).unwrap();
+        prop_assert!(deviations.is_empty());
+        check!(request, PDUSessionResourceSetupRequestTransfer);
+        check!(response, PDUSessionResourceSetupResponseTransfer);
+        check!(failure, PDUSessionResourceSetupUnsuccessfulTransfer);
+        let command = ours::ReleaseCommandTransfer { cause };
+        check!(command, PDUSessionResourceReleaseCommandTransfer);
     }
 }

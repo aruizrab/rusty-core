@@ -7,20 +7,22 @@ use alloc::vec::Vec;
 use core::fmt;
 
 use oxirush_nas::{Error as WireError, nas_5gs as wire};
-use rusty_core_types::{Guti, Snssai, Tai};
+use rusty_core_types::{Dnn, Guti, PduSessionId, Snssai, Tai};
 use wire::GmmMessage as Wire;
 
 use super::{
     AccessType, Algorithm, DecodeError, EncodeError, GmmCause, IdentityType, KeySet,
-    MobileIdentity, NasContainer, RegistrationKind, Timer, UeSecurityCapability,
+    MobileIdentity, NasContainer, RegistrationKind, RequestType, Timer, UeSecurityCapability,
     convert::{
         access_from_wire, access_to_wire, areas_from_wire, areas_to_wire, capability_from_wire,
-        capability_to_wire, cause_from_wire, cause_to_wire, identity_from_wire, identity_to_wire,
-        identity_type_from_wire, identity_type_to_wire, key_set_from_wire, key_set_to_wire,
-        kind_from_wire, kind_to_wire, slices_from_wire, slices_to_wire, timer_from_wire,
-        timer_to_wire,
+        capability_to_wire, cause_from_wire, cause_to_wire, dnn_from_wire, dnn_to_wire,
+        identity_from_wire, identity_to_wire, identity_type_from_wire, identity_type_to_wire,
+        key_set_from_wire, key_set_to_wire, kind_from_wire, kind_to_wire, request_from_wire,
+        request_to_wire, slice_from_wire, slice_to_wire, slices_from_wire, slices_to_wire,
+        timer_from_wire, timer_to_wire,
     },
     envelope::Pdu,
+    sm::{back_off_from_wire, back_off_to_wire},
 };
 
 /// Octets that ABBA has at least (TS 24.501 §9.11.3.10).
@@ -86,6 +88,8 @@ messages! {
     SecurityModeComplete is SecurityModeComplete,
     SecurityModeReject is SecurityModeReject,
     GmmStatus is FiveGmmStatus,
+    UlNasTransport is UlNasTransport,
+    DlNasTransport is DlNasTransport,
 }
 
 impl Message {
@@ -584,6 +588,123 @@ impl Convert for SecurityModeComplete {
     fn to_wire(&self) -> Result<Self::Wire, EncodeError> {
         let mut wire = Self::Wire::new();
         wire.nas_message_container = container_to_wire(self.container.as_ref())?;
+        Ok(wire)
+    }
+}
+
+/// Carries a [session message](super::sm) from a phone (TS 24.501 §8.2.10).
+///
+/// Other payloads, such as text messages, are not implemented. The session that a new
+/// one replaces is dropped.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct UlNasTransport {
+    /// The session, by which the AMF finds the SMF.
+    pub session: PduSessionId,
+    /// The message, which the AMF passes on unread.
+    pub payload: NasContainer,
+    /// What the phone wants. It is there if the AMF may have to choose an SMF.
+    pub request: Option<RequestType>,
+    /// The slice in which the phone wants the session.
+    pub slice: Option<Snssai>,
+    /// The data network that the phone wants to reach.
+    pub dnn: Option<Dnn>,
+}
+
+/// Reads the session and the session message that a transport message carries. Both
+/// transport messages have to name the session of such a payload (§8.2.10.2,
+/// §8.2.11.2).
+fn payload_from_wire(
+    kind: wire::PayloadContainerType,
+    payload: &wire::PayloadContainer,
+    session: Option<wire::PduSessionIdentity2>,
+) -> Result<(PduSessionId, NasContainer), DecodeError> {
+    if !kind.is_n1_sm() {
+        return Err(DecodeError::UnsupportedPayload);
+    }
+    let session = (session.and_then(|id| PduSessionId::new(id.value).ok()))
+        .ok_or(DecodeError::Conditional)?;
+    Ok((session, NasContainer(payload.value.to_vec())))
+}
+
+fn payload_to_wire(
+    payload: &NasContainer,
+) -> Result<(wire::PayloadContainerType, wire::PayloadContainer), EncodeError> {
+    let NasContainer(octets) = payload;
+    if octets.is_empty() || octets.len() > usize::from(u16::MAX) {
+        return Err(EncodeError::Invalid("payload"));
+    }
+    Ok((
+        wire::PayloadContainerType::from_kind(wire::PayloadContainerKind::N1SmInformation),
+        wire::PayloadContainer::new(octets.clone()),
+    ))
+}
+
+impl Convert for UlNasTransport {
+    type Wire = wire::UlNasTransport;
+
+    fn from_wire(wire: Self::Wire) -> Result<Self, DecodeError> {
+        let (session, payload) = payload_from_wire(
+            wire.payload_container_type,
+            &wire.payload_container,
+            wire.pdu_session_id,
+        )?;
+        Ok(Self {
+            session,
+            payload,
+            request: wire.request_type.map(request_from_wire),
+            slice: wire.s_nssai.as_ref().and_then(slice_from_wire),
+            dnn: wire.dnn.as_ref().and_then(dnn_from_wire),
+        })
+    }
+
+    fn to_wire(&self) -> Result<Self::Wire, EncodeError> {
+        let (kind, payload) = payload_to_wire(&self.payload)?;
+        let mut wire = Self::Wire::new(kind, payload);
+        wire.pdu_session_id = Some(wire::PduSessionIdentity2::new(self.session.get()));
+        wire.request_type = self.request.map(request_to_wire);
+        wire.s_nssai = self.slice.map(slice_to_wire);
+        wire.dnn = self.dnn.as_ref().map(dnn_to_wire).transpose()?;
+        Ok(wire)
+    }
+}
+
+/// Carries a [session message](super::sm) to a phone (TS 24.501 §8.2.11). Other
+/// payloads are not implemented.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DlNasTransport {
+    /// The session.
+    pub session: PduSessionId,
+    /// The message, from the SMF or, if there is a cause, from the phone itself.
+    pub payload: NasContainer,
+    /// Why the AMF sends a message back that it could not pass on (§8.2.11.4).
+    pub cause: Option<GmmCause>,
+    /// How long the phone waits before it sends the message again.
+    pub back_off: Option<Timer>,
+}
+
+impl Convert for DlNasTransport {
+    type Wire = wire::DlNasTransport;
+
+    fn from_wire(wire: Self::Wire) -> Result<Self, DecodeError> {
+        let (session, payload) = payload_from_wire(
+            wire.payload_container_type,
+            &wire.payload_container,
+            wire.pdu_session_id,
+        )?;
+        Ok(Self {
+            session,
+            payload,
+            cause: wire.fgmm_cause.map(cause_from_wire),
+            back_off: (wire.back_off_timer_value.as_ref()).and_then(back_off_from_wire),
+        })
+    }
+
+    fn to_wire(&self) -> Result<Self::Wire, EncodeError> {
+        let (kind, payload) = payload_to_wire(&self.payload)?;
+        let mut wire = Self::Wire::new(kind, payload);
+        wire.pdu_session_id = Some(wire::PduSessionIdentity2::new(self.session.get()));
+        wire.fgmm_cause = self.cause.map(cause_to_wire);
+        wire.back_off_timer_value = self.back_off.map(back_off_to_wire).transpose()?;
         Ok(wire)
     }
 }

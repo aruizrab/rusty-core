@@ -75,9 +75,10 @@ pub(crate) fn refusal_by_ausf(error: nausf::Error) -> GmmCause {
 pub(crate) fn refusal_by_udm(error: nudm::Error) -> GmmCause {
     match error {
         nudm::Error::UserNotFound => GmmCause::IllegalUe,
-        // It has no cause for these.
-        nudm::Error::UnsupportedProtectionScheme | nudm::Error::SystemFailure => {
-            GmmCause::ProtocolErrorUnspecified
-        }
+        // The clause has no cause for a wrong scheme or a failure. The other is only an
+        // answer to an SMF.
+        nudm::Error::DataNotFound
+        | nudm::Error::UnsupportedProtectionScheme
+        | nudm::Error::SystemFailure => GmmCause::ProtocolErrorUnspecified,
     }
 }
