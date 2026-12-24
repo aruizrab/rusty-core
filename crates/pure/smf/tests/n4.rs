@@ -230,6 +230,32 @@ fn a_restart_right_after_the_setup_is_detected() {
     assert_eq!(smf[..2], [lost, smf::Event::SessionLost(session)]);
 }
 
+/// An old heartbeat must not count as news after the restart.
+#[test]
+fn a_late_heartbeat_does_not_look_like_a_restart() {
+    let (mut network, _) = with_session();
+    network.run(Duration::from_millis(59_900));
+    network.fate = Box::new(|from, octets| {
+        let is_late = from == SMF && octets[1] == HEARTBEAT;
+        vec![Duration::from_secs(if is_late { 2 } else { 0 })]
+    });
+    network.run(Duration::from_millis(1_100));
+    // The UPF does not learn at once when the new SMF started.
+    let mut is_first = true;
+    network.fate = Box::new(move |from, octets| {
+        if from == UPF && octets[1] == HEARTBEAT && std::mem::take(&mut is_first) {
+            return Vec::new();
+        }
+        vec![Duration::ZERO]
+    });
+    network.restart_smf(smf_config(), Duration::ZERO);
+    network.settle();
+    let session = network.establish(new_session()).unwrap();
+    network.run(10 * MINUTE);
+    assert_eq!(network.sessions_of_smf(), [session]);
+    assert_eq!(network.sessions_of_upf(), [session]);
+}
+
 /// Before the next heartbeat, the answer to any other request shows it.
 #[test]
 fn a_upf_that_forgot_the_smf_is_set_up_again() {
@@ -356,6 +382,19 @@ fn a_released_association_stays_released() {
     network.smf_does(|smf, ctx| smf.associate(UPF, ctx));
     let (smf, _) = network.settle();
     assert_eq!(smf, [smf::Event::Associated(UPF)]);
+}
+
+#[test]
+fn a_session_stays_untouched_while_its_association_ends() {
+    let (mut network, session) = with_session();
+    network.fate = Box::new(|_, _| Vec::new());
+    network.smf_does(|smf, ctx| smf.release(UPF, ctx));
+    let refused = Err(NotSent::NotAssociated);
+    assert_eq!(modify(&mut network, session, 77), refused);
+    assert_eq!(network.delete(session), refused);
+    let (smf, _) = network.after(MINUTE);
+    let released = smf::Event::AssociationReleased(UPF);
+    assert_eq!(smf, [released, smf::Event::SessionLost(session)]);
 }
 
 #[test]
@@ -646,7 +685,7 @@ proptest! {
                 }
                 Step::Wait(millis) => network.run(Duration::from_millis(millis)),
                 // A restart takes longer than any datagram is under way. Nothing in PFCP
-                // tells a UPF that a late request is from before the restart of the SMF.
+                // tells a UPF that a late request is from before a new association.
                 Step::RestartSmf => network.restart_smf(smf_config(), Duration::from_secs(6)),
                 Step::RestartUpf => network.restart_upf(Duration::from_secs(6)),
             }

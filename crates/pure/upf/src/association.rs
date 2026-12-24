@@ -31,7 +31,8 @@ const UNREACHABLE_AFTER: Duration = Duration::from_secs(120);
 pub(crate) struct Association {
     /// Name of the SMF.
     name: pfcp::NodeId,
-    recovery: Recovery,
+    /// `None` until it answers a heartbeat.
+    recovery: Option<Recovery>,
     /// The next heartbeat. `None` while one is under way.
     heartbeat: Option<TimerId>,
     /// When the last message came.
@@ -57,7 +58,7 @@ impl Upf {
         }
         let association = Association {
             name: request.node,
-            recovery: Recovery::default(),
+            recovery: None,
             heartbeat: None,
             heard: ctx.now(),
         };
@@ -73,7 +74,7 @@ impl Upf {
         };
         self.answer(reply, None, response, ctx);
         // Only heartbeats show a restart, so the first one must not wait. An SMF that
-        // restarts before any gets through is only noticed when it asks for a new
+        // restarts before it answers one is only noticed when it asks for a new
         // association.
         self.send_heartbeat(smf, ctx);
     }
@@ -105,12 +106,13 @@ impl Upf {
         ctx: &mut Ctx<'_, Self>,
     ) {
         let cause = self.cause_for(smf, &request.node, ctx);
+        let node = self.config.name.clone();
+        let response = AssociationReleaseResponse { node, cause };
+        // Before the end of the association, after which no answer is kept.
+        self.answer(reply, None, response, ctx);
         if cause.is_accepted() {
             self.end(smf, End::Released, ctx);
         }
-        let node = self.config.name.clone();
-        let response = AssociationReleaseResponse { node, cause };
-        self.answer(reply, None, response, ctx);
     }
 
     /// Whether to accept a request that needs an association. The SMF has to use the same
@@ -186,7 +188,9 @@ impl Upf {
         };
         let sign = match result {
             Ok(Body::HeartbeatResponse(response)) => {
-                association.recovery.heartbeat(response.started)
+                let started = response.started;
+                let recovery = association.recovery.get_or_insert(Recovery::new(started));
+                recovery.heartbeat(started)
             }
             // The delivery only passes on a response of the right kind.
             Ok(_) => Sign::Outdated,
@@ -217,9 +221,8 @@ impl Upf {
         ctx: &mut Ctx<'_, Self>,
     ) {
         let association = self.associations.get_mut(&smf);
-        let sign = association.map_or(Sign::Alive, |association| {
-            association.recovery.heartbeat(request.started)
-        });
+        let recovery = association.and_then(|association| association.recovery.as_mut());
+        let sign = recovery.map_or(Sign::Alive, |recovery| recovery.heartbeat(request.started));
         if sign == Sign::Outdated {
             // TS 23.007 §19A.
             ctx.emit(|| Event::Ignored);

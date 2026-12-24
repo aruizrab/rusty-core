@@ -22,6 +22,10 @@
 //! the SMF, the SMF gives up the association and every session in it, reports them as
 //! lost, and sets up a new association. That makes the UPF delete whatever it still has
 //! (TS 29.244 §6.2.6.2.2), so both start again with the same: nothing.
+//!
+//! One gap remains, and PFCP offers nothing to close it: the UPF cannot tell that a
+//! request is outdated if it arrives after the new association. It may then keep a
+//! session that the SMF does not know, until the next association.
 
 #![no_std]
 
@@ -199,7 +203,12 @@ impl Smf {
         body: impl Into<Body>,
         ctx: &mut Ctx<'_, Self>,
     ) {
-        if let Err(error) = self.delivery.answer(to, session, body, ctx) {
+        let result = if self.is_associated(to.peer()) {
+            self.delivery.answer(to, session, body, ctx)
+        } else {
+            self.delivery.answer_stranger(&to, session, body, ctx)
+        };
+        if let Err(error) = result {
             ctx.emit(|| Event::NotSent(error));
         }
     }

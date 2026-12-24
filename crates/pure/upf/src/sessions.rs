@@ -45,7 +45,10 @@ impl Session {
 }
 
 /// Whether the UPF read every part of every rule. If not, it cannot apply the rules as
-/// the SMF meant them. Elements next to the rules may be ignored (TS 29.244 §7.6.9).
+/// the SMF meant them. Elements next to the rules are ignored.
+///
+/// This departs from TS 29.244 §7.6.1 on purpose, which wants unknown elements ignored
+/// everywhere: a rule could then apply to packets that the SMF excluded.
 ///
 /// A list that is full may have left out some.
 pub(crate) fn understood(ignored: &[Ignored]) -> bool {

@@ -33,6 +33,11 @@ pub const RETRIES: u8 = 3;
 pub const ANSWER_LIFETIME: Duration =
     Duration::from_secs(2 * ANSWER_TIMEOUT.as_secs() * (RETRIES as u64 + 1));
 
+/// How many octets of answers and their requests are kept for each peer. Our choice:
+/// enough for more than 10,000 common session requests. If a peer sends more, copies of
+/// its oldest requests count as new.
+const MAX_ANSWERS_LEN: usize = 8 << 20;
+
 /// The highest sequence number, which has 24 bits (TS 29.244 §7.2.2).
 const MAX_SEQUENCE: u32 = 0xFF_FFFF;
 
@@ -63,10 +68,18 @@ pub struct Delivery<P> {
     next_sequence: u32,
     /// Requests without an answer, by sequence number.
     requests: BTreeMap<u32, Request<P>>,
-    /// Answers for copies of requests, by peer and sequence number.
-    answers: BTreeMap<NodeId, BTreeMap<u32, Answer>>,
-    /// When to forget which answer, in order.
-    expiry: VecDeque<(Time, NodeId, u32)>,
+    /// Answers for copies of requests, by peer.
+    answers: BTreeMap<NodeId, Answers>,
+}
+
+/// The last answers to one peer.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+struct Answers {
+    by_sequence: BTreeMap<u32, Answer>,
+    /// When to forget which one, in order.
+    order: VecDeque<(Time, u32)>,
+    /// The length of all of them, with their requests.
+    octets: usize,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -89,7 +102,8 @@ struct Answer {
 /// What a datagram brought.
 #[derive(Debug)]
 pub enum Arrival<P> {
-    /// A new request, to be answered with [`Delivery::answer`].
+    /// A new request, to be answered with [`Delivery::answer`] or
+    /// [`Delivery::answer_stranger`].
     Request(Received, ReplyTo),
     /// A new request that cannot be read. It may have to be answered, see
     /// [`DecodeError::answer`].
@@ -124,13 +138,20 @@ pub struct ReplyTo {
     request: Datagram,
 }
 
+impl ReplyTo {
+    /// Who sent the request.
+    #[must_use]
+    pub const fn peer(&self) -> NodeId {
+        self.peer
+    }
+}
+
 impl<P> Default for Delivery<P> {
     fn default() -> Self {
         Self {
             next_sequence: 0,
             requests: BTreeMap::new(),
             answers: BTreeMap::new(),
-            expiry: VecDeque::new(),
         }
     }
 }
@@ -237,7 +258,7 @@ impl<P> Delivery<P> {
         // A peer that restarted can use a number again for something else, so a copy is
         // only what has the same octets.
         let answers = self.answers.get(&from);
-        let answer = answers.and_then(|answers| answers.get(&header.sequence));
+        let answer = answers.and_then(|answers| answers.by_sequence.get(&header.sequence));
         if let Some(answer) = answer
             && answer.request == datagram
             && answer.expires > ctx.now()
@@ -305,47 +326,96 @@ impl<P> Delivery<P> {
         ctx: &mut Ctx<'_, N>,
     ) -> Result<(), EncodeError> {
         let body = body.into();
-        let header = Header {
-            sequence: to.sequence,
-            session,
-            // The same as in the request (TS 29.244 §6.2.4.5.2).
-            priority: to.priority.filter(|_| session.is_some()),
-        };
         // A heartbeat has no effect that a copy could repeat.
         let keep = !matches!(body, Body::HeartbeatResponse(_));
-        let response = Datagram(Message { header, body }.encode()?);
-        ctx.send(to.peer, response.clone().into());
-        self.forget_old_answers(ctx.now());
+        let response = send_answer(&to, session, body, ctx)?;
+        self.answers.retain(|_, answers| {
+            answers.forget_old(ctx.now());
+            !answers.order.is_empty()
+        });
         if keep {
             let expires = ctx.now().after(ANSWER_LIFETIME);
-            let kept = Answer {
-                request: to.request,
-                response,
-                expires,
-            };
             let answers = self.answers.entry(to.peer).or_default();
-            answers.insert(to.sequence, kept);
-            self.expiry.push_back((expires, to.peer, to.sequence));
+            answers.keep(to.sequence, to.request, response, expires);
         }
         Ok(())
     }
 
-    fn forget_old_answers(&mut self, now: Time) {
-        while let Some(&(expires, peer, sequence)) = self.expiry.front()
-            && expires <= now
-        {
-            self.expiry.pop_front();
-            let Some(answers) = self.answers.get_mut(&peer) else {
-                continue;
-            };
-            // The number may have a newer answer by now.
-            if answers.get(&sequence).is_some_and(|a| a.expires <= now) {
-                answers.remove(&sequence);
-            }
-            if answers.is_empty() {
-                self.answers.remove(&peer);
-            }
+    /// Answers a peer that the function has nothing to do with, and keeps nothing. So
+    /// strangers cannot fill the memory. A copy of the request reaches the function
+    /// again.
+    ///
+    /// # Errors
+    ///
+    /// If the answer cannot be encoded. Then nothing is sent.
+    pub fn answer_stranger<N: Endpoint>(
+        &self,
+        to: &ReplyTo,
+        session: Option<Seid>,
+        body: impl Into<Body>,
+        ctx: &mut Ctx<'_, N>,
+    ) -> Result<(), EncodeError> {
+        send_answer(to, session, body.into(), ctx).map(|_| ())
+    }
+}
+
+fn send_answer<N: Endpoint>(
+    to: &ReplyTo,
+    session: Option<Seid>,
+    body: Body,
+    ctx: &mut Ctx<'_, N>,
+) -> Result<Datagram, EncodeError> {
+    let header = Header {
+        sequence: to.sequence,
+        session,
+        // The same as in the request (TS 29.244 §6.2.4.5.2).
+        priority: to.priority.filter(|_| session.is_some()),
+    };
+    let response = Datagram(Message { header, body }.encode()?);
+    ctx.send(to.peer, response.clone().into());
+    Ok(response)
+}
+
+impl Answers {
+    fn keep(&mut self, sequence: u32, request: Datagram, response: Datagram, expires: Time) {
+        let answer = Answer {
+            request,
+            response,
+            expires,
+        };
+        self.octets += answer.len();
+        if let Some(old) = self.by_sequence.insert(sequence, answer) {
+            self.octets -= old.len();
         }
+        self.order.push_back((expires, sequence));
+        while self.octets > MAX_ANSWERS_LEN {
+            self.forget_first();
+        }
+    }
+
+    fn forget_old(&mut self, now: Time) {
+        while self.order.front().is_some_and(|&(at, _)| at <= now) {
+            self.forget_first();
+        }
+    }
+
+    fn forget_first(&mut self) {
+        let Some((expires, sequence)) = self.order.pop_front() else {
+            return;
+        };
+        // The number may have a newer answer by now.
+        let answer = self.by_sequence.get(&sequence);
+        if answer.is_some_and(|answer| answer.expires <= expires)
+            && let Some(answer) = self.by_sequence.remove(&sequence)
+        {
+            self.octets -= answer.len();
+        }
+    }
+}
+
+impl Answer {
+    fn len(&self) -> usize {
+        self.request.0.len() + self.response.0.len()
     }
 }
 
@@ -354,9 +424,9 @@ const fn after(sequence: u32) -> u32 {
 }
 
 /// Tells from the heartbeats of a peer whether it restarted (TS 23.007 §19A).
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Recovery {
-    started: Option<Timestamp>,
+    started: Timestamp,
 }
 
 /// What a heartbeat says about the peer.
@@ -371,21 +441,27 @@ pub enum Sign {
 }
 
 impl Recovery {
-    /// Compares when the peer says it started with what it said before.
+    /// Remembers when the peer started, from its answer to a heartbeat.
     ///
-    /// Only heartbeats count. The time in the messages that set up an association has to
-    /// be ignored (TS 23.527 §4.2).
-    pub fn heartbeat(&mut self, started: Timestamp) -> Sign {
-        match self.started {
-            Some(known) if known.is_after(started) => Sign::Outdated,
-            known => {
-                self.started = Some(started);
-                if known.is_some_and(|known| started.is_after(known)) {
-                    Sign::Restarted
-                } else {
-                    Sign::Alive
-                }
-            }
+    /// The time in the messages that set up an association has to be ignored
+    /// (TS 23.527 §4.2). That in a heartbeat request can be from before a restart, if the
+    /// request was long under way. An answer cannot be older than its request.
+    #[must_use]
+    pub const fn new(started: Timestamp) -> Self {
+        Self { started }
+    }
+
+    /// Compares when the peer says it started with what it said before.
+    pub const fn heartbeat(&mut self, started: Timestamp) -> Sign {
+        if self.started.is_after(started) {
+            return Sign::Outdated;
+        }
+        let restarted = started.is_after(self.started);
+        self.started = started;
+        if restarted {
+            Sign::Restarted
+        } else {
+            Sign::Alive
         }
     }
 }
@@ -396,9 +472,8 @@ mod tests {
 
     #[test]
     fn a_later_start_is_a_restart_and_an_earlier_one_is_old_news() {
-        let mut recovery = Recovery::default();
+        let mut recovery = Recovery::new(Timestamp(7));
         let steps = [
-            (7, Sign::Alive),
             (7, Sign::Alive),
             (9, Sign::Restarted),
             (7, Sign::Outdated),
@@ -411,12 +486,28 @@ mod tests {
 
     #[test]
     fn a_new_era_is_later() {
-        let mut recovery = Recovery::default();
-        assert_eq!(recovery.heartbeat(Timestamp(u32::MAX)), Sign::Alive);
+        let mut recovery = Recovery::new(Timestamp(u32::MAX));
         let restarted = Timestamp(u32::MAX).after(Duration::from_millis(1500));
         assert_eq!(restarted, Timestamp(0));
         assert_eq!(recovery.heartbeat(restarted), Sign::Restarted);
         assert_eq!(recovery.heartbeat(Timestamp(u32::MAX)), Sign::Outdated);
+    }
+
+    #[test]
+    fn a_peer_cannot_fill_the_memory_with_answers() {
+        let mut answers = Answers::default();
+        let datagram = || Datagram(alloc::vec![0; 1 << 19]);
+        // The second half uses the numbers of the first again.
+        for sequence in (0..20).chain(0..20) {
+            let expires = Time::ZERO.after(ANSWER_LIFETIME);
+            answers.keep(sequence, datagram(), datagram(), expires);
+            assert!(answers.octets <= MAX_ANSWERS_LEN);
+            assert!(answers.by_sequence.contains_key(&sequence));
+            let len: usize = answers.by_sequence.values().map(Answer::len).sum();
+            assert_eq!(answers.octets, len);
+        }
+        answers.forget_old(Time::ZERO.after(ANSWER_LIFETIME));
+        assert_eq!(answers, Answers::default());
     }
 
     #[test]
