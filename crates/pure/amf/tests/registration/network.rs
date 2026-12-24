@@ -33,6 +33,7 @@ pub(crate) const GNB: NodeId = NodeId::new(2, 0);
 pub(crate) const OTHER_GNB: NodeId = NodeId::new(2, 1);
 pub(crate) const AUSF: NodeId = NodeId::new(3, 0);
 pub(crate) const UDM: NodeId = NodeId::new(4, 0);
+pub(crate) const SMF: NodeId = NodeId::new(5, 0);
 
 pub(crate) const RAN_ID: RanUeNgapId = RanUeNgapId(5);
 pub(crate) const CHALLENGE: Challenge = Challenge {
@@ -143,16 +144,22 @@ pub(crate) struct Log {
     pub n2: Vec<ngap::Message>,
     pub ausf: Vec<nausf::Message>,
     pub udm: Vec<nudm::Message>,
+    /// To an SMF.
+    pub smf: Vec<Sent>,
     pub reported: Vec<Event>,
 }
 
 impl Observer<Amf> for Log {
     fn event(&mut self, event: &RunEvent<'_, Sent, rusty_core_amf::Timer, Event>) {
         match event.kind {
-            EventKind::Sent { message, .. } if event.node == AMF => match message.with_keys() {
+            EventKind::Sent { to, message } if event.node == AMF => match message.with_keys() {
                 Sent::N2(octets) => self.n2.push(ngap::Message::decode(octets).unwrap().message),
                 Sent::Nausf(message) => self.ausf.push(message.clone()),
                 Sent::Nudm(message) => self.udm.push(message.clone()),
+                message @ (Sent::Namf(_) | Sent::Nsmf(_)) => {
+                    assert_eq!(to, SMF);
+                    self.smf.push(message.clone());
+                }
             },
             EventKind::Reported(report) => self.reported.push(report.clone()),
             _ => {}
@@ -195,6 +202,7 @@ impl Log {
         assert_eq!(self.n2, []);
         assert_eq!(self.ausf, []);
         assert_eq!(self.udm, []);
+        assert_eq!(self.smf, []);
     }
 }
 
