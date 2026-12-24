@@ -9,6 +9,7 @@
 //! In a rule that is changed, a field that is `None` or empty stays as it is.
 
 use rusty_core_types::Qfi;
+use serde::{Deserialize, Serialize};
 
 use super::{
     Addresses, ApplicationId, ApplyAction, BarId, BitRates, DestinationInterface,
@@ -24,6 +25,7 @@ use crate::gtpu::PagingPolicyIndicator;
 tables! {
     /// A packet detection rule: which packets it is about, and what to do with them
     /// (TS 29.244 §7.5.2.2).
+    #[derive(Serialize, Deserialize)]
     CreatePdr {
         /// Number of the rule.
         56 Mandatory id: PdrId,
@@ -45,6 +47,7 @@ tables! {
 
     /// Which packets a detection rule is about (TS 29.244 §7.5.2.2, table 2). All
     /// fields have to match.
+    #[derive(Serialize, Deserialize)]
     Pdi {
         /// Where the packets come from.
         20 Mandatory source: SourceInterface,
@@ -63,6 +66,7 @@ tables! {
     }
 
     /// A forwarding action rule (TS 29.244 §7.5.2.3).
+    #[derive(Serialize, Deserialize)]
     CreateFar {
         /// Number of the rule.
         108 Mandatory id: FarId,
@@ -75,6 +79,7 @@ tables! {
     }
 
     /// Where packets go to (TS 29.244 §7.5.2.3, table 2).
+    #[derive(Serialize, Deserialize)]
     ForwardingParameters {
         /// The side to send them to.
         42 Mandatory destination: DestinationInterface,
@@ -87,6 +92,7 @@ tables! {
     }
 
     /// A rule for quality of service (TS 29.244 §7.5.2.5).
+    #[derive(Serialize, Deserialize)]
     CreateQer {
         /// Number of the rule.
         109 Mandatory id: QerId,

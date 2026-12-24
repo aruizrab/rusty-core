@@ -1,0 +1,236 @@
+//! Associations with SMFs (TS 29.244 §6.2.6 to §6.2.8), and whether they still work
+//! (TS 23.527 §4.2).
+
+use core::time::Duration;
+
+use rusty_core_codec::pfcp::{
+    self, AssociationReleaseRequest, AssociationReleaseResponse, AssociationSetupRequest,
+    AssociationSetupResponse, AssociationUpdateRequest, AssociationUpdateResponse, Body, Cause,
+    CpFeatures, HeartbeatRequest, HeartbeatResponse, UpFeatures,
+    delivery::{Failure, Recovery, ReplyTo, Sign},
+};
+use rusty_core_node::{Ctx, NodeId, Time, TimerId};
+use serde::{Deserialize, Serialize};
+
+use crate::{End, Event, Timer, Upf};
+
+/// Time between a heartbeat and the next. Our choice: the shortest that TS 23.007 §20.1
+/// allows for the echo of GTP, which has the same purpose.
+const HEARTBEAT_PERIOD: Duration = Duration::from_secs(60);
+
+/// How long an SMF can be silent before the UPF deletes its sessions. TS 23.527 §4.4.3
+/// leaves the time to us.
+///
+/// It is longer than the heartbeats of an SMF can be apart. If the UPF gave up because
+/// only its own ones got lost, the SMF would not notice, and go on with sessions that
+/// are gone.
+const UNREACHABLE_AFTER: Duration = Duration::from_secs(120);
+
+/// An association with an SMF.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct Association {
+    /// Name of the SMF.
+    name: pfcp::NodeId,
+    recovery: Recovery,
+    /// The next heartbeat. `None` while one is under way.
+    heartbeat: Option<TimerId>,
+    /// When the last message came.
+    heard: Time,
+}
+
+impl Upf {
+    /// Accepts an association with any SMF. One that is there already is replaced, and
+    /// its sessions are deleted (TS 29.244 §6.2.6.2.2).
+    pub(crate) fn setup_requested(
+        &mut self,
+        smf: NodeId,
+        request: AssociationSetupRequest,
+        reply: ReplyTo,
+        ctx: &mut Ctx<'_, Self>,
+    ) {
+        // The name identifies an SMF, so it may also have moved to another address.
+        let mut old = self.associations.iter();
+        let moved = old.find(|(peer, old)| **peer != smf && old.name == request.node);
+        let moved = moved.map(|(&peer, _)| peer);
+        for peer in moved.into_iter().chain([smf]) {
+            self.end(peer, End::Replaced, ctx);
+        }
+        let association = Association {
+            name: request.node,
+            recovery: Recovery::default(),
+            heartbeat: None,
+            heard: ctx.now(),
+        };
+        self.associations.insert(smf, association);
+        ctx.emit(|| Event::Associated(smf));
+        let response = AssociationSetupResponse {
+            node: self.config.name.clone(),
+            cause: Cause::RequestAccepted,
+            started: Some(self.started),
+            // It has to choose the tunnels, and to say so (TS 29.244 §5.5.1).
+            up_features: UpFeatures::FTUP,
+            cp_features: CpFeatures::default(),
+        };
+        self.answer(reply, None, response, ctx);
+        // Only heartbeats show a restart, so the first one must not wait. An SMF that
+        // restarts before any gets through is only noticed when it asks for a new
+        // association.
+        self.send_heartbeat(smf, ctx);
+    }
+
+    /// The UPF uses no feature of an SMF, so there is nothing to update.
+    pub(crate) fn update_requested(
+        &mut self,
+        smf: NodeId,
+        request: &AssociationUpdateRequest,
+        reply: ReplyTo,
+        ctx: &mut Ctx<'_, Self>,
+    ) {
+        let response = AssociationUpdateResponse {
+            node: self.config.name.clone(),
+            cause: self.cause_for(smf, &request.node, ctx),
+            up_features: None,
+            cp_features: None,
+        };
+        self.answer(reply, None, response, ctx);
+    }
+
+    /// Always accepts, unless there is nothing to release (TS 29.244 §6.2.8.3 and
+    /// §8.2.1).
+    pub(crate) fn release_requested(
+        &mut self,
+        smf: NodeId,
+        request: &AssociationReleaseRequest,
+        reply: ReplyTo,
+        ctx: &mut Ctx<'_, Self>,
+    ) {
+        let cause = self.cause_for(smf, &request.node, ctx);
+        if cause.is_accepted() {
+            self.end(smf, End::Released, ctx);
+        }
+        let node = self.config.name.clone();
+        let response = AssociationReleaseResponse { node, cause };
+        self.answer(reply, None, response, ctx);
+    }
+
+    /// Whether to accept a request that needs an association. The SMF has to use the same
+    /// name as when it set it up (TS 29.244 §5.8.1, §5.8.3 and §8.2.1).
+    pub(crate) fn cause_for(
+        &self,
+        smf: NodeId,
+        name: &pfcp::NodeId,
+        ctx: &mut Ctx<'_, Self>,
+    ) -> Cause {
+        let association = self.associations.get(&smf);
+        if association.is_some_and(|association| association.name == *name) {
+            return Cause::RequestAccepted;
+        }
+        let cause = Cause::NoEstablishedPfcpAssociation;
+        ctx.emit(|| Event::Refused { cause, rule: None });
+        cause
+    }
+
+    /// The SMF still works.
+    pub(crate) fn hear(&mut self, smf: NodeId, ctx: &Ctx<'_, Self>) {
+        if let Some(association) = self.associations.get_mut(&smf) {
+            association.heard = ctx.now();
+        }
+    }
+
+    pub(crate) fn is_associated(&self, smf: NodeId) -> bool {
+        self.associations.contains_key(&smf)
+    }
+
+    /// Ends an association and deletes its sessions, if there is one.
+    fn end(&mut self, smf: NodeId, reason: End, ctx: &mut Ctx<'_, Self>) {
+        let Some(association) = self.associations.remove(&smf) else {
+            return;
+        };
+        self.delivery.give_up(smf, ctx);
+        if let Some(timer) = association.heartbeat {
+            ctx.cancel_timer(timer);
+        }
+        let before = self.sessions.len();
+        self.sessions.retain(|_, session| session.smf() != smf);
+        let sessions = before - self.sessions.len();
+        self.tunnels
+            .retain(|_, session| self.sessions.contains_key(session));
+        ctx.emit(|| Event::AssociationEnded {
+            smf,
+            reason,
+            sessions,
+        });
+    }
+
+    pub(crate) fn send_heartbeat(&mut self, smf: NodeId, ctx: &mut Ctx<'_, Self>) {
+        let Some(association) = self.associations.get_mut(&smf) else {
+            return;
+        };
+        association.heartbeat = None;
+        let request = HeartbeatRequest {
+            started: self.started,
+        };
+        if let Err(error) = self.delivery.request(smf, None, request, (), ctx) {
+            ctx.emit(|| Event::NotSent(error));
+        }
+    }
+
+    pub(crate) fn heartbeat_answered(
+        &mut self,
+        smf: NodeId,
+        result: Result<Body, Failure>,
+        ctx: &mut Ctx<'_, Self>,
+    ) {
+        let Some(association) = self.associations.get_mut(&smf) else {
+            return;
+        };
+        let sign = match result {
+            Ok(Body::HeartbeatResponse(response)) => {
+                association.recovery.heartbeat(response.started)
+            }
+            // The delivery only passes on a response of the right kind.
+            Ok(_) => Sign::Outdated,
+            Err(reason) => {
+                if ctx.now().since(association.heard) >= UNREACHABLE_AFTER {
+                    // TS 23.527 §4.4.3.
+                    return self.end(smf, End::Failed(reason), ctx);
+                }
+                Sign::Alive
+            }
+        };
+        match sign {
+            Sign::Alive | Sign::Outdated => {
+                let timer = ctx.set_timer(HEARTBEAT_PERIOD, Timer::Heartbeat(smf));
+                association.heartbeat = Some(timer);
+            }
+            // TS 23.527 §4.4.2.
+            Sign::Restarted => self.end(smf, End::Restarted, ctx),
+        }
+    }
+
+    /// Answers also peers that the UPF does not know (TS 29.244 §6.2.2.2).
+    pub(crate) fn heartbeat_requested(
+        &mut self,
+        smf: NodeId,
+        request: &HeartbeatRequest,
+        reply: ReplyTo,
+        ctx: &mut Ctx<'_, Self>,
+    ) {
+        let association = self.associations.get_mut(&smf);
+        let sign = association.map_or(Sign::Alive, |association| {
+            association.recovery.heartbeat(request.started)
+        });
+        if sign == Sign::Outdated {
+            // TS 23.007 §19A.
+            ctx.emit(|| Event::Ignored);
+            return;
+        }
+        let response = HeartbeatResponse {
+            started: self.started,
+        };
+        self.answer(reply, None, response, ctx);
+        if sign == Sign::Restarted {
+            self.end(smf, End::Restarted, ctx);
+        }
+    }
+}

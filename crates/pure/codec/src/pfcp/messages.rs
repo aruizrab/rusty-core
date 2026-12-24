@@ -534,6 +534,12 @@ pub(super) const fn is_response(message_type: u8) -> bool {
     matches!(message_type, 2 | 6 | 8 | 10 | 11 | 13 | 51 | 53 | 55 | 57)
 }
 
+/// Whether a response of this type can answer a request of that type (TS 29.244 §7.3).
+/// The refusal of the version of the protocol answers any.
+pub(super) const fn answers(response: u8, request: u8) -> bool {
+    response == 11 || response == request + 1
+}
+
 /// Whether messages of this type are about one session (TS 29.244 §7.3).
 pub(super) const fn is_about_session(message_type: u8) -> bool {
     message_type >= 50

@@ -7,7 +7,9 @@ use rusty_core_types::Qfi;
 use super::{EncodeError, take};
 
 /// Which way to page for a packet (TS 38.415 §5.5.3.7), from 0 to 7.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(
+    Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, serde::Serialize, serde::Deserialize,
+)]
 pub struct PagingPolicyIndicator(u8);
 
 impl PagingPolicyIndicator {

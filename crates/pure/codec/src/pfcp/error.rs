@@ -54,6 +54,18 @@ impl DecodeError {
         self.start.map(|(_, header)| header)
     }
 
+    /// Whether it is an answer. `false` if that cannot be told.
+    #[must_use]
+    pub fn is_response(&self) -> bool {
+        self.start
+            .is_some_and(|(kind, _)| messages::is_response(kind))
+    }
+
+    /// Whether it answers a request of this type.
+    pub(super) fn answers(&self, request: u8) -> bool {
+        (self.start).is_some_and(|(kind, _)| messages::answers(kind, request))
+    }
+
     /// The cause to reject a request with. `None` if the standard has no cause for the
     /// fault.
     #[must_use]

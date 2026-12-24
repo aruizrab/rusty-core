@@ -5,10 +5,7 @@ use alloc::vec::Vec;
 
 use oxirush_pfcp::{Codec, framing};
 
-use super::{Cause, EncodeError};
-
-/// Most elements that a report lists.
-const MAX_REPORTED: usize = 32;
+use super::{Cause, EncodeError, MAX_IGNORED};
 
 /// An element, or a part of it, that the receiver did not use.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -34,7 +31,7 @@ impl Notes {
             element: self.element,
             within: self.within,
         };
-        if self.ignored.len() < MAX_REPORTED && self.ignored.last() != Some(&ignored) {
+        if self.ignored.len() < MAX_IGNORED && self.ignored.last() != Some(&ignored) {
             self.ignored.push(ignored);
         }
     }
