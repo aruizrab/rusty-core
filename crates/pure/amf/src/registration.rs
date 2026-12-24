@@ -241,7 +241,9 @@ impl Amf {
             | nudm::Message::ConfirmAuth(_)
             | nudm::Message::ConfirmAuthResponse(_)
             | nudm::Message::RegisterAmf(_)
-            | nudm::Message::GetAccessData(_) => ctx.emit(|| Event::Ignored),
+            | nudm::Message::GetAccessData(_)
+            | nudm::Message::GetSessionData(_)
+            | nudm::Message::GetSessionDataResponse(_) => ctx.emit(|| Event::Ignored),
         }
     }
 

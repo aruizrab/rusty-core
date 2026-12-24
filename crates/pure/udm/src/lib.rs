@@ -21,7 +21,10 @@ use alloc::collections::BTreeMap;
 
 use rusty_core_codec::sbi::{
     SupiOrSuci,
-    nudm::{AccessData, AuthData, AuthEvent, Error, GenerateAuthData, GetAccessData, RegisterAmf},
+    nudm::{
+        AccessData, AuthData, AuthEvent, Error, GenerateAuthData, GetAccessData, GetSessionData,
+        RegisterAmf, SessionData,
+    },
 };
 use rusty_core_node::{Ctx, Input, Node};
 use rusty_core_types::{Guami, ServingNetworkName, Supi};
@@ -164,6 +167,16 @@ impl Udm {
             slices: subscriber.slices.clone(),
         })
     }
+
+    /// A [`Subscriber`] names no data networks yet, so nobody may use one.
+    fn session_data(&self, request: &GetSessionData) -> Result<SessionData, Error> {
+        let known = self.subscribers.contains_key(&request.supi);
+        Err(if known {
+            Error::DataNotFound
+        } else {
+            Error::UserNotFound
+        })
+    }
 }
 
 impl Node for Udm {
@@ -204,10 +217,18 @@ impl Node for Udm {
                 ctx.send(from, Message::GetAccessDataResponse(response));
                 refused
             }
+            Message::GetSessionData(request) => {
+                let result = self.session_data(&request.operation);
+                let refused = result.as_ref().err().copied();
+                let response = request.respond(result);
+                ctx.send(from, Message::GetSessionDataResponse(response));
+                refused
+            }
             Message::GenerateAuthDataResponse(_)
             | Message::ConfirmAuthResponse(_)
             | Message::RegisterAmfResponse(_)
-            | Message::GetAccessDataResponse(_) => {
+            | Message::GetAccessDataResponse(_)
+            | Message::GetSessionDataResponse(_) => {
                 ctx.emit(|| Event::Ignored);
                 None
             }

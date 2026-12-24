@@ -1,14 +1,16 @@
-/// Defines the causes, so that each number stands in one place.
+/// Defines a set of causes, so that each number stands in one place.
 macro_rules! causes {
-    ($($(#[$doc:meta])* $name:ident = $code:literal,)*) => {
-        /// Why something was refused (TS 24.501 §9.11.3.2).
+    ($(#[$set_doc:meta])* $set:ident {
+        $($(#[$doc:meta])* $name:ident = $code:literal,)*
+    }) => {
+        $(#[$set_doc])*
         #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
         #[non_exhaustive]
-        pub enum GmmCause {
+        pub enum $set {
             $($(#[$doc])* $name = $code,)*
         }
 
-        impl GmmCause {
+        impl $set {
             /// Every cause.
             pub const ALL: &[Self] = &[$(Self::$name,)*];
 
@@ -18,20 +20,31 @@ macro_rules! causes {
                 self as u8
             }
 
-            /// The cause with this number. A receiver takes a number that it does
-            /// not know for [`ProtocolErrorUnspecified`](Self::ProtocolErrorUnspecified).
-            #[must_use]
-            pub const fn from_code(code: u8) -> Self {
+            const fn known(code: u8) -> Option<Self> {
                 match code {
-                    $($code => Self::$name,)*
-                    _ => Self::ProtocolErrorUnspecified,
+                    $($code => Some(Self::$name),)*
+                    _ => None,
                 }
             }
         }
     };
 }
 
+impl GmmCause {
+    /// The cause with this number. A receiver takes a number that it does not know
+    /// for [`ProtocolErrorUnspecified`](Self::ProtocolErrorUnspecified).
+    #[must_use]
+    pub const fn from_code(code: u8) -> Self {
+        match Self::known(code) {
+            Some(cause) => cause,
+            None => Self::ProtocolErrorUnspecified,
+        }
+    }
+}
+
 causes! {
+/// Why something was refused (TS 24.501 §9.11.3.2).
+GmmCause {
     /// Illegal UE.
     IllegalUe = 3,
     /// PEI not accepted.
@@ -124,4 +137,125 @@ causes! {
     MessageNotCompatible = 101,
     /// Protocol error, unspecified.
     ProtocolErrorUnspecified = 111,
+}
+}
+
+impl SmCause {
+    /// The cause with this number, as a phone reads it. It takes a number that it
+    /// does not know for
+    /// [`RequestRejectedUnspecified`](Self::RequestRejectedUnspecified).
+    #[must_use]
+    pub const fn from_code_for_phone(code: u8) -> Self {
+        match Self::known(code) {
+            Some(cause) => cause,
+            None => Self::RequestRejectedUnspecified,
+        }
+    }
+
+    /// The cause with this number, as the network reads it. It takes a number that
+    /// it does not know for
+    /// [`ProtocolErrorUnspecified`](Self::ProtocolErrorUnspecified).
+    #[must_use]
+    pub const fn from_code_for_network(code: u8) -> Self {
+        match Self::known(code) {
+            Some(cause) => cause,
+            None => Self::ProtocolErrorUnspecified,
+        }
+    }
+}
+
+causes! {
+/// Why something about a data session was refused or ended (TS 24.501 §9.11.4.2).
+SmCause {
+    /// Operator determined barring.
+    OperatorDeterminedBarring = 8,
+    /// Insufficient resources.
+    InsufficientResources = 26,
+    /// Missing or unknown DNN.
+    MissingOrUnknownDnn = 27,
+    /// Unknown PDU session type.
+    UnknownPduSessionType = 28,
+    /// User authentication or authorization failed.
+    UserAuthenticationOrAuthorizationFailed = 29,
+    /// Request rejected, unspecified.
+    RequestRejectedUnspecified = 31,
+    /// Service option not supported.
+    ServiceOptionNotSupported = 32,
+    /// Requested service option not subscribed.
+    RequestedServiceOptionNotSubscribed = 33,
+    /// PTI already in use.
+    PtiAlreadyInUse = 35,
+    /// Regular deactivation.
+    RegularDeactivation = 36,
+    /// 5GS `QoS` not accepted.
+    QosNotAccepted = 37,
+    /// Network failure.
+    NetworkFailure = 38,
+    /// Reactivation requested.
+    ReactivationRequested = 39,
+    /// Semantic error in the TFT operation.
+    SemanticTftError = 41,
+    /// Syntactical error in the TFT operation.
+    SyntacticalTftError = 42,
+    /// Invalid PDU session identity.
+    InvalidSessionIdentity = 43,
+    /// Semantic errors in packet filter(s).
+    SemanticPacketFilterError = 44,
+    /// Syntactical error in packet filter(s).
+    SyntacticalPacketFilterError = 45,
+    /// Out of LADN service area.
+    OutOfLadnServiceArea = 46,
+    /// PTI mismatch.
+    PtiMismatch = 47,
+    /// PDU session type IPv4 only allowed.
+    OnlyIpv4Allowed = 50,
+    /// PDU session type IPv6 only allowed.
+    OnlyIpv6Allowed = 51,
+    /// PDU session does not exist.
+    SessionDoesNotExist = 54,
+    /// PDU session type `IPv4v6` only allowed.
+    OnlyIpv4v6Allowed = 57,
+    /// PDU session type Unstructured only allowed.
+    OnlyUnstructuredAllowed = 58,
+    /// Unsupported 5QI value.
+    Unsupported5QiValue = 59,
+    /// PDU session type Ethernet only allowed.
+    OnlyEthernetAllowed = 61,
+    /// Insufficient resources for specific slice and DNN.
+    InsufficientSliceAndDnnResources = 67,
+    /// Not supported SSC mode.
+    NotSupportedSscMode = 68,
+    /// Insufficient resources for specific slice.
+    InsufficientSliceResources = 69,
+    /// Missing or unknown DNN in a slice.
+    MissingOrUnknownDnnInSlice = 70,
+    /// Invalid PTI value.
+    InvalidPtiValue = 81,
+    /// Maximum data rate per UE for user-plane integrity protection is too low.
+    IntegrityRateTooLow = 82,
+    /// Semantic error in the `QoS` operation.
+    SemanticQosError = 83,
+    /// Syntactical error in the `QoS` operation.
+    SyntacticalQosError = 84,
+    /// Invalid mapped EPS bearer identity.
+    InvalidMappedEpsBearerIdentity = 85,
+    /// UAS services not allowed.
+    UasServicesNotAllowed = 86,
+    /// Semantically incorrect message.
+    SemanticallyIncorrectMessage = 95,
+    /// Invalid mandatory information.
+    InvalidMandatoryInformation = 96,
+    /// Message type non-existent or not implemented.
+    MessageTypeNotImplemented = 97,
+    /// Message type not compatible with the protocol state.
+    MessageTypeNotCompatible = 98,
+    /// Information element non-existent or not implemented.
+    InformationElementNotImplemented = 99,
+    /// Conditional IE error.
+    ConditionalIeError = 100,
+    /// Message not compatible with the protocol state.
+    MessageNotCompatible = 101,
+    /// Protocol error, unspecified.
+    ProtocolErrorUnspecified = 111,
+}
 }

@@ -91,6 +91,11 @@ fn message_name(message: &Message) -> String {
             nudm::Message::GetAccessDataResponse(Response { result: Err(_), .. }) => {
                 "access data error"
             }
+            nudm::Message::GetSessionData(_) => "session data request",
+            nudm::Message::GetSessionDataResponse(Response { result: Ok(_), .. }) => "session data",
+            nudm::Message::GetSessionDataResponse(Response { result: Err(_), .. }) => {
+                "session data error"
+            }
         }
         .to_owned(),
         Message::Uplink(gnb::Uplink::Connect { .. }) => "radio connection request".to_owned(),

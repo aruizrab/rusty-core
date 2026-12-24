@@ -5,16 +5,18 @@
 //! - `Nudm_UEContextManagement` (§5.3), with which an AMF says that it serves a
 //!   phone.
 //! - `Nudm_SubscriberDataManagement` (§5.2), with which it learns what the phone
-//!   may do.
+//!   may do, and the SMF which data sessions it may have.
 
+use alloc::vec::Vec;
 use core::time::Duration;
 
 use rusty_core_crypto::key::{KAusf, ResStar, exposed};
 use rusty_core_node::HideKeys;
-use rusty_core_types::{Guami, ServingNetworkName, Supi};
+use rusty_core_types::{Dnn, Guami, ServingNetworkName, Snssai, Supi};
 use serde::{Deserialize, Serialize};
 
 use super::{Challenge, Operation, Request, Response, ResponseTo, SupiOrSuci};
+use crate::session::{Ambr, Arp, FiveQi, SessionType, SscMode};
 
 pub use super::slices::{InvalidSlices, SubscribedSlices};
 
@@ -37,6 +39,10 @@ pub enum Message {
     GetAccessData(Request<GetAccessData>),
     /// Answers [`Message::GetAccessData`].
     GetAccessDataResponse(ResponseTo<GetAccessData>),
+    /// Asks which sessions a phone may have with a data network.
+    GetSessionData(Request<GetSessionData>),
+    /// Answers [`Message::GetSessionData`].
+    GetSessionDataResponse(ResponseTo<GetSessionData>),
 }
 
 impl HideKeys for Message {
@@ -102,6 +108,26 @@ impl HideKeys for Message {
             | Self::GetAccessDataResponse(Response {
                 id: _,
                 result: Ok(AccessData { slices: _ }) | Err(_),
+            })
+            | Self::GetSessionData(Request {
+                id: _,
+                operation:
+                    GetSessionData {
+                        supi: _,
+                        slice: _,
+                        dnn: _,
+                    },
+            })
+            | Self::GetSessionDataResponse(Response {
+                id: _,
+                result:
+                    Ok(SessionData {
+                        types: _,
+                        ssc_modes: _,
+                        default_qos: _,
+                        ambr: _,
+                    })
+                    | Err(_),
             }) => {}
         }
         copy
@@ -202,11 +228,72 @@ pub struct AccessData {
     pub slices: SubscribedSlices,
 }
 
-/// Why the UDM refuses, from TS 29.503 §6.3.7.3 and TS 29.500 §5.2.7.2.
+/// Asks which sessions a phone may have with one data network in one slice:
+/// `GET /{supi}/sm-data?single-nssai={slice}&dnn={dnn}` (TS 29.503 §6.1.3.8.3.1).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GetSessionData {
+    /// The phone.
+    pub supi: Supi,
+    /// The slice.
+    pub slice: Snssai,
+    /// The data network.
+    pub dnn: Dnn,
+}
+
+impl Operation for GetSessionData {
+    type Output = SessionData;
+    /// [`Error::DataNotFound`] if the phone may not use the data network there.
+    type Error = Error;
+}
+
+/// The `DnnConfiguration` (TS 29.503 §6.1.6.2.9) of the data network that was asked
+/// for. The specification puts it in a map, in which it would be the only one.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SessionData {
+    /// The types of session (§6.1.6.2.11).
+    pub types: Allowed<SessionType>,
+    /// The modes of session and service continuity (§6.1.6.2.12).
+    pub ssc_modes: Allowed<SscMode>,
+    /// How the first flow of a session is treated, if not after local policy.
+    pub default_qos: Option<DefaultQos>,
+    /// The most that a session may use, if not after local policy.
+    pub ambr: Option<Ambr>,
+}
+
+/// Values that a subscription allows.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Allowed<T> {
+    /// The one for a phone that does not say what it wants.
+    pub default: T,
+    /// Others that the phone may ask for.
+    pub other: Vec<T>,
+}
+
+impl<T: PartialEq> Allowed<T> {
+    /// Whether the phone may have this value.
+    #[must_use]
+    pub fn contains(&self, value: &T) -> bool {
+        self.default == *value || self.other.contains(value)
+    }
+}
+
+/// How the first flow of a session is treated, `SubscribedDefaultQos`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct DefaultQos {
+    /// The number that stands for the treatment.
+    pub five_qi: FiveQi,
+    /// Whether it goes first when there are not enough resources.
+    pub arp: Arp,
+}
+
+/// Why the UDM refuses, from TS 29.503 §6.1.7.3 and §6.3.7.3, and TS 29.500
+/// §5.2.7.2.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Error {
     /// `USER_NOT_FOUND`
     UserNotFound,
+    /// `DATA_NOT_FOUND`: the subscription does not have what was asked for.
+    DataNotFound,
     /// `UNSUPPORTED_PROTECTION_SCHEME`: the SUCI cannot be read.
     UnsupportedProtectionScheme,
     /// `SYSTEM_FAILURE`: for example, the sequence numbers ran out.

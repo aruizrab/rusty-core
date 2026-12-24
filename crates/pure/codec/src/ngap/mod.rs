@@ -25,6 +25,13 @@
 //! An element that is not implemented counts as not understood (§10.3.2). It is
 //! dropped, reported in [`Received::ignored`], or makes [`Message::decode`] fail,
 //! as its criticality says.
+//!
+//! # Parts that the AMF passes on
+//!
+//! What a session message says about each session is for the SMF or the gNB, and the
+//! AMF does not read it (§8.2.1.2). It is a [`Transfer`] here, whose octets have
+//! types of their own, such as [`SetupRequestTransfer`]. A fault in one of them
+//! concerns that session only, so it does not make [`Message::decode`] fail.
 
 mod aper;
 mod cause;
@@ -33,6 +40,7 @@ mod error;
 mod hide;
 mod ies;
 mod messages;
+mod session;
 
 pub use cause::{Cause, CauseMisc, CauseNas, CauseProtocol, CauseRadioNetwork, CauseTransport};
 pub use elements::{
@@ -46,6 +54,12 @@ pub use hide::without_keys;
 pub use messages::{
     DownlinkNasTransport, ErrorIndication, InitialContextSetupFailure, InitialContextSetupRequest,
     InitialContextSetupResponse, InitialUeMessage, Message, NgSetupFailure, NgSetupRequest,
-    NgSetupResponse, Received, UeContextReleaseCommand, UeContextReleaseComplete,
-    UplinkNasTransport,
+    NgSetupResponse, PduSessionResourceReleaseCommand, PduSessionResourceReleaseResponse,
+    PduSessionResourceSetupRequest, PduSessionResourceSetupResponse, Received,
+    UeContextReleaseCommand, UeContextReleaseComplete, UplinkNasTransport,
+};
+pub use session::{
+    QosFlow, ReleaseCommandTransfer, ReleaseResponseTransfer, SessionItem, SessionToSetUp,
+    SetupFailureTransfer, SetupRequestTransfer, SetupResponseTransfer, Transfer, TransferError,
+    Tunnel, TunnelAddress,
 };

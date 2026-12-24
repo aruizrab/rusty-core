@@ -25,6 +25,9 @@ pub enum DecodeError {
     Conditional,
     /// It has a kind of mobile identity that is not implemented.
     UnsupportedIdentity,
+    /// It carries something for a phone or from it that is not implemented, such as a
+    /// text message.
+    UnsupportedPayload,
     /// Any other fault.
     Malformed,
 }
@@ -38,9 +41,10 @@ impl DecodeError {
             Self::UnknownType(_) => GmmCause::MessageTypeNotImplemented,
             Self::InvalidMandatory => GmmCause::InvalidMandatoryInformation,
             Self::Conditional => GmmCause::ConditionalIeError,
-            Self::TooLong | Self::UnsupportedIdentity | Self::Malformed => {
-                GmmCause::ProtocolErrorUnspecified
-            }
+            Self::TooLong
+            | Self::UnsupportedIdentity
+            | Self::UnsupportedPayload
+            | Self::Malformed => GmmCause::ProtocolErrorUnspecified,
         })
     }
 
@@ -67,6 +71,7 @@ impl fmt::Display for DecodeError {
             Self::InvalidMandatory => "NAS message has invalid mandatory information",
             Self::Conditional => "NAS message lacks an element that this case requires",
             Self::UnsupportedIdentity => "NAS message has a kind of identity that is not supported",
+            Self::UnsupportedPayload => "NAS message carries something that is not supported",
             Self::Malformed => "NAS message is malformed",
         })
     }

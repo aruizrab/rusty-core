@@ -1,4 +1,4 @@
-//! NAS, the protocol between a phone and the AMF (TS 24.501, Release 17).
+//! NAS, the protocol between a phone and the core (TS 24.501, Release 17).
 //!
 //! ```
 //! use rusty_core_codec::nas::{IdentityRequest, IdentityType, Message};
@@ -9,6 +9,9 @@
 //! assert_eq!(Message::decode(&octets)?, request);
 //! # Ok::<(), Box<dyn std::error::Error>>(())
 //! ```
+//!
+//! [`Message`] is mobility management, which the AMF reads. Session management,
+//! which it passes on to the SMF, is in [`sm`].
 //!
 //! # Security
 //!
@@ -32,18 +35,19 @@ mod envelope;
 mod error;
 mod messages;
 mod security;
+pub mod sm;
 
 pub use cause::GmmCause;
 pub use elements::{
     AccessType, Algorithm, IdentityType, KeySet, MobileIdentity, NasContainer, RegistrationKind,
-    Timer, UeSecurityCapability,
+    RequestType, Timer, UeSecurityCapability,
 };
 pub use envelope::{Pdu, ProtectedMessage, SecurityHeader, protect};
 pub use error::{DecodeError, EncodeError};
 pub use messages::{
     AuthenticationFailure, AuthenticationReject, AuthenticationRequest, AuthenticationResponse,
-    GmmStatus, IdentityRequest, IdentityResponse, Message, RegistrationAccept,
+    DlNasTransport, GmmStatus, IdentityRequest, IdentityResponse, Message, RegistrationAccept,
     RegistrationComplete, RegistrationReject, RegistrationRequest, SecurityModeCommand,
-    SecurityModeComplete, SecurityModeReject,
+    SecurityModeComplete, SecurityModeReject, UlNasTransport,
 };
 pub use security::{NotImplemented, OpenError, ProtectError, SecurityContext, Side};

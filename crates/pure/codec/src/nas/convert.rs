@@ -8,13 +8,13 @@ use core::{fmt::Write as _, num::NonZeroU8};
 
 use oxirush_nas::{identity as wire_id, nas_5gs as wire};
 use rusty_core_types::{
-    AmfId, ConcealedMsin, Guami, Guti, Mcc, Mnc, Msin, Plmn, ProtectionScheme, RoutingIndicator,
-    SchemeOutput, Sd, Snssai, Suci, Tac, Tai, Tmsi,
+    AmfId, ConcealedMsin, Dnn, Guami, Guti, Mcc, Mnc, Msin, Plmn, ProtectionScheme,
+    RoutingIndicator, SchemeOutput, Sd, Snssai, Suci, Tac, Tai, Tmsi,
 };
 
 use super::{
     AccessType, DecodeError, EncodeError, GmmCause, IdentityType, KeySet, MobileIdentity,
-    RegistrationKind, Timer, UeSecurityCapability,
+    RegistrationKind, RequestType, Timer, UeSecurityCapability,
 };
 
 /// Slices in an allowed or requested NSSAI (TS 24.501 §9.11.3.37).
@@ -157,6 +157,7 @@ macro_rules! same {
         }
     };
 }
+pub(super) use same;
 
 same!(IdentityType, wire_id::MobileIdentityType5gs, identity_type_to_wire, identity_type_from_wire:
     Suci = Suci, Guti = Guti, Imei = Imei, STmsi = STmsi, Imeisv = Imeisv,
@@ -170,6 +171,24 @@ same!(RegistrationKind, wire::RegistrationTypeValue, kind_to_wire, kind_from_wir
     SnpnOnboarding = SnpnOnboardingRegistration,
     DisasterRoamingUpdate = DisasterRoamingMobilityRegistrationUpdating,
     DisasterRoamingInitial = DisasterRoamingInitialRegistration);
+
+same!(RequestType, wire::RequestTypeValue, request_value, request:
+    Initial = InitialRequest,
+    Existing = ExistingPduSession,
+    InitialEmergency = InitialEmergencyRequest,
+    ExistingEmergency = ExistingEmergencyPduSession,
+    Modification = ModificationRequest,
+    MultiAccess = MaPduRequest);
+
+/// Reads what an uplink message wants. A value that is not in use stands for
+/// [`RequestType::Initial`] (§9.11.3.47).
+pub(super) fn request_from_wire(wire: wire::RequestType) -> RequestType {
+    request(wire.request_type().effective()).unwrap_or(RequestType::Initial)
+}
+
+pub(super) fn request_to_wire(kind: RequestType) -> wire::RequestType {
+    wire::RequestType::from_request_type(request_value(kind))
+}
 
 same!(AccessType, wire::RegistrationResultValue, access_to_wire, access_from_wire:
     ThreeGpp = ThreeGppAccess,
@@ -228,11 +247,33 @@ pub(super) fn slices_from_wire(slices: &wire::Nssai) -> Option<Vec<Snssai>> {
     if slices.is_empty() {
         return None;
     }
-    let slices = slices.into_iter().map(|slice| {
-        let sd = (slice.sd).map(|[a, b, c]| Sd::new(u32::from_be_bytes([0, a, b, c])));
-        Some(Snssai::new(slice.sst, sd.transpose().ok()?))
-    });
+    let slices = slices
+        .into_iter()
+        .map(|slice| slice_from_parts(slice.sst, slice.sd));
     slices.collect()
+}
+
+fn slice_from_parts(sst: u8, sd: Option<[u8; 3]>) -> Option<Snssai> {
+    let sd = sd.map(|[a, b, c]| Sd::new(u32::from_be_bytes([0, a, b, c])));
+    Some(Snssai::new(sst, sd.transpose().ok()?))
+}
+
+/// Reads one slice. The slice of the home network that it stands for is dropped.
+pub(super) fn slice_from_wire(slice: &wire::SNssai) -> Option<Snssai> {
+    let slice = slice.parse()?;
+    slice_from_parts(slice.sst, slice.sd)
+}
+
+pub(super) fn slice_to_wire(slice: Snssai) -> wire::SNssai {
+    wire::SNssai::from_sst_sd(slice.sst(), slice.sd().map(|sd| three_octets(sd.get())))
+}
+
+pub(super) fn dnn_from_wire(dnn: &wire::Dnn) -> Option<Dnn> {
+    dnn.as_string()?.parse().ok()
+}
+
+pub(super) fn dnn_to_wire(dnn: &Dnn) -> Result<wire::Dnn, EncodeError> {
+    wire::Dnn::from_string(dnn.as_str()).map_err(|_| EncodeError::Invalid("dnn"))
 }
 
 /// Writes 1 to 8 slices.
@@ -243,12 +284,7 @@ pub(super) fn slices_to_wire(
     if slices.is_empty() || slices.len() > MAX_SLICES {
         return Err(EncodeError::Invalid(field));
     }
-    let slices: Vec<_> = slices
-        .iter()
-        .map(|slice| {
-            wire::SNssai::from_sst_sd(slice.sst(), slice.sd().map(|sd| three_octets(sd.get())))
-        })
-        .collect();
+    let slices: Vec<_> = slices.iter().copied().map(slice_to_wire).collect();
     wire::Nssai::from_snssais(&slices).map_err(|_| EncodeError::Invalid(field))
 }
 
