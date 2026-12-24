@@ -36,6 +36,9 @@ vulnerability name its CVE or advisory.
   identity without protection.
 - Registration of phones in the core: authentication, protection of signaling, the
   slices that a phone may use and a temporary identity.
+- A phone that comes back with its temporary identity and its keys is registered
+  without a new authentication. Only its first message can be read on the way, and
+  without the slices that it asks for.
 - Subscribers with test keys that come from the seed of the scenario.
 - An AMF that accepts a gNB with NG Setup, or refuses it if they serve no common
   network.

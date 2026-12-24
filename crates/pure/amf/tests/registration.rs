@@ -373,9 +373,16 @@ impl Network {
         (network, phone)
     }
 
-    /// The gNB lets the phone go, and nothing is left of it.
+    /// The gNB lets the phone go, and no phone is connected any more.
     fn assert_released(&mut self) {
         assert_eq!(self.amf().connected_phones(), 1);
+        self.leave();
+        assert_eq!(self.amf().connected_phones(), 0);
+        assert_eq!(self.amf().registration(supi()), None);
+    }
+
+    /// The gNB says that the connection of the phone has ended.
+    fn leave(&mut self) {
         let log = self.n2(UeContextReleaseComplete {
             amf_ue_id: self.id,
             ran_ue_id: RAN_ID,
@@ -383,8 +390,6 @@ impl Network {
             diagnostics: None,
         });
         assert_eq!(log.reported, [Event::PhoneReleased(self.id)]);
-        assert_eq!(self.amf().connected_phones(), 0);
-        assert_eq!(self.amf().registration(supi()), None);
     }
 }
 
@@ -1032,6 +1037,205 @@ fn drops_what_a_registered_phone_says() {
     assert!(network.amf().registration(supi()).is_some());
 }
 
+/// What a phone says that was registered. It uses the keys of [`Network::registered`].
+fn returning(network: &Network) -> RegistrationRequest {
+    let guti = network.amf().registration(supi()).unwrap().guti;
+    RegistrationRequest {
+        key_set: KeySet::native(0),
+        identity: MobileIdentity::Guti(guti),
+        requested_slices: Some(slices(&["3"])),
+        ..request()
+    }
+}
+
+/// Whether the AMF goes on without asking the phone who it is.
+fn is_recognized(log: &Log) -> bool {
+    let recognized = |event: &Event| matches!(event, Event::Recognized(_));
+    let recognized = log.reported.iter().any(recognized);
+    let asked = matches!(log.udm[..], [nudm::Message::RegisterAmf(_)]);
+    assert_eq!(recognized, asked);
+    if !recognized {
+        let identity = IdentityType::Suci;
+        assert_eq!(log.plain(), IdentityRequest { identity }.into());
+        assert!(!matches!(
+            log.n2.last(),
+            Some(ngap::Message::UeContextReleaseCommand(_))
+        ));
+    }
+    recognized
+}
+
+/// TS 24.501 §4.4.2.5 and §4.4.6.
+#[test]
+fn a_phone_that_comes_back_needs_no_authentication() {
+    for left in [true, false] {
+        let (mut network, mut phone) = Network::registered();
+        let old = network.id;
+        let request = returning(&network);
+        if left {
+            network.leave();
+            assert_eq!(network.amf().registration(supi()), None);
+        }
+
+        let asked = network.connect_in(1, phone.protect_initial(&request).unwrap());
+
+        assert!(is_recognized(&asked));
+        assert_eq!(asked.ausf, []);
+        // The AMF did not know that the phone had left, so it ends that connection.
+        match &asked.n2[..] {
+            [] => assert!(left),
+            [ngap::Message::UeContextReleaseCommand(command)] => {
+                assert!(!left);
+                let ran = RAN_ID;
+                assert_eq!(command.ue_ids, UeNgapIds::Pair { amf: old, ran });
+                let new = std::mem::replace(&mut network.id, old);
+                network.leave();
+                network.id = new;
+            }
+            other => panic!("unexpected {other:?}"),
+        }
+        let asked = network.answer_registration(&asked, Ok(()));
+        let log = network.answer_access_data(&asked);
+        let accept = open_accept(&mut phone, &log);
+        // Only the container says which slices the phone wants.
+        assert_eq!(accept.allowed_slices, Some(slices(&["3"])));
+        let guti = accept.guti.unwrap();
+        assert_ne!(MobileIdentity::Guti(guti), request.identity);
+        let [ngap::Message::InitialContextSetupRequest(setup)] = &log.n2[..] else {
+            panic!("unexpected {:?}", log.n2);
+        };
+        // The request had the count 2, after two messages on the first connection.
+        assert_eq!(setup.key.as_bytes(), KGnb::derive(&k_amf(), 2).as_bytes());
+        network.uplink(phone.protect(&RegistrationComplete.into()).unwrap());
+        assert_eq!(network.amf().registration(supi()).unwrap().guti, guti);
+        assert_eq!(network.amf().connected_phones(), 1);
+
+        // The old temporary identity belongs to nobody any more.
+        let log = network.connect_in(1, phone.protect_initial(&request).unwrap());
+        assert!(!is_recognized(&log));
+    }
+}
+
+#[test]
+fn a_phone_that_does_not_prove_who_it_is_does_no_harm() {
+    let (mut network, mut phone) = Network::registered();
+    let genuine = returning(&network);
+    network.leave();
+    let MobileIdentity::Guti(guti) = genuine.identity else {
+        panic!("no temporary identity");
+    };
+    let mut elsewhere = guti;
+    elsewhere.guami = "999-70-010042".parse().unwrap();
+    let mut nobody = guti;
+    nobody.tmsi.0 ^= 1;
+    let with = |identity| RegistrationRequest {
+        identity: MobileIdentity::Guti(identity),
+        ..genuine.clone()
+    };
+    let other_keys = RegistrationRequest {
+        key_set: KeySet::native(1),
+        ..genuine.clone()
+    };
+    let no_keys = RegistrationRequest {
+        key_set: None,
+        ..genuine.clone()
+    };
+    let mut stranger =
+        SecurityContext::new(Side::Phone, &KAmf::from_bytes([0; 32]), NasAlgorithm::Aes);
+    let forged = stranger.protect_initial(&genuine).unwrap();
+    // Only these get as far as a check that fails.
+    for (octets, checked) in [
+        (forged, true),
+        (encoded(genuine.clone()), true),
+        (phone.protect_initial(&with(elsewhere)).unwrap(), false),
+        (phone.protect_initial(&with(nobody)).unwrap(), false),
+        (phone.protect_initial(&other_keys).unwrap(), false),
+        (phone.protect_initial(&no_keys).unwrap(), false),
+    ] {
+        let log = network.connect_in(1, octets);
+        assert!(!is_recognized(&log));
+        let failed = matches!(log.reported.last(), Some(Event::UnreadableNas { .. }));
+        assert_eq!(failed, checked);
+    }
+
+    let octets = phone.protect_initial(&genuine).unwrap();
+    assert!(is_recognized(&network.connect_in(1, octets.clone())));
+    // Nobody can use a copy.
+    assert!(!is_recognized(&network.connect_in(1, octets)));
+}
+
+/// The AMF reads the request, authenticates the phone and asks for the whole request.
+#[test]
+fn a_phone_whose_request_was_changed_can_still_register() {
+    let (mut network, mut phone) = Network::registered();
+    let request = returning(&network);
+    network.leave();
+    let mut octets = phone.protect_initial(&request).unwrap();
+    *octets.last_mut().unwrap() ^= 1;
+    assert!(!is_recognized(&network.connect_in(1, octets)));
+    let identity = Some(suci());
+    let asked = network.say(IdentityResponse { identity });
+    let log = network.authenticate(&asked);
+
+    let mut new = self::phone(NasAlgorithm::Aes);
+    let Ok(nas::Message::SecurityModeCommand(command)) = new.open(log.nas()) else {
+        panic!("no command");
+    };
+    assert!(command.resend_request);
+    assert_eq!(command.key_set, KeySet::native(1).unwrap());
+    let container = Some(NasContainer(encoded(request)));
+    let log = network.finish(&mut new, SecurityModeComplete { container });
+    let accept = open_accept(&mut new, &log);
+    assert_eq!(accept.allowed_slices, Some(slices(&["3"])));
+}
+
+#[test]
+fn a_phone_can_come_back_after_its_registration_was_cut_off() {
+    let (mut network, mut phone) = Network::registered();
+    let request = returning(&network);
+    network.leave();
+    // While the UDM is asked.
+    for _ in 0..2 {
+        let log = network.connect_in(1, phone.protect_initial(&request).unwrap());
+        assert!(is_recognized(&log));
+        network.n2(setup(1, "999-70"));
+        assert_eq!(network.amf().connected_phones(), 0);
+    }
+}
+
+#[test]
+fn a_new_authentication_replaces_the_keys_of_a_phone_that_left() {
+    let (mut network, mut phone) = Network::registered();
+    let old = returning(&network);
+    network.leave();
+    let asked = network.connect(request());
+    network.give_challenge(&asked);
+    let asked = network.respond();
+    network.confirm(&asked, Ok(genuine()));
+    let log = network.connect_in(1, phone.protect_initial(&old).unwrap());
+    assert!(!is_recognized(&log));
+}
+
+#[test]
+fn a_known_phone_is_rejected_under_protection() {
+    let update = RegistrationKind::MobilityUpdate;
+    let (mut network, mut phone) = Network::registered();
+    let request = returning(&network);
+    network.leave();
+    let faulty = RegistrationRequest {
+        kind: update,
+        ..request.clone()
+    };
+    let log = network.connect_in(1, phone.protect_initial(&faulty).unwrap());
+    let cause = GmmCause::UeIdentityCannotBeDerived;
+    let reject = RegistrationReject { cause }.into();
+    assert_eq!(phone.open(log.nas()), Ok(reject));
+    network.assert_released();
+    // It has to start from the beginning.
+    let log = network.connect_in(1, phone.protect_initial(&request).unwrap());
+    assert!(!is_recognized(&log));
+}
+
 /// At every point of a registration.
 #[test]
 fn a_saved_amf_goes_on_like_the_original() {
@@ -1070,6 +1274,12 @@ fn a_saved_amf_goes_on_like_the_original() {
     network.uplink(phone.protect(&RegistrationComplete.into()).unwrap());
     save(&mut network);
     assert!(network.amf().registration(supi()).is_some());
+
+    let request = returning(&network);
+    network.leave();
+    save(&mut network);
+    let log = network.connect_in(1, phone.protect_initial(&request).unwrap());
+    assert!(is_recognized(&log));
 }
 
 #[test]

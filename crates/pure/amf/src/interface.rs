@@ -72,6 +72,9 @@ pub enum Event {
     },
     /// A phone proved who it is.
     Authenticated(AmfUeNgapId),
+    /// A phone came back with a temporary identity that this AMF gave it, and proved
+    /// with the keys from then that it is the same one.
+    Recognized(AmfUeNgapId),
     /// A phone completed its registration.
     Registered {
         /// The phone.
@@ -86,7 +89,8 @@ pub enum Event {
         /// Why.
         reason: Failure,
     },
-    /// The connection of a phone ended, and with it what the AMF knew about it.
+    /// The connection of a phone ended. The AMF only remembers the temporary identity
+    /// and the keys of a phone that was registered.
     PhoneReleased(AmfUeNgapId),
     /// A message of a phone was not accepted.
     UnreadableNas {

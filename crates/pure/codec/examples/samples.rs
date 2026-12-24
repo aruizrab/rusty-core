@@ -1,6 +1,7 @@
 //! Prints one message of every kind as a line of hexadecimal digits, for
 //! `scripts/check-wireshark.sh`. NAS messages are inside an NGAP message, once in
-//! the open and once protected without encryption.
+//! the open and once protected without encryption. The one that can start a connection
+//! is there a third time, protected for that.
 
 #[path = "../tests/common/samples.rs"]
 #[allow(
@@ -11,7 +12,7 @@
 mod samples;
 
 use rusty_core_codec::{
-    nas::{ProtectError, SecurityContext, Side},
+    nas::{Message as Nas, SecurityContext, Side},
     ngap::{DownlinkNasTransport, Message, NasPdu},
 };
 use rusty_core_crypto::{NasAlgorithm, key::KAmf};
@@ -22,10 +23,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut nas = Vec::new();
     for message in samples::nas() {
         nas.push(message.encode()?);
-        match security.protect(&message) {
-            Ok(octets) => nas.push(octets),
-            Err(ProtectError::InitialMessage) => {}
-            Err(error) => return Err(error.into()),
+        nas.push(security.protect(&message)?);
+        if let Nas::RegistrationRequest(request) = message {
+            nas.push(security.protect_initial(&request)?);
         }
     }
     let nas = nas.into_iter().map(|octets| {

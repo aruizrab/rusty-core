@@ -1,7 +1,8 @@
-//! The phones that are connected, and how far each one got.
+//! The phones that are connected, how far each one got, and the keys of those that
+//! left.
 
 use alloc::{
-    collections::{BTreeMap, BTreeSet},
+    collections::{BTreeMap, btree_map::Entry},
     vec::Vec,
 };
 
@@ -55,9 +56,7 @@ pub(crate) enum Step {
     /// The phone was told to protect its messages.
     SecurityMode {
         request: Request,
-        #[serde(with = "exposed")]
-        k_amf: KAmf,
-        security: SecurityContext,
+        security: Security,
     },
     /// The UDM was told that this AMF serves the phone.
     UdmRegistration { request: Request, keys: Keys },
@@ -66,15 +65,43 @@ pub(crate) enum Step {
     /// The phone was accepted, and has to say that it got its temporary identity.
     Accepted {
         registration: Registration,
-        security: SecurityContext,
+        security: Security,
     },
     /// The phone is registered.
     Registered {
         registration: Registration,
-        security: SecurityContext,
+        security: Security,
     },
     /// The gNB was told to let the phone go.
     Release,
+}
+
+impl Step {
+    /// The keys that the phone and the AMF share, once the phone uses them.
+    const fn security(&mut self) -> Option<&mut Security> {
+        match self {
+            Self::UdmRegistration { keys, .. } | Self::AccessData { keys, .. } => {
+                Some(&mut keys.security)
+            }
+            Self::Accepted { security, .. } | Self::Registered { security, .. } => Some(security),
+            Self::Identity(_)
+            | Self::Challenge(_)
+            | Self::Answer { .. }
+            | Self::Confirmation(_)
+            | Self::SecurityMode { .. }
+            | Self::Release => None,
+        }
+    }
+
+    fn into_security(self) -> Option<Security> {
+        match self {
+            Self::UdmRegistration { keys, .. } | Self::AccessData { keys, .. } => {
+                Some(keys.security)
+            }
+            Self::Accepted { security, .. } | Self::Registered { security, .. } => Some(security),
+            _ => None,
+        }
+    }
 }
 
 /// What a phone asked for, as far as it is needed later.
@@ -91,10 +118,31 @@ pub(crate) struct Request {
     pub resend: bool,
 }
 
+/// What an authentication gave the phone and the AMF. It outlives the connection, so
+/// that the phone need not be authenticated again (TS 33.501 §6.8.1.1.2.2).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct Security {
+    /// The number of the keys, from 0 to 6.
+    pub key_set: u8,
+    #[serde(with = "exposed")]
+    pub k_amf: KAmf,
+    pub context: SecurityContext,
+}
+
+impl Security {
+    /// The key for the gNB. Derive it right after the message that completed the
+    /// security mode control or, without one, started the connection
+    /// (TS 33.501 §6.8.1.2.2).
+    pub fn k_gnb(&self) -> KGnb {
+        let count = self.context.last_received().map_or(0, u32::from);
+        KGnb::derive(&self.k_amf, count)
+    }
+}
+
 /// What protects the connection of a phone that is authenticated.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct Keys {
-    pub security: SecurityContext,
+    pub security: Security,
     /// For the gNB.
     #[serde(with = "exposed")]
     pub k_gnb: KGnb,
@@ -109,7 +157,14 @@ pub struct Registration {
     pub allowed_slices: Vec<Snssai>,
 }
 
-/// All phones that are connected. An authenticated phone has one connection at most.
+/// A phone that left, and can come back with its temporary identity.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+struct Absent {
+    tmsi: Tmsi,
+    security: Security,
+}
+
+/// All phones that the AMF knows. An authenticated phone has one connection at most.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct Phones {
     next_id: u64,
@@ -117,11 +172,15 @@ pub(crate) struct Phones {
     by_id: BTreeMap<AmfUeNgapId, Phone>,
     by_question: BTreeMap<RequestId, AmfUeNgapId>,
     by_supi: BTreeMap<Supi, AmfUeNgapId>,
-    tmsis: BTreeSet<Tmsi>,
+    /// Who has each temporary number, connected or not.
+    by_tmsi: BTreeMap<Tmsi, Supi>,
+    /// Those without a connection. There is one entry at most for each subscriber.
+    absent: BTreeMap<Supi, Absent>,
 }
 
 impl Phones {
-    pub fn len(&self) -> usize {
+    /// How many are connected.
+    pub fn connected(&self) -> usize {
         self.by_id.len()
     }
 
@@ -151,8 +210,10 @@ impl Phones {
         id
     }
 
-    /// Forgets a phone. Returns whether it was known.
-    pub fn remove(&mut self, id: AmfUeNgapId) -> bool {
+    /// Forgets a connection. Returns whether it was known.
+    ///
+    /// If the phone has a temporary identity and keys, those are kept.
+    pub fn disconnect(&mut self, id: AmfUeNgapId) -> bool {
         let Some(phone) = self.by_id.remove(&id) else {
             return false;
         };
@@ -163,9 +224,13 @@ impl Phones {
             && self.by_supi.get(&supi) == Some(&id)
         {
             self.by_supi.remove(&supi);
+            if let (Some(tmsi), Some(security)) = (phone.tmsi, phone.step.into_security()) {
+                self.absent.insert(supi, Absent { tmsi, security });
+                return true;
+            }
         }
         if let Some(tmsi) = phone.tmsi {
-            self.tmsis.remove(&tmsi);
+            self.by_tmsi.remove(&tmsi);
         }
         true
     }
@@ -239,9 +304,53 @@ impl Phones {
         Some(id)
     }
 
+    /// The keys of the phone that has this temporary number, if they have the number
+    /// `key_set`. The phone may still have an older connection.
+    pub fn security_of(&mut self, tmsi: Tmsi, key_set: u8) -> Option<&mut Security> {
+        let supi = self.by_tmsi.get(&tmsi)?;
+        let security = if let Some(absent) = self.absent.get_mut(supi) {
+            &mut absent.security
+        } else {
+            let phone = self.by_id.get_mut(self.by_supi.get(supi)?)?;
+            if phone.tmsi != Some(tmsi) {
+                return None;
+            }
+            phone.step.security()?
+        };
+        (security.key_set == key_set).then_some(security)
+    }
+
+    /// Gives a new connection to the phone that has this temporary number, with all that
+    /// is known about it. Returns its keys, and the connection that it had before.
+    pub fn resume(
+        &mut self,
+        id: AmfUeNgapId,
+        tmsi: Tmsi,
+    ) -> Option<(Security, Option<AmfUeNgapId>)> {
+        let supi = *self.by_tmsi.get(&tmsi)?;
+        let known = if let Some(absent) = self.absent.remove(&supi) {
+            (absent.security, None)
+        } else {
+            let old = *self.by_supi.get(&supi)?;
+            let security = self.take_step(old)?.into_security()?;
+            // The number moves with the phone.
+            self.by_id.get_mut(&old)?.tmsi = None;
+            (security, Some(old))
+        };
+        let phone = self.by_id.get_mut(&id)?;
+        phone.supi = Some(supi);
+        phone.tmsi = Some(tmsi);
+        self.by_supi.insert(supi, id);
+        Some(known)
+    }
+
     /// Records who a phone is. Returns the connection that the same phone had before.
+    /// Keys from before that are of no use any more.
     pub fn authenticated(&mut self, id: AmfUeNgapId, supi: Supi) -> Option<AmfUeNgapId> {
         self.by_id.get_mut(&id)?.supi = Some(supi);
+        if let Some(absent) = self.absent.remove(&supi) {
+            self.by_tmsi.remove(&absent.tmsi);
+        }
         self.by_supi.insert(supi, id)
     }
 
@@ -250,21 +359,23 @@ impl Phones {
     }
 
     /// Gives a phone a temporary number that no other phone has, out of `numbers`.
-    /// Returns `None` if the phone is not connected.
+    /// Returns `None` if the phone is not connected or not authenticated.
     pub fn assign_tmsi(
         &mut self,
         id: AmfUeNgapId,
         mut numbers: impl FnMut() -> u32,
     ) -> Option<Tmsi> {
         let phone = self.by_id.get_mut(&id)?;
+        let supi = phone.supi?;
         let tmsi = loop {
             let tmsi = Tmsi(numbers());
-            if self.tmsis.insert(tmsi) {
+            if let Entry::Vacant(free) = self.by_tmsi.entry(tmsi) {
+                free.insert(supi);
                 break tmsi;
             }
         };
         if let Some(old) = phone.tmsi.replace(tmsi) {
-            self.tmsis.remove(&old);
+            self.by_tmsi.remove(&old);
         }
         Some(tmsi)
     }
@@ -280,6 +391,8 @@ impl Phones {
 
 #[cfg(test)]
 mod tests {
+    use std::format;
+
     use super::*;
 
     fn connect(phones: &mut Phones) -> AmfUeNgapId {
@@ -289,6 +402,10 @@ mod tests {
             tracking_area: "999-70-000001".parse().unwrap(),
         };
         phones.connect(connection, Step::Release)
+    }
+
+    fn supi(number: u8) -> Supi {
+        format!("imsi-99970000000000{number}").parse().unwrap()
     }
 
     #[test]
@@ -304,24 +421,31 @@ mod tests {
     fn a_temporary_number_belongs_to_one_phone_until_it_leaves() {
         let mut phones = Phones::default();
         let (first, second) = (connect(&mut phones), connect(&mut phones));
+        assert_eq!(
+            phones.assign_tmsi(first, || 7),
+            None,
+            "nobody knows who it is"
+        );
+        phones.authenticated(first, supi(1));
+        phones.authenticated(second, supi(2));
         assert_eq!(phones.assign_tmsi(first, || 7), Some(Tmsi(7)));
         let mut numbers = 7..;
         let next = || numbers.next().unwrap();
         assert_eq!(phones.assign_tmsi(second, next), Some(Tmsi(8)));
-        assert!(phones.remove(first));
+        assert!(phones.disconnect(first));
         assert_eq!(phones.assign_tmsi(second, || 7), Some(Tmsi(7)));
-        assert_eq!(phones.tmsis, BTreeSet::from([Tmsi(7)]));
+        assert_eq!(phones.by_tmsi, BTreeMap::from([(Tmsi(7), supi(2))]));
     }
 
     #[test]
-    fn nothing_is_left_of_a_phone_that_was_removed() {
+    fn nothing_is_left_of_a_phone_that_leaves_without_keys() {
         let mut phones = Phones::default();
         let id = connect(&mut phones);
-        phones.authenticated(id, "imsi-999700000000001".parse().unwrap());
+        phones.authenticated(id, supi(1));
         phones.assign_tmsi(id, || 7);
         let question = phones.ask(id);
 
-        assert!(phones.remove(id));
+        assert!(phones.disconnect(id));
 
         assert_eq!(phones.answered(question), None);
         let empty = Phones {

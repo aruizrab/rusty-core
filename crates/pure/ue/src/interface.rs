@@ -8,7 +8,7 @@ use rusty_core_codec::{
 };
 use rusty_core_crypto::NasAlgorithm;
 use rusty_core_node::{HideKeys, NodeId};
-use rusty_core_types::Guti;
+use rusty_core_types::{Guti, STmsi};
 use serde::{Deserialize, Serialize};
 
 /// What a phone receives and sends.
@@ -31,6 +31,7 @@ impl HideKeys for Message {
             | Self::Uplink(
                 Uplink::Connect {
                     cause: _,
+                    s_tmsi: _,
                     nas: NasPdu(_),
                 }
                 | Uplink::Nas(NasPdu(_)),
@@ -45,7 +46,8 @@ impl HideKeys for Message {
 /// What the user of a phone makes it do.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Command {
-    /// Start an initial registration (TS 24.501 §5.5.1.2).
+    /// Start an initial registration (TS 24.501 §5.5.1.2). A phone that is registered
+    /// and has no connection starts again, with the keys that it still has.
     Register,
 }
 
@@ -59,6 +61,8 @@ pub enum Uplink {
     Connect {
         /// Why it connects.
         cause: RrcEstablishmentCause,
+        /// Its temporary identity, if it has one (TS 24.501 §5.3.1.1).
+        s_tmsi: Option<STmsi>,
         /// Its first message to the core.
         nas: NasPdu,
     },

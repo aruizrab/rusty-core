@@ -417,6 +417,42 @@ fn a_phone_registers_when_the_timeline_says_so() {
     }
 }
 
+/// The radio fails, and neither the gNB nor the core notices before the phone connects
+/// again. Nothing in a scenario can make that happen yet, so the test does.
+#[test]
+fn a_phone_that_comes_back_uses_the_keys_that_it_has() {
+    let mut simulation = simulation(ONE_REGISTRATION);
+    let (gnb, phone) = (node(&simulation, "gnb-1"), node(&simulation, "phone-1"));
+    let supi = "imsi-999700000000001".parse().unwrap();
+    run(&mut simulation.sim);
+    for _ in 0..3 {
+        let before = amf(&simulation).registration(supi).unwrap().guti;
+        let sim = &mut simulation.sim;
+        for (from, message) in [
+            (gnb, Message::Downlink(Downlink::Release)),
+            (PHONE, Message::Command(Command::Register)),
+        ] {
+            sim.send(from, phone, message, &mut ());
+        }
+
+        let reports = run(sim).reports;
+
+        let has = |wanted: fn(&Event) -> bool| reports.iter().any(wanted);
+        assert!(has(|event| matches!(
+            event,
+            Event::Amf(amf::Event::Recognized(_))
+        )));
+        assert!(!has(|event| matches!(event, Event::Ausf(_))), "{reports:?}");
+        assert!(is_registered(sim, phone));
+        let after = amf(&simulation).registration(supi).unwrap().guti;
+        assert_ne!(after, before);
+        let guti = Some(after);
+        let registered = Event::Phone(ue::Event::Registered { guti });
+        assert!(reports.contains(&registered), "{reports:?}");
+        assert_eq!(amf(&simulation).connected_phones(), 1);
+    }
+}
+
 #[test]
 fn a_phone_that_the_core_refuses_learns_why() {
     for (subscription, failure) in [

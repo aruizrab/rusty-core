@@ -96,7 +96,7 @@ fn not_sent(phone: AmfUeNgapId, error: ProtectError, ctx: &mut Ctx<'_, Amf>) {
     ctx.emit(|| Event::NasNotSent { phone, error });
 }
 
-/// Reads a message without checking its protection, which the AMF has no keys for.
+/// Reads a message without checking its protection, for which there may be no keys.
 /// Returns whether it had one.
 pub(crate) fn read_unverified(octets: &[u8]) -> Result<(nas::Message, bool), DecodeError> {
     let (payload, was_protected) = match Pdu::decode(octets)? {

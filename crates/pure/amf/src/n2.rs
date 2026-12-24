@@ -179,8 +179,9 @@ impl Amf {
         }
     }
 
+    /// Ends a connection. The keys of a registered phone stay, so that it can come back.
     fn forget(&mut self, id: AmfUeNgapId, ctx: &mut Ctx<'_, Self>) {
-        if self.phones.remove(id) {
+        if self.phones.disconnect(id) {
             ctx.emit(|| Event::PhoneReleased(id));
         }
     }

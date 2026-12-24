@@ -113,6 +113,9 @@ fn amf_event(event: &amf::Event, names: &BTreeMap<NodeId, String>) -> String {
             )
         }
         amf::Event::Authenticated(phone) => format!("authenticated phone {}", phone.get()),
+        amf::Event::Recognized(phone) => {
+            format!("recognized phone {} by its keys", phone.get())
+        }
         amf::Event::Registered { phone, guti } => {
             format!("registered phone {} as {guti}", phone.get())
         }

@@ -14,13 +14,13 @@ use rusty_core_codec::{
         nausf::{self, Answer, Authenticate, Authentication, Confirm},
     },
 };
-use rusty_core_crypto::key::{HresStar, KAmf, KGnb, KSeaf, ResStar};
+use rusty_core_crypto::key::{HresStar, KAmf, KSeaf, ResStar};
 use rusty_core_node::Ctx;
 use rusty_core_types::{Snssai, Suci, Supi};
 
 use crate::{
     Amf, Event, Failure,
-    phones::{Keys, Request, Step},
+    phones::{Keys, Request, Security, Step},
     registration::registration_asked_for,
 };
 
@@ -170,20 +170,22 @@ impl Amf {
         }
 
         let ciphering = self.config.ciphering;
-        let mut security = SecurityContext::new(Side::Network, &k_amf, ciphering);
+        let key_set = new_key_set(&request);
+        let mut context = SecurityContext::new(Side::Network, &k_amf, ciphering);
         let command = SecurityModeCommand {
             ciphering: ciphering.into(),
             integrity: Algorithm::Aes,
-            key_set: new_key_set(&request),
+            key_set,
             replayed_capability: request.capability.clone(),
             resend_request: request.resend,
         };
-        self.send_protected(id, command, &mut security, ctx);
-        let step = Step::SecurityMode {
-            request,
+        self.send_protected(id, command, &mut context, ctx);
+        let security = Security {
+            key_set: key_set.id(),
             k_amf,
-            security,
+            context,
         };
+        let step = Step::SecurityMode { request, security };
         self.phones.set_step(id, step);
     }
 
@@ -193,8 +195,7 @@ impl Amf {
         id: AmfUeNgapId,
         octets: &[u8],
         mut request: Request,
-        k_amf: KAmf,
-        mut security: SecurityContext,
+        mut security: Security,
         ctx: &mut Ctx<'_, Self>,
     ) {
         // A phone that refuses the command does not use its keys either
@@ -205,13 +206,9 @@ impl Amf {
             self.release(id, CauseNas::Unspecified, ctx);
             return;
         }
-        let message = self.open(id, octets, &mut security, ctx);
+        let message = self.open(id, octets, &mut security.context, ctx);
         let Some(nas::Message::SecurityModeComplete(complete)) = message else {
-            let step = Step::SecurityMode {
-                request,
-                k_amf,
-                security,
-            };
+            let step = Step::SecurityMode { request, security };
             return self.keep_waiting(id, message.as_ref(), step, ctx);
         };
 
@@ -219,17 +216,15 @@ impl Amf {
         match complete.container {
             Some(container) => match whole_request(&container) {
                 Ok(slices) => request.slices = slices,
-                Err(cause) => return self.reject(id, cause, Some(&mut security), ctx),
+                Err(cause) => return self.reject(id, cause, Some(&mut security.context), ctx),
             },
             None if request.resend => {
                 let cause = GmmCause::InvalidMandatoryInformation;
-                return self.reject(id, cause, Some(&mut security), ctx);
+                return self.reject(id, cause, Some(&mut security.context), ctx);
             }
             None => {}
         }
-        // The count of the message that was just accepted (TS 33.501 §6.8.1.2.2).
-        let count = security.last_received().map_or(0, u32::from);
-        let k_gnb = KGnb::derive(&k_amf, count);
+        let k_gnb = security.k_gnb();
         self.register_in_udm(id, request, Keys { security, k_gnb }, ctx);
     }
 }

@@ -10,11 +10,11 @@ mod common;
 use std::time::Duration;
 
 use common::{
-    Bench, CAPABILITY, Did, GNB, PHONE, USER, challenge, challenge_with, command, config, guti,
-    milenage, rand,
+    Bench, CAPABILITY, Did, GNB, KEY_SET, PHONE, USER, accept, challenge, challenge_with, command,
+    config, guti, milenage, rand,
 };
 use rusty_core_codec::nas::{
-    AccessType, Algorithm, AuthenticationFailure, AuthenticationReject, AuthenticationRequest,
+    Algorithm, AuthenticationFailure, AuthenticationReject, AuthenticationRequest,
     AuthenticationResponse, DecodeError, GmmCause, GmmStatus, IdentityRequest, IdentityResponse,
     IdentityType, KeySet, Message as Nas, MobileIdentity, NasContainer, RegistrationAccept,
     RegistrationComplete, RegistrationKind, RegistrationReject, RegistrationRequest,
@@ -37,16 +37,6 @@ const AES: NasAlgorithm = NasAlgorithm::Aes;
 const UNSPECIFIED: GmmCause = GmmCause::SecurityModeRejectedUnspecified;
 
 const DROPPED: [Did; 1] = [Did::Reported(Event::Untrusted)];
-
-fn accept() -> RegistrationAccept {
-    RegistrationAccept {
-        access: AccessType::ThreeGpp,
-        guti: Some(guti()),
-        tracking_areas: None,
-        allowed_slices: None,
-        periodic_update_timer: None,
-    }
-}
 
 fn suci() -> MobileIdentity {
     MobileIdentity::Suci("suci-0-999-70-0-0-0-0000000001".parse().unwrap())
@@ -90,7 +80,7 @@ fn registers_with_a_genuine_network() {
         let mut bench = Bench::new();
 
         let did = bench.register();
-        let [Did::Connected(cause, first)] = &did[..] else {
+        let [Did::Connected(cause, None, first)] = &did[..] else {
             panic!("{did:?}")
         };
         assert_eq!(*cause, RrcEstablishmentCause::MoSignalling);
@@ -519,12 +509,161 @@ fn ignores_what_does_not_belong_to_the_moment() {
     let release = Message::Downlink(Downlink::Release);
     assert_eq!(bench.send(PHONE, release), [by_other]);
 
-    let mut idle = Bench::secured();
-    idle.protected(accept());
-    idle.radio(Downlink::Release);
+    let mut idle = Bench::idle();
     let identity = IdentityType::Suci;
     let late = idle.protected(IdentityRequest { identity });
     assert_eq!(late, [unexpected()]);
+}
+
+/// What a phone with keys says when it comes back.
+fn second_request() -> RegistrationRequest {
+    RegistrationRequest {
+        kind: RegistrationKind::Initial,
+        follow_on: false,
+        key_set: KeySet::native(KEY_SET),
+        identity: MobileIdentity::Guti(guti()),
+        security_capability: Some(CAPABILITY),
+        requested_slices: None,
+        container: None,
+    }
+}
+
+const SECURED: Did = Did::Reported(Event::Secured { ciphering: AES });
+
+/// TS 24.501 §4.4.2.5 and §4.4.6.
+#[test]
+fn comes_back_with_its_keys() {
+    let mut bench = Bench::idle();
+    for new_guti in [None, Some(guti())] {
+        let did = bench.register();
+        let [Did::Connected(_, s_tmsi, first)] = &did[..] else {
+            panic!("{did:?}")
+        };
+        assert_eq!(*s_tmsi, Some(guti().s_tmsi()));
+        let network = bench.network.as_mut().unwrap();
+        assert_eq!(network.open_initial(first), Ok(second_request()));
+        assert!(!bench.phone().is_registered());
+
+        let did = bench.protected(RegistrationAccept {
+            guti: new_guti,
+            ..accept()
+        });
+        assert_eq!(did[0], SECURED);
+        let registered = Did::Reported(Event::Registered { guti: new_guti });
+        assert_eq!(did.last(), Some(&registered));
+        assert!(bench.phone().is_registered());
+        assert_eq!(bench.wait(4 * TIMER), []);
+        bench.radio(Downlink::Release);
+    }
+}
+
+#[test]
+fn a_network_that_lost_the_keys_can_make_new_ones() {
+    let mut bench = Bench::idle();
+    bench.register();
+    let old = bench.network.take();
+    // Without protection, although the phone has keys.
+    let (in_use, _) = challenge(2);
+    let cause = GmmCause::NgksiAlreadyInUse;
+    assert_eq!(bench.plain(in_use), refused(cause));
+    let key_set = KeySet::native(3).unwrap();
+    let (challenge, expected) = challenge(2);
+    let challenge = AuthenticationRequest {
+        key_set,
+        ..challenge
+    };
+    assert_eq!(bench.plain(challenge), answered(expected.res_star));
+
+    bench.network = Some(expected.security(AES));
+    let container = Some(NasContainer(Nas::from(second_request()).encode().unwrap()));
+    let did = bench.protected(SecurityModeCommand {
+        key_set,
+        resend_request: true,
+        ..command(AES)
+    });
+    let complete = Did::Said(SecurityModeComplete { container }.into());
+    assert_eq!(did, [complete, SECURED]);
+
+    // The old keys are of no use any more.
+    let new = core::mem::replace(&mut bench.network, old);
+    assert_eq!(bench.protected(accept()), DROPPED);
+    bench.network = new;
+    bench.protected(accept());
+    assert!(bench.phone().is_registered());
+}
+
+#[test]
+fn a_network_can_go_on_with_the_old_keys_by_a_command() {
+    let mut bench = Bench::idle();
+    bench.register();
+    let did = bench.protected(command(AES));
+    assert!(matches!(
+        did[..],
+        [Did::Said(Nas::SecurityModeComplete(_)), SECURED]
+    ));
+    assert_eq!(
+        bench.protected(accept())[0],
+        Did::Said(RegistrationComplete.into())
+    );
+}
+
+#[test]
+fn a_forged_answer_does_not_cost_a_phone_its_old_keys() {
+    let mut bench = Bench::idle();
+    bench.register();
+    let mut forged = (bench.network.clone().unwrap())
+        .protect(&accept().into())
+        .unwrap();
+    *forged.last_mut().unwrap() ^= 1;
+    assert_eq!(bench.octets(forged), DROPPED);
+    assert_eq!(bench.plain(accept()), DROPPED);
+
+    // An authentic one that cannot be used secures the connection too.
+    let did = bench.protected(RegistrationComplete);
+    let cause = GmmCause::MessageTypeNotCompatible;
+    let status = Did::Said(GmmStatus { cause }.into());
+    assert_eq!(did, [SECURED, status, unexpected()]);
+    let cause = GmmCause::IllegalUe;
+    assert_eq!(bench.plain(RegistrationReject { cause }), DROPPED);
+    bench.protected(accept());
+    assert!(bench.phone().is_registered());
+}
+
+#[test]
+fn starts_without_keys_after_a_failure_or_when_no_count_is_left() {
+    let connects_as_new = |bench: &mut Bench| {
+        let did = bench.register();
+        let [Did::Connected(_, None, first)] = &did[..] else {
+            panic!("{did:?}")
+        };
+        let request = RegistrationRequest {
+            key_set: None,
+            identity: suci(),
+            ..second_request()
+        };
+        assert_eq!(Nas::decode(first), Ok(request.into()));
+    };
+    let mut bench = Bench::idle();
+    bench.register();
+    bench.radio(Downlink::Reject);
+    connects_as_new(&mut bench);
+
+    let mut bench = Bench::idle();
+    let saved = serde_json::to_string(&bench.sim).unwrap();
+    // It has sent a Security Mode Complete and a Registration Complete.
+    let used_up = saved.replace("\"next_sent\":2", "\"next_sent\":16777216");
+    assert_ne!(used_up, saved);
+    bench.sim = serde_json::from_str(&used_up).unwrap();
+    connects_as_new(&mut bench);
+}
+
+#[test]
+fn a_connected_phone_does_not_start_again() {
+    let mut bench = Bench::secured();
+    bench.protected(accept());
+    let by_user = Did::Reported(Event::Unexpected { from: USER });
+    assert_eq!(bench.register(), [by_user]);
+    assert!(bench.phone().is_registered());
 }
 
 #[test]

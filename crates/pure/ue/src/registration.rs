@@ -7,15 +7,16 @@ use core::time::Duration;
 use rusty_core_codec::{
     nas::{
         Algorithm, AuthenticationFailure, AuthenticationRequest, AuthenticationResponse, GmmCause,
-        IdentityRequest, IdentityType, Message as Nas, MobileIdentity, NasContainer, Pdu,
-        RegistrationAccept, RegistrationComplete, RegistrationKind, RegistrationRequest,
-        SecurityContext, SecurityHeader, SecurityModeCommand, SecurityModeComplete,
-        SecurityModeReject, Side, UeSecurityCapability,
+        IdentityRequest, IdentityType, KeySet, Message as Nas, MobileIdentity, NasContainer,
+        OpenError, Pdu, RegistrationAccept, RegistrationComplete, RegistrationKind,
+        RegistrationRequest, SecurityContext, SecurityHeader, SecurityModeCommand,
+        SecurityModeComplete, SecurityModeReject, Side, UeSecurityCapability,
     },
     ngap::{NasPdu, RrcEstablishmentCause},
 };
 use rusty_core_crypto::{NasAlgorithm, key::KAmf};
 use rusty_core_node::TimerId;
+use rusty_core_types::Guti;
 use serde::{Deserialize, Serialize};
 
 use crate::{
@@ -40,10 +41,17 @@ pub(crate) struct Registration {
     answer_due: Option<TimerId>,
     /// T3520. It runs after the phone refused a challenge.
     challenge_due: Option<TimerId>,
+    /// The octets of the whole request, without protection.
+    request: Vec<u8>,
+    /// The temporary identity from the last registration.
+    guti: Option<Guti>,
     /// How many challenges in a row the phone refused.
     refused: u8,
     /// The keys of the last challenge that it answered, until they are used.
     new_keys: Option<NewKeys>,
+    /// The keys of the last registration, which protected the request. The network has
+    /// not shown yet that it has them too.
+    old_security: Option<Security>,
     /// Protects all messages, once the network started that.
     security: Option<Security>,
 }
@@ -57,15 +65,22 @@ struct NewKeys {
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
-struct Security {
+pub(crate) struct Security {
+    /// The number of the key set, ngKSI.
     key_set: u8,
     ciphering: NasAlgorithm,
-    context: SecurityContext,
+    pub(crate) context: SecurityContext,
 }
 
 impl Registration {
     fn context(&mut self) -> Option<&mut SecurityContext> {
         self.security.as_mut().map(|security| &mut security.context)
+    }
+
+    /// Whether the phone has keys with this number, which a challenge must not replace.
+    fn has_key_set(&self, key_set: u8) -> bool {
+        let mut in_use = self.security.iter().chain(&self.old_security);
+        in_use.any(|security| security.key_set == key_set)
     }
 
     /// Makes sure that T3510 runs, and T3520 does not.
@@ -144,9 +159,9 @@ impl Registration {
                 context: SecurityContext::new(Side::Phone, &keys.k_amf, ciphering),
             }
         } else {
-            // The network repeats the command. Counting goes on, because the keys
-            // stay the same.
-            let current = self.security.as_ref();
+            // The network repeats the command, or goes on with the keys of the last
+            // registration. Counting goes on, because the keys stay the same.
+            let current = self.security.as_ref().or(self.old_security.as_ref());
             current
                 .filter(|security| security.key_set == key_set && security.ciphering == ciphering)
                 .cloned()
@@ -161,34 +176,53 @@ impl Registration {
 }
 
 impl Phone {
-    /// The octets of everything that the phone has to say. All of it may be sent in
-    /// the open (TS 24.501 §4.4.6).
-    fn request(&self) -> Vec<u8> {
-        let request = Nas::from(RegistrationRequest {
+    /// Starts a registration. A phone that was registered before gives the temporary
+    /// identity from then, and protects the request with its keys (TS 24.501 §4.4.6
+    /// and §5.5.1.2.2).
+    pub(crate) fn register(&self, before: Option<Registered>, ctx: &mut Ctx<'_>) -> Registration {
+        let (guti, mut old_security) = match before {
+            Some(Registered { guti, security, .. }) => (guti, Some(security)),
+            None => (None, None),
+        };
+        let identity = guti.map_or_else(
+            || MobileIdentity::Suci(self.suci.clone()),
+            MobileIdentity::Guti,
+        );
+        let request = RegistrationRequest {
             kind: RegistrationKind::Initial,
             follow_on: false,
-            key_set: None,
-            identity: MobileIdentity::Suci(self.suci.clone()),
+            key_set: (old_security.as_ref()).and_then(|keys| KeySet::native(keys.key_set)),
+            identity,
             security_capability: Some(CAPABILITY),
             requested_slices: None,
             container: None,
-        });
-        request
+        };
+        let whole = Nas::from(request.clone())
             .encode()
-            .expect("a request without lists always fits")
-    }
-
-    pub(crate) fn register(&self, ctx: &mut Ctx<'_>) -> Registration {
+            .expect("a request without lists always fits");
+        let first = match old_security.as_mut() {
+            Some(security) => match security.context.protect_initial(&request) {
+                Ok(protected) => protected,
+                // Every count is used up, so the keys are of no use any more (§4.4.3.5).
+                Err(_) => return self.register(None, ctx),
+            },
+            // All that the phone has to say may be sent in the open.
+            None => whole.clone(),
+        };
         let connect = Uplink::Connect {
             cause: RrcEstablishmentCause::MoSignalling,
-            nas: NasPdu(self.request()),
+            s_tmsi: guti.map(Guti::s_tmsi),
+            nas: NasPdu(first),
         };
         ctx.send(self.gnb, Message::Uplink(connect));
         Registration {
             answer_due: Some(ctx.set_timer(PATIENCE, Timer::Registration)),
             challenge_due: None,
+            request: whole,
+            guti,
             refused: 0,
             new_keys: None,
+            old_security,
             security: None,
         }
     }
@@ -222,13 +256,33 @@ impl Phone {
         octets: &[u8],
         ctx: &mut Ctx<'_>,
     ) -> Option<Nas> {
+        let protected = matches!(Pdu::decode(octets), Ok(Pdu::Protected(_)));
+        if registration.security.is_none()
+            && protected
+            && let Some(mut security) = registration.old_security.take()
+        {
+            // An authentic answer shows that the network has the keys. From then on,
+            // everything is protected with them (§4.4.2.5).
+            let opened = security.context.open(octets);
+            if opened == Err(OpenError::NotAuthentic) {
+                registration.old_security = Some(security);
+                ctx.emit(|| Event::Untrusted);
+                return None;
+            }
+            let ciphering = security.ciphering;
+            ctx.emit(|| Event::Secured { ciphering });
+            let context = &mut registration.security.insert(security).context;
+            return opened
+                .map_err(|error| self.refuse_unreadable(error, context, ctx))
+                .ok();
+        }
         if let Some(security) = registration.context() {
             return security
                 .open(octets)
                 .map_err(|error| self.refuse_unreadable(error, security, ctx))
                 .ok();
         }
-        if let Ok(Pdu::Protected(_)) = Pdu::decode(octets) {
+        if protected {
             // There are no keys yet to check it with.
             ctx.emit(|| Event::Untrusted);
             return None;
@@ -270,10 +324,18 @@ impl Phone {
                 // Without protection, an accept does not get here.
                 if let Some(security) = registration.security.take() {
                     registration.stop_timers(ctx);
-                    return State::Registered(self.accepted(&accept, security.context, ctx));
+                    return State::Registered(self.accepted(
+                        &accept,
+                        registration.guti,
+                        security,
+                        ctx,
+                    ));
                 }
             }
-            other => self.handle_any_time(&other, None, registration.context(), ctx),
+            other => {
+                let guti = registration.guti;
+                self.handle_any_time(&other, guti, registration.context(), ctx);
+            }
         }
         State::Registering(registration)
     }
@@ -286,8 +348,7 @@ impl Phone {
         ctx: &mut Ctx<'_>,
     ) -> State {
         let key_set = request.key_set.id();
-        let in_use = registration.security.as_ref().map(|s| s.key_set) == Some(key_set);
-        let answer = if in_use {
+        let answer = if registration.has_key_set(key_set) {
             Err(AuthenticationFailure {
                 cause: GmmCause::NgksiAlreadyInUse,
                 auts: None,
@@ -344,10 +405,12 @@ impl Phone {
                 // new ones still wait for theirs.
                 let key_set = security.key_set;
                 (registration.new_keys).take_if(|keys| keys.key_set == key_set);
+                registration.old_security = None;
                 registration.security = Some(security);
                 registration.wait_for_answer(ctx);
-                // The first request had no protection, so it goes again (§4.4.6).
-                let container = Some(NasContainer(self.request()));
+                // The first request had no protection, or none that the network could
+                // check, so it goes again (§4.4.6, §5.4.2.3).
+                let container = Some(NasContainer(registration.request.clone()));
                 let complete = SecurityModeComplete { container };
                 self.send(complete, registration.context(), ctx);
                 ctx.emit(|| Event::Secured { ciphering });
@@ -364,16 +427,18 @@ impl Phone {
     fn accepted(
         &self,
         accept: &RegistrationAccept,
-        mut security: SecurityContext,
+        old_guti: Option<Guti>,
+        mut security: Security,
         ctx: &mut Ctx<'_>,
     ) -> Registered {
         let guti = accept.guti;
         if guti.is_some() {
-            self.send(RegistrationComplete, Some(&mut security), ctx);
+            self.send(RegistrationComplete, Some(&mut security.context), ctx);
         }
         ctx.emit(|| Event::Registered { guti });
         Registered {
-            guti,
+            // Without a new one, the old one stays valid.
+            guti: guti.or(old_guti),
             security,
             connected: true,
         }

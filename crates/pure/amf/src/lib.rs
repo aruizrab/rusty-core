@@ -19,6 +19,9 @@
 //!  │── Registration Complete ─>│                            │
 //! ```
 //!
+//! A phone that was registered before can protect its request with the keys from then.
+//! If that is in order, the AMF goes on with `RegisterAmf` at once (TS 24.501 §4.4.2.5).
+//!
 //! # What it leaves out
 //!
 //! - It sets no timers. A phone or function that does not answer leaves the
@@ -28,8 +31,12 @@
 //! - There is no PCF, so the steps with it are skipped (TS 23.502 §4.2.2.2.2, steps
 //!   15, 16 and 21b).
 //! - It does not subscribe to changes in the UDM (step 14c).
-//! - What it knows about a phone ends with the connection. The UDM is not told, and
-//!   goes on naming this AMF, also for a phone that is rejected after step 14a.
+//! - It keeps the temporary identity and the keys of a phone that left until the phone is
+//!   authenticated again or rejected, however long that takes. The UDM is not told that a
+//!   phone left, and goes on naming this AMF, also for one that is rejected after step
+//!   14a.
+//! - A phone that did not get its new temporary identity is not known by its old one.
+//!   It is authenticated again.
 
 #![no_std]
 
@@ -130,7 +137,7 @@ impl Amf {
     /// How many phones are connected, whether they are registered or not.
     #[must_use]
     pub fn connected_phones(&self) -> usize {
-        self.phones.len()
+        self.phones.connected()
     }
 }
 

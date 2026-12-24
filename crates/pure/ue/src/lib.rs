@@ -11,6 +11,10 @@
 //!
 //! # What it leaves out
 //!
+//! - It registers again only when it is told to, and only without a connection. It then
+//!   starts from the beginning, as if it had been switched off and on.
+//! - It forgets its keys and its temporary identity when a registration fails, whatever
+//!   the reason. A real phone keeps them after some failures.
 //! - It tries once. A real phone tries again after most failures. It also repeats
 //!   its answer if a challenge arrives twice (T3516), which this one refuses as old.
 //! - Once registered, it answers an Identity Request and nothing else. It does not
@@ -44,7 +48,7 @@ use rusty_core_node::{Input, Node, NodeId};
 use rusty_core_types::{Guti, Plmn, RoutingIndicator, SchemeOutput, Suci, Supi};
 use serde::{Deserialize, Serialize};
 
-use registration::Registration;
+use registration::{Registration, Security};
 use sim_card::SimCard;
 
 type Ctx<'a> = rusty_core_node::Ctx<'a, Phone>;
@@ -101,7 +105,7 @@ enum State {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 struct Registered {
     guti: Option<Guti>,
-    security: SecurityContext,
+    security: Security,
     /// Whether there is a radio connection.
     connected: bool,
 }
@@ -145,7 +149,10 @@ impl Phone {
     fn handle_command(&mut self, from: NodeId, command: Command, ctx: &mut Ctx<'_>) {
         match command {
             Command::Register => self.advance(|phone, state| match state {
-                State::Deregistered => State::Registering(phone.register(ctx)),
+                State::Deregistered => State::Registering(phone.register(None, ctx)),
+                State::Registered(registered) if !registered.connected => {
+                    State::Registering(phone.register(Some(registered), ctx))
+                }
                 busy => {
                     ctx.emit(|| Event::Unexpected { from });
                     busy
@@ -188,6 +195,7 @@ impl Phone {
     /// Handles a message of the core while the phone is registered.
     fn serve(&self, registered: &mut Registered, octets: &[u8], ctx: &mut Ctx<'_>) {
         let Registered { guti, security, .. } = registered;
+        let security = &mut security.context;
         match security.open(octets) {
             Ok(message) => self.handle_any_time(&message, *guti, Some(security), ctx),
             Err(error) => self.refuse_unreadable(error, security, ctx),

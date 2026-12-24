@@ -9,7 +9,7 @@ use rusty_core_codec::{
     nas::{
         self, AccessType, Algorithm, DecodeError, GmmCause, GmmStatus, IdentityRequest,
         IdentityType, KeySet, MobileIdentity, OpenError, RegistrationAccept, RegistrationKind,
-        RegistrationRequest, SecurityContext,
+        RegistrationRequest, UeSecurityCapability,
     },
     ngap::{self, AmfUeNgapId, CauseNas, InitialContextSetupRequest},
     sbi::{
@@ -25,7 +25,7 @@ use crate::{
     Amf, Event, Message,
     n2::send_ngap,
     nas_transport::{self, protect, read_unverified},
-    phones::{Keys, Registration, Request, Step},
+    phones::{Keys, Registration, Request, Security, Step},
     refusal::{refusal_by_ausf, refusal_by_udm},
     slices,
 };
@@ -54,23 +54,16 @@ impl Amf {
                 return;
             }
         };
-        if let Err(cause) = registration_asked_for(&request) {
-            return self.reject(id, cause, None, ctx);
+        if let Some((request, security)) = self.recognize(id, octets, &request, ctx) {
+            return self.continue_with_keys(id, request, security, ctx);
         }
-        let Some(capability) = request.security_capability else {
-            // The case of §5.5.1.2.8 i), which leaves the cause to us.
-            let cause = GmmCause::UeSecurityCapabilitiesMismatch;
-            return self.reject(id, cause, None, ctx);
+        let capability = match self.check_request(&request) {
+            Ok(capability) => capability,
+            Err(cause) => return self.reject(id, cause, None, ctx),
         };
-        let supported = capability.supports_encryption(self.config.ciphering.into())
-            && capability.supports_integrity(Algorithm::Aes);
-        if !supported {
-            let cause = GmmCause::UeSecurityCapabilitiesMismatch;
-            return self.reject(id, cause, None, ctx);
-        }
 
-        // The AMF keeps no keys of phones that left, so it cannot check a protected
-        // request. It goes on as if the check had failed (§4.4.4.3).
+        // A phone only protects its request if it has keys. The AMF does not have them,
+        // or the check failed, so it needs the request again (§4.4.4.3).
         let resend = was_protected || request.container.is_some();
         let kept = Request {
             capability,
@@ -81,11 +74,86 @@ impl Amf {
         if let MobileIdentity::Suci(suci) = request.identity {
             self.authenticate(id, suci, kept, ctx);
         } else {
-            // It does not know temporary identities of phones that left either.
             self.phones.set_step(id, Step::Identity(kept));
             let identity = IdentityType::Suci;
             self.send_plain(id, IdentityRequest { identity }, ctx);
         }
+    }
+
+    /// Finds the phone that has the temporary identity in a request, and checks with its
+    /// keys that the request is its own (§4.4.2.5, §4.4.6). Returns the whole request and
+    /// the keys.
+    ///
+    /// If the check fails, the phone has to be authenticated. What is known about it stays,
+    /// because the request may come from someone else (§4.4.4.3).
+    fn recognize(
+        &mut self,
+        id: AmfUeNgapId,
+        octets: &[u8],
+        readable: &RegistrationRequest,
+        ctx: &mut Ctx<'_, Self>,
+    ) -> Option<(RegistrationRequest, Security)> {
+        let MobileIdentity::Guti(Guti { guami, tmsi }) = readable.identity else {
+            return None;
+        };
+        let key_set = readable.key_set.filter(|key_set| !key_set.is_mapped())?;
+        if guami != self.config.guami {
+            return None;
+        }
+        let security = self.phones.security_of(tmsi, key_set.id())?;
+        let request = match security.context.open_initial(octets) {
+            Ok(request) => request,
+            Err(error) => {
+                ctx.emit(|| Event::UnreadableNas { phone: id, error });
+                return None;
+            }
+        };
+        let (security, old) = self.phones.resume(id, tmsi)?;
+        ctx.emit(|| Event::Recognized(id));
+        if let Some(old) = old {
+            self.release(old, CauseNas::NormalRelease, ctx);
+        }
+        Some((request, security))
+    }
+
+    /// Goes on with a phone that needs no authentication, because its request was
+    /// protected with keys that the AMF knows.
+    fn continue_with_keys(
+        &mut self,
+        id: AmfUeNgapId,
+        request: RegistrationRequest,
+        mut security: Security,
+        ctx: &mut Ctx<'_, Self>,
+    ) {
+        let capability = match self.check_request(&request) {
+            Ok(capability) => capability,
+            Err(cause) => return self.reject(id, cause, Some(&mut security.context), ctx),
+        };
+        let request = Request {
+            capability,
+            old_key_set: Some(security.key_set),
+            slices: request.requested_slices.unwrap_or_default(),
+            resend: false,
+        };
+        let k_gnb = security.k_gnb();
+        self.register_in_udm(id, request, Keys { security, k_gnb }, ctx);
+    }
+
+    /// Refuses what the AMF cannot serve. Returns the algorithms that the phone supports.
+    fn check_request(
+        &self,
+        request: &RegistrationRequest,
+    ) -> Result<UeSecurityCapability, GmmCause> {
+        registration_asked_for(request)?;
+        // Without a capability it is the case of §5.5.1.2.8 i), which leaves the cause
+        // to us.
+        (request.security_capability.as_ref())
+            .filter(|capability| {
+                capability.supports_encryption(self.config.ciphering.into())
+                    && capability.supports_integrity(Algorithm::Aes)
+            })
+            .cloned()
+            .ok_or(GmmCause::UeSecurityCapabilitiesMismatch)
     }
 
     /// Lets a phone go whose first message cannot be read (§5.5.1.2.8 b, §7).
@@ -124,11 +192,9 @@ impl Amf {
                 request,
                 authentication,
             } => self.receive_answer(id, octets, request, authentication, ctx),
-            Step::SecurityMode {
-                request,
-                k_amf,
-                security,
-            } => self.receive_security_mode(id, octets, request, k_amf, security, ctx),
+            Step::SecurityMode { request, security } => {
+                self.receive_security_mode(id, octets, request, security, ctx);
+            }
             Step::Accepted {
                 registration,
                 security,
@@ -138,7 +204,7 @@ impl Amf {
                 mut security,
             } => {
                 // Nothing that a registered phone can say is implemented.
-                if self.open(id, octets, &mut security, ctx).is_some() {
+                if self.open(id, octets, &mut security.context, ctx).is_some() {
                     ctx.emit(|| Event::UnexpectedNas(id));
                 }
                 let step = Step::Registered {
@@ -217,7 +283,12 @@ impl Amf {
                         self.ask_access_data(id, request, keys, ctx);
                     }
                     (Step::UdmRegistration { mut keys, .. }, Err(error)) => {
-                        self.reject(id, refusal_by_udm(error), Some(&mut keys.security), ctx);
+                        self.reject(
+                            id,
+                            refusal_by_udm(error),
+                            Some(&mut keys.security.context),
+                            ctx,
+                        );
                     }
                     (step, _) => self.wrong_answer(id, step, ctx),
                 }
@@ -231,7 +302,12 @@ impl Amf {
                         self.accept(id, &request, keys, &data, ctx);
                     }
                     (Step::AccessData { mut keys, .. }, Err(error)) => {
-                        self.reject(id, refusal_by_udm(error), Some(&mut keys.security), ctx);
+                        self.reject(
+                            id,
+                            refusal_by_udm(error),
+                            Some(&mut keys.security.context),
+                            ctx,
+                        );
                     }
                     (step, _) => self.wrong_answer(id, step, ctx),
                 }
@@ -345,7 +421,7 @@ impl Amf {
             } else {
                 GmmCause::NoNetworkSlicesAvailable
             };
-            return self.reject(id, cause, Some(&mut security), ctx);
+            return self.reject(id, cause, Some(&mut security.context), ctx);
         }
 
         // Nobody must be able to guess the number (TS 33.501 §6.12.3).
@@ -368,7 +444,7 @@ impl Amf {
             // say so.
             periodic_update_timer: Some(nas::Timer::Deactivated),
         };
-        let nas = protect(id, accept, &mut security, ctx);
+        let nas = protect(id, accept, &mut security.context, ctx);
         let setup = InitialContextSetupRequest {
             amf_ue_id: id,
             ran_ue_id: connection.ran_id,
@@ -396,10 +472,10 @@ impl Amf {
         id: AmfUeNgapId,
         octets: &[u8],
         registration: Registration,
-        mut security: SecurityContext,
+        mut security: Security,
         ctx: &mut Ctx<'_, Self>,
     ) {
-        let message = self.open(id, octets, &mut security, ctx);
+        let message = self.open(id, octets, &mut security.context, ctx);
         if let Some(nas::Message::RegistrationComplete(_)) = message {
             let guti = registration.guti;
             let step = Step::Registered {
@@ -445,12 +521,12 @@ impl Amf {
 pub(crate) fn registration_asked_for(request: &RegistrationRequest) -> Result<(), GmmCause> {
     match request.kind {
         RegistrationKind::Initial => Ok(()),
-        // The AMF knows no phone that is not connected. With this cause, the phone
-        // registers from the start (§5.5.1.3.5).
+        // Not implemented. With this cause, the phone registers from the start
+        // (§5.5.1.3.5).
         RegistrationKind::MobilityUpdate | RegistrationKind::PeriodicUpdate => {
             Err(GmmCause::UeIdentityCannotBeDerived)
         }
-        // Not implemented.
+        // Not implemented either.
         _ => Err(GmmCause::ProtocolErrorUnspecified),
     }
 }

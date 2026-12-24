@@ -312,12 +312,9 @@ impl From<ue::Message> for Message {
         match message {
             ue::Message::Command(command) => Self::Command(command),
             ue::Message::Uplink(uplink) => Self::Uplink(match uplink {
-                ue::Uplink::Connect { cause, nas } => Uplink::Connect {
-                    cause,
-                    // The phone has none when it connects.
-                    s_tmsi: None,
-                    nas,
-                },
+                ue::Uplink::Connect { cause, s_tmsi, nas } => {
+                    Uplink::Connect { cause, s_tmsi, nas }
+                }
                 ue::Uplink::Nas(nas) => Uplink::Nas(nas),
             }),
             ue::Message::Downlink(downlink) => Self::Downlink(downlink_from_phone(downlink)),

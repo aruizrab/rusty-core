@@ -7,8 +7,8 @@ use std::time::Duration;
 
 use rusty_core_codec::{
     nas::{
-        Algorithm, AuthenticationRequest, KeySet, Message as Nas, SecurityContext,
-        SecurityModeCommand, Side, UeSecurityCapability,
+        AccessType, Algorithm, AuthenticationRequest, KeySet, Message as Nas, RegistrationAccept,
+        SecurityContext, SecurityModeCommand, Side, UeSecurityCapability,
     },
     ngap::{NasPdu, RrcEstablishmentCause},
 };
@@ -18,7 +18,7 @@ use rusty_core_crypto::{
 };
 use rusty_core_node::{EventKind, NodeId, Observer, RunEvent, Time};
 use rusty_core_sim::Sim;
-use rusty_core_types::Guti;
+use rusty_core_types::{Guti, STmsi};
 use rusty_core_ue::{Command, Config, Downlink, Event, Message, Phone, Timer, Uplink};
 
 pub const GNB: NodeId = NodeId::new(1, 0);
@@ -32,7 +32,7 @@ pub const KEY_SET: u8 = 2;
 /// What the phone did, in order.
 #[derive(Debug, PartialEq)]
 pub enum Did {
-    Connected(RrcEstablishmentCause, Vec<u8>),
+    Connected(RrcEstablishmentCause, Option<STmsi>, Vec<u8>),
     /// It sent this to the core, without protection or with the right one.
     Said(Nas),
     Reported(Event),
@@ -116,6 +116,14 @@ impl Bench {
         bench
     }
 
+    /// A phone that registered and then lost its connection.
+    pub fn idle() -> Self {
+        let mut bench = Self::secured();
+        bench.protected(accept());
+        bench.radio(Downlink::Release);
+        bench
+    }
+
     pub fn phone(&self) -> &Phone {
         self.sim.node(PHONE).unwrap()
     }
@@ -132,7 +140,9 @@ impl Bench {
         let raw = recorder.0.into_iter();
         raw.map(|raw| match raw {
             Raw::Reported(event) => Did::Reported(event),
-            Raw::Sent(Uplink::Connect { cause, nas }) => Did::Connected(cause, nas.0),
+            Raw::Sent(Uplink::Connect { cause, s_tmsi, nas }) => {
+                Did::Connected(cause, s_tmsi, nas.0)
+            }
             Raw::Sent(Uplink::Nas(NasPdu(octets))) => Did::Said(match &mut self.network {
                 Some(network) => network.open(&octets).unwrap(),
                 None => Nas::decode(&octets).unwrap(),
@@ -232,6 +242,16 @@ pub fn command(ciphering: NasAlgorithm) -> SecurityModeCommand {
         key_set: KeySet::native(KEY_SET).unwrap(),
         replayed_capability: CAPABILITY,
         resend_request: false,
+    }
+}
+
+pub fn accept() -> RegistrationAccept {
+    RegistrationAccept {
+        access: AccessType::ThreeGpp,
+        guti: Some(guti()),
+        tracking_areas: None,
+        allowed_slices: None,
+        periodic_update_timer: None,
     }
 }
 
