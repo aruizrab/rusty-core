@@ -1,4 +1,4 @@
-//! What the AMF does when nobody answers.
+//! What the AMF does when nobody answers (TS 24.501 §10.2).
 //!
 //! A phone waits for one thing at a time, its [`Step`], so it has one timer at most.
 //! [`Amf::enter`] starts the right one with each step.

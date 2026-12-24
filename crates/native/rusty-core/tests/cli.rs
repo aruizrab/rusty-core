@@ -265,6 +265,27 @@ fn output_that_nobody_reads_is_an_error_and_not_a_panic() {
 }
 
 #[test]
+fn output_that_nobody_reads_is_an_error_and_not_a_crash() {
+    for args in [
+        &["validate", REGISTRATION][..],
+        &["schema"],
+        &["--version"],
+        &["--help"],
+    ] {
+        let (reader, writer) = std::io::pipe().unwrap();
+        drop(reader);
+        let output = Command::new(env!("CARGO_BIN_EXE_rusty-core"))
+            .args(args)
+            .stdout(writer)
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(1), "{args:?}");
+        let error = String::from_utf8(output.stderr).unwrap();
+        assert!(error.starts_with("cannot write output: "), "{error}");
+    }
+}
+
+#[test]
 fn a_note_that_nobody_reads_does_not_stop_the_run() {
     let (reader, writer) = std::io::pipe().unwrap();
     drop(reader);

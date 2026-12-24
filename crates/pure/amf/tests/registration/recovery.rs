@@ -13,7 +13,7 @@ use rusty_core_codec::{
     ngap::{Cause, CauseNas, CauseRadioNetwork, UeContextReleaseRequest},
     sbi::{
         Resynchronization, SupiOrSuci,
-        nausf::{self, Answer},
+        nausf::{self, Answer, Confirmation},
         nudm,
     },
 };
@@ -81,6 +81,12 @@ fn accepted() -> (Network, SecurityContext, Guti) {
     let log = network.finish(&mut phone, SecurityModeComplete::default());
     let guti = open_accept(&mut phone, &log).guti.unwrap();
     (network, phone, guti)
+}
+
+/// Whether the AMF has the keys of any phone, connected or not.
+fn has_keys(network: &Network) -> bool {
+    let saved = serde_json::to_string(network.amf()).unwrap();
+    saved.contains("next_received")
 }
 
 /// Moves the message counters of the AMF and the phone close to their end.
@@ -606,9 +612,37 @@ fn a_phone_without_counts_left_has_to_start_from_the_beginning() {
     assert!(matches!(asked.reported[..], [Event::NasNotSent { .. }]));
     assert_eq!(asked.release_cause(), GAVE_UP);
     network.assert_released();
+    assert!(!has_keys(&network));
     let mut fresh = self::phone(NasAlgorithm::Aes);
     let log = network.connect_in(1, fresh.protect_initial(&request).unwrap());
     assert!(!is_recognized(&log));
+}
+
+/// TS 24.501 §5.4.1.3.5: the phone deletes its temporary identity and the number of its
+/// keys, so the AMF has no use for them either.
+#[test]
+fn a_phone_that_fails_to_get_new_keys_loses_its_old_ones() {
+    let (mut network, mut phone) = Network::registered();
+    let request = returning(&network);
+    age(&mut network, &mut phone, (1 << 24) - 1000);
+    let asked = network.uplink(protected(&mut phone, RegistrationComplete));
+    network.give_challenge(&asked);
+    let answer = nas::AuthenticationResponse { res_star: RES_STAR };
+    let asked = network.uplink(protected(&mut phone, answer));
+    let log = network.confirm(&asked, Ok(Confirmation::Failure));
+    assert_eq!(log.failure(), Failure::Authentication);
+    network.assert_released();
+    assert!(!has_keys(&network));
+    // Its counters go on where they were, so only the missing keys can stop it.
+    let log = network.connect_in(1, phone.protect_initial(&request).unwrap());
+    assert!(!is_recognized(&log));
+}
+
+#[test]
+fn a_phone_that_left_keeps_its_keys() {
+    let (mut network, _) = Network::registered();
+    network.leave();
+    assert!(has_keys(&network));
 }
 
 /// A phone that connects elsewhere while the AMF still waits on the old connection.

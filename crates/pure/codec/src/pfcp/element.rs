@@ -7,9 +7,6 @@ use oxirush_pfcp::{Codec, framing};
 
 use super::{Cause, EncodeError};
 
-/// Most elements that a report lists.
-const MAX_REPORTED: usize = 32;
-
 /// An element, or a part of it, that the receiver did not use.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Ignored {
@@ -19,7 +16,9 @@ pub struct Ignored {
     pub within: Option<u16>,
 }
 
-/// Collects what a reader does not use.
+/// Collects what a reader does not use. It has no limit of its own, because a list that
+/// is cut could hide that a rule lost a filter. Every entry takes at least the four
+/// octets of an element's header, so the list stays in proportion to the message.
 #[derive(Default)]
 pub(super) struct Notes {
     within: Option<u16>,
@@ -34,7 +33,7 @@ impl Notes {
             element: self.element,
             within: self.within,
         };
-        if self.ignored.len() < MAX_REPORTED && self.ignored.last() != Some(&ignored) {
+        if self.ignored.last() != Some(&ignored) {
             self.ignored.push(ignored);
         }
     }

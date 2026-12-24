@@ -11,7 +11,7 @@ body:
   - type: input
     attributes:
       label: Specification
-      description: 3GPP document, release and clause, for example TS 23.502 Rel-18 §4.2.2
+      description: 3GPP document and clause, for example TS 23.502 §4.2.2. Name a release only if it is not the one in docs/specs/documents.tsv
   - type: textarea
     attributes:
       label: Acceptance criteria
