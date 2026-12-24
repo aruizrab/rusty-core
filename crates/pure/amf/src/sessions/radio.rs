@@ -32,10 +32,18 @@ struct Pending {
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 struct RadioSession {
-    /// Whether the gNB has the session, or will have it once it has done its tasks.
-    is_set_up: bool,
+    /// Whether the gNB has the session, going by its answers.
+    is_there: bool,
     /// In the order in which they were sent.
     pending: VecDeque<Pending>,
+}
+
+impl RadioSession {
+    /// Whether the gNB has the session, or will have it once it has done its tasks.
+    fn is_set_up(&self) -> bool {
+        let last = self.pending.back();
+        last.map_or(self.is_there, |told| told.task == Task::SetUp)
+    }
 }
 
 /// The sessions of a phone at its gNB.
@@ -49,12 +57,11 @@ impl RadioSessions {
     /// Records that the gNB was told to do something.
     pub(crate) fn told(&mut self, session: PduSessionId, task: Task, client: Client) {
         let radio = self.0.entry(session).or_default();
-        radio.is_set_up = task == Task::SetUp;
         radio.pending.push_back(Pending { task, client });
     }
 
     pub(crate) fn is_set_up(&self, session: PduSessionId) -> bool {
-        self.0.get(&session).is_some_and(|radio| radio.is_set_up)
+        self.0.get(&session).is_some_and(RadioSession::is_set_up)
     }
 
     /// Records an answer of the gNB. Returns who wants to know it, or `None` if the gNB was
@@ -69,11 +76,13 @@ impl RadioSessions {
         let position = radio.pending.iter().position(|told| told.task == task)?;
         // The gNB never answered what came before.
         let told = radio.pending.drain(..=position).next_back()?;
-        if radio.pending.is_empty() {
-            radio.is_set_up = task == Task::SetUp && succeeded;
-            if !radio.is_set_up {
-                self.0.remove(&session);
-            }
+        match task {
+            // A gNB that refuses a session can have it already (TS 38.413 §8.2.1.4).
+            Task::SetUp => radio.is_there |= succeeded,
+            Task::Release => radio.is_there = false,
+        }
+        if radio.pending.is_empty() && !radio.is_there {
+            self.0.remove(&session);
         }
         Some(told.client)
     }

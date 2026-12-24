@@ -62,11 +62,16 @@ fn later(number: u8, octet: u8) -> UlNasTransport {
 
 /// A registered phone that may use the slices 1 to 3, of which it gets 1 by default.
 fn registered() -> (Network, SecurityContext) {
+    registered_in(&["1", "2", "3"])
+}
+
+/// The same with only some of the slices.
+fn registered_in(names: &[&str]) -> (Network, SecurityContext) {
     let (mut network, mut phone) = Network::secured();
-    let complete = whole_request(slices(&["1", "2", "3"]));
+    let complete = whole_request(slices(names));
     let log = network.finish(&mut phone, complete);
     let accept = open_accept(&mut phone, &log);
-    assert_eq!(accept.allowed_slices, Some(slices(&["1", "2", "3"])));
+    assert_eq!(accept.allowed_slices, Some(slices(names)));
     network.uplink(protected(&mut phone, RegistrationComplete));
     (network, phone)
 }
@@ -341,7 +346,7 @@ fn chooses_the_smf_by_slice() {
     }
 }
 
-/// TS 24.501 §5.4.5.2.5 a) 1), 7) and 13).
+/// TS 24.501 §5.4.5.2.5 a) 1) and 7).
 #[test]
 fn returns_a_message_that_no_smf_can_get() {
     let (mut network, mut phone) = registered();
@@ -353,7 +358,7 @@ fn returns_a_message_that_no_smf_can_get() {
     for message in [
         // Allowed, but without an SMF.
         in_slice("2"),
-        // Not allowed.
+        // Not in the network.
         in_slice("4"),
         // There is no such session.
         later(5, 0xD1),
@@ -383,6 +388,18 @@ fn returns_a_message_that_no_smf_can_get() {
     assert_eq!(update(&log.smf).operation.context, FIRST);
     let log = say(&mut network, &mut phone, modification("4"));
     assert_sent_back(&mut phone, &log, &modification("4"));
+}
+
+/// The SMF of slice 3 would take it (TS 24.501 §5.4.5.2.5 a) 13).
+#[test]
+fn a_phone_gets_no_session_in_a_slice_that_it_may_not_use() {
+    let (mut network, mut phone) = registered_in(&["1", "2"]);
+    let message = UlNasTransport {
+        slice: Some("3".parse().unwrap()),
+        ..wish(5)
+    };
+    let log = say(&mut network, &mut phone, message.clone());
+    assert_sent_back(&mut phone, &log, &message);
 }
 
 /// Only a registered phone can have a session.
@@ -545,6 +562,40 @@ fn a_late_answer_of_the_gnb_is_not_taken_for_one_about_the_new_session() {
     let log = gnb_set_up(&mut network, &[5], &[7]);
     log.assert_silent();
     assert_eq!(log.reported, [Event::Ignored, Event::Ignored]);
+}
+
+/// The gNB refuses a session that it has already, and keeps the one that it has
+/// (TS 38.413 §8.2.1.4).
+#[test]
+fn a_session_that_the_gnb_refuses_to_set_up_again_is_still_released() {
+    let (mut network, mut phone) = registered();
+    open(&mut network, &mut phone, 5, FIRST);
+    offer(&mut network, 5);
+    gnb_set_up(&mut network, &[5], &[]);
+    offer(&mut network, 5);
+    gnb_set_up(&mut network, &[], &[5]);
+
+    let log = say(&mut network, &mut phone, wish(5));
+
+    assert_eq!(log.n2, [own_release(&network, 5)]);
+}
+
+/// An answer that the gNB left out does not hold up the later ones.
+#[test]
+fn an_answer_that_the_gnb_skips_is_not_expected_any_more() {
+    let (mut network, mut phone) = registered();
+    open(&mut network, &mut phone, 5, FIRST);
+    offer(&mut network, 5);
+    open(&mut network, &mut phone, 5, SECOND);
+    gnb_released(&mut network, &[5]).assert_silent();
+
+    // The gNB is late, and nobody waits for it.
+    let log = gnb_set_up(&mut network, &[5], &[]);
+    log.assert_silent();
+    assert_eq!(log.reported, [Event::Ignored]);
+    offer(&mut network, 5);
+    let log = gnb_set_up(&mut network, &[5], &[]);
+    assert_eq!(update(&log.smf).operation.context, SECOND);
 }
 
 /// The old SMF is slow to answer, and learns that nobody wants its session.

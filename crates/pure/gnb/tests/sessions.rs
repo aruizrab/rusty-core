@@ -389,6 +389,9 @@ fn a_phone_that_leaves_has_no_sessions_when_it_comes_back() {
         reason: ReleaseReason::Command(cause),
     };
     assert_eq!(did[0], Did::Reported(gone));
+    // Under its old number the phone cannot be looked up any more, only in what is saved.
+    let saved = serde_json::to_value(bench.gnb()).unwrap();
+    assert_eq!(saved["sessions"]["sessions"].as_array().unwrap().len(), 1);
     bench.phone(PHONE, connect());
     assert_eq!(sessions(bench.gnb(), PHONE), []);
     assert_eq!(sessions(bench.gnb(), OTHER_PHONE), [(5, 2)]);
