@@ -447,8 +447,9 @@ fn goes_on_with_the_number_of_a_phone_that_cannot_use_its_own() {
 fn keeps_its_number_if_it_fits_or_the_request_is_forged() {
     let mut forged = behind(40 << 5);
     forged.auts[13] ^= 1;
-    // The second is a phone that got two challenges in the wrong order.
-    for request in [forged, behind(5 << 5)] {
+    // The second is a phone that got two challenges in the wrong order, the third one
+    // that missed two.
+    for request in [forged, behind(5 << 5), behind(3 << 5)] {
         let mut network = Network::new(subscriber(5 << 5));
         let (_, reported) = network.generate_after(SupiOrSuci::Supi(supi()), Some(request));
         assert_eq!(reported, [Event::ChallengeMade(supi())]);

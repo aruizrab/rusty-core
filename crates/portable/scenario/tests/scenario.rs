@@ -6,6 +6,7 @@ use rusty_core_scenario::{
     Action, Interface, Name, Scenario, SessionType, Subscription, json_schema,
 };
 use rusty_core_types::PduSessionId;
+use serde_json::Value;
 
 const EXAMPLE: &str = include_str!("../../../../scenarios/one-phone.yaml");
 
@@ -367,29 +368,86 @@ fn rejects_yaml_that_hides_its_meaning() {
     rejects(&tag, &[("gnb: !include", "unsupported tag")]);
 }
 
-/// The YAML library reads an enum from such maps too, but the schema does not.
+/// Whether a schema allows a fixed set of words.
+fn has_words(schema: &Value) -> bool {
+    let choices = schema["oneOf"].as_array().into_iter().flatten();
+    schema["enum"].is_array()
+        || choices
+            .into_iter()
+            .any(|choice| choice["const"].is_string())
+}
+
+/// Every place below `at` where the published schema expects one of a fixed set of
+/// words, as a JSON pointer.
+fn places_of_words(schema: &Value, at: &str) -> BTreeSet<String> {
+    let node = schema.pointer(at).expect("a place in the schema");
+    let is_definition = at
+        .rsplit_once('/')
+        .is_some_and(|(parent, _)| parent == "/$defs");
+    let target = node["$ref"].as_str().and_then(|to| to.strip_prefix('#'));
+    let target = target.and_then(|to| schema.pointer(to));
+    if target.is_some_and(has_words) || (has_words(node) && !is_definition) {
+        return BTreeSet::from([at.to_owned()]);
+    }
+    let keys: Vec<_> = match node {
+        Value::Object(map) => map.keys().cloned().collect(),
+        Value::Array(list) => (0..list.len()).map(|index| index.to_string()).collect(),
+        _ => Vec::new(),
+    };
+    let keys = keys
+        .iter()
+        .map(|key| key.replace('~', "~0").replace('/', "~1"));
+    keys.flat_map(|key| places_of_words(schema, &format!("{at}/{key}")))
+        .collect()
+}
+
+/// The YAML library reads an enum from such maps too, but the schema does not. If the
+/// schema gets another set of words, this fails until there is a case for it.
 #[test]
 fn rejects_a_map_in_place_of_a_word() {
-    for (from, to, word) in [
-        ("do: register", "do: WORD", "register"),
+    let cases = [
         (
+            "/$defs/StepFile/properties/do",
+            "do: register",
+            "do: WORD",
+            "register",
+        ),
+        (
+            "/$defs/StepFile/properties/session_type",
             "do: deregister",
             "do: open_session\n    session_type: WORD",
             "ipv6",
         ),
-        ("[n1, n2]", "[n2, WORD]", "n1"),
         (
+            "/$defs/CaptureFile/properties/interfaces/items",
+            "[n1, n2]",
+            "[n2, WORD]",
+            "n1",
+        ),
+        (
+            "/$defs/Security/properties/ciphering",
             "  slices:",
             "  security: {ciphering: WORD}\n  slices:",
             "nea0",
         ),
         (
+            "/$defs/Security/properties/concealment",
             "  slices:",
             "  security: {concealment: WORD}\n  slices:",
             "none",
         ),
-        ("supi:", "subscription: WORD\n    supi:", "unknown"),
-    ] {
+        (
+            "/$defs/PhoneFile/properties/subscription",
+            "supi:",
+            "subscription: WORD\n    supi:",
+            "unknown",
+        ),
+    ];
+    let schema = serde_json::from_str(&json_schema()).expect("a schema in JSON");
+    let tested = cases.map(|(place, ..)| place.to_owned());
+    assert_eq!(places_of_words(&schema, ""), BTreeSet::from(tested));
+
+    for (_, from, to, word) in cases {
         let written = |value: &str| edited(from, &to.replace("WORD", value));
         assert!(Scenario::parse(&written(word)).is_ok(), "{word}");
         for nothing in ["", " null", " ~", " {}"] {

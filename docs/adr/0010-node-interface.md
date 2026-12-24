@@ -4,7 +4,7 @@ Date: 2026-12-23. Status: accepted.
 
 ## Context
 
-ADR 2 decides that every function is a state machine behind
+ADR 2 (proposed in [#42](https://github.com/aruizrab/rusty-core/pull/42)) decides that every function is a state machine behind
 `handle(input, &mut Ctx)`. Every function will be written against that interface,
 and the order of deliveries becomes part of the bytes of every dataset. Both are
 costly to change later.
