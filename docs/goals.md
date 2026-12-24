@@ -123,6 +123,7 @@ that the maintainer agreed to that point by itself. The others are proposals unt
 | `pause-and-fork`, `control-plane` | Pause, step, snapshot and fork only in `sim` | A peer outside the process keeps its own state, which cannot be saved or rewound |
 | `kernel-independence` | No module of ours is ever needed. But where a node's kernel has no SCTP **and** the cluster forbids `NET_RAW`, outside radios cannot attach. Accepted for now on 2026-12-24 ([ADR 7](adr/0007-sctp-backends.md)) | SCTP needs the kernel or a raw socket. A relay is planned in [#189](https://github.com/aruizrab/rusty-core/issues/189) |
 | `kernel-independence` | On nodes where the kernel's own SCTP module is loaded, that module has to be used | It aborts every association that is not its own |
+| `real-bytes`, `dataset` | Calls between functions (SBI) are real bytes only in `distributed`. In `sim` and `run`, functions pass each other typed messages, and only the capture renders them as HTTP/2 | Sending and parsing them inside one process would cost time in every run. A test compares the rendering with what `distributed` sends ([#185](https://github.com/aruizrab/rusty-core/issues/185)) |
 | `browser` | One thread, `sim` only, small scenarios | GitHub Pages cannot enable threads, browsers have no raw sockets, and memory is limited ([ADR 5](adr/0005-browser-build.md)) |
 | `hardened` | A scenario can export its keys into the dataset | Encrypted signaling cannot be read without them. They are always generated test keys |
 | `hardened`, `real-bytes` | Security algorithms based on SNOW 3G and ZUC are missing | SNOW 3G has license terms that the maintainer has to decide on ([#41](https://github.com/aruizrab/rusty-core/issues/41)). No issue plans ZUC |
@@ -132,7 +133,7 @@ that the maintainer agreed to that point by itself. The others are proposals unt
 | Goal | Difference | Reason |
 |---|---|---|
 | `interop` | OCUDU instead of srsRAN | It is the successor of srsRAN. [#192](https://github.com/aruizrab/rusty-core/issues/192) also writes down whether srsRAN works |
-| `control-plane` | The MCP server comes with v0.5.0, not a milestone called M3 | The milestones were made anew |
+| `control-plane` | The MCP server comes with v0.5.0, not in milestone M3 as the maintainer's original text planned | The milestones were made anew |
 | `real-bytes` | Independent oracles are weaker for NAS and PFCP today: captured messages and vectors, no second encoder | None was at hand. [#186](https://github.com/aruizrab/rusty-core/issues/186) adds one |
 
 ### Later than the rest
@@ -141,7 +142,7 @@ that the maintainer agreed to that point by itself. The others are proposals unt
 |---|---|
 | `core-functions` | PCF and NSSF come with v0.6.0. Until then policy and slices come from the scenario. The NRF comes with v0.7.0, when functions first have to find each other |
 | `core-functions`, `packaging` | The NWDAF subset ([#187](https://github.com/aruizrab/rusty-core/issues/187)) and the Kubernetes operator ([#188](https://github.com/aruizrab/rusty-core/issues/188)) come after 1.0, as "later" and "planned" allow |
-| `real-bytes`, `dataset` | Calls between functions have no bytes and no capture until v0.7.0 ([#185](https://github.com/aruizrab/rusty-core/issues/185)). Before that they are typed messages, recorded as events |
+| `real-bytes`, `dataset` | The capture of calls between functions comes with v0.7.0 ([#185](https://github.com/aruizrab/rusty-core/issues/185)). Before that they are typed messages, recorded as events |
 | `releases` | Everything follows Release 17 until v0.6.0 |
 
 ### At risk

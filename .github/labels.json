@@ -21,6 +21,7 @@
   {"name": "area:upf", "color": "bfd4f2", "description": "User plane function"},
   {"name": "area:subscriber-data", "color": "bfd4f2", "description": "AUSF, UDM and UDR"},
   {"name": "area:protocols", "color": "bfd4f2", "description": "Protocol codecs, such as NAS, NGAP, PFCP and GTP-U"},
+  {"name": "area:ran", "color": "bfd4f2", "description": "Simulated radio network: gNBs, phones and the radio model"},
   {"name": "area:sbi", "color": "bfd4f2", "description": "Service-based interfaces between functions"},
   {"name": "area:security", "color": "bfd4f2", "description": "Security of the software and its interfaces"},
   {"name": "area:ops", "color": "bfd4f2", "description": "Deployment, configuration and observability"},

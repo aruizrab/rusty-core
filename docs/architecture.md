@@ -2,6 +2,8 @@
 
 This is the intended design, and much of it is not built yet. The issues of the [goals](goals.md) say what is.
 The reasons behind the main choices are in the [decision records](adr/).
+[ADR 6](adr/0006-crate-layers.md) and [CONTRIBUTING.md](../CONTRIBUTING.md#where-code-goes) say which crate and layer code
+belongs in.
 
 ## Overview
 
@@ -49,7 +51,7 @@ cannot save or rewind.
 | NRF | v0.7.0, when functions first need to find each other |
 | NWDAF subset | After 1.0 |
 
-[TS 23.502 clause 4.3.2](https://itecspec.com/spec/3gpp-23-502-4-3-2-pdu-session-establishment) lets the
+TS 23.502 §4.3.2.2.1 (step 7a) lets the
 SMF apply local policy when there is no dynamic policy.
 
 ## Rules

@@ -34,6 +34,9 @@ closed.
 - Tick a requirement when it is met on `main`, not when its issue closes.
 - The wording in `goals.md` belongs to the maintainer, and the issue only repeats
   it. Adding issues to a requirement is routine. Changing a requirement is not.
+- A goal is `in-progress` once work on any of its issues has started, and `ready`
+  before that. It is never `blocked`. Its priority says how much it matters
+  compared with other goals.
 - A goal closes when all its requirements are met and the maintainer agrees.
 
 ## Status
