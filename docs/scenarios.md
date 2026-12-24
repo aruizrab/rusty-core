@@ -6,7 +6,7 @@ scenario, seed and version of Rusty Core give the same bytes in simulation.
 ## Run
 
 ```sh
-cargo run -- sim scenarios/one-registration.yaml [directory]
+cargo run -- sim scenarios/one-ping.yaml [directory]
 ```
 
 This prints the hash of the scenario, its seed, and one line for each thing that
@@ -20,7 +20,9 @@ A run fails if, at the end:
   `subscription` is `valid`;
 - a phone is registered, although the core should not know it or has a wrong key;
 - a phone with a `valid` subscription does not have a data session that the timeline
-  makes it open and does not close, or a phone has any other data session.
+  makes it open and does not close, or a phone has any other data session;
+- a phone with a `valid` subscription did not get an answer to each `ping` in a data
+  session that the timeline keeps open at that time, or a phone got any other answer.
 
 **Not everything can be simulated so far.** `sim` refuses the following, rather
 than leave it out:
@@ -28,17 +30,25 @@ than leave it out:
 - phones, unless `concealment` in `network.security` is `none`;
 - the steps `deregister`, `switch_off` and `network_deregister`;
 - capturing `n1` by itself. Its messages are inside those of `n2`;
-- a gNB or phone named `amf`, `ausf`, `udm` or `timeline`, or a gNB and a phone with
-  the same name. The output could not tell them apart.
+- a gNB or phone named `amf`, `ausf`, `udm`, `smf`, `upf`, `internet` or `timeline`, or a
+  gNB and a phone with the same name. The output could not tell them apart.
 
 A phone can `register` several times. It then drops its connection, whatever it is
 doing, and starts again with the temporary identity and the keys that it has. If a
 registration fails, the phone tries again by itself like a real one, for example ten
 seconds after the core did not answer. For that, `stop` has to leave enough time.
 
-**Phones do not get data sessions in a scenario so far.** The core of a scenario has no
-session management function (SMF) yet, so it returns the request of a phone with the step
-`open_session` at once. The run fails if the session should still be open at the end.
+Every slice leads to one data network, `internet`. **Only IPv4 data sessions with it
+work so far.** The core refuses any other, and then the run fails, unless the timeline
+closes the session again. A scenario cannot change what the core uses for them:
+
+| What | Value |
+|---|---|
+| Phones | 10.0.0.1 to 10.127.255.254, a part of it for each slice |
+| gNBs, towards the UPF | From 10.128.0.1 on |
+| SMF and UPF | 172.16.0.1 and 172.16.0.2 |
+| Host that answers pings | 198.51.100.1 |
+| Quality of service | 5QI 9, up to 100 Mbit/s to the phone and 50 Mbit/s from it. Nothing limits the rates yet |
 
 With a directory, the run is also [recorded](datasets.md) there.
 
@@ -101,8 +111,9 @@ Each step of the `timeline` has a time (`at`), a `phone` and what it does (`do`)
 | `network_deregister` | is removed by the network |
 | `open_session` | asks for a data session |
 | `close_session` | asks to release a data session |
+| `ping` | sends one ping to a host in the data network |
 
-The last two have more keys, all optional:
+The last three have more keys, all optional:
 
 | Key | Says | If absent |
 |---|---|---|
@@ -116,6 +127,11 @@ timeline:
   - {at: 2s, phone: phone-1, do: open_session, session: 2, dnn: internet}
   - {at: 5s, phone: phone-1, do: close_session, session: 2}
 ```
+
+A `ping` is a real packet, which goes through the gNB and the UPF. The phone waits ten
+seconds for the answer. A step does not wait for the one before, so leave some time
+between `open_session` and `ping`. A phone may also `ping` without a data session, which
+then has to stay without an answer.
 
 A phone only does this while it is registered and connected. Otherwise it reports that
 it could not. The same happens if the session is in use already, or if the network told

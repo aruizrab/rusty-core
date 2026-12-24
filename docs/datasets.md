@@ -3,7 +3,7 @@
 `sim` records a run in a directory that stands on its own:
 
 ```sh
-cargo run -- sim scenarios/one-registration.yaml runs/first
+cargo run -- sim scenarios/one-ping.yaml runs/first
 ```
 
 The directory must not exist yet, so a run never overwrites another.
@@ -12,6 +12,8 @@ The directory must not exist yet, so a run never overwrites another.
 |---|---|---|
 | `scenario.yaml` | A copy of the scenario file | Always |
 | `n2.pcapng` | The messages between gNBs and the AMF, with those of phones inside | If `interfaces` in `capture` has `n2` |
+| `n3.pcapng` | The packets of phones in tunnels (GTP-U) between gNBs and the UPF | If `interfaces` has `n3` |
+| `n4.pcapng` | The messages between SMF and UPF (PFCP) | If `interfaces` has `n4` |
 | `keys.json` | The test keys of the phones | If `export_keys` in `capture` is `true` |
 | `manifest.json` | What ran, and a checksum of each file above | Always, last |
 | `host.json` | When the run started, how long it took and on what kind of machine | Always |
@@ -27,7 +29,7 @@ before, so is every file but `host.json`, which the manifest leaves out for this
 reason. Until the first release every build has the version 0.0.0, so also note the
 commit that you used.
 
-CI runs a registration twice as a native program and once as wasm, as a browser would,
+CI runs a ping through the core twice as a native program and once as wasm, as a browser would,
 and compares every event and every file but `host.json`. If this check fails, it
 prints the first event that differs, or the first file if all events are the same. It
 also names each file that differs from what `sim` records. Run it with `scripts/check-repeatable.sh`.
@@ -42,19 +44,22 @@ also names each file that differs from what `sim` records. Run it with `scripts/
 
 ## Capture
 
-Open `n2.pcapng` with Wireshark. We check it with version 4.2. A simulation has no network,
+Open a `.pcapng` file with Wireshark. We check it with version 4.2. A simulation has no network,
 so some of what it shows is made up:
 
 - **Time** is virtual and starts at 0, which Wireshark shows as 1 January 1970.
-- **Packets** are SCTP over IPv6, one for each message, with correct checksums. There
-  is no handshake and there are no acknowledgements, as if the capture began later.
-- **Addresses** come from the range for documentation. The file has the name of each.
+- **Packets** have correct checksums, and there is one for each message. On N2 they are
+  SCTP over IPv6, without a handshake or acknowledgements, as if the capture began
+  later. On N3 and N4 they are UDP over IPv4.
+- **Addresses** on N2 come from the range for documentation. On N3 and N4 they are
+  [those that the nodes use](scenarios.md#run). The file has the name of each.
 - **The packet identifier** is the number of the event in which the message was sent.
 
 Every message is recorded once, when it is sent, even if nobody gets it.
 
 K_gNB, the key that the AMF gives a gNB, is always replaced by zeros. If a message
-cannot be decoded, nobody can say where it holds a key, so all of it is zeros.
+cannot be decoded, nobody can say where it holds a key, so all of it is zeros. N3 and N4
+carry no keys.
 
 ## Encrypted messages
 

@@ -8,6 +8,7 @@ use rusty_core_codec::{
     ngap::{EncodeError, InvalidElement, NodeName},
     session::SessionType,
 };
+use rusty_core_data_network::{self as data_network, DataNetwork};
 use rusty_core_gnb::{self as gnb, Gnb};
 use rusty_core_node::{NodeId, Time};
 use rusty_core_scenario::{
@@ -15,13 +16,16 @@ use rusty_core_scenario::{
     Subscription,
 };
 use rusty_core_sim::{DuplicateNode, Sim};
+use rusty_core_smf::Smf;
 use rusty_core_types::{AmfId, GnbId, Guami, InvalidIdentifier, PduSessionId, Supi};
 use rusty_core_udm::{InvalidSlices, Udm};
 use rusty_core_ue::{self as ue, Command, Phone, WrongNetwork};
+use rusty_core_upf::Upf;
 
 use crate::{
     AnyNode, SimKeys, nas_ciphering, subscribers,
     timeline::{Step, Timeline},
+    user_plane::{self, HOST, N4_ADDRESS_OF_SMF, UPF_ADDRESS},
 };
 
 /// What makes the steps of the scenario happen.
@@ -32,9 +36,15 @@ const TIMELINE_NAME: &str = "timeline";
 const AMF: NodeId = NodeId::new(1, 0);
 const AUSF: NodeId = NodeId::new(2, 0);
 const UDM: NodeId = NodeId::new(3, 0);
+const SMF: NodeId = NodeId::new(4, 0);
+const UPF: NodeId = NodeId::new(5, 0);
+/// The only data network. The scenario says nothing about it either.
+const INTERNET: NodeId = NodeId::new(6, 0);
 const AMF_NAME: &str = "amf";
 const AUSF_NAME: &str = "ausf";
 const UDM_NAME: &str = "udm";
+const SMF_NAME: &str = "smf";
+const UPF_NAME: &str = "upf";
 
 /// gNB IDs of different sizes can have the same value, so each size, from 22 to
 /// 32 bits, is a group of its own.
@@ -49,12 +59,17 @@ pub struct Simulation {
     pub sim: Sim<AnyNode>,
     /// What to call each node in front of people.
     pub names: BTreeMap<NodeId, String>,
+    /// The addresses of the nodes that have one on N3 or N4.
+    pub addresses: BTreeMap<NodeId, Ipv4Addr>,
     /// The phones that should be registered when the run ends. No other phone
     /// should be.
     pub registered_at_end: BTreeSet<NodeId>,
     /// The data sessions that should be open when the run ends, with their phones. No
     /// other one should be.
     pub sessions_at_end: BTreeSet<(NodeId, PduSessionId)>,
+    /// How many pings of each phone should be answered: those over a data session that is
+    /// open then. A phone without any is absent.
+    pub answered_pings: BTreeMap<NodeId, u64>,
 }
 
 impl Simulation {
@@ -73,8 +88,10 @@ impl Simulation {
         let mut simulation = Self {
             sim: Sim::new(scenario.seed),
             names: BTreeMap::new(),
+            addresses: BTreeMap::from([(SMF, N4_ADDRESS_OF_SMF), (UPF, UPF_ADDRESS)]),
             registered_at_end: BTreeSet::new(),
             sessions_at_end: BTreeSet::new(),
+            answered_pings: BTreeMap::new(),
         };
 
         let amf = Amf::new(amf::Config {
@@ -87,8 +104,7 @@ impl Simulation {
             ciphering: nas_ciphering(scenario),
             ausf: AUSF,
             udm: UDM,
-            // There is no SMF yet, so the phones get their requests for sessions back.
-            smfs: BTreeMap::new(),
+            smfs: user_plane::smf_choices(&network.slices, SMF),
         })?;
         simulation.add(AMF, AMF_NAME, AnyNode::Amf(amf))?;
         let ausf = Ausf::new(ausf::Config {
@@ -99,6 +115,19 @@ impl Simulation {
         let udm = Udm::new(subscribers(scenario)?);
         simulation.add(UDM, UDM_NAME, AnyNode::Udm(udm))?;
 
+        let smf = Smf::new(user_plane::smf(&network.slices, UPF, UDM));
+        simulation.add(SMF, SMF_NAME, AnyNode::Smf(Box::new(smf)))?;
+        let gnbs = scenario.gnbs.values().zip(0..);
+        let gnbs = gnbs.map(|(gnb, number)| (gnb_address(number), gnb_node(gnb.id)));
+        let upf = Upf::new(user_plane::upf(gnbs.collect(), SMF, INTERNET));
+        simulation.add(UPF, UPF_NAME, AnyNode::Upf(Box::new(upf)))?;
+        let internet = DataNetwork::new(data_network::Config {
+            upf: UPF,
+            host: HOST,
+        });
+        let internet = AnyNode::DataNetwork(internet);
+        simulation.add(INTERNET, user_plane::INTERNET, internet)?;
+
         for ((name, gnb), number) in scenario.gnbs.iter().zip(0..) {
             let node = Gnb::new(gnb::Config {
                 amf: AMF,
@@ -108,8 +137,11 @@ impl Simulation {
                 tracking_area: gnb.tracking_area,
                 slices: network.slices.clone(),
                 n3_address: gnb_address(number),
+                upfs: BTreeMap::from([(UPF_ADDRESS, UPF)]),
             })?;
-            simulation.add(gnb_node(gnb.id), name.as_str(), AnyNode::Gnb(node))?;
+            let id = gnb_node(gnb.id);
+            simulation.add(id, name.as_str(), AnyNode::Gnb(node))?;
+            simulation.addresses.insert(id, gnb_address(number));
         }
         for (name, phone) in &scenario.phones {
             let node = create_phone(scenario, phone)?;
@@ -150,6 +182,15 @@ impl Simulation {
                 Action::CloseSession(session) => {
                     self.sessions_at_end.remove(&(node, *session));
                     Command::CloseSession(*session)
+                }
+                Action::Ping(session) => {
+                    if self.sessions_at_end.contains(&(node, *session)) {
+                        *self.answered_pings.entry(node).or_default() += 1;
+                    }
+                    Command::Ping {
+                        session: *session,
+                        to: HOST,
+                    }
                 }
                 // A phone cannot do this yet.
                 Action::Deregister | Action::SwitchOff | Action::NetworkDeregister => {
@@ -245,7 +286,15 @@ fn check_support(scenario: &Scenario) -> Result<(), SetupError> {
 /// People tell nodes apart by name in the output and in a capture, so no two may
 /// share one.
 fn check_names(scenario: &Scenario) -> Result<(), SetupError> {
-    let core = [TIMELINE_NAME, AMF_NAME, AUSF_NAME, UDM_NAME];
+    let core = [
+        TIMELINE_NAME,
+        AMF_NAME,
+        AUSF_NAME,
+        UDM_NAME,
+        SMF_NAME,
+        UPF_NAME,
+        user_plane::INTERNET,
+    ];
     let mut names = scenario.gnbs.keys().chain(scenario.phones.keys());
     let taken = names.find(|name| {
         let both = scenario.gnbs.contains_key(*name) && scenario.phones.contains_key(*name);

@@ -39,6 +39,7 @@ jobs:
       - run: cargo test --workspace --all-features --locked
       - run: cargo run --locked -- sim scenarios/one-gnb.yaml
       - run: cargo run --locked -- sim scenarios/one-registration.yaml
+      - run: cargo run --locked -- sim scenarios/one-ping.yaml
       - run: cargo doc --workspace --all-features --no-deps --locked
         env:
           RUSTDOCFLAGS: -D warnings

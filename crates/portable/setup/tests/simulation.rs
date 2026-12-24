@@ -1,5 +1,8 @@
 //! The real core, gNBs and phones in one simulation.
 
+use std::net::Ipv4Addr;
+use std::time::Duration;
+
 use rusty_core_amf::{self as amf, Amf};
 use rusty_core_codec::{
     nas::{self, AuthenticationRequest, GmmCause, KeySet},
@@ -18,6 +21,7 @@ use rusty_core_crypto::{
     Milenage, NasAlgorithm,
     key::{KAmf, KNasEnc, KNasInt, KSeaf},
 };
+use rusty_core_data_network as data_network;
 use rusty_core_gnb::{self as gnb, Downlink, Uplink};
 use rusty_core_node::{EventKind, HideKeys, Input, NodeId, Observer, RunEvent, Time};
 use rusty_core_scenario::Scenario;
@@ -31,6 +35,8 @@ use rusty_core_ue::{self as ue, Command};
 const ONE_GNB: &str = include_str!("../../../../scenarios/one-gnb.yaml");
 const ONE_PHONE: &str = include_str!("../../../../scenarios/one-phone.yaml");
 const ONE_REGISTRATION: &str = include_str!("../../../../scenarios/one-registration.yaml");
+/// How many nodes a scenario always has.
+const CORE: usize = 7;
 const PHONE: NodeId = NodeId::new(1000, 1);
 
 /// What nodes reported, and everything as somebody would show and store it.
@@ -38,6 +44,13 @@ const PHONE: NodeId = NodeId::new(1000, 1);
 struct Log {
     reports: Vec<Event>,
     all: Vec<String>,
+}
+
+impl Log {
+    fn append(&mut self, later: Self) {
+        self.reports.extend(later.reports);
+        self.all.extend(later.all);
+    }
 }
 
 impl Observer<AnyNode> for Log {
@@ -79,10 +92,17 @@ fn node(simulation: &Simulation, name: &str) -> NodeId {
     *found.expect("a node with this name").0
 }
 
+/// Two seconds are enough for everything that a test starts. The SMF and the UPF check on
+/// each other forever, so nothing waits for the end.
 fn run(sim: &mut Sim<AnyNode>) -> Log {
     let mut log = Log::default();
-    while sim.step(&mut log) {}
+    sim.run_until(sim.now().after(Duration::from_secs(2)), &mut log);
     log
+}
+
+/// Whether something is still to happen before this time.
+fn goes_on(sim: &Sim<AnyNode>, end: Time) -> bool {
+    sim.next_time().is_some_and(|next| next < end)
 }
 
 fn is_ready(sim: &Sim<AnyNode>, id: NodeId) -> bool {
@@ -242,6 +262,9 @@ fn nodes_drop_what_is_not_for_them() {
         ("amf", &radio),
         ("ausf", &radio),
         ("udm", &from_ausf),
+        ("smf", &radio),
+        ("upf", &radio),
+        ("internet", &radio),
         ("gnb-1", &from_ausf),
         ("phone-1", &from_ausf),
         ("amf", &command),
@@ -261,16 +284,17 @@ fn nodes_drop_what_is_not_for_them() {
 #[test]
 fn a_saved_run_continues_as_if_nothing_happened() {
     let save = |sim: &Sim<AnyNode>| serde_json::to_string(sim).expect("the state can be saved");
-    for yaml in [&two_gnbs(), ONE_REGISTRATION] {
+    for yaml in [&two_gnbs(), &pings()] {
         let mut original = simulation(yaml).sim;
         loop {
             let mut restored: Sim<AnyNode> = serde_json::from_str(&save(&original)).unwrap();
             let mut copy = original.clone();
             assert_eq!(run(&mut restored).all, run(&mut copy).all);
             assert_eq!(save(&restored), save(&copy));
-            if !original.step(&mut ()) {
+            if !goes_on(&original, Time::from_nanos(3_000_000_000)) {
                 break;
             }
+            original.step(&mut ());
         }
     }
 }
@@ -294,7 +318,9 @@ fn refuses_what_it_would_have_to_leave_out() {
 
 #[test]
 fn refuses_two_nodes_with_one_name() {
-    for name in ["amf", "ausf", "udm", "timeline", "phone-1"] {
+    for name in [
+        "amf", "ausf", "udm", "smf", "upf", "internet", "timeline", "phone-1",
+    ] {
         let yaml = ONE_REGISTRATION.replace("gnb-1", name);
         let scenario = Scenario::parse(&yaml).expect("a valid scenario");
         let error = SetupError::NameInUse(name.parse().unwrap());
@@ -334,7 +360,7 @@ fn the_key_of_a_phone_stays_out_of_what_is_shown_or_stored() {
     for to in [gnb, PHONE] {
         let message = Message::N2(octets.clone());
         sim.send(amf, to, message, &mut log);
-        while sim.step(&mut log) {}
+        log.append(run(sim));
     }
 
     let count = |text: &str| log.all.iter().filter(|line| line.contains(text)).count();
@@ -396,12 +422,13 @@ fn contains(line: &str, key: &[u8]) -> bool {
 /// have to contain them. That shows that these are the keys of this run and that the
 /// search finds a key.
 #[test]
-fn a_registration_shows_and_stores_no_key() {
+fn no_key_is_shown_or_stored() {
     let scenario = Scenario::parse(ONE_REGISTRATION).expect("a valid scenario");
-    let mut sim = simulation(ONE_REGISTRATION).sim;
+    let mut sim = simulation(&pings()).sim;
     let mut log = KeyLog::default();
     let mut snapshots = Vec::new();
-    while sim.step(&mut log) {
+    while goes_on(&sim, Time::from_nanos(2_000_000_000)) {
+        sim.step(&mut log);
         snapshots.push(serde_json::to_string(&sim).expect("the state can be saved"));
     }
 
@@ -457,7 +484,11 @@ fn a_phone_registers_when_the_timeline_says_so() {
 
         let mut log = Log::default();
         sim.run_until(Time::from_nanos(999_999_999), &mut log);
-        assert_eq!(log.reports.len(), 2, "only the gNB and the AMF");
+        assert!(
+            !log.reports
+                .iter()
+                .any(|event| matches!(event, Event::Phone(_)))
+        );
         let reports = run(sim).reports;
 
         assert!(is_registered(sim, phone));
@@ -515,7 +546,8 @@ fn a_phone_asks_for_data_sessions_when_the_timeline_says_so() {
     assert_eq!(simulation.sessions_at_end, expected.into());
 
     let mut commands = Commands::default();
-    while simulation.sim.step(&mut commands) {}
+    let end = Time::from_nanos(2_000_000_000);
+    simulation.sim.run_until(end, &mut commands);
 
     let expected = [
         (1000, Command::Register),
@@ -540,18 +572,95 @@ fn knows_which_data_sessions_should_be_open_at_the_end() {
     assert_eq!(simulation(&refused).sessions_at_end, [].into());
 }
 
-/// The AMF returns the request at once.
+/// `ONE_REGISTRATION` with a data session and two pings.
+fn pings() -> String {
+    with_steps(&[
+        "at: 1100ms, do: open_session",
+        "at: 1200ms, do: ping",
+        "at: 1300ms, do: ping",
+    ])
+}
+
 #[test]
-fn a_phone_learns_that_the_core_has_no_smf() {
-    let mut simulation = simulation(&with_steps(&["at: 1500ms, do: open_session"]));
+fn a_ping_goes_through_the_core_and_back() {
+    let mut simulation = simulation(&pings());
     let phone = node(&simulation, "phone-1");
+    assert_eq!(simulation.answered_pings, [(phone, 2)].into());
+
+    let mut log = Log::default();
+    let sim = &mut simulation.sim;
+    sim.run_until(Time::from_nanos(1_100_000_000), &mut ());
+    sim.run_until(Time::from_nanos(1_200_000_000), &mut log);
+
+    let from = Ipv4Addr::new(10, 0, 0, 1);
+    let answered = [
+        Event::DataNetwork(data_network::Event::PingAnswered { from }),
+        Event::Phone(ue::Event::PingAnswered {
+            session: PduSessionId::new(1).unwrap(),
+            by: Ipv4Addr::new(198, 51, 100, 1),
+            after: Duration::ZERO,
+        }),
+    ];
+    assert_eq!(log.reports, answered);
+    run(sim);
+    let Some(AnyNode::Phone(phone)) = sim.node(phone) else {
+        panic!("no phone");
+    };
+    assert_eq!(phone.answered_pings(), 2);
+}
+
+/// It has one before and after, so nothing else is in the way.
+#[test]
+fn a_phone_without_a_data_session_gets_no_answer() {
+    let session = PduSessionId::new(1).unwrap();
+    let mut simulation = simulation(&with_steps(&[
+        "at: 1100ms, do: ping",
+        "at: 1200ms, do: open_session",
+        "at: 1300ms, do: ping",
+        "at: 1400ms, do: ping, session: 2",
+        "at: 1500ms, do: close_session",
+        "at: 1600ms, do: ping",
+    ]));
+    let phone = node(&simulation, "phone-1");
+    assert_eq!(simulation.answered_pings, [(phone, 1)].into());
+
     let reports = run(&mut simulation.sim).reports;
-    let given_up = Event::Phone(ue::Event::SessionNotOpened {
-        session: PduSessionId::new(1).unwrap(),
-        reason: ue::SessionFailure::NotForwarded(GmmCause::PayloadWasNotForwarded),
-    });
-    assert_eq!(reports.last(), Some(&given_up));
-    assert!(is_registered(&simulation.sim, phone));
+
+    let count = |wanted: fn(&ue::Event) -> bool| {
+        let events = reports.iter();
+        let mut events =
+            events.filter(|event| matches!(event, Event::Phone(event) if wanted(event)));
+        (events.next().cloned(), events.count())
+    };
+    let answered = count(|event| matches!(event, ue::Event::PingAnswered { .. }));
+    assert_eq!(answered.1, 0, "only one");
+    assert!(answered.0.is_some());
+    let not_sent = count(|event| matches!(event, ue::Event::PingNotSent { .. }));
+    let reason = ue::PingFailure::NotOpen;
+    let first = Event::Phone(ue::Event::PingNotSent { session, reason });
+    assert_eq!(not_sent, (Some(first), 2));
+}
+
+#[test]
+fn expects_answers_only_for_phones_that_the_core_accepts() {
+    let refused = pings().replace("gnb: gnb-1", "gnb: gnb-1\n    subscription: wrong_key");
+    assert_eq!(simulation(&refused).answered_pings, [].into());
+}
+
+#[test]
+fn every_node_on_n3_and_n4_has_an_address() {
+    let slices: Vec<_> = (1..=16).map(|slice| format!("\"{slice}\"")).collect();
+    let yaml = two_gnbs().replace("[\"1\"]", &format!("[{}]", slices.join(", ")));
+    let simulation = simulation(&yaml);
+    let address = |name| simulation.addresses[&node(&simulation, name)];
+    let addresses = ["smf", "upf", "gnb-1", "gnb-2"].map(address);
+    let expected = [
+        [172, 16, 0, 1],
+        [172, 16, 0, 2],
+        [10, 128, 0, 1],
+        [10, 128, 0, 2],
+    ];
+    assert_eq!(addresses, expected.map(Ipv4Addr::from));
 }
 
 /// The radio fails, and neither the gNB nor the core notices before the phone connects
@@ -684,7 +793,7 @@ fn every_phone_is_a_node_of_its_own() {
         ],
         "999-70",
     );
-    assert_eq!(many.names.len(), 4 + 4);
+    assert_eq!(many.names.len(), CORE + 4);
     let zeros = phones(&["001010000000001", "00101000000001"], "001-01");
-    assert_eq!(zeros.names.len(), 4 + 2);
+    assert_eq!(zeros.names.len(), CORE + 2);
 }

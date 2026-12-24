@@ -68,9 +68,9 @@ fn simulate(path: &Path, directory: Option<&Path>) -> Result<(), String> {
     };
 
     let cannot_record = |error| format!("cannot record in {}: {error}", directory.display());
-    let names = simulation.names.clone();
+    let (names, addresses) = (simulation.names.clone(), simulation.addresses.clone());
     let mut recording =
-        Recording::start(directory, &scenario, &yaml, &names).map_err(cannot_record)?;
+        Recording::start(directory, &scenario, &yaml, &names, &addresses).map_err(cannot_record)?;
     let result = print_run(path, &scenario, &mut simulation, recording.observer());
     // A run that did not end as it should is worth keeping too.
     let checksum = recording.finish().map_err(cannot_record)?;

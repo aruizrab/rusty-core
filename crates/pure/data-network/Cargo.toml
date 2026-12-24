@@ -1,0 +1,20 @@
+[package]
+name = "rusty-core-data-network"
+description = "Simulated data network"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+rusty-core-codec = { path = "../codec" }
+rusty-core-node.workspace = true
+serde.workspace = true
+
+[dev-dependencies]
+rusty-core-sim = { path = "../sim" }
+
+[lints]
+workspace = true

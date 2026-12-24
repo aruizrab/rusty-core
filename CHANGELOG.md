@@ -10,11 +10,15 @@ vulnerability name its CVE or advisory.
 ### Added
 
 - `rusty-core sim`, which runs a scenario in which simulated gNBs connect to the
-  core and simulated phones register, and prints what happens.
+  core and simulated phones register, open data sessions and send pings, and prints what
+  happens.
 - `rusty-core sim <file> <directory>`, which also [records the run](docs/datasets.md):
-  the messages between gNBs and the core for Wireshark, a manifest with checksums, and
-  the test keys if the scenario asks for them.
-- A check that a registration gives the same bytes in every native run and on wasm.
+  the messages on N2, N3 and N4 for Wireshark, a manifest with checksums, and the test
+  keys if the scenario asks for them.
+- The step `ping`: a phone sends a packet through the gNB and the UPF to a simulated data
+  network, which answers. Every scenario now has an SMF, a UPF and the data network
+  `internet`.
+- A check that a ping through the core gives the same bytes in every native run and on wasm.
 - Milenage and the 5G-AKA key hierarchy down to the NAS and gNB keys.
 - Encryption and integrity of NAS signaling with AES (128-NEA2 and 128-NIA2).
 - The NGAP and NAS messages of a registration, decoded and encoded through types
@@ -25,12 +29,11 @@ vulnerability name its CVE or advisory.
   remembers which SMF serves a data session.
 - Data sessions of simulated phones, with the steps `open_session` and `close_session`
   of a scenario. A phone uses the address that it gets, and reports why the network
-  refused. A scenario has no SMF yet, so its core returns the request.
+  refused.
 - The messages that control and carry user traffic (PFCP and GTP-U), decoded and encoded
   through types of our own.
 - An SMF and a UPF that control the user plane over PFCP: association, heartbeats, and
   sessions with their rules, also when messages get lost or one of the two restarts.
-  They are not part of a scenario yet.
 - The SMF opens and closes IPv4 data sessions: it checks what a phone asks for against its
   subscription and the configuration, gives it an address of a pool, sets up the UPF, and
   gives everything back if a step fails.
@@ -39,7 +42,8 @@ vulnerability name its CVE or advisory.
   phone that registers from the start.
 - Simulated gNBs set up and release data sessions: they keep the tunnel to the UPF and the
   flows, give each session a tunnel of its own, and name the sessions of a phone whose
-  connection is lost. They do not carry packets yet.
+  connection is lost. They carry the packets of phones in tunnels to the UPF, and tell it
+  about tunnels that they do not know.
 - The UPF forwards the IPv4 packets of phones by the rules of the SMF, between the tunnels
   of the gNBs (GTP-U) and data networks. It answers echo requests and reports unknown
   tunnels. One message can stand for many packets, so that big runs do not need to send

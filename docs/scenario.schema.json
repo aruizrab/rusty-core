@@ -32,6 +32,11 @@
           "const": "close_session",
           "description": "The phone asks to release a data session (TS 24.501 §6.4.3).",
           "type": "string"
+        },
+        {
+          "const": "ping",
+          "description": "The phone sends one ping to a host in the data network of a session.",
+          "type": "string"
         }
       ]
     },
@@ -129,6 +134,16 @@
         {
           "const": "n2",
           "description": "Between gNB and AMF.",
+          "type": "string"
+        },
+        {
+          "const": "n3",
+          "description": "Between gNB and UPF.",
+          "type": "string"
+        },
+        {
+          "const": "n4",
+          "description": "Between SMF and UPF.",
           "type": "string"
         }
       ]
@@ -269,7 +284,7 @@
         },
         "session": {
           "default": null,
-          "description": "Number of the data session that `open_session` or `close_session` is about. 1 if\nabsent.",
+          "description": "Number of the data session that `open_session`, `close_session` or `ping` is about.\n1 if absent.",
           "format": "uint8",
           "maximum": 15,
           "minimum": 1,

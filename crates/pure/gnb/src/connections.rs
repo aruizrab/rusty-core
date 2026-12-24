@@ -94,6 +94,10 @@ impl Connections {
         self.by_ran_id.get(ran_id).copied()
     }
 
+    pub(crate) fn of_ran_id(&self, ran_id: RanUeNgapId) -> Option<Connection> {
+        self.by_ran_id.get(&ran_id).copied()
+    }
+
     pub(crate) fn of_amf_id(&self, amf_id: AmfUeNgapId) -> Option<Connection> {
         let ran_id = self.by_amf_id.get(&amf_id)?;
         self.by_ran_id.get(ran_id).copied()

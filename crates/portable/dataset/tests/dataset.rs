@@ -15,13 +15,14 @@ use rusty_core_crypto::{
     key::{KAmf, KGnb, KNasEnc, KNasInt},
 };
 use rusty_core_dataset::{Dataset, Recorder};
-use rusty_core_node::{EventKind, Observer, RunEvent, Time};
+use rusty_core_node::{EventKind, NodeId, Observer, RunEvent, Time};
 use rusty_core_scenario::Scenario;
 use rusty_core_setup::{AnyNode, Event, Message, Simulation, Timer};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
 const REGISTRATION: &str = include_str!("../../../../scenarios/one-registration.yaml");
+const PING: &str = include_str!("../../../../scenarios/one-ping.yaml");
 
 fn without_export() -> String {
     let changed = REGISTRATION.replace("export_keys: true", "export_keys: false");
@@ -33,7 +34,13 @@ fn without_export() -> String {
 fn record(yaml: &str, watch: impl Observer<AnyNode>) -> Dataset<Vec<u8>> {
     let scenario = Scenario::parse(yaml).expect("a valid scenario");
     let mut simulation = Simulation::new(&scenario).expect("a scenario that can run");
-    let recorder = Recorder::new(&scenario, yaml, &simulation.names, |_| Ok(Vec::new()));
+    let recorder = Recorder::new(
+        &scenario,
+        yaml,
+        &simulation.names,
+        &simulation.addresses,
+        |_| Ok(Vec::new()),
+    );
     let mut observers = (recorder.expect("memory can be written"), watch);
     let end = Time::ZERO.after(scenario.stop.at);
     simulation.sim.run_until(end, &mut observers);
@@ -64,8 +71,24 @@ struct Packet {
     message: Vec<u8>,
 }
 
-/// Reads what a capture of short messages has.
-fn packets(mut file: &[u8]) -> Vec<Packet> {
+/// Reads a capture of N2 that has only short messages.
+fn packets(file: &[u8]) -> Vec<Packet> {
+    let packets = captured(file).into_iter();
+    let packets = packets.map(|(nanoseconds, event, packet)| {
+        // The headers of IPv6, SCTP and the chunk, whose length counts its own.
+        let length = usize::from(u16::from_be_bytes([packet[54], packet[55]]));
+        Packet {
+            nanoseconds,
+            event,
+            stream: u16::from_be_bytes([packet[60], packet[61]]),
+            message: packet[68..52 + length].to_vec(),
+        }
+    });
+    packets.collect()
+}
+
+/// The time, the identifier and the octets of every packet in a capture.
+fn captured(mut file: &[u8]) -> Vec<(u64, u64, Vec<u8>)> {
     fn four(from: &[u8], at: usize) -> u32 {
         u32::from_le_bytes(from[at..at + 4].try_into().unwrap())
     }
@@ -79,14 +102,11 @@ fn packets(mut file: &[u8]) -> Vec<Packet> {
         let packet = &block[28..28 + four(block, 20) as usize];
         let options = &block[28 + packet.len().next_multiple_of(4)..];
         assert_eq!(options[..4], [5, 0, 8, 0]);
-        // The headers of IPv6, SCTP and the chunk, whose length counts its own.
-        let length = usize::from(u16::from_be_bytes([packet[54], packet[55]]));
-        packets.push(Packet {
-            nanoseconds: u64::from(four(block, 12)) << 32 | u64::from(four(block, 16)),
-            event: u64::from_le_bytes(options[4..12].try_into().unwrap()),
-            stream: u16::from_be_bytes([packet[60], packet[61]]),
-            message: packet[68..52 + length].to_vec(),
-        });
+        packets.push((
+            u64::from(four(block, 12)) << 32 | u64::from(four(block, 16)),
+            u64::from_le_bytes(options[4..12].try_into().unwrap()),
+            packet.to_vec(),
+        ));
     }
     packets
 }
@@ -130,6 +150,86 @@ fn a_capture_has_every_message_without_the_key() {
     }
     assert_eq!(keys, 1);
     assert_eq!(captured, sent.0);
+}
+
+/// Something that was sent over UDP.
+struct Datagram {
+    nanoseconds: u64,
+    event: u64,
+    nodes: [NodeId; 2],
+    port: u16,
+    octets: Vec<u8>,
+}
+
+#[derive(Default)]
+struct Datagrams(Vec<Datagram>);
+
+impl Observer<AnyNode> for Datagrams {
+    fn event(&mut self, event: &RunEvent<'_, Message, Timer, Event>) {
+        let EventKind::Sent { to, message } = event.kind else {
+            return;
+        };
+        let (port, octets) = match message.without_keys() {
+            Message::N3(datagram) => (2152, datagram.octets),
+            Message::N4(datagram) => (8805, datagram.0),
+            _ => return,
+        };
+        self.0.push(Datagram {
+            nanoseconds: event.time.as_nanos(),
+            event: event.id.as_u64(),
+            nodes: [event.node, to],
+            port,
+            octets,
+        });
+    }
+}
+
+/// `scripts/check-capture.sh` checks the headers.
+#[test]
+fn captures_have_everything_between_gnb_upf_and_smf() {
+    let mut sent = Datagrams::default();
+    let dataset = record(PING, &mut sent);
+    let addresses = Simulation::new(&Scenario::parse(PING).unwrap()).unwrap();
+    let addresses = addresses.addresses;
+
+    for (name, port) in [("n3.pcapng", 2152), ("n4.pcapng", 8805)] {
+        let of_port = sent.0.iter().filter(|sent| sent.port == port);
+        let expected = of_port.map(|sent| {
+            let ends = sent.nodes.map(|node| addresses[&node].octets()).concat();
+            let octets = sent.octets.clone();
+            (sent.nanoseconds, sent.event, ends, port, octets)
+        });
+        let captured = captured(&dataset.files[name]).into_iter();
+        let captured = captured.map(|(time, id, packet)| {
+            let port = u16::from_be_bytes([packet[22], packet[23]]);
+            (
+                time,
+                id,
+                packet[12..20].to_vec(),
+                port,
+                packet[28..].to_vec(),
+            )
+        });
+        let captured: Vec<_> = captured.collect();
+        assert_eq!(captured, expected.collect::<Vec<_>>());
+        assert!(captured.len() >= 4, "{name}");
+    }
+}
+
+#[test]
+fn a_capture_names_the_nodes() {
+    let dataset = record(PING, ());
+    for (file, names) in [
+        ("n2.pcapng", ["gnb-1", "amf"]),
+        ("n3.pcapng", ["gnb-1", "upf"]),
+        ("n4.pcapng", ["smf", "upf"]),
+    ] {
+        for name in names {
+            let name = format!("{name}\0");
+            let mut parts = dataset.files[file].windows(name.len());
+            assert!(parts.any(|part| part == name.as_bytes()), "{file}: {name}");
+        }
+    }
 }
 
 /// The streams are told apart by TS 38.412 §7.
@@ -326,13 +426,18 @@ fn a_full_disk_never_leaves_a_dataset_that_looks_complete() {
             created.borrow_mut().push(name.to_owned());
             Ok(Disk(&free))
         };
-        let result = Recorder::new(&scenario, REGISTRATION, &simulation.names, create).and_then(
-            |mut recorder| {
-                let end = Time::ZERO.after(scenario.stop.at);
-                simulation.sim.run_until(end, &mut recorder);
-                recorder.finish()
-            },
-        );
+        let result = Recorder::new(
+            &scenario,
+            REGISTRATION,
+            &simulation.names,
+            &simulation.addresses,
+            create,
+        )
+        .and_then(|mut recorder| {
+            let end = Time::ZERO.after(scenario.stop.at);
+            simulation.sim.run_until(end, &mut recorder);
+            recorder.finish()
+        });
 
         assert_eq!(result.is_ok(), space == needed, "{space}");
         let has_manifest = created.borrow().iter().any(|name| name == "manifest.json");

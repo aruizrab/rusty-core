@@ -17,6 +17,11 @@ const REGISTRATION: &str = concat!(
     "/../../../scenarios/one-registration.yaml"
 );
 
+const PING: &str = concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../../scenarios/one-ping.yaml"
+);
+
 fn run(args: &[&str]) -> Output {
     Command::new(env!("CARGO_BIN_EXE_rusty-core"))
         .args(args)
@@ -110,10 +115,18 @@ fn runs_a_scenario_and_tells_what_happens() {
     assert_eq!(
         events,
         "\
-0.000000000  gnb-1  sends NgSetupRequest (52 octets) to amf
-0.000000000  amf    sends NgSetupResponse (45 octets) to gnb-1
-0.000000000  amf    accepted gNB 000001/24 of network 999-70
-0.000000000  gnb-1  connected to AMF amf
+0.000000000  smf       sends HeartbeatRequest (16 octets) to upf
+0.000000000  gnb-1     sends NgSetupRequest (52 octets) to amf
+0.000000000  upf       sends HeartbeatResponse (16 octets) to smf
+0.000000000  amf       sends NgSetupResponse (45 octets) to gnb-1
+0.000000000  amf       accepted gNB 000001/24 of network 999-70
+0.000000000  smf       sends AssociationSetupRequest (25 octets) to upf
+0.000000000  gnb-1     connected to AMF amf
+0.000000000  upf       works for smf
+0.000000000  upf       sends AssociationSetupResponse (36 octets) to smf
+0.000000000  upf       sends HeartbeatRequest (16 octets) to smf
+0.000000000  smf       can use upf
+0.000000000  smf       sends HeartbeatResponse (16 octets) to upf
 1.000000000  end: 1 of 1 gNBs connected
 "
     );
@@ -151,6 +164,53 @@ fn registers_a_phone() {
         "{text}"
     );
     assert_eq!(run(&["sim", REGISTRATION]).stdout, output.stdout);
+}
+
+#[test]
+fn sends_a_ping_through_the_core() {
+    let output = run(&["sim", PING]);
+
+    assert!(output.status.success());
+    let text = String::from_utf8(output.stdout.clone()).unwrap();
+    let start = text.find("3.000000000").expect("the first ping");
+    let end = text.find("4.000000000").expect("the second ping");
+    assert_eq!(
+        text[start..end],
+        *"\
+3.000000000  timeline  sends command to ping 198.51.100.1 in data session 1 to phone-1
+3.000000000  phone-1   sends IP packet (84 octets) to gnb-1
+3.000000000  gnb-1     sends tunnel packet (100 octets) to upf
+3.000000000  upf       sends IP packet (84 octets) to internet
+3.000000000  internet  answered a ping from 10.0.0.1
+3.000000000  internet  sends IP packet (84 octets) to upf
+3.000000000  upf       sends tunnel packet (100 octets) to gnb-1
+3.000000000  gnb-1     sends IP packet (84 octets) to phone-1
+3.000000000  phone-1   got the answer of 198.51.100.1 to a ping in data session 1 after 0ns
+"
+    );
+    let end = "1 of 1 phones registered, 1 data sessions open, 2 pings answered\n";
+    assert!(text.ends_with(end), "{text}");
+    assert_eq!(run(&["sim", PING]).stdout, output.stdout);
+}
+
+/// The run does what it should, so it is a success.
+#[test]
+fn a_phone_without_a_data_session_gets_no_answer() {
+    let example = std::fs::read_to_string(PING).unwrap();
+    let session = "  - at: 2s\n    phone: phone-1\n    do: open_session\n";
+    let without = example.replace(session, "");
+    assert_ne!(without, example);
+    let path = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("no-session.yaml");
+    std::fs::write(&path, without).unwrap();
+
+    let output = run(&["sim", path.to_str().unwrap()]);
+
+    assert!(output.status.success());
+    let text = String::from_utf8(output.stdout).unwrap();
+    let line = "phone-1   could not send a ping in data session 1: the session is not open\n";
+    assert_eq!(text.matches(line).count(), 2, "{text}");
+    assert!(!text.contains("IP packet"), "{text}");
+    assert!(text.ends_with("1 of 1 phones registered\n"), "{text}");
 }
 
 /// The run does what it should, so it is a success.

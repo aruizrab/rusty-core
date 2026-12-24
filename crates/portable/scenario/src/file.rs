@@ -110,8 +110,8 @@ struct StepFile {
     #[serde(rename = "do")]
     #[schemars(with = "ActionWord")]
     action: Spanned<Word<ActionWord>>,
-    /// Number of the data session that `open_session` or `close_session` is about. 1 if
-    /// absent.
+    /// Number of the data session that `open_session`, `close_session` or `ping` is about.
+    /// 1 if absent.
     #[serde(default, deserialize_with = "present")]
     #[schemars(with = "u8", range(min = 1, max = 15))]
     session: Option<Spanned<PduSessionId>>,
@@ -144,6 +144,8 @@ enum ActionWord {
     OpenSession,
     /// The phone asks to release a data session (TS 24.501 §6.4.3).
     CloseSession,
+    /// The phone sends one ping to a host in the data network of a session.
+    Ping,
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -320,7 +322,7 @@ impl StepFile {
     fn check_keys(&self, problems: &mut Problems) {
         let action = self.action.value.0;
         let opens = action == ActionWord::OpenSession;
-        let closes = action == ActionWord::CloseSession;
+        let uses = matches!(action, ActionWord::CloseSession | ActionWord::Ping);
         let session = self.session.as_ref().map(|session| session.referenced);
         let session_type = (self.session_type.as_ref()).map(|found| found.referenced);
         let dnn = self.dnn.as_ref().map(|dnn| dnn.referenced);
@@ -328,8 +330,8 @@ impl StepFile {
             (
                 "session",
                 session,
-                opens || closes,
-                "`open_session` and `close_session`",
+                opens || uses,
+                "`open_session`, `close_session` and `ping`",
             ),
             ("session_type", session_type, opens, "`open_session`"),
             ("dnn", dnn, opens, "`open_session`"),
@@ -358,6 +360,7 @@ impl StepFile {
                 })
             }
             ActionWord::CloseSession => Action::CloseSession(self.session()),
+            ActionWord::Ping => Action::Ping(self.session()),
         }
     }
 }
@@ -518,6 +521,8 @@ impl File {
                 ActionWord::CloseSession => (!sessions.remove(&(phone, session))).then(|| {
                     format!("{phone} has no session {session} that this step could close")
                 }),
+                // Without a session, there is no answer, which is worth simulating.
+                ActionWord::Ping => None,
             };
             if let Some(problem) = problem {
                 problems.add(step.action.referenced, problem);

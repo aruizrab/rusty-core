@@ -7,15 +7,18 @@
 //! [`Downlink`], which stand for RRC.
 //!
 //! For each data session of a phone, the AMF passes on what the SMF asks, and the gNB
-//! answers with its end of a tunnel to the UPF (TS 38.413 §8.2.1).
+//! answers with its end of a tunnel to the UPF (TS 38.413 §8.2.1). In the tunnels it
+//! carries the packets of phones as GTP-U in real octets, see [`Message::N3`].
 //!
 //! # What it leaves out
 //!
 //! - The radio is not encrypted, so the gNB neither checks the algorithms in an
 //!   Initial Context Setup Request nor keeps the key.
 //! - It has one cell, one network and one AMF.
-//! - It sets up tunnels, but does not carry packets yet (issue #131). It does not check
-//!   whether it supports the slice of a session, because the AMF did.
+//! - It does not check whether it supports the slice of a session, because the AMF did.
+//! - It keeps a session whose tunnel the UPF does not know, and only reports it
+//!   (issue #176).
+//! - It does not limit the rate of packets, and treats all flows alike.
 //! - Flows with a guaranteed rate, and changes of a session.
 //! - It learns at once that a phone is gone, and does not notice inactivity.
 //! - It waits for the AMF without a time limit after it asked it to let a phone go
@@ -29,11 +32,12 @@ mod connections;
 mod message;
 mod n2;
 mod sessions;
+mod user_plane;
 
-pub use message::{Downlink, Event, Message, ReleaseReason, Timer, Uplink};
+pub use message::{Downlink, DropReason, Event, Message, ReleaseReason, Timer, Uplink};
 pub use sessions::DataSession;
 
-use alloc::{vec, vec::Vec};
+use alloc::{collections::BTreeMap, vec, vec::Vec};
 use core::net::Ipv4Addr;
 
 use rusty_core_codec::ngap::{
@@ -70,6 +74,8 @@ pub struct Config {
     pub slices: Vec<Snssai>,
     /// Its address on N3, where UPFs send the packets to its phones.
     pub n3_address: Ipv4Addr,
+    /// The UPFs that it can send to, by their address on N3.
+    pub upfs: BTreeMap<Ipv4Addr, NodeId>,
 }
 
 impl Config {
@@ -220,6 +226,11 @@ impl Gnb {
                 }
                 ctx.emit(|| Event::Unexpected { from: phone });
             }
+            Uplink::Data {
+                session,
+                flow,
+                packet,
+            } => self.receive_from_phone(phone, session, flow, &packet, ctx),
             Uplink::Release => {
                 if !self.lose(phone, ReleaseReason::PhoneLost, ctx) {
                     ctx.emit(|| Event::Unexpected { from: phone });
@@ -296,10 +307,13 @@ impl Node for Gnb {
             }
             Input::Message { from, message } => match message {
                 Message::N2(octets) if from == self.config.amf => self.handle_n2(&octets, ctx),
+                Message::N3(datagram) if self.config.upfs.values().any(|upf| *upf == from) => {
+                    self.receive_from_upf(from, &datagram, ctx);
+                }
                 Message::Uplink(uplink) if from != self.config.amf && from != ctx.node() => {
                     self.handle_uplink(from, uplink, ctx);
                 }
-                Message::N2(_) | Message::Uplink(_) | Message::Downlink(_) => {
+                Message::N2(_) | Message::N3(_) | Message::Uplink(_) | Message::Downlink(_) => {
                     ctx.emit(|| Event::Unexpected { from });
                 }
             },

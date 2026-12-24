@@ -2,12 +2,19 @@
 //! (draft-ietf-opsawg-pcapng-06).
 
 use std::io::{self, Write};
-use std::net::Ipv6Addr;
+use std::net::IpAddr;
 
 use rusty_core_node::{EventId, Time};
 
-/// The link type of a packet that starts with its IPv6 header.
-const LINKTYPE_IPV6: u16 = 229;
+/// What a packet in a capture starts with, by its number as a link type.
+#[derive(Clone, Copy)]
+pub(crate) enum LinkType {
+    /// An IPv4 header.
+    Ipv4 = 228,
+    /// An IPv6 header.
+    Ipv6 = 229,
+}
+
 /// Ends a list of options, and with it a list of names.
 const END: (u16, &[u8]) = (0, &[]);
 
@@ -20,7 +27,7 @@ pub(crate) struct PcapngWriter<W> {
 
 impl<W: Write> PcapngWriter<W> {
     /// Starts a capture. `interface` is the name of what is captured.
-    pub(crate) fn new(out: W, interface: &str) -> io::Result<Self> {
+    pub(crate) fn new(out: W, interface: &str, link: LinkType) -> io::Result<Self> {
         let mut writer = Self { out };
 
         let mut section = Vec::new();
@@ -33,7 +40,7 @@ impl<W: Write> PcapngWriter<W> {
         writer.block(0x0A0D_0D0A, &section)?;
 
         let mut description = Vec::new();
-        description.extend(LINKTYPE_IPV6.to_le_bytes());
+        description.extend((link as u16).to_le_bytes());
         description.extend([0; 2]);
         description.extend(0_u32.to_le_bytes()); // No limit on the length of packets.
         let nanoseconds = (9, &[9][..]);
@@ -46,12 +53,15 @@ impl<W: Write> PcapngWriter<W> {
     }
 
     /// Says what to call an address from here on.
-    pub(crate) fn name(&mut self, address: Ipv6Addr, name: &str) -> io::Result<()> {
-        let mut record = address.octets().to_vec();
+    pub(crate) fn name(&mut self, address: IpAddr, name: &str) -> io::Result<()> {
+        let (kind, mut record) = match address {
+            IpAddr::V4(address) => (1, address.octets().to_vec()),
+            IpAddr::V6(address) => (2, address.octets().to_vec()),
+        };
         record.extend(name.as_bytes());
         record.push(0);
         let mut names = Vec::new();
-        entries(&mut names, &[(2, &record), END]);
+        entries(&mut names, &[(kind, &record), END]);
         self.block(4, &names)
     }
 

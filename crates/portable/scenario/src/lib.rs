@@ -178,6 +178,8 @@ pub enum Action {
     OpenSession(OpenSession),
     /// The phone asks to release this data session (TS 24.501 §6.4.3).
     CloseSession(PduSessionId),
+    /// The phone sends one ping in this data session.
+    Ping(PduSessionId),
 }
 
 /// The data session that a phone asks for.
@@ -220,6 +222,10 @@ pub enum Interface {
     N1,
     /// Between gNB and AMF.
     N2,
+    /// Between gNB and UPF.
+    N3,
+    /// Between SMF and UPF.
+    N4,
 }
 
 /// Name of a gNB or phone: 1 to 63 lowercase letters, digits and hyphens.
