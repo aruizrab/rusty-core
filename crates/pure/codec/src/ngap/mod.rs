@@ -56,7 +56,7 @@ pub use messages::{
     InitialContextSetupResponse, InitialUeMessage, Message, NgSetupFailure, NgSetupRequest,
     NgSetupResponse, PduSessionResourceReleaseCommand, PduSessionResourceReleaseResponse,
     PduSessionResourceSetupRequest, PduSessionResourceSetupResponse, Received,
-    UeContextReleaseCommand, UeContextReleaseComplete, UplinkNasTransport,
+    UeContextReleaseCommand, UeContextReleaseComplete, UeContextReleaseRequest, UplinkNasTransport,
 };
 pub use session::{
     QosFlow, ReleaseCommandTransfer, ReleaseResponseTransfer, SessionItem, SessionToSetUp,

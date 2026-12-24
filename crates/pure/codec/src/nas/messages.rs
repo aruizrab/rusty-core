@@ -157,6 +157,35 @@ pub struct RegistrationRequest {
     pub container: Option<NasContainer>,
 }
 
+impl RegistrationRequest {
+    /// The part that may be sent without ciphering (TS 24.501 §4.4.6).
+    ///
+    /// Send only this part while there are no keys, and the whole request in the
+    /// Security Mode Complete.
+    #[must_use]
+    pub fn cleartext(&self) -> Self {
+        // Names every field, so that a new one is not sent in the clear by accident.
+        let Self {
+            kind,
+            follow_on,
+            key_set,
+            identity,
+            security_capability,
+            requested_slices: _,
+            container: _,
+        } = self;
+        Self {
+            kind: *kind,
+            follow_on: *follow_on,
+            key_set: *key_set,
+            identity: identity.clone(),
+            security_capability: security_capability.clone(),
+            requested_slices: None,
+            container: None,
+        }
+    }
+}
+
 impl Convert for RegistrationRequest {
     type Wire = wire::RegistrationRequest;
 

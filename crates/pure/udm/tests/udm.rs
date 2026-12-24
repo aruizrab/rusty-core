@@ -8,13 +8,16 @@
 use std::{collections::BTreeMap, time::Duration};
 
 use rusty_core_codec::sbi::{
-    Request, RequestId, Response, SupiOrSuci,
+    Request, RequestId, Response, Resynchronization, SupiOrSuci,
     nudm::{
         AccessData, AuthData, AuthEvent, Error, GenerateAuthData, GetAccessData, GetSessionData,
         RegisterAmf,
     },
 };
-use rusty_core_crypto::key::{K, Opc};
+use rusty_core_crypto::{
+    Milenage,
+    key::{K, Opc},
+};
 use rusty_core_node::{EventKind, NodeId, Observer, RunEvent, Time};
 use rusty_core_sim::Sim;
 use rusty_core_types::{Plmn, ServingNetworkName, Supi};
@@ -82,9 +85,18 @@ impl Network {
     }
 
     fn generate(&mut self, identity: SupiOrSuci) -> (Result<AuthData, Error>, Vec<Event>) {
+        self.generate_after(identity, None)
+    }
+
+    fn generate_after(
+        &mut self,
+        identity: SupiOrSuci,
+        resynchronization: Option<Resynchronization>,
+    ) -> (Result<AuthData, Error>, Vec<Event>) {
         let operation = GenerateAuthData {
             identity,
             serving_network: network("999-70"),
+            resynchronization,
         };
         let mut log = self.send(Message::GenerateAuthData(Request { id: ID, operation }));
         let Some(Message::GenerateAuthDataResponse(Response { id: ID, result })) = log.sent.pop()
@@ -284,4 +296,49 @@ fn drops_answers_to_questions_it_never_asked() {
     let log = network.send(Message::ConfirmAuthResponse(answer));
     assert_eq!(log.sent, []);
     assert_eq!(log.reported, [Event::Ignored]);
+}
+
+/// What a phone says that accepted `sqn` last (TS 33.102 §6.3.3).
+fn behind(sqn: u64) -> Resynchronization {
+    let milenage = Milenage::new(&K::from_bytes([0xab; 16]), &Opc::from_bytes([0xcd; 16]));
+    let (rand, [_, _, sqn @ ..]) = ([7; 16], sqn.to_be_bytes());
+    let hidden = milenage.f5_star(&rand).mask(sqn);
+    let code = milenage.f1_star(&rand, sqn, [0, 0]);
+    let auts = [&hidden[..], code.as_bytes()].concat();
+    Resynchronization {
+        rand,
+        auts: auts.try_into().unwrap(),
+    }
+}
+
+/// TS 33.102 §6.3.5.
+#[test]
+fn goes_on_with_the_number_of_a_phone_that_cannot_use_its_own() {
+    let far_ahead = ((1 << 28) + 1) << 5;
+    for (stored, of_phone, next) in [
+        (0, 40 << 5 | 3, 41 << 5 | 4),
+        (far_ahead, 1 << 5 | 1, 2 << 5 | 2),
+    ] {
+        let mut network = Network::new(subscriber(stored));
+        let (result, reported) =
+            network.generate_after(SupiOrSuci::Supi(supi()), Some(behind(of_phone)));
+        assert!(result.is_ok());
+        let events = [Event::Resynchronized(supi()), Event::ChallengeMade(supi())];
+        assert_eq!(reported, events);
+        assert_eq!(u64::from(network.sqn()), next);
+    }
+}
+
+#[test]
+fn keeps_its_number_if_it_fits_or_the_request_is_forged() {
+    let mut forged = behind(40 << 5);
+    forged.auts[13] ^= 1;
+    // The second is a phone that got two challenges in the wrong order, the third one
+    // that missed two.
+    for request in [forged, behind(5 << 5), behind(3 << 5)] {
+        let mut network = Network::new(subscriber(5 << 5));
+        let (_, reported) = network.generate_after(SupiOrSuci::Supi(supi()), Some(request));
+        assert_eq!(reported, [Event::ChallengeMade(supi())]);
+        assert_eq!(u64::from(network.sqn()), 6 << 5 | 1);
+    }
 }

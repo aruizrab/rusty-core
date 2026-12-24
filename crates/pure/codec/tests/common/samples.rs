@@ -252,6 +252,14 @@ pub(crate) fn ngap() -> Vec<ngap::Message> {
             diagnostics: Some(diagnostics()),
         }
         .into(),
+        ngap::UeContextReleaseRequest {
+            amf_ue_id,
+            ran_ue_id,
+            cause: Some(ngap::Cause::RadioNetwork(
+                ngap::CauseRadioNetwork::RadioConnectionWithUeLost,
+            )),
+        }
+        .into(),
         ngap::UeContextReleaseCommand {
             ue_ids: ngap::UeNgapIds::Pair {
                 amf: amf_ue_id,

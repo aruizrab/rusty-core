@@ -170,6 +170,7 @@ impl Ausf {
         let operation = GenerateAuthData {
             identity: request.operation.identity.clone(),
             serving_network: network,
+            resynchronization: request.operation.resynchronization,
         };
         let question = nudm::Message::GenerateAuthData(Request { id, operation });
         ctx.send(self.config.udm, question.into());

@@ -5,7 +5,7 @@ use super::{
     InitialContextSetupResponse, InitialUeMessage, KGnb, Message, NgSetupFailure, NgSetupRequest,
     NgSetupResponse, PduSessionResourceReleaseCommand, PduSessionResourceReleaseResponse,
     PduSessionResourceSetupRequest, PduSessionResourceSetupResponse, UeContextReleaseCommand,
-    UeContextReleaseComplete, UplinkNasTransport,
+    UeContextReleaseComplete, UeContextReleaseRequest, UplinkNasTransport,
 };
 
 /// A copy of an encoded message with zeros in place of `K_gNB`. Everything else
@@ -83,6 +83,11 @@ pub fn without_keys(octets: &[u8]) -> Vec<u8> {
             ran_ue_id: _,
             cause: _,
             diagnostics: _,
+        })
+        | Message::UeContextReleaseRequest(UeContextReleaseRequest {
+            amf_ue_id: _,
+            ran_ue_id: _,
+            cause: _,
         })
         | Message::UeContextReleaseCommand(UeContextReleaseCommand {
             ue_ids: _,

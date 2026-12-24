@@ -56,6 +56,8 @@ pub enum Timer {}
 pub enum Event {
     /// It made a challenge for this phone.
     ChallengeMade(Supi),
+    /// It goes on with the sequence number that this phone reported.
+    Resynchronized(Supi),
     /// It recorded how an authentication ended.
     ResultRecorded(AuthEvent),
     /// This AMF now serves the phone.
@@ -119,6 +121,13 @@ impl Udm {
         let subscriber = self.subscribers.get_mut(&supi);
         let authentication = &mut subscriber.ok_or(Error::UserNotFound)?.authentication;
 
+        if let Some(request) = &request.resynchronization {
+            let sqn = vector::resynchronize(authentication, request);
+            if sqn != authentication.sqn {
+                authentication.sqn = sqn;
+                ctx.emit(|| Event::Resynchronized(supi));
+            }
+        }
         let sqn = authentication.sqn.next().ok_or(Error::SystemFailure)?;
         let mut rand = [0; 16];
         ctx.fill_random(&mut rand);

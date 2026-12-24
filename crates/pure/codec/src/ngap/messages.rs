@@ -290,6 +290,17 @@ messages! {
         19 Ignore Optional diagnostics: CriticalityDiagnostics,
     }
 
+    /// The gNB lost a phone, or wants to let it go (TS 38.413 §9.2.2.4). The AMF
+    /// answers with a [`UeContextReleaseCommand`].
+    UeContextReleaseRequest = 42 Initiating Ignore {
+        /// The number that the AMF gave the phone.
+        10 Reject Required amf_ue_id: AmfUeNgapId,
+        /// The number that the gNB gave the phone.
+        85 Reject Required ran_ue_id: RanUeNgapId,
+        /// Why.
+        15 Ignore Expected cause: Cause,
+    }
+
     /// The AMF lets a phone go, for example after it refused the registration
     /// (TS 38.413 §9.2.2.5).
     UeContextReleaseCommand = 41 Initiating Reject {
@@ -402,6 +413,7 @@ impl Message {
             | Self::InitialContextSetupRequest(_)
             | Self::InitialContextSetupResponse(_)
             | Self::InitialContextSetupFailure(_)
+            | Self::UeContextReleaseRequest(_)
             | Self::UeContextReleaseCommand(_)
             | Self::UeContextReleaseComplete(_)
             | Self::PduSessionResourceSetupRequest(_)
