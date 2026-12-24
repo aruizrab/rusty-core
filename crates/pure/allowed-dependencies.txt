@@ -7,6 +7,8 @@ ctr
 hmac
 oxirush-aper
 oxirush-nas
+oxirush-pfcp
+oxirush-utils
 p256
 rand_chacha
 rand_core

@@ -10,7 +10,7 @@ use rusty_core_codec::{
 use rusty_core_fuzz::bounded;
 
 fuzz_target!(|octets: &[u8]| {
-    match bounded(octets, Message::decode) {
+    match bounded(64, octets, Message::decode) {
         Ok(message) => {
             let again = message.encode().expect("what was read can be written");
             assert_eq!(Message::decode(&again), Ok(message));
@@ -26,7 +26,7 @@ fuzz_target!(|octets: &[u8]| {
 
     macro_rules! transfers {
         ($($name:ident)*) => {$(
-            match bounded(octets, ngap::$name::decode) {
+            match bounded(64, octets, ngap::$name::decode) {
                 Ok(value) => {
                     let ngap::Transfer(again) =
                         value.encode().expect("what was read can be written");

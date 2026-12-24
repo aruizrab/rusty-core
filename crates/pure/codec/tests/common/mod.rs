@@ -10,7 +10,10 @@
 )]
 
 pub(crate) mod any;
+pub(crate) mod gtpu_oracle;
+pub(crate) mod pfcp_oracle;
 pub(crate) mod samples;
+pub(crate) mod user_traffic;
 
 /// Reads octets that are written in hexadecimal, with spaces or without.
 pub(crate) fn octets(hex: &str) -> Vec<u8> {

@@ -20,7 +20,7 @@ fuzz_target!(|octets: &[u8]| {
         }
         _ => octets,
     };
-    match bounded(plain, Message::decode) {
+    match bounded(64, plain, Message::decode) {
         Ok(message) => {
             let again = message.encode().expect("what was read can be written");
             assert_eq!(Message::decode(&again), Ok(message));
