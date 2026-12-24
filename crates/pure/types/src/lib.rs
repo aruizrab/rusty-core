@@ -7,6 +7,7 @@
 //! | Type | Text | Form from |
 //! |---|---|---|
 //! | [`Plmn`] | `999-70` | TS 29.571 §5.4 |
+//! | [`ServingNetworkName`] | `5G:mnc070.mcc999.3gppnetwork.org` | TS 24.501 §9.12.1 |
 //! | [`Supi`] | `imsi-999700000000001` | TS 29.571 §5.3 |
 //! | [`Suci`] | `suci-0-999-70-0-0-0-0000000001` | TS 29.571 §5.3 |
 //! | [`AmfId`] | `010041` | TS 29.571 §5.3 |
@@ -48,6 +49,7 @@ mod amf;
 mod area;
 mod digits;
 mod error;
+mod network_name;
 mod plmn;
 mod session;
 mod slice;
@@ -59,6 +61,7 @@ mod text;
 pub use amf::{AmfId, Guami, Guti, STmsi, Tmsi};
 pub use area::{GnbId, Tac, Tai};
 pub use error::InvalidIdentifier;
+pub use network_name::ServingNetworkName;
 pub use plmn::{Mcc, Mnc, Plmn};
 pub use session::PduSessionId;
 pub use slice::{Sd, Snssai};

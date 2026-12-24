@@ -25,6 +25,8 @@ vulnerability name its CVE or advisory.
   between it and phones.
 - [Scenario files](docs/scenarios.md) that describe an experiment, and
   `rusty-core validate` to check them.
+- An AUSF and a UDM that authenticate phones with 5G-AKA, as libraries that
+  nothing uses yet. A phone must send its identity without protection.
 - Subscribers with test keys that come from the seed of the scenario, as a library
   that nothing uses yet.
 - An AMF that accepts a gNB with NG Setup, or refuses it if they serve no common

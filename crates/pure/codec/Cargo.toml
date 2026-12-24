@@ -12,6 +12,7 @@ publish.workspace = true
 # Pinned, because a new version may write other octets.
 oxirush-aper = { version = "=0.4.0", default-features = false }
 oxirush-nas = { version = "=0.8.0", default-features = false }
+rusty-core-crypto = { path = "../crypto" }
 rusty-core-types = { path = "../types" }
 serde = { workspace = true }
 zeroize = { version = "1.9.2", default-features = false }

@@ -39,7 +39,8 @@ impl KAusf {
     /// Annex A.2, for 5G-AKA.
     ///
     /// `serving_network` is the name of TS 24.501 §9.12.1, such as
-    /// `5G:mnc015.mcc234.3gppnetwork.org`. `sqn_xor_ak` is the first six octets
+    /// `5G:mnc015.mcc234.3gppnetwork.org`. Get it from `ServingNetworkName` of the
+    /// types crate. `sqn_xor_ak` is the first six octets
     /// of AUTN.
     ///
     /// # Errors
@@ -110,7 +111,8 @@ impl KAmf {
     /// Annex A.7.
     ///
     /// `supi` is the bare identity: the digits of the IMSI, or the NAI, without
-    /// the `imsi-` or `nai-` prefix used between core functions. `abba` is what
+    /// the `imsi-` or `nai-` prefix used between core functions. Get it from
+    /// `Supi::without_prefix` of the types crate. `abba` is what
     /// the network sent to the phone, so far always two zero octets
     /// (Annex A.7.1).
     ///

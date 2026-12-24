@@ -3,8 +3,11 @@
 //! - [`ngap`]: what a gNB and the AMF say to each other (TS 38.413).
 //! - [`nas`]: what a phone and the AMF say to each other (TS 24.501).
 //!
-//! Both cover the messages of an initial registration, as Release 17 defines
-//! them. The types here have no field or value of a later release, so a function
+//! - [`sbi`]: what core functions ask each other (TS 29.5xx).
+//!
+//! All cover the messages of an initial registration, as Release 17 defines them.
+//! Those of [`sbi`] have no encoding yet, so what follows is about the other two.
+//! The types here have no field or value of a later release, so a function
 //! cannot send one.
 //!
 //! # Decoding hostile input
@@ -23,6 +26,7 @@ extern crate alloc;
 
 pub mod nas;
 pub mod ngap;
+pub mod sbi;
 
 /// The longest message that is decoded, in octets.
 ///

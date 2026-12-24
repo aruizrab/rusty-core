@@ -7,6 +7,9 @@ use serde::{Deserialize, Serialize};
 /// The slices of a subscription (TS 23.501 §5.15.3): at least one default and at
 /// most 16 in total, all different.
 ///
+/// The clause has no limit on the subscription itself, only on the slices that the
+/// UDM sends to an AMF. Applying that limit here means that all can be sent.
+///
 /// The structure is that of `Nssai` in TS 29.503 §6.1.6.2.2.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(try_from = "Unchecked")]

@@ -16,8 +16,8 @@ use crate::{
 };
 
 const FORMAT: u32 = 1;
-/// The most slices that the subscription of one phone can have (TS 23.501
-/// §5.15.3).
+/// The most slices that the subscription of one phone can have. This is our
+/// choice: TS 23.501 §5.15.3 only limits how many the UDM sends to an AMF.
 const MAX_SLICES: usize = 16;
 
 /// A Rusty Core scenario: one complete experiment.

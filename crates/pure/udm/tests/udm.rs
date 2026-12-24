@@ -1,0 +1,223 @@
+//! A scripted AUSF asks the UDM.
+
+#![allow(
+    clippy::unwrap_used,
+    reason = "clippy.toml allows it in tests, but not in what tests call"
+)]
+
+use std::{collections::BTreeMap, time::Duration};
+
+use rusty_core_codec::sbi::{
+    Request, RequestId, Response, SupiOrSuci,
+    nudm::{AuthData, AuthEvent, Error, GenerateAuthData},
+};
+use rusty_core_crypto::key::{K, Opc};
+use rusty_core_node::{EventKind, NodeId, Observer, RunEvent, Time};
+use rusty_core_sim::Sim;
+use rusty_core_types::{Plmn, ServingNetworkName, Supi};
+use rusty_core_udm::{
+    Authentication, Event, Message, SequenceNumber, SubscribedSlices, Subscriber, Timer, Udm,
+};
+
+const UDM: NodeId = NodeId::new(1, 0);
+const AUSF: NodeId = NodeId::new(2, 0);
+const ID: RequestId = RequestId(7);
+
+fn supi() -> Supi {
+    "imsi-999700000000001".parse().unwrap()
+}
+
+fn network(plmn: &str) -> ServingNetworkName {
+    plmn.parse::<Plmn>().unwrap().into()
+}
+
+fn subscriber(sqn: u64) -> Subscriber {
+    Subscriber {
+        authentication: Authentication {
+            k: K::from_bytes([0xab; 16]),
+            opc: Opc::from_bytes([0xcd; 16]),
+            sqn: sqn.try_into().unwrap(),
+        },
+        slices: SubscribedSlices::new(["1".parse().unwrap()], []).unwrap(),
+    }
+}
+
+/// What the UDM sent to the AUSF, and what it reported.
+#[derive(Default)]
+struct Log {
+    sent: Vec<Message>,
+    reported: Vec<Event>,
+}
+
+impl Observer<Udm> for Log {
+    fn event(&mut self, event: &RunEvent<'_, Message, Timer, Event>) {
+        match event.kind {
+            EventKind::Sent { to: AUSF, message } if event.node == UDM => {
+                self.sent.push(message.clone());
+            }
+            EventKind::Reported(report) => self.reported.push(report.clone()),
+            _ => {}
+        }
+    }
+}
+
+struct Network(Sim<Udm>);
+
+impl Network {
+    fn new(subscriber: Subscriber) -> Self {
+        let mut sim = Sim::new(1);
+        let udm = Udm::new(BTreeMap::from([(supi(), subscriber)]));
+        sim.insert(UDM, udm, Time::ZERO).unwrap();
+        Self(sim)
+    }
+
+    fn send(&mut self, message: Message) -> Log {
+        let mut log = Log::default();
+        self.0.send(AUSF, UDM, message, &mut log);
+        self.0.run_until(Time::ZERO, &mut log);
+        log
+    }
+
+    fn generate(&mut self, identity: SupiOrSuci) -> (Result<AuthData, Error>, Vec<Event>) {
+        let operation = GenerateAuthData {
+            identity,
+            serving_network: network("999-70"),
+        };
+        let mut log = self.send(Message::GenerateAuthData(Request { id: ID, operation }));
+        let Some(Message::GenerateAuthDataResponse(Response { id: ID, result })) = log.sent.pop()
+        else {
+            panic!("no answer");
+        };
+        assert_eq!(log.sent, []);
+        (result, log.reported)
+    }
+
+    fn confirm(&mut self, event: &AuthEvent) -> (Result<(), Error>, Vec<Event>) {
+        let operation = event.clone();
+        let log = self.send(Message::ConfirmAuth(Request { id: ID, operation }));
+        let [Message::ConfirmAuthResponse(Response { id: ID, result })] = log.sent[..] else {
+            panic!("unexpected {:?}", log.sent);
+        };
+        (result, log.reported)
+    }
+
+    fn udm(&self) -> &Udm {
+        self.0.node(UDM).unwrap()
+    }
+
+    fn sqn(&self) -> SequenceNumber {
+        self.udm().subscriber(supi()).unwrap().authentication.sqn
+    }
+}
+
+fn suci(text: &str) -> SupiOrSuci {
+    SupiOrSuci::Suci(text.parse().unwrap())
+}
+
+#[test]
+fn reads_the_identity_from_a_suci_with_the_null_scheme() {
+    let mut network = Network::new(subscriber(0));
+    let (result, reported) = network.generate(suci("suci-0-999-70-0-0-0-0000000001"));
+    assert_eq!(result.unwrap().supi, Some(supi()));
+    assert_eq!(reported, [Event::ChallengeMade(supi())]);
+}
+
+#[test]
+fn does_not_repeat_an_identity_that_the_request_had() {
+    let mut network = Network::new(subscriber(0));
+    let (result, _) = network.generate(SupiOrSuci::Supi(supi()));
+    assert_eq!(result.unwrap().supi, None);
+}
+
+#[test]
+fn every_challenge_is_new() {
+    let mut network = Network::new(subscriber(0));
+    let (first, _) = network.generate(SupiOrSuci::Supi(supi()));
+    assert_eq!(u64::from(network.sqn()), 33);
+    let (second, _) = network.generate(SupiOrSuci::Supi(supi()));
+    assert_eq!(u64::from(network.sqn()), 66);
+    let (first, second) = (first.unwrap().vector, second.unwrap().vector);
+    assert_ne!(first.challenge.rand, second.challenge.rand);
+    assert_ne!(first.challenge.autn, second.challenge.autn);
+}
+
+#[test]
+fn refuses_what_it_cannot_authenticate() {
+    let last_sqn = (1 << 48) - 1;
+    for (sqn, identity, error) in [
+        (
+            0,
+            suci("suci-0-999-70-0-0-0-0000000002"),
+            Error::UserNotFound,
+        ),
+        (
+            0,
+            SupiOrSuci::Supi("imsi-999700000000002".parse().unwrap()),
+            Error::UserNotFound,
+        ),
+        (
+            0,
+            suci("suci-0-999-70-0-1-1-00FF"),
+            Error::UnsupportedProtectionScheme,
+        ),
+        (last_sqn, SupiOrSuci::Supi(supi()), Error::SystemFailure),
+    ] {
+        let mut network = Network::new(subscriber(sqn));
+        let (result, reported) = network.generate(identity);
+        assert_eq!(result, Err(error));
+        assert_eq!(reported, [Event::Refused(error)]);
+        assert_eq!(u64::from(network.sqn()), sqn);
+    }
+}
+
+#[test]
+fn keeps_the_last_result_for_each_phone_and_network() {
+    let mut nodes = Network::new(subscriber(0));
+    let failure = AuthEvent {
+        supi: supi(),
+        serving_network: network("999-70"),
+        success: false,
+        time: Duration::from_secs(1),
+    };
+    let success = AuthEvent {
+        success: true,
+        time: Duration::from_secs(2),
+        ..failure.clone()
+    };
+    let elsewhere = AuthEvent {
+        serving_network: network("001-01"),
+        ..failure.clone()
+    };
+    for event in [&failure, &success, &elsewhere] {
+        let (result, reported) = nodes.confirm(event);
+        assert_eq!(result, Ok(()));
+        assert_eq!(reported, [Event::ResultRecorded(event.clone())]);
+    }
+    let last = |plmn| nodes.udm().last_authentication(supi(), network(plmn));
+    assert_eq!(last("999-70"), Some(&success));
+    assert_eq!(last("001-01"), Some(&elsewhere));
+    assert_eq!(last("001-02"), None);
+
+    let saved = serde_json::to_string(nodes.udm()).unwrap();
+    assert_eq!(&serde_json::from_str::<Udm>(&saved).unwrap(), nodes.udm());
+
+    let stranger = AuthEvent {
+        supi: "imsi-999700000000002".parse().unwrap(),
+        ..failure
+    };
+    let (result, reported) = nodes.confirm(&stranger);
+    assert_eq!(result, Err(Error::UserNotFound));
+    assert_eq!(reported, [Event::Refused(Error::UserNotFound)]);
+}
+
+#[test]
+fn drops_answers_to_questions_it_never_asked() {
+    let mut network = Network::new(subscriber(0));
+    let answer = Response {
+        id: ID,
+        result: Ok(()),
+    };
+    let log = network.send(Message::ConfirmAuthResponse(answer));
+    assert_eq!(log.sent, []);
+    assert_eq!(log.reported, [Event::Ignored]);
+}

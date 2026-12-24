@@ -1,8 +1,10 @@
 //! Unified data management and its repository (UDM and UDR).
 //!
-//! For now this is only the data: what the home network stores about each
-//! [`Subscriber`]. All of it serializes, keys included, so that a snapshot is
-//! complete. Never put a [`Subscriber`] in an event or an API response.
+//! [`Udm`] is the state machine. It knows what the home network stores about each
+//! [`Subscriber`], makes the challenges that authenticate phones, and keeps the
+//! results (TS 29.503 §5.4). All of its state serializes, keys included, so that a
+//! snapshot is complete. Never put a [`Subscriber`] in an event or an API
+//! response.
 
 #![no_std]
 
@@ -13,7 +15,149 @@ extern crate std;
 mod sequence;
 mod slices;
 mod subscriber;
+mod vector;
 
+use alloc::collections::BTreeMap;
+
+use rusty_core_codec::sbi::{
+    SupiOrSuci,
+    nudm::{AuthData, AuthEvent, Error, GenerateAuthData},
+};
+use rusty_core_node::{Ctx, Input, Node};
+use rusty_core_types::{ServingNetworkName, Supi};
+use serde::{Deserialize, Serialize};
+
+/// What the UDM and its peers send each other.
+pub use rusty_core_codec::sbi::nudm::Message;
 pub use sequence::{InvalidSequenceNumber, SequenceNumber};
 pub use slices::{InvalidSlices, SubscribedSlices};
 pub use subscriber::{Authentication, Subscriber};
+
+/// The state of a UDM.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Udm {
+    subscribers: BTreeMap<Supi, Subscriber>,
+    /// The latest authentication of each phone in each network.
+    auth_events: BTreeMap<Supi, BTreeMap<ServingNetworkName, AuthEvent>>,
+}
+
+/// The UDM sets no timers.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Timer {}
+
+/// What the UDM reports about itself.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Event {
+    /// It made a challenge for this phone.
+    ChallengeMade(Supi),
+    /// It recorded how an authentication ended.
+    ResultRecorded(AuthEvent),
+    /// It refused a request.
+    Refused(Error),
+    /// It dropped a message that a UDM does not expect.
+    Ignored,
+}
+
+impl Udm {
+    /// Creates a UDM that serves these subscribers.
+    #[must_use]
+    pub fn new(subscribers: BTreeMap<Supi, Subscriber>) -> Self {
+        Self {
+            subscribers,
+            auth_events: BTreeMap::new(),
+        }
+    }
+
+    /// What is stored about a phone.
+    #[must_use]
+    pub fn subscriber(&self, supi: Supi) -> Option<&Subscriber> {
+        self.subscribers.get(&supi)
+    }
+
+    /// How the latest authentication of a phone in a network ended.
+    #[must_use]
+    pub fn last_authentication(
+        &self,
+        supi: Supi,
+        network: ServingNetworkName,
+    ) -> Option<&AuthEvent> {
+        self.auth_events.get(&supi)?.get(&network)
+    }
+
+    /// Makes a challenge (TS 29.503 §5.4.2.2).
+    fn generate_auth_data(
+        &mut self,
+        request: &GenerateAuthData,
+        ctx: &mut Ctx<'_, Self>,
+    ) -> Result<AuthData, Error> {
+        let (supi, was_hidden) = match &request.identity {
+            SupiOrSuci::Supi(supi) => (*supi, false),
+            SupiOrSuci::Suci(suci) => {
+                (suci.supi().ok_or(Error::UnsupportedProtectionScheme)?, true)
+            }
+        };
+        let subscriber = self.subscribers.get_mut(&supi);
+        let authentication = &mut subscriber.ok_or(Error::UserNotFound)?.authentication;
+
+        let sqn = authentication.sqn.next().ok_or(Error::SystemFailure)?;
+        let mut rand = [0; 16];
+        ctx.fill_random(&mut rand);
+        let vector = vector::home_vector(authentication, sqn, rand, request.serving_network)
+            .map_err(|_| Error::SystemFailure)?;
+        authentication.sqn = sqn;
+
+        ctx.emit(|| Event::ChallengeMade(supi));
+        Ok(AuthData {
+            vector,
+            supi: was_hidden.then_some(supi),
+        })
+    }
+
+    /// Records a result in place of the last one (TS 29.503 §5.4.2.3).
+    fn record(&mut self, event: &AuthEvent, ctx: &mut Ctx<'_, Self>) -> Result<(), Error> {
+        if !self.subscribers.contains_key(&event.supi) {
+            return Err(Error::UserNotFound);
+        }
+        let of_phone = self.auth_events.entry(event.supi).or_default();
+        of_phone.insert(event.serving_network, event.clone());
+        ctx.emit(|| Event::ResultRecorded(event.clone()));
+        Ok(())
+    }
+}
+
+impl Node for Udm {
+    type Message = Message;
+    type Timer = Timer;
+    type Event = Event;
+
+    fn handle(&mut self, input: Input<Message, Timer>, ctx: &mut Ctx<'_, Self>) {
+        let (from, message) = match input {
+            Input::Start => return,
+            Input::Message { from, message } => (from, message),
+            Input::Timer(timer) => match timer {},
+        };
+        let refused = match message {
+            Message::GenerateAuthData(request) => {
+                let result = self.generate_auth_data(&request.operation, ctx);
+                let refused = result.as_ref().err().copied();
+                let response = request.respond(result);
+                ctx.send(from, Message::GenerateAuthDataResponse(response));
+                refused
+            }
+            Message::ConfirmAuth(request) => {
+                let result = self.record(&request.operation, ctx);
+                let response = request.respond(result);
+                ctx.send(from, Message::ConfirmAuthResponse(response));
+                result.err()
+            }
+            Message::GenerateAuthDataResponse(_) | Message::ConfirmAuthResponse(_) => {
+                ctx.emit(|| Event::Ignored);
+                None
+            }
+        };
+        if let Some(error) = refused {
+            ctx.emit(|| Event::Refused(error));
+        }
+    }
+}
