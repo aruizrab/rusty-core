@@ -25,8 +25,34 @@ expect "a bad title fails" fail "$(policy 'Add x' 'Closes #1' alex false)"
 expect "a missing issue fails" fail "$(policy 'fix: x' '' alex false)"
 expect "dependabot needs no issue" pass "$(policy 'build: bump x' '' 'dependabot[bot]' false)"
 
+specs=$(mktemp -d)
+mkdir -p "$specs/docs/specs/clauses"
+printf '# comment\n24.501\t17.0.0\t-\n33.501\t17.0.0\t-\n' >"$specs/docs/specs/documents.tsv"
+printf '5.4\n5.4.1\n' >"$specs/docs/specs/clauses/24.501.txt"
+printf 'A\nA.7\n6.1\n' >"$specs/docs/specs/clauses/33.501.txt"
+git -C "$specs" init -q
+cites() { # code
+  printf '%b\n' "$1" >"$specs/code.rs"
+  if scripts/check-specs.sh "$specs" 2>/dev/null; then echo pass; else echo fail; fi
+}
+expect "a clause that exists passes" pass "$(cites '// TS 24.501 §5.4.1, §5.4 b')"
+expect "a clause that does not exist fails" fail "$(cites '// TS 24.501 §5.4.2')"
+expect "a later clause is checked too" fail "$(cites '// TS 24.501 §5.4.1, §5.5')"
+expect "an annex and its part pass" pass "$(cites '// TS 33.501 Annex A, §A.7')"
+expect "a document that is not listed fails" fail "$(cites '// TS 23.501 §5.4')"
+expect "a clause without a document fails" fail "$(cites '// See §5.4')"
+expect "the head of the file names the document" pass "$(cites '//! TS 24.501\nfn a() {} // §5.4')"
+expect "another comment does not" fail "$(cites '// TS 24.501\nfn a() {} // §5.4')"
+expect "a reference may wrap" pass "$(cites '// TS 24.501 and TS\n// 33.501 §6.1')"
+expect "other standards are not checked" pass "$(cites '// TS 24.501, RFC 3720 §B.4')"
+expect "another form fails" fail "$(cites '// TS 24.501 clause 5.4')"
+expect "clause numbers come from the contents" "4 4.1 5 A A.1" "$(scripts/clause-numbers.sh <(
+  printf '%s\n' 'Contents' '4 General ........ 7' '4.1   A long title that goes on' '   and on ....... 8' \
+    '5     More ....... 9' 'Annex A (normative): Codes ....... 10' 'A.1   Part ....... 10' '6 Not in the contents'
+) | paste -sd ' ')"
+
 repo=$(mktemp -d)
-trap 'rm -rf "$repo"' EXIT
+trap 'rm -rf "$repo" "$specs"' EXIT
 cp -R scripts "$repo/"
 cd "$repo"
 git init -q

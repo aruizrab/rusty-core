@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 /// It consists of a counter, SEQ, and an index of 5 bits, IND, in the lowest
 /// bits. The phone remembers the highest SEQ of each IND, which lets challenges
 /// arrive out of order. Numbers are generated without a clock, as in profile 2
-/// of TS 33.102 Annex C.3, and the first one follows the default, zero.
+/// of TS 33.102 §C.3, and the first one follows the default, zero.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(into = "u64", try_from = "u64")]
 pub struct SequenceNumber(u64);

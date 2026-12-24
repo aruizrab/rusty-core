@@ -23,9 +23,8 @@ an approach in an issue before writing a large change.
   adds major functionality without them is not accepted.
 - **Documentation**, updated in the same pull request. Changes that users notice
   get a line in the [changelog](CHANGELOG.md).
-- **Spec references.** Code that implements 3GPP behavior cites the document and
-  clause, for example `TS 23.502 §4.2.2.2`. Paraphrase the specs; do not paste
-  their text, which is copyrighted.
+- **Spec references**, where code follows a 3GPP rule. [How to write
+  them](#references-to-specifications).
 - **An ADR** in [`docs/adr`](docs/adr) for decisions that are costly to reverse.
 - **No secrets, subscriber data or binaries.**
 
@@ -34,6 +33,24 @@ Titles of pull requests become commits on `main` and follow
 `type(scope): summary`. Types are `feat`, `fix`, `docs`, `refactor`, `perf`,
 `test`, `build`, `ci`, `chore` and `revert`. The scope is optional. Mark breaking
 changes with `!`.
+
+## References to specifications
+
+A comment names the document and the clause: `TS 24.501 §5.5.1.2.4`. Cite the
+most specific clause, next to the rule that it backs. Code that follows no 3GPP
+rule needs no reference, so most helpers have none.
+
+- Later clauses in the same comment may leave out the document. So may the rest of
+  a file whose first `//!` comment names it.
+- A whole annex is `Annex A`, and a part of it is `§A.7`.
+- Leave out the release. [`docs/specs/documents.tsv`](docs/specs/documents.tsv)
+  sets it once, with the exact version of each document.
+
+`scripts/check-specs.sh` checks that each clause exists. Whether it is the right
+one is for the author and the reviewer to check in the official text, which
+`scripts/fetch-specs.sh` downloads to `target/specs`. To cite a new document, add
+it to the list and run `scripts/fetch-specs.sh --update`. Paraphrase the
+documents and never commit or paste their text, which is copyrighted.
 
 ## Checks
 

@@ -1,4 +1,4 @@
-//! Between our types and those of the crate that knows the octets.
+//! Between our types and those of the crate that knows the octets of TS 24.501.
 //!
 //! Everything here is fallible in both directions, because the two sides do not
 //! check the same things.

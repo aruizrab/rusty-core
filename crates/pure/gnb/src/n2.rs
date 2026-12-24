@@ -1,4 +1,4 @@
-//! What the gNB does with the messages of the AMF.
+//! What the gNB does with the messages of the AMF (TS 38.413 §8).
 
 use core::time::Duration;
 
