@@ -55,7 +55,7 @@ pub struct Message {
 }
 
 macro_rules! bodies {
-    ($($name:ident is $wire:ident,)*) => {
+    ($($name:ident is $wire:ident = $code:expr,)*) => {
         /// What a message says. Every type that is implemented is here.
         #[derive(Clone, Debug, PartialEq, Eq)]
         #[non_exhaustive]
@@ -67,6 +67,9 @@ macro_rules! bodies {
         }
 
         impl Body {
+            /// The type of each message (TS 24.501 §9.7).
+            const CODES: &[u8] = &[$($code),*];
+
             fn from_wire(message: Wire, code: u8) -> Result<Self, Fault> {
                 match message {
                     $(Wire::$wire(message) => $name::from_wire(*message).map(Self::$name),)*
@@ -92,14 +95,14 @@ macro_rules! bodies {
 }
 
 bodies! {
-    EstablishmentRequest is PduSessionEstablishmentRequest,
-    EstablishmentAccept is PduSessionEstablishmentAccept,
-    EstablishmentReject is PduSessionEstablishmentReject,
-    ReleaseRequest is PduSessionReleaseRequest,
-    ReleaseReject is PduSessionReleaseReject,
-    ReleaseCommand is PduSessionReleaseCommand,
-    ReleaseComplete is PduSessionReleaseComplete,
-    Status is FiveGsmStatus,
+    EstablishmentRequest is PduSessionEstablishmentRequest = Message::ESTABLISHMENT_REQUEST,
+    EstablishmentAccept is PduSessionEstablishmentAccept = Message::ESTABLISHMENT_ACCEPT,
+    EstablishmentReject is PduSessionEstablishmentReject = 195,
+    ReleaseRequest is PduSessionReleaseRequest = Message::RELEASE_REQUEST,
+    ReleaseReject is PduSessionReleaseReject = 210,
+    ReleaseCommand is PduSessionReleaseCommand = Message::RELEASE_COMMAND,
+    ReleaseComplete is PduSessionReleaseComplete = 212,
+    Status is FiveGsmStatus = 214,
 }
 
 impl Message {
@@ -153,10 +156,12 @@ impl Message {
         if octets.len() > MAX_LEN {
             return Err(Fault::TooLong);
         }
+        // This comes before what is wrong with the content (§7.1), and `oxirush-nas` knows
+        // more types.
+        if !Body::CODES.contains(&code) {
+            return Err(Fault::UnknownType(code));
+        }
         let message = wire::Message::decode(octets).map_err(|error| match error {
-            WireError::UnknownSessionMessageType { message_type, .. } => {
-                Fault::UnknownType(message_type)
-            }
             WireError::InvalidMandatoryIe { .. } | WireError::UnknownIeCutShort { .. } => {
                 Fault::InvalidMandatory
             }

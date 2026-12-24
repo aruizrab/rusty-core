@@ -363,6 +363,15 @@ fn session_message_faults() {
             }
             .into(),
         ),
+        // The same, with an unknown element that must be understood.
+        (
+            "2E0501CB 00",
+            F::UnknownType(0xCB),
+            sm::Status {
+                cause: SmCause::MessageTypeNotImplemented,
+            }
+            .into(),
+        ),
         // Without a mandatory element. Each kind has its own answer.
         (
             "2E0501C1",
