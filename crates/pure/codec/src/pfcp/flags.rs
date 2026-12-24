@@ -117,14 +117,14 @@ const fn any(flags: u64, _all: u64) -> bool {
 const fn one_action(flags: u64, all: u64) -> bool {
     // Accept or deny packets for a multicast address, which are actions too. We do not
     // have them, but a peer that adds one breaks the rule.
-    let (ipma, ipmd) = (bit(1, 6), bit(1, 7));
+    let multicast = bit(1, 6) | bit(1, 7);
     let flags = ApplyAction(flags);
     let actions = flags.contains(ApplyAction::DROP) as u8
         + flags.contains(ApplyAction::FORW) as u8
         + flags.contains(ApplyAction::BUFF) as u8;
     let buffering = flags.contains(ApplyAction::NOCP) || flags.contains(ApplyAction::BDPN);
     actions == 1
-        && all & (ipma | ipmd) == 0
+        && all & multicast == 0
         && (!buffering || flags.contains(ApplyAction::BUFF))
         && !(flags.contains(ApplyAction::DDPN) && flags.contains(ApplyAction::FORW))
 }
