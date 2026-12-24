@@ -25,6 +25,9 @@ vulnerability name its CVE or advisory.
   number and names its cause.
 - A simulated gNB, which introduces itself to an AMF and carries NAS messages
   between it and phones.
+- A simulated phone, which checks that the network is genuine before it answers a
+  challenge, and registers with protected NAS messages. `rusty-core sim` runs it,
+  but the core does not answer phones yet.
 - [Scenario files](docs/scenarios.md) that describe an experiment, and
   `rusty-core validate` to check them.
 - An AUSF and a UDM that authenticate phones with 5G-AKA, as libraries that

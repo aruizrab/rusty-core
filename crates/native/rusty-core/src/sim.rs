@@ -10,14 +10,19 @@ use crate::describe::describe;
 
 /// Runs until `end` and writes what happens to `out`.
 ///
-/// The list has the name of each gNB that is not connected to the core at the
-/// end. If it is empty, the run was a success.
+/// The list says what is not as it should be at the end: a gNB that is not
+/// connected to the core, or a phone that is not registered and should be, or the
+/// other way around. If it is empty, the run was a success.
 ///
 /// # Errors
 ///
 /// If `out` cannot be written to.
 pub fn run(simulation: Simulation, end: Time, out: impl Write) -> io::Result<Vec<String>> {
-    let Simulation { mut sim, names } = simulation;
+    let Simulation {
+        mut sim,
+        names,
+        registered_at_end,
+    } = simulation;
     let mut printer = Printer {
         names: &names,
         width: names.values().map(String::len).max().unwrap_or(0),
@@ -30,18 +35,35 @@ pub fn run(simulation: Simulation, end: Time, out: impl Write) -> io::Result<Vec
     } = printer;
     result?;
 
-    let mut gnbs = 0;
+    let (mut gnbs, mut connected, mut phones, mut registered) = (0, 0, 0, 0);
     let mut failed = Vec::new();
     for (id, node) in sim.nodes() {
-        if let AnyNode::Gnb(gnb) = node {
-            gnbs += 1;
-            if !gnb.is_ready() {
-                failed.push(name(&names, id));
+        let name = || name(&names, id);
+        match node {
+            AnyNode::Gnb(gnb) => {
+                gnbs += 1;
+                connected += u32::from(gnb.is_ready());
+                if !gnb.is_ready() {
+                    failed.push(format!("{} is not connected to the core", name()));
+                }
             }
+            AnyNode::Phone(phone) => {
+                phones += 1;
+                registered += u32::from(phone.is_registered());
+                match (phone.is_registered(), registered_at_end.contains(&id)) {
+                    (false, true) => failed.push(format!("{} is not registered", name())),
+                    (true, false) => failed.push(format!("{} is registered", name())),
+                    (true, true) | (false, false) => {}
+                }
+            }
+            AnyNode::Amf(_) | AnyNode::Timeline(_) => {}
         }
     }
-    let connected = gnbs - failed.len();
-    writeln!(out, "{end}  end: {connected} of {gnbs} gNBs connected")?;
+    write!(out, "{end}  end: {connected} of {gnbs} gNBs connected")?;
+    if phones > 0 {
+        write!(out, ", {registered} of {phones} phones registered")?;
+    }
+    writeln!(out)?;
     out.flush()?;
     Ok(failed)
 }
@@ -97,7 +119,11 @@ mod tests {
     /// No scenario leads to this, so the test removes the AMF by hand.
     #[test]
     fn names_a_gnb_that_does_not_connect() {
-        let Simulation { sim, names } = example();
+        let Simulation {
+            sim,
+            names,
+            registered_at_end,
+        } = example();
         let mut without_amf = Sim::new(1);
         for (id, node) in sim.nodes() {
             if matches!(node, AnyNode::Gnb(_)) {
@@ -107,12 +133,13 @@ mod tests {
         let simulation = Simulation {
             sim: without_amf,
             names,
+            registered_at_end,
         };
         let mut out = Vec::new();
 
         let failed = run(simulation, END, &mut out).unwrap();
 
-        assert_eq!(failed, ["gnb-1"]);
+        assert_eq!(failed, ["gnb-1 is not connected to the core"]);
         let text = String::from_utf8(out).unwrap();
         assert!(text.contains("a message for it was lost"), "{text}");
         assert!(text.ends_with("end: 0 of 1 gNBs connected\n"), "{text}");

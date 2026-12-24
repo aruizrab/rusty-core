@@ -7,9 +7,11 @@ use std::collections::BTreeMap;
 
 use rusty_core_amf as amf;
 use rusty_core_codec::ngap;
+use rusty_core_crypto::NasAlgorithm;
 use rusty_core_gnb as gnb;
 use rusty_core_node::{EventKind, NodeId};
 use rusty_core_setup::{Event, Message, Timer};
+use rusty_core_ue as ue;
 
 use crate::sim::name;
 
@@ -25,6 +27,7 @@ pub fn describe(
         EventKind::Lost(_) => "does not exist, so a message for it was lost".to_owned(),
         EventKind::Reported(Event::Amf(event)) => amf_event(event),
         EventKind::Reported(Event::Gnb(event)) => gnb_event(event, names),
+        EventKind::Reported(Event::Phone(event)) => phone_event(event, names),
         EventKind::Reported(Event::Misdirected { from }) => {
             format!("cannot handle a message from {}", name(names, *from))
         }
@@ -50,6 +53,7 @@ fn message_name(message: &Message) -> String {
         }
         Message::Downlink(gnb::Downlink::Reject) => "radio connection reject".to_owned(),
         Message::Downlink(gnb::Downlink::Release) => "radio connection release".to_owned(),
+        Message::Command(ue::Command::Register) => "command to register".to_owned(),
     }
 }
 
@@ -99,6 +103,35 @@ fn gnb_event(event: &gnb::Event, names: &BTreeMap<NodeId, String>) -> String {
             format!("got an error from the AMF: {}", reason(*cause))
         }
         gnb::Event::Unsendable(error) => format!("could not send a message: {error}"),
+    }
+}
+
+fn phone_event(event: &ue::Event, names: &BTreeMap<NodeId, String>) -> String {
+    match event {
+        ue::Event::NetworkAuthenticated => "believes the network and answers it".to_owned(),
+        ue::Event::ChallengeRefused(cause) => {
+            format!("does not accept the challenge of the network: {cause:?}")
+        }
+        ue::Event::Secured { ciphering } => {
+            let how = match ciphering {
+                NasAlgorithm::Null => "without encryption",
+                NasAlgorithm::Aes => "with encryption",
+            };
+            format!("protects its messages from now on, {how}")
+        }
+        ue::Event::SecurityRefused(cause) => {
+            format!("refuses to protect its messages in this way: {cause:?}")
+        }
+        ue::Event::Registered { guti: Some(guti) } => format!("is registered as {guti}"),
+        ue::Event::Registered { guti: None } => "is registered".to_owned(),
+        ue::Event::RegistrationFailed(failure) => format!("could not register: {failure}"),
+        ue::Event::Untrusted => "dropped a message that it cannot trust".to_owned(),
+        ue::Event::Undecodable(error) => format!("got a message it cannot read: {error}"),
+        ue::Event::Unexpected { from } => {
+            format!("dropped an unexpected message from {}", name(names, *from))
+        }
+        ue::Event::ReportedByCore(cause) => format!("got an error from the core: {cause:?}"),
+        ue::Event::NotSent(error) => format!("could not send a message: {error}"),
     }
 }
 

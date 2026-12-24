@@ -3,7 +3,8 @@
 A 5G Core network written in Rust, built against the 3GPP specifications.
 
 **Status: pre-alpha.** It runs a [scenario](docs/scenarios.md) in which simulated
-gNBs connect to the AMF. Phones cannot register yet.
+gNBs connect to the AMF. Simulated phones ask to register, but the core does not
+answer them yet.
 
 ## Build and run
 

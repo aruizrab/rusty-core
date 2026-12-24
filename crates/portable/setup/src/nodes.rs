@@ -8,7 +8,10 @@
 use rusty_core_amf::{self as amf, Amf};
 use rusty_core_gnb::{self as gnb, Downlink, Gnb, Uplink};
 use rusty_core_node::{Ctx, Input, Node, NodeId};
+use rusty_core_ue::{self as ue, Command, Phone};
 use serde::{Deserialize, Serialize};
+
+use crate::timeline::{NoEvent, StepDue, Timeline};
 
 /// Any node of a run.
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -17,6 +20,10 @@ pub enum AnyNode {
     Amf(Amf),
     /// A simulated base station.
     Gnb(Gnb),
+    /// A simulated phone.
+    Phone(Box<Phone>),
+    /// What tells the phones what to do.
+    Timeline(Timeline),
 }
 
 /// What nodes send each other.
@@ -28,6 +35,8 @@ pub enum Message {
     Uplink(Uplink),
     /// From a gNB to a phone.
     Downlink(Downlink),
+    /// What the user of a phone makes it do.
+    Command(Command),
 }
 
 /// Leaves out the octets of N2, because some messages there carry a key.
@@ -37,6 +46,7 @@ impl std::fmt::Debug for Message {
             Self::N2(octets) => write!(f, "N2({} octets)", octets.len()),
             Self::Uplink(uplink) => uplink.fmt(f),
             Self::Downlink(downlink) => downlink.fmt(f),
+            Self::Command(command) => command.fmt(f),
         }
     }
 }
@@ -46,6 +56,10 @@ impl std::fmt::Debug for Message {
 pub enum Timer {
     /// A timer of a gNB.
     Gnb(gnb::Timer),
+    /// A timer of a phone.
+    Phone(ue::Timer),
+    /// The timeline has something to do.
+    Timeline(StepDue),
 }
 
 /// What a node reports about itself.
@@ -55,6 +69,8 @@ pub enum Event {
     Amf(amf::Event),
     /// From a gNB.
     Gnb(gnb::Event),
+    /// From a phone.
+    Phone(ue::Event),
     /// A message was dropped, because this kind of node never gets such messages.
     Misdirected {
         /// The node that sent it.
@@ -77,13 +93,13 @@ impl Node for AnyNode {
                             from,
                             message: amf::Message::N2(octets),
                         },
-                        Message::Uplink(_) | Message::Downlink(_) => {
+                        Message::Uplink(_) | Message::Downlink(_) | Message::Command(_) => {
                             ctx.emit(|| Event::Misdirected { from });
                             return;
                         }
                     },
                     // A node only gets timers that it set itself.
-                    Input::Timer(Timer::Gnb(_)) => return,
+                    Input::Timer(_) => return,
                 };
                 ctx.delegate(|ctx| amf.handle(input, ctx));
             }
@@ -96,13 +112,69 @@ impl Node for AnyNode {
                             Message::N2(octets) => gnb::Message::N2(octets),
                             Message::Uplink(uplink) => gnb::Message::Uplink(uplink),
                             Message::Downlink(downlink) => gnb::Message::Downlink(downlink),
+                            Message::Command(_) => {
+                                ctx.emit(|| Event::Misdirected { from });
+                                return;
+                            }
                         },
                     },
                     Input::Timer(Timer::Gnb(timer)) => Input::Timer(timer),
+                    Input::Timer(_) => return,
                 };
                 ctx.delegate(|ctx| gnb.handle(input, ctx));
             }
+            Self::Phone(phone) => {
+                let input = match input {
+                    Input::Start => Input::Start,
+                    Input::Message { from, message } => Input::Message {
+                        from,
+                        message: match message {
+                            Message::Downlink(downlink) => {
+                                ue::Message::Downlink(to_phone(downlink))
+                            }
+                            Message::Command(command) => ue::Message::Command(command),
+                            Message::N2(_) | Message::Uplink(_) => {
+                                ctx.emit(|| Event::Misdirected { from });
+                                return;
+                            }
+                        },
+                    },
+                    Input::Timer(Timer::Phone(timer)) => Input::Timer(timer),
+                    Input::Timer(_) => return,
+                };
+                ctx.delegate(|ctx| phone.handle(input, ctx));
+            }
+            Self::Timeline(timeline) => {
+                let input = match input {
+                    Input::Start => Input::Start,
+                    Input::Timer(Timer::Timeline(timer)) => Input::Timer(timer),
+                    Input::Timer(_) => return,
+                    Input::Message { from, .. } => {
+                        ctx.emit(|| Event::Misdirected { from });
+                        return;
+                    }
+                };
+                ctx.delegate(|ctx| timeline.handle(input, ctx));
+            }
         }
+    }
+}
+
+/// The gNB and the phone each have their own type for the radio, because neither
+/// may depend on the other.
+fn to_phone(downlink: Downlink) -> ue::Downlink {
+    match downlink {
+        Downlink::Reject => ue::Downlink::Reject,
+        Downlink::Nas(nas) => ue::Downlink::Nas(nas),
+        Downlink::Release => ue::Downlink::Release,
+    }
+}
+
+fn from_phone(downlink: ue::Downlink) -> Downlink {
+    match downlink {
+        ue::Downlink::Reject => Downlink::Reject,
+        ue::Downlink::Nas(nas) => Downlink::Nas(nas),
+        ue::Downlink::Release => Downlink::Release,
     }
 }
 
@@ -124,6 +196,24 @@ impl From<gnb::Message> for Message {
     }
 }
 
+impl From<ue::Message> for Message {
+    fn from(message: ue::Message) -> Self {
+        match message {
+            ue::Message::Command(command) => Self::Command(command),
+            ue::Message::Uplink(uplink) => Self::Uplink(match uplink {
+                ue::Uplink::Connect { cause, nas } => Uplink::Connect {
+                    cause,
+                    // The phone has none when it connects.
+                    s_tmsi: None,
+                    nas,
+                },
+                ue::Uplink::Nas(nas) => Uplink::Nas(nas),
+            }),
+            ue::Message::Downlink(downlink) => Self::Downlink(from_phone(downlink)),
+        }
+    }
+}
+
 impl From<amf::Timer> for Timer {
     fn from(timer: amf::Timer) -> Self {
         match timer {}
@@ -136,6 +226,18 @@ impl From<gnb::Timer> for Timer {
     }
 }
 
+impl From<ue::Timer> for Timer {
+    fn from(timer: ue::Timer) -> Self {
+        Self::Phone(timer)
+    }
+}
+
+impl From<StepDue> for Timer {
+    fn from(timer: StepDue) -> Self {
+        Self::Timeline(timer)
+    }
+}
+
 impl From<amf::Event> for Event {
     fn from(event: amf::Event) -> Self {
         Self::Amf(event)
@@ -145,5 +247,17 @@ impl From<amf::Event> for Event {
 impl From<gnb::Event> for Event {
     fn from(event: gnb::Event) -> Self {
         Self::Gnb(event)
+    }
+}
+
+impl From<ue::Event> for Event {
+    fn from(event: ue::Event) -> Self {
+        Self::Phone(event)
+    }
+}
+
+impl From<NoEvent> for Event {
+    fn from(event: NoEvent) -> Self {
+        match event {}
     }
 }

@@ -1,15 +1,19 @@
 //! The real AMF and the real simulated gNB in one simulation.
 
 use rusty_core_amf::{self as amf, Amf};
+use rusty_core_codec::nas::{self, AuthenticationRequest, GmmCause, KeySet};
 use rusty_core_codec::ngap::{Cause, CauseMisc, NasPdu, RrcEstablishmentCause};
+use rusty_core_crypto::Milenage;
 use rusty_core_gnb::{self as gnb, Downlink, Uplink};
 use rusty_core_node::{EventKind, NodeId, Observer, RunEvent, Time};
 use rusty_core_scenario::Scenario;
-use rusty_core_setup::{AnyNode, Event, Message, SetupError, Simulation, Timer};
+use rusty_core_setup::{AnyNode, Event, Message, SetupError, Simulation, Timer, subscribers};
 use rusty_core_sim::Sim;
+use rusty_core_ue::{self as ue, Command};
 
 const ONE_GNB: &str = include_str!("../../../../scenarios/one-gnb.yaml");
 const ONE_PHONE: &str = include_str!("../../../../scenarios/one-phone.yaml");
+const ONE_REGISTRATION: &str = include_str!("../../../../scenarios/one-registration.yaml");
 const PHONE: NodeId = NodeId::new(1000, 1);
 
 /// What nodes reported, and everything as text.
@@ -148,14 +152,16 @@ fn the_amf_drops_what_is_not_for_it() {
 #[test]
 fn a_saved_run_continues_as_if_nothing_happened() {
     let save = |sim: &Sim<AnyNode>| serde_json::to_string(sim).expect("the state can be saved");
-    let mut original = simulation(&two_gnbs()).sim;
-    loop {
-        let mut restored: Sim<AnyNode> = serde_json::from_str(&save(&original)).unwrap();
-        let mut copy = original.clone();
-        assert_eq!(run(&mut restored).all, run(&mut copy).all);
-        assert_eq!(save(&restored), save(&copy));
-        if !original.step(&mut ()) {
-            break;
+    for yaml in [&two_gnbs(), ONE_REGISTRATION] {
+        let mut original = simulation(yaml).sim;
+        loop {
+            let mut restored: Sim<AnyNode> = serde_json::from_str(&save(&original)).unwrap();
+            let mut copy = original.clone();
+            assert_eq!(run(&mut restored).all, run(&mut copy).all);
+            assert_eq!(save(&restored), save(&copy));
+            if !original.step(&mut ()) {
+                break;
+            }
         }
     }
 }
@@ -163,9 +169,15 @@ fn a_saved_run_continues_as_if_nothing_happened() {
 #[test]
 fn refuses_what_it_would_have_to_leave_out() {
     let capture = ONE_GNB.replace("interfaces: []", "interfaces: [n2]");
+    let twice = ONE_REGISTRATION.replace(
+        "\ncapture:",
+        "  - at: 1500ms\n    phone: phone-1\n    do: register\n\ncapture:",
+    );
+    let leave = twice.replacen("do: register\n\n", "do: deregister\n\n", 1);
     let keys = ONE_GNB.replace("interfaces: []", "interfaces: []\n  export_keys: true");
     for (yaml, section) in [
-        (ONE_PHONE, "phones"),
+        (&twice, "timeline"),
+        (&leave, "timeline"),
         (&capture, "capture"),
         (&keys, "capture"),
     ] {
@@ -175,6 +187,9 @@ fn refuses_what_it_would_have_to_leave_out() {
             Some(SetupError::NotSupported(section))
         );
     }
+    let concealed = Scenario::parse(ONE_PHONE).expect("a valid scenario");
+    let error = Simulation::new(&concealed).err();
+    assert_eq!(error, Some(SetupError::Concealment));
 }
 
 /// N2 can carry the key of a phone.
@@ -182,4 +197,111 @@ fn refuses_what_it_would_have_to_leave_out() {
 fn debug_output_leaves_out_the_octets_of_n2() {
     let message = Message::N2(vec![0xAB; 3]);
     assert_eq!(format!("{message:?}"), "N2(3 octets)");
+}
+
+/// The core does not answer yet, so this ends at the AMF.
+#[test]
+fn a_phone_starts_to_register_when_the_timeline_says_so() {
+    let mut simulation = simulation(ONE_REGISTRATION);
+    let (gnb, phone) = (node(&simulation, "gnb-1"), node(&simulation, "phone-1"));
+    assert_eq!(simulation.registered_at_end, [phone].into());
+    let second = Time::from_nanos(1_000_000_000);
+
+    let mut log = Log::default();
+    let before = Time::from_nanos(second.as_nanos() - 1);
+    simulation.sim.run_until(before, &mut log);
+    assert_eq!(log.reports.len(), 2, "only the gNB and the AMF");
+    simulation.sim.run_until(second, &mut log);
+
+    assert!(
+        log.reports.iter().any(|report| matches!(
+            report,
+            Event::Gnb(gnb::Event::PhoneConnected { phone: connected, .. }) if *connected == phone
+        )),
+        "{:?}",
+        log.reports
+    );
+    let message = Message::Command(Command::Register);
+    simulation.sim.send(PHONE, gnb, message, &mut ());
+    let reports = run(&mut simulation.sim).reports;
+    assert!(reports.contains(&Event::Misdirected { from: PHONE }));
+}
+
+/// Each phone gets a challenge from what the core knows about it.
+#[test]
+fn a_phone_believes_the_core_only_if_both_have_the_same_key() {
+    let wrong = ONE_REGISTRATION.replace("gnb: gnb-1", "gnb: gnb-1\n    subscription: wrong_key");
+    let refused = ue::Event::ChallengeRefused(GmmCause::MacFailure);
+    for (yaml, expected) in [
+        (ONE_REGISTRATION, ue::Event::NetworkAuthenticated),
+        (&wrong, refused),
+    ] {
+        let scenario = Scenario::parse(yaml).expect("a valid scenario");
+        let simulation = Simulation::new(&scenario).expect("a scenario that can run");
+        let (gnb, phone) = (node(&simulation, "gnb-1"), node(&simulation, "phone-1"));
+        let is_valid = expected == ue::Event::NetworkAuthenticated;
+        assert_eq!(simulation.registered_at_end.contains(&phone), is_valid);
+
+        // The phone alone, so that the test can speak for the network.
+        let mut sim = Sim::new(1);
+        let alone = simulation.sim.node(phone).unwrap().clone();
+        sim.insert(phone, alone, Time::ZERO).unwrap();
+        sim.send(PHONE, phone, Message::Command(Command::Register), &mut ());
+        sim.run_until(Time::ZERO, &mut ());
+        let known = subscribers(&scenario).unwrap().into_values().next();
+        let challenge = challenge(&known.unwrap().authentication);
+        let challenge = Downlink::Nas(NasPdu(challenge.encode().unwrap()));
+        sim.send(gnb, phone, Message::Downlink(challenge), &mut ());
+        let mut log = Log::default();
+        sim.run_until(Time::ZERO, &mut log);
+
+        assert_eq!(log.reports, [Event::Phone(expected)]);
+    }
+}
+
+fn challenge(known: &rusty_core_udm::Authentication) -> nas::Message {
+    let milenage = Milenage::new(&known.k, &known.opc);
+    let (rand, sqn, amf) = ([3; 16], [0, 0, 0, 0, 0, 0x21], [0x80, 0]);
+    let hidden = milenage.f5(&rand).mask(sqn);
+    let code = milenage.f1(&rand, sqn, amf);
+    let autn = [&hidden[..], &amf, code.as_bytes()].concat();
+    let request = AuthenticationRequest {
+        key_set: KeySet::native(0).expect("a valid number"),
+        abba: vec![0, 0],
+        rand,
+        autn: autn.try_into().expect("16 octets"),
+    };
+    request.into()
+}
+
+/// These numbers do not fit in 32 bits and differ in what a careless conversion
+/// drops: the highest digits, the lowest one and a zero in front.
+#[test]
+fn every_phone_is_a_node_of_its_own() {
+    let phones = |supis: &[&str], plmn: &str| {
+        let mut text = String::new();
+        for (number, supi) in supis.iter().enumerate() {
+            let phone = format!("  phone-{number}:\n    supi: imsi-{supi}\n    gnb: gnb-1\n");
+            text.push_str(&phone);
+        }
+        let start = ONE_REGISTRATION.find("  phone-1:").unwrap();
+        let yaml = format!(
+            "{}{text}timeline: []\n{}",
+            &ONE_REGISTRATION[..start],
+            &ONE_REGISTRATION[ONE_REGISTRATION.find("capture:").unwrap()..]
+        );
+        simulation(&yaml.replace("999-70", plmn))
+    };
+    let many = phones(
+        &[
+            "999709999999999",
+            "999700000000000",
+            "999700000000001",
+            "99970000000001",
+        ],
+        "999-70",
+    );
+    assert_eq!(many.names.len(), 2 + 4);
+    let zeros = phones(&["001010000000001", "00101000000001"], "001-01");
+    assert_eq!(zeros.names.len(), 2 + 2);
 }

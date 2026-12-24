@@ -67,7 +67,7 @@ fn simulate(path: &Path) -> Result<(), String> {
         Ok(())
     } else {
         Err(format!(
-            "{file}: not connected to the core at the end: {}",
+            "{file}: the run did not end as it should: {}",
             failed.join(", ")
         ))
     }
