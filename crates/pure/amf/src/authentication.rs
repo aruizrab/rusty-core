@@ -1,27 +1,27 @@
 //! Finds out who a phone is, and starts to protect its messages: identification,
 //! authentication and security mode control (TS 24.501 §5.4).
 
-use alloc::vec::Vec;
-
 use rusty_core_codec::{
     nas::{
-        self, Algorithm, AuthenticationRequest, GmmCause, KeySet, MobileIdentity, NasContainer,
+        self, Algorithm, AuthenticationFailure, AuthenticationRequest, AuthenticationResponse,
+        GmmCause, IdentityResponse, KeySet, MobileIdentity, NasContainer, RegistrationRequest,
         SecurityContext, SecurityModeCommand, Side,
     },
-    ngap::{AmfUeNgapId, CauseNas},
+    ngap::{AmfUeNgapId, Cause, CauseNas},
     sbi::{
-        self, SupiOrSuci,
+        self, Resynchronization, SupiOrSuci,
         nausf::{self, Answer, Authenticate, Authentication, Confirm},
     },
 };
 use rusty_core_crypto::key::{HresStar, KAmf, KSeaf, ResStar};
 use rusty_core_node::Ctx;
-use rusty_core_types::{Snssai, Suci, Supi};
+use rusty_core_types::Supi;
 
 use crate::{
-    Amf, Event, Failure,
-    phones::{Keys, Request, Security, Step},
-    registration::registration_asked_for,
+    Amf, Event,
+    nas_transport::not_sent,
+    phones::{Request, Security, Step},
+    registration::{octets_of, registration_asked_for},
 };
 
 /// Says that the keys are bound to no particular feature (TS 33.501 §A.7.1).
@@ -32,32 +32,36 @@ impl Amf {
     pub(crate) fn receive_identity(
         &mut self,
         id: AmfUeNgapId,
-        octets: &[u8],
+        response: IdentityResponse,
         request: Request,
         ctx: &mut Ctx<'_, Self>,
     ) {
-        match self.read(id, octets, ctx) {
-            Some(nas::Message::IdentityResponse(response)) => match response.identity {
-                Some(MobileIdentity::Suci(suci)) => self.authenticate(id, suci, request, ctx),
-                _ => self.reject(id, GmmCause::UeIdentityCannotBeDerived, None, ctx),
-            },
-            other => self.keep_waiting(id, other.as_ref(), Step::Identity(request), ctx),
+        match response.identity {
+            Some(MobileIdentity::Suci(suci)) => {
+                self.authenticate(id, SupiOrSuci::Suci(suci), request, None, ctx);
+            }
+            _ => self.reject(id, GmmCause::UeIdentityCannotBeDerived, ctx),
         }
     }
 
     /// Asks the home network for a challenge (TS 33.501 §6.1.2).
+    ///
+    /// `resynchronization` is what the phone said to the last one, if its sequence number
+    /// did not fit.
     pub(crate) fn authenticate(
         &mut self,
         id: AmfUeNgapId,
-        suci: Suci,
+        identity: SupiOrSuci,
         request: Request,
+        resynchronization: Option<Resynchronization>,
         ctx: &mut Ctx<'_, Self>,
     ) {
-        self.phones.set_step(id, Step::Challenge(request));
         let operation = Authenticate {
-            identity: SupiOrSuci::Suci(suci),
+            identity: identity.clone(),
             serving_network: self.config.guami.plmn.into(),
+            resynchronization,
         };
+        self.enter(id, Step::Challenge { request, identity }, ctx);
         let question = sbi::Request {
             id: self.phones.ask(id),
             operation,
@@ -69,22 +73,34 @@ impl Amf {
     pub(crate) fn challenge(
         &mut self,
         id: AmfUeNgapId,
+        identity: SupiOrSuci,
         request: Request,
         authentication: Authentication,
         ctx: &mut Ctx<'_, Self>,
     ) {
+        self.send_challenge(id, &request, &authentication, ctx);
+        let step = Step::Answer {
+            request,
+            identity,
+            authentication,
+        };
+        self.enter(id, step, ctx);
+    }
+
+    pub(crate) fn send_challenge(
+        &mut self,
+        id: AmfUeNgapId,
+        request: &Request,
+        authentication: &Authentication,
+        ctx: &mut Ctx<'_, Self>,
+    ) {
         let message = AuthenticationRequest {
-            key_set: new_key_set(&request),
+            key_set: new_key_set(request),
             abba: ABBA.to_vec(),
             rand: authentication.challenge.rand,
             autn: authentication.challenge.autn,
         };
-        let step = Step::Answer {
-            request,
-            authentication,
-        };
-        self.phones.set_step(id, step);
-        self.send_plain(id, message, ctx);
+        self.send(id, message, ctx);
     }
 
     /// Takes the answer to a challenge, checks it, and lets the home network check it
@@ -92,44 +108,61 @@ impl Amf {
     pub(crate) fn receive_answer(
         &mut self,
         id: AmfUeNgapId,
-        octets: &[u8],
+        response: &AuthenticationResponse,
         request: Request,
-        authentication: Authentication,
+        authentication: &Authentication,
         ctx: &mut Ctx<'_, Self>,
     ) {
         let context = authentication.context;
-        match self.read(id, octets, ctx) {
-            Some(nas::Message::AuthenticationResponse(response)) => {
-                let res_star = ResStar::from_bytes(response.res_star);
-                let hres_star = HresStar::derive(&authentication.challenge.rand, &res_star);
-                // Compares in constant time.
-                if hres_star == authentication.hxres_star {
-                    self.phones.set_step(id, Step::Confirmation(request));
-                    let answer = Answer::ResStar(res_star);
-                    self.confirm(id, Confirm { context, answer }, ctx);
-                } else {
-                    self.authentication_failed(id, context, ctx);
-                }
+        let res_star = ResStar::from_bytes(response.res_star);
+        let hres_star = HresStar::derive(&authentication.challenge.rand, &res_star);
+        // Compares in constant time.
+        if hres_star == authentication.hxres_star {
+            self.enter(id, Step::Confirmation(request), ctx);
+            let answer = Answer::ResStar(res_star);
+            self.confirm(id, Confirm { context, answer }, ctx);
+        } else {
+            self.deny(id, context, ctx);
+            self.reject_authentication(id, ctx);
+        }
+    }
+
+    /// Takes the refusal of a challenge (TS 24.501 §5.4.1.3.7). Some can be repaired, but
+    /// only once in a row.
+    pub(crate) fn receive_refusal(
+        &mut self,
+        id: AmfUeNgapId,
+        failure: &AuthenticationFailure,
+        identity: SupiOrSuci,
+        mut request: Request,
+        authentication: Authentication,
+        ctx: &mut Ctx<'_, Self>,
+    ) {
+        let is_first = !core::mem::replace(&mut request.refused, true);
+        match (failure.cause, failure.auts) {
+            // The home network corrects the sequence number (f).
+            (GmmCause::SynchronizationFailure, Some(auts)) if is_first => {
+                let rand = authentication.challenge.rand;
+                let resynchronization = Some(Resynchronization { rand, auts });
+                self.authenticate(id, identity, request, resynchronization, ctx);
             }
-            // The phone does not believe that its home network asks. It gave a SUCI, so
-            // a wrong temporary identity cannot be the reason, and it is refused
-            // (TS 24.501 §5.4.1.3.7 c). That a sequence number can be repaired is not
-            // implemented.
-            Some(nas::Message::AuthenticationFailure(_)) => {
-                self.authentication_failed(id, context, ctx);
+            // The same challenge again, with another number for the keys (e).
+            (GmmCause::NgksiAlreadyInUse, _) if is_first => {
+                request.old_key_set = Some(new_key_set(&request).id());
+                self.challenge(id, identity, request, authentication, ctx);
             }
-            other => {
-                let step = Step::Answer {
-                    request,
-                    authentication,
-                };
-                self.keep_waiting(id, other.as_ref(), step, ctx);
+            // The phone does not believe that its home network asks. The AMF knows who
+            // it is from its SUCI or its keys, so a wrong temporary identity cannot be
+            // the reason (c and d).
+            _ => {
+                self.deny(id, authentication.context, ctx);
+                self.reject_authentication(id, ctx);
             }
         }
     }
 
-    /// Refuses a phone that gave no valid answer, and tells the home network.
-    fn authentication_failed(
+    /// Tells the home network that the phone gave no valid answer.
+    pub(crate) fn deny(
         &mut self,
         id: AmfUeNgapId,
         context: nausf::AuthCtxId,
@@ -137,7 +170,6 @@ impl Amf {
     ) {
         let answer = Answer::None;
         self.confirm(id, Confirm { context, answer }, ctx);
-        self.reject_authentication(id, ctx);
     }
 
     fn confirm(&mut self, id: AmfUeNgapId, operation: Confirm, ctx: &mut Ctx<'_, Self>) {
@@ -160,83 +192,140 @@ impl Amf {
     ) {
         let Ok(k_amf) = KAmf::derive(k_seaf, &supi.without_prefix(), &ABBA) else {
             // Impossible, because a SUPI is short.
-            return self.reject(id, GmmCause::ProtocolErrorUnspecified, None, ctx);
+            return self.reject(id, GmmCause::ProtocolErrorUnspecified, ctx);
         };
         ctx.emit(|| Event::Authenticated(id));
         // This is the same phone, so its older connection is of no use any more
         // (§5.5.1.2.8 f).
         if let Some(old) = self.phones.authenticated(id, supi) {
-            self.release(old, CauseNas::NormalRelease, ctx);
+            self.release(old, Cause::Nas(CauseNas::NormalRelease), ctx);
         }
+        let mut new = Security {
+            key_set: new_key_set(&request).id(),
+            context: SecurityContext::new(Side::Network, &k_amf, self.config.ciphering),
+            k_amf,
+        };
+        self.send_security_mode(id, &request, &mut new, ctx);
+        self.enter(id, Step::SecurityMode { request, new }, ctx);
+    }
 
-        let ciphering = self.config.ciphering;
-        let key_set = new_key_set(&request);
-        let mut context = SecurityContext::new(Side::Network, &k_amf, ciphering);
+    /// Tells a phone to use new keys, which already protect the message itself.
+    pub(crate) fn send_security_mode(
+        &self,
+        id: AmfUeNgapId,
+        request: &Request,
+        new: &mut Security,
+        ctx: &mut Ctx<'_, Self>,
+    ) {
         let command = SecurityModeCommand {
-            ciphering: ciphering.into(),
+            ciphering: self.config.ciphering.into(),
             integrity: Algorithm::Aes,
-            key_set,
+            key_set: new_key_set(request),
             replayed_capability: request.capability.clone(),
             resend_request: request.resend,
         };
-        self.send_protected(id, command, &mut context, ctx);
-        let security = Security {
-            key_set: key_set.id(),
-            k_amf,
-            context,
-        };
-        let step = Step::SecurityMode { request, security };
-        self.phones.set_step(id, step);
+        match new.context.protect(&command.into()) {
+            Ok(octets) => self.send_nas(id, octets.into(), ctx),
+            Err(error) => not_sent(id, error, ctx),
+        }
     }
 
-    /// Takes the answer to a Security Mode Command.
+    /// Takes the answer to a Security Mode Command, which is the first message with the
+    /// new keys.
     pub(crate) fn receive_security_mode(
         &mut self,
         id: AmfUeNgapId,
         octets: &[u8],
         mut request: Request,
-        mut security: Security,
+        mut new: Security,
         ctx: &mut Ctx<'_, Self>,
     ) {
-        // A phone that refuses the command does not use its keys either
-        // (§4.4.4.3, §5.4.2.5).
-        if let Ok(nas::Message::SecurityModeReject(reject)) = nas::Message::decode(octets) {
-            let reason = Failure::SecurityModeRefused(reject.cause);
-            ctx.emit(|| Event::NotRegistered { phone: id, reason });
-            self.release(id, CauseNas::Unspecified, ctx);
-            return;
-        }
-        let message = self.open(id, octets, &mut security.context, ctx);
-        let Some(nas::Message::SecurityModeComplete(complete)) = message else {
-            let step = Step::SecurityMode { request, security };
-            return self.keep_waiting(id, message.as_ref(), step, ctx);
+        let complete = match new.context.open(octets) {
+            Ok(nas::Message::SecurityModeComplete(complete)) => complete,
+            // Only a Security Mode Complete can have this kind of protection.
+            Ok(_) => {
+                return self
+                    .phones
+                    .set_step(id, Step::SecurityMode { request, new });
+            }
+            Err(error) => {
+                ctx.emit(|| Event::UnreadableNas { phone: id, error });
+                if let Some(answer) = error.answer()
+                    && let Ok(octets) = new.context.protect(&answer)
+                {
+                    self.send_nas(id, octets.into(), ctx);
+                }
+                return self
+                    .phones
+                    .set_step(id, Step::SecurityMode { request, new });
+            }
         };
+        let k_gnb = new.k_gnb();
+        self.phones.use_keys(id, new);
+        if let Some(registration) = request.registered.take() {
+            let step = Step::Registered {
+                request,
+                registration,
+            };
+            return self.enter(id, step, ctx);
+        }
 
         // The whole request, which replaces the first one (§5.4.2.4).
         match complete.container {
             Some(container) => match whole_request(&container) {
-                Ok(slices) => request.slices = slices,
-                Err(cause) => return self.reject(id, cause, Some(&mut security.context), ctx),
+                Ok(whole) => {
+                    request.whole = octets_of(&whole);
+                    request.slices = whole.requested_slices.unwrap_or_default();
+                }
+                Err(cause) => return self.reject(id, cause, ctx),
             },
             None if request.resend => {
-                let cause = GmmCause::InvalidMandatoryInformation;
-                return self.reject(id, cause, Some(&mut security.context), ctx);
+                return self.reject(id, GmmCause::InvalidMandatoryInformation, ctx);
             }
             None => {}
         }
-        let k_gnb = security.k_gnb();
-        self.register_in_udm(id, request, Keys { security, k_gnb }, ctx);
+        self.register_in_udm(id, request, k_gnb, ctx);
+    }
+
+    /// Gives a phone new keys if the counters of the old ones get close to their end
+    /// (§4.4.3.5). The phone stays registered meanwhile.
+    pub(crate) fn renew_keys_if_needed(&mut self, id: AmfUeNgapId, ctx: &mut Ctx<'_, Self>) {
+        let Some(supi) = self.phones.supi(id) else {
+            return;
+        };
+        let security = self.phones.security(id);
+        let Some(old) = security.filter(|security| security.context.needs_new_keys()) else {
+            return;
+        };
+        let old_key_set = Some(old.key_set);
+        match self.phones.take_step(id) {
+            Some(Step::Registered {
+                request,
+                registration,
+            }) => {
+                let request = Request {
+                    old_key_set,
+                    refused: false,
+                    resend: false,
+                    registered: Some(registration),
+                    ..request
+                };
+                self.authenticate(id, SupiOrSuci::Supi(supi), request, None, ctx);
+            }
+            Some(other) => self.phones.set_step(id, other),
+            None => {}
+        }
     }
 }
 
-/// Reads the request that a phone sent again under protection. Returns the slices that
-/// it asks for, which it must not say without protection (§4.4.6).
-fn whole_request(NasContainer(octets): &NasContainer) -> Result<Vec<Snssai>, GmmCause> {
+/// Reads the request that a phone sent again under protection. It can say more than the
+/// first one, which had no protection (§4.4.6).
+fn whole_request(NasContainer(octets): &NasContainer) -> Result<RegistrationRequest, GmmCause> {
     let invalid = GmmCause::InvalidMandatoryInformation;
     match nas::Message::decode(octets) {
         Ok(nas::Message::RegistrationRequest(request)) => {
             registration_asked_for(&request)?;
-            Ok(request.requested_slices.unwrap_or_default())
+            Ok(request)
         }
         Ok(_) => Err(invalid),
         Err(error) => Err(error.cause().unwrap_or(invalid)),

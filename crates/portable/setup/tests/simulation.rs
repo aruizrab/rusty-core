@@ -235,15 +235,13 @@ fn a_saved_run_continues_as_if_nothing_happened() {
 
 #[test]
 fn refuses_what_it_would_have_to_leave_out() {
-    let twice = ONE_REGISTRATION.replace(
+    let leave = ONE_REGISTRATION.replace(
         "\ncapture:",
-        "  - at: 1500ms\n    phone: phone-1\n    do: register\n\ncapture:",
+        "  - at: 1500ms\n    phone: phone-1\n    do: deregister\n\ncapture:",
     );
-    let leave = twice.replacen("do: register\n\n", "do: deregister\n\n", 1);
     let radio = ONE_GNB.replace("interfaces: []", "interfaces: [n1, n2]");
     for (yaml, error) in [
-        (&twice[..], SetupError::NotSupported("timeline")),
-        (&leave, SetupError::NotSupported("timeline")),
+        (&leave[..], SetupError::NotSupported("timeline")),
         (&radio, SetupError::CaptureN1),
         (ONE_PHONE, SetupError::Concealment),
     ] {
@@ -418,7 +416,7 @@ fn a_phone_registers_when_the_timeline_says_so() {
 }
 
 /// The radio fails, and neither the gNB nor the core notices before the phone connects
-/// again. Nothing in a scenario can make that happen yet, so the test does.
+/// again.
 #[test]
 fn a_phone_that_comes_back_uses_the_keys_that_it_has() {
     let mut simulation = simulation(ONE_REGISTRATION);

@@ -11,8 +11,8 @@
 //! - The radio is not encrypted, so the gNB neither checks the algorithms in an
 //!   Initial Context Setup Request nor keeps the key.
 //! - It has one cell, one network and one AMF, and no data sessions.
-//! - When a phone connects again, the AMF is not asked to release the old
-//!   connection. It finds out when it uses the old number.
+//! - It learns at once that a phone is gone, and does not notice inactivity.
+//! - It waits for the AMF without a time limit after it asked it to let a phone go.
 
 #![no_std]
 
@@ -27,8 +27,9 @@ pub use message::{Downlink, Event, Message, ReleaseReason, Timer, Uplink};
 use alloc::{vec, vec::Vec};
 
 use rusty_core_codec::ngap::{
-    self, CellIdentity, EncodeError, GlobalGnbId, InitialUeMessage, NgSetupRequest, NodeName,
-    PagingDrx, PlmnSupport, RanUeNgapId, SupportedTa, UplinkNasTransport, UserLocation,
+    self, Cause, CauseRadioNetwork, CellIdentity, EncodeError, GlobalGnbId, InitialUeMessage,
+    NgSetupRequest, NodeName, PagingDrx, PlmnSupport, RanUeNgapId, SupportedTa,
+    UeContextReleaseRequest, UplinkNasTransport, UserLocation,
 };
 use rusty_core_node::{Input, Node, NodeId};
 use rusty_core_types::{GnbId, Plmn, Snssai, Tac, Tai};
@@ -154,9 +155,7 @@ impl Gnb {
         match uplink {
             Uplink::Connect { .. } if !self.is_ready() => reject(phone, ctx),
             Uplink::Connect { cause, s_tmsi, nas } => {
-                if let Some(old) = self.connections.of_phone(phone) {
-                    self.forget(old.ran_id, ReleaseReason::Reconnected, ctx);
-                }
+                self.lose(phone, ReleaseReason::Reconnected, ctx);
                 let ran_ue_id = self.connections.add(phone);
                 let message = InitialUeMessage {
                     ran_ue_id,
@@ -196,31 +195,56 @@ impl Gnb {
                 }
                 ctx.emit(|| Event::Unexpected { from: phone });
             }
+            Uplink::Release => {
+                if !self.lose(phone, ReleaseReason::PhoneLost, ctx) {
+                    ctx.emit(|| Event::Unexpected { from: phone });
+                }
+            }
         }
     }
 
-    /// Ends a connection without telling anyone but the observers.
-    fn forget(
-        &mut self,
-        id: RanUeNgapId,
-        reason: ReleaseReason,
-        ctx: &mut Ctx<'_>,
-    ) -> Option<NodeId> {
-        let connection = self.connections.remove(id)?;
-        ctx.emit(|| Event::PhoneReleased {
-            phone: connection.phone,
-            ran_ue_id: id,
-            reason,
-        });
-        Some(connection.phone)
+    /// Ends the connection of a phone that is gone, and asks the AMF to end it too
+    /// (TS 38.413 §8.3.2.2). Returns whether there was one.
+    fn lose(&mut self, phone: NodeId, reason: ReleaseReason, ctx: &mut Ctx<'_>) -> bool {
+        let Some(connection) = self.connections.of_phone(phone) else {
+            return false;
+        };
+        let ran_ue_id = connection.ran_id;
+        if let Some(amf_ue_id) = connection.amf_id {
+            // The numbers stay in use until the AMF answers (§10.6).
+            self.connections.lose_phone(phone);
+            let cause = CauseRadioNetwork::RadioConnectionWithUeLost;
+            let request = UeContextReleaseRequest {
+                amf_ue_id,
+                ran_ue_id,
+                cause: Some(Cause::RadioNetwork(cause)),
+            };
+            self.send_n2(request, ctx);
+        } else {
+            // There is no way to name the phone to the AMF. It finds out when it sends
+            // something.
+            self.connections.remove(ran_ue_id);
+        }
+        report_release(phone, ran_ue_id, reason, ctx);
+        true
     }
 
-    /// Ends a connection and tells the phone.
+    /// Ends a connection and tells the phone, if it is still there.
     fn release(&mut self, id: RanUeNgapId, reason: ReleaseReason, ctx: &mut Ctx<'_>) {
-        if let Some(phone) = self.forget(id, reason, ctx) {
+        let connection = self.connections.remove(id);
+        if let Some(phone) = connection.and_then(|connection| connection.phone) {
+            report_release(phone, id, reason, ctx);
             ctx.send(phone, Message::Downlink(Downlink::Release));
         }
     }
+}
+
+fn report_release(phone: NodeId, ran_ue_id: RanUeNgapId, reason: ReleaseReason, ctx: &mut Ctx<'_>) {
+    ctx.emit(|| Event::PhoneReleased {
+        phone,
+        ran_ue_id,
+        reason,
+    });
 }
 
 /// Turns away a phone that is not connected.

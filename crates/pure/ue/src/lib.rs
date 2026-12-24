@@ -9,18 +9,27 @@
 //! It shares message formats, identifiers and cryptography with the core, and no
 //! logic. So a mistake in how the core behaves does not repeat itself here.
 //!
+//! # When something goes wrong
+//!
+//! After most failures, the phone tries again by itself: up to five times with ten
+//! seconds in between, and then again after twelve minutes (TS 24.501 §5.5.1.2.7). It
+//! keeps its keys and its temporary identity until the fifth failure. It stops if the
+//! network told it to, or did not prove that it is genuine.
+//!
+//! If the network did not get an answer, the phone answers the same message again. It
+//! takes new keys at any time.
+//!
 //! # What it leaves out
 //!
-//! - It registers again only when it is told to, and only without a connection. It then
-//!   starts from the beginning, as if it had been switched off and on.
-//! - It forgets its keys and its temporary identity when a registration fails, whatever
-//!   the reason. A real phone keeps them after some failures.
-//! - It tries once. A real phone tries again after most failures. It also repeats
-//!   its answer if a challenge arrives twice (T3516), which this one refuses as old.
-//! - Once registered, it answers an Identity Request and nothing else. It does not
-//!   authenticate again, move, leave or send periodic updates.
+//! - It does not move, leave or send periodic updates.
+//! - It has one cell. Where a real phone would look for another one, it stops until it
+//!   is told to register. A real one also returns to a cell that it did not trust after
+//!   some minutes.
+//! - After a reject, it waits for the network to end the connection without a time limit
+//!   (T3540).
+//! - What arrives over the radio does not say to which connection it belongs. If a phone
+//!   connects again, it takes a late message for the old connection as one for the new.
 //! - It sends its permanent identity without concealment.
-//! - It does not tell the gNB when it gives up, so the gNB keeps the connection.
 //! - It believes a Registration Reject without protection that has cause 81 or 82,
 //!   against TS 24.501 §4.4.4.2, because the codec reads both as an unspecified
 //!   error.
@@ -33,22 +42,27 @@ extern crate alloc;
 mod authentication;
 mod interface;
 mod registration;
+mod session;
 mod sim_card;
 
 pub use interface::{Command, Downlink, Event, Failure, Message, Timer, Uplink};
 
+use alloc::vec::Vec;
 use core::fmt;
 
 use rusty_core_codec::{
-    nas::{self, IdentityRequest, IdentityResponse, IdentityType, MobileIdentity, SecurityContext},
+    nas::{
+        self, IdentityRequest, IdentityResponse, IdentityType, MobileIdentity, RegistrationAccept,
+    },
     ngap::NasPdu,
 };
 use rusty_core_crypto::key::{K, Opc};
-use rusty_core_node::{Input, Node, NodeId};
+use rusty_core_node::{Input, Node, NodeId, TimerId};
 use rusty_core_types::{Guti, Plmn, RoutingIndicator, SchemeOutput, Suci, Supi};
 use serde::{Deserialize, Serialize};
 
-use registration::{Registration, Security};
+use registration::Registration;
+use session::{Outcome, Security, Session};
 use sim_card::SimCard;
 
 type Ctx<'a> = rusty_core_node::Ctx<'a, Phone>;
@@ -91,21 +105,37 @@ pub struct Phone {
     suci: Suci,
     network: Plmn,
     sim: SimCard,
+    /// How many registrations in a row failed, the registration attempt counter.
+    attempts: u8,
     state: State,
 }
 
 /// The states of TS 24.501 §5.1.3.2.1 that are implemented.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 enum State {
-    Deregistered,
+    Deregistered(Deregistered),
     Registering(Registration),
     Registered(Registered),
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+struct Deregistered {
+    known: Known,
+    /// T3511 or T3502, after which the phone registers by itself.
+    retry: Option<TimerId>,
+}
+
+/// What a phone has from an earlier registration.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+struct Known {
+    guti: Option<Guti>,
+    security: Option<Security>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 struct Registered {
     guti: Option<Guti>,
-    security: Security,
+    session: Session,
     /// Whether there is a radio connection.
     connected: bool,
 }
@@ -130,7 +160,8 @@ impl Phone {
             suci: without_concealment(supi, network).ok_or(WrongNetwork)?,
             network,
             sim: SimCard::new(k, opc),
-            state: State::Deregistered,
+            attempts: 0,
+            state: State::Deregistered(Deregistered::default()),
         })
     }
 
@@ -142,21 +173,37 @@ impl Phone {
 
     /// Takes the state out, handles an input and puts the next state in.
     fn advance(&mut self, next: impl FnOnce(&mut Self, State) -> State) {
-        let state = core::mem::replace(&mut self.state, State::Deregistered);
+        let nothing = State::Deregistered(Deregistered::default());
+        let state = core::mem::replace(&mut self.state, nothing);
         self.state = next(self, state);
     }
 
-    fn handle_command(&mut self, from: NodeId, command: Command, ctx: &mut Ctx<'_>) {
+    fn handle_command(&mut self, command: Command, ctx: &mut Ctx<'_>) {
         match command {
-            Command::Register => self.advance(|phone, state| match state {
-                State::Deregistered => State::Registering(phone.register(None, ctx)),
-                State::Registered(registered) if !registered.connected => {
-                    State::Registering(phone.register(Some(registered), ctx))
-                }
-                busy => {
-                    ctx.emit(|| Event::Unexpected { from });
-                    busy
-                }
+            Command::Register => self.advance(|phone, state| {
+                phone.attempts = 0;
+                let known = match state {
+                    State::Deregistered(Deregistered { known, retry }) => {
+                        if let Some(timer) = retry {
+                            ctx.cancel_timer(timer);
+                        }
+                        known
+                    }
+                    State::Registering(registration) => {
+                        phone.drop_connection(ctx);
+                        registration.end(ctx)
+                    }
+                    State::Registered(registered) => {
+                        if registered.connected {
+                            phone.drop_connection(ctx);
+                        }
+                        Known {
+                            guti: registered.guti,
+                            security: registered.session.end(ctx),
+                        }
+                    }
+                };
+                State::Registering(phone.register(known, ctx))
             }),
         }
     }
@@ -167,23 +214,21 @@ impl Phone {
                 phone.continue_registration(registration, &octets, ctx)
             }
             (State::Registering(registration), Downlink::Reject) => {
-                registration.fail(Failure::NoConnection, ctx)
+                phone.fail(registration, Failure::NoConnection, ctx)
             }
             (State::Registering(registration), Downlink::Release) => {
-                registration.fail(Failure::ConnectionLost, ctx)
+                phone.fail(registration, Failure::ConnectionLost, ctx)
             }
-            (State::Registered(mut registered), Downlink::Nas(NasPdu(octets)))
+            (State::Registered(registered), Downlink::Nas(NasPdu(octets)))
                 if registered.connected =>
             {
-                phone.serve(&mut registered, &octets, ctx);
-                State::Registered(registered)
+                phone.serve(registered, &octets, ctx)
             }
-            (State::Registered(registered), Downlink::Release) => State::Registered(Registered {
-                connected: false,
-                ..registered
-            }),
+            (State::Registered(registered), Downlink::Release) => {
+                State::Registered(registered.disconnected(ctx))
+            }
             // The network ends the connection after it rejected the phone.
-            (State::Deregistered, Downlink::Release) => State::Deregistered,
+            (state @ State::Deregistered(_), Downlink::Release) => state,
             (state, Downlink::Nas(_) | Downlink::Reject) => {
                 let from = phone.gnb;
                 ctx.emit(|| Event::Unexpected { from });
@@ -192,14 +237,80 @@ impl Phone {
         });
     }
 
+    fn handle_timer(&mut self, timer: Timer, ctx: &mut Ctx<'_>) {
+        self.advance(|phone, state| match (state, timer) {
+            (State::Deregistered(Deregistered { known, .. }), Timer::ShortPause) => {
+                State::Registering(phone.register(known, ctx))
+            }
+            (State::Deregistered(Deregistered { known, .. }), Timer::LongPause) => {
+                phone.attempts = 0;
+                State::Registering(phone.register(known, ctx))
+            }
+            (State::Registering(registration), Timer::Registration) => {
+                phone.give_up(registration, Failure::NoAnswer, ctx)
+            }
+            (State::Registering(registration), Timer::Challenge) => {
+                phone.give_up(registration, Failure::NetworkNotGenuine, ctx)
+            }
+            (State::Registered(registered), Timer::Challenge) => {
+                phone.leave(registered, Failure::NetworkNotGenuine, ctx)
+            }
+            (State::Registering(mut registration), Timer::AnswerLifetime) => {
+                registration.forget_answer(ctx);
+                State::Registering(registration)
+            }
+            (State::Registered(mut registered), Timer::AnswerLifetime) => {
+                registered.session.forget_answer(ctx);
+                State::Registered(registered)
+            }
+            // The phone cancels a timer when it leaves the state that it belongs to.
+            (state, _) => state,
+        });
+    }
+
     /// Handles a message of the core while the phone is registered.
-    fn serve(&self, registered: &mut Registered, octets: &[u8], ctx: &mut Ctx<'_>) {
-        let Registered { guti, security, .. } = registered;
-        let security = &mut security.context;
-        match security.open(octets) {
-            Ok(message) => self.handle_any_time(&message, *guti, Some(security), ctx),
-            Err(error) => self.refuse_unreadable(error, security, ctx),
+    fn serve(&mut self, mut registered: Registered, octets: &[u8], ctx: &mut Ctx<'_>) -> State {
+        let session = &mut registered.session;
+        match self.receive(session, None, octets, ctx) {
+            Outcome::Done | Outcome::Answered | Outcome::Refused => {}
+            Outcome::NotGenuine => {
+                return self.leave(registered, Failure::NetworkNotGenuine, ctx);
+            }
+            // TS 24.501 §5.4.1.3.5.
+            Outcome::Other(nas::Message::AuthenticationReject(_)) => {
+                registered.session.end(ctx);
+                ctx.emit(|| Event::Deregistered(Failure::AuthenticationRejected));
+                return State::Deregistered(Deregistered::default());
+            }
+            // The network did not get the answer to the first one.
+            Outcome::Other(nas::Message::RegistrationAccept(RegistrationAccept {
+                guti: Some(guti),
+                ..
+            })) => {
+                self.send(nas::RegistrationComplete, session, ctx);
+                if registered.guti.replace(guti) != Some(guti) {
+                    ctx.emit(|| Event::Registered { guti: Some(guti) });
+                }
+            }
+            Outcome::Other(message) => {
+                self.handle_any_time(&message, registered.guti, session, ctx);
+            }
         }
+        if registered.session.is_used_up() {
+            return self.leave(registered, Failure::ConnectionLost, ctx);
+        }
+        State::Registered(registered)
+    }
+
+    /// Drops the connection of a phone that stays registered.
+    fn leave(&self, registered: Registered, reason: Failure, ctx: &mut Ctx<'_>) -> State {
+        self.drop_connection(ctx);
+        ctx.emit(|| Event::Disconnected(reason));
+        State::Registered(registered.disconnected(ctx))
+    }
+
+    fn drop_connection(&self, ctx: &mut Ctx<'_>) {
+        ctx.send(self.gnb, Message::Uplink(Uplink::Release));
     }
 
     /// Handles a message that has no special meaning at the moment.
@@ -207,7 +318,7 @@ impl Phone {
         &self,
         message: &nas::Message,
         guti: Option<Guti>,
-        security: Option<&mut SecurityContext>,
+        session: &mut Session,
         ctx: &mut Ctx<'_>,
     ) {
         match message {
@@ -218,50 +329,31 @@ impl Phone {
                     IdentityType::Guti => guti.map(MobileIdentity::Guti),
                     _ => None,
                 };
-                self.send(IdentityResponse { identity }, security, ctx);
+                self.send(IdentityResponse { identity }, session, ctx);
             }
             nas::Message::GmmStatus(status) => ctx.emit(|| Event::ReportedByCore(status.cause)),
             _ => {
                 // TS 24.501 §7.4.
                 let cause = nas::GmmCause::MessageTypeNotCompatible;
-                self.send(nas::GmmStatus { cause }, security, ctx);
+                self.send(nas::GmmStatus { cause }, session, ctx);
                 let from = self.gnb;
                 ctx.emit(|| Event::Unexpected { from });
             }
         }
     }
 
-    /// Drops a message that a protected connection does not accept.
-    fn refuse_unreadable(
-        &self,
-        error: nas::OpenError,
-        security: &mut SecurityContext,
-        ctx: &mut Ctx<'_>,
-    ) {
-        if let Some(answer) = error.answer() {
-            self.send(answer, Some(security), ctx);
-        }
-        ctx.emit(|| match error {
-            nas::OpenError::Decode(error) => Event::Undecodable(error),
-            _ => Event::Untrusted,
-        });
+    fn send_nas(&self, octets: Vec<u8>, ctx: &mut Ctx<'_>) {
+        ctx.send(self.gnb, Message::Uplink(Uplink::Nas(NasPdu(octets))));
     }
+}
 
-    /// Sends a message to the core, protected if there are keys for that.
-    fn send(
-        &self,
-        message: impl Into<nas::Message>,
-        security: Option<&mut SecurityContext>,
-        ctx: &mut Ctx<'_>,
-    ) {
-        let message = message.into();
-        let octets = match security {
-            Some(security) => security.protect(&message),
-            None => message.encode().map_err(nas::ProtectError::Encode),
-        };
-        match octets {
-            Ok(octets) => ctx.send(self.gnb, Message::Uplink(Uplink::Nas(NasPdu(octets)))),
-            Err(error) => ctx.emit(|| Event::NotSent(error)),
+impl Registered {
+    /// Ends all that belongs to the connection. The keys stay.
+    fn disconnected(self, ctx: &mut Ctx<'_>) -> Self {
+        Self {
+            guti: self.guti,
+            session: Session::new(self.session.end(ctx)),
+            connected: false,
         }
     }
 }
@@ -285,13 +377,9 @@ impl Node for Phone {
     fn handle(&mut self, input: Input<Message, Timer>, ctx: &mut Ctx<'_>) {
         match input {
             Input::Start => {}
-            Input::Timer(timer) => self.advance(|_, state| match state {
-                State::Registering(registration) => registration.expired(timer, ctx),
-                // Its timers are cancelled when a registration ends.
-                other => other,
-            }),
+            Input::Timer(timer) => self.handle_timer(timer, ctx),
             Input::Message { from, message } => match message {
-                Message::Command(command) => self.handle_command(from, command, ctx),
+                Message::Command(command) => self.handle_command(command, ctx),
                 Message::Downlink(downlink) if from == self.gnb => {
                     self.handle_downlink(downlink, ctx);
                 }

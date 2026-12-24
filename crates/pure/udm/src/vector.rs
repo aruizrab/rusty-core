@@ -1,4 +1,5 @@
 use alloc::string::ToString;
+use core::array;
 
 use rusty_core_codec::sbi::{Challenge, Resynchronization, nudm::HomeVector};
 use rusty_core_crypto::{
@@ -55,9 +56,10 @@ pub(crate) fn resynchronize(
     request: &Resynchronization,
 ) -> SequenceNumber {
     let Resynchronization { rand, auts } = request;
-    let [a, b, c, d, e, f, code @ ..] = *auts;
+    let hidden = array::from_fn(|i| auts[i]);
+    let code = array::from_fn(|i| auts[6 + i]);
     let milenage = Milenage::new(&subscriber.k, &subscriber.opc);
-    let of_phone = milenage.f5_star(rand).mask([a, b, c, d, e, f]);
+    let of_phone = milenage.f5_star(rand).mask(hidden);
     let highest = SequenceNumber::from_bytes(of_phone);
     let fits = (subscriber.sqn.next()).is_some_and(|next| next.follows(highest));
     // Compares in constant time.

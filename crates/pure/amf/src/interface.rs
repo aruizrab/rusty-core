@@ -45,9 +45,20 @@ impl fmt::Debug for Message {
     }
 }
 
-/// The AMF sets no timers yet.
+/// What the AMF waits for, with the phone that it is about.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub enum Timer {}
+pub enum Timer {
+    /// T3570: the phone has to say who it is.
+    Identity(AmfUeNgapId),
+    /// T3560: the phone has to answer a challenge or a Security Mode Command.
+    Authentication(AmfUeNgapId),
+    /// T3550: the phone has to confirm a Registration Accept.
+    Accept(AmfUeNgapId),
+    /// The AUSF or the UDM has to answer.
+    Function(AmfUeNgapId),
+    /// The gNB has to let the phone go.
+    Release(AmfUeNgapId),
+}
 
 /// What the AMF reports about itself. It names a phone by the number that it gave
 /// the connection on N2.
@@ -89,6 +100,9 @@ pub enum Event {
         /// Why.
         reason: Failure,
     },
+    /// A phone did not answer, although it was asked several times. The AMF ends its
+    /// connection. If it was registered or accepted, it stays known.
+    PhoneSilent(AmfUeNgapId),
     /// The connection of a phone ended. The AMF only remembers the temporary identity
     /// and the keys of a phone that was registered.
     PhoneReleased(AmfUeNgapId),
@@ -132,4 +146,8 @@ pub enum Failure {
     SecurityModeRefused(GmmCause),
     /// The gNB could not serve it. It should say why.
     ContextNotSetUp(Option<Cause>),
+    /// It did not answer.
+    NoAnswer,
+    /// The gNB lost it or gave it up. It should say why.
+    ConnectionLost(Option<Cause>),
 }

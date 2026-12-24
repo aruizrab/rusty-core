@@ -505,6 +505,23 @@ mod tests {
     }
 
     #[test]
+    fn either_counter_can_ask_for_new_keys() {
+        const FEW_LEFT: u32 = LAST + 1 - 1024;
+        assert!(!pair(FEW_LEFT - 2).0.needs_new_keys());
+        let message = RegistrationComplete.into();
+        for protects_first in [true, false] {
+            let (mut phone, mut network) = pair(FEW_LEFT - 1);
+            assert!(!phone.needs_new_keys());
+            if protects_first {
+                phone.protect(&message).unwrap();
+            } else {
+                phone.open(&network.protect(&message).unwrap()).unwrap();
+            }
+            assert!(phone.needs_new_keys());
+        }
+    }
+
+    #[test]
     fn the_estimate_is_the_next_count_with_the_sequence_number() {
         for (next, sequence_number, estimate) in [
             (0, 0, 0),

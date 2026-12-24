@@ -10,7 +10,7 @@ mod common;
 use std::time::Duration;
 
 use common::{
-    Bench, CAPABILITY, Did, GNB, KEY_SET, PHONE, USER, accept, challenge, challenge_with, command,
+    Bench, CAPABILITY, Did, GNB, KEY_SET, PHONE, accept, challenge, challenge_with, command,
     config, guti, milenage, rand,
 };
 use rusty_core_codec::nas::{
@@ -32,6 +32,12 @@ use rusty_core_ue::{Config, Downlink, Event, Failure, Message, Phone, WrongNetwo
 const TIMER: Duration = Duration::from_secs(15);
 /// A [`MOMENT`] before [`TIMER`].
 const ALMOST: Duration = Duration::from_nanos(14_999_999_999);
+/// T3511.
+const SHORT_PAUSE: Duration = Duration::from_secs(10);
+/// T3502.
+const LONG_PAUSE: Duration = Duration::from_mins(12);
+/// Longer than any timer of the phone.
+const FOREVER: Duration = Duration::from_hours(1);
 const MOMENT: Duration = Duration::from_nanos(1);
 const AES: NasAlgorithm = NasAlgorithm::Aes;
 const UNSPECIFIED: GmmCause = GmmCause::SecurityModeRejectedUnspecified;
@@ -44,6 +50,15 @@ fn suci() -> MobileIdentity {
 
 fn failed(failure: Failure) -> Did {
     Did::Reported(Event::RegistrationFailed(failure))
+}
+
+fn will_retry(after: Duration) -> Did {
+    Did::Reported(Event::WillRetry { after })
+}
+
+/// The phone gives up for now, and will try again soon.
+fn gives_up(failure: Failure) -> [Did; 3] {
+    [Did::Left, failed(failure), will_retry(SHORT_PAUSE)]
 }
 
 /// The phone refused a challenge.
@@ -191,7 +206,7 @@ fn refuses_a_network_with_a_wrong_key() {
     let rejected = [failed(Failure::AuthenticationRejected)];
     assert_eq!(bench.plain(AuthenticationReject), rejected);
     assert!(!bench.phone().is_registered());
-    assert_eq!(bench.wait(4 * TIMER), []);
+    assert_eq!(bench.wait(FOREVER), []);
 }
 
 #[test]
@@ -203,10 +218,11 @@ fn refuses_a_challenge_that_is_not_for_5g() {
 }
 
 #[test]
-fn refuses_a_challenge_it_has_seen_and_says_where_to_go_on() {
+fn refuses_an_old_challenge_and_says_where_to_go_on() {
     let mut bench = Bench::registering();
     let (first, expected) = challenge(5);
     assert_eq!(bench.plain(first.clone()), answered(expected.res_star));
+    bench.plain(challenge_with(9, 1, [0x80, 0]).0);
 
     let did = bench.plain(first);
 
@@ -228,7 +244,7 @@ fn refuses_a_challenge_it_has_seen_and_says_where_to_go_on() {
 #[test]
 fn a_good_challenge_makes_up_for_refused_ones() {
     let mut bench = Bench::registering();
-    let (forged, _) = challenge_with(9, 1, [0x80, 0]);
+    let (forged, _) = challenge_with(9, 7, [0x80, 0]);
     for counter in [1, 2] {
         for _ in 0..2 {
             bench.wait(ALMOST);
@@ -240,7 +256,70 @@ fn a_good_challenge_makes_up_for_refused_ones() {
     }
     // T3510 runs again from then on.
     assert_eq!(bench.wait(ALMOST), []);
-    assert_eq!(bench.wait(MOMENT), [failed(Failure::NoAnswer)]);
+    assert_eq!(bench.wait(MOMENT), gives_up(Failure::NoAnswer));
+}
+
+/// TS 24.501 §5.4.1.3.3. The SIM would refuse the second one as old.
+#[test]
+fn answers_the_same_challenge_again() {
+    let mut bench = Bench::registering();
+    let (first, expected) = challenge(1);
+    assert_eq!(bench.plain(first.clone()), answered(expected.res_star));
+    let res_star = expected.res_star;
+    let again = [Did::Said(AuthenticationResponse { res_star }.into())];
+    for _ in 0..4 {
+        bench.wait(Duration::from_secs(2));
+        assert_eq!(bench.plain(first.clone()), again);
+    }
+    // The keys are still good.
+    bench.network = Some(expected.security(AES));
+    let did = bench.protected(command(AES));
+    assert_eq!(did[1..], [SECURED]);
+}
+
+/// The first keys go with the last number that the network gave them.
+#[test]
+fn the_same_challenge_can_come_with_another_key_set() {
+    let (mut bench, expected) = Bench::challenged();
+    let key_set = KeySet::native(5).unwrap();
+    let (first, _) = challenge(1);
+    let did = bench.plain(AuthenticationRequest { key_set, ..first });
+    assert!(matches!(did[..], [Did::Said(_)]));
+    bench.network = Some(expected.security(AES));
+    let command = SecurityModeCommand {
+        key_set,
+        ..command(AES)
+    };
+    assert_eq!(bench.protected(command)[1..], [SECURED]);
+}
+
+/// T3516.
+#[test]
+fn forgets_its_answer_after_a_while() {
+    let old = GmmCause::SynchronizationFailure;
+    let is_forgotten = |bench: &mut Bench, first: AuthenticationRequest| {
+        let did = bench.plain(first);
+        did.last() == Some(&Did::Reported(Event::ChallengeRefused(old)))
+    };
+    let other_key_set = |key_set, challenge| AuthenticationRequest {
+        key_set: KeySet::native(key_set).unwrap(),
+        ..challenge
+    };
+    // Other challenges keep T3510 from expiring, and replace the answer.
+    let (mut bench, _) = Bench::challenged();
+    bench.plain(challenge(2).0);
+    assert!(is_forgotten(&mut bench, challenge(1).0));
+
+    let mut bench = Bench::secured();
+    bench.protected(accept());
+    let (challenge, _) = challenge(2);
+    let challenge = other_key_set(3, challenge);
+    bench.protected(challenge.clone());
+    bench.wait(Duration::from_secs(29));
+    assert_eq!(bench.protected(challenge.clone()).len(), 1);
+    bench.wait(Duration::from_secs(1));
+    let did = bench.protected(challenge);
+    assert_eq!(did[1..], [Did::Reported(Event::ChallengeRefused(old))]);
 }
 
 #[test]
@@ -253,20 +332,24 @@ fn gives_up_on_a_network_that_fails_three_times() {
     let did = bench.plain(forged);
 
     assert_eq!(did[..2], refused(GmmCause::MacFailure));
-    assert_eq!(did[2..], [failed(Failure::NetworkNotGenuine)]);
+    let gives_up = [Did::Left, failed(Failure::NetworkNotGenuine)];
+    assert_eq!(did[2..], gives_up);
+    // It does not go back to a cell that it does not trust.
+    assert_eq!(bench.wait(FOREVER), []);
 }
 
 #[test]
 fn gives_up_on_a_network_that_stays_silent() {
     let mut bench = Bench::registering();
     assert_eq!(bench.wait(ALMOST), []);
-    assert_eq!(bench.wait(MOMENT), [failed(Failure::NoAnswer)]);
+    assert_eq!(bench.wait(MOMENT), gives_up(Failure::NoAnswer));
 
     let mut bench = Bench::registering();
     bench.wait(ALMOST);
     bench.plain(challenge_with(9, 1, [0x80, 0]).0);
     assert_eq!(bench.wait(ALMOST), []);
-    assert_eq!(bench.wait(MOMENT), [failed(Failure::NetworkNotGenuine)]);
+    let gives_up = [Did::Left, failed(Failure::NetworkNotGenuine)];
+    assert_eq!(bench.wait(MOMENT), gives_up);
 }
 
 #[test]
@@ -435,7 +518,8 @@ fn trusts_few_messages_without_protection() {
 fn a_protected_reject_ends_the_registration() {
     let cause = GmmCause::PlmnNotAllowedAtLocation;
     let did = Bench::secured().protected(RegistrationReject { cause });
-    assert_eq!(did, [failed(Failure::Rejected(cause))]);
+    let retry = will_retry(SHORT_PAUSE);
+    assert_eq!(did, [failed(Failure::Rejected(cause)), retry]);
     let did = Bench::secured().protected(AuthenticationReject);
     assert_eq!(did, [failed(Failure::AuthenticationRejected)]);
 }
@@ -458,7 +542,7 @@ fn answers_what_it_cannot_use_with_a_status() {
     let mut bench = Bench::secured();
     assert_eq!(bench.protected(RegistrationComplete), incompatible());
     bench.protected(accept());
-    assert_eq!(bench.protected(accept()), incompatible());
+    assert_eq!(bench.protected(RegistrationComplete), incompatible());
 
     // Otherwise two sides could answer each other forever.
     let cause = GmmCause::MessageNotCompatible;
@@ -487,10 +571,10 @@ fn notices_when_the_radio_fails() {
         (Downlink::Release, Failure::ConnectionLost),
     ] {
         let mut bench = Bench::registering();
-        assert_eq!(bench.radio(downlink), [failed(failure)]);
-        assert_eq!(bench.wait(4 * TIMER), []);
-        // It can try again.
-        assert!(matches!(bench.register()[..], [Did::Connected(..)]));
+        let expected = [failed(failure), will_retry(SHORT_PAUSE)];
+        assert_eq!(bench.radio(downlink), expected);
+        assert_eq!(bench.wait(SHORT_PAUSE.checked_sub(MOMENT).unwrap()), []);
+        assert!(matches!(bench.wait(MOMENT)[..], [Did::Connected(..)]));
     }
 }
 
@@ -501,9 +585,6 @@ fn ignores_what_does_not_belong_to_the_moment() {
     assert_eq!(bench.plain(challenge(1).0), [unexpected()]);
 
     bench.register();
-    let by_user = Did::Reported(Event::Unexpected { from: USER });
-    assert_eq!(bench.register(), [by_user]);
-
     // Only the gNB of the phone speaks for the network.
     let by_other = Did::Reported(Event::Unexpected { from: PHONE });
     let release = Message::Downlink(Downlink::Release);
@@ -630,40 +711,275 @@ fn a_forged_answer_does_not_cost_a_phone_its_old_keys() {
 }
 
 #[test]
-fn starts_without_keys_after_a_failure_or_when_no_count_is_left() {
-    let connects_as_new = |bench: &mut Bench| {
-        let did = bench.register();
-        let [Did::Connected(_, None, first)] = &did[..] else {
-            panic!("{did:?}")
-        };
-        let request = RegistrationRequest {
-            key_set: None,
-            identity: suci(),
-            ..second_request()
-        };
-        assert_eq!(Nas::decode(first), Ok(request.into()));
-    };
+fn starts_without_keys_when_no_count_is_left() {
     let mut bench = Bench::idle();
-    bench.register();
-    bench.radio(Downlink::Reject);
-    connects_as_new(&mut bench);
+    use_up_counts(&mut bench, 0);
+    assert_eq!(request_in(&bench.register()), without_keys());
+}
 
-    let mut bench = Bench::idle();
+/// The phone has sent a Security Mode Complete and a Registration Complete.
+fn use_up_counts(bench: &mut Bench, left: u32) {
     let saved = serde_json::to_string(&bench.sim).unwrap();
-    // It has sent a Security Mode Complete and a Registration Complete.
-    let used_up = saved.replace("\"next_sent\":2", "\"next_sent\":16777216");
+    let count = format!("\"next_sent\":{}", (1 << 24) - left);
+    let used_up = saved.replace("\"next_sent\":2", &count);
     assert_ne!(used_up, saved);
     bench.sim = serde_json::from_str(&used_up).unwrap();
-    connects_as_new(&mut bench);
+    let saved = serde_json::to_string(&bench.network).unwrap();
+    let count = count.replace("sent", "received");
+    let used_up = saved.replace("\"next_received\":2", &count);
+    bench.network = serde_json::from_str(&used_up).unwrap();
+}
+
+/// The request in the open, which has to be the last thing that the phone did.
+fn request_in(did: &[Did]) -> RegistrationRequest {
+    match did.last() {
+        Some(Did::Connected(_, _, first)) => match Nas::decode(first) {
+            Ok(Nas::RegistrationRequest(request)) => request,
+            other => panic!("{other:?}"),
+        },
+        other => panic!("{other:?}"),
+    }
+}
+
+/// What a phone says that only has its temporary identity.
+fn without_keys() -> RegistrationRequest {
+    RegistrationRequest {
+        key_set: None,
+        ..second_request()
+    }
+}
+
+/// What a phone says that has nothing.
+fn first_request() -> RegistrationRequest {
+    RegistrationRequest {
+        identity: suci(),
+        ..without_keys()
+    }
+}
+
+/// TS 24.501 §4.4.3.5.
+#[test]
+fn ends_the_connection_when_no_count_is_left() {
+    let mut bench = Bench::secured();
+    bench.protected(accept());
+    use_up_counts(&mut bench, 1);
+    let identity = IdentityType::Suci;
+    assert_eq!(bench.protected(IdentityRequest { identity }).len(), 1);
+    let did = bench.protected(IdentityRequest { identity });
+    let failure = Failure::ConnectionLost;
+    assert!(matches!(did[0], Did::Reported(Event::NotSent(_))));
+    let left = [Did::Left, Did::Reported(Event::Disconnected(failure))];
+    assert_eq!(did[1..], left);
+    assert!(bench.phone().is_registered());
+    assert_eq!(request_in(&bench.register()), without_keys());
+}
+
+/// TS 24.501 §5.5.1.2.7.
+#[test]
+fn tries_five_times_and_then_makes_a_long_pause() {
+    let mut bench = Bench::idle();
+    bench.register();
+    for _ in 0..2 {
+        for _ in 1..5 {
+            assert_eq!(bench.wait(TIMER), gives_up(Failure::NoAnswer));
+            assert_eq!(bench.wait(SHORT_PAUSE.checked_sub(MOMENT).unwrap()), []);
+            assert!(matches!(bench.wait(MOMENT)[..], [Did::Connected(..)]));
+        }
+        assert_eq!(
+            bench.wait(TIMER),
+            [Did::Left, failed(Failure::NoAnswer), will_retry(LONG_PAUSE)]
+        );
+        assert_eq!(bench.wait(LONG_PAUSE.checked_sub(MOMENT).unwrap()), []);
+        // It forgot what it had.
+        assert_eq!(request_in(&bench.wait(MOMENT)), first_request());
+    }
+}
+
+/// Success starts the count of attempts again.
+#[test]
+fn counts_only_failures_in_a_row() {
+    let mut bench = Bench::idle();
+    for _ in 0..3 {
+        bench.register();
+        for _ in 0..4 {
+            assert_eq!(bench.wait(TIMER), gives_up(Failure::NoAnswer));
+            bench.wait(SHORT_PAUSE);
+        }
+        bench.protected(accept());
+        assert!(bench.phone().is_registered());
+        bench.radio(Downlink::Release);
+    }
+}
+
+/// The network may have got the request, so the next one needs a higher count.
+#[test]
+fn tries_again_with_its_keys() {
+    let mut bench = Bench::idle();
+    let first = bench.register();
+    bench.wait(TIMER);
+    let second = bench.wait(SHORT_PAUSE);
+    let network = bench.network.as_mut().unwrap();
+    for did in [first, second] {
+        let [Did::Connected(_, Some(_), octets)] = &did[..] else {
+            panic!("{did:?}")
+        };
+        assert_eq!(network.open_initial(octets), Ok(second_request()));
+    }
+}
+
+/// TS 24.501 §5.5.1.2.5 and §5.5.1.2.7.
+#[test]
+fn what_follows_a_reject_depends_on_the_cause() {
+    let rejected = |cause| {
+        let mut bench = Bench::idle();
+        bench.register();
+        let mut did = bench.protected(RegistrationReject { cause });
+        assert_eq!(did.remove(0), SECURED);
+        assert_eq!(did.remove(0), failed(Failure::Rejected(cause)));
+        bench.radio(Downlink::Release);
+        (bench, did)
+    };
+    for cause in [
+        GmmCause::IllegalUe,
+        GmmCause::ServicesNotAllowed,
+        GmmCause::NoSuitableCells,
+        GmmCause::ServingNetworkNotAuthorized,
+    ] {
+        let (mut bench, did) = rejected(cause);
+        assert_eq!(did, []);
+        assert_eq!(bench.wait(FOREVER), []);
+        assert_eq!(request_in(&bench.register()), first_request());
+    }
+
+    let has_keys = |bench: &mut Bench, did: &[Did]| {
+        let [Did::Connected(_, _, octets)] = did else {
+            panic!("{did:?}")
+        };
+        let network = bench.network.as_mut().unwrap();
+        assert_eq!(network.open_initial(octets), Ok(second_request()));
+    };
+    let (mut bench, did) = rejected(GmmCause::NoNetworkSlicesAvailable);
+    assert_eq!(did, []);
+    assert_eq!(bench.wait(FOREVER), []);
+    let did = bench.register();
+    has_keys(&mut bench, &did);
+
+    let (mut bench, did) = rejected(GmmCause::Congestion);
+    assert_eq!(did, [will_retry(SHORT_PAUSE)]);
+    let did = bench.wait(SHORT_PAUSE);
+    has_keys(&mut bench, &did);
+
+    let (mut bench, did) = rejected(GmmCause::ProtocolErrorUnspecified);
+    assert_eq!(did, [will_retry(LONG_PAUSE)]);
+    assert_eq!(request_in(&bench.wait(LONG_PAUSE)), first_request());
 }
 
 #[test]
-fn a_connected_phone_does_not_start_again() {
+fn starts_again_at_any_time_when_it_is_told_to() {
+    let mut bench = Bench::registering();
+    let did = bench.register();
+    assert_eq!(did[0], Did::Left);
+    assert_eq!(request_in(&did), first_request());
+    // Only the timer of the second one runs.
+    bench.wait(ALMOST);
+    assert_eq!(bench.wait(MOMENT), gives_up(Failure::NoAnswer));
+    // Not one more for the pause that it cuts short.
+    bench.register();
+    assert_eq!(bench.wait(ALMOST), []);
+
     let mut bench = Bench::secured();
     bench.protected(accept());
-    let by_user = Did::Reported(Event::Unexpected { from: USER });
-    assert_eq!(bench.register(), [by_user]);
+    let did = bench.register();
+    let [Did::Left, Did::Connected(_, _, first)] = &did[..] else {
+        panic!("{did:?}")
+    };
+    let network = bench.network.as_mut().unwrap();
+    assert_eq!(network.open_initial(first), Ok(second_request()));
+    assert!(!bench.phone().is_registered());
+}
+
+/// TS 24.501 §5.5.1.2.8 c: the network did not get the first answer.
+#[test]
+fn confirms_a_repeated_accept_again() {
+    let mut bench = Bench::secured();
+    bench.protected(accept());
+    let complete = || Did::Said(RegistrationComplete.into());
+    assert_eq!(bench.protected(accept()), [complete()]);
+    let guti = "5g-guti-9997001004100000002".parse().ok();
+    let new = RegistrationAccept { guti, ..accept() };
+    let registered = Did::Reported(Event::Registered { guti });
+    assert_eq!(bench.protected(new), [complete(), registered]);
+}
+
+/// TS 24.501 §4.4.3.5.
+#[test]
+fn takes_new_keys_while_it_is_registered() {
+    let mut bench = Bench::secured();
+    bench.protected(accept());
+    let key_set = KeySet::native(3).unwrap();
+    let (challenge, expected) = challenge(2);
+    let challenge = AuthenticationRequest {
+        key_set,
+        ..challenge
+    };
+    assert_eq!(bench.protected(challenge), answered(expected.res_star));
+    bench.network = Some(expected.security(AES));
+    let command = SecurityModeCommand {
+        key_set,
+        ..command(AES)
+    };
+    // There is no request to repeat.
+    let complete = Did::Said(SecurityModeComplete { container: None }.into());
+    assert_eq!(bench.protected(command), [complete, SECURED]);
     assert!(bench.phone().is_registered());
+    assert_eq!(bench.wait(FOREVER), []);
+
+    bench.radio(Downlink::Release);
+    let did = bench.register();
+    let [Did::Connected(_, _, first)] = &did[..] else {
+        panic!("{did:?}")
+    };
+    let request = RegistrationRequest {
+        key_set: Some(key_set),
+        ..second_request()
+    };
+    let network = bench.network.as_mut().unwrap();
+    assert_eq!(network.open_initial(first), Ok(request));
+}
+
+/// TS 24.501 §5.4.1.3.5 and §5.4.1.3.7.
+#[test]
+fn a_registered_phone_does_not_trust_every_challenge() {
+    let forged = || AuthenticationRequest {
+        key_set: KeySet::native(3).unwrap(),
+        ..challenge_with(9, 1, [0x80, 0]).0
+    };
+    let distrusts = || {
+        let failure = Failure::NetworkNotGenuine;
+        [Did::Left, Did::Reported(Event::Disconnected(failure))]
+    };
+    let registered = || {
+        let mut bench = Bench::secured();
+        bench.protected(accept());
+        assert_eq!(bench.protected(forged()), refused(GmmCause::MacFailure));
+        bench
+    };
+    let mut bench = registered();
+    bench.protected(forged());
+    assert_eq!(bench.protected(forged())[2..], distrusts());
+    assert!(bench.phone().is_registered());
+
+    let mut bench = registered();
+    assert_eq!(bench.wait(ALMOST), []);
+    assert_eq!(bench.wait(MOMENT), distrusts());
+    assert!(bench.phone().is_registered());
+
+    let mut bench = registered();
+    let rejected = Event::Deregistered(Failure::AuthenticationRejected);
+    let did = bench.protected(AuthenticationReject);
+    assert_eq!(did, [Did::Reported(rejected)]);
+    assert_eq!(bench.wait(FOREVER), []);
+    assert_eq!(request_in(&bench.register()), first_request());
 }
 
 #[test]

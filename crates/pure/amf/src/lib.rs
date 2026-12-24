@@ -22,21 +22,37 @@
 //! A phone that was registered before can protect its request with the keys from then.
 //! If that is in order, the AMF goes on with `RegisterAmf` at once (TS 24.501 §4.4.2.5).
 //!
+//! # When something goes wrong
+//!
+//! The AMF sends a message again if the phone does not answer, and gives up after a
+//! while. Until a phone confirms its new temporary identity, it is also known by the old
+//! one (TS 24.501 §5.5.1.2.8).
+//!
+//! If a phone says that the sequence number of its challenge does not fit, the UDM
+//! corrects the number and the phone gets a new challenge (TS 33.501 §6.1.3.3.2).
+//!
+//! Each phone has one connection at most. A request on a new connection ends the older
+//! one as soon as the phone has proved who it is. A request on the same connection
+//! replaces the one in progress, unless both say the same.
+//!
+//! When the counters of the messages of a phone get close to their end, the AMF
+//! authenticates it again, which gives new keys (TS 24.501 §4.4.3.5).
+//!
 //! # What it leaves out
 //!
-//! - It sets no timers. A phone or function that does not answer leaves the
-//!   registration unfinished.
-//! - A phone that is already registered can only register from the start again, which
-//!   ends its older connection. A sequence number that does not fit is not repaired.
+//! - A registered phone can only register from the start again. There are no periodic
+//!   registrations, so the AMF does not notice that a phone is gone unless the gNB says
+//!   so.
+//! - When a connected phone gets new keys, the gNB does not get a new one for the radio
+//!   (TS 33.501 §6.9.4.4).
 //! - There is no PCF, so the steps with it are skipped (TS 23.502 §4.2.2.2.2, steps
 //!   15, 16 and 21b).
 //! - It does not subscribe to changes in the UDM (step 14c).
 //! - It keeps the temporary identity and the keys of a phone that left until the phone is
-//!   authenticated again or rejected, however long that takes. The UDM is not told that a
+//!   authenticated again or rejected, however long that takes. That is one entry at most
+//!   for each subscriber. The UDM is not told that a
 //!   phone left, and goes on naming this AMF, also for one that is rejected after step
 //!   14a.
-//! - A phone that did not get its new temporary identity is not known by its old one.
-//!   It is authenticated again.
 
 #![no_std]
 
@@ -53,6 +69,7 @@ mod phones;
 mod refusal;
 mod registration;
 mod slices;
+mod waiting;
 
 use alloc::{
     collections::{BTreeMap, BTreeSet},
@@ -160,7 +177,7 @@ impl Node for Amf {
                 }
                 Message::Nausf(_) | Message::Nudm(_) => ctx.emit(|| Event::Ignored),
             },
-            Input::Timer(timer) => match timer {},
+            Input::Timer(timer) => self.expired(timer, ctx),
         }
     }
 }

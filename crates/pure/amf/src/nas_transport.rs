@@ -1,8 +1,8 @@
 //! Reads and sends NAS messages, with and without protection (TS 24.501 §4.4).
 
 use rusty_core_codec::{
-    nas::{self, DecodeError, OpenError, Pdu, ProtectError, SecurityContext},
-    ngap::{AmfUeNgapId, NasPdu},
+    nas::{self, DecodeError, OpenError, Pdu, ProtectError, SecurityHeader},
+    ngap::{AmfUeNgapId, Cause, CauseNas, NasPdu},
 };
 use rusty_core_node::Ctx;
 
@@ -12,87 +12,73 @@ use crate::{Amf, Event};
 const REGISTRATION_REQUEST: u8 = 0x41;
 
 impl Amf {
-    /// Reads a message that arrives before messages are protected.
+    /// Reads a message, which has to be protected once the connection is. Returns
+    /// whether it had protection that could not be checked.
     pub(crate) fn read(
-        &self,
+        &mut self,
         id: AmfUeNgapId,
         octets: &[u8],
         ctx: &mut Ctx<'_, Self>,
-    ) -> Option<nas::Message> {
-        match read_unverified(octets) {
-            Ok((message, _)) => Some(message),
-            Err(error) => {
-                if let Some(answer) = error.answer() {
-                    self.send_plain(id, answer, ctx);
-                }
-                let error = OpenError::Decode(error);
-                ctx.emit(|| Event::UnreadableNas { phone: id, error });
-                None
+    ) -> Option<(nas::Message, bool)> {
+        let result = match self.phones.security(id) {
+            Some(security) => {
+                let opened = security.context.open(octets);
+                opened.map(|message| (message, false))
             }
-        }
-    }
-
-    /// Reads a message that has to be protected.
-    pub(crate) fn open(
-        &self,
-        id: AmfUeNgapId,
-        octets: &[u8],
-        security: &mut SecurityContext,
-        ctx: &mut Ctx<'_, Self>,
-    ) -> Option<nas::Message> {
-        match security.open(octets) {
-            Ok(message) => Some(message),
-            Err(error) => {
+            None => read_unverified(octets).map_err(OpenError::Decode),
+        };
+        result
+            .map_err(|error| {
                 if let Some(answer) = error.answer() {
-                    self.send_protected(id, answer, security, ctx);
+                    self.send(id, answer, ctx);
                 }
                 ctx.emit(|| Event::UnreadableNas { phone: id, error });
-                None
-            }
-        }
+            })
+            .ok()
     }
 
-    pub(crate) fn send_plain(
-        &self,
+    /// Sends a message, protected if the connection is.
+    pub(crate) fn send(
+        &mut self,
         id: AmfUeNgapId,
         message: impl Into<nas::Message>,
         ctx: &mut Ctx<'_, Self>,
     ) {
-        match message.into().encode() {
-            Ok(octets) => self.send_nas(id, octets.into(), ctx),
-            Err(error) => not_sent(id, ProtectError::Encode(error), ctx),
-        }
-    }
-
-    pub(crate) fn send_protected(
-        &self,
-        id: AmfUeNgapId,
-        message: impl Into<nas::Message>,
-        security: &mut SecurityContext,
-        ctx: &mut Ctx<'_, Self>,
-    ) {
-        if let Some(nas) = protect(id, message, security, ctx) {
+        if let Some(nas) = self.protect(id, message, ctx) {
             self.send_nas(id, nas, ctx);
         }
     }
-}
 
-pub(crate) fn protect(
-    id: AmfUeNgapId,
-    message: impl Into<nas::Message>,
-    security: &mut SecurityContext,
-    ctx: &mut Ctx<'_, Amf>,
-) -> Option<NasPdu> {
-    match security.protect(&message.into()) {
-        Ok(octets) => Some(octets.into()),
-        Err(error) => {
-            not_sent(id, error, ctx);
-            None
+    /// Encodes a message, and protects it if the connection is protected.
+    ///
+    /// If no count is left for that, the connection ends, and the phone has to start
+    /// from the beginning (§4.4.3.5).
+    pub(crate) fn protect(
+        &mut self,
+        id: AmfUeNgapId,
+        message: impl Into<nas::Message>,
+        ctx: &mut Ctx<'_, Self>,
+    ) -> Option<NasPdu> {
+        let message = message.into();
+        let result = match self.phones.security(id) {
+            Some(security) => security.context.protect(&message),
+            None => message.encode().map_err(ProtectError::Encode),
+        };
+        match result {
+            Ok(octets) => Some(octets.into()),
+            Err(error) => {
+                not_sent(id, error, ctx);
+                if error == ProtectError::CountsUsedUp {
+                    self.phones.forget_keys(id);
+                    self.release(id, Cause::Nas(CauseNas::Unspecified), ctx);
+                }
+                None
+            }
         }
     }
 }
 
-fn not_sent(phone: AmfUeNgapId, error: ProtectError, ctx: &mut Ctx<'_, Amf>) {
+pub(crate) fn not_sent(phone: AmfUeNgapId, error: ProtectError, ctx: &mut Ctx<'_, Amf>) {
     ctx.emit(|| Event::NasNotSent { phone, error });
 }
 
@@ -114,4 +100,11 @@ pub(crate) fn is_registration_request(octets: &[u8]) -> bool {
         Err(_) => return false,
     };
     payload.get(2) == Some(&REGISTRATION_REQUEST)
+}
+
+/// Whether a message claims to be protected with the keys that a Security Mode Command
+/// told the phone to use.
+pub(crate) fn uses_new_keys(octets: &[u8]) -> bool {
+    matches!(Pdu::decode(octets), Ok(Pdu::Protected(envelope))
+        if envelope.header() == SecurityHeader::IntegrityCipheredNewContext)
 }

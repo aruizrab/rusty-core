@@ -289,7 +289,7 @@ fn behind(sqn: u64) -> Resynchronization {
 /// TS 33.102 §6.3.5.
 #[test]
 fn goes_on_with_the_number_of_a_phone_that_cannot_use_its_own() {
-    let far_ahead = (1 << 28) + 1 << 5;
+    let far_ahead = ((1 << 28) + 1) << 5;
     for (stored, of_phone, next) in [
         (0, 40 << 5 | 3, 41 << 5 | 4),
         (far_ahead, 1 << 5 | 1, 2 << 5 | 2),

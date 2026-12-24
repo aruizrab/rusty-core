@@ -35,6 +35,8 @@ pub enum Did {
     Connected(RrcEstablishmentCause, Option<STmsi>, Vec<u8>),
     /// It sent this to the core, without protection or with the right one.
     Said(Nas),
+    /// It dropped its connection.
+    Left,
     Reported(Event),
 }
 
@@ -143,6 +145,7 @@ impl Bench {
             Raw::Sent(Uplink::Connect { cause, s_tmsi, nas }) => {
                 Did::Connected(cause, s_tmsi, nas.0)
             }
+            Raw::Sent(Uplink::Release) => Did::Left,
             Raw::Sent(Uplink::Nas(NasPdu(octets))) => Did::Said(match &mut self.network {
                 Some(network) => network.open(&octets).unwrap(),
                 None => Nas::decode(&octets).unwrap(),

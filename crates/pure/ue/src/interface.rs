@@ -1,6 +1,6 @@
 //! What a phone exchanges with others and reports about itself.
 
-use core::fmt;
+use core::{fmt, time::Duration};
 
 use rusty_core_codec::{
     nas::{DecodeError, GmmCause, ProtectError},
@@ -34,7 +34,8 @@ impl HideKeys for Message {
                     s_tmsi: _,
                     nas: NasPdu(_),
                 }
-                | Uplink::Nas(NasPdu(_)),
+                | Uplink::Nas(NasPdu(_))
+                | Uplink::Release,
             )
             | Self::Downlink(Downlink::Reject | Downlink::Nas(NasPdu(_)) | Downlink::Release) => {
                 self.clone()
@@ -46,8 +47,9 @@ impl HideKeys for Message {
 /// What the user of a phone makes it do.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Command {
-    /// Start an initial registration (TS 24.501 §5.5.1.2). A phone that is registered
-    /// and has no connection starts again, with the keys that it still has.
+    /// Start an initial registration (TS 24.501 §5.5.1.2). A phone that is registered, or
+    /// about to be, drops its connection and starts again, with the keys that it still
+    /// has.
     Register,
 }
 
@@ -68,6 +70,9 @@ pub enum Uplink {
     },
     /// Another message to the core.
     Nas(NasPdu),
+    /// The phone drops the connection. There is no such message in RRC. It stands for
+    /// what a gNB does to find out that a phone is gone.
+    Release,
 }
 
 /// What the gNB tells a phone over the radio. See [`Uplink`].
@@ -88,6 +93,12 @@ pub enum Timer {
     Registration,
     /// T3520: the network did not react after the phone refused its challenge.
     Challenge,
+    /// T3511: time for the next attempt to register.
+    ShortPause,
+    /// T3502: time to try again after many attempts.
+    LongPause,
+    /// T3516: the answer to a challenge is no longer of use.
+    AnswerLifetime,
 }
 
 /// What a phone reports about itself.
@@ -111,6 +122,15 @@ pub enum Event {
     },
     /// The registration ended without success.
     RegistrationFailed(Failure),
+    /// The phone will register again by itself.
+    WillRetry {
+        /// How long it waits before that.
+        after: Duration,
+    },
+    /// The phone dropped its connection, and stays registered.
+    Disconnected(Failure),
+    /// The phone is not registered any more.
+    Deregistered(Failure),
     /// A message was dropped, because the phone may not trust it.
     Untrusted,
     /// The core sent something that cannot be read.
@@ -127,7 +147,7 @@ pub enum Event {
     NotSent(ProtectError),
 }
 
-/// Why a registration ended without success.
+/// Why a registration or a connection ended.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Failure {
     /// The network rejected the registration.

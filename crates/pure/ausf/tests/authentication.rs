@@ -13,7 +13,7 @@ use std::{
 
 use rusty_core_ausf::{Ausf, Config, Event, Message, Timer};
 use rusty_core_codec::sbi::{
-    Request, RequestId, Response, SupiOrSuci,
+    Request, RequestId, Response, Resynchronization, SupiOrSuci,
     nausf::{self, Answer, AuthCtxId, Authenticate, Authentication, Confirm, Confirmation, Error},
     nudm,
 };
@@ -263,10 +263,19 @@ impl Core {
     }
 
     fn start(&mut self, identity: SupiOrSuci, plmn: &str) -> Result<Authentication, Error> {
+        self.start_after(None, identity, plmn)
+    }
+
+    fn start_after(
+        &mut self,
+        resynchronization: Option<Resynchronization>,
+        identity: SupiOrSuci,
+        plmn: &str,
+    ) -> Result<Authentication, Error> {
         let request = self.request(Authenticate {
             identity,
             serving_network: network(plmn),
-            resynchronization: None,
+            resynchronization,
         });
         let expected = request.id;
         let log = self.send(AMF, nausf::Message::Authenticate(request));
@@ -406,6 +415,32 @@ fn a_phone_with_another_key_refuses_and_is_rejected() {
         Ok(Confirmation::Failure)
     );
     assert_eq!(core.recorded(), Some(false));
+}
+
+/// The SIM is ahead of the UDM, for example because the UDM was restored from an old
+/// copy (TS 33.501 §6.1.3.3.2).
+#[test]
+fn the_udm_goes_on_where_the_phone_says() {
+    let mut core = Core::new();
+    let mut phone = Phone::new(1);
+    let started = core.start(suci(), "999-70").unwrap();
+    let rand = started.challenge.rand;
+    let sqn = 5_000_u64 << 5;
+    phone.last_sqn = sqn;
+    let sqn = *sqn.to_be_bytes().last_chunk().unwrap();
+    let hidden = phone.milenage.f5_star(&rand).mask(sqn);
+    let mac = phone.milenage.f1_star(&rand, sqn, [0, 0]);
+    let auts = [&hidden[..], mac.as_bytes()].concat();
+    let auts = auts.try_into().unwrap();
+
+    let resynchronization = Some(Resynchronization { rand, auts });
+    let started = core.start_after(resynchronization, suci(), "999-70");
+    let started = started.unwrap();
+
+    // `answer` checks that the number is higher.
+    let Answered { res_star, .. } = phone.answer(&started, NAME).unwrap();
+    let result = core.confirm(started.context, Answer::ResStar(res_star));
+    assert!(matches!(result, Ok(Confirmation::Success { .. })));
 }
 
 #[test]
