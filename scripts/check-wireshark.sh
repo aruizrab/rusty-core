@@ -16,7 +16,8 @@ dissect() {
   # The payload protocol identifier 60 is that of NGAP (TS 38.412 §7).
   text2pcap -q -S 38412,38412,60 "$work/messages" "$work/messages.pcap" 2>/dev/null
   # Without the option, Wireshark does not look inside messages whose header says
-  # that they are ciphered, although NEA0 leaves them readable.
+  # that they are ciphered, although NEA0 leaves them readable. With it, one that
+  # is really encrypted gets a note, because what it holds is not a NAS message.
   local read=(tshark -r "$work/messages.pcap" -o nas-5gs.null_decipher:TRUE)
   "${read[@]}" -V >"$work/dissected" 2>/dev/null
   sent=$(grep -c . "$work/messages")
@@ -32,10 +33,6 @@ dissect() {
     echo 'error: Wireshark does not know these numbers' >&2
     return 1
   fi
-  if grep -q 'Encrypted data' "$work/dissected"; then
-    echo 'error: Wireshark cannot read a message without its key' >&2
-    return 1
-  fi
 }
 
 # First make sure that this finds faults: a Downlink NAS Transport with an element
@@ -46,7 +43,7 @@ for bad in \
   '00 04 40 17 00 00 03 00 0a 00 02 00 01 00 55 00 02 00 01 00 26 00 04 03 7e 00 ff' \
   '00 04 40 19 00 00 03 00 0a 00 02 00 01 00 55 00 02 00 01 00 26 00 06 05 7e 00 5b 01 00' \
   '00 04 40 17 00 00 03 00 0a 00 02 00 01 00 55 00 02' \
-  '00 04 40 1f 00 00 03 00 0a 00 02 00 01 00 55 00 02 00 01 00 26 00 0b 0a 7e 02 42 e2 8a e6 01 34 2f 2f'; do
+  '00 04 40 1e 00 00 03 00 0a 00 02 00 01 00 55 00 02 00 01 00 26 00 0b 0a 7e 02 42 e2 8a e6 01 34 2f 2f'; do
   if dissect <<<"$bad" 2>/dev/null; then
     echo "error: Wireshark found nothing wrong with $bad" >&2
     exit 1

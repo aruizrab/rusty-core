@@ -44,8 +44,8 @@ impl Side {
 ///
 /// The phone learns the choice of encryption from the Security Mode Command, which
 /// is not ciphered. It reads the command, makes a context and lets that check it. The
-/// check uses 128-NIA2 whatever the command names, so a command without integrity
-/// (NIA0) is refused:
+/// check uses 128-NIA2 whatever the command names, so the phone still has to refuse a
+/// command that names another algorithm for integrity:
 ///
 /// ```
 /// use rusty_core_codec::nas::{
@@ -145,6 +145,10 @@ impl SecurityContext {
     /// also refuses a message without protection (TS 24.501 §4.4.4.2 and §4.4.4.3).
     /// Any error means that the message must be discarded. Only an authentic one
     /// that cannot be decoded has an [`answer`](OpenError::answer).
+    ///
+    /// An authentic message uses up its count even if it is refused for another reason
+    /// (§4.4.3.3). The code does not cover the header type, so someone who changes that
+    /// on the way makes the message lost, as if they had dropped it.
     ///
     /// # Errors
     ///

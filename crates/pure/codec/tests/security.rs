@@ -227,6 +227,21 @@ fn another_header_type_is_refused() {
 }
 
 #[test]
+fn a_changed_header_type_loses_only_that_message() {
+    let (mut phone, mut network) = pair(NasAlgorithm::Null);
+    let message = RegistrationComplete.into();
+    let sent = phone.protect(&message).unwrap();
+    let mut changed = sent.clone();
+    changed[1] = SecurityHeader::Integrity as u8;
+    let error = network.open(&changed).unwrap_err();
+    assert_eq!((error, error.answer()), (OpenError::WrongProtection, None));
+    // The code was right, so the count is used up.
+    assert_eq!(network.open(&sent), Err(OpenError::NotAuthentic));
+    let next = phone.protect(&message).unwrap();
+    assert_eq!(network.open(&next), Ok(message));
+}
+
+#[test]
 fn a_message_without_protection_is_refused() {
     let (_, mut network) = pair(NasAlgorithm::Null);
     for message in samples::nas() {
