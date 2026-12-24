@@ -1,7 +1,7 @@
 //! Messages between core functions carry keys, which snapshots need and logs must
 //! not show.
 
-#![allow(
+#![expect(
     clippy::unwrap_used,
     reason = "clippy.toml allows it in tests, but not in what tests call"
 )]

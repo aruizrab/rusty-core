@@ -1,7 +1,7 @@
 //! A phone registers with the whole core, through the real gNB. The test plays the
 //! phone, with the keys that the scenario gives it.
 
-#![allow(
+#![expect(
     clippy::unwrap_used,
     reason = "clippy.toml allows it in tests, but not in what tests call"
 )]

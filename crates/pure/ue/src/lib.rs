@@ -21,6 +21,8 @@
 //!   against TS 24.501 §4.4.4.2, because the codec reads both as an unspecified
 //!   error.
 //! - It does not send its 5GMM capability, nor ask for slices.
+//! - It does not send its IMEISV, although a Security Mode Command can ask for it
+//!   (TS 24.501 §5.4.2.3).
 
 #![no_std]
 

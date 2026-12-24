@@ -13,7 +13,7 @@ impl TryRng for Script<'_> {
     type Error = Infallible;
 
     fn try_next_u32(&mut self) -> Result<u32, Infallible> {
-        unimplemented!("Ctx does not use this")
+        unreachable!("Ctx does not use this")
     }
 
     fn try_next_u64(&mut self) -> Result<u64, Infallible> {
@@ -21,7 +21,7 @@ impl TryRng for Script<'_> {
     }
 
     fn try_fill_bytes(&mut self, _: &mut [u8]) -> Result<(), Infallible> {
-        unimplemented!("no test needs this")
+        unreachable!("no test needs this")
     }
 }
 
@@ -104,6 +104,14 @@ fn with_ctx<R>(
     );
     let result = run(&mut ctx);
     (result, effects)
+}
+
+#[test]
+fn a_delegated_node_builds_no_report_that_nobody_wants() {
+    let ((), effects) = with_ctx(&[], false, |ctx| {
+        ctx.delegate(|ctx: &mut Ctx<'_, Inner>| ctx.emit(|| panic!("nobody listens")));
+    });
+    assert_eq!(effects, []);
 }
 
 #[test]

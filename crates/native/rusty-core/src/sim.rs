@@ -17,7 +17,7 @@ use crate::describe::describe;
 /// # Errors
 ///
 /// If `out` cannot be written to.
-pub fn run(
+pub(crate) fn run(
     simulation: &mut Simulation,
     end: Time,
     out: impl Write,
@@ -75,7 +75,7 @@ pub fn run(
 }
 
 /// The name of a node, or its number if it has none.
-pub fn name(names: &BTreeMap<NodeId, String>, id: NodeId) -> String {
+pub(crate) fn name(names: &BTreeMap<NodeId, String>, id: NodeId) -> String {
     names.get(&id).cloned().unwrap_or_else(|| id.to_string())
 }
 

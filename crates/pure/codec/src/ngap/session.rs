@@ -259,15 +259,17 @@ impl Aper for TunnelAddress {
             return Err(Unreadable::NotUnderstood);
         }
         let octets = bits.as_octets();
-        let v4 = |octets: &[u8]| <[u8; 4]>::try_from(octets).map(Ipv4Addr::from);
-        let v6 = |octets: &[u8]| <[u8; 16]>::try_from(octets).map(Ipv6Addr::from);
-        let address = match octets.len() {
-            4 => v4(octets).map(Self::V4),
-            16 => v6(octets).map(Self::V6),
-            20 => v4(&octets[..4]).and_then(|first| Ok(Self::Both(first, v6(&octets[4..])?))),
-            _ => return Err(Unreadable::NotUnderstood),
-        };
-        address.map_err(|_| Unreadable::Malformed)
+        if let Ok(v4) = <[u8; 4]>::try_from(octets) {
+            Ok(Self::V4(v4.into()))
+        } else if let Ok(v6) = <[u8; 16]>::try_from(octets) {
+            Ok(Self::V6(v6.into()))
+        } else if let Some((v4, v6)) = octets.split_first_chunk::<4>()
+            && let Ok(v6) = <[u8; 16]>::try_from(v6)
+        {
+            Ok(Self::Both((*v4).into(), v6.into()))
+        } else {
+            Err(Unreadable::NotUnderstood)
+        }
     }
 
     fn write(&self, to: &mut Writer<'_>) -> Write {

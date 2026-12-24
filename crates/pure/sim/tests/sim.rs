@@ -1,7 +1,7 @@
 //! The guarantees of the scheduler, shown with a small request and answer
 //! protocol.
 
-use std::time::Duration;
+use std::{cell::Cell, time::Duration};
 
 use rusty_core_node::{
     Ctx, EventId, EventKind, HideKeys, Input, Node, NodeId, Observer, RunEvent, Time, TimerId,
@@ -36,6 +36,7 @@ enum Event {
     Sent(u64),
     Answered,
     GaveUp,
+    Handled,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -52,6 +53,9 @@ enum TestNode {
     Canceller { second: Option<TimerId> },
     /// Cancels a timer that belongs to another node.
     Meddler { target: TimerId },
+    /// Reports every input, and counts how often it built the report. Building
+    /// one must normally change nothing.
+    Reporter { built: Cell<u32> },
 }
 
 impl TestNode {
@@ -123,6 +127,10 @@ impl Node for TestNode {
                 ctx.cancel_timer(second.take().expect("the second timer was cancelled"));
             }
             (Self::Meddler { target }, Input::Start) => ctx.cancel_timer(*target),
+            (Self::Reporter { built }, _) => ctx.emit(|| {
+                built.set(built.get() + 1);
+                Event::Handled
+            }),
             _ => {}
         }
     }
@@ -449,6 +457,38 @@ fn an_observer_that_wants_nothing_gets_nothing() {
     let mut sim = busy(7, 0..3);
     sim.send(SERVER, SERVER, Message::Answer(0), &mut Asleep);
     while sim.step(&mut Asleep) {}
+}
+
+#[test]
+fn reports_are_built_only_while_somebody_listens() {
+    struct Listener {
+        awake: bool,
+    }
+    impl Observer<TestNode> for Listener {
+        fn wants_events(&self) -> bool {
+            self.awake
+        }
+
+        fn event(&mut self, _: &RunEvent<'_, Message, Timer, Event>) {}
+    }
+    let reporter = NodeId::new(3, 0);
+    let built = Cell::new(0);
+    let mut sim = Sim::new(1);
+    sim.insert(reporter, TestNode::Reporter { built }, Time::ZERO)
+        .unwrap();
+    // With the start, one input for each step below.
+    for _ in 0..2 {
+        sim.send(SERVER, reporter, Message::Answer(0), &mut ());
+    }
+
+    // The answer of an observer may change during a run.
+    for (awake, expected) in [(false, 0), (true, 1), (false, 1)] {
+        assert!(sim.step(&mut Listener { awake }));
+        let Some(TestNode::Reporter { built }) = sim.node(reporter) else {
+            panic!("the reporter is missing");
+        };
+        assert_eq!(built.get(), expected, "awake: {awake}");
+    }
 }
 
 /// The first wants only three events.

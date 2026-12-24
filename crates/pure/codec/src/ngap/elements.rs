@@ -266,8 +266,8 @@ impl Aper for Plmn {
             .iter_mut()
             .zip(all)
             .for_each(|(to, digit)| *to = digit);
-        let pair = |low: usize| digits[low + 1] << 4 | digits[low];
-        to.octet_array(&[pair(0), pair(2), pair(4)]);
+        let [d1, d2, d3, d4, d5, d6] = digits;
+        to.octet_array(&[d2 << 4 | d1, d4 << 4 | d3, d6 << 4 | d5]);
         Ok(())
     }
 }
@@ -560,7 +560,7 @@ impl Aper for STmsi {
 
 enumerated! {
     /// How often a phone listens for paging, in radio frames (TS 38.413 §9.3.1.90).
-    PagingDrx {
+    pub PagingDrx {
         /// Every 32 frames.
         V32,
         /// Every 64 frames.
@@ -575,7 +575,7 @@ enumerated! {
 
 enumerated! {
     /// How long a gNB waits before it tries again (TS 38.413 §9.3.1.56).
-    TimeToWait {
+    pub TimeToWait {
         /// 1 second.
         Seconds1,
         /// 2 seconds.
@@ -595,7 +595,7 @@ enumerated! {
 enumerated! {
     /// Why a phone connected (TS 38.413 §9.3.1.111).
     #[derive(Serialize, Deserialize)]
-    RrcEstablishmentCause {
+    pub RrcEstablishmentCause {
         /// Emergency.
         Emergency,
         /// High priority access.
@@ -627,7 +627,7 @@ enumerated! {
 enumerated! {
     /// The value of an element that says something by being there, such as
     /// `UEContextRequest` (TS 38.413 §9.2.5.1).
-    Requested {
+    pub(super) Requested {
         /// The only value.
         Requested,
         ...
@@ -877,7 +877,7 @@ impl Aper for TriggeringMessage {
 
 enumerated! {
     /// What was wrong with an information element (TS 38.413 §9.3.1.3).
-    IeError {
+    pub IeError {
         /// It is unknown, not implemented, or has such a value.
         NotUnderstood,
         /// It should be there and is not.

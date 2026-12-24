@@ -163,7 +163,8 @@ impl Convert for RegistrationRequest {
     fn from_wire(wire: Self::Wire) -> Result<Self, DecodeError> {
         let kind = wire.fgs_registration_type;
         Ok(Self {
-            kind: kind_from_wire(kind.registration_type()).ok_or(DecodeError::InvalidMandatory)?,
+            // The network reads the unused value as this (Table 9.11.3.7.1).
+            kind: kind_from_wire(kind.registration_type()).unwrap_or(RegistrationKind::Initial),
             follow_on: kind.follow_on_request(),
             key_set: key_set_from_wire(wire.ngksi),
             identity: identity_from_wire(&wire.fgs_mobile_identity)?
@@ -229,9 +230,17 @@ impl Convert for RegistrationAccept {
 
     fn from_wire(wire: Self::Wire) -> Result<Self, DecodeError> {
         let guti = wire.fg_guti.as_ref().map(identity_from_wire);
+        let access = match access_from_wire(wire.fgs_registration_result.result()) {
+            Some(access) => access,
+            None if (wire.fgs_registration_result.value.first()).is_none_or(|o| o & 7 == 7) => {
+                return Err(DecodeError::InvalidMandatory);
+            }
+            // Only 7 is reserved. The phone reads the unused values as this (Table
+            // 9.11.3.6.1).
+            None => AccessType::ThreeGpp,
+        };
         Ok(Self {
-            access: access_from_wire(wire.fgs_registration_result.result())
-                .ok_or(DecodeError::InvalidMandatory)?,
+            access,
             guti: match guti {
                 Some(Ok(Some(MobileIdentity::Guti(guti)))) => Some(guti),
                 _ => None,

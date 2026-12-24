@@ -34,7 +34,7 @@
           "type": "boolean"
         },
         "interfaces": {
-          "description": "Interfaces to capture. Each gets its own pcapng file.",
+          "description": "Interfaces to capture. `n2` has the messages of `n1` inside. `n1` by itself\ncannot be captured yet.",
           "items": {
             "$ref": "#/$defs/Interface"
           },

@@ -6,9 +6,10 @@ cd "$(dirname "$0")/.."
 
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
-mkdir -p "$work/crates/pure/probe/src" "$work/stubs"
+mkdir -p "$work/crates/pure/probe/src" "$work/crates/portable" "$work/stubs"
 cp -R scripts Cargo.toml rust-toolchain.toml clippy.toml "$work/"
 cp crates/pure/clippy.toml crates/pure/allowed-dependencies.txt "$work/crates/pure/"
+cp crates/portable/clippy.toml "$work/crates/portable/"
 # Without its dependencies: some probes add their own table of that name.
 awk '/^\[/ { skip = /dependencies/ } !skip' crates/pure/types/Cargo.toml |
   sed 's/rusty-core-types/probe/' >"$work/crates/pure/probe/Cargo.toml"
@@ -25,7 +26,7 @@ crate() { # directory, name, extra manifest lines
 # Empty crates, some with the names of real ones.
 # Always present: derive macros write such an `allow`, and only pure crates forbid it.
 crate crates/native/tool tool
-printf '//! Stub.\n/// Stub.\n#[allow(clippy::style)]\npub fn stub() {}\n' >crates/native/tool/src/lib.rs
+printf '//! Stub.\n/// Stub.\n#[allow(clippy::style, clippy::allow_attributes, reason = "a stub")]\npub fn stub() {}\n' >crates/native/tool/src/lib.rs
 crate stubs/js-sys js-sys
 crate stubs/tokio tokio
 crate stubs/serde serde $'[dependencies]\ntokio = { path = "../tokio" }'
@@ -77,6 +78,14 @@ mod probe {}'
 probe "code for Unix" "must not vary by platform" '#![no_std]
 #[cfg(unix)]
 mod probe {}'
+probe "code for one way to panic" "must not vary by platform" '#![no_std]
+#[cfg(panic = "unwind")]
+mod probe {}'
+probe "code selected by platform" "must not vary by platform" '#![no_std]
+core::cfg_select! {
+    unix => { mod probe {} }
+    _ => {}
+}'
 probe "code for when a feature is off" "must not vary by platform" '#![no_std]
 #[cfg(not(feature = "x"))]
 mod probe {}'
@@ -94,6 +103,11 @@ probe "code outside src" "must keep its code under src" '#![no_std]
 mod outside;'
 probe "included code" "must keep its code under src" '#![no_std]
 include!("../outside.rs");'
+mkdir crates/pure/probe/real
+printf '//! Real.\n#![no_std]\n' >crates/pure/probe/real/lib.rs
+probe "a library outside src" "must have its library in src/lib.rs" "$(use_type u8)" \
+  $'[lib]\npath = "real/lib.rs"'
+rm -r crates/pure/probe/real
 probe "code for one build type" "must not vary by platform" '#![no_std]
 #[cfg(debug_assertions)]
 mod probe {}'
@@ -143,6 +157,105 @@ rm crates/pure/probe/build.rs
 touch crates/pure/probe/clippy.toml
 probe "its own Clippy rules" "must not replace crates/pure/clippy.toml" "$(use_type u8)"
 rm crates/pure/probe/clippy.toml
+
+
+# Rules for one kind of crate. Each is broken in a crate that the probe needs only
+# for its tests, or that sits beside it.
+probe "a panic" "\`panic\` should not be present" '#![no_std]
+/// Probe.
+pub fn probe() { panic!("no") }'
+probe "a panic in tests" pass '#![no_std]
+#[cfg(test)]
+mod tests { #[test] fn probe() { panic!("no") } }'
+probe "code that should never run" "usage of the \`unreachable!\` macro" '#![no_std]
+/// Probe.
+pub fn probe() { unreachable!() }'
+probe "an expected panic with a reason" pass '#![no_std]
+/// Probe.
+///
+/// # Panics
+///
+/// Always.
+pub fn probe() {
+    #[expect(clippy::panic, reason = "a probe")]
+    { panic!("no") }
+}'
+probe "a test that needs a higher layer" "probe must not depend on a higher layer: crates/portable/native" \
+  "$(use_type u8)" $'[dev-dependencies]\nnative = { path = "../../portable/native" }'
+
+beside() { # directory, name, probe name, expected text or "pass", code, extra manifest lines
+  crate "$1" "$2" "${6:-}"
+  printf '//! Stub.\n%s\n' "$5" >"$1/src/lib.rs"
+  cp Cargo.toml workspace
+  sed -i "s|^members = \[|&\"$1\", |" Cargo.toml
+  probe "$3" "$4" "$(use_type u8)"
+  mv workspace Cargo.toml
+  rm -r "$1"
+}
+index='#![no_std]
+/// Stub.
+#[must_use]
+pub fn stub(octets: &[u8]) -> u8 { octets[0] }'
+beside crates/pure/codec rusty-core-codec "an index in the codec" "indexing may panic" "$index"
+beside crates/pure/other other "an index elsewhere" pass "$index"
+portable() { beside crates/portable/probe portable "$@"; }
+portable "a clean portable crate" pass '/// Stub.
+pub fn stub(_: &std::collections::BTreeMap<u8, u8>) {}'
+portable "printing in a library" "use of \`println!\`" '/// Stub.
+pub fn stub() { println!(); }'
+portable "printing errors in a library" "use of \`eprintln!\`" '/// Stub.
+pub fn stub() { eprintln!(); }'
+portable "a file in a library" "a browser has no files" '/// Stub.
+pub fn stub(_: &std::fs::File) {}'
+portable "a clock in a library" "use virtual time" '/// Stub.
+pub fn stub(_: std::time::Instant) {}'
+portable "an unordered map in a library" "its order differs between runs" '/// Stub.
+pub fn stub(_: &std::collections::HashMap<u8, u8>) {}'
+portable "a function that reads the environment" "a browser has no environment" '/// Stub.
+#[must_use]
+pub fn stub() -> bool { std::env::var("X").is_ok() }'
+
+mkdir -p crates/portable/probe
+touch crates/portable/probe/clippy.toml
+portable "its own Clippy rules in a portable crate" \
+  "portable must not replace crates/portable/clippy.toml" ''
+portable "a dependency on the program" "portable must not depend on a higher layer: crates/native/tool" \
+  '' $'[dependencies]\ntool = { path = "../../native/tool" }'
+beside crates/pure/codec rusty-core-codec "a slice of text in the codec" "indexing into a string may panic" '#![no_std]
+/// Stub.
+#[must_use]
+pub fn stub(text: &str) -> &str { &text[1..] }'
+nested() { beside crates/pure/probe/inner inner "$@"; }
+nested "a crate deeper in a layer" pass '#![no_std]'
+nested "async in a crate deeper in a layer" "inner must not use async" '#![no_std]
+/// Stub.
+pub async fn stub() {}'
+nested "a panic in a crate deeper in a layer" "\`panic\` should not be present" '#![no_std]
+/// Stub.
+pub fn stub() { panic!("no") }'
+
+probe "an exception without a reason" "attribute without specifying a reason" '#![no_std]
+#[expect(dead_code)]
+fn probe() {}'
+probe "an exception that no longer applies" "this lint expectation is unfulfilled" '#![no_std]
+/// Probe.
+#[expect(dead_code, reason = "a probe")]
+pub fn probe() {}'
+probe "an allow instead of an expect" "#[allow] attribute found" '#![no_std]
+#[allow(dead_code, reason = "a probe")]
+fn probe() {}'
+probe "an allow for a whole file" "probe must use #![expect] instead of #![allow]: crates/pure/probe/src/lib.rs:4" '#![no_std]
+
+#![allow(
+    dead_code,
+    reason = "a probe"
+)]'
+probe "an allow for a whole file without a reason" "probe must use #![expect]" '#![no_std]
+#![allow(clippy::allow_attributes_without_reason, dead_code)]'
+probe "an allow whose reason names the lint" "probe must use #![expect]" '#![no_std]
+#![allow(dead_code, reason = "not clippy::allow_attributes")]'
+probe "an allow that says it has to be one" pass '#![no_std]
+#![allow(clippy::allow_attributes, dead_code, reason = "a probe")]'
 
 sed -i '/^\[lints\]/,$d' manifest
 probe "a crate without the workspace lints" "must inherit the workspace lints" "$(use_type u8)"

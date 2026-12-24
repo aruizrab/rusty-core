@@ -2,7 +2,7 @@
 //!
 //! The only test in this file, because it measures the whole process.
 
-#![allow(
+#![expect(
     clippy::unwrap_used,
     reason = "clippy.toml allows it in tests, but not in what tests call"
 )]
@@ -21,6 +21,10 @@ use rusty_core_codec::{
 static MEMORY: PeakAlloc = PeakAlloc;
 
 /// Most memory that decoding took at any time, in octets.
+#[expect(
+    clippy::let_underscore_must_use,
+    reason = "only the memory counts, not the result"
+)]
 fn peak(octets: &[u8]) -> usize {
     MEMORY.reset_peak_usage();
     let before = MEMORY.current_usage();

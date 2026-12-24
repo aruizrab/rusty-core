@@ -7,7 +7,7 @@ use rusty_core_codec::ngap::{EncodeError, InvalidElement, NodeName};
 use rusty_core_gnb::{self as gnb, Gnb};
 use rusty_core_node::{NodeId, Time};
 use rusty_core_scenario::{
-    Action, Concealment, Interface, Phone as PhoneSection, Scenario, Subscription,
+    Action, Concealment, Interface, Name, Phone as PhoneSection, Scenario, Subscription,
 };
 use rusty_core_sim::{DuplicateNode, Sim};
 use rusty_core_types::{AmfId, GnbId, Guami, InvalidIdentifier, Supi};
@@ -28,6 +28,8 @@ const AMF: NodeId = NodeId::new(1, 0);
 const AUSF: NodeId = NodeId::new(2, 0);
 const UDM: NodeId = NodeId::new(3, 0);
 const AMF_NAME: &str = "amf";
+const AUSF_NAME: &str = "ausf";
+const UDM_NAME: &str = "udm";
 
 /// gNB IDs of different sizes can have the same value, so each size, from 22 to
 /// 32 bits, is a group of its own.
@@ -58,6 +60,7 @@ impl Simulation {
     /// [`Scenario::parse`].
     pub fn new(scenario: &Scenario) -> Result<Self, SetupError> {
         check_support(scenario)?;
+        check_names(scenario)?;
         let network = &scenario.network;
         let mut simulation = Self {
             sim: Sim::new(scenario.seed),
@@ -81,9 +84,9 @@ impl Simulation {
             udm: UDM,
             serving_networks: BTreeSet::from([network.plmn.into()]),
         });
-        simulation.add(AUSF, "ausf", AnyNode::Ausf(ausf))?;
+        simulation.add(AUSF, AUSF_NAME, AnyNode::Ausf(ausf))?;
         let udm = Udm::new(subscribers(scenario)?);
-        simulation.add(UDM, "udm", AnyNode::Udm(udm))?;
+        simulation.add(UDM, UDM_NAME, AnyNode::Udm(udm))?;
 
         for (name, gnb) in &scenario.gnbs {
             let node = Gnb::new(gnb::Config {
@@ -189,6 +192,18 @@ fn check_support(scenario: &Scenario) -> Result<(), SetupError> {
     Ok(())
 }
 
+/// People tell nodes apart by name in the output and in a capture, so no two may
+/// share one.
+fn check_names(scenario: &Scenario) -> Result<(), SetupError> {
+    let core = [TIMELINE_NAME, AMF_NAME, AUSF_NAME, UDM_NAME];
+    let mut names = scenario.gnbs.keys().chain(scenario.phones.keys());
+    let taken = names.find(|name| {
+        let both = scenario.gnbs.contains_key(*name) && scenario.phones.contains_key(*name);
+        both || core.contains(&name.as_str())
+    });
+    taken.map_or(Ok(()), |name| Err(SetupError::NameInUse(name.clone())))
+}
+
 /// Why a scenario cannot run.
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
@@ -201,6 +216,8 @@ pub enum SetupError {
     CaptureN1,
     /// Something refers to a gNB or a phone that does not exist.
     UnknownName,
+    /// A gNB or a phone has the name of another node.
+    NameInUse(Name),
     /// A phone belongs to another network.
     Phone(WrongNetwork),
     /// A node cannot introduce itself with the configuration that it gets.
@@ -231,6 +248,11 @@ impl fmt::Display for SetupError {
                  `n2`, so `interfaces: [n2]` in `capture` records them",
             ),
             Self::UnknownName => f.write_str("there is no gNB or phone with this name"),
+            Self::NameInUse(name) => write!(
+                f,
+                "two nodes would be called `{}`, so give the gNB or phone another name",
+                name.as_str()
+            ),
             Self::Phone(error) => error.fmt(f),
             Self::Encode(error) => error.fmt(f),
             Self::Name(error) => error.fmt(f),
