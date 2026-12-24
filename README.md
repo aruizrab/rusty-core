@@ -2,8 +2,8 @@
 
 A 5G Core network written in Rust, built against the 3GPP specifications.
 
-**Status: pre-alpha.** No network function works yet. The binary can only check
-[scenario files](docs/scenarios.md), which describe an experiment.
+**Status: pre-alpha.** It runs a [scenario](docs/scenarios.md) in which simulated
+gNBs connect to the AMF. Phones cannot register yet.
 
 ## Build and run
 
@@ -13,8 +13,18 @@ toolchain on first use.
 ```sh
 git clone https://github.com/aruizrab/rusty-core.git
 cd rusty-core
-cargo run -- validate scenarios/one-phone.yaml
+cargo run -- sim scenarios/one-gnb.yaml
 cargo test --workspace
+```
+
+`sim` runs a whole scenario and prints what happens:
+
+```text
+0.000000000  gnb-1  sends NgSetupRequest (52 octets) to amf
+0.000000000  amf    sends NgSetupResponse (45 octets) to gnb-1
+0.000000000  amf    accepted gNB 000001/24 of network 999-70
+0.000000000  gnb-1  connected to AMF amf
+1.000000000  end: 1 of 1 gNBs connected
 ```
 
 ## Where things are

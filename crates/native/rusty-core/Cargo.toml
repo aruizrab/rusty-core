@@ -9,7 +9,13 @@ repository.workspace = true
 publish.workspace = true
 
 [dependencies]
+rusty-core-amf = { path = "../../pure/amf" }
+rusty-core-codec = { path = "../../pure/codec" }
+rusty-core-gnb = { path = "../../pure/gnb" }
+rusty-core-node.workspace = true
 rusty-core-scenario = { path = "../../portable/scenario" }
+rusty-core-setup = { path = "../../portable/setup" }
+rusty-core-sim = { path = "../../pure/sim" }
 
 [lints]
 workspace = true

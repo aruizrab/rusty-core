@@ -7,6 +7,11 @@ const EXAMPLE: &str = concat!(
     "/../../../scenarios/one-phone.yaml"
 );
 
+const RUNNABLE: &str = concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../../scenarios/one-gnb.yaml"
+);
+
 fn run(args: &[&str]) -> Output {
     Command::new(env!("CARGO_BIN_EXE_rusty-core"))
         .args(args)
@@ -27,7 +32,13 @@ fn prints_its_version() {
 
 #[test]
 fn explains_itself_when_misused() {
-    for args in [&[][..], &["validate"], &["validate", "a", "b"], &["fly"]] {
+    for args in [
+        &[][..],
+        &["validate"],
+        &["validate", "a", "b"],
+        &["sim"],
+        &["fly"],
+    ] {
         let output = run(args);
         assert_eq!(output.status.code(), Some(2), "{args:?}");
         assert!(String::from_utf8(output.stderr).unwrap().contains("Usage:"));
@@ -70,4 +81,45 @@ fn reports_a_file_it_cannot_read() {
             .unwrap()
             .starts_with("no-such-file.yaml: ")
     );
+}
+
+#[test]
+fn runs_a_scenario_and_tells_what_happens() {
+    let output = run(&["sim", RUNNABLE]);
+
+    assert!(output.status.success());
+    assert_eq!(output.stderr, b"");
+    let text = String::from_utf8(output.stdout.clone()).unwrap();
+    let (identity, events) = text.split_once("\nseed 1\n").expect("the seed");
+    assert!(identity.starts_with("scenario sha256:"), "{text}");
+    assert_eq!(
+        events,
+        "\
+0.000000000  gnb-1  sends NgSetupRequest (52 octets) to amf
+0.000000000  amf    sends NgSetupResponse (45 octets) to gnb-1
+0.000000000  amf    accepted gNB 000001/24 of network 999-70
+0.000000000  gnb-1  connected to AMF amf
+1.000000000  end: 1 of 1 gNBs connected
+"
+    );
+    assert_eq!(run(&["sim", RUNNABLE]).stdout, output.stdout);
+}
+
+#[test]
+fn refuses_to_run_what_it_cannot_simulate() {
+    let output = run(&["sim", EXAMPLE]);
+
+    assert_eq!(output.status.code(), Some(1));
+    assert_eq!(output.stdout, b"");
+    let text = String::from_utf8(output.stderr).unwrap();
+    assert!(text.contains("in the section `phones` yet"), "{text}");
+}
+
+#[test]
+fn does_not_run_a_broken_file() {
+    let output = run(&["sim", "no-such-file.yaml"]);
+
+    assert_eq!(output.status.code(), Some(1));
+    let text = String::from_utf8(output.stderr).unwrap();
+    assert!(text.starts_with("no-such-file.yaml: "), "{text}");
 }

@@ -3,13 +3,27 @@
 A scenario is one YAML file that describes a whole experiment. The same
 scenario, seed and version of Rusty Core give the same bytes in simulation.
 
-**Nothing runs scenarios yet.** For now you can only check them:
+## Run
+
+```sh
+cargo run -- sim scenarios/one-gnb.yaml
+```
+
+This prints the hash of the scenario, its seed, and one line for each thing that
+happens: virtual time in seconds, the node, and what it did. Of a message it
+shows only the name and length, because some messages carry keys. The exit code
+is 0 if the run did what it should, 2 if the command is wrong, and 1 otherwise.
+A run fails if a gNB is not connected to the core at the end.
+
+**Only gNBs can be simulated so far.** `sim` refuses a scenario with phones, a
+timeline or something to capture, rather than leave them out. You can check any
+scenario without running it:
 
 ```sh
 cargo run -- validate scenarios/one-phone.yaml
 ```
 
-This prints the hash of the scenario, or each problem with its line and column.
+This prints the hash, or each problem with its line and column.
 
 ## Format
 

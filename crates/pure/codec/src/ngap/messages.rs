@@ -99,6 +99,14 @@ macro_rules! messages {
                 }
             }
 
+            /// The name of the message, such as `NgSetupRequest`.
+            #[must_use]
+            pub const fn name(&self) -> &'static str {
+                match self {
+                    $(Self::$name(_) => stringify!($name),)*
+                }
+            }
+
             /// Encodes the message. The same message always gives the same octets.
             ///
             /// # Errors

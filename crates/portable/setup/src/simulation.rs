@@ -1,0 +1,149 @@
+use std::collections::BTreeMap;
+use std::fmt;
+
+use rusty_core_amf::{self as amf, Amf};
+use rusty_core_codec::ngap::{EncodeError, InvalidElement, NodeName};
+use rusty_core_gnb::{self as gnb, Gnb};
+use rusty_core_node::{NodeId, Time};
+use rusty_core_scenario::Scenario;
+use rusty_core_sim::{DuplicateNode, Sim};
+use rusty_core_types::{AmfId, GnbId, Guami, InvalidIdentifier};
+
+use crate::AnyNode;
+
+/// The only AMF. A scenario says nothing about it.
+const AMF: NodeId = NodeId::new(1, 0);
+const AMF_NAME: &str = "amf";
+
+/// gNB IDs of different sizes can have the same value, so each size, from 22 to
+/// 32 bits, is a group of its own.
+const FIRST_GNB_GROUP: u32 = 100;
+
+/// A run that is ready to start.
+pub struct Simulation {
+    /// The nodes, none of which has started.
+    pub sim: Sim<AnyNode>,
+    /// What to call each node in front of people.
+    pub names: BTreeMap<NodeId, String>,
+}
+
+impl Simulation {
+    /// Creates every node of the scenario. All start at time zero, the AMF first.
+    ///
+    /// # Errors
+    ///
+    /// If the scenario needs something that cannot be simulated yet. Every other
+    /// error is impossible for a scenario that comes unchanged from
+    /// [`Scenario::parse`].
+    pub fn new(scenario: &Scenario) -> Result<Self, SetupError> {
+        check_support(scenario)?;
+        let network = &scenario.network;
+        let mut simulation = Self {
+            sim: Sim::new(scenario.seed),
+            names: BTreeMap::new(),
+        };
+
+        let amf = Amf::new(amf::Config {
+            name: AMF_NAME.try_into()?,
+            guami: Guami {
+                plmn: network.plmn,
+                amf: AmfId::new(1, 1, 1)?,
+            },
+            slices: network.slices.clone(),
+        })?;
+        simulation.add(AMF, AMF_NAME, AnyNode::Amf(amf))?;
+
+        for (name, gnb) in &scenario.gnbs {
+            let node = Gnb::new(gnb::Config {
+                amf: AMF,
+                name: NodeName::try_from(name.as_str())?,
+                id: gnb.id,
+                plmn: network.plmn,
+                tracking_area: gnb.tracking_area,
+                slices: network.slices.clone(),
+            })?;
+            simulation.add(gnb_node(gnb.id), name.as_str(), AnyNode::Gnb(node))?;
+        }
+        Ok(simulation)
+    }
+
+    fn add(&mut self, id: NodeId, name: &str, node: AnyNode) -> Result<(), DuplicateNode> {
+        self.sim.insert(id, node, Time::ZERO)?;
+        self.names.insert(id, name.to_owned());
+        Ok(())
+    }
+}
+
+fn gnb_node(id: GnbId) -> NodeId {
+    NodeId::new(FIRST_GNB_GROUP + u32::from(id.bits()), id.value())
+}
+
+/// Running a scenario without a part of it would give a result that looks right
+/// and is not.
+fn check_support(scenario: &Scenario) -> Result<(), SetupError> {
+    // Every step of the timeline is about a phone.
+    if !scenario.phones.is_empty() || !scenario.timeline.is_empty() {
+        return Err(SetupError::NotSupported("phones"));
+    }
+    if !scenario.capture.interfaces.is_empty() || scenario.capture.export_keys {
+        return Err(SetupError::NotSupported("capture"));
+    }
+    Ok(())
+}
+
+/// Why a scenario cannot run.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum SetupError {
+    /// This section of the scenario has content that nothing implements yet.
+    NotSupported(&'static str),
+    /// A node cannot introduce itself with the configuration that it gets.
+    Encode(EncodeError),
+    /// A name cannot be sent over N2.
+    Name(InvalidElement),
+    /// An identifier is out of range.
+    Identifier(InvalidIdentifier),
+    /// Two nodes have the same identity.
+    Duplicate(DuplicateNode),
+}
+
+impl fmt::Display for SetupError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::NotSupported(section) => write!(
+                f,
+                "this version cannot simulate what is in the section `{section}` yet"
+            ),
+            Self::Encode(error) => error.fmt(f),
+            Self::Name(error) => error.fmt(f),
+            Self::Identifier(error) => error.fmt(f),
+            Self::Duplicate(error) => error.fmt(f),
+        }
+    }
+}
+
+impl std::error::Error for SetupError {}
+
+impl From<EncodeError> for SetupError {
+    fn from(error: EncodeError) -> Self {
+        Self::Encode(error)
+    }
+}
+
+impl From<InvalidElement> for SetupError {
+    fn from(error: InvalidElement) -> Self {
+        Self::Name(error)
+    }
+}
+
+impl From<InvalidIdentifier> for SetupError {
+    fn from(error: InvalidIdentifier) -> Self {
+        Self::Identifier(error)
+    }
+}
+
+impl From<DuplicateNode> for SetupError {
+    fn from(error: DuplicateNode) -> Self {
+        Self::Duplicate(error)
+    }
+}
