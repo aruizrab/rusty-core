@@ -254,3 +254,18 @@ fn output_that_nobody_reads_is_an_error_and_not_a_panic() {
     assert!(error.starts_with("cannot write output: "), "{error}");
     assert!(directory.join("manifest.json").exists());
 }
+
+#[test]
+fn a_note_that_nobody_reads_does_not_stop_the_run() {
+    let (reader, writer) = std::io::pipe().unwrap();
+    drop(reader);
+
+    let output = Command::new(env!("CARGO_BIN_EXE_rusty-core"))
+        .args(["sim", REGISTRATION])
+        .stderr(writer)
+        .output()
+        .unwrap();
+
+    assert!(output.status.success());
+    assert_eq!(output.stdout, run(&["sim", REGISTRATION]).stdout);
+}

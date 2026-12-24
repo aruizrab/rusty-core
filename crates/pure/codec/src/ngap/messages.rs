@@ -342,7 +342,8 @@ impl Message {
             | Self::InitialContextSetupFailure(_)
             | Self::UeContextReleaseCommand(_)
             | Self::UeContextReleaseComplete(_) => true,
-            // It can be either, and names the phone if it is about one.
+            // It answers in the way of the faulty message, and must name the phone if
+            // that was about one (TS 38.413 §8.7.5.1 and §8.7.5.2).
             Self::ErrorIndication(error) => error.amf_ue_id.is_some() || error.ran_ue_id.is_some(),
         }
     }

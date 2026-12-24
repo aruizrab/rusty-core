@@ -65,7 +65,9 @@ fn simulate(path: &Path, directory: Option<&Path>) -> Result<(), String> {
     let mut simulation = new.map_err(|error| format!("{}: {error}", path.display()))?;
     let Some(directory) = directory else {
         if scenario.capture.export_keys || !scenario.capture.interfaces.is_empty() {
-            eprintln!("note: nothing is recorded, because no directory was given");
+            // The run matters more than the note, so it goes on if nobody can read it.
+            let note = "note: nothing is recorded, because no directory was given";
+            let _ = writeln!(io::stderr(), "{note}");
         }
         return print_run(path, &scenario, &mut simulation, ());
     };
