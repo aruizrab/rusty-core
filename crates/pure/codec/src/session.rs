@@ -62,7 +62,7 @@ impl BitRate {
 /// The value does not fit the type.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct InvalidValue {
-    expected: &'static str,
+    pub(crate) expected: &'static str,
 }
 
 impl core::fmt::Display for InvalidValue {

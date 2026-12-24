@@ -2,7 +2,11 @@
 
 use std::collections::BTreeSet;
 
-use rusty_core_scenario::{Action, Interface, Name, Scenario, Subscription, json_schema};
+use regex_lite::Regex;
+use rusty_core_scenario::{
+    Action, Interface, Name, Scenario, SessionType, Subscription, json_schema,
+};
+use rusty_core_types::{Dnn, PduSessionId};
 use serde_json::Value;
 
 const EXAMPLE: &str = include_str!("../../../../scenarios/one-phone.yaml");
@@ -42,7 +46,9 @@ fn reads_the_example() {
     assert_eq!(phone.gnb.as_str(), "gnb-1");
     assert_eq!(phone.subscription, Subscription::Valid);
     let steps = scenario.timeline.iter();
-    let steps: Vec<_> = steps.map(|step| (step.at.as_secs(), step.action)).collect();
+    let steps: Vec<_> = steps
+        .map(|step| (step.at.as_secs(), step.action.clone()))
+        .collect();
     assert_eq!(steps, [(1, Action::Register), (6, Action::Deregister)]);
     assert_eq!(scenario.capture.interfaces, [Interface::N1, Interface::N2]);
     assert!(scenario.capture.export_keys);
@@ -233,6 +239,129 @@ fn rejects_ending_a_registration_that_does_not_exist() {
     }
 }
 
+/// The steps of a timeline with these actions.
+fn actions(actions: &[&str]) -> Vec<Action> {
+    let scenario = Scenario::parse(&timeline(actions)).expect("a valid scenario");
+    scenario
+        .timeline
+        .into_iter()
+        .map(|step| step.action)
+        .collect()
+}
+
+#[test]
+fn reads_data_sessions() {
+    let session = |number| PduSessionId::new(number).unwrap();
+    let steps = actions(&[
+        "register",
+        "open_session",
+        "open_session, session: 15, session_type: ipv4v6, dnn: Internet.example",
+        "close_session, session: 15",
+        "close_session",
+    ]);
+    let [
+        Action::Register,
+        Action::OpenSession(first),
+        Action::OpenSession(second),
+        Action::CloseSession(closed_first),
+        Action::CloseSession(closed_second),
+    ] = &steps[..]
+    else {
+        panic!("{steps:?}")
+    };
+    assert_eq!(first.session, session(1));
+    assert_eq!(first.session_type, SessionType::Ipv4);
+    assert_eq!(first.dnn, None);
+    assert_eq!(second.session, session(15));
+    assert_eq!(second.session_type, SessionType::Ipv4v6);
+    assert_eq!(second.dnn, Some("Internet.example".parse().unwrap()));
+    assert_eq!([closed_first, closed_second], [&session(15), &session(1)]);
+
+    for (word, session_type) in [
+        ("ipv4", SessionType::Ipv4),
+        ("ipv6", SessionType::Ipv6),
+        ("ethernet", SessionType::Ethernet),
+        ("unstructured", SessionType::Unstructured),
+    ] {
+        let open = format!("open_session, session_type: {word}");
+        let steps = actions(&["register", &open]);
+        assert!(
+            matches!(&steps[1], Action::OpenSession(open) if open.session_type == session_type),
+            "{steps:?}"
+        );
+    }
+}
+
+#[test]
+fn rejects_wrong_details_of_a_data_session() {
+    let long = format!("open_session, dnn: {}", ["a"; 51].join("."));
+    let long_label = format!("open_session, dnn: {}", "a".repeat(64));
+    for (step, message) in [
+        ("open_session, session: 0", "PDU"),
+        ("open_session, session: 16", "PDU"),
+        ("open_session, session:", ""),
+        ("open_session, session: null", ""),
+        ("open_session, session_type: ipv5", "unknown variant `ipv5`"),
+        ("open_session, session_type:", ""),
+        ("open_session, dnn: in_ternet", "DNN"),
+        ("open_session, dnn: a..b", "DNN"),
+        ("open_session, dnn:", "null is not allowed"),
+        (&long, "DNN"),
+        (&long_label, "DNN"),
+        ("register, session: 1", "`session` only belongs to"),
+        ("register, session_type: ipv4", "only belongs to `open"),
+        ("register, dnn: internet", "`dnn` only belongs to `open"),
+        ("close_session, session_type: ipv4", "only belongs to"),
+        ("close_session, dnn: internet", "only belongs to"),
+    ] {
+        let yaml = timeline(&["register", "open_session", step]);
+        rejects(&yaml, &[("- {at: 2s", message)]);
+    }
+}
+
+#[test]
+fn rejects_data_sessions_that_cannot_be() {
+    let (on, off, power) = ("register", "deregister", "switch_off");
+    let (network, open, close) = ("network_deregister", "open_session", "close_session");
+    let (open_2, close_2) = ("open_session, session: 2", "close_session, session: 2");
+    let not_registered = "is not registered";
+    let nothing = "has no session 1 that this step could close";
+    for (actions, wrong, message) in [
+        (&[open][..], 0, not_registered),
+        (&[on, off, open], 2, not_registered),
+        (&[on, power, open], 2, not_registered),
+        (&[on, close], 1, nothing),
+        (&[on, open_2, close], 2, nothing),
+        (&[on, open, close_2], 2, "has no session 2"),
+        (&[on, open, close, close], 3, nothing),
+        (&[on, open, off, close], 3, nothing),
+        (&[on, open, on, close], 3, nothing),
+    ] {
+        let line = format!("- {{at: {wrong}s");
+        rejects(&timeline(actions), &[(&line, message)]);
+    }
+    for steps in [
+        &[on, open, open_2, close, close_2][..],
+        &[on, open, close, open, close],
+        &[on, open, on, open],
+        // The network may have refused the first request.
+        &[on, open, open],
+        // The phone may not know yet that the network ended the registration.
+        &[on, open, network, close, open],
+    ] {
+        assert_eq!(actions(steps).len(), steps.len());
+    }
+    // What another phone does is of no use.
+    let phone = "phone-2: {gnb: gnb-1, supi: imsi-999700000000002}\n  phone-1:";
+    let yaml = timeline(&[on, open, close])
+        .replacen("phone-1:", phone, 1)
+        .replace(
+            "phone: phone-1, do: close_session",
+            "phone: phone-2, do: close_session",
+        );
+    rejects(&yaml, &[("- {at: 2s", "phone-2 has no session 1")]);
+}
+
 #[test]
 fn rejects_yaml_that_hides_its_meaning() {
     let merge = edited("    gnb: gnb-1", "    <<: {gnb: gnb-1}");
@@ -280,6 +409,12 @@ fn places_of_words(schema: &Value, at: &str) -> BTreeSet<String> {
 #[test]
 fn rejects_a_map_in_place_of_a_word() {
     let cases = [
+        (
+            "/$defs/StepFile/properties/session_type",
+            "do: deregister",
+            "do: open_session\n    session_type: WORD",
+            "ipv6",
+        ),
         (
             "/$defs/StepFile/properties/do",
             "do: register",
@@ -492,6 +627,27 @@ fn hash_changes_with_the_meaning() {
 }
 
 #[test]
+fn hash_covers_data_sessions() {
+    let hash = |step: &str| {
+        let yaml = timeline(&["register", "open_session, session: 2", step]);
+        Scenario::parse(&yaml).unwrap().hash()
+    };
+    let steps = [
+        "open_session",
+        "open_session, session: 3",
+        "open_session, session_type: ipv6",
+        "open_session, dnn: internet",
+        "open_session, dnn: ims",
+        "close_session, session: 2",
+    ];
+    let hashes: BTreeSet<_> = steps.map(hash).into();
+    assert_eq!(hashes.len(), steps.len());
+    // Spelling out a default changes nothing.
+    let spelled_out = "open_session, session: 1, session_type: ipv4";
+    assert_eq!(hash(spelled_out), hash(steps[0]));
+}
+
+#[test]
 #[expect(
     clippy::let_underscore_must_use,
     reason = "any result is fine, as long as it is not a panic"
@@ -506,6 +662,48 @@ fn broken_files_are_errors_and_not_crashes() {
         }
     }
     assert!(Scenario::parse(&"[".repeat(1_000_000)).is_err());
+}
+
+/// Editors use the schema, so it must not allow what the parser refuses.
+#[test]
+fn the_schema_and_the_parser_agree_on_names_of_data_networks() {
+    let schema: Value = serde_json::from_str(&json_schema()).unwrap();
+    let text = &schema["$defs"]["DnnText"];
+    let pattern = Regex::new(text["pattern"].as_str().unwrap()).unwrap();
+    let max = usize::try_from(text["maxLength"].as_u64().unwrap()).unwrap();
+    let label = |length| "a".repeat(length);
+    for (name, valid) in [
+        ("internet".to_owned(), true),
+        ("A-1.example".to_owned(), true),
+        (label(1), true),
+        (label(63), true),
+        (label(64), false),
+        (format!("{}.{}", label(35), label(63)), true),
+        (format!("{}.{}", label(36), label(63)), false),
+        (format!("a.{}", label(64)), false),
+        (String::new(), false),
+        ("a.".to_owned(), false),
+        ("a..b".to_owned(), false),
+        ("-a".to_owned(), false),
+        ("a-".to_owned(), false),
+        ("a_b".to_owned(), false),
+    ] {
+        assert_eq!(name.parse::<Dnn>().is_ok(), valid, "{name}");
+        let allowed = name.len() <= max && pattern.is_match(&name);
+        assert_eq!(allowed, valid, "{name}");
+    }
+}
+
+/// A tool may write the defaults of the schema into a file.
+#[test]
+fn the_defaults_of_a_step_in_the_schema_are_real() {
+    let schema: Value = serde_json::from_str(&json_schema()).unwrap();
+    let default = |key: &str| &schema["$defs"]["StepFile"]["properties"][key]["default"];
+    assert_eq!(default("session"), 1);
+    assert_eq!(default("session_type"), "ipv4");
+    assert_eq!(default("dnn"), &Value::Null);
+    let steps = actions(&["register", "open_session, session: 1, session_type: ipv4"]);
+    assert_eq!(steps, actions(&["register", "open_session"]));
 }
 
 /// To update the file: `cargo run -- schema > docs/scenario.schema.json`.

@@ -3,7 +3,14 @@
 
 use std::fmt::Debug;
 
-use rusty_core_codec::ngap::{AmfUeNgapId, NasPdu, NodeName, RanUeNgapId, RrcEstablishmentCause};
+use rusty_core_codec::{
+    nas::sm::{
+        Direction, FlowDescription, Matches, PacketFilter, PduAddress, QosRule, Transaction,
+    },
+    ngap::{AmfUeNgapId, NasPdu, NodeName, RanUeNgapId, RrcEstablishmentCause},
+    session::FiveQi,
+};
+use rusty_core_types::Qfi;
 use serde::{Serialize, de::DeserializeOwned};
 
 fn check<T: Serialize + DeserializeOwned + PartialEq + Debug>(value: &T, json: &str) {
@@ -25,6 +32,41 @@ fn values_survive() {
     );
     check(&NasPdu(vec![0x7E, 0]), "[126,0]");
     check(&RrcEstablishmentCause::MoSignalling, r#""MoSignalling""#);
+    check(&Transaction::new(254).unwrap(), "254");
+    check(
+        &PduAddress::V4v6([10, 0, 0, 1].into(), [1; 8]),
+        r#"{"V4v6":["10.0.0.1",[1,1,1,1,1,1,1,1]]}"#,
+    );
+    let filters = [Matches::All, Matches::Components(vec![0x30, 17])];
+    let filters = filters
+        .into_iter()
+        .zip(0..)
+        .map(|(matches, id)| PacketFilter {
+            id,
+            direction: Direction::Both,
+            matches,
+        });
+    check(
+        &QosRule {
+            id: 1,
+            default: true,
+            filters: filters.collect(),
+            precedence: 255,
+            flow: Qfi::new(9).unwrap(),
+        },
+        concat!(
+            r#"{"id":1,"default":true,"filters":[{"id":0,"direction":"Both","matches":"All"},"#,
+            r#"{"id":1,"direction":"Both","matches":{"Components":[48,17]}}],"#,
+            r#""precedence":255,"flow":9}"#
+        ),
+    );
+    check(
+        &FlowDescription {
+            flow: Qfi::new(1).unwrap(),
+            five_qi: FiveQi::new(9).unwrap(),
+        },
+        r#"{"flow":1,"five_qi":9}"#,
+    );
 }
 
 #[test]
@@ -32,4 +74,7 @@ fn invalid_values_are_refused() {
     assert!(serde_json::from_str::<AmfUeNgapId>("1099511627776").is_err());
     assert!(serde_json::from_str::<NodeName>(r#""""#).is_err());
     assert!(serde_json::from_str::<NodeName>(r#""under_score""#).is_err());
+    for number in ["0", "255", "256"] {
+        assert!(serde_json::from_str::<Transaction>(number).is_err());
+    }
 }

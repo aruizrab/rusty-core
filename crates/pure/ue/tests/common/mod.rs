@@ -2,6 +2,11 @@
 //!
 //! The network computes its side of the authentication here, from the key and with
 //! the cryptography crate alone.
+#![allow(
+    clippy::allow_attributes,
+    dead_code,
+    reason = "every test file uses a part of it"
+)]
 
 use std::time::Duration;
 
@@ -118,10 +123,16 @@ impl Bench {
         bench
     }
 
-    /// A phone that registered and then lost its connection.
-    pub(crate) fn idle() -> Self {
+    /// A registered phone that is connected.
+    pub(crate) fn registered() -> Self {
         let mut bench = Self::secured();
         bench.protected(accept());
+        bench
+    }
+
+    /// A phone that registered and then lost its connection.
+    pub(crate) fn idle() -> Self {
+        let mut bench = Self::registered();
         bench.radio(Downlink::Release);
         bench
     }
