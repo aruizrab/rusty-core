@@ -12,7 +12,8 @@
 //!   Initial Context Setup Request nor keeps the key.
 //! - It has one cell, one network and one AMF, and no data sessions.
 //! - It learns at once that a phone is gone, and does not notice inactivity.
-//! - It waits for the AMF without a time limit after it asked it to let a phone go.
+//! - It waits for the AMF without a time limit after it asked it to let a phone go
+//!   (issue #144).
 
 #![no_std]
 

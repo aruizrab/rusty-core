@@ -26,7 +26,7 @@ use crate::{
     Amf, Event, Failure, Message, Timer,
     n2::send_ngap,
     nas_transport::{self, read_unverified, uses_new_keys},
-    phones::{Registration, Request, Step},
+    phones::{Registration, Repaired, Request, Step},
     refusal::{refusal_by_ausf, refusal_by_udm},
     slices,
 };
@@ -190,7 +190,7 @@ impl Amf {
             slices: request.requested_slices.clone().unwrap_or_default(),
             resend,
             whole: octets_of(request),
-            refused: false,
+            repaired: Repaired::default(),
             registered: None,
         })
     }

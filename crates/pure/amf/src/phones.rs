@@ -157,10 +157,20 @@ pub(crate) struct Request {
     pub resend: bool,
     /// The octets of the request without protection, to notice when it comes again.
     pub whole: Vec<u8>,
-    /// Whether the phone already refused a challenge.
-    pub refused: bool,
+    /// What was already repaired because the phone refused a challenge.
+    pub repaired: Repaired,
     /// What the phone got, if it is registered and only gets new keys.
     pub registered: Option<Registration>,
+}
+
+/// What the AMF does only once in an authentication, so that it ends (TS 24.501
+/// §5.4.1.3.7 e and f). One does not count for the other.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct Repaired {
+    /// The sequence number, by the home network.
+    pub sequence_number: bool,
+    /// The number of the keys.
+    pub key_set: bool,
 }
 
 /// What an authentication gave the phone and the AMF. It outlives the connection, so

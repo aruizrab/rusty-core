@@ -20,7 +20,7 @@ use rusty_core_types::Supi;
 use crate::{
     Amf, Event,
     nas_transport::not_sent,
-    phones::{Request, Security, Step},
+    phones::{Repaired, Request, Security, Step},
     registration::{octets_of, registration_asked_for},
 };
 
@@ -128,7 +128,7 @@ impl Amf {
     }
 
     /// Takes the refusal of a challenge (TS 24.501 §5.4.1.3.7). Some can be repaired, but
-    /// only once in a row.
+    /// each only once.
     pub(crate) fn receive_refusal(
         &mut self,
         id: AmfUeNgapId,
@@ -138,16 +138,18 @@ impl Amf {
         authentication: Authentication,
         ctx: &mut Ctx<'_, Self>,
     ) {
-        let is_first = !core::mem::replace(&mut request.refused, true);
+        let repaired = request.repaired;
         match (failure.cause, failure.auts) {
             // The home network corrects the sequence number (f).
-            (GmmCause::SynchronizationFailure, Some(auts)) if is_first => {
+            (GmmCause::SynchronizationFailure, Some(auts)) if !repaired.sequence_number => {
+                request.repaired.sequence_number = true;
                 let rand = authentication.challenge.rand;
                 let resynchronization = Some(Resynchronization { rand, auts });
                 self.authenticate(id, identity, request, resynchronization, ctx);
             }
             // The same challenge again, with another number for the keys (e).
-            (GmmCause::NgksiAlreadyInUse, _) if is_first => {
+            (GmmCause::NgksiAlreadyInUse, _) if !repaired.key_set => {
+                request.repaired.key_set = true;
                 request.old_key_set = Some(new_key_set(&request).id());
                 self.challenge(id, identity, request, authentication, ctx);
             }
@@ -305,7 +307,7 @@ impl Amf {
             }) => {
                 let request = Request {
                     old_key_set,
-                    refused: false,
+                    repaired: Repaired::default(),
                     resend: false,
                     registered: Some(registration),
                     ..request

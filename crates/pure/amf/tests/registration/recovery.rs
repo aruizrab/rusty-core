@@ -315,6 +315,30 @@ fn a_phone_that_still_has_keys_with_the_same_number_gets_another_number() {
     }
 }
 
+/// A phone looks at the number of the keys first, so both can be wrong one after the
+/// other. A second failure of either kind ends it.
+#[test]
+fn the_key_set_and_the_sequence_number_are_repaired_apart() {
+    let in_use = failure(GmmCause::NgksiAlreadyInUse, None);
+    let not_in_step = failure(GmmCause::SynchronizationFailure, Some(AUTS));
+    for (first, second) in [(in_use, not_in_step), (not_in_step, in_use)] {
+        for again in [first, second] {
+            let mut network = Network::new();
+            let asked = network.connect(request());
+            network.give_challenge(&asked);
+            for refusal in [first, second] {
+                let log = network.say(refusal);
+                assert_eq!(log.reported, []);
+                if refusal == not_in_step {
+                    network.give_challenge(&log);
+                }
+            }
+            let log = network.say(again);
+            assert_eq!(log.failure(), Failure::Authentication);
+        }
+    }
+}
+
 /// TS 24.501 §5.4.3.6 c and d, §5.5.1.2.8 e.
 #[test]
 fn a_second_request_replaces_the_first_unless_it_is_the_same() {
@@ -350,6 +374,8 @@ fn a_request_can_replace_one_that_waits_for_the_security_mode() {
     phone.open(log.nas()).unwrap();
     let log = network.finish(&mut phone, SecurityModeComplete::default());
     open_accept(&mut phone, &log);
+    network.uplink(protected(&mut phone, RegistrationComplete));
+    assert!(network.amf().registration(supi()).is_some());
 }
 
 /// TS 24.501 §5.5.1.2.8 d.
@@ -382,8 +408,14 @@ fn a_phone_can_register_again_on_the_same_connection() {
     phone_accepted
         .protect(&RegistrationComplete.into())
         .unwrap();
-    for (mut network, mut phone) in [(accepted, phone_accepted), (registered, phone_registered)] {
-        let asked = network.uplink(protected(&mut phone, other_request()));
+    let (repeated, phone_repeated) = Network::registered();
+    for (mut network, mut phone, request) in [
+        (accepted, phone_accepted, other_request()),
+        (registered, phone_registered, other_request()),
+        // Once a registration is complete, the same request starts another one.
+        (repeated, phone_repeated, request()),
+    ] {
+        let asked = network.uplink(protected(&mut phone, request));
         assert_eq!(asked.ausf, []);
         let asked = network.answer_registration(&asked, Ok(()));
         let log = network.answer_access_data(&asked);
