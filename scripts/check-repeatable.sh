@@ -27,11 +27,10 @@ run 'second native'
 CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUNNER=wasm-bindgen-test-runner \
   run wasm --target wasm32-unknown-unknown
 
-# The command records the same as the test.
-checksum=$(sed -n 's/^dataset //p' "$RUN_LOG")
-recorded=$(cargo run --quiet --locked -- sim scenarios/one-registration.yaml "$work/dataset" |
-  sed -n 's/^recorded in .*, //p')
-[[ $recorded == "$checksum" ]] ||
-  { echo "error: sim records $recorded, but the test $checksum" >&2; exit 1; }
+# The command records the same files as the test. sha256sum names those that differ.
+cargo run --quiet --locked -- sim scenarios/one-registration.yaml "$work/dataset" >/dev/null
+sed -n 's/^file \(.*\) sha256:\(.*\)$/\2  \1/p' "$RUN_LOG" >"$work/checksums"
+(cd "$work/dataset" && sha256sum --check --strict --quiet "$work/checksums") ||
+  { echo 'error: rusty-core sim records other files than the test' >&2; exit 1; }
 
-echo "Two native runs and one on wasm are the same: $checksum"
+echo "Two native runs, one on wasm and rusty-core sim are the same: $(tail -n 1 "$RUN_LOG")"

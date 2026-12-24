@@ -2,7 +2,8 @@
 //! platform.
 //!
 //! The log of a run has a line for each event, then one with the checksum of each file
-//! but the manifest, and ends with the checksum of the dataset. `cargo test` compares two runs in one process.
+//! of the dataset. The manifest comes last, as its checksum covers the others.
+//! `cargo test` compares two runs in one process.
 //! `scripts/check-repeatable.sh` sets `RUN_LOG` to the name of a file, so that runs in
 //! several processes, one of them on wasm, compare with the same log.
 
@@ -81,16 +82,13 @@ fn run(yaml: &str) -> String {
     simulation.sim.run_until(end, &mut observers);
     let (Log(mut log), recorder) = observers;
     let dataset = recorder.finish().expect("memory can be written");
-    // The manifest differs whenever another file does, so it is not worth naming.
-    for (name, file) in dataset
-        .files
-        .iter()
-        .filter(|(name, _)| **name != "manifest.json")
-    {
+    // The manifest differs whenever another file does, so it comes last.
+    let mut files: Vec<_> = dataset.files.iter().collect();
+    files.sort_by_key(|(name, _)| **name == "manifest.json");
+    for (name, file) in files {
         let checksum = hexadecimal(&Sha256::digest(file));
         writeln!(log, "file {name} sha256:{checksum}").unwrap();
     }
-    writeln!(log, "dataset sha256:{}", dataset.checksum).unwrap();
     log
 }
 
