@@ -3,13 +3,20 @@
 //!
 //! # Order
 //!
-//! Every input has a time and an [`InputId`]. Identifiers are given out in the
-//! order in which inputs are requested, by nodes through `Ctx` or by the caller
-//! through [`Sim::insert`] and [`Sim::send`]. Inputs are delivered by time, and
-//! those at the same time by identifier. So at any instant, what was requested
-//! first happens first, and messages from one node to another never overtake
-//! each other. A message is delivered at the instant at which it was sent, after
-//! everything already waiting for that instant.
+//! Every request for an input takes the next [`EventId`], whether a node makes it
+//! through `Ctx` or the caller through [`Sim::insert`] and [`Sim::send`]. Inputs
+//! are delivered by time, and those at the same time by the number of their
+//! request. So at any instant, what was requested first happens first, and
+//! messages from one node to another never overtake each other. A message is
+//! delivered at the instant at which it was sent, after everything already
+//! waiting for that instant.
+//!
+//! # Events
+//!
+//! An [`Observer`] sees everything that happens as a [`RunEvent`], in order and
+//! with rising numbers. A number is missing if a node was added, if a node
+//! cancelled a timer that was already gone, or if a node reported something
+//! while nobody listened. The numbers do not depend on whether anybody watches.
 //!
 //! # Randomness
 //!
@@ -29,9 +36,11 @@ extern crate alloc;
 mod random;
 
 use alloc::{collections::BTreeMap, vec::Vec};
-use core::fmt;
+use core::{fmt, mem};
 
-use rusty_core_node::{Ctx, Effect, Input, InputId, Node, NodeId, Time};
+use rusty_core_node::{
+    Ctx, Effect, EventId, EventKind, Input, Node, NodeId, Observer, RunEvent, Time,
+};
 use serde::{Deserialize, Serialize};
 
 use random::RandomStream;
@@ -42,7 +51,7 @@ use random::RandomStream;
 pub struct Sim<N: Node> {
     seed: u64,
     now: Time,
-    next_id: InputId,
+    next_id: EventId,
     #[serde(with = "pairs")]
     nodes: BTreeMap<NodeId, Slot<N>>,
     #[serde(with = "pairs")]
@@ -52,7 +61,8 @@ pub struct Sim<N: Node> {
     effects: Vec<Effect<N::Message, N::Timer, N::Event>>,
 }
 
-type Queue<N> = BTreeMap<(Time, InputId), Pending<<N as Node>::Message, <N as Node>::Timer>>;
+/// By time of delivery, then by the event that requested the input.
+type Queue<N> = BTreeMap<(Time, EventId), Pending<<N as Node>::Message, <N as Node>::Timer>>;
 
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(bound = "")]
@@ -64,53 +74,7 @@ struct Slot<N: Node> {
 #[derive(Clone, Serialize, Deserialize)]
 struct Pending<M, T> {
     to: NodeId,
-    cause: Option<InputId>,
     input: Input<M, T>,
-}
-
-/// Where and when an input is delivered, and why.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Delivery {
-    /// Identifies the input.
-    pub id: InputId,
-    /// The input that the sender was handling when it requested this one. `None`
-    /// if the request came from outside the simulation.
-    pub cause: Option<InputId>,
-    /// The time of delivery.
-    pub time: Time,
-    /// The receiver.
-    pub node: NodeId,
-}
-
-/// Watches a simulation. It cannot influence it.
-///
-/// `()` watches nothing.
-pub trait Observer<N: Node> {
-    /// Whether to call [`Observer::event`]. If not, events are never built.
-    fn wants_events(&self) -> bool {
-        true
-    }
-
-    /// A node is about to handle an input.
-    fn input(&mut self, delivery: &Delivery, input: &Input<N::Message, N::Timer>) {
-        let _ = (delivery, input);
-    }
-
-    /// An input was discarded because its receiver does not exist.
-    fn undeliverable(&mut self, delivery: &Delivery, input: &Input<N::Message, N::Timer>) {
-        let _ = (delivery, input);
-    }
-
-    /// A node emitted an event while it handled the input of `delivery`.
-    fn event(&mut self, delivery: &Delivery, event: N::Event) {
-        let _ = (delivery, event);
-    }
-}
-
-impl<N: Node> Observer<N> for () {
-    fn wants_events(&self) -> bool {
-        false
-    }
 }
 
 /// The simulation already has a node with this identifier.
@@ -132,7 +96,7 @@ impl<N: Node> Sim<N> {
         Self {
             seed,
             now: Time::ZERO,
-            next_id: InputId::default(),
+            next_id: EventId::default(),
             nodes: BTreeMap::new(),
             queue: BTreeMap::new(),
             effects: Vec::new(),
@@ -184,7 +148,6 @@ impl<N: Node> Sim<N> {
             key,
             Pending {
                 to: id,
-                cause: None,
                 input: Input::Start,
             },
         );
@@ -192,87 +155,116 @@ impl<N: Node> Sim<N> {
     }
 
     /// Sends a message from outside the simulation, in the name of `from`.
-    pub fn send(&mut self, from: NodeId, to: NodeId, message: N::Message) -> InputId {
+    pub fn send(
+        &mut self,
+        from: NodeId,
+        to: NodeId,
+        message: N::Message,
+        observer: &mut (impl Observer<N> + ?Sized),
+    ) -> EventId {
         let id = self.next_id.take_next();
-        let input = Input::Message { from, message };
-        self.queue.insert(
-            (self.now, id),
-            Pending {
-                to,
-                cause: None,
-                input,
-            },
-        );
+        self.apply(from, None, Effect::Send { id, to, message }, observer);
         id
     }
 
     /// Delivers the next input and advances the time to it. Returns `false` if
     /// nothing is left to do.
     pub fn step(&mut self, observer: &mut (impl Observer<N> + ?Sized)) -> bool {
-        let Some(((time, id), Pending { to, cause, input })) = self.queue.pop_first() else {
+        let Some(((time, request), Pending { to, input })) = self.queue.pop_first() else {
             return false;
         };
         self.now = time;
-        let delivery = Delivery {
+        let id = self.next_id.take_next();
+        let cause = match input {
+            Input::Start => None,
+            Input::Message { .. } | Input::Timer(_) => Some(request),
+        };
+        let event = |kind| RunEvent {
             id,
             cause,
             time,
             node: to,
+            kind,
         };
         let Some(slot) = self.nodes.get_mut(&to) else {
-            observer.undeliverable(&delivery, &input);
+            publish(observer, &event(EventKind::Lost(&input)));
             return true;
         };
 
-        observer.input(&delivery, &input);
+        publish(observer, &event(EventKind::Input(&input)));
+        let mut effects = mem::take(&mut self.effects);
         let mut ctx = Ctx::new(
             time,
             to,
             slot.random.rng(),
             &mut self.next_id,
-            &mut self.effects,
+            &mut effects,
             observer.wants_events(),
         );
         slot.node.handle(input, &mut ctx);
+        for effect in effects.drain(..) {
+            self.apply(to, Some(id), effect, observer);
+        }
+        self.effects = effects;
+        true
+    }
 
-        let cause = Some(id);
-        for effect in self.effects.drain(..) {
-            match effect {
-                Effect::Send {
-                    id,
-                    to: receiver,
+    /// Does what `node` asked for, and publishes it.
+    fn apply(
+        &mut self,
+        node: NodeId,
+        cause: Option<EventId>,
+        effect: Effect<N::Message, N::Timer, N::Event>,
+        observer: &mut (impl Observer<N> + ?Sized),
+    ) {
+        let time = self.now;
+        let event = |id, kind| RunEvent {
+            id,
+            cause,
+            time,
+            node,
+            kind,
+        };
+        match effect {
+            Effect::Send { id, to, message } => {
+                let message_sent = EventKind::Sent {
+                    to,
+                    message: &message,
+                };
+                publish(observer, &event(id, message_sent));
+                let input = Input::Message {
+                    from: node,
                     message,
-                } => {
-                    let input = Input::Message { from: to, message };
-                    self.queue.insert(
-                        (time, id),
-                        Pending {
-                            to: receiver,
-                            cause,
-                            input,
-                        },
-                    );
+                };
+                self.queue.insert((time, id), Pending { to, input });
+            }
+            Effect::SetTimer { id, timer } => {
+                let timer_set = EventKind::TimerSet {
+                    at: id.at(),
+                    timer: &timer,
+                };
+                publish(observer, &event(id.event(), timer_set));
+                let input = Input::Timer(timer);
+                self.queue
+                    .insert((id.at(), id.event()), Pending { to: node, input });
+            }
+            Effect::CancelTimer { id, timer } => {
+                // Leave alone what is not a timer of this node. A node can only
+                // have such an identifier by mistake.
+                let key = (timer.at(), timer.event());
+                let own = |pending: &Pending<_, _>| {
+                    pending.to == node && matches!(pending.input, Input::Timer(_))
+                };
+                if self.queue.get(&key).is_some_and(own) {
+                    self.queue.remove(&key);
+                    let set = timer.event();
+                    publish(observer, &event(id, EventKind::TimerCancelled { set }));
                 }
-                Effect::SetTimer { id, timer } => {
-                    let input = Input::Timer(timer);
-                    self.queue
-                        .insert((id.at(), id.input()), Pending { to, cause, input });
-                }
-                Effect::CancelTimer(id) => {
-                    // Leave alone what is not a timer of this node. A node can
-                    // only have such an identifier by mistake.
-                    let key = (id.at(), id.input());
-                    let own = |pending: &Pending<_, _>| {
-                        pending.to == to && matches!(pending.input, Input::Timer(_))
-                    };
-                    if self.queue.get(&key).is_some_and(own) {
-                        self.queue.remove(&key);
-                    }
-                }
-                Effect::Emit(event) => observer.event(&delivery, event),
+            }
+            Effect::Emit { id, event: report } => {
+                publish(observer, &event(id, EventKind::Reported(&report)));
             }
         }
-        true
     }
 
     /// Delivers everything due up to and including `end`, then advances the time
@@ -286,6 +278,15 @@ impl<N: Node> Sim<N> {
             self.step(observer);
         }
         self.now = self.now.max(end);
+    }
+}
+
+fn publish<N: Node>(
+    observer: &mut (impl Observer<N> + ?Sized),
+    event: &RunEvent<'_, N::Message, N::Timer, N::Event>,
+) {
+    if observer.wants_events() {
+        observer.event(event);
     }
 }
 

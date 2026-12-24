@@ -16,6 +16,9 @@ use crate::{
 };
 
 const FORMAT: u32 = 1;
+/// The most slices that the subscription of one phone can have (TS 23.501
+/// §5.15.3).
+const MAX_SLICES: usize = 16;
 
 /// A Rusty Core scenario: one complete experiment.
 #[derive(Deserialize, JsonSchema)]
@@ -50,7 +53,7 @@ struct NetworkFile {
     #[schemars(with = "String", regex(pattern = r"^[0-9]{3}-[0-9]{2,3}$"))]
     plmn: Plmn,
     /// Slices that every gNB supports and every phone may use.
-    #[schemars(with = "Vec<SliceText>", length(min = 1), extend("uniqueItems" = true))]
+    #[schemars(with = "Vec<SliceText>", length(min = 1, max = MAX_SLICES), extend("uniqueItems" = true))]
     slices: Spanned<Vec<Spanned<Snssai>>>,
     /// How signaling is protected.
     #[serde(default)]
@@ -232,6 +235,14 @@ impl File {
             problems.add(
                 self.network.slices.referenced,
                 "a network needs at least one slice".to_owned(),
+            );
+        }
+        if self.network.slices.value.len() > MAX_SLICES {
+            problems.add(
+                self.network.slices.referenced,
+                format!(
+                    "a network has at most {MAX_SLICES} slices, because every phone may use all"
+                ),
             );
         }
 

@@ -3,7 +3,7 @@ use core::time::Duration;
 
 use rand_core::Rng;
 
-use crate::{InputId, Node, NodeId, Time, TimerId};
+use crate::{EventId, Node, NodeId, Time, TimerId};
 
 /// Something a node asked its runtime to do.
 ///
@@ -12,8 +12,8 @@ use crate::{InputId, Node, NodeId, Time, TimerId};
 pub enum Effect<M, T, E> {
     /// Deliver a message.
     Send {
-        /// Identifies the input that the receiver gets.
-        id: InputId,
+        /// Identifies the event of sending it.
+        id: EventId,
         /// The receiver.
         to: NodeId,
         /// The message.
@@ -27,9 +27,19 @@ pub enum Effect<M, T, E> {
         timer: T,
     },
     /// Forget a timer of this node. Nothing happens if it already expired.
-    CancelTimer(TimerId),
-    /// Publish an event.
-    Emit(E),
+    CancelTimer {
+        /// Identifies the event of cancelling it.
+        id: EventId,
+        /// The timer to forget.
+        timer: TimerId,
+    },
+    /// Publish what the node reports.
+    Emit {
+        /// Identifies the event.
+        id: EventId,
+        /// What the node reports.
+        event: E,
+    },
 }
 
 /// The only way for a node to reach anything outside its own state.
@@ -38,7 +48,7 @@ pub struct Ctx<'a, N: Node> {
     node: NodeId,
     wants_events: bool,
     rng: &'a mut dyn Rng,
-    next_id: &'a mut InputId,
+    next_id: &'a mut EventId,
     effects: &'a mut Vec<Effect<N::Message, N::Timer, N::Event>>,
 }
 
@@ -52,7 +62,7 @@ impl<'a, N: Node> Ctx<'a, N> {
         now: Time,
         node: NodeId,
         rng: &'a mut dyn Rng,
-        next_id: &'a mut InputId,
+        next_id: &'a mut EventId,
         effects: &'a mut Vec<Effect<N::Message, N::Timer, N::Event>>,
         wants_events: bool,
     ) -> Self {
@@ -93,7 +103,7 @@ impl<'a, N: Node> Ctx<'a, N> {
     pub fn set_timer(&mut self, delay: Duration, timer: N::Timer) -> TimerId {
         let id = TimerId {
             at: self.now.after(delay),
-            input: self.next_id.take_next(),
+            event: self.next_id.take_next(),
         };
         self.effects.push(Effect::SetTimer { id, timer });
         id
@@ -104,7 +114,8 @@ impl<'a, N: Node> Ctx<'a, N> {
     /// If the timer has not been delivered yet, it never will be, even if it is
     /// due right now. Otherwise nothing happens.
     pub fn cancel_timer(&mut self, timer: TimerId) {
-        self.effects.push(Effect::CancelTimer(timer));
+        let id = self.next_id.take_next();
+        self.effects.push(Effect::CancelTimer { id, timer });
     }
 
     /// Reports an event.
@@ -112,8 +123,12 @@ impl<'a, N: Node> Ctx<'a, N> {
     /// `event` is not called when nobody listens, so it must only build the
     /// event and not change any state.
     pub fn emit(&mut self, event: impl FnOnce() -> N::Event) {
+        // Take the number even if nobody listens. Otherwise watching a run
+        // would change the numbers of everything after this.
+        let id = self.next_id.take_next();
         if self.wants_events {
-            self.effects.push(Effect::Emit(event()));
+            let event = event();
+            self.effects.push(Effect::Emit { id, event });
         }
     }
 
@@ -186,8 +201,11 @@ impl<'a, N: Node> Ctx<'a, N> {
                     id,
                     timer: timer.into(),
                 },
-                Effect::CancelTimer(id) => Effect::CancelTimer(id),
-                Effect::Emit(event) => Effect::Emit(event.into()),
+                Effect::CancelTimer { id, timer } => Effect::CancelTimer { id, timer },
+                Effect::Emit { id, event } => Effect::Emit {
+                    id,
+                    event: event.into(),
+                },
             }));
         result
     }

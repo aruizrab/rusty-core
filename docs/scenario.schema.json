@@ -143,6 +143,7 @@
           "items": {
             "$ref": "#/$defs/SliceText"
           },
+          "maxItems": 16,
           "minItems": 1,
           "type": "array",
           "uniqueItems": true

@@ -164,6 +164,12 @@ fn rejects_contradictions() {
         ("[n1, n2]", "[n2, n2]", "interfaces:", "already on line"),
         ("[\"1\"]", "[]", "slices:", "at least one slice"),
         (
+            "[\"1\"]",
+            "[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17]",
+            "slices:",
+            "at most 16 slices",
+        ),
+        (
             "phones:",
             "  gnb-2: {id: 000001/24, tracking_area: 000001}\nphones:",
             "gnb-2:",

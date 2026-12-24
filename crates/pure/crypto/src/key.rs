@@ -8,7 +8,11 @@
 //! - prints only its name with `{:?}`, and has no `Display`;
 //! - is compared in constant time;
 //! - is copied only by an explicit `clone`, which saving and forking a
-//!   simulation needs.
+//!   simulation needs;
+//! - does not implement Serde's `Serialize`, so an event type with a secret as a
+//!   field does not compile. State that must be saved opts in with [`exposed`].
+
+pub mod exposed;
 
 use core::fmt;
 
@@ -35,6 +39,18 @@ macro_rules! secrets {
             #[must_use]
             pub fn as_bytes(&self) -> &[u8; $len] {
                 &self.0
+            }
+        }
+
+        impl exposed::Secret for $name {
+            type Octets = [u8; $len];
+
+            fn octets(&self) -> &[u8] {
+                self.as_bytes()
+            }
+
+            fn from_octets(octets: [u8; $len]) -> Self {
+                Self::from_bytes(octets)
             }
         }
 
@@ -91,6 +107,9 @@ secrets! {
     KNasEnc: 16;
     /// `K_NASint`, which protects the integrity of that signaling.
     KNasInt: 16;
+    /// NAS-MAC, which authenticates a signaling message. It is sent in clear, but
+    /// the expected value must not leak while a received one is checked.
+    NasMac: 4;
     /// `K_gNB`, which the AMF hands to the gNB.
     KGnb: 32;
 }
