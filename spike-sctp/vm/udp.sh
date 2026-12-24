@@ -1,0 +1,2 @@
+. /tmp/spike/env.sh; docker rm -f amf >/dev/null 2>&1; docker run -d --name amf --user 1000 --cap-drop ALL --security-opt no-new-privileges -e LOSS=${LOSS:-0} -e UDP=9899 -p 30412:9899/udp us /us mini server 0.0.0.0 0.0.0.0 38412 >/dev/null; sleep .7
+vm "echo 9899 >/proc/sys/net/sctp/udp_port; echo 30412 >/proc/sys/net/sctp/encap_port; timeout 12 peer client 172.30.1.50 172.30.1.1 38412 $1 $2 $3; grep -E 'Retrans|T3Rtx' /proc/net/sctp/snmp" 20
