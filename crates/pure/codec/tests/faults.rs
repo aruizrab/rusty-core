@@ -1,6 +1,6 @@
 //! What a receiver answers to a faulty message (TS 38.413 §10, TS 24.501 §7).
 
-#![allow(
+#![expect(
     clippy::unwrap_used,
     reason = "clippy.toml allows it in tests, but not in what tests call"
 )]

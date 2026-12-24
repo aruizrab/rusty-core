@@ -13,7 +13,7 @@ impl TryRng for Script<'_> {
     type Error = Infallible;
 
     fn try_next_u32(&mut self) -> Result<u32, Infallible> {
-        unimplemented!("Ctx does not use this")
+        unreachable!("Ctx does not use this")
     }
 
     fn try_next_u64(&mut self) -> Result<u64, Infallible> {
@@ -21,7 +21,7 @@ impl TryRng for Script<'_> {
     }
 
     fn try_fill_bytes(&mut self, _: &mut [u8]) -> Result<(), Infallible> {
-        unimplemented!("no test needs this")
+        unreachable!("no test needs this")
     }
 }
 

@@ -12,8 +12,5 @@ publish.workspace = true
 rand_core.workspace = true
 serde.workspace = true
 
-[dev-dependencies]
-serde_json.workspace = true
-
 [lints]
 workspace = true

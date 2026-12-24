@@ -20,7 +20,7 @@ use rusty_core_ue as ue;
 use crate::sim::name;
 
 /// One line, or `None` if the event says nothing that another one does not.
-pub fn describe(
+pub(crate) fn describe(
     kind: &EventKind<'_, Message, Timer, Event>,
     names: &BTreeMap<NodeId, String>,
 ) -> Option<String> {

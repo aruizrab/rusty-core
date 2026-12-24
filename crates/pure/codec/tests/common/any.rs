@@ -115,7 +115,7 @@ fn location() -> impl Strategy<Value = ngap::UserLocation> {
     )
 }
 
-pub fn cause() -> impl Strategy<Value = ngap::Cause> {
+pub(crate) fn cause() -> impl Strategy<Value = ngap::Cause> {
     use ngap::Cause;
     prop_oneof![
         select(ngap::CauseRadioNetwork::ALL).prop_map(Cause::RadioNetwork),
@@ -179,7 +179,7 @@ fn nas_octets() -> impl Strategy<Value = Vec<u8>> {
 }
 
 #[expect(clippy::too_many_lines, reason = "a table with one entry per message")]
-pub fn ngap_message() -> impl Strategy<Value = ngap::Message> {
+pub(crate) fn ngap_message() -> impl Strategy<Value = ngap::Message> {
     let nas = || nas_octets().prop_map(ngap::NasPdu);
     let gnb = (plmn(), gnb_id()).prop_map(|(plmn, gnb)| ngap::GlobalGnbId { plmn, gnb });
     let served = (guami(), weighted(0.2, name()))
@@ -388,7 +388,7 @@ fn timer() -> impl Strategy<Value = nas::Timer> {
 }
 
 #[expect(clippy::too_many_lines, reason = "a table with one entry per message")]
-pub fn nas_message() -> impl Strategy<Value = nas::Message> {
+pub(crate) fn nas_message() -> impl Strategy<Value = nas::Message> {
     use nas::{AccessType, Algorithm, IdentityType, RegistrationKind};
 
     let container = || of(nas_octets().prop_map(nas::NasContainer));
