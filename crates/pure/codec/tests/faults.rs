@@ -612,7 +612,7 @@ fn flows_of_a_session() {
 #[test]
 fn session_message_tolerance() {
     let body = |message| sm::Message::decode(&octets(message)).unwrap().body;
-    // Causes that are not in use mean something else to each side (§9.11.4.2).
+    // Causes that are not in use mean something else to each side (TS 24.501 §9.11.4.2).
     let cause = sm::SmCause::RequestRejectedUnspecified;
     let reject = sm::EstablishmentReject::new(cause);
     assert_eq!(body("2E0501C3 FF"), reject.into());
