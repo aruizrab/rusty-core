@@ -172,14 +172,15 @@ struct StopFile {
 #[expect(dead_code, reason = "only describes the text of a slice in the schema")]
 struct SliceText(#[schemars(regex(pattern = r"^[0-9]{1,3}(-[0-9A-Fa-f]{6})?$"))] String);
 
-/// Labels of letters, digits and hyphens with dots in between, at most 99 characters.
+/// Labels of letters, digits and hyphens with dots in between. A label has at most 63
+/// characters, and all of them 99.
 #[derive(JsonSchema)]
 #[expect(dead_code, reason = "only describes the text of a name in the schema")]
 struct DnnText(
     #[schemars(
         length(max = 99),
         regex(
-            pattern = r"^[0-9A-Za-z]([0-9A-Za-z-]*[0-9A-Za-z])?(\.[0-9A-Za-z]([0-9A-Za-z-]*[0-9A-Za-z])?)*$"
+            pattern = r"^[0-9A-Za-z]([0-9A-Za-z-]{0,61}[0-9A-Za-z])?(\.[0-9A-Za-z]([0-9A-Za-z-]{0,61}[0-9A-Za-z])?)*$"
         )
     )]
     String,

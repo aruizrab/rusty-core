@@ -8,8 +8,9 @@ use rusty_core_codec::{
     nas::{
         DlNasTransport, NasContainer, RequestType, Side, UlNasTransport,
         sm::{
-            self, Body, EstablishmentAccept, EstablishmentRequest, FlowDescription, PduAddress,
-            QosRule, ReleaseCommand, ReleaseComplete, ReleaseRequest, SmCause, Status, Transaction,
+            self, Body, EstablishmentAccept, EstablishmentRequest, Fault, FlowDescription,
+            PduAddress, QosRule, ReleaseCommand, ReleaseComplete, ReleaseRequest, SmCause, Status,
+            Transaction,
         },
     },
     session::{Ambr, SessionType, SscMode},
@@ -25,6 +26,9 @@ const ANSWER_TIMEOUT: Duration = Duration::from_secs(16);
 /// How often the phone sends a request before it gives up (TS 24.501 §6.4.1.6 and
 /// §6.4.3.5).
 const MAX_SENT: u8 = 5;
+/// The type of a command to change a session, which is not implemented
+/// (TS 24.501 §9.7).
+const MODIFICATION_COMMAND: u8 = 203;
 
 /// An open data session, as the network described it (TS 24.501 §6.4.1.3).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -442,6 +446,10 @@ impl Phone {
         let id = transport.session;
         let NasContainer(octets) = &transport.payload;
         let decoded = sm::Message::decode(octets);
+        let modifies = matches!(
+            &decoded,
+            Err(error) if error.fault() == Fault::UnknownType(MODIFICATION_COMMAND)
+        );
         if transport.cause.is_some() {
             self.handle_returned_message(registered, transport, decoded.ok(), ctx);
             return;
@@ -459,6 +467,12 @@ impl Phone {
         // The number 0 in the message is ignored (§7.3.2), and so is another session than
         // the one that the AMF names.
         if message.session != Some(id) {
+            self.drop_message(ctx);
+            return;
+        }
+        let entry = registered.sessions.all.get(&id);
+        if modifies && matches!(entry.map(|entry| &entry.state), Some(State::Closing(..))) {
+            // The session goes away, so its changes do not matter (§6.4.3.5).
             self.drop_message(ctx);
             return;
         }

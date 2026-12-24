@@ -294,6 +294,7 @@ fn reads_data_sessions() {
 #[test]
 fn rejects_wrong_details_of_a_data_session() {
     let long = format!("open_session, dnn: {}", ["a"; 51].join("."));
+    let long_label = format!("open_session, dnn: {}", "a".repeat(64));
     for (step, message) in [
         ("open_session, session: 0", "PDU"),
         ("open_session, session: 16", "PDU"),
@@ -305,6 +306,7 @@ fn rejects_wrong_details_of_a_data_session() {
         ("open_session, dnn: a..b", "DNN"),
         ("open_session, dnn:", "null is not allowed"),
         (&long, "DNN"),
+        (&long_label, "DNN"),
         ("register, session: 1", "`session` only belongs to"),
         ("register, session_type: ipv4", "only belongs to `open"),
         ("register, dnn: internet", "`dnn` only belongs to `open"),
