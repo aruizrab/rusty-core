@@ -31,7 +31,6 @@ that the kernel sends no rejection. ADR 7 has the results of full associations.
 
 ## Consequences
 
-- The same SCTP code produces genuine transport bytes in simulation and in the browser.
 - We take on a transport protocol, which is serious work. Existing Rust implementations were built for
   WebRTC and do not fit, as ADR 7 found.
 - Some clusters forbid `NET_RAW`. There N2 cannot work this way, and the documentation must say so.

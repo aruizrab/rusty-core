@@ -12,12 +12,12 @@ flowchart TB
   Scenario[Scenario: one YAML file and a seed] --> Runtime
   Clients[Console, agents, scripts] --> API[Control API]
   API -- "recorded actions" --> Runtime
-  subgraph Runtime [Runtime: scheduler and Ctx]
+  subgraph Runtime [Runtime: scheduler, hooks and Ctx]
     RAN[Simulated gNBs and phones]
     NF[Core functions]
     RAN <-- "N1, N2, N3" --> NF
   end
-  Runtime -- "every event" --> Bus[Event bus and hooks]
+  Runtime -- "every event" --> Bus[Event bus]
   Bus --> Data[Dataset: pcapng, JSONL, Parquet, KPIs, labels, manifest]
   Bus -- "filtered stream" --> API
 ```

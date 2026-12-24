@@ -125,6 +125,9 @@ that the maintainer agreed to that point by itself. The others are proposals unt
 | `kernel-independence` | On nodes where the kernel's own SCTP module is loaded, that module has to be used | It aborts every association that is not its own |
 | `real-bytes`, `dataset` | Calls between functions (SBI) are real bytes only in `distributed`. In `sim` and `run`, functions pass each other typed messages, and only the capture renders them as HTTP/2 | Sending and parsing them inside one process would cost time in every run. A test compares the rendering with what `distributed` sends ([#185](https://github.com/aruizrab/rusty-core/issues/185)) |
 | `browser` | One thread, `sim` only, small scenarios | GitHub Pages cannot enable threads, browsers have no raw sockets, and memory is limited ([ADR 5](adr/0005-browser-build.md)) |
+| `console` | Pause, step and fork are missing with a core in real time or on a cluster | They exist only in `sim` |
+| `dataset` | `host.json`, with the time and machine of a run, is not part of the same bytes | It is there to differ. The manifest leaves it out |
+| `hardened` | `unsafe` is forbidden in every crate today, but an ADR could allow it for one that has to wrap the system | Raw sockets may need it. None does so far |
 | `hardened` | A scenario can export its keys into the dataset | Encrypted signaling cannot be read without them. They are always generated test keys |
 | `hardened`, `real-bytes` | Security algorithms based on SNOW 3G and ZUC are missing | SNOW 3G has license terms that the maintainer has to decide on ([#41](https://github.com/aruizrab/rusty-core/issues/41)). No issue plans ZUC |
 
