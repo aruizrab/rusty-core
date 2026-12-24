@@ -188,7 +188,7 @@ impl Convert for RegistrationRequest {
     fn from_wire(wire: Self::Wire) -> Result<Self, DecodeError> {
         let kind = wire.fgs_registration_type;
         Ok(Self {
-            // The network reads the unused value as this (Table 9.11.3.7.1).
+            // The network reads the unused value as this (TS 24.501 §9.11.3.7).
             kind: kind_from_wire(kind.registration_type()).unwrap_or(RegistrationKind::Initial),
             follow_on: kind.follow_on_request(),
             key_set: key_set_from_wire(wire.ngksi),
