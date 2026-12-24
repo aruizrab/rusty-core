@@ -28,7 +28,8 @@
 //! - There is no PCF, so the steps with it are skipped (TS 23.502 §4.2.2.2.2, steps
 //!   15, 16 and 21b).
 //! - It does not subscribe to changes in the UDM (step 14c).
-//! - What it knows about a phone ends with the connection.
+//! - What it knows about a phone ends with the connection. The UDM is not told, and
+//!   goes on naming this AMF, also for a phone that is rejected after step 14a.
 
 #![no_std]
 

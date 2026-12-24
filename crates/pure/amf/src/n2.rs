@@ -18,9 +18,9 @@ impl Amf {
             Ok(received) => received,
             Err(error) => {
                 if let Some(answer) = error.answer() {
-                    // This setup failed as well, so it also erases an earlier one.
+                    // This setup failed, but it still erases an earlier one.
                     if matches!(answer, ngap::Message::NgSetupFailure(_)) {
-                        self.gnbs.remove(&from);
+                        self.forget_gnb(from, ctx);
                     }
                     send_ngap(from, &answer, ctx);
                 }
@@ -167,6 +167,16 @@ impl Amf {
             cause: Some(Cause::Nas(cause)),
         };
         send_ngap(connection.gnb, &command.into(), ctx);
+    }
+
+    /// Erases an earlier setup of a gNB. A new one replaces what was agreed on, and
+    /// ends the connections of all phones there (§8.7.1.1). The gNB dropped them as
+    /// well, so it is not told to.
+    pub(crate) fn forget_gnb(&mut self, gnb: NodeId, ctx: &mut Ctx<'_, Self>) {
+        self.gnbs.remove(&gnb);
+        for id in self.phones.at(gnb) {
+            self.forget(id, ctx);
+        }
     }
 
     fn forget(&mut self, id: AmfUeNgapId, ctx: &mut Ctx<'_, Self>) {

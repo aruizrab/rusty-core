@@ -170,6 +170,13 @@ impl Phones {
         true
     }
 
+    /// The phones that are connected to a gNB.
+    pub fn at(&self, gnb: NodeId) -> Vec<AmfUeNgapId> {
+        let there =
+            |(id, phone): (&AmfUeNgapId, &Phone)| (phone.connection.gnb == gnb).then_some(*id);
+        self.by_id.iter().filter_map(there).collect()
+    }
+
     pub fn connection(&self, id: AmfUeNgapId) -> Option<Connection> {
         self.by_id.get(&id).map(|phone| phone.connection)
     }

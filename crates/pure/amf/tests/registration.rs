@@ -100,6 +100,26 @@ fn encoded(message: impl Into<nas::Message>) -> Vec<u8> {
     message.into().encode().unwrap()
 }
 
+/// From a gNB that supports slices 1 to 3 in area 1, and only 2 in area 2.
+fn setup(number: u32, plmn: &str) -> NgSetupRequest {
+    let area = |tac, supported: &[&str]| SupportedTa {
+        tac: Tac::new(tac).unwrap(),
+        plmns: vec![PlmnSupport {
+            plmn: plmn.parse().unwrap(),
+            slices: slices(supported),
+        }],
+    };
+    NgSetupRequest {
+        gnb: GlobalGnbId {
+            plmn: "999-70".parse().unwrap(),
+            gnb: GnbId::new(number, 24).unwrap(),
+        },
+        name: None,
+        tracking_areas: vec![area(1, &["1", "2", "3"]), area(2, &["2"])],
+        default_paging_drx: Some(PagingDrx::V128),
+    }
+}
+
 fn location(area: u32) -> UserLocation {
     let plmn = "999-70".parse().unwrap();
     UserLocation {
@@ -198,7 +218,6 @@ impl Network {
         Self::with(NasAlgorithm::Aes)
     }
 
-    /// The gNB supports slices 1 to 3 in area 1, and only 2 in area 2.
     fn with(ciphering: NasAlgorithm) -> Self {
         let mut sim = Sim::new(1);
         let amf = Amf::new(Config {
@@ -214,25 +233,8 @@ impl Network {
             sim,
             id: 0.try_into().unwrap(),
         };
-        let area = |tac, supported: &[&str]| SupportedTa {
-            tac: Tac::new(tac).unwrap(),
-            plmns: vec![PlmnSupport {
-                plmn: "999-70".parse().unwrap(),
-                slices: slices(supported),
-            }],
-        };
-        for (node, number) in [(GNB, 1), (OTHER_GNB, 2)] {
-            let setup = NgSetupRequest {
-                gnb: GlobalGnbId {
-                    plmn: "999-70".parse().unwrap(),
-                    gnb: GnbId::new(number, 24).unwrap(),
-                },
-                name: None,
-                tracking_areas: vec![area(1, &["1", "2", "3"]), area(2, &["2"])],
-                default_paging_drx: Some(PagingDrx::V128),
-            };
-            network.n2_from(node, setup);
-        }
+        network.n2_from(GNB, setup(1, "999-70"));
+        network.n2_from(OTHER_GNB, setup(2, "999-70"));
         network
     }
 
@@ -927,6 +929,43 @@ fn a_gnb_can_only_speak_for_its_own_phones() {
     let released = Event::PhoneReleased(network.id);
     assert_eq!(log.reported, [Event::WrongPhone(cause), released]);
     assert_eq!(network.amf().connected_phones(), 0);
+}
+
+#[test]
+fn a_gnb_that_sets_up_again_has_no_phones_left() {
+    let accepted = setup(1, "999-70").into();
+    let refused = setup(1, "001-01").into();
+    let undecodable = {
+        let mut octets = ngap::Message::encode(&accepted).unwrap();
+        // The tracking areas become an unknown element 999 that must be understood.
+        let areas = [0x00, 102, 0x00];
+        let at = octets.windows(3).position(|part| part == areas).unwrap();
+        octets[at..at + 3].copy_from_slice(&[0x03, 0xE7, 0x00]);
+        octets
+    };
+    let encoded = |message: &ngap::Message| message.encode().unwrap();
+    for octets in [encoded(&accepted), encoded(&refused), undecodable] {
+        let (mut network, _) = Network::registered();
+        let registered = network.id;
+        let asked = network.connect(request());
+        let waiting = network.id;
+
+        // Another gNB only loses its own phones.
+        let log = network.n2_from(OTHER_GNB, setup(2, "999-70"));
+        assert!(matches!(log.reported[..], [Event::GnbAccepted(_)]));
+        assert_eq!(network.amf().connected_phones(), 2);
+
+        let log = network.send(GNB, Sent::N2(octets));
+
+        let released = [registered, waiting].map(Event::PhoneReleased);
+        assert_eq!(log.reported[..2], released);
+        // Only the answer to the setup, as the gNB has no phone to release.
+        assert_eq!(log.n2.len(), 1);
+        assert_eq!(network.amf().connected_phones(), 0);
+        assert_eq!(network.amf().registration(supi()), None);
+        // An answer for a phone that is gone changes nothing.
+        network.give_challenge(&asked).assert_silent();
+    }
 }
 
 #[test]

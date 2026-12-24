@@ -31,8 +31,7 @@ impl Amf {
         ignored: Option<CriticalityDiagnostics>,
         ctx: &mut Ctx<'_, Self>,
     ) {
-        // Setup erases what an earlier one agreed on (§8.7.1.1).
-        self.gnbs.remove(&from);
+        self.forget_gnb(from, ctx);
 
         let gnb = request.gnb;
         // The answer already says which procedure it is about, so only an Error
