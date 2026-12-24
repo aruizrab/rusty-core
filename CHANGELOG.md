@@ -9,6 +9,8 @@ vulnerability name its CVE or advisory.
 
 ### Added
 
+- `rusty-core sim`, which runs a scenario in which simulated gNBs connect to the
+  AMF, and prints what happens.
 - Milenage and the 5G-AKA key hierarchy down to the NAS and gNB keys, as a
   library that nothing uses yet.
 - Encryption and integrity of NAS signaling with AES (128-NEA2 and 128-NIA2), in
@@ -19,10 +21,14 @@ vulnerability name its CVE or advisory.
   whose whole state can be saved and copied.
 - One stream of everything that happens in a run, in which each event has a
   number and names its cause.
+- A simulated gNB, which introduces itself to an AMF and carries NAS messages
+  between it and phones.
 - [Scenario files](docs/scenarios.md) that describe an experiment, and
-  `rusty-core validate` to check them. Nothing runs them yet.
+  `rusty-core validate` to check them.
 - Subscribers with test keys that come from the seed of the scenario, as a library
   that nothing uses yet.
+- An AMF that accepts a gNB with NG Setup, or refuses it if they serve no common
+  network.
 
 ### Changed
 

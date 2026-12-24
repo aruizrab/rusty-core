@@ -1,0 +1,137 @@
+//! Runs a scenario on virtual time and tells what happens, one line per event.
+
+use std::collections::BTreeMap;
+use std::io::{self, Write};
+
+use rusty_core_node::{NodeId, Observer, RunEvent, Time};
+use rusty_core_setup::{AnyNode, Event, Message, Simulation, Timer};
+
+use crate::describe::describe;
+
+/// Runs until `end` and writes what happens to `out`.
+///
+/// The list has the name of each gNB that is not connected to the core at the
+/// end. If it is empty, the run was a success.
+///
+/// # Errors
+///
+/// If `out` cannot be written to.
+pub fn run(simulation: Simulation, end: Time, out: impl Write) -> io::Result<Vec<String>> {
+    let Simulation { mut sim, names } = simulation;
+    let mut printer = Printer {
+        names: &names,
+        width: names.values().map(String::len).max().unwrap_or(0),
+        out,
+        result: Ok(()),
+    };
+    sim.run_until(end, &mut printer);
+    let Printer {
+        mut out, result, ..
+    } = printer;
+    result?;
+
+    let mut gnbs = 0;
+    let mut failed = Vec::new();
+    for (id, node) in sim.nodes() {
+        if let AnyNode::Gnb(gnb) = node {
+            gnbs += 1;
+            if !gnb.is_ready() {
+                failed.push(name(&names, id));
+            }
+        }
+    }
+    let connected = gnbs - failed.len();
+    writeln!(out, "{end}  end: {connected} of {gnbs} gNBs connected")?;
+    out.flush()?;
+    Ok(failed)
+}
+
+/// The name of a node, or its number if it has none.
+pub fn name(names: &BTreeMap<NodeId, String>, id: NodeId) -> String {
+    names.get(&id).cloned().unwrap_or_else(|| id.to_string())
+}
+
+struct Printer<'a, W> {
+    names: &'a BTreeMap<NodeId, String>,
+    /// Length of the longest name.
+    width: usize,
+    out: W,
+    /// The first error. Nothing is written after it.
+    result: io::Result<()>,
+}
+
+impl<W: Write> Observer<AnyNode> for Printer<'_, W> {
+    fn wants_events(&self) -> bool {
+        self.result.is_ok()
+    }
+
+    fn event(&mut self, event: &RunEvent<'_, Message, Timer, Event>) {
+        // One input can cause several events, so the answer of `wants_events` may
+        // be out of date.
+        if self.result.is_err() {
+            return;
+        }
+        if let Some(text) = describe(&event.kind, self.names) {
+            let (time, name) = (event.time, name(self.names, event.node));
+            let width = self.width;
+            self.result = writeln!(self.out, "{time}  {name:width$}  {text}");
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use rusty_core_scenario::Scenario;
+    use rusty_core_sim::Sim;
+
+    use super::*;
+
+    const EXAMPLE: &str = include_str!("../../../../scenarios/one-gnb.yaml");
+    const END: Time = Time::from_nanos(1_000_000_000);
+
+    fn example() -> Simulation {
+        let scenario = Scenario::parse(EXAMPLE).expect("a valid scenario");
+        Simulation::new(&scenario).expect("a scenario that can run")
+    }
+
+    /// No scenario leads to this, so the test removes the AMF by hand.
+    #[test]
+    fn names_a_gnb_that_does_not_connect() {
+        let Simulation { sim, names } = example();
+        let mut without_amf = Sim::new(1);
+        for (id, node) in sim.nodes() {
+            if matches!(node, AnyNode::Gnb(_)) {
+                without_amf.insert(id, node.clone(), Time::ZERO).unwrap();
+            }
+        }
+        let simulation = Simulation {
+            sim: without_amf,
+            names,
+        };
+        let mut out = Vec::new();
+
+        let failed = run(simulation, END, &mut out).unwrap();
+
+        assert_eq!(failed, ["gnb-1"]);
+        let text = String::from_utf8(out).unwrap();
+        assert!(text.contains("a message for it was lost"), "{text}");
+        assert!(text.ends_with("end: 0 of 1 gNBs connected\n"), "{text}");
+    }
+
+    #[test]
+    fn reports_output_that_cannot_be_written() {
+        struct Full;
+        impl Write for Full {
+            fn write(&mut self, _: &[u8]) -> io::Result<usize> {
+                Err(io::ErrorKind::StorageFull.into())
+            }
+            fn flush(&mut self) -> io::Result<()> {
+                Ok(())
+            }
+        }
+
+        let error = run(example(), END, Full).unwrap_err();
+
+        assert_eq!(error.kind(), io::ErrorKind::StorageFull);
+    }
+}

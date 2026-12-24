@@ -459,12 +459,26 @@ checksum = "cf54715a573b99ac80df0bc206da022bcd442c974952c7b9720069370852e21f"
 name = "rusty-core"
 version = "0.0.0"
 dependencies = [
+ "rusty-core-amf",
+ "rusty-core-codec",
+ "rusty-core-gnb",
+ "rusty-core-node",
  "rusty-core-scenario",
+ "rusty-core-setup",
+ "rusty-core-sim",
 ]
 
 [[package]]
 name = "rusty-core-amf"
 version = "0.0.0"
+dependencies = [
+ "rusty-core-codec",
+ "rusty-core-node",
+ "rusty-core-sim",
+ "rusty-core-types",
+ "serde",
+ "serde_json",
+]
 
 [[package]]
 name = "rusty-core-ausf"
@@ -480,6 +494,8 @@ dependencies = [
  "peak_alloc",
  "proptest",
  "rusty-core-types",
+ "serde",
+ "serde_json",
  "zeroize",
 ]
 
@@ -502,6 +518,14 @@ dependencies = [
 [[package]]
 name = "rusty-core-gnb"
 version = "0.0.0"
+dependencies = [
+ "rusty-core-codec",
+ "rusty-core-node",
+ "rusty-core-sim",
+ "rusty-core-types",
+ "serde",
+ "serde_json",
+]
 
 [[package]]
 name = "rusty-core-node"
@@ -528,10 +552,16 @@ dependencies = [
 name = "rusty-core-setup"
 version = "0.0.0"
 dependencies = [
+ "rusty-core-amf",
+ "rusty-core-codec",
  "rusty-core-crypto",
+ "rusty-core-gnb",
+ "rusty-core-node",
  "rusty-core-scenario",
+ "rusty-core-sim",
  "rusty-core-types",
  "rusty-core-udm",
+ "serde",
  "serde_json",
  "sha2",
 ]
