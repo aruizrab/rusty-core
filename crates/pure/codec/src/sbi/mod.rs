@@ -1,8 +1,10 @@
 //! What core functions ask each other, after the operations of their service
 //! based interfaces.
 //!
+//! - [`namf`]: what the SMF asks the AMF (TS 29.518).
 //! - [`nausf`]: what the AMF asks the AUSF (TS 29.509).
-//! - [`nsmf`]: what the AMF asks the SMF (TS 29.502).
+//! - [`nsmf`]: what the AMF asks the SMF, and what the SMF tells the AMF about a session
+//!   (TS 29.502).
 //! - [`nudm`]: what the AUSF, the AMF and the SMF ask the UDM (TS 29.503).
 //!
 //! Inside one process these types are the messages themselves, so there are no
@@ -16,6 +18,7 @@
 //!
 //! [`HideKeys`]: rusty_core_node::HideKeys
 
+pub mod namf;
 pub mod nausf;
 pub mod nsmf;
 pub mod nudm;

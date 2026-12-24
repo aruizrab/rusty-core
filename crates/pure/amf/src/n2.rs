@@ -187,6 +187,8 @@ impl Amf {
             cause: Some(cause),
         };
         send_ngap(connection.gnb, &command.into(), ctx);
+        let held = self.phones.take_held(id);
+        self.transfer_held(held, ctx);
     }
 
     /// Erases an earlier setup of a gNB. A new one replaces what was agreed on, and
@@ -205,9 +207,11 @@ impl Amf {
         if let Some(timer) = self.phones.set_deadline(id, None) {
             ctx.cancel_timer(timer);
         }
+        let held = self.phones.take_held(id);
         if self.phones.disconnect(id) {
             ctx.emit(|| Event::PhoneReleased(id));
         }
+        self.transfer_held(held, ctx);
     }
 }
 

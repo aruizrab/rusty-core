@@ -400,6 +400,10 @@ impl Amf {
             | nudm::Message::ConfirmAuth(_)
             | nudm::Message::ConfirmAuthResponse(_)
             | nudm::Message::RegisterAmf(_)
+            | nudm::Message::RegisterSmf(_)
+            | nudm::Message::RegisterSmfResponse(_)
+            | nudm::Message::DeregisterSmf(_)
+            | nudm::Message::DeregisterSmfResponse(_)
             | nudm::Message::GetAccessData(_)
             | nudm::Message::GetSessionData(_)
             | nudm::Message::GetSessionDataResponse(_) => ctx.emit(|| Event::Ignored),
