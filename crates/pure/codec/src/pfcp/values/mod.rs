@@ -258,7 +258,14 @@ impl Element for FailedRuleId {
             3 => Self::Urr(Element::read(id, notes)?),
             4 => Self::Bar(Element::read(id, notes)?),
             1 => Self::Far(Element::read(id, notes)?),
-            _ => return Err(Fault::Value),
+            // Rules for access through several networks (MAR) and for reports on a session
+            // (SRR), which we do not have.
+            5 | 6 => return Err(Fault::Value),
+            // A receiver reads the types for future use as type 1.
+            _ => {
+                notes.incomplete();
+                Self::Far(Element::read(id, notes)?)
+            }
         })
     }
 

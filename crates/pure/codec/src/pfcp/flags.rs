@@ -257,7 +257,7 @@ flags! {
     }
 
     /// What a control plane function can do (TS 29.244 §8.2.58).
-    CpFeatures 1 [1, 2] {
+    CpFeatures 1 [1, 3] {
         /// Load control.
         LOAD = 1/1,
         /// Overload control.

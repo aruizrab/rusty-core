@@ -120,9 +120,7 @@ fn flags_have_the_length_of_their_figure() {
         (43, &[2, 4, 6, 8]),
         (44, &[2]),
         (63, &[3]),
-        // The copy of the figure that we could read has no date, and 3 octets instead of
-        // 2. Wireshark, which follows Release 17, does not expect the third.
-        (89, &[1, 2]),
+        (89, &[1, 3]),
     ];
     let mut seen = BTreeSet::new();
     for message in user_traffic::pfcp() {
@@ -145,6 +143,29 @@ fn flags_have_the_length_of_their_figure() {
         }
     }
     assert_eq!(seen.len(), lengths.len());
+}
+
+/// The types of rules for future use mean a forwarding action rule (TS 29.244 §8.2.80).
+#[test]
+fn an_unknown_type_of_failed_rule_is_a_forwarding_rule() {
+    let refusal = |kind| {
+        let hex = "2135 0020 0000000000000001 00000100 0013 0001 49 0028 0002 006C 0072 0005";
+        let mut refusal = octets(hex);
+        refusal.extend([kind, 0, 0, 0, 7]);
+        refusal
+    };
+    for kind in [1, 7, 31] {
+        let received = pfcp_oracle::check(&refusal(kind)).unwrap();
+        let Body::SessionModificationResponse(response) = received.message.body else {
+            panic!("{received:?}")
+        };
+        assert_eq!(response.failed_rule, Some(FailedRuleId::Far(FarId(7))));
+    }
+    let (cause, element) = (Cause::MandatoryIeIncorrect, 114);
+    for kind in [5, 6] {
+        let error = Message::decode(&refusal(kind)).unwrap_err();
+        assert_eq!(error.fault(), DecodeFault::Element { cause, element });
+    }
 }
 
 /// A peer that does not say which element is wrong still says why it refuses.
