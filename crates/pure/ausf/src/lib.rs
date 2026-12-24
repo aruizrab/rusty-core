@@ -144,7 +144,12 @@ impl Ausf {
                     ctx.emit(|| Event::NotRecorded(error));
                 }
             }
-            nudm::Message::GenerateAuthData(_) | nudm::Message::ConfirmAuth(_) => {
+            nudm::Message::GenerateAuthData(_)
+            | nudm::Message::ConfirmAuth(_)
+            | nudm::Message::RegisterAmf(_)
+            | nudm::Message::RegisterAmfResponse(_)
+            | nudm::Message::GetAccessData(_)
+            | nudm::Message::GetAccessDataResponse(_) => {
                 ctx.emit(|| Event::Ignored);
             }
         }

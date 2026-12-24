@@ -9,7 +9,7 @@ use std::{collections::BTreeMap, time::Duration};
 
 use rusty_core_codec::sbi::{
     Request, RequestId, Response, SupiOrSuci,
-    nudm::{AuthData, AuthEvent, Error, GenerateAuthData},
+    nudm::{AccessData, AuthData, AuthEvent, Error, GenerateAuthData, GetAccessData, RegisterAmf},
 };
 use rusty_core_crypto::key::{K, Opc};
 use rusty_core_node::{EventKind, NodeId, Observer, RunEvent, Time};
@@ -208,6 +208,45 @@ fn keeps_the_last_result_for_each_phone_and_network() {
     let (result, reported) = nodes.confirm(&stranger);
     assert_eq!(result, Err(Error::UserNotFound));
     assert_eq!(reported, [Event::Refused(Error::UserNotFound)]);
+}
+
+#[test]
+fn tells_the_amf_what_a_phone_may_do_and_remembers_the_amf() {
+    let mut network = Network::new(subscriber(0));
+    let guami = "999-70-010041".parse().unwrap();
+    let stranger = "imsi-999700000000002".parse().unwrap();
+    let data = AccessData {
+        slices: subscriber(0).slices,
+    };
+    for (supi, registered, known) in [
+        (supi(), Ok(()), Ok(data)),
+        (stranger, Err(Error::UserNotFound), Err(Error::UserNotFound)),
+    ] {
+        let operation = RegisterAmf { supi, guami };
+        let log = network.send(Message::RegisterAmf(Request { id: ID, operation }));
+        let event = match registered {
+            Ok(()) => Event::AmfRegistered { supi, guami },
+            Err(error) => Event::Refused(error),
+        };
+        let (id, result) = (ID, registered);
+        assert_eq!(
+            log.sent,
+            [Message::RegisterAmfResponse(Response { id, result })]
+        );
+        assert_eq!(log.reported, [event]);
+        assert_eq!(
+            network.udm().serving_amf(supi),
+            registered.ok().map(|()| guami)
+        );
+
+        let operation = GetAccessData { supi };
+        let log = network.send(Message::GetAccessData(Request { id: ID, operation }));
+        let (id, result) = (ID, known);
+        assert_eq!(
+            log.sent,
+            [Message::GetAccessDataResponse(Response { id, result })]
+        );
+    }
 }
 
 #[test]

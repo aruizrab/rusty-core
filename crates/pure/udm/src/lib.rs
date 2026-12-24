@@ -2,7 +2,8 @@
 //!
 //! [`Udm`] is the state machine. It knows what the home network stores about each
 //! [`Subscriber`], makes the challenges that authenticate phones, and keeps the
-//! results (TS 29.503 §5.4). All of its state serializes, keys included, so that a
+//! results (TS 29.503 §5.4). It tells the AMF what a phone may do (§5.2) and
+//! remembers which AMF serves it (§5.3). All of its state serializes, keys included, so that a
 //! snapshot is complete. Never put a [`Subscriber`] in an event or an API
 //! response.
 
@@ -13,7 +14,6 @@ extern crate alloc;
 extern crate std;
 
 mod sequence;
-mod slices;
 mod subscriber;
 mod vector;
 
@@ -21,16 +21,16 @@ use alloc::collections::BTreeMap;
 
 use rusty_core_codec::sbi::{
     SupiOrSuci,
-    nudm::{AuthData, AuthEvent, Error, GenerateAuthData},
+    nudm::{AccessData, AuthData, AuthEvent, Error, GenerateAuthData, GetAccessData, RegisterAmf},
 };
 use rusty_core_node::{Ctx, Input, Node};
-use rusty_core_types::{ServingNetworkName, Supi};
+use rusty_core_types::{Guami, ServingNetworkName, Supi};
 use serde::{Deserialize, Serialize};
 
 /// What the UDM and its peers send each other.
 pub use rusty_core_codec::sbi::nudm::Message;
+pub use rusty_core_codec::sbi::nudm::{InvalidSlices, SubscribedSlices};
 pub use sequence::{InvalidSequenceNumber, SequenceNumber};
-pub use slices::{InvalidSlices, SubscribedSlices};
 pub use subscriber::{Authentication, Subscriber};
 
 /// The state of a UDM.
@@ -39,6 +39,8 @@ pub struct Udm {
     subscribers: BTreeMap<Supi, Subscriber>,
     /// The latest authentication of each phone in each network.
     auth_events: BTreeMap<Supi, BTreeMap<ServingNetworkName, AuthEvent>>,
+    /// The AMF that serves each phone.
+    serving_amfs: BTreeMap<Supi, Guami>,
 }
 
 /// The UDM sets no timers.
@@ -53,6 +55,13 @@ pub enum Event {
     ChallengeMade(Supi),
     /// It recorded how an authentication ended.
     ResultRecorded(AuthEvent),
+    /// This AMF now serves the phone.
+    AmfRegistered {
+        /// The phone.
+        supi: Supi,
+        /// The AMF.
+        guami: Guami,
+    },
     /// It refused a request.
     Refused(Error),
     /// It dropped a message that a UDM does not expect.
@@ -66,6 +75,7 @@ impl Udm {
         Self {
             subscribers,
             auth_events: BTreeMap::new(),
+            serving_amfs: BTreeMap::new(),
         }
     }
 
@@ -83,6 +93,12 @@ impl Udm {
         network: ServingNetworkName,
     ) -> Option<&AuthEvent> {
         self.auth_events.get(&supi)?.get(&network)
+    }
+
+    /// The AMF that serves a phone, if any did so far.
+    #[must_use]
+    pub fn serving_amf(&self, supi: Supi) -> Option<Guami> {
+        self.serving_amfs.get(&supi).copied()
     }
 
     /// Makes a challenge (TS 29.503 §5.4.2.2).
@@ -124,6 +140,30 @@ impl Udm {
         ctx.emit(|| Event::ResultRecorded(event.clone()));
         Ok(())
     }
+
+    /// Records which AMF serves a phone (TS 29.503 §5.3.2.2.2). An AMF that served it
+    /// before is not told, because there is only one so far.
+    fn register_amf(
+        &mut self,
+        request: &RegisterAmf,
+        ctx: &mut Ctx<'_, Self>,
+    ) -> Result<(), Error> {
+        let RegisterAmf { supi, guami } = *request;
+        if !self.subscribers.contains_key(&supi) {
+            return Err(Error::UserNotFound);
+        }
+        self.serving_amfs.insert(supi, guami);
+        ctx.emit(|| Event::AmfRegistered { supi, guami });
+        Ok(())
+    }
+
+    fn access_data(&self, request: &GetAccessData) -> Result<AccessData, Error> {
+        let subscriber = self.subscribers.get(&request.supi);
+        let subscriber = subscriber.ok_or(Error::UserNotFound)?;
+        Ok(AccessData {
+            slices: subscriber.slices.clone(),
+        })
+    }
 }
 
 impl Node for Udm {
@@ -151,7 +191,23 @@ impl Node for Udm {
                 ctx.send(from, Message::ConfirmAuthResponse(response));
                 result.err()
             }
-            Message::GenerateAuthDataResponse(_) | Message::ConfirmAuthResponse(_) => {
+            Message::RegisterAmf(request) => {
+                let result = self.register_amf(&request.operation, ctx);
+                let response = request.respond(result);
+                ctx.send(from, Message::RegisterAmfResponse(response));
+                result.err()
+            }
+            Message::GetAccessData(request) => {
+                let result = self.access_data(&request.operation);
+                let refused = result.as_ref().err().copied();
+                let response = request.respond(result);
+                ctx.send(from, Message::GetAccessDataResponse(response));
+                refused
+            }
+            Message::GenerateAuthDataResponse(_)
+            | Message::ConfirmAuthResponse(_)
+            | Message::RegisterAmfResponse(_)
+            | Message::GetAccessDataResponse(_) => {
                 ctx.emit(|| Event::Ignored);
                 None
             }

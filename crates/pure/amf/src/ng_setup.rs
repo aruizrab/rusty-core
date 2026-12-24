@@ -1,14 +1,18 @@
 //! NG Setup, with which a gNB introduces itself (TS 38.413 §8.7.1).
 
-use alloc::vec;
+use alloc::{
+    collections::{BTreeMap, BTreeSet},
+    vec,
+};
 
 use rusty_core_codec::ngap::{
     Cause, CauseMisc, CriticalityDiagnostics, NgSetupFailure, NgSetupRequest, NgSetupResponse,
-    PlmnSupport, ServedGuami,
+    PlmnSupport, ServedGuami, SupportedTa,
 };
 use rusty_core_node::{Ctx, NodeId};
+use rusty_core_types::{Plmn, Snssai, Tac};
 
-use crate::{Amf, Config, Event, Gnb, send_ngap};
+use crate::{Amf, Config, Event, Gnb, n2::send_ngap};
 
 /// The weight among the AMFs of a set, which matters only once there are several.
 const RELATIVE_CAPACITY: u8 = 255;
@@ -57,11 +61,25 @@ impl Amf {
             let known = Gnb {
                 plmn: gnb.plmn,
                 id: gnb.gnb,
+                tracking_areas: areas_in(served, &request.tracking_areas),
             };
             self.gnbs.insert(from, known);
             ctx.emit(|| Event::GnbAccepted(gnb));
         }
     }
+}
+
+/// The slices that a gNB supports in each of its areas, as far as they are in this
+/// network.
+fn areas_in(network: Plmn, areas: &[SupportedTa]) -> BTreeMap<Tac, BTreeSet<Snssai>> {
+    let mut slices: BTreeMap<_, BTreeSet<_>> = BTreeMap::new();
+    for area in areas {
+        for support in area.plmns.iter().filter(|support| support.plmn == network) {
+            let of_area = slices.entry(area.tac).or_default();
+            of_area.extend(&support.slices);
+        }
+    }
+    slices
 }
 
 /// Tells a gNB what the AMF serves (§9.2.6.2).

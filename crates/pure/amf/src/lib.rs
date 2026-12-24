@@ -1,25 +1,65 @@
 //! Access and mobility management function (AMF).
 //!
 //! [`Amf`] is the state machine. It speaks NGAP with the gNBs over N2
-//! (TS 38.413) and knows each by the [`NodeId`] that its messages come from. For
-//! now it only accepts and refuses gNBs. It drops every other message and reports
-//! [`Event::Ignored`].
+//! (TS 38.413) and knows each by the [`NodeId`] that its messages come from. Inside
+//! NGAP it speaks NAS with the phones (TS 24.501), and registers them:
+//!
+//! ```text
+//! phone                      AMF                       AUSF, UDM
+//!  │── Registration Request ──>│                            │
+//!  │<─ Identity Request ───────│ only if the phone sent a   │
+//!  │── Identity Response ─────>│ temporary identity         │
+//!  │                           │── Authenticate ───────────>│
+//!  │<─ Authentication Request ─│<── challenge ──────────────│
+//!  │── Authentication Response>│── Confirm ────────────────>│
+//!  │<─ Security Mode Command ──│<── K_SEAF, SUPI ───────────│
+//!  │── Security Mode Complete >│── RegisterAmf ────────────>│
+//!  │                           │── GetAccessData ──────────>│
+//!  │<─ Registration Accept ────│<── subscribed slices ──────│
+//!  │── Registration Complete ─>│                            │
+//! ```
+//!
+//! # What it leaves out
+//!
+//! - It sets no timers. A phone or function that does not answer leaves the
+//!   registration unfinished.
+//! - A phone that is already registered can only register from the start again, which
+//!   ends its older connection. A sequence number that does not fit is not repaired.
+//! - There is no PCF, so the steps with it are skipped (TS 23.502 §4.2.2.2.2, steps
+//!   15, 16 and 21b).
+//! - It does not subscribe to changes in the UDM (step 14c).
+//! - What it knows about a phone ends with the connection.
 
 #![no_std]
 
 extern crate alloc;
+#[cfg(test)]
+extern crate std;
 
+mod authentication;
 mod interface;
+mod n2;
+mod nas_transport;
 mod ng_setup;
+mod phones;
+mod refusal;
+mod registration;
+mod slices;
 
-use alloc::{collections::BTreeMap, vec::Vec};
+use alloc::{
+    collections::{BTreeMap, BTreeSet},
+    vec::Vec,
+};
 
 use rusty_core_codec::ngap::{self, EncodeError, NodeName};
+use rusty_core_crypto::NasAlgorithm;
 use rusty_core_node::{Ctx, Input, Node, NodeId};
-use rusty_core_types::{GnbId, Guami, Plmn, Snssai};
+use rusty_core_types::{GnbId, Guami, Plmn, Snssai, Supi, Tac};
 use serde::{Deserialize, Serialize};
 
-pub use interface::{Event, Message, Timer};
+pub use interface::{Event, Failure, Message, Timer};
+use phones::Phones;
+pub use phones::Registration;
 
 /// What an operator decides about an AMF.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -30,15 +70,24 @@ pub struct Config {
     pub guami: Guami,
     /// The slices of that network, 1 to 1024.
     pub slices: Vec<Snssai>,
+    /// How NAS messages are encrypted. A phone that does not support this is refused.
+    pub ciphering: NasAlgorithm,
+    /// The AUSF to ask.
+    pub ausf: NodeId,
+    /// The UDM to ask.
+    pub udm: NodeId,
 }
 
 /// A gNB that completed NG Setup.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Gnb {
     /// The network in the identity of the gNB.
     pub plmn: Plmn,
     /// The gNB within that network.
     pub id: GnbId,
+    /// Its tracking areas in the network of the AMF, with the slices that it supports
+    /// there.
+    pub tracking_areas: BTreeMap<Tac, BTreeSet<Snssai>>,
 }
 
 /// The state of an AMF.
@@ -46,10 +95,11 @@ pub struct Gnb {
 pub struct Amf {
     config: Config,
     gnbs: BTreeMap<NodeId, Gnb>,
+    phones: Phones,
 }
 
 impl Amf {
-    /// Creates an AMF that knows no gNB yet.
+    /// Creates an AMF that knows no gNB and no phone yet.
     ///
     /// # Errors
     ///
@@ -60,6 +110,7 @@ impl Amf {
         Ok(Self {
             config,
             gnbs: BTreeMap::new(),
+            phones: Phones::default(),
         })
     }
 
@@ -69,27 +120,16 @@ impl Amf {
         self.gnbs.get(&node)
     }
 
-    fn receive_ngap(&mut self, from: NodeId, octets: &[u8], ctx: &mut Ctx<'_, Self>) {
-        let received = match ngap::Message::decode(octets) {
-            Ok(received) => received,
-            Err(error) => {
-                if let Some(answer) = error.answer() {
-                    // This setup failed as well, so it also erases an earlier one.
-                    if matches!(answer, ngap::Message::NgSetupFailure(_)) {
-                        self.gnbs.remove(&from);
-                    }
-                    send_ngap(from, &answer, ctx);
-                }
-                ctx.emit(|| Event::Unreadable(error));
-                return;
-            }
-        };
-        match received.message {
-            ngap::Message::NgSetupRequest(request) => {
-                self.set_up_gnb(from, &request, received.ignored, ctx);
-            }
-            _ => ctx.emit(|| Event::Ignored),
-        }
+    /// What a phone got, if it completed its registration and is connected.
+    #[must_use]
+    pub fn registration(&self, supi: Supi) -> Option<&Registration> {
+        self.phones.registration(supi)
+    }
+
+    /// How many phones are connected, whether they are registered or not.
+    #[must_use]
+    pub fn connected_phones(&self) -> usize {
+        self.phones.len()
     }
 }
 
@@ -102,25 +142,17 @@ impl Node for Amf {
         match input {
             // The gNB speaks first (TS 38.413 §8.7.1.1).
             Input::Start => {}
-            Input::Message {
-                from,
-                message: Message::N2(octets),
-            } => self.receive_ngap(from, &octets, ctx),
+            Input::Message { from, message } => match message {
+                Message::N2(octets) => self.receive_ngap(from, &octets, ctx),
+                Message::Nausf(message) if from == self.config.ausf => {
+                    self.receive_nausf(message, ctx);
+                }
+                Message::Nudm(message) if from == self.config.udm => {
+                    self.receive_nudm(message, ctx);
+                }
+                Message::Nausf(_) | Message::Nudm(_) => ctx.emit(|| Event::Ignored),
+            },
             Input::Timer(timer) => match timer {},
-        }
-    }
-}
-
-/// Returns whether the message could be sent.
-fn send_ngap(to: NodeId, message: &ngap::Message, ctx: &mut Ctx<'_, Amf>) -> bool {
-    match message.encode() {
-        Ok(octets) => {
-            ctx.send(to, Message::N2(octets));
-            true
-        }
-        Err(error) => {
-            ctx.emit(|| Event::NotSent(error));
-            false
         }
     }
 }

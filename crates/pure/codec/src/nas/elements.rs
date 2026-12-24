@@ -4,6 +4,7 @@ use alloc::vec::Vec;
 use core::fmt;
 
 use rusty_core_types::{Guti, Suci};
+use serde::{Deserialize, Serialize};
 
 /// Who a phone says it is (TS 24.501 §9.11.3.4).
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -146,7 +147,7 @@ impl Algorithm {
 ///
 /// The highest bit of each octet stands for algorithm 0, such as NEA0, the next
 /// one for algorithm 1, and so on.
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct UeSecurityCapability {
     /// Ciphering on NR and of NAS.
     pub nr_encryption: u8,
