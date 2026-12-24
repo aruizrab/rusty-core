@@ -89,6 +89,8 @@ fn only_ours(element: u16) -> bool {
     const UE_IP_ADDRESS: u16 = 93;
     const OUTER_HEADER_CREATION: u16 = 84;
     const DESTINATION_INTERFACE: u16 = 42;
+    // Has a destination interface in it (TS 29.244 §8.2.70).
+    const REMOTE_GTP_U_PEER: u16 = 103;
     const APPLY_ACTION: u16 = 44;
     const FAILED_RULE_ID: u16 = 114;
     const MEASUREMENT_METHOD: u16 = 62;
@@ -101,6 +103,7 @@ fn only_ours(element: u16) -> bool {
             | UE_IP_ADDRESS
             | OUTER_HEADER_CREATION
             | DESTINATION_INTERFACE
+            | REMOTE_GTP_U_PEER
             | APPLY_ACTION
             | FAILED_RULE_ID
             | MEASUREMENT_METHOD
