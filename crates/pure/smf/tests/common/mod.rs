@@ -7,9 +7,10 @@ use rand_chacha::ChaCha8Rng;
 use rand_core::SeedableRng;
 use rusty_core_codec::pfcp::{
     self, Addresses, ApplyAction, CreateFar, CreatePdr, CreateQer, DestinationInterface, Direction,
-    Family, FarId, ForwardingParameters, GateStatus, LocalTunnel, OuterHeaderCreation,
-    OuterHeaderRemoval, Pdi, PdnType, PdrId, PhoneAddress, PhoneTraffic, QerId, Seid,
-    SourceInterface, Timestamp, Tunnel, UpdateFar, UpdateForwardingParameters, delivery::Datagram,
+    Family, FarId, ForwardingParameters, GateStatus, LocalTunnel, NetworkInstance,
+    OuterHeaderCreation, OuterHeaderRemoval, Pdi, PdnType, PdrId, PhoneAddress, PhoneTraffic,
+    QerId, Seid, SourceInterface, Timestamp, Tunnel, UpdateFar, UpdateForwardingParameters,
+    delivery::Datagram,
 };
 use rusty_core_node::{Ctx, Effect, EventId, Input, Node, NodeId, Time};
 use rusty_core_smf::{self as smf, NewSession, NotSent, Smf};
@@ -18,6 +19,8 @@ use rusty_core_upf::{self as upf, Upf};
 
 pub(crate) const SMF: NodeId = NodeId::new(1, 0);
 pub(crate) const UPF: NodeId = NodeId::new(2, 0);
+pub(crate) const GNB: NodeId = NodeId::new(3, 0);
+pub(crate) const INTERNET: NodeId = NodeId::new(4, 0);
 
 /// Types of PFCP messages, the second octet (TS 29.244 §7.3).
 pub(crate) const HEARTBEAT: u8 = 1;
@@ -28,8 +31,8 @@ pub(crate) const MODIFICATION: u8 = 52;
 pub(crate) const DELETION: u8 = 54;
 
 const EPOCH: Timestamp = Timestamp::from_unix(1_800_000_000);
-const PHONE: Ipv4Addr = Ipv4Addr::new(10, 45, 0, 2);
-const GNB: Ipv4Addr = Ipv4Addr::new(192, 0, 2, 1);
+pub(crate) const PHONE: Ipv4Addr = Ipv4Addr::new(10, 45, 0, 2);
+const GNB_ADDRESS: Ipv4Addr = Ipv4Addr::new(192, 0, 2, 1);
 
 enum Due {
     Datagram {
@@ -53,6 +56,8 @@ pub(crate) struct Network {
     pub(crate) upf_events: Vec<upf::Event>,
     /// Types of the messages that were sent, also of those that got lost.
     pub(crate) sent: Vec<u8>,
+    /// What the UPF sent to gNBs and data networks.
+    pub(crate) user_traffic: Vec<(NodeId, upf::Message)>,
     pub(crate) fate: Fate,
     queue: BTreeMap<(Time, EventId), Due>,
     next_id: EventId,
@@ -76,6 +81,9 @@ fn new_upf() -> Upf {
         n4_address: Ipv4Addr::new(192, 0, 2, 4),
         n3_address: Ipv4Addr::new(192, 0, 2, 5),
         smfs: [SMF].into(),
+        gnbs: BTreeMap::from([(GNB_ADDRESS, GNB)]),
+        data_networks: BTreeMap::from([(INTERNET, NetworkInstance(b"internet".into()))]),
+        silence_after_start: Duration::ZERO,
         epoch: EPOCH,
     })
 }
@@ -116,6 +124,7 @@ impl Network {
             smf_events: Vec::new(),
             upf_events: Vec::new(),
             sent: Vec::new(),
+            user_traffic: Vec::new(),
             fate,
             queue: BTreeMap::new(),
             next_id: EventId::default(),
@@ -197,10 +206,10 @@ impl Network {
         assert_eq!(saved(&self.upf), self.upf);
         for effect in effects {
             match effect {
-                Effect::Send { id, to, message } => {
-                    let upf::Message::N4(datagram) = message;
-                    self.send(id, UPF, to, &datagram);
-                }
+                Effect::Send { id, to, message } => match message {
+                    upf::Message::N4(datagram) => self.send(id, UPF, to, &datagram),
+                    message => self.user_traffic.push((to, message)),
+                },
                 Effect::SetTimer { id, timer } => {
                     let due = Due::UpfTimer(self.restarts[1], timer);
                     self.queue.insert((id.at(), id.event()), due);
@@ -231,9 +240,7 @@ impl Network {
                     if to == SMF {
                         self.arrive_at_smf(from, datagram);
                     } else {
-                        let message = upf::Message::N4(datagram);
-                        let input = Input::Message { from, message };
-                        self.upf_does(|upf, ctx| upf.handle(input, ctx));
+                        self.arrive_at_upf(from, upf::Message::N4(datagram));
                     }
                 }
                 Due::SmfTimer(restarts, timer) if restarts == self.restarts[0] => {
@@ -246,6 +253,12 @@ impl Network {
             }
         }
         self.now = end;
+    }
+
+    /// Something arrives at the UPF.
+    pub(crate) fn arrive_at_upf(&mut self, from: NodeId, message: upf::Message) {
+        let input = Input::Message { from, message };
+        self.upf_does(|upf, ctx| upf.handle(input, ctx));
     }
 
     /// Something arrives at the SMF.
@@ -399,7 +412,7 @@ pub(crate) fn no_change() -> pfcp::SessionModificationRequest {
 pub(crate) fn towards(teid: u32) -> pfcp::SessionModificationRequest {
     let tunnel = Tunnel {
         teid: Teid(teid),
-        addresses: Addresses::V4(GNB),
+        addresses: Addresses::V4(GNB_ADDRESS),
     };
     pfcp::SessionModificationRequest {
         update_fars: vec![UpdateFar {

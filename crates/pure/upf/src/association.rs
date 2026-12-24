@@ -1,6 +1,7 @@
 //! Associations with SMFs (TS 29.244 §6.2.6 to §6.2.8), and whether they still work
 //! (TS 23.527 §4.2).
 
+use alloc::vec::Vec;
 use core::time::Duration;
 
 use rusty_core_codec::pfcp::{
@@ -165,11 +166,13 @@ impl Upf {
         if let Some(timer) = association.heartbeat {
             ctx.cancel_timer(timer);
         }
-        let before = self.sessions.len();
-        self.sessions.retain(|_, session| session.smf() != smf);
-        let sessions = before - self.sessions.len();
-        self.tunnels
-            .retain(|_, session| self.sessions.contains_key(session));
+        let sessions = self.sessions.iter();
+        let ended = sessions.filter(|(_, session)| session.smf() == smf);
+        let ended: Vec<_> = ended.map(|(&id, _)| id).collect();
+        for &id in &ended {
+            self.remove(id);
+        }
+        let sessions = ended.len();
         ctx.emit(|| Event::AssociationEnded {
             smf,
             reason,
