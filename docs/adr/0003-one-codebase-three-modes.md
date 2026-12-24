@@ -10,7 +10,7 @@ cluster needs separate processes with standard interfaces. Three implementations
 ## Decision
 
 The same function crates run in all modes, and only the runtime around them changes. Functions call each
-other through service traits that follow the operations of the 3GPP service specifications (TS 29.5xx).
+other through typed requests and responses that follow the operations of the 3GPP service specifications (TS 29.5xx).
 In one process these are direct messages through the scheduler; in `distributed` mode they become HTTP/2.
 The order is `sim`, then `run`, then `distributed`.
 

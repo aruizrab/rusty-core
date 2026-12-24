@@ -129,7 +129,7 @@ that the maintainer agreed to that point by itself. The others are proposals unt
 | `dataset` | `host.json`, with the time and machine of a run, is not part of the same bytes | It is there to differ. The manifest leaves it out |
 | `hardened` | `unsafe` is forbidden in every crate today, but an ADR could allow it for one that has to wrap the system | Raw sockets may need it. None does so far |
 | `hardened` | A scenario can export its keys into the dataset | Encrypted signaling cannot be read without them. They are always generated test keys |
-| `core-functions` | Not every procedure and option of the 3GPP specifications will be there by 1.0. Roaming, voice and 4G are left out on purpose. Other gaps get an issue when they are found | The specifications are too large for this project. The goals do not name a set of procedures |
+| `core-functions` | Not every procedure and option of the 3GPP specifications will be there by 1.0. Roaming, voice and 4G come after 1.0. Every other gap gets an issue with a milestone when it is found, and only the maintainer can move one past 1.0 | The specifications are too large for this project. The goals do not name a set of procedures |
 | `hardened`, `real-bytes` | Security algorithms based on SNOW 3G and ZUC are missing | SNOW 3G has license terms that the maintainer has to decide on ([#41](https://github.com/aruizrab/rusty-core/issues/41)). No issue plans ZUC |
 
 ### Changed
