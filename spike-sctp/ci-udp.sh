@@ -19,4 +19,4 @@ kubectl -n r wait --for=condition=Ready pod/amf --timeout=30s; IP=$(docker inspe
 sudo modprobe sctp; echo "radio $SRC -> node $IP:30412/udp"
 echo "== without the settings"; timeout 8 peer/p client $SRC $IP 38412 5 100 0
 sudo sysctl -w net.sctp.udp_port=9899 net.sctp.encap_port=30412
-for o in on off; do [ $o = off ] && sudo ethtool -K $DEV tx off | head -3; for s in 100 1000 3000; do echo "== offload $o, $s bytes"; timeout 12 peer/p client $SRC $IP 38412 200 $s 0; done; done; grep -E 'T3Rtx' /proc/net/sctp/snmp; kubectl -n r logs amf | tail -5
+for o in on off; do [ $o = off ] && sudo ethtool -K $DEV gso off; for s in 100 1000 3000; do echo "== segmentation offload $o, $s bytes"; timeout 12 peer/p client $SRC $IP 38412 1000 $s 0; done; done; grep -E "T3Rtx" /proc/net/sctp/snmp; kubectl -n r logs amf | tail -5
