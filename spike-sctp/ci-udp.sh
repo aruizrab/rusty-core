@@ -19,4 +19,11 @@ kubectl -n r wait --for=condition=Ready pod/amf --timeout=30s; IP=$(docker inspe
 sudo modprobe sctp; echo "radio $SRC -> node $IP:30412/udp"
 echo "== without the settings"; timeout 8 peer/p client $SRC $IP 38412 5 100 0
 sudo sysctl -w net.sctp.udp_port=9899 net.sctp.encap_port=30412
-for o in on off; do [ $o = off ] && sudo ethtool -K $DEV gso off; for s in 100 1000 3000; do echo "== segmentation offload $o, $s bytes"; timeout 12 peer/p client $SRC $IP 38412 1000 $s 0; done; done; grep -E "T3Rtx" /proc/net/sctp/snmp; kubectl -n r logs amf | tail -5
+V=$(basename $(ls -d /sys/class/net/$DEV/brif/*)); echo "bridge $DEV port $V"
+run(){ echo "== $*: $N messages of $Z bytes, gap $G"; timeout 6 peer/p client $SRC $IP 38412 $N $Z $G | grep -E 'OK|FAIL' || echo "stalled"; }
+N=30 Z=3000 G=5; run default, one at a time; N=30 Z=1000 G=5; run default, one at a time; N=200 Z=1000 G=0; run default
+for f in "gso off" "sg off" "tx off"; do sudo ethtool -K $DEV $f; run bridge $f; done
+sudo ethtool -k $DEV | grep -E 'generic-seg|scatter-gather:|tx-checksum-(ip-g|sctp)|tx-sctp'
+for f in "gso off" "sg off" "tx off"; do sudo ethtool -K $V $f; run port $f; done
+sudo timeout 5 tcpdump -ni $DEV -w /tmp/h.pcap udp port 30412 2>/dev/null & docker exec kind-control-plane sh -c 'nstat -az | grep -E "UdpInErr|UdpInCsum|IpInDisc|IpReasm|IpFrag"'; sleep .5; N=16 Z=1400 G=0; run capture; wait; tcpdump -nr /tmp/h.pcap -v 2>/dev/null | grep -E 'length' | paste - - | awk '{print $0}' | cut -c1-230 | head -30
+docker exec kind-control-plane sh -c 'nstat -az | grep -E "UdpInErr|UdpInCsum|IpInDisc|IpReasm|IpFrag"'; nstat -az | grep -E 'IpOutDis|IpFragF|UdpOutE|SctpT3Rtx'; kubectl -n r exec amf -- /us raw 2>&1 | head -2
