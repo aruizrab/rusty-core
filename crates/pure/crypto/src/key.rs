@@ -91,6 +91,9 @@ secrets! {
     KNasEnc: 16;
     /// `K_NASint`, which protects the integrity of that signaling.
     KNasInt: 16;
+    /// NAS-MAC, which authenticates a signaling message. It is sent in clear, but
+    /// the expected value must not leak while a received one is checked.
+    NasMac: 4;
     /// `K_gNB`, which the AMF hands to the gNB.
     KGnb: 32;
 }
