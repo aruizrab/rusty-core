@@ -1,0 +1,385 @@
+//! The rules of one session (TS 29.244 §5.2), and changes of them.
+
+use alloc::{
+    collections::{BTreeMap, BTreeSet},
+    vec::Vec,
+};
+use core::net::Ipv4Addr;
+
+use rusty_core_codec::pfcp::{
+    Addresses, ApplyAction, BarId, Cause, CreateFar, CreatePdr, CreateQer, CreatedPdr,
+    DestinationInterface, FailedRuleId, Family, FarId, ForwardingParameters, LocalTunnel,
+    ModificationFlags, OuterHeaderRemoval, Pdi, PdrId, PhoneAddress, QerId, RemoveFar, RemovePdr,
+    RemoveQer, SourceInterface, Tunnel, UpdateFar, UpdatePdr, UpdateQer, UrrId,
+};
+use rusty_core_types::Teid;
+use serde::{Deserialize, Serialize};
+
+/// The rules of a session, which decide what happens to its packets.
+///
+/// The tunnel in a detection rule is always [`LocalTunnel::Given`]: the one that the UPF
+/// chose. A detection rule can have no forwarding rule any more, after the SMF removed
+/// that one. Nothing says then what to do with its packets.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Rules {
+    /// Packet detection rules.
+    pub pdrs: BTreeMap<PdrId, CreatePdr>,
+    /// Forwarding action rules.
+    pub fars: BTreeMap<FarId, CreateFar>,
+    /// Rules for quality of service.
+    pub qers: BTreeMap<QerId, CreateQer>,
+}
+
+impl Rules {
+    /// The tunnels that packets of the session arrive in. Rules can share one.
+    pub(crate) fn tunnels(&self) -> BTreeSet<Teid> {
+        let tunnels = self.pdrs.values().filter_map(|pdr| pdr.detection.tunnel);
+        let teids = tunnels.filter_map(|tunnel| match tunnel {
+            LocalTunnel::Given(tunnel) => Some(tunnel.teid),
+            LocalTunnel::Choose { .. } => None,
+        });
+        teids.collect()
+    }
+}
+
+/// Why a request is refused.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Refusal {
+    pub(crate) cause: Cause,
+    pub(crate) rule: Option<FailedRuleId>,
+}
+
+impl From<Cause> for Refusal {
+    fn from(cause: Cause) -> Self {
+        Self { cause, rule: None }
+    }
+}
+
+/// This rule cannot be stored or applied.
+const fn failed(rule: FailedRuleId) -> Refusal {
+    Refusal {
+        cause: Cause::RuleCreationModificationFailure,
+        rule: Some(rule),
+    }
+}
+
+const fn ensure(condition: bool, rule: FailedRuleId) -> Result<(), Refusal> {
+    if condition { Ok(()) } else { Err(failed(rule)) }
+}
+
+/// The UPF does not measure anything yet.
+pub(crate) fn refuse_usage_reports(urr: Option<UrrId>) -> Result<(), Refusal> {
+    urr.map_or(Ok(()), |id| Err(failed(FailedRuleId::Urr(id))))
+}
+
+/// The UPF does not buffer anything yet.
+pub(crate) fn refuse_buffering(bar: Option<BarId>) -> Result<(), Refusal> {
+    bar.map_or(Ok(()), |id| Err(failed(FailedRuleId::Bar(id))))
+}
+
+/// Rules that a request changes. They only count once [`Change::finish`] returns them,
+/// so a request that fails halfway changes nothing.
+pub(crate) struct Change<F> {
+    rules: Rules,
+    address: Ipv4Addr,
+    /// Makes a number for a tunnel that no other session has.
+    choose: F,
+    /// The tunnels that the session had before the request.
+    before: BTreeSet<Teid>,
+    /// Tunnels that several new rules share, by the number in the request.
+    shared: BTreeMap<u8, Tunnel>,
+    /// Tunnels that this request got.
+    chosen: BTreeSet<Teid>,
+    created: Vec<CreatedPdr>,
+}
+
+impl<F: FnMut() -> Teid> Change<F> {
+    pub(crate) fn new(rules: Rules, address: Ipv4Addr, choose: F) -> Self {
+        Self {
+            before: rules.tunnels(),
+            rules,
+            address,
+            choose,
+            shared: BTreeMap::new(),
+            chosen: BTreeSet::new(),
+            created: Vec::new(),
+        }
+    }
+
+    /// Removes rules. Those that refer to them forget them (TS 29.244 §6.3.3.3).
+    pub(crate) fn remove(
+        &mut self,
+        pdrs: &[RemovePdr],
+        fars: &[RemoveFar],
+        qers: &[RemoveQer],
+    ) -> Result<(), Refusal> {
+        for RemovePdr { id } in pdrs {
+            let old = self.rules.pdrs.remove(id);
+            ensure(old.is_some(), FailedRuleId::Pdr(*id))?;
+        }
+        for RemoveFar { id } in fars {
+            let old = self.rules.fars.remove(id);
+            ensure(old.is_some(), FailedRuleId::Far(*id))?;
+            for pdr in self.rules.pdrs.values_mut() {
+                pdr.far = pdr.far.filter(|far| far != id);
+            }
+        }
+        for RemoveQer { id } in qers {
+            let old = self.rules.qers.remove(id);
+            ensure(old.is_some(), FailedRuleId::Qer(*id))?;
+            for pdr in self.rules.pdrs.values_mut() {
+                pdr.qers.retain(|qer| qer != id);
+            }
+        }
+        Ok(())
+    }
+
+    /// Adds rules, whose numbers must be new.
+    pub(crate) fn create(
+        &mut self,
+        pdrs: Vec<CreatePdr>,
+        fars: Vec<CreateFar>,
+        qers: Vec<CreateQer>,
+    ) -> Result<(), Refusal> {
+        for far in fars {
+            let rule = FailedRuleId::Far(far.id);
+            ensure(can_apply(&far), rule)?;
+            let old = self.rules.fars.insert(far.id, far);
+            ensure(old.is_none(), rule)?;
+        }
+        for qer in qers {
+            let rule = FailedRuleId::Qer(qer.id);
+            let old = self.rules.qers.insert(qer.id, qer);
+            ensure(old.is_none(), rule)?;
+        }
+        for mut pdr in pdrs {
+            let id = pdr.id;
+            let rule = FailedRuleId::Pdr(id);
+            ensure(pdr.urrs.is_empty(), rule)?;
+            ensure(pdr.predefined_rules.is_empty(), rule)?;
+            ensure(can_remove_header(pdr.outer_header_removal), rule)?;
+            self.detect(id, &mut pdr.detection)?;
+            let old = self.rules.pdrs.insert(id, pdr);
+            ensure(old.is_none(), rule)?;
+        }
+        Ok(())
+    }
+
+    /// Changes rules. What an update does not mention stays (TS 29.244 §5.6.3).
+    pub(crate) fn update(
+        &mut self,
+        pdrs: Vec<UpdatePdr>,
+        fars: Vec<UpdateFar>,
+        qers: Vec<UpdateQer>,
+    ) -> Result<(), Refusal> {
+        for update in fars {
+            let rule = FailedRuleId::Far(update.id);
+            let far = self.rules.fars.get_mut(&update.id);
+            let far = far.ok_or(failed(rule))?;
+            update_far(far, update).ok_or(failed(rule))?;
+            ensure(can_apply(far), rule)?;
+        }
+        for update in qers {
+            let rule = FailedRuleId::Qer(update.id);
+            let qer = self.rules.qers.get_mut(&update.id);
+            update_qer(qer.ok_or(failed(rule))?, &update);
+        }
+        for update in pdrs {
+            self.update_pdr(update)?;
+        }
+        Ok(())
+    }
+
+    fn update_pdr(&mut self, update: UpdatePdr) -> Result<(), Refusal> {
+        let UpdatePdr {
+            id,
+            outer_header_removal,
+            precedence,
+            detection,
+            far,
+            urrs,
+            qers,
+            activate,
+            deactivate,
+        } = update;
+        let rule = FailedRuleId::Pdr(id);
+        ensure(urrs.is_empty(), rule)?;
+        ensure(activate.is_empty() && deactivate.is_empty(), rule)?;
+        ensure(can_remove_header(outer_header_removal), rule)?;
+        ensure(self.rules.pdrs.contains_key(&id), rule)?;
+        let detection = match detection {
+            Some(mut detection) => {
+                // On N4 the answer cannot say which tunnel an update got (TS 29.244 §7.5.5.5).
+                let choose = matches!(detection.tunnel, Some(LocalTunnel::Choose { .. }));
+                ensure(!choose, rule)?;
+                self.detect(id, &mut detection)?;
+                Some(detection)
+            }
+            None => None,
+        };
+        let pdr = self.rules.pdrs.get_mut(&id).ok_or(failed(rule))?;
+        pdr.outer_header_removal = outer_header_removal.or(pdr.outer_header_removal);
+        pdr.far = far.or(pdr.far);
+        if let Some(precedence) = precedence {
+            pdr.precedence = precedence;
+        }
+        if let Some(detection) = detection {
+            pdr.detection = detection;
+        }
+        if !qers.is_empty() {
+            pdr.qers = qers;
+        }
+        Ok(())
+    }
+
+    /// Checks which packets a rule is about, and chooses its tunnel if it needs one.
+    fn detect(&mut self, id: PdrId, detection: &mut Pdi) -> Result<(), Refusal> {
+        let rule = FailedRuleId::Pdr(id);
+        let source = detection.source;
+        let known = matches!(source, SourceInterface::Access | SourceInterface::Core);
+        ensure(known, rule)?;
+        ensure(detection.application.is_none(), rule)?;
+        // The SMF chooses the addresses of phones, and they are IPv4.
+        let mut phones = detection.phone.iter();
+        let given = |address| matches!(address, PhoneAddress::Given(Addresses::V4(_)));
+        ensure(phones.all(|phone| given(phone.address)), rule)?;
+
+        match detection.tunnel {
+            None => {}
+            Some(LocalTunnel::Given(tunnel)) => {
+                // The SMF may name a tunnel again that the UPF chose for this session,
+                // but not choose one (TS 29.244 §5.5.1).
+                let own = tunnel.addresses == Addresses::V4(self.address)
+                    && self.before.contains(&tunnel.teid);
+                if !own {
+                    return Err(Refusal {
+                        cause: Cause::InvalidFTeidAllocationOption,
+                        rule: Some(rule),
+                    });
+                }
+            }
+            Some(LocalTunnel::Choose { family, same_as }) => {
+                ensure(family == Family::V4, rule)?;
+                let shared = same_as.and_then(|number| self.shared.get(&number));
+                let tunnel = shared.copied().unwrap_or_else(|| self.new_tunnel());
+                if let Some(number) = same_as {
+                    self.shared.insert(number, tunnel);
+                }
+                detection.tunnel = Some(LocalTunnel::Given(tunnel));
+                self.created.push(CreatedPdr {
+                    id,
+                    tunnel: Some(tunnel),
+                    phone: Vec::new(),
+                });
+            }
+        }
+        Ok(())
+    }
+
+    fn new_tunnel(&mut self) -> Tunnel {
+        let teid = loop {
+            let teid = (self.choose)();
+            if self.chosen.insert(teid) {
+                break teid;
+            }
+        };
+        Tunnel {
+            teid,
+            addresses: Addresses::V4(self.address),
+        }
+    }
+
+    /// The changed rules, and the tunnels that were chosen. Fails if a rule refers to one
+    /// that does not exist.
+    pub(crate) fn finish(self) -> Result<(Rules, Vec<CreatedPdr>), Refusal> {
+        for pdr in self.rules.pdrs.values() {
+            let mut fars = pdr.far.iter();
+            let mut qers = pdr.qers.iter();
+            let exist = fars.all(|far| self.rules.fars.contains_key(far))
+                && qers.all(|qer| self.rules.qers.contains_key(qer));
+            ensure(exist, FailedRuleId::Pdr(pdr.id))?;
+        }
+        Ok((self.rules, self.created))
+    }
+}
+
+/// The UPF can take away the header of a tunnel over IPv4, the only one it has.
+const fn can_remove_header(header: Option<OuterHeaderRemoval>) -> bool {
+    matches!(
+        header,
+        None | Some(OuterHeaderRemoval::GtpUdpIpv4 | OuterHeaderRemoval::GtpUdpIp)
+    )
+}
+
+/// The UPF can drop packets, or forward them to phones and data networks. An outer
+/// header must have an IPv4 address.
+fn can_apply(far: &CreateFar) -> bool {
+    let forwarding = far.forwarding.as_ref();
+    let destination = forwarding.is_none_or(|forwarding| {
+        let destination = forwarding.destination;
+        let tunnel = forwarding.outer_header.map(|header| header.0);
+        matches!(
+            destination,
+            DestinationInterface::Access | DestinationInterface::Core
+        ) && tunnel.is_none_or(|tunnel| tunnel.addresses.v4().is_some())
+    });
+    let action = match far.action {
+        ApplyAction::DROP => true,
+        ApplyAction::FORW => forwarding.is_some(),
+        _ => false,
+    };
+    action && destination && far.bar.is_none()
+}
+
+/// `None` if the update leaves out something that the rule does not have either, or asks
+/// for an end marker, which the UPF cannot send yet.
+fn update_far(far: &mut CreateFar, update: UpdateFar) -> Option<()> {
+    let UpdateFar {
+        id: _,
+        action,
+        forwarding,
+        bar,
+    } = update;
+    far.action = action.unwrap_or(far.action);
+    far.bar = bar.or(far.bar);
+    let Some(new) = forwarding else {
+        return Some(());
+    };
+    if new.flags.contains(ModificationFlags::SNDEM) {
+        return None;
+    }
+    let old = far.forwarding.take();
+    let destination = old.as_ref().map(|old| old.destination);
+    let (network, outer_header, marking) = old.map_or((None, None, None), |old| {
+        (old.network, old.outer_header, old.transport_level_marking)
+    });
+    far.forwarding = Some(ForwardingParameters {
+        destination: new.destination.or(destination)?,
+        network: new.network.or(network),
+        outer_header: new.outer_header.or(outer_header),
+        transport_level_marking: new.transport_level_marking.or(marking),
+    });
+    Some(())
+}
+
+fn update_qer(qer: &mut CreateQer, update: &UpdateQer) {
+    let UpdateQer {
+        id: _,
+        correlation,
+        gate,
+        maximum,
+        guaranteed,
+        qfi,
+        reflective,
+        paging_policy,
+        averaging_window,
+    } = *update;
+    qer.correlation = correlation.or(qer.correlation);
+    qer.gate = gate.unwrap_or(qer.gate);
+    qer.maximum = maximum.or(qer.maximum);
+    qer.guaranteed = guaranteed.or(qer.guaranteed);
+    qer.qfi = qfi.or(qer.qfi);
+    qer.reflective = reflective.or(qer.reflective);
+    qer.paging_policy = paging_policy.or(qer.paging_policy);
+    qer.averaging_window = averaging_window.or(qer.averaging_window);
+}

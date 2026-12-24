@@ -1,0 +1,180 @@
+//! What goes into and comes out of the state machine.
+
+use alloc::{boxed::Box, vec::Vec};
+
+use rusty_core_codec::pfcp::{
+    Cause, CreateFar, CreatePdr, CreateQer, CreatedPdr, DecodeError, EncodeError, FailedRuleId,
+    NodeReportRequest, PdnType, Seid, SessionReportRequest,
+    delivery::{Datagram, Failure, Unanswered},
+};
+use rusty_core_node::{HideKeys, NodeId};
+use serde::{Deserialize, Serialize};
+
+/// What the SMF and its peers send each other.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Message {
+    /// One PFCP message, to or from a UPF.
+    N4(Datagram),
+}
+
+impl HideKeys for Message {
+    fn without_keys(&self) -> Self {
+        match self {
+            Self::N4(datagram) => Self::N4(datagram.without_keys()),
+        }
+    }
+}
+
+impl From<Datagram> for Message {
+    fn from(datagram: Datagram) -> Self {
+        Self::N4(datagram)
+    }
+}
+
+/// What a timer of the SMF is for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Timer {
+    /// A UPF did not answer a request.
+    Unanswered(Unanswered),
+    /// It is time to ask this UPF whether it still works.
+    Heartbeat(NodeId),
+    /// It is time to try again to set up the association with this UPF.
+    Associate(NodeId),
+}
+
+impl From<Unanswered> for Timer {
+    fn from(timer: Unanswered) -> Self {
+        Self::Unanswered(timer)
+    }
+}
+
+/// The rules of a new session in a UPF.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NewSession {
+    /// What the data session carries.
+    pub pdn_type: PdnType,
+    /// Packet detection rules, at least one. The UPF has to choose their tunnels.
+    pub pdrs: Vec<CreatePdr>,
+    /// Forwarding action rules, at least one.
+    pub fars: Vec<CreateFar>,
+    /// Rules for quality of service.
+    pub qers: Vec<CreateQer>,
+}
+
+/// Something that a UPF is asked to do with a session.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Operation {
+    /// Create it.
+    Establish,
+    /// Change it.
+    Modify,
+    /// Delete it.
+    Delete,
+}
+
+/// Why nothing was sent to a UPF.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NotSent {
+    /// There is no association with it, or it is ending.
+    NotAssociated,
+    /// The SMF does not know the session.
+    UnknownSession,
+    /// The session has another request under way, or is about to be deleted. Changes
+    /// that pass each other on the way would leave rules that nobody intended.
+    Busy,
+    /// The request cannot be encoded.
+    Invalid(EncodeError),
+}
+
+/// What ended an association that the SMF did not want to end.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Loss {
+    /// The UPF restarted.
+    Restarted,
+    /// The UPF says that it has no association with the SMF.
+    Forgotten,
+    /// A request has no usable answer, so the SMF does not know any more what the UPF
+    /// has.
+    Failed(Failure),
+}
+
+/// What the SMF reports about itself. It names a session by the identifier that it gave
+/// it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Event {
+    /// A UPF is ready for sessions.
+    Associated(NodeId),
+    /// A UPF refused an association. The SMF tries again later.
+    AssociationRefused {
+        /// The UPF.
+        upf: NodeId,
+        /// Why.
+        cause: Cause,
+    },
+    /// An association could not be set up. The SMF tries again later.
+    NotAssociated {
+        /// The UPF.
+        upf: NodeId,
+        /// Why.
+        reason: Failure,
+    },
+    /// The association ended without the SMF wanting it. Every session with the UPF is
+    /// lost, and the SMF tries to set up a new association.
+    AssociationLost {
+        /// The UPF.
+        upf: NodeId,
+        /// Why.
+        reason: Loss,
+    },
+    /// The association ended because the SMF or the UPF wanted it.
+    AssociationReleased(NodeId),
+    /// A UPF created a session.
+    SessionEstablished {
+        /// The session.
+        session: Seid,
+        /// The tunnels that it chose.
+        created: Vec<CreatedPdr>,
+    },
+    /// A UPF changed a session.
+    SessionModified {
+        /// The session.
+        session: Seid,
+        /// The tunnels that it chose for new rules.
+        created: Vec<CreatedPdr>,
+    },
+    /// A session is gone, as the SMF wanted.
+    SessionDeleted(Seid),
+    /// A UPF refused to do something. A session that it refused to create does not
+    /// exist, any other stays as it was.
+    SessionRefused {
+        /// The session.
+        session: Seid,
+        /// What it refused.
+        operation: Operation,
+        /// Why.
+        cause: Cause,
+        /// The rule that is the reason.
+        rule: Option<FailedRuleId>,
+    },
+    /// A session is gone without the SMF wanting it.
+    SessionLost(Seid),
+    /// A UPF reports something about a session.
+    SessionReport {
+        /// The session.
+        session: Seid,
+        /// The report.
+        report: Box<SessionReportRequest>,
+    },
+    /// A UPF reports something that is not about one session.
+    NodeReport(Box<NodeReportRequest>),
+    /// The SMF refused a request.
+    Refused(Cause),
+    /// A request cannot be read. It was answered if the specification asks for that.
+    Unreadable(DecodeError),
+    /// A message was dropped, because the SMF does not handle its kind or did not wait
+    /// for it.
+    Ignored,
+    /// The SMF made a message that cannot be encoded, and did not send it.
+    NotSent(EncodeError),
+}

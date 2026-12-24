@@ -1,0 +1,23 @@
+[package]
+name = "rusty-core-upf"
+description = "User plane function"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+rusty-core-codec = { path = "../codec" }
+rusty-core-node.workspace = true
+rusty-core-types = { path = "../types" }
+serde.workspace = true
+
+[dev-dependencies]
+rand_chacha.workspace = true
+rand_core.workspace = true
+serde_json.workspace = true
+
+[lints]
+workspace = true

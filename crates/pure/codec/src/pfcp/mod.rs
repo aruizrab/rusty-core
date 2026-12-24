@@ -24,8 +24,14 @@
 //! the cause of a rejection. Whatever needs more than the message is up to its
 //! receiver: whether a rule exists, whether two rules have the same number, or whether
 //! the peer has the feature that an element needs.
+//!
+//! # Delivery
+//!
+//! PFCP uses UDP, so messages get lost, repeated and mixed up. [`delivery`] deals with
+//! that for both sides.
 
 mod cause;
+pub mod delivery;
 mod element;
 mod error;
 mod flags;
@@ -57,6 +63,9 @@ pub const PORT: u16 = 8805;
 /// than a hundred rules.
 pub const MAX_MESSAGE_LEN: usize = 16 * 1024;
 
+/// The most elements that [`Received::ignored`] lists.
+pub const MAX_IGNORED: usize = 32;
+
 /// What a message starts with (TS 29.244 §7.2.2).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct Header {
@@ -84,7 +93,7 @@ pub struct Message {
 pub struct Received {
     /// The message.
     pub message: Message,
-    /// The first 32 elements that are not in it, or only in part.
+    /// The first [`MAX_IGNORED`] elements that are not in it, or only in part.
     pub ignored: Vec<Ignored>,
 }
 
