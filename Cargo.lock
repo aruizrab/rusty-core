@@ -479,7 +479,10 @@ dependencies = [
  "oxirush-ngap",
  "peak_alloc",
  "proptest",
+ "rusty-core-crypto",
  "rusty-core-types",
+ "serde",
+ "serde_json",
  "zeroize",
 ]
 
@@ -528,6 +531,7 @@ dependencies = [
 name = "rusty-core-setup"
 version = "0.0.0"
 dependencies = [
+ "rusty-core-codec",
  "rusty-core-crypto",
  "rusty-core-scenario",
  "rusty-core-types",

@@ -35,6 +35,12 @@ impl NasCount {
             sequence_number,
         }
     }
+
+    /// The octet that is sent in the message.
+    #[must_use]
+    pub const fn sequence_number(self) -> u8 {
+        self.sequence_number
+    }
 }
 
 /// The 24 bits of the count after eight zero bits, the form that key derivation

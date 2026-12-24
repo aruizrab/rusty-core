@@ -1,5 +1,6 @@
 //! Prints one message of every kind as a line of hexadecimal digits, for
-//! `scripts/check-wireshark.sh`. NAS messages are inside an NGAP message.
+//! `scripts/check-wireshark.sh`. NAS messages are inside an NGAP message, once in
+//! the open and once protected without encryption.
 
 #[path = "../tests/common/samples.rs"]
 #[allow(
@@ -9,14 +10,29 @@
 )]
 mod samples;
 
-use rusty_core_codec::ngap::{DownlinkNasTransport, Message, NasPdu};
+use rusty_core_codec::{
+    nas::{ProtectError, SecurityContext, Side},
+    ngap::{DownlinkNasTransport, Message, NasPdu},
+};
+use rusty_core_crypto::{NasAlgorithm, key::KAmf};
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let nas = samples::nas().into_iter().map(|message| {
+    let k_amf = KAmf::from_bytes(samples::KEY);
+    let mut security = SecurityContext::new(Side::Network, &k_amf, NasAlgorithm::Null);
+    let mut nas = Vec::new();
+    for message in samples::nas() {
+        nas.push(message.encode()?);
+        match security.protect(&message) {
+            Ok(octets) => nas.push(octets),
+            Err(ProtectError::InitialMessage) => {}
+            Err(error) => return Err(error.into()),
+        }
+    }
+    let nas = nas.into_iter().map(|octets| {
         let message = DownlinkNasTransport {
             amf_ue_id: 1.try_into()?,
             ran_ue_id: 1.into(),
-            nas: NasPdu(message.encode()?),
+            nas: NasPdu(octets),
             allowed_slices: None,
         };
         Ok::<_, Box<dyn std::error::Error>>(Message::from(message))

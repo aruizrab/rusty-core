@@ -15,6 +15,8 @@ vulnerability name its CVE or advisory.
   the same library.
 - The NGAP and NAS messages of a registration, decoded and encoded through types
   of our own, as a library that nothing uses yet.
+- Protection of NAS messages against changes, replay and reading, in the same
+  library. A scenario can turn the encryption off.
 - The interface of state machines and a deterministic scheduler on virtual time,
   whose whole state can be saved and copied.
 - One stream of everything that happens in a run, in which each event has a

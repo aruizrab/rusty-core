@@ -15,12 +15,15 @@ dissect() {
   sed 's/^/000000 /' >"$work/messages"
   # The payload protocol identifier 60 is that of NGAP (TS 38.412 §7).
   text2pcap -q -S 38412,38412,60 "$work/messages" "$work/messages.pcap" 2>/dev/null
-  tshark -r "$work/messages.pcap" -V >"$work/dissected" 2>/dev/null
+  # Without the option, Wireshark does not look inside messages whose header says
+  # that they are ciphered, although NEA0 leaves them readable.
+  local read=(tshark -r "$work/messages.pcap" -o nas-5gs.null_decipher:TRUE)
+  "${read[@]}" -V >"$work/dissected" 2>/dev/null
   sent=$(grep -c . "$work/messages")
-  understood=$(tshark -r "$work/messages.pcap" -Y 'ngap && !_ws.expert' 2>/dev/null | wc -l)
+  understood=$("${read[@]}" -Y 'ngap && !_ws.expert' 2>/dev/null | wc -l)
   if ((sent == 0 || sent != understood)); then
     echo "error: Wireshark has notes on $((sent - understood)) of $sent messages:" >&2
-    tshark -r "$work/messages.pcap" -Y '!ngap || _ws.expert' \
+    "${read[@]}" -Y '!ngap || _ws.expert' \
       -T fields -e frame.number -e _ws.col.Info -e _ws.expert.message >&2 2>/dev/null
     return 1
   fi
@@ -29,16 +32,21 @@ dissect() {
     echo 'error: Wireshark does not know these numbers' >&2
     return 1
   fi
+  if grep -q 'Encrypted data' "$work/dissected"; then
+    echo 'error: Wireshark cannot read a message without its key' >&2
+    return 1
+  fi
 }
 
 # First make sure that this finds faults: a Downlink NAS Transport with an element
 # of number 999, one with a NAS message of type FF, one with an extra octet after a
-# NAS message, and one that is cut off.
+# NAS message, one that is cut off, and one with an encrypted NAS message.
 for bad in \
   '00 04 40 1c 00 00 04 00 0a 00 02 00 01 00 55 00 02 00 01 00 26 00 04 03 7e 00 43 03 e7 40 01 00' \
   '00 04 40 17 00 00 03 00 0a 00 02 00 01 00 55 00 02 00 01 00 26 00 04 03 7e 00 ff' \
   '00 04 40 19 00 00 03 00 0a 00 02 00 01 00 55 00 02 00 01 00 26 00 06 05 7e 00 5b 01 00' \
-  '00 04 40 17 00 00 03 00 0a 00 02 00 01 00 55 00 02'; do
+  '00 04 40 17 00 00 03 00 0a 00 02 00 01 00 55 00 02' \
+  '00 04 40 1f 00 00 03 00 0a 00 02 00 01 00 55 00 02 00 01 00 26 00 0b 0a 7e 02 42 e2 8a e6 01 34 2f 2f'; do
   if dissect <<<"$bad" 2>/dev/null; then
     echo "error: Wireshark found nothing wrong with $bad" >&2
     exit 1

@@ -49,6 +49,23 @@ a gNB that exists, and no step may come after the end of the run. After each
 happen, so that they can collide. The schema cannot express these rules, so use
 `validate` to be sure.
 
+## Protection of signaling
+
+Once a phone is authenticated, NAS signaling is always protected against changes
+and replay with 128-NIA2. `ciphering` in `network.security` decides whether it is
+also encrypted:
+
+| Value | Algorithm | A capture is readable |
+|---|---|---|
+| `nea2`, the default | 128-NEA2 | with the keys, see `export_keys` |
+| `nea0` | None | without keys |
+
+To read `nea0` messages, Wireshark needs the option "Try to detect and decode
+5G-EA0 ciphered messages" of its NAS-5GS protocol.
+
+NEA1, NIA1, NEA3 and NIA3 are not implemented. They use SNOW 3G and ZUC. NIA0,
+which would leave signaling open to changes, cannot be chosen.
+
 ## Hash
 
 The hash identifies what a scenario means. It stays the same when you change:

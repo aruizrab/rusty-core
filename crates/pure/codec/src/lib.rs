@@ -1,7 +1,8 @@
 //! Encoding and decoding of protocol messages.
 //!
 //! - [`ngap`]: what a gNB and the AMF say to each other (TS 38.413).
-//! - [`nas`]: what a phone and the AMF say to each other (TS 24.501).
+//! - [`nas`]: what a phone and the AMF say to each other (TS 24.501), and how it is
+//!   protected with the algorithms of `rusty-core-crypto`.
 //!
 //! Both cover the messages of an initial registration, as Release 17 defines
 //! them. The types here have no field or value of a later release, so a function
