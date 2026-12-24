@@ -1,0 +1,632 @@
+//! What the AMF does when a message is lost, repeated or out of order, or when nobody
+//! answers.
+
+use std::{iter, time::Duration};
+
+use rusty_core_amf::{Amf, Event, Failure};
+use rusty_core_codec::{
+    nas::{
+        self, AuthenticationFailure, AuthenticationReject, AuthenticationRequest, GmmCause,
+        IdentityRequest, IdentityType, KeySet, MobileIdentity, RegistrationComplete,
+        RegistrationReject, RegistrationRequest, SecurityContext, SecurityModeComplete,
+    },
+    ngap::{Cause, CauseNas, CauseRadioNetwork, UeContextReleaseRequest},
+    sbi::{
+        Resynchronization, SupiOrSuci,
+        nausf::{self, Answer},
+        nudm,
+    },
+};
+use rusty_core_crypto::NasAlgorithm;
+use rusty_core_sim::Sim;
+use rusty_core_types::Guti;
+
+use crate::network::*;
+
+/// T3550, T3560 and T3570.
+const PHONE_TIMEOUT: Duration = Duration::from_secs(6);
+/// A [`MOMENT`] before [`PHONE_TIMEOUT`].
+const ALMOST: Duration = Duration::from_millis(5999);
+const MOMENT: Duration = Duration::from_millis(1);
+/// Longer than the AMF waits for anything.
+const FOREVER: Duration = Duration::from_secs(120);
+const AUTS: [u8; 14] = [8; 14];
+
+const GAVE_UP: Cause = Cause::Nas(CauseNas::Unspecified);
+const REPLACED: Cause = Cause::Nas(CauseNas::NormalRelease);
+
+/// Nobody answers, and the AMF repeats its message four times. Returns what it does at
+/// the fifth expiry.
+fn wait_in_vain(network: &mut Network, mut check: impl FnMut(&Log)) -> Log {
+    for _ in 0..4 {
+        network.wait(ALMOST).assert_silent();
+        let log = network.wait(MOMENT);
+        assert_eq!(log.n2.len(), 1);
+        assert_eq!(log.reported, []);
+        check(&log);
+    }
+    let log = network.wait(PHONE_TIMEOUT);
+    assert_eq!(log.release_cause(), GAVE_UP);
+    assert_eq!(log.n2.len(), 1);
+    assert_eq!(log.reported.last(), Some(&Event::PhoneSilent(network.id)));
+    log
+}
+
+fn protected(phone: &mut SecurityContext, message: impl Into<nas::Message>) -> Vec<u8> {
+    phone.protect(&message.into()).unwrap()
+}
+
+fn key_set_in(log: &Log) -> KeySet {
+    match log.plain() {
+        nas::Message::AuthenticationRequest(challenge) => challenge.key_set,
+        other => panic!("no challenge but {other:?}"),
+    }
+}
+
+fn failure(cause: GmmCause, auts: Option<[u8; 14]>) -> AuthenticationFailure {
+    AuthenticationFailure { cause, auts }
+}
+
+/// Not the same as [`request`].
+fn other_request() -> RegistrationRequest {
+    RegistrationRequest {
+        follow_on: true,
+        ..request()
+    }
+}
+
+/// Until the phone was accepted, and has not said yet that it knows.
+fn accepted() -> (Network, SecurityContext, Guti) {
+    let (mut network, mut phone) = Network::secured();
+    let log = network.finish(&mut phone, SecurityModeComplete::default());
+    let guti = open_accept(&mut phone, &log).guti.unwrap();
+    (network, phone, guti)
+}
+
+/// Moves the message counters of the AMF and the phone close to their end.
+fn age(network: &mut Network, phone: &mut SecurityContext, count: u32) {
+    fn change(value: &mut serde_json::Value, count: u32) -> usize {
+        match value {
+            serde_json::Value::Object(fields) => (fields.iter_mut())
+                .map(|(name, value)| {
+                    if name == "next_sent" || name == "next_received" {
+                        *value = count.into();
+                        1
+                    } else {
+                        change(value, count)
+                    }
+                })
+                .sum(),
+            serde_json::Value::Array(values) => {
+                values.iter_mut().map(|value| change(value, count)).sum()
+            }
+            _ => 0,
+        }
+    }
+    let mut saved = serde_json::to_value(&network.sim).unwrap();
+    assert_eq!(change(&mut saved, count), 2);
+    // Through text, because the state has maps with numbers as keys.
+    network.sim = serde_json::from_str::<Sim<Amf>>(&saved.to_string()).unwrap();
+    let mut saved = serde_json::to_value(&*phone).unwrap();
+    assert_eq!(change(&mut saved, count), 2);
+    *phone = serde_json::from_value(saved).unwrap();
+}
+
+/// TS 24.501 §5.4.3.6 b.
+#[test]
+fn asks_a_silent_phone_four_more_times_who_it_is() {
+    let mut network = Network::new();
+    network.connect(RegistrationRequest {
+        identity: guti(),
+        ..request()
+    });
+    let log = wait_in_vain(&mut network, |log| {
+        let identity = IdentityType::Suci;
+        assert_eq!(log.plain(), IdentityRequest { identity }.into());
+    });
+    assert_eq!(log.failure(), Failure::NoAnswer);
+    network.assert_released();
+}
+
+/// TS 24.501 §5.4.1.3.7 b. The AUSF learns that there is no answer.
+#[test]
+fn sends_a_challenge_four_more_times() {
+    let mut network = Network::new();
+    let asked = network.connect(request());
+    let first = network.give_challenge(&asked).plain();
+    let log = wait_in_vain(&mut network, |log| assert_eq!(log.plain(), first));
+    assert_eq!(log.failure(), Failure::NoAnswer);
+    let [nausf::Message::Confirm(question)] = &log.ausf[..] else {
+        panic!("unexpected {:?}", log.ausf);
+    };
+    assert_eq!(question.operation.answer, Answer::None);
+    network.assert_released();
+}
+
+/// TS 24.501 §5.4.2.7 b.
+#[test]
+fn sends_a_security_mode_command_four_more_times() {
+    let (mut network, mut phone) = Network::secured();
+    let log = wait_in_vain(&mut network, |log| {
+        // Each has a new count, so none is taken for a copy.
+        let command = phone.open(log.nas()).unwrap();
+        assert!(matches!(command, nas::Message::SecurityModeCommand(_)));
+    });
+    assert_eq!(log.failure(), Failure::NoAnswer);
+    network.assert_released();
+}
+
+/// TS 24.501 §5.5.1.2.8 c. The phone is registered from then on.
+#[test]
+fn sends_an_accept_four_more_times_and_then_takes_it_as_confirmed() {
+    let (mut network, mut phone, guti) = accepted();
+    let log = wait_in_vain(&mut network, |log| match phone.open(log.nas()) {
+        Ok(nas::Message::RegistrationAccept(accept)) => assert_eq!(accept.guti, Some(guti)),
+        other => panic!("unexpected {other:?}"),
+    });
+    assert_eq!(log.reported, [Event::PhoneSilent(network.id)]);
+    network.leave();
+
+    let back = RegistrationRequest {
+        key_set: KeySet::native(0),
+        identity: MobileIdentity::Guti(guti),
+        ..request()
+    };
+    let log = network.connect_in(1, phone.protect_initial(&back).unwrap());
+    assert!(is_recognized(&log));
+}
+
+#[test]
+fn an_answer_ends_the_repetition() {
+    let (mut network, mut phone) = Network::secured();
+    let log = network.wait(PHONE_TIMEOUT);
+    phone.open(log.nas()).unwrap();
+    let log = network.finish(&mut phone, SecurityModeComplete::default());
+    open_accept(&mut phone, &log);
+    let log = network.wait(PHONE_TIMEOUT);
+    phone.open(log.nas()).unwrap();
+    network.uplink(protected(&mut phone, RegistrationComplete));
+    assert!(network.amf().registration(supi()).is_some());
+    network.wait(FOREVER).assert_silent();
+}
+
+/// Each step starts its own count.
+#[test]
+fn a_slow_phone_can_register() {
+    let mut network = Network::new();
+    let mut phone = phone(NasAlgorithm::Aes);
+    let asked = network.connect(request());
+    network.give_challenge(&asked);
+    network.wait(4 * PHONE_TIMEOUT);
+    let asked = network.respond();
+    network.confirm(&asked, Ok(genuine()));
+    let log = network.wait(4 * PHONE_TIMEOUT);
+    for message in &log.n2 {
+        let rusty_core_codec::ngap::Message::DownlinkNasTransport(message) = message else {
+            panic!("unexpected {message:?}");
+        };
+        phone.open(&message.nas.0).unwrap();
+    }
+    let log = network.finish(&mut phone, SecurityModeComplete::default());
+    open_accept(&mut phone, &log);
+    network.wait(4 * PHONE_TIMEOUT);
+    network.uplink(protected(&mut phone, RegistrationComplete));
+    assert!(network.amf().registration(supi()).is_some());
+}
+
+#[test]
+fn rejects_a_phone_if_another_function_does_not_answer() {
+    let cause = GmmCause::ProtocolErrorUnspecified;
+    let mut network = Network::new();
+    network.connect(request());
+    let log = network.wait(FOREVER);
+    assert_eq!(log.plain(), RegistrationReject { cause }.into());
+    assert_eq!(log.failure(), Failure::Rejected(cause));
+
+    let mut network = Network::new();
+    let asked = network.connect(request());
+    network.give_challenge(&asked);
+    network.respond();
+    let log = network.wait(FOREVER);
+    assert_eq!(log.plain(), RegistrationReject { cause }.into());
+
+    let (mut network, mut phone) = Network::secured();
+    let complete = protected(&mut phone, SecurityModeComplete::default());
+    let asked = network.uplink(complete);
+    let log = network.wait(FOREVER);
+    let reject = RegistrationReject { cause };
+    assert_eq!(phone.open(log.nas()), Ok(reject.into()));
+    // Too late.
+    let log = network.answer_registration(&asked, Ok(()));
+    assert_eq!(log.reported, [Event::Ignored]);
+    log.assert_silent();
+}
+
+/// A phone that is told to go is forgotten, even if the gNB never says that it did.
+#[test]
+fn silent_phones_and_gnbs_leave_nothing_behind() {
+    let mut network = Network::new();
+    for _ in 0..20 {
+        let asked = network.connect(request());
+        network.give_challenge(&asked);
+    }
+    assert_eq!(network.amf().connected_phones(), 20);
+    network.wait(FOREVER);
+    assert_eq!(network.amf().connected_phones(), 0);
+    network.wait(FOREVER).assert_silent();
+}
+
+/// TS 33.501 §6.1.3.3.2.
+#[test]
+fn a_sequence_number_that_does_not_fit_is_repaired_once() {
+    for works in [true, false] {
+        let mut network = Network::new();
+        let asked = network.connect(request());
+        let Some(nausf::Message::Authenticate(first)) = asked.ausf.first() else {
+            panic!("no question");
+        };
+        assert_eq!(first.operation.resynchronization, None);
+        network.give_challenge(&asked);
+
+        let refusal = failure(GmmCause::SynchronizationFailure, Some(AUTS));
+        let asked = network.say(refusal);
+        assert_eq!(asked.n2, []);
+        let [nausf::Message::Authenticate(second)] = &asked.ausf[..] else {
+            panic!("unexpected {:?}", asked.ausf);
+        };
+        assert_eq!(second.operation.identity, first.operation.identity);
+        let rand = CHALLENGE.rand;
+        let expected = Some(Resynchronization { rand, auts: AUTS });
+        assert_eq!(second.operation.resynchronization, expected);
+
+        if works {
+            let log = network.authenticate(&asked);
+            let mut phone = phone(NasAlgorithm::Aes);
+            phone.open(log.nas()).unwrap();
+            let log = network.finish(&mut phone, SecurityModeComplete::default());
+            open_accept(&mut phone, &log);
+        } else {
+            network.give_challenge(&asked);
+            let log = network.say(refusal);
+            assert_eq!(log.plain(), AuthenticationReject.into());
+            assert_eq!(log.failure(), Failure::Authentication);
+            network.assert_released();
+        }
+    }
+}
+
+/// TS 24.501 §5.4.1.3.7 e.
+#[test]
+fn a_phone_that_still_has_keys_with_the_same_number_gets_another_number() {
+    let mut network = Network::new();
+    let asked = network.connect(request());
+    let log = network.give_challenge(&asked);
+    assert_eq!(Some(key_set_in(&log)), KeySet::native(0));
+    let log = network.say(failure(GmmCause::NgksiAlreadyInUse, None));
+    assert_eq!(log.ausf, []);
+    assert_eq!(Some(key_set_in(&log)), KeySet::native(1));
+    let asked = network.respond();
+    let log = network.confirm(&asked, Ok(genuine()));
+    match phone(NasAlgorithm::Aes).open(log.nas()) {
+        Ok(nas::Message::SecurityModeCommand(command)) => {
+            assert_eq!(Some(command.key_set), KeySet::native(1));
+        }
+        other => panic!("unexpected {other:?}"),
+    }
+}
+
+/// A phone looks at the number of the keys first, so both can be wrong one after the
+/// other. A second failure of either kind ends it.
+#[test]
+fn the_key_set_and_the_sequence_number_are_repaired_apart() {
+    let in_use = failure(GmmCause::NgksiAlreadyInUse, None);
+    let not_in_step = failure(GmmCause::SynchronizationFailure, Some(AUTS));
+    for (first, second) in [(in_use, not_in_step), (not_in_step, in_use)] {
+        for again in [first, second] {
+            let mut network = Network::new();
+            let asked = network.connect(request());
+            network.give_challenge(&asked);
+            for refusal in [first, second] {
+                let log = network.say(refusal);
+                assert_eq!(log.reported, []);
+                if refusal == not_in_step {
+                    network.give_challenge(&log);
+                }
+            }
+            let log = network.say(again);
+            assert_eq!(log.failure(), Failure::Authentication);
+        }
+    }
+}
+
+/// TS 24.501 §5.4.3.6 c and d, §5.5.1.2.8 e.
+#[test]
+fn a_second_request_replaces_the_first_unless_it_is_the_same() {
+    let mut network = Network::new();
+    let first = network.connect(request());
+    let log = network.say(request());
+    log.assert_silent();
+    assert_eq!(log.reported, [Event::UnexpectedNas(network.id)]);
+
+    let second = network.say(other_request());
+    assert!(matches!(second.ausf[..], [nausf::Message::Authenticate(_)]));
+    let late = network.give_challenge(&first);
+    assert_eq!(late.reported, [Event::Ignored]);
+    late.assert_silent();
+
+    // While the challenge is under way.
+    network.give_challenge(&second);
+    network.say(other_request()).assert_silent();
+    let third = network.say(request());
+    network.authenticate(&third);
+    assert_eq!(network.amf().connected_phones(), 1);
+}
+
+/// TS 24.501 §5.4.2.7 c. The phone does not use the new keys yet, so the request has
+/// no protection.
+#[test]
+fn a_request_can_replace_one_that_waits_for_the_security_mode() {
+    let (mut network, _) = Network::secured();
+    network.say(request()).assert_silent();
+    let asked = network.say(other_request());
+    let log = network.authenticate(&asked);
+    let mut phone = phone(NasAlgorithm::Aes);
+    phone.open(log.nas()).unwrap();
+    let log = network.finish(&mut phone, SecurityModeComplete::default());
+    open_accept(&mut phone, &log);
+    network.uplink(protected(&mut phone, RegistrationComplete));
+    assert!(network.amf().registration(supi()).is_some());
+}
+
+/// TS 24.501 §5.5.1.2.8 d.
+#[test]
+fn a_repeated_request_gets_the_accept_again() {
+    let (mut network, mut phone, guti) = accepted();
+    network.wait(3 * PHONE_TIMEOUT + Duration::from_secs(5));
+    let log = network.uplink(protected(&mut phone, request()));
+    // The three that were lost do not matter.
+    match phone.open(log.nas()) {
+        Ok(nas::Message::RegistrationAccept(accept)) => assert_eq!(accept.guti, Some(guti)),
+        other => panic!("unexpected {other:?}"),
+    }
+    // T3550 started again, and this did not count as an expiry.
+    network.wait(Duration::from_secs(5)).assert_silent();
+    let log = network.wait(Duration::from_secs(1));
+    assert!(matches!(
+        phone.open(log.nas()),
+        Ok(nas::Message::RegistrationAccept(_))
+    ));
+    let log = network.wait(PHONE_TIMEOUT);
+    assert_eq!(log.reported, [Event::PhoneSilent(network.id)]);
+}
+
+/// TS 24.501 §5.5.1.2.8 d and f. The gNB has what it needs already.
+#[test]
+fn a_phone_can_register_again_on_the_same_connection() {
+    let (accepted, mut phone_accepted, _) = accepted();
+    let (registered, phone_registered) = Network::registered();
+    phone_accepted
+        .protect(&RegistrationComplete.into())
+        .unwrap();
+    let (repeated, phone_repeated) = Network::registered();
+    for (mut network, mut phone, request) in [
+        (accepted, phone_accepted, other_request()),
+        (registered, phone_registered, other_request()),
+        // Once a registration is complete, the same request starts another one.
+        (repeated, phone_repeated, request()),
+    ] {
+        let asked = network.uplink(protected(&mut phone, request));
+        assert_eq!(asked.ausf, []);
+        let asked = network.answer_registration(&asked, Ok(()));
+        let log = network.answer_access_data(&asked);
+        let accept = phone.open(log.nas()).unwrap();
+        assert!(matches!(accept, nas::Message::RegistrationAccept(_)));
+        let log = network.uplink(protected(&mut phone, RegistrationComplete));
+        assert!(matches!(log.reported[..], [Event::Registered { .. }]));
+    }
+}
+
+/// TS 24.501 §5.5.1.2.8 f: such a request can come from anyone.
+#[test]
+fn an_unprotected_request_does_not_disturb_a_registered_phone() {
+    let (mut network, mut phone) = Network::registered();
+    let before = network.amf().registration(supi()).cloned();
+    network.say(other_request()).assert_silent();
+    assert_eq!(network.amf().registration(supi()), before.as_ref());
+    network.leave();
+    let guti = before.unwrap().guti;
+    let back = RegistrationRequest {
+        key_set: KeySet::native(0),
+        identity: MobileIdentity::Guti(guti),
+        ..request()
+    };
+    let log = network.connect_in(1, phone.protect_initial(&back).unwrap());
+    assert!(is_recognized(&log));
+}
+
+/// TS 24.501 §5.5.1.2.8 a: the phone may or may not have got the accept.
+#[test]
+fn the_old_and_the_new_identity_work_after_a_lost_accept() {
+    for knows_new in [false, true] {
+        let (mut network, mut phone) = Network::registered();
+        let old = network.amf().registration(supi()).unwrap().guti;
+        let request = returning(&network);
+        network.leave();
+        let asked = network.connect_in(1, phone.protect_initial(&request).unwrap());
+        let asked = network.answer_registration(&asked, Ok(()));
+        let log = network.answer_access_data(&asked);
+        let new = open_accept(&mut phone, &log).guti.unwrap();
+        assert_ne!(old, new);
+        let cause = CauseRadioNetwork::RadioConnectionWithUeLost;
+        let log = lose(&mut network, cause);
+        // Not a failure: the phone counts as registered.
+        assert_eq!(log.reported, []);
+        network.leave();
+
+        let back = |guti| RegistrationRequest {
+            identity: MobileIdentity::Guti(guti),
+            ..request.clone()
+        };
+        let (used, unused) = if knows_new { (new, old) } else { (old, new) };
+        let log = network.connect_in(1, phone.protect_initial(&back(used)).unwrap());
+        assert!(is_recognized(&log));
+        // Now it is clear which one the phone has.
+        let log = network.connect_in(1, phone.protect_initial(&back(unused)).unwrap());
+        assert!(!is_recognized(&log));
+    }
+}
+
+fn lose(network: &mut Network, cause: CauseRadioNetwork) -> Log {
+    let cause = Cause::RadioNetwork(cause);
+    let log = network.n2(UeContextReleaseRequest {
+        amf_ue_id: network.id,
+        ran_ue_id: RAN_ID,
+        cause: Some(cause),
+    });
+    assert_eq!(log.release_cause(), cause);
+    log
+}
+
+/// TS 38.413 §8.3.2.2.
+#[test]
+fn a_gnb_can_ask_to_let_a_phone_go() {
+    let cause = CauseRadioNetwork::RadioConnectionWithUeLost;
+    let mut network = Network::new();
+    let asked = network.connect(request());
+    let log = lose(&mut network, cause);
+    let reason = Failure::ConnectionLost(Some(Cause::RadioNetwork(cause)));
+    assert_eq!(log.failure(), reason);
+    network.give_challenge(&asked).assert_silent();
+    network.assert_released();
+
+    let (mut network, mut phone) = Network::registered();
+    let request = returning(&network);
+    let log = lose(&mut network, CauseRadioNetwork::UserInactivity);
+    assert_eq!(log.reported, []);
+    network.leave();
+    let log = network.connect_in(1, phone.protect_initial(&request).unwrap());
+    assert!(is_recognized(&log));
+}
+
+/// Plays the phone from a new challenge to the use of the new keys, which are the same
+/// as before here, but with new counters.
+fn renew(network: &mut Network, old: &mut SecurityContext, asked: &Log) -> (SecurityContext, Log) {
+    let [nausf::Message::Authenticate(question)] = &asked.ausf[..] else {
+        panic!("unexpected {:?}", asked.ausf);
+    };
+    assert_eq!(question.operation.identity, SupiOrSuci::Supi(supi()));
+    let log = network.give_challenge(asked);
+    match old.open(log.nas()) {
+        Ok(nas::Message::AuthenticationRequest(AuthenticationRequest { key_set, .. })) => {
+            assert_eq!(Some(key_set), KeySet::native(1));
+        }
+        other => panic!("unexpected {other:?}"),
+    }
+    let answer = nas::AuthenticationResponse { res_star: RES_STAR };
+    let asked = network.uplink(protected(old, answer));
+    let log = network.confirm(&asked, Ok(genuine()));
+    let mut new = phone(NasAlgorithm::Aes);
+    new.open(log.nas()).unwrap();
+    let complete = protected(&mut new, SecurityModeComplete::default());
+    let log = network.uplink(complete);
+    (new, log)
+}
+
+/// TS 24.501 §4.4.3.5.
+#[test]
+fn a_connected_phone_gets_new_keys_before_its_counters_wrap_around() {
+    let (mut network, mut old) = Network::registered();
+    let registration = network.amf().registration(supi()).cloned();
+    age(&mut network, &mut old, (1 << 24) - 2000);
+    let log = network.uplink(protected(&mut old, RegistrationComplete));
+    log.assert_silent();
+    age(&mut network, &mut old, (1 << 24) - 1000);
+    let asked = network.uplink(protected(&mut old, RegistrationComplete));
+    assert_eq!(network.amf().registration(supi()), registration.as_ref());
+
+    let (mut new, log) = renew(&mut network, &mut old, &asked);
+    log.assert_silent();
+    assert_eq!(network.amf().registration(supi()), registration.as_ref());
+    network.wait(FOREVER).assert_silent();
+
+    // The old keys are of no use any more.
+    let log = network.uplink(protected(&mut old, RegistrationComplete));
+    assert!(matches!(log.reported[..], [Event::UnreadableNas { .. }]));
+    let log = network.uplink(protected(&mut new, RegistrationComplete));
+    assert_eq!(log.reported, [Event::UnexpectedNas(network.id)]);
+}
+
+/// The phone keeps the old keys if it does not get new ones.
+#[test]
+fn a_phone_stays_registered_if_it_gets_no_new_keys() {
+    let (mut network, mut phone) = Network::registered();
+    age(&mut network, &mut phone, (1 << 24) - 1000);
+    network.uplink(protected(&mut phone, RegistrationComplete));
+    let log = network.wait(FOREVER);
+    log.assert_silent();
+    assert_eq!(log.reported, []);
+    assert!(network.amf().registration(supi()).is_some());
+}
+
+#[test]
+fn a_returning_phone_gets_new_keys_before_its_counters_wrap_around() {
+    let (mut network, mut old) = Network::registered();
+    let request = returning(&network);
+    network.leave();
+    age(&mut network, &mut old, (1 << 24) - 1000);
+    let asked = network.connect_in(1, old.protect_initial(&request).unwrap());
+    let (mut new, asked) = renew(&mut network, &mut old, &asked);
+    assert!(matches!(asked.udm[..], [nudm::Message::RegisterAmf(_)]));
+    let asked = network.answer_registration(&asked, Ok(()));
+    let log = network.answer_access_data(&asked);
+    open_accept(&mut new, &log);
+}
+
+/// TS 24.501 §4.4.3.5: nothing can be sent any more, so the connection ends and the
+/// phone starts from the beginning.
+#[test]
+fn a_phone_without_counts_left_has_to_start_from_the_beginning() {
+    let (mut network, mut phone) = Network::registered();
+    let request = returning(&network);
+    age(&mut network, &mut phone, (1 << 24) - 1);
+    let mut asked = network.uplink(protected(&mut phone, RegistrationComplete));
+    // The last count.
+    network.give_challenge(&asked);
+    asked = network.wait(PHONE_TIMEOUT);
+    assert!(matches!(asked.reported[..], [Event::NasNotSent { .. }]));
+    assert_eq!(asked.release_cause(), GAVE_UP);
+    network.assert_released();
+    let mut fresh = self::phone(NasAlgorithm::Aes);
+    let log = network.connect_in(1, fresh.protect_initial(&request).unwrap());
+    assert!(!is_recognized(&log));
+}
+
+/// A phone that connects elsewhere while the AMF still waits on the old connection.
+#[test]
+fn a_registration_on_a_new_connection_wins_over_an_unfinished_one() {
+    let (mut network, _) = Network::secured();
+    let first = network.id;
+    let asked = network.connect(request());
+    let log = network.authenticate(&asked);
+    assert_ne!(network.id, first);
+    let released = log.n2.iter().any(|message| {
+        matches!(message, rusty_core_codec::ngap::Message::UeContextReleaseCommand(command)
+            if command.cause == Some(REPLACED))
+    });
+    assert!(released);
+}
+
+/// The AMF can be saved while a timer runs, and expiries so far still count.
+#[test]
+fn a_saved_amf_still_gives_up() {
+    let mut network = Network::new();
+    let asked = network.connect(request());
+    network.give_challenge(&asked);
+    for expiry in iter::repeat_n(false, 4).chain([true]) {
+        let saved = serde_json::to_string(&network.sim).unwrap();
+        network.sim = serde_json::from_str(&saved).unwrap();
+        let log = network.wait(PHONE_TIMEOUT);
+        let gave_up = log.reported.contains(&Event::PhoneSilent(network.id));
+        assert_eq!(gave_up, expiry);
+    }
+}

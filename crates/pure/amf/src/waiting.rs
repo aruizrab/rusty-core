@@ -1,0 +1,167 @@
+//! What the AMF does when nobody answers.
+//!
+//! A phone waits for one thing at a time, its [`Step`], so it has one timer at most.
+//! [`Amf::enter`] starts the right one with each step.
+
+use core::time::Duration;
+
+use rusty_core_codec::{
+    nas::{GmmCause, IdentityRequest, IdentityType},
+    ngap::{AmfUeNgapId, Cause, CauseNas},
+};
+use rusty_core_node::Ctx;
+
+use crate::{Amf, Event, Failure, Timer, phones::Step};
+
+/// T3550, T3560 and T3570 (TS 24.501 §10.2).
+const PHONE_TIMEOUT: Duration = Duration::from_secs(6);
+/// At this expiry the AMF gives up, instead of sending its message again
+/// (TS 24.501 §5.4.1.3.7 b, §5.4.2.7 b, §5.4.3.6 b and §5.5.1.2.8 c).
+const LAST_EXPIRY: u8 = 5;
+/// How long the AUSF or the UDM may take. Our choice: longer than the AUSF waits for
+/// the UDM, and shorter than a phone waits for the AMF (T3510).
+const FUNCTION_TIMEOUT: Duration = Duration::from_secs(10);
+/// How long a gNB may take to let a phone go. Our choice.
+const RELEASE_TIMEOUT: Duration = Duration::from_secs(5);
+
+impl Timer {
+    /// What to wait for in a step.
+    const fn of(step: &Step, id: AmfUeNgapId) -> Option<Self> {
+        Some(match step {
+            Step::Identity(_) => Self::Identity(id),
+            Step::Answer { .. } | Step::SecurityMode { .. } => Self::Authentication(id),
+            Step::Accepted { .. } => Self::Accept(id),
+            Step::Challenge { .. }
+            | Step::Confirmation(_)
+            | Step::UdmRegistration { .. }
+            | Step::AccessData { .. } => Self::Function(id),
+            Step::Release => Self::Release(id),
+            Step::Registered { .. } => return None,
+        })
+    }
+
+    const fn duration(self) -> Duration {
+        match self {
+            Self::Identity(_) | Self::Authentication(_) | Self::Accept(_) => PHONE_TIMEOUT,
+            Self::Function(_) => FUNCTION_TIMEOUT,
+            Self::Release(_) => RELEASE_TIMEOUT,
+        }
+    }
+}
+
+impl Amf {
+    /// Starts the next step of a phone, and the timer that belongs to it.
+    ///
+    /// To put back a step that goes on, use `set_step` of the phones, which leaves the
+    /// timer alone.
+    pub(crate) fn enter(&mut self, id: AmfUeNgapId, step: Step, ctx: &mut Ctx<'_, Self>) {
+        // It could have been let go because no message can be sent to it any more.
+        if !self.phones.is_released(id) {
+            self.start_timer(id, &step, ctx);
+            self.phones.set_step(id, step);
+        }
+    }
+
+    pub(crate) fn start_timer(&mut self, id: AmfUeNgapId, step: &Step, ctx: &mut Ctx<'_, Self>) {
+        let timer = Timer::of(step, id).map(|timer| ctx.set_timer(timer.duration(), timer));
+        if let Some(old) = self.phones.set_deadline(id, timer) {
+            ctx.cancel_timer(old);
+        }
+    }
+
+    /// Waits as long as before for the same thing. The expiries so far still count.
+    pub(crate) fn wait_again(&mut self, id: AmfUeNgapId, timer: Timer, ctx: &mut Ctx<'_, Self>) {
+        let timer = ctx.set_timer(timer.duration(), timer);
+        if let Some(old) = self.phones.extend_deadline(id, timer) {
+            ctx.cancel_timer(old);
+        }
+    }
+
+    pub(crate) fn expired(&mut self, timer: Timer, ctx: &mut Ctx<'_, Self>) {
+        let (Timer::Identity(id)
+        | Timer::Authentication(id)
+        | Timer::Accept(id)
+        | Timer::Function(id)
+        | Timer::Release(id)) = timer;
+        // The timer of a phone that is gone was cancelled.
+        let Some(expiries) = self.phones.expired(id) else {
+            return;
+        };
+        match timer {
+            Timer::Identity(_) | Timer::Authentication(_) | Timer::Accept(_) => {
+                if expiries < LAST_EXPIRY {
+                    self.wait_again(id, timer, ctx);
+                    self.ask_again(id, ctx);
+                } else {
+                    self.give_up(id, ctx);
+                }
+            }
+            Timer::Function(_) => {
+                if let Some(step) = self.phones.take_step(id) {
+                    self.phones.drop_question(id);
+                    let cause = GmmCause::ProtocolErrorUnspecified;
+                    self.refuse(id, &step, cause, ctx);
+                }
+            }
+            // The gNB does not answer, so there is no use in keeping the phone.
+            Timer::Release(_) => self.forget(id, ctx),
+        }
+    }
+
+    /// Sends the message again that the phone did not answer. Each one gets a new count,
+    /// so that it is not taken for a copy (§4.4.3.1).
+    pub(crate) fn ask_again(&mut self, id: AmfUeNgapId, ctx: &mut Ctx<'_, Self>) {
+        let Some(mut step) = self.phones.take_step(id) else {
+            return;
+        };
+        match &mut step {
+            Step::Identity(_) => {
+                let identity = IdentityType::Suci;
+                self.send(id, IdentityRequest { identity }, ctx);
+            }
+            Step::Answer {
+                request,
+                authentication,
+                ..
+            } => self.send_challenge(id, request, authentication, ctx),
+            Step::SecurityMode { request, new } => {
+                self.send_security_mode(id, request, new, ctx);
+            }
+            Step::Accepted { registration, .. } => self.send_accept(id, registration, ctx),
+            // The phone was not asked for anything.
+            Step::Challenge { .. }
+            | Step::Confirmation(_)
+            | Step::UdmRegistration { .. }
+            | Step::AccessData { .. }
+            | Step::Registered { .. }
+            | Step::Release => {}
+        }
+        self.phones.set_step(id, step);
+    }
+
+    /// Lets a phone go that does not answer.
+    ///
+    /// One that was accepted counts as registered from then on (§5.5.1.2.8 c). That the
+    /// AMF also ends its connection is our choice. The phone stays known, by its old and
+    /// its new temporary identity.
+    fn give_up(&mut self, id: AmfUeNgapId, ctx: &mut Ctx<'_, Self>) {
+        self.abort(id, Failure::NoAnswer, ctx);
+        ctx.emit(|| Event::PhoneSilent(id));
+        self.release(id, Cause::Nas(CauseNas::Unspecified), ctx);
+    }
+
+    /// Reports that an unfinished registration ended, and tells the AUSF if it waits for
+    /// an answer of the phone. The phone has to be released next.
+    pub(crate) fn abort(&mut self, id: AmfUeNgapId, reason: Failure, ctx: &mut Ctx<'_, Self>) {
+        let Some(step) = self.phones.take_step(id) else {
+            return;
+        };
+        if let Step::Answer { authentication, .. } = &step {
+            self.deny(id, authentication.context, ctx);
+        }
+        let is_done = matches!(step, Step::Accepted { .. } | Step::Release);
+        if !is_done && step.registration().is_none() {
+            ctx.emit(|| Event::NotRegistered { phone: id, reason });
+        }
+    }
+}

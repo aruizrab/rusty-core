@@ -328,9 +328,49 @@ fn turns_away_a_phone_whose_first_message_is_too_long() {
 fn a_phone_that_connects_again_gets_a_new_number() {
     let mut bench = Bench::with_phone(7);
     let did = bench.phone(PHONE, connect());
-    assert_eq!(did[0], released(PHONE, 0, ReleaseReason::Reconnected));
-    assert_eq!(did.len(), 3);
-    // The AMF finds out when it uses the old one.
+    assert_eq!(did[0], to_amf(release_request()));
+    assert_eq!(did[1], released(PHONE, 0, ReleaseReason::Reconnected));
+    assert_eq!(did.len(), 4);
+    assert_eq!(bench.amf(downlink_nas(8, 1)).len(), 1);
+    // The end of the old connection does not touch the new one.
+    assert_eq!(bench.amf(release(both())), [to_amf(release_complete())]);
+    let did = bench.phone(PHONE, Uplink::Nas(nas(0x57)));
+    assert!(matches!(did[..], [Did::ToAmf(_)]));
+}
+
+/// TS 38.413 §8.3.2.2 and §8.3.1.3.
+#[test]
+fn asks_the_amf_to_let_a_lost_phone_go() {
+    let mut bench = Bench::with_phone(7);
+    assert_eq!(
+        bench.phone(PHONE, Uplink::Release),
+        [
+            to_amf(release_request()),
+            released(PHONE, 0, ReleaseReason::PhoneLost),
+        ]
+    );
+    // What the AMF sent before it knew.
+    assert_eq!(bench.amf(downlink_nas(7, 0)), []);
+    let failure = ngap::InitialContextSetupFailure {
+        amf_ue_id: amf_id(7),
+        ran_ue_id: RanUeNgapId(0),
+        cause: release_request().cause,
+        diagnostics: None,
+    };
+    assert_eq!(bench.amf(context_request(7, 0)), [to_amf(failure)]);
+    assert_eq!(bench.phone(PHONE, Uplink::Release), [unexpected(PHONE)]);
+
+    assert_eq!(bench.amf(release(both())), [to_amf(release_complete())]);
+    let did = bench.amf(release(both()));
+    assert_eq!(did[1], Did::Reported(Event::WrongPhone(UNKNOWN)));
+}
+
+#[test]
+fn forgets_a_lost_phone_that_the_amf_gave_no_number() {
+    let mut bench = Bench::ready();
+    bench.phone(PHONE, connect());
+    let lost = released(PHONE, 0, ReleaseReason::PhoneLost);
+    assert_eq!(bench.phone(PHONE, Uplink::Release), [lost]);
     assert_eq!(
         bench.amf(downlink_nas(7, 0)),
         [
@@ -338,7 +378,32 @@ fn a_phone_that_connects_again_gets_a_new_number() {
             Did::Reported(Event::WrongPhone(UNKNOWN)),
         ]
     );
-    assert_eq!(bench.amf(downlink_nas(8, 1)).len(), 1);
+}
+
+/// The numbers of the first phone.
+fn both() -> UeNgapIds {
+    UeNgapIds::Pair {
+        amf: amf_id(7),
+        ran: RanUeNgapId(0),
+    }
+}
+
+fn release_request() -> ngap::UeContextReleaseRequest {
+    let cause = CauseRadioNetwork::RadioConnectionWithUeLost;
+    ngap::UeContextReleaseRequest {
+        amf_ue_id: amf_id(7),
+        ran_ue_id: RanUeNgapId(0),
+        cause: Some(Cause::RadioNetwork(cause)),
+    }
+}
+
+fn release_complete() -> ngap::UeContextReleaseComplete {
+    ngap::UeContextReleaseComplete {
+        amf_ue_id: amf_id(7),
+        ran_ue_id: RanUeNgapId(0),
+        location: Some(location()),
+        diagnostics: None,
+    }
 }
 
 #[test]
@@ -362,24 +427,14 @@ fn sets_up_a_context() {
 
 #[test]
 fn releases_a_phone() {
-    let by_both = UeNgapIds::Pair {
-        amf: amf_id(7),
-        ran: RanUeNgapId(0),
-    };
-    for ue_ids in [by_both, UeNgapIds::Amf(amf_id(7))] {
+    for ue_ids in [both(), UeNgapIds::Amf(amf_id(7))] {
         let mut bench = Bench::with_phone(7);
-        let complete = ngap::UeContextReleaseComplete {
-            amf_ue_id: amf_id(7),
-            ran_ue_id: RanUeNgapId(0),
-            location: Some(location()),
-            diagnostics: None,
-        };
         assert_eq!(
             bench.amf(release(ue_ids)),
             [
                 released(PHONE, 0, ReleaseReason::Command(release(ue_ids).cause)),
                 Did::ToPhone(PHONE, Downlink::Release),
-                to_amf(complete),
+                to_amf(release_complete()),
             ]
         );
         assert!(matches!(
@@ -492,6 +547,15 @@ fn refuses_requests_that_only_a_gnb_sends() {
         ..CriticalityDiagnostics::default()
     });
     assert_eq!(bench.amf(uplink), [to_amf(refused), unexpected(AMF)]);
+
+    let mut refused = error(Some(7), Some(0), WRONG_STATE);
+    refused.diagnostics = Some(CriticalityDiagnostics {
+        procedure_code: Some(42),
+        triggering_message: Some(TriggeringMessage::Initiating),
+        ..CriticalityDiagnostics::default()
+    });
+    let did = bench.amf(release_request());
+    assert_eq!(did, [to_amf(refused), unexpected(AMF)]);
 
     let first = ngap::InitialUeMessage {
         ran_ue_id: RanUeNgapId(3),

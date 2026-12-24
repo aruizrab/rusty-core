@@ -59,6 +59,9 @@ pub enum Uplink {
     },
     /// Another message to the core.
     Nas(NasPdu),
+    /// The phone drops the connection. There is no such message in RRC. It stands for
+    /// what a gNB does to find out that a phone is gone.
+    Release,
 }
 
 /// NAS messages carry no keys, so this changes nothing.
@@ -70,7 +73,8 @@ impl HideKeys for Uplink {
                 s_tmsi: _,
                 nas: NasPdu(_),
             }
-            | Self::Nas(NasPdu(_)) => self.clone(),
+            | Self::Nas(NasPdu(_))
+            | Self::Release => self.clone(),
         }
     }
 }
@@ -164,6 +168,8 @@ pub enum Event {
 pub enum ReleaseReason {
     /// The AMF asked for it. It should say why.
     Command(Option<Cause>),
+    /// The phone dropped the connection.
+    PhoneLost,
     /// The phone connected again.
     Reconnected,
     /// The gNB and the AMF do not agree on its numbers (TS 38.413 §10.6).

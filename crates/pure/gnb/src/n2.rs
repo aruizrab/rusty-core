@@ -4,10 +4,10 @@ use core::time::Duration;
 
 use rusty_core_codec::ngap::{
     AmfUeNgapId, Cause, CauseProtocol, CauseRadioNetwork, CriticalityDiagnostics,
-    DownlinkNasTransport, ErrorIndication, InitialContextSetupRequest, InitialContextSetupResponse,
-    InitialUeMessage, Message as Ngap, NgSetupFailure, NgSetupResponse, RanUeNgapId, Received,
-    TimeToWait, TriggeringMessage, UeContextReleaseCommand, UeContextReleaseComplete, UeNgapIds,
-    UplinkNasTransport,
+    DownlinkNasTransport, ErrorIndication, InitialContextSetupFailure, InitialContextSetupRequest,
+    InitialContextSetupResponse, InitialUeMessage, Message as Ngap, NgSetupFailure,
+    NgSetupResponse, RanUeNgapId, Received, TimeToWait, TriggeringMessage, UeContextReleaseCommand,
+    UeContextReleaseComplete, UeContextReleaseRequest, UeNgapIds, UplinkNasTransport,
 };
 
 use crate::{
@@ -68,6 +68,10 @@ impl Gnb {
             Ngap::UplinkNasTransport(message) => {
                 let ids = (Some(message.amf_ue_id), Some(message.ran_ue_id));
                 self.refuse(UplinkNasTransport::PROCEDURE_CODE, ids, ctx);
+            }
+            Ngap::UeContextReleaseRequest(message) => {
+                let ids = (Some(message.amf_ue_id), Some(message.ran_ue_id));
+                self.refuse(UeContextReleaseRequest::PROCEDURE_CODE, ids, ctx);
             }
 
             // Answers to nothing that the gNB asked. They get no answer (§10.4).
@@ -151,8 +155,10 @@ impl Gnb {
         let Some(connection) = self.identify(amf_id, ran_id, ctx) else {
             return;
         };
-        let nas = Downlink::Nas(message.nas);
-        ctx.send(connection.phone, Message::Downlink(nas));
+        // The AMF may not know yet that the phone is gone.
+        if let Some(phone) = connection.phone {
+            ctx.send(phone, Message::Downlink(Downlink::Nas(message.nas)));
+        }
         self.report_ignored((Some(amf_id), Some(ran_id)), ignored, ctx);
     }
 
@@ -165,6 +171,18 @@ impl Gnb {
     ) {
         let (amf_ue_id, ran_ue_id) = (request.amf_ue_id, request.ran_ue_id);
         let Some(Connection { phone, .. }) = self.identify(amf_ue_id, ran_ue_id, ctx) else {
+            return;
+        };
+        let Some(phone) = phone else {
+            // §8.3.1.3.
+            let cause = CauseRadioNetwork::RadioConnectionWithUeLost;
+            let failure = InitialContextSetupFailure {
+                amf_ue_id,
+                ran_ue_id,
+                cause: Some(Cause::RadioNetwork(cause)),
+                diagnostics: ignored,
+            };
+            self.send_n2(failure, ctx);
             return;
         };
         if let Some(nas) = request.nas {

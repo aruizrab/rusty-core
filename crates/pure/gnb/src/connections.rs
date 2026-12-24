@@ -6,10 +6,12 @@ use rusty_core_codec::ngap::{AmfUeNgapId, CauseRadioNetwork, RanUeNgapId};
 use rusty_core_node::NodeId;
 use serde::{Deserialize, Serialize};
 
-/// A phone that is connected.
+/// A connection of a phone. If the phone is gone, it only exists on N2, until the AMF
+/// ends it there too.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct Connection {
-    pub(crate) phone: NodeId,
+    /// `None` if the phone is gone.
+    pub(crate) phone: Option<NodeId>,
     /// The number that this gNB gave the phone.
     pub(crate) ran_id: RanUeNgapId,
     /// The number that the AMF gave it. The first answer of the AMF brings it.
@@ -38,7 +40,7 @@ impl Connections {
         let ran_id = RanUeNgapId(self.next_id);
         self.next_id = self.next_id.wrapping_add(1);
         self.insert(Connection {
-            phone,
+            phone: Some(phone),
             ran_id,
             amf_id: None,
         });
@@ -52,7 +54,9 @@ impl Connections {
             amf_id,
         } = connection;
         self.by_ran_id.insert(ran_id, connection);
-        self.by_phone.insert(phone, ran_id);
+        if let Some(phone) = phone {
+            self.by_phone.insert(phone, ran_id);
+        }
         if let Some(amf_id) = amf_id {
             self.by_amf_id.insert(amf_id, ran_id);
         }
@@ -95,9 +99,19 @@ impl Connections {
         self.by_ran_id.get(ran_id).copied()
     }
 
+    /// Marks that a phone is gone. Its numbers stay in use.
+    pub(crate) fn lose_phone(&mut self, phone: NodeId) {
+        let ran_id = self.by_phone.remove(&phone);
+        if let Some(connection) = ran_id.and_then(|id| self.by_ran_id.get_mut(&id)) {
+            connection.phone = None;
+        }
+    }
+
     pub(crate) fn remove(&mut self, ran_id: RanUeNgapId) -> Option<Connection> {
         let connection = self.by_ran_id.remove(&ran_id)?;
-        self.by_phone.remove(&connection.phone);
+        if let Some(phone) = connection.phone {
+            self.by_phone.remove(&phone);
+        }
         if let Some(amf_id) = connection.amf_id {
             self.by_amf_id.remove(&amf_id);
         }
