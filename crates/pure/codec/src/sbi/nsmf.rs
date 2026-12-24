@@ -1,0 +1,243 @@
+//! `Nsmf_PDUSession`, with which the AMF opens and closes a data session in the
+//! SMF, and passes it what the phone and the gNB say about it (TS 29.502 §5.2).
+//!
+//! The AMF does not read those messages. Those of the phone are
+//! [`nas::sm`](crate::nas::sm), and those of the gNB have a name here for each
+//! kind ([`FromGnb`], [`ToGnb`]) because the AMF chooses the NGAP message by it.
+//!
+//! The SMF answers a request with what has to be sent. What it sends on its own,
+//! such as the message that accepts a session, needs a service of the AMF, which
+//! is not here yet.
+
+use rusty_core_node::HideKeys;
+use rusty_core_types::{Dnn, Guami, PduSessionId, Snssai, Supi};
+use serde::{Deserialize, Serialize};
+
+use super::{Operation, Request, Response, ResponseTo};
+use crate::{nas::NasContainer, ngap::Transfer};
+
+/// A message of this service, in either direction.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Message {
+    /// Passes on the wish of a phone for a session.
+    CreateSmContext(Request<CreateSmContext>),
+    /// Answers [`Message::CreateSmContext`].
+    CreateSmContextResponse(ResponseTo<CreateSmContext>),
+    /// Passes on what the phone or the gNB said about a session.
+    UpdateSmContext(Request<UpdateSmContext>),
+    /// Answers [`Message::UpdateSmContext`].
+    UpdateSmContextResponse(ResponseTo<UpdateSmContext>),
+    /// Ends a session without a word to the phone and the gNB.
+    ReleaseSmContext(Request<ReleaseSmContext>),
+    /// Answers [`Message::ReleaseSmContext`].
+    ReleaseSmContextResponse(ResponseTo<ReleaseSmContext>),
+}
+
+impl HideKeys for Message {
+    /// These messages carry no keys.
+    fn without_keys(&self) -> Self {
+        // Without `..`, so that a new field has to be considered here.
+        match self {
+            Self::CreateSmContext(Request {
+                id: _,
+                operation:
+                    CreateSmContext {
+                        supi: _,
+                        guami: _,
+                        session: _,
+                        slice: _,
+                        dnn: _,
+                        nas: _,
+                    },
+            })
+            | Self::CreateSmContextResponse(Response {
+                id: _,
+                result: Ok(SmContextRef(_)) | Err(CreateError { error: _, nas: _ }),
+            })
+            | Self::UpdateSmContext(Request {
+                id: _,
+                operation:
+                    UpdateSmContext {
+                        context: _,
+                        nas: _,
+                        gnb: _,
+                    },
+            })
+            | Self::UpdateSmContextResponse(Response {
+                id: _,
+                result:
+                    Ok(Updated { nas: _, gnb: _ })
+                    | Err(UpdateError {
+                        error: _,
+                        nas: _,
+                        gnb: _,
+                    }),
+            })
+            | Self::ReleaseSmContext(Request {
+                id: _,
+                operation: ReleaseSmContext { context: _ },
+            })
+            | Self::ReleaseSmContextResponse(Response {
+                id: _,
+                result: Ok(()) | Err(_),
+            }) => self.clone(),
+        }
+    }
+}
+
+/// Names what an SMF knows about one session of one phone. The SMF chooses it, and
+/// it has a meaning only there.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct SmContextRef(pub u64);
+
+/// Passes on the wish of a phone for a session: `POST /sm-contexts` with
+/// `SmContextCreateData` (TS 29.502 §6.1.6.2.2).
+///
+/// Not here, because it is always the same: the radio is NR, and the session is a
+/// new one, not one that comes from another access or from 4G.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CreateSmContext {
+    /// The phone.
+    pub supi: Supi,
+    /// The AMF that asks, which also names the network that serves the phone.
+    pub guami: Guami,
+    /// The session, as the phone numbers it.
+    pub session: PduSessionId,
+    /// The slice.
+    pub slice: Snssai,
+    /// The data network, which the AMF chooses if the phone did not.
+    pub dnn: Dnn,
+    /// The message of the phone.
+    pub nas: NasContainer,
+}
+
+impl Operation for CreateSmContext {
+    /// The SMF has made a context. This does not accept the session yet.
+    type Output = SmContextRef;
+    type Error = CreateError;
+}
+
+/// Refuses a session, `SmContextCreateError` (TS 29.502 §6.1.6.2.35).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CreateError {
+    /// Why.
+    pub error: Error,
+    /// The message for the phone that says so.
+    pub nas: Option<NasContainer>,
+}
+
+/// Passes on what the phone or the gNB said:
+/// `POST /sm-contexts/{smContextRef}/modify` with `SmContextUpdateData`
+/// (TS 29.502 §6.1.6.2.4).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UpdateSmContext {
+    /// The session.
+    pub context: SmContextRef,
+    /// A message of the phone.
+    pub nas: Option<NasContainer>,
+    /// What the gNB said.
+    pub gnb: Option<FromGnb>,
+}
+
+impl Operation for UpdateSmContext {
+    type Output = Updated;
+    type Error = UpdateError;
+}
+
+/// What the AMF has to send now, `SmContextUpdatedData` (TS 29.502 §6.1.6.2.5).
+/// Without any content it stands for the response 204.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Updated {
+    /// A message for the phone.
+    pub nas: Option<NasContainer>,
+    /// What the gNB has to do. If both are there, the gNB passes the message on.
+    pub gnb: Option<ToGnb>,
+}
+
+/// The SMF could not do what an update asks for, `SmContextUpdateError`
+/// (TS 29.502 §6.1.6.2.36).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UpdateError {
+    /// Why.
+    pub error: Error,
+    /// A message for the phone.
+    pub nas: Option<NasContainer>,
+    /// What the gNB has to do.
+    pub gnb: Option<ToGnb>,
+}
+
+/// Ends a session: `POST /sm-contexts/{smContextRef}/release` (TS 29.502 §5.2.2.4).
+/// The SMF tells neither the phone nor the gNB, so this is for a phone that is
+/// gone. A phone that ends one session says so in an [`UpdateSmContext`].
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReleaseSmContext {
+    /// The session.
+    pub context: SmContextRef,
+}
+
+impl Operation for ReleaseSmContext {
+    type Output = ();
+    type Error = Error;
+}
+
+/// What a gNB said about a session, after `N2SmInfoType` (TS 29.502 §6.1.6.3.12).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum FromGnb {
+    /// `PDU_RES_SETUP_RSP`, a
+    /// [`SetupResponseTransfer`](crate::ngap::SetupResponseTransfer).
+    SetUp(Transfer),
+    /// `PDU_RES_SETUP_FAIL`, a
+    /// [`SetupFailureTransfer`](crate::ngap::SetupFailureTransfer).
+    NotSetUp(Transfer),
+    /// `PDU_RES_REL_RSP`, a
+    /// [`ReleaseResponseTransfer`](crate::ngap::ReleaseResponseTransfer).
+    Released(Transfer),
+}
+
+/// What a gNB has to do for a session, after `N2SmInfoType`
+/// (TS 29.502 §6.1.6.3.12).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ToGnb {
+    /// `PDU_RES_SETUP_REQ`, a
+    /// [`SetupRequestTransfer`](crate::ngap::SetupRequestTransfer).
+    SetUp(Transfer),
+    /// `PDU_RES_REL_CMD`, a
+    /// [`ReleaseCommandTransfer`](crate::ngap::ReleaseCommandTransfer).
+    Release(Transfer),
+}
+
+/// Why the SMF refuses, from TS 29.502 §6.1.7.3 and TS 29.500 §5.2.7.2.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Error {
+    /// `N1_SM_ERROR`: the message of the phone cannot be read.
+    N1SmError,
+    /// `N2_SM_ERROR`: what the gNB said cannot be read.
+    N2SmError,
+    /// `SNSSAI_DENIED`: the phone may not use this slice.
+    SnssaiDenied,
+    /// `DNN_DENIED`: the phone may not use this data network.
+    DnnDenied,
+    /// `PDUTYPE_DENIED`: the phone may not use this type of session.
+    PduTypeDenied,
+    /// `SSC_DENIED`: the phone may not use this session and service continuity mode.
+    SscDenied,
+    /// `SUBSCRIPTION_DENIED`: the subscription does not allow the session.
+    SubscriptionDenied,
+    /// `DNN_NOT_SUPPORTED`: the SMF does not know the data network.
+    DnnNotSupported,
+    /// `PDUTYPE_NOT_SUPPORTED`: the data network does not have this type of session.
+    PduTypeNotSupported,
+    /// `SSC_NOT_SUPPORTED`: the same for the mode.
+    SscNotSupported,
+    /// `CONTEXT_NOT_FOUND`: the SMF does not know the session.
+    ContextNotFound,
+    /// `INSUFFICIENT_RESOURCES_SLICE_DNN`: for example, no address is free.
+    InsufficientResources,
+    /// `UPF_NOT_RESPONDING`
+    UpfNotResponding,
+    /// `PEER_NOT_RESPONDING`: another function that the SMF needs, such as the UDM.
+    PeerNotResponding,
+    /// `SYSTEM_FAILURE`
+    SystemFailure,
+}

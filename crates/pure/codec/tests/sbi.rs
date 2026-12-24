@@ -6,10 +6,19 @@
     reason = "clippy.toml allows it in tests, but not in what tests call"
 )]
 
-use rusty_core_codec::sbi::{
-    Challenge, Request, RequestId, Response, Resynchronization,
-    nausf::{self, Answer, AuthCtxId, Authentication, Confirm, Confirmation},
-    nudm::{self, AuthData, HomeVector},
+use rusty_core_codec::{
+    nas::NasContainer,
+    ngap::Transfer,
+    sbi::{
+        Challenge, Request, RequestId, Response, Resynchronization,
+        nausf::{self, Answer, AuthCtxId, Authentication, Confirm, Confirmation},
+        nsmf::{
+            self, CreateError, CreateSmContext, Error, FromGnb, ReleaseSmContext, SmContextRef,
+            ToGnb, UpdateError, UpdateSmContext, Updated,
+        },
+        nudm::{self, Allowed, AuthData, DefaultQos, GetSessionData, HomeVector, SessionData},
+    },
+    session::{Ambr, Arp, ArpPriority, BitRate, FiveQi, SessionType, SscMode},
 };
 use rusty_core_crypto::key::{HresStar, KAusf, KSeaf, ResStar};
 use rusty_core_node::HideKeys;
@@ -90,6 +99,119 @@ fn keys_are_saved_and_can_be_left_out() {
     let (nausf, nudm) = messages();
     check(nausf);
     check(nudm);
+}
+
+/// Everything that an AMF and an SMF ask for a data session.
+#[test]
+fn session_operations_are_saved_and_have_no_keys() {
+    let request = || NasContainer(vec![0x2E, 5, 1, 0xC1, 0xFF, 0xFF]);
+    let transfer = || Transfer(vec![0]);
+    let context = SmContextRef(7);
+    let create = Request {
+        id: ID,
+        operation: CreateSmContext {
+            supi: "imsi-999700000000001".parse().unwrap(),
+            guami: "999-70-010041".parse().unwrap(),
+            session: "5".parse().unwrap(),
+            slice: "1".parse().unwrap(),
+            dnn: "internet".parse().unwrap(),
+            nas: request(),
+        },
+    };
+    let update = |gnb| Request {
+        id: ID,
+        operation: UpdateSmContext {
+            context,
+            nas: Some(request()),
+            gnb,
+        },
+    };
+    let release = Request {
+        id: ID,
+        operation: ReleaseSmContext { context },
+    };
+    let error = Error::DnnNotSupported;
+    let nas = Some(request());
+    let updated = |gnb| update(None).respond(Ok(Updated { nas: None, gnb }));
+    check_without_keys(vec![
+        nsmf::Message::CreateSmContextResponse(create.respond(Ok(context))),
+        nsmf::Message::CreateSmContextResponse(create.respond(Err(CreateError { error, nas }))),
+        nsmf::Message::CreateSmContext(create),
+        nsmf::Message::UpdateSmContext(update(Some(FromGnb::SetUp(transfer())))),
+        nsmf::Message::UpdateSmContext(update(Some(FromGnb::NotSetUp(transfer())))),
+        nsmf::Message::UpdateSmContext(update(Some(FromGnb::Released(transfer())))),
+        nsmf::Message::UpdateSmContextResponse(updated(None)),
+        nsmf::Message::UpdateSmContextResponse(updated(Some(ToGnb::SetUp(transfer())))),
+        nsmf::Message::UpdateSmContextResponse(update(None).respond(Err(UpdateError {
+            error: Error::ContextNotFound,
+            nas: None,
+            gnb: Some(ToGnb::Release(transfer())),
+        }))),
+        nsmf::Message::ReleaseSmContextResponse(release.respond(Ok(()))),
+        nsmf::Message::ReleaseSmContextResponse(release.respond(Err(Error::ContextNotFound))),
+        nsmf::Message::ReleaseSmContext(release),
+    ]);
+
+    let get = Request {
+        id: ID,
+        operation: GetSessionData {
+            supi: "imsi-999700000000001".parse().unwrap(),
+            slice: "1".parse().unwrap(),
+            dnn: "internet".parse().unwrap(),
+        },
+    };
+    let rate = BitRate::new(1_000_000).unwrap();
+    let data = SessionData {
+        types: Allowed {
+            default: SessionType::Ipv4,
+            other: vec![SessionType::Ipv6],
+        },
+        ssc_modes: Allowed {
+            default: SscMode::Mode1,
+            other: vec![],
+        },
+        default_qos: Some(DefaultQos {
+            five_qi: FiveQi::new(9).unwrap(),
+            arp: Arp {
+                priority: ArpPriority::new(8).unwrap(),
+                may_preempt: false,
+                preemptable: true,
+            },
+        }),
+        ambr: Some(Ambr {
+            downlink: rate,
+            uplink: rate,
+        }),
+    };
+    assert!(data.types.contains(&SessionType::Ipv4) && data.types.contains(&SessionType::Ipv6));
+    assert!(!data.types.contains(&SessionType::Ethernet));
+    check_without_keys(vec![
+        nudm::Message::GetSessionDataResponse(get.respond(Ok(data))),
+        nudm::Message::GetSessionDataResponse(get.respond(Err(nudm::Error::DataNotFound))),
+        nudm::Message::GetSessionData(get),
+    ]);
+}
+
+fn check_without_keys<M>(messages: Vec<M>)
+where
+    M: std::fmt::Debug + PartialEq + HideKeys + Serialize + for<'de> Deserialize<'de>,
+{
+    for message in messages {
+        assert!(!format!("{message:?}").contains("0000000001"));
+        let saved = serde_json::to_string(&message).unwrap();
+        assert_eq!(serde_json::from_str::<M>(&saved).unwrap(), message);
+        assert_eq!(message.without_keys(), message);
+    }
+}
+
+/// A snapshot cannot smuggle in a value that does not exist.
+#[test]
+fn values_out_of_range_are_refused() {
+    assert!(serde_json::from_str::<BitRate>("4000000000001").is_err());
+    assert!(serde_json::from_str::<FiveQi>("0").is_err());
+    assert!(serde_json::from_str::<FiveQi>("255").is_err());
+    assert!(serde_json::from_str::<ArpPriority>("0").is_err());
+    assert!(serde_json::from_str::<ArpPriority>("16").is_err());
 }
 
 #[test]

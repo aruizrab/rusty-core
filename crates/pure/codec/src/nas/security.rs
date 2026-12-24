@@ -296,7 +296,9 @@ const fn required_header(message: &Message) -> SecurityHeader {
         | Message::IdentityRequest(_)
         | Message::IdentityResponse(_)
         | Message::SecurityModeReject(_)
-        | Message::GmmStatus(_) => SecurityHeader::IntegrityCiphered,
+        | Message::GmmStatus(_)
+        | Message::UlNasTransport(_)
+        | Message::DlNasTransport(_) => SecurityHeader::IntegrityCiphered,
     }
 }
 

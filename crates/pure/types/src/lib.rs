@@ -19,12 +19,15 @@
 //! | [`Snssai`] | `1` or `1-0000FF` | TS 29.571 §5.4 |
 //! | [`PduSessionId`] | `5` | this crate |
 //! | [`GnbId`] | `000001/24` | this crate |
+//! | [`Teid`] | `0000002A` | this crate |
+//! | [`Qfi`] | `9` | this crate |
+//! | [`Dnn`] | `internet` | TS 23.003 §9A |
 //!
 //! Hexadecimal digits are read in either case and written in upper case.
 //!
-//! Serde uses the same text, except that a [`PduSessionId`] is a number. The
-//! structures that service-based interfaces use, and the byte layouts of NAS and
-//! NGAP, belong to the codecs.
+//! Serde uses the same text, except that a [`PduSessionId`] and a [`Qfi`] are
+//! numbers. The structures that service-based interfaces use, and the byte layouts of
+//! NAS and NGAP, belong to the codecs.
 //!
 //! # Privacy
 //!
@@ -57,6 +60,7 @@ mod subscriber;
 #[cfg(test)]
 mod tests;
 mod text;
+mod user_plane;
 
 pub use amf::{AmfId, Guami, Guti, STmsi, Tmsi};
 pub use area::{GnbId, Tac, Tai};
@@ -68,3 +72,4 @@ pub use slice::{Sd, Snssai};
 pub use subscriber::{
     ConcealedMsin, Imsi, Msin, ProtectionScheme, RoutingIndicator, SchemeOutput, Suci, Supi,
 };
+pub use user_plane::{Dnn, Qfi, Teid};
