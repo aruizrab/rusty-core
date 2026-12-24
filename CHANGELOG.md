@@ -23,6 +23,8 @@ vulnerability name its CVE or advisory.
   `rusty-core validate` to check them. Nothing runs them yet.
 - Subscribers with test keys that come from the seed of the scenario, as a library
   that nothing uses yet.
+- An AMF that accepts a gNB with NG Setup, or refuses it if they serve no common
+  network, as a library that nothing uses yet.
 
 ### Changed
 

@@ -465,6 +465,14 @@ dependencies = [
 [[package]]
 name = "rusty-core-amf"
 version = "0.0.0"
+dependencies = [
+ "rusty-core-codec",
+ "rusty-core-node",
+ "rusty-core-sim",
+ "rusty-core-types",
+ "serde",
+ "serde_json",
+]
 
 [[package]]
 name = "rusty-core-ausf"

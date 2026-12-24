@@ -1,0 +1,83 @@
+//! NG Setup, with which a gNB introduces itself (TS 38.413 §8.7.1).
+
+use alloc::vec;
+
+use rusty_core_codec::ngap::{
+    Cause, CauseMisc, CriticalityDiagnostics, NgSetupFailure, NgSetupRequest, NgSetupResponse,
+    PlmnSupport, ServedGuami,
+};
+use rusty_core_node::{Ctx, NodeId};
+
+use crate::{Amf, Config, Event, Gnb, send_ngap};
+
+/// The weight among the AMFs of a set, which matters only once there are several.
+const RELATIVE_CAPACITY: u8 = 255;
+
+impl Amf {
+    /// Accepts the gNB if it broadcasts the network of this AMF, and refuses it
+    /// otherwise (§8.7.1.4). A gNB with none of the AMF's slices is accepted, as
+    /// the specification names no such reason to refuse it.
+    ///
+    /// `ignored` is what the codec did not understand in the request. The answer
+    /// reports it (§10.3.4.2).
+    pub(crate) fn set_up_gnb(
+        &mut self,
+        from: NodeId,
+        request: &NgSetupRequest,
+        ignored: Option<CriticalityDiagnostics>,
+        ctx: &mut Ctx<'_, Self>,
+    ) {
+        // Setup erases what an earlier one agreed on (§8.7.1.1).
+        self.gnbs.remove(&from);
+
+        let gnb = request.gnb;
+        // The answer already says which procedure it is about, so only an Error
+        // Indication names it here (§9.3.1.3).
+        let diagnostics = ignored.map(|ignored| CriticalityDiagnostics {
+            elements: ignored.elements,
+            ..CriticalityDiagnostics::default()
+        });
+        let served = self.config.guami.plmn;
+        let mut broadcast = request.tracking_areas.iter().flat_map(|area| &area.plmns);
+        if !broadcast.any(|network| network.plmn == served) {
+            let cause = Cause::Misc(CauseMisc::UnknownPlmnOrSnpn);
+            let failure = NgSetupFailure {
+                cause: Some(cause),
+                // Trying again helps only after someone changes the configuration.
+                time_to_wait: None,
+                diagnostics,
+            };
+            send_ngap(from, &failure.into(), ctx);
+            ctx.emit(|| Event::GnbRefused { gnb, cause });
+            return;
+        }
+
+        let known = Gnb {
+            plmn: gnb.plmn,
+            id: gnb.gnb,
+        };
+        self.gnbs.insert(from, known);
+        send_ngap(from, &response(&self.config, diagnostics).into(), ctx);
+        ctx.emit(|| Event::GnbAccepted(gnb));
+    }
+}
+
+/// Tells a gNB what the AMF serves (§9.2.6.2).
+pub(crate) fn response(
+    config: &Config,
+    diagnostics: Option<CriticalityDiagnostics>,
+) -> NgSetupResponse {
+    NgSetupResponse {
+        name: config.name.clone(),
+        served_guamis: vec![ServedGuami {
+            guami: config.guami,
+            backup_amf: None,
+        }],
+        relative_capacity: Some(RELATIVE_CAPACITY),
+        plmns: vec![PlmnSupport {
+            plmn: config.guami.plmn,
+            slices: config.slices.clone(),
+        }],
+        diagnostics,
+    }
+}
