@@ -4,6 +4,7 @@ use alloc::{borrow::ToOwned, string::String, vec::Vec};
 
 use oxirush_pfcp as wire;
 use rusty_core_types::Qfi;
+use serde::{Deserialize, Serialize};
 
 use super::first;
 use crate::{
@@ -15,7 +16,7 @@ use crate::{
 };
 
 /// Packets of one service (TS 29.244 §8.2.5). At least one field is needed.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct SdfFilter {
     /// Addresses, protocol and ports as an IP filter rule, such as
     /// `permit out ip from any to assigned`.
@@ -70,7 +71,7 @@ impl Value for SdfFilter {
 }
 
 /// Whether packets may pass, for each direction (TS 29.244 §8.2.7).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct GateStatus {
     /// Whether packets from the phone may pass.
     pub uplink_open: bool,
@@ -107,7 +108,7 @@ impl GateStatus {
 
 /// Limits of a bit rate in kilobits per second, numbers of 40 bits (TS 29.244 §8.2.8
 /// and §8.2.9).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct BitRates {
     /// For packets from the phone.
     pub uplink: u64,
@@ -241,7 +242,7 @@ impl Timer {
 
 /// A differentiated services code point, 0 to 63. PFCP sends it as the upper bits of a
 /// ToS/Traffic Class octet with the mask 0xFC (TS 29.244 §8.2.12).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Dscp(pub u8);
 
 impl Value for Dscp {

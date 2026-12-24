@@ -1,0 +1,239 @@
+//! Session management function (SMF).
+//!
+//! [`Smf`] is the state machine. So far it controls user plane functions (UPFs) over N4
+//! with PFCP (TS 29.244). Nothing asks it for data sessions yet: what will do so uses
+//! [`Smf::establish`], [`Smf::modify`] and [`Smf::delete`].
+//!
+//! ```text
+//! SMF                               UPF
+//!  │── Heartbeat ──────────────────>│   when did the UPF start?
+//!  │── Association Setup ──────────>│   once, before any session
+//!  │<────────────── Heartbeat ─────>│   regularly, from both sides
+//!  │── Session Establishment ──────>│   the rules for the packets of a session
+//!  │── Session Modification ───────>│   changes of the rules
+//!  │── Session Deletion ───────────>│
+//!  │── Association Release ────────>│   ends all its sessions
+//! ```
+//!
+//! # When the two disagree
+//!
+//! A UPF that restarts has no sessions any more. A request without an answer may or may
+//! not have been carried out. In both cases, and if the UPF says that it does not know
+//! the SMF, the SMF gives up the association and every session in it, reports them as
+//! lost, and sets up a new association. That makes the UPF delete whatever it still has
+//! (TS 29.244 §6.2.6.2.2), so both start again with the same: nothing.
+//!
+//! One gap remains, and PFCP offers nothing to close it: the UPF cannot tell that a
+//! request is outdated if it arrives after the new association. It may then keep a
+//! session that the SMF does not know, until the next association.
+
+#![no_std]
+
+extern crate alloc;
+
+mod association;
+mod interface;
+mod sessions;
+
+use alloc::collections::{BTreeMap, BTreeSet};
+use core::net::Ipv4Addr;
+
+use rusty_core_codec::pfcp::{
+    self, Body, Seid, Timestamp,
+    delivery::{Arrival, Datagram, Delivery, Failure, ReplyTo},
+};
+use rusty_core_node::{Ctx, Input, Node, NodeId, Time};
+use serde::{Deserialize, Serialize};
+
+use association::Association;
+pub use interface::{Event, Loss, Message, NewSession, NotSent, Operation, Timer};
+use sessions::Session;
+
+/// What an operator decides about an SMF.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Config {
+    /// Its name on N4. A name that stays the same after a restart lets a UPF clean up.
+    pub name: pfcp::NodeId,
+    /// Its address on N4.
+    pub address: Ipv4Addr,
+    /// The UPFs to work with.
+    pub upfs: BTreeSet<NodeId>,
+    /// The date at the start of the run. Peers notice a restart if it happens at least a
+    /// second after the last start.
+    pub epoch: Timestamp,
+}
+
+/// The state of an SMF.
+///
+/// After a restart it is a new one, with the same configuration.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Smf {
+    config: Config,
+    /// When it started, which tells peers whether it restarted.
+    started: Timestamp,
+    delivery: Delivery<Purpose>,
+    associations: BTreeMap<NodeId, Association>,
+    /// By the identifier that the SMF chose.
+    sessions: BTreeMap<Seid, Session>,
+    next_session: u64,
+}
+
+/// What a request to a UPF is for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+enum Purpose {
+    Associate,
+    Heartbeat,
+    Release,
+    Establish(Seid),
+    Modify(Seid),
+    Delete(Seid),
+}
+
+impl Smf {
+    /// Creates an SMF that sets up its associations when it starts.
+    #[must_use]
+    pub fn new(config: Config) -> Self {
+        Self {
+            started: config.epoch,
+            config,
+            delivery: Delivery::default(),
+            associations: BTreeMap::new(),
+            sessions: BTreeMap::new(),
+            next_session: 0,
+        }
+    }
+
+    /// The sessions that the SMF has or is about to have in a UPF.
+    pub fn sessions(&self) -> impl Iterator<Item = Seid> {
+        self.sessions.keys().copied()
+    }
+
+    fn start(&mut self, ctx: &mut Ctx<'_, Self>) {
+        self.started = self.config.epoch.after(ctx.now().since(Time::ZERO));
+        // Identifiers from before a restart must not name new sessions, or a late
+        // message would reach the wrong one.
+        self.next_session = u64::from(self.started.0) << 32 | 1;
+        self.delivery.start(ctx);
+        for upf in self.config.upfs.clone() {
+            self.associate(upf, ctx);
+        }
+    }
+
+    fn receive(&mut self, from: NodeId, datagram: Datagram, ctx: &mut Ctx<'_, Self>) {
+        match self.delivery.receive(from, datagram, ctx) {
+            Arrival::Request(received, reply) => {
+                let session = received.message.header.session;
+                self.requested(from, session, received.message.body, reply, ctx);
+            }
+            Arrival::BadRequest(error, reply) => {
+                ctx.emit(|| Event::Unreadable(error));
+                if let Some(answer) = error.answer(&self.config.name) {
+                    let session = answer.header.session;
+                    self.answer(reply, session, answer.body, ctx);
+                }
+            }
+            Arrival::Response(purpose, result) => self.answered(from, purpose, result, ctx),
+            Arrival::Repeated => {}
+            Arrival::Discarded => ctx.emit(|| Event::Ignored),
+        }
+    }
+
+    fn requested(
+        &mut self,
+        upf: NodeId,
+        session: Option<Seid>,
+        body: Body,
+        reply: ReplyTo,
+        ctx: &mut Ctx<'_, Self>,
+    ) {
+        match body {
+            Body::HeartbeatRequest(request) => self.heartbeat_requested(upf, &request, reply, ctx),
+            Body::AssociationUpdateRequest(request) => {
+                self.update_requested(upf, &request, reply, ctx);
+            }
+            Body::AssociationSetupRequest(_) => self.setup_requested(reply, ctx),
+            Body::NodeReportRequest(report) => self.node_reported(upf, report, reply, ctx),
+            Body::SessionReportRequest(report) => {
+                let session = session.unwrap_or_default();
+                self.session_reported(upf, session, report, reply, ctx);
+            }
+            // Only an SMF sends the others (TS 29.244 §7.6.5).
+            _ => ctx.emit(|| Event::Ignored),
+        }
+    }
+
+    /// Goes on after a request ended.
+    fn answered(
+        &mut self,
+        upf: NodeId,
+        purpose: Purpose,
+        result: Result<Body, Failure>,
+        ctx: &mut Ctx<'_, Self>,
+    ) {
+        match purpose {
+            Purpose::Associate => self.setup_answered(upf, result, ctx),
+            Purpose::Heartbeat => self.heartbeat_answered(upf, result, ctx),
+            Purpose::Release => self.released(upf, ctx),
+            Purpose::Establish(session) => self.establishment_answered(upf, session, result, ctx),
+            Purpose::Modify(session) => self.modification_answered(upf, session, result, ctx),
+            Purpose::Delete(session) => self.deletion_answered(upf, session, result, ctx),
+        }
+    }
+
+    /// Sends a request that is not about a session. Returns whether it was sent, which
+    /// only a wrong configuration can prevent, such as a name that is too long.
+    fn request(
+        &mut self,
+        upf: NodeId,
+        body: impl Into<Body>,
+        purpose: Purpose,
+        ctx: &mut Ctx<'_, Self>,
+    ) -> bool {
+        let result = self.delivery.request(upf, None, body, purpose, ctx);
+        if let Err(error) = result {
+            ctx.emit(|| Event::NotSent(error));
+        }
+        result.is_ok()
+    }
+
+    fn answer(
+        &mut self,
+        to: ReplyTo,
+        session: Option<Seid>,
+        body: impl Into<Body>,
+        ctx: &mut Ctx<'_, Self>,
+    ) {
+        let result = if self.is_associated(to.peer()) {
+            self.delivery.answer(to, session, body, ctx)
+        } else {
+            self.delivery.answer_stranger(&to, session, body, ctx)
+        };
+        if let Err(error) = result {
+            ctx.emit(|| Event::NotSent(error));
+        }
+    }
+}
+
+impl Node for Smf {
+    type Message = Message;
+    type Timer = Timer;
+    type Event = Event;
+
+    fn handle(&mut self, input: Input<Message, Timer>, ctx: &mut Ctx<'_, Self>) {
+        match input {
+            Input::Start => self.start(ctx),
+            Input::Message { from, message } => match message {
+                Message::N4(datagram) => self.receive(from, datagram, ctx),
+            },
+            Input::Timer(timer) => match timer {
+                Timer::Unanswered(timer) => {
+                    if let Some((upf, purpose)) = self.delivery.expired(timer, ctx) {
+                        self.answered(upf, purpose, Err(Failure::Silence), ctx);
+                    }
+                }
+                Timer::Heartbeat(upf) => self.heartbeat_is_due(upf, ctx),
+                Timer::Associate(upf) => self.associate(upf, ctx),
+            },
+        }
+    }
+}

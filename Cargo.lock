@@ -743,6 +743,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "rusty-core-smf"
+version = "0.0.0"
+dependencies = [
+ "proptest",
+ "rand_chacha",
+ "rand_core",
+ "rusty-core-codec",
+ "rusty-core-node",
+ "rusty-core-types",
+ "rusty-core-upf",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "rusty-core-types"
 version = "0.0.0"
 dependencies = [
@@ -773,6 +788,19 @@ dependencies = [
  "rusty-core-crypto",
  "rusty-core-node",
  "rusty-core-sim",
+ "rusty-core-types",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "rusty-core-upf"
+version = "0.0.0"
+dependencies = [
+ "rand_chacha",
+ "rand_core",
+ "rusty-core-codec",
+ "rusty-core-node",
  "rusty-core-types",
  "serde",
  "serde_json",

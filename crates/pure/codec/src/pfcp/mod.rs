@@ -24,8 +24,14 @@
 //! the cause of a rejection. Whatever needs more than the message is up to its
 //! receiver: whether a rule exists, whether two rules have the same number, or whether
 //! the peer has the feature that an element needs.
+//!
+//! # Delivery
+//!
+//! PFCP uses UDP, so messages get lost, repeated and mixed up. [`delivery`] deals with
+//! that for both sides.
 
 mod cause;
+pub mod delivery;
 mod element;
 mod error;
 mod flags;

@@ -27,7 +27,10 @@ vulnerability name its CVE or advisory.
   of a scenario. A phone uses the address that it gets, and reports why the network
   refused. The core does not answer it yet.
 - The messages that control and carry user traffic (PFCP and GTP-U), decoded and encoded
-  through types of our own. No function uses them yet.
+  through types of our own.
+- An SMF and a UPF that control the user plane over PFCP: association, heartbeats, and
+  sessions with their rules, also when messages get lost or one of the two restarts.
+  They are not part of a scenario yet, and the UPF does not carry traffic yet.
 - Protection of NAS messages against changes, replay and reading. A scenario
   can turn the encryption off.
 - The interface of state machines and a deterministic scheduler on virtual time,
