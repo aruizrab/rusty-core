@@ -1,0 +1,310 @@
+//! Between our types and those of the crate that knows the octets.
+//!
+//! Everything here is fallible in both directions, because the two sides do not
+//! check the same things.
+
+use alloc::{string::String, vec::Vec};
+use core::{fmt::Write as _, num::NonZeroU8};
+
+use oxirush_nas::{identity as wire_id, nas_5gs as wire};
+use rusty_core_types::{
+    AmfId, ConcealedMsin, Guami, Guti, Mcc, Mnc, Msin, Plmn, ProtectionScheme, RoutingIndicator,
+    SchemeOutput, Sd, Snssai, Suci, Tac, Tai, Tmsi,
+};
+
+use super::{
+    AccessType, DecodeError, EncodeError, GmmCause, IdentityType, KeySet, MobileIdentity,
+    RegistrationKind, Timer, UeSecurityCapability,
+};
+
+/// Slices in an allowed or requested NSSAI (TS 24.501 §9.11.3.37).
+const MAX_SLICES: usize = 8;
+/// Tracking areas that one list can hold (TS 24.501 §9.11.3.9).
+const MAX_TRACKING_AREAS: usize = 16;
+
+fn text(digits: impl Iterator<Item = u8>) -> String {
+    let mut text = String::new();
+    for digit in digits {
+        // Writing to a string cannot fail.
+        let _ = write!(text, "{digit}");
+    }
+    text
+}
+
+fn plmn_from_wire(plmn: wire_id::Plmn) -> Option<Plmn> {
+    Some(Plmn {
+        mcc: plmn.mcc().parse::<Mcc>().ok()?,
+        mnc: plmn.mnc().parse::<Mnc>().ok()?,
+    })
+}
+
+fn plmn_to_wire(plmn: Plmn) -> Option<wire_id::Plmn> {
+    wire_id::Plmn::new(&text(plmn.mcc.digits()), &text(plmn.mnc.digits())).ok()
+}
+
+fn guti_from_wire(guti: &wire_id::Guti5g) -> Option<Guti> {
+    Some(Guti {
+        guami: Guami {
+            plmn: plmn_from_wire(guti.plmn())?,
+            amf: AmfId::new(guti.amf_region_id(), guti.amf_set_id(), guti.amf_pointer()).ok()?,
+        },
+        tmsi: Tmsi(guti.tmsi()),
+    })
+}
+
+fn guti_to_wire(guti: Guti) -> Option<wire_id::Guti5g> {
+    let amf = guti.guami.amf;
+    wire_id::Guti5g::new(
+        plmn_to_wire(guti.guami.plmn)?,
+        amf.region(),
+        amf.set(),
+        amf.pointer(),
+        guti.tmsi.0,
+    )
+    .ok()
+}
+
+fn suci_from_wire(suci: &wire_id::ImsiSuci) -> Option<Suci> {
+    let output = if let Some(msin) = suci.msin() {
+        SchemeOutput::Null(msin.parse::<Msin>().ok()?)
+    } else {
+        SchemeOutput::Concealed(
+            ConcealedMsin::new(
+                ProtectionScheme::new(suci.protection_scheme().identifier()).ok()?,
+                NonZeroU8::new(suci.home_network_public_key_identifier())?,
+                suci.concealed_output()?.to_vec(),
+            )
+            .ok()?,
+        )
+    };
+    let routing_indicator: RoutingIndicator = suci.routing_indicator().as_str().parse().ok()?;
+    let suci = Suci::new(plmn_from_wire(suci.plmn())?, routing_indicator, output).ok()?;
+    // Reading does not check that the output has a length that the scheme gives,
+    // but writing does.
+    suci_to_wire(&suci)?;
+    Some(suci)
+}
+
+fn suci_to_wire(suci: &Suci) -> Option<wire_id::ImsiSuci> {
+    let plmn = plmn_to_wire(suci.home())?;
+    let routing_indicator =
+        wire_id::RoutingIndicator::new(&text(suci.routing_indicator().digits())).ok()?;
+    match suci.output() {
+        SchemeOutput::Null(msin) => {
+            wire_id::ImsiSuci::null(plmn, routing_indicator, &text(msin.digits())).ok()
+        }
+        SchemeOutput::Concealed(msin) => wire_id::ImsiSuci::concealed(
+            plmn,
+            routing_indicator,
+            wire_id::ProtectionScheme::new(msin.scheme().number()).ok()?,
+            msin.key_id().get(),
+            msin.output().to_vec(),
+        )
+        .ok(),
+    }
+}
+
+/// Reads an identity, which is `None` for "no identity".
+pub(super) fn identity_from_wire(
+    identity: &wire::MobileIdentity,
+) -> Result<Option<MobileIdentity>, DecodeError> {
+    use wire_id::MobileIdentityType5gs as Type;
+    let identity = match identity.identity_type() {
+        Some(Type::NoIdentity) => return Ok(None),
+        Some(Type::Suci) => match identity.as_suci() {
+            Some(wire_id::Suci::Imsi(suci)) => suci_from_wire(&suci)
+                .map(MobileIdentity::Suci)
+                .ok_or(DecodeError::InvalidMandatory),
+            Some(_) => Err(DecodeError::UnsupportedIdentity),
+            None => Err(DecodeError::InvalidMandatory),
+        },
+        Some(Type::Guti) => (identity.as_guti())
+            .and_then(|guti| guti_from_wire(&guti))
+            .map(MobileIdentity::Guti)
+            .ok_or(DecodeError::InvalidMandatory),
+        _ => Err(DecodeError::UnsupportedIdentity),
+    };
+    identity.map(Some)
+}
+
+pub(super) fn identity_to_wire(
+    identity: &MobileIdentity,
+) -> Result<wire::MobileIdentity, EncodeError> {
+    let wire = match identity {
+        MobileIdentity::Suci(suci) => suci_to_wire(suci)
+            .and_then(|suci| wire::MobileIdentity::from_suci(&wire_id::Suci::Imsi(suci)).ok()),
+        MobileIdentity::Guti(guti) => guti_to_wire(*guti).map(wire::MobileIdentity::from_guti),
+    };
+    wire.ok_or(EncodeError::Invalid("identity"))
+}
+
+/// Pairs that stand for each other, in both directions.
+macro_rules! same {
+    ($ours:ident, $wire:ty, $to_wire:ident, $from_wire:ident:
+        $($our:ident = $their:ident),* $(,)?) => {
+        pub(super) const fn $to_wire(ours: $ours) -> $wire {
+            match ours {
+                $($ours::$our => <$wire>::$their,)*
+            }
+        }
+
+        pub(super) const fn $from_wire(wire: $wire) -> Option<$ours> {
+            match wire {
+                $(<$wire>::$their => Some($ours::$our),)*
+                #[allow(unreachable_patterns, reason = "where every value has a pair")]
+                _ => None,
+            }
+        }
+    };
+}
+
+same!(IdentityType, wire_id::MobileIdentityType5gs, identity_type_to_wire, identity_type_from_wire:
+    Suci = Suci, Guti = Guti, Imei = Imei, STmsi = STmsi, Imeisv = Imeisv,
+    MacAddress = MacAddress, Eui64 = Eui64);
+
+same!(RegistrationKind, wire::RegistrationTypeValue, kind_to_wire, kind_from_wire:
+    Initial = InitialRegistration,
+    MobilityUpdate = MobilityRegistrationUpdating,
+    PeriodicUpdate = PeriodicRegistrationUpdating,
+    Emergency = EmergencyRegistration,
+    SnpnOnboarding = SnpnOnboardingRegistration,
+    DisasterRoamingUpdate = DisasterRoamingMobilityRegistrationUpdating,
+    DisasterRoamingInitial = DisasterRoamingInitialRegistration);
+
+same!(AccessType, wire::RegistrationResultValue, access_to_wire, access_from_wire:
+    ThreeGpp = ThreeGppAccess,
+    NonThreeGpp = Non3GppAccess,
+    Both = ThreeGppAccessAndNon3GppAccess);
+
+pub(super) fn cause_from_wire(cause: wire::GmmCause) -> GmmCause {
+    GmmCause::from_code(cause.value)
+}
+
+pub(super) fn cause_to_wire(cause: GmmCause) -> wire::GmmCause {
+    wire::GmmCause::new(cause.code())
+}
+
+pub(super) const fn key_set_from_wire(set: wire::KeySetIdentifier) -> Option<KeySet> {
+    KeySet::new(set.value & 0x07, set.value & 0x08 != 0)
+}
+
+pub(super) fn key_set_to_wire(set: Option<KeySet>) -> wire::KeySetIdentifier {
+    // 7 says that there is no key set (§9.11.3.32).
+    wire::KeySetIdentifier::new(set.map_or(7, |set| u8::from(set.mapped) << 3 | set.id))
+}
+
+pub(super) fn capability_from_wire(
+    capability: &wire::UeSecurityCapability,
+) -> Option<UeSecurityCapability> {
+    let [nr_encryption, nr_integrity, rest @ ..] = capability.value.as_slice() else {
+        return None;
+    };
+    // Octets 5 to 10 come in pairs (§9.11.3.54).
+    if rest.len() > 6 || rest.len() % 2 != 0 {
+        return None;
+    }
+    Some(UeSecurityCapability {
+        nr_encryption: *nr_encryption,
+        nr_integrity: *nr_integrity,
+        rest: rest.to_vec(),
+    })
+}
+
+pub(super) fn capability_to_wire(capability: &UeSecurityCapability) -> wire::UeSecurityCapability {
+    let mut value = [capability.nr_encryption, capability.nr_integrity].to_vec();
+    value.extend_from_slice(&capability.rest);
+    wire::UeSecurityCapability::new(value)
+}
+
+fn three_octets(value: u32) -> [u8; 3] {
+    let [_, octets @ ..] = value.to_be_bytes();
+    octets
+}
+
+/// Reads the first 8 slices, as §9.11.3.37 asks of a phone. The slices of the home
+/// network that they stand for are dropped.
+pub(super) fn slices_from_wire(slices: &wire::Nssai) -> Option<Vec<Snssai>> {
+    let slices = slices.parse_allowed();
+    if slices.is_empty() {
+        return None;
+    }
+    let slices = slices.into_iter().map(|slice| {
+        let sd = (slice.sd).map(|[a, b, c]| Sd::new(u32::from_be_bytes([0, a, b, c])));
+        Some(Snssai::new(slice.sst, sd.transpose().ok()?))
+    });
+    slices.collect()
+}
+
+/// Writes 1 to 8 slices.
+pub(super) fn slices_to_wire(
+    slices: &[Snssai],
+    field: &'static str,
+) -> Result<wire::Nssai, EncodeError> {
+    if slices.is_empty() || slices.len() > MAX_SLICES {
+        return Err(EncodeError::Invalid(field));
+    }
+    let slices: Vec<_> = slices
+        .iter()
+        .map(|slice| {
+            wire::SNssai::from_sst_sd(slice.sst(), slice.sd().map(|sd| three_octets(sd.get())))
+        })
+        .collect();
+    wire::Nssai::from_snssais(&slices).map_err(|_| EncodeError::Invalid(field))
+}
+
+fn area_from_wire(area: &wire_id::Tai5gs) -> Option<Tai> {
+    Some(Tai {
+        plmn: plmn_from_wire(area.plmn())?,
+        tac: Tac::new(area.tac()).ok()?,
+    })
+}
+
+/// Reads the first 16 areas, as §9.11.3.9 asks of a phone.
+pub(super) fn areas_from_wire(areas: &wire::TrackingAreaIdentityList) -> Option<Vec<Tai>> {
+    let areas = areas.tais();
+    if areas.is_empty() {
+        return None;
+    }
+    areas.iter().map(area_from_wire).collect()
+}
+
+/// Writes 1 to 16 areas, in the shorter form if all are of one network.
+pub(super) fn areas_to_wire(areas: &[Tai]) -> Result<wire::TrackingAreaIdentityList, EncodeError> {
+    let invalid = EncodeError::Invalid("tracking_areas");
+    let [first, ..] = areas else {
+        return Err(invalid);
+    };
+    if areas.len() > MAX_TRACKING_AREAS {
+        return Err(invalid);
+    }
+    let list = if areas.iter().all(|area| area.plmn == first.plmn) {
+        let codes: Vec<_> = areas.iter().map(|area| area.tac.get()).collect();
+        let plmn = plmn_to_wire(first.plmn).ok_or(invalid)?;
+        wire::TrackingAreaIdentityList::from_plmn_tacs(&plmn, &codes)
+    } else {
+        let areas: Option<Vec<_>> = areas
+            .iter()
+            .map(|area| wire_id::Tai5gs::new(plmn_to_wire(area.plmn)?, area.tac.get()).ok())
+            .collect();
+        wire::TrackingAreaIdentityList::from_tais(&areas.ok_or(invalid)?)
+    };
+    list.map_err(|_| invalid)
+}
+
+pub(super) fn timer_from_wire(timer: &wire::T3512Value) -> Option<Timer> {
+    Some(match timer.to_seconds() {
+        Some(seconds) => Timer::Seconds(seconds),
+        None if timer.value().is_some() => Timer::Deactivated,
+        None => return None,
+    })
+}
+
+pub(super) fn timer_to_wire(timer: Timer) -> Result<wire::T3512Value, EncodeError> {
+    match timer {
+        Timer::Deactivated => Ok(wire::T3512Value::deactivated()),
+        // A receiver takes 0 for "deactivated".
+        Timer::Seconds(0) => Err(EncodeError::Invalid("periodic_update_timer")),
+        Timer::Seconds(seconds) => wire::T3512Value::from_seconds(seconds)
+            .map_err(|_| EncodeError::Invalid("periodic_update_timer")),
+    }
+}

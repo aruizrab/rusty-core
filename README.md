@@ -2,8 +2,8 @@
 
 A 5G Core network written in Rust, built against the 3GPP specifications.
 
-**Status: pre-alpha.** No network function works yet. The binary only prints
-its version.
+**Status: pre-alpha.** No network function works yet. The binary can only check
+[scenario files](docs/scenarios.md), which describe an experiment.
 
 ## Build and run
 
@@ -13,7 +13,7 @@ toolchain on first use.
 ```sh
 git clone https://github.com/aruizrab/rusty-core.git
 cd rusty-core
-cargo run
+cargo run -- validate scenarios/one-phone.yaml
 cargo test --workspace
 ```
 
@@ -23,6 +23,8 @@ cargo test --workspace
   and [issues](https://github.com/aruizrab/rusty-core/issues). They are the
   only record of what is planned, under way and done.
   [How tracking works](docs/tracking.md).
+- **Code:** [`crates`](crates), sorted by
+  [what each crate may do](CONTRIBUTING.md#where-code-goes).
 - **Questions and bugs:** [open an issue](https://github.com/aruizrab/rusty-core/issues/new/choose).
 - **Vulnerabilities:** [report them privately](SECURITY.md).
 - **Contributing:** [contribution guide](CONTRIBUTING.md) and

@@ -1,0 +1,405 @@
+//! Tests of the scenario format against `scenarios/one-phone.yaml`.
+
+use rusty_core_scenario::{Action, Interface, Scenario, Subscription, json_schema};
+
+const EXAMPLE: &str = include_str!("../../../../scenarios/one-phone.yaml");
+
+/// The example with one piece of text, which must exist, replaced.
+fn edited(from: &str, to: &str) -> String {
+    assert!(
+        EXAMPLE.contains(from),
+        "the example does not contain {from:?}"
+    );
+    EXAMPLE.replacen(from, to, 1)
+}
+
+/// Expects exactly these problems, given as the line and a part of the message.
+fn rejects(yaml: &str, expected: &[(&str, &str)]) {
+    let problems = Scenario::parse(yaml).expect_err("the scenario should be rejected");
+    let lines: Vec<_> = yaml.lines().collect();
+    let found: Vec<_> = problems.iter().map(ToString::to_string).collect();
+    assert_eq!(found.len(), expected.len(), "{found:?}");
+    for (problem, (line, message)) in problems.iter().zip(expected) {
+        let index = usize::try_from(problem.line).expect("a line number") - 1;
+        let text = lines.get(index).copied().unwrap_or_default().trim();
+        assert!(text.starts_with(line), "{problem} points at {text:?}");
+        assert!(problem.message.contains(message), "{problem}");
+    }
+}
+
+#[test]
+fn reads_the_example() {
+    let scenario = Scenario::parse(EXAMPLE).unwrap();
+
+    assert_eq!(scenario.seed, 1);
+    assert_eq!(scenario.network.plmn.to_string(), "999-70");
+    assert_eq!(scenario.gnbs["gnb-1"].id.to_string(), "000001/24");
+    let phone = &scenario.phones["phone-1"];
+    assert_eq!(phone.supi.to_string(), "imsi-999700000000001");
+    assert_eq!(phone.gnb.as_str(), "gnb-1");
+    assert_eq!(phone.subscription, Subscription::Valid);
+    let steps = scenario.timeline.iter();
+    let steps: Vec<_> = steps.map(|step| (step.at.as_secs(), step.action)).collect();
+    assert_eq!(steps, [(1, Action::Register), (6, Action::Deregister)]);
+    assert_eq!(scenario.capture.interfaces, [Interface::N1, Interface::N2]);
+    assert!(scenario.capture.export_keys);
+    assert_eq!(scenario.stop.at.as_secs(), 10);
+}
+
+#[test]
+fn rejects_what_it_does_not_understand() {
+    let cases = [
+        (
+            "    gnb: gnb-1",
+            "    gmb: gnb-1",
+            "gmb:",
+            "unknown field `gmb`",
+        ),
+        (
+            "stop:",
+            "faults: []\nstop:",
+            "faults:",
+            "unknown field `faults`",
+        ),
+        (
+            "do: register",
+            "do: explode",
+            "do: explode",
+            "unknown variant `explode`",
+        ),
+        (
+            "seed: 1",
+            "seed: 1\nseed: 2",
+            "seed: 2",
+            "duplicate mapping key `seed`",
+        ),
+        ("seed: 1", "seed: -1", "seed:", "invalid u64"),
+        ("seed: 1", "seed: 010", "seed:", "invalid u64"),
+        (
+            "export_keys: true",
+            "export_keys: yes",
+            "export_keys:",
+            "true or false expected",
+        ),
+        (
+            "at: 1s",
+            "at: 1",
+            "- at:",
+            "expected a whole number and a unit",
+        ),
+        (
+            "at: 1s",
+            "at: 1.5s",
+            "- at:",
+            "expected a whole number and a unit",
+        ),
+        ("at: 1s", "at: 99999999999h", "- at:", "too long"),
+        ("  gnb-1:", "  gNB_1:", "gNB_1:", "invalid name"),
+        ("plmn: 999-70", "plmn: 99-70", "plmn:", ""),
+        (
+            "supi: imsi-999700000000001",
+            "supi: imsi-9997x",
+            "supi:",
+            "",
+        ),
+        ("area: \"000001\"", "area: 1", "tracking_area:", ""),
+        ("[\"1\"]", "[256]", "slices:", "S-NSSAI"),
+        ("000001/24", "000001", "id:", "gNB"),
+        ("[\"1\"]", "[1-12]", "slices:", "S-NSSAI"),
+        ("    do: register\n", "", "- at: 1s", "missing field `do`"),
+        (
+            "  at: 10s",
+            "  at: 10s\n---\nseed: 1",
+            "seed: 1",
+            "multiple",
+        ),
+    ];
+    for (from, to, line, message) in cases {
+        rejects(&edited(from, to), &[(line, message)]);
+    }
+}
+
+#[test]
+fn rejects_a_missing_section() {
+    let problems = Scenario::parse(&edited("seed: 1\n", "")).unwrap_err();
+    assert_eq!(problems[0].message, "missing field `seed`");
+}
+
+#[test]
+fn rejects_contradictions() {
+    let cases = [
+        ("\"000001\"", "fffffe", "tracking_area:", "reserved"),
+        ("format: 1", "format: 2", "format:", "not supported"),
+        (
+            "gnb: gnb-1",
+            "gnb: gnb-2",
+            "gnb: gnb-2",
+            "no gNB named gnb-2",
+        ),
+        (
+            "6s\n    phone: phone-1",
+            "6s\n    phone: phone-2",
+            "phone: phone-2",
+            "no phone named phone-2",
+        ),
+        (
+            "supi: imsi-99970",
+            "supi: imsi-00101",
+            "supi:",
+            "does not belong to network 999-70",
+        ),
+        ("at: 6s", "at: 10s", "- at: 10s", "never happens"),
+        (
+            "at: 6s",
+            "at: 999ms",
+            "- at: 999ms",
+            "earlier than a step before it",
+        ),
+        (
+            "[\"1\"]",
+            "[1, 1-FFFFFF]",
+            "slices:",
+            "slice 1 is already on line 10",
+        ),
+        ("[n1, n2]", "[n2, n2]", "interfaces:", "already on line"),
+        ("[\"1\"]", "[]", "slices:", "at least one slice"),
+        (
+            "phones:",
+            "  gnb-2: {id: 000001/24, tracking_area: 000001}\nphones:",
+            "gnb-2:",
+            "already used on line 14",
+        ),
+        (
+            "timeline:",
+            "  a: {supi: imsi-999700000000001, gnb: gnb-1}\ntimeline:",
+            "a:",
+            "already used on line 19",
+        ),
+    ];
+    for (from, to, line, message) in cases {
+        rejects(&edited(from, to), &[(line, message)]);
+    }
+}
+
+/// The example with these actions as its timeline, one second apart.
+fn timeline(actions: &[&str]) -> String {
+    let (before, rest) = EXAMPLE.split_once("timeline:").expect("a timeline");
+    let (_, after) = rest.split_once("capture:").expect("a capture section");
+    let steps = actions.iter().enumerate();
+    let steps: Vec<_> = steps
+        .map(|(at, action)| format!("  - {{at: {at}s, phone: phone-1, do: {action}}}"))
+        .collect();
+    let steps = steps.join("\n");
+    format!("{before}timeline:\n{steps}\ncapture:{after}")
+}
+
+#[test]
+fn rejects_ending_a_registration_that_does_not_exist() {
+    let (on, off) = ("register", "deregister");
+    let (power, network) = ("switch_off", "network_deregister");
+    // The actions, and the position of the one that cannot happen.
+    for (actions, wrong) in [
+        (&[off][..], 0),
+        (&[power], 0),
+        (&[network], 0),
+        (&[on, off, off], 2),
+        (&[on, power, off], 2),
+        (&[on, off, power], 2),
+        (&[on, network, network], 2),
+        (&[on, power, network, off], 3),
+        (&[on, off, on, off, off], 4),
+    ] {
+        let line = format!("- {{at: {wrong}s");
+        rejects(&timeline(actions), &[(&line, "no registration left")]);
+    }
+    // Registering again, and both sides ending a registration at once.
+    for actions in [
+        &[on, on, off][..],
+        &[on, off, on, power, on],
+        &[on, off, network],
+        &[on, network, power],
+        &[on, network, on, network],
+    ] {
+        assert!(Scenario::parse(&timeline(actions)).is_ok(), "{actions:?}");
+    }
+}
+
+#[test]
+fn rejects_yaml_that_hides_its_meaning() {
+    let merge = edited("    gnb: gnb-1", "    <<: {gnb: gnb-1}");
+    rejects(&merge, &[("<<:", "merge")]);
+    // Without the check, a tag on text is ignored rather than refused.
+    let tag = edited("gnb: gnb-1", "gnb: !include gnb-1");
+    rejects(&tag, &[("gnb: !include", "unsupported tag")]);
+}
+
+#[test]
+fn problems_do_not_repeat_identities() {
+    for supi in [
+        "999700000000001",
+        "imsi-99970000000000x",
+        "imsi-001010000000001",
+    ] {
+        let problems = Scenario::parse(&edited("imsi-999700000000001", supi)).unwrap_err();
+        assert_eq!(problems.len(), 1);
+        let message = &problems[0].message;
+        assert!(
+            !message.contains(supi) && !message.contains('\n'),
+            "{message}"
+        );
+    }
+}
+
+#[test]
+fn names_the_column() {
+    let position = |yaml: &str| {
+        let problems = Scenario::parse(yaml).unwrap_err();
+        (problems[0].line, problems[0].column)
+    };
+    // One error from the parser and one contradiction.
+    assert_eq!(position(&edited("seed: 1", "seed: x")), (6, 7));
+    assert_eq!(position(&edited("[n1, n2]", "[n2, n2]")), (31, 20));
+}
+
+#[test]
+fn hash_ignores_the_order_of_slices() {
+    let hash = |slices| Scenario::parse(&edited("[\"1\"]", slices)).unwrap().hash();
+    assert_eq!(hash("[1, 2-0000AB]"), hash("[2-0000AB, 1]"));
+}
+
+#[test]
+fn reports_every_contradiction_in_order() {
+    let yaml = edited("gnb: gnb-1", "gnb: gnb-2").replace("at: 6s", "at: 60s");
+    rejects(
+        &yaml,
+        &[("gnb: gnb-2", "no gNB"), ("- at: 60s", "never happens")],
+    );
+    // The check finds these two in the opposite order.
+    let yaml = edited("gnb: gnb-1", "gnb: gnb-2").replace("[n1, n2]", "[n1, n1]");
+    rejects(
+        &yaml,
+        &[("gnb: gnb-2", "no gNB"), ("interfaces:", "already on line")],
+    );
+}
+
+#[test]
+fn compares_each_step_with_the_latest_one() {
+    let first = "  - at: 1s";
+    let step = |at| format!("  - {{at: {at}, phone: phone-1, do: register}}\n");
+    let yaml = edited(
+        first,
+        &format!("{}{}{}{first}", step("5s"), step("2s"), step("3s")),
+    );
+    let message = "earlier than a step before it";
+    rejects(
+        &yaml,
+        &[
+            ("- {at: 2s", message),
+            ("- {at: 3s", message),
+            ("- at: 1s", message),
+        ],
+    );
+}
+
+#[test]
+fn reads_every_unit_of_time() {
+    for (text, nanos) in [
+        ("0s", 0),
+        ("7ns", 7),
+        ("7us", 7_000),
+        ("7ms", 7_000_000),
+        ("7s", 7_000_000_000),
+        ("7min", 420_000_000_000),
+        ("7h", 25_200_000_000_000),
+    ] {
+        let yaml = timeline(&[])
+            .replace("timeline:", "timeline: []")
+            .replace("at: 10s", &format!("at: {text}"));
+        let stop = Scenario::parse(&yaml).unwrap().stop.at;
+        assert_eq!(stop.as_nanos(), nanos, "{text}");
+    }
+}
+
+/// A changed value here means that every published hash changes. Do it only on
+/// purpose, and say so in the changelog.
+#[test]
+fn hash_is_stable() {
+    assert_eq!(
+        Scenario::parse(EXAMPLE).unwrap().hash(),
+        "440c3c6966319b9a772f675808a173b2f422aff57879fbae73dcf9a1e1a58c8a"
+    );
+}
+
+#[test]
+fn hash_ignores_how_the_file_is_written() {
+    let phone = "phone-2: {gnb: gnb-1, supi: imsi-999700000000002}\n  ";
+    let hash = |yaml: &str| Scenario::parse(yaml).unwrap().hash();
+    let two_phones = edited("phone-1:", &format!("{phone}phone-1:"));
+
+    // The same experiment, written as differently as possible.
+    let rewritten = r#"
+        {"stop": {"at": "10000ms"},
+         "capture": {"export_keys": true, "interfaces": ["n2", "n1"]},
+         "timeline": [{"do": "register", "phone": "phone-1", "at": "1s"},
+                      {"do": "deregister", "phone": "phone-1", "at": "6000000us"}],
+         "phones": {"phone-1": {"gnb": "gnb-1", "supi": "imsi-999700000000001", "subscription": "valid"},
+                    "phone-2": {"gnb": "gnb-1", "supi": "imsi-999700000000002"}},
+         "gnbs": {"gnb-1": {"tracking_area": "000001", "id": "000001/24"}}, # A comment.
+         "network": {"security": {"ciphering": "nea2"}, "slices": ["1"], "plmn": "999-70"},
+         "seed": 7, "format": 1}"#;
+    assert_eq!(hash(&two_phones), hash(rewritten));
+}
+
+#[test]
+fn identifiers_need_no_quotes() {
+    let hash = |yaml: &str| Scenario::parse(yaml).unwrap().hash();
+    assert_eq!(hash(&edited("[\"1\"]", "[1]")), hash(EXAMPLE));
+    assert_eq!(hash(&edited("\"000001\"", "000001")), hash(EXAMPLE));
+    // Digits with an `e` look like a number in YAML.
+    let area =
+        |text| Scenario::parse(&edited("\"000001\"", text)).unwrap().gnbs["gnb-1"].tracking_area;
+    assert_eq!(area("0001e2").get(), 0x1e2);
+}
+
+#[test]
+fn hash_changes_with_the_meaning() {
+    let original = Scenario::parse(EXAMPLE).unwrap().hash();
+    for (from, to) in [
+        ("999-70", "999-700"),
+        ("[\"1\"]", "[\"2\"]"),
+        ("slices:", "security: {ciphering: nea0}\n  slices:"),
+        ("slices:", "security: {concealment: none}\n  slices:"),
+        ("000001/24", "0000001/25"),
+        ("\"000001\"", "\"000002\""),
+        ("supi: imsi-999700000000001", "supi: imsi-999700000000002"),
+        ("gnb: gnb-1", "gnb: gnb-1\n    subscription: wrong_key"),
+        ("at: 1s", "at: 2s"),
+        ("do: deregister", "do: switch_off"),
+        ("[n1, n2]", "[n2]"),
+        ("export_keys: true", "export_keys: false"),
+        ("at: 10s", "at: 11s"),
+    ] {
+        let changed = Scenario::parse(&edited(from, to)).unwrap().hash();
+        assert_ne!(changed, original, "{from} -> {to}");
+    }
+}
+
+#[test]
+fn broken_files_are_errors_and_not_crashes() {
+    for end in 0..EXAMPLE.len() {
+        let _ = Scenario::parse(&EXAMPLE[..end]);
+        for text in [
+            "{", "[", "&a ", "*a", "!", "\t", "- ", ": ", "\u{0}", "é", "|",
+        ] {
+            let _ = Scenario::parse(&format!("{}{text}{}", &EXAMPLE[..end], &EXAMPLE[end..]));
+        }
+    }
+    assert!(Scenario::parse(&"[".repeat(1_000_000)).is_err());
+}
+
+/// To update the file: `cargo run -- schema > docs/scenario.schema.json`.
+#[test]
+fn published_schema_is_current() {
+    let published = include_str!("../../../../docs/scenario.schema.json");
+    assert_eq!(json_schema(), published);
+}

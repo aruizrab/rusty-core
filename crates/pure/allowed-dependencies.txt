@@ -1,0 +1,15 @@
+# External crates that crates/pure may depend on directly, one per line, sorted.
+# Before adding one, check that it does no I/O, reads no clock or random source,
+# and keeps no global state. Say so in the pull request.
+aes
+hmac
+oxirush-aper
+oxirush-nas
+p256
+rand_chacha
+rand_core
+serde
+sha2
+subtle
+x25519-dalek
+zeroize
