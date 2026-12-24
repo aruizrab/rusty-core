@@ -204,7 +204,8 @@ impl Operation for ReleaseSmContext {
 /// and the gNB have released the session, or when it cannot be established after all. It
 /// does not send it for a session that the AMF ended with [`ReleaseSmContext`].
 ///
-/// `RELEASED` is the only status, so it is not said.
+/// `RELEASED` is the only status supported here, so it is not said. The specification has
+/// others, for example for handovers.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct NotifySmContextStatus {
     /// The phone. In the specification, the AMF chooses an address for each session, and
