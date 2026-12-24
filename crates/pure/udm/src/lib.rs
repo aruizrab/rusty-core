@@ -3,7 +3,7 @@
 //! [`Udm`] is the state machine. It knows what the home network stores about each
 //! [`Subscriber`], makes the challenges that authenticate phones, and keeps the
 //! results (TS 29.503 §5.4). It tells the AMF what a phone may do (§5.2) and
-//! remembers which AMF serves it (§5.3). All of its state serializes, keys included, so that a
+//! remembers which AMF serves it, and which SMF each of its data sessions (§5.3). All of its state serializes, keys included, so that a
 //! snapshot is complete. Never put a [`Subscriber`] in an event or an API
 //! response.
 
@@ -22,12 +22,12 @@ use alloc::collections::BTreeMap;
 use rusty_core_codec::sbi::{
     SupiOrSuci,
     nudm::{
-        AccessData, AuthData, AuthEvent, Error, GenerateAuthData, GetAccessData, GetSessionData,
-        RegisterAmf, SessionData,
+        AccessData, AuthData, AuthEvent, DeregisterSmf, Error, GenerateAuthData, GetAccessData,
+        GetSessionData, RegisterAmf, RegisterSmf, SessionData,
     },
 };
-use rusty_core_node::{Ctx, Input, Node};
-use rusty_core_types::{Guami, ServingNetworkName, Supi};
+use rusty_core_node::{Ctx, Input, Node, NodeId};
+use rusty_core_types::{Dnn, Guami, PduSessionId, Plmn, ServingNetworkName, Snssai, Supi};
 use serde::{Deserialize, Serialize};
 
 /// What the UDM and its peers send each other.
@@ -44,6 +44,22 @@ pub struct Udm {
     auth_events: BTreeMap<Supi, BTreeMap<ServingNetworkName, AuthEvent>>,
     /// The AMF that serves each phone.
     serving_amfs: BTreeMap<Supi, Guami>,
+    /// The SMF that serves each data session of a phone. A phone without any has no
+    /// entry.
+    serving_smfs: BTreeMap<Supi, BTreeMap<PduSessionId, ServingSmf>>,
+}
+
+/// An SMF that serves a data session, and what it said about that.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ServingSmf {
+    /// The SMF.
+    pub smf: NodeId,
+    /// The slice of the session.
+    pub slice: Snssai,
+    /// Its data network.
+    pub dnn: Dnn,
+    /// The network of the SMF.
+    pub plmn: Plmn,
 }
 
 /// The UDM sets no timers.
@@ -67,6 +83,22 @@ pub enum Event {
         /// The AMF.
         guami: Guami,
     },
+    /// This SMF now serves a data session.
+    SmfRegistered {
+        /// The phone.
+        supi: Supi,
+        /// The session.
+        session: PduSessionId,
+        /// The SMF.
+        smf: NodeId,
+    },
+    /// No SMF serves this data session any more.
+    SmfDeregistered {
+        /// The phone.
+        supi: Supi,
+        /// The session.
+        session: PduSessionId,
+    },
     /// It refused a request.
     Refused(Error),
     /// It dropped a message that a UDM does not expect.
@@ -81,6 +113,7 @@ impl Udm {
             subscribers,
             auth_events: BTreeMap::new(),
             serving_amfs: BTreeMap::new(),
+            serving_smfs: BTreeMap::new(),
         }
     }
 
@@ -104,6 +137,12 @@ impl Udm {
     #[must_use]
     pub fn serving_amf(&self, supi: Supi) -> Option<Guami> {
         self.serving_amfs.get(&supi).copied()
+    }
+
+    /// The SMF that serves a data session of a phone.
+    #[must_use]
+    pub fn serving_smf(&self, supi: Supi, session: PduSessionId) -> Option<&ServingSmf> {
+        self.serving_smfs.get(&supi)?.get(&session)
     }
 
     /// Makes a challenge (TS 29.503 §5.4.2.2).
@@ -169,6 +208,62 @@ impl Udm {
         Ok(())
     }
 
+    /// Records which SMF serves a data session (TS 29.503 §5.3.2.2.4).
+    ///
+    /// It does not check whether the phone may use the data network, because a
+    /// [`Subscriber`] names none yet.
+    fn register_smf(
+        &mut self,
+        smf: NodeId,
+        request: &RegisterSmf,
+        ctx: &mut Ctx<'_, Self>,
+    ) -> Result<(), Error> {
+        let RegisterSmf {
+            supi,
+            session,
+            slice,
+            ref dnn,
+            plmn,
+        } = *request;
+        if !self.subscribers.contains_key(&supi) {
+            return Err(Error::UserNotFound);
+        }
+        let serving = ServingSmf {
+            smf,
+            slice,
+            dnn: dnn.clone(),
+            plmn,
+        };
+        let of_phone = self.serving_smfs.entry(supi).or_default();
+        of_phone.insert(session, serving);
+        ctx.emit(|| Event::SmfRegistered { supi, session, smf });
+        Ok(())
+    }
+
+    /// Forgets which SMF serves a data session (TS 29.503 §5.3.2.4.4). Only that SMF can
+    /// ask for this, so that a late request does not remove its successor (§6.2.3.5.2.2).
+    fn deregister_smf(
+        &mut self,
+        smf: NodeId,
+        request: &DeregisterSmf,
+        ctx: &mut Ctx<'_, Self>,
+    ) -> Result<(), Error> {
+        let DeregisterSmf { supi, session } = *request;
+        if !self.subscribers.contains_key(&supi) {
+            return Err(Error::UserNotFound);
+        }
+        let of_phone = (self.serving_smfs.get_mut(&supi)).ok_or(Error::ContextNotFound)?;
+        if of_phone.get(&session).is_none_or(|known| known.smf != smf) {
+            return Err(Error::ContextNotFound);
+        }
+        of_phone.remove(&session);
+        if of_phone.is_empty() {
+            self.serving_smfs.remove(&supi);
+        }
+        ctx.emit(|| Event::SmfDeregistered { supi, session });
+        Ok(())
+    }
+
     fn access_data(&self, request: &GetAccessData) -> Result<AccessData, Error> {
         let subscriber = self.subscribers.get(&request.supi);
         let subscriber = subscriber.ok_or(Error::UserNotFound)?;
@@ -219,6 +314,18 @@ impl Node for Udm {
                 ctx.send(from, Message::RegisterAmfResponse(response));
                 result.err()
             }
+            Message::RegisterSmf(request) => {
+                let result = self.register_smf(from, &request.operation, ctx);
+                let response = request.respond(result);
+                ctx.send(from, Message::RegisterSmfResponse(response));
+                result.err()
+            }
+            Message::DeregisterSmf(request) => {
+                let result = self.deregister_smf(from, &request.operation, ctx);
+                let response = request.respond(result);
+                ctx.send(from, Message::DeregisterSmfResponse(response));
+                result.err()
+            }
             Message::GetAccessData(request) => {
                 let result = self.access_data(&request.operation);
                 let refused = result.as_ref().err().copied();
@@ -236,6 +343,8 @@ impl Node for Udm {
             Message::GenerateAuthDataResponse(_)
             | Message::ConfirmAuthResponse(_)
             | Message::RegisterAmfResponse(_)
+            | Message::RegisterSmfResponse(_)
+            | Message::DeregisterSmfResponse(_)
             | Message::GetAccessDataResponse(_)
             | Message::GetSessionDataResponse(_) => {
                 ctx.emit(|| Event::Ignored);

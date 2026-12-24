@@ -3,7 +3,7 @@
 //! - `Nudm_UEAuthentication` (§5.4), with which the AUSF gets what it needs to
 //!   authenticate a phone. Only 5G-AKA is supported, so no type names the method.
 //! - `Nudm_UEContextManagement` (§5.3), with which an AMF says that it serves a
-//!   phone.
+//!   phone, and an SMF that it serves a data session.
 //! - `Nudm_SubscriberDataManagement` (§5.2), with which it learns what the phone
 //!   may do, and the SMF which data sessions it may have.
 
@@ -12,7 +12,7 @@ use core::time::Duration;
 
 use rusty_core_crypto::key::{KAusf, ResStar, exposed};
 use rusty_core_node::HideKeys;
-use rusty_core_types::{Dnn, Guami, ServingNetworkName, Snssai, Supi};
+use rusty_core_types::{Dnn, Guami, PduSessionId, Plmn, ServingNetworkName, Snssai, Supi};
 use serde::{Deserialize, Serialize};
 
 use super::{Challenge, Operation, Request, Response, ResponseTo, Resynchronization, SupiOrSuci};
@@ -35,6 +35,14 @@ pub enum Message {
     RegisterAmf(Request<RegisterAmf>),
     /// Answers [`Message::RegisterAmf`].
     RegisterAmfResponse(ResponseTo<RegisterAmf>),
+    /// Says that the sender serves a session.
+    RegisterSmf(Request<RegisterSmf>),
+    /// Answers [`Message::RegisterSmf`].
+    RegisterSmfResponse(ResponseTo<RegisterSmf>),
+    /// Says that the sender does not serve a session any more.
+    DeregisterSmf(Request<DeregisterSmf>),
+    /// Answers [`Message::DeregisterSmf`].
+    DeregisterSmfResponse(ResponseTo<DeregisterSmf>),
     /// Asks what a phone may do.
     GetAccessData(Request<GetAccessData>),
     /// Answers [`Message::GetAccessData`].
@@ -47,6 +55,7 @@ pub enum Message {
 
 impl HideKeys for Message {
     /// Also hides XRES*, the answer that proves who a phone is.
+    #[expect(clippy::too_many_lines, reason = "a table with one entry per message")]
     fn without_keys(&self) -> Self {
         let mut copy = self.clone();
         // Without `..`, so that a new field has to be considered here.
@@ -99,6 +108,33 @@ impl HideKeys for Message {
                 operation: RegisterAmf { supi: _, guami: _ },
             })
             | Self::RegisterAmfResponse(Response {
+                id: _,
+                result: Ok(()) | Err(_),
+            })
+            | Self::RegisterSmf(Request {
+                id: _,
+                operation:
+                    RegisterSmf {
+                        supi: _,
+                        session: _,
+                        slice: _,
+                        dnn: _,
+                        plmn: _,
+                    },
+            })
+            | Self::RegisterSmfResponse(Response {
+                id: _,
+                result: Ok(()) | Err(_),
+            })
+            | Self::DeregisterSmf(Request {
+                id: _,
+                operation:
+                    DeregisterSmf {
+                        supi: _,
+                        session: _,
+                    },
+            })
+            | Self::DeregisterSmfResponse(Response {
                 id: _,
                 result: Ok(()) | Err(_),
             })
@@ -212,6 +248,48 @@ impl Operation for RegisterAmf {
     type Error = Error;
 }
 
+/// Says that the sender serves a session:
+/// `PUT /{ueId}/registrations/smf-registrations/{pduSessionId}` with `SmfRegistration`
+/// (TS 29.503 §6.2.6.2.4). It replaces what the UDM knew about that session.
+///
+/// The SMF that is replaced is not told, because the callback address with which it could
+/// ask for that is optional and not here.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RegisterSmf {
+    /// The phone.
+    pub supi: Supi,
+    /// The session.
+    pub session: PduSessionId,
+    /// Its slice.
+    pub slice: Snssai,
+    /// Its data network.
+    pub dnn: Dnn,
+    /// The network of the SMF.
+    pub plmn: Plmn,
+}
+
+impl Operation for RegisterSmf {
+    type Output = ();
+    type Error = Error;
+}
+
+/// Says that the sender does not serve a session any more:
+/// `DELETE /{ueId}/registrations/smf-registrations/{pduSessionId}`
+/// (TS 29.503 §5.3.2.4.4).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DeregisterSmf {
+    /// The phone.
+    pub supi: Supi,
+    /// The session.
+    pub session: PduSessionId,
+}
+
+impl Operation for DeregisterSmf {
+    type Output = ();
+    /// [`Error::ContextNotFound`] if the sender is not registered for the session.
+    type Error = Error;
+}
+
 /// Asks what a phone may do: `GET /{supi}/am-data` (TS 29.503 §5.2.2.2.3).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct GetAccessData {
@@ -290,7 +368,7 @@ pub struct DefaultQos {
     pub arp: Arp,
 }
 
-/// Why the UDM refuses, from TS 29.503 §6.1.7.3 and §6.3.7.3, and TS 29.500
+/// Why the UDM refuses, from TS 29.503 §6.1.7.3, §6.2.7.3 and §6.3.7.3, and TS 29.500
 /// §5.2.7.2.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Error {
@@ -298,6 +376,8 @@ pub enum Error {
     UserNotFound,
     /// `DATA_NOT_FOUND`: the subscription does not have what was asked for.
     DataNotFound,
+    /// `CONTEXT_NOT_FOUND`: nothing is registered that could be removed.
+    ContextNotFound,
     /// `UNSUPPORTED_PROTECTION_SCHEME`: the SUCI cannot be read.
     UnsupportedProtectionScheme,
     /// `SYSTEM_FAILURE`: for example, the sequence numbers ran out.
