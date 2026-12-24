@@ -205,6 +205,14 @@ fn faults() {
             element(Cause::MandatoryIeMissing, 96),
             "2006 0012 00000100 003C0005 00C0000201 00130001 42",
         ),
+        // A peer in the local network of the operator, which the standard allows, but this
+        // crate does not support (TS 29.244 §8.2.24 and §8.2.70).
+        (
+            "200C0022 00000100 003C0005 00C0000201 00650001 01 \
+             0066000C 00670008 06 C0000202 0001 02",
+            element(Cause::MandatoryIeIncorrect, 103),
+            "200D 0018 00000100 003C0005 00C0000201 00130001 45 00280002 0067",
+        ),
     ];
     for (hex, fault, answer) in table {
         let error = Message::decode(&octets(hex)).unwrap_err();
