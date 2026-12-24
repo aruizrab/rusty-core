@@ -333,7 +333,7 @@ fn nas_tolerance() {
         cause: GmmCause::ProtocolErrorUnspecified,
     };
     assert_eq!(nas::Message::decode(&octets("7E0064FF")), Ok(status.into()));
-    // The same for the type and the result of a registration (§9.11.3.7, §9.11.3.6).
+    // The same for the type and the result of a registration (TS 24.501 §9.11.3.7, §9.11.3.6).
     let request = |kind| octets(&format!("7E00417{kind} 000D0199F907F0FF00000000000010"));
     let initial = nas::Message::decode(&request(1));
     assert!(initial.is_ok(), "{initial:?}");
