@@ -1,0 +1,22 @@
+# Replaces the clippy.toml at the root for the crates in this directory. It
+# covers what the `core` library offers. scripts/check-layers.sh keeps out `std`.
+allow-unwrap-in-tests = true
+
+disallowed-types = [
+  # Polling a future needs one of these. State held in a future cannot be saved.
+  { path = "core::task::Context", reason = "state machines are not async" },
+  { path = "core::task::Waker", reason = "state machines are not async" },
+  # Global state.
+  { path = "core::sync::atomic::AtomicBool", reason = "no global state; keep it in the state machine" },
+  { path = "core::sync::atomic::AtomicI8", reason = "no global state; keep it in the state machine" },
+  { path = "core::sync::atomic::AtomicI16", reason = "no global state; keep it in the state machine" },
+  { path = "core::sync::atomic::AtomicI32", reason = "no global state; keep it in the state machine" },
+  { path = "core::sync::atomic::AtomicI64", reason = "no global state; keep it in the state machine" },
+  { path = "core::sync::atomic::AtomicIsize", reason = "no global state; keep it in the state machine" },
+  { path = "core::sync::atomic::AtomicPtr", reason = "no global state; keep it in the state machine" },
+  { path = "core::sync::atomic::AtomicU8", reason = "no global state; keep it in the state machine" },
+  { path = "core::sync::atomic::AtomicU16", reason = "no global state; keep it in the state machine" },
+  { path = "core::sync::atomic::AtomicU32", reason = "no global state; keep it in the state machine" },
+  { path = "core::sync::atomic::AtomicU64", reason = "no global state; keep it in the state machine" },
+  { path = "core::sync::atomic::AtomicUsize", reason = "no global state; keep it in the state machine" },
+]
