@@ -384,15 +384,15 @@ impl Core {
     }
 
     /// Nothing is left in the UPF, no timer does anything any more, and two phones can have
-    /// the two addresses.
+    /// the two addresses at the same time.
     fn assert_nothing_is_left(&mut self) {
         assert_eq!(self.sent(), []);
         self.network.run(SECONDS * 300);
         assert_eq!(self.sent(), []);
         assert_eq!(self.network.sessions_of_upf(), []);
         assert_eq!(self.network.sessions_of_smf(), []);
-        for phone in [8, 9] {
-            let (context, _) = self.offered(phone);
+        let contexts = [8, 9].map(|phone| self.offered(phone).0);
+        for context in contexts {
             self.release(context);
             assert_eq!(self.sent().len(), 1);
         }

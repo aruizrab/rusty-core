@@ -24,7 +24,8 @@ pub struct DataNetwork {
     /// SMF does not check.
     pub addresses: AddressRange,
     /// How the first flow of a session is treated if the subscription does not say it. Its
-    /// 5QI must not stand for a guaranteed rate (TS 23.501 §5.7.2.7).
+    /// 5QI must not stand for a guaranteed rate. TS 23.501 §5.7.2.7 allows one here, but
+    /// this SMF has no guaranteed rates yet.
     pub default_qos: DefaultQos,
     /// The most that a session may use if the subscription does not say it. The phone can
     /// only be told a rate of whole kbit/s (TS 24.501 §9.11.4.14).
@@ -112,7 +113,8 @@ pub(crate) fn decide(
     let cause = check_type(wish.session_type, &subscription.types)?;
     check_mode(wish.ssc_mode, &subscription.ssc_modes)?;
     let qos = subscription.default_qos.unwrap_or(network.default_qos);
-    // The subscription or the configuration is wrong (TS 23.501 §5.7.2.7).
+    // A subscription must not have a guaranteed rate (TS 23.501 §5.7.2.7). For the
+    // configuration, that is a limit of this SMF.
     if qos.five_qi.has_guaranteed_rate() {
         let error = nsmf::Error::SystemFailure;
         return Err(Refusal::new(error, SmCause::NetworkFailure));
@@ -256,7 +258,8 @@ mod tests {
         }
     }
 
-    /// TS 23.501 §5.7.2.7.
+    /// TS 23.501 §5.7.2.7 for the subscription, and a limit of this SMF for the
+    /// configuration.
     #[test]
     fn the_first_flow_has_no_guaranteed_rate() {
         let qos = |five_qi| DefaultQos {
