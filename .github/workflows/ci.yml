@@ -62,6 +62,7 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: sudo apt-get update && sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends tshark
       - run: scripts/check-wireshark.sh
+      - run: scripts/check-capture.sh
       - run: cargo install cargo-fuzz --version 0.13.2 --locked
       - run: scripts/fuzz.sh 30
 

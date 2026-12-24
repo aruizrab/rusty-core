@@ -11,6 +11,9 @@ vulnerability name its CVE or advisory.
 
 - `rusty-core sim`, which runs a scenario in which simulated gNBs connect to the
   core and simulated phones register, and prints what happens.
+- `rusty-core sim <file> <directory>`, which also [records the run](docs/datasets.md):
+  the messages between gNBs and the core for Wireshark, a manifest with checksums, and
+  the test keys if the scenario asks for them.
 - Milenage and the 5G-AKA key hierarchy down to the NAS and gNB keys.
 - Encryption and integrity of NAS signaling with AES (128-NEA2 and 128-NIA2).
 - The NGAP and NAS messages of a registration, decoded and encoded through types

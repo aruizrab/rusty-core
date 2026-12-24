@@ -235,28 +235,21 @@ fn a_saved_run_continues_as_if_nothing_happened() {
 
 #[test]
 fn refuses_what_it_would_have_to_leave_out() {
-    let capture = ONE_GNB.replace("interfaces: []", "interfaces: [n2]");
     let twice = ONE_REGISTRATION.replace(
         "\ncapture:",
         "  - at: 1500ms\n    phone: phone-1\n    do: register\n\ncapture:",
     );
     let leave = twice.replacen("do: register\n\n", "do: deregister\n\n", 1);
-    let keys = ONE_GNB.replace("interfaces: []", "interfaces: []\n  export_keys: true");
-    for (yaml, section) in [
-        (&twice, "timeline"),
-        (&leave, "timeline"),
-        (&capture, "capture"),
-        (&keys, "capture"),
+    let radio = ONE_GNB.replace("interfaces: []", "interfaces: [n1, n2]");
+    for (yaml, error) in [
+        (&twice[..], SetupError::NotSupported("timeline")),
+        (&leave, SetupError::NotSupported("timeline")),
+        (&radio, SetupError::CaptureN1),
+        (ONE_PHONE, SetupError::Concealment),
     ] {
         let scenario = Scenario::parse(yaml).expect("a valid scenario");
-        assert_eq!(
-            Simulation::new(&scenario).err(),
-            Some(SetupError::NotSupported(section))
-        );
+        assert_eq!(Simulation::new(&scenario).err(), Some(error));
     }
-    let concealed = Scenario::parse(ONE_PHONE).expect("a valid scenario");
-    let error = Simulation::new(&concealed).err();
-    assert_eq!(error, Some(SetupError::Concealment));
 }
 
 /// The test speaks for the AMF, so that it knows the key.

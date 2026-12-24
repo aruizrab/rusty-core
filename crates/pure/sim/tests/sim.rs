@@ -451,6 +451,30 @@ fn an_observer_that_wants_nothing_gets_nothing() {
     while sim.step(&mut Asleep) {}
 }
 
+/// The first wants only three events.
+#[test]
+fn two_observers_each_get_what_they_want() {
+    struct First(Vec<EventId>);
+    impl Observer<TestNode> for First {
+        fn wants_events(&self) -> bool {
+            self.0.len() < 3
+        }
+
+        fn event(&mut self, event: &RunEvent<'_, Message, Timer, Event>) {
+            self.0.push(event.id);
+        }
+    }
+    let alone = finish(&mut busy(7, 0..3));
+    let mut first = First(Vec::new());
+    let mut both = (&mut first, Log::default());
+
+    let mut sim = busy(7, 0..3);
+    while sim.step(&mut both) {}
+
+    assert_eq!(both.1, alone);
+    assert_eq!(first.0.len(), 3);
+}
+
 #[test]
 fn the_seed_decides_the_run() {
     let run = |seed| finish(&mut busy(seed, 0..50));

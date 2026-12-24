@@ -44,6 +44,29 @@ fn samples() {
     }
 }
 
+/// The messages that the AMF and a gNB send about themselves.
+#[test]
+fn messages_about_one_phone() {
+    let about_none: Vec<_> = common::samples::ngap()
+        .iter()
+        .filter(|message| !message.is_ue_associated())
+        .map(ngap::Message::name)
+        .collect();
+    assert!(about_none.iter().all(|name| name.starts_with("NgSetup")));
+    assert!(about_none.len() >= 3, "{about_none:?}");
+
+    let mut error = ngap::ErrorIndication {
+        amf_ue_id: None,
+        ran_ue_id: None,
+        cause: None,
+        diagnostics: None,
+        s_tmsi: None,
+    };
+    assert!(!ngap::Message::from(error.clone()).is_ue_associated());
+    error.ran_ue_id = Some(1.into());
+    assert!(ngap::Message::from(error).is_ue_associated());
+}
+
 /// Cuts every sample at every place, and changes every one of its octets.
 #[test]
 fn damaged_samples() {

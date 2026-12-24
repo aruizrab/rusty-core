@@ -8,7 +8,7 @@ use rusty_core_setup::{AnyNode, Event, Message, Simulation, Timer};
 
 use crate::describe::describe;
 
-/// Runs until `end` and writes what happens to `out`.
+/// Runs until `end` and writes what happens to `out`, while `observer` watches too.
 ///
 /// The list says what is not as it should be at the end: a gNB that is not
 /// connected to the core, or a phone that is not registered and should be, or the
@@ -17,28 +17,34 @@ use crate::describe::describe;
 /// # Errors
 ///
 /// If `out` cannot be written to.
-pub fn run(simulation: Simulation, end: Time, out: impl Write) -> io::Result<Vec<String>> {
+pub fn run(
+    simulation: &mut Simulation,
+    end: Time,
+    out: impl Write,
+    observer: impl Observer<AnyNode>,
+) -> io::Result<Vec<String>> {
     let Simulation {
-        mut sim,
+        sim,
         names,
         registered_at_end,
     } = simulation;
-    let mut printer = Printer {
-        names: &names,
+    let printer = Printer {
+        names,
         width: names.values().map(String::len).max().unwrap_or(0),
         out,
         result: Ok(()),
     };
-    sim.run_until(end, &mut printer);
+    let mut observers = (printer, observer);
+    sim.run_until(end, &mut observers);
     let Printer {
         mut out, result, ..
-    } = printer;
+    } = observers.0;
     result?;
 
     let (mut gnbs, mut connected, mut phones, mut registered) = (0, 0, 0, 0);
     let mut failed = Vec::new();
     for (id, node) in sim.nodes() {
-        let name = || name(&names, id);
+        let name = || name(names, id);
         match node {
             AnyNode::Gnb(gnb) => {
                 gnbs += 1;
@@ -129,7 +135,7 @@ mod tests {
         simulation.sim = without_amf;
         let mut out = Vec::new();
 
-        let failed = run(simulation, END, &mut out).unwrap();
+        let failed = run(&mut simulation, END, &mut out, ()).unwrap();
 
         let expected = [
             "gnb-1 is not connected to the core",
@@ -147,7 +153,7 @@ mod tests {
     fn names_a_phone_that_should_not_be_registered() {
         let mut simulation = example();
         simulation.registered_at_end.clear();
-        let failed = run(simulation, END, Vec::new()).unwrap();
+        let failed = run(&mut simulation, END, Vec::new(), ()).unwrap();
         assert_eq!(failed, ["phone-1 is registered"]);
     }
 
@@ -163,7 +169,7 @@ mod tests {
             }
         }
 
-        let error = run(example(), END, Full).unwrap_err();
+        let error = run(&mut example(), END, Full, ()).unwrap_err();
 
         assert_eq!(error.kind(), io::ErrorKind::StorageFull);
     }

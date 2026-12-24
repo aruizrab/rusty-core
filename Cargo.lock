@@ -463,6 +463,7 @@ dependencies = [
  "rusty-core-ausf",
  "rusty-core-codec",
  "rusty-core-crypto",
+ "rusty-core-dataset",
  "rusty-core-gnb",
  "rusty-core-node",
  "rusty-core-scenario",
@@ -470,6 +471,8 @@ dependencies = [
  "rusty-core-sim",
  "rusty-core-udm",
  "rusty-core-ue",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]
@@ -530,6 +533,22 @@ dependencies = [
  "sha2",
  "subtle",
  "zeroize",
+]
+
+[[package]]
+name = "rusty-core-dataset"
+version = "0.0.0"
+dependencies = [
+ "rusty-core-codec",
+ "rusty-core-crypto",
+ "rusty-core-node",
+ "rusty-core-scenario",
+ "rusty-core-setup",
+ "rusty-core-sim",
+ "rusty-core-types",
+ "serde",
+ "serde_json",
+ "sha2",
 ]
 
 [[package]]

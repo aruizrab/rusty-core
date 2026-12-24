@@ -6,7 +6,7 @@ scenario, seed and version of Rusty Core give the same bytes in simulation.
 ## Run
 
 ```sh
-cargo run -- sim scenarios/one-registration.yaml
+cargo run -- sim scenarios/one-registration.yaml [directory]
 ```
 
 This prints the hash of the scenario, its seed, and one line for each thing that
@@ -25,7 +25,9 @@ than leave it out:
 
 - phones, unless `concealment` in `network.security` is `none`;
 - steps other than one `register` for each phone;
-- something to capture.
+- capturing `n1` by itself. Its messages are inside those of `n2`.
+
+With a directory, the run is also [recorded](datasets.md) there.
 
 You can check any scenario without running it:
 
