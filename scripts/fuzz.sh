@@ -7,7 +7,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 seconds=${1:-60}
 
-# The first letters of a line name the target, the rest is the message.
+# The first word of a line names the target, the rest is the message.
 {
   cargo run --quiet --locked -p rusty-core-codec --example samples | sed 's/^/ngap /'
   grep -v '^#' crates/pure/codec/tests/fixtures/ngap.tsv | cut -f3 | sed 's/^/ngap /'
@@ -17,6 +17,8 @@ seconds=${1:-60}
   # The transfers of a setup request and its response, from two of those messages.
   echo 'session 0000040082000a0c3b9aca00303b9aca00008b000a01f07f000007000066a600860001000088000700010000091c40'
   echo 'session 0003e07f000001000000010001'
+  cargo run --quiet --locked -p rusty-core-codec --example user_traffic_samples
+  grep -v '^#' crates/pure/codec/tests/fixtures/pfcp.tsv | cut -f2 | sed 's/^/pfcp /'
 } | while read -r target message; do
   seeds=fuzz/corpus/$target
   mkdir -p "$seeds"
