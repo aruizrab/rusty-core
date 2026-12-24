@@ -3,7 +3,7 @@
 use std::{convert::Infallible, time::Duration};
 
 use rand_core::TryRng;
-use rusty_core_node::{Ctx, Effect, Input, InputId, Node, NodeId, Time};
+use rusty_core_node::{Ctx, Effect, EventId, Input, Node, NodeId, Time};
 use serde::{Deserialize, Serialize};
 
 /// Returns the listed numbers in order.
@@ -64,7 +64,7 @@ fn with_ctx<R>(
     run: impl FnOnce(&mut Ctx<'_, Outer>) -> R,
 ) -> (R, Vec<Effect<u32, u32, u32>>) {
     let mut rng = Script(random.iter());
-    let mut next_id = InputId::default();
+    let mut next_id = EventId::default();
     let mut effects = Vec::new();
     let now = Time::from_nanos(100);
     let node = NodeId::new(0, 1);
@@ -99,8 +99,14 @@ fn a_delegated_node_acts_as_its_owner() {
             id: timer,
             timer: 11,
         },
-        Effect::CancelTimer(cancelled),
-        Effect::Emit(12),
+        Effect::CancelTimer {
+            id: cancel,
+            timer: cancelled,
+        },
+        Effect::Emit {
+            id: report,
+            event: 12,
+        },
         Effect::Send {
             id: last,
             message: 21,
@@ -110,8 +116,8 @@ fn a_delegated_node_acts_as_its_owner() {
     else {
         panic!("unexpected effects: {effects:?}");
     };
-    let ids = [first, second, timer.input(), last].map(InputId::as_u64);
-    assert_eq!(ids, [0, 1, 2, 3]);
+    let ids = [first, second, timer.event(), cancel, report, last].map(EventId::as_u64);
+    assert_eq!(ids, [0, 1, 2, 3, 4, 5]);
     assert_eq!(timer.at(), Time::from_nanos(105));
     assert_eq!(cancelled, timer);
 }
