@@ -49,8 +49,8 @@ pub(crate) struct DataSessions {
 }
 
 impl DataSessions {
-    /// The number for a new tunnel, which no other one has. They count up, so that late packets of an ended
-    /// session do not reach another one soon. Zero is not allowed (TS 29.281 §5.1).
+    /// The number for a new tunnel, which no other one has. They count up, so that late packets
+    /// of an ended session do not reach another one soon. Zero is not allowed (TS 29.281 §5.1).
     fn new_tunnel(&mut self) -> Teid {
         loop {
             self.last_tunnel = self.last_tunnel.wrapping_add(1);
