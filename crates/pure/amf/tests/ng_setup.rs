@@ -171,24 +171,57 @@ fn a_new_setup_replaces_the_last_one() {
     assert_eq!(network.gnb(), None);
 }
 
+/// A setup request in which the name of the gNB became an unknown element 999.
+/// The two highest bits of `criticality` are 00 for "reject" and 10 for "notify".
+fn with_unknown_element(plmn: &str, criticality: u8) -> Vec<u8> {
+    let mut octets = encoded(request(&[plmn]));
+    let name = [0x00, 82, 0x40];
+    let at = octets.windows(3).position(|part| part == name).unwrap();
+    octets[at..at + 3].copy_from_slice(&[0x03, 0xE7, criticality]);
+    octets
+}
+
+#[test]
+fn a_setup_that_does_not_decode_also_erases_the_last_one() {
+    let mut network = Network::new();
+    network.send(encoded(request(&["999-70"])));
+    // Octets that are no setup request at all change nothing.
+    network.send(vec![0xFF; 8]);
+    assert!(network.gnb().is_some());
+
+    let log = network.send(with_unknown_element("999-70", 0x00));
+    let [Message::NgSetupFailure(failure)] = &log.sent[..] else {
+        panic!("unexpected answer {:?}", log.sent);
+    };
+    let expected = Cause::Protocol(CauseProtocol::AbstractSyntaxErrorReject);
+    assert_eq!(failure.cause, Some(expected));
+    assert_eq!(network.gnb(), None);
+}
+
+#[test]
+fn does_not_accept_a_gnb_that_it_cannot_answer() {
+    // Only a saved state that was changed can hold such a configuration.
+    let mut saved = serde_json::to_value(Amf::new(config()).unwrap()).unwrap();
+    saved["config"]["slices"] = serde_json::json!([]);
+    let mut network = Network(Sim::new(1));
+    let amf = serde_json::from_value(saved).unwrap();
+    network.0.insert(AMF, amf, Time::ZERO).unwrap();
+
+    let log = network.send(encoded(request(&["999-70"])));
+    assert_eq!(log.sent, []);
+    assert!(matches!(log.reported[..], [Event::NotSent(_)]));
+    assert_eq!(network.gnb(), None);
+}
+
 #[test]
 fn answers_tell_what_was_not_understood() {
-    // Turns the name of the gNB into an unknown element 999 with criticality
-    // "notify".
-    let with_unknown = |plmn| {
-        let mut octets = encoded(request(&[plmn]));
-        let name = [0x00, 82, 0x40];
-        let at = octets.windows(3).position(|part| part == name).unwrap();
-        octets[at..at + 3].copy_from_slice(&[0x03, 0xE7, 0x80]);
-        octets
-    };
     let expected = [IeDiagnostics {
         criticality: Criticality::Notify,
         id: 999,
         error: IeError::NotUnderstood,
     }];
     for plmn in ["999-70", "001-01"] {
-        let log = Network::new().send(with_unknown(plmn));
+        let log = Network::new().send(with_unknown_element(plmn, 0x80));
         let diagnostics = match &log.sent[..] {
             [Message::NgSetupResponse(message)] => &message.diagnostics,
             [Message::NgSetupFailure(message)] => &message.diagnostics,

@@ -74,6 +74,10 @@ impl Amf {
             Ok(received) => received,
             Err(error) => {
                 if let Some(answer) = error.answer() {
+                    // This setup failed as well, so it also erases an earlier one.
+                    if matches!(answer, ngap::Message::NgSetupFailure(_)) {
+                        self.gnbs.remove(&from);
+                    }
                     send_ngap(from, &answer, ctx);
                 }
                 ctx.emit(|| Event::Unreadable(error));
@@ -107,9 +111,16 @@ impl Node for Amf {
     }
 }
 
-fn send_ngap(to: NodeId, message: &ngap::Message, ctx: &mut Ctx<'_, Amf>) {
+/// Returns whether the message could be sent.
+fn send_ngap(to: NodeId, message: &ngap::Message, ctx: &mut Ctx<'_, Amf>) -> bool {
     match message.encode() {
-        Ok(octets) => ctx.send(to, Message::N2(octets)),
-        Err(error) => ctx.emit(|| Event::NotSent(error)),
+        Ok(octets) => {
+            ctx.send(to, Message::N2(octets));
+            true
+        }
+        Err(error) => {
+            ctx.emit(|| Event::NotSent(error));
+            false
+        }
     }
 }

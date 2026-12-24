@@ -52,13 +52,15 @@ impl Amf {
             return;
         }
 
-        let known = Gnb {
-            plmn: gnb.plmn,
-            id: gnb.gnb,
-        };
-        self.gnbs.insert(from, known);
-        send_ngap(from, &response(&self.config, diagnostics).into(), ctx);
-        ctx.emit(|| Event::GnbAccepted(gnb));
+        // Fails only if a state was restored that `Amf::new` would have refused.
+        if send_ngap(from, &response(&self.config, diagnostics).into(), ctx) {
+            let known = Gnb {
+                plmn: gnb.plmn,
+                id: gnb.gnb,
+            };
+            self.gnbs.insert(from, known);
+            ctx.emit(|| Event::GnbAccepted(gnb));
+        }
     }
 }
 
