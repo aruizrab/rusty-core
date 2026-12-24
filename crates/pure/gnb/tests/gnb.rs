@@ -13,7 +13,7 @@ use rusty_core_codec::ngap::{
     IeDiagnostics, IeError, RanUeNgapId, TimeToWait, TriggeringMessage, UeNgapIds,
 };
 use rusty_core_gnb::{Downlink, Event, Gnb, Message, ReleaseReason, Uplink};
-use rusty_core_node::{NodeId, Time};
+use rusty_core_node::{HideKeys, NodeId, Time};
 use rusty_core_types::{GnbId, Snssai};
 
 const WRONG_STATE: Cause = Cause::Protocol(CauseProtocol::MessageNotCompatibleWithReceiverState);
@@ -61,6 +61,17 @@ fn context_request(amf: u64, ran: u32) -> ngap::InitialContextSetupRequest {
         key: ngap::KGnb::from_bytes([0xAB; 32]),
         nas: Some(nas(0x42)),
     }
+}
+
+#[test]
+fn a_message_can_leave_the_key_of_a_phone_out() {
+    let n2 = |key| {
+        let mut request = context_request(7, 0);
+        request.key = ngap::KGnb::from_bytes(key);
+        let octets = ngap::Message::from(request).encode();
+        Message::N2(octets.expect("a valid message"))
+    };
+    assert_eq!(n2([0xAB; 32]).without_keys(), n2([0; 32]));
 }
 
 fn to_amf(message: impl Into<ngap::Message>) -> Did {

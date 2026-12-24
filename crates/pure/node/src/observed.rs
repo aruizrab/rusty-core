@@ -9,7 +9,10 @@ pub trait HideKeys {
     ///
     /// If it cannot tell where a key is, it hides everything that could be one.
     /// Take the message apart without `..` or `_`, so that a new field or variant
-    /// does not compile until somebody has decided about it.
+    /// does not compile until somebody has decided about it. That covers only the
+    /// types that are taken apart. A key added deeper inside a type that is kept
+    /// whole, such as an error, still compiles, so whoever adds one has to look for
+    /// the messages that carry that type.
     #[must_use]
     fn without_keys(&self) -> Self;
 }

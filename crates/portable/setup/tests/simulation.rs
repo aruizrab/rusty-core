@@ -13,11 +13,16 @@ use rusty_core_codec::{
         nudm,
     },
 };
-use rusty_core_crypto::{Milenage, NasAlgorithm};
+use rusty_core_crypto::{
+    Milenage, NasAlgorithm,
+    key::{KAmf, KNasEnc, KNasInt, KSeaf},
+};
 use rusty_core_gnb::{self as gnb, Downlink, Uplink};
 use rusty_core_node::{EventKind, HideKeys, Input, NodeId, Observer, RunEvent, Time};
 use rusty_core_scenario::Scenario;
-use rusty_core_setup::{AnyNode, Event, Message, SetupError, Simulation, Timer, subscribers};
+use rusty_core_setup::{
+    AnyNode, Event, Message, SetupError, SimKeys, Simulation, Timer, subscribers,
+};
 use rusty_core_sim::Sim;
 use rusty_core_ue::{self as ue, Command};
 
@@ -36,13 +41,24 @@ struct Log {
 impl Observer<AnyNode> for Log {
     fn event(&mut self, event: &RunEvent<'_, Message, Timer, Event>) {
         self.all.push(format!("{event:?}"));
-        if let EventKind::Sent { message, .. }
-        | EventKind::Input(Input::Message { message, .. })
-        | EventKind::Lost(Input::Message { message, .. }) = event.kind
-        {
-            let message = message.without_keys();
-            let stored = serde_json::to_string(&message);
-            self.all.push(stored.expect("a message can be saved"));
+        let stored = match event.kind {
+            EventKind::Sent { message, .. }
+            | EventKind::Input(Input::Message { message, .. })
+            | EventKind::Lost(Input::Message { message, .. }) => {
+                Some(serde_json::to_string(&message.without_keys()))
+            }
+            EventKind::TimerSet { timer, .. }
+            | EventKind::Input(Input::Timer(timer))
+            | EventKind::Lost(Input::Timer(timer)) => Some(serde_json::to_string(timer)),
+            // Reports do not implement `Serialize`, and the others carry nothing.
+            EventKind::Input(Input::Start)
+            | EventKind::Lost(Input::Start)
+            | EventKind::TimerCancelled { .. }
+            | EventKind::Reported(_) => None,
+        };
+        if let Some(stored) = stored {
+            self.all
+                .push(stored.expect("messages and timers can be saved"));
         }
         if let EventKind::Reported(report) = event.kind {
             self.reports.push(report.clone());
@@ -317,26 +333,59 @@ impl Observer<AnyNode> for KeyLog {
     }
 }
 
-#[test]
-fn a_registration_shows_and_stores_none_of_the_keys_that_nodes_exchange() {
-    let mut log = KeyLog::default();
-    let mut simulation = simulation(ONE_REGISTRATION);
-    while simulation.sim.step(&mut log) {}
+/// Whether a line has these octets, in hexadecimal or as a list of numbers.
+fn contains(line: &str, key: &[u8]) -> bool {
+    let hexadecimal: Vec<_> = key.iter().map(|octet| format!("{octet:02x}")).collect();
+    let hexadecimal = hexadecimal.concat();
+    let list = format!("{key:?}");
+    let list = list.trim_matches(['[', ']']);
+    let line = line.to_lowercase();
+    [&hexadecimal, list, &list.replace(' ', "")]
+        .iter()
+        .any(|text| line.contains(text))
+}
 
-    for keys in [&log.k_ausf, &log.k_seaf, &log.k_gnb] {
+/// `OPc`, and the keys of TS 33.501 §6.2 that nodes keep or send each other. Snapshots
+/// have to contain them. That shows that these are the keys of this run and that the
+/// search finds a key.
+#[test]
+fn a_registration_shows_and_stores_no_key() {
+    let scenario = Scenario::parse(ONE_REGISTRATION).expect("a valid scenario");
+    let mut sim = simulation(ONE_REGISTRATION).sim;
+    let mut log = KeyLog::default();
+    let mut snapshots = Vec::new();
+    while sim.step(&mut log) {
+        snapshots.push(serde_json::to_string(&sim).expect("the state can be saved"));
+    }
+
+    let only = |keys: &[[u8; 32]]| {
         let [key] = keys[..] else {
             panic!("sent {} times", keys.len())
         };
-        let hexadecimal = key.map(|octet| format!("{octet:02x}")).concat();
-        let list = format!("{key:?}");
-        let list = list.trim_matches(['[', ']']);
-        for text in [&hexadecimal, list, &list.replace(' ', "")] {
-            let found = log.log.all.iter().find(|line| {
-                let line = line.to_lowercase();
-                line.contains(text)
-            });
-            assert_eq!(found, None);
-        }
+        key
+    };
+    let (k_ausf, k_seaf, k_gnb) = (only(&log.k_ausf), only(&log.k_seaf), only(&log.k_gnb));
+    let supi = scenario.phones["phone-1"].supi;
+    let SimKeys { k, opc } = SimKeys::derive(scenario.seed, supi);
+    let k_amf = KAmf::derive(&KSeaf::from_bytes(k_seaf), &supi.without_prefix(), &[0, 0]);
+    let k_amf = k_amf.expect("short inputs");
+    let k_nas_int = KNasInt::derive(&k_amf, NasAlgorithm::Aes);
+    let k_nas_enc = KNasEnc::derive(&k_amf, NasAlgorithm::Aes);
+
+    for (name, key) in [
+        ("K", &k.as_bytes()[..]),
+        ("OPc", opc.as_bytes()),
+        ("K_AUSF", &k_ausf),
+        ("K_SEAF", &k_seaf),
+        ("K_AMF", k_amf.as_bytes()),
+        ("K_NASint", k_nas_int.as_bytes()),
+        ("K_NASenc", k_nas_enc.as_bytes()),
+        ("K_gNB", &k_gnb),
+    ] {
+        let in_snapshot = snapshots.iter().any(|snapshot| contains(snapshot, key));
+        assert!(in_snapshot, "no snapshot has {name}");
+        let leak = log.log.all.iter().find(|line| contains(line, key));
+        assert_eq!(leak, None, "{name}");
     }
 }
 

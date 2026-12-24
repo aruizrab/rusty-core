@@ -19,9 +19,10 @@ use rusty_core_codec::{
     },
     ngap::{
         self, AmfUeNgapId, Cause, CauseNas, CauseRadioNetwork, CellIdentity, ErrorIndication,
-        GlobalGnbId, InitialContextSetupFailure, InitialContextSetupResponse, InitialUeMessage,
-        NasPdu, NgSetupRequest, PagingDrx, PlmnSupport, RanUeNgapId, RrcEstablishmentCause,
-        SupportedTa, UeContextReleaseComplete, UeNgapIds, UplinkNasTransport, UserLocation,
+        GlobalGnbId, InitialContextSetupFailure, InitialContextSetupRequest,
+        InitialContextSetupResponse, InitialUeMessage, NasPdu, NgSetupRequest, PagingDrx,
+        PlmnSupport, RanUeNgapId, RrcEstablishmentCause, SupportedTa, UeContextReleaseComplete,
+        UeNgapIds, UeSecurityCapabilities, UplinkNasTransport, UserLocation,
     },
     sbi::{
         Challenge, RequestId, Response, SupiOrSuci,
@@ -1072,7 +1073,7 @@ fn a_saved_amf_goes_on_like_the_original() {
 }
 
 #[test]
-fn messages_of_other_functions_can_leave_their_keys_out() {
+fn every_message_can_leave_its_keys_out() {
     let confirmed = |k_seaf| {
         let result = Ok(Confirmation::Success { k_seaf, supi: None });
         let id = RequestId(0);
@@ -1091,6 +1092,24 @@ fn messages_of_other_functions_can_leave_their_keys_out() {
             result,
         }))
     };
+    let setup = |key| {
+        let request = InitialContextSetupRequest {
+            amf_ue_id: 1.try_into().unwrap(),
+            ran_ue_id: RAN_ID,
+            guami: "999-70-010041".parse().unwrap(),
+            allowed_slices: slices(&["1"]),
+            security_capabilities: UeSecurityCapabilities {
+                nr_encryption: 0,
+                nr_integrity: 0,
+                eutra_encryption: 0,
+                eutra_integrity: 0,
+            },
+            key: ngap::KGnb::from_bytes(key),
+            nas: None,
+        };
+        Sent::N2(ngap::Message::from(request).encode().unwrap())
+    };
+    assert_eq!(setup([6; 32]).without_keys(), setup([0; 32]));
     assert_eq!(
         confirmed(KSeaf::from_bytes([3; 32])).without_keys(),
         confirmed(KSeaf::left_out())
