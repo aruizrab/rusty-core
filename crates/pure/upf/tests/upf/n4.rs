@@ -6,7 +6,7 @@ use std::net::Ipv4Addr;
 
 use rusty_core_codec::pfcp::{
     Addresses, ApplicationId, ApplyAction, AssociationReleaseRequest, BarId, Body, Cause,
-    DestinationInterface, Direction, FailedRuleId, Family, FarId, ForwardingParameters,
+    DestinationInterface, Direction, Dscp, FailedRuleId, Family, FarId, ForwardingParameters,
     LocalTunnel, Message, ModificationFlags, NetworkInstance, NodeId as Name, OuterHeaderCreation,
     OuterHeaderRemoval, PdnType, PdrId, PhoneAddress, PhoneTraffic, PredefinedRules, QerId,
     RemoveFar, RemovePdr, Seid, SessionDeletionRequest, SessionEstablishmentRequest,
@@ -184,6 +184,26 @@ fn rules_for_impossible_ways_are_refused() {
             },
             failed_far(1),
         ),
+        // To the data network with a marking, which only the header of a tunnel can have.
+        (
+            |r| {
+                r.fars[0].action = ApplyAction::FORW;
+                r.fars[0].forwarding = Some(with(forwarding(DestinationInterface::Core), |f| {
+                    f.transport_level_marking = Some(Dscp(46));
+                }));
+            },
+            failed_far(1),
+        ),
+        // From one gNB to another.
+        (
+            |r| {
+                r.fars[0].action = ApplyAction::FORW;
+                r.fars[0].forwarding = Some(with(forwarding(DestinationInterface::Access), |f| {
+                    f.outer_header = Some(to_gnb(9));
+                }));
+            },
+            failed_pdr(1),
+        ),
         // On to the data network with the header of the tunnel, and back to it.
         (
             |r| {
@@ -259,7 +279,8 @@ fn rules_of_one_request_can_share_a_tunnel() {
 #[test]
 fn an_update_changes_only_what_it_names() {
     let mut bench = Bench::associated();
-    let response = bench.establish(establishment());
+    // One forwarding rule is on the way to a gNB, which no uplink rule may use.
+    let response = bench.establish(with(establishment(), |r| r.fars.push(far(2))));
     let id = response.up_seid.unwrap().seid;
     let tunnel = response.created_pdrs[0].tunnel.unwrap();
 
@@ -271,7 +292,7 @@ fn an_update_changes_only_what_it_names() {
     let request = with(modification(), |r| {
         let mut new = new_forwarding();
         new.outer_header = Some(gnb);
-        r.update_fars = vec![update_far(1, Some(new))];
+        r.update_fars = vec![update_far(2, Some(new))];
         r.update_pdrs = vec![with(update_pdr(1), |pdr| pdr.precedence = Some(7))];
     });
     assert_eq!(bench.modify(id, request).cause, Cause::RequestAccepted);
@@ -279,7 +300,7 @@ fn an_update_changes_only_what_it_names() {
         let mut new = new_forwarding();
         new.destination = None;
         new.network = Some(network.clone());
-        r.update_fars = vec![update_far(1, Some(new))];
+        r.update_fars = vec![update_far(2, Some(new))];
         // The tunnel that it chose may be named again.
         let mut detection = pdr(1, Some(LocalTunnel::Given(tunnel))).detection;
         detection.network = Some(network.clone());
@@ -292,7 +313,7 @@ fn an_update_changes_only_what_it_names() {
     expected_pdr.precedence = 7;
     expected_pdr.detection.network = Some(network.clone());
     assert_eq!(session.rules().pdrs[&PdrId(1)], expected_pdr);
-    let mut expected_far = far(1);
+    let mut expected_far = far(2);
     expected_far.action = ApplyAction::FORW;
     expected_far.forwarding = Some(ForwardingParameters {
         destination: DestinationInterface::Access,
@@ -300,7 +321,7 @@ fn an_update_changes_only_what_it_names() {
         outer_header: Some(gnb),
         transport_level_marking: None,
     });
-    assert_eq!(session.rules().fars[&FarId(1)], expected_far);
+    assert_eq!(session.rules().fars[&FarId(2)], expected_far);
     assert_eq!(bench.upf.session_of_tunnel(tunnel.teid), Some(id));
 }
 
