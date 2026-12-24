@@ -46,12 +46,24 @@ expect "another comment does not" fail "$(cites '// TS 24.501\nfn a() {} // §5.
 expect "a reference may wrap" pass "$(cites '// TS 24.501 and TS\n// 33.501 §6.1')"
 expect "other standards are not checked" pass "$(cites '// TS 24.501, RFC 3720 §B.4')"
 expect "another form fails" fail "$(cites '// TS 24.501 clause 5.4')"
-expect "clause numbers come from contents and headings" "4 4.1 4.1.1 4.1.1.1 4.1.2 4.1.3 5 A A.1" "$(
+while read -r form; do
+  expect "the form '$form' fails" fail "$(cites "// $form")"
+done <<'EOF'
+TS 24.501 § 5.4
+TS 24.501 subclause 5.4
+TS 24.501 §5.4, see section A.7
+TS 24.501, 5.4
+TS 24.501 §5.4-5.4.1
+TS 24.501, or §6.1 of TS 33.501
+EOF
+expect "only the first inner comment is the head" fail "$(cites '//! Text\nmod a {\n//! TS 24.501\n}\n// §5.4')"
+expect "clause numbers come from contents and headings" "4 4.1 4.1.1 4.1.1.1 4.1.2 4.1.3 4.1.4 4.1.5 4.2 5 A A.1 A.2 A.3 A.4" "$(
   scripts/clause-numbers.sh <(
     printf '%s\n' 'Contents' '4 General ........ 7' '4.1   A long title that goes on' '   and on ....... 8' \
-      '4.1.1   One ....... 8' '4.1.3   Three ....... 8' '5     More ....... 9' \
-      'Annex A (normative): Codes ....... 10' 'A.1   Part ....... 10' '6 Not a heading' \
-      '4.1.1.1   Deep' '      4.1.2 Centered' '      4.1.7 Not in a gap'
+      '4.1.1   One ....... 8' '4.1.3   Three ....... 8' '4.1.5   Five ....... 8' '5     More ....... 9' \
+      'Annex A (normative): Codes ....... 10' 'A.1   Part ....... 10' 'A.4   Part ....... 10' '6 Not a heading' \
+      '4.1.1.1   Deep' '      4.1.2 Centered' '  4.1.4 One space' '      4.1.7 Not in a gap' \
+      '4.2   Two parts' 'A.2   Annex' 'A.3 One space' '9.9.9   Below nothing'
   ) | paste -sd ' '
 )"
 

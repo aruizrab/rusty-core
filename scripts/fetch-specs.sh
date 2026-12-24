@@ -18,7 +18,10 @@ mkdir -p "$out" docs/specs/clauses
 
 # 24.501 17.9.1 -> .../etsi_ts/124500_124599/124501/17.09.01_60/ts_124501v170901p.pdf
 url() {
-  local number=1${1//[.-]/} major minor patch
+  local base=${1%-*} number major minor patch
+  number=1${base/./}
+  # The part of a document in several parts has two digits: 38.101-1 is 13810101.
+  [[ $1 != *-* ]] || number+=$(printf '%02d' "${1#*-}")
   IFS=. read -r major minor patch <<<"$2"
   printf 'https://www.etsi.org/deliver/etsi_ts/%s00_%s99/%s/%02d.%02d.%02d_60/ts_%sv%02d%02d%02dp.pdf\n' \
     "${number:0:4}" "${number:0:4}" "$number" "$major" "$minor" "$patch" "$number" "$major" "$minor" "$patch"

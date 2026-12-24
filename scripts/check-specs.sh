@@ -2,7 +2,9 @@
 # Check the references to 3GPP documents in the comments of the code, as
 # CONTRIBUTING.md defines them: `TS 24.501 §5.5.1.2.4`. The document must be in
 # docs/specs/documents.tsv and the clause in docs/specs/clauses. This cannot tell
-# whether the clause is the right one. Usage: scripts/check-specs.sh [directory]
+# whether the clause is the right one. It reads // comments, not block comments, and
+# does not check the numbers of tables and figures.
+# Usage: scripts/check-specs.sh [directory]
 set -euo pipefail
 cd "${1:-$(dirname "$0")/..}"
 
@@ -22,21 +24,26 @@ git ls-files -z --cached --others --exclude-standard -- '*.rs' | xargs -0 -r per
   for my $path (@ARGV) {
     open my $code, "<:encoding(UTF-8)", $path or die "$path: $!\n";
     # A clause without a document belongs to the last one named in the same
-    # comment, or else to the first one that the head of the file names.
-    my ($head, $named, $open) = (undef, undef, 0);
+    # comment, or else to the first one that the head of the file names, which is
+    # its first //! comment.
+    my ($head, $named, $open, $in_head, $past_head) = (undef, undef, 0, 0, 0);
     while (my $line = <$code>) {
       my $fail = sub { print STDERR "$path:$.: $_[0]\n"; $failed = 1 };
       my ($before, $mark, $text) = $line =~ m{^(.*?)(?<!:)//([/!]?)(.*)};
+      my $inner = defined $mark && $mark eq "!";
+      $past_head = 1 if $in_head && !$inner;
+      $in_head = $inner && !$past_head;
       if (!defined $text) { ($named, $open) = (undef, 0); next }
       ($named, $open) = (undef, 0) if $before =~ /\S/; # A comment after code stands alone.
       $fail->("write a reference as TS 24.501 \x{a7}5.5.1")
-        if $text =~ /\bT[SR]\s*\d{5}|\bT[SR]\d|\bT[SR] \d\d\.\d{3}(?:-\d+)?,? (?:clause|section|v\d)|\b(?:clause|section) \d+\.\d/i;
+        if $text =~ /\bT[SR]\s*\d{5}|\bT[SR]\d|\bT[SR] \d\d\.\d{3}(?:-\d+)?,? (?:v?\d+\.\d|(?:sub)?(?:clause|section))|\b(?:sub)?(?:clause|section)s? (?:\d+|[A-Z]{1,2})\.\d/i
+        || $text =~ /\x{a7}(?![A-Z0-9])|\x{a7}[A-Z0-9][\w.]*(?:[-\x{2013}]\d| (?:of|in) T[SR]\b)/;
       $text =~ s/^\s*/TS / if $open && $text =~ /^\s*\d\d\.\d{3}\b/;
       $open = $text =~ /\bT[SR]\s*$/;
       while ($text =~ /\bT[SR] (\d\d\.\d{3}(?:-\d+)?)|\b(RFC \d+|X\.\d{3})|(?:\x{a7}|\bAnnex )([A-Z0-9][A-Za-z0-9]*(?:\.[A-Za-z0-9]+)*)/g) {
         if (defined $1) {
           $named = $1;
-          $head //= $1 if $mark eq "!";
+          $head //= $1 if $in_head;
           $fail->("TS $1 is not in docs/specs/documents.tsv") unless $clauses{$1};
         } elsif (defined $2) {
           $named = $2;

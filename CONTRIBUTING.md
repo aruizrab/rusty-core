@@ -43,14 +43,16 @@ rule needs no reference, so most helpers have none.
 - Later clauses in the same comment may leave out the document. So may the rest of
   a file whose first `//!` comment names it.
 - A whole annex is `Annex A`, and a part of it is `§A.7`.
+- The document comes first, not `§5.4 of TS 24.501`, and both ends of a range are
+  clauses: `§5.4 to §5.6`.
 - Leave out the release. [`docs/specs/documents.tsv`](docs/specs/documents.tsv)
   sets it once, with the exact version of each document.
 
-`scripts/check-specs.sh` checks that each clause exists. Whether it is the right
-one is for the author and the reviewer to check in the official text, which
-`scripts/fetch-specs.sh` downloads to `target/specs`. To cite a new document, add
-it to the list and run `scripts/fetch-specs.sh --update`. Paraphrase the
-documents and never commit or paste their text, which is copyrighted.
+`scripts/check-specs.sh` checks that each clause in a `//` comment exists. Whether
+it is the right one is for the author and the reviewer to check in the official
+text, which `scripts/fetch-specs.sh` downloads to `target/specs`. To cite a new
+document, add it to the list and run `scripts/fetch-specs.sh --update`. Paraphrase
+the documents and never commit or paste their text, which is copyrighted.
 
 ## Checks
 
@@ -59,6 +61,7 @@ cargo fmt --all --check
 cargo clippy --workspace --all-targets --all-features -- -D warnings
 cargo test --workspace --all-features
 scripts/check-layers.sh
+scripts/check-specs.sh        # After changing a reference to a specification.
 cargo shear --deny-warnings    # Needs cargo-shear.
 scripts/check-layers-tests.sh # After changing a rule.
 scripts/check-repeatable.sh   # Needs Node.js and wasm-bindgen-cli.

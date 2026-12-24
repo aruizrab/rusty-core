@@ -15,13 +15,15 @@ perl -ne '
         || /^([A-Z]{1,2}(?:\.\d+[A-Za-z]*)+)\s+\S/;
     }
     my @body = @lines[$last + 1 .. $#lines];
-    # The contents stop at the fifth level, so deeper clauses come from the headings.
+    # The contents stop at the fifth level and miss a few clauses above it, so the
+    # headings count too, if they are below a clause that is known.
     for (@body) {
-      $known{$1} = 1 if /^(\d{1,2}[A-Za-z]?(?:\.\d+[A-Za-z]*){2,})\s{3,}[A-Z]/;
+      /^\s{0,3}((\d{1,2}[A-Za-z]?|[A-Z]{1,2}(?=\.))((?:\.\d+[A-Za-z]*)*)\.\d+[A-Za-z]*)\s+[A-Z]/ or next;
+      $known{$1} = 1 if $known{"$2$3"};
     }
     # A few headings are centered by mistake. Take one only where it fills a gap.
     for (@body) {
-      /^\s+((\d{1,2}[A-Za-z]?(?:\.\d+[A-Za-z]*)+)\.(\d+))\s+[A-Z]/ or next;
+      /^\s+(((?:\d{1,2}[A-Za-z]?|[A-Z]{1,2})(?:\.\d+[A-Za-z]*)*)\.(\d+))\s+[A-Z]/ or next;
       $known{$1} = 1 if $known{"$2." . ($3 - 1)} && $known{"$2." . ($3 + 1)};
     }
     print "$_\n" for keys %known;
