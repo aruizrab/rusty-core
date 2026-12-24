@@ -218,6 +218,7 @@ impl Gnb {
             let request = UeContextReleaseRequest {
                 amf_ue_id,
                 ran_ue_id,
+                sessions: None,
                 cause: Some(Cause::RadioNetwork(cause)),
             };
             self.send_n2(request, ctx);

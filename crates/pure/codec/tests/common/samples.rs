@@ -255,6 +255,7 @@ pub(crate) fn ngap() -> Vec<ngap::Message> {
         ngap::UeContextReleaseRequest {
             amf_ue_id,
             ran_ue_id,
+            sessions: Some([5, 15].map(session).map(ngap::ListedSession).into()),
             cause: Some(ngap::Cause::RadioNetwork(
                 ngap::CauseRadioNetwork::RadioConnectionWithUeLost,
             )),

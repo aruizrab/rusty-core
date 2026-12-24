@@ -59,7 +59,7 @@ pub use messages::{
     UeContextReleaseCommand, UeContextReleaseComplete, UeContextReleaseRequest, UplinkNasTransport,
 };
 pub use session::{
-    QosFlow, ReleaseCommandTransfer, ReleaseResponseTransfer, SessionItem, SessionToSetUp,
-    SetupFailureTransfer, SetupRequestTransfer, SetupResponseTransfer, Transfer, TransferError,
-    Tunnel, TunnelAddress,
+    ListedSession, QosFlow, ReleaseCommandTransfer, ReleaseResponseTransfer, SessionItem,
+    SessionToSetUp, SetupFailureTransfer, SetupRequestTransfer, SetupResponseTransfer, Transfer,
+    TransferError, Tunnel, TunnelAddress,
 };

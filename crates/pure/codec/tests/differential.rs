@@ -346,6 +346,14 @@ fn theirs() -> Vec<NGAPPDU<'static>> {
             UEContextReleaseRequest,
             AMF_UE_NGAP_ID(AMF_UE_ID),
             RAN_UE_NGAP_ID(RAN_UE_ID),
+            PDUSessionResourceListCxtRelReq(PDUSessionResourceListCxtRelReq(
+                [5, 15]
+                    .map(|id| PDUSessionResourceItemCxtRelReq {
+                        pdu_session_id: PDUSessionID(id),
+                        ie_extensions: None,
+                    })
+                    .into()
+            )),
             Cause(Cause::radioNetwork(
                 CauseRadioNetwork::radio_connection_with_ue_lost
             )),

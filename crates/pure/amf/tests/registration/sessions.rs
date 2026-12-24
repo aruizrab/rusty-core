@@ -196,6 +196,7 @@ fn says_why_a_phone_cannot_be_reached() {
     network.n2(UeContextReleaseRequest {
         amf_ue_id: network.id,
         ran_ue_id: RAN_ID,
+        sessions: None,
         cause: Some(LOST),
     });
     assert_not_connected(&mut network);
@@ -286,6 +287,7 @@ fn a_message_that_waits_is_refused_if_the_phone_leaves() {
     let lost = |network: &Network| UeContextReleaseRequest {
         amf_ue_id: network.id,
         ran_ue_id: RAN_ID,
+        sessions: None,
         cause: Some(LOST),
     };
     // The gNB lets the phone go, or forgets everything because it starts anew.

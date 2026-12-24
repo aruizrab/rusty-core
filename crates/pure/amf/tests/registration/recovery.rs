@@ -487,6 +487,7 @@ fn lose(network: &mut Network, cause: CauseRadioNetwork) -> Log {
     let log = network.n2(UeContextReleaseRequest {
         amf_ue_id: network.id,
         ran_ue_id: RAN_ID,
+        sessions: None,
         cause: Some(cause),
     });
     assert_eq!(log.release_cause(), cause);
