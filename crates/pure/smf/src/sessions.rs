@@ -11,7 +11,9 @@ use rusty_core_codec::pfcp::{
 use rusty_core_node::{Ctx, NodeId};
 use serde::{Deserialize, Serialize};
 
-use crate::{Event, Loss, NewSession, NotSent, Operation, Purpose, Smf, data_sessions::Change};
+use crate::{
+    Association, Event, Loss, NewSession, NotSent, Operation, Purpose, Smf, data_sessions::Change,
+};
 
 /// A session that the SMF has in a UPF.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -95,6 +97,12 @@ impl Smf {
         ctx: &mut Ctx<'_, Self>,
     ) -> Result<(), NotSent> {
         let session = self.sessions.get_mut(&id).ok_or(NotSent::UnknownSession)?;
+        if !matches!(
+            self.associations.get(&session.upf),
+            Some(Association::Up { .. })
+        ) {
+            return Err(NotSent::NotAssociated);
+        }
         let State::Ready(remote) = session.state else {
             return Err(NotSent::Busy);
         };
@@ -119,6 +127,12 @@ impl Smf {
     /// nothing if the session is being deleted already.
     pub fn delete(&mut self, id: Seid, ctx: &mut Ctx<'_, Self>) -> Result<(), NotSent> {
         let session = self.sessions.get_mut(&id).ok_or(NotSent::UnknownSession)?;
+        if !matches!(
+            self.associations.get(&session.upf),
+            Some(Association::Up { .. })
+        ) {
+            return Err(NotSent::NotAssociated);
+        }
         match &mut session.state {
             State::Establishing { then_delete } | State::Modifying { then_delete, .. } => {
                 *then_delete = true;

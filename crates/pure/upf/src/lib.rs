@@ -171,7 +171,12 @@ impl Upf {
         body: impl Into<Body>,
         ctx: &mut Ctx<'_, Self>,
     ) {
-        if let Err(error) = self.delivery.answer(to, session, body, ctx) {
+        let result = if self.is_associated(to.peer()) {
+            self.delivery.answer(to, session, body, ctx)
+        } else {
+            self.delivery.answer_stranger(&to, session, body, ctx)
+        };
+        if let Err(error) = result {
             ctx.emit(|| Event::NotSent(error));
         }
     }

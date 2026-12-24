@@ -338,6 +338,18 @@ fn nothing_works_without_an_association() {
     assert!(matches!(answer, Body::AssociationReleaseResponse(r) if r.cause == why.0));
 }
 
+/// Whoever can reach it could fill its memory otherwise.
+#[test]
+fn nothing_is_kept_for_strangers() {
+    let mut bench = Bench::new();
+    let size = |bench: &Bench| serde_json::to_string(&bench.upf).unwrap().len();
+    let before = size(&bench);
+    for _ in 0..10 {
+        bench.ask(SMF, Some(Seid(1)), SessionDeletionRequest {});
+    }
+    assert_eq!(size(&bench), before);
+}
+
 #[test]
 fn rules_that_it_cannot_apply_are_refused() {
     type Alter = fn(&mut SessionEstablishmentRequest);

@@ -256,9 +256,7 @@ impl Smf {
     fn found(&mut self, upf: NodeId, result: Result<Body, Failure>, ctx: &mut Ctx<'_, Self>) {
         match result {
             Ok(Body::HeartbeatResponse(response)) => {
-                let mut recovery = Recovery::default();
-                recovery.heartbeat(response.started);
-                self.request_setup(upf, recovery, ctx);
+                self.request_setup(upf, Recovery::new(response.started), ctx);
             }
             // The delivery only passes on a response of the right kind.
             Ok(_) => self.wait(upf, ctx),
@@ -308,6 +306,7 @@ impl Smf {
             up_features: None,
             cp_features: None,
         };
+        // Before the end of the association, after which no answer is kept.
         self.answer(reply, None, response, ctx);
         let wants_release = !request.release.is_empty() || request.graceful_period.is_some();
         if cause.is_accepted() && wants_release {
