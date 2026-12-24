@@ -84,7 +84,8 @@ pub struct Message {
 pub struct Received {
     /// The message.
     pub message: Message,
-    /// The first 32 elements that are not in it, or only in part.
+    /// All elements that are not in it, or only in part. The same one several times in a
+    /// row is listed once.
     pub ignored: Vec<Ignored>,
 }
 

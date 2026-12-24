@@ -78,6 +78,14 @@ mod probe {}'
 probe "code for Unix" "must not vary by platform" '#![no_std]
 #[cfg(unix)]
 mod probe {}'
+probe "code for one way to panic" "must not vary by platform" '#![no_std]
+#[cfg(panic = "unwind")]
+mod probe {}'
+probe "code selected by platform" "must not vary by platform" '#![no_std]
+core::cfg_select! {
+    unix => { mod probe {} }
+    _ => {}
+}'
 probe "code for when a feature is off" "must not vary by platform" '#![no_std]
 #[cfg(not(feature = "x"))]
 mod probe {}'
@@ -95,6 +103,11 @@ probe "code outside src" "must keep its code under src" '#![no_std]
 mod outside;'
 probe "included code" "must keep its code under src" '#![no_std]
 include!("../outside.rs");'
+mkdir crates/pure/probe/real
+printf '//! Real.\n#![no_std]\n' >crates/pure/probe/real/lib.rs
+probe "a library outside src" "must have its library in src/lib.rs" "$(use_type u8)" \
+  $'[lib]\npath = "real/lib.rs"'
+rm -r crates/pure/probe/real
 probe "code for one build type" "must not vary by platform" '#![no_std]
 #[cfg(debug_assertions)]
 mod probe {}'
@@ -190,6 +203,8 @@ portable "a clean portable crate" pass '/// Stub.
 pub fn stub(_: &std::collections::BTreeMap<u8, u8>) {}'
 portable "printing in a library" "use of \`println!\`" '/// Stub.
 pub fn stub() { println!(); }'
+portable "printing errors in a library" "use of \`eprintln!\`" '/// Stub.
+pub fn stub() { eprintln!(); }'
 portable "a file in a library" "a browser has no files" '/// Stub.
 pub fn stub(_: &std::fs::File) {}'
 portable "a clock in a library" "use virtual time" '/// Stub.
@@ -200,6 +215,10 @@ portable "a function that reads the environment" "a browser has no environment" 
 #[must_use]
 pub fn stub() -> bool { std::env::var("X").is_ok() }'
 
+mkdir -p crates/portable/probe
+touch crates/portable/probe/clippy.toml
+portable "its own Clippy rules in a portable crate" \
+  "portable must not replace crates/portable/clippy.toml" ''
 portable "a dependency on the program" "portable must not depend on a higher layer: crates/native/tool" \
   '' $'[dependencies]\ntool = { path = "../../native/tool" }'
 beside crates/pure/codec rusty-core-codec "a slice of text in the codec" "indexing into a string may panic" '#![no_std]
@@ -231,6 +250,10 @@ probe "an allow for a whole file" "probe must use #![expect] instead of #![allow
     dead_code,
     reason = "a probe"
 )]'
+probe "an allow for a whole file without a reason" "probe must use #![expect]" '#![no_std]
+#![allow(clippy::allow_attributes_without_reason, dead_code)]'
+probe "an allow whose reason names the lint" "probe must use #![expect]" '#![no_std]
+#![allow(dead_code, reason = "not clippy::allow_attributes")]'
 probe "an allow that says it has to be one" pass '#![no_std]
 #![allow(clippy::allow_attributes, dead_code, reason = "a probe")]'
 

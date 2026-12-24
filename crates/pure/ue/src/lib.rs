@@ -44,6 +44,8 @@
 //!   update its registration (TS 24.501 §6.4.3.5).
 //! - It asks only for new sessions, not for changes. If the network refuses a type of
 //!   session or asks the phone to open one again, it waits for the next command.
+//! - It does not send its IMEISV, although a Security Mode Command can ask for it
+//!   (TS 24.501 §5.4.2.3).
 
 #![no_std]
 

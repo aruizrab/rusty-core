@@ -120,9 +120,7 @@ fn flags_have_the_length_of_their_figure() {
         (43, &[2, 4, 6, 8]),
         (44, &[2]),
         (63, &[3]),
-        // The copy of the figure that we could read has no date, and 3 octets instead of
-        // 2. Wireshark, which follows Release 17, does not expect the third.
-        (89, &[1, 2]),
+        (89, &[1, 3]),
     ];
     let mut seen = BTreeSet::new();
     for message in user_traffic::pfcp() {
@@ -145,6 +143,85 @@ fn flags_have_the_length_of_their_figure() {
         }
     }
     assert_eq!(seen.len(), lengths.len());
+}
+
+/// A sender cannot hide with other elements that a rule lost its filter.
+#[test]
+fn every_ignored_element_is_listed() {
+    let element = |id: u16, content: &[u8]| {
+        let length = u16::try_from(content.len()).unwrap();
+        [&id.to_be_bytes(), &length.to_be_bytes(), content].concat()
+    };
+    let mut elements: Vec<u8> = (1000..1100).flat_map(|id| element(id, &[0])).collect();
+    elements.extend(octets(
+        "003C0005 00C0000201 0039000D 02 0000000000000001 C0000201",
+    ));
+    let far = octets("006C0004 00000001 002C0002 0100");
+    elements.extend(element(3, &far));
+    // The filter for packets has a text that is not UTF-8.
+    let detection = element(2, &octets("00140001 00 00170006 01000002FFFE"));
+    let rule = octets("00380002 0001 001D0004 00000001");
+    let forwarding = octets("006C0004 00000001");
+    elements.extend(element(1, &[rule, detection, forwarding].concat()));
+
+    let mut message = octets("2132 0000 0000000000000000 00000100");
+    message.extend(elements);
+    let length = u16::try_from(message.len() - 4).unwrap();
+    message[2..4].copy_from_slice(&length.to_be_bytes());
+
+    let received = pfcp_oracle::check(&message).unwrap();
+    assert_eq!(received.ignored.len(), 101);
+    let filter = Ignored {
+        element: 23,
+        within: Some(2),
+    };
+    assert_eq!(received.ignored.last(), Some(&filter));
+}
+
+/// Actions for multicast that we do not have count as actions (TS 29.244 §8.2.26).
+#[test]
+fn a_rule_has_one_action() {
+    let message = |action: &str| {
+        let far = format!("0003 000E 006C0004 00000001 002C0002 {action}");
+        octets(&format!("2134 001E 0000000000000001 00000100 {far}"))
+    };
+    let received = pfcp_oracle::check(&message("0100")).unwrap();
+    assert_eq!(ignored(&received), "");
+    // A flag for redundant transmission is not an action, but we do not have it.
+    let received = pfcp_oracle::check(&message("8100")).unwrap();
+    assert_eq!(ignored(&received), "3/44");
+    let (cause, element) = (Cause::MandatoryIeIncorrect, 44);
+    for action in ["2100", "4100", "2000", "0300"] {
+        let error = Message::decode(&message(action)).unwrap_err();
+        assert_eq!(
+            error.fault(),
+            DecodeFault::Element { cause, element },
+            "{action}"
+        );
+    }
+}
+
+/// The types of rules for future use mean a forwarding action rule (TS 29.244 §8.2.80).
+#[test]
+fn an_unknown_type_of_failed_rule_is_a_forwarding_rule() {
+    let refusal = |kind| {
+        let hex = "2135 0020 0000000000000001 00000100 0013 0001 49 0028 0002 006C 0072 0005";
+        let mut refusal = octets(hex);
+        refusal.extend([kind, 0, 0, 0, 7]);
+        refusal
+    };
+    for kind in [1, 7, 31] {
+        let received = pfcp_oracle::check(&refusal(kind)).unwrap();
+        let Body::SessionModificationResponse(response) = received.message.body else {
+            panic!("{received:?}")
+        };
+        assert_eq!(response.failed_rule, Some(FailedRuleId::Far(FarId(7))));
+    }
+    let (cause, element) = (Cause::MandatoryIeIncorrect, 114);
+    for kind in [5, 6] {
+        let error = Message::decode(&refusal(kind)).unwrap_err();
+        assert_eq!(error.fault(), DecodeFault::Element { cause, element });
+    }
 }
 
 /// A peer that does not say which element is wrong still says why it refuses.

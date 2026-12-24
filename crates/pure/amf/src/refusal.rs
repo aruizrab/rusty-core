@@ -1,4 +1,4 @@
-//! How the AMF refuses a phone, and with which cause.
+//! How the AMF refuses a phone, and with which cause (TS 24.501 §5.5.1.2.5).
 
 use rusty_core_codec::{
     nas::{AuthenticationReject, GmmCause, RegistrationReject},
