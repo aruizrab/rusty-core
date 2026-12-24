@@ -25,8 +25,10 @@
 
 extern crate alloc;
 
+pub mod gtpu;
 pub mod nas;
 pub mod ngap;
+pub mod pfcp;
 pub mod sbi;
 
 /// The longest message that is decoded, in octets.

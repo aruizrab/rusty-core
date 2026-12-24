@@ -394,6 +394,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9cb4dd9c4d8bc51116c2cc02cf42d9d0f0e2fcb6555043088b9d7197e595f4cb"
 
 [[package]]
+name = "oxirush-gtp-u"
+version = "0.3.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ede6f7298b1937038c30b97a575a14a47429de3240d4d2440f46b87f032f0824"
+
+[[package]]
 name = "oxirush-nas"
 version = "0.8.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -411,6 +417,16 @@ checksum = "5fff0c627cac5df3b243b4a305f8a19604292e831ea68c12e879a838515f031e"
 dependencies = [
  "oxirush-aper",
  "oxirush-utils",
+]
+
+[[package]]
+name = "oxirush-pfcp"
+version = "0.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "22eb6d4952e2cb71fc589c02af1464c97bd008e2181e07b276888a4373a809b8"
+dependencies = [
+ "oxirush-utils",
+ "pastey",
 ]
 
 [[package]]
@@ -608,8 +624,11 @@ name = "rusty-core-codec"
 version = "0.0.0"
 dependencies = [
  "oxirush-aper",
+ "oxirush-gtp-u",
  "oxirush-nas",
  "oxirush-ngap",
+ "oxirush-pfcp",
+ "oxirush-utils",
  "peak_alloc",
  "proptest",
  "rusty-core-crypto",
