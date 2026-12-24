@@ -9,7 +9,7 @@
 #[expect(dead_code, reason = "other tests use the rest")]
 mod common;
 
-use std::{collections::BTreeMap, net::Ipv4Addr, time::Duration};
+use std::{cell::RefCell, collections::BTreeMap, net::Ipv4Addr, rc::Rc, time::Duration};
 
 use common::{Network, UDM, UPF, deliver, smf_config};
 use rusty_core_codec::{
@@ -27,7 +27,7 @@ use rusty_core_codec::{
     },
     pfcp::{
         self, Addresses, ApplyAction, BitRates, FarId, NetworkInstance, OuterHeaderCreation, PdrId,
-        QerId,
+        QerId, delivery::Datagram,
     },
     sbi::{
         Request, RequestId, Response,
@@ -418,6 +418,62 @@ impl Core {
         self.transfer()
     }
 
+    /// From now on, no request of this kind reaches the UPF. The test can answer with
+    /// [`Self::upf_refuses`].
+    fn catch(&mut self, kind: u8) -> Rc<RefCell<Vec<u8>>> {
+        let caught = Rc::new(RefCell::default());
+        let copy = Rc::clone(&caught);
+        self.network.fate = Box::new(move |from, octets| {
+            if octets[1] == kind {
+                *copy.borrow_mut() = octets.to_vec();
+                return Vec::new();
+            }
+            deliver(from, octets)
+        });
+        caught
+    }
+
+    /// The UPF refuses the request that was caught. The real one accepts all that the SMF
+    /// asks for.
+    fn upf_refuses(&mut self, caught: &RefCell<Vec<u8>>, cause: pfcp::Cause) {
+        self.network.run(Duration::ZERO);
+        let request = pfcp::Message::decode(&caught.borrow()).unwrap().message;
+        let (session, body) = match request.body {
+            pfcp::Body::SessionEstablishmentRequest(request) => {
+                let response = pfcp::SessionEstablishmentResponse {
+                    node: pfcp::NodeId::Name("upf.example".into()),
+                    cause,
+                    offending_element: None,
+                    up_seid: None,
+                    created_pdrs: vec![],
+                    failed_rule: None,
+                };
+                (request.cp_seid.seid, response.into())
+            }
+            pfcp::Body::SessionModificationRequest(_) => {
+                let response = pfcp::SessionModificationResponse {
+                    cause,
+                    offending_element: None,
+                    created_pdrs: vec![],
+                    usage: vec![],
+                    failed_rule: None,
+                    more_reports: None,
+                };
+                (self.network.sessions_of_smf()[0], response.into())
+            }
+            other => panic!("{other:?}"),
+        };
+        let header = pfcp::Header {
+            sequence: request.header.sequence,
+            session: Some(session),
+            priority: None,
+        };
+        let response = pfcp::Message { header, body };
+        let response = Datagram(response.encode().unwrap());
+        self.network.fate = Box::new(deliver);
+        self.network.arrive_at_smf(UPF, response);
+    }
+
     fn rules(&self) -> &rusty_core_upf::Rules {
         let (_, session) = self.network.upf.sessions().next().unwrap();
         session.rules()
@@ -712,6 +768,21 @@ fn a_udm_that_does_not_answer_does_not_keep_the_phone_waiting() {
 }
 
 #[test]
+fn only_the_udm_can_say_what_a_phone_may_have() {
+    let mut core = Core::new();
+    core.create(1);
+    let (_, sent) = core.sent_one();
+    let Message::Nudm(nudm::Message::GetSessionData(question)) = sent else {
+        panic!("{sent:?}");
+    };
+    let answer = nudm::Message::GetSessionDataResponse(question.respond(Ok(subscription())));
+    core.network.arrive_at_smf(OTHER_AMF, answer.clone());
+    assert_eq!(core.sent(), []);
+    core.network.arrive_at_smf(UDM, answer);
+    assert_eq!(core.sent().len(), 2);
+}
+
+#[test]
 fn addresses_run_out_and_come_back() {
     let mut core = Core::new();
     let first = core.opened(1);
@@ -810,6 +881,27 @@ fn without_an_association_nothing_is_kept() {
     core.assert_nothing_is_left();
 }
 
+/// The phone is told that it has no session, and the AMF that the context is gone.
+#[track_caller]
+fn assert_rejected_late(core: &mut Core, context: SmContextRef, cause: SmCause) {
+    let mut sent: Vec<_> = core
+        .sent()
+        .into_iter()
+        .map(|(_, message)| message)
+        .collect();
+    let reject_message = transfer_in(sent.remove(0)).operation;
+    assert_eq!(reject_message.gnb, None);
+    assert!(reject_message.skip_if_idle);
+    assert_eq!(read(reject_message.nas.as_ref()), reject(cause));
+    assert_ended(&sent, context, false);
+    let refused = Event::DataSessionRefused {
+        supi: supi(1),
+        session: number(),
+        cause,
+    };
+    assert_eq!(core.reported(), [refused]);
+}
+
 /// The AMF knows the session already when the UPF fails, so the phone is told in a message
 /// of its own (TS 23.502 §4.3.2.2.1, step 18).
 #[test]
@@ -820,25 +912,47 @@ fn a_upf_that_fails_leaves_nothing_behind() {
     core.answer_question(Ok(subscription()));
     let context = core.created().unwrap();
     core.network.run(SECONDS * 60);
-    let mut sent: Vec<_> = core
-        .sent()
-        .into_iter()
-        .map(|(_, message)| message)
-        .collect();
-    let reject_message = transfer_in(sent.remove(0)).operation;
-    assert_eq!(reject_message.gnb, None);
-    let cause = SmCause::InsufficientResources;
-    assert_eq!(read(reject_message.nas.as_ref()), reject(cause));
-    assert_ended(&sent, context, false);
-    let refused = Event::DataSessionRefused {
-        supi: supi(1),
-        session: number(),
-        cause,
-    };
-    assert_eq!(core.reported(), [refused]);
+    assert_rejected_late(&mut core, context, SmCause::InsufficientResources);
     core.network.fate = Box::new(deliver);
     core.network.run(SECONDS * 60);
     core.assert_nothing_is_left();
+}
+
+/// TS 29.524 §5.4.2.
+#[test]
+fn a_upf_that_refuses_a_session_leaves_nothing_behind() {
+    use pfcp::Cause::{
+        NoResourcesAvailable, PfcpEntityInCongestion, RequestRejected, SystemFailure,
+    };
+    for (refusal, cause) in [
+        (NoResourcesAvailable, SmCause::InsufficientResources),
+        (PfcpEntityInCongestion, SmCause::InsufficientResources),
+        (RequestRejected, SmCause::RequestRejectedUnspecified),
+        (SystemFailure, SmCause::RequestRejectedUnspecified),
+    ] {
+        let mut core = Core::new();
+        let caught = core.catch(common::ESTABLISHMENT);
+        core.create(1);
+        core.answer_question(Ok(subscription()));
+        let context = core.created().unwrap();
+        core.upf_refuses(&caught, refusal);
+        assert_rejected_late(&mut core, context, cause);
+        core.assert_nothing_is_left();
+    }
+}
+
+#[test]
+fn a_upf_that_refuses_the_tunnel_leaves_nothing_behind() {
+    let mut core = Core::new();
+    let (context, _) = core.offered(1);
+    let caught = core.catch(common::MODIFICATION);
+    core.update_from(AMF, context, None, Some(gnb_is_ready()));
+    core.upf_refuses(&caught, pfcp::Cause::RequestRejected);
+    let (answer, sent) = core.updated();
+    assert_eq!(answer.unwrap_err().error, nsmf::Error::UpfNotResponding);
+    assert_eq!(sent.len(), 1);
+    let release = transfer_in(sent[0].clone()).operation;
+    finish_release(&mut core, context, &release, false);
 }
 
 /// TS 24.501 §6.4.1.7 e.

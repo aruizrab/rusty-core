@@ -181,6 +181,9 @@ fn check_mode(wish: Option<SscMode>, subscribed: &Allowed<SscMode>) -> Result<()
 #[cfg(test)]
 mod tests {
     use alloc::vec::Vec;
+    use core::net::Ipv4Addr;
+
+    use rusty_core_codec::session::{Arp, ArpPriority, BitRate, FiveQi};
 
     use super::{SessionType::*, *};
 
@@ -250,6 +253,49 @@ mod tests {
                 (refusal.error, modes.is_some_and(|modes| modes.mode_1))
             });
             assert_eq!(result, *expected, "{wish:?} with {subscribed:?}");
+        }
+    }
+
+    /// TS 23.501 §5.7.2.7.
+    #[test]
+    fn the_first_flow_has_no_guaranteed_rate() {
+        let qos = |five_qi| DefaultQos {
+            five_qi: FiveQi::new(five_qi).unwrap(),
+            arp: Arp {
+                priority: ArpPriority::new(1).unwrap(),
+                may_preempt: false,
+                preemptable: false,
+            },
+        };
+        let rate = BitRate::MAX;
+        let address = Ipv4Addr::LOCALHOST;
+        let network = |five_qi| DataNetwork {
+            upf: NodeId::new(1, 0),
+            addresses: AddressRange::new(address, address).unwrap(),
+            default_qos: qos(five_qi),
+            ambr: Ambr {
+                downlink: rate,
+                uplink: rate,
+            },
+        };
+        let wish = Wish {
+            session_type: None,
+            ssc_mode: None,
+        };
+        for (subscribed, local, is_allowed) in [
+            (Some(9), 1, true),
+            (Some(1), 9, false),
+            (None, 9, true),
+            (None, 1, false),
+        ] {
+            let subscription = SessionData {
+                types: allowed(&[Ipv4]),
+                ssc_modes: allowed(&[SscMode::Mode1]),
+                default_qos: subscribed.map(qos),
+                ambr: None,
+            };
+            let result = decide(wish, &subscription, &network(local));
+            assert_eq!(result.is_ok(), is_allowed, "{subscribed:?}, {local}");
         }
     }
 }
