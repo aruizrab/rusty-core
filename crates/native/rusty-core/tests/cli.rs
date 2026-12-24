@@ -52,6 +52,15 @@ fn explains_itself_when_misused() {
 }
 
 #[test]
+fn prints_the_published_schema() {
+    let output = run(&["schema"]);
+
+    assert!(output.status.success());
+    let published = include_str!("../../../../docs/scenario.schema.json");
+    assert_eq!(String::from_utf8(output.stdout).unwrap(), published);
+}
+
+#[test]
 fn accepts_a_valid_scenario() {
     let output = run(&["validate", EXAMPLE]);
 

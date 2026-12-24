@@ -1,6 +1,6 @@
 //! Tests of the scenario format against `scenarios/one-phone.yaml`.
 
-use rusty_core_scenario::{Action, Interface, Scenario, Subscription, json_schema};
+use rusty_core_scenario::{Action, Interface, Name, Scenario, Subscription, json_schema};
 
 const EXAMPLE: &str = include_str!("../../../../scenarios/one-phone.yaml");
 
@@ -239,6 +239,46 @@ fn rejects_yaml_that_hides_its_meaning() {
     rejects(&tag, &[("gnb: !include", "unsupported tag")]);
 }
 
+/// The YAML library reads an enum from such maps too, but the schema does not.
+#[test]
+fn rejects_a_map_in_place_of_a_word() {
+    for (from, to, word) in [
+        ("do: register", "do: WORD", "register"),
+        ("[n1, n2]", "[n2, WORD]", "n1"),
+        (
+            "  slices:",
+            "  security: {ciphering: WORD}\n  slices:",
+            "nea0",
+        ),
+        (
+            "  slices:",
+            "  security: {concealment: WORD}\n  slices:",
+            "none",
+        ),
+        ("supi:", "subscription: WORD\n    supi:", "unknown"),
+    ] {
+        let written = |value: &str| edited(from, &to.replace("WORD", value));
+        assert!(Scenario::parse(&written(word)).is_ok(), "{word}");
+        for nothing in ["", " null", " ~", " {}"] {
+            let yaml = written(&format!("{{{word}:{nothing}}}"));
+            let problems = Scenario::parse(&yaml).expect_err(&yaml);
+            assert_eq!(problems[0].message, "expected string scalar");
+        }
+    }
+    let block = edited("do: register", "do:\n      register:");
+    rejects(&block, &[("register:", "expected string scalar")]);
+}
+
+#[test]
+fn limits_the_length_of_a_name() {
+    for (length, valid) in [(0, false), (1, true), (63, true), (64, false)] {
+        let name = "a".repeat(length);
+        assert_eq!(name.parse::<Name>().is_ok(), valid, "{length}");
+        let yaml = EXAMPLE.replace("gnb-1", &format!("\"{name}\""));
+        assert_eq!(Scenario::parse(&yaml).is_ok(), valid, "{length}");
+    }
+}
+
 #[test]
 fn problems_do_not_repeat_identities() {
     for supi in [
@@ -265,6 +305,8 @@ fn names_the_column() {
     // One error from the parser and one contradiction.
     assert_eq!(position(&edited("seed: 1", "seed: x")), (6, 7));
     assert_eq!(position(&edited("[n1, n2]", "[n2, n2]")), (31, 20));
+    // A word is read in two steps, which must not lose the place.
+    assert_eq!(position(&edited("do: register", "do: x")), (25, 9));
 }
 
 #[test]

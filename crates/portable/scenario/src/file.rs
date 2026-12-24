@@ -6,7 +6,9 @@ use std::time::Duration;
 
 use rusty_core_types::{GnbId, Plmn, Snssai, Supi, Tac};
 use schemars::JsonSchema;
-use serde::Deserialize;
+use serde::de::value::Error as ValueError;
+use serde::de::{Error as _, IntoDeserializer as _};
+use serde::{Deserialize, Deserializer};
 use serde_saphyr::options::MergeKeyPolicy;
 use serde_saphyr::{Location, Spanned, UserMessageFormatter};
 
@@ -86,7 +88,7 @@ struct PhoneFile {
     #[schemars(with = "Name")]
     gnb: Spanned<Name>,
     /// What the core knows about this phone.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "word")]
     subscription: Subscription,
 }
 
@@ -102,7 +104,7 @@ struct StepFile {
     /// What happens.
     #[serde(rename = "do")]
     #[schemars(with = "Action")]
-    action: Spanned<Action>,
+    action: Spanned<Word<Action>>,
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -110,7 +112,7 @@ struct StepFile {
 struct CaptureFile {
     /// Interfaces to capture. Each gets its own pcapng file.
     #[schemars(with = "Vec<Interface>", extend("uniqueItems" = true))]
-    interfaces: Vec<Spanned<Interface>>,
+    interfaces: Vec<Spanned<Word<Interface>>>,
     /// Write the generated test keys to the dataset, so that encrypted
     /// signaling can be read.
     #[serde(default)]
@@ -163,6 +165,27 @@ impl TryFrom<String> for Time {
             .map(|nanos| Self(Duration::from_nanos(nanos)))
             .ok_or_else(|| format!("time {text:?} is too long, the limit is about 584 years"))
     }
+}
+
+/// One of a fixed set of words. The YAML library would also read an enum from a
+/// map with one key, such as `{register: }`, which the schema does not allow.
+struct Word<T>(T);
+
+impl<'de, T: Deserialize<'de>> Deserialize<'de> for Word<T> {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        word(deserializer).map(Self)
+    }
+}
+
+/// Reads a [`Word`]. Every enum in the file must be read in one of these ways.
+pub(crate) fn word<'de, T, D>(deserializer: D) -> Result<T, D::Error>
+where
+    T: Deserialize<'de>,
+    D: Deserializer<'de>,
+{
+    let text = String::deserialize(deserializer)?;
+    // An error of the library's own type would be reported at the key.
+    T::deserialize(text.into_deserializer()).map_err(|error: ValueError| D::Error::custom(error))
 }
 
 pub(crate) fn parse(yaml: &str) -> Result<Scenario, Vec<Problem>> {
@@ -277,7 +300,7 @@ impl File {
         let interfaces = self.capture.interfaces.iter();
         problems.repeats(
             interfaces
-                .map(|interface| (interface.referenced, interface.value))
+                .map(|interface| (interface.referenced, interface.value.0))
                 .collect(),
             |_, line| format!("this interface is already on line {line}"),
         );
@@ -344,7 +367,7 @@ impl File {
                 );
                 continue;
             }
-            let possible = match step.action.value {
+            let possible = match step.action.value.0 {
                 Action::Register => {
                     by_phone.insert(phone);
                     by_network.insert(phone);
@@ -375,7 +398,7 @@ impl File {
             .capture
             .interfaces
             .into_iter()
-            .map(|interface| interface.value)
+            .map(|interface| interface.value.0)
             .collect();
         interfaces.sort();
         let gnbs = self.gnbs.into_iter().map(|(name, gnb)| {
@@ -396,7 +419,7 @@ impl File {
         let timeline = self.timeline.into_iter().map(|step| Step {
             at: step.at.value.0,
             phone: step.phone.value,
-            action: step.action.value,
+            action: step.action.value.0,
         });
         Scenario {
             format: self.format.value,
