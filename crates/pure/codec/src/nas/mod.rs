@@ -13,13 +13,11 @@
 //! # Security
 //!
 //! After the security mode procedure, messages travel inside a
-//! [`ProtectedMessage`]. This crate takes that apart and puts it together, but
-//! does no cryptography. A receiver
-//!
-//! 1. reads the octets as a [`Pdu`],
-//! 2. checks the integrity code over [`ProtectedMessage::covered`],
-//! 3. deciphers [`ProtectedMessage::payload`] if [`SecurityHeader::is_ciphered`],
-//! 4. and decodes the result as a [`Message`].
+//! [`ProtectedMessage`]. A [`SecurityContext`] does all that this takes:
+//! [`protect`](SecurityContext::protect) turns a message into the octets to send,
+//! and [`open`](SecurityContext::open) turns octets back into a message, or refuses
+//! them. [`Pdu`] and [`protect`] only handle the envelope, for code that has no
+//! keys or wants to send something faulty.
 //!
 //! # Elements that these types do not have
 //!
@@ -33,6 +31,7 @@ mod elements;
 mod envelope;
 mod error;
 mod messages;
+mod security;
 
 pub use cause::GmmCause;
 pub use elements::{
@@ -47,3 +46,4 @@ pub use messages::{
     RegistrationComplete, RegistrationReject, RegistrationRequest, SecurityModeCommand,
     SecurityModeComplete, SecurityModeReject,
 };
+pub use security::{NotImplemented, OpenError, ProtectError, SecurityContext, Side};

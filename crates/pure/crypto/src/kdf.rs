@@ -3,6 +3,7 @@
 use core::fmt;
 
 use hmac::{Hmac, KeyInit, Mac as _};
+use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use zeroize::Zeroizing;
 
@@ -26,7 +27,7 @@ impl core::error::Error for InputTooLong {}
 ///
 /// The SNOW 3G and ZUC algorithms are missing because Rusty Core does not
 /// implement them.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[repr(u8)]
 pub enum NasAlgorithm {
     /// NEA0 or NIA0: no protection.

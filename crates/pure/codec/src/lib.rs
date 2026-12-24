@@ -1,7 +1,8 @@
 //! Encoding and decoding of protocol messages.
 //!
 //! - [`ngap`]: what a gNB and the AMF say to each other (TS 38.413).
-//! - [`nas`]: what a phone and the AMF say to each other (TS 24.501).
+//! - [`nas`]: what a phone and the AMF say to each other (TS 24.501), and how it is
+//!   protected with the algorithms of `rusty-core-crypto`.
 //!
 //! - [`sbi`]: what core functions ask each other (TS 29.5xx).
 //!
