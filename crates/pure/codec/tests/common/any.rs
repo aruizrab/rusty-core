@@ -234,7 +234,7 @@ fn tunnel() -> impl Strategy<Value = ngap::Tunnel> {
     })
 }
 
-pub fn setup_request_transfer() -> impl Strategy<Value = ngap::SetupRequestTransfer> {
+pub(crate) fn setup_request_transfer() -> impl Strategy<Value = ngap::SetupRequestTransfer> {
     let arp = (1..=15_u8, any::<[bool; 2]>()).prop_map(|(level, [may_preempt, preemptable])| Arp {
         priority: ArpPriority::new(level).unwrap(),
         may_preempt,
@@ -252,7 +252,7 @@ pub fn setup_request_transfer() -> impl Strategy<Value = ngap::SetupRequestTrans
     )
 }
 
-pub fn setup_response_transfer() -> impl Strategy<Value = ngap::SetupResponseTransfer> {
+pub(crate) fn setup_response_transfer() -> impl Strategy<Value = ngap::SetupResponseTransfer> {
     let failed = vec((flow(0), cause()), 0..=64);
     (tunnel(), vec(flow(0), 1..=64), failed).prop_map(|(downlink, flows, failed_flows)| {
         ngap::SetupResponseTransfer {
@@ -263,7 +263,7 @@ pub fn setup_response_transfer() -> impl Strategy<Value = ngap::SetupResponseTra
     })
 }
 
-pub fn setup_failure_transfer() -> impl Strategy<Value = ngap::SetupFailureTransfer> {
+pub(crate) fn setup_failure_transfer() -> impl Strategy<Value = ngap::SetupFailureTransfer> {
     (cause(), of(diagnostics()))
         .prop_map(|(cause, diagnostics)| ngap::SetupFailureTransfer { cause, diagnostics })
 }
@@ -347,7 +347,7 @@ fn session_message() -> impl Strategy<Value = ngap::Message> {
     ]
 }
 
-pub fn ngap_message() -> impl Strategy<Value = ngap::Message> {
+pub(crate) fn ngap_message() -> impl Strategy<Value = ngap::Message> {
     prop_oneof![3 => other_ngap_message(), 1 => session_message()]
 }
 
@@ -845,7 +845,7 @@ fn ssc_mode() -> impl Strategy<Value = SscMode> {
     select(&[SscMode::Mode1, SscMode::Mode2, SscMode::Mode3])
 }
 
-pub fn sm_message() -> impl Strategy<Value = sm::Message> {
+pub(crate) fn sm_message() -> impl Strategy<Value = sm::Message> {
     use sm::IntegrityRate::{Full, Kbps64, Null};
     let cause = || select(sm::SmCause::ALL);
     let rate = || select(&[Kbps64, Null, Full]);

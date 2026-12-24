@@ -84,7 +84,7 @@ fn flow(number: u8) -> Qfi {
 }
 
 /// Every part of a setup request, with every field set.
-pub fn setup_request_transfer() -> ngap::SetupRequestTransfer {
+pub(crate) fn setup_request_transfer() -> ngap::SetupRequestTransfer {
     let arp = |level, may_preempt, preemptable| Arp {
         priority: ArpPriority::new(level).unwrap(),
         may_preempt,
@@ -116,7 +116,7 @@ pub fn setup_request_transfer() -> ngap::SetupRequestTransfer {
     }
 }
 
-pub fn setup_response_transfer() -> ngap::SetupResponseTransfer {
+pub(crate) fn setup_response_transfer() -> ngap::SetupResponseTransfer {
     ngap::SetupResponseTransfer {
         downlink: ngap::Tunnel {
             address: ngap::TunnelAddress::V4("192.0.2.2".parse().unwrap()),
@@ -130,14 +130,14 @@ pub fn setup_response_transfer() -> ngap::SetupResponseTransfer {
     }
 }
 
-pub fn setup_failure_transfer() -> ngap::SetupFailureTransfer {
+pub(crate) fn setup_failure_transfer() -> ngap::SetupFailureTransfer {
     ngap::SetupFailureTransfer {
         cause: ngap::Cause::Transport(ngap::CauseTransport::TransportResourceUnavailable),
         diagnostics: Some(diagnostics()),
     }
 }
 
-pub fn release_command_transfer() -> ngap::ReleaseCommandTransfer {
+pub(crate) fn release_command_transfer() -> ngap::ReleaseCommandTransfer {
     ngap::ReleaseCommandTransfer {
         cause: ngap::Cause::Nas(ngap::CauseNas::NormalRelease),
     }
@@ -343,7 +343,7 @@ fn capability() -> nas::UeSecurityCapability {
 
 /// Every session message, in the order of their definitions. Some are there twice.
 #[expect(clippy::too_many_lines, reason = "a table with one entry per message")]
-pub fn sm() -> Vec<sm::Message> {
+pub(crate) fn sm() -> Vec<sm::Message> {
     let filter = |id, direction, matches| sm::PacketFilter {
         id,
         direction,
@@ -464,7 +464,7 @@ pub fn sm() -> Vec<sm::Message> {
 
 /// Every NAS message, in the order of their definitions. Some are there twice.
 #[expect(clippy::too_many_lines, reason = "a table with one entry per message")]
-pub fn nas() -> Vec<nas::Message> {
+pub(crate) fn nas() -> Vec<nas::Message> {
     let key_set = nas::KeySet::native(3).unwrap();
     let container = nas::NasContainer(vec![0x7E, 0x00, 0x43]);
     let request = nas::NasContainer(sm()[0].encode().unwrap());
