@@ -317,7 +317,7 @@ pub enum OpenError {
 
 impl OpenError {
     /// The status message to answer with, if there is a cause to report. A message
-    /// that is not authentic never gets one.
+    /// whose code is missing or wrong never gets one.
     #[must_use]
     pub fn answer(self) -> Option<Message> {
         match self {
