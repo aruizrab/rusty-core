@@ -44,15 +44,14 @@
 //!   registrations, so the AMF does not notice that a phone is gone unless the gNB says
 //!   so.
 //! - When a connected phone gets new keys, the gNB does not get a new one for the radio
-//!   (TS 33.501 §6.9.4.4).
+//!   (TS 33.501 §6.9.4.4, issue #141).
 //! - There is no PCF, so the steps with it are skipped (TS 23.502 §4.2.2.2.2, steps
 //!   15, 16 and 21b).
 //! - It does not subscribe to changes in the UDM (step 14c).
 //! - It keeps the temporary identity and the keys of a phone that left until the phone is
 //!   authenticated again or rejected, however long that takes. That is one entry at most
-//!   for each subscriber. The UDM is not told that a
-//!   phone left, and goes on naming this AMF, also for one that is rejected after step
-//!   14a.
+//!   for each subscriber. The UDM is not told that a phone left, and goes on naming this
+//!   AMF, also for one that is rejected after step 14a.
 
 #![no_std]
 
