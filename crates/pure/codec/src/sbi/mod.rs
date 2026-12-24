@@ -2,7 +2,7 @@
 //! based interfaces.
 //!
 //! - [`nausf`]: what the AMF asks the AUSF (TS 29.509).
-//! - [`nudm`]: what the AUSF asks the UDM (TS 29.503).
+//! - [`nudm`]: what the AUSF and the AMF ask the UDM (TS 29.503).
 //!
 //! Inside one process these types are the messages themselves, so there are no
 //! octets here yet. They leave out what the specifications make optional and
@@ -17,6 +17,7 @@
 
 pub mod nausf;
 pub mod nudm;
+mod slices;
 
 use core::fmt;
 

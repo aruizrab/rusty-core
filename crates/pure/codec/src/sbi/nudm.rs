@@ -1,17 +1,24 @@
-//! `Nudm_UEAuthentication`, with which the AUSF gets what it needs to
-//! authenticate a phone (TS 29.503 §5.4). Only 5G-AKA is supported, so no type
-//! names the method.
+//! What the UDM offers (TS 29.503):
+//!
+//! - `Nudm_UEAuthentication` (§5.4), with which the AUSF gets what it needs to
+//!   authenticate a phone. Only 5G-AKA is supported, so no type names the method.
+//! - `Nudm_UEContextManagement` (§5.3), with which an AMF says that it serves a
+//!   phone.
+//! - `Nudm_SubscriberDataManagement` (§5.2), with which it learns what the phone
+//!   may do.
 
 use core::time::Duration;
 
 use rusty_core_crypto::key::{KAusf, ResStar, exposed};
 use rusty_core_node::HideKeys;
-use rusty_core_types::{ServingNetworkName, Supi};
+use rusty_core_types::{Guami, ServingNetworkName, Supi};
 use serde::{Deserialize, Serialize};
 
 use super::{Challenge, Operation, Request, Response, ResponseTo, SupiOrSuci};
 
-/// A message of this service, in either direction.
+pub use super::slices::{InvalidSlices, SubscribedSlices};
+
+/// A message of these services, in either direction.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Message {
     /// Asks for authentication data.
@@ -22,6 +29,14 @@ pub enum Message {
     ConfirmAuth(Request<AuthEvent>),
     /// Answers [`Message::ConfirmAuth`].
     ConfirmAuthResponse(ResponseTo<AuthEvent>),
+    /// Says which AMF serves a phone.
+    RegisterAmf(Request<RegisterAmf>),
+    /// Answers [`Message::RegisterAmf`].
+    RegisterAmfResponse(ResponseTo<RegisterAmf>),
+    /// Asks what a phone may do.
+    GetAccessData(Request<GetAccessData>),
+    /// Answers [`Message::GetAccessData`].
+    GetAccessDataResponse(ResponseTo<GetAccessData>),
 }
 
 impl HideKeys for Message {
@@ -71,6 +86,22 @@ impl HideKeys for Message {
             | Self::ConfirmAuthResponse(Response {
                 id: _,
                 result: Ok(()) | Err(_),
+            })
+            | Self::RegisterAmf(Request {
+                id: _,
+                operation: RegisterAmf { supi: _, guami: _ },
+            })
+            | Self::RegisterAmfResponse(Response {
+                id: _,
+                result: Ok(()) | Err(_),
+            })
+            | Self::GetAccessData(Request {
+                id: _,
+                operation: GetAccessData { supi: _ },
+            })
+            | Self::GetAccessDataResponse(Response {
+                id: _,
+                result: Ok(AccessData { slices: _ }) | Err(_),
             }) => {}
         }
         copy
@@ -133,6 +164,42 @@ pub struct AuthEvent {
 impl Operation for AuthEvent {
     type Output = ();
     type Error = Error;
+}
+
+/// Says which AMF serves a phone: `PUT /{ueId}/registrations/amf-3gpp-access` with
+/// `Amf3GppAccessRegistration` (TS 29.503 §6.2.6.2.2). It replaces the AMF that the
+/// UDM knew. The type of radio is always NR, so it is not said.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RegisterAmf {
+    /// The phone.
+    pub supi: Supi,
+    /// The identity of the AMF.
+    pub guami: Guami,
+}
+
+impl Operation for RegisterAmf {
+    type Output = ();
+    type Error = Error;
+}
+
+/// Asks what a phone may do: `GET /{supi}/am-data` (TS 29.503 §5.2.2.2.3).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GetAccessData {
+    /// The phone.
+    pub supi: Supi,
+}
+
+impl Operation for GetAccessData {
+    type Output = AccessData;
+    type Error = Error;
+}
+
+/// What a phone may do, `AccessAndMobilitySubscriptionData` (TS 29.503
+/// §6.1.6.2.4).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AccessData {
+    /// The slices that it may use.
+    pub slices: SubscribedSlices,
 }
 
 /// Why the UDM refuses, from TS 29.503 §6.3.7.3 and TS 29.500 §5.2.7.2.

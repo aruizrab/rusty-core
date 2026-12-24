@@ -11,6 +11,7 @@ use rusty_core_codec::ngap::{
     IeDiagnostics, IeError, Message, NgSetupFailure, NgSetupRequest, NgSetupResponse, PagingDrx,
     PlmnSupport, SupportedTa,
 };
+use rusty_core_crypto::NasAlgorithm;
 use rusty_core_node::{EventKind, NodeId, Observer, RunEvent, Time};
 use rusty_core_sim::Sim;
 use rusty_core_types::{GnbId, Snssai, Tac};
@@ -27,6 +28,9 @@ fn config() -> Config {
         name: "amf-1".try_into().unwrap(),
         guami: "999-70-010041".parse().unwrap(),
         slices: slices(),
+        ciphering: NasAlgorithm::Aes,
+        ausf: NodeId::new(3, 0),
+        udm: NodeId::new(4, 0),
     }
 }
 
@@ -69,7 +73,9 @@ impl Observer<Amf> for Log {
     fn event(&mut self, event: &RunEvent<'_, Sent, rusty_core_amf::Timer, Event>) {
         match event.kind {
             EventKind::Sent { to: GNB, message } if event.node == AMF => {
-                let Sent::N2(octets) = message.with_keys();
+                let Sent::N2(octets) = message.with_keys() else {
+                    panic!("not N2 but {message:?}");
+                };
                 let received = Message::decode(octets).unwrap();
                 assert_eq!(received.ignored, None);
                 self.sent.push(received.message);
@@ -133,6 +139,8 @@ fn accepts_a_gnb_that_broadcasts_its_network() {
     let known = Gnb {
         plmn: gnb().plmn,
         id: gnb().gnb,
+        // The first area is only in another network.
+        tracking_areas: [(Tac::new(2).unwrap(), slices().into_iter().collect())].into(),
     };
     assert_eq!(network.gnb(), Some(&known));
 }

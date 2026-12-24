@@ -460,12 +460,14 @@ name = "rusty-core"
 version = "0.0.0"
 dependencies = [
  "rusty-core-amf",
+ "rusty-core-ausf",
  "rusty-core-codec",
  "rusty-core-gnb",
  "rusty-core-node",
  "rusty-core-scenario",
  "rusty-core-setup",
  "rusty-core-sim",
+ "rusty-core-udm",
 ]
 
 [[package]]
@@ -473,6 +475,7 @@ name = "rusty-core-amf"
 version = "0.0.0"
 dependencies = [
  "rusty-core-codec",
+ "rusty-core-crypto",
  "rusty-core-node",
  "rusty-core-sim",
  "rusty-core-types",
@@ -565,6 +568,7 @@ name = "rusty-core-setup"
 version = "0.0.0"
 dependencies = [
  "rusty-core-amf",
+ "rusty-core-ausf",
  "rusty-core-codec",
  "rusty-core-crypto",
  "rusty-core-gnb",

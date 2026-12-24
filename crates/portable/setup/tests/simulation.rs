@@ -1,10 +1,14 @@
 //! The real AMF and the real simulated gNB in one simulation.
 
 use rusty_core_amf::{self as amf, Amf};
-use rusty_core_codec::ngap::{
-    self, Cause, CauseMisc, InitialContextSetupRequest, KGnb, NasPdu, RrcEstablishmentCause,
-    UeSecurityCapabilities,
+use rusty_core_codec::{
+    ngap::{
+        self, Cause, CauseMisc, InitialContextSetupRequest, KGnb, NasPdu, RrcEstablishmentCause,
+        UeSecurityCapabilities,
+    },
+    sbi::{RequestId, Response, nausf},
 };
+use rusty_core_crypto::NasAlgorithm;
 use rusty_core_gnb::{self as gnb, Downlink, Uplink};
 use rusty_core_node::{EventKind, HideKeys, Input, NodeId, Observer, RunEvent, Time};
 use rusty_core_scenario::Scenario;
@@ -92,6 +96,9 @@ fn a_gnb_of_another_network_is_refused_and_stays_down() {
         name: "amf".try_into().unwrap(),
         guami: "001-01-010041".parse().unwrap(),
         slices: vec!["1".parse().unwrap()],
+        ciphering: NasAlgorithm::Aes,
+        ausf: node(&original, "ausf"),
+        udm: node(&original, "udm"),
     });
     let mut sim = Sim::new(1);
     let gnb = original.sim.node(gnb_node).unwrap().clone();
@@ -115,9 +122,9 @@ fn a_gnb_of_another_network_is_refused_and_stays_down() {
     );
 }
 
-/// The AMF does not handle phones yet, but it has to be able to read this.
+/// This one is cut short. The registration of a phone is tested in registration.rs.
 #[test]
-fn the_first_message_of_a_phone_reaches_the_amf() {
+fn a_phone_whose_first_message_is_broken_is_released() {
     let mut simulation = simulation(ONE_GNB);
     let gnb = node(&simulation, "gnb-1");
     run(&mut simulation.sim);
@@ -136,7 +143,11 @@ fn the_first_message_of_a_phone_reaches_the_amf() {
             &reports[..],
             [
                 Event::Gnb(gnb::Event::PhoneConnected { phone: PHONE, .. }),
-                Event::Amf(amf::Event::Ignored),
+                Event::Amf(amf::Event::PhoneConnected { .. }),
+                Event::Amf(amf::Event::UnreadableNas { .. }),
+                Event::Amf(amf::Event::NotRegistered { .. }),
+                Event::Gnb(gnb::Event::PhoneReleased { phone: PHONE, .. }),
+                Event::Amf(amf::Event::PhoneReleased(_)),
             ]
         ),
         "{reports:?}"
@@ -144,16 +155,27 @@ fn the_first_message_of_a_phone_reaches_the_amf() {
 }
 
 #[test]
-fn the_amf_drops_what_is_not_for_it() {
+fn nodes_drop_what_is_not_for_them() {
     let mut simulation = simulation(ONE_GNB);
-    let amf = node(&simulation, "amf");
     run(&mut simulation.sim);
+    let radio = Message::Downlink(Downlink::Release);
+    let from_ausf = Message::Nausf(nausf::Message::ConfirmResponse(Response {
+        id: RequestId(0),
+        result: Err(nausf::Error::ContextNotFound),
+    }));
 
-    let message = Message::Downlink(Downlink::Release);
-    simulation.sim.send(PHONE, amf, message, &mut ());
-
-    let reports = run(&mut simulation.sim).reports;
-    assert_eq!(reports, [Event::Misdirected { from: PHONE }]);
+    for (name, message) in [
+        ("amf", &radio),
+        ("ausf", &radio),
+        ("udm", &from_ausf),
+        ("gnb-1", &from_ausf),
+    ] {
+        let to = node(&simulation, name);
+        let sim = &mut simulation.sim;
+        sim.send(PHONE, to, message.clone(), &mut ());
+        let reports = run(sim).reports;
+        assert_eq!(reports, [Event::Misdirected { from: PHONE }], "{name}");
+    }
 }
 
 #[test]

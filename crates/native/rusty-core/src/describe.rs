@@ -5,10 +5,15 @@
 use std::collections::BTreeMap;
 
 use rusty_core_amf as amf;
-use rusty_core_codec::ngap;
+use rusty_core_ausf as ausf;
+use rusty_core_codec::{
+    ngap,
+    sbi::{nausf, nudm},
+};
 use rusty_core_gnb as gnb;
 use rusty_core_node::{EventKind, NodeId};
 use rusty_core_setup::{Event, Message, Timer};
+use rusty_core_udm as udm;
 
 use crate::sim::name;
 
@@ -26,7 +31,9 @@ pub fn describe(
             )
         }
         EventKind::Lost(_) => "does not exist, so a message for it was lost".to_owned(),
-        EventKind::Reported(Event::Amf(event)) => amf_event(event),
+        EventKind::Reported(Event::Amf(event)) => amf_event(event, names),
+        EventKind::Reported(Event::Ausf(event)) => ausf_event(event),
+        EventKind::Reported(Event::Udm(event)) => udm_event(event),
         EventKind::Reported(Event::Gnb(event)) => gnb_event(event, names),
         EventKind::Reported(Event::Misdirected { from }) => {
             format!("cannot handle a message from {}", name(names, *from))
@@ -47,6 +54,24 @@ fn message_name(message: &Message) -> String {
             };
             format!("{name} ({} octets)", octets.len())
         }
+        Message::Nausf(message) => match message {
+            nausf::Message::Authenticate(_) => "authentication request",
+            nausf::Message::AuthenticateResponse(_) => "authentication challenge",
+            nausf::Message::Confirm(_) => "authentication confirmation request",
+            nausf::Message::ConfirmResponse(_) => "authentication result",
+        }
+        .to_owned(),
+        Message::Nudm(message) => match message {
+            nudm::Message::GenerateAuthData(_) => "authentication data request",
+            nudm::Message::GenerateAuthDataResponse(_) => "authentication data",
+            nudm::Message::ConfirmAuth(_) => "authentication report",
+            nudm::Message::ConfirmAuthResponse(_) => "authentication report response",
+            nudm::Message::RegisterAmf(_) => "AMF registration request",
+            nudm::Message::RegisterAmfResponse(_) => "AMF registration response",
+            nudm::Message::GetAccessData(_) => "access data request",
+            nudm::Message::GetAccessDataResponse(_) => "access data",
+        }
+        .to_owned(),
         Message::Uplink(gnb::Uplink::Connect { .. }) => "radio connection request".to_owned(),
         Message::Uplink(gnb::Uplink::Nas(_)) | Message::Downlink(gnb::Downlink::Nas(_)) => {
             "NAS message".to_owned()
@@ -56,8 +81,38 @@ fn message_name(message: &Message) -> String {
     }
 }
 
-fn amf_event(event: &amf::Event) -> String {
+fn amf_event(event: &amf::Event, names: &BTreeMap<NodeId, String>) -> String {
     match event {
+        amf::Event::PhoneConnected { phone, gnb } => {
+            format!(
+                "gave a phone at {} the number {}",
+                name(names, *gnb),
+                phone.get()
+            )
+        }
+        amf::Event::Authenticated(phone) => format!("authenticated phone {}", phone.get()),
+        amf::Event::Registered { phone, guti } => {
+            format!("registered phone {} as {guti}", phone.get())
+        }
+        amf::Event::NotRegistered { phone, reason } => {
+            format!("did not register phone {}: {reason:?}", phone.get())
+        }
+        amf::Event::PhoneReleased(phone) => format!("released phone {}", phone.get()),
+        amf::Event::UnreadableNas { phone, error } => {
+            format!(
+                "got a message of phone {} it cannot read: {error}",
+                phone.get()
+            )
+        }
+        amf::Event::UnexpectedNas(phone) => {
+            format!("dropped an unexpected message of phone {}", phone.get())
+        }
+        amf::Event::NasNotSent { phone, error } => {
+            format!("could not send a message to phone {}: {error}", phone.get())
+        }
+        amf::Event::WrongPhone(cause) => {
+            format!("got a message for a phone it does not know: {cause:?}")
+        }
         amf::Event::GnbAccepted(gnb) => {
             format!("accepted gNB {} of network {}", gnb.gnb, gnb.plmn)
         }
@@ -67,6 +122,38 @@ fn amf_event(event: &amf::Event) -> String {
         amf::Event::Unreadable(error) => format!("got a message it cannot read: {error}"),
         amf::Event::Ignored => "ignored a message that it does not handle yet".to_owned(),
         amf::Event::NotSent(error) => format!("could not send a message: {error}"),
+        // Events contain no keys, see `Node::Event`.
+        other => format!("{other:?}"),
+    }
+}
+
+fn ausf_event(event: &ausf::Event) -> String {
+    match event {
+        ausf::Event::ChallengeSent(id) => format!("started authentication {}", id.0),
+        ausf::Event::Authenticated(id) => format!("confirmed authentication {}", id.0),
+        ausf::Event::NotAuthenticated(id) => format!("denied authentication {}", id.0),
+        ausf::Event::Abandoned(id) => format!("gave up on authentication {}", id.0),
+        ausf::Event::Refused(error) => format!("refused a request: {error:?}"),
+        ausf::Event::NotRecorded(error) => format!("could not report a result: {error:?}"),
+        ausf::Event::Ignored => "ignored a message that it does not expect".to_owned(),
+        // Events contain no keys, see `Node::Event`.
+        other => format!("{other:?}"),
+    }
+}
+
+/// Leaves out which subscriber it is about.
+fn udm_event(event: &udm::Event) -> String {
+    match event {
+        udm::Event::ChallengeMade(_) => "made a challenge".to_owned(),
+        udm::Event::ResultRecorded(result) if result.success => {
+            "recorded a successful authentication".to_owned()
+        }
+        udm::Event::ResultRecorded(_) => "recorded a failed authentication".to_owned(),
+        udm::Event::AmfRegistered { guami, .. } => {
+            format!("recorded that AMF {guami} serves a phone")
+        }
+        udm::Event::Refused(error) => format!("refused a request: {error:?}"),
+        udm::Event::Ignored => "ignored a message that it does not expect".to_owned(),
         // Events contain no keys, see `Node::Event`.
         other => format!("{other:?}"),
     }

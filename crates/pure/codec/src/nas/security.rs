@@ -179,6 +179,15 @@ impl SecurityContext {
         Ok(decoded)
     }
 
+    /// The count of the latest message that was accepted, or `None` before the first.
+    ///
+    /// Right after the Security Mode Complete, `K_gNB` is derived from it (TS 33.501
+    /// §6.8.1.2.2).
+    #[must_use]
+    pub fn last_received(&self) -> Option<NasCount> {
+        self.next_received.previous()
+    }
+
     /// Encrypts or decrypts, which is one operation.
     fn apply_cipher(&self, count: NasCount, direction: Direction, data: &mut [u8]) {
         match self.ciphering {
@@ -216,6 +225,13 @@ impl Counter {
         };
         let overflow = u16::from_be_bytes([high, low]);
         Some(NasCount::new(overflow, sequence_number))
+    }
+
+    /// The count before this one, or `None` at the start.
+    fn previous(self) -> Option<NasCount> {
+        self.0
+            .checked_sub(1)
+            .and_then(|count| Self(count).current())
     }
 
     const fn next(self) -> Self {
@@ -376,6 +392,8 @@ mod tests {
             assert_eq!(network.open(&octets), Ok(message.clone()));
         }
         assert_eq!(network.next_received, Counter(0x102));
+        assert_eq!(network.last_received(), Some(NasCount::new(1, 1)));
+        assert_eq!(pair(0).1.last_received(), None);
     }
 
     #[test]

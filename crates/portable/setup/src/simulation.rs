@@ -1,7 +1,8 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
 use rusty_core_amf::{self as amf, Amf};
+use rusty_core_ausf::{self as ausf, Ausf};
 use rusty_core_codec::ngap::{EncodeError, InvalidElement, NodeName};
 use rusty_core_gnb::{self as gnb, Gnb};
 use rusty_core_node::{NodeId, Time};
@@ -9,10 +10,14 @@ use rusty_core_scenario::Scenario;
 use rusty_core_sim::{DuplicateNode, Sim};
 use rusty_core_types::{AmfId, GnbId, Guami, InvalidIdentifier};
 
-use crate::AnyNode;
+use rusty_core_udm::{InvalidSlices, Udm};
 
-/// The only AMF. A scenario says nothing about it.
+use crate::{AnyNode, nas_ciphering, subscribers};
+
+/// The core functions, one of each. A scenario says nothing about them.
 const AMF: NodeId = NodeId::new(1, 0);
+const AUSF: NodeId = NodeId::new(2, 0);
+const UDM: NodeId = NodeId::new(3, 0);
 const AMF_NAME: &str = "amf";
 
 /// gNB IDs of different sizes can have the same value, so each size, from 22 to
@@ -28,7 +33,8 @@ pub struct Simulation {
 }
 
 impl Simulation {
-    /// Creates every node of the scenario. All start at time zero, the AMF first.
+    /// Creates every node of the scenario. All start at time zero, the core functions
+    /// first.
     ///
     /// # Errors
     ///
@@ -50,8 +56,18 @@ impl Simulation {
                 amf: AmfId::new(1, 1, 1)?,
             },
             slices: network.slices.clone(),
+            ciphering: nas_ciphering(scenario),
+            ausf: AUSF,
+            udm: UDM,
         })?;
         simulation.add(AMF, AMF_NAME, AnyNode::Amf(amf))?;
+        let ausf = Ausf::new(ausf::Config {
+            udm: UDM,
+            serving_networks: BTreeSet::from([network.plmn.into()]),
+        });
+        simulation.add(AUSF, "ausf", AnyNode::Ausf(ausf))?;
+        let udm = Udm::new(subscribers(scenario)?);
+        simulation.add(UDM, "udm", AnyNode::Udm(udm))?;
 
         for (name, gnb) in &scenario.gnbs {
             let node = Gnb::new(gnb::Config {
@@ -103,6 +119,8 @@ pub enum SetupError {
     Name(InvalidElement),
     /// An identifier is out of range.
     Identifier(InvalidIdentifier),
+    /// The slices of the network do not fit in a subscription.
+    Slices(InvalidSlices),
     /// Two nodes have the same identity.
     Duplicate(DuplicateNode),
 }
@@ -117,6 +135,7 @@ impl fmt::Display for SetupError {
             Self::Encode(error) => error.fmt(f),
             Self::Name(error) => error.fmt(f),
             Self::Identifier(error) => error.fmt(f),
+            Self::Slices(error) => error.fmt(f),
             Self::Duplicate(error) => error.fmt(f),
         }
     }
@@ -139,6 +158,12 @@ impl From<InvalidElement> for SetupError {
 impl From<InvalidIdentifier> for SetupError {
     fn from(error: InvalidIdentifier) -> Self {
         Self::Identifier(error)
+    }
+}
+
+impl From<InvalidSlices> for SetupError {
+    fn from(error: InvalidSlices) -> Self {
+        Self::Slices(error)
     }
 }
 
