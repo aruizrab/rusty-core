@@ -1,6 +1,6 @@
 //! What is written can be read again, and anything may be read without a panic.
 
-#![allow(
+#![expect(
     clippy::unwrap_used,
     reason = "clippy.toml allows it in tests, but not in what tests call"
 )]
@@ -11,6 +11,10 @@ use proptest::prelude::*;
 use rusty_core_codec::{nas, ngap};
 
 /// Decodes any octets. What was accepted has to survive a round trip.
+#[expect(
+    clippy::let_underscore_must_use,
+    reason = "any result is fine, as long as it is not a panic"
+)]
 fn read(octets: &[u8]) {
     if let Ok(received) = ngap::Message::decode(octets) {
         match received.message.encode() {

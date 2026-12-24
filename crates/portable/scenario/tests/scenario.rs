@@ -433,6 +433,10 @@ fn hash_changes_with_the_meaning() {
 }
 
 #[test]
+#[expect(
+    clippy::let_underscore_must_use,
+    reason = "any result is fine, as long as it is not a panic"
+)]
 fn broken_files_are_errors_and_not_crashes() {
     for end in 0..EXAMPLE.len() {
         let _ = Scenario::parse(&EXAMPLE[..end]);

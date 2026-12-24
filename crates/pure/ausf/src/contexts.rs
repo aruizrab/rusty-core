@@ -32,20 +32,24 @@ pub(crate) struct Contexts {
 }
 
 impl Contexts {
-    pub fn is_empty(&self) -> bool {
+    pub(crate) fn is_empty(&self) -> bool {
         self.by_id.is_empty()
     }
 
     /// Adds an authentication under a new identifier, and returns the one that it
     /// replaces.
-    pub fn insert(&mut self, id: AuthCtxId, context: Context) -> Option<(AuthCtxId, Context)> {
+    pub(crate) fn insert(
+        &mut self,
+        id: AuthCtxId,
+        context: Context,
+    ) -> Option<(AuthCtxId, Context)> {
         let of_phone = self.by_phone.entry(context.supi).or_default();
         let old = of_phone.insert(context.serving_network, id);
         self.by_id.insert(id, context);
         old.and_then(|id| Some((id, self.by_id.remove(&id)?)))
     }
 
-    pub fn remove(&mut self, id: AuthCtxId) -> Option<Context> {
+    pub(crate) fn remove(&mut self, id: AuthCtxId) -> Option<Context> {
         let context = self.by_id.remove(&id)?;
         if let Some(of_phone) = self.by_phone.get_mut(&context.supi) {
             of_phone.remove(&context.serving_network);
