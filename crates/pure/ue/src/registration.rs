@@ -340,7 +340,10 @@ impl Phone {
         match checked {
             Ok(security) => {
                 let ciphering = security.ciphering;
-                registration.new_keys = None;
+                // The command may be a repeated one for the keys in use. Then the
+                // new ones still wait for theirs.
+                let key_set = security.key_set;
+                (registration.new_keys).take_if(|keys| keys.key_set == key_set);
                 registration.security = Some(security);
                 registration.wait_for_answer(ctx);
                 // The first request had no protection, so it goes again (§4.4.6).

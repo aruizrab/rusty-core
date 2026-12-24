@@ -17,6 +17,9 @@
 //!   authenticate again, move, leave or send periodic updates.
 //! - It sends its permanent identity without concealment.
 //! - It does not tell the gNB when it gives up, so the gNB keeps the connection.
+//! - It believes a Registration Reject without protection that has cause 81 or 82,
+//!   against TS 24.501 §4.4.4.2, because the codec reads both as an unspecified
+//!   error.
 //! - It does not send its 5GMM capability, nor ask for slices.
 
 #![no_std]

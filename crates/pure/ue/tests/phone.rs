@@ -317,13 +317,17 @@ fn refuses_a_forged_command_and_one_before_any_challenge() {
         .security(AES)
         .protect(&command(AES).into())
         .unwrap();
-    for i in 2..good.len() {
+    for i in 0..good.len() {
         let mut forged = good.clone();
         forged[i] ^= 1;
         let did = bench.octets(forged);
         let said_no = did == insecure(UNSPECIFIED);
-        // A change can turn it into another message.
-        assert!(said_no || did == DROPPED, "octet {i}: {did:?}");
+        // A change can turn it into another message, or into another protocol.
+        let other = Did::Reported(Event::Undecodable(DecodeError::WrongEnvelope));
+        assert!(
+            said_no || did == DROPPED || did == [other],
+            "octet {i}: {did:?}"
+        );
     }
 
     let mut bench = Bench::registering();
@@ -364,6 +368,26 @@ fn takes_new_keys_on_a_protected_connection() {
     assert_eq!(did[1..], [Did::Reported(Event::Secured { ciphering: AES })]);
     bench.protected(accept());
     assert!(bench.phone().is_registered());
+}
+
+#[test]
+fn a_repeated_command_for_the_old_keys_leaves_the_new_ones() {
+    let mut bench = Bench::secured();
+    let key_set = KeySet::native(3).unwrap();
+    let (challenge, expected) = challenge(2);
+    bench.protected(AuthenticationRequest {
+        key_set,
+        ..challenge
+    });
+    let secured = [Did::Reported(Event::Secured { ciphering: AES })];
+    assert_eq!(bench.protected(command(AES))[1..], secured);
+
+    bench.network = Some(expected.security(AES));
+    let command = SecurityModeCommand {
+        key_set,
+        ..command(AES)
+    };
+    assert_eq!(bench.protected(command)[1..], secured);
 }
 
 /// TS 24.501 §4.4.4.2.
