@@ -52,13 +52,14 @@ impl Amf {
         let owner = route.and_then(|route| route.owner());
         match (request, owner) {
             (Some(RequestType::Initial), _) => {
+                // The phone has no older session with this number any more, also if it does
+                // not get the new one (TS 24.501 §5.4.5.2.5 a) 12).
+                self.give_up_session(id, supi, session, ctx);
                 let slice = slice.unwrap_or(registration.default_slice);
                 let choice = self.config.smfs.get(&slice).filter(|_| is_allowed);
                 let Some(SmfChoice { smf, default_dnn }) = choice.cloned() else {
                     return self.send_back(id, supi, session, payload, ctx);
                 };
-                // TS 24.501 §5.4.5.2.5 a) 12).
-                self.give_up_session(id, supi, session, ctx);
                 let operation = CreateSmContext {
                     supi,
                     guami: self.config.guami,

@@ -541,6 +541,36 @@ fn a_new_session_replaces_the_one_with_the_same_number() {
     assert_eq!(notify(&mut network, SMF, 5, SECOND), Ok(()));
 }
 
+/// The old session ends also if there is no new one (TS 24.501 §5.4.5.2.5 a) 12).
+#[test]
+fn a_new_session_that_no_smf_can_get_still_ends_the_old_one() {
+    let (mut network, mut phone) = registered();
+    // One slice has no SMF, and the other is not allowed.
+    for slice in ["2", "4"] {
+        open(&mut network, &mut phone, 5, FIRST);
+        offer(&mut network, 5);
+        gnb_set_up(&mut network, &[5], &[]);
+        let message = UlNasTransport {
+            slice: Some(slice.parse().unwrap()),
+            ..wish(5)
+        };
+
+        let log = say(&mut network, &mut phone, message);
+
+        assert_eq!(releases(&log.smf), (vec![FIRST], &[][..]));
+        let [release, ngap::Message::DownlinkNasTransport(answer)] = &log.n2[..] else {
+            panic!("unexpected {:?}", log.n2);
+        };
+        assert_eq!(*release, own_release(&network, 5));
+        let refusal = read(&mut phone, &answer.nas);
+        assert_eq!(refusal.cause, Some(GmmCause::PayloadWasNotForwarded));
+        assert_eq!(log.reported[0], given_up(5));
+        gnb_released(&mut network, &[5]);
+        let log = say(&mut network, &mut phone, later(5, 0xD1));
+        assert_sent_back(&mut phone, &log, &later(5, 0xD1));
+    }
+}
+
 /// The gNB answers about the old session when the phone has the new one already.
 #[test]
 fn a_late_answer_of_the_gnb_is_not_taken_for_one_about_the_new_session() {
