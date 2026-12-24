@@ -19,7 +19,7 @@ use super::{
         ssc_modes_to_wire,
     },
     error::Header,
-    qos::{flows_from_wire, flows_to_wire, rules_from_wire, rules_to_wire},
+    qos::{check_flows, flows_from_wire, flows_to_wire, rules_from_wire, rules_to_wire},
 };
 use crate::{
     nas::{
@@ -246,7 +246,7 @@ pub struct EstablishmentAccept {
     pub address: Option<PduAddress>,
     /// The slice. Only a session for emergencies has none.
     pub slice: Option<Snssai>,
-    /// The flows whose number is not their 5QI.
+    /// The flows whose number is not their 5QI, each once.
     pub flows: Vec<FlowDescription>,
     /// The data network. Only a session for emergencies has none.
     pub dnn: Option<Dnn>,
@@ -258,17 +258,20 @@ impl Convert for EstablishmentAccept {
     fn from_wire(wire: Self::Wire) -> Result<Self, Fault> {
         let session_type = session_type_from_wire(wire.selected_pdu_session_type)
             .ok_or(Fault::InvalidMandatory)?;
+        let qos_rules = rules_from_wire(&wire.authorized_qos_rules, session_type)?;
+        let flows = (wire.authorized_qos_flow_descriptions.as_ref())
+            .map_or(Ok(Vec::new()), flows_from_wire)?;
+        check_flows(&qos_rules, &flows)?;
         Ok(Self {
             session_type,
             ssc_mode: ssc_mode_from_wire(wire.selected_ssc_mode).ok_or(Fault::InvalidMandatory)?,
-            qos_rules: rules_from_wire(&wire.authorized_qos_rules, session_type)?,
+            qos_rules,
             ambr: ambr_from_wire(&wire.session_ambr)?,
             cause: (wire.fgsm_cause).map(|cause| SmCause::from_code_for_phone(cause.value)),
             // A faulty optional element counts as absent (§7.7.1).
             address: wire.pdu_address.as_ref().and_then(address_from_wire),
             slice: wire.s_nssai.as_ref().and_then(slice_from_wire),
-            flows: (wire.authorized_qos_flow_descriptions.as_ref())
-                .map_or(Ok(Vec::new()), flows_from_wire)?,
+            flows,
             dnn: wire.dnn.as_ref().and_then(dnn_from_wire),
         })
     }
@@ -283,7 +286,7 @@ impl Convert for EstablishmentAccept {
         wire.fgsm_cause = self.cause.map(cause_to_wire);
         wire.pdu_address = self.address.map(address_to_wire);
         wire.s_nssai = self.slice.map(slice_to_wire);
-        wire.authorized_qos_flow_descriptions = flows_to_wire(&self.flows)?;
+        wire.authorized_qos_flow_descriptions = flows_to_wire(&self.qos_rules, &self.flows)?;
         wire.dnn = self.dnn.as_ref().map(dnn_to_wire).transpose()?;
         Ok(wire)
     }

@@ -307,6 +307,9 @@ impl Aper for Tunnel {
 /// numbered, is not implemented and counts as not understood. These are dropped,
 /// because the gNB may do without them: values that replace those of the 5QI,
 /// hints for the gNB about the traffic, and the number of a 4G bearer.
+///
+/// A 5QI that needs a guaranteed rate ([`FiveQi::has_guaranteed_rate`]) is not refused
+/// here. A gNB that gets one reports that it could not set up the flow (§8.2.1.4).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct QosFlow {
     /// The flow.

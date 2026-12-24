@@ -32,7 +32,7 @@ pub enum Fault {
     /// must be understood (§7.5.1).
     InvalidMandatory,
     /// A `QoS` rule or the description of a flow is wrong in itself, a syntactical
-    /// error (§6.4.1.3).
+    /// error (§6.4.1.3). Also any flow with a guaranteed rate, which is not implemented.
     Qos,
     /// The `QoS` rules do not go together, a semantic error (§6.4.1.3): there is not
     /// exactly one default rule, two have the same number or precedence, or a session

@@ -120,6 +120,14 @@ impl FiveQi {
     pub const fn get(self) -> u8 {
         self.0
     }
+
+    /// Whether flows with this number have a guaranteed rate, also those that are
+    /// critical about delay (TS 23.501 table 5.7.4-1). Always `false` for a number that
+    /// is not in the table, because only the operator knows what it stands for.
+    #[must_use]
+    pub const fn has_guaranteed_rate(self) -> bool {
+        matches!(self.0, 1..=4 | 65..=67 | 71..=76 | 82..=90)
+    }
 }
 
 impl TryFrom<u8> for FiveQi {

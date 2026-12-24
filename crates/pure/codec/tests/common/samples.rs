@@ -394,6 +394,10 @@ pub fn sm() -> Vec<sm::Message> {
             session_type: SessionType::Ipv6,
             address: Some(sm::PduAddress::V6([1, 2, 3, 4, 5, 6, 7, 8])),
             cause: None,
+            qos_rules: vec![sm::QosRule {
+                flow: flow(9),
+                ..accept.qos_rules[0].clone()
+            }],
             flows: vec![],
             ..accept.clone()
         }

@@ -16,8 +16,9 @@ use rusty_core_codec::{
         KGnb, Message, SetupFailureTransfer, SetupRequestTransfer, SetupResponseTransfer, Transfer,
         TransferError, TriggeringMessage, without_keys,
     },
-    session::BitRate,
+    session::{BitRate, FiveQi},
 };
+use rusty_core_types::{PduSessionId, Qfi};
 
 /// An NGAP message out of its elements, each with its number, criticality (0 for
 /// reject, 1 for ignore, 2 for notify) and value.
@@ -457,7 +458,15 @@ fn session_message_faults() {
             }
             .into(),
         ),
-        // Two in a session of unstructured data.
+        // Two in a session of unstructured data, also if the second has a filter.
+        (
+            "2E0501C2 14 000F 010003300101 0200062131010102 01 06 060001 060001",
+            F::QosSemantics,
+            sm::ReleaseRequest {
+                cause: Some(semantics),
+            }
+            .into(),
+        ),
         (
             "2E0501C2 14 000C 010003300101 020003200201 06 060001 060001",
             F::QosSemantics,
@@ -478,6 +487,33 @@ fn session_message_faults() {
         // A flow description that deletes the flow.
         (
             "2E0501C2 11 0009 01 0006 31 31 01 01 FF 01 06 060001 060001 79 0003 014000",
+            F::Qos,
+            sm::ReleaseRequest { cause: Some(qos) }.into(),
+        ),
+        // Flows with a guaranteed rate: 5QI 1 without a rate, 5QI 1 with one, 5QI 9 with
+        // one, and flow 1 without a description or with one that has no 5QI.
+        (
+            "2E0501C2 11 0009 01 0006 31 31 01 01 FF 05 06 060001 060001 79 0006 05 20 41 01 01 01",
+            F::Qos,
+            sm::ReleaseRequest { cause: Some(qos) }.into(),
+        ),
+        (
+            "2E0501C2 11 0009 01 0006 31 31 01 01 FF 05 06 060001 060001 79 0010 05 20 43 01 01 01 02 03 01 0001 03 03 01 0001",
+            F::Qos,
+            sm::ReleaseRequest { cause: Some(qos) }.into(),
+        ),
+        (
+            "2E0501C2 11 0009 01 0006 31 31 01 01 FF 05 06 060001 060001 79 000B 05 20 42 01 01 09 05 03 01 0001",
+            F::Qos,
+            sm::ReleaseRequest { cause: Some(qos) }.into(),
+        ),
+        (
+            "2E0501C2 11 0009 01 0006 31 31 01 01 FF 01 06 060001 060001",
+            F::Qos,
+            sm::ReleaseRequest { cause: Some(qos) }.into(),
+        ),
+        (
+            "2E0501C2 11 0009 01 0006 31 31 01 01 FF 01 06 060001 060001 79 0007 01 20 41 06 02 07D0",
             F::Qos,
             sm::ReleaseRequest { cause: Some(qos) }.into(),
         ),
@@ -511,6 +547,45 @@ fn session_message_faults() {
 
 /// What a phone and an SMF have to forgive.
 #[test]
+fn flows_of_a_session() {
+    let decode = |message: &str| match sm::Message::decode(&octets(message)).unwrap().body {
+        sm::Body::EstablishmentAccept(accept) => accept,
+        body => panic!("{body:?}"),
+    };
+    // Two descriptions of flow 5. The later one counts.
+    let accept = decode(
+        "2E0501C2 11 0009 01 0006 31 31 01 01 FF 05 06 060001 060001
+         79 000C 05 20 41 01 01 09 05 20 41 01 01 08",
+    );
+    let description = |flow, five_qi| sm::FlowDescription {
+        flow: Qfi::new(flow).unwrap(),
+        five_qi: FiveQi::new(five_qi).unwrap(),
+    };
+    assert_eq!(accept.flows, [description(5, 8)]);
+
+    // What a phone would refuse cannot be sent: a flow twice, one with a guaranteed
+    // rate, flow 0, and a rule for flow 1 without a description.
+    let encode = |flow, flows: &[sm::FlowDescription]| {
+        let mut accept = accept.clone();
+        accept.qos_rules[0].flow = Qfi::new(flow).unwrap();
+        accept.flows = flows.to_vec();
+        sm::Message {
+            session: Some(PduSessionId::new(1).unwrap()),
+            transaction: None,
+            body: accept.into(),
+        }
+        .encode()
+    };
+    let invalid = Err(sm::EncodeError::Invalid("flows"));
+    assert_eq!(encode(5, &[description(5, 9), description(5, 8)]), invalid);
+    assert_eq!(encode(5, &[description(5, 1)]), invalid);
+    assert_eq!(encode(5, &[description(0, 9)]), invalid);
+    assert_eq!(encode(1, &[]), invalid);
+    assert!(encode(1, &[description(1, 9)]).is_ok());
+    assert!(encode(5, &[]).is_ok());
+}
+
+#[test]
 fn session_message_tolerance() {
     let body = |message| sm::Message::decode(&octets(message)).unwrap().body;
     // Causes that are not in use mean something else to each side (§9.11.4.2).
@@ -525,7 +600,7 @@ fn session_message_tolerance() {
         body("2E0501D1 2F0100"),
         sm::ReleaseRequest::default().into()
     );
-    let accept = "2E0501C2 11 0009 01 0006 31 31 01 01 FF 01 06 060001 060001";
+    let accept = "2E0501C2 11 0009 01 0006 31 31 01 01 FF 09 06 060001 060001";
     let sm::Body::EstablishmentAccept(accept) = body(&format!("{accept} 29 01 00")) else {
         panic!("another message");
     };
@@ -536,7 +611,7 @@ fn session_message_tolerance() {
 /// More than any value of ours can say, up to 65,535 times 256 Pbit/s.
 #[test]
 fn a_rate_beyond_the_limit_stands_for_the_highest() {
-    let accept = "2E0501C2 11 0009 01 0006 31 31 01 01 FF 01 06 19FFFF 060001";
+    let accept = "2E0501C2 11 0009 01 0006 31 31 01 01 FF 09 06 19FFFF 060001";
     let Ok(sm::Message {
         body: sm::Body::EstablishmentAccept(accept),
         ..

@@ -68,7 +68,7 @@ fn memory_is_bounded() {
     let list = octets("7E00420101 76 0006 05 00 00 02 01 FF");
     assert!(peak(&list) < 16 * 1024, "{}", peak(&list));
     // It does the same for the parameters of a flow, of which there can be 63.
-    let accept = octets("2E0501C2 11 0009 01 0006 31 31 01 01 FF 01 06 060001 060001");
+    let accept = octets("2E0501C2 11 0009 01 0006 31 31 01 01 FF 09 06 060001 060001");
     let flow = [&accept[..], &[0x79, 0, 3, 1, 0x20, 0x7F]].concat();
     assert!(peak(&flow) < 4 * 1024, "{}", peak(&flow));
 
@@ -98,9 +98,9 @@ fn memory_is_bounded() {
         let start = [0x2E, 5, 1, 0xC2, 0x11];
         [&start[..], &length, &rules, &[6, 6, 0, 1, 6, 0, 1]].concat()
     };
-    let rules = with_rules(&[1, 0, 6, 0x21, 0x31, 1, 1, 0, 1]);
+    let rules = with_rules(&[1, 0, 6, 0x21, 0x31, 1, 1, 0, 9]);
     let filters: Vec<_> = (0..15).flat_map(|id| [0x30 | id, 1, 1]).collect();
-    let filters = with_rules(&[&[1, 0, 48, 0x2F][..], &filters, &[0, 1]].concat());
+    let filters = with_rules(&[&[1, 0, 48, 0x2F][..], &filters, &[0, 9]].concat());
     // Their numbers repeat, which is only seen once all of them are read.
     for message in [&rules, &filters] {
         let error = sm::Message::decode(message).unwrap_err();

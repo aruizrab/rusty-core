@@ -787,8 +787,10 @@ fn accept() -> impl Strategy<Value = sm::EstablishmentAccept> {
         interface().prop_map(sm::PduAddress::V6),
         (any::<Ipv4Addr>(), interface()).prop_map(|(v4, v6)| sm::PduAddress::V4v6(v4, v6)),
     ];
+    let five_qi =
+        five_qi().prop_filter("not implemented", |five_qi| !five_qi.has_guaranteed_rate());
     let description =
-        (flow(1), five_qi()).prop_map(|(flow, five_qi)| sm::FlowDescription { flow, five_qi });
+        (flow(1), five_qi).prop_map(|(flow, five_qi)| sm::FlowDescription { flow, five_qi });
     (
         (session_type(), ssc_mode(), qos_rules(), ambr(rate)),
         (cause, of(address), of(slice())),
@@ -798,12 +800,23 @@ fn accept() -> impl Strategy<Value = sm::EstablishmentAccept> {
             |(
                 (session_type, ssc_mode, mut qos_rules, ambr),
                 (cause, address, slice),
-                (flows, dnn),
+                (mut flows, dnn),
             )| {
                 if session_type == SessionType::Unstructured {
                     qos_rules.truncate(1);
                     qos_rules[0].default = true;
                     qos_rules[0].filters.clear();
+                }
+                // Each flow once, and with a description if its number would stand for a
+                // guaranteed rate.
+                let mut described = BTreeSet::new();
+                flows.retain(|description| described.insert(description.flow));
+                for flow in qos_rules.iter().map(|rule| rule.flow) {
+                    let guaranteed = FiveQi::new(flow.get()).unwrap().has_guaranteed_rate();
+                    if guaranteed && described.insert(flow) {
+                        let five_qi = FiveQi::new(9).unwrap();
+                        flows.push(sm::FlowDescription { flow, five_qi });
+                    }
                 }
                 sm::EstablishmentAccept {
                     session_type,

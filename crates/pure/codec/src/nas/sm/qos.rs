@@ -79,7 +79,15 @@ fn fault(cause: wire::GsmCauseValue) -> Fault {
 /// packets, is not checked.
 fn check_rules(rules: &[QosRule], session_type: SessionType) -> Result<(), Fault> {
     let unstructured = session_type == SessionType::Unstructured;
-    if (rules.iter()).any(|rule| rule.filters.is_empty() != unstructured) {
+    let wrong_filters = |rule: &QosRule| {
+        if unstructured {
+            // Any other rule is wrong whatever its filters are, see below.
+            rule.default && !rule.filters.is_empty()
+        } else {
+            rule.filters.is_empty()
+        }
+    };
+    if rules.iter().any(wrong_filters) {
         return Err(Fault::Qos);
     }
     let mut numbers = BTreeSet::new();
@@ -203,7 +211,8 @@ pub(super) fn rules_to_wire(
 /// Says how a flow is treated (TS 24.501 §9.11.4.12). A session needs none for a
 /// flow whose number is its 5QI.
 ///
-/// Guaranteed rates are not implemented and dropped.
+/// Flows with a guaranteed rate are not implemented. A description that has one, or a
+/// 5QI that needs one, is refused in both directions, although it can be correct.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct FlowDescription {
     /// The flow, not 0.
@@ -212,44 +221,65 @@ pub struct FlowDescription {
     pub five_qi: FiveQi,
 }
 
+/// Reads the descriptions of a new session. A later one of the same flow replaces the
+/// earlier one (§6.4.1.3).
 pub(super) fn flows_from_wire(
     flows: &wire::QosFlowDescriptions,
 ) -> Result<Vec<FlowDescription>, Fault> {
-    let read = |description: Result<wire::QosFlowDescription, wire::QosFlowDescriptionError>| {
-        let description = description.map_err(|error| fault(error.gsm_cause()))?;
-        if description.op_code != wire::QosFlowOpCode::Create {
-            return Err(Fault::Qos);
+    let mut read: Vec<FlowDescription> = Vec::new();
+    for description in flows.parse_descriptions() {
+        let description = read_flow(&description.map_err(|error| fault(error.gsm_cause()))?)?;
+        read.retain(|earlier| earlier.flow != description.flow);
+        read.push(description);
+    }
+    Ok(read)
+}
+
+fn read_flow(description: &wire::QosFlowDescription) -> Result<FlowDescription, Fault> {
+    use wire::QosFlowParameter::{FiveQi as Number, GfbrDl, GfbrUl, MfbrDl, MfbrUl};
+    if description.op_code != wire::QosFlowOpCode::Create {
+        return Err(Fault::Qos);
+    }
+    let mut number = None;
+    for parameter in &description.params {
+        match parameter {
+            Number(five_qi) => number = number.or(Some(*five_qi)),
+            GfbrUl(_) | GfbrDl(_) | MfbrUl(_) | MfbrDl(_) => return Err(Fault::Qos),
+            _ => {}
         }
-        let five_qi = description
-            .params
-            .iter()
-            .find_map(|parameter| match parameter {
-                wire::QosFlowParameter::FiveQi(five_qi) => Some(*five_qi),
-                _ => None,
-            });
-        let flow = Qfi::new(description.qfi).map_err(|_| Fault::Qos)?;
-        Ok(FlowDescription {
-            flow,
-            // It has to be there only if it differs from the flow (§6.2.5.1.1.4). 0 is
-            // reserved for both, so this also refuses flow 0.
-            five_qi: FiveQi::new(five_qi.unwrap_or(flow.get()))
-                .filter(|_| flow.get() != 0)
-                .ok_or(Fault::Qos)?,
-        })
+    }
+    let flow = Qfi::new(description.qfi).map_err(|_| Fault::Qos)?;
+    // It has to be there only if it differs from the flow (§6.2.5.1.1.4). 0 is reserved
+    // for both, so this also refuses flow 0.
+    let five_qi = FiveQi::new(number.unwrap_or(flow.get()))
+        .filter(|five_qi| flow.get() != 0 && !five_qi.has_guaranteed_rate())
+        .ok_or(Fault::Qos)?;
+    Ok(FlowDescription { flow, five_qi })
+}
+
+/// Checks that each flow of a rule is described if it has to be. The number of a flow
+/// without a description is its 5QI, which must not stand for a guaranteed rate, as
+/// nothing says the rate (§6.4.1.3).
+pub(super) fn check_flows(rules: &[QosRule], flows: &[FlowDescription]) -> Result<(), Fault> {
+    let lacks_rate = |flow: Qfi| {
+        FiveQi::new(flow.get()).is_some_and(FiveQi::has_guaranteed_rate)
+            && flows.iter().all(|description| description.flow != flow)
     };
-    flows.parse_descriptions().into_iter().map(read).collect()
+    if rules.iter().any(|rule| lacks_rate(rule.flow)) {
+        return Err(Fault::Qos);
+    }
+    Ok(())
 }
 
 /// Writes descriptions. Without any, the element is left out.
 pub(super) fn flows_to_wire(
+    rules: &[QosRule],
     flows: &[FlowDescription],
 ) -> Result<Option<wire::QosFlowDescriptions>, EncodeError> {
     let invalid = EncodeError::Invalid("flows");
+    check_flows(rules, flows).map_err(|_| invalid)?;
     if flows.is_empty() {
         return Ok(None);
-    }
-    if flows.iter().any(|description| description.flow.get() == 0) {
-        return Err(invalid);
     }
     let descriptions: Vec<_> = flows
         .iter()
@@ -262,7 +292,10 @@ pub(super) fn flows_to_wire(
             )
         })
         .collect();
-    wire::QosFlowDescriptions::from_descriptions(&descriptions)
-        .map(Some)
-        .map_err(|_| invalid)
+    let wire = wire::QosFlowDescriptions::from_descriptions(&descriptions).map_err(|_| invalid)?;
+    // This refuses two descriptions of one flow, and flows with a guaranteed rate.
+    if flows_from_wire(&wire).as_deref() != Ok(flows) {
+        return Err(invalid);
+    }
+    Ok(Some(wire))
 }
