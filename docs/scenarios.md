@@ -130,7 +130,8 @@ timeline:
 
 A `ping` is a real packet, which goes through the gNB and the UPF. The phone waits ten
 seconds for the answer. A step does not wait for the one before, so leave some time
-between `open_session` and `ping`. A phone may also `ping` without a data session, which
+between `open_session` and `ping`, and between `ping` and a `close_session` or `register`,
+because a phone drops the answer once it gives up the session. A phone may also `ping` without a data session, which
 then has to stay without an answer.
 
 A phone only does this while it is registered and connected. Otherwise it reports that

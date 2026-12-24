@@ -131,7 +131,7 @@ impl Gnb {
             if teid != Teid(0) {
                 let answer = Packet {
                     teid: Teid(0),
-                    // It means nothing here (TS 29.281 §4.3.1), but has to be there.
+                    // It means nothing here (TS 29.281 §5.1), but has to be there.
                     sequence: Some(0),
                     container: None,
                     message: gtpu::Message::ErrorIndication {
