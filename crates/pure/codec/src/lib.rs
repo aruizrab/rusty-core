@@ -8,6 +8,7 @@
 //! - [`pfcp`]: what the SMF and the UPF say to each other (TS 29.244).
 //! - [`gtpu`]: what carries the packets of users between a gNB and the UPF
 //!   (TS 29.281 and TS 38.415).
+//! - [`traffic`]: the packets of users themselves.
 //! - [`session`]: values that several of them use to describe a data session.
 //!
 //! They cover an initial registration, setting up and releasing a data session, and
@@ -37,6 +38,7 @@ pub mod ngap;
 pub mod pfcp;
 pub mod sbi;
 pub mod session;
+pub mod traffic;
 
 /// The longest NGAP or NAS message that is decoded, in octets.
 ///

@@ -30,7 +30,11 @@ vulnerability name its CVE or advisory.
   through types of our own.
 - An SMF and a UPF that control the user plane over PFCP: association, heartbeats, and
   sessions with their rules, also when messages get lost or one of the two restarts.
-  They are not part of a scenario yet, and the UPF does not carry traffic yet.
+  They are not part of a scenario yet.
+- The UPF forwards the IPv4 packets of phones by the rules of the SMF, between the tunnels
+  of the gNBs (GTP-U) and data networks. It answers echo requests and reports unknown
+  tunnels. One message can stand for many packets, so that big runs do not need to send
+  them all. Bit rates are not limited yet.
 - Protection of NAS messages against changes, replay and reading. A scenario
   can turn the encryption off.
 - The interface of state machines and a deterministic scheduler on virtual time,
