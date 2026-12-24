@@ -1,9 +1,13 @@
 //! What several tests of this crate need.
-#![allow(
+#![expect(
     clippy::unwrap_used,
     reason = "clippy.toml allows it in tests, but not in what tests call"
 )]
-#![allow(dead_code, reason = "every test file uses a part of it")]
+#![allow(
+    clippy::allow_attributes,
+    dead_code,
+    reason = "every test file uses a part of it"
+)]
 
 pub(crate) mod any;
 pub(crate) mod samples;

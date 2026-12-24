@@ -38,14 +38,22 @@ while IFS=$'\t' read -r name manifest; do
   grep -A1 '^\[lints\]' "$manifest" | grep '^workspace = true' >/dev/null ||
     fail "$name must inherit the workspace lints"
 
+  # `clippy::allow_attributes` does not look at attributes for a whole file.
+  # shellcheck disable=SC2016 # The variables are Perl's.
+  found=$(find "$dir" -name '*.rs' -print0 | xargs -0 perl -0777 -ne '
+    while (/^[ \t]*(#!\[[^\]]*\ballow\s*\([^\]]*\])/mg) {
+      next if index($1, "clippy::allow_attributes") >= 0;
+      print "$ARGV:", 1 + (substr($_, 0, $-[1]) =~ tr/\n//), "\n";
+    }')
+  [[ -z $found ]] || fail "$name must use #![expect] instead of #![allow]: $found"
+
   case $dir in
-    crates/pure/*) target=wasm32v1-none ;;
-    crates/portable/*) target=wasm32-unknown-unknown ;;
+    crates/pure/*) layer=crates/pure target=wasm32v1-none ;;
+    crates/portable/*) layer=crates/portable target=wasm32-unknown-unknown ;;
     crates/native/*) continue ;;
     *) fail "$name is in $dir, which is not a known layer"; continue ;;
   esac
 
-  layer=${dir%/*}
   package=$(jq --arg name "$name" '.packages[] | select(.source == null and .name == $name)' <<<"$metadata")
   [[ ! -e $dir/clippy.toml && ! -e $dir/.clippy.toml ]] ||
     fail "$name must not replace $layer/clippy.toml"

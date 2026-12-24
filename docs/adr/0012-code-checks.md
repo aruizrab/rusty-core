@@ -19,7 +19,7 @@ found.
 | Lint | Why |
 |---|---|
 | `allow_attributes_without_reason` | An exception must say why |
-| `allow_attributes` | `#[expect]` fails once it is no longer needed, `#[allow]` stays forever |
+| `allow_attributes` | `#[expect]` fails once it is no longer needed, `#[allow]` stays forever. The lint skips `#![allow]` for a whole file, so `scripts/check-layers.sh` looks for that |
 | `unreachable_pub` | `pub` means that other crates can use it, so the interface of a crate can be read off |
 | `let_underscore_must_use`, `unused_result_ok` | An error is not dropped without a reason |
 | `iter_over_hash_type` | The order differs between runs |

@@ -1,6 +1,10 @@
 //! A gNB on its own, and a way to say what the AMF and phones tell it.
 
-#![allow(dead_code, reason = "not every test uses everything")]
+#![allow(
+    clippy::allow_attributes,
+    dead_code,
+    reason = "not every test uses everything"
+)]
 
 use rusty_core_codec::ngap::{self, AmfUeNgapId, NasPdu, RrcEstablishmentCause};
 use rusty_core_gnb::{Config, Downlink, Event, Gnb, Message, Timer, Uplink};

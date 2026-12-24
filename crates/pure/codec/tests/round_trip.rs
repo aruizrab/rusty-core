@@ -1,6 +1,6 @@
 //! What is written can be read again, and anything may be read without a panic.
 
-#![allow(
+#![expect(
     clippy::unwrap_used,
     reason = "clippy.toml allows it in tests, but not in what tests call"
 )]

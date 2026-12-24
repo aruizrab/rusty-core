@@ -170,8 +170,8 @@ pub fn probe() {
 probe "a test that needs a higher layer" "probe must not depend on a higher layer: crates/portable/native" \
   "$(use_type u8)" $'[dev-dependencies]\nnative = { path = "../../portable/native" }'
 
-beside() { # directory, name, probe name, expected text or "pass", code
-  crate "$1" "$2"
+beside() { # directory, name, probe name, expected text or "pass", code, extra manifest lines
+  crate "$1" "$2" "${6:-}"
   printf '//! Stub.\n%s\n' "$5" >"$1/src/lib.rs"
   cp Cargo.toml workspace
   sed -i "s|^members = \[|&\"$1\", |" Cargo.toml
@@ -200,6 +200,21 @@ portable "a function that reads the environment" "a browser has no environment" 
 #[must_use]
 pub fn stub() -> bool { std::env::var("X").is_ok() }'
 
+portable "a dependency on the program" "portable must not depend on a higher layer: crates/native/tool" \
+  '' $'[dependencies]\ntool = { path = "../../native/tool" }'
+beside crates/pure/codec rusty-core-codec "a slice of text in the codec" "indexing into a string may panic" '#![no_std]
+/// Stub.
+#[must_use]
+pub fn stub(text: &str) -> &str { &text[1..] }'
+nested() { beside crates/pure/probe/inner inner "$@"; }
+nested "a crate deeper in a layer" pass '#![no_std]'
+nested "async in a crate deeper in a layer" "inner must not use async" '#![no_std]
+/// Stub.
+pub async fn stub() {}'
+nested "a panic in a crate deeper in a layer" "\`panic\` should not be present" '#![no_std]
+/// Stub.
+pub fn stub() { panic!("no") }'
+
 probe "an exception without a reason" "attribute without specifying a reason" '#![no_std]
 #[expect(dead_code)]
 fn probe() {}'
@@ -210,6 +225,14 @@ pub fn probe() {}'
 probe "an allow instead of an expect" "#[allow] attribute found" '#![no_std]
 #[allow(dead_code, reason = "a probe")]
 fn probe() {}'
+probe "an allow for a whole file" "probe must use #![expect] instead of #![allow]: crates/pure/probe/src/lib.rs:4" '#![no_std]
+
+#![allow(
+    dead_code,
+    reason = "a probe"
+)]'
+probe "an allow that says it has to be one" pass '#![no_std]
+#![allow(clippy::allow_attributes, dead_code, reason = "a probe")]'
 
 sed -i '/^\[lints\]/,$d' manifest
 probe "a crate without the workspace lints" "must inherit the workspace lints" "$(use_type u8)"

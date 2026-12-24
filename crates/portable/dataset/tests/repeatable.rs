@@ -7,7 +7,7 @@
 //! `scripts/check-repeatable.sh` sets `RUN_LOG` to the name of a file, so that runs in
 //! several processes, one of them on wasm, compare with the same log.
 
-#![allow(
+#![expect(
     clippy::unwrap_used,
     reason = "clippy.toml allows it in tests, but not in what tests call"
 )]

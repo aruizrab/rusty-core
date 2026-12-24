@@ -62,7 +62,7 @@ The directory of a crate decides its rules, and CI enforces them.
 | Directory | For | Rules |
 |---|---|---|
 | `crates/pure` | Functions, simulated nodes, codecs, crypto, the scheduler | `no_std`. No I/O, clock, random source, async, global state or unordered map. Only [listed](crates/pure/allowed-dependencies.txt) external crates |
-| `crates/portable` | Code that needs the standard library and runs in the browser | Compiles to `wasm32-unknown-unknown`. No files, sockets, threads, clock, environment or unordered map, except in tests |
+| `crates/portable` | Code that needs the standard library and runs in the browser | Compiles to `wasm32-unknown-unknown`. No files, sockets, threads, clock, environment or unordered map; a test that needs one says why with `#[expect]` |
 | `crates/native` | The binary, sockets | None beyond the workspace lints |
 
 A new crate copies the manifest of a neighbor. In a pure crate, use `alloc` for
@@ -76,7 +76,9 @@ Dependencies never point to a higher layer, not even those of tests.
 
 [ADR 12](docs/adr/0012-code-checks.md) lists the lints and why we chose them. When
 one is wrong about your code, write `#[expect(the_lint, reason = "why")]` on the
-smallest item that needs it. `#[allow]` and exceptions without a reason fail.
+smallest item that needs it. `#[allow]` and exceptions without a reason fail, and so
+does `#![allow]`. Where a lint fires in only some builds of the code, as `dead_code`
+does in what tests share, add `clippy::allow_attributes` to an `#[allow]`.
 Library code does not print, pure crates do not call `panic!`, and `pub` is only
 for what other crates can use.
 
