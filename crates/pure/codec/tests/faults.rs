@@ -333,6 +333,18 @@ fn nas_tolerance() {
         cause: GmmCause::ProtocolErrorUnspecified,
     };
     assert_eq!(nas::Message::decode(&octets("7E0064FF")), Ok(status.into()));
+    // The same for the type and the result of a registration (§9.11.3.7, §9.11.3.6).
+    let request = |kind| octets(&format!("7E00417{kind} 000D0199F907F0FF00000000000010"));
+    let initial = nas::Message::decode(&request(1));
+    assert!(initial.is_ok(), "{initial:?}");
+    assert_eq!(nas::Message::decode(&request(0)), initial);
+    let accept = |result| octets(&format!("7E0042010{result}"));
+    let three_gpp = nas::Message::decode(&accept(1));
+    assert!(three_gpp.is_ok(), "{three_gpp:?}");
+    for unused in [0, 4, 5, 6] {
+        assert_eq!(nas::Message::decode(&accept(unused)), three_gpp, "{unused}");
+    }
+    assert!(nas::Message::decode(&accept(7)).is_err(), "reserved");
 }
 
 /// Keys, answers and identities stay out of logs.

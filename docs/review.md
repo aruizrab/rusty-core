@@ -66,14 +66,24 @@ request.
   reviewer.
 - **`PASS` covers the commit it names.** Any later commit needs a new review,
   except a clean merge from `main`. Whoever merges the pull request confirms
-  that the merge commit adds nothing of its own. These must print the same tree:
+  that the merge commit adds nothing of its own. Its parents must be the
+  reviewed commit and a commit on `main`, and the last two commands must print
+  the same tree:
 
   ```sh
+  git fetch origin
+  git rev-parse "MERGE_SHA^1" "MERGE_SHA^2" # REVIEWED_SHA, then MAIN_PARENT_SHA
+  git merge-base --is-ancestor MAIN_PARENT_SHA origin/main && echo "on main"
   git merge-tree --write-tree REVIEWED_SHA MAIN_PARENT_SHA
   git rev-parse "MERGE_SHA^{tree}"
   ```
-- **After three reviews without a pass**, or if author and reviewer disagree on
-  a blocking finding, set the issue to `status:blocked` and ask the maintainer.
+
+  After several merges from `main`, check each one in order, with the merge
+  before it in place of the reviewed commit.
+- **Repeat until a review passes.** There is no limit on the number of reviews.
+  An author who disagrees with a blocking finding explains why on its thread, and
+  the next reviewer confirms or withdraws it. The maintainer is not asked to
+  settle disagreements over findings.
 
 ## What this does not give
 

@@ -107,6 +107,14 @@ fn with_ctx<R>(
 }
 
 #[test]
+fn a_delegated_node_builds_no_report_that_nobody_wants() {
+    let ((), effects) = with_ctx(&[], false, |ctx| {
+        ctx.delegate(|ctx: &mut Ctx<'_, Inner>| ctx.emit(|| panic!("nobody listens")));
+    });
+    assert_eq!(effects, []);
+}
+
+#[test]
 fn a_delegated_node_acts_as_its_owner() {
     let ((), effects) = with_ctx(&[], true, |ctx| Outer(Inner).handle(Input::Start, ctx));
 
