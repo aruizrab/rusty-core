@@ -1,0 +1,600 @@
+//! Our NGAP octets against those of another implementation, which was generated
+//! from the ASN.1 of the specification.
+
+#![expect(
+    clippy::unwrap_used,
+    reason = "clippy.toml allows it in tests, but not in what tests call"
+)]
+
+mod common;
+
+use common::samples;
+use oxirush_ngap::{
+    Ie, build_ngap, extract_ngap_ies,
+    helpers::{global_gnb_id, guami, nr_cgi, plmn, s_nssai, tai},
+    ie,
+    ngap::*,
+};
+use proptest::prelude::*;
+use rusty_core_codec::ngap as ours;
+
+const AMF_UE_ID: u64 = 0xFF_0000_0001;
+const RAN_UE_ID: u32 = 0x8000_0001;
+const NAS: [u8; 3] = [0x7E, 0x00, 0x43];
+
+fn slices() -> Vec<SNSSAI> {
+    vec![s_nssai(1, None), s_nssai(2, Some([0x00, 0xAB, 0xCD]))]
+}
+
+fn allowed() -> AllowedNSSAI {
+    let items = slices().into_iter().map(|s_nssai| AllowedNSSAIItem {
+        s_nssai,
+        ie_extensions: None,
+    });
+    AllowedNSSAI(items.collect())
+}
+
+fn support() -> SliceSupportList {
+    let items = slices().into_iter().map(|s_nssai| SliceSupportItem {
+        s_nssai,
+        ie_extensions: None,
+    });
+    SliceSupportList(items.collect())
+}
+
+fn plmns() -> [PLMNIdentity; 2] {
+    [plmn("999", "70").unwrap(), plmn("001", "001").unwrap()]
+}
+
+fn plmn_support() -> PLMNSupportList {
+    let items = plmns().map(|plmn_identity| PLMNSupportItem {
+        plmn_identity,
+        slice_support_list: support(),
+        ie_extensions: None,
+    });
+    PLMNSupportList(items.into())
+}
+
+fn location() -> UserLocationInformation<'static> {
+    let [home, other] = plmns();
+    UserLocationInformation::userLocationInformationNR(UserLocationInformationNR {
+        nr_cgi: nr_cgi(home, 0x12_3456, 24, 0x789).unwrap(),
+        tai: tai(other, [1, 2, 3]),
+        time_stamp: Some(TimeStamp([4, 5, 6, 7])),
+        ie_extensions: None,
+    })
+}
+
+fn diagnostics() -> CriticalityDiagnostics {
+    let item = |ie_criticality, id, type_of_error| CriticalityDiagnosticsIEItem {
+        ie_criticality,
+        ie_id: ProtocolIEID(id),
+        type_of_error,
+        ie_extensions: None,
+    };
+    CriticalityDiagnostics {
+        procedure_code: Some(ProcedureCode(21)),
+        triggering_message: Some(TriggeringMessage::successful_outcome),
+        procedure_criticality: Some(Criticality::Notify),
+        ies_criticality_diagnostics: Some(CriticalityDiagnosticsIEList(vec![
+            item(Criticality::Reject, 27, TypeOfError::not_understood),
+            item(Criticality::Notify, 121, TypeOfError::missing),
+        ])),
+        ie_extensions: None,
+    }
+}
+
+fn s_tmsi() -> FiveGSTMSI {
+    let guami = guami(plmns()[0], 0, 0x3FF, 1).unwrap();
+    FiveGSTMSI {
+        amf_set_id: guami.amf_set_id,
+        amf_pointer: guami.amf_pointer,
+        five_g_tmsi: FiveGTMSI([1, 2, 3, 4]),
+        ie_extensions: None,
+    }
+}
+
+fn capabilities() -> UESecurityCapabilities<'static> {
+    let bits = |first: u8| oxirush_ngap::aper::BitString::from([first, 0]);
+    UESecurityCapabilities {
+        nr_encryption_algorithms: NRencryptionAlgorithms(bits(0xE0)),
+        nr_integrity_protection_algorithms: NRintegrityProtectionAlgorithms(bits(0x60)),
+        eutra_encryption_algorithms: EUTRAencryptionAlgorithms(bits(0x80)),
+        eutra_integrity_protection_algorithms: EUTRAintegrityProtectionAlgorithms(bits(0x40)),
+        ie_extensions: None,
+    }
+}
+
+fn rates() -> [BitRate; 2] {
+    [BitRate(1_000_000_000), BitRate(500_000)]
+}
+
+fn tunnel(address: &[u8], teid: [u8; 4]) -> UPTransportLayerInformation<'static> {
+    let bits = oxirush_ngap::aper::BitString::from_octets(address.to_vec());
+    UPTransportLayerInformation::gTPTunnel(GTPTunnel {
+        transport_layer_address: TransportLayerAddress(bits),
+        gtp_teid: GTPTEID(teid),
+        ie_extensions: None,
+    })
+}
+
+/// The part of [`samples::setup_request_transfer`], on request with everything set that
+/// is dropped.
+fn setup_request_transfer(dropped: bool) -> Vec<u8> {
+    use PreEmptionCapability::{may_trigger_pre_emption, shall_not_trigger_pre_emption};
+    use PreEmptionVulnerability::{not_pre_emptable, pre_emptable};
+    type Transfer = PDUSessionResourceSetupRequestTransfer<'static>;
+
+    let flow = |id, five_qi, level, capability, vulnerability| QosFlowSetupRequestItem {
+        qos_flow_identifier: QosFlowIdentifier(id),
+        qos_flow_level_qos_parameters: QosFlowLevelQosParameters {
+            qos_characteristics: QosCharacteristics::nonDynamic5QI(NonDynamic5QIDescriptor {
+                five_qi: FiveQI(five_qi),
+                priority_level_qos: dropped.then_some(PriorityLevelQos(127)),
+                averaging_window: dropped.then_some(AveragingWindow(2000)),
+                maximum_data_burst_volume: dropped.then_some(MaximumDataBurstVolume(4095)),
+                ie_extensions: None,
+            }),
+            allocation_and_retention_priority: AllocationAndRetentionPriority {
+                priority_level_arp: PriorityLevelARP(level),
+                pre_emption_capability: capability,
+                pre_emption_vulnerability: vulnerability,
+                ie_extensions: None,
+            },
+            gbr_qos_information: None,
+            reflective_qos_attribute: dropped.then_some(ReflectiveQosAttribute::subject_to),
+            additional_qos_flow_information: dropped
+                .then_some(AdditionalQosFlowInformation::more_likely),
+            ie_extensions: None,
+        },
+        e_rab_id: dropped.then_some(ERABID(15)),
+        ie_extensions: None,
+    };
+    let [downlink, uplink] = rates();
+    let ambr = PDUSessionAggregateMaximumBitRate {
+        pdu_session_aggregate_maximum_bit_rate_dl: downlink,
+        pdu_session_aggregate_maximum_bit_rate_ul: uplink,
+        ie_extensions: None,
+    };
+    let v4 = [192, 0, 2, 1];
+    let v6 = [0x20, 1, 0x0D, 0xB8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1];
+    let flows = QosFlowSetupRequestList(vec![
+        flow(1, 9, 15, shall_not_trigger_pre_emption, pre_emptable),
+        flow(63, 254, 1, may_trigger_pre_emption, not_pre_emptable),
+    ]);
+    let elements = [
+        ie::PDUSessionAggregateMaximumBitRate::field_of::<Transfer>(ambr),
+        ie::UL_NGU_UP_TNLInformation::field_of::<Transfer>(tunnel(
+            &[&v4[..], &v6].concat(),
+            [1, 2, 3, 4],
+        )),
+        ie::PDUSessionType::field_of::<Transfer>(PDUSessionType::ipv4v6),
+        ie::QosFlowSetupRequestList::field_of::<Transfer>(flows),
+    ];
+    let transfer = PDUSessionResourceSetupRequestTransfer {
+        protocol_ies: ProtocolIEContainer(elements.map(Result::unwrap).into()),
+    };
+    let octets = oxirush_ngap::encode(&transfer).unwrap();
+    let deviations = Transfer::check(&octets).unwrap();
+    assert!(deviations.is_empty(), "{deviations:?}");
+    octets
+}
+
+fn setup_response_transfer(dropped: bool) -> Vec<u8> {
+    let used = |id| AssociatedQosFlowItem {
+        qos_flow_identifier: QosFlowIdentifier(id),
+        qos_flow_mapping_indication: dropped
+            .then_some(AssociatedQosFlowItemQosFlowMappingIndication::dl),
+        ie_extensions: None,
+    };
+    let failed = QosFlowWithCauseItem {
+        qos_flow_identifier: QosFlowIdentifier(63),
+        cause: Cause::radioNetwork(CauseRadioNetwork::not_supported_5QI_value),
+        ie_extensions: None,
+    };
+    oxirush_ngap::encode(&PDUSessionResourceSetupResponseTransfer {
+        dl_qos_flow_per_tnl_information: QosFlowPerTNLInformation {
+            up_transport_layer_information: tunnel(&[192, 0, 2, 2], [0xFF; 4]),
+            associated_qos_flow_list: AssociatedQosFlowList(vec![used(1), used(2)]),
+            ie_extensions: None,
+        },
+        additional_dl_qos_flow_per_tnl_information: None,
+        security_result: None,
+        qos_flow_failed_to_setup_list: Some(QosFlowListWithCause(vec![failed])),
+        ie_extensions: None,
+    })
+    .unwrap()
+}
+
+fn setup_failure_transfer() -> Vec<u8> {
+    oxirush_ngap::encode(&PDUSessionResourceSetupUnsuccessfulTransfer {
+        cause: Cause::transport(CauseTransport::transport_resource_unavailable),
+        criticality_diagnostics: Some(diagnostics()),
+        ie_extensions: None,
+    })
+    .unwrap()
+}
+
+fn release_command_transfer() -> Vec<u8> {
+    oxirush_ngap::encode(&PDUSessionResourceReleaseCommandTransfer {
+        cause: Cause::nas(CauseNas::normal_release),
+        ie_extensions: None,
+    })
+    .unwrap()
+}
+
+fn release_response_transfer() -> Vec<u8> {
+    let nothing = PDUSessionResourceReleaseResponseTransfer {
+        ie_extensions: None,
+    };
+    oxirush_ngap::encode(&nothing).unwrap()
+}
+
+fn to_set_up(
+    session: u8,
+    nas: Option<Vec<u8>>,
+    s_nssai: SNSSAI,
+) -> PDUSessionResourceSetupItemSUReq<'static> {
+    PDUSessionResourceSetupItemSUReq {
+        pdu_session_id: PDUSessionID(session),
+        pdu_session_nas_pdu: nas.map(|nas| NASPDU(nas.into())),
+        s_nssai,
+        pdu_session_resource_setup_request_transfer: setup_request_transfer(false).into(),
+        ie_extensions: None,
+    }
+}
+
+/// The messages of [`samples::ngap`], built by hand with the other implementation.
+/// It sets the criticalities on its own.
+#[expect(clippy::too_many_lines, reason = "a table with one entry per message")]
+fn theirs() -> Vec<NGAPPDU<'static>> {
+    let [home, other] = plmns();
+    let area = SupportedTAItem {
+        tac: TAC([1, 2, 3]),
+        broadcast_plmn_list: BroadcastPLMNList(
+            plmns()
+                .map(|plmn_identity| BroadcastPLMNItem {
+                    plmn_identity,
+                    tai_slice_support_list: support(),
+                    ie_extensions: None,
+                })
+                .into(),
+        ),
+        ie_extensions: None,
+    };
+    let served = |guami, backup: Option<&'static str>| ServedGUAMIItem {
+        guami,
+        backup_amf_name: backup.map(|name| AMFName(name.into())),
+        ie_extensions: None,
+    };
+    let [downlink, uplink] = rates();
+    let [first, second] = slices().try_into().unwrap();
+    let messages = [
+        build_ngap!(
+            NGSetupRequest,
+            GlobalRANNodeID(GlobalRANNodeID::globalGNB_ID(
+                global_gnb_id(home, 0x2A_BCDE, 22).unwrap()
+            )),
+            RANNodeName("gNB (1)"),
+            SupportedTAList(SupportedTAList(vec![area])),
+            DefaultPagingDRX(PagingDRX::v128),
+        ),
+        build_ngap!(
+            NGSetupResponse,
+            AMFName("amf.example"),
+            ServedGUAMIList(ServedGUAMIList(vec![
+                served(guami(home, 1, 1, 1).unwrap(), Some("spare")),
+                served(guami(other, 0xFF, 0x1FF, 0).unwrap(), None),
+            ])),
+            RelativeAMFCapacity(RelativeAMFCapacity(254)),
+            PLMNSupportList(plmn_support()),
+            CriticalityDiagnostics(diagnostics()),
+        ),
+        build_ngap!(
+            NGSetupFailure,
+            Cause(Cause::misc(CauseMisc::unknown_PLMN_or_SNPN)),
+            TimeToWait(TimeToWait::v20s),
+            CriticalityDiagnostics(diagnostics()),
+        ),
+        build_ngap!(
+            InitialUEMessage,
+            RAN_UE_NGAP_ID(RAN_UE_ID),
+            NAS_PDU(NAS.to_vec()),
+            UserLocationInformation(location()),
+            RRCEstablishmentCause(RRCEstablishmentCause::notAvailable),
+            FiveG_S_TMSI(s_tmsi()),
+            UEContextRequest(UEContextRequest::requested),
+            AllowedNSSAI(allowed()),
+        ),
+        build_ngap!(
+            DownlinkNASTransport,
+            AMF_UE_NGAP_ID(AMF_UE_ID),
+            RAN_UE_NGAP_ID(RAN_UE_ID),
+            NAS_PDU(NAS.to_vec()),
+            AllowedNSSAI(allowed()),
+        ),
+        build_ngap!(
+            UplinkNASTransport,
+            AMF_UE_NGAP_ID(AMF_UE_ID),
+            RAN_UE_NGAP_ID(RAN_UE_ID),
+            NAS_PDU(NAS.to_vec()),
+            UserLocationInformation(location()),
+        ),
+        build_ngap!(
+            InitialContextSetupRequest,
+            AMF_UE_NGAP_ID(AMF_UE_ID),
+            RAN_UE_NGAP_ID(RAN_UE_ID),
+            GUAMI(guami(home, 1, 1, 1).unwrap()),
+            AllowedNSSAI(allowed()),
+            UESecurityCapabilities(capabilities()),
+            SecurityKey(samples::KEY),
+            NAS_PDU(NAS.to_vec()),
+        ),
+        build_ngap!(
+            InitialContextSetupResponse,
+            AMF_UE_NGAP_ID(AMF_UE_ID),
+            RAN_UE_NGAP_ID(RAN_UE_ID),
+            CriticalityDiagnostics(diagnostics()),
+        ),
+        build_ngap!(
+            InitialContextSetupFailure,
+            AMF_UE_NGAP_ID(AMF_UE_ID),
+            RAN_UE_NGAP_ID(RAN_UE_ID),
+            Cause(Cause::radioNetwork(
+                CauseRadioNetwork::radio_resources_not_available
+            )),
+            CriticalityDiagnostics(diagnostics()),
+        ),
+        build_ngap!(
+            UEContextReleaseRequest,
+            AMF_UE_NGAP_ID(AMF_UE_ID),
+            RAN_UE_NGAP_ID(RAN_UE_ID),
+            Cause(Cause::radioNetwork(
+                CauseRadioNetwork::radio_connection_with_ue_lost
+            )),
+        ),
+        build_ngap!(
+            UEContextReleaseCommand,
+            UE_NGAP_IDs(UENGAPIDs::uE_NGAP_ID_pair(UENGAPIDPair {
+                amf_ue_ngap_id: AMFUENGAPID(AMF_UE_ID),
+                ran_ue_ngap_id: RANUENGAPID(RAN_UE_ID),
+                ie_extensions: None,
+            })),
+            Cause(Cause::nas(CauseNas::uE_not_in_PLMN_serving_area)),
+        ),
+        build_ngap!(
+            UEContextReleaseComplete,
+            AMF_UE_NGAP_ID(AMF_UE_ID),
+            RAN_UE_NGAP_ID(RAN_UE_ID),
+            UserLocationInformation(location()),
+            CriticalityDiagnostics(diagnostics()),
+        ),
+        build_ngap!(
+            PDUSessionResourceSetupRequest,
+            AMF_UE_NGAP_ID(AMF_UE_ID),
+            RAN_UE_NGAP_ID(RAN_UE_ID),
+            NAS_PDU(NAS.to_vec()),
+            PDUSessionResourceSetupListSUReq(PDUSessionResourceSetupListSUReq(vec![
+                to_set_up(5, Some(NAS.to_vec()), second),
+                to_set_up(15, None, first),
+            ])),
+            UEAggregateMaximumBitRate(UEAggregateMaximumBitRate {
+                ue_aggregate_maximum_bit_rate_dl: downlink,
+                ue_aggregate_maximum_bit_rate_ul: uplink,
+                ie_extensions: None,
+            }),
+        ),
+        build_ngap!(
+            PDUSessionResourceSetupResponse,
+            AMF_UE_NGAP_ID(AMF_UE_ID),
+            RAN_UE_NGAP_ID(RAN_UE_ID),
+            PDUSessionResourceSetupListSURes(PDUSessionResourceSetupListSURes(vec![
+                PDUSessionResourceSetupItemSURes {
+                    pdu_session_id: PDUSessionID(5),
+                    pdu_session_resource_setup_response_transfer: setup_response_transfer(false)
+                        .into(),
+                    ie_extensions: None,
+                }
+            ])),
+            PDUSessionResourceFailedToSetupListSURes(PDUSessionResourceFailedToSetupListSURes(
+                vec![PDUSessionResourceFailedToSetupItemSURes {
+                    pdu_session_id: PDUSessionID(15),
+                    pdu_session_resource_setup_unsuccessful_transfer: setup_failure_transfer()
+                        .into(),
+                    ie_extensions: None,
+                }]
+            )),
+            CriticalityDiagnostics(diagnostics()),
+        ),
+        build_ngap!(
+            PDUSessionResourceReleaseCommand,
+            AMF_UE_NGAP_ID(AMF_UE_ID),
+            RAN_UE_NGAP_ID(RAN_UE_ID),
+            NAS_PDU(NAS.to_vec()),
+            PDUSessionResourceToReleaseListRelCmd(PDUSessionResourceToReleaseListRelCmd(vec![
+                PDUSessionResourceToReleaseItemRelCmd {
+                    pdu_session_id: PDUSessionID(5),
+                    pdu_session_resource_release_command_transfer: release_command_transfer()
+                        .into(),
+                    ie_extensions: None,
+                }
+            ])),
+        ),
+        build_ngap!(
+            PDUSessionResourceReleaseResponse,
+            AMF_UE_NGAP_ID(AMF_UE_ID),
+            RAN_UE_NGAP_ID(RAN_UE_ID),
+            PDUSessionResourceReleasedListRelRes(PDUSessionResourceReleasedListRelRes(vec![
+                PDUSessionResourceReleasedItemRelRes {
+                    pdu_session_id: PDUSessionID(5),
+                    pdu_session_resource_release_response_transfer: release_response_transfer()
+                        .into(),
+                    ie_extensions: None,
+                }
+            ])),
+            UserLocationInformation(location()),
+            CriticalityDiagnostics(diagnostics()),
+        ),
+        build_ngap!(
+            ErrorIndication,
+            AMF_UE_NGAP_ID(AMF_UE_ID),
+            RAN_UE_NGAP_ID(RAN_UE_ID),
+            Cause(Cause::protocol(CauseProtocol::semantic_error)),
+            CriticalityDiagnostics(diagnostics()),
+            FiveG_S_TMSI(s_tmsi()),
+        ),
+    ];
+    messages.map(Result::unwrap).into()
+}
+
+#[test]
+fn every_message_has_the_same_octets() {
+    let (ours, theirs) = (samples::ngap(), theirs());
+    assert_eq!(ours.len(), theirs.len());
+    for (ours, theirs) in ours.iter().zip(theirs) {
+        assert_eq!(ours.encode().unwrap(), theirs.encode().unwrap(), "{ours:?}");
+        // The other implementation knows which elements a message may have.
+        assert!(theirs.check().unwrap().is_empty(), "{theirs}");
+    }
+}
+
+/// Only the letters and digits, because both sides write names in their own way.
+fn plain(name: &impl std::fmt::Debug) -> String {
+    let name = format!("{name:?}").to_lowercase();
+    name.chars().filter(char::is_ascii_alphanumeric).collect()
+}
+
+fn their_cause(failure: &NGAPPDU<'_>) -> Result<Cause, Box<dyn std::error::Error>> {
+    extract_ngap_ies!(failure, NGSetupFailure, req cause: Cause = Cause(cause));
+    Ok(cause)
+}
+
+#[test]
+fn every_cause_has_the_same_name() {
+    let causes = (ours::CauseRadioNetwork::ALL.iter().copied())
+        .map(ours::Cause::RadioNetwork)
+        .chain(
+            ours::CauseTransport::ALL
+                .iter()
+                .copied()
+                .map(ours::Cause::Transport),
+        )
+        .chain(ours::CauseNas::ALL.iter().copied().map(ours::Cause::Nas))
+        .chain(
+            ours::CauseProtocol::ALL
+                .iter()
+                .copied()
+                .map(ours::Cause::Protocol),
+        )
+        .chain(ours::CauseMisc::ALL.iter().copied().map(ours::Cause::Misc));
+    for cause in causes {
+        let message = ours::Message::from(ours::NgSetupFailure {
+            cause: Some(cause),
+            time_to_wait: None,
+            diagnostics: None,
+        });
+        let octets = message.encode().unwrap();
+        let theirs = NGAPPDU::decode(&octets).unwrap();
+        // The ASN.1 has this misspelled.
+        let theirs = plain(&their_cause(&theirs).unwrap()).replace("unkown", "unknown");
+        assert_eq!(plain(&cause), theirs);
+    }
+}
+
+/// A later release may add to every structure. Both sides skip that and read the
+/// same value.
+#[test]
+fn additions_of_a_later_release() {
+    let slice = |value: &str| -> Result<_, Box<dyn std::error::Error>> {
+        let head = common::octets("00 04 40");
+        let elements =
+            common::octets("00 0004 000A00020001 005500020001 0026000403 7E0043 0000 00");
+        let value = common::octets(value);
+        let mut message = head;
+        message.push(u8::try_from(elements.len() + 1 + value.len())?);
+        message.extend(elements);
+        message.push(u8::try_from(value.len())?);
+        message.extend(value);
+
+        let pdu = NGAPPDU::decode(&message)?;
+        extract_ngap_ies!(pdu, DownlinkNASTransport,
+            req slices: AllowedNSSAI = AllowedNSSAI(slices));
+        let [slice] = &slices.0[..] else {
+            panic!("{slices:?}");
+        };
+        let theirs = (
+            slice.s_nssai.sst.0,
+            slice.s_nssai.sd.as_ref().map(|sd| sd.0),
+        );
+        assert_eq!(theirs, ([1], None));
+
+        let ours::Message::DownlinkNasTransport(ours) = ours::Message::decode(&message)?.message
+        else {
+            panic!("another message");
+        };
+        Ok(ours.allowed_slices.unwrap())
+    };
+    let expected = [rusty_core_types::Snssai::new(1, None)];
+    // One slice, of type 1: as it is, with an addition after the extension marker,
+    // and with an element 999 in `iE-Extensions` that may be ignored.
+    assert_eq!(slice("00 01").unwrap(), expected);
+    assert_eq!(slice("04 01 01 01 00").unwrap(), expected);
+    assert_eq!(slice("01 01 0000 03E7 40 01 00").unwrap(), expected);
+    // One that may not be ignored.
+    let error = slice("01 01 0000 03E7 00 01 00").unwrap_err();
+    let error = error.downcast::<ours::DecodeError>().unwrap();
+    assert_eq!(error.elements()[0].id, 999);
+}
+
+/// What replaces the values of a 5QI, hints about the traffic, the number of a 4G
+/// bearer and the direction of a flow.
+#[test]
+fn dropped_parts_of_flows_change_nothing() {
+    let octets = setup_request_transfer(true);
+    assert_ne!(octets, setup_request_transfer(false));
+    let request = ours::SetupRequestTransfer::decode(&octets).unwrap();
+    assert_eq!(request, samples::setup_request_transfer());
+
+    let octets = setup_response_transfer(true);
+    assert_ne!(octets, setup_response_transfer(false));
+    let response = ours::SetupResponseTransfer::decode(&octets).unwrap();
+    assert_eq!(response, samples::setup_response_transfer());
+}
+
+proptest! {
+    /// The other implementation reads whatever we write, finds nothing wrong with
+    /// it, and writes it in the same way.
+    #[test]
+    fn any_message(message in common::any::ngap_message()) {
+        let octets = message.encode().unwrap();
+        let theirs = NGAPPDU::decode(&octets).unwrap();
+        prop_assert!(theirs.check().unwrap().is_empty());
+        prop_assert_eq!(theirs.encode().unwrap(), octets);
+    }
+
+    /// The same for the parts that only the SMF and the gNB read.
+    #[test]
+    fn any_transfer(
+        request in common::any::setup_request_transfer(),
+        response in common::any::setup_response_transfer(),
+        failure in common::any::setup_failure_transfer(),
+        cause in common::any::cause(),
+    ) {
+        macro_rules! check {
+            ($ours:expr, $theirs:ident) => {
+                let ours::Transfer(octets) = $ours.encode().unwrap();
+                let theirs: $theirs = oxirush_ngap::decode(&octets).unwrap();
+                prop_assert_eq!(oxirush_ngap::encode(&theirs).unwrap(), octets);
+            };
+        }
+        // Only this one is made of elements that can be there or not.
+        let octets = request.encode().unwrap().0;
+        let deviations = PDUSessionResourceSetupRequestTransfer::check(&octets).unwrap();
+        prop_assert!(deviations.is_empty());
+        check!(request, PDUSessionResourceSetupRequestTransfer);
+        check!(response, PDUSessionResourceSetupResponseTransfer);
+        check!(failure, PDUSessionResourceSetupUnsuccessfulTransfer);
+        let command = ours::ReleaseCommandTransfer { cause };
+        check!(command, PDUSessionResourceReleaseCommandTransfer);
+    }
+}

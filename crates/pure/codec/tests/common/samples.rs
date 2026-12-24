@@ -1,0 +1,582 @@
+//! One message of every kind with every field set, and some with few.
+
+use rusty_core_codec::{
+    nas::{self, sm},
+    ngap,
+    session::{Ambr, Arp, ArpPriority, BitRate, FiveQi, SessionType, SscMode},
+};
+use rusty_core_types::{
+    GnbId, Guami, Guti, PduSessionId, Qfi, STmsi, Snssai, Tac, Tai, Teid, Tmsi,
+};
+
+pub(crate) const RAND: [u8; 16] = [0x11; 16];
+pub(crate) const AUTN: [u8; 16] = [0x22; 16];
+pub(crate) const KEY: [u8; 32] = [0x33; 32];
+
+fn guami() -> Guami {
+    "999-70-010041".parse().unwrap()
+}
+
+fn tai(plmn: &str, code: u32) -> Tai {
+    Tai {
+        plmn: plmn.parse().unwrap(),
+        tac: Tac::new(code).unwrap(),
+    }
+}
+
+fn slices() -> Vec<Snssai> {
+    let detailed = Snssai::new(2, Some(rusty_core_types::Sd::new(0x00_AB_CD).unwrap()));
+    vec![Snssai::new(1, None), detailed]
+}
+
+fn plmns() -> Vec<ngap::PlmnSupport> {
+    let support = |plmn: &str| ngap::PlmnSupport {
+        plmn: plmn.parse().unwrap(),
+        slices: slices(),
+    };
+    vec![support("999-70"), support("001-001")]
+}
+
+fn name(text: &str) -> ngap::NodeName {
+    text.try_into().unwrap()
+}
+
+fn location() -> ngap::UserLocation {
+    let gnb = GnbId::new(0x12_3456, 24).unwrap();
+    ngap::UserLocation {
+        cell_plmn: "999-70".parse().unwrap(),
+        cell: ngap::CellIdentity::new(gnb, 0x789).unwrap(),
+        tai: tai("001-001", 0x01_0203),
+        time_stamp: Some(0x0405_0607),
+    }
+}
+
+fn diagnostics() -> ngap::CriticalityDiagnostics {
+    ngap::CriticalityDiagnostics {
+        procedure_code: Some(21),
+        triggering_message: Some(ngap::TriggeringMessage::SuccessfulOutcome),
+        procedure_criticality: Some(ngap::Criticality::Notify),
+        elements: vec![
+            ngap::IeDiagnostics {
+                criticality: ngap::Criticality::Reject,
+                id: 27,
+                error: ngap::IeError::NotUnderstood,
+            },
+            ngap::IeDiagnostics {
+                criticality: ngap::Criticality::Notify,
+                id: 121,
+                error: ngap::IeError::Missing,
+            },
+        ],
+    }
+}
+
+fn ambr() -> Ambr {
+    let rate = |rate| BitRate::new(rate).unwrap();
+    Ambr {
+        downlink: rate(1_000_000_000),
+        uplink: rate(500_000),
+    }
+}
+
+fn flow(number: u8) -> Qfi {
+    Qfi::new(number).unwrap()
+}
+
+/// Every part of a setup request, with every field set.
+pub(crate) fn setup_request_transfer() -> ngap::SetupRequestTransfer {
+    let arp = |level, may_preempt, preemptable| Arp {
+        priority: ArpPriority::new(level).unwrap(),
+        may_preempt,
+        preemptable,
+    };
+    let five_qi = |number| FiveQi::new(number).unwrap();
+    ngap::SetupRequestTransfer {
+        ambr: Some(ambr()),
+        uplink: ngap::Tunnel {
+            address: ngap::TunnelAddress::Both(
+                "192.0.2.1".parse().unwrap(),
+                "2001:db8::1".parse().unwrap(),
+            ),
+            teid: Teid(0x0102_0304),
+        },
+        session_type: SessionType::Ipv4v6,
+        flows: vec![
+            ngap::QosFlow {
+                id: flow(1),
+                five_qi: five_qi(9),
+                arp: arp(15, false, true),
+            },
+            ngap::QosFlow {
+                id: flow(63),
+                five_qi: five_qi(254),
+                arp: arp(1, true, false),
+            },
+        ],
+    }
+}
+
+pub(crate) fn setup_response_transfer() -> ngap::SetupResponseTransfer {
+    ngap::SetupResponseTransfer {
+        downlink: ngap::Tunnel {
+            address: ngap::TunnelAddress::V4("192.0.2.2".parse().unwrap()),
+            teid: Teid(0xFFFF_FFFF),
+        },
+        flows: vec![flow(1), flow(2)],
+        failed_flows: vec![(
+            flow(63),
+            ngap::Cause::RadioNetwork(ngap::CauseRadioNetwork::NotSupported5qiValue),
+        )],
+    }
+}
+
+pub(crate) fn setup_failure_transfer() -> ngap::SetupFailureTransfer {
+    ngap::SetupFailureTransfer {
+        cause: ngap::Cause::Transport(ngap::CauseTransport::TransportResourceUnavailable),
+        diagnostics: Some(diagnostics()),
+    }
+}
+
+pub(crate) fn release_command_transfer() -> ngap::ReleaseCommandTransfer {
+    ngap::ReleaseCommandTransfer {
+        cause: ngap::Cause::Nas(ngap::CauseNas::NormalRelease),
+    }
+}
+
+fn session(id: u8) -> PduSessionId {
+    PduSessionId::new(id).unwrap()
+}
+
+fn item(id: u8, transfer: ngap::Transfer) -> ngap::SessionItem {
+    ngap::SessionItem {
+        session: session(id),
+        transfer,
+    }
+}
+
+/// Every NGAP message, in the order of their definitions.
+#[expect(clippy::too_many_lines, reason = "a table with one entry per message")]
+pub(crate) fn ngap() -> Vec<ngap::Message> {
+    let amf_ue_id = ngap::AmfUeNgapId::try_from(0xFF_0000_0001).unwrap();
+    let ran_ue_id = ngap::RanUeNgapId(0x8000_0001);
+    let nas = ngap::NasPdu(vec![0x7E, 0x00, 0x43]);
+    let s_tmsi = STmsi::new(0x3FF, 1, Tmsi(0x0102_0304)).unwrap();
+    vec![
+        ngap::NgSetupRequest {
+            gnb: ngap::GlobalGnbId {
+                plmn: "999-70".parse().unwrap(),
+                gnb: GnbId::new(0x2A_BCDE, 22).unwrap(),
+            },
+            name: Some(name("gNB (1)")),
+            tracking_areas: vec![ngap::SupportedTa {
+                tac: Tac::new(0x01_0203).unwrap(),
+                plmns: plmns(),
+            }],
+            default_paging_drx: Some(ngap::PagingDrx::V128),
+        }
+        .into(),
+        ngap::NgSetupResponse {
+            name: name("amf.example"),
+            served_guamis: vec![
+                ngap::ServedGuami {
+                    guami: guami(),
+                    backup_amf: Some(name("spare")),
+                },
+                ngap::ServedGuami {
+                    guami: "001-001-FF7FC0".parse().unwrap(),
+                    backup_amf: None,
+                },
+            ],
+            relative_capacity: Some(254),
+            plmns: plmns(),
+            diagnostics: Some(diagnostics()),
+        }
+        .into(),
+        ngap::NgSetupFailure {
+            cause: Some(ngap::Cause::Misc(ngap::CauseMisc::UnknownPlmnOrSnpn)),
+            time_to_wait: Some(ngap::TimeToWait::Seconds20),
+            diagnostics: Some(diagnostics()),
+        }
+        .into(),
+        ngap::InitialUeMessage {
+            ran_ue_id,
+            nas: nas.clone(),
+            location: location(),
+            establishment_cause: Some(ngap::RrcEstablishmentCause::NotAvailable),
+            s_tmsi: Some(s_tmsi),
+            context_requested: true,
+            allowed_slices: Some(slices()),
+        }
+        .into(),
+        ngap::DownlinkNasTransport {
+            amf_ue_id,
+            ran_ue_id,
+            nas: nas.clone(),
+            allowed_slices: Some(slices()),
+        }
+        .into(),
+        ngap::UplinkNasTransport {
+            amf_ue_id,
+            ran_ue_id,
+            nas: nas.clone(),
+            location: Some(location()),
+        }
+        .into(),
+        ngap::InitialContextSetupRequest {
+            amf_ue_id,
+            ran_ue_id,
+            guami: guami(),
+            allowed_slices: slices(),
+            security_capabilities: ngap::UeSecurityCapabilities {
+                nr_encryption: 0xE000,
+                nr_integrity: 0x6000,
+                eutra_encryption: 0x8000,
+                eutra_integrity: 0x4000,
+            },
+            key: ngap::KGnb::from_bytes(KEY),
+            nas: Some(nas.clone()),
+        }
+        .into(),
+        ngap::InitialContextSetupResponse {
+            amf_ue_id,
+            ran_ue_id,
+            diagnostics: Some(diagnostics()),
+        }
+        .into(),
+        ngap::InitialContextSetupFailure {
+            amf_ue_id,
+            ran_ue_id,
+            cause: Some(ngap::Cause::RadioNetwork(
+                ngap::CauseRadioNetwork::RadioResourcesNotAvailable,
+            )),
+            diagnostics: Some(diagnostics()),
+        }
+        .into(),
+        ngap::UeContextReleaseRequest {
+            amf_ue_id,
+            ran_ue_id,
+            cause: Some(ngap::Cause::RadioNetwork(
+                ngap::CauseRadioNetwork::RadioConnectionWithUeLost,
+            )),
+        }
+        .into(),
+        ngap::UeContextReleaseCommand {
+            ue_ids: ngap::UeNgapIds::Pair {
+                amf: amf_ue_id,
+                ran: ran_ue_id,
+            },
+            cause: Some(ngap::Cause::Nas(ngap::CauseNas::UeNotInPlmnServingArea)),
+        }
+        .into(),
+        ngap::UeContextReleaseComplete {
+            amf_ue_id,
+            ran_ue_id,
+            location: Some(location()),
+            diagnostics: Some(diagnostics()),
+        }
+        .into(),
+        ngap::PduSessionResourceSetupRequest {
+            amf_ue_id,
+            ran_ue_id,
+            nas: Some(nas.clone()),
+            sessions: vec![
+                ngap::SessionToSetUp {
+                    session: session(5),
+                    nas: Some(nas.clone()),
+                    slice: slices()[1],
+                    transfer: setup_request_transfer().encode().unwrap(),
+                },
+                ngap::SessionToSetUp {
+                    session: session(15),
+                    nas: None,
+                    slice: slices()[0],
+                    transfer: setup_request_transfer().encode().unwrap(),
+                },
+            ],
+            ue_ambr: Some(ambr()),
+        }
+        .into(),
+        ngap::PduSessionResourceSetupResponse {
+            amf_ue_id,
+            ran_ue_id,
+            set_up: Some(vec![item(5, setup_response_transfer().encode().unwrap())]),
+            failed: Some(vec![item(15, setup_failure_transfer().encode().unwrap())]),
+            diagnostics: Some(diagnostics()),
+        }
+        .into(),
+        ngap::PduSessionResourceReleaseCommand {
+            amf_ue_id,
+            ran_ue_id,
+            nas: Some(nas),
+            sessions: vec![item(5, release_command_transfer().encode().unwrap())],
+        }
+        .into(),
+        ngap::PduSessionResourceReleaseResponse {
+            amf_ue_id,
+            ran_ue_id,
+            released: Some(vec![item(
+                5,
+                ngap::ReleaseResponseTransfer.encode().unwrap(),
+            )]),
+            location: Some(location()),
+            diagnostics: Some(diagnostics()),
+        }
+        .into(),
+        ngap::ErrorIndication {
+            amf_ue_id: Some(amf_ue_id),
+            ran_ue_id: Some(ran_ue_id),
+            cause: Some(ngap::Cause::Protocol(ngap::CauseProtocol::SemanticError)),
+            diagnostics: Some(diagnostics()),
+            s_tmsi: Some(s_tmsi),
+        }
+        .into(),
+    ]
+}
+
+fn suci(text: &str) -> nas::MobileIdentity {
+    nas::MobileIdentity::Suci(text.parse().unwrap())
+}
+
+fn capability() -> nas::UeSecurityCapability {
+    nas::UeSecurityCapability::nr(0xF0, 0x70).with_eutra(0xE0, 0x60)
+}
+
+/// Every session message, in the order of their definitions. Some are there twice.
+#[expect(clippy::too_many_lines, reason = "a table with one entry per message")]
+pub(crate) fn sm() -> Vec<sm::Message> {
+    let filter = |id, direction, matches| sm::PacketFilter {
+        id,
+        direction,
+        matches,
+    };
+    // UDP to port 53 (TS 24.501 table 9.11.4.13.1).
+    let dns = sm::Matches::Components(vec![0x30, 17, 0x50, 0, 53]);
+    let rules = vec![
+        sm::QosRule {
+            id: 1,
+            default: true,
+            filters: vec![filter(1, sm::Direction::Both, sm::Matches::All)],
+            precedence: 255,
+            flow: flow(1),
+        },
+        sm::QosRule {
+            id: 2,
+            default: false,
+            filters: vec![
+                filter(0, sm::Direction::Uplink, dns.clone()),
+                filter(15, sm::Direction::Downlink, dns),
+            ],
+            precedence: 0,
+            flow: flow(63),
+        },
+    ];
+    let accept = sm::EstablishmentAccept {
+        session_type: SessionType::Ipv4,
+        ssc_mode: SscMode::Mode1,
+        qos_rules: rules,
+        ambr: ambr(),
+        cause: Some(sm::SmCause::OnlyIpv4Allowed),
+        address: Some(sm::PduAddress::V4("10.0.0.1".parse().unwrap())),
+        slice: Some(slices()[1]),
+        flows: vec![sm::FlowDescription {
+            flow: flow(1),
+            five_qi: FiveQi::new(9).unwrap(),
+        }],
+        dnn: Some("internet".parse().unwrap()),
+    };
+    let from_phone: Vec<sm::Body> = vec![
+        sm::EstablishmentRequest::default().into(),
+        sm::EstablishmentRequest {
+            integrity_rates: sm::IntegrityRates {
+                uplink: sm::IntegrityRate::Kbps64,
+                downlink: sm::IntegrityRate::Null,
+            },
+            session_type: Some(SessionType::Ipv4v6),
+            ssc_mode: Some(SscMode::Mode3),
+        }
+        .into(),
+    ];
+    let bodies = from_phone.into_iter().chain([
+        accept.clone().into(),
+        sm::EstablishmentAccept {
+            session_type: SessionType::Ipv6,
+            address: Some(sm::PduAddress::V6([1, 2, 3, 4, 5, 6, 7, 8])),
+            cause: None,
+            qos_rules: vec![sm::QosRule {
+                flow: flow(9),
+                ..accept.qos_rules[0].clone()
+            }],
+            flows: vec![],
+            ..accept.clone()
+        }
+        .into(),
+        sm::EstablishmentAccept {
+            session_type: SessionType::Ipv4v6,
+            address: Some(sm::PduAddress::V4v6(
+                "10.0.0.1".parse().unwrap(),
+                [1, 2, 3, 4, 5, 6, 7, 8],
+            )),
+            ..accept
+        }
+        .into(),
+        sm::EstablishmentReject {
+            cause: sm::SmCause::NotSupportedSscMode,
+            back_off: Some(nas::Timer::Seconds(60)),
+            allowed_ssc_modes: Some(sm::SscModes {
+                mode_1: true,
+                mode_2: false,
+                mode_3: true,
+            }),
+        }
+        .into(),
+        sm::EstablishmentReject::new(sm::SmCause::InsufficientResources).into(),
+        sm::ReleaseRequest {
+            cause: Some(sm::SmCause::RegularDeactivation),
+        }
+        .into(),
+        sm::ReleaseRequest::default().into(),
+        sm::ReleaseReject {
+            cause: sm::SmCause::RequestRejectedUnspecified,
+        }
+        .into(),
+        sm::ReleaseCommand {
+            cause: sm::SmCause::RegularDeactivation,
+            back_off: Some(nas::Timer::Deactivated),
+        }
+        .into(),
+        sm::ReleaseComplete {
+            cause: Some(sm::SmCause::ProtocolErrorUnspecified),
+        }
+        .into(),
+        sm::ReleaseComplete::default().into(),
+        sm::Status {
+            cause: sm::SmCause::MessageTypeNotImplemented,
+        }
+        .into(),
+    ]);
+    let message = |body| sm::Message {
+        session: Some(session(5)),
+        transaction: sm::Transaction::new(1),
+        body,
+    };
+    bodies.map(message).collect()
+}
+
+/// Every NAS message, in the order of their definitions. Some are there twice.
+#[expect(clippy::too_many_lines, reason = "a table with one entry per message")]
+pub(crate) fn nas() -> Vec<nas::Message> {
+    let key_set = nas::KeySet::native(3).unwrap();
+    let container = nas::NasContainer(vec![0x7E, 0x00, 0x43]);
+    let request = nas::NasContainer(sm()[0].encode().unwrap());
+    let guti: Guti = "5g-guti-9997001004100000001".parse().unwrap();
+    vec![
+        nas::RegistrationRequest {
+            kind: nas::RegistrationKind::Initial,
+            follow_on: true,
+            key_set: None,
+            identity: suci("suci-0-999-70-0-0-0-0000000001"),
+            security_capability: Some(capability()),
+            requested_slices: Some(slices()),
+            container: None,
+        }
+        .into(),
+        nas::RegistrationRequest {
+            kind: nas::RegistrationKind::MobilityUpdate,
+            follow_on: false,
+            key_set: Some(key_set),
+            identity: nas::MobileIdentity::Guti(guti),
+            security_capability: Some(nas::UeSecurityCapability::nr(0xF0, 0x70)),
+            requested_slices: None,
+            container: Some(container.clone()),
+        }
+        .into(),
+        nas::RegistrationAccept {
+            access: nas::AccessType::ThreeGpp,
+            guti: Some(guti),
+            tracking_areas: Some(vec![tai("999-70", 1), tai("999-70", 0x01_0203)]),
+            allowed_slices: Some(slices()),
+            periodic_update_timer: Some(nas::Timer::Seconds(540)),
+        }
+        .into(),
+        nas::RegistrationAccept {
+            access: nas::AccessType::Both,
+            guti: None,
+            tracking_areas: Some(vec![tai("999-70", 1), tai("001-001", 2)]),
+            allowed_slices: None,
+            periodic_update_timer: Some(nas::Timer::Deactivated),
+        }
+        .into(),
+        nas::RegistrationComplete.into(),
+        nas::RegistrationReject {
+            cause: nas::GmmCause::PlmnNotAllowed,
+        }
+        .into(),
+        nas::AuthenticationRequest {
+            key_set,
+            abba: vec![0, 0],
+            rand: RAND,
+            autn: AUTN,
+        }
+        .into(),
+        nas::AuthenticationResponse { res_star: RAND }.into(),
+        nas::AuthenticationReject.into(),
+        nas::AuthenticationFailure {
+            cause: nas::GmmCause::SynchronizationFailure,
+            auts: Some([0x44; 14]),
+        }
+        .into(),
+        nas::AuthenticationFailure {
+            cause: nas::GmmCause::MacFailure,
+            auts: None,
+        }
+        .into(),
+        nas::IdentityRequest {
+            identity: nas::IdentityType::Suci,
+        }
+        .into(),
+        nas::IdentityResponse {
+            // Profile A: a public key, 5 octets and a tag of 8.
+            identity: Some(suci(&format!(
+                "suci-0-001-001-0012-1-254-{}",
+                "5a".repeat(45)
+            ))),
+        }
+        .into(),
+        nas::IdentityResponse { identity: None }.into(),
+        nas::SecurityModeCommand {
+            ciphering: nas::Algorithm::Null,
+            integrity: nas::Algorithm::Aes,
+            key_set,
+            replayed_capability: capability(),
+            resend_request: true,
+        }
+        .into(),
+        nas::SecurityModeComplete {
+            container: Some(container),
+        }
+        .into(),
+        nas::SecurityModeReject {
+            cause: nas::GmmCause::UeSecurityCapabilitiesMismatch,
+        }
+        .into(),
+        nas::GmmStatus {
+            cause: nas::GmmCause::MessageNotCompatible,
+        }
+        .into(),
+        nas::UlNasTransport {
+            session: session(5),
+            payload: request.clone(),
+            request: Some(nas::RequestType::Initial),
+            slice: Some(slices()[1]),
+            dnn: Some("internet".parse().unwrap()),
+        }
+        .into(),
+        nas::DlNasTransport {
+            session: session(5),
+            payload: request,
+            cause: Some(nas::GmmCause::PayloadWasNotForwarded),
+            back_off: Some(nas::Timer::Seconds(60)),
+        }
+        .into(),
+    ]
+}

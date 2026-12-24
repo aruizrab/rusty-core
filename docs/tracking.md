@@ -11,15 +11,30 @@ existing one first. An issue has:
 
 | | Labels | Rule |
 |---|---|---|
-| Type | `type:epic` `type:feature` `type:bug` `type:spike` `type:design` `type:test` `type:docs` `type:chore` | exactly one |
+| Type | `type:goal` `type:feature` `type:bug` `type:spike` `type:design` `type:test` `type:docs` `type:chore` | exactly one |
 | Status | `status:triage` `status:ready` `status:in-progress` `status:blocked` `status:in-review` | exactly one while open, none when closed |
 | Priority | `priority:critical` `priority:high` `priority:medium` `priority:low` | exactly one after triage |
 | Area | `area:*` | one or more after triage |
-| Milestone | | set once the work is committed to |
+| Milestone | | set once the work is committed to, never on a goal |
 
-An epic groups its work as GitHub sub-issues. Dependencies between issues use
-GitHub's "blocked by" relation. Labels are defined in
+Dependencies between issues use GitHub's "blocked by" relation. Labels are defined in
 [`.github/labels.json`](../.github/labels.json); change them there.
+
+## Goals
+
+GitHub has no goals of its own, so each goal in [goals.md](goals.md) is an issue
+with the label `type:goal`. Its body lists the requirements, each with the issues
+that implement it. Those issues are its sub-issues, so GitHub shows how many are
+closed.
+
+- An issue has one parent at most. If it serves several goals, the others name it
+  in their requirements.
+- Give every new feature, and every bug or test that serves a goal, the goal as its
+  parent. Upkeep of the repository needs none.
+- Tick a requirement when it is met on `main`, not when its issue closes.
+- The wording in `goals.md` belongs to the maintainer, and the issue only repeats
+  it. Adding issues to a requirement is routine. Changing a requirement is not.
+- A goal closes when all its requirements are met and the maintainer agrees.
 
 ## Status
 
@@ -63,6 +78,11 @@ repeat a label change or say that work continues.
 A milestone is a version that does something demonstrable, and its description
 says what. It closes when all its issues are closed. Move unfinished issues out
 explicitly, with a comment, rather than letting a milestone linger.
+
+Milestones are not a queue. Work on several can go on at once, and the number of a
+milestone never holds an issue back. Only an open issue in its "blocked by" list
+does. Add such a link only if the work really cannot start without the other.
+Releases still come out in the order of their versions.
 
 There is no project board. It would be a second copy of the status that can
 drift from the labels. Filter issues by label or milestone instead.

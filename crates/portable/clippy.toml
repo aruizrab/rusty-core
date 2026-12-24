@@ -1,0 +1,49 @@
+# Replaces the clippy.toml at the root for the crates in this directory. All of
+# this compiles to wasm32-unknown-unknown but fails or does nothing in a browser,
+# or makes two runs differ. A lint cannot name all of `std`, so review covers the rest.
+allow-unwrap-in-tests = true
+
+disallowed-types = [
+  { path = "std::fs::File", reason = "a browser has no files; take a `Read` or `Write`" },
+  { path = "std::fs::OpenOptions", reason = "a browser has no files; take a `Read` or `Write`" },
+  { path = "std::net::TcpListener", reason = "a browser has no sockets; they belong in crates/native" },
+  { path = "std::net::TcpStream", reason = "a browser has no sockets; they belong in crates/native" },
+  { path = "std::net::UdpSocket", reason = "a browser has no sockets; they belong in crates/native" },
+  { path = "std::process::Command", reason = "a browser has no processes" },
+  { path = "std::thread::Builder", reason = "a browser build has no threads" },
+  { path = "std::time::Instant", reason = "panics in a browser and differs between runs; use virtual time" },
+  { path = "std::time::SystemTime", reason = "panics in a browser and differs between runs; use virtual time" },
+  { path = "std::hash::RandomState", reason = "differs between runs; use `BTreeMap` or `BTreeSet`" },
+  { path = "std::collections::HashMap", reason = "its order differs between runs; use `BTreeMap`" },
+  { path = "std::collections::HashSet", reason = "its order differs between runs; use `BTreeSet`" },
+]
+
+disallowed-methods = [
+  { path = "std::env::args", reason = "a browser has no command line; take a parameter" },
+  { path = "std::env::args_os", reason = "a browser has no command line; take a parameter" },
+  { path = "std::env::var", reason = "a browser has no environment; take a parameter" },
+  { path = "std::env::var_os", reason = "a browser has no environment; take a parameter" },
+  { path = "std::env::vars", reason = "a browser has no environment; take a parameter" },
+  { path = "std::env::vars_os", reason = "a browser has no environment; take a parameter" },
+  { path = "std::env::current_dir", reason = "a browser has no environment; take a parameter" },
+  { path = "std::fs::create_dir_all", reason = "a browser has no files" },
+  { path = "std::fs::read", reason = "a browser has no files; take the content" },
+  { path = "std::fs::read_dir", reason = "a browser has no files" },
+  { path = "std::fs::read_to_string", reason = "a browser has no files; take the content" },
+  { path = "std::fs::write", reason = "a browser has no files; take a `Write`" },
+  { path = "std::fs::copy", reason = "a browser has no files" },
+  { path = "std::fs::create_dir", reason = "a browser has no files" },
+  { path = "std::fs::exists", reason = "a browser has no files" },
+  { path = "std::fs::metadata", reason = "a browser has no files" },
+  { path = "std::fs::remove_dir_all", reason = "a browser has no files" },
+  { path = "std::fs::remove_file", reason = "a browser has no files" },
+  { path = "std::fs::rename", reason = "a browser has no files" },
+  { path = "std::io::stdin", reason = "a browser has no terminal; take a `Read`" },
+  { path = "std::io::stdout", reason = "a browser has no terminal; take a `Write`" },
+  { path = "std::io::stderr", reason = "a browser has no terminal; take a `Write`" },
+  { path = "std::process::exit", reason = "only the program decides when to stop; return an error" },
+  { path = "std::thread::scope", reason = "a browser build has no threads" },
+  { path = "std::thread::sleep", reason = "a browser build cannot block; use virtual time" },
+  { path = "std::thread::spawn", reason = "a browser build has no threads" },
+  { path = "std::time::SystemTime::elapsed", reason = "panics in a browser and differs between runs; use virtual time" },
+]

@@ -1,0 +1,84 @@
+//! How the AMF refuses a phone, and with which cause (TS 24.501 §5.5.1.2.5).
+
+use rusty_core_codec::{
+    nas::{AuthenticationReject, GmmCause, RegistrationReject},
+    ngap::{AmfUeNgapId, Cause, CauseNas},
+    sbi::{nausf, nudm},
+};
+use rusty_core_node::Ctx;
+
+use crate::{Amf, Event, Failure, phones::Step};
+
+impl Amf {
+    /// Ends a registration with a Registration Reject (§5.5.1.2.5). The phone has to
+    /// start from the beginning.
+    pub(crate) fn reject(&mut self, id: AmfUeNgapId, cause: GmmCause, ctx: &mut Ctx<'_, Self>) {
+        self.send(id, RegistrationReject { cause }, ctx);
+        let reason = Failure::Rejected(cause);
+        ctx.emit(|| Event::NotRegistered { phone: id, reason });
+        self.phones.forget_keys(id);
+        self.release(id, Cause::Nas(CauseNas::NormalRelease), ctx);
+    }
+
+    /// Ends a step in which another function cannot help. A phone that only gets new
+    /// keys stays registered with those that it has.
+    pub(crate) fn refuse(
+        &mut self,
+        id: AmfUeNgapId,
+        step: &Step,
+        cause: GmmCause,
+        ctx: &mut Ctx<'_, Self>,
+    ) {
+        match (step.request(), step.registration()) {
+            (Some(request), Some(registration)) => {
+                let step = Step::Registered {
+                    request: request.clone(),
+                    registration: registration.clone(),
+                };
+                self.enter(id, step, ctx);
+            }
+            _ => self.reject(id, cause, ctx),
+        }
+    }
+
+    /// Refuses a phone that did not prove who it is, with an Authentication Reject
+    /// (§5.4.1.3.5).
+    pub(crate) fn reject_authentication(&mut self, id: AmfUeNgapId, ctx: &mut Ctx<'_, Self>) {
+        self.send(id, AuthenticationReject, ctx);
+        let reason = Failure::Authentication;
+        ctx.emit(|| Event::NotRegistered { phone: id, reason });
+        self.phones.forget_keys(id);
+        self.release(id, Cause::Nas(CauseNas::AuthenticationFailure), ctx);
+    }
+}
+
+/// Why a phone is refused that the AUSF does not authenticate.
+///
+/// TS 29.524 §4.2.2.2 has no cause for most of these, because it expects an
+/// Authentication Reject. But a phone drops that before it answered a challenge
+/// (TS 24.501 §5.4.1.3.7 m), so it would never learn that it was refused.
+pub(crate) fn refusal_by_ausf(error: nausf::Error) -> GmmCause {
+    match error {
+        nausf::Error::ServingNetworkNotAuthorized => GmmCause::ServingNetworkNotAuthorized,
+        // "The identity of the phone is not acceptable" (TS 24.501 §A.1).
+        nausf::Error::UserNotFound | nausf::Error::UnsupportedProtectionScheme => {
+            GmmCause::IllegalUe
+        }
+        // Not the fault of the phone, so it may try again.
+        nausf::Error::AvGenerationProblem
+        | nausf::Error::UpstreamServerError
+        | nausf::Error::ContextNotFound => GmmCause::ProtocolErrorUnspecified,
+    }
+}
+
+/// Why a phone is refused that the UDM does not serve (TS 29.524 §4.4).
+pub(crate) fn refusal_by_udm(error: nudm::Error) -> GmmCause {
+    match error {
+        nudm::Error::UserNotFound => GmmCause::IllegalUe,
+        // The clause has no cause for a wrong scheme or a failure. The other is only an
+        // answer to an SMF.
+        nudm::Error::DataNotFound
+        | nudm::Error::UnsupportedProtectionScheme
+        | nudm::Error::SystemFailure => GmmCause::ProtocolErrorUnspecified,
+    }
+}

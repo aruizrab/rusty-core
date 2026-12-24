@@ -1,7 +1,7 @@
 [
   {"name": "type:feature", "color": "1d76db", "description": "New capability", "from": "enhancement"},
   {"name": "type:bug", "color": "1d76db", "description": "Something behaves incorrectly", "from": "bug"},
-  {"name": "type:epic", "color": "1d76db", "description": "Tracks a group of sub-issues"},
+  {"name": "type:goal", "color": "1d76db", "description": "A goal of the maintainer, with the issues that implement it"},
   {"name": "type:spike", "color": "1d76db", "description": "Time-boxed research that ends in a written answer"},
   {"name": "type:test", "color": "1d76db", "description": "Tests and conformance work only"},
   {"name": "type:docs", "color": "1d76db", "description": "Documentation only", "from": "documentation"},
@@ -13,7 +13,7 @@
   {"name": "status:blocked", "color": "d93f0b", "description": "Cannot move; the latest comment says why"},
   {"name": "status:in-review", "color": "8250df", "description": "A pull request is ready for review"},
   {"name": "priority:critical", "color": "b60205", "description": "Drop other work"},
-  {"name": "priority:high", "color": "e99695", "description": "Needed for the current milestone"},
+  {"name": "priority:high", "color": "e99695", "description": "Needed for its milestone"},
   {"name": "priority:medium", "color": "f9d0c4", "description": "Normal"},
   {"name": "priority:low", "color": "fef2f0", "description": "Can wait"},
   {"name": "area:amf", "color": "bfd4f2", "description": "Access and mobility management function"},

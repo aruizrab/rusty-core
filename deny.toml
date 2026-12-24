@@ -14,10 +14,14 @@ allow = [
   "Zlib",
 ]
 unused-allowed-license = "allow"
+# libFuzzer itself, whose license is permissive too. Only fuzz/ uses it, and
+# nothing of that is shipped.
+exceptions = [{ crate = "libfuzzer-sys", allow = ["NCSA"] }]
 
 [bans]
 multiple-versions = "warn"
 wildcards = "deny"
+allow-wildcard-paths = true # Crates of this workspace refer to each other by path.
 
 [sources]
 unknown-registry = "deny"

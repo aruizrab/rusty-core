@@ -1,0 +1,65 @@
+//! NGAP, the protocol between a gNB and the AMF (TS 38.413, Release 17).
+//!
+//! ```
+//! use rusty_core_codec::ngap::{Cause, CauseNas, Message, UeContextReleaseCommand, UeNgapIds};
+//!
+//! let command = Message::from(UeContextReleaseCommand {
+//!     ue_ids: UeNgapIds::Pair { amf: 2.try_into()?, ran: 1.into() },
+//!     cause: Some(Cause::Nas(CauseNas::NormalRelease)),
+//! });
+//! let octets = command.encode()?;
+//! assert_eq!(Message::decode(&octets)?.message, command);
+//! # Ok::<(), Box<dyn std::error::Error>>(())
+//! ```
+//!
+//! # Mandatory elements that are an `Option`
+//!
+//! The specification gives each information element a criticality, which says
+//! what a receiver does when it is missing or not understood. Where that is
+//! "ignore", the receiver carries on without the element (TS 38.413 §10.3.5). So
+//! a mandatory element with that criticality is an `Option` here, which is `None`
+//! only in a received message. [`Message::encode`] refuses to leave one out.
+//!
+//! # Elements that these types do not have
+//!
+//! An element that is not implemented counts as not understood (§10.3.2). It is
+//! dropped, reported in [`Received::ignored`], or makes [`Message::decode`] fail,
+//! as its criticality says.
+//!
+//! # Parts that the AMF passes on
+//!
+//! What a session message says about each session is for the SMF or the gNB, and the
+//! AMF does not read it (§8.2.1.2). It is a [`Transfer`] here, whose octets have
+//! types of their own, such as [`SetupRequestTransfer`]. A fault in one of them
+//! concerns that session only, so it does not make [`Message::decode`] fail.
+
+mod aper;
+mod cause;
+mod elements;
+mod error;
+mod hide;
+mod ies;
+mod messages;
+mod session;
+
+pub use cause::{Cause, CauseMisc, CauseNas, CauseProtocol, CauseRadioNetwork, CauseTransport};
+pub use elements::{
+    AmfUeNgapId, CellIdentity, Criticality, CriticalityDiagnostics, GlobalGnbId, IeDiagnostics,
+    IeError, InvalidElement, KGnb, NasPdu, NodeName, PagingDrx, PlmnSupport, RanUeNgapId,
+    RrcEstablishmentCause, ServedGuami, SupportedTa, TimeToWait, TriggeringMessage, UeNgapIds,
+    UeSecurityCapabilities, UserLocation,
+};
+pub use error::{DecodeError, EncodeError, Fault};
+pub use hide::without_keys;
+pub use messages::{
+    DownlinkNasTransport, ErrorIndication, InitialContextSetupFailure, InitialContextSetupRequest,
+    InitialContextSetupResponse, InitialUeMessage, Message, NgSetupFailure, NgSetupRequest,
+    NgSetupResponse, PduSessionResourceReleaseCommand, PduSessionResourceReleaseResponse,
+    PduSessionResourceSetupRequest, PduSessionResourceSetupResponse, Received,
+    UeContextReleaseCommand, UeContextReleaseComplete, UeContextReleaseRequest, UplinkNasTransport,
+};
+pub use session::{
+    QosFlow, ReleaseCommandTransfer, ReleaseResponseTransfer, SessionItem, SessionToSetUp,
+    SetupFailureTransfer, SetupRequestTransfer, SetupResponseTransfer, Transfer, TransferError,
+    Tunnel, TunnelAddress,
+};

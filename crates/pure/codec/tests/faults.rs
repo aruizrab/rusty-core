@@ -1,0 +1,835 @@
+//! What a receiver answers to a faulty message (TS 38.413 §10, TS 24.501 §7).
+
+#![expect(
+    clippy::unwrap_used,
+    reason = "clippy.toml allows it in tests, but not in what tests call"
+)]
+
+mod common;
+
+use common::{octets, samples};
+use rusty_core_codec::{
+    MAX_MESSAGE_LEN,
+    nas::{self, DecodeError, GmmCause, Side, sm},
+    ngap::{
+        Cause, CauseProtocol, Criticality, CriticalityDiagnostics, Fault, IeDiagnostics, IeError,
+        KGnb, Message, SetupFailureTransfer, SetupRequestTransfer, SetupResponseTransfer, Transfer,
+        TransferError, TriggeringMessage, without_keys,
+    },
+    session::{BitRate, FiveQi},
+};
+use rusty_core_types::{PduSessionId, Qfi};
+
+/// An NGAP message out of its elements, each with its number, criticality (0 for
+/// reject, 1 for ignore, 2 for notify) and value.
+fn ngap(start: [u8; 3], elements: &[(u16, u8, &str)]) -> Vec<u8> {
+    let mut body = vec![0];
+    body.extend(u16::try_from(elements.len()).unwrap().to_be_bytes());
+    for (id, criticality, value) in elements {
+        let value = octets(value);
+        body.extend(id.to_be_bytes());
+        body.extend([criticality << 6, u8::try_from(value.len()).unwrap()]);
+        body.extend(value);
+    }
+    let mut message = start.to_vec();
+    assert!(body.len() < 128);
+    message.push(u8::try_from(body.len()).unwrap());
+    message.extend(body);
+    message
+}
+
+/// First octets of an initiating message with the criticality of its procedure.
+const DOWNLINK: [u8; 3] = [0, 4, 0x40];
+const SETUP: [u8; 3] = [0, 21, 0];
+const CONTEXT: [u8; 3] = [0, 14, 0];
+
+const AMF_ID: (u16, u8, &str) = (10, 0, "0002");
+const RAN_ID: (u16, u8, &str) = (85, 0, "0001");
+const NAS: (u16, u8, &str) = (38, 0, "03 7E0043");
+
+const REJECT: Cause = Cause::Protocol(CauseProtocol::AbstractSyntaxErrorReject);
+
+fn element(id: u16, criticality: Criticality, error: IeError) -> IeDiagnostics {
+    IeDiagnostics {
+        criticality,
+        id,
+        error,
+    }
+}
+
+#[test]
+fn valid_message() {
+    let received = Message::decode(&ngap(DOWNLINK, &[AMF_ID, RAN_ID, NAS])).unwrap();
+    assert!(matches!(received.message, Message::DownlinkNasTransport(_)));
+    assert_eq!(received.ignored, None);
+}
+
+#[test]
+fn unknown_element() {
+    let unknown = |criticality| ngap(DOWNLINK, &[AMF_ID, RAN_ID, NAS, (999, criticality, "00")]);
+
+    let error = Message::decode(&unknown(0)).unwrap_err();
+    let expected = element(999, Criticality::Reject, IeError::NotUnderstood);
+    assert_eq!(error.elements(), [expected]);
+    assert_eq!(error.cause(), Some(REJECT));
+    // The answer names the phone, so that the sender can tell what failed.
+    let Some(Message::ErrorIndication(answer)) = error.answer() else {
+        panic!("{error:?}");
+    };
+    assert_eq!(answer.amf_ue_id.unwrap().get(), 2);
+    assert_eq!(answer.ran_ue_id.unwrap().0, 1);
+    let diagnostics = CriticalityDiagnostics {
+        procedure_code: Some(4),
+        triggering_message: Some(TriggeringMessage::Initiating),
+        procedure_criticality: Some(Criticality::Ignore),
+        elements: vec![expected],
+    };
+    assert_eq!(answer.diagnostics, Some(diagnostics.clone()));
+
+    assert_eq!(Message::decode(&unknown(1)).unwrap().ignored, None);
+
+    let notified = Message::decode(&unknown(2)).unwrap().ignored;
+    let expected = element(999, Criticality::Notify, IeError::NotUnderstood);
+    assert_eq!(
+        notified,
+        Some(CriticalityDiagnostics {
+            elements: vec![expected],
+            ..diagnostics
+        })
+    );
+}
+
+#[test]
+fn missing_element() {
+    let error = Message::decode(&ngap(DOWNLINK, &[AMF_ID, RAN_ID])).unwrap_err();
+    assert_eq!(error.fault(), Fault::Elements);
+    assert_eq!(error.cause(), Some(REJECT));
+    let missing = element(38, Criticality::Reject, IeError::Missing);
+    assert_eq!(error.elements(), [missing]);
+
+    // The answer of a procedure that has a failure message is that message.
+    let error = Message::decode(&ngap(SETUP, &[])).unwrap_err();
+    let Some(Message::NgSetupFailure(answer)) = error.answer() else {
+        panic!("{error:?}");
+    };
+    assert_eq!(answer.cause, Some(REJECT));
+    assert_eq!(answer.diagnostics.unwrap().elements, error.elements());
+
+    let error = Message::decode(&ngap(CONTEXT, &[AMF_ID, RAN_ID])).unwrap_err();
+    assert!(matches!(
+        error.answer(),
+        Some(Message::InitialContextSetupFailure(_))
+    ));
+    // That message needs the numbers of the phone.
+    let error = Message::decode(&ngap(CONTEXT, &[AMF_ID])).unwrap_err();
+    assert!(matches!(error.answer(), Some(Message::ErrorIndication(_))));
+}
+
+/// The receiver carries on without a mandatory element whose criticality is
+/// "ignore".
+#[test]
+fn missing_element_to_ignore() {
+    let failure = Message::decode(&ngap([0x40, 21, 0], &[])).unwrap();
+    let Message::NgSetupFailure(failure) = failure.message else {
+        panic!("{failure:?}");
+    };
+    assert_eq!(failure.cause, None);
+    assert!(Message::from(failure).encode().is_err());
+}
+
+#[test]
+fn elements_out_of_order_or_repeated() {
+    for elements in [[RAN_ID, AMF_ID, NAS, NAS], [AMF_ID, RAN_ID, NAS, NAS]] {
+        let error = Message::decode(&ngap(DOWNLINK, &elements)).unwrap_err();
+        assert_eq!(error.fault(), Fault::FalselyConstructed);
+        assert_eq!(
+            error.cause(),
+            Some(Cause::Protocol(
+                CauseProtocol::AbstractSyntaxErrorFalselyConstructedMessage
+            ))
+        );
+        assert!(matches!(error.answer(), Some(Message::ErrorIndication(_))));
+    }
+}
+
+#[test]
+fn unknown_procedure() {
+    let cause = |criticality: u8| {
+        let error = Message::decode(&ngap([0, 200, criticality << 6], &[])).unwrap_err();
+        assert_eq!(error.fault(), Fault::UnknownProcedure);
+        assert_eq!(error.answer().is_some(), error.cause().is_some());
+        error.cause()
+    };
+    let notify = CauseProtocol::AbstractSyntaxErrorIgnoreAndNotify;
+    assert_eq!(cause(0), Some(REJECT));
+    assert_eq!(cause(1), None);
+    assert_eq!(cause(2), Some(Cause::Protocol(notify)));
+}
+
+#[test]
+fn malformed_ngap() {
+    let syntax = Some(Cause::Protocol(CauseProtocol::TransferSyntaxError));
+    // The NAS message claims to be longer than its element.
+    let element = ngap(DOWNLINK, &[AMF_ID, RAN_ID, (38, 0, "05 7E0043")]);
+    let mut trailing = ngap(DOWNLINK, &[AMF_ID, RAN_ID, NAS]);
+    trailing.push(0);
+    for message in [vec![], vec![0], element, trailing] {
+        let error = Message::decode(&message).unwrap_err();
+        assert_eq!(error.fault(), Fault::Malformed, "{message:02x?}");
+        assert_eq!(error.cause(), syntax);
+        assert!(matches!(error.answer(), Some(Message::ErrorIndication(_))));
+    }
+
+    let error = Message::decode(&vec![0; MAX_MESSAGE_LEN + 1]).unwrap_err();
+    assert_eq!(error.fault(), Fault::TooLong);
+}
+
+/// Otherwise two nodes could answer each other forever (TS 38.413 §10.5).
+#[test]
+fn no_answer_to_an_answer() {
+    let indication = [0, 9, 0x40];
+    for elements in [
+        &[(10, 1, "05")][..],                // Malformed.
+        &[(999, 0, "00")],                   // Not understood.
+        &[(85, 1, "0001"), (10, 1, "0002")], // Out of order.
+    ] {
+        let error = Message::decode(&ngap(indication, elements)).unwrap_err();
+        assert_eq!(error.answer(), None, "{error:?}");
+    }
+    // Cut off after the procedure.
+    assert_eq!(Message::decode(&indication).unwrap_err().answer(), None);
+    // An NG Setup Response without its elements.
+    let response = ngap([0x20, 21, 0], &[]);
+    let error = Message::decode(&response).unwrap_err();
+    assert_eq!(error.answer(), None);
+    // The same, cut off. That is a transfer syntax error, which clause 10.2 answers
+    // whatever the message was.
+    let error = Message::decode(&response[..4]).unwrap_err();
+    assert!(matches!(error.answer(), Some(Message::ErrorIndication(_))));
+}
+
+/// Every answer can be sent, whatever was wrong.
+#[test]
+fn answers_can_be_encoded() {
+    for message in samples::ngap() {
+        let sample = message.encode().unwrap();
+        for place in 0..sample.len() {
+            let mut damaged = sample.clone();
+            damaged[place] ^= 0x55;
+            for damaged in [&damaged[..], &sample[..place]] {
+                if let Some(answer) = Message::decode(damaged).err().and_then(|e| e.answer()) {
+                    let octets = answer.encode().unwrap();
+                    assert_eq!(Message::decode(&octets).unwrap().message, answer);
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn nas_faults() {
+    use DecodeError as E;
+    for (message, error, cause) in [
+        ("", E::TooShort, None),
+        ("7E00", E::TooShort, None),
+        ("2E0101C1", E::WrongEnvelope, None), // Session management.
+        ("7E01 01020304 05 7E0043", E::WrongEnvelope, None), // Still protected.
+        ("7E0F43", E::WrongEnvelope, None),   // Reserved security header type.
+        (
+            "7E00FF",
+            E::UnknownType(0xFF),
+            Some(GmmCause::MessageTypeNotImplemented),
+        ),
+        // Known, but not implemented: a Service Reject.
+        (
+            "7E004D09",
+            E::UnknownType(0x4D),
+            Some(GmmCause::MessageTypeNotImplemented),
+        ),
+        // A Registration Reject without its cause.
+        (
+            "7E0044",
+            E::InvalidMandatory,
+            Some(GmmCause::InvalidMandatoryInformation),
+        ),
+        // A 5GMM Status without its cause. The specification makes no exception for
+        // it, and the answer has no fault, so nobody answers that.
+        (
+            "7E0064",
+            E::InvalidMandatory,
+            Some(GmmCause::InvalidMandatoryInformation),
+        ),
+        // A Registration Complete with an unknown element 0E, which has to be
+        // understood because its first four bits are 0.
+        (
+            "7E0043 0E0100",
+            E::InvalidMandatory,
+            Some(GmmCause::InvalidMandatoryInformation),
+        ),
+        // A Registration Request whose SUCI is too short for Profile A. Found by
+        // fuzzing.
+        (
+            "7E004179 000B 01 99F907 F0FF 01 01 5A5A5A",
+            E::InvalidMandatory,
+            Some(GmmCause::InvalidMandatoryInformation),
+        ),
+        // An Authentication Request without RAND and AUTN.
+        (
+            "7E005600020000",
+            E::Conditional,
+            Some(GmmCause::ConditionalIeError),
+        ),
+        // A failure to synchronize without AUTS.
+        (
+            "7E005915",
+            E::Conditional,
+            Some(GmmCause::ConditionalIeError),
+        ),
+        // A Security Mode Command with the reserved algorithm 8.
+        (
+            "7E005D820002F070",
+            E::InvalidMandatory,
+            Some(GmmCause::InvalidMandatoryInformation),
+        ),
+        // An Identity Response with an IMEI.
+        (
+            "7E005C 0008 4B09515042000032",
+            E::UnsupportedIdentity,
+            Some(GmmCause::ProtocolErrorUnspecified),
+        ),
+        // A session message that does not name the session, and one for session 0.
+        (
+            "7E006701 0004 2E0101D1",
+            E::Conditional,
+            Some(GmmCause::ConditionalIeError),
+        ),
+        (
+            "7E006701 0004 2E0101D1 1200",
+            E::Conditional,
+            Some(GmmCause::ConditionalIeError),
+        ),
+        // A policy for the phone.
+        (
+            "7E006805 0001 00",
+            E::UnsupportedPayload,
+            Some(GmmCause::ProtocolErrorUnspecified),
+        ),
+    ] {
+        assert_eq!(
+            nas::Message::decode(&octets(message)),
+            Err(error),
+            "{message}"
+        );
+        assert_eq!(error.cause(), cause, "{message}");
+        let answer = cause.map(|cause| nas::GmmStatus { cause }.into());
+        assert_eq!(error.answer(), answer, "{message}");
+    }
+    let long = vec![0x7E; MAX_MESSAGE_LEN + 1];
+    assert_eq!(nas::Message::decode(&long), Err(E::TooLong));
+}
+
+#[test]
+#[expect(clippy::too_many_lines, reason = "a table with one entry per fault")]
+fn session_message_faults() {
+    use sm::{Fault as F, SmCause};
+    let invalid = SmCause::InvalidMandatoryInformation;
+    let (qos, filter) = (
+        SmCause::SyntacticalQosError,
+        SmCause::SyntacticalPacketFilterError,
+    );
+    let semantics = SmCause::SemanticQosError;
+    // Too much is wrong to tell anybody.
+    for (message, fault) in [
+        ("", F::TooShort),
+        ("2E0501", F::TooShort),
+        ("7E0043", F::WrongProtocol),
+        ("2E05FFC1FFFF", F::ReservedTransaction),
+        ("2E1001C1FFFF", F::ReservedSession),
+    ] {
+        let error = sm::Message::decode(&octets(message)).unwrap_err();
+        assert_eq!(error.fault(), fault, "{message}");
+        assert_eq!(error.cause(), None, "{message}");
+        for side in [Side::Phone, Side::Network] {
+            assert_eq!(error.answer(side), None, "{message}");
+        }
+    }
+    for (message, fault, body) in [
+        // The type that the network uses to ask for a change of the session.
+        (
+            "2E0501CB",
+            F::UnknownType(0xCB),
+            sm::Status {
+                cause: SmCause::MessageTypeNotImplemented,
+            }
+            .into(),
+        ),
+        // The same, with an unknown element that must be understood.
+        (
+            "2E0501CB 00",
+            F::UnknownType(0xCB),
+            sm::Status {
+                cause: SmCause::MessageTypeNotImplemented,
+            }
+            .into(),
+        ),
+        // Without a mandatory element. Each kind has its own answer.
+        (
+            "2E0501C1",
+            F::InvalidMandatory,
+            sm::EstablishmentReject::new(invalid).into(),
+        ),
+        (
+            "2E0501C2",
+            F::InvalidMandatory,
+            sm::ReleaseRequest {
+                cause: Some(invalid),
+            }
+            .into(),
+        ),
+        (
+            "2E0501C3",
+            F::InvalidMandatory,
+            sm::Status { cause: invalid }.into(),
+        ),
+        (
+            "2E0501D3",
+            F::InvalidMandatory,
+            sm::ReleaseComplete {
+                cause: Some(invalid),
+            }
+            .into(),
+        ),
+        // An element 0E that must be understood, because its first four bits are 0.
+        (
+            "2E0501D1 0E0100",
+            F::InvalidMandatory,
+            sm::ReleaseReject { cause: invalid }.into(),
+        ),
+        // Rules: for flow 0, one that changes another rule, and one that is cut off.
+        (
+            "2E0501C2 11 0009 01 0006 31 31 01 01 FF 00 06 060001 060001",
+            F::Qos,
+            sm::ReleaseRequest { cause: Some(qos) }.into(),
+        ),
+        (
+            "2E0501C2 11 0009 01 0006 71 31 01 01 FF 01 06 060001 060001",
+            F::QosSemantics,
+            sm::ReleaseRequest {
+                cause: Some(semantics),
+            }
+            .into(),
+        ),
+        (
+            "2E0501C2 11 0009 01 0007 31 31 01 01 FF 01 06 060001 060001",
+            F::Qos,
+            sm::ReleaseRequest { cause: Some(qos) }.into(),
+        ),
+        // One without a filter in a session of IPv4 packets, and one with a filter in a
+        // session of unstructured data.
+        (
+            "2E0501C2 11 0006 01 0003 30 FF 01 06 060001 060001",
+            F::Qos,
+            sm::ReleaseRequest { cause: Some(qos) }.into(),
+        ),
+        (
+            "2E0501C2 14 0009 01 0006 31 31 01 01 FF 01 06 060001 060001",
+            F::Qos,
+            sm::ReleaseRequest { cause: Some(qos) }.into(),
+        ),
+        // None that is the default one.
+        (
+            "2E0501C2 11 0009 01 0006 21 31 01 01 FF 01 06 060001 060001",
+            F::QosSemantics,
+            sm::ReleaseRequest {
+                cause: Some(semantics),
+            }
+            .into(),
+        ),
+        // Two default rules, two with one precedence, and two with one number.
+        (
+            "2E0501C2 11 0012 010006313101010101 020006313101010201 06 060001 060001",
+            F::QosSemantics,
+            sm::ReleaseRequest {
+                cause: Some(semantics),
+            }
+            .into(),
+        ),
+        (
+            "2E0501C2 11 0012 010006313101010101 020006213101010101 06 060001 060001",
+            F::QosSemantics,
+            sm::ReleaseRequest {
+                cause: Some(semantics),
+            }
+            .into(),
+        ),
+        (
+            "2E0501C2 11 0012 010006313101010101 010006213101010201 06 060001 060001",
+            F::QosSemantics,
+            sm::ReleaseRequest {
+                cause: Some(semantics),
+            }
+            .into(),
+        ),
+        // Two in a session of unstructured data, also if the second has a filter.
+        (
+            "2E0501C2 14 000F 010003300101 0200062131010102 01 06 060001 060001",
+            F::QosSemantics,
+            sm::ReleaseRequest {
+                cause: Some(semantics),
+            }
+            .into(),
+        ),
+        (
+            "2E0501C2 14 000C 010003300101 020003200201 06 060001 060001",
+            F::QosSemantics,
+            sm::ReleaseRequest {
+                cause: Some(semantics),
+            }
+            .into(),
+        ),
+        // A filter with the unknown component FF.
+        (
+            "2E0501C2 11 0009 01 0006 31 31 01 FF FF 01 06 060001 060001",
+            F::PacketFilter,
+            sm::ReleaseRequest {
+                cause: Some(filter),
+            }
+            .into(),
+        ),
+        // One that deletes a rule, and a description of a flow without the default rule in a
+        // session of unstructured data.
+        (
+            "2E0501C2 11 0004 01 0001 40 06 060001 060001",
+            F::QosSemantics,
+            sm::ReleaseRequest {
+                cause: Some(semantics),
+            }
+            .into(),
+        ),
+        (
+            "2E0501C2 14 0006 01 0003 30 FF 09 06 060001 060001 79 0006 05 20 41 01 01 09",
+            F::QosSemantics,
+            sm::ReleaseRequest {
+                cause: Some(semantics),
+            }
+            .into(),
+        ),
+        // A flow description that deletes the flow.
+        (
+            "2E0501C2 11 0009 01 0006 31 31 01 01 FF 01 06 060001 060001 79 0003 014000",
+            F::QosSemantics,
+            sm::ReleaseRequest {
+                cause: Some(semantics),
+            }
+            .into(),
+        ),
+        // Flows with a guaranteed rate: 5QI 1 without a rate, 5QI 1 with one, 5QI 9 with
+        // one, and flow 1 without a description or with one that has no 5QI.
+        (
+            "2E0501C2 11 0009 01 0006 31 31 01 01 FF 05 06 060001 060001 79 0006 05 20 41 01 01 01",
+            F::Qos,
+            sm::ReleaseRequest { cause: Some(qos) }.into(),
+        ),
+        (
+            "2E0501C2 11 0009 01 0006 31 31 01 01 FF 05 06 060001 060001 79 0010 05 20 43 01 01 01 02 03 01 0001 03 03 01 0001",
+            F::Qos,
+            sm::ReleaseRequest { cause: Some(qos) }.into(),
+        ),
+        (
+            "2E0501C2 11 0009 01 0006 31 31 01 01 FF 05 06 060001 060001 79 000B 05 20 42 01 01 09 05 03 01 0001",
+            F::Qos,
+            sm::ReleaseRequest { cause: Some(qos) }.into(),
+        ),
+        (
+            "2E0501C2 11 0009 01 0006 31 31 01 01 FF 01 06 060001 060001",
+            F::Qos,
+            sm::ReleaseRequest { cause: Some(qos) }.into(),
+        ),
+        (
+            "2E0501C2 11 0009 01 0006 31 31 01 01 FF 01 06 060001 060001 79 0007 01 20 41 06 02 07D0",
+            F::Qos,
+            sm::ReleaseRequest { cause: Some(qos) }.into(),
+        ),
+    ] {
+        let error = sm::Message::decode(&octets(message)).unwrap_err();
+        assert_eq!(error.fault(), fault, "{message}");
+        let answer = sm::Message {
+            session: Some("5".parse().unwrap()),
+            transaction: sm::Transaction::new(1),
+            body,
+        };
+        // Whoever gets a message that only it can send has no procedure to end.
+        let (receiver, sender) = match octets(message)[3] {
+            0xC1 | 0xD1 => (Side::Network, Side::Phone),
+            _ => (Side::Phone, Side::Network),
+        };
+        assert_eq!(error.answer(receiver), Some(answer.clone()), "{message}");
+        let cause = error.cause().unwrap();
+        let status = sm::Message {
+            body: sm::Status { cause }.into(),
+            ..answer.clone()
+        };
+        assert_eq!(error.answer(sender), Some(status), "{message}");
+        answer.encode().unwrap();
+    }
+    let mut long = octets("2E0501C1FFFF");
+    long.resize(65_536, 0x2F);
+    let error = sm::Message::decode(&long).unwrap_err();
+    assert_eq!(error.fault(), F::TooLong);
+}
+
+/// What a phone and an SMF have to forgive.
+#[test]
+fn flows_of_a_session() {
+    let decode = |message: &str| match sm::Message::decode(&octets(message)).unwrap().body {
+        sm::Body::EstablishmentAccept(accept) => accept,
+        body => panic!("{body:?}"),
+    };
+    // Two descriptions of flow 5. The later one counts.
+    let accept = decode(
+        "2E0501C2 11 0009 01 0006 31 31 01 01 FF 05 06 060001 060001
+         79 000C 05 20 41 01 01 09 05 20 41 01 01 08",
+    );
+    let description = |flow, five_qi| sm::FlowDescription {
+        flow: Qfi::new(flow).unwrap(),
+        five_qi: FiveQi::new(five_qi).unwrap(),
+    };
+    assert_eq!(accept.flows, [description(5, 8)]);
+
+    // What a phone would refuse cannot be sent: a flow twice, one with a guaranteed
+    // rate, flow 0, and a rule for flow 1 without a description.
+    let encode = |flow, flows: &[sm::FlowDescription]| {
+        let mut accept = accept.clone();
+        accept.qos_rules[0].flow = Qfi::new(flow).unwrap();
+        accept.flows = flows.to_vec();
+        sm::Message {
+            session: Some(PduSessionId::new(1).unwrap()),
+            transaction: None,
+            body: accept.into(),
+        }
+        .encode()
+    };
+    let invalid = Err(sm::EncodeError::Invalid("flows"));
+    assert_eq!(encode(5, &[description(5, 9), description(5, 8)]), invalid);
+    assert_eq!(encode(5, &[description(5, 1)]), invalid);
+    assert_eq!(encode(5, &[description(0, 9)]), invalid);
+    assert_eq!(encode(1, &[]), invalid);
+    assert!(encode(1, &[description(1, 9)]).is_ok());
+    assert!(encode(5, &[]).is_ok());
+}
+
+#[test]
+fn session_message_tolerance() {
+    let body = |message| sm::Message::decode(&octets(message)).unwrap().body;
+    // Causes that are not in use mean something else to each side (TS 24.501 §9.11.4.2).
+    let cause = sm::SmCause::RequestRejectedUnspecified;
+    let reject = sm::EstablishmentReject::new(cause);
+    assert_eq!(body("2E0501C3 FF"), reject.into());
+    let cause = Some(sm::SmCause::ProtocolErrorUnspecified);
+    assert_eq!(body("2E0501D1 59FF"), sm::ReleaseRequest { cause }.into());
+    // An unknown element that need not be understood, and an address of type 0, which
+    // is optional.
+    assert_eq!(
+        body("2E0501D1 2F0100"),
+        sm::ReleaseRequest::default().into()
+    );
+    let accept = "2E0501C2 11 0009 01 0006 31 31 01 01 FF 09 06 060001 060001";
+    let sm::Body::EstablishmentAccept(accept) = body(&format!("{accept} 29 01 00")) else {
+        panic!("another message");
+    };
+    assert_eq!(accept.address, None);
+    assert_eq!(accept.ambr.uplink.get(), 1_000_000);
+}
+
+/// More than any value of ours can say, up to 65,535 times 256 Pbit/s.
+#[test]
+fn a_rate_beyond_the_limit_stands_for_the_highest() {
+    let accept = "2E0501C2 11 0009 01 0006 31 31 01 01 FF 09 06 19FFFF 060001";
+    let Ok(sm::Message {
+        body: sm::Body::EstablishmentAccept(accept),
+        ..
+    }) = sm::Message::decode(&octets(accept))
+    else {
+        panic!("refused");
+    };
+    assert_eq!(accept.ambr.downlink, BitRate::MAX);
+}
+
+#[test]
+fn a_session_message_that_cannot_be_said() {
+    let accept = samples::sm()
+        .into_iter()
+        .find_map(|message| match message.body {
+            sm::Body::EstablishmentAccept(accept) => Some(accept),
+            _ => None,
+        });
+    let accept = accept.unwrap();
+    let encode = |change: fn(&mut sm::EstablishmentAccept)| {
+        let mut body = accept.clone();
+        change(&mut body);
+        let message = sm::Message {
+            session: None,
+            transaction: None,
+            body: body.into(),
+        };
+        message.encode()
+    };
+    assert!(encode(|_| ()).is_ok());
+    let invalid = |field| Err(nas::EncodeError::Invalid(field));
+    // 1 bit/s, and 1,000,001 kbit/s.
+    assert_eq!(
+        encode(|accept| accept.ambr.uplink = BitRate::new(1).unwrap()),
+        invalid("ambr")
+    );
+    assert_eq!(
+        encode(|accept| accept.ambr.uplink = BitRate::new(1_000_001_000).unwrap()),
+        invalid("ambr")
+    );
+    assert_eq!(
+        encode(|accept| accept.qos_rules.clear()),
+        invalid("qos_rules")
+    );
+    assert_eq!(
+        encode(|accept| accept.qos_rules[0].id = 0),
+        invalid("qos_rules")
+    );
+    // Not a component of a filter, and one that is cut off.
+    for components in [&[0xFF][..], &[0x30], &[]] {
+        let mut accept = accept.clone();
+        accept.qos_rules[0].filters[0].matches = sm::Matches::Components(components.into());
+        let message = sm::Message {
+            session: None,
+            transaction: None,
+            body: accept.into(),
+        };
+        assert_eq!(message.encode(), invalid("qos_rules"));
+    }
+}
+
+/// Changes an encoded setup request and reads it.
+fn setup_request(change: impl FnOnce(&mut Vec<u8>)) -> Result<SetupRequestTransfer, TransferError> {
+    let Transfer(mut octets) = samples::setup_request_transfer().encode().unwrap();
+    change(&mut octets);
+    SetupRequestTransfer::decode(&octets)
+}
+
+#[test]
+fn transfer_faults() {
+    assert!(setup_request(|_| ()).is_ok());
+    // Element 139, the tunnel, becomes 907, which is unknown and must be understood.
+    let error = setup_request(|octets| {
+        let place = octets.windows(3).position(|part| part == [0, 139, 0]);
+        octets[place.unwrap()] = 3;
+    })
+    .unwrap_err();
+    assert_eq!(error.fault(), Fault::Elements);
+    assert_eq!(error.cause(), REJECT);
+    let expected = [
+        element(907, Criticality::Reject, IeError::NotUnderstood),
+        element(139, Criticality::Reject, IeError::Missing),
+    ];
+    for element in expected {
+        assert!(error.elements().contains(&element), "{error:?}");
+    }
+    // The answer can be sent, and names them.
+    let failure = error.setup_failure();
+    let Transfer(octets) = failure.encode().unwrap();
+    assert_eq!(SetupFailureTransfer::decode(&octets), Ok(failure.clone()));
+    assert_eq!(failure.diagnostics.unwrap().elements, error.elements());
+
+    let cut = setup_request(|octets| octets.truncate(20)).unwrap_err();
+    assert_eq!(cut.fault(), Fault::Malformed);
+    assert_eq!(
+        cut.cause(),
+        Cause::Protocol(CauseProtocol::TransferSyntaxError)
+    );
+    assert_eq!(cut.setup_failure().diagnostics, None);
+    let trailing = setup_request(|octets| octets.push(0)).unwrap_err();
+    assert_eq!(trailing.fault(), Fault::Malformed);
+    let long = SetupResponseTransfer::decode(&vec![0; MAX_MESSAGE_LEN + 1]).unwrap_err();
+    assert_eq!(long.fault(), Fault::TooLong);
+
+    // No flow at all.
+    let mut request = samples::setup_request_transfer();
+    request.flows.clear();
+    assert!(request.encode().is_err());
+}
+
+/// What a receiver has to forgive.
+#[test]
+fn nas_tolerance() {
+    let complete = Ok(nas::RegistrationComplete.into());
+    // An unknown element that need not be understood (TS 24.501 §7.6.1).
+    assert_eq!(nas::Message::decode(&octets("7E0043 2F0100")), complete);
+    // Numbered, but not specified, so the message is valid (§9.11.3.34).
+    let command = nas::Message::decode(&octets("7E005D420002F070"));
+    let Ok(nas::Message::SecurityModeCommand(command)) = command else {
+        panic!("{command:?}");
+    };
+    assert_eq!(command.ciphering, nas::Algorithm::Number4);
+    assert_eq!(command.integrity, nas::Algorithm::Aes);
+    // Values that are not in use (§9.11.3.3, §9.11.3.2).
+    let request = nas::IdentityRequest {
+        identity: nas::IdentityType::Suci,
+    };
+    assert_eq!(
+        nas::Message::decode(&octets("7E005B00")),
+        Ok(request.into())
+    );
+    let status = nas::GmmStatus {
+        cause: GmmCause::ProtocolErrorUnspecified,
+    };
+    assert_eq!(nas::Message::decode(&octets("7E0064FF")), Ok(status.into()));
+    // The same for the type and the result of a registration (§9.11.3.7, §9.11.3.6).
+    let request = |kind| octets(&format!("7E00417{kind} 000D0199F907F0FF00000000000010"));
+    let initial = nas::Message::decode(&request(1));
+    assert!(initial.is_ok(), "{initial:?}");
+    assert_eq!(nas::Message::decode(&request(0)), initial);
+    let accept = |result| octets(&format!("7E0042010{result}"));
+    let three_gpp = nas::Message::decode(&accept(1));
+    assert!(three_gpp.is_ok(), "{three_gpp:?}");
+    for unused in [0, 4, 5, 6] {
+        assert_eq!(nas::Message::decode(&accept(unused)), three_gpp, "{unused}");
+    }
+    assert!(nas::Message::decode(&accept(7)).is_err(), "reserved");
+}
+
+/// Keys, answers and identities stay out of logs.
+#[test]
+fn debug_hides_secrets() {
+    let ngap = format!("{:?}", samples::ngap());
+    let nas = format!("{:?}", samples::nas());
+    assert!(ngap.contains("KGnb(..)") && !ngap.contains("51, 51"));
+    assert!(ngap.contains("NasPdu(3 octets)"));
+    assert!(nas.contains("AuthenticationResponse(..)"));
+    assert!(nas.contains("NasContainer(3 octets)"));
+    assert!(ngap.contains("Transfer(1 octets)"));
+    // The subscriber number of a SUCI that is not concealed.
+    assert!(nas.contains("Null(Msin(<redacted>))") && !nas.contains("0000000001"));
+}
+
+/// The rest has to stay as it is, because a capture is made of these octets.
+#[test]
+fn an_encoded_message_without_keys_differs_only_in_the_key() {
+    let mut with_key = 0;
+    for message in samples::ngap() {
+        let octets = message.encode().unwrap();
+        let mut expected = message;
+        if let Message::InitialContextSetupRequest(request) = &mut expected {
+            request.key = KGnb::from_bytes([0; 32]);
+            with_key += 1;
+        }
+        assert_eq!(without_keys(&octets), expected.encode().unwrap());
+    }
+    assert_eq!(with_key, 1);
+}
+
+#[test]
+fn nothing_of_an_unreadable_message_is_left() {
+    for message in samples::ngap() {
+        let mut octets = message.encode().unwrap();
+        octets.pop();
+        assert_eq!(without_keys(&octets), vec![0; octets.len()]);
+    }
+    assert_eq!(without_keys(&[]), []);
+}

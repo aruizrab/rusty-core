@@ -1,0 +1,95 @@
+//! The manifest, and the checksums in it.
+
+use std::collections::BTreeMap;
+use std::fmt::Write as _;
+use std::io::{self, Write};
+
+use rusty_core_scenario::Scenario;
+use serde::Serialize;
+use sha2::{Digest, Sha256};
+
+/// Version of the layout of the directory and of the files that are JSON.
+const FORMAT: u32 = 1;
+
+/// The content of `manifest.json`. Nothing in it may depend on where or when the
+/// scenario runs.
+#[derive(Serialize)]
+pub(crate) struct Manifest {
+    format: u32,
+    /// The version of Rusty Core.
+    version: &'static str,
+    /// [`Scenario::hash`].
+    scenario: String,
+    seed: u64,
+    /// Every other file of the dataset, by name.
+    files: BTreeMap<&'static str, FileEntry>,
+}
+
+#[derive(Serialize)]
+pub(crate) struct FileEntry {
+    octets: u64,
+    sha256: String,
+}
+
+impl Manifest {
+    pub(crate) fn new(scenario: &Scenario) -> Self {
+        Self {
+            format: FORMAT,
+            version: env!("CARGO_PKG_VERSION"),
+            scenario: scenario.hash(),
+            seed: scenario.seed,
+            files: BTreeMap::new(),
+        }
+    }
+
+    pub(crate) fn add(&mut self, name: &'static str, entry: FileEntry) {
+        self.files.insert(name, entry);
+    }
+}
+
+/// Counts and hashes what passes through it.
+pub(crate) struct Hashing<W> {
+    out: W,
+    octets: u64,
+    hash: Sha256,
+}
+
+impl<W: Write> Hashing<W> {
+    pub(crate) fn new(out: W) -> Self {
+        Self {
+            out,
+            octets: 0,
+            hash: Sha256::new(),
+        }
+    }
+
+    /// Makes sure that everything is written.
+    pub(crate) fn finish(mut self) -> io::Result<(W, FileEntry)> {
+        self.out.flush()?;
+        let mut sha256 = String::new();
+        for octet in self.hash.finalize() {
+            write!(sha256, "{octet:02x}").expect("writing to a string never fails");
+        }
+        let octets = self.octets;
+        Ok((self.out, FileEntry { octets, sha256 }))
+    }
+}
+
+impl FileEntry {
+    pub(crate) fn into_sha256(self) -> String {
+        self.sha256
+    }
+}
+
+impl<W: Write> Write for Hashing<W> {
+    fn write(&mut self, octets: &[u8]) -> io::Result<usize> {
+        let written = self.out.write(octets)?;
+        self.octets += written as u64;
+        self.hash.update(&octets[..written]);
+        Ok(written)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.out.flush()
+    }
+}

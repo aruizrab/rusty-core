@@ -1,0 +1,624 @@
+//! The phones that are connected, how far each one got, and the keys of those that
+//! left.
+
+use alloc::{
+    collections::{BTreeMap, btree_map::Entry},
+    vec::Vec,
+};
+
+use rusty_core_codec::{
+    nas::{SecurityContext, UeSecurityCapability},
+    ngap::{AmfUeNgapId, CauseRadioNetwork, RanUeNgapId},
+    sbi::{RequestId, SupiOrSuci, nausf::Authentication},
+};
+use rusty_core_crypto::key::{KAmf, KGnb, exposed};
+use rusty_core_node::{NodeId, TimerId};
+use rusty_core_types::{Guti, Snssai, Supi, Tai, Tmsi};
+use serde::{Deserialize, Serialize};
+
+/// Where a phone is connected.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct Connection {
+    pub gnb: NodeId,
+    /// The number that the gNB gave the phone.
+    pub ran_id: RanUeNgapId,
+    pub tracking_area: Tai,
+}
+
+/// A phone that is connected.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+struct Phone {
+    connection: Connection,
+    step: Step,
+    /// Whether the gNB was told to let it go. Nothing else happens with it then.
+    released: bool,
+    /// Whether the gNB got what it needs to serve the phone.
+    has_context: bool,
+    /// The question to another function that this phone waits for.
+    question: Option<RequestId>,
+    /// What ends the current step if nothing else does.
+    deadline: Option<Deadline>,
+    /// Who it is, once it proved that.
+    supi: Option<Supi>,
+    numbers: Numbers,
+    /// The keys that protect the connection, once the phone uses them.
+    security: Option<Security>,
+}
+
+/// A timer that runs while the AMF waits.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+struct Deadline {
+    timer: TimerId,
+    /// How often it expired already in this step.
+    expired: u8,
+}
+
+/// The temporary numbers of a phone.
+///
+/// A new one comes with the Registration Accept. Until the phone says that it got it,
+/// it may still use the one before (TS 24.501 §5.5.1.2.8 a and c).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+struct Numbers {
+    /// The one that the phone used or confirmed last.
+    confirmed: Option<Tmsi>,
+    /// The one that it was given since.
+    given: Option<Tmsi>,
+}
+
+impl Numbers {
+    fn all(self) -> impl Iterator<Item = Tmsi> {
+        self.confirmed.into_iter().chain(self.given)
+    }
+}
+
+/// How far a phone got with its registration (TS 23.502 §4.2.2.2.2), and what is
+/// needed to go on.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) enum Step {
+    /// The phone was asked for its SUCI.
+    Identity(Request),
+    /// The AUSF was asked for a challenge.
+    Challenge {
+        request: Request,
+        identity: SupiOrSuci,
+    },
+    /// The phone was given the challenge.
+    Answer {
+        request: Request,
+        identity: SupiOrSuci,
+        authentication: Authentication,
+    },
+    /// The AUSF was asked whether the answer is right.
+    Confirmation(Request),
+    /// The phone was told to protect its messages with new keys.
+    SecurityMode { request: Request, new: Security },
+    /// The UDM was told that this AMF serves the phone.
+    UdmRegistration {
+        request: Request,
+        #[serde(with = "exposed")]
+        k_gnb: KGnb,
+    },
+    /// The UDM was asked what the phone may do.
+    AccessData {
+        request: Request,
+        #[serde(with = "exposed")]
+        k_gnb: KGnb,
+    },
+    /// The phone was accepted, and has to say that it got its temporary identity.
+    Accepted {
+        request: Request,
+        registration: Registration,
+    },
+    /// The phone is registered.
+    Registered {
+        request: Request,
+        registration: Registration,
+    },
+    /// The gNB was told to let the phone go.
+    Release,
+}
+
+impl Step {
+    pub(crate) const fn request(&self) -> Option<&Request> {
+        match self {
+            Self::Identity(request)
+            | Self::Challenge { request, .. }
+            | Self::Answer { request, .. }
+            | Self::Confirmation(request)
+            | Self::SecurityMode { request, .. }
+            | Self::UdmRegistration { request, .. }
+            | Self::AccessData { request, .. }
+            | Self::Accepted { request, .. }
+            | Self::Registered { request, .. } => Some(request),
+            Self::Release => None,
+        }
+    }
+
+    /// What the phone got, if it completed its registration.
+    pub(crate) fn registration(&self) -> Option<&Registration> {
+        match self {
+            Self::Registered { registration, .. } => Some(registration),
+            other => other.request()?.registered.as_ref(),
+        }
+    }
+}
+
+/// What a phone asked for, as far as it is needed later.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct Request {
+    /// The algorithms that the phone supports.
+    pub capability: UeSecurityCapability,
+    /// The number of the keys that it already had.
+    pub old_key_set: Option<u8>,
+    /// The slices that it asks for.
+    pub slices: Vec<Snssai>,
+    /// Whether it has to send the request again, because this one was protected with
+    /// keys that the AMF does not have.
+    pub resend: bool,
+    /// The octets of the request without protection, to notice when it comes again.
+    pub whole: Vec<u8>,
+    /// What was already repaired because the phone refused a challenge.
+    pub repaired: Repaired,
+    /// What the phone got, if it is registered and only gets new keys.
+    pub registered: Option<Registration>,
+}
+
+/// What the AMF does only once in an authentication, so that it ends (TS 24.501
+/// §5.4.1.3.7 e and f). One does not count for the other.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct Repaired {
+    /// The sequence number, by the home network.
+    pub sequence_number: bool,
+    /// The number of the keys.
+    pub key_set: bool,
+}
+
+/// What an authentication gave the phone and the AMF. It outlives the connection, so
+/// that the phone need not be authenticated again (TS 33.501 §6.8.1.1.2.2).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct Security {
+    /// The number of the keys, from 0 to 6.
+    pub key_set: u8,
+    #[serde(with = "exposed")]
+    pub k_amf: KAmf,
+    pub context: SecurityContext,
+}
+
+impl Security {
+    /// The key for the gNB. Derive it right after the message that completed the
+    /// security mode control or, without one, started the connection
+    /// (TS 33.501 §6.8.1.2.2).
+    pub(crate) fn k_gnb(&self) -> KGnb {
+        let count = self.context.last_received().map_or(0, u32::from);
+        KGnb::derive(&self.k_amf, count)
+    }
+}
+
+/// What a phone got when it was registered.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Registration {
+    /// Its temporary identity.
+    pub guti: Guti,
+    /// The slices that it may use, 1 to 8.
+    pub allowed_slices: Vec<Snssai>,
+}
+
+/// A phone that left, and can come back with its temporary identity.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+struct Absent {
+    numbers: Numbers,
+    security: Security,
+}
+
+/// All phones that the AMF knows. An authenticated phone has one connection at most.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct Phones {
+    next_id: u64,
+    next_question: u64,
+    by_id: BTreeMap<AmfUeNgapId, Phone>,
+    by_question: BTreeMap<RequestId, AmfUeNgapId>,
+    by_supi: BTreeMap<Supi, AmfUeNgapId>,
+    /// Who has each temporary number, connected or not.
+    by_tmsi: BTreeMap<Tmsi, Supi>,
+    /// Those without a connection. There is one entry at most for each subscriber.
+    absent: BTreeMap<Supi, Absent>,
+}
+
+impl Phones {
+    /// How many are connected.
+    pub(crate) fn connected(&self) -> usize {
+        self.by_id.len()
+    }
+
+    /// Adds a phone and gives it a number.
+    ///
+    /// Numbers count up, so that one is not used again soon after it became free
+    /// (TS 38.413 §10.6).
+    pub(crate) fn connect(&mut self, connection: Connection, step: Step) -> AmfUeNgapId {
+        let id = loop {
+            let Ok(id) = AmfUeNgapId::try_from(self.next_id) else {
+                self.next_id = 0;
+                continue;
+            };
+            self.next_id += 1;
+            if !self.by_id.contains_key(&id) {
+                break id;
+            }
+        };
+        let phone = Phone {
+            connection,
+            step,
+            released: false,
+            has_context: false,
+            question: None,
+            deadline: None,
+            supi: None,
+            numbers: Numbers::default(),
+            security: None,
+        };
+        self.by_id.insert(id, phone);
+        id
+    }
+
+    /// Forgets a connection. Returns whether it was known. Stop its timer first.
+    ///
+    /// If the phone has a temporary identity and keys, those are kept.
+    pub(crate) fn disconnect(&mut self, id: AmfUeNgapId) -> bool {
+        self.drop_question(id);
+        let Some(phone) = self.by_id.remove(&id) else {
+            return false;
+        };
+        let numbers = phone.numbers;
+        if let Some(supi) = phone.supi
+            && self.by_supi.get(&supi) == Some(&id)
+        {
+            self.by_supi.remove(&supi);
+            if let Some(security) = phone.security
+                && numbers.all().next().is_some()
+            {
+                self.absent.insert(supi, Absent { numbers, security });
+                return true;
+            }
+        }
+        self.free(numbers);
+        true
+    }
+
+    fn free(&mut self, numbers: Numbers) {
+        for tmsi in numbers.all() {
+            self.by_tmsi.remove(&tmsi);
+        }
+    }
+
+    /// Forgets the keys and the temporary numbers of a phone that has to start from the
+    /// beginning.
+    pub(crate) fn forget_keys(&mut self, id: AmfUeNgapId) {
+        if let Some(phone) = self.by_id.get_mut(&id) {
+            phone.security = None;
+            let numbers = core::mem::take(&mut phone.numbers);
+            self.free(numbers);
+        }
+    }
+
+    /// Prepares for another request on the same connection. If that is not protected
+    /// yet, the request can be from someone else.
+    pub(crate) fn start_over(&mut self, id: AmfUeNgapId) {
+        self.drop_question(id);
+        let Some(phone) = self.by_id.get_mut(&id) else {
+            return;
+        };
+        if phone.security.is_none() {
+            if let Some(supi) = phone.supi.take()
+                && self.by_supi.get(&supi) == Some(&id)
+            {
+                self.by_supi.remove(&supi);
+            }
+            self.forget_keys(id);
+        }
+    }
+
+    /// Forgets what this phone waits for from another function.
+    pub(crate) fn drop_question(&mut self, id: AmfUeNgapId) {
+        let phone = self.by_id.get_mut(&id);
+        if let Some(question) = phone.and_then(|phone| phone.question.take()) {
+            self.by_question.remove(&question);
+        }
+    }
+
+    /// The phones that are connected to a gNB.
+    pub(crate) fn at(&self, gnb: NodeId) -> Vec<AmfUeNgapId> {
+        let there =
+            |(id, phone): (&AmfUeNgapId, &Phone)| (phone.connection.gnb == gnb).then_some(*id);
+        self.by_id.iter().filter_map(there).collect()
+    }
+
+    pub(crate) fn connection(&self, id: AmfUeNgapId) -> Option<Connection> {
+        self.by_id.get(&id).map(|phone| phone.connection)
+    }
+
+    /// Checks that a message of a gNB is about a phone that is connected there.
+    ///
+    /// # Errors
+    ///
+    /// If the numbers do not belong together (TS 38.413 §10.6), with the cause to
+    /// report.
+    pub(crate) fn identify(
+        &self,
+        gnb: NodeId,
+        id: AmfUeNgapId,
+        ran_id: RanUeNgapId,
+    ) -> Result<(), CauseRadioNetwork> {
+        match self.connection(id) {
+            Some(connection) if connection.gnb == gnb => {
+                if connection.ran_id == ran_id {
+                    Ok(())
+                } else {
+                    Err(CauseRadioNetwork::InconsistentRemoteUeNgapId)
+                }
+            }
+            _ => Err(CauseRadioNetwork::UnknownLocalUeNgapId),
+        }
+    }
+
+    /// Takes the step out, so that its content can move to the next one. Put that
+    /// back with [`Self::set_step`].
+    pub(crate) fn take_step(&mut self, id: AmfUeNgapId) -> Option<Step> {
+        let phone = self.by_id.get_mut(&id)?;
+        Some(core::mem::replace(&mut phone.step, Step::Release))
+    }
+
+    /// Puts a step in place, unless the phone was let go meanwhile.
+    pub(crate) fn set_step(&mut self, id: AmfUeNgapId, step: Step) {
+        if let Some(phone) = self.by_id.get_mut(&id)
+            && !phone.released
+        {
+            phone.step = step;
+        }
+    }
+
+    /// Marks that the gNB was told to let a phone go. Returns whether that is new.
+    pub(crate) fn let_go(&mut self, id: AmfUeNgapId) -> bool {
+        let Some(phone) = self.by_id.get_mut(&id) else {
+            return false;
+        };
+        phone.step = Step::Release;
+        !core::mem::replace(&mut phone.released, true)
+    }
+
+    pub(crate) fn is_released(&self, id: AmfUeNgapId) -> bool {
+        self.by_id.get(&id).is_none_or(|phone| phone.released)
+    }
+
+    /// Replaces the timer of the current step. Returns the one before.
+    pub(crate) fn set_deadline(
+        &mut self,
+        id: AmfUeNgapId,
+        timer: Option<TimerId>,
+    ) -> Option<TimerId> {
+        let deadline = timer.map(|timer| Deadline { timer, expired: 0 });
+        let phone = self.by_id.get_mut(&id)?;
+        let old = core::mem::replace(&mut phone.deadline, deadline);
+        old.map(|old| old.timer)
+    }
+
+    /// Like [`Self::set_deadline`], for another try in the same step.
+    pub(crate) fn extend_deadline(&mut self, id: AmfUeNgapId, timer: TimerId) -> Option<TimerId> {
+        let deadline = self.by_id.get_mut(&id)?.deadline.as_mut()?;
+        Some(core::mem::replace(&mut deadline.timer, timer))
+    }
+
+    /// Counts that the timer of the current step expired. Returns how often it did.
+    pub(crate) fn expired(&mut self, id: AmfUeNgapId) -> Option<u8> {
+        let deadline = self.by_id.get_mut(&id)?.deadline.as_mut()?;
+        deadline.expired += 1;
+        Some(deadline.expired)
+    }
+
+    /// The keys that protect the messages of a phone, if it uses any.
+    pub(crate) fn security(&mut self, id: AmfUeNgapId) -> Option<&mut Security> {
+        self.by_id.get_mut(&id)?.security.as_mut()
+    }
+
+    /// Protects a connection with these keys from now on.
+    pub(crate) fn use_keys(&mut self, id: AmfUeNgapId, security: Security) {
+        if let Some(phone) = self.by_id.get_mut(&id) {
+            phone.security = Some(security);
+        }
+    }
+
+    /// Marks that the gNB gets what it needs to serve a phone. Returns whether that is
+    /// new.
+    pub(crate) fn set_up_context(&mut self, id: AmfUeNgapId) -> bool {
+        let phone = self.by_id.get_mut(&id);
+        phone.is_some_and(|phone| !core::mem::replace(&mut phone.has_context, true))
+    }
+
+    /// A number for a question to another function about this phone. It replaces the
+    /// last one.
+    pub(crate) fn ask(&mut self, id: AmfUeNgapId) -> RequestId {
+        let question = RequestId(self.next_question);
+        self.next_question += 1;
+        if let Some(phone) = self.by_id.get_mut(&id) {
+            if let Some(old) = phone.question.replace(question) {
+                self.by_question.remove(&old);
+            }
+            self.by_question.insert(question, id);
+        }
+        question
+    }
+
+    /// The phone that waits for this answer. Each question has one answer.
+    pub(crate) fn answered(&mut self, question: RequestId) -> Option<AmfUeNgapId> {
+        let id = self.by_question.remove(&question)?;
+        self.by_id.get_mut(&id)?.question = None;
+        Some(id)
+    }
+
+    /// The keys of the phone that has this temporary number, if they have the number
+    /// `key_set`. The phone may still have an older connection.
+    pub(crate) fn security_of(&mut self, tmsi: Tmsi, key_set: u8) -> Option<&mut Security> {
+        let supi = self.by_tmsi.get(&tmsi)?;
+        let security = if let Some(absent) = self.absent.get_mut(supi) {
+            &mut absent.security
+        } else {
+            let phone = self.by_id.get_mut(self.by_supi.get(supi)?)?;
+            phone.security.as_mut()?
+        };
+        (security.key_set == key_set).then_some(security)
+    }
+
+    /// Gives a new connection to the phone that uses this temporary number, with its
+    /// keys. Returns the connection that it had before.
+    pub(crate) fn resume(&mut self, id: AmfUeNgapId, tmsi: Tmsi) -> Option<AmfUeNgapId> {
+        let supi = *self.by_tmsi.get(&tmsi)?;
+        let (security, numbers, old) = if let Some(absent) = self.absent.remove(&supi) {
+            (Some(absent.security), absent.numbers, None)
+        } else {
+            let old = *self.by_supi.get(&supi)?;
+            let phone = self.by_id.get_mut(&old)?;
+            let numbers = core::mem::take(&mut phone.numbers);
+            (phone.security.take(), numbers, Some(old))
+        };
+        // Now it is clear which number the phone has.
+        self.free(numbers);
+        self.by_tmsi.insert(tmsi, supi);
+        self.by_supi.insert(supi, id);
+        let phone = self.by_id.get_mut(&id)?;
+        phone.supi = Some(supi);
+        phone.numbers.confirmed = Some(tmsi);
+        phone.security = security;
+        old
+    }
+
+    /// Records who a phone is. Returns the connection that the same phone had before.
+    ///
+    /// Keys that it had elsewhere are of no use any more. Its temporary numbers stay
+    /// until it confirms a new one.
+    pub(crate) fn authenticated(&mut self, id: AmfUeNgapId, supi: Supi) -> Option<AmfUeNgapId> {
+        if self.by_id.get(&id)?.supi == Some(supi) {
+            return None;
+        }
+        let old = self.by_supi.insert(supi, id);
+        let mut numbers = Numbers::default();
+        if let Some(absent) = self.absent.remove(&supi) {
+            numbers = absent.numbers;
+        }
+        if let Some(phone) = old.and_then(|old| self.by_id.get_mut(&old)) {
+            numbers = core::mem::take(&mut phone.numbers);
+            phone.security = None;
+        }
+        let phone = self.by_id.get_mut(&id)?;
+        phone.supi = Some(supi);
+        phone.numbers = numbers;
+        old
+    }
+
+    pub(crate) fn supi(&self, id: AmfUeNgapId) -> Option<Supi> {
+        self.by_id.get(&id)?.supi
+    }
+
+    /// Gives a phone a temporary number that no other phone has, out of `numbers`.
+    /// Returns `None` if the phone is not connected or not authenticated.
+    pub(crate) fn assign_tmsi(
+        &mut self,
+        id: AmfUeNgapId,
+        mut numbers: impl FnMut() -> u32,
+    ) -> Option<Tmsi> {
+        let phone = self.by_id.get_mut(&id)?;
+        let supi = phone.supi?;
+        let tmsi = loop {
+            let tmsi = Tmsi(numbers());
+            if let Entry::Vacant(free) = self.by_tmsi.entry(tmsi) {
+                free.insert(supi);
+                break tmsi;
+            }
+        };
+        if let Some(old) = phone.numbers.given.replace(tmsi) {
+            self.by_tmsi.remove(&old);
+        }
+        Some(tmsi)
+    }
+
+    /// The phone has the number that it was given last, so an older one is free.
+    pub(crate) fn confirm_tmsi(&mut self, id: AmfUeNgapId) {
+        if let Some(phone) = self.by_id.get_mut(&id)
+            && let Some(given) = phone.numbers.given.take()
+            && let Some(old) = phone.numbers.confirmed.replace(given)
+        {
+            self.by_tmsi.remove(&old);
+        }
+    }
+
+    pub(crate) fn registration(&self, supi: Supi) -> Option<&Registration> {
+        let id = self.by_supi.get(&supi)?;
+        self.by_id.get(id)?.step.registration()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::format;
+
+    use super::*;
+
+    fn connect(phones: &mut Phones) -> AmfUeNgapId {
+        let connection = Connection {
+            gnb: NodeId::new(2, 0),
+            ran_id: RanUeNgapId(0),
+            tracking_area: "999-70-000001".parse().unwrap(),
+        };
+        phones.connect(connection, Step::Release)
+    }
+
+    fn supi(number: u8) -> Supi {
+        format!("imsi-99970000000000{number}").parse().unwrap()
+    }
+
+    #[test]
+    fn numbers_wrap_around_and_skip_those_in_use() {
+        let mut phones = Phones::default();
+        assert_eq!(connect(&mut phones).get(), 0);
+        phones.next_id = (1 << 40) - 1;
+        assert_eq!(connect(&mut phones).get(), (1 << 40) - 1);
+        assert_eq!(connect(&mut phones).get(), 1);
+    }
+
+    #[test]
+    fn a_temporary_number_belongs_to_one_phone_until_it_leaves() {
+        let mut phones = Phones::default();
+        let (first, second) = (connect(&mut phones), connect(&mut phones));
+        assert_eq!(
+            phones.assign_tmsi(first, || 7),
+            None,
+            "nobody knows who it is"
+        );
+        phones.authenticated(first, supi(1));
+        phones.authenticated(second, supi(2));
+        assert_eq!(phones.assign_tmsi(first, || 7), Some(Tmsi(7)));
+        let mut numbers = 7..;
+        let next = || numbers.next().unwrap();
+        assert_eq!(phones.assign_tmsi(second, next), Some(Tmsi(8)));
+        assert!(phones.disconnect(first));
+        assert_eq!(phones.assign_tmsi(second, || 7), Some(Tmsi(7)));
+        assert_eq!(phones.by_tmsi, BTreeMap::from([(Tmsi(7), supi(2))]));
+    }
+
+    #[test]
+    fn nothing_is_left_of_a_phone_that_leaves_without_keys() {
+        let mut phones = Phones::default();
+        let id = connect(&mut phones);
+        phones.authenticated(id, supi(1));
+        phones.assign_tmsi(id, || 7);
+        let question = phones.ask(id);
+
+        assert!(phones.disconnect(id));
+
+        assert_eq!(phones.answered(question), None);
+        let empty = Phones {
+            next_id: phones.next_id,
+            next_question: phones.next_question,
+            ..Phones::default()
+        };
+        assert_eq!(phones, empty);
+    }
+}

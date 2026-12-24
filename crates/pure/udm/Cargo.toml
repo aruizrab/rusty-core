@@ -1,0 +1,24 @@
+[package]
+name = "rusty-core-udm"
+description = "Unified data management and repository"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+rusty-core-codec = { path = "../codec" }
+rusty-core-crypto = { path = "../crypto" }
+rusty-core-node.workspace = true
+rusty-core-types = { path = "../types" }
+serde.workspace = true
+
+[dev-dependencies]
+hex-literal = "1.1.0"
+rusty-core-sim = { path = "../sim" }
+serde_json.workspace = true
+
+[lints]
+workspace = true

@@ -1,0 +1,39 @@
+[package]
+name = "rusty-core-fuzz"
+description = "Fuzz targets, run by scripts/fuzz.sh"
+version = "0.0.0"
+edition = "2024"
+license = "Apache-2.0"
+publish = false
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4.13"
+peak_alloc = "0.3.0"
+rusty-core-codec = { path = "../crates/pure/codec" }
+
+[[bin]]
+name = "ngap"
+path = "fuzz_targets/ngap.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "nas"
+path = "fuzz_targets/nas.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "session"
+path = "fuzz_targets/session.rs"
+test = false
+doc = false
+bench = false
+
+# A workspace of its own, because the targets only build with cargo-fuzz.
+[workspace]

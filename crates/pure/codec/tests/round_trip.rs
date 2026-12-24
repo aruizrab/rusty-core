@@ -1,0 +1,215 @@
+//! What is written can be read again, and anything may be read without a panic.
+
+#![expect(
+    clippy::unwrap_used,
+    reason = "clippy.toml allows it in tests, but not in what tests call"
+)]
+
+mod common;
+
+use proptest::prelude::*;
+use rusty_core_codec::{
+    nas::{self, sm},
+    ngap,
+};
+
+/// Decodes any octets. What was accepted has to survive a round trip.
+#[expect(
+    clippy::let_underscore_must_use,
+    reason = "any result is fine, as long as it is not a panic"
+)]
+fn read(octets: &[u8]) {
+    if let Ok(received) = ngap::Message::decode(octets) {
+        match received.message.encode() {
+            Ok(again) => {
+                let again = ngap::Message::decode(&again).unwrap();
+                assert_eq!(again.message, received.message);
+            }
+            // A receiver may do without some mandatory elements.
+            Err(error) => assert!(matches!(error, ngap::EncodeError::Missing(_)), "{error}"),
+        }
+    }
+    if let Ok(message) = nas::Message::decode(octets) {
+        let again = message.encode().unwrap();
+        assert_eq!(nas::Message::decode(&again), Ok(message));
+    }
+    let _ = nas::Pdu::decode(octets);
+    if let Ok(message) = sm::Message::decode(octets) {
+        let again = message.encode().unwrap();
+        assert_eq!(sm::Message::decode(&again), Ok(message));
+    }
+}
+
+/// The same for the parts that only the SMF and the gNB read.
+fn read_transfer(octets: &[u8]) {
+    macro_rules! read_as {
+        ($($transfer:ident)*) => {$(
+            if let Ok(value) = ngap::$transfer::decode(octets) {
+                let ngap::Transfer(again) = value.encode().unwrap();
+                assert_eq!(ngap::$transfer::decode(&again), Ok(value));
+            }
+        )*};
+    }
+    read_as! {
+        SetupRequestTransfer SetupResponseTransfer SetupFailureTransfer
+        ReleaseCommandTransfer ReleaseResponseTransfer
+    }
+}
+
+/// One encoded part of every kind.
+fn transfers() -> Vec<Vec<u8>> {
+    [
+        common::samples::setup_request_transfer().encode(),
+        common::samples::setup_response_transfer().encode(),
+        common::samples::setup_failure_transfer().encode(),
+        common::samples::release_command_transfer().encode(),
+        ngap::ReleaseResponseTransfer.encode(),
+    ]
+    .map(|transfer| transfer.unwrap().0)
+    .into()
+}
+
+#[test]
+fn samples() {
+    for message in common::samples::ngap() {
+        let received = ngap::Message::decode(&message.encode().unwrap()).unwrap();
+        assert_eq!(received.message, message);
+        assert_eq!(received.ignored, None);
+    }
+    for message in common::samples::nas() {
+        assert_eq!(
+            nas::Message::decode(&message.encode().unwrap()),
+            Ok(message)
+        );
+    }
+    for message in common::samples::sm() {
+        assert_eq!(sm::Message::decode(&message.encode().unwrap()), Ok(message));
+    }
+}
+
+/// The messages that the AMF and a gNB send about themselves.
+#[test]
+fn messages_about_one_phone() {
+    let about_none: Vec<_> = common::samples::ngap()
+        .iter()
+        .filter(|message| !message.is_ue_associated())
+        .map(ngap::Message::name)
+        .collect();
+    assert!(about_none.iter().all(|name| name.starts_with("NgSetup")));
+    assert!(about_none.len() >= 3, "{about_none:?}");
+
+    let mut error = ngap::ErrorIndication {
+        amf_ue_id: None,
+        ran_ue_id: None,
+        cause: None,
+        diagnostics: None,
+        s_tmsi: None,
+    };
+    assert!(!ngap::Message::from(error.clone()).is_ue_associated());
+    error.ran_ue_id = Some(1.into());
+    assert!(ngap::Message::from(error).is_ue_associated());
+}
+
+#[test]
+fn sample_transfers() {
+    macro_rules! survives {
+        ($transfer:ident, $sample:expr) => {
+            let sample = $sample;
+            let ngap::Transfer(octets) = sample.encode().unwrap();
+            assert_eq!(ngap::$transfer::decode(&octets), Ok(sample));
+        };
+    }
+    use common::samples;
+    survives!(SetupRequestTransfer, samples::setup_request_transfer());
+    survives!(SetupResponseTransfer, samples::setup_response_transfer());
+    survives!(SetupFailureTransfer, samples::setup_failure_transfer());
+    survives!(ReleaseCommandTransfer, samples::release_command_transfer());
+    survives!(ReleaseResponseTransfer, ngap::ReleaseResponseTransfer);
+}
+
+/// Cuts a message at every place, and changes every one of its octets.
+fn damage(octets: &[u8], read: impl Fn(&[u8])) {
+    for place in 0..octets.len() {
+        read(&octets[..place]);
+        for change in [0x01, 0x08, 0x40, 0x80, 0xFF] {
+            let mut octets = octets.to_vec();
+            octets[place] ^= change;
+            read(&octets);
+        }
+    }
+}
+
+#[test]
+fn damaged_samples() {
+    let ngap = common::samples::ngap();
+    let nas = common::samples::nas();
+    let ngap = ngap.iter().map(|message| message.encode().unwrap());
+    let nas = nas.iter().map(|message| message.encode().unwrap());
+    let sm = common::samples::sm();
+    let sm = sm.iter().map(|message| message.encode().unwrap());
+    for octets in ngap.chain(nas).chain(sm) {
+        damage(&octets, read);
+    }
+    for octets in transfers() {
+        damage(&octets, read_transfer);
+    }
+}
+
+proptest! {
+    #[test]
+    fn ngap_messages(message in common::any::ngap_message()) {
+        let received = ngap::Message::decode(&message.encode().unwrap()).unwrap();
+        prop_assert_eq!(received.message, message);
+        prop_assert_eq!(received.ignored, None);
+    }
+
+    #[test]
+    fn nas_messages(message in common::any::nas_message()) {
+        prop_assert_eq!(nas::Message::decode(&message.encode().unwrap()), Ok(message));
+    }
+
+    #[test]
+    fn any_octets(octets in prop::collection::vec(any::<u8>(), 0..200)) {
+        read(&octets);
+        read_transfer(&octets);
+    }
+
+    #[test]
+    fn session_messages(message in common::any::sm_message()) {
+        prop_assert_eq!(sm::Message::decode(&message.encode().unwrap()), Ok(message));
+    }
+
+    /// Octets with the right start get further than any others.
+    #[test]
+    fn any_session_message(
+        code in 193..=214_u8,
+        rest in prop::collection::vec(any::<u8>(), 0..100),
+    ) {
+        read(&[&[0x2E, 5, 1, code], &rest[..]].concat());
+    }
+
+    #[test]
+    fn setup_request_transfers(transfer in common::any::setup_request_transfer()) {
+        let octets = transfer.encode().unwrap().0;
+        prop_assert_eq!(ngap::SetupRequestTransfer::decode(&octets), Ok(transfer));
+    }
+
+    #[test]
+    fn setup_response_transfers(transfer in common::any::setup_response_transfer()) {
+        let octets = transfer.encode().unwrap().0;
+        prop_assert_eq!(ngap::SetupResponseTransfer::decode(&octets), Ok(transfer));
+    }
+
+    #[test]
+    fn setup_failure_transfers(transfer in common::any::setup_failure_transfer()) {
+        let octets = transfer.encode().unwrap().0;
+        prop_assert_eq!(ngap::SetupFailureTransfer::decode(&octets), Ok(transfer));
+    }
+
+    #[test]
+    fn release_command_transfers(cause in common::any::cause()) {
+        let transfer = ngap::ReleaseCommandTransfer { cause };
+        let octets = transfer.encode().unwrap().0;
+        prop_assert_eq!(ngap::ReleaseCommandTransfer::decode(&octets), Ok(transfer));
+    }
+}

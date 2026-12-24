@@ -1,0 +1,212 @@
+use alloc::vec::Vec;
+use core::time::Duration;
+
+use rand_core::Rng;
+
+use crate::{EventId, Node, NodeId, Time, TimerId};
+
+/// Something a node asked its runtime to do.
+///
+/// A runtime applies effects in order.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Effect<M, T, E> {
+    /// Deliver a message.
+    Send {
+        /// Identifies the event of sending it.
+        id: EventId,
+        /// The receiver.
+        to: NodeId,
+        /// The message.
+        message: M,
+    },
+    /// Deliver `timer` back to the node at the time in `id`.
+    SetTimer {
+        /// Identifies the timer.
+        id: TimerId,
+        /// The value to deliver.
+        timer: T,
+    },
+    /// Forget a timer of this node. Nothing happens if it already expired.
+    CancelTimer {
+        /// Identifies the event of cancelling it.
+        id: EventId,
+        /// The timer to forget.
+        timer: TimerId,
+    },
+    /// Publish what the node reports.
+    Emit {
+        /// Identifies the event.
+        id: EventId,
+        /// What the node reports.
+        event: E,
+    },
+}
+
+/// The only way for a node to reach anything outside its own state.
+pub struct Ctx<'a, N: Node> {
+    now: Time,
+    node: NodeId,
+    wants_events: bool,
+    rng: &'a mut dyn Rng,
+    next_id: &'a mut EventId,
+    effects: &'a mut Vec<Effect<N::Message, N::Timer, N::Event>>,
+}
+
+impl<'a, N: Node> Ctx<'a, N> {
+    /// Creates the context for one input. Only runtimes and tests need this.
+    ///
+    /// Requests are added to `effects`. `rng` must belong to this node alone,
+    /// and `next_id` to the whole run. Events are discarded unless
+    /// `wants_events`.
+    pub fn new(
+        now: Time,
+        node: NodeId,
+        rng: &'a mut dyn Rng,
+        next_id: &'a mut EventId,
+        effects: &'a mut Vec<Effect<N::Message, N::Timer, N::Event>>,
+        wants_events: bool,
+    ) -> Self {
+        Self {
+            now,
+            node,
+            wants_events,
+            rng,
+            next_id,
+            effects,
+        }
+    }
+
+    /// The current time. It does not advance while an input is handled.
+    #[must_use]
+    pub fn now(&self) -> Time {
+        self.now
+    }
+
+    /// The identifier of this node.
+    #[must_use]
+    pub fn node(&self) -> NodeId {
+        self.node
+    }
+
+    /// Sends a message to another node, or to this one.
+    ///
+    /// Delivery is not guaranteed, as on a real network.
+    pub fn send(&mut self, to: NodeId, message: N::Message) {
+        let id = self.next_id.take_next();
+        self.effects.push(Effect::Send { id, to, message });
+    }
+
+    /// Delivers `timer` back to this node after `delay`.
+    ///
+    /// A delay that is too long to express ends at [`Time::MAX`]. To wait
+    /// forever, set no timer.
+    pub fn set_timer(&mut self, delay: Duration, timer: N::Timer) -> TimerId {
+        let id = TimerId {
+            at: self.now.after(delay),
+            event: self.next_id.take_next(),
+        };
+        self.effects.push(Effect::SetTimer { id, timer });
+        id
+    }
+
+    /// Cancels a timer of this node.
+    ///
+    /// If the timer has not been delivered yet, it never will be, even if it is
+    /// due right now. Otherwise nothing happens.
+    pub fn cancel_timer(&mut self, timer: TimerId) {
+        let id = self.next_id.take_next();
+        self.effects.push(Effect::CancelTimer { id, timer });
+    }
+
+    /// Reports an event.
+    ///
+    /// `event` is not called when nobody listens, so it must only build the
+    /// event and not change any state.
+    pub fn emit(&mut self, event: impl FnOnce() -> N::Event) {
+        // Take the number even if nobody listens. Otherwise watching a run
+        // would change the numbers of everything after this.
+        let id = self.next_id.take_next();
+        if self.wants_events {
+            let event = event();
+            self.effects.push(Effect::Emit { id, event });
+        }
+    }
+
+    /// Fills `bytes` from this node's random stream.
+    pub fn fill_random(&mut self, bytes: &mut [u8]) {
+        self.rng.fill_bytes(bytes);
+    }
+
+    /// A random number from this node's stream.
+    pub fn random_u64(&mut self) -> u64 {
+        self.rng.next_u64()
+    }
+
+    /// A random number from 0 up to but not including `bound`, all equally
+    /// likely. Returns 0 if `bound` is 0.
+    pub fn random_below(&mut self, bound: u64) -> u64 {
+        if bound == 0 {
+            return 0;
+        }
+        // Drop the lowest values, so that the rest is a multiple of `bound`.
+        let excess = bound.wrapping_neg() % bound;
+        loop {
+            let value = self.rng.next_u64();
+            if value >= excess {
+                return value % bound;
+            }
+        }
+    }
+
+    /// Lets a node that is part of this one handle an input.
+    ///
+    /// The inner node shares this node's identifier, time and random stream, and
+    /// its requests become requests of this node.
+    ///
+    /// ```
+    /// # use rusty_core_node::{Ctx, Input, Node};
+    /// # fn example<Outer: Node, Amf: Node>(
+    /// #     amf: &mut Amf, input: Input<Amf::Message, Amf::Timer>, ctx: &mut Ctx<'_, Outer>,
+    /// # ) where
+    /// #     Outer::Message: From<Amf::Message>,
+    /// #     Outer::Timer: From<Amf::Timer>,
+    /// #     Outer::Event: From<Amf::Event>,
+    /// # {
+    /// ctx.delegate(|ctx| amf.handle(input, ctx));
+    /// # }
+    /// ```
+    pub fn delegate<I: Node, R>(&mut self, run: impl FnOnce(&mut Ctx<'_, I>) -> R) -> R
+    where
+        N::Message: From<I::Message>,
+        N::Timer: From<I::Timer>,
+        N::Event: From<I::Event>,
+    {
+        let mut effects = Vec::new();
+        let result = run(&mut Ctx {
+            now: self.now,
+            node: self.node,
+            wants_events: self.wants_events,
+            rng: &mut *self.rng,
+            next_id: &mut *self.next_id,
+            effects: &mut effects,
+        });
+        self.effects
+            .extend(effects.into_iter().map(|effect| match effect {
+                Effect::Send { id, to, message } => Effect::Send {
+                    id,
+                    to,
+                    message: message.into(),
+                },
+                Effect::SetTimer { id, timer } => Effect::SetTimer {
+                    id,
+                    timer: timer.into(),
+                },
+                Effect::CancelTimer { id, timer } => Effect::CancelTimer { id, timer },
+                Effect::Emit { id, event } => Effect::Emit {
+                    id,
+                    event: event.into(),
+                },
+            }));
+        result
+    }
+}

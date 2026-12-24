@@ -10,8 +10,11 @@ an approach in an issue before writing a large change.
 2. Branch from `main`, or from your fork.
 3. Open a pull request, as a draft while it is unfinished. Its description must
    say `Closes #N`.
-4. Get the checks green and resolve every review comment.
-5. The maintainer squash-merges it. Nobody pushes to `main` directly.
+4. Get the checks green.
+5. An independent reviewer that did not work on the change
+   [reviews it](docs/review.md). Resolve every comment.
+6. It is squash-merged under the [merging rules](GOVERNANCE.md#merging). Nobody
+   pushes to `main` directly.
 
 ## What a change needs
 
@@ -38,11 +41,49 @@ changes with `!`.
 cargo fmt --all --check
 cargo clippy --workspace --all-targets --all-features -- -D warnings
 cargo test --workspace --all-features
+scripts/check-layers.sh
+cargo shear --deny-warnings    # Needs cargo-shear.
+scripts/check-layers-tests.sh # After changing a rule.
+scripts/check-repeatable.sh   # Needs Node.js and wasm-bindgen-cli.
+scripts/check-wireshark.sh    # After changing the codec. Needs tshark.
+scripts/check-capture.sh      # After changing what a run records. Needs tshark.
+scripts/fuzz.sh               # The same. Needs cargo-fuzz.
 ```
 
 CI also builds the documentation, checks dependencies with
 [cargo-deny](https://embarkstudios.github.io/cargo-deny/), lints the scripts and
 workflows, and runs CodeQL.
+
+## Where code goes
+
+The directory of a crate decides its rules, and CI enforces them.
+[ADR 6](docs/adr/0006-crate-layers.md) gives the reasons.
+
+| Directory | For | Rules |
+|---|---|---|
+| `crates/pure` | Functions, simulated nodes, codecs, crypto, the scheduler | `no_std`. No I/O, clock, random source, async, global state or unordered map. Only [listed](crates/pure/allowed-dependencies.txt) external crates |
+| `crates/portable` | Code that needs the standard library and runs in the browser | Compiles to `wasm32-unknown-unknown`. No files, sockets, threads, clock, environment or unordered map; a test that needs one says why with `#[expect]` |
+| `crates/native` | The binary, sockets | None beyond the workspace lints |
+
+A new crate copies the manifest of a neighbor. In a pure crate, use `alloc` for
+`Vec`, `String` and `BTreeMap`, and turn off the default features of
+dependencies that need `std`. Code must not vary by platform or build type. Unit
+tests may use the standard library after `#[cfg(test)] extern crate std;`. Pure crates depend only on
+`types`, `codec`, `crypto` and `node`, never on each other's functions or on a
+runtime.
+
+Dependencies never point to a higher layer, not even those of tests.
+
+[ADR 12](docs/adr/0012-code-checks.md) lists the lints and why we chose them. When
+one is wrong about your code, write `#[expect(the_lint, reason = "why")]` on the
+smallest item that needs it. `#[allow]` and exceptions without a reason fail, and so
+does `#![allow]`. Where a lint fires in only some builds of the code, as `dead_code`
+does in what tests share, add `clippy::allow_attributes` to an `#[allow]`.
+Library code does not print, pure crates do not call `panic!`, and `pub` is only
+for what other crates can use.
+
+`unsafe` is forbidden in every crate. The first crate that must wrap the system
+needs an ADR, and adds an exception for its name to `scripts/check-layers.sh`.
 
 ## Dependencies
 
@@ -61,5 +102,5 @@ you have the right to submit the work. Do so on each commit with
 
 You may use AI tools. You are responsible for what you submit: review it,
 understand it, and sign it off yourself. An AI agent must not add a
-`Signed-off-by` line. For work agents do on branches in this repository, the
-maintainer certifies it by merging.
+`Signed-off-by` line. Work that agents do on branches in this repository is submitted
+on the maintainer's behalf, and the maintainer answers for it.

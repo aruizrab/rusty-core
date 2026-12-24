@@ -3,6 +3,7 @@
 This file explains where Rusty Core is going and why. It does not track progress: the
 [milestones](https://github.com/aruizrab/rusty-core/milestones) and
 [issues](https://github.com/aruizrab/rusty-core/issues) do, and they win if they disagree with this file.
+What the project must become is in the [goals](docs/goals.md).
 
 ## What it is
 
@@ -24,8 +25,12 @@ that would compete with everything above. If you need one, use
 
 ## Milestones
 
-Each milestone ends in something that can be demonstrated. There are no dates, because there is no
+Each milestone is a collection of issues that together can be demonstrated. There are no dates, because there is no
 track record yet to base them on.
+
+**They are not a queue.** Several can be worked on at once. An issue waits only for the issues that it names as
+blocking, never for an earlier milestone. Releases come out in the order of their versions, so a later milestone that
+is finished early waits for its release, not for its work.
 
 | Milestone | Done when |
 |---|---|
@@ -39,14 +44,13 @@ track record yet to base them on.
 | **v1.0.0: Measured scale and stable formats** | Scale results are published, and the scenario, dataset and API formats have compatibility guarantees |
 
 **v0.1.0 is the minimum core that runs**, and nothing more: one gNB, one phone, one successful
-registration, and proof that it repeats. It first runs even earlier, as soon as the gNB can connect.
-Everything after it is a feature added to a core that already works. It is for people who build from
-source; the first published release is v0.2.0.
+registration, and proof that it repeats. It is built and on `main`.
+Everything after it is a feature added to a core that already works. The first published release is v0.2.0.
 
-Only v0.1.0 and v0.2.0 are split into detailed issues. Each later milestone has a tracking issue that is
-broken down when its turn comes, because a detailed plan made now would be a guess.
+Every requirement of a goal has at least one issue. Those of later milestones are outlines, which are refined or
+split when somebody starts them, because a detailed plan made now would be a guess.
 
-**Why outside simulators come before the browser.** Our phones, radios and core share one codebase, so
+**Why outside simulators are released before the browser.** Our phones, radios and core share one codebase, so
 they can all misread the specification in the same way and still agree with each other. Wireshark checks
 that messages are well formed, not that the behavior is right. Datasets from a core that has never
 talked to anyone else would be hard to trust.

@@ -1,7 +1,7 @@
 # Architecture
 
-This is the intended design. Nothing here is implemented yet. The reasons behind the main choices are in
-the [decision records](adr/).
+This is the intended design, and much of it is not built yet. The issues of the [goals](goals.md) say what is.
+The reasons behind the main choices are in the [decision records](adr/).
 
 ## Overview
 
@@ -60,22 +60,22 @@ SMF apply local policy when there is no dynamic policy.
    [varying by platform](https://doc.rust-lang.org/nightly/std/primitive.f64.html). State machines use
    integers. The radio model uses one bundled math library on every platform.
 3. **Real bytes.** N1, N2, N3 and N4 messages are always encoded and decoded, never passed as structures.
-   Calls between functions are passed directly and rendered as HTTP/2 when captured. A test keeps that
-   rendering equal to what `distributed` mode sends.
+   Calls between functions are passed directly. From v0.7.0 a capture renders them as HTTP/2, and a test keeps
+   that rendering equal to what `distributed` mode sends.
 4. **State can be saved.** All state serializes, including random generators and pending timers.
 5. **No required kernel features.** See
-   [ADR 4](adr/0004-no-kernel-dependencies.md). Optional accelerators may exist, but every feature works
+   [ADR 4](adr/0004-no-kernel-dependencies.md) and, for SCTP, [ADR 7](adr/0007-sctp-backends.md). Optional accelerators may exist, but every feature works
    without them.
 6. **All input is hostile.** Decoders return errors, never panic, and never allocate from an unchecked
-   length. Each has a fuzz target. `unsafe` is denied outside a few named crates that wrap the system.
+   length. Each has a fuzz target. `unsafe` is forbidden in every crate. A crate that has to wrap the system needs an ADR.
 7. **Secrets stay out of the data.** Keys are redacted from logs, events and API responses. Captures of
    encrypted signaling need keys to be readable, so a scenario can explicitly export its keys, which are
    always generated test keys.
-8. **Procedures cite their clause**, and the specification versions are pinned in the repository.
+8. **Procedures cite their clause.**
 
 ## Datasets
 
-A run directory holds one pcapng file per interface, event tables in JSONL and Parquet, KPIs named after
+[datasets.md](datasets.md) describes what a run records today. In the end, a run directory holds one pcapng file per interface, event tables in JSONL and Parquet, KPIs named after
 TS 28.552, ground-truth labels, and `manifest.json` with the scenario hash, seed, version, per-node 3GPP
 release and checksums.
 
@@ -119,7 +119,5 @@ not permit.
 
 ## Open questions
 
-- Adopt existing Rust codecs for NAS, NGAP and PFCP, or write our own?
-- Can an existing Rust SCTP library built for WebRTC serve N2, or do we need our own?
-- May 3GPP's ASN.1 and OpenAPI files be redistributed here? Until confirmed, none are committed.
+- May 3GPP's OpenAPI files be redistributed here? Until confirmed, none are committed.
 - How many messages does one phone really need, and what does capture cost?

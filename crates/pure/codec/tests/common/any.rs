@@ -1,0 +1,892 @@
+//! Any message that these crates can express.
+
+use std::{
+    collections::BTreeSet,
+    net::{Ipv4Addr, Ipv6Addr},
+    num::NonZeroU8,
+};
+
+use proptest::{
+    collection::vec,
+    option::{of, weighted},
+    prelude::*,
+    sample::select,
+};
+use rusty_core_codec::{
+    nas::{self, sm},
+    ngap,
+    session::{Ambr, Arp, ArpPriority, BitRate, FiveQi, SessionType, SscMode},
+};
+use rusty_core_types::{
+    AmfId, ConcealedMsin, Dnn, GnbId, Guami, Guti, Mcc, Mnc, Msin, PduSessionId, Plmn,
+    ProtectionScheme, Qfi, RoutingIndicator, STmsi, SchemeOutput, Sd, Snssai, Suci, Tac, Tai, Teid,
+    Tmsi,
+};
+
+fn plmn() -> impl Strategy<Value = Plmn> {
+    (vec(0..10_u8, 3), vec(0..10_u8, 2..=3)).prop_map(|(mcc, mnc)| Plmn {
+        mcc: Mcc::from_digits(mcc).unwrap(),
+        mnc: Mnc::from_digits(mnc).unwrap(),
+    })
+}
+
+fn tac() -> impl Strategy<Value = Tac> {
+    (0..1_u32 << 24).prop_map(|code| Tac::new(code).unwrap())
+}
+
+fn tai() -> impl Strategy<Value = Tai> {
+    (plmn(), tac()).prop_map(|(plmn, tac)| Tai { plmn, tac })
+}
+
+/// Areas of one network in half of the cases.
+fn tais() -> impl Strategy<Value = Vec<Tai>> {
+    let one_network = (plmn(), vec(tac(), 1..=16)).prop_map(|(plmn, codes)| {
+        let areas = codes.into_iter().map(|tac| Tai { plmn, tac });
+        areas.collect()
+    });
+    prop_oneof![one_network, vec(tai(), 1..=16)]
+}
+
+fn guami() -> impl Strategy<Value = Guami> {
+    (plmn(), any::<u8>(), 0..1_u16 << 10, 0..1_u8 << 6).prop_map(|(plmn, region, set, pointer)| {
+        let amf = AmfId::new(region, set, pointer).unwrap();
+        Guami { plmn, amf }
+    })
+}
+
+fn guti() -> impl Strategy<Value = Guti> {
+    (guami(), any::<u32>()).prop_map(|(guami, tmsi)| Guti {
+        guami,
+        tmsi: Tmsi(tmsi),
+    })
+}
+
+fn s_tmsi() -> impl Strategy<Value = STmsi> {
+    guti().prop_map(Guti::s_tmsi)
+}
+
+fn gnb_id() -> impl Strategy<Value = GnbId> {
+    (any::<u32>(), 22..=32_u8)
+        .prop_map(|(value, bits)| GnbId::new(value >> (32 - bits), bits).unwrap())
+}
+
+fn slice() -> impl Strategy<Value = Snssai> {
+    (any::<u8>(), of(0..1_u32 << 24))
+        .prop_map(|(sst, sd)| Snssai::new(sst, sd.map(|sd| Sd::new(sd).unwrap())))
+}
+
+fn slices(max: usize) -> impl Strategy<Value = Vec<Snssai>> {
+    vec(slice(), 1..=max)
+}
+
+fn session() -> impl Strategy<Value = PduSessionId> {
+    (1..=15_u8).prop_map(|id| PduSessionId::new(id).unwrap())
+}
+
+fn dnn() -> impl Strategy<Value = Dnn> {
+    let label = "[A-Za-z0-9]([A-Za-z0-9-]{0,10}[A-Za-z0-9])?";
+    vec(label, 1..=5).prop_map(|labels| labels.join(".").parse().unwrap())
+}
+
+fn flow(lowest: u8) -> impl Strategy<Value = Qfi> {
+    (lowest..64).prop_map(|id| Qfi::new(id).unwrap())
+}
+
+fn five_qi() -> impl Strategy<Value = FiveQi> {
+    (1..255_u8).prop_map(|number| FiveQi::new(number).unwrap())
+}
+
+fn session_type() -> impl Strategy<Value = SessionType> {
+    use SessionType::{Ethernet, Ipv4, Ipv4v6, Ipv6, Unstructured};
+    select(&[Ipv4, Ipv6, Ipv4v6, Ethernet, Unstructured])
+}
+
+fn ambr(rate: impl Strategy<Value = u64> + Clone) -> impl Strategy<Value = Ambr> {
+    let rate = rate.prop_map(|rate| BitRate::new(rate).unwrap());
+    (rate.clone(), rate).prop_map(|(downlink, uplink)| Ambr { downlink, uplink })
+}
+
+/// Any rate that NGAP can say, short and long ones.
+fn ngap_ambr() -> impl Strategy<Value = Ambr> {
+    ambr((0..42_u32, 0..=BitRate::MAX.get()).prop_map(|(shift, rate)| rate >> shift))
+}
+
+fn suci() -> impl Strategy<Value = Suci> {
+    let null = vec(0..10_u8, 1..=9)
+        .prop_map(|digits| SchemeOutput::Null(Msin::from_digits(digits).unwrap()));
+    // The shortest output of each scheme. For the profiles that is a public key, a
+    // tag of 8 octets (TS 33.501 §C.3.4) and 1 to 5 octets, which hold the MSIN.
+    // Key 255 is reserved (TS 24.501 §9.11.3.4).
+    let schemes = select(&[(1_u8, 41), (2, 42), (12, 1), (15, 1)]);
+    let concealed = (schemes, 1..255_u8, vec(any::<u8>(), 46)).prop_map(
+        |((scheme, shortest), key, mut output)| {
+            output.truncate(shortest + usize::from(key % 5));
+            let key = NonZeroU8::new(key).unwrap();
+            let scheme = ProtectionScheme::new(scheme).unwrap();
+            SchemeOutput::Concealed(ConcealedMsin::new(scheme, key, output).unwrap())
+        },
+    );
+    let routing =
+        vec(0..10_u8, 1..=4).prop_map(|digits| RoutingIndicator::from_digits(digits).unwrap());
+    (plmn(), routing, prop_oneof![null, concealed])
+        .prop_map(|(home, routing, output)| Suci::new(home, routing, output).unwrap())
+}
+
+fn name() -> impl Strategy<Value = ngap::NodeName> {
+    "[A-Za-z0-9 '()+,./:=?-]{1,150}".prop_map(|name| name.as_str().try_into().unwrap())
+}
+
+fn plmn_support() -> impl Strategy<Value = ngap::PlmnSupport> {
+    (plmn(), slices(20)).prop_map(|(plmn, slices)| ngap::PlmnSupport { plmn, slices })
+}
+
+fn supported_ta() -> impl Strategy<Value = ngap::SupportedTa> {
+    (tac(), vec(plmn_support(), 1..=12)).prop_map(|(tac, plmns)| ngap::SupportedTa { tac, plmns })
+}
+
+fn location() -> impl Strategy<Value = ngap::UserLocation> {
+    (plmn(), gnb_id(), any::<u16>(), tai(), any::<Option<u32>>()).prop_map(
+        |(cell_plmn, gnb, cell, tai, time_stamp)| {
+            // The gNB identity leaves 4 to 14 of the 36 bits.
+            let cell = cell % (1 << (36 - gnb.bits()));
+            ngap::UserLocation {
+                cell_plmn,
+                cell: ngap::CellIdentity::new(gnb, cell).unwrap(),
+                tai,
+                time_stamp,
+            }
+        },
+    )
+}
+
+pub(crate) fn cause() -> impl Strategy<Value = ngap::Cause> {
+    use ngap::Cause;
+    prop_oneof![
+        select(ngap::CauseRadioNetwork::ALL).prop_map(Cause::RadioNetwork),
+        select(ngap::CauseTransport::ALL).prop_map(Cause::Transport),
+        select(ngap::CauseNas::ALL).prop_map(Cause::Nas),
+        select(ngap::CauseProtocol::ALL).prop_map(Cause::Protocol),
+        select(ngap::CauseMisc::ALL).prop_map(Cause::Misc),
+    ]
+}
+
+fn criticality() -> impl Strategy<Value = ngap::Criticality> + Clone {
+    use ngap::Criticality::{Ignore, Notify, Reject};
+    select(&[Reject, Ignore, Notify])
+}
+
+fn diagnostics() -> impl Strategy<Value = ngap::CriticalityDiagnostics> {
+    use ngap::TriggeringMessage::{Initiating, SuccessfulOutcome, UnsuccessfulOutcome};
+    let message = select(&[Initiating, SuccessfulOutcome, UnsuccessfulOutcome]);
+    let element = (criticality(), any::<u16>(), select(ngap::IeError::ALL)).prop_map(
+        |(criticality, id, error)| ngap::IeDiagnostics {
+            criticality,
+            id,
+            error,
+        },
+    );
+    let elements = prop_oneof![4 => vec(element.clone(), 0..5), 1 => vec(element, 0..=256)];
+    (
+        any::<Option<u8>>(),
+        of(message),
+        of(criticality()),
+        elements,
+    )
+        .prop_map(
+            |(procedure_code, triggering_message, procedure_criticality, elements)| {
+                ngap::CriticalityDiagnostics {
+                    procedure_code,
+                    triggering_message,
+                    procedure_criticality,
+                    elements,
+                }
+            },
+        )
+}
+
+/// Any number that both sides of N2 can give a phone.
+fn ue_ids() -> impl Strategy<Value = (ngap::AmfUeNgapId, ngap::RanUeNgapId)> {
+    let bits = 0..=40_u32;
+    (any::<u64>(), bits, any::<u32>(), 0..32_u32).prop_map(|(amf, amf_bits, ran, shift)| {
+        let amf = amf & ((1 << amf_bits) - 1);
+        (amf.try_into().unwrap(), (ran >> shift).into())
+    })
+}
+
+/// Mostly short, sometimes so long that its length takes more octets.
+fn nas_octets() -> impl Strategy<Value = Vec<u8>> {
+    prop_oneof![
+        8 => vec(any::<u8>(), 1..200),
+        1 => vec(any::<u8>(), 200..20_000),
+        1 => vec(any::<u8>(), 65_000..=65_535),
+    ]
+}
+
+fn tunnel() -> impl Strategy<Value = ngap::Tunnel> {
+    let address = prop_oneof![
+        any::<Ipv4Addr>().prop_map(ngap::TunnelAddress::V4),
+        any::<Ipv6Addr>().prop_map(ngap::TunnelAddress::V6),
+        any::<(Ipv4Addr, Ipv6Addr)>().prop_map(|(v4, v6)| ngap::TunnelAddress::Both(v4, v6)),
+    ];
+    (address, any::<u32>()).prop_map(|(address, teid)| ngap::Tunnel {
+        address,
+        teid: Teid(teid),
+    })
+}
+
+pub(crate) fn setup_request_transfer() -> impl Strategy<Value = ngap::SetupRequestTransfer> {
+    let arp = (1..=15_u8, any::<[bool; 2]>()).prop_map(|(level, [may_preempt, preemptable])| Arp {
+        priority: ArpPriority::new(level).unwrap(),
+        may_preempt,
+        preemptable,
+    });
+    let flow =
+        (flow(0), five_qi(), arp).prop_map(|(id, five_qi, arp)| ngap::QosFlow { id, five_qi, arp });
+    (of(ngap_ambr()), tunnel(), session_type(), vec(flow, 1..=64)).prop_map(
+        |(ambr, uplink, session_type, flows)| ngap::SetupRequestTransfer {
+            ambr,
+            uplink,
+            session_type,
+            flows,
+        },
+    )
+}
+
+pub(crate) fn setup_response_transfer() -> impl Strategy<Value = ngap::SetupResponseTransfer> {
+    let failed = vec((flow(0), cause()), 0..=64);
+    (tunnel(), vec(flow(0), 1..=64), failed).prop_map(|(downlink, flows, failed_flows)| {
+        ngap::SetupResponseTransfer {
+            downlink,
+            flows,
+            failed_flows,
+        }
+    })
+}
+
+pub(crate) fn setup_failure_transfer() -> impl Strategy<Value = ngap::SetupFailureTransfer> {
+    (cause(), of(diagnostics()))
+        .prop_map(|(cause, diagnostics)| ngap::SetupFailureTransfer { cause, diagnostics })
+}
+
+/// Any octets, because the AMF does not read them.
+fn session_items() -> impl Strategy<Value = Vec<ngap::SessionItem>> {
+    let item =
+        (session(), vec(any::<u8>(), 0..200)).prop_map(|(session, transfer)| ngap::SessionItem {
+            session,
+            transfer: transfer.into(),
+        });
+    vec(item, 1..=16)
+}
+
+fn session_message() -> impl Strategy<Value = ngap::Message> {
+    let nas = || nas_octets().prop_map(ngap::NasPdu);
+    let to_set_up = (
+        session(),
+        weighted(0.2, vec(any::<u8>(), 1..200).prop_map(ngap::NasPdu)),
+        slice(),
+        vec(any::<u8>(), 0..200),
+    )
+        .prop_map(|(session, nas, slice, transfer)| ngap::SessionToSetUp {
+            session,
+            nas,
+            slice,
+            transfer: transfer.into(),
+        });
+    prop_oneof![
+        (ue_ids(), of(nas()), vec(to_set_up, 1..=16), of(ngap_ambr())).prop_map(
+            |((amf_ue_id, ran_ue_id), nas, sessions, ue_ambr)| {
+                ngap::PduSessionResourceSetupRequest {
+                    amf_ue_id,
+                    ran_ue_id,
+                    nas,
+                    sessions,
+                    ue_ambr,
+                }
+                .into()
+            }
+        ),
+        (
+            ue_ids(),
+            of(session_items()),
+            of(session_items()),
+            of(diagnostics())
+        )
+            .prop_map(|((amf_ue_id, ran_ue_id), set_up, failed, diagnostics)| {
+                ngap::PduSessionResourceSetupResponse {
+                    amf_ue_id,
+                    ran_ue_id,
+                    set_up,
+                    failed,
+                    diagnostics,
+                }
+                .into()
+            }),
+        (ue_ids(), of(nas()), session_items()).prop_map(
+            |((amf_ue_id, ran_ue_id), nas, sessions)| {
+                ngap::PduSessionResourceReleaseCommand {
+                    amf_ue_id,
+                    ran_ue_id,
+                    nas,
+                    sessions,
+                }
+                .into()
+            }
+        ),
+        (ue_ids(), session_items(), of(location()), of(diagnostics())).prop_map(
+            |((amf_ue_id, ran_ue_id), released, location, diagnostics)| {
+                ngap::PduSessionResourceReleaseResponse {
+                    amf_ue_id,
+                    ran_ue_id,
+                    released: Some(released),
+                    location,
+                    diagnostics,
+                }
+                .into()
+            }
+        ),
+    ]
+}
+
+pub(crate) fn ngap_message() -> impl Strategy<Value = ngap::Message> {
+    prop_oneof![3 => other_ngap_message(), 1 => session_message()]
+}
+
+#[expect(clippy::too_many_lines, reason = "a table with one entry per message")]
+fn other_ngap_message() -> impl Strategy<Value = ngap::Message> {
+    let nas = || nas_octets().prop_map(ngap::NasPdu);
+    let gnb = (plmn(), gnb_id()).prop_map(|(plmn, gnb)| ngap::GlobalGnbId { plmn, gnb });
+    let served = (guami(), weighted(0.2, name()))
+        .prop_map(|(guami, backup_amf)| ngap::ServedGuami { guami, backup_amf });
+    let capabilities = any::<[u16; 4]>().prop_map(|[a, b, c, d]| ngap::UeSecurityCapabilities {
+        nr_encryption: a,
+        nr_integrity: b,
+        eutra_encryption: c,
+        eutra_integrity: d,
+    });
+    let released = ue_ids().prop_flat_map(|(amf, ran)| {
+        prop_oneof![
+            Just(ngap::UeNgapIds::Pair { amf, ran }),
+            Just(ngap::UeNgapIds::Amf(amf)),
+        ]
+    });
+    prop_oneof![
+        (
+            gnb,
+            of(name()),
+            vec(supported_ta(), 1..4),
+            select(ngap::PagingDrx::ALL)
+        )
+            .prop_map(|(gnb, name, tracking_areas, drx)| {
+                ngap::NgSetupRequest {
+                    gnb,
+                    name,
+                    tracking_areas,
+                    default_paging_drx: Some(drx),
+                }
+                .into()
+            }),
+        (
+            name(),
+            vec(served, 1..5),
+            any::<u8>(),
+            vec(plmn_support(), 1..=12),
+            of(diagnostics())
+        )
+            .prop_map(|(name, served_guamis, capacity, plmns, diagnostics)| {
+                ngap::NgSetupResponse {
+                    name,
+                    served_guamis,
+                    relative_capacity: Some(capacity),
+                    plmns,
+                    diagnostics,
+                }
+                .into()
+            }),
+        (
+            cause(),
+            of(select(ngap::TimeToWait::ALL)),
+            of(diagnostics())
+        )
+            .prop_map(|(cause, time_to_wait, diagnostics)| {
+                ngap::NgSetupFailure {
+                    cause: Some(cause),
+                    time_to_wait,
+                    diagnostics,
+                }
+                .into()
+            }),
+        (
+            ue_ids(),
+            nas(),
+            location(),
+            select(ngap::RrcEstablishmentCause::ALL),
+            of(s_tmsi()),
+            any::<bool>(),
+            of(slices(8))
+        )
+            .prop_map(
+                |((_, ran_ue_id), nas, location, cause, s_tmsi, context_requested, slices)| {
+                    ngap::InitialUeMessage {
+                        ran_ue_id,
+                        nas,
+                        location,
+                        establishment_cause: Some(cause),
+                        s_tmsi,
+                        context_requested,
+                        allowed_slices: slices,
+                    }
+                    .into()
+                }
+            ),
+        (ue_ids(), nas(), of(slices(8))).prop_map(|((amf_ue_id, ran_ue_id), nas, slices)| {
+            ngap::DownlinkNasTransport {
+                amf_ue_id,
+                ran_ue_id,
+                nas,
+                allowed_slices: slices,
+            }
+            .into()
+        }),
+        (ue_ids(), nas(), location()).prop_map(|((amf_ue_id, ran_ue_id), nas, location)| {
+            ngap::UplinkNasTransport {
+                amf_ue_id,
+                ran_ue_id,
+                nas,
+                location: Some(location),
+            }
+            .into()
+        }),
+        (
+            ue_ids(),
+            guami(),
+            slices(8),
+            capabilities,
+            any::<[u8; 32]>(),
+            of(nas())
+        )
+            .prop_map(
+                |((amf_ue_id, ran_ue_id), guami, allowed_slices, capabilities, key, nas)| {
+                    ngap::InitialContextSetupRequest {
+                        amf_ue_id,
+                        ran_ue_id,
+                        guami,
+                        allowed_slices,
+                        security_capabilities: capabilities,
+                        key: ngap::KGnb::from_bytes(key),
+                        nas,
+                    }
+                    .into()
+                }
+            ),
+        (ue_ids(), of(diagnostics())).prop_map(|((amf_ue_id, ran_ue_id), diagnostics)| {
+            ngap::InitialContextSetupResponse {
+                amf_ue_id,
+                ran_ue_id,
+                diagnostics,
+            }
+            .into()
+        }),
+        (ue_ids(), cause(), of(diagnostics())).prop_map(
+            |((amf_ue_id, ran_ue_id), cause, diagnostics)| {
+                ngap::InitialContextSetupFailure {
+                    amf_ue_id,
+                    ran_ue_id,
+                    cause: Some(cause),
+                    diagnostics,
+                }
+                .into()
+            }
+        ),
+        (ue_ids(), cause()).prop_map(|((amf_ue_id, ran_ue_id), cause)| {
+            ngap::UeContextReleaseRequest {
+                amf_ue_id,
+                ran_ue_id,
+                cause: Some(cause),
+            }
+            .into()
+        }),
+        (released, cause()).prop_map(|(ue_ids, cause)| {
+            ngap::UeContextReleaseCommand {
+                ue_ids,
+                cause: Some(cause),
+            }
+            .into()
+        }),
+        (ue_ids(), of(location()), of(diagnostics())).prop_map(
+            |((amf_ue_id, ran_ue_id), location, diagnostics)| {
+                ngap::UeContextReleaseComplete {
+                    amf_ue_id,
+                    ran_ue_id,
+                    location,
+                    diagnostics,
+                }
+                .into()
+            }
+        ),
+        (of(ue_ids()), of(cause()), of(diagnostics()), of(s_tmsi())).prop_map(
+            |(ids, cause, diagnostics, s_tmsi)| {
+                let (amf_ue_id, ran_ue_id) = ids.unzip();
+                ngap::ErrorIndication {
+                    amf_ue_id,
+                    ran_ue_id,
+                    cause,
+                    diagnostics,
+                    s_tmsi,
+                }
+                .into()
+            }
+        ),
+    ]
+}
+
+fn key_set() -> impl Strategy<Value = nas::KeySet> {
+    (0..7_u8).prop_map(|id| nas::KeySet::native(id).unwrap())
+}
+
+fn identity() -> impl Strategy<Value = nas::MobileIdentity> {
+    prop_oneof![
+        suci().prop_map(nas::MobileIdentity::Suci),
+        guti().prop_map(nas::MobileIdentity::Guti),
+    ]
+}
+
+fn capability() -> impl Strategy<Value = nas::UeSecurityCapability> {
+    (any::<[u8; 2]>(), of(any::<[u8; 2]>())).prop_map(|([ea, ia], eutra)| {
+        let nr = nas::UeSecurityCapability::nr(ea, ia);
+        eutra.map_or(nr.clone(), |[ea, ia]| nr.with_eutra(ea, ia))
+    })
+}
+
+fn timer() -> impl Strategy<Value = nas::Timer> {
+    prop_oneof![
+        Just(nas::Timer::Deactivated),
+        (
+            1..32_u64,
+            select(&[2_u64, 30, 60, 600, 3600, 36_000, 1_152_000])
+        )
+            .prop_map(|(count, unit)| nas::Timer::Seconds(count * unit)),
+    ]
+}
+
+#[expect(clippy::too_many_lines, reason = "a table with one entry per message")]
+pub(crate) fn nas_message() -> impl Strategy<Value = nas::Message> {
+    use nas::{AccessType, Algorithm, IdentityType, RegistrationKind};
+
+    let container = || of(nas_octets().prop_map(nas::NasContainer));
+    let gmm_cause = || select(nas::GmmCause::ALL);
+    let algorithm = || select(&Algorithm::ALL);
+    let kind = select(&[
+        RegistrationKind::Initial,
+        RegistrationKind::MobilityUpdate,
+        RegistrationKind::PeriodicUpdate,
+        RegistrationKind::Emergency,
+        RegistrationKind::SnpnOnboarding,
+        RegistrationKind::DisasterRoamingUpdate,
+        RegistrationKind::DisasterRoamingInitial,
+    ]);
+    let access = select(&[
+        AccessType::ThreeGpp,
+        AccessType::NonThreeGpp,
+        AccessType::Both,
+    ]);
+    let identity_type = select(&[
+        IdentityType::Suci,
+        IdentityType::Guti,
+        IdentityType::Imei,
+        IdentityType::STmsi,
+        IdentityType::Imeisv,
+        IdentityType::MacAddress,
+        IdentityType::Eui64,
+    ]);
+    let request = select(&[
+        nas::RequestType::Initial,
+        nas::RequestType::Existing,
+        nas::RequestType::InitialEmergency,
+        nas::RequestType::ExistingEmergency,
+        nas::RequestType::Modification,
+        nas::RequestType::MultiAccess,
+    ]);
+    prop_oneof![
+        (
+            kind,
+            any::<bool>(),
+            of(key_set()),
+            identity(),
+            of(capability()),
+            of(slices(8)),
+            container()
+        )
+            .prop_map(
+                |(kind, follow_on, key_set, identity, capability, slices, container)| {
+                    nas::RegistrationRequest {
+                        kind,
+                        follow_on,
+                        key_set,
+                        identity,
+                        security_capability: capability,
+                        requested_slices: slices,
+                        container,
+                    }
+                    .into()
+                }
+            ),
+        (access, of(guti()), of(tais()), of(slices(8)), of(timer())).prop_map(
+            |(access, guti, tracking_areas, allowed_slices, timer)| {
+                nas::RegistrationAccept {
+                    access,
+                    guti,
+                    tracking_areas,
+                    allowed_slices,
+                    periodic_update_timer: timer,
+                }
+                .into()
+            }
+        ),
+        Just(nas::RegistrationComplete.into()),
+        gmm_cause().prop_map(|cause| nas::RegistrationReject { cause }.into()),
+        (key_set(), vec(any::<u8>(), 2..=255), any::<[[u8; 16]; 2]>()).prop_map(
+            |(key_set, abba, [rand, autn])| {
+                nas::AuthenticationRequest {
+                    key_set,
+                    abba,
+                    rand,
+                    autn,
+                }
+                .into()
+            }
+        ),
+        any::<[u8; 16]>().prop_map(|res_star| nas::AuthenticationResponse { res_star }.into()),
+        Just(nas::AuthenticationReject.into()),
+        (gmm_cause(), any::<[u8; 14]>()).prop_map(|(cause, auts)| {
+            let auts = (cause == nas::GmmCause::SynchronizationFailure).then_some(auts);
+            nas::AuthenticationFailure { cause, auts }.into()
+        }),
+        identity_type.prop_map(|identity| nas::IdentityRequest { identity }.into()),
+        of(identity()).prop_map(|identity| nas::IdentityResponse { identity }.into()),
+        (
+            algorithm(),
+            algorithm(),
+            key_set(),
+            capability(),
+            any::<bool>()
+        )
+            .prop_map(
+                |(ciphering, integrity, key_set, replayed_capability, resend_request)| {
+                    nas::SecurityModeCommand {
+                        ciphering,
+                        integrity,
+                        key_set,
+                        replayed_capability,
+                        resend_request,
+                    }
+                    .into()
+                }
+            ),
+        container().prop_map(|container| nas::SecurityModeComplete { container }.into()),
+        gmm_cause().prop_map(|cause| nas::SecurityModeReject { cause }.into()),
+        gmm_cause().prop_map(|cause| nas::GmmStatus { cause }.into()),
+        (session(), nas_octets(), of(request), of(slice()), of(dnn())).prop_map(
+            |(session, payload, request, slice, dnn)| {
+                nas::UlNasTransport {
+                    session,
+                    payload: nas::NasContainer(payload),
+                    request,
+                    slice,
+                    dnn,
+                }
+                .into()
+            }
+        ),
+        (session(), nas_octets(), of(gmm_cause()), of(back_off())).prop_map(
+            |(session, payload, cause, back_off)| {
+                nas::DlNasTransport {
+                    session,
+                    payload: nas::NasContainer(payload),
+                    cause,
+                    back_off,
+                }
+                .into()
+            }
+        ),
+    ]
+}
+
+/// The units of GPRS timer 3 (TS 24.008 §10.5.7.4a) without the one of 320 hours, which
+/// a back-off timer does not have.
+fn back_off() -> impl Strategy<Value = nas::Timer> {
+    prop_oneof![
+        Just(nas::Timer::Deactivated),
+        (0..32_u64, select(&[2_u64, 30, 60, 600, 3600, 36_000]))
+            .prop_map(|(count, unit)| nas::Timer::Seconds(count * unit)),
+    ]
+}
+
+/// Filters whose components are valid (TS 24.501 table 9.11.4.13.1).
+fn packet_filter() -> impl Strategy<Value = sm::PacketFilter> {
+    use sm::Direction::{Both, Downlink, Uplink};
+    let port = any::<[u8; 2]>().prop_map(|[a, b]| vec![0x50, a, b]);
+    let protocol = any::<u8>().prop_map(|number| vec![0x30, number]);
+    let address = any::<[u8; 8]>().prop_map(|octets| [&[0x10], &octets[..]].concat());
+    let components = (of(address), protocol, of(port)).prop_map(|(address, protocol, port)| {
+        let parts = [
+            address.unwrap_or_default(),
+            protocol,
+            port.unwrap_or_default(),
+        ];
+        sm::Matches::Components(parts.concat())
+    });
+    let matches = prop_oneof![Just(sm::Matches::All), components];
+    (0..16_u8, select(&[Downlink, Uplink, Both]), matches).prop_map(|(id, direction, matches)| {
+        sm::PacketFilter {
+            id,
+            direction,
+            matches,
+        }
+    })
+}
+
+fn qos_rule() -> impl Strategy<Value = sm::QosRule> {
+    let filters = vec(packet_filter(), 1..=15).prop_map(|mut filters| {
+        let first = filters.first().map_or(0, |filter| filter.id);
+        for (id, filter) in (first..16).chain(0..first).zip(&mut filters) {
+            filter.id = id;
+        }
+        filters
+    });
+    (1..=255_u8, any::<bool>(), filters, any::<u8>(), flow(1)).prop_map(
+        |(id, default, filters, precedence, flow)| sm::QosRule {
+            id,
+            default,
+            filters,
+            precedence,
+            flow,
+        },
+    )
+}
+
+/// Rules that go together (TS 24.501 §6.4.1.3).
+fn qos_rules() -> impl Strategy<Value = Vec<sm::QosRule>> {
+    let rules = vec(qos_rule(), 1..=8);
+    (rules, any::<prop::sample::Index>()).prop_map(|(mut rules, default)| {
+        let default = default.index(rules.len());
+        let mut numbers = BTreeSet::new();
+        let mut precedences = BTreeSet::new();
+        for (place, rule) in rules.iter_mut().enumerate() {
+            while !numbers.insert(rule.id) {
+                rule.id = rule.id.checked_add(1).unwrap_or(1);
+            }
+            while !precedences.insert(rule.precedence) {
+                rule.precedence = rule.precedence.wrapping_add(1);
+            }
+            rule.default = place == default;
+        }
+        rules
+    })
+}
+
+fn accept() -> impl Strategy<Value = sm::EstablishmentAccept> {
+    let cause = of(select(sm::SmCause::ALL));
+    // Counts of the units 1 kbit/s, 4 kbit/s and so on up to 1 Gbit/s.
+    let units = [1_000, 4_000, 16_000, 256_000, 1_000_000, 64_000_000];
+    let rate = (0..=62_500_u64, select(Vec::from(units))).prop_map(|(count, unit)| count * unit);
+    let interface = any::<[u8; 8]>;
+    let address = prop_oneof![
+        any::<Ipv4Addr>().prop_map(sm::PduAddress::V4),
+        interface().prop_map(sm::PduAddress::V6),
+        (any::<Ipv4Addr>(), interface()).prop_map(|(v4, v6)| sm::PduAddress::V4v6(v4, v6)),
+    ];
+    let five_qi =
+        five_qi().prop_filter("not implemented", |five_qi| !five_qi.has_guaranteed_rate());
+    let description =
+        (flow(1), five_qi).prop_map(|(flow, five_qi)| sm::FlowDescription { flow, five_qi });
+    (
+        (session_type(), ssc_mode(), qos_rules(), ambr(rate)),
+        (cause, of(address), of(slice())),
+        (vec(description, 0..=8), of(dnn())),
+    )
+        .prop_map(
+            |(
+                (session_type, ssc_mode, mut qos_rules, ambr),
+                (cause, address, slice),
+                (mut flows, dnn),
+            )| {
+                if session_type == SessionType::Unstructured {
+                    qos_rules.truncate(1);
+                    qos_rules[0].default = true;
+                    qos_rules[0].filters.clear();
+                }
+                // Each flow once, and with a description if its number would stand for a
+                // guaranteed rate.
+                if session_type == SessionType::Unstructured {
+                    flows.retain(|description| description.flow == qos_rules[0].flow);
+                }
+                let mut described = BTreeSet::new();
+                flows.retain(|description| described.insert(description.flow));
+                for flow in qos_rules.iter().map(|rule| rule.flow) {
+                    let guaranteed = FiveQi::new(flow.get()).unwrap().has_guaranteed_rate();
+                    if guaranteed && described.insert(flow) {
+                        let five_qi = FiveQi::new(9).unwrap();
+                        flows.push(sm::FlowDescription { flow, five_qi });
+                    }
+                }
+                sm::EstablishmentAccept {
+                    session_type,
+                    ssc_mode,
+                    qos_rules,
+                    ambr,
+                    cause,
+                    address,
+                    slice,
+                    flows,
+                    dnn,
+                }
+            },
+        )
+}
+
+fn ssc_mode() -> impl Strategy<Value = SscMode> {
+    select(&[SscMode::Mode1, SscMode::Mode2, SscMode::Mode3])
+}
+
+pub(crate) fn sm_message() -> impl Strategy<Value = sm::Message> {
+    use sm::IntegrityRate::{Full, Kbps64, Null};
+    let cause = || select(sm::SmCause::ALL);
+    let rate = || select(&[Kbps64, Null, Full]);
+    let modes = any::<[bool; 3]>().prop_map(|[mode_1, mode_2, mode_3]| sm::SscModes {
+        mode_1,
+        mode_2,
+        mode_3,
+    });
+    let body = prop_oneof![
+        1 => (rate(), rate(), of(session_type()), of(ssc_mode())).prop_map(
+            |(uplink, downlink, session_type, ssc_mode)| {
+                sm::EstablishmentRequest {
+                    integrity_rates: sm::IntegrityRates { uplink, downlink },
+                    session_type,
+                    ssc_mode,
+                }
+                .into()
+            }
+        ),
+        4 => accept().prop_map(sm::Body::from),
+        1 => (cause(), of(back_off()), of(modes)).prop_map(|(cause, back_off, allowed_ssc_modes)| {
+            sm::EstablishmentReject {
+                cause,
+                back_off,
+                allowed_ssc_modes,
+            }
+            .into()
+        }),
+        1 => of(cause()).prop_map(|cause| sm::ReleaseRequest { cause }.into()),
+        1 => cause().prop_map(|cause| sm::ReleaseReject { cause }.into()),
+        1 => (cause(), of(back_off()))
+            .prop_map(|(cause, back_off)| sm::ReleaseCommand { cause, back_off }.into()),
+        1 => of(cause()).prop_map(|cause| sm::ReleaseComplete { cause }.into()),
+        1 => cause().prop_map(|cause| sm::Status { cause }.into()),
+    ];
+    (of(session()), 0..255_u8, body).prop_map(|(session, transaction, body)| sm::Message {
+        session,
+        transaction: sm::Transaction::new(transaction),
+        body,
+    })
+}

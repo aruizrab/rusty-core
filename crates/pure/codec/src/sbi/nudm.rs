@@ -1,0 +1,305 @@
+//! What the UDM offers (TS 29.503):
+//!
+//! - `Nudm_UEAuthentication` (§5.4), with which the AUSF gets what it needs to
+//!   authenticate a phone. Only 5G-AKA is supported, so no type names the method.
+//! - `Nudm_UEContextManagement` (§5.3), with which an AMF says that it serves a
+//!   phone.
+//! - `Nudm_SubscriberDataManagement` (§5.2), with which it learns what the phone
+//!   may do, and the SMF which data sessions it may have.
+
+use alloc::vec::Vec;
+use core::time::Duration;
+
+use rusty_core_crypto::key::{KAusf, ResStar, exposed};
+use rusty_core_node::HideKeys;
+use rusty_core_types::{Dnn, Guami, ServingNetworkName, Snssai, Supi};
+use serde::{Deserialize, Serialize};
+
+use super::{Challenge, Operation, Request, Response, ResponseTo, Resynchronization, SupiOrSuci};
+use crate::session::{Ambr, Arp, FiveQi, SessionType, SscMode};
+
+pub use super::slices::{InvalidSlices, SubscribedSlices};
+
+/// A message of these services, in either direction.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Message {
+    /// Asks for authentication data.
+    GenerateAuthData(Request<GenerateAuthData>),
+    /// Answers [`Message::GenerateAuthData`].
+    GenerateAuthDataResponse(ResponseTo<GenerateAuthData>),
+    /// Reports how an authentication ended.
+    ConfirmAuth(Request<AuthEvent>),
+    /// Answers [`Message::ConfirmAuth`].
+    ConfirmAuthResponse(ResponseTo<AuthEvent>),
+    /// Says which AMF serves a phone.
+    RegisterAmf(Request<RegisterAmf>),
+    /// Answers [`Message::RegisterAmf`].
+    RegisterAmfResponse(ResponseTo<RegisterAmf>),
+    /// Asks what a phone may do.
+    GetAccessData(Request<GetAccessData>),
+    /// Answers [`Message::GetAccessData`].
+    GetAccessDataResponse(ResponseTo<GetAccessData>),
+    /// Asks which sessions a phone may have with a data network.
+    GetSessionData(Request<GetSessionData>),
+    /// Answers [`Message::GetSessionData`].
+    GetSessionDataResponse(ResponseTo<GetSessionData>),
+}
+
+impl HideKeys for Message {
+    /// Also hides XRES*, the answer that proves who a phone is.
+    fn without_keys(&self) -> Self {
+        let mut copy = self.clone();
+        // Without `..`, so that a new field has to be considered here.
+        match &mut copy {
+            Self::GenerateAuthDataResponse(Response {
+                id: _,
+                result:
+                    Ok(AuthData {
+                        vector:
+                            HomeVector {
+                                challenge: _,
+                                xres_star,
+                                k_ausf,
+                            },
+                        supi: _,
+                    }),
+            }) => {
+                *xres_star = ResStar::left_out();
+                *k_ausf = KAusf::left_out();
+            }
+            Self::GenerateAuthData(Request {
+                id: _,
+                operation:
+                    GenerateAuthData {
+                        identity: _,
+                        serving_network: _,
+                        resynchronization: _,
+                    },
+            })
+            | Self::GenerateAuthDataResponse(Response {
+                id: _,
+                result: Err(_),
+            })
+            | Self::ConfirmAuth(Request {
+                id: _,
+                operation:
+                    AuthEvent {
+                        supi: _,
+                        serving_network: _,
+                        success: _,
+                        time: _,
+                    },
+            })
+            | Self::ConfirmAuthResponse(Response {
+                id: _,
+                result: Ok(()) | Err(_),
+            })
+            | Self::RegisterAmf(Request {
+                id: _,
+                operation: RegisterAmf { supi: _, guami: _ },
+            })
+            | Self::RegisterAmfResponse(Response {
+                id: _,
+                result: Ok(()) | Err(_),
+            })
+            | Self::GetAccessData(Request {
+                id: _,
+                operation: GetAccessData { supi: _ },
+            })
+            | Self::GetAccessDataResponse(Response {
+                id: _,
+                result: Ok(AccessData { slices: _ }) | Err(_),
+            })
+            | Self::GetSessionData(Request {
+                id: _,
+                operation:
+                    GetSessionData {
+                        supi: _,
+                        slice: _,
+                        dnn: _,
+                    },
+            })
+            | Self::GetSessionDataResponse(Response {
+                id: _,
+                result:
+                    Ok(SessionData {
+                        types: _,
+                        ssc_modes: _,
+                        default_qos: _,
+                        ambr: _,
+                    })
+                    | Err(_),
+            }) => {}
+        }
+        copy
+    }
+}
+
+/// Asks for authentication data:
+/// `POST /{supiOrSuci}/security-information/generate-auth-data` with
+/// `AuthenticationInfoRequest` (TS 29.503 §6.3.6.2.2).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GenerateAuthData {
+    /// Who the phone says it is.
+    pub identity: SupiOrSuci,
+    /// The network to which the vector will be bound.
+    pub serving_network: ServingNetworkName,
+    /// Set if the phone found that the sequence number of the last challenge does not
+    /// fit (TS 33.501 §6.1.3.3.2).
+    pub resynchronization: Option<Resynchronization>,
+}
+
+impl Operation for GenerateAuthData {
+    type Output = AuthData;
+    type Error = Error;
+}
+
+/// `AuthenticationInfoResult` (TS 29.503 §6.3.6.2.3).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AuthData {
+    /// The vector.
+    pub vector: HomeVector,
+    /// Who the phone is, if the request had a SUCI.
+    pub supi: Option<Supi>,
+}
+
+/// The 5G home environment authentication vector, `Av5GHeAka`. It must not leave
+/// the home network.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HomeVector {
+    /// What the phone has to answer.
+    pub challenge: Challenge,
+    /// XRES*, the right answer.
+    #[serde(with = "exposed")]
+    pub xres_star: ResStar,
+    /// The key that the phone and the home network then share.
+    #[serde(with = "exposed")]
+    pub k_ausf: KAusf,
+}
+
+/// Reports how an authentication ended: `POST /{supi}/auth-events` with
+/// `AuthEvent` (TS 29.503 §6.3.6.2.7). The UDM keeps it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AuthEvent {
+    /// The phone.
+    pub supi: Supi,
+    /// The network that the phone wanted to use.
+    pub serving_network: ServingNetworkName,
+    /// Whether the phone proved who it is.
+    pub success: bool,
+    /// When, counted from the start of the run.
+    pub time: Duration,
+}
+
+impl Operation for AuthEvent {
+    type Output = ();
+    type Error = Error;
+}
+
+/// Says which AMF serves a phone: `PUT /{ueId}/registrations/amf-3gpp-access` with
+/// `Amf3GppAccessRegistration` (TS 29.503 §6.2.6.2.2). It replaces the AMF that the
+/// UDM knew. The type of radio is always NR, so it is not said.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RegisterAmf {
+    /// The phone.
+    pub supi: Supi,
+    /// The identity of the AMF.
+    pub guami: Guami,
+}
+
+impl Operation for RegisterAmf {
+    type Output = ();
+    type Error = Error;
+}
+
+/// Asks what a phone may do: `GET /{supi}/am-data` (TS 29.503 §5.2.2.2.3).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GetAccessData {
+    /// The phone.
+    pub supi: Supi,
+}
+
+impl Operation for GetAccessData {
+    type Output = AccessData;
+    type Error = Error;
+}
+
+/// What a phone may do, `AccessAndMobilitySubscriptionData` (TS 29.503
+/// §6.1.6.2.4).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AccessData {
+    /// The slices that it may use.
+    pub slices: SubscribedSlices,
+}
+
+/// Asks which sessions a phone may have with one data network in one slice:
+/// `GET /{supi}/sm-data?single-nssai={slice}&dnn={dnn}` (TS 29.503 §6.1.3.8.3.1).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GetSessionData {
+    /// The phone.
+    pub supi: Supi,
+    /// The slice.
+    pub slice: Snssai,
+    /// The data network.
+    pub dnn: Dnn,
+}
+
+impl Operation for GetSessionData {
+    type Output = SessionData;
+    /// [`Error::DataNotFound`] if the phone may not use the data network there.
+    type Error = Error;
+}
+
+/// The `DnnConfiguration` (TS 29.503 §6.1.6.2.9) of the data network that was asked
+/// for. The specification puts it in a map, in which it would be the only one.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SessionData {
+    /// The types of session (§6.1.6.2.11).
+    pub types: Allowed<SessionType>,
+    /// The modes of session and service continuity (§6.1.6.2.12).
+    pub ssc_modes: Allowed<SscMode>,
+    /// How the first flow of a session is treated, if not after local policy.
+    pub default_qos: Option<DefaultQos>,
+    /// The most that a session may use, if not after local policy.
+    pub ambr: Option<Ambr>,
+}
+
+/// Values that a subscription allows.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Allowed<T> {
+    /// The one for a phone that does not say what it wants.
+    pub default: T,
+    /// Others that the phone may ask for.
+    pub other: Vec<T>,
+}
+
+impl<T: PartialEq> Allowed<T> {
+    /// Whether the phone may have this value.
+    #[must_use]
+    pub fn contains(&self, value: &T) -> bool {
+        self.default == *value || self.other.contains(value)
+    }
+}
+
+/// How the first flow of a session is treated, `SubscribedDefaultQos`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct DefaultQos {
+    /// The number that stands for the treatment.
+    pub five_qi: FiveQi,
+    /// Whether it goes first when there are not enough resources.
+    pub arp: Arp,
+}
+
+/// Why the UDM refuses, from TS 29.503 §6.1.7.3 and §6.3.7.3, and TS 29.500
+/// §5.2.7.2.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Error {
+    /// `USER_NOT_FOUND`
+    UserNotFound,
+    /// `DATA_NOT_FOUND`: the subscription does not have what was asked for.
+    DataNotFound,
+    /// `UNSUPPORTED_PROTECTION_SCHEME`: the SUCI cannot be read.
+    UnsupportedProtectionScheme,
+    /// `SYSTEM_FAILURE`: for example, the sequence numbers ran out.
+    SystemFailure,
+}
