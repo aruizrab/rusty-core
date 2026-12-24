@@ -150,8 +150,6 @@ impl Upf {
             }
         };
         match packet.message {
-            // Nothing in it. It measures delays (TS 29.281 §5.2.2.7), which we do not.
-            TunnelMessage::Data([]) => ctx.emit(|| Event::Ignored),
             TunnelMessage::Data(octets) => {
                 let packet_in_tunnel = UserPacket {
                     octets,
@@ -209,6 +207,11 @@ impl Upf {
             }
             return;
         };
+        if packet.octets.is_empty() {
+            // It measures delays (TS 29.281 §5.2.2.7), which we do not.
+            ctx.emit(|| Event::Ignored);
+            return;
+        }
         self.forward(&[id], &Origin::Tunnel(teid, flow), packet, ctx);
     }
 

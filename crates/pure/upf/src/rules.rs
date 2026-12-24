@@ -55,6 +55,16 @@ impl Rules {
             .collect()
     }
 
+    /// Whether a packet could ever match the detection rule. The UPF finds the session by
+    /// the tunnel or by the address of the phone, so one of its rules has to name that. A
+    /// packet from the data network is in no flow yet.
+    fn can_match(&self, detection: &Pdi) -> bool {
+        match detection.source {
+            SourceInterface::Access => !self.tunnels().is_empty(),
+            _ => detection.flows.is_empty() && !self.phones().is_empty(),
+        }
+    }
+
     /// Whether the detection rule and its forwarding rule fit together. A packet from the
     /// phone cannot be forwarded with the tunnel header that it came with. One from the
     /// data network cannot go back there, where it could run in circles.
@@ -341,7 +351,7 @@ impl<F: FnMut() -> Teid> Change<F> {
     }
 
     /// The changed rules. Fails if one refers to another that does not exist or does not
-    /// fit, or has a packet filter that the UPF cannot apply.
+    /// fit, has a packet filter that the UPF cannot apply, or can never match.
     pub(crate) fn finish(self) -> Result<Changed, Refusal> {
         let mut order = Vec::new();
         for pdr in self.rules.pdrs.values() {
@@ -351,6 +361,7 @@ impl<F: FnMut() -> Teid> Change<F> {
             let exist = fars.all(|far| self.rules.fars.contains_key(far))
                 && qers.all(|qer| self.rules.qers.contains_key(qer));
             ensure(exist && self.rules.fits(pdr), rule)?;
+            ensure(self.rules.can_match(&pdr.detection), rule)?;
             let filters = pdr.detection.filters.iter().map(Filter::new);
             let filters: Option<Vec<_>> = filters.collect();
             order.push((pdr.precedence, pdr.id, filters.ok_or(failed(rule))?));

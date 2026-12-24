@@ -2,6 +2,8 @@
 //! cover the rest, with this UPF.
 
 use crate::bench::*;
+use std::net::Ipv4Addr;
+
 use rusty_core_codec::pfcp::{
     Addresses, ApplicationId, ApplyAction, AssociationReleaseRequest, BarId, Body, Cause,
     DestinationInterface, Direction, FailedRuleId, Family, FarId, ForwardingParameters,
@@ -11,7 +13,7 @@ use rusty_core_codec::pfcp::{
     SessionModificationRequest, SourceInterface, Tunnel, UrrId,
 };
 use rusty_core_node::NodeId;
-use rusty_core_types::Teid;
+use rusty_core_types::{Qfi, Teid};
 use rusty_core_upf::{End, Event};
 
 const fn failed_pdr(id: u16) -> Why {
@@ -140,6 +142,18 @@ fn rules_that_it_cannot_apply_are_refused() {
     are_refused(cases);
 }
 
+/// Makes the rule one for packets from the data network, with addresses of the phone.
+fn from_network(request: &mut SessionEstablishmentRequest, phones: &[Direction]) {
+    let detection = &mut request.pdrs[0].detection;
+    detection.source = SourceInterface::Core;
+    detection.tunnel = None;
+    let phone = |&direction| PhoneTraffic {
+        direction,
+        address: PhoneAddress::Given(Addresses::V4(Ipv4Addr::new(10, 45, 0, 2))),
+    };
+    detection.phone = phones.iter().map(phone).collect();
+}
+
 /// No packet could be forwarded as such rules want.
 #[test]
 fn rules_for_impossible_ways_are_refused() {
@@ -183,11 +197,22 @@ fn rules_for_impossible_ways_are_refused() {
             |r| {
                 r.fars[0].action = ApplyAction::FORW;
                 r.fars[0].forwarding = Some(forwarding(DestinationInterface::Core));
-                r.pdrs[0].detection.source = SourceInterface::Core;
-                r.pdrs[0].detection.tunnel = None;
+                from_network(r, &[Direction::Destination]);
             },
             failed_pdr(1),
         ),
+        // From the data network without the address of a phone, with one that only the
+        // sender could have, and in a flow. From the phone without any tunnel.
+        (|r| from_network(r, &[]), failed_pdr(1)),
+        (|r| from_network(r, &[Direction::Source]), failed_pdr(1)),
+        (
+            |r| {
+                from_network(r, &[Direction::Destination]);
+                r.pdrs[0].detection.flows = vec![Qfi::new(9).unwrap()];
+            },
+            failed_pdr(1),
+        ),
+        (|r| r.pdrs[0].detection.tunnel = None, failed_pdr(1)),
     ];
     are_refused(cases);
 }

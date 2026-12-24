@@ -708,6 +708,9 @@ fn unknown_tunnels_are_reported_after_a_while() {
         assert_eq!(upf.n3(data(unknown)), expected);
         upf.dropped(None, DropReason::UnknownTunnel, 3);
     }
+    // The same without a user packet in it.
+    let empty = in_tunnel(unknown, None, TunnelMessage::Data(&[]));
+    assert_eq!(upf.n3(empty), [error_indication(unknown)]);
     // 0 is no tunnel, and an end marker is no data.
     assert_eq!(upf.n3(data(Teid(0))), []);
     let end = in_tunnel(unknown, None, TunnelMessage::EndMarker);

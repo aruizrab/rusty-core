@@ -25,8 +25,8 @@
 //! nothing (TS 29.244 §5.2.9). That includes a rule of which it does not understand a
 //! part, because without that part the rule would mean something else. It has no usage
 //! reports, buffering, predefined rules, detection of applications or of inactivity, no
-//! addresses for phones to choose from, no tunnels to other UPFs (N9), and only IPv4
-//! sessions.
+//! addresses for phones to choose from, no tunnels to other UPFs (N9), no rules
+//! for packets that belong to no session, and only IPv4 sessions.
 //!
 //! # What it ignores
 //!
