@@ -13,11 +13,23 @@ This prints the hash of the scenario, its seed, and one line for each thing that
 happens: virtual time in seconds, the node, and what it did. Of a message it
 shows only the name and length, because some messages carry keys. The exit code
 is 0 if the run did what it should, 2 if the command is wrong, and 1 otherwise.
-A run fails if a gNB is not connected to the core at the end.
+A run fails if, at the end:
 
-**Only gNBs can be simulated so far.** `sim` refuses a scenario with phones, a
-timeline or something to capture, rather than leave them out. You can check any
-scenario without running it:
+- a gNB is not connected to the core;
+- a phone is not registered, although the timeline makes it register and its
+  `subscription` is `valid`;
+- a phone is registered, although the core should not know it or has a wrong key.
+
+**Not everything can be simulated so far.** `sim` refuses the following, rather
+than leave it out:
+
+- phones, unless `concealment` in `network.security` is `none`;
+- steps other than one `register` for each phone;
+- something to capture.
+
+**The core does not answer phones yet**, so a run in which one registers fails.
+[`one-registration.yaml`](../scenarios/one-registration.yaml) shows how far it
+gets. You can check any scenario without running it:
 
 ```sh
 cargo run -- validate scenarios/one-phone.yaml

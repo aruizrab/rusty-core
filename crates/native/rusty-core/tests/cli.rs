@@ -12,6 +12,11 @@ const RUNNABLE: &str = concat!(
     "/../../../scenarios/one-gnb.yaml"
 );
 
+const REGISTRATION: &str = concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../../scenarios/one-registration.yaml"
+);
+
 fn run(args: &[&str]) -> Output {
     Command::new(env!("CARGO_BIN_EXE_rusty-core"))
         .args(args)
@@ -112,7 +117,26 @@ fn refuses_to_run_what_it_cannot_simulate() {
     assert_eq!(output.status.code(), Some(1));
     assert_eq!(output.stdout, b"");
     let text = String::from_utf8(output.stderr).unwrap();
-    assert!(text.contains("in the section `phones` yet"), "{text}");
+    assert!(text.contains("needs `concealment: none`"), "{text}");
+}
+
+/// The core does not handle registrations yet. The run has to say so.
+#[test]
+fn fails_if_a_phone_does_not_register() {
+    let output = run(&["sim", REGISTRATION]);
+
+    assert_eq!(output.status.code(), Some(1));
+    let text = String::from_utf8(output.stdout).unwrap();
+    assert!(
+        text.contains("1.000000000  phone-1   sends radio connection request to gnb-1\n"),
+        "{text}"
+    );
+    assert!(
+        text.ends_with("end: 1 of 1 gNBs connected, 0 of 1 phones registered\n"),
+        "{text}"
+    );
+    let text = String::from_utf8(output.stderr).unwrap();
+    assert!(text.ends_with(": phone-1 is not registered\n"), "{text}");
 }
 
 #[test]

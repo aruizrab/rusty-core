@@ -2,7 +2,7 @@
 //!
 //! [`Simulation::new`] turns a scenario into nodes that are ready to run. All
 //! of them are of the type [`AnyNode`], which joins the state machines of the
-//! core and the radio.
+//! core, the radio and the phones. A [`Timeline`] tells the phones what to do.
 //!
 //! A scenario does not contain keys, only the seed from which both sides get
 //! them: the simulated phone through [`SimKeys::derive`], and the core through
@@ -14,9 +14,11 @@ mod keys;
 mod nodes;
 mod simulation;
 mod subscribers;
+mod timeline;
 
 pub use ciphering::nas_ciphering;
 pub use keys::SimKeys;
 pub use nodes::{AnyNode, Event, Message, Timer};
 pub use simulation::{SetupError, Simulation};
 pub use subscribers::subscribers;
+pub use timeline::{NoEvent, StepDue, Timeline};

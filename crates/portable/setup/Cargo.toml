@@ -19,6 +19,7 @@ rusty-core-scenario = { path = "../scenario" }
 rusty-core-sim = { path = "../../pure/sim" }
 rusty-core-types = { path = "../../pure/types" }
 rusty-core-udm = { path = "../../pure/udm" }
+rusty-core-ue = { path = "../../pure/ue" }
 serde.workspace = true
 sha2 = "0.11"
 

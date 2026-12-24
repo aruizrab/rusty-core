@@ -462,12 +462,14 @@ dependencies = [
  "rusty-core-amf",
  "rusty-core-ausf",
  "rusty-core-codec",
+ "rusty-core-crypto",
  "rusty-core-gnb",
  "rusty-core-node",
  "rusty-core-scenario",
  "rusty-core-setup",
  "rusty-core-sim",
  "rusty-core-udm",
+ "rusty-core-ue",
 ]
 
 [[package]]
@@ -577,6 +579,7 @@ dependencies = [
  "rusty-core-sim",
  "rusty-core-types",
  "rusty-core-udm",
+ "rusty-core-ue",
  "serde",
  "serde_json",
  "sha2",
@@ -619,6 +622,15 @@ dependencies = [
 [[package]]
 name = "rusty-core-ue"
 version = "0.0.0"
+dependencies = [
+ "rusty-core-codec",
+ "rusty-core-crypto",
+ "rusty-core-node",
+ "rusty-core-sim",
+ "rusty-core-types",
+ "serde",
+ "serde_json",
+]
 
 [[package]]
 name = "schemars"

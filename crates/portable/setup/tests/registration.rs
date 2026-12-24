@@ -21,23 +21,26 @@ use rusty_core_crypto::{
     key::{KAmf, KAusf, KSeaf, ResStar},
 };
 use rusty_core_gnb::{Downlink, Uplink};
-use rusty_core_node::{EventKind, NodeId, Observer, RunEvent, Time};
+use rusty_core_node::{EventKind, NodeId, Observer, RunEvent};
 use rusty_core_scenario::Scenario;
-use rusty_core_setup::{
-    AnyNode, Event, Message, SimKeys, Simulation, Timer, nas_ciphering, subscribers,
-};
+use rusty_core_setup::{AnyNode, Event, Message, SimKeys, Simulation, Timer, nas_ciphering};
 use rusty_core_sim::Sim;
 use rusty_core_types::Supi;
 use rusty_core_udm::Udm;
 
-const ONE_GNB: &str = include_str!("../../../../scenarios/one-gnb.yaml");
-const ONE_PHONE: &str = include_str!("../../../../scenarios/one-phone.yaml");
+const ONE_REGISTRATION: &str = include_str!("../../../../scenarios/one-registration.yaml");
 const PHONE: NodeId = NodeId::new(1000, 1);
 const NETWORK: &str = "5G:mnc070.mcc999.3gppnetwork.org";
 const IMSI: &str = "999700000000001";
 
 fn supi() -> Supi {
     format!("imsi-{IMSI}").parse().unwrap()
+}
+
+/// The scenario with more lines about its phone.
+fn with_phone(lines: &str) -> String {
+    let line = "    gnb: gnb-1\n";
+    ONE_REGISTRATION.replace(line, &format!("{line}{lines}"))
 }
 
 /// What reached the phone, what the nodes reported, and everything as text.
@@ -93,29 +96,16 @@ struct Core {
 }
 
 impl Core {
-    /// `phone` are more lines about the phone. A scenario with phones cannot run yet, so
-    /// this puts its subscribers into one without.
+    /// `phone` are more lines about the phone. The simulated phone of the scenario does
+    /// nothing, because time stands still. The test takes its place.
     fn new(phone: &str) -> Self {
-        let line = "    gnb: gnb-1\n";
-        let yaml = ONE_PHONE.replace(line, &format!("{line}{phone}"));
-        let scenario = Scenario::parse(&yaml).unwrap();
-        let Simulation { sim: other, names } =
-            Simulation::new(&Scenario::parse(ONE_GNB).unwrap()).unwrap();
+        let scenario = Scenario::parse(&with_phone(phone)).unwrap();
+        let Simulation { sim, names, .. } = Simulation::new(&scenario).unwrap();
         let named = |name| *names.iter().find(|(_, other)| *other == name).unwrap().0;
-        let udm = named("udm");
-        let mut sim = Sim::new(scenario.seed);
-        for (id, node) in other.nodes() {
-            let node = if id == udm {
-                AnyNode::Udm(Udm::new(subscribers(&scenario).unwrap()))
-            } else {
-                node.clone()
-            };
-            sim.insert(id, node, Time::ZERO).unwrap();
-        }
         let mut core = Self {
             sim,
             amf: named("amf"),
-            udm,
+            udm: named("udm"),
             gnb: named("gnb-1"),
             scenario,
         };
