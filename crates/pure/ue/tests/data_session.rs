@@ -1,0 +1,1025 @@
+//! The data sessions of a phone against a scripted network.
+
+#![expect(
+    clippy::unwrap_used,
+    reason = "clippy.toml allows it in tests, but not in what tests call"
+)]
+
+mod common;
+
+use std::time::Duration;
+
+use common::{Bench, Did, GNB, USER, accept as registration_accept};
+use rusty_core_codec::{
+    nas::{
+        AuthenticationReject, DlNasTransport, GmmCause, Message as Nas, NasContainer, RequestType,
+        Timer as BackOff, UlNasTransport,
+        sm::{
+            self, Body, Direction, EstablishmentAccept, EstablishmentReject, EstablishmentRequest,
+            Fault, FlowDescription, Matches, PacketFilter, PduAddress, QosRule, ReleaseCommand,
+            ReleaseComplete, ReleaseReject, ReleaseRequest, SmCause, Status, Transaction,
+        },
+    },
+    session::{Ambr, BitRate, FiveQi, SessionType, SscMode},
+};
+use rusty_core_sim::Sim;
+use rusty_core_types::{Dnn, PduSessionId, Qfi};
+use rusty_core_ue::{
+    Command, DataSession, Downlink, Event, Failure, Message, Phone, SessionEnd, SessionFailure,
+};
+
+/// T3580 and T3582.
+const TIMER: Duration = Duration::from_secs(16);
+const MOMENT: Duration = Duration::from_nanos(1);
+/// How long a phone waits after some refusals if the network says no time.
+const LONG: Duration = Duration::from_mins(12);
+/// Longer than any time in these tests.
+const FOREVER: Duration = Duration::from_hours(100);
+const NOTHING: [Did; 0] = [];
+const NONE: [u8; 0] = [];
+
+fn id(number: u8) -> PduSessionId {
+    PduSessionId::new(number).unwrap()
+}
+
+fn dnn(name: &str) -> Dnn {
+    name.parse().unwrap()
+}
+
+fn unexpected() -> Did {
+    Did::Reported(Event::Unexpected { from: GNB })
+}
+
+fn not_opened(session: u8, reason: SessionFailure) -> Did {
+    let session = id(session);
+    Did::Reported(Event::SessionNotOpened { session, reason })
+}
+
+fn not_closed(session: u8, reason: SessionFailure) -> Did {
+    let session = id(session);
+    Did::Reported(Event::SessionNotClosed { session, reason })
+}
+
+fn released(session: u8, cause: SmCause) -> Did {
+    Did::Reported(Event::SessionClosed {
+        session: id(session),
+        reason: SessionEnd::Released(cause),
+    })
+}
+
+fn dropped(session: u8, reason: SessionFailure) -> Did {
+    Did::Reported(Event::SessionClosed {
+        session: id(session),
+        reason: SessionEnd::Dropped(reason),
+    })
+}
+
+fn reported(session: u8, cause: SmCause) -> Did {
+    let session = id(session);
+    Did::Reported(Event::ReportedBySmf { session, cause })
+}
+
+/// A session message. The transaction 0 is that of the network.
+fn message(session: u8, number: u8, body: impl Into<Body>) -> sm::Message {
+    sm::Message {
+        session: Some(id(session)),
+        transaction: Transaction::new(number),
+        body: body.into(),
+    }
+}
+
+/// The phone sent this about a session, without asking for a new one.
+fn said(session: u8, number: u8, body: impl Into<Body>) -> Did {
+    let payload = message(session, number, body).encode().unwrap();
+    let transport = UlNasTransport {
+        session: id(session),
+        payload: NasContainer(payload),
+        request: None,
+        slice: None,
+        dnn: None,
+    };
+    Did::Said(transport.into())
+}
+
+/// The phone asked for a session of IPv4 packets.
+fn asked(session: u8, number: u8, dnn: Option<Dnn>) -> Did {
+    asked_for(SessionType::Ipv4, session, number, dnn)
+}
+
+fn asked_for(session_type: SessionType, session: u8, number: u8, dnn: Option<Dnn>) -> Did {
+    let request = EstablishmentRequest {
+        session_type: Some(session_type),
+        ..EstablishmentRequest::default()
+    };
+    let transport = UlNasTransport {
+        session: id(session),
+        payload: NasContainer(message(session, number, request).encode().unwrap()),
+        request: Some(RequestType::Initial),
+        slice: None,
+        dnn,
+    };
+    Did::Said(transport.into())
+}
+
+/// The phone asked to release a session.
+fn asked_to_close(session: u8, number: u8) -> Did {
+    asked_to_release(session, number, SmCause::RegularDeactivation)
+}
+
+fn asked_to_release(session: u8, number: u8, cause: SmCause) -> Did {
+    let cause = Some(cause);
+    said(session, number, ReleaseRequest { cause })
+}
+
+fn told(session: u8, number: u8, cause: SmCause) -> Did {
+    said(session, number, Status { cause })
+}
+
+fn completed(session: u8, number: u8) -> Did {
+    said(session, number, ReleaseComplete::default())
+}
+
+/// The network offers a session of IPv4 packets.
+fn accept() -> EstablishmentAccept {
+    let rate = |bits| BitRate::new(bits).unwrap();
+    EstablishmentAccept {
+        session_type: SessionType::Ipv4,
+        ssc_mode: SscMode::Mode1,
+        qos_rules: vec![QosRule {
+            id: 1,
+            default: true,
+            filters: vec![PacketFilter {
+                id: 0,
+                direction: Direction::Both,
+                matches: Matches::All,
+            }],
+            precedence: 255,
+            flow: Qfi::new(1).unwrap(),
+        }],
+        ambr: Ambr {
+            downlink: rate(2_000_000),
+            uplink: rate(1_000_000),
+        },
+        cause: None,
+        address: Some(PduAddress::V4([10, 0, 0, 1].into())),
+        slice: Some("1".parse().unwrap()),
+        flows: vec![FlowDescription {
+            flow: Qfi::new(1).unwrap(),
+            five_qi: FiveQi::new(9).unwrap(),
+        }],
+        dnn: Some(dnn("internet")),
+    }
+}
+
+fn opened(session: u8, accept: &EstablishmentAccept) -> Did {
+    Did::Reported(Event::SessionOpened {
+        session: id(session),
+        session_type: accept.session_type,
+        address: accept.address,
+        dnn: accept.dnn.clone(),
+    })
+}
+
+const fn reject(cause: SmCause) -> EstablishmentReject {
+    EstablishmentReject::new(cause)
+}
+
+const fn release(cause: SmCause) -> ReleaseCommand {
+    ReleaseCommand {
+        cause,
+        back_off: None,
+    }
+}
+
+impl Bench {
+    fn tell(&mut self, command: Command) -> Vec<Did> {
+        self.send(USER, Message::Command(command))
+    }
+
+    fn ask_for(&mut self, session: u8, dnn: Option<Dnn>) -> Vec<Did> {
+        self.tell(Command::OpenSession {
+            session: id(session),
+            session_type: SessionType::Ipv4,
+            dnn,
+        })
+    }
+
+    fn ask(&mut self, session: u8) -> Vec<Did> {
+        self.ask_for(session, None)
+    }
+
+    fn close(&mut self, session: u8) -> Vec<Did> {
+        self.tell(Command::CloseSession(id(session)))
+    }
+
+    /// The network sends octets about a session.
+    fn session_octets(&mut self, session: u8, octets: Vec<u8>) -> Vec<Did> {
+        self.protected(DlNasTransport {
+            session: id(session),
+            payload: NasContainer(octets),
+            cause: None,
+            back_off: None,
+        })
+    }
+
+    /// The SMF sends a message about a session.
+    fn smf(&mut self, session: u8, number: u8, body: impl Into<Body>) -> Vec<Did> {
+        self.session_octets(session, message(session, number, body).encode().unwrap())
+    }
+
+    /// The AMF sends a message of the phone back.
+    fn returns(&mut self, did: &[Did], cause: GmmCause, back_off: Option<BackOff>) -> Vec<Did> {
+        let [Did::Said(Nas::UlNasTransport(transport))] = did else {
+            panic!("the phone did not ask for anything: {did:?}")
+        };
+        self.protected(DlNasTransport {
+            session: transport.session,
+            payload: transport.payload.clone(),
+            cause: Some(cause),
+            back_off,
+        })
+    }
+
+    /// A phone with session 1 open, which took transaction 1.
+    fn open() -> Self {
+        let mut bench = Self::registered();
+        assert_eq!(bench.ask(1), [asked(1, 1, None)]);
+        assert_eq!(bench.smf(1, 1, accept()), [opened(1, &accept())]);
+        bench
+    }
+
+    /// A phone that is closing session 1 in transaction 2.
+    fn closing() -> Self {
+        let mut bench = Self::open();
+        assert_eq!(bench.close(1), [asked_to_close(1, 2)]);
+        bench
+    }
+
+    /// The numbers of the open sessions.
+    fn sessions(&self) -> Vec<u8> {
+        let sessions = self.phone().data_sessions();
+        sessions.map(|(id, _)| id.get()).collect()
+    }
+
+    fn session(&self) -> &DataSession {
+        self.phone().data_sessions().next().unwrap().1
+    }
+}
+
+#[test]
+fn opens_a_session_and_uses_what_the_network_gives() {
+    let mut bench = Bench::registered();
+    let internet = || Some(dnn("internet"));
+    assert_eq!(bench.ask_for(5, internet()), [asked(5, 1, internet())]);
+    assert_eq!(bench.sessions(), NONE);
+
+    let accept = accept();
+    assert_eq!(bench.smf(5, 1, accept.clone()), [opened(5, &accept)]);
+    assert_eq!(bench.sessions(), [5]);
+    let expected = DataSession {
+        session_type: accept.session_type,
+        ssc_mode: accept.ssc_mode,
+        address: accept.address,
+        dnn: accept.dnn,
+        slice: accept.slice,
+        qos_rules: accept.qos_rules,
+        flows: accept.flows,
+        ambr: accept.ambr,
+    };
+    assert_eq!(bench.session(), &expected);
+    assert_eq!(bench.wait(FOREVER), NOTHING);
+}
+
+#[test]
+fn every_type_needs_its_address() {
+    let v4 = PduAddress::V4([10, 0, 0, 1].into());
+    let v6 = PduAddress::V6([1; 8]);
+    let both = PduAddress::V4v6([10, 0, 0, 1].into(), [1; 8]);
+    let addresses = [None, Some(v4), Some(v6), Some(both)];
+    let cases = [
+        (SessionType::Ipv4, &addresses[1..2]),
+        (SessionType::Ipv6, &addresses[2..3]),
+        (SessionType::Ipv4v6, &addresses[3..]),
+        (SessionType::Ethernet, &addresses[..]),
+        (SessionType::Unstructured, &addresses[..]),
+    ];
+    for (session_type, fitting) in cases {
+        for address in addresses {
+            let mut bench = Bench::registered();
+            let did = bench.tell(Command::OpenSession {
+                session: id(1),
+                session_type,
+                dnn: None,
+            });
+            assert_eq!(did, [asked_for(session_type, 1, 1, None)]);
+            let mut accept = EstablishmentAccept {
+                session_type,
+                address,
+                ..accept()
+            };
+            if session_type == SessionType::Unstructured {
+                accept.qos_rules[0].filters.clear();
+            }
+            let did = bench.smf(1, 1, accept.clone());
+            if fitting.contains(&address) {
+                assert_eq!(did, [opened(1, &accept)]);
+            } else {
+                let cause = SmCause::SemanticallyIncorrectMessage;
+                assert_eq!(did, [told(1, 1, cause), unexpected()]);
+                // It still waits for a good answer.
+                assert_eq!(bench.wait(TIMER).len(), 1);
+            }
+        }
+    }
+}
+
+#[test]
+fn takes_another_type_than_it_asked_for() {
+    let mut bench = Bench::registered();
+    bench.tell(Command::OpenSession {
+        session: id(1),
+        session_type: SessionType::Ipv4v6,
+        dnn: None,
+    });
+    let accept = EstablishmentAccept {
+        cause: Some(SmCause::OnlyIpv4Allowed),
+        ..accept()
+    };
+    assert_eq!(bench.smf(1, 1, accept.clone()), [opened(1, &accept)]);
+    assert_eq!(bench.session().session_type, SessionType::Ipv4);
+}
+
+#[test]
+fn reports_why_the_network_refused() {
+    for cause in [SmCause::ReactivationRequested, SmCause::NetworkFailure] {
+        let mut bench = Bench::registered();
+        bench.ask(1);
+        let refused = not_opened(1, SessionFailure::Rejected(cause));
+        assert_eq!(bench.smf(1, 1, reject(cause)), [refused]);
+        assert_eq!(bench.sessions(), NONE);
+        assert_eq!(bench.wait(FOREVER), NOTHING);
+        // The number is free again.
+        assert_eq!(bench.ask(1), [asked(1, 2, None)]);
+    }
+}
+
+/// Lets a phone ask for a session in `internet` that `cause` refuses with `back_off`, and
+/// says for how long it may then not ask for `other`.
+fn wait_after(cause: SmCause, back_off: Option<BackOff>, other: Option<&Dnn>) -> Option<Duration> {
+    let mut bench = Bench::registered();
+    bench.ask_for(1, Some(dnn("internet")));
+    let refusal = EstablishmentReject {
+        back_off,
+        ..reject(cause)
+    };
+    bench.smf(1, 1, refusal);
+    measure(&mut bench, other)
+}
+
+/// How long the phone may not ask for a data network, or `None` if that does not end.
+fn measure(bench: &mut Bench, other: Option<&Dnn>) -> Option<Duration> {
+    let must_wait = [not_opened(9, SessionFailure::MustWait)];
+    let waits = |bench: &mut Bench| {
+        let did = bench.ask_for(9, other.cloned());
+        let waits = did == must_wait;
+        assert!(waits || matches!(did[..], [Did::Said(_)]), "{did:?}");
+        waits
+    };
+    if !waits(bench) {
+        return Some(Duration::ZERO);
+    }
+    for wait in [Duration::from_secs(60), LONG] {
+        let so_far = Duration::from_nanos(bench.sim.now().as_nanos());
+        if so_far < wait {
+            bench.wait(wait.checked_sub(MOMENT + so_far).unwrap());
+            assert!(waits(bench), "the wait ended before {wait:?}");
+            bench.wait(MOMENT);
+            if !waits(bench) {
+                return Some(wait);
+            }
+        }
+    }
+    bench.wait(FOREVER);
+    assert!(waits(bench), "the wait has an unknown length");
+    None
+}
+
+#[test]
+fn waits_after_a_refusal() {
+    use SmCause as Cause;
+    let internet = || Some(dnn("internet"));
+    let none = Some(Duration::ZERO);
+    let minute = Some(Duration::from_mins(1));
+    let sixty = Some(BackOff::Seconds(60));
+    let long = Some(LONG);
+
+    for (cause, without_a_time, with_a_time, for_others) in [
+        (Cause::InsufficientResources, none, minute, none),
+        (Cause::InsufficientSliceAndDnnResources, none, minute, none),
+        (Cause::InsufficientSliceResources, none, minute, minute),
+        (Cause::NetworkFailure, none, minute, none),
+        (
+            Cause::UserAuthenticationOrAuthorizationFailed,
+            none,
+            minute,
+            none,
+        ),
+        (Cause::OperatorDeterminedBarring, long, minute, none),
+        (Cause::MissingOrUnknownDnn, long, minute, none),
+        (Cause::ServiceOptionNotSupported, long, minute, none),
+        (
+            Cause::RequestedServiceOptionNotSubscribed,
+            long,
+            minute,
+            none,
+        ),
+        (Cause::MissingOrUnknownDnnInSlice, long, minute, none),
+        // The time does not count for these.
+        (Cause::UnknownPduSessionType, none, none, none),
+        (Cause::ReactivationRequested, none, none, none),
+        (Cause::OnlyIpv4Allowed, none, none, none),
+        (Cause::OnlyIpv6Allowed, none, none, none),
+        (Cause::OnlyIpv4v6Allowed, none, none, none),
+        (Cause::OnlyUnstructuredAllowed, none, none, none),
+        (Cause::OnlyEthernetAllowed, none, none, none),
+        (Cause::NotSupportedSscMode, none, none, none),
+        (Cause::UasServicesNotAllowed, none, none, none),
+    ] {
+        let wait = |back_off, other: Option<Dnn>| wait_after(cause, back_off, other.as_ref());
+        assert_eq!(wait(None, internet()), without_a_time, "{cause:?}");
+        assert_eq!(wait(sixty, internet()), with_a_time, "{cause:?}");
+        for other in [None, Some(dnn("ims"))] {
+            assert_eq!(wait(sixty, other), for_others, "{cause:?}");
+        }
+        assert_eq!(wait(Some(BackOff::Seconds(0)), internet()), none);
+        let forever = if with_a_time == none { none } else { None };
+        assert_eq!(wait(Some(BackOff::Deactivated), internet()), forever);
+    }
+}
+
+#[test]
+fn a_newer_wait_replaces_an_older_one() {
+    let refused = |back_off| EstablishmentReject {
+        back_off: Some(back_off),
+        ..reject(SmCause::InsufficientResources)
+    };
+    let two = || {
+        let mut bench = Bench::registered();
+        bench.ask(1);
+        bench.ask(2);
+        bench.smf(1, 1, refused(BackOff::Deactivated));
+        bench
+    };
+    let mut bench = two();
+    bench.smf(2, 2, refused(BackOff::Seconds(60)));
+    assert_eq!(measure(&mut bench, None), Some(Duration::from_mins(1)));
+    let mut bench = two();
+    bench.smf(2, 2, refused(BackOff::Seconds(0)));
+    assert_eq!(measure(&mut bench, None), Some(Duration::ZERO));
+}
+
+#[test]
+fn a_wait_outlasts_the_registration() {
+    let mut bench = Bench::registered();
+    bench.ask(1);
+    let refusal = EstablishmentReject {
+        back_off: Some(BackOff::Deactivated),
+        ..reject(SmCause::InsufficientResources)
+    };
+    bench.smf(1, 1, refusal);
+    bench.register();
+    bench.protected(registration_accept());
+    assert!(bench.phone().is_registered());
+    assert_eq!(bench.ask(1), [not_opened(1, SessionFailure::MustWait)]);
+}
+
+#[test]
+fn asks_five_times_for_a_session() {
+    let mut bench = Bench::registered();
+    let name = || Some(dnn("internet"));
+    bench.ask_for(1, name());
+    for _ in 0..4 {
+        assert_eq!(bench.wait(TIMER.checked_sub(MOMENT).unwrap()), NOTHING);
+        assert_eq!(bench.wait(MOMENT), [asked(1, 1, name())]);
+    }
+    assert_eq!(bench.wait(TIMER.checked_sub(MOMENT).unwrap()), NOTHING);
+    let given_up = [not_opened(1, SessionFailure::NoAnswer)];
+    assert_eq!(bench.wait(MOMENT), given_up);
+    assert_eq!(bench.wait(FOREVER), NOTHING);
+
+    // An answer that comes now is about nothing.
+    let mismatch = [told(1, 1, SmCause::PtiMismatch), unexpected()];
+    assert_eq!(bench.smf(1, 1, accept()), mismatch);
+    assert_eq!(bench.ask(1), [asked(1, 2, None)]);
+}
+
+#[test]
+fn an_answer_to_a_repeated_request_counts() {
+    let mut bench = Bench::registered();
+    bench.ask(1);
+    bench.wait(TIMER);
+    assert_eq!(bench.smf(1, 1, accept()), [opened(1, &accept())]);
+    assert_eq!(bench.wait(FOREVER), NOTHING);
+    // The network answered both requests.
+    let mismatch = [told(1, 1, SmCause::PtiMismatch), unexpected()];
+    assert_eq!(bench.smf(1, 1, accept()), mismatch);
+    assert_eq!(bench.sessions(), [1]);
+}
+
+#[test]
+fn closes_a_session() {
+    let mut bench = Bench::closing();
+    assert_eq!(bench.sessions(), NONE);
+    let regular = SmCause::RegularDeactivation;
+    let closed = [completed(1, 2), released(1, regular)];
+    assert_eq!(bench.smf(1, 2, release(regular)), closed);
+    assert_eq!(bench.wait(FOREVER), NOTHING);
+
+    // The network did not get the confirmation.
+    assert_eq!(bench.smf(1, 2, release(regular)), [completed(1, 2)]);
+    assert_eq!(bench.ask(1), [asked(1, 3, None)]);
+    // Also while the number is used again.
+    assert_eq!(bench.smf(1, 2, release(regular)), [completed(1, 2)]);
+    assert_eq!(bench.smf(1, 3, accept()), [opened(1, &accept())]);
+    assert_eq!(bench.smf(1, 2, release(regular)), [completed(1, 2)]);
+    assert_eq!(bench.sessions(), [1]);
+}
+
+#[test]
+fn closes_a_session_without_the_network() {
+    let mut bench = Bench::closing();
+    for _ in 0..4 {
+        assert_eq!(bench.wait(TIMER), [asked_to_close(1, 2)]);
+    }
+    assert_eq!(bench.wait(TIMER), [dropped(1, SessionFailure::NoAnswer)]);
+    assert_eq!(bench.wait(FOREVER), NOTHING);
+    let not_there = [not_closed(1, SessionFailure::NotOpen)];
+    assert_eq!(bench.close(1), not_there);
+
+    let mut bench = Bench::closing();
+    let cause = SmCause::RequestRejectedUnspecified;
+    let gone = [dropped(1, SessionFailure::Rejected(cause))];
+    assert_eq!(bench.smf(1, 2, ReleaseReject { cause }), gone);
+    assert_eq!(bench.wait(FOREVER), NOTHING);
+}
+
+#[test]
+fn the_network_closes_a_session() {
+    let cause = SmCause::NetworkFailure;
+    // Also if the phone is about to do so.
+    for mut bench in [Bench::open(), Bench::closing()] {
+        let closed = [completed(1, 0), released(1, cause)];
+        assert_eq!(bench.smf(1, 0, release(cause)), closed);
+        assert_eq!(bench.wait(FOREVER), NOTHING);
+        // Once more, about a session that is not there any more.
+        let unknown = [told(1, 0, SmCause::InvalidSessionIdentity), unexpected()];
+        assert_eq!(bench.smf(1, 0, release(cause)), unknown);
+    }
+}
+
+#[test]
+fn a_release_says_when_to_ask_again() {
+    use SmCause as Cause;
+    let wait = |cause, back_off| {
+        let mut bench = Bench::open();
+        bench.smf(1, 0, ReleaseCommand { cause, back_off });
+        measure(&mut bench, None)
+    };
+    let sixty = Some(BackOff::Seconds(60));
+    for cause in [
+        Cause::InsufficientResources,
+        Cause::InsufficientSliceAndDnnResources,
+        Cause::InsufficientSliceResources,
+        Cause::UserAuthenticationOrAuthorizationFailed,
+    ] {
+        assert_eq!(wait(cause, sixty), Some(Duration::from_mins(1)));
+        assert_eq!(wait(cause, None), Some(Duration::ZERO));
+        assert_eq!(wait(cause, Some(BackOff::Deactivated)), None);
+    }
+    for cause in [Cause::ReactivationRequested, Cause::NetworkFailure] {
+        assert_eq!(wait(cause, sixty), Some(Duration::ZERO));
+    }
+}
+
+#[test]
+fn a_release_without_a_time_ends_a_wait() {
+    let mut bench = Bench::open();
+    bench.ask(2);
+    let refusal = EstablishmentReject {
+        back_off: Some(BackOff::Deactivated),
+        ..reject(SmCause::InsufficientResources)
+    };
+    bench.smf(2, 2, refusal);
+    assert_eq!(bench.ask(2), [not_opened(2, SessionFailure::MustWait)]);
+    bench.smf(1, 0, release(SmCause::NetworkFailure));
+    assert_eq!(bench.ask(2), [asked(2, 3, None)]);
+}
+
+#[test]
+fn ignores_a_release_while_it_opens_a_session() {
+    let mut bench = Bench::registered();
+    bench.ask(1);
+    for number in [0, 1] {
+        let command = release(SmCause::RegularDeactivation);
+        assert_eq!(bench.smf(1, number, command), [unexpected()]);
+    }
+    assert_eq!(bench.smf(1, 1, accept()), [opened(1, &accept())]);
+}
+
+#[test]
+fn refuses_what_fits_no_request() {
+    let cause = SmCause::NetworkFailure;
+    let answers = || -> [Body; 3] {
+        [
+            accept().into(),
+            reject(cause).into(),
+            ReleaseReject { cause }.into(),
+        ]
+    };
+    let mismatch = [told(1, 9, SmCause::PtiMismatch), unexpected()];
+    let mut bench = Bench::open();
+    for body in answers() {
+        assert_eq!(bench.smf(1, 9, body.clone()), mismatch);
+        // Only an answer has these types, and an answer has a transaction.
+        assert_eq!(bench.smf(1, 0, body), [unexpected()]);
+    }
+    assert_eq!(bench.smf(1, 9, release(cause)), mismatch);
+    assert_eq!(bench.sessions(), [1]);
+
+    // The answer to another request.
+    let incompatible = SmCause::MessageTypeNotCompatible;
+    let mut bench = Bench::registered();
+    bench.ask(1);
+    let did = bench.smf(1, 1, ReleaseReject { cause });
+    assert_eq!(did, [told(1, 1, incompatible), unexpected()]);
+    let mut bench = Bench::closing();
+    for body in &answers()[..2] {
+        let did = bench.smf(1, 2, body.clone());
+        assert_eq!(did, [told(1, 2, incompatible), unexpected()]);
+    }
+    // The transaction belongs to another session.
+    bench.ask(2);
+    let mismatch = [told(1, 3, SmCause::PtiMismatch), unexpected()];
+    assert_eq!(bench.smf(1, 3, accept()), mismatch);
+}
+
+#[test]
+fn refuses_what_only_a_phone_sends() {
+    let bodies: [Body; 3] = [
+        EstablishmentRequest::default().into(),
+        ReleaseRequest::default().into(),
+        ReleaseComplete::default().into(),
+    ];
+    let mut bench = Bench::open();
+    for body in bodies {
+        let cause = SmCause::MessageTypeNotImplemented;
+        let refused = [told(1, 7, cause), unexpected()];
+        assert_eq!(bench.smf(1, 7, body), refused);
+    }
+    assert_eq!(bench.sessions(), [1]);
+}
+
+#[test]
+fn ignores_a_message_for_another_session() {
+    let mut bench = Bench::registered();
+    bench.ask(1);
+    bench.ask(2);
+    let octets = message(2, 1, accept()).encode().unwrap();
+    assert_eq!(bench.session_octets(1, octets), [unexpected()]);
+    let none = sm::Message {
+        session: None,
+        ..message(1, 1, accept())
+    };
+    let did = bench.session_octets(1, none.encode().unwrap());
+    assert_eq!(did, [unexpected()]);
+    assert_eq!(bench.sessions(), NONE);
+}
+
+/// The event about a message that cannot be read, and what the phone did after it.
+fn after_fault(did: &[Did], fault: Fault) -> &[Did] {
+    let [Did::Reported(Event::UndecodableSession(error)), rest @ ..] = did else {
+        panic!("{did:?}")
+    };
+    assert_eq!(error.fault(), fault);
+    rest
+}
+
+/// An accept whose only rule is not the default one.
+fn faulty_accept(session: u8, number: u8) -> Vec<u8> {
+    let mut octets = message(session, number, accept()).encode().unwrap();
+    // The header, the type of the session, the length of the rules, and the number and
+    // length of the rule come before the bit.
+    let flags = 4 + 1 + 2 + 1 + 2;
+    assert_eq!(octets[flags], 0x31);
+    octets[flags] = 0x21;
+    octets
+}
+
+#[test]
+fn releases_a_session_that_was_offered_with_a_fault() {
+    let cause = SmCause::SemanticQosError;
+    let offered = || {
+        let mut bench = Bench::registered();
+        bench.ask(1);
+        let did = bench.session_octets(1, faulty_accept(1, 1));
+        let expected = [
+            not_opened(1, SessionFailure::Unusable(cause)),
+            asked_to_release(1, 2, cause),
+        ];
+        assert_eq!(after_fault(&did, Fault::QosSemantics), expected);
+        bench
+    };
+    // The phone has already said that it did not open, so nothing more is reported.
+    let command = release(SmCause::RegularDeactivation);
+    assert_eq!(offered().smf(1, 2, command), [completed(1, 2)]);
+    assert_eq!(offered().smf(1, 0, command), [completed(1, 0)]);
+    assert_eq!(offered().radio(Downlink::Release), NOTHING);
+    let mut bench = offered();
+    assert_eq!(bench.wait(TIMER), [asked_to_release(1, 2, cause)]);
+    assert_eq!(bench.ask(1), [not_opened(1, SessionFailure::InUse)]);
+    assert_eq!(bench.close(1), [not_closed(1, SessionFailure::NotOpen)]);
+    assert_eq!(bench.wait(TIMER * 3).len(), 3);
+    assert_eq!(bench.wait(FOREVER), NOTHING);
+    assert_eq!(bench.ask(1), [asked(1, 3, None)]);
+
+    // Not if the phone did not ask for one.
+    let mut bench = Bench::open();
+    let did = bench.session_octets(1, faulty_accept(1, 9));
+    let expected = [told(1, 9, SmCause::PtiMismatch), unexpected()];
+    assert_eq!(after_fault(&did, Fault::QosSemantics), expected);
+    assert_eq!(bench.sessions(), [1]);
+}
+
+/// Session 1, transaction 0 or 2, and a message without its mandatory cause.
+const fn without_cause(transaction: u8, code: u8) -> [u8; 4] {
+    [0x2E, 1, transaction, code]
+}
+
+#[test]
+fn answers_messages_with_a_fault() {
+    let cause = SmCause::InvalidMandatoryInformation;
+    let complete = |number| said(1, number, ReleaseComplete { cause: Some(cause) });
+
+    // A command to release the session happens nevertheless.
+    for (mut bench, number) in [(Bench::open(), 0), (Bench::closing(), 2)] {
+        let did = bench.session_octets(1, without_cause(number, 211).into());
+        let expected = [complete(number), released(1, cause)];
+        assert_eq!(after_fault(&did, Fault::InvalidMandatory), expected);
+        assert_eq!(bench.wait(FOREVER), NOTHING);
+    }
+    // Others are only reported.
+    let mut bench = Bench::closing();
+    let did = bench.session_octets(1, without_cause(2, 210).into());
+    let rest = after_fault(&did, Fault::InvalidMandatory);
+    assert_eq!(rest, [told(1, 2, cause)]);
+    let did = bench.session_octets(1, without_cause(2, 0xFF).into());
+    let rest = after_fault(&did, Fault::UnknownType(0xFF));
+    assert_eq!(rest, [told(1, 2, SmCause::MessageTypeNotImplemented)]);
+    let did = bench.session_octets(1, vec![0x2E, 1]);
+    assert_eq!(after_fault(&did, Fault::TooShort), NOTHING);
+    assert_eq!(bench.wait(TIMER), [asked_to_close(1, 2)]);
+}
+
+#[test]
+fn a_message_that_comes_back_was_not_forwarded() {
+    for cause in [
+        GmmCause::PayloadWasNotForwarded,
+        GmmCause::DnnNotSupportedInSlice,
+        GmmCause::TooManyPduSessions,
+    ] {
+        let mut bench = Bench::registered();
+        let request = bench.ask(1);
+        let expected = [not_opened(1, SessionFailure::NotForwarded(cause))];
+        assert_eq!(bench.returns(&request, cause, None), expected);
+        // It is not about any request now.
+        assert_eq!(bench.returns(&request, cause, None), [unexpected()]);
+        assert_eq!(bench.wait(FOREVER), NOTHING);
+
+        let mut bench = Bench::open();
+        let request = bench.close(1);
+        let expected = [dropped(1, SessionFailure::NotForwarded(cause))];
+        assert_eq!(bench.returns(&request, cause, None), expected);
+        assert_eq!(bench.wait(FOREVER), NOTHING);
+    }
+}
+
+#[test]
+fn waits_after_a_message_came_back() {
+    let internet = || Some(dnn("internet"));
+    let none = Some(Duration::ZERO);
+    let minute = Some(Duration::from_mins(1));
+    let sixty = Some(BackOff::Seconds(60));
+    for (cause, without_a_time, with_a_time, for_others) in [
+        (GmmCause::Congestion, none, minute, none),
+        (
+            GmmCause::InsufficientSliceAndDnnResources,
+            none,
+            minute,
+            none,
+        ),
+        (GmmCause::InsufficientSliceResources, none, minute, minute),
+        (GmmCause::DnnNotSupportedInSlice, None, minute, none),
+        (GmmCause::PayloadWasNotForwarded, none, none, none),
+    ] {
+        let wait = |back_off, other: Option<Dnn>| {
+            let mut bench = Bench::registered();
+            let request = bench.ask_for(1, internet());
+            bench.returns(&request, cause, back_off);
+            measure(&mut bench, other.as_ref())
+        };
+        assert_eq!(wait(None, internet()), without_a_time, "{cause:?}");
+        assert_eq!(wait(sixty, internet()), with_a_time, "{cause:?}");
+        assert_eq!(wait(sixty, None), for_others, "{cause:?}");
+    }
+}
+
+#[test]
+fn ignores_a_returned_message_that_it_did_not_send() {
+    let mut bench = Bench::registered();
+    bench.ask(1);
+    let returned = |payload: Vec<u8>| DlNasTransport {
+        session: id(1),
+        payload: NasContainer(payload),
+        cause: Some(GmmCause::PayloadWasNotForwarded),
+        back_off: None,
+    };
+    let request = EstablishmentRequest::default;
+    for payload in [
+        message(1, 9, request()).encode().unwrap(),
+        message(2, 1, request()).encode().unwrap(),
+        message(1, 1, ReleaseRequest::default()).encode().unwrap(),
+        vec![0x2E],
+    ] {
+        assert_eq!(bench.protected(returned(payload)), [unexpected()]);
+    }
+    assert_eq!(bench.smf(1, 1, accept()), [opened(1, &accept())]);
+}
+
+#[test]
+fn a_reported_error_can_end_a_request() {
+    use SmCause as Cause;
+    // The cause, and whether it ends a request with its transaction or with another one.
+    for (cause, same, other) in [
+        (Cause::PtiMismatch, true, false),
+        (Cause::InvalidPtiValue, true, false),
+        (Cause::MessageTypeNotImplemented, true, true),
+        (Cause::ProtocolErrorUnspecified, false, false),
+    ] {
+        let aborted = SessionFailure::Aborted(cause);
+        for (number, ends) in [(1, same), (9, other)] {
+            let mut bench = Bench::registered();
+            bench.ask(1);
+            let mut expected = vec![reported(1, cause)];
+            if ends {
+                expected.push(not_opened(1, aborted));
+            }
+            assert_eq!(bench.smf(1, number, Status { cause }), expected);
+            assert_eq!(bench.wait(FOREVER).is_empty(), ends);
+        }
+        for (number, ends) in [(2, same), (9, other)] {
+            let mut bench = Bench::closing();
+            let mut expected = vec![reported(1, cause)];
+            if ends {
+                expected.push(not_closed(1, aborted));
+            }
+            assert_eq!(bench.smf(1, number, Status { cause }), expected);
+            assert_eq!(bench.sessions().len(), usize::from(ends));
+            assert_eq!(bench.wait(FOREVER).is_empty(), ends);
+        }
+        // It does not touch a session that is open.
+        let mut bench = Bench::open();
+        let did = bench.smf(1, 1, Status { cause });
+        assert_eq!(did, [reported(1, cause)]);
+        assert_eq!(bench.sessions(), [1]);
+    }
+}
+
+#[test]
+fn a_lost_connection_ends_requests_but_not_sessions() {
+    let mut bench = Bench::open();
+    bench.ask(2);
+    bench.ask(3);
+    bench.smf(3, 3, accept());
+    bench.close(3);
+    let lost = SessionFailure::ConnectionLost;
+    let ended = [not_opened(2, lost), dropped(3, lost)];
+    assert_eq!(bench.radio(Downlink::Release), ended);
+    assert_eq!(bench.sessions(), [1]);
+    assert_eq!(bench.wait(FOREVER), NOTHING);
+
+    let missing = SessionFailure::NotConnected;
+    assert_eq!(bench.ask(4), [not_opened(4, missing)]);
+    assert_eq!(bench.close(1), [not_closed(1, missing)]);
+    assert_eq!(bench.sessions(), [1]);
+}
+
+#[test]
+fn the_sessions_end_with_the_registration() {
+    let ended = SessionFailure::RegistrationEnded;
+    let several = || {
+        let mut bench = Bench::open();
+        bench.ask(2);
+        bench
+    };
+    let mut bench = several();
+    let did = bench.register();
+    assert_eq!(
+        did[..3],
+        [Did::Left, dropped(1, ended), not_opened(2, ended)]
+    );
+    assert_eq!(bench.sessions(), NONE);
+
+    let mut bench = several();
+    let did = bench.protected(AuthenticationReject);
+    let deregistered = Event::Deregistered(Failure::AuthenticationRejected);
+    for expected in [
+        dropped(1, ended),
+        not_opened(2, ended),
+        Did::Reported(deregistered),
+    ] {
+        assert!(did.contains(&expected), "{did:?}");
+    }
+    assert_eq!(did.len(), 3);
+    assert_eq!(bench.wait(FOREVER), NOTHING);
+}
+
+#[test]
+fn needs_a_registration() {
+    let missing = SessionFailure::NotConnected;
+    for mut bench in [Bench::new(), Bench::registering(), Bench::secured()] {
+        assert_eq!(bench.ask(1), [not_opened(1, missing)]);
+        assert_eq!(bench.close(1), [not_closed(1, missing)]);
+    }
+}
+
+#[test]
+fn a_number_stands_for_one_session() {
+    let mut bench = Bench::open();
+    assert_eq!(bench.ask(1), [not_opened(1, SessionFailure::InUse)]);
+    assert_eq!(bench.close(2), [not_closed(2, SessionFailure::NotOpen)]);
+    bench.ask(2);
+    assert_eq!(bench.ask(2), [not_opened(2, SessionFailure::InUse)]);
+    assert_eq!(bench.close(2), [not_closed(2, SessionFailure::NotOpen)]);
+    bench.close(1);
+    assert_eq!(bench.close(1), [not_closed(1, SessionFailure::NotOpen)]);
+    assert_eq!(bench.sessions(), NONE);
+}
+
+#[test]
+fn every_request_has_a_transaction_of_its_own() {
+    let mut bench = Bench::registered();
+    // It stays in use.
+    bench.ask(15);
+    let cause = SmCause::NetworkFailure;
+    let mut numbers = Vec::new();
+    while numbers.len() < 300 {
+        let did = bench.ask(1);
+        let [Did::Said(Nas::UlNasTransport(transport))] = &did[..] else {
+            panic!("{did:?}")
+        };
+        let request = sm::Message::decode(&transport.payload.0).unwrap();
+        let number = request.transaction.unwrap().get();
+        bench.smf(1, number, reject(cause));
+        numbers.push(number);
+    }
+    let expected = (2..=254).chain(2..);
+    assert!(
+        numbers.iter().copied().eq(expected.take(300)),
+        "{numbers:?}"
+    );
+}
+
+#[test]
+fn a_saved_phone_keeps_its_sessions() {
+    let copy = |bench: &Bench| {
+        let saved = serde_json::to_string(&bench.sim).unwrap();
+        let sim: Sim<Phone> = serde_json::from_str(&saved).unwrap();
+        let network = bench.network.clone();
+        (saved, Bench { sim, network })
+    };
+    let mut bench = Bench::open();
+    bench.ask(2);
+    bench.ask_for(3, Some(dnn("ims")));
+    let refusal = EstablishmentReject {
+        back_off: Some(BackOff::Seconds(60)),
+        ..reject(SmCause::InsufficientResources)
+    };
+    bench.smf(3, 3, refusal);
+    bench.close(1);
+
+    let (saved, mut restored) = copy(&bench);
+    assert_eq!(copy(&restored).0, saved);
+    for bench in [&mut bench, &mut restored] {
+        let ims = Some(dnn("ims"));
+        let must_wait = [not_opened(3, SessionFailure::MustWait)];
+        assert_eq!(bench.ask_for(3, ims.clone()), must_wait);
+        assert_eq!(bench.smf(2, 2, accept()), [opened(2, &accept())]);
+        assert_eq!(bench.wait(TIMER), [asked_to_close(1, 4)]);
+        let regular = SmCause::RegularDeactivation;
+        let closed = [completed(1, 4), released(1, regular)];
+        assert_eq!(bench.smf(1, 4, release(regular)), closed);
+        bench.wait(Duration::from_mins(1));
+        assert_eq!(bench.ask_for(3, ims.clone()), [asked(3, 5, ims)]);
+    }
+    assert_eq!(copy(&restored).0, copy(&bench).0);
+}

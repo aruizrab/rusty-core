@@ -18,19 +18,25 @@ A run fails if, at the end:
 - a gNB is not connected to the core;
 - a phone is not registered, although the timeline makes it register and its
   `subscription` is `valid`;
-- a phone is registered, although the core should not know it or has a wrong key.
+- a phone is registered, although the core should not know it or has a wrong key;
+- a phone with a `valid` subscription does not have a data session that the timeline
+  makes it open and does not close, or a phone has any other data session.
 
 **Not everything can be simulated so far.** `sim` refuses the following, rather
 than leave it out:
 
 - phones, unless `concealment` in `network.security` is `none`;
-- steps other than `register`;
+- the steps `deregister`, `switch_off` and `network_deregister`;
 - capturing `n1` by itself. Its messages are inside those of `n2`.
 
 A phone can `register` several times. It then drops its connection, whatever it is
 doing, and starts again with the temporary identity and the keys that it has. If a
 registration fails, the phone tries again by itself like a real one, for example ten
 seconds after the core did not answer. For that, `stop` has to leave enough time.
+
+**The core does not answer requests for data sessions so far.** A phone with the step
+`open_session` asks five times, 16 seconds apart, and gives up 80 seconds after the
+first request. So the run fails if the session should still be open at the end.
 
 With a directory, the run is also [recorded](datasets.md) there.
 
@@ -77,8 +83,42 @@ default, which it gets when it does not ask for a slice.
 A scenario must also make sense as a whole. For example, a phone must connect to
 a gNB that exists, and no step may come after the end of the run. After each
 `register`, the phone can leave once and the network can remove it once. Both may
-happen, so that they can collide. The schema cannot express these rules, so use
+happen, so that they can collide. A phone can open a data session only while it is
+registered, and close only one that it opened. The schema cannot express these rules, so use
 `validate` to be sure.
+
+## Steps
+
+Each step of the `timeline` has a time (`at`), a `phone` and what it does (`do`):
+
+| `do` | The phone |
+|---|---|
+| `register` | registers, as described under [Run](#run) |
+| `deregister` | leaves the network and stays on |
+| `switch_off` | leaves the network because it is switched off |
+| `network_deregister` | is removed by the network |
+| `open_session` | asks for a data session |
+| `close_session` | asks to release a data session |
+
+The last two have more keys, all optional:
+
+| Key | Says | If absent |
+|---|---|---|
+| `session` | Number of the data session, from 1 to 15 | 1 |
+| `session_type` | What it carries: `ipv4`, `ipv6`, `ipv4v6`, `ethernet` or `unstructured`. Only for `open_session` | `ipv4` |
+| `dnn` | Name of the data network, such as `internet`. Only for `open_session` | The core chooses |
+
+```yaml
+timeline:
+  - {at: 1s, phone: phone-1, do: register}
+  - {at: 2s, phone: phone-1, do: open_session, session: 2, dnn: internet}
+  - {at: 5s, phone: phone-1, do: close_session, session: 2}
+```
+
+A phone only does this while it is registered and connected. Otherwise it reports that
+it could not. The same happens if the session is in use already, or if the network told
+the phone to wait before it asks again. A phone that registers again starts without data
+sessions.
 
 ## Protection of signaling
 

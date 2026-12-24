@@ -9,6 +9,10 @@
 //! It shares message formats, identifiers and cryptography with the core, and no
 //! logic. So a mistake in how the core behaves does not repeat itself here.
 //!
+//! Once registered, it [opens](Command::OpenSession) and
+//! [closes](Command::CloseSession) data sessions, and keeps what the network gives it for
+//! each ([`DataSession`]). It does not send user traffic yet.
+//!
 //! # When something goes wrong
 //!
 //! After most failures, the phone tries again by itself: up to five times with ten
@@ -34,18 +38,29 @@
 //!   against TS 24.501 §4.4.4.2, because the codec reads both as an unspecified
 //!   error.
 //! - It does not send its 5GMM capability, nor ask for slices.
+//! - Without a connection, it cannot open or close a data session, because it does not
+//!   ask for a service. Requests that wait for an answer end with the connection.
+//! - It does not tell the network about sessions that it dropped, for which it would have to
+//!   update its registration (TS 24.501 §6.4.3.5).
+//! - It asks only for new sessions, not for changes. If the network refuses a type of
+//!   session or asks the phone to open one again, it waits for the next command.
 
 #![no_std]
 
 extern crate alloc;
 
 mod authentication;
+mod data_session;
 mod interface;
 mod registration;
 mod session;
 mod sim_card;
+mod waits;
 
-pub use interface::{Command, Downlink, Event, Failure, Message, Timer, Uplink};
+pub use data_session::DataSession;
+pub use interface::{
+    Command, Downlink, Event, Failure, Message, SessionEnd, SessionFailure, Timer, Uplink,
+};
 
 use alloc::vec::Vec;
 use core::fmt;
@@ -58,12 +73,14 @@ use rusty_core_codec::{
 };
 use rusty_core_crypto::key::{K, Opc};
 use rusty_core_node::{Input, Node, NodeId, TimerId};
-use rusty_core_types::{Guti, Plmn, RoutingIndicator, SchemeOutput, Suci, Supi};
+use rusty_core_types::{Guti, PduSessionId, Plmn, RoutingIndicator, SchemeOutput, Suci, Supi};
 use serde::{Deserialize, Serialize};
 
+use data_session::DataSessions;
 use registration::Registration;
 use session::{Outcome, Security, Session};
 use sim_card::SimCard;
+use waits::Waits;
 
 type Ctx<'a> = rusty_core_node::Ctx<'a, Phone>;
 
@@ -107,6 +124,10 @@ pub struct Phone {
     sim: SimCard,
     /// How many registrations in a row failed, the registration attempt counter.
     attempts: u8,
+    /// The number of the last transaction about a data session, or 0 before the first.
+    last_transaction: u8,
+    /// Which data sessions it may not ask for at the moment.
+    waits: Waits,
     state: State,
 }
 
@@ -136,6 +157,7 @@ struct Known {
 struct Registered {
     guti: Option<Guti>,
     session: Session,
+    sessions: DataSessions,
     /// Whether there is a radio connection.
     connected: bool,
 }
@@ -161,6 +183,8 @@ impl Phone {
             network,
             sim: SimCard::new(k, opc),
             attempts: 0,
+            last_transaction: 0,
+            waits: Waits::default(),
             state: State::Deregistered(Deregistered::default()),
         })
     }
@@ -169,6 +193,15 @@ impl Phone {
     #[must_use]
     pub const fn is_registered(&self) -> bool {
         matches!(self.state, State::Registered(_))
+    }
+
+    /// The data sessions that are open, by number.
+    pub fn data_sessions(&self) -> impl Iterator<Item = (PduSessionId, &DataSession)> {
+        let sessions = match &self.state {
+            State::Registered(registered) => Some(&registered.sessions),
+            State::Deregistered(_) | State::Registering(_) => None,
+        };
+        sessions.into_iter().flat_map(DataSessions::open)
     }
 
     /// Takes the state out, handles an input and puts the next state in.
@@ -197,6 +230,7 @@ impl Phone {
                         if registered.connected {
                             phone.drop_connection(ctx);
                         }
+                        registered.sessions.end(ctx);
                         Known {
                             guti: registered.guti,
                             security: registered.session.end(ctx),
@@ -204,6 +238,28 @@ impl Phone {
                     }
                 };
                 State::Registering(phone.register(known, ctx))
+            }),
+            Command::OpenSession {
+                session,
+                session_type,
+                dnn,
+            } => self.advance(|phone, state| {
+                let State::Registered(mut registered) = state else {
+                    let reason = SessionFailure::NotConnected;
+                    ctx.emit(|| Event::SessionNotOpened { session, reason });
+                    return state;
+                };
+                phone.open_session(&mut registered, session, session_type, dnn, ctx);
+                phone.stay(registered, ctx)
+            }),
+            Command::CloseSession(session) => self.advance(|phone, state| {
+                let State::Registered(mut registered) = state else {
+                    let reason = SessionFailure::NotConnected;
+                    ctx.emit(|| Event::SessionNotClosed { session, reason });
+                    return state;
+                };
+                phone.close_session(&mut registered, session, ctx);
+                phone.stay(registered, ctx)
             }),
         }
     }
@@ -263,6 +319,10 @@ impl Phone {
                 registered.session.forget_answer(ctx);
                 State::Registered(registered)
             }
+            (State::Registered(mut registered), Timer::SessionAnswer(session)) => {
+                phone.repeat_session_request(&mut registered, session, ctx);
+                phone.stay(registered, ctx)
+            }
             // The phone cancels a timer when it leaves the state that it belongs to.
             (state, _) => state,
         });
@@ -279,6 +339,7 @@ impl Phone {
             // TS 24.501 §5.4.1.3.5.
             Outcome::Other(nas::Message::AuthenticationReject(_)) => {
                 registered.session.end(ctx);
+                registered.sessions.end(ctx);
                 ctx.emit(|| Event::Deregistered(Failure::AuthenticationRejected));
                 return State::Deregistered(Deregistered::default());
             }
@@ -292,10 +353,19 @@ impl Phone {
                     ctx.emit(|| Event::Registered { guti: Some(guti) });
                 }
             }
+            Outcome::Other(nas::Message::DlNasTransport(transport)) => {
+                self.handle_transport(&mut registered, &transport, ctx);
+            }
             Outcome::Other(message) => {
                 self.handle_any_time(&message, registered.guti, session, ctx);
             }
         }
+        self.stay(registered, ctx)
+    }
+
+    /// Goes on being registered, but without a connection if no message can be sent any
+    /// more.
+    fn stay(&self, registered: Registered, ctx: &mut Ctx<'_>) -> State {
         if registered.session.is_used_up() {
             return self.leave(registered, Failure::ConnectionLost, ctx);
         }
@@ -349,10 +419,12 @@ impl Phone {
 
 impl Registered {
     /// Ends all that belongs to the connection. The keys stay.
-    fn disconnected(self, ctx: &mut Ctx<'_>) -> Self {
+    fn disconnected(mut self, ctx: &mut Ctx<'_>) -> Self {
+        self.sessions.disconnect(ctx);
         Self {
             guti: self.guti,
             session: Session::new(self.session.end(ctx)),
+            sessions: self.sessions,
             connected: false,
         }
     }

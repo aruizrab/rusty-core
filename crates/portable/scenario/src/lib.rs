@@ -9,7 +9,7 @@ use std::fmt::{self, Write as _};
 use std::str::FromStr;
 use std::time::Duration;
 
-use rusty_core_types::{GnbId, Plmn, Snssai, Supi, Tac};
+use rusty_core_types::{Dnn, GnbId, PduSessionId, Plmn, Snssai, Supi, Tac};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize, Serializer};
 use sha2::{Digest, Sha256};
@@ -162,7 +162,7 @@ pub enum Subscription {
 }
 
 /// Something that happens to a phone.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Action {
     /// The phone starts an initial registration (TS 23.502 §4.2.2.2).
@@ -174,6 +174,40 @@ pub enum Action {
     SwitchOff,
     /// The network deregisters the phone (TS 24.501 §5.5.2.3).
     NetworkDeregister,
+    /// The phone asks for a data session (TS 24.501 §6.4.1).
+    OpenSession(OpenSession),
+    /// The phone asks to release this data session (TS 24.501 §6.4.3).
+    CloseSession(PduSessionId),
+}
+
+/// The data session that a phone asks for.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[non_exhaustive]
+pub struct OpenSession {
+    /// The number that the phone gives it.
+    pub session: PduSessionId,
+    /// What it should carry.
+    pub session_type: SessionType,
+    /// The data network. The core chooses if it is absent.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub dnn: Option<Dnn>,
+}
+
+/// What a data session carries (TS 23.501 §5.6.10).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum SessionType {
+    /// IPv4 packets.
+    #[default]
+    Ipv4,
+    /// IPv6 packets.
+    Ipv6,
+    /// Packets of both.
+    Ipv4v6,
+    /// Ethernet frames.
+    Ethernet,
+    /// Data that the network does not look into.
+    Unstructured,
 }
 
 /// An interface whose messages can be captured.

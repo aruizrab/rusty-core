@@ -5,6 +5,7 @@ use alloc::{collections::BTreeSet, vec::Vec};
 
 use oxirush_nas::nas_5gs as wire;
 use rusty_core_types::Qfi;
+use serde::{Deserialize, Serialize};
 
 use super::{EncodeError, Fault, SmCause};
 use crate::session::{FiveQi, SessionType};
@@ -19,7 +20,7 @@ const MAX_FILTERS: usize = 15;
 const MATCH_ALL: [u8; 1] = [1];
 
 /// Says which packets belong to a flow (TS 24.501 §9.11.4.13).
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct QosRule {
     /// Number of the rule, not 0.
     pub id: u8,
@@ -35,7 +36,7 @@ pub struct QosRule {
 }
 
 /// Says which packets a rule is about.
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct PacketFilter {
     /// Number of the filter, from 0 to 15, which no other one of the rule has.
     pub id: u8,
@@ -46,7 +47,7 @@ pub struct PacketFilter {
 }
 
 /// Which way packets go.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum Direction {
     /// To the phone.
     Downlink = 1,
@@ -57,7 +58,7 @@ pub enum Direction {
 }
 
 /// What packets look like.
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum Matches {
     /// Any packet.
     All,
@@ -213,7 +214,7 @@ pub(super) fn rules_to_wire(
 ///
 /// Flows with a guaranteed rate are not implemented. A description that has one, or a
 /// 5QI that needs one, is refused in both directions, although it can be correct.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct FlowDescription {
     /// The flow, not 0.
     pub flow: Qfi,

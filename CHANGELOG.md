@@ -20,7 +20,10 @@ vulnerability name its CVE or advisory.
 - The NGAP and NAS messages of a registration, decoded and encoded through types
   of our own.
 - The messages that open and close a data session: between phone, gNB and core in
-  NGAP and NAS, and between the AMF, the SMF and the UDM. Nothing sends them yet.
+  NGAP and NAS, and between the AMF, the SMF and the UDM.
+- Data sessions of simulated phones, with the steps `open_session` and `close_session`
+  of a scenario. A phone uses the address that it gets, and reports why the network
+  refused. The core does not answer it yet.
 - The messages that control and carry user traffic (PFCP and GTP-U), decoded and encoded
   through types of our own. No function uses them yet.
 - Protection of NAS messages against changes, replay and reading. A scenario
