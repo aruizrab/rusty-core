@@ -8,6 +8,7 @@ use core::fmt;
 
 use oxirush_aper::Writer;
 use rusty_core_types::{AmfId, GnbId, Guami, Mcc, Mnc, Plmn, STmsi, Sd, Snssai, Tac, Tai, Tmsi};
+use serde::{Deserialize, Serialize};
 use zeroize::Zeroizing;
 
 use super::aper::{
@@ -43,7 +44,8 @@ impl core::error::Error for InvalidElement {}
 
 /// Number that the AMF gave a phone on the N2 interface, of 40 bits
 /// (TS 38.413 §9.3.3.1).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(try_from = "u64", into = "u64")]
 pub struct AmfUeNgapId(u64);
 
 impl AmfUeNgapId {
@@ -69,6 +71,12 @@ impl TryFrom<u64> for AmfUeNgapId {
     }
 }
 
+impl From<AmfUeNgapId> for u64 {
+    fn from(id: AmfUeNgapId) -> Self {
+        id.0
+    }
+}
+
 impl Aper for AmfUeNgapId {
     fn read(from: &mut Decoder<'_>) -> Read<Self> {
         Ok(Self(from.reader.unsigned(0, Self::MAX, false)?))
@@ -80,7 +88,7 @@ impl Aper for AmfUeNgapId {
 }
 
 /// Number that the gNB gave a phone on the N2 interface (TS 38.413 §9.3.3.2).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub struct RanUeNgapId(pub u32);
 
 impl From<u32> for RanUeNgapId {
@@ -149,7 +157,7 @@ impl Aper for UeNgapIds {
 /// (TS 38.413 §9.3.3.4).
 ///
 /// `Debug` shows only the length, because nothing here knows what the octets hold.
-#[derive(Clone, PartialEq, Eq, Hash)]
+#[derive(Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct NasPdu(pub Vec<u8>);
 
 impl fmt::Debug for NasPdu {
@@ -179,7 +187,8 @@ impl Aper for NasPdu {
 
 /// Name of an AMF or a gNB that people can read: 1 to 150 characters out of
 /// letters, digits, spaces and `'()+,-./:=?` (TS 38.413 §9.3.3.21).
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(try_from = "String", into = "String")]
 pub struct NodeName(String);
 
 impl NodeName {
@@ -203,6 +212,20 @@ impl TryFrom<&str> for NodeName {
             });
         }
         Ok(Self(name.to_string()))
+    }
+}
+
+impl TryFrom<String> for NodeName {
+    type Error = InvalidElement;
+
+    fn try_from(name: String) -> Result<Self, Self::Error> {
+        Self::try_from(name.as_str())
+    }
+}
+
+impl From<NodeName> for String {
+    fn from(name: NodeName) -> Self {
+        name.0
     }
 }
 
@@ -570,6 +593,7 @@ enumerated! {
 
 enumerated! {
     /// Why a phone connected (TS 38.413 §9.3.1.111).
+    #[derive(Serialize, Deserialize)]
     RrcEstablishmentCause {
         /// Emergency.
         Emergency,
