@@ -8,12 +8,15 @@ use core::net::Ipv4Addr;
 
 use rusty_core_codec::pfcp::{
     Addresses, ApplyAction, BarId, Cause, CreateFar, CreatePdr, CreateQer, CreatedPdr,
-    DestinationInterface, FailedRuleId, Family, FarId, ForwardingParameters, LocalTunnel,
-    ModificationFlags, OuterHeaderRemoval, Pdi, PdrId, PhoneAddress, QerId, RemoveFar, RemovePdr,
-    RemoveQer, SourceInterface, Tunnel, UpdateFar, UpdatePdr, UpdateQer, UrrId,
+    DestinationInterface, Direction, FailedRuleId, Family, FarId, ForwardingParameters,
+    LocalTunnel, ModificationFlags, OuterHeaderRemoval, Pdi, PdrId, PhoneAddress, PhoneTraffic,
+    QerId, RemoveFar, RemovePdr, RemoveQer, SourceInterface, Tunnel, UpdateFar, UpdatePdr,
+    UpdateQer, UrrId,
 };
 use rusty_core_types::Teid;
 use serde::{Deserialize, Serialize};
+
+use crate::filter::Filter;
 
 /// The rules of a session, which decide what happens to its packets.
 ///
@@ -40,6 +43,61 @@ impl Rules {
         });
         teids.collect()
     }
+
+    /// The addresses of the phone that packets from the data network can have.
+    pub(crate) fn phones(&self) -> BTreeSet<Ipv4Addr> {
+        let detections = self.pdrs.values().map(|pdr| &pdr.detection);
+        let downlink = detections.filter(|detection| detection.source == SourceInterface::Core);
+        let phones = downlink.flat_map(|detection| &detection.phone);
+        phones
+            .filter(|phone| phone.direction == Direction::Destination)
+            .filter_map(given_address)
+            .collect()
+    }
+
+    /// Whether a packet could ever match the detection rule. The UPF finds the session by
+    /// the tunnel or by the address of the phone, so one of its rules has to name that. A
+    /// packet from the data network is in no flow yet.
+    fn can_match(&self, detection: &Pdi) -> bool {
+        match detection.source {
+            SourceInterface::Access => !self.tunnels().is_empty(),
+            _ => detection.flows.is_empty() && !self.phones().is_empty(),
+        }
+    }
+
+    /// Whether the detection rule and its forwarding rule fit together. A packet from the
+    /// phone cannot be forwarded with the tunnel header that it came with. One from the
+    /// data network cannot go back there, where it could run in circles.
+    fn fits(&self, pdr: &CreatePdr) -> bool {
+        let far = pdr.far.and_then(|id| self.fars.get(&id));
+        let forwards = far.filter(|far| far.action == ApplyAction::FORW);
+        let destination = forwards.and_then(|far| far.forwarding.as_ref());
+        let destination = destination.map(|forwarding| forwarding.destination);
+        match pdr.detection.source {
+            SourceInterface::Access => destination.is_none() || pdr.outer_header_removal.is_some(),
+            _ => destination != Some(DestinationInterface::Core),
+        }
+    }
+}
+
+/// The address of a phone. `None` if it is not IPv4, or not chosen, which the UPF
+/// refuses.
+pub(crate) const fn given_address(phone: &PhoneTraffic) -> Option<Ipv4Addr> {
+    match phone.address {
+        PhoneAddress::Given(addresses) => addresses.v4(),
+        PhoneAddress::Choose(_) => None,
+    }
+}
+
+/// The detection rules in the order in which to try them, with their packet filters.
+pub(crate) type Order = Vec<(PdrId, Vec<Filter>)>;
+
+/// What a request leads to.
+pub(crate) struct Changed {
+    pub(crate) rules: Rules,
+    pub(crate) order: Order,
+    /// The tunnels that were chosen.
+    pub(crate) created: Vec<CreatedPdr>,
 }
 
 /// Why a request is refused.
@@ -239,6 +297,9 @@ impl<F: FnMut() -> Teid> Change<F> {
         let known = matches!(source, SourceInterface::Access | SourceInterface::Core);
         ensure(known, rule)?;
         ensure(detection.application.is_none(), rule)?;
+        // Tunnels from other UPFs (N9) are not supported.
+        let tunneled = detection.tunnel.is_some();
+        ensure(!tunneled || source == SourceInterface::Access, rule)?;
         // The SMF chooses the addresses of phones, and they are IPv4.
         let mut phones = detection.phone.iter();
         let given = |address| matches!(address, PhoneAddress::Given(Addresses::V4(_)));
@@ -289,17 +350,30 @@ impl<F: FnMut() -> Teid> Change<F> {
         }
     }
 
-    /// The changed rules, and the tunnels that were chosen. Fails if a rule refers to one
-    /// that does not exist.
-    pub(crate) fn finish(self) -> Result<(Rules, Vec<CreatedPdr>), Refusal> {
+    /// The changed rules. Fails if one refers to another that does not exist or does not
+    /// fit, has a packet filter that the UPF cannot apply, or can never match.
+    pub(crate) fn finish(self) -> Result<Changed, Refusal> {
+        let mut order = Vec::new();
         for pdr in self.rules.pdrs.values() {
+            let rule = FailedRuleId::Pdr(pdr.id);
             let mut fars = pdr.far.iter();
             let mut qers = pdr.qers.iter();
             let exist = fars.all(|far| self.rules.fars.contains_key(far))
                 && qers.all(|qer| self.rules.qers.contains_key(qer));
-            ensure(exist, FailedRuleId::Pdr(pdr.id))?;
+            ensure(exist && self.rules.fits(pdr), rule)?;
+            ensure(self.rules.can_match(&pdr.detection), rule)?;
+            let filters = pdr.detection.filters.iter().map(Filter::new);
+            let filters: Option<Vec<_>> = filters.collect();
+            order.push((pdr.precedence, pdr.id, filters.ok_or(failed(rule))?));
         }
-        Ok((self.rules, self.created))
+        // Lower numbers come first (TS 29.244 §8.2.11).
+        order.sort_by_key(|&(precedence, id, _)| (precedence, id));
+        let order = order.into_iter().map(|(_, id, filters)| (id, filters));
+        Ok(Changed {
+            order: order.collect(),
+            rules: self.rules,
+            created: self.created,
+        })
     }
 }
 
@@ -311,24 +385,26 @@ const fn can_remove_header(header: Option<OuterHeaderRemoval>) -> bool {
     )
 }
 
-/// The UPF can drop packets, or forward them to phones and data networks. An outer
-/// header must have an IPv4 address.
+/// The UPF can drop packets, or forward them to phones in a tunnel over IPv4 and to data
+/// networks without one.
 fn can_apply(far: &CreateFar) -> bool {
     let forwarding = far.forwarding.as_ref();
-    let destination = forwarding.is_none_or(|forwarding| {
+    let is_known = |forwarding: &ForwardingParameters| {
         let destination = forwarding.destination;
-        let tunnel = forwarding.outer_header.map(|header| header.0);
-        matches!(
-            destination,
-            DestinationInterface::Access | DestinationInterface::Core
-        ) && tunnel.is_none_or(|tunnel| tunnel.addresses.v4().is_some())
-    });
+        let known = [DestinationInterface::Access, DestinationInterface::Core];
+        let mut tunnel = forwarding.outer_header.iter();
+        known.contains(&destination) && tunnel.all(|header| header.0.addresses.v4().is_some())
+    };
+    let is_complete = |forwarding: &ForwardingParameters| {
+        let to_phone = forwarding.destination == DestinationInterface::Access;
+        forwarding.outer_header.is_some() == to_phone
+    };
     let action = match far.action {
         ApplyAction::DROP => true,
-        ApplyAction::FORW => forwarding.is_some(),
+        ApplyAction::FORW => forwarding.is_some_and(is_complete),
         _ => false,
     };
-    action && destination && far.bar.is_none()
+    action && forwarding.is_none_or(is_known) && far.bar.is_none()
 }
 
 /// `None` if the update leaves out something that the rule does not have either, or asks

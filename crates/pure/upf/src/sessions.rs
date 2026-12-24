@@ -2,10 +2,13 @@
 
 use alloc::vec::Vec;
 
-use rusty_core_codec::pfcp::{
-    Addresses, Cause, CreatedPdr, FSeid, FailedRuleId, Ignored, MAX_IGNORED, PdnType, Seid,
-    SessionDeletionResponse, SessionEstablishmentRequest, SessionEstablishmentResponse,
-    SessionModificationRequest, SessionModificationResponse, delivery::ReplyTo,
+use rusty_core_codec::{
+    pfcp::{
+        Addresses, Cause, CreatedPdr, FSeid, FailedRuleId, Ignored, MAX_IGNORED, PdnType, Seid,
+        SessionDeletionResponse, SessionEstablishmentRequest, SessionEstablishmentResponse,
+        SessionModificationRequest, SessionModificationResponse, delivery::ReplyTo,
+    },
+    traffic::Amount,
 };
 use rusty_core_node::{Ctx, NodeId};
 use rusty_core_types::Teid;
@@ -13,7 +16,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     Event, Rules, Upf,
-    rules::{Change, Refusal, refuse_buffering, refuse_usage_reports},
+    rules::{Change, Changed, Order, Refusal, refuse_buffering, refuse_usage_reports},
 };
 
 /// A session.
@@ -22,6 +25,20 @@ pub struct Session {
     smf: NodeId,
     remote: FSeid,
     rules: Rules,
+    /// Made from the rules.
+    order: Order,
+    traffic: Traffic,
+}
+
+/// User traffic of a session so far, with everything that messages stand for.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Traffic {
+    /// Forwarded, from the phone.
+    pub uplink: Amount,
+    /// Forwarded, from the data network.
+    pub downlink: Amount,
+    /// Dropped, from either side.
+    pub dropped: Amount,
 }
 
 impl Session {
@@ -41,6 +58,21 @@ impl Session {
     #[must_use]
     pub fn rules(&self) -> &Rules {
         &self.rules
+    }
+
+    /// How much was forwarded and dropped.
+    #[must_use]
+    pub fn traffic(&self) -> Traffic {
+        self.traffic
+    }
+
+    /// The detection rules in the order in which to try them, with their packet filters.
+    pub(crate) fn order(&self) -> &Order {
+        &self.order
+    }
+
+    pub(crate) fn count(&mut self, add: impl FnOnce(&mut Traffic)) {
+        add(&mut self.traffic);
     }
 }
 
@@ -123,13 +155,19 @@ impl Upf {
         refuse_usage_reports(request.urrs.first().map(|urr| urr.id))?;
         refuse_buffering(request.bar.map(|bar| bar.id))?;
         change.create(request.pdrs, request.fars, request.qers)?;
-        let (rules, created) = change.finish()?;
+        let changed = change.finish()?;
 
         let id = Seid(self.next_session);
         self.next_session += 1;
-        let remote = request.cp_seid;
-        self.store(id, Session { smf, remote, rules });
-        Ok((id, created))
+        let session = Session {
+            smf,
+            remote: request.cp_seid,
+            rules: changed.rules,
+            order: changed.order,
+            traffic: Traffic::default(),
+        };
+        self.store(id, session);
+        Ok((id, changed.created))
     }
 
     pub(crate) fn modification_requested(
@@ -204,8 +242,12 @@ impl Upf {
             request.update_fars,
             request.update_qers,
         )?;
-        let (rules, created) = change.finish()?;
-        session.rules = rules;
+        let Changed {
+            rules,
+            order,
+            created,
+        } = change.finish()?;
+        (session.rules, session.order) = (rules, order);
         session.remote = request.cp_seid.unwrap_or(session.remote);
         self.store(id, session);
         Ok(created)
@@ -221,8 +263,7 @@ impl Upf {
         let result = self.find(smf, id).map(Session::remote);
         let (cause, remote) = match result {
             Ok(remote) => {
-                self.sessions.remove(&id);
-                self.tunnels.retain(|_, session| *session != id);
+                self.remove(id);
                 ctx.emit(|| Event::SessionDeleted(id));
                 (Cause::RequestAccepted, remote)
             }
@@ -267,18 +308,29 @@ impl Upf {
         Change::new(rules, self.config.n3_address, choose)
     }
 
-    /// Stores a session, and which tunnels belong to it.
+    /// Stores a session, and how to find it.
     fn store(&mut self, id: Seid, session: Session) {
-        // A session has few tunnels, but the UPF has many.
-        if let Some(old) = self.sessions.get(&id) {
-            for teid in old.rules.tunnels() {
-                self.tunnels.remove(&teid);
-            }
-        }
+        self.remove(id);
         for teid in session.rules.tunnels() {
             self.tunnels.insert(teid, id);
         }
+        for phone in session.rules.phones() {
+            self.phones.insert((phone, id));
+        }
         self.sessions.insert(id, session);
+    }
+
+    /// Deletes a session, if there is one with this name.
+    pub(crate) fn remove(&mut self, id: Seid) {
+        // A session has few tunnels and addresses, but the UPF has many.
+        if let Some(old) = self.sessions.remove(&id) {
+            for teid in old.rules.tunnels() {
+                self.tunnels.remove(&teid);
+            }
+            for phone in old.rules.phones() {
+                self.phones.remove(&(phone, id));
+            }
+        }
     }
 }
 

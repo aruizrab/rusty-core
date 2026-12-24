@@ -7,15 +7,19 @@
 
 mod common;
 
-use std::time::Duration;
+use std::{net::Ipv4Addr, time::Duration};
 
 use common::*;
 use proptest::prelude::*;
-use rusty_core_codec::pfcp::{
-    AssociationUpdateFlags, AssociationUpdateRequest, Body, Cause, FailedRuleId, FarId,
-    HeartbeatRequest, LocalTunnel, Message, NodeId as Name, PdrId, ReleaseRequest, RemoveFar,
-    ReportType, Seid, SessionReportRequest, Timer, Timestamp,
-    delivery::{ANSWER_LIFETIME, ANSWER_TIMEOUT, Datagram, Failure, RETRIES},
+use rusty_core_codec::{
+    gtpu,
+    pfcp::{
+        AssociationUpdateFlags, AssociationUpdateRequest, Body, Cause, FailedRuleId, FarId,
+        HeartbeatRequest, LocalTunnel, Message, NodeId as Name, PdrId, ReleaseRequest, RemoveFar,
+        ReportType, Seid, SessionReportRequest, Timer, Timestamp,
+        delivery::{ANSWER_LIFETIME, ANSWER_TIMEOUT, Datagram, Failure, RETRIES},
+    },
+    traffic::{IpPacket, TunnelDatagram},
 };
 use rusty_core_node::NodeId;
 use rusty_core_smf::{self as smf, Loss, NotSent, Operation};
@@ -704,4 +708,54 @@ proptest! {
         network.run(Duration::ZERO);
         prop_assert!(network.sessions_of_upf().contains(&session.unwrap()));
     }
+}
+
+/// The rules that the SMF sends let packets through: from the phone at once, and to the
+/// phone once the tunnel of the gNB is known.
+#[test]
+fn the_rules_carry_traffic() {
+    let (mut network, session) = with_session();
+    // ICMP echo requests without content, one from the phone and one for it.
+    let ping = |from: Ipv4Addr, to: Ipv4Addr| {
+        let mut octets = vec![0x45, 0, 0, 28, 0, 0, 0, 0, 64, 1, 0, 0];
+        octets.extend(from.octets());
+        octets.extend(to.octets());
+        octets.extend([8, 0, 0xF7, 0xFF, 0, 0, 0, 0]);
+        octets
+    };
+    let server = Ipv4Addr::new(198, 51, 100, 7);
+    let (request, answer) = (ping(PHONE, server), ping(server, PHONE));
+
+    let (_, rules) = network.upf.sessions().next().unwrap();
+    let detection = &rules.rules().pdrs[&PdrId(1)].detection;
+    let Some(LocalTunnel::Given(tunnel)) = detection.tunnel else {
+        panic!("{detection:?}");
+    };
+    let in_tunnel = gtpu::Packet {
+        teid: tunnel.teid,
+        sequence: None,
+        container: None,
+        message: gtpu::Message::Data(&request),
+    };
+    let datagram = TunnelDatagram::new(in_tunnel.encode().unwrap());
+    network.arrive_at_upf(GNB, upf::Message::N3(datagram));
+    let on_n6 = |octets| {
+        let stands_for = None;
+        upf::Message::N6(IpPacket { octets, stands_for })
+    };
+    let sent = std::mem::take(&mut network.user_traffic);
+    assert_eq!(sent, [(INTERNET, on_n6(request))]);
+
+    let answer = on_n6(answer);
+    network.arrive_at_upf(INTERNET, answer.clone());
+    assert_eq!(network.user_traffic, []);
+    modify(&mut network, session, 77).unwrap();
+    network.settle();
+    network.arrive_at_upf(INTERNET, answer);
+    let [(GNB, upf::Message::N3(datagram))] = &network.user_traffic[..] else {
+        panic!("{:?}", network.user_traffic);
+    };
+    let packet = gtpu::Packet::decode(&datagram.octets).unwrap();
+    assert_eq!(packet.teid.0, 77);
+    assert_eq!(packet.container.unwrap().qfi().get(), 9);
 }
