@@ -260,8 +260,8 @@ impl Convert for RegistrationAccept {
             None if (wire.fgs_registration_result.value.first()).is_none_or(|o| o & 7 == 7) => {
                 return Err(DecodeError::InvalidMandatory);
             }
-            // Only 7 is reserved. The phone reads the unused values as this (Table
-            // 9.11.3.6.1).
+            // Only 7 is reserved. The phone reads the unused values as this
+            // (TS 24.501 §9.11.3.6).
             None => AccessType::ThreeGpp,
         };
         Ok(Self {

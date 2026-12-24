@@ -21,9 +21,10 @@ perl -ne '
       /^\s{0,3}((\d{1,2}[A-Za-z]?|[A-Z]{1,2}(?=\.))((?:\.\d+[A-Za-z]*)*)\.\d+[A-Za-z]*)\s+[A-Z]/ or next;
       $known{$1} = 1 if $known{"$2$3"};
     }
-    # A few headings are centered by mistake. Take one only where it fills a gap.
+    # A few headings are centered by mistake, or have a title that does not start with
+    # a capital, as 3gpp-Sbi-Callback. Take one only where it fills a gap.
     for (@body) {
-      /^\s+(((?:\d{1,2}[A-Za-z]?|[A-Z]{1,2})(?:\.\d+[A-Za-z]*)*)\.(\d+))\s+[A-Z]/ or next;
+      /^\s*(((?:\d{1,2}[A-Za-z]?|[A-Z]{1,2})(?:\.\d+[A-Za-z]*)*)\.(\d+))\s+\S/ or next;
       $known{$1} = 1 if $known{"$2." . ($3 - 1)} && $known{"$2." . ($3 + 1)};
     }
     print "$_\n" for keys %known;

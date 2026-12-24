@@ -37,10 +37,10 @@ git ls-files -z --cached --others --exclude-standard -- '*.rs' | xargs -0 -r per
       ($named, $open) = (undef, 0) if $before =~ /\S/; # A comment after code stands alone.
       $fail->("write a reference as TS 24.501 \x{a7}5.5.1")
         if $text =~ /\bT[SR]\s*\d{5}|\bT[SR]\d|\bT[SR] \d\d\.\d{3}(?:-\d+)?,? (?:v?\d+\.\d|(?:sub)?(?:clause|section))|\b(?:sub)?(?:clause|section)s? (?:\d+|[A-Z]{1,2})\.\d/i
-        || $text =~ /\x{a7}(?![A-Z0-9])|\x{a7}[A-Z0-9][\w.]*(?:[-\x{2013}]\d| (?:of|in) T[SR]\b)/;
+        || $text =~ /\x{a7}(?![A-Z0-9])|\x{a7}[A-Z0-9][\w.]*(?:[-\x{2013}]\d|(?:,| to| and| or) \d+\.\d| (?:of|in) T[SR]\b)/;
       $text =~ s/^\s*/TS / if $open && $text =~ /^\s*\d\d\.\d{3}\b/;
       $open = $text =~ /\bT[SR]\s*$/;
-      while ($text =~ /\bT[SR] (\d\d\.\d{3}(?:-\d+)?)|\b(RFC \d+|X\.\d{3})|(?:\x{a7}|\bAnnex )([A-Z0-9][A-Za-z0-9]*(?:\.[A-Za-z0-9]+)*)/g) {
+      while ($text =~ /\bT[SR] (\d\d\.\d{3}(?:-\d+)?)|\b(RFC \d+|X\.\d{3})|(?:\x{a7}|\b[Aa]nnex )([A-Z0-9][A-Za-z0-9]*(?:\.[A-Za-z0-9]+)*)/g) {
         if (defined $1) {
           $named = $1;
           $head //= $1 if $in_head;
