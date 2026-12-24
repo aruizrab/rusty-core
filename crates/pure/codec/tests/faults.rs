@@ -202,7 +202,7 @@ fn no_answer_to_an_answer() {
     let response = ngap([0x20, 21, 0], &[]);
     let error = Message::decode(&response).unwrap_err();
     assert_eq!(error.answer(), None);
-    // The same, cut off. That is a transfer syntax error, which clause 10.2 answers
+    // The same, cut off. That is a transfer syntax error, which §10.2 answers
     // whatever the message was.
     let error = Message::decode(&response[..4]).unwrap_err();
     assert!(matches!(error.answer(), Some(Message::ErrorIndication(_))));
@@ -761,14 +761,14 @@ fn nas_tolerance() {
     let complete = Ok(nas::RegistrationComplete.into());
     // An unknown element that need not be understood (TS 24.501 §7.6.1).
     assert_eq!(nas::Message::decode(&octets("7E0043 2F0100")), complete);
-    // Numbered, but not specified, so the message is valid (§9.11.3.34).
+    // Numbered, but not specified, so the message is valid (TS 24.501 §9.11.3.34).
     let command = nas::Message::decode(&octets("7E005D420002F070"));
     let Ok(nas::Message::SecurityModeCommand(command)) = command else {
         panic!("{command:?}");
     };
     assert_eq!(command.ciphering, nas::Algorithm::Number4);
     assert_eq!(command.integrity, nas::Algorithm::Aes);
-    // Values that are not in use (§9.11.3.3, §9.11.3.2).
+    // Values that are not in use (TS 24.501 §9.11.3.3, §9.11.3.2).
     let request = nas::IdentityRequest {
         identity: nas::IdentityType::Suci,
     };
@@ -780,7 +780,7 @@ fn nas_tolerance() {
         cause: GmmCause::ProtocolErrorUnspecified,
     };
     assert_eq!(nas::Message::decode(&octets("7E0064FF")), Ok(status.into()));
-    // The same for the type and the result of a registration (§9.11.3.7, §9.11.3.6).
+    // The same for the type and the result of a registration (TS 24.501 §9.11.3.7, §9.11.3.6).
     let request = |kind| octets(&format!("7E00417{kind} 000D0199F907F0FF00000000000010"));
     let initial = nas::Message::decode(&request(1));
     assert!(initial.is_ok(), "{initial:?}");

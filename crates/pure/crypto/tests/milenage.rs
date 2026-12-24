@@ -1,4 +1,4 @@
-//! The test data of TS 35.208 v4.0.0 §4.3, the conformance data of Milenage.
+//! The test data of TS 35.208 §4.3, the conformance data of Milenage.
 //! Set 2 is left out because it repeats set 1.
 
 use hex_literal::hex;
