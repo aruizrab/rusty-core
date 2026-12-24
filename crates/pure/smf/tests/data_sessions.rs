@@ -934,6 +934,28 @@ fn a_session_ends_if_the_upf_loses_it() {
     finish_release(&mut core, context, &release, true);
 }
 
+/// The UPF is not asked to delete a session if the end of the association does that.
+#[test]
+fn a_session_ends_with_the_association() {
+    let mut core = Core::new();
+    let context = core.opened(1);
+    core.network.smf_does(|smf, ctx| {
+        smf.release(UPF, ctx);
+        smf.associate(UPF, ctx);
+    });
+    // The phone wants to end it at the same time.
+    let request = ReleaseRequest { cause: None };
+    let nas = message(CLOSING, request);
+    core.update_from(AMF, context, Some(nas), None);
+    let (answer, sent) = core.updated();
+    assert!(answer.is_ok_and(|answer| answer.nas.is_some() && answer.gnb.is_some()));
+    assert_eq!(sent, []);
+    core.release(context);
+    assert_eq!(core.sent().len(), 2);
+    core.network.run(SECONDS * 10);
+    core.assert_nothing_is_left();
+}
+
 #[test]
 fn a_session_that_the_udm_does_not_accept_ends() {
     let mut core = Core::new();
@@ -1220,19 +1242,22 @@ fn a_new_session_replaces_one_with_the_same_number() {
 }
 
 #[test]
-fn a_request_that_is_replaced_gets_an_answer() {
-    let mut core = Core::new();
-    core.create(1);
-    core.sent_one();
-    core.create(1);
-    let mut sent = core.sent();
-    let (_, question) = sent.pop().unwrap();
-    assert!(matches!(question, Message::Nudm(_)));
-    let [(AMF, Message::Nsmf(nsmf::Message::CreateSmContextResponse(response)))] = &sent[..] else {
-        panic!("{sent:?}");
-    };
-    assert_eq!(response.id, RequestId(core.last - 1));
-    assert!(response.result.is_err());
+fn a_request_that_is_replaced_gets_an_answer_and_nothing_else() {
+    for amf in [AMF, OTHER_AMF] {
+        let mut core = Core::new();
+        core.create(1);
+        core.sent_one();
+        core.create_from(amf, 1, "1", "internet", wants(SessionType::Ipv4));
+        let mut sent = core.sent();
+        let (_, question) = sent.pop().unwrap();
+        assert!(matches!(question, Message::Nudm(_)));
+        let [(AMF, Message::Nsmf(nsmf::Message::CreateSmContextResponse(response)))] = &sent[..]
+        else {
+            panic!("{sent:?}");
+        };
+        assert_eq!(response.id, RequestId(core.last - 1));
+        assert!(response.result.is_err());
+    }
 }
 
 #[test]

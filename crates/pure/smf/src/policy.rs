@@ -124,6 +124,9 @@ pub(crate) fn decide(
 /// Whether the phone can have an IPv4 session. If so, returns what to tell it about that
 /// type (TS 24.501 §6.4.1.3 and §6.4.1.4.1).
 ///
+/// The SMF has no IPv6, so where the subscription only has that, the two together support
+/// neither. That is #28, and not #51, with which the phone would ask for IPv6 in vain.
+///
 /// A subscription to `IPv4v6` is one to IPv4 and to IPv6 too.
 fn check_type(
     wish: Option<SessionType>,
@@ -138,7 +141,6 @@ fn check_type(
         SessionType::Ipv4 if ipv4 => return Ok(None),
         // A phone that did not ask for both does not miss one.
         SessionType::Ipv4v6 if ipv4 => return Ok(wish.map(|_| SmCause::OnlyIpv4Allowed)),
-        SessionType::Ipv4 if ipv6 => (false, SmCause::OnlyIpv6Allowed),
         SessionType::Ipv6 if ipv4 => (ipv6, SmCause::OnlyIpv4Allowed),
         SessionType::Ipv6 | SessionType::Ipv4v6 => (ipv6, SmCause::UnknownPduSessionType),
         SessionType::Ipv4 | SessionType::Ethernet | SessionType::Unstructured => {
@@ -191,9 +193,7 @@ mod tests {
     /// TS 24.501 §6.4.1.3 and §6.4.1.4.1.
     #[test]
     fn a_phone_gets_ipv4_or_learns_what_it_can_have() {
-        use SmCause::{
-            OnlyIpv4Allowed as Only4, OnlyIpv6Allowed as Only6, UnknownPduSessionType as Unknown,
-        };
+        use SmCause::{OnlyIpv4Allowed as Only4, UnknownPduSessionType as Unknown};
         use nsmf::Error::{PduTypeDenied as Denied, PduTypeNotSupported as NotSupported};
         let cases: &[(Option<SessionType>, &[SessionType], _)] = &[
             (Some(Ipv4), &[Ipv4], Ok(None)),
@@ -203,7 +203,7 @@ mod tests {
             (None, &[Ipv4v6], Ok(None)),
             (Some(Ipv4v6), &[Ipv4v6], Ok(Some(Only4))),
             (Some(Ipv4v6), &[Ipv4], Ok(Some(Only4))),
-            (Some(Ipv4), &[Ipv6], Err((Denied, Only6))),
+            (Some(Ipv4), &[Ipv6], Err((Denied, Unknown))),
             (Some(Ipv4), &[Ethernet], Err((Denied, Unknown))),
             (Some(Ipv6), &[Ipv4], Err((Denied, Only4))),
             (Some(Ipv6), &[Ipv4v6], Err((NotSupported, Only4))),

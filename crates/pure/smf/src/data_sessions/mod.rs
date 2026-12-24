@@ -422,6 +422,7 @@ impl Smf {
         if let Some(plane) = self.data_sessions.user_planes.get_mut(&seid) {
             plane.context = None;
         }
+        // If the association is ending, the session in the UPF ends with it.
         if let Err(NotSent::Invalid(error)) = self.delete(seid, ctx) {
             ctx.emit(|| Event::NotSent(error));
         }
@@ -454,7 +455,7 @@ impl Smf {
     }
 
     /// Ends a session that the AMF knows, or waits for.
-    fn close(&mut self, id: SmContextRef, end: End, ctx: &mut Ctx<'_, Self>) {
+    fn close(&mut self, id: SmContextRef, mut end: End, ctx: &mut Ctx<'_, Self>) {
         let Some(data) = self.forget(id, ctx) else {
             return;
         };
@@ -464,6 +465,8 @@ impl Smf {
             Stage::Checking { create, .. } => {
                 let error = nsmf::Error::SystemFailure;
                 answer_creation(create, Err(CreateError { error, nas: None }), ctx);
+                // This AMF never learned the name of the context.
+                end = End::ByAmf;
             }
             Stage::Connecting { update } => {
                 let error = nsmf::Error::ContextNotFound;
