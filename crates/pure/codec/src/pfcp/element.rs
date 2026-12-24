@@ -122,6 +122,13 @@ impl Fault {
 pub(super) trait Element: Sized {
     fn read(octets: &[u8], notes: &mut Notes) -> Result<Self, Fault>;
     fn write(&self, to: &mut Vec<u8>) -> Result<(), EncodeError>;
+
+    /// Whether this is a group without anything in it. It is not written, because
+    /// without content it would ask the receiver to remove what is there
+    /// (TS 29.244 §8.1.1).
+    fn is_empty(&self) -> bool {
+        false
+    }
 }
 
 /// A value whose layout `oxirush-pfcp` knows.
@@ -210,7 +217,7 @@ impl Row {
         let result = T::read(octets, notes);
         notes.within = outer;
         match result.map_err(|fault| fault.inside(self.id, self.name, self.presence)) {
-            Ok(value) => Ok(Some(value)),
+            Ok(value) => Ok((!value.is_empty()).then_some(value)),
             Err(Fault::Element { cause, .. })
                 if self.presence == Presence::Optional && cause != Cause::InvalidLength =>
             {
@@ -234,6 +241,9 @@ impl Row {
 
     /// Writes the element with its header.
     pub(super) fn write<T: Element>(self, value: &T, to: &mut Vec<u8>) -> Result<(), EncodeError> {
+        if value.is_empty() {
+            return Ok(());
+        }
         to.extend(self.id.to_be_bytes());
         let start = to.len();
         to.extend([0, 0]);
@@ -276,9 +286,14 @@ pub(super) fn each(
 
 /// What a group or a message has to fulfil beyond the presence of its elements.
 pub(super) trait Conditions {
-    /// Checks the conditions that the content itself shows. The same check serves
-    /// both directions.
+    /// Checks the conditions that the content itself shows, when it is read and when it
+    /// is written.
     fn check(&self) -> Result<(), Fault> {
+        Ok(())
+    }
+
+    /// Checks conditions that peers in the field break. A reader has to do without them.
+    fn check_written(&self) -> Result<(), Fault> {
         Ok(())
     }
 }
@@ -336,12 +351,17 @@ macro_rules! tables {
 
             fn write(&self, _to: &mut alloc::vec::Vec<u8>) -> Result<(), $crate::pfcp::EncodeError> {
                 $crate::pfcp::element::Conditions::check(self)
+                    .and_then(|()| $crate::pfcp::element::Conditions::check_written(self))
                     .map_err($crate::pfcp::element::Fault::unsent)?;
                 $(
                     let row = tables!(@row $id $presence $field);
                     tables!(@write $presence (self.$field) row _to);
                 )*
                 Ok(())
+            }
+
+            fn is_empty(&self) -> bool {
+                true $(&& tables!(@empty $presence (self.$field)))*
             }
         }
     )*};
@@ -378,6 +398,11 @@ macro_rules! tables {
     (@take Several $field:ident $row:expr) => { $row.some($field)? };
     (@take Flags $field:ident $row:expr) => { $field.unwrap_or_default() };
     (@take $other:ident $field:ident $row:expr) => { $field };
+
+    (@empty Mandatory ($value:expr)) => { false };
+    (@empty Conditional ($value:expr)) => { $value.is_none() };
+    (@empty Optional ($value:expr)) => { $value.is_none() };
+    (@empty $other:ident ($value:expr)) => { $value.is_empty() };
 
     (@write Mandatory ($value:expr) $row:ident $to:ident) => { $row.write(&$value, $to)?; };
     (@write Several ($value:expr) $row:ident $to:ident) => {

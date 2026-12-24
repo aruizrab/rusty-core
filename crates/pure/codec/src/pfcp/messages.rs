@@ -5,10 +5,10 @@ use alloc::{boxed::Box, vec::Vec};
 use super::{
     AdditionalReports, AssociationUpdateFlags, Cause, CpFeatures, CreateBar, CreateFar, CreatePdr,
     CreateQer, CreateUrr, CreatedPdr, DownlinkDataReport, EncodeError, ErrorIndicationReport,
-    FSeid, FailedRuleId, ModificationFlags, NodeId, NodeReportType, PathReport, PdnType, QueryUrr,
-    ReleaseRequest, RemoveBar, RemoveFar, RemovePdr, RemoveQer, RemoveUrr, ReportResponseFlags,
-    ReportType, Timer, Timestamp, UpFeatures, UpdateBar, UpdateBarInReport, UpdateFar, UpdatePdr,
-    UpdateQer, UpdateUrr, UsageReport,
+    FSeid, FailedRuleId, FinalUsageReport, ModificationFlags, NodeId, NodeReportType, PathReport,
+    PdnType, QueryUrr, ReleaseRequest, RemoveBar, RemoveFar, RemovePdr, RemoveQer, RemoveUrr,
+    ReportResponseFlags, ReportType, Timer, Timestamp, UpFeatures, UpdateBar, UpdateBarInReport,
+    UpdateFar, UpdatePdr, UpdateQer, UpdateUrr, UsageReport,
     element::{Conditions, Element, Fault, Notes, ensure, tables},
     rules::unconditional,
 };
@@ -227,7 +227,7 @@ tables! {
         /// Type of the element that is the reason to reject.
         40 Conditional offending_element: u16,
         /// The last usage reports.
-        79 Any usage: UsageReport,
+        79 Any usage: FinalUsageReport,
         /// How many usage reports follow.
         126 Conditional more_reports: AdditionalReports,
     }

@@ -2,7 +2,11 @@
 //! `scripts/check-wireshark.sh`: the protocol, and hexadecimal digits.
 
 #[path = "../tests/common/user_traffic.rs"]
-#[allow(clippy::unwrap_used, reason = "shared with the tests")]
+#[allow(
+    clippy::unwrap_used,
+    clippy::wildcard_imports,
+    reason = "shared with the tests"
+)]
 mod user_traffic;
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {

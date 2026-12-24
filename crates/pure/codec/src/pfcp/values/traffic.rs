@@ -239,6 +239,28 @@ impl Timer {
     }
 }
 
+/// A differentiated services code point, 0 to 63. PFCP sends it as the upper bits of a
+/// ToS/Traffic Class octet with the mask 0xFC (TS 29.244 §8.2.12).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Dscp(pub u8);
+
+impl Value for Dscp {
+    type Wire = wire::TransportLevelMarking;
+
+    fn from_wire(wire: &Self::Wire) -> Option<Self> {
+        let [traffic_class, mask] = wire.value.to_be_bytes();
+        (mask == 0xFC).then_some(Self(traffic_class >> 2))
+    }
+
+    fn to_wire(&self) -> Option<Self::Wire> {
+        let value = u16::from_be_bytes([self.0 << 2, 0xFC]);
+        (self.0 < 64).then_some(Self::Wire {
+            value,
+            extra: wire::Octets::default(),
+        })
+    }
+}
+
 /// The first packet that arrived for a phone without a connection
 /// (TS 29.244 §8.2.27).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]

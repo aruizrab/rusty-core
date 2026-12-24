@@ -6,7 +6,10 @@
 #![allow(dead_code, reason = "every test file uses a part of it")]
 
 pub mod any;
+pub mod gtpu_oracle;
+pub mod pfcp_oracle;
 pub mod samples;
+pub mod user_traffic;
 
 /// Reads octets that are written in hexadecimal, with spaces or without.
 pub fn octets(hex: &str) -> Vec<u8> {

@@ -5,17 +5,21 @@
 //!   protected with the algorithms of `rusty-core-crypto`.
 //!
 //! - [`sbi`]: what core functions ask each other (TS 29.5xx).
+//! - [`pfcp`]: what the SMF and the UPF say to each other (TS 29.244).
+//! - [`gtpu`]: what carries the packets of users between a gNB and the UPF
+//!   (TS 29.281 and TS 38.415).
 //!
-//! All cover the messages of an initial registration, as Release 17 defines them.
-//! Those of [`sbi`] have no encoding yet, so what follows is about the other two.
-//! The types here have no field or value of a later release, so a function
+//! The first three cover the messages of an initial registration, the others data
+//! sessions, as Release 17 defines them. Those of [`sbi`] have no encoding yet, so
+//! what follows is about the other four. The types here have no field or value of a later release, so a function
 //! cannot send one.
 //!
 //! # Decoding hostile input
 //!
 //! Every decoder returns a typed error that knows the cause to answer with, and
-//! never panics. Input longer than [`MAX_MESSAGE_LEN`] is refused unread, and
-//! memory grows with the octets that arrived, not with a length they claim. The one
+//! never panics. NGAP and NAS longer than [`MAX_MESSAGE_LEN`] and PFCP longer than
+//! [`pfcp::MAX_MESSAGE_LEN`] are refused unread. Decoding GTP-U takes no memory. For
+//! the others, memory grows with the octets that arrived, not with a length they claim. The one
 //! exception has a ceiling: a short list in a NAS message can claim up to 12 KiB.
 //!
 //! The crates that do the low-level work are private to this one. No signature
@@ -31,7 +35,7 @@ pub mod ngap;
 pub mod pfcp;
 pub mod sbi;
 
-/// The longest message that is decoded, in octets.
+/// The longest NGAP or NAS message that is decoded, in octets.
 ///
 /// Neither protocol has a limit. This one is far above any message of a
 /// registration, whose largest part is a NAS container of at most 65,535 octets.

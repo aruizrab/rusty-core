@@ -7,12 +7,14 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 seconds=${1:-60}
 
-# The first letters of a line name the target, the rest is the message.
+# The first word of a line names the target, the rest is the message.
 {
   cargo run --quiet --locked -p rusty-core-codec --example samples | sed 's/^/ngap /'
   grep -v '^#' crates/pure/codec/tests/fixtures/ngap.tsv | cut -f3 | sed 's/^/ngap /'
   grep -v '^#' crates/pure/codec/tests/fixtures/nas.tsv | cut -f3 | sed 's/^/nas /'
   grep -v '^#' crates/pure/codec/tests/fixtures/nas.tsv | cut -f4 | sed 's/^/nas /'
+  cargo run --quiet --locked -p rusty-core-codec --example user_traffic_samples
+  grep -v '^#' crates/pure/codec/tests/fixtures/pfcp.tsv | cut -f2 | sed 's/^/pfcp /'
 } | while read -r target message; do
   seeds=fuzz/corpus/$target
   mkdir -p "$seeds"

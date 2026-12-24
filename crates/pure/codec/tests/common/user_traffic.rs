@@ -98,7 +98,7 @@ fn create_fars() -> Vec<CreateFar> {
                 destination: DestinationInterface::Access,
                 network: Some(network()),
                 outer_header: Some(OuterHeaderCreation(tunnel())),
-                transport_level_marking: Some(0xB8FC),
+                transport_level_marking: Some(Dscp(46)),
             }),
             bar: Some(BarId(1)),
         },
@@ -201,6 +201,22 @@ fn usage() -> Vec<UsageReport> {
     }]
 }
 
+fn final_usage() -> Vec<FinalUsageReport> {
+    let usage = usage().into_iter().map(|usage| FinalUsageReport {
+        id: usage.id,
+        sequence: usage.sequence,
+        trigger: usage.trigger,
+        start: usage.start,
+        end: usage.end,
+        volume: usage.volume,
+        duration: usage.duration,
+        first_packet: usage.first_packet,
+        last_packet: usage.last_packet,
+        information: usage.information,
+    });
+    usage.collect()
+}
+
 fn paths() -> PathReport {
     PathReport {
         peers: vec![TunnelPeer {
@@ -261,7 +277,7 @@ fn modification() -> SessionModificationRequest {
                 destination: Some(DestinationInterface::Access),
                 network: Some(network()),
                 outer_header: Some(OuterHeaderCreation(tunnel())),
-                transport_level_marking: Some(0xB8FC),
+                transport_level_marking: Some(Dscp(46)),
                 flags: ModificationFlags::SNDEM,
             }),
             bar: Some(BarId(1)),
@@ -301,9 +317,9 @@ fn modification() -> SessionModificationRequest {
     }
 }
 
-/// Messages of the control plane protocol.
-pub fn pfcp() -> Vec<rusty_core_codec::pfcp::Message> {
-    let node_bodies: [Body; 11] = [
+/// Messages about a whole association.
+fn node_bodies() -> [Body; 11] {
+    [
         HeartbeatRequest { started: NOW }.into(),
         HeartbeatResponse { started: NOW }.into(),
         AssociationSetupRequest {
@@ -357,8 +373,12 @@ pub fn pfcp() -> Vec<rusty_core_codec::pfcp::Message> {
             offending_element: Some(101),
         }
         .into(),
-    ];
-    let session_bodies: [Body; 10] = [
+    ]
+}
+
+/// Answers about sessions that are created or changed, and a change.
+fn session_bodies() -> [Body; 5] {
+    [
         SessionEstablishmentResponse {
             node: node(),
             cause: Cause::RequestAccepted,
@@ -396,11 +416,17 @@ pub fn pfcp() -> Vec<rusty_core_codec::pfcp::Message> {
             more_reports: None,
         }
         .into(),
+    ]
+}
+
+/// Messages that delete a session or report about it.
+fn report_bodies() -> [Body; 6] {
+    [
         SessionDeletionRequest {}.into(),
         SessionDeletionResponse {
             cause: Cause::MoreUsageReportToSend,
             offending_element: None,
-            usage: usage(),
+            usage: final_usage(),
             more_reports: Some(AdditionalReports::Number(2)),
         }
         .into(),
@@ -430,6 +456,13 @@ pub fn pfcp() -> Vec<rusty_core_codec::pfcp::Message> {
         SessionReportResponse {
             cause: Cause::MandatoryIeMissing,
             offending_element: Some(39),
+            update_bar: None,
+            flags: ReportResponseFlags::default(),
+        }
+        .into(),
+        SessionReportResponse {
+            cause: Cause::RequestAccepted,
+            offending_element: None,
             update_bar: Some(UpdateBarInReport {
                 id: BarId(1),
                 duration: Some(Timer::Infinite),
@@ -438,10 +471,15 @@ pub fn pfcp() -> Vec<rusty_core_codec::pfcp::Message> {
             flags: ReportResponseFlags::DROBU,
         }
         .into(),
-    ];
+    ]
+}
+
+/// Messages of the control plane protocol.
+pub fn pfcp() -> Vec<rusty_core_codec::pfcp::Message> {
     let mut messages = vec![Message::session(Seid(0), 1, establishment())];
-    messages.extend(node_bodies.map(|body| Message::node(0xFF_FFFF, body)));
-    messages.extend(session_bodies.map(|body| Message::session(Seid(u64::MAX), 7, body)));
+    messages.extend(node_bodies().map(|body| Message::node(0xFF_FFFF, body)));
+    messages.extend(session_bodies().map(|body| Message::session(Seid(u64::MAX), 7, body)));
+    messages.extend(report_bodies().map(|body| Message::session(Seid(u64::MAX), 7, body)));
     messages[0].header.priority = Some(15);
     messages
 }

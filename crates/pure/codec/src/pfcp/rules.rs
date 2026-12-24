@@ -12,7 +12,7 @@ use rusty_core_types::Qfi;
 
 use super::{
     Addresses, ApplicationId, ApplyAction, BarId, BitRates, DestinationInterface,
-    DownlinkDataServiceInformation, FarId, GateStatus, LocalTunnel, MeasurementInformation,
+    DownlinkDataServiceInformation, Dscp, FarId, GateStatus, LocalTunnel, MeasurementInformation,
     MeasurementMethod, ModificationFlags, NetworkInstance, OuterHeaderCreation, OuterHeaderRemoval,
     PdrId, PhoneAddress, PhoneTraffic, PredefinedRules, QerId, ReportingTriggers, SdfFilter,
     SourceInterface, Timer, Timestamp, Tunnel, TunnelPeer, UrrId, UsageInformation,
@@ -82,8 +82,8 @@ tables! {
         22 Optional network: NetworkInstance,
         /// The tunnel to put them in.
         84 Conditional outer_header: OuterHeaderCreation,
-        /// Traffic class of the outer header, and its mask, which is 0xFC.
-        30 Conditional transport_level_marking: u16,
+        /// How the outer header marks the packets for the network between.
+        30 Conditional transport_level_marking: Dscp,
     }
 
     /// A rule for quality of service (TS 29.244 §7.5.2.5).
@@ -184,8 +184,8 @@ tables! {
         22 Conditional network: NetworkInstance,
         /// The tunnel to put them in.
         84 Conditional outer_header: OuterHeaderCreation,
-        /// Traffic class of the outer header, and its mask, which is 0xFC.
-        30 Conditional transport_level_marking: u16,
+        /// How the outer header marks the packets for the network between.
+        30 Conditional transport_level_marking: Dscp,
         /// Whether to mark the end of the packets in the old tunnel.
         49 Flags flags: ModificationFlags,
     }
@@ -302,7 +302,7 @@ tables! {
         93 Any phone: Addresses,
     }
 
-    /// What was measured (TS 29.244 §7.5.5.2, §7.5.7.2 and §7.5.8.3).
+    /// What was measured (TS 29.244 §7.5.5.2 and §7.5.8.3).
     UsageReport {
         /// Number of the rule.
         81 Mandatory id: UrrId,
@@ -310,9 +310,9 @@ tables! {
         104 Mandatory sequence: u32,
         /// Why it was made.
         63 Mandatory trigger: UsageReportTrigger,
-        /// When the measurement started.
+        /// When the measurement started. Needed to send, but some peers leave it out.
         75 Conditional start: Timestamp,
-        /// When the measurement ended.
+        /// When the measurement ended. Needed to send, but some peers leave it out.
         76 Conditional end: Timestamp,
         /// Traffic that was counted.
         66 Conditional volume: VolumeMeasurement,
@@ -326,6 +326,30 @@ tables! {
         90 Flags information: UsageInformation,
         /// Number of the request that asked for it.
         125 Conditional query: u32,
+    }
+
+    /// What was measured until the end of the session (TS 29.244 §7.5.7.2).
+    FinalUsageReport {
+        /// Number of the rule.
+        81 Mandatory id: UrrId,
+        /// Number of the report. The first of a rule has 0.
+        104 Mandatory sequence: u32,
+        /// Why it was made.
+        63 Mandatory trigger: UsageReportTrigger,
+        /// When the measurement started. Needed to send, but some peers leave it out.
+        75 Conditional start: Timestamp,
+        /// When the measurement ended. Needed to send, but some peers leave it out.
+        76 Conditional end: Timestamp,
+        /// Traffic that was counted.
+        66 Conditional volume: VolumeMeasurement,
+        /// Seconds of use.
+        67 Conditional duration: u32,
+        /// When the first packet passed.
+        69 Conditional first_packet: Timestamp,
+        /// When the last packet passed.
+        70 Conditional last_packet: Timestamp,
+        /// Which part of the traffic it counts.
+        90 Flags information: UsageInformation,
     }
 
     /// Downlink data arrived that is not delivered (TS 29.244 §7.5.8.2).
@@ -440,9 +464,21 @@ impl Conditions for CreateUrr {
     }
 }
 
+/// Reports have the times that they are about (TS 29.244 §7.5.8.3). Some peers leave the
+/// start out, as the captured messages in the tests show.
+fn has_times(start: Option<Timestamp>, end: Option<Timestamp>) -> Result<(), Fault> {
+    ensure(start.is_some(), Fault::conditional(75, "start"))?;
+    ensure(end.is_some(), Fault::conditional(76, "end"))
+}
+
 impl Conditions for UsageReport {
-    fn check(&self) -> Result<(), Fault> {
-        ensure(self.start.is_some(), Fault::conditional(75, "start"))?;
-        ensure(self.end.is_some(), Fault::conditional(76, "end"))
+    fn check_written(&self) -> Result<(), Fault> {
+        has_times(self.start, self.end)
+    }
+}
+
+impl Conditions for FinalUsageReport {
+    fn check_written(&self) -> Result<(), Fault> {
+        has_times(self.start, self.end)
     }
 }
