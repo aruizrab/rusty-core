@@ -1,7 +1,8 @@
 //! Saves a secret in the clear, as hexadecimal text.
 //!
 //! Only for state that a snapshot has to contain, and never for events, logs or
-//! API responses. Each field opts in:
+//! API responses. A message under way is such state, so its type also has to say
+//! how to leave the key out (`HideKeys` in `rusty-core-node`). Each field opts in:
 //!
 //! ```
 //! use rusty_core_crypto::key::K;

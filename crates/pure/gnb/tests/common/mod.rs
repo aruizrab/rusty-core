@@ -30,7 +30,7 @@ impl Observer<Gnb> for Recorder {
             return;
         }
         self.0.push(match event.kind {
-            EventKind::Sent { to, message } => match message {
+            EventKind::Sent { to, message } => match message.with_keys() {
                 Message::N2(octets) => {
                     assert_eq!(to, AMF);
                     Did::ToAmf(decode(octets))

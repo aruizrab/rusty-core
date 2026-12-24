@@ -13,7 +13,7 @@ use rusty_core_codec::{
     nas::{self, DecodeError, GmmCause},
     ngap::{
         Cause, CauseProtocol, Criticality, CriticalityDiagnostics, Fault, IeDiagnostics, IeError,
-        Message, TriggeringMessage,
+        KGnb, Message, TriggeringMessage, without_keys,
     },
 };
 
@@ -346,4 +346,30 @@ fn debug_hides_secrets() {
     assert!(nas.contains("NasContainer(3 octets)"));
     // The subscriber number of a SUCI that is not concealed.
     assert!(nas.contains("Null(Msin(<redacted>))") && !nas.contains("0000000001"));
+}
+
+/// The rest has to stay as it is, because a capture is made of these octets.
+#[test]
+fn an_encoded_message_without_keys_differs_only_in_the_key() {
+    let mut with_key = 0;
+    for message in samples::ngap() {
+        let octets = message.encode().unwrap();
+        let mut expected = message;
+        if let Message::InitialContextSetupRequest(request) = &mut expected {
+            request.key = KGnb::from_bytes([0; 32]);
+            with_key += 1;
+        }
+        assert_eq!(without_keys(&octets), expected.encode().unwrap());
+    }
+    assert_eq!(with_key, 1);
+}
+
+#[test]
+fn nothing_of_an_unreadable_message_is_left() {
+    for message in samples::ngap() {
+        let mut octets = message.encode().unwrap();
+        octets.pop();
+        assert_eq!(without_keys(&octets), vec![0; octets.len()]);
+    }
+    assert_eq!(without_keys(&[]), []);
 }

@@ -4,7 +4,7 @@
 use std::time::Duration;
 
 use rusty_core_node::{
-    Ctx, EventId, EventKind, Input, Node, NodeId, Observer, RunEvent, Time, TimerId,
+    Ctx, EventId, EventKind, HideKeys, Input, Node, NodeId, Observer, RunEvent, Time, TimerId,
 };
 use rusty_core_sim::{DuplicateNode, Sim};
 use serde::{Deserialize, Serialize};
@@ -19,7 +19,13 @@ enum Message {
     Answer(u64),
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+impl HideKeys for Message {
+    fn without_keys(&self) -> Self {
+        self.clone()
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 enum Timer {
     Retry,
     Reply(NodeId, u64),
@@ -158,12 +164,17 @@ impl Observer<TestNode> for Log {
         };
         let text = match *kind {
             EventKind::Input(input) => {
-                self.inputs.push((origin, input.clone()));
-                match input {
-                    Input::Start => "start".into(),
-                    Input::Message { from, .. } => format!("received from {from}"),
-                    Input::Timer(_) => "timer expired".into(),
-                }
+                let (input, text) = match input {
+                    Input::Start => (Input::Start, "start".into()),
+                    Input::Message { from, message } => {
+                        let message = message.with_keys().clone();
+                        let text = format!("received from {from}");
+                        (Input::Message { from, message }, text)
+                    }
+                    Input::Timer(timer) => (Input::Timer(*timer), "timer expired".into()),
+                };
+                self.inputs.push((origin, input));
+                text
             }
             EventKind::Lost(_) => {
                 self.lost.push(origin);

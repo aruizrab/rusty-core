@@ -35,6 +35,12 @@ macro_rules! secrets {
                 Self(Zeroizing::new(bytes))
             }
 
+            /// Stands for a secret that was left out. All octets are zero.
+            #[must_use]
+            pub fn left_out() -> Self {
+                Self::from_bytes([0; $len])
+            }
+
             /// The secret itself. Do not log it.
             #[must_use]
             pub fn as_bytes(&self) -> &[u8; $len] {

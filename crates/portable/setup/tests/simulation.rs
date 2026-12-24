@@ -1,9 +1,12 @@
 //! The real AMF and the real simulated gNB in one simulation.
 
 use rusty_core_amf::{self as amf, Amf};
-use rusty_core_codec::ngap::{Cause, CauseMisc, NasPdu, RrcEstablishmentCause};
+use rusty_core_codec::ngap::{
+    self, Cause, CauseMisc, InitialContextSetupRequest, KGnb, NasPdu, RrcEstablishmentCause,
+    UeSecurityCapabilities,
+};
 use rusty_core_gnb::{self as gnb, Downlink, Uplink};
-use rusty_core_node::{EventKind, NodeId, Observer, RunEvent, Time};
+use rusty_core_node::{EventKind, HideKeys, Input, NodeId, Observer, RunEvent, Time};
 use rusty_core_scenario::Scenario;
 use rusty_core_setup::{AnyNode, Event, Message, SetupError, Simulation, Timer};
 use rusty_core_sim::Sim;
@@ -12,7 +15,7 @@ const ONE_GNB: &str = include_str!("../../../../scenarios/one-gnb.yaml");
 const ONE_PHONE: &str = include_str!("../../../../scenarios/one-phone.yaml");
 const PHONE: NodeId = NodeId::new(1000, 1);
 
-/// What nodes reported, and everything as text.
+/// What nodes reported, and everything as somebody would show and store it.
 #[derive(Default)]
 struct Log {
     reports: Vec<Event>,
@@ -22,6 +25,14 @@ struct Log {
 impl Observer<AnyNode> for Log {
     fn event(&mut self, event: &RunEvent<'_, Message, Timer, Event>) {
         self.all.push(format!("{event:?}"));
+        if let EventKind::Sent { message, .. }
+        | EventKind::Input(Input::Message { message, .. })
+        | EventKind::Lost(Input::Message { message, .. }) = event.kind
+        {
+            let message = message.without_keys();
+            let stored = serde_json::to_string(&message);
+            self.all.push(stored.expect("a message can be saved"));
+        }
         if let EventKind::Reported(report) = event.kind {
             self.reports.push(report.clone());
         }
@@ -175,6 +186,44 @@ fn refuses_what_it_would_have_to_leave_out() {
             Some(SetupError::NotSupported(section))
         );
     }
+}
+
+/// The AMF does not set up phones yet, so the test speaks for it.
+#[test]
+fn the_key_of_a_phone_stays_out_of_what_is_shown_or_stored() {
+    let mut simulation = simulation(ONE_GNB);
+    let (amf, gnb) = (node(&simulation, "amf"), node(&simulation, "gnb-1"));
+    let sim = &mut simulation.sim;
+    run(sim);
+    let request = InitialContextSetupRequest {
+        amf_ue_id: 1.try_into().unwrap(),
+        ran_ue_id: 0.into(),
+        guami: "999-70-010041".parse().unwrap(),
+        allowed_slices: vec!["1".parse().unwrap()],
+        security_capabilities: UeSecurityCapabilities {
+            nr_encryption: 0,
+            nr_integrity: 0,
+            eutra_encryption: 0,
+            eutra_integrity: 0,
+        },
+        key: KGnb::from_bytes([0xAB; 32]),
+        nas: None,
+    };
+    let octets = ngap::Message::from(request).encode().unwrap();
+    let mut log = Log::default();
+
+    // One that arrives, and one that is lost.
+    for to in [gnb, PHONE] {
+        let message = Message::N2(octets.clone());
+        sim.send(amf, to, message, &mut log);
+        while sim.step(&mut log) {}
+    }
+
+    let count = |text: &str| log.all.iter().filter(|line| line.contains(text)).count();
+    assert_eq!(count("171,171"), 0, "{:?}", log.all);
+    assert_eq!(count("171, 171"), 0, "{:?}", log.all);
+    let stored = serde_json::to_string(&Message::N2(octets).without_keys()).unwrap();
+    assert_eq!(count(&stored), 4, "{:?}", log.all);
 }
 
 /// N2 can carry the key of a phone.

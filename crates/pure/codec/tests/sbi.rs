@@ -12,6 +12,7 @@ use rusty_core_codec::sbi::{
     nudm::{self, AuthData, HomeVector},
 };
 use rusty_core_crypto::key::{HresStar, KAusf, KSeaf, ResStar};
+use rusty_core_node::HideKeys;
 use serde::{Deserialize, Serialize};
 
 const ID: RequestId = RequestId(1);
@@ -67,7 +68,7 @@ fn messages() -> (Vec<nausf::Message>, Vec<nudm::Message>) {
 
 fn check<M>(messages: Vec<M>)
 where
-    M: std::fmt::Debug + PartialEq + Serialize + for<'de> Deserialize<'de>,
+    M: std::fmt::Debug + PartialEq + HideKeys + Serialize + for<'de> Deserialize<'de>,
 {
     for message in messages {
         let shown = format!("{message:?}").to_lowercase();
@@ -78,11 +79,14 @@ where
         let saved = serde_json::to_string(&message).unwrap();
         assert!(saved.contains("abab"), "{saved}");
         assert_eq!(serde_json::from_str::<M>(&saved).unwrap(), message);
+        // Only the keys, which are all that is made of this octet, become zeros.
+        let without_keys = serde_json::to_string(&message.without_keys()).unwrap();
+        assert_eq!(without_keys, saved.replace("ab", "00"));
     }
 }
 
 #[test]
-fn keys_are_saved_and_not_shown() {
+fn keys_are_saved_and_can_be_left_out() {
     let (nausf, nudm) = messages();
     check(nausf);
     check(nudm);

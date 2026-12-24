@@ -1,14 +1,14 @@
-use crate::{EventId, Input, Node, NodeId, Time};
+use crate::{EventId, HideKeys, Input, Node, NodeId, Observed, Time};
 
 /// One entry in the stream of everything that happens in a run.
 ///
 /// It borrows its content, so a reader pays only for what it copies or encodes.
 /// `M`, `T` and `E` are the message, timer and event types of the [`Node`].
 ///
-/// Messages are included as they were sent. If a message carries a key, a reader
-/// that stores or shows it must leave the key out.
+/// Messages are [`Observed`], so that a reader cannot store or show a key by
+/// mistake.
 #[derive(Debug, PartialEq, Eq)]
-pub struct RunEvent<'a, M, T, E> {
+pub struct RunEvent<'a, M: HideKeys, T, E> {
     /// Identifies the event. It is higher than in all events before.
     pub id: EventId,
     /// The event that led to this one: the send for a message, the setting for a
@@ -25,17 +25,17 @@ pub struct RunEvent<'a, M, T, E> {
 
 /// What happened in a [`RunEvent`].
 #[derive(Debug, PartialEq, Eq)]
-pub enum EventKind<'a, M, T, E> {
+pub enum EventKind<'a, M: HideKeys, T, E> {
     /// The node was started, got a message, or one of its timers expired.
-    Input(&'a Input<M, T>),
+    Input(Input<Observed<'a, M>, &'a T>),
     /// An input was discarded because its receiver does not exist.
-    Lost(&'a Input<M, T>),
+    Lost(Input<Observed<'a, M>, &'a T>),
     /// The node sent a message.
     Sent {
         /// The receiver.
         to: NodeId,
         /// The message.
-        message: &'a M,
+        message: Observed<'a, M>,
     },
     /// The node set a timer.
     TimerSet {

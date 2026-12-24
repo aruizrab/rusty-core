@@ -4,9 +4,9 @@ use alloc::vec::Vec;
 use core::{fmt, time::Duration};
 
 use rusty_core_codec::ngap::{
-    Cause, DecodeError, EncodeError, NasPdu, NodeName, RanUeNgapId, RrcEstablishmentCause,
+    self, Cause, DecodeError, EncodeError, NasPdu, NodeName, RanUeNgapId, RrcEstablishmentCause,
 };
-use rusty_core_node::NodeId;
+use rusty_core_node::{HideKeys, NodeId};
 use rusty_core_types::STmsi;
 use serde::{Deserialize, Serialize};
 
@@ -19,6 +19,17 @@ pub enum Message {
     Uplink(Uplink),
     /// To a phone.
     Downlink(Downlink),
+}
+
+/// NAS messages carry no keys, so what a phone hears and says stays as it is.
+impl HideKeys for Message {
+    fn without_keys(&self) -> Self {
+        match self {
+            Self::N2(octets) => Self::N2(ngap::without_keys(octets)),
+            Self::Uplink(uplink) => Self::Uplink(uplink.clone()),
+            Self::Downlink(downlink) => Self::Downlink(downlink.clone()),
+        }
+    }
 }
 
 /// Leaves out the octets of N2, because some messages there carry a key.

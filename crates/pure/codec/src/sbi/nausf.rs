@@ -2,10 +2,11 @@
 //! §5.2). Only 5G-AKA is supported, so no type names the method.
 
 use rusty_core_crypto::key::{HresStar, KSeaf, ResStar, exposed};
+use rusty_core_node::HideKeys;
 use rusty_core_types::{ServingNetworkName, Supi};
 use serde::{Deserialize, Serialize};
 
-use super::{Challenge, Operation, Request, ResponseTo, SupiOrSuci};
+use super::{Challenge, Operation, Request, Response, ResponseTo, SupiOrSuci};
 
 /// A message of this service, in either direction.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -18,6 +19,62 @@ pub enum Message {
     Confirm(Request<Confirm>),
     /// Answers [`Message::Confirm`].
     ConfirmResponse(ResponseTo<Confirm>),
+}
+
+impl HideKeys for Message {
+    /// Also hides RES* and HXRES*, with which a phone proves who it is.
+    fn without_keys(&self) -> Self {
+        let mut copy = self.clone();
+        // Without `..`, so that a new field has to be considered here.
+        match &mut copy {
+            Self::AuthenticateResponse(Response {
+                id: _,
+                result:
+                    Ok(Authentication {
+                        context: _,
+                        challenge: _,
+                        hxres_star,
+                    }),
+            }) => *hxres_star = HresStar::left_out(),
+            Self::Confirm(Request {
+                id: _,
+                operation:
+                    Confirm {
+                        context: _,
+                        answer: Answer::ResStar(res_star),
+                    },
+            }) => *res_star = ResStar::left_out(),
+            Self::ConfirmResponse(Response {
+                id: _,
+                result: Ok(Confirmation::Success { k_seaf, supi: _ }),
+            }) => *k_seaf = KSeaf::left_out(),
+            Self::Authenticate(Request {
+                id: _,
+                operation:
+                    Authenticate {
+                        identity: _,
+                        serving_network: _,
+                    },
+            })
+            | Self::AuthenticateResponse(Response {
+                id: _,
+                result: Err(_),
+            })
+            | Self::Confirm(Request {
+                id: _,
+                operation:
+                    Confirm {
+                        context: _,
+                        answer: Answer::None,
+                    },
+            })
+            | Self::ConfirmResponse(Response {
+                id: _,
+                result: Ok(Confirmation::Failure) | Err(_),
+            }) => {}
+        }
+        copy
+    }
 }
 
 /// Asks for a challenge: `POST /ue-authentications` with `AuthenticationInfo`

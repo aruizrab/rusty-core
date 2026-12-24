@@ -3,7 +3,8 @@
 use alloc::vec::Vec;
 use core::fmt;
 
-use rusty_core_codec::ngap::{Cause, DecodeError, EncodeError, GlobalGnbId};
+use rusty_core_codec::ngap::{self, Cause, DecodeError, EncodeError, GlobalGnbId};
+use rusty_core_node::HideKeys;
 use serde::{Deserialize, Serialize};
 
 /// What the AMF and its peers send each other.
@@ -11,6 +12,14 @@ use serde::{Deserialize, Serialize};
 pub enum Message {
     /// The octets of one NGAP message, to or from a gNB.
     N2(Vec<u8>),
+}
+
+impl HideKeys for Message {
+    fn without_keys(&self) -> Self {
+        match self {
+            Self::N2(octets) => Self::N2(ngap::without_keys(octets)),
+        }
+    }
 }
 
 /// Shows only the length, because an NGAP message can hold the key of a phone.

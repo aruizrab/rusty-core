@@ -17,6 +17,7 @@
 //! with rising numbers. A number is missing if a node was added, if a node
 //! cancelled a timer that was already gone, or if a node reported something
 //! while nobody listened. The numbers do not depend on whether anybody watches.
+//! Observers get messages in a form that keeps keys out of what they store.
 //!
 //! # Randomness
 //!
@@ -27,7 +28,8 @@
 //! # Saving a run
 //!
 //! [`Sim`] can be cloned and serialized between two steps, with everything in
-//! it. The copy continues exactly like the original.
+//! it. The copy continues exactly like the original. That includes the keys of
+//! nodes and of messages under way, so treat a saved run as a secret.
 
 #![no_std]
 
@@ -39,7 +41,7 @@ use alloc::{collections::BTreeMap, vec::Vec};
 use core::{fmt, mem};
 
 use rusty_core_node::{
-    Ctx, Effect, EventId, EventKind, Input, Node, NodeId, Observer, RunEvent, Time,
+    Ctx, Effect, EventId, EventKind, Input, Node, NodeId, Observed, Observer, RunEvent, Time,
 };
 use serde::{Deserialize, Serialize};
 
@@ -187,11 +189,11 @@ impl<N: Node> Sim<N> {
             kind,
         };
         let Some(slot) = self.nodes.get_mut(&to) else {
-            publish(observer, &event(EventKind::Lost(&input)));
+            publish(observer, &event(EventKind::Lost(input.observed())));
             return true;
         };
 
-        publish(observer, &event(EventKind::Input(&input)));
+        publish(observer, &event(EventKind::Input(input.observed())));
         let mut effects = mem::take(&mut self.effects);
         let mut ctx = Ctx::new(
             time,
@@ -229,7 +231,7 @@ impl<N: Node> Sim<N> {
             Effect::Send { id, to, message } => {
                 let message_sent = EventKind::Sent {
                     to,
-                    message: &message,
+                    message: Observed::new(&message),
                 };
                 publish(observer, &event(id, message_sent));
                 let input = Input::Message {

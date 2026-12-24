@@ -273,12 +273,19 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "985ede7b27e96936c369ba18787c9178af0ef38d130792fc88e936242a7071c4"
 
 [[package]]
+name = "rand_core"
+version = "0.10.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "63b8176103e19a2643978565ca18b50549f6101881c443590420e4dc998a3c69"
+
+[[package]]
 name = "rusty-core-codec"
 version = "0.0.0"
 dependencies = [
  "oxirush-aper",
  "oxirush-nas",
  "rusty-core-crypto",
+ "rusty-core-node",
  "rusty-core-types",
  "serde",
  "zeroize",
@@ -305,6 +312,14 @@ dependencies = [
  "libfuzzer-sys",
  "peak_alloc",
  "rusty-core-codec",
+]
+
+[[package]]
+name = "rusty-core-node"
+version = "0.0.0"
+dependencies = [
+ "rand_core",
+ "serde",
 ]
 
 [[package]]

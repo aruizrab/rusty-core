@@ -22,7 +22,8 @@ vulnerability name its CVE or advisory.
 - The interface of state machines and a deterministic scheduler on virtual time,
   whose whole state can be saved and copied.
 - One stream of everything that happens in a run, in which each event has a
-  number and names its cause.
+  number and names its cause. Messages in it come without their keys, unless a
+  reader asks for them.
 - A simulated gNB, which introduces itself to an AMF and carries NAS messages
   between it and phones.
 - [Scenario files](docs/scenarios.md) that describe an experiment, and

@@ -10,7 +10,10 @@
 //! runtime delivers with every message.
 //!
 //! Some messages carry keys. `Debug` hides them, but Serde writes them, because a
-//! snapshot has to contain the messages that are under way.
+//! snapshot has to contain the messages that are under way. [`HideKeys`] gives
+//! a copy that can be stored for other purposes.
+//!
+//! [`HideKeys`]: rusty_core_node::HideKeys
 
 pub mod nausf;
 pub mod nudm;

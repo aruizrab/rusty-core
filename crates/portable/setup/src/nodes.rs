@@ -6,8 +6,9 @@
 //! message that two kinds exchange is one variant of [`Message`].
 
 use rusty_core_amf::{self as amf, Amf};
+use rusty_core_codec::ngap;
 use rusty_core_gnb::{self as gnb, Downlink, Gnb, Uplink};
-use rusty_core_node::{Ctx, Input, Node, NodeId};
+use rusty_core_node::{Ctx, HideKeys, Input, Node, NodeId};
 use serde::{Deserialize, Serialize};
 
 /// Any node of a run.
@@ -28,6 +29,17 @@ pub enum Message {
     Uplink(Uplink),
     /// From a gNB to a phone.
     Downlink(Downlink),
+}
+
+/// NAS messages carry no keys, so what a phone hears and says stays as it is.
+impl HideKeys for Message {
+    fn without_keys(&self) -> Self {
+        match self {
+            Self::N2(octets) => Self::N2(ngap::without_keys(octets)),
+            Self::Uplink(uplink) => Self::Uplink(uplink.clone()),
+            Self::Downlink(downlink) => Self::Downlink(downlink.clone()),
+        }
+    }
 }
 
 /// Leaves out the octets of N2, because some messages there carry a key.

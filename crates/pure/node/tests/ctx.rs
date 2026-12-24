@@ -3,7 +3,7 @@
 use std::{convert::Infallible, time::Duration};
 
 use rand_core::TryRng;
-use rusty_core_node::{Ctx, Effect, EventId, Input, Node, NodeId, Time};
+use rusty_core_node::{Ctx, Effect, EventId, HideKeys, Input, Node, NodeId, Observed, Time};
 use serde::{Deserialize, Serialize};
 
 /// Returns the listed numbers in order.
@@ -25,17 +25,43 @@ impl TryRng for Script<'_> {
     }
 }
 
+/// A message that is a key.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+struct Narrow(u8);
+
+/// The same with a wider type.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+struct Wide(u32);
+
+impl HideKeys for Narrow {
+    fn without_keys(&self) -> Self {
+        Self(0)
+    }
+}
+
+impl HideKeys for Wide {
+    fn without_keys(&self) -> Self {
+        Self(0)
+    }
+}
+
+impl From<Narrow> for Wide {
+    fn from(message: Narrow) -> Self {
+        Self(message.0.into())
+    }
+}
+
 /// Requests one of everything.
 #[derive(Clone, Serialize, Deserialize)]
 struct Inner;
 
 impl Node for Inner {
-    type Message = u8;
+    type Message = Narrow;
     type Timer = u8;
     type Event = u8;
 
-    fn handle(&mut self, _: Input<u8, u8>, ctx: &mut Ctx<'_, Self>) {
-        ctx.send(NodeId::new(0, 2), 10);
+    fn handle(&mut self, _: Input<Narrow, u8>, ctx: &mut Ctx<'_, Self>) {
+        ctx.send(NodeId::new(0, 2), Narrow(10));
         let timer = ctx.set_timer(Duration::from_nanos(5), 11);
         ctx.cancel_timer(timer);
         ctx.emit(|| 12);
@@ -47,14 +73,14 @@ impl Node for Inner {
 struct Outer(Inner);
 
 impl Node for Outer {
-    type Message = u32;
+    type Message = Wide;
     type Timer = u32;
     type Event = u32;
 
-    fn handle(&mut self, _: Input<u32, u32>, ctx: &mut Ctx<'_, Self>) {
-        ctx.send(NodeId::new(0, 3), 20);
+    fn handle(&mut self, _: Input<Wide, u32>, ctx: &mut Ctx<'_, Self>) {
+        ctx.send(NodeId::new(0, 3), Wide(20));
         ctx.delegate(|ctx| self.0.handle(Input::Start, ctx));
-        ctx.send(NodeId::new(0, 3), 21);
+        ctx.send(NodeId::new(0, 3), Wide(21));
     }
 }
 
@@ -62,7 +88,7 @@ fn with_ctx<R>(
     random: &[u64],
     wants_events: bool,
     run: impl FnOnce(&mut Ctx<'_, Outer>) -> R,
-) -> (R, Vec<Effect<u32, u32, u32>>) {
+) -> (R, Vec<Effect<Wide, u32, u32>>) {
     let mut rng = Script(random.iter());
     let mut next_id = EventId::default();
     let mut effects = Vec::new();
@@ -87,12 +113,12 @@ fn a_delegated_node_acts_as_its_owner() {
     let [
         Effect::Send {
             id: first,
-            message: 20,
+            message: Wide(20),
             ..
         },
         Effect::Send {
             id: second,
-            message: 10,
+            message: Wide(10),
             ..
         },
         Effect::SetTimer {
@@ -109,7 +135,7 @@ fn a_delegated_node_acts_as_its_owner() {
         },
         Effect::Send {
             id: last,
-            message: 21,
+            message: Wide(21),
             ..
         },
     ] = effects[..]
@@ -120,6 +146,15 @@ fn a_delegated_node_acts_as_its_owner() {
     assert_eq!(ids, [0, 1, 2, 3, 4, 5]);
     assert_eq!(timer.at(), Time::from_nanos(105));
     assert_eq!(cancelled, timer);
+}
+
+#[test]
+fn an_observed_message_shows_its_keys_only_on_request() {
+    let message = Wide(7);
+    let observed = Observed::new(&message);
+    assert_eq!(format!("{observed:?}"), "Wide(0)");
+    assert_eq!(observed.without_keys(), Wide(0));
+    assert_eq!(observed.with_keys(), &message);
 }
 
 #[test]

@@ -30,6 +30,7 @@ mod aper;
 mod cause;
 mod elements;
 mod error;
+mod hide;
 mod ies;
 mod messages;
 
@@ -41,6 +42,7 @@ pub use elements::{
     UeSecurityCapabilities, UserLocation,
 };
 pub use error::{DecodeError, EncodeError, Fault};
+pub use hide::without_keys;
 pub use messages::{
     DownlinkNasTransport, ErrorIndication, InitialContextSetupFailure, InitialContextSetupRequest,
     InitialContextSetupResponse, InitialUeMessage, Message, NgSetupFailure, NgSetupRequest,

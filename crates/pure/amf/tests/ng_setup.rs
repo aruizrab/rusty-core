@@ -68,10 +68,8 @@ struct Log {
 impl Observer<Amf> for Log {
     fn event(&mut self, event: &RunEvent<'_, Sent, rusty_core_amf::Timer, Event>) {
         match event.kind {
-            EventKind::Sent {
-                to: GNB,
-                message: Sent::N2(octets),
-            } if event.node == AMF => {
+            EventKind::Sent { to: GNB, message } if event.node == AMF => {
+                let Sent::N2(octets) = message.with_keys();
                 let received = Message::decode(octets).unwrap();
                 assert_eq!(received.ignored, None);
                 self.sent.push(received.message);

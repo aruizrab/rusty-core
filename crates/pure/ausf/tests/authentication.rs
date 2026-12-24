@@ -7,6 +7,7 @@
 
 use std::{
     collections::{BTreeMap, BTreeSet},
+    fmt::Write,
     time::Duration,
 };
 
@@ -59,7 +60,7 @@ impl From<rusty_core_udm::Event> for HomeEvent {
 }
 
 /// The timers of both. The UDM has none.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 struct HomeTimer(Timer);
 
 impl From<Timer> for HomeTimer {
@@ -104,15 +105,25 @@ impl Node for Home {
 struct Log {
     received: Vec<nausf::Message>,
     reported: Vec<Event>,
+    /// Everything that happened, as somebody would show and store it.
+    written: String,
 }
 
 impl Observer<Home> for Log {
     fn event(&mut self, event: &RunEvent<'_, Message, HomeTimer, HomeEvent>) {
+        writeln!(self.written, "{event:?}").unwrap();
+        if let EventKind::Sent { message, .. }
+        | EventKind::Input(Input::Message { message, .. })
+        | EventKind::Lost(Input::Message { message, .. }) = event.kind
+        {
+            self.written += &serde_json::to_string(&message.without_keys()).unwrap();
+        }
         match event.kind {
-            EventKind::Sent {
-                to: AMF,
-                message: Message::Nausf(message),
-            } => self.received.push(message.clone()),
+            EventKind::Sent { to: AMF, message } => {
+                if let Message::Nausf(message) = message.with_keys() {
+                    self.received.push(message.clone());
+                }
+            }
             EventKind::Reported(HomeEvent::Ausf(report)) => self.reported.push(report.clone()),
             _ => {}
         }
@@ -127,6 +138,7 @@ struct Phone {
 
 /// What a phone has after a challenge.
 struct Answered {
+    k_ausf: KAusf,
     res_star: ResStar,
     k_seaf: KSeaf,
 }
@@ -162,6 +174,7 @@ impl Phone {
         Some(Answered {
             res_star: ResStar::derive(&ck, &ik, network, rand, &res).unwrap(),
             k_seaf: KSeaf::derive(&k_ausf, network).unwrap(),
+            k_ausf,
         })
     }
 }
@@ -179,6 +192,8 @@ fn network(plmn: &str) -> ServingNetworkName {
 struct Core {
     sim: Sim<Home>,
     last_request: u64,
+    /// See [`Log::written`].
+    written: String,
 }
 
 impl Core {
@@ -207,6 +222,7 @@ impl Core {
         Self {
             sim,
             last_request: 100,
+            written: String::new(),
         }
     }
 
@@ -228,6 +244,7 @@ impl Core {
         let mut log = Log::default();
         self.sim.send(from, AUSF, message.into(), &mut log);
         self.sim.run_until(self.sim.now(), &mut log);
+        self.written += &log.written;
         log
     }
 
@@ -289,7 +306,9 @@ fn a_phone_with_the_right_key_is_authenticated() {
     core.wait(Duration::from_secs(3));
     let mut phone = Phone::new(1);
     let started = core.start(suci(), "999-70").unwrap();
-    let Answered { res_star, k_seaf } = phone.answer(&started, NAME).unwrap();
+    let Answered {
+        res_star, k_seaf, ..
+    } = phone.answer(&started, NAME).unwrap();
     // The serving network's own check, before it asks the home network.
     let hres_star = HresStar::derive(&started.challenge.rand, &res_star);
     assert_eq!(hres_star, started.hxres_star);
@@ -302,11 +321,52 @@ fn a_phone_with_the_right_key_is_authenticated() {
     assert!(core.ausf().is_idle());
 }
 
+/// The octets in the ways that `Debug` and JSON write them.
+fn spellings(key: &[u8]) -> [String; 3] {
+    let list = |separator, write: fn(&u8) -> String| {
+        let octets: Vec<_> = key.iter().map(write).collect();
+        octets.join(separator)
+    };
+    let hex = list("", |octet| format!("{octet:02x}"));
+    let decimal = |separator| list(separator, u8::to_string);
+    [hex, decimal(", "), decimal(",")]
+}
+
+#[test]
+fn no_key_gets_into_what_is_shown_or_stored() {
+    let mut core = Core::new();
+    let started = core.start(suci(), "999-70").unwrap();
+    let answered = Phone::new(1).answer(&started, NAME).unwrap();
+    let answer = Answer::ResStar(answered.res_star.clone());
+    core.confirm(started.context, answer).unwrap();
+
+    let secrets: [&[u8]; 6] = [
+        &[1; 16], // K
+        &[2; 16], // OPc
+        answered.k_ausf.as_bytes(),
+        answered.k_seaf.as_bytes(),
+        answered.res_star.as_bytes(),
+        started.hxres_star.as_bytes(),
+    ];
+    let snapshot = serde_json::to_string(&core.sim).unwrap();
+    assert!(snapshot.contains(&spellings(secrets[0])[0]), "{snapshot}");
+    for text in secrets.into_iter().flat_map(spellings) {
+        assert!(!core.written.contains(&text), "{text}: {}", core.written);
+    }
+    // The messages are there, with zeros for the keys.
+    let without_key = format!(r#""k_seaf":"{:064}""#, 0);
+    assert!(core.written.contains(&without_key), "{}", core.written);
+    let rand = &spellings(&started.challenge.rand)[2];
+    assert!(core.written.contains(rand), "{}", core.written);
+}
+
 #[test]
 fn a_phone_known_by_its_supi_is_authenticated_without_repeating_it() {
     let mut core = Core::new();
     let started = core.start(SupiOrSuci::Supi(supi()), "999-70").unwrap();
-    let Answered { res_star, k_seaf } = Phone::new(1).answer(&started, NAME).unwrap();
+    let Answered {
+        res_star, k_seaf, ..
+    } = Phone::new(1).answer(&started, NAME).unwrap();
     let result = core.confirm(started.context, Answer::ResStar(res_star));
     let supi = None;
     assert_eq!(result, Ok(Confirmation::Success { k_seaf, supi }));
@@ -459,7 +519,9 @@ fn a_new_authentication_replaces_only_that_of_the_same_phone_and_network() {
         (elsewhere, "5G:mnc001.mcc001.3gppnetwork.org"),
         (second, NAME),
     ] {
-        let Answered { res_star, k_seaf } = phone.answer(&started, name).unwrap();
+        let Answered {
+            res_star, k_seaf, ..
+        } = phone.answer(&started, name).unwrap();
         let result = core.confirm(started.context, Answer::ResStar(res_star));
         let supi = Some(supi());
         assert_eq!(result, Ok(Confirmation::Success { k_seaf, supi }));
@@ -478,6 +540,7 @@ fn a_saved_run_continues_like_the_original() {
     let mut copy = Core {
         sim: serde_json::from_str(&saved).unwrap(),
         last_request: core.last_request,
+        written: String::new(),
     };
     assert_eq!(copy.ausf(), core.ausf());
     let answer = Answer::ResStar(res_star);

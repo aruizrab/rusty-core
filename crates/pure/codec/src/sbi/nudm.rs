@@ -5,10 +5,11 @@
 use core::time::Duration;
 
 use rusty_core_crypto::key::{KAusf, ResStar, exposed};
+use rusty_core_node::HideKeys;
 use rusty_core_types::{ServingNetworkName, Supi};
 use serde::{Deserialize, Serialize};
 
-use super::{Challenge, Operation, Request, ResponseTo, SupiOrSuci};
+use super::{Challenge, Operation, Request, Response, ResponseTo, SupiOrSuci};
 
 /// A message of this service, in either direction.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -21,6 +22,59 @@ pub enum Message {
     ConfirmAuth(Request<AuthEvent>),
     /// Answers [`Message::ConfirmAuth`].
     ConfirmAuthResponse(ResponseTo<AuthEvent>),
+}
+
+impl HideKeys for Message {
+    /// Also hides XRES*, the answer that proves who a phone is.
+    fn without_keys(&self) -> Self {
+        let mut copy = self.clone();
+        // Without `..`, so that a new field has to be considered here.
+        match &mut copy {
+            Self::GenerateAuthDataResponse(Response {
+                id: _,
+                result:
+                    Ok(AuthData {
+                        vector:
+                            HomeVector {
+                                challenge: _,
+                                xres_star,
+                                k_ausf,
+                            },
+                        supi: _,
+                    }),
+            }) => {
+                *xres_star = ResStar::left_out();
+                *k_ausf = KAusf::left_out();
+            }
+            Self::GenerateAuthData(Request {
+                id: _,
+                operation:
+                    GenerateAuthData {
+                        identity: _,
+                        serving_network: _,
+                    },
+            })
+            | Self::GenerateAuthDataResponse(Response {
+                id: _,
+                result: Err(_),
+            })
+            | Self::ConfirmAuth(Request {
+                id: _,
+                operation:
+                    AuthEvent {
+                        supi: _,
+                        serving_network: _,
+                        success: _,
+                        time: _,
+                    },
+            })
+            | Self::ConfirmAuthResponse(Response {
+                id: _,
+                result: Ok(()) | Err(_),
+            }) => {}
+        }
+        copy
+    }
 }
 
 /// Asks for authentication data:

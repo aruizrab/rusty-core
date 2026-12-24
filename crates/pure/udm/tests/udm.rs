@@ -53,7 +53,7 @@ impl Observer<Udm> for Log {
     fn event(&mut self, event: &RunEvent<'_, Message, Timer, Event>) {
         match event.kind {
             EventKind::Sent { to: AUSF, message } if event.node == UDM => {
-                self.sent.push(message.clone());
+                self.sent.push(message.with_keys().clone());
             }
             EventKind::Reported(report) => self.reported.push(report.clone()),
             _ => {}

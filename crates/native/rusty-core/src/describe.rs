@@ -1,7 +1,6 @@
 //! What to tell a person about an event.
 //!
-//! Messages can carry keys, so this shows no more of them than their name and
-//! length.
+//! Of a message, this shows only its name and length.
 
 use std::collections::BTreeMap;
 
@@ -20,7 +19,11 @@ pub fn describe(
 ) -> Option<String> {
     Some(match kind {
         EventKind::Sent { to, message } => {
-            format!("sends {} to {}", message_name(message), name(names, *to))
+            format!(
+                "sends {} to {}",
+                message_name(&message.without_keys()),
+                name(names, *to)
+            )
         }
         EventKind::Lost(_) => "does not exist, so a message for it was lost".to_owned(),
         EventKind::Reported(Event::Amf(event)) => amf_event(event),

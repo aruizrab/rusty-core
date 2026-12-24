@@ -5,6 +5,7 @@ use rusty_core_codec::sbi::{
     nausf::{self, AuthCtxId},
     nudm,
 };
+use rusty_core_node::HideKeys;
 use serde::{Deserialize, Serialize};
 
 /// What the AUSF and its peers send each other.
@@ -14,6 +15,15 @@ pub enum Message {
     Nausf(nausf::Message),
     /// To or from the UDM.
     Nudm(nudm::Message),
+}
+
+impl HideKeys for Message {
+    fn without_keys(&self) -> Self {
+        match self {
+            Self::Nausf(message) => Self::Nausf(message.without_keys()),
+            Self::Nudm(message) => Self::Nudm(message.without_keys()),
+        }
+    }
 }
 
 impl From<nausf::Message> for Message {

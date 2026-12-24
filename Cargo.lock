@@ -504,6 +504,7 @@ dependencies = [
  "peak_alloc",
  "proptest",
  "rusty-core-crypto",
+ "rusty-core-node",
  "rusty-core-types",
  "serde",
  "serde_json",
