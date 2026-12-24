@@ -5,12 +5,15 @@ use std::{collections::BTreeMap, net::Ipv4Addr, time::Duration};
 
 use rand_chacha::ChaCha8Rng;
 use rand_core::SeedableRng;
-use rusty_core_codec::pfcp::{
-    self, Addresses, ApplyAction, CreateFar, CreatePdr, CreateQer, DestinationInterface, Direction,
-    Family, FarId, ForwardingParameters, GateStatus, LocalTunnel, NetworkInstance,
-    OuterHeaderCreation, OuterHeaderRemoval, Pdi, PdnType, PdrId, PhoneAddress, PhoneTraffic,
-    QerId, Seid, SourceInterface, Timestamp, Tunnel, UpdateFar, UpdateForwardingParameters,
-    delivery::Datagram,
+use rusty_core_codec::{
+    pfcp::{
+        self, Addresses, ApplyAction, CreateFar, CreatePdr, CreateQer, DestinationInterface,
+        Direction, Family, FarId, ForwardingParameters, GateStatus, LocalTunnel, NetworkInstance,
+        OuterHeaderCreation, OuterHeaderRemoval, Pdi, PdnType, PdrId, PhoneAddress, PhoneTraffic,
+        QerId, Seid, SourceInterface, Timestamp, Tunnel, UpdateFar, UpdateForwardingParameters,
+        delivery::Datagram,
+    },
+    traffic::IpPacket,
 };
 use rusty_core_node::{Ctx, Effect, EventId, Input, Node, NodeId, Time};
 use rusty_core_smf::{self as smf, NewSession, NotSent, Smf};
@@ -308,6 +311,21 @@ impl Network {
     pub(crate) fn sessions_of_smf(&self) -> Vec<Seid> {
         self.smf.sessions().collect()
     }
+}
+
+/// An ICMP echo request without content.
+pub(crate) fn ping(from: Ipv4Addr, to: Ipv4Addr) -> Vec<u8> {
+    let mut octets = vec![0x45, 0, 0, 28, 0, 0, 0, 0, 64, 1, 0, 0];
+    octets.extend(from.octets());
+    octets.extend(to.octets());
+    octets.extend([8, 0, 0xF7, 0xFF, 0, 0, 0, 0]);
+    octets
+}
+
+/// A packet between the UPF and a data network.
+pub(crate) fn on_n6(octets: Vec<u8>) -> upf::Message {
+    let stands_for = None;
+    upf::Message::N6(IpPacket { octets, stands_for })
 }
 
 /// An IPv4 session as an SMF would create it: from the phone to the data network, and

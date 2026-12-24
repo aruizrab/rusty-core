@@ -19,7 +19,7 @@ use rusty_core_codec::{
         ReportType, Seid, SessionReportRequest, Timer, Timestamp,
         delivery::{ANSWER_LIFETIME, ANSWER_TIMEOUT, Datagram, Failure, RETRIES},
     },
-    traffic::{IpPacket, TunnelDatagram},
+    traffic::TunnelDatagram,
 };
 use rusty_core_node::NodeId;
 use rusty_core_smf::{self as smf, Loss, NotSent, Operation};
@@ -715,14 +715,6 @@ proptest! {
 #[test]
 fn the_rules_carry_traffic() {
     let (mut network, session) = with_session();
-    // ICMP echo requests without content, one from the phone and one for it.
-    let ping = |from: Ipv4Addr, to: Ipv4Addr| {
-        let mut octets = vec![0x45, 0, 0, 28, 0, 0, 0, 0, 64, 1, 0, 0];
-        octets.extend(from.octets());
-        octets.extend(to.octets());
-        octets.extend([8, 0, 0xF7, 0xFF, 0, 0, 0, 0]);
-        octets
-    };
     let server = Ipv4Addr::new(198, 51, 100, 7);
     let (request, answer) = (ping(PHONE, server), ping(server, PHONE));
 
@@ -739,10 +731,6 @@ fn the_rules_carry_traffic() {
     };
     let datagram = TunnelDatagram::new(in_tunnel.encode().unwrap());
     network.arrive_at_upf(GNB, upf::Message::N3(datagram));
-    let on_n6 = |octets| {
-        let stands_for = None;
-        upf::Message::N6(IpPacket { octets, stands_for })
-    };
     let sent = std::mem::take(&mut network.user_traffic);
     assert_eq!(sent, [(INTERNET, on_n6(request))]);
 
