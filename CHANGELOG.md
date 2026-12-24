@@ -19,6 +19,8 @@ vulnerability name its CVE or advisory.
   whose whole state can be saved and copied.
 - One stream of everything that happens in a run, in which each event has a
   number and names its cause.
+- A simulated gNB, which introduces itself to an AMF and carries NAS messages
+  between it and phones, as a library that nothing uses yet.
 - [Scenario files](docs/scenarios.md) that describe an experiment, and
   `rusty-core validate` to check them. Nothing runs them yet.
 - Subscribers with test keys that come from the seed of the scenario, as a library
