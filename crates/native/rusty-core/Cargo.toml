@@ -13,6 +13,7 @@ rusty-core-amf = { path = "../../pure/amf" }
 rusty-core-ausf = { path = "../../pure/ausf" }
 rusty-core-codec = { path = "../../pure/codec" }
 rusty-core-crypto = { path = "../../pure/crypto" }
+rusty-core-dataset = { path = "../../portable/dataset" }
 rusty-core-gnb = { path = "../../pure/gnb" }
 rusty-core-node.workspace = true
 rusty-core-scenario = { path = "../../portable/scenario" }
@@ -20,6 +21,8 @@ rusty-core-setup = { path = "../../portable/setup" }
 rusty-core-sim = { path = "../../pure/sim" }
 rusty-core-udm = { path = "../../pure/udm" }
 rusty-core-ue = { path = "../../pure/ue" }
+serde.workspace = true
+serde_json.workspace = true
 
 [lints]
 workspace = true

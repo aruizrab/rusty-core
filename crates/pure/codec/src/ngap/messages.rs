@@ -326,3 +326,24 @@ messages! {
         26 Ignore Optional s_tmsi: STmsi,
     }
 }
+
+impl Message {
+    /// Whether the message is about one phone. Those use other SCTP streams than the
+    /// rest (TS 38.412 §7).
+    #[must_use]
+    pub const fn is_ue_associated(&self) -> bool {
+        match self {
+            Self::NgSetupRequest(_) | Self::NgSetupResponse(_) | Self::NgSetupFailure(_) => false,
+            Self::InitialUeMessage(_)
+            | Self::DownlinkNasTransport(_)
+            | Self::UplinkNasTransport(_)
+            | Self::InitialContextSetupRequest(_)
+            | Self::InitialContextSetupResponse(_)
+            | Self::InitialContextSetupFailure(_)
+            | Self::UeContextReleaseCommand(_)
+            | Self::UeContextReleaseComplete(_) => true,
+            // It can be either, and names the phone if it is about one.
+            Self::ErrorIndication(error) => error.amf_ue_id.is_some() || error.ran_ue_id.is_some(),
+        }
+    }
+}

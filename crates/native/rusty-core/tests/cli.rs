@@ -42,6 +42,7 @@ fn explains_itself_when_misused() {
         &["validate"],
         &["validate", "a", "b"],
         &["sim"],
+        &["sim", "a", "b", "c"],
         &["fly"],
     ] {
         let output = run(args);
@@ -125,7 +126,8 @@ fn registers_a_phone() {
     let output = run(&["sim", REGISTRATION]);
 
     assert!(output.status.success());
-    assert_eq!(output.stderr, b"");
+    let note = "note: nothing is recorded, because no directory was given\n";
+    assert_eq!(String::from_utf8(output.stderr).unwrap(), note);
     let text = String::from_utf8(output.stdout.clone()).unwrap();
     for line in [
         "1.000000000  phone-1   sends radio connection request to gnb-1\n",
@@ -188,4 +190,45 @@ fn does_not_run_a_broken_file() {
     assert_eq!(output.status.code(), Some(1));
     let text = String::from_utf8(output.stderr).unwrap();
     assert!(text.starts_with("no-such-file.yaml: "), "{text}");
+}
+
+#[test]
+fn records_a_run_in_a_new_directory() {
+    let parent = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("recorded");
+    if parent.exists() {
+        std::fs::remove_dir_all(&parent).unwrap();
+    }
+    let directory = parent.join("runs/first");
+    let record = || run(&["sim", REGISTRATION, directory.to_str().unwrap()]);
+
+    let output = record();
+
+    assert!(output.status.success());
+    assert_eq!(output.stderr, b"");
+    let text = String::from_utf8(output.stdout).unwrap();
+    let last = text.lines().last().unwrap();
+    let start = format!("recorded in {}, sha256:", directory.display());
+    assert!(last.starts_with(&start), "{text}");
+    let read = |name| std::fs::read(directory.join(name)).unwrap();
+    let manifest = String::from_utf8(read("manifest.json")).unwrap();
+    for name in ["scenario.yaml", "n2.pcapng", "keys.json"] {
+        assert!(!read(name).is_empty(), "{name}");
+        assert!(manifest.contains(name), "{manifest}");
+    }
+    assert_eq!(read("scenario.yaml"), std::fs::read(REGISTRATION).unwrap());
+    // Tells about this machine, so it must stay out of the checksum.
+    assert!(
+        String::from_utf8(read("host.json"))
+            .unwrap()
+            .contains("started_at")
+    );
+    assert!(!manifest.contains("host"), "{manifest}");
+
+    // A second run must not touch the first.
+    let output = record();
+    assert_eq!(output.status.code(), Some(1));
+    assert_eq!(output.stdout, b"");
+    let error = String::from_utf8(output.stderr).unwrap();
+    assert!(error.starts_with("cannot record in "), "{error}");
+    assert_eq!(read("manifest.json"), manifest.as_bytes());
 }

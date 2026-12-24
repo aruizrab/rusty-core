@@ -27,6 +27,13 @@ cargo test --workspace
 2.000000000  end: 1 of 1 gNBs connected, 1 of 1 phones registered
 ```
 
+Name a new directory, and the run is also
+[recorded](docs/datasets.md) there, with a capture that Wireshark opens:
+
+```sh
+cargo run -- sim scenarios/one-registration.yaml runs/first
+```
+
 ## Where things are
 
 - **Progress:** [milestones](https://github.com/aruizrab/rusty-core/milestones)

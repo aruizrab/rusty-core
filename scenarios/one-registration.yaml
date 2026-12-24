@@ -27,7 +27,8 @@ timeline:
     do: register
 
 capture:
-  interfaces: []
+  interfaces: [n2] # The messages of the phone are inside.
+  export_keys: true
 
 stop:
   at: 2s

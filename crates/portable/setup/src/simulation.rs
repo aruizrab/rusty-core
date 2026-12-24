@@ -6,7 +6,9 @@ use rusty_core_ausf::{self as ausf, Ausf};
 use rusty_core_codec::ngap::{EncodeError, InvalidElement, NodeName};
 use rusty_core_gnb::{self as gnb, Gnb};
 use rusty_core_node::{NodeId, Time};
-use rusty_core_scenario::{Action, Concealment, Phone as PhoneSection, Scenario, Subscription};
+use rusty_core_scenario::{
+    Action, Concealment, Interface, Phone as PhoneSection, Scenario, Subscription,
+};
 use rusty_core_sim::{DuplicateNode, Sim};
 use rusty_core_types::{AmfId, GnbId, Guami, InvalidIdentifier, Supi};
 use rusty_core_udm::{InvalidSlices, Udm};
@@ -181,8 +183,8 @@ fn check_support(scenario: &Scenario) -> Result<(), SetupError> {
     if !scenario.phones.is_empty() && concealment != Concealment::None {
         return Err(SetupError::Concealment);
     }
-    if !scenario.capture.interfaces.is_empty() || scenario.capture.export_keys {
-        return Err(SetupError::NotSupported("capture"));
+    if scenario.capture.interfaces.contains(&Interface::N1) {
+        return Err(SetupError::CaptureN1);
     }
     Ok(())
 }
@@ -195,6 +197,8 @@ pub enum SetupError {
     NotSupported(&'static str),
     /// Phones have to conceal their identity, which is not implemented yet.
     Concealment,
+    /// The messages of phones cannot be captured on the radio yet.
+    CaptureN1,
     /// Something refers to a gNB or a phone that does not exist.
     UnknownName,
     /// A phone belongs to another network.
@@ -221,6 +225,10 @@ impl fmt::Display for SetupError {
             Self::Concealment => f.write_str(
                 "phones cannot conceal their identity yet, so the scenario needs \
                  `concealment: none` in `network.security`",
+            ),
+            Self::CaptureN1 => f.write_str(
+                "`n1` cannot be captured by itself yet. Its messages are inside those of \
+                 `n2`, so `interfaces: [n2]` in `capture` records them",
             ),
             Self::UnknownName => f.write_str("there is no gNB or phone with this name"),
             Self::Phone(error) => error.fmt(f),

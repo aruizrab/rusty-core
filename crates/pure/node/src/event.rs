@@ -75,3 +75,30 @@ impl<N: Node> Observer<N> for () {
 
     fn event(&mut self, _: &RunEvent<'_, N::Message, N::Timer, N::Event>) {}
 }
+
+/// Watches in the name of the observer that it refers to.
+impl<N: Node, O: Observer<N> + ?Sized> Observer<N> for &mut O {
+    fn wants_events(&self) -> bool {
+        (**self).wants_events()
+    }
+
+    fn event(&mut self, event: &RunEvent<'_, N::Message, N::Timer, N::Event>) {
+        (**self).event(event);
+    }
+}
+
+/// Both watch, each only as long as it wants to.
+impl<N: Node, A: Observer<N>, B: Observer<N>> Observer<N> for (A, B) {
+    fn wants_events(&self) -> bool {
+        self.0.wants_events() || self.1.wants_events()
+    }
+
+    fn event(&mut self, event: &RunEvent<'_, N::Message, N::Timer, N::Event>) {
+        if self.0.wants_events() {
+            self.0.event(event);
+        }
+        if self.1.wants_events() {
+            self.1.event(event);
+        }
+    }
+}
