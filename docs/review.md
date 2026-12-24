@@ -72,8 +72,10 @@ request.
   git merge-tree --write-tree REVIEWED_SHA MAIN_PARENT_SHA
   git rev-parse "MERGE_SHA^{tree}"
   ```
-- **After three reviews without a pass**, or if author and reviewer disagree on
-  a blocking finding, set the issue to `status:blocked` and ask the maintainer.
+- **Repeat until a review passes.** There is no limit on the number of reviews,
+  and the maintainer is not asked to settle them. An author who disagrees with a
+  blocking finding explains why on its thread, and the next reviewer confirms or
+  withdraws it.
 
 ## What this does not give
 
