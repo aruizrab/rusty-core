@@ -328,7 +328,7 @@ impl Aper for Tunnel {
 ///
 /// A 5QI that needs a guaranteed rate ([`FiveQi::has_guaranteed_rate`]) is not refused
 /// here. A gNB that gets one reports that it could not set up the flow (§8.2.1.4).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct QosFlow {
     /// The flow.
     pub id: Qfi,

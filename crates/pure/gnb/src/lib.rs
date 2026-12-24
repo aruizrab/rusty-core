@@ -6,11 +6,17 @@
 //! see [`Message::N2`]. On the side of the phones it exchanges [`Uplink`] and
 //! [`Downlink`], which stand for RRC.
 //!
+//! For each data session of a phone, the AMF passes on what the SMF asks, and the gNB
+//! answers with its end of a tunnel to the UPF (TS 38.413 §8.2.1).
+//!
 //! # What it leaves out
 //!
 //! - The radio is not encrypted, so the gNB neither checks the algorithms in an
 //!   Initial Context Setup Request nor keeps the key.
-//! - It has one cell, one network and one AMF, and no data sessions.
+//! - It has one cell, one network and one AMF.
+//! - It sets up tunnels, but does not carry packets yet (issue #131). It does not check
+//!   whether it supports the slice of a session, because the AMF did.
+//! - Flows with a guaranteed rate, and changes of a session.
 //! - It learns at once that a phone is gone, and does not notice inactivity.
 //! - It waits for the AMF without a time limit after it asked it to let a phone go
 //!   (issue #144).
@@ -22,10 +28,13 @@ extern crate alloc;
 mod connections;
 mod message;
 mod n2;
+mod sessions;
 
 pub use message::{Downlink, Event, Message, ReleaseReason, Timer, Uplink};
+pub use sessions::DataSession;
 
 use alloc::{vec, vec::Vec};
+use core::net::Ipv4Addr;
 
 use rusty_core_codec::ngap::{
     self, Cause, CauseRadioNetwork, CellIdentity, EncodeError, GlobalGnbId, InitialUeMessage,
@@ -33,10 +42,11 @@ use rusty_core_codec::ngap::{
     UeContextReleaseRequest, UplinkNasTransport, UserLocation,
 };
 use rusty_core_node::{Input, Node, NodeId};
-use rusty_core_types::{GnbId, Plmn, Snssai, Tac, Tai};
+use rusty_core_types::{GnbId, PduSessionId, Plmn, Snssai, Tac, Tai};
 use serde::{Deserialize, Serialize};
 
 use connections::Connections;
+use sessions::DataSessions;
 
 /// The number of the only cell of a gNB.
 const CELL: u16 = 1;
@@ -58,6 +68,8 @@ pub struct Config {
     pub tracking_area: Tac,
     /// The slices it supports, 1 to 1024.
     pub slices: Vec<Snssai>,
+    /// Its address on N3, where UPFs send the packets to its phones.
+    pub n3_address: Ipv4Addr,
 }
 
 impl Config {
@@ -109,6 +121,7 @@ pub struct Gnb {
     config: Config,
     setup: Setup,
     connections: Connections,
+    sessions: DataSessions,
 }
 
 impl Gnb {
@@ -123,6 +136,7 @@ impl Gnb {
             config,
             setup: Setup::NotStarted,
             connections: Connections::default(),
+            sessions: DataSessions::default(),
         })
     }
 
@@ -130,6 +144,16 @@ impl Gnb {
     #[must_use]
     pub fn is_ready(&self) -> bool {
         self.setup == Setup::Complete
+    }
+
+    /// The data sessions of a phone that are set up, in the order of their numbers.
+    pub fn data_sessions(
+        &self,
+        phone: NodeId,
+    ) -> impl Iterator<Item = (PduSessionId, &DataSession)> {
+        let connection = self.connections.of_phone(phone);
+        let sessions = connection.map(|connection| self.sessions.of(connection.ran_id));
+        sessions.into_iter().flatten()
     }
 
     fn request_setup(&mut self, ctx: &mut Ctx<'_>) {
@@ -211,6 +235,7 @@ impl Gnb {
             return false;
         };
         let ran_ue_id = connection.ran_id;
+        let sessions = self.sessions.remove_all(ran_ue_id);
         if let Some(amf_ue_id) = connection.amf_id {
             // The numbers stay in use until the AMF answers (§10.6).
             self.connections.lose_phone(phone);
@@ -218,7 +243,7 @@ impl Gnb {
             let request = UeContextReleaseRequest {
                 amf_ue_id,
                 ran_ue_id,
-                sessions: None,
+                sessions: (!sessions.is_empty()).then_some(sessions),
                 cause: Some(Cause::RadioNetwork(cause)),
             };
             self.send_n2(request, ctx);
@@ -231,9 +256,10 @@ impl Gnb {
         true
     }
 
-    /// Ends a connection and tells the phone, if it is still there.
+    /// Ends a connection with its data sessions, and tells the phone, if it is still there.
     fn release(&mut self, id: RanUeNgapId, reason: ReleaseReason, ctx: &mut Ctx<'_>) {
         let connection = self.connections.remove(id);
+        self.sessions.remove_all(id);
         if let Some(phone) = connection.and_then(|connection| connection.phone) {
             report_release(phone, id, reason, ctx);
             ctx.send(phone, Message::Downlink(Downlink::Release));

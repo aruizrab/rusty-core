@@ -62,6 +62,7 @@ pub(crate) fn config() -> Config {
         plmn: "999-70".parse().expect("a valid network"),
         tracking_area: "000001".parse().expect("a valid area"),
         slices: vec!["1".parse().expect("a valid slice")],
+        n3_address: [192, 0, 2, 1].into(),
     }
 }
 

@@ -49,6 +49,12 @@ impl Gnb {
             Ngap::UeContextReleaseCommand(command) => {
                 self.release_by_command(&command, ignored, ctx);
             }
+            Ngap::PduSessionResourceSetupRequest(request) => {
+                self.set_up_sessions(request, ignored, ctx);
+            }
+            Ngap::PduSessionResourceReleaseCommand(command) => {
+                self.release_sessions(command, ignored, ctx);
+            }
             Ngap::ErrorIndication(error) => self.error_reported(&error, ctx),
 
             // Requests that only a gNB sends (TS 38.413 §10.4).
@@ -250,7 +256,7 @@ impl Gnb {
 
     /// Finds the phone that a message is about. If there is none, reports that and
     /// the message has to be dropped.
-    fn identify(
+    pub(crate) fn identify(
         &mut self,
         amf_id: AmfUeNgapId,
         ran_id: RanUeNgapId,
