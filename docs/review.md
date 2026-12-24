@@ -82,8 +82,8 @@ request.
   before it in place of the reviewed commit.
 - **Repeat until a review passes.** There is no limit on the number of reviews.
   An author who disagrees with a blocking finding explains why on its thread, and
-  the next reviewer confirms or withdraws it. The maintainer does not settle
-  disagreements over findings.
+  the next reviewer confirms or withdraws it. The maintainer is not asked to
+  settle disagreements over findings.
 
 ## What this does not give
 
