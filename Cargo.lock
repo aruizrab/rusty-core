@@ -448,6 +448,8 @@ dependencies = [
  "peak_alloc",
  "proptest",
  "rusty-core-types",
+ "serde",
+ "serde_json",
  "zeroize",
 ]
 
