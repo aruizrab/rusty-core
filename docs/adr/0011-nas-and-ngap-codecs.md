@@ -75,9 +75,10 @@ complaint, and so does `oxirush-ngap`. The guarantee therefore has to come from 
 1. **Our own types hold only what the profile allows.** Until there is a second profile, they contain
    Release 17 fields and nothing else, so newer content cannot be expressed. Later fields will carry their
    release, and building one outside the profile will be an error.
-2. **After encoding, the top-level elements are checked** against a table per message and release, written
-   by hand from the specification. This alone is not enough: of 863 generated PDUs with Release 18 content,
-   it caught 648. The other 215 had it nested.
+2. **A check of the encoded top-level elements is left out for now.** It would compare them with a table per
+   message and release, written by hand from the specification. While our types hold only Release 17, it
+   repeats layer 1. A second profile needs it, and then it is not enough alone: of 863 generated PDUs with
+   Release 18 content, it caught 648. The other 215 had it nested.
 3. **CI reads our output with Wireshark 4.2**, which knows TS 38.413 V17.5.0 and TS 24.501 V17.11.0. This is a
    safety net, and it matters most for NAS, where the crate can write newer elements. Wireshark does not
    report newer content as malformed, so the check has to look for other signs:

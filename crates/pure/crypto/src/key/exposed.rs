@@ -58,22 +58,22 @@ pub fn serialize<T: Secret, S: Serializer>(secret: &T, to: S) -> Result<S::Ok, S
 ///
 /// # Errors
 ///
-/// If the input is not hexadecimal text of the right length. The error does not
-/// repeat the input.
+/// If the input is not hexadecimal text of the right length. This error does not
+/// repeat the input, but it also hides the cause of a failed read. What a format or a
+/// containing type adds afterwards, such as an excerpt of a file, is beyond our control.
 pub fn deserialize<'de, T: Secret, D: Deserializer<'de>>(from: D) -> Result<T, D::Error> {
-    // A format reports input of the wrong type by quoting it and then asking the
-    // visitor what it expected. So an error for which the visitor was asked may
-    // hold a key and is replaced. All others, such as failed reads, are passed on.
-    let quoted = Cell::new(false);
+    // Formats quote input of the wrong type, such as a number, in their errors. So
+    // every error that is not from our own parser is replaced.
+    let ours = Cell::new(false);
     let visitor = HexVisitor {
-        quoted: &quoted,
+        ours: &ours,
         secret: PhantomData,
     };
     from.deserialize_str(visitor).map_err(|error| {
-        if quoted.get() {
-            D::Error::custom(EXPECTED)
-        } else {
+        if ours.get() {
             error
+        } else {
+            D::Error::custom(EXPECTED)
         }
     })
 }
@@ -89,7 +89,7 @@ impl fmt::Display for Hex<'_> {
 }
 
 struct HexVisitor<'a, T> {
-    quoted: &'a Cell<bool>,
+    ours: &'a Cell<bool>,
     secret: PhantomData<T>,
 }
 
@@ -97,11 +97,11 @@ impl<T: Secret> Visitor<'_> for HexVisitor<'_, T> {
     type Value = T;
 
     fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        self.quoted.set(true);
         f.write_str("a key as hexadecimal text")
     }
 
     fn visit_str<E: Error>(self, text: &str) -> Result<T, E> {
+        self.ours.set(true);
         parse(text).ok_or_else(|| E::custom(EXPECTED))
     }
 }
@@ -130,7 +130,8 @@ fn digit(ascii: u8) -> Option<u8> {
 mod tests {
     use std::string::ToString;
 
-    use serde::{Deserialize, Serialize};
+    use serde::de::{Error, Visitor};
+    use serde::{Deserialize, Deserializer, Serialize};
 
     use crate::key::{Ak, KAmf};
 
@@ -180,8 +181,25 @@ mod tests {
     }
 
     #[test]
-    fn an_unrelated_error_keeps_its_cause() {
-        let error = serde_json::from_str::<State>(r#"{"short":"00"#).unwrap_err();
-        assert!(error.is_eof(), "{error}");
+    fn a_format_that_quotes_without_asking_cannot_leak() {
+        struct Quoting;
+
+        impl<'de> Deserializer<'de> for Quoting {
+            type Error = serde::de::value::Error;
+
+            fn deserialize_any<V: Visitor<'de>>(self, _: V) -> Result<V::Value, Self::Error> {
+                // As ciborium does for CBOR.
+                Err(Error::custom("integer `777777777777`, expected str"))
+            }
+
+            serde::forward_to_deserialize_any! {
+                bool i8 i16 i32 i64 u8 u16 u32 u64 f32 f64 char str string bytes byte_buf option
+                unit unit_struct newtype_struct seq tuple tuple_struct map struct enum identifier
+                ignored_any
+            }
+        }
+
+        let error = super::deserialize::<Ak, _>(Quoting).unwrap_err();
+        assert_eq!(error.to_string(), super::EXPECTED);
     }
 }

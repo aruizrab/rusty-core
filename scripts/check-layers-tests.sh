@@ -78,6 +78,14 @@ mod probe {}'
 probe "code for Unix" "must not vary by platform" '#![no_std]
 #[cfg(unix)]
 mod probe {}'
+probe "code for one way to panic" "must not vary by platform" '#![no_std]
+#[cfg(panic = "unwind")]
+mod probe {}'
+probe "code selected by platform" "must not vary by platform" '#![no_std]
+core::cfg_select! {
+    unix => { mod probe {} }
+    _ => {}
+}'
 probe "code for when a feature is off" "must not vary by platform" '#![no_std]
 #[cfg(not(feature = "x"))]
 mod probe {}'
@@ -95,6 +103,11 @@ probe "code outside src" "must keep its code under src" '#![no_std]
 mod outside;'
 probe "included code" "must keep its code under src" '#![no_std]
 include!("../outside.rs");'
+mkdir crates/pure/probe/real
+printf '//! Real.\n#![no_std]\n' >crates/pure/probe/real/lib.rs
+probe "a library outside src" "must have its library in src/lib.rs" "$(use_type u8)" \
+  $'[lib]\npath = "real/lib.rs"'
+rm -r crates/pure/probe/real
 probe "code for one build type" "must not vary by platform" '#![no_std]
 #[cfg(debug_assertions)]
 mod probe {}'
@@ -190,6 +203,8 @@ portable "a clean portable crate" pass '/// Stub.
 pub fn stub(_: &std::collections::BTreeMap<u8, u8>) {}'
 portable "printing in a library" "use of \`println!\`" '/// Stub.
 pub fn stub() { println!(); }'
+portable "printing errors in a library" "use of \`eprintln!\`" '/// Stub.
+pub fn stub() { eprintln!(); }'
 portable "a file in a library" "a browser has no files" '/// Stub.
 pub fn stub(_: &std::fs::File) {}'
 portable "a clock in a library" "use virtual time" '/// Stub.
