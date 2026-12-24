@@ -19,7 +19,7 @@ const fn bit(octet: u32, bit: u32) -> u64 {
 /// needs. The list after it has the lengths that the figure of the element allows, of
 /// which the shortest one that has all flags is sent. Some peers send less than the
 /// figure has, and some refuse to read any other length. What follows `if` says which
-/// sets are valid.
+/// sets are valid. It gets the flags that we have, and all that were sent.
 macro_rules! flags {
     ($(
         $(#[$doc:meta])*
@@ -68,16 +68,20 @@ macro_rules! flags {
 
         impl Element for $name {
             fn read(octets: &[u8], notes: &mut Notes) -> Result<Self, Fault> {
+                let all = read(octets, $least)?;
                 let known = Self::ALL.iter().fold(0, |known, (_, flag)| known | flag.0);
-                let flags = Self(read(octets, $least, known, notes)?);
-                $(if !$valid(flags.0) {
+                let flags = Self(all & known);
+                if all != flags.0 || octets.iter().skip(8).any(|octet| *octet != 0) {
+                    notes.incomplete();
+                }
+                $(if !$valid(flags.0, all) {
                     return Err(Fault::Value);
                 })?
                 Ok(flags)
             }
 
             fn write(&self, to: &mut Vec<u8>) -> Result<(), EncodeError> {
-                $(if !$valid(self.0) {
+                $(if !$valid(self.0, self.0) {
                     return Err(EncodeError::Invalid("value"));
                 })?
                 write(self.0, &$lengths, to);
@@ -87,19 +91,13 @@ macro_rules! flags {
     )*};
 }
 
-fn read(octets: &[u8], least: usize, known: u64, notes: &mut Notes) -> Result<u64, Fault> {
+/// The first 64 flags.
+fn read(octets: &[u8], least: usize) -> Result<u64, Fault> {
     if octets.len() < least {
         return Err(Fault::Value);
     }
-    let (first, later) = octets.split_at(octets.len().min(8));
-    let all = first
-        .iter()
-        .rev()
-        .fold(0, |all, octet| all << 8 | u64::from(*octet));
-    if all & !known != 0 || later.iter().any(|octet| *octet != 0) {
-        notes.incomplete();
-    }
-    Ok(all & known)
+    let first = octets.iter().take(8).rev();
+    Ok(first.fold(0, |all, octet| all << 8 | u64::from(*octet)))
 }
 
 fn write(flags: u64, lengths: &[usize], to: &mut Vec<u8>) {
@@ -110,19 +108,23 @@ fn write(flags: u64, lengths: &[usize], to: &mut Vec<u8>) {
 }
 
 /// For sets that need at least one flag.
-const fn any(flags: u64) -> bool {
+const fn any(flags: u64, _all: u64) -> bool {
     flags != 0
 }
 
 /// Packets are dropped, forwarded or buffered. The flags for notifications belong to
 /// some of these actions (TS 29.244 §8.2.26).
-const fn one_action(flags: u64) -> bool {
+const fn one_action(flags: u64, all: u64) -> bool {
+    // Accept or deny packets for a multicast address, which are actions too. We do not
+    // have them, but a peer that adds one breaks the rule.
+    let (ipma, ipmd) = (bit(1, 6), bit(1, 7));
     let flags = ApplyAction(flags);
     let actions = flags.contains(ApplyAction::DROP) as u8
         + flags.contains(ApplyAction::FORW) as u8
         + flags.contains(ApplyAction::BUFF) as u8;
     let buffering = flags.contains(ApplyAction::NOCP) || flags.contains(ApplyAction::BDPN);
     actions == 1
+        && all & (ipma | ipmd) == 0
         && (!buffering || flags.contains(ApplyAction::BUFF))
         && !(flags.contains(ApplyAction::DDPN) && flags.contains(ApplyAction::FORW))
 }
