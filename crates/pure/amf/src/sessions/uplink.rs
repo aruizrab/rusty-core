@@ -57,7 +57,7 @@ impl Amf {
                 let Some(SmfChoice { smf, default_dnn }) = choice.cloned() else {
                     return self.send_back(id, supi, session, payload, ctx);
                 };
-                // §5.4.5.2.5 a) 12).
+                // TS 24.501 §5.4.5.2.5 a) 12).
                 self.give_up_session(id, supi, session, ctx);
                 let operation = CreateSmContext {
                     supi,
@@ -93,7 +93,7 @@ impl Amf {
         }
     }
 
-    /// Returns a message to the phone that no SMF got (§5.4.5.3.1 e).
+    /// Returns a message to the phone that no SMF got (TS 24.501 §5.4.5.3.1 e).
     fn send_back(
         &mut self,
         id: AmfUeNgapId,
@@ -126,7 +126,7 @@ impl Amf {
         }
     }
 
-    /// The same for sessions that it had to release (§8.2.2.2).
+    /// The same for sessions that it had to release (TS 38.413 §8.2.2.2).
     pub(crate) fn sessions_released(
         &mut self,
         id: AmfUeNgapId,
