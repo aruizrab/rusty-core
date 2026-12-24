@@ -26,8 +26,8 @@ const ANSWER_TIMEOUT: Duration = Duration::from_secs(16);
 /// How often the phone sends a request before it gives up (TS 24.501 §6.4.1.6 and
 /// §6.4.3.5).
 const MAX_SENT: u8 = 5;
-/// The type of a command to change a session, which is not implemented
-/// (TS 24.501 §9.7).
+/// The type of a command to change a session (TS 24.501 §9.7). The codec cannot read it
+/// yet. When it can, the check for this must move to where messages are handled.
 const MODIFICATION_COMMAND: u8 = 203;
 
 /// An open data session, as the network described it (TS 24.501 §6.4.1.3).

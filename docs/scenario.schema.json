@@ -256,7 +256,6 @@
         },
         "dnn": {
           "$ref": "#/$defs/DnnText",
-          "default": null,
           "description": "Name of the data network that `open_session` asks for, such as \"internet\". The\ncore chooses if it is absent."
         },
         "do": {
@@ -268,7 +267,7 @@
           "description": "Name of the phone it concerns."
         },
         "session": {
-          "default": null,
+          "default": 1,
           "description": "Number of the data session that `open_session` or `close_session` is about. 1 if\nabsent.",
           "format": "uint8",
           "maximum": 15,
@@ -277,6 +276,7 @@
         },
         "session_type": {
           "$ref": "#/$defs/SessionType",
+          "default": "ipv4",
           "description": "What the session of `open_session` should carry. `ipv4` if absent."
         }
       },

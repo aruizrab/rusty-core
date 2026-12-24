@@ -113,17 +113,22 @@ struct StepFile {
     /// Number of the data session that `open_session` or `close_session` is about. 1 if
     /// absent.
     #[serde(default, deserialize_with = "present")]
-    #[schemars(with = "u8", range(min = 1, max = 15))]
+    #[schemars(with = "u8", range(min = 1, max = 15), extend("default" = DEFAULT_SESSION.get()))]
     session: Option<Spanned<PduSessionId>>,
     /// What the session of `open_session` should carry. `ipv4` if absent.
     #[serde(default, deserialize_with = "present")]
-    #[schemars(with = "SessionType")]
+    #[schemars(with = "SessionType", extend("default" = SessionType::default()))]
     session_type: Option<Spanned<Word<SessionType>>>,
     /// Name of the data network that `open_session` asks for, such as "internet". The
     /// core chooses if it is absent.
     #[serde(default, deserialize_with = "present")]
-    #[schemars(with = "DnnText")]
+    #[schemars(with = "DnnText", transform = without_default)]
     dnn: Option<Spanned<Dnn>>,
+}
+
+/// Takes out the default `null`, which the key does not accept.
+fn without_default(schema: &mut schemars::Schema) {
+    schema.remove("default");
 }
 
 /// Something that happens to a phone.
