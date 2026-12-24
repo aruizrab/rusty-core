@@ -1,0 +1,36 @@
+#!/usr/bin/env bash
+# Run a registration in three processes, one of them on wasm as in a browser, and
+# compare every event and the checksum of the dataset. Needs Node.js and
+# wasm-bindgen-test-runner, which comes with wasm-bindgen-cli in the version of
+# wasm-bindgen in Cargo.lock.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+export RUN_LOG=$work/run.log
+
+run() { # What to call the run, option for cargo...
+  local name=$1 output
+  shift
+  output=$(cargo test --locked -p rusty-core-dataset --test repeatable "$@" \
+    a_registration_gives_the_same_bytes_again 2>&1) ||
+    { echo "error: the $name run failed" >&2; echo "$output" >&2; exit 1; }
+  # A filter that matches nothing is a success for cargo.
+  grep -q '1 passed' <<<"$output" ||
+    { echo "error: the $name run did not test anything" >&2; echo "$output" >&2; exit 1; }
+}
+
+run 'first native' # Writes the log.
+[[ -s $RUN_LOG ]] || { echo 'error: the first run wrote no log' >&2; exit 1; }
+run 'second native'
+CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUNNER=wasm-bindgen-test-runner \
+  run wasm --target wasm32-unknown-unknown
+
+# The command records the same as the test.
+checksum=$(sed -n 's/^dataset //p' "$RUN_LOG")
+cargo run --quiet --locked -- sim scenarios/one-registration.yaml "$work/dataset" |
+  grep -F "$checksum" >/dev/null ||
+  { echo "error: sim does not give a dataset with $checksum" >&2; exit 1; }
+
+echo "Two native runs and one on wasm are the same: $checksum"

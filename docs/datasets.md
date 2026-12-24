@@ -26,6 +26,10 @@ before, so is every file but `host.json`, which the manifest leaves out for this
 reason. Until the first release every build has the version 0.0.0, so also note the
 commit that you used.
 
+CI runs a registration twice as a native program and once as wasm, as a browser would,
+and compares every event and the checksum of the manifest. If this check fails, it
+prints the first event that differs. Run it with `scripts/check-repeatable.sh`.
+
 | Key in `manifest.json` | Says |
 |---|---|
 | `format` | Version of the layout of the directory and its JSON files, always 1 for now |

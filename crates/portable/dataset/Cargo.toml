@@ -22,5 +22,9 @@ sha2 = "0.11"
 [dev-dependencies]
 rusty-core-sim = { path = "../../pure/sim" }
 
+# Runs a test on wasm, see scripts/check-repeatable.sh.
+[target.'cfg(target_family = "wasm")'.dev-dependencies]
+wasm-bindgen-test = "0.3.80"
+
 [lints]
 workspace = true

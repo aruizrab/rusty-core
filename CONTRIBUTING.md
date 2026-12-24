@@ -43,6 +43,7 @@ cargo clippy --workspace --all-targets --all-features -- -D warnings
 cargo test --workspace --all-features
 scripts/check-layers.sh
 scripts/check-layers-tests.sh # After changing a rule.
+scripts/check-repeatable.sh   # Needs Node.js and wasm-bindgen-cli.
 scripts/check-wireshark.sh    # After changing the codec. Needs tshark.
 scripts/check-capture.sh      # After changing what a run records. Needs tshark.
 scripts/fuzz.sh               # The same. Needs cargo-fuzz.
