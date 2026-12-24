@@ -1,6 +1,6 @@
 //! Phones and the core find together again after something went wrong.
 
-#![allow(
+#![expect(
     clippy::unwrap_used,
     reason = "clippy.toml allows it in tests, but not in what tests call"
 )]
