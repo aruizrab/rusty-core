@@ -384,7 +384,7 @@ messages! {
     }
 
     /// Reports a fault in a message that has no answer of its own
-    /// (TS 38.413 §9.2.7.1). A sender sets the cause, the diagnostics or both
+    /// (TS 38.413 §9.2.6.13). A sender sets the cause, the diagnostics or both
     /// (§8.7.5.2).
     ErrorIndication = 9 Initiating Ignore {
         /// The number that the AMF gave the phone.
