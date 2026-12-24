@@ -1,6 +1,7 @@
 //! Any message that these crates can express.
 
 use std::{
+    collections::BTreeSet,
     net::{Ipv4Addr, Ipv6Addr},
     num::NonZeroU8,
 };
@@ -737,7 +738,7 @@ fn packet_filter() -> impl Strategy<Value = sm::PacketFilter> {
 }
 
 fn qos_rule() -> impl Strategy<Value = sm::QosRule> {
-    let filters = vec(packet_filter(), 0..=15).prop_map(|mut filters| {
+    let filters = vec(packet_filter(), 1..=15).prop_map(|mut filters| {
         let first = filters.first().map_or(0, |filter| filter.id);
         for (id, filter) in (first..16).chain(0..first).zip(&mut filters) {
             filter.id = id;
@@ -755,6 +756,26 @@ fn qos_rule() -> impl Strategy<Value = sm::QosRule> {
     )
 }
 
+/// Rules that go together (TS 24.501 §6.4.1.3).
+fn qos_rules() -> impl Strategy<Value = Vec<sm::QosRule>> {
+    let rules = vec(qos_rule(), 1..=8);
+    (rules, any::<prop::sample::Index>()).prop_map(|(mut rules, default)| {
+        let default = default.index(rules.len());
+        let mut numbers = BTreeSet::new();
+        let mut precedences = BTreeSet::new();
+        for (place, rule) in rules.iter_mut().enumerate() {
+            while !numbers.insert(rule.id) {
+                rule.id = rule.id.checked_add(1).unwrap_or(1);
+            }
+            while !precedences.insert(rule.precedence) {
+                rule.precedence = rule.precedence.wrapping_add(1);
+            }
+            rule.default = place == default;
+        }
+        rules
+    })
+}
+
 fn accept() -> impl Strategy<Value = sm::EstablishmentAccept> {
     let cause = of(select(sm::SmCause::ALL));
     // Counts of the units 1 kbit/s, 4 kbit/s and so on up to 1 Gbit/s.
@@ -769,17 +790,21 @@ fn accept() -> impl Strategy<Value = sm::EstablishmentAccept> {
     let description =
         (flow(1), five_qi()).prop_map(|(flow, five_qi)| sm::FlowDescription { flow, five_qi });
     (
-        (
-            session_type(),
-            ssc_mode(),
-            vec(qos_rule(), 1..=8),
-            ambr(rate),
-        ),
+        (session_type(), ssc_mode(), qos_rules(), ambr(rate)),
         (cause, of(address), of(slice())),
         (vec(description, 0..=8), of(dnn())),
     )
         .prop_map(
-            |((session_type, ssc_mode, qos_rules, ambr), (cause, address, slice), (flows, dnn))| {
+            |(
+                (session_type, ssc_mode, mut qos_rules, ambr),
+                (cause, address, slice),
+                (flows, dnn),
+            )| {
+                if session_type == SessionType::Unstructured {
+                    qos_rules.truncate(1);
+                    qos_rules[0].default = true;
+                    qos_rules[0].filters.clear();
+                }
                 sm::EstablishmentAccept {
                     session_type,
                     ssc_mode,

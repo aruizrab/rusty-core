@@ -1,13 +1,13 @@
 //! Which flow a packet belongs to, and how that flow is treated
 //! (TS 24.501 §9.11.4.12 and §9.11.4.13).
 
-use alloc::vec::Vec;
+use alloc::{collections::BTreeSet, vec::Vec};
 
 use oxirush_nas::nas_5gs as wire;
 use rusty_core_types::Qfi;
 
 use super::{EncodeError, Fault, SmCause};
-use crate::session::FiveQi;
+use crate::session::{FiveQi, SessionType};
 
 /// The rule operation "create new `QoS` rule", the only one in a new session.
 const CREATE: u8 = 1;
@@ -25,7 +25,8 @@ pub struct QosRule {
     pub id: u8,
     /// Whether it is the default rule, of which a session has one.
     pub default: bool,
-    /// Which packets it is about, at most 15 filters.
+    /// Which packets it is about, 1 to 15 filters. A session of unstructured data has
+    /// none, because they look at the headers of packets.
     pub filters: Vec<PacketFilter>,
     /// The order in which rules are tried, the lowest first. 80 is reserved.
     pub precedence: u8,
@@ -72,8 +73,31 @@ fn fault(cause: wire::GsmCauseValue) -> Fault {
     }
 }
 
+/// Checks the rules of a new session as a phone does (§6.4.1.3).
+///
+/// That no packet can match a filter, and that only the default rule may match all
+/// packets, is not checked.
+fn check_rules(rules: &[QosRule], session_type: SessionType) -> Result<(), Fault> {
+    let unstructured = session_type == SessionType::Unstructured;
+    if (rules.iter()).any(|rule| rule.filters.is_empty() != unstructured) {
+        return Err(Fault::Qos);
+    }
+    let mut numbers = BTreeSet::new();
+    let mut precedences = BTreeSet::new();
+    let different =
+        (rules.iter()).all(|rule| numbers.insert(rule.id) && precedences.insert(rule.precedence));
+    let defaults = rules.iter().filter(|rule| rule.default).count();
+    if !different || defaults != 1 || (unstructured && rules.len() > 1) {
+        return Err(Fault::QosSemantics);
+    }
+    Ok(())
+}
+
 /// Reads the rules of a new session.
-pub(super) fn rules_from_wire(rules: &wire::QosRules) -> Result<Vec<QosRule>, Fault> {
+pub(super) fn rules_from_wire(
+    rules: &wire::QosRules,
+    session_type: SessionType,
+) -> Result<Vec<QosRule>, Fault> {
     // This looks into the components, and so knows which are valid.
     for rule in rules.parse_rules() {
         rule.map_err(|error| fault(error.error.gsm_cause()))?;
@@ -83,6 +107,7 @@ pub(super) fn rules_from_wire(rules: &wire::QosRules) -> Result<Vec<QosRule>, Fa
     while !octets.is_empty() {
         rules.push(read_rule(&mut octets).ok_or(Fault::Qos)??);
     }
+    check_rules(&rules, session_type)?;
     Ok(rules)
 }
 
@@ -131,8 +156,11 @@ fn read_rule(from: &mut &[u8]) -> Option<Result<QosRule, Fault>> {
     }))
 }
 
-/// Writes the rules of a new session, at least one.
-pub(super) fn rules_to_wire(rules: &[QosRule]) -> Result<wire::QosRules, EncodeError> {
+/// Writes the rules of a new session.
+pub(super) fn rules_to_wire(
+    rules: &[QosRule],
+    session_type: SessionType,
+) -> Result<wire::QosRules, EncodeError> {
     let invalid = EncodeError::Invalid("qos_rules");
     let mut octets = Vec::new();
     for rule in rules {
@@ -164,8 +192,9 @@ pub(super) fn rules_to_wire(rules: &[QosRule]) -> Result<wire::QosRules, EncodeE
         octets.append(&mut body);
     }
     let wire = wire::QosRules::new(octets);
-    // The components came as octets, and may not be what they should be.
-    if rules.is_empty() || rules_from_wire(&wire).as_deref() != Ok(rules) {
+    // The components came as octets, and may not be what they should be. This also
+    // checks that the rules go together.
+    if rules_from_wire(&wire, session_type).as_deref() != Ok(rules) {
         return Err(invalid);
     }
     Ok(wire)

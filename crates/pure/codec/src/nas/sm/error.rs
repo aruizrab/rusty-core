@@ -8,6 +8,7 @@ use super::{
     Body, EstablishmentReject, Message, ReleaseComplete, ReleaseReject, ReleaseRequest, SmCause,
     Status, Transaction,
 };
+use crate::nas::Side;
 
 /// What is wrong with a received message.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -30,8 +31,13 @@ pub enum Fault {
     /// A mandatory element is missing or wrong, or there is an unknown one that
     /// must be understood (§7.5.1).
     InvalidMandatory,
-    /// A `QoS` rule or the description of a flow is wrong (§6.4.1.3).
+    /// A `QoS` rule or the description of a flow is wrong in itself, a syntactical
+    /// error (§6.4.1.3).
     Qos,
+    /// The `QoS` rules do not go together, a semantic error (§6.4.1.3): there is not
+    /// exactly one default rule, two have the same number or precedence, or a session
+    /// of unstructured data has more than the default one.
+    QosSemantics,
     /// A packet filter in a `QoS` rule is wrong (§6.4.1.3).
     PacketFilter,
     /// Any other fault.
@@ -79,6 +85,7 @@ impl DecodeError {
             Fault::UnknownType(_) => SmCause::MessageTypeNotImplemented,
             Fault::InvalidMandatory => SmCause::InvalidMandatoryInformation,
             Fault::Qos => SmCause::SyntacticalQosError,
+            Fault::QosSemantics => SmCause::SemanticQosError,
             Fault::PacketFilter => SmCause::SyntacticalPacketFilterError,
             Fault::TooLong | Fault::Malformed => SmCause::ProtocolErrorUnspecified,
         })
@@ -87,30 +94,34 @@ impl DecodeError {
     /// The message to answer with, or `None` if nobody can be told.
     ///
     /// It ends the procedure of the faulty message where the specification says how
-    /// (§7.5.1), and is a [`Status`] otherwise.
+    /// (§7.5.3), and is a [`Status`] otherwise. That depends on the side that received
+    /// it, because a phone has no message to end what only a phone starts.
     ///
     /// A phone that was offered a session with a fault in its `QoS` asks to release
-    /// it. §6.4.1.3 would let it keep the session if only a rule besides the default
-    /// one is wrong, and ask to change it. That is not implemented.
+    /// it. §6.4.1.3 lets it keep the session if only a rule besides the default one is
+    /// at fault, and ask for a change or use the later of two rules with one number.
+    /// That is not implemented.
     ///
     /// The answer has the transaction of the faulty message. For a request to
     /// release a session, which starts a transaction, the phone can take another.
     #[must_use]
-    pub fn answer(self) -> Option<Message> {
+    pub fn answer(self, receiver: Side) -> Option<Message> {
         let (cause, header) = (self.cause()?, self.header?);
         let ends_procedure = matches!(
             self.fault,
-            Fault::InvalidMandatory | Fault::Qos | Fault::PacketFilter
+            Fault::InvalidMandatory | Fault::Qos | Fault::QosSemantics | Fault::PacketFilter
         );
-        let body: Body = match header.code {
-            Message::ESTABLISHMENT_REQUEST if ends_procedure => {
+        let body: Body = match (receiver, header.code) {
+            (Side::Network, Message::ESTABLISHMENT_REQUEST) if ends_procedure => {
                 EstablishmentReject::new(cause).into()
             }
-            Message::ESTABLISHMENT_ACCEPT if ends_procedure => {
+            (Side::Phone, Message::ESTABLISHMENT_ACCEPT) if ends_procedure => {
                 ReleaseRequest { cause: Some(cause) }.into()
             }
-            Message::RELEASE_REQUEST if ends_procedure => ReleaseReject { cause }.into(),
-            Message::RELEASE_COMMAND if ends_procedure => {
+            (Side::Network, Message::RELEASE_REQUEST) if ends_procedure => {
+                ReleaseReject { cause }.into()
+            }
+            (Side::Phone, Message::RELEASE_COMMAND) if ends_procedure => {
                 ReleaseComplete { cause: Some(cause) }.into()
             }
             _ => Status { cause }.into(),
@@ -136,6 +147,7 @@ impl fmt::Display for DecodeError {
             }
             Fault::InvalidMandatory => "session message has invalid mandatory information",
             Fault::Qos => "session message has an invalid QoS rule or flow description",
+            Fault::QosSemantics => "session message has QoS rules that contradict each other",
             Fault::PacketFilter => "session message has an invalid packet filter",
             Fault::Malformed => "session message is malformed",
         })

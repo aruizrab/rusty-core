@@ -91,18 +91,21 @@ fn memory_is_bounded() {
         [&accept[..], &[0x79], &length, &flows].concat()
     };
     assert!(sm::Message::decode(&flows).is_ok());
-    // Rules without a filter, and rules with 15 filters.
+    // Rules with one filter, and rules with 15 filters.
     let with_rules = |rule: &[u8]| {
         let rules = rule.repeat(65_000 / rule.len());
         let length = u16::try_from(rules.len()).unwrap().to_be_bytes();
         let start = [0x2E, 5, 1, 0xC2, 0x11];
         [&start[..], &length, &rules, &[6, 6, 0, 1, 6, 0, 1]].concat()
     };
-    let rules = with_rules(&[1, 0, 3, 0x20, 0, 1]);
+    let rules = with_rules(&[1, 0, 6, 0x21, 0x31, 1, 1, 0, 1]);
     let filters: Vec<_> = (0..15).flat_map(|id| [0x30 | id, 1, 1]).collect();
     let filters = with_rules(&[&[1, 0, 48, 0x2F][..], &filters, &[0, 1]].concat());
-    assert!(sm::Message::decode(&rules).is_ok());
-    assert!(sm::Message::decode(&filters).is_ok());
+    // Their numbers repeat, which is only seen once all of them are read.
+    for message in [&rules, &filters] {
+        let error = sm::Message::decode(message).unwrap_err();
+        assert_eq!(error.fault(), sm::Fault::QosSemantics);
+    }
     // A filter of 3 octets has an entry in the list of its rule, and `oxirush-nas` makes
     // one for its component too. That is the most that any message takes.
     let most = peak(&filters);

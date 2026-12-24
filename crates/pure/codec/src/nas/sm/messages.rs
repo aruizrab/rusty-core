@@ -232,7 +232,9 @@ pub struct EstablishmentAccept {
     pub session_type: SessionType,
     /// What happens when the phone moves.
     pub ssc_mode: SscMode,
-    /// Which packets belong to which flow, at least one rule.
+    /// Which packets belong to which flow. Exactly one rule is the default one, and no
+    /// two have the same number or precedence. A session of unstructured data has only
+    /// the default one.
     pub qos_rules: Vec<QosRule>,
     /// The most that the flows without a guaranteed rate may use together. NAS only
     /// has numbers up to 65,535 of units such as 1 kbit/s, 4 kbit/s or 1 Mbit/s
@@ -254,11 +256,12 @@ impl Convert for EstablishmentAccept {
     type Wire = wire::PduSessionEstablishmentAccept;
 
     fn from_wire(wire: Self::Wire) -> Result<Self, Fault> {
+        let session_type = session_type_from_wire(wire.selected_pdu_session_type)
+            .ok_or(Fault::InvalidMandatory)?;
         Ok(Self {
-            session_type: session_type_from_wire(wire.selected_pdu_session_type)
-                .ok_or(Fault::InvalidMandatory)?,
+            session_type,
             ssc_mode: ssc_mode_from_wire(wire.selected_ssc_mode).ok_or(Fault::InvalidMandatory)?,
-            qos_rules: rules_from_wire(&wire.authorized_qos_rules)?,
+            qos_rules: rules_from_wire(&wire.authorized_qos_rules, session_type)?,
             ambr: ambr_from_wire(&wire.session_ambr)?,
             cause: (wire.fgsm_cause).map(|cause| SmCause::from_code_for_phone(cause.value)),
             // A faulty optional element counts as absent (§7.7.1).
@@ -274,7 +277,7 @@ impl Convert for EstablishmentAccept {
         let mut wire = Self::Wire::new(
             session_type_to_wire(self.session_type),
             ssc_mode_to_wire(self.ssc_mode),
-            rules_to_wire(&self.qos_rules)?,
+            rules_to_wire(&self.qos_rules, self.session_type)?,
             ambr_to_wire(self.ambr)?,
         );
         wire.fgsm_cause = self.cause.map(cause_to_wire);

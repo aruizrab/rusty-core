@@ -3,7 +3,10 @@
 #![no_main]
 
 use libfuzzer_sys::fuzz_target;
-use rusty_core_codec::{nas::sm::Message, ngap};
+use rusty_core_codec::{
+    nas::{Side, sm::Message},
+    ngap,
+};
 use rusty_core_fuzz::bounded;
 
 fuzz_target!(|octets: &[u8]| {
@@ -13,8 +16,10 @@ fuzz_target!(|octets: &[u8]| {
             assert_eq!(Message::decode(&again), Ok(message));
         }
         Err(error) => {
-            if let Some(answer) = error.answer() {
-                answer.encode().expect("an answer can be sent");
+            for side in [Side::Phone, Side::Network] {
+                if let Some(answer) = error.answer(side) {
+                    answer.encode().expect("an answer can be sent");
+                }
             }
         }
     }

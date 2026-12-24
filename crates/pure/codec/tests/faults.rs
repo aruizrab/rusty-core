@@ -10,7 +10,7 @@ mod common;
 use common::{octets, samples};
 use rusty_core_codec::{
     MAX_MESSAGE_LEN,
-    nas::{self, DecodeError, GmmCause, sm},
+    nas::{self, DecodeError, GmmCause, Side, sm},
     ngap::{
         Cause, CauseProtocol, Criticality, CriticalityDiagnostics, Fault, IeDiagnostics, IeError,
         KGnb, Message, SetupFailureTransfer, SetupRequestTransfer, SetupResponseTransfer, Transfer,
@@ -328,6 +328,7 @@ fn nas_faults() {
 }
 
 #[test]
+#[expect(clippy::too_many_lines, reason = "a table with one entry per fault")]
 fn session_message_faults() {
     use sm::{Fault as F, SmCause};
     let invalid = SmCause::InvalidMandatoryInformation;
@@ -335,6 +336,7 @@ fn session_message_faults() {
         SmCause::SyntacticalQosError,
         SmCause::SyntacticalPacketFilterError,
     );
+    let semantics = SmCause::SemanticQosError;
     // Too much is wrong to tell anybody.
     for (message, fault) in [
         ("", F::TooShort),
@@ -345,7 +347,10 @@ fn session_message_faults() {
     ] {
         let error = sm::Message::decode(&octets(message)).unwrap_err();
         assert_eq!(error.fault(), fault, "{message}");
-        assert_eq!((error.cause(), error.answer()), (None, None), "{message}");
+        assert_eq!(error.cause(), None, "{message}");
+        for side in [Side::Phone, Side::Network] {
+            assert_eq!(error.answer(side), None, "{message}");
+        }
     }
     for (message, fault, body) in [
         // The type that the network uses to ask for a change of the session.
@@ -406,6 +411,61 @@ fn session_message_faults() {
             F::Qos,
             sm::ReleaseRequest { cause: Some(qos) }.into(),
         ),
+        // One without a filter in a session of IPv4 packets, and one with a filter in a
+        // session of unstructured data.
+        (
+            "2E0501C2 11 0006 01 0003 30 FF 01 06 060001 060001",
+            F::Qos,
+            sm::ReleaseRequest { cause: Some(qos) }.into(),
+        ),
+        (
+            "2E0501C2 14 0009 01 0006 31 31 01 01 FF 01 06 060001 060001",
+            F::Qos,
+            sm::ReleaseRequest { cause: Some(qos) }.into(),
+        ),
+        // None that is the default one.
+        (
+            "2E0501C2 11 0009 01 0006 21 31 01 01 FF 01 06 060001 060001",
+            F::QosSemantics,
+            sm::ReleaseRequest {
+                cause: Some(semantics),
+            }
+            .into(),
+        ),
+        // Two default rules, two with one precedence, and two with one number.
+        (
+            "2E0501C2 11 0012 010006313101010101 020006313101010201 06 060001 060001",
+            F::QosSemantics,
+            sm::ReleaseRequest {
+                cause: Some(semantics),
+            }
+            .into(),
+        ),
+        (
+            "2E0501C2 11 0012 010006313101010101 020006213101010101 06 060001 060001",
+            F::QosSemantics,
+            sm::ReleaseRequest {
+                cause: Some(semantics),
+            }
+            .into(),
+        ),
+        (
+            "2E0501C2 11 0012 010006313101010101 010006213101010201 06 060001 060001",
+            F::QosSemantics,
+            sm::ReleaseRequest {
+                cause: Some(semantics),
+            }
+            .into(),
+        ),
+        // Two in a session of unstructured data.
+        (
+            "2E0501C2 14 000C 010003300101 020003200201 06 060001 060001",
+            F::QosSemantics,
+            sm::ReleaseRequest {
+                cause: Some(semantics),
+            }
+            .into(),
+        ),
         // A filter with the unknown component FF.
         (
             "2E0501C2 11 0009 01 0006 31 31 01 FF FF 01 06 060001 060001",
@@ -429,7 +489,18 @@ fn session_message_faults() {
             transaction: sm::Transaction::new(1),
             body,
         };
-        assert_eq!(error.answer(), Some(answer.clone()), "{message}");
+        // Whoever gets a message that only it can send has no procedure to end.
+        let (receiver, sender) = match octets(message)[3] {
+            0xC1 | 0xD1 => (Side::Network, Side::Phone),
+            _ => (Side::Phone, Side::Network),
+        };
+        assert_eq!(error.answer(receiver), Some(answer.clone()), "{message}");
+        let cause = error.cause().unwrap();
+        let status = sm::Message {
+            body: sm::Status { cause }.into(),
+            ..answer.clone()
+        };
+        assert_eq!(error.answer(sender), Some(status), "{message}");
         answer.encode().unwrap();
     }
     let mut long = octets("2E0501C1FFFF");
