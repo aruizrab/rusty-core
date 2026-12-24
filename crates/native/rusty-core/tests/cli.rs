@@ -145,22 +145,39 @@ fn registers_a_phone() {
 /// The run does what it should, so it is a success.
 #[test]
 fn tells_why_a_phone_is_refused() {
-    let path = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("unknown.yaml");
     let example = std::fs::read_to_string(REGISTRATION).unwrap();
-    let line = "gnb: gnb-1\n    subscription: unknown";
-    std::fs::write(&path, example.replace("gnb: gnb-1", line)).unwrap();
-
-    let output = run(&["sim", path.to_str().unwrap()]);
-
-    assert!(output.status.success());
-    let text = String::from_utf8(output.stdout).unwrap();
-    for line in [
-        "udm       sends authentication data error to ausf\n",
-        "ausf      sends authentication error to amf\n",
-        "phone-1   could not register: the network rejected it (IllegalUe)\n",
-        "end: 1 of 1 gNBs connected, 0 of 1 phones registered\n",
+    for (subscription, lines) in [
+        (
+            "unknown",
+            [
+                "udm       sends authentication data error to ausf\n",
+                "ausf      sends authentication error to amf\n",
+                "phone-1   could not register: the network rejected it (IllegalUe)\n",
+            ],
+        ),
+        (
+            "wrong_key",
+            [
+                "phone-1   does not accept the challenge of the network: MacFailure\n",
+                "ausf      denied authentication 0\n",
+                "phone-1   could not register: the network rejected the authentication\n",
+            ],
+        ),
     ] {
-        assert!(text.contains(line), "{line} is not in {text}");
+        let file = format!("{subscription}.yaml");
+        let path = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join(file);
+        let line = format!("gnb: gnb-1\n    subscription: {subscription}");
+        std::fs::write(&path, example.replace("gnb: gnb-1", &line)).unwrap();
+
+        let output = run(&["sim", path.to_str().unwrap()]);
+
+        assert!(output.status.success(), "{subscription}");
+        let text = String::from_utf8(output.stdout).unwrap();
+        for line in lines {
+            assert!(text.contains(line), "{line} is not in {text}");
+        }
+        let end = "end: 1 of 1 gNBs connected, 0 of 1 phones registered\n";
+        assert!(text.ends_with(end), "{text}");
     }
 }
 

@@ -26,14 +26,14 @@ use rusty_core_codec::{
     sbi::{
         Challenge, RequestId, Response, SupiOrSuci,
         nausf::{self, Answer, AuthCtxId, Authentication, Confirmation},
-        nudm::{self, AccessData, SubscribedSlices},
+        nudm::{self, AccessData, AuthData, HomeVector, SubscribedSlices},
     },
 };
 use rusty_core_crypto::{
     NasAlgorithm,
-    key::{HresStar, KAmf, KGnb, KSeaf, ResStar},
+    key::{HresStar, KAmf, KAusf, KGnb, KSeaf, ResStar},
 };
-use rusty_core_node::{EventKind, NodeId, Observer, RunEvent, Time};
+use rusty_core_node::{EventKind, HideKeys, NodeId, Observer, RunEvent, Time};
 use rusty_core_sim::Sim;
 use rusty_core_types::{GnbId, Snssai, Supi, Tac, Tai};
 
@@ -1069,4 +1069,34 @@ fn a_saved_amf_goes_on_like_the_original() {
     network.uplink(phone.protect(&RegistrationComplete.into()).unwrap());
     save(&mut network);
     assert!(network.amf().registration(supi()).is_some());
+}
+
+#[test]
+fn messages_of_other_functions_can_leave_their_keys_out() {
+    let confirmed = |k_seaf| {
+        let result = Ok(Confirmation::Success { k_seaf, supi: None });
+        let id = RequestId(0);
+        Sent::Nausf(nausf::Message::ConfirmResponse(Response { id, result }))
+    };
+    let data = |xres_star, k_ausf| {
+        let vector = HomeVector {
+            challenge: CHALLENGE,
+            xres_star,
+            k_ausf,
+        };
+        let result = Ok(AuthData { vector, supi: None });
+        let id = RequestId(0);
+        Sent::Nudm(nudm::Message::GenerateAuthDataResponse(Response {
+            id,
+            result,
+        }))
+    };
+    assert_eq!(
+        confirmed(KSeaf::from_bytes([3; 32])).without_keys(),
+        confirmed(KSeaf::left_out())
+    );
+    assert_eq!(
+        data(ResStar::from_bytes([4; 16]), KAusf::from_bytes([5; 32])).without_keys(),
+        data(ResStar::left_out(), KAusf::left_out())
+    );
 }

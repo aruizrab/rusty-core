@@ -7,7 +7,11 @@ use rusty_core_codec::{
         self, Cause, CauseMisc, InitialContextSetupRequest, KGnb, NasPdu, RrcEstablishmentCause,
         UeSecurityCapabilities,
     },
-    sbi::{RequestId, Response, nausf},
+    sbi::{
+        RequestId, Response,
+        nausf::{self, Confirmation},
+        nudm,
+    },
 };
 use rusty_core_crypto::{Milenage, NasAlgorithm};
 use rusty_core_gnb::{self as gnb, Downlink, Uplink};
@@ -275,6 +279,65 @@ fn the_key_of_a_phone_stays_out_of_what_is_shown_or_stored() {
     assert_eq!(count("171, 171"), 0, "{:?}", log.all);
     let stored = serde_json::to_string(&Message::N2(octets).without_keys()).unwrap();
     assert_eq!(count(&stored), 4, "{:?}", log.all);
+}
+
+/// What a [`Log`] has, and the keys that nodes really sent each other.
+#[derive(Default)]
+struct KeyLog {
+    log: Log,
+    k_ausf: Vec<[u8; 32]>,
+    k_seaf: Vec<[u8; 32]>,
+    k_gnb: Vec<[u8; 32]>,
+}
+
+impl Observer<AnyNode> for KeyLog {
+    fn event(&mut self, event: &RunEvent<'_, Message, Timer, Event>) {
+        self.log.event(event);
+        let EventKind::Sent { message, .. } = event.kind else {
+            return;
+        };
+        match message.with_keys() {
+            Message::Nudm(nudm::Message::GenerateAuthDataResponse(Response {
+                result: Ok(data),
+                ..
+            })) => self.k_ausf.push(*data.vector.k_ausf.as_bytes()),
+            Message::Nausf(nausf::Message::ConfirmResponse(Response {
+                result: Ok(Confirmation::Success { k_seaf, .. }),
+                ..
+            })) => self.k_seaf.push(*k_seaf.as_bytes()),
+            Message::N2(octets) => {
+                if let ngap::Message::InitialContextSetupRequest(request) =
+                    ngap::Message::decode(octets).expect("valid NGAP").message
+                {
+                    self.k_gnb.push(*request.key.as_bytes());
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+#[test]
+fn a_registration_shows_and_stores_none_of_the_keys_that_nodes_exchange() {
+    let mut log = KeyLog::default();
+    let mut simulation = simulation(ONE_REGISTRATION);
+    while simulation.sim.step(&mut log) {}
+
+    for keys in [&log.k_ausf, &log.k_seaf, &log.k_gnb] {
+        let [key] = keys[..] else {
+            panic!("sent {} times", keys.len())
+        };
+        let hexadecimal = key.map(|octet| format!("{octet:02x}")).concat();
+        let list = format!("{key:?}");
+        let list = list.trim_matches(['[', ']']);
+        for text in [&hexadecimal, list, &list.replace(' ', "")] {
+            let found = log.log.all.iter().find(|line| {
+                let line = line.to_lowercase();
+                line.contains(text)
+            });
+            assert_eq!(found, None);
+        }
+    }
 }
 
 /// N2 can carry the key of a phone.

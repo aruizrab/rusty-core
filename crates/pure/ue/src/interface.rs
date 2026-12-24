@@ -22,7 +22,8 @@ pub enum Message {
     Downlink(Downlink),
 }
 
-/// NAS messages carry no keys, so this changes nothing.
+/// NAS messages carry no keys, so this changes nothing. RES* in an Authentication
+/// Response stays, because it crosses the radio in the clear anyway.
 impl HideKeys for Message {
     fn without_keys(&self) -> Self {
         match self {
