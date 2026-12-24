@@ -108,8 +108,8 @@ mod tests {
 
     use super::*;
 
-    const EXAMPLE: &str = include_str!("../../../../scenarios/one-gnb.yaml");
-    const END: Time = Time::from_nanos(1_000_000_000);
+    const EXAMPLE: &str = include_str!("../../../../scenarios/one-registration.yaml");
+    const END: Time = Time::from_nanos(2_000_000_000);
 
     fn example() -> Simulation {
         let scenario = Scenario::parse(EXAMPLE).expect("a valid scenario");
@@ -118,31 +118,37 @@ mod tests {
 
     /// No scenario leads to this, so the test removes the AMF by hand.
     #[test]
-    fn names_a_gnb_that_does_not_connect() {
-        let Simulation {
-            sim,
-            names,
-            registered_at_end,
-        } = example();
+    fn names_what_does_not_connect_or_register() {
+        let mut simulation = example();
         let mut without_amf = Sim::new(1);
-        for (id, node) in sim.nodes() {
-            if matches!(node, AnyNode::Gnb(_)) {
+        for (id, node) in simulation.sim.nodes() {
+            if !matches!(node, AnyNode::Amf(_)) {
                 without_amf.insert(id, node.clone(), Time::ZERO).unwrap();
             }
         }
-        let simulation = Simulation {
-            sim: without_amf,
-            names,
-            registered_at_end,
-        };
+        simulation.sim = without_amf;
         let mut out = Vec::new();
 
         let failed = run(simulation, END, &mut out).unwrap();
 
-        assert_eq!(failed, ["gnb-1 is not connected to the core"]);
+        let expected = [
+            "gnb-1 is not connected to the core",
+            "phone-1 is not registered",
+        ];
+        assert_eq!(failed, expected);
         let text = String::from_utf8(out).unwrap();
         assert!(text.contains("a message for it was lost"), "{text}");
-        assert!(text.ends_with("end: 0 of 1 gNBs connected\n"), "{text}");
+        let end = "end: 0 of 1 gNBs connected, 0 of 1 phones registered\n";
+        assert!(text.ends_with(end), "{text}");
+    }
+
+    /// No scenario leads to this either, so the test changes what should happen.
+    #[test]
+    fn names_a_phone_that_should_not_be_registered() {
+        let mut simulation = example();
+        simulation.registered_at_end.clear();
+        let failed = run(simulation, END, Vec::new()).unwrap();
+        assert_eq!(failed, ["phone-1 is registered"]);
     }
 
     #[test]

@@ -1,4 +1,4 @@
-//! The real AMF and the real simulated gNB in one simulation.
+//! The real core, gNBs and phones in one simulation.
 
 use rusty_core_amf::{self as amf, Amf};
 use rusty_core_codec::{
@@ -67,6 +67,17 @@ fn is_ready(sim: &Sim<AnyNode>, id: NodeId) -> bool {
     matches!(sim.node(id), Some(AnyNode::Gnb(gnb)) if gnb.is_ready())
 }
 
+fn is_registered(sim: &Sim<AnyNode>, id: NodeId) -> bool {
+    matches!(sim.node(id), Some(AnyNode::Phone(phone)) if phone.is_registered())
+}
+
+fn amf(simulation: &Simulation) -> &Amf {
+    match simulation.sim.node(node(simulation, "amf")) {
+        Some(AnyNode::Amf(amf)) => amf,
+        _ => panic!("no AMF"),
+    }
+}
+
 /// The gNB IDs differ only in their size, so they must not become the same node.
 fn two_gnbs() -> String {
     let second = "  gnb-2:\n    id: 0000001/25\n    tracking_area: \"000002\"\n\nphones:";
@@ -79,10 +90,7 @@ fn every_gnb_connects_to_the_amf() {
 
     run(&mut simulation.sim);
 
-    let amf = simulation.sim.node(node(&simulation, "amf"));
-    let Some(AnyNode::Amf(amf)) = amf else {
-        panic!("no AMF")
-    };
+    let amf = amf(&simulation);
     for (name, id) in [("gnb-1", "000001/24"), ("gnb-2", "0000001/25")] {
         let node = node(&simulation, name);
         assert!(is_ready(&simulation.sim, node), "{name}");
@@ -159,8 +167,9 @@ fn a_phone_whose_first_message_is_broken_is_released() {
 
 #[test]
 fn nodes_drop_what_is_not_for_them() {
-    let mut simulation = simulation(ONE_GNB);
+    let mut simulation = simulation(ONE_REGISTRATION);
     run(&mut simulation.sim);
+    let command = Message::Command(Command::Register);
     let radio = Message::Downlink(Downlink::Release);
     let from_ausf = Message::Nausf(nausf::Message::ConfirmResponse(Response {
         id: RequestId(0),
@@ -172,6 +181,12 @@ fn nodes_drop_what_is_not_for_them() {
         ("ausf", &radio),
         ("udm", &from_ausf),
         ("gnb-1", &from_ausf),
+        ("phone-1", &from_ausf),
+        ("amf", &command),
+        ("ausf", &command),
+        ("udm", &command),
+        ("gnb-1", &command),
+        ("timeline", &command),
     ] {
         let to = node(&simulation, name);
         let sim = &mut simulation.sim;
@@ -269,32 +284,52 @@ fn debug_output_leaves_out_the_octets_of_n2() {
     assert_eq!(format!("{message:?}"), "N2(3 octets)");
 }
 
-/// The core does not answer yet, so this ends at the AMF.
 #[test]
-fn a_phone_starts_to_register_when_the_timeline_says_so() {
-    let mut simulation = simulation(ONE_REGISTRATION);
-    let (gnb, phone) = (node(&simulation, "gnb-1"), node(&simulation, "phone-1"));
-    assert_eq!(simulation.registered_at_end, [phone].into());
-    let second = Time::from_nanos(1_000_000_000);
+fn a_phone_registers_when_the_timeline_says_so() {
+    let unprotected = ONE_REGISTRATION.replace("security:\n", "security:\n    ciphering: nea0\n");
+    for (yaml, ciphering) in [
+        (ONE_REGISTRATION, NasAlgorithm::Aes),
+        (&unprotected, NasAlgorithm::Null),
+    ] {
+        let mut simulation = simulation(yaml);
+        let phone = node(&simulation, "phone-1");
+        assert_eq!(simulation.registered_at_end, [phone].into());
+        let sim = &mut simulation.sim;
 
-    let mut log = Log::default();
-    let before = Time::from_nanos(second.as_nanos() - 1);
-    simulation.sim.run_until(before, &mut log);
-    assert_eq!(log.reports.len(), 2, "only the gNB and the AMF");
-    simulation.sim.run_until(second, &mut log);
+        let mut log = Log::default();
+        sim.run_until(Time::from_nanos(999_999_999), &mut log);
+        assert_eq!(log.reports.len(), 2, "only the gNB and the AMF");
+        let reports = run(sim).reports;
 
-    assert!(
-        log.reports.iter().any(|report| matches!(
-            report,
-            Event::Gnb(gnb::Event::PhoneConnected { phone: connected, .. }) if *connected == phone
-        )),
-        "{:?}",
-        log.reports
-    );
-    let message = Message::Command(Command::Register);
-    simulation.sim.send(PHONE, gnb, message, &mut ());
-    let reports = run(&mut simulation.sim).reports;
-    assert!(reports.contains(&Event::Misdirected { from: PHONE }));
+        assert!(is_registered(sim, phone));
+        let secured = Event::Phone(ue::Event::Secured { ciphering });
+        assert!(reports.contains(&secured), "{reports:?}");
+        let supi = "imsi-999700000000001".parse().unwrap();
+        let registration = amf(&simulation).registration(supi);
+        let guti = Some(registration.expect("the core knows the phone").guti);
+        let registered = Event::Phone(ue::Event::Registered { guti });
+        assert!(reports.contains(&registered), "{reports:?}");
+    }
+}
+
+#[test]
+fn a_phone_that_the_core_refuses_learns_why() {
+    for (subscription, failure) in [
+        ("wrong_key", ue::Failure::AuthenticationRejected),
+        ("unknown", ue::Failure::Rejected(GmmCause::IllegalUe)),
+    ] {
+        let line = format!("gnb: gnb-1\n    subscription: {subscription}");
+        let mut simulation = simulation(&ONE_REGISTRATION.replace("gnb: gnb-1", &line));
+        let phone = node(&simulation, "phone-1");
+        assert_eq!(simulation.registered_at_end, [].into());
+
+        let reports = run(&mut simulation.sim).reports;
+
+        assert!(!is_registered(&simulation.sim, phone));
+        assert_eq!(amf(&simulation).connected_phones(), 0);
+        let failed = Event::Phone(ue::Event::RegistrationFailed(failure));
+        assert!(reports.contains(&failed), "{reports:?}");
+    }
 }
 
 /// Each phone gets a challenge from what the core knows about it.

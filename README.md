@@ -3,8 +3,8 @@
 A 5G Core network written in Rust, built against the 3GPP specifications.
 
 **Status: pre-alpha.** It runs a [scenario](docs/scenarios.md) in which simulated
-gNBs connect to the AMF. Simulated phones ask to register, but the core does not
-answer them yet.
+gNBs connect to the core and simulated phones register, with real NAS and NGAP
+messages. Phones cannot carry data yet.
 
 ## Build and run
 
@@ -14,18 +14,17 @@ toolchain on first use.
 ```sh
 git clone https://github.com/aruizrab/rusty-core.git
 cd rusty-core
-cargo run -- sim scenarios/one-gnb.yaml
+cargo run -- sim scenarios/one-registration.yaml
 cargo test --workspace
 ```
 
-`sim` runs a whole scenario and prints what happens:
+`sim` runs a whole scenario and prints what happens. This is how it ends:
 
 ```text
-0.000000000  gnb-1  sends NgSetupRequest (52 octets) to amf
-0.000000000  amf    sends NgSetupResponse (45 octets) to gnb-1
-0.000000000  amf    accepted gNB 000001/24 of network 999-70
-0.000000000  gnb-1  connected to AMF amf
-1.000000000  end: 1 of 1 gNBs connected
+1.000000000  phone-1   is registered as 5g-guti-9997001004146468F2B
+1.000000000  gnb-1     sends UplinkNasTransport (53 octets) to amf
+1.000000000  amf       registered phone 0 as 5g-guti-9997001004146468F2B
+2.000000000  end: 1 of 1 gNBs connected, 1 of 1 phones registered
 ```
 
 ## Where things are

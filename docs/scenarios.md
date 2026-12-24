@@ -6,7 +6,7 @@ scenario, seed and version of Rusty Core give the same bytes in simulation.
 ## Run
 
 ```sh
-cargo run -- sim scenarios/one-gnb.yaml
+cargo run -- sim scenarios/one-registration.yaml
 ```
 
 This prints the hash of the scenario, its seed, and one line for each thing that
@@ -27,9 +27,7 @@ than leave it out:
 - steps other than one `register` for each phone;
 - something to capture.
 
-**The core does not answer phones yet**, so a run in which one registers fails.
-[`one-registration.yaml`](../scenarios/one-registration.yaml) shows how far it
-gets. You can check any scenario without running it:
+You can check any scenario without running it:
 
 ```sh
 cargo run -- validate scenarios/one-phone.yaml

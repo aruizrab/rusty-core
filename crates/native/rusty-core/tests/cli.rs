@@ -120,23 +120,48 @@ fn refuses_to_run_what_it_cannot_simulate() {
     assert!(text.contains("needs `concealment: none`"), "{text}");
 }
 
-/// The core does not handle registrations yet. The run has to say so.
 #[test]
-fn fails_if_a_phone_does_not_register() {
+fn registers_a_phone() {
     let output = run(&["sim", REGISTRATION]);
 
-    assert_eq!(output.status.code(), Some(1));
+    assert!(output.status.success());
+    assert_eq!(output.stderr, b"");
+    let text = String::from_utf8(output.stdout.clone()).unwrap();
+    for line in [
+        "1.000000000  phone-1   sends radio connection request to gnb-1\n",
+        "1.000000000  ausf      sends authentication challenge to amf\n",
+        "1.000000000  phone-1   is registered as 5g-guti-",
+        "1.000000000  amf       registered phone 0 as 5g-guti-",
+    ] {
+        assert!(text.contains(line), "{line} is not in {text}");
+    }
+    assert!(
+        text.ends_with("end: 1 of 1 gNBs connected, 1 of 1 phones registered\n"),
+        "{text}"
+    );
+    assert_eq!(run(&["sim", REGISTRATION]).stdout, output.stdout);
+}
+
+/// The run does what it should, so it is a success.
+#[test]
+fn tells_why_a_phone_is_refused() {
+    let path = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("unknown.yaml");
+    let example = std::fs::read_to_string(REGISTRATION).unwrap();
+    let line = "gnb: gnb-1\n    subscription: unknown";
+    std::fs::write(&path, example.replace("gnb: gnb-1", line)).unwrap();
+
+    let output = run(&["sim", path.to_str().unwrap()]);
+
+    assert!(output.status.success());
     let text = String::from_utf8(output.stdout).unwrap();
-    assert!(
-        text.contains("1.000000000  phone-1   sends radio connection request to gnb-1\n"),
-        "{text}"
-    );
-    assert!(
-        text.ends_with("end: 1 of 1 gNBs connected, 0 of 1 phones registered\n"),
-        "{text}"
-    );
-    let text = String::from_utf8(output.stderr).unwrap();
-    assert!(text.ends_with(": phone-1 is not registered\n"), "{text}");
+    for line in [
+        "udm       sends authentication data error to ausf\n",
+        "ausf      sends authentication error to amf\n",
+        "phone-1   could not register: the network rejected it (IllegalUe)\n",
+        "end: 1 of 1 gNBs connected, 0 of 1 phones registered\n",
+    ] {
+        assert!(text.contains(line), "{line} is not in {text}");
+    }
 }
 
 #[test]

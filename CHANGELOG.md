@@ -10,7 +10,7 @@ vulnerability name its CVE or advisory.
 ### Added
 
 - `rusty-core sim`, which runs a scenario in which simulated gNBs connect to the
-  AMF, and prints what happens.
+  core and simulated phones register, and prints what happens.
 - Milenage and the 5G-AKA key hierarchy down to the NAS and gNB keys.
 - Encryption and integrity of NAS signaling with AES (128-NEA2 and 128-NIA2).
 - The NGAP and NAS messages of a registration, decoded and encoded through types
@@ -25,15 +25,13 @@ vulnerability name its CVE or advisory.
 - A simulated gNB, which introduces itself to an AMF and carries NAS messages
   between it and phones.
 - A simulated phone, which checks that the network is genuine before it answers a
-  challenge, and registers with protected NAS messages. `rusty-core sim` runs it,
-  but the core does not answer phones yet.
+  challenge, and registers with protected NAS messages.
 - [Scenario files](docs/scenarios.md) that describe an experiment, and
   `rusty-core validate` to check them.
 - An AUSF and a UDM that authenticate phones with 5G-AKA. A phone must send its
   identity without protection.
 - Registration of phones in the core: authentication, protection of signaling, the
-  slices that a phone may use and a temporary identity. No simulated phone uses it
-  yet.
+  slices that a phone may use and a temporary identity.
 - Subscribers with test keys that come from the seed of the scenario.
 - An AMF that accepts a gNB with NG Setup, or refuses it if they serve no common
   network.
