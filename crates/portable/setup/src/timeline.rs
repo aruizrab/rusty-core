@@ -1,0 +1,63 @@
+//! Makes the steps of a scenario happen.
+
+use std::time::Duration;
+
+use rusty_core_node::{Ctx, Input, Node, NodeId};
+use rusty_core_ue::{self as ue, Command};
+use serde::{Deserialize, Serialize};
+
+/// The user of all phones, who does what the timeline of the scenario says.
+///
+/// It is a node, so that a saved run contains the steps that are still to come.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Timeline {
+    steps: Vec<Step>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub(crate) struct Step {
+    /// Time since the start of the run.
+    pub(crate) at: Duration,
+    pub(crate) phone: NodeId,
+    pub(crate) command: Command,
+}
+
+/// A step is due: the one with this number, from 0.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StepDue(usize);
+
+/// A timeline reports nothing.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NoEvent {}
+
+impl Timeline {
+    /// The node has to start at time zero.
+    pub(crate) const fn new(steps: Vec<Step>) -> Self {
+        Self { steps }
+    }
+}
+
+impl Node for Timeline {
+    type Message = ue::Message;
+    type Timer = StepDue;
+    type Event = NoEvent;
+
+    fn handle(&mut self, input: Input<ue::Message, StepDue>, ctx: &mut Ctx<'_, Self>) {
+        match input {
+            // Timers for the same instant expire in the order in which they were
+            // set, so steps at the same time keep their order.
+            Input::Start => {
+                for (number, step) in self.steps.iter().enumerate() {
+                    ctx.set_timer(step.at, StepDue(number));
+                }
+            }
+            Input::Timer(StepDue(number)) => {
+                if let Some(step) = self.steps.get(number) {
+                    ctx.send(step.phone, ue::Message::Command(step.command));
+                }
+            }
+            // Nobody has a reason to send it anything.
+            Input::Message { .. } => {}
+        }
+    }
+}

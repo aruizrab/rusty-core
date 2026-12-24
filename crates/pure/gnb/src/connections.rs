@@ -1,0 +1,171 @@
+//! The phones that are connected, and the numbers that N2 has for them.
+
+use alloc::{collections::BTreeMap, vec::Vec};
+
+use rusty_core_codec::ngap::{AmfUeNgapId, CauseRadioNetwork, RanUeNgapId};
+use rusty_core_node::NodeId;
+use serde::{Deserialize, Serialize};
+
+/// A connection of a phone. If the phone is gone, it only exists on N2, until the AMF
+/// ends it there too.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct Connection {
+    /// `None` if the phone is gone.
+    pub(crate) phone: Option<NodeId>,
+    /// The number that this gNB gave the phone.
+    pub(crate) ran_id: RanUeNgapId,
+    /// The number that the AMF gave it. The first answer of the AMF brings it.
+    pub(crate) amf_id: Option<AmfUeNgapId>,
+}
+
+/// All connections. Each phone and each number belongs to at most one.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(from = "Saved", into = "Saved")]
+pub(crate) struct Connections {
+    next_id: u32,
+    by_ran_id: BTreeMap<RanUeNgapId, Connection>,
+    by_amf_id: BTreeMap<AmfUeNgapId, RanUeNgapId>,
+    by_phone: BTreeMap<NodeId, RanUeNgapId>,
+}
+
+impl Connections {
+    /// Connects a phone that is not connected, and gives it a number.
+    ///
+    /// Numbers count up, so that one is not used again soon after it became free
+    /// (TS 38.413 §10.6).
+    pub(crate) fn add(&mut self, phone: NodeId) -> RanUeNgapId {
+        while self.by_ran_id.contains_key(&RanUeNgapId(self.next_id)) {
+            self.next_id = self.next_id.wrapping_add(1);
+        }
+        let ran_id = RanUeNgapId(self.next_id);
+        self.next_id = self.next_id.wrapping_add(1);
+        self.insert(Connection {
+            phone: Some(phone),
+            ran_id,
+            amf_id: None,
+        });
+        ran_id
+    }
+
+    fn insert(&mut self, connection: Connection) {
+        let Connection {
+            phone,
+            ran_id,
+            amf_id,
+        } = connection;
+        self.by_ran_id.insert(ran_id, connection);
+        if let Some(phone) = phone {
+            self.by_phone.insert(phone, ran_id);
+        }
+        if let Some(amf_id) = amf_id {
+            self.by_amf_id.insert(amf_id, ran_id);
+        }
+    }
+
+    /// Finds the connection that a message of the AMF is about.
+    ///
+    /// The first message that names a connection also brings the number that the
+    /// AMF gave it (TS 38.413 §8.6.2.2).
+    ///
+    /// # Errors
+    ///
+    /// If the numbers do not belong together (§10.6), with the cause to report.
+    pub(crate) fn identify(
+        &mut self,
+        amf_id: AmfUeNgapId,
+        ran_id: RanUeNgapId,
+    ) -> Result<Connection, CauseRadioNetwork> {
+        let connection = self
+            .by_ran_id
+            .get_mut(&ran_id)
+            .ok_or(CauseRadioNetwork::UnknownLocalUeNgapId)?;
+        if connection.amf_id.is_none() && !self.by_amf_id.contains_key(&amf_id) {
+            connection.amf_id = Some(amf_id);
+            self.by_amf_id.insert(amf_id, ran_id);
+        }
+        if connection.amf_id != Some(amf_id) {
+            return Err(CauseRadioNetwork::InconsistentRemoteUeNgapId);
+        }
+        Ok(*connection)
+    }
+
+    pub(crate) fn of_phone(&self, phone: NodeId) -> Option<Connection> {
+        let ran_id = self.by_phone.get(&phone)?;
+        self.by_ran_id.get(ran_id).copied()
+    }
+
+    pub(crate) fn of_amf_id(&self, amf_id: AmfUeNgapId) -> Option<Connection> {
+        let ran_id = self.by_amf_id.get(&amf_id)?;
+        self.by_ran_id.get(ran_id).copied()
+    }
+
+    /// Marks that a phone is gone. Its numbers stay in use.
+    pub(crate) fn lose_phone(&mut self, phone: NodeId) {
+        let ran_id = self.by_phone.remove(&phone);
+        if let Some(connection) = ran_id.and_then(|id| self.by_ran_id.get_mut(&id)) {
+            connection.phone = None;
+        }
+    }
+
+    pub(crate) fn remove(&mut self, ran_id: RanUeNgapId) -> Option<Connection> {
+        let connection = self.by_ran_id.remove(&ran_id)?;
+        if let Some(phone) = connection.phone {
+            self.by_phone.remove(&phone);
+        }
+        if let Some(amf_id) = connection.amf_id {
+            self.by_amf_id.remove(&amf_id);
+        }
+        Some(connection)
+    }
+}
+
+/// What is saved of [`Connections`]. The rest follows from it.
+#[derive(Serialize, Deserialize)]
+struct Saved {
+    next_id: u32,
+    connections: Vec<Connection>,
+}
+
+impl From<Connections> for Saved {
+    fn from(all: Connections) -> Self {
+        Self {
+            next_id: all.next_id,
+            connections: all.by_ran_id.into_values().collect(),
+        }
+    }
+}
+
+impl From<Saved> for Connections {
+    fn from(saved: Saved) -> Self {
+        let mut all = Self {
+            next_id: saved.next_id,
+            ..Self::default()
+        };
+        for connection in saved.connections {
+            all.insert(connection);
+        }
+        all
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn numbers_wrap_around_and_skip_those_in_use() {
+        let mut connections = Connections::default();
+        assert_eq!(connections.add(NodeId::new(1, 0)), RanUeNgapId(0));
+        connections.next_id = u32::MAX;
+        assert_eq!(connections.add(NodeId::new(1, 1)), RanUeNgapId(u32::MAX));
+        assert_eq!(connections.add(NodeId::new(1, 2)), RanUeNgapId(1));
+    }
+
+    #[test]
+    fn a_number_is_not_reused_at_once() {
+        let mut connections = Connections::default();
+        let first = connections.add(NodeId::new(1, 0));
+        connections.remove(first);
+        assert_ne!(connections.add(NodeId::new(1, 0)), first);
+    }
+}

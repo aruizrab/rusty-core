@@ -1,0 +1,362 @@
+//! The messages (TS 38.413 §9.2), each as a table of its information elements.
+//!
+//! The rows are in the order of §9.4.4 and hold the identifier, the criticality
+//! and the presence that it gives. Adding an element is adding a row.
+//!
+//! Then add it to `samples.rs` and `any.rs` of the tests, which every check uses.
+
+use alloc::vec::Vec;
+
+use rusty_core_types::{Guami, STmsi, Snssai};
+
+use super::{
+    AmfUeNgapId, Cause, Criticality, CriticalityDiagnostics, DecodeError, EncodeError, Fault,
+    GlobalGnbId, KGnb, NasPdu, NodeName, PagingDrx, PlmnSupport, RanUeNgapId,
+    RrcEstablishmentCause, ServedGuami, SupportedTa, TimeToWait, TriggeringMessage, UeNgapIds,
+    UeSecurityCapabilities, UserLocation,
+    elements::Requested,
+    error::Header,
+    ies::{self, Presence, Sending},
+};
+
+/// A message that was decoded.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Received {
+    /// The message.
+    pub message: Message,
+    /// Elements that were ignored although the sender asked to be told about
+    /// that. The receiver reports them in its answer, or in an
+    /// [`ErrorIndication`] if there is none (TS 38.413 §10.3.4.2).
+    pub ignored: Option<CriticalityDiagnostics>,
+}
+
+macro_rules! field_type {
+    (Required $type:ty) => { $type };
+    (Flag $type:ty) => { bool };
+    ($presence:ident $type:ty) => { Option<$type> };
+}
+
+macro_rules! received_field {
+    (Required $value:ident, $ies:ident) => {
+        // Never missing here, because `finish` fails if one was.
+        $value.ok_or_else(|| $ies.error(Fault::Elements))?
+    };
+    (Flag $value:ident, $ies:ident) => {
+        $value.is_some()
+    };
+    ($presence:ident $value:ident, $ies:ident) => {
+        $value
+    };
+}
+
+macro_rules! sent_field {
+    (Required $value:expr) => {
+        Some(&$value)
+    };
+    (Flag $value:expr) => {
+        $value.then_some(&Requested::Requested)
+    };
+    ($presence:ident $value:expr) => {
+        $value.as_ref()
+    };
+}
+
+macro_rules! messages {
+    ($(
+        $(#[$doc:meta])*
+        $name:ident = $code:literal $part:ident $procedure_criticality:ident {$(
+            $(#[$field_doc:meta])*
+            $id:literal $criticality:ident $presence:ident $field:ident: $type:ty,
+        )*}
+    )*) => {
+        /// Every message that is implemented.
+        #[derive(Clone, Debug, PartialEq, Eq)]
+        #[non_exhaustive]
+        pub enum Message {
+            $(
+                #[doc = concat!("See [`", stringify!($name), "`].")]
+                $name($name),
+            )*
+        }
+
+        impl Message {
+            /// Decodes a message, which must take up all the octets.
+            ///
+            /// # Errors
+            ///
+            /// If the message cannot be accepted. [`DecodeError::answer`] gives the
+            /// message to answer with.
+            pub fn decode(octets: &[u8]) -> Result<Received, DecodeError> {
+                if octets.len() > crate::MAX_MESSAGE_LEN {
+                    return Err(DecodeError::early(Fault::TooLong));
+                }
+                let (header, elements) = ies::read_envelope(octets)?;
+                match (header.procedure_code, header.triggering_message) {
+                    $(($code, TriggeringMessage::$part) => {
+                        $name::read(ies::Received::read(header, &elements)?)
+                    })*
+                    _ => Err(DecodeError::after(header, Fault::UnknownProcedure)),
+                }
+            }
+
+            /// The name of the message, such as `NgSetupRequest`.
+            #[must_use]
+            pub const fn name(&self) -> &'static str {
+                match self {
+                    $(Self::$name(_) => stringify!($name),)*
+                }
+            }
+
+            /// Encodes the message. The same message always gives the same octets.
+            ///
+            /// # Errors
+            ///
+            /// If a mandatory field is `None`, or a list is empty or too long.
+            pub fn encode(&self) -> Result<Vec<u8>, EncodeError> {
+                match self {
+                    $(Self::$name(message) => message.write(),)*
+                }
+            }
+        }
+
+        $(
+            $(#[$doc])*
+            #[derive(Clone, Debug, PartialEq, Eq)]
+            pub struct $name {
+                $($(#[$field_doc])* pub $field: field_type!($presence $type),)*
+            }
+
+            impl $name {
+                /// Number of the procedure that the message belongs to
+                /// (TS 38.413 §9.4.7).
+                pub const PROCEDURE_CODE: u8 = $code;
+
+                fn read(mut ies: ies::Received<'_>) -> Result<Received, DecodeError> {
+                    $(let $field = ies.value::<$type>(
+                        $id,
+                        Criticality::$criticality,
+                        Presence::$presence,
+                    )?;)*
+                    let ignored = ies.finish(&[$($id),*])?;
+                    let message = Message::$name(Self {
+                        $($field: received_field!($presence $field, ies),)*
+                    });
+                    Ok(Received { message, ignored })
+                }
+
+                fn write(&self) -> Result<Vec<u8>, EncodeError> {
+                    let mut ies = Sending::default();
+                    $(ies.value::<$type>(
+                        (stringify!($field), $id),
+                        Criticality::$criticality,
+                        Presence::$presence,
+                        sent_field!($presence self.$field),
+                    )?;)*
+                    ies.finish(Header {
+                        procedure_code: $code,
+                        triggering_message: TriggeringMessage::$part,
+                        criticality: Criticality::$procedure_criticality,
+                    })
+                }
+            }
+
+            impl From<$name> for Message {
+                fn from(message: $name) -> Self {
+                    Self::$name(message)
+                }
+            }
+        )*
+    };
+}
+
+messages! {
+    /// A gNB introduces itself to the AMF (TS 38.413 §9.2.6.1).
+    NgSetupRequest = 21 Initiating Reject {
+        /// The gNB.
+        27 Reject Required gnb: GlobalGnbId,
+        /// Its name.
+        82 Ignore Optional name: NodeName,
+        /// The tracking areas it serves, 1 to 256.
+        102 Reject Required tracking_areas: Vec<SupportedTa>,
+        /// How often its phones listen for paging, unless agreed otherwise.
+        21 Ignore Expected default_paging_drx: PagingDrx,
+    }
+
+    /// The AMF accepts a gNB (TS 38.413 §9.2.6.2).
+    NgSetupResponse = 21 SuccessfulOutcome Reject {
+        /// Name of the AMF.
+        1 Reject Required name: NodeName,
+        /// The identities it serves, 1 to 256.
+        96 Reject Required served_guamis: Vec<ServedGuami>,
+        /// Its weight among the AMFs of its set.
+        86 Ignore Expected relative_capacity: u8,
+        /// The networks and slices it serves, 1 to 12 networks.
+        80 Reject Required plmns: Vec<PlmnSupport>,
+        /// What it did not understand in the request.
+        19 Ignore Optional diagnostics: CriticalityDiagnostics,
+    }
+
+    /// The AMF refuses a gNB (TS 38.413 §9.2.6.3).
+    NgSetupFailure = 21 UnsuccessfulOutcome Reject {
+        /// Why.
+        15 Ignore Expected cause: Cause,
+        /// How long the gNB waits before it tries again.
+        107 Ignore Optional time_to_wait: TimeToWait,
+        /// What the AMF did not understand in the request.
+        19 Ignore Optional diagnostics: CriticalityDiagnostics,
+    }
+
+    /// The first message of a phone, from the gNB to the AMF (TS 38.413 §9.2.5.1).
+    InitialUeMessage = 15 Initiating Ignore {
+        /// The number that the gNB gives the phone.
+        85 Reject Required ran_ue_id: RanUeNgapId,
+        /// What the phone said.
+        38 Reject Required nas: NasPdu,
+        /// Where the phone is.
+        121 Reject Required location: UserLocation,
+        /// Why it connected.
+        90 Ignore Expected establishment_cause: RrcEstablishmentCause,
+        /// Its temporary identity, if it gave one to the gNB.
+        26 Reject Optional s_tmsi: STmsi,
+        /// Whether the gNB asks for a context with keys for the phone.
+        112 Ignore Flag context_requested: Requested,
+        /// The slices the phone may use, 1 to 8.
+        0 Reject Optional allowed_slices: Vec<Snssai>,
+    }
+
+    /// A NAS message for a phone (TS 38.413 §9.2.5.2).
+    DownlinkNasTransport = 4 Initiating Ignore {
+        /// The number that the AMF gave the phone.
+        10 Reject Required amf_ue_id: AmfUeNgapId,
+        /// The number that the gNB gave the phone.
+        85 Reject Required ran_ue_id: RanUeNgapId,
+        /// The message.
+        38 Reject Required nas: NasPdu,
+        /// The slices the phone may use, 1 to 8.
+        0 Reject Optional allowed_slices: Vec<Snssai>,
+    }
+
+    /// A NAS message from a phone that the AMF knows (TS 38.413 §9.2.5.3).
+    UplinkNasTransport = 46 Initiating Ignore {
+        /// The number that the AMF gave the phone.
+        10 Reject Required amf_ue_id: AmfUeNgapId,
+        /// The number that the gNB gave the phone.
+        85 Reject Required ran_ue_id: RanUeNgapId,
+        /// The message.
+        38 Reject Required nas: NasPdu,
+        /// Where the phone is.
+        121 Ignore Expected location: UserLocation,
+    }
+
+    /// The AMF gives the gNB what it needs to serve a phone, above all the key
+    /// (TS 38.413 §9.2.2.1).
+    InitialContextSetupRequest = 14 Initiating Reject {
+        /// The number that the AMF gave the phone.
+        10 Reject Required amf_ue_id: AmfUeNgapId,
+        /// The number that the gNB gave the phone.
+        85 Reject Required ran_ue_id: RanUeNgapId,
+        /// The identity of the AMF.
+        28 Reject Required guami: Guami,
+        /// The slices the phone may use, 1 to 8.
+        0 Reject Required allowed_slices: Vec<Snssai>,
+        /// The algorithms the phone supports.
+        119 Reject Required security_capabilities: UeSecurityCapabilities,
+        /// The key for the radio.
+        94 Reject Required key: KGnb,
+        /// A NAS message for the phone, such as a Registration Accept.
+        38 Ignore Optional nas: NasPdu,
+    }
+
+    /// The gNB is ready to serve the phone (TS 38.413 §9.2.2.2).
+    InitialContextSetupResponse = 14 SuccessfulOutcome Reject {
+        /// The number that the AMF gave the phone.
+        10 Ignore Required amf_ue_id: AmfUeNgapId,
+        /// The number that the gNB gave the phone.
+        85 Ignore Required ran_ue_id: RanUeNgapId,
+        /// What the gNB did not understand in the request.
+        19 Ignore Optional diagnostics: CriticalityDiagnostics,
+    }
+
+    /// The gNB cannot serve the phone (TS 38.413 §9.2.2.3).
+    InitialContextSetupFailure = 14 UnsuccessfulOutcome Reject {
+        /// The number that the AMF gave the phone.
+        10 Ignore Required amf_ue_id: AmfUeNgapId,
+        /// The number that the gNB gave the phone.
+        85 Ignore Required ran_ue_id: RanUeNgapId,
+        /// Why.
+        15 Ignore Expected cause: Cause,
+        /// What the gNB did not understand in the request.
+        19 Ignore Optional diagnostics: CriticalityDiagnostics,
+    }
+
+    /// The gNB lost a phone, or wants to let it go (TS 38.413 §9.2.2.4). The AMF
+    /// answers with a [`UeContextReleaseCommand`].
+    UeContextReleaseRequest = 42 Initiating Ignore {
+        /// The number that the AMF gave the phone.
+        10 Reject Required amf_ue_id: AmfUeNgapId,
+        /// The number that the gNB gave the phone.
+        85 Reject Required ran_ue_id: RanUeNgapId,
+        /// Why.
+        15 Ignore Expected cause: Cause,
+    }
+
+    /// The AMF lets a phone go, for example after it refused the registration
+    /// (TS 38.413 §9.2.2.5).
+    UeContextReleaseCommand = 41 Initiating Reject {
+        /// The phone.
+        114 Reject Required ue_ids: UeNgapIds,
+        /// Why.
+        15 Ignore Expected cause: Cause,
+    }
+
+    /// The gNB let the phone go (TS 38.413 §9.2.2.6).
+    UeContextReleaseComplete = 41 SuccessfulOutcome Reject {
+        /// The number that the AMF gave the phone.
+        10 Ignore Required amf_ue_id: AmfUeNgapId,
+        /// The number that the gNB gave the phone.
+        85 Ignore Required ran_ue_id: RanUeNgapId,
+        /// Where the phone was.
+        121 Ignore Optional location: UserLocation,
+        /// What the gNB did not understand in the command.
+        19 Ignore Optional diagnostics: CriticalityDiagnostics,
+    }
+
+    /// Reports a fault in a message that has no answer of its own
+    /// (TS 38.413 §9.2.7.1). A sender sets the cause, the diagnostics or both
+    /// (§8.7.5.2).
+    ErrorIndication = 9 Initiating Ignore {
+        /// The number that the AMF gave the phone.
+        10 Ignore Optional amf_ue_id: AmfUeNgapId,
+        /// The number that the gNB gave the phone.
+        85 Ignore Optional ran_ue_id: RanUeNgapId,
+        /// What went wrong.
+        15 Ignore Optional cause: Cause,
+        /// Details about the faulty message.
+        19 Ignore Optional diagnostics: CriticalityDiagnostics,
+        /// The temporary identity of the phone.
+        26 Ignore Optional s_tmsi: STmsi,
+    }
+}
+
+impl Message {
+    /// Whether the message is about one phone. Those use other SCTP streams than the
+    /// rest (TS 38.412 §7).
+    #[must_use]
+    pub const fn is_ue_associated(&self) -> bool {
+        match self {
+            Self::NgSetupRequest(_) | Self::NgSetupResponse(_) | Self::NgSetupFailure(_) => false,
+            Self::InitialUeMessage(_)
+            | Self::DownlinkNasTransport(_)
+            | Self::UplinkNasTransport(_)
+            | Self::InitialContextSetupRequest(_)
+            | Self::InitialContextSetupResponse(_)
+            | Self::InitialContextSetupFailure(_)
+            | Self::UeContextReleaseRequest(_)
+            | Self::UeContextReleaseCommand(_)
+            | Self::UeContextReleaseComplete(_) => true,
+            // It answers in the way of the faulty message, and must name the phone if
+            // that was about one (TS 38.413 §8.7.5.1 and §8.7.5.2).
+            Self::ErrorIndication(error) => error.amf_ue_id.is_some() || error.ran_ue_id.is_some(),
+        }
+    }
+}

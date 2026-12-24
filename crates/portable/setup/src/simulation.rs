@@ -1,0 +1,301 @@
+use std::collections::{BTreeMap, BTreeSet};
+use std::fmt;
+
+use rusty_core_amf::{self as amf, Amf};
+use rusty_core_ausf::{self as ausf, Ausf};
+use rusty_core_codec::ngap::{EncodeError, InvalidElement, NodeName};
+use rusty_core_gnb::{self as gnb, Gnb};
+use rusty_core_node::{NodeId, Time};
+use rusty_core_scenario::{
+    Action, Concealment, Interface, Name, Phone as PhoneSection, Scenario, Subscription,
+};
+use rusty_core_sim::{DuplicateNode, Sim};
+use rusty_core_types::{AmfId, GnbId, Guami, InvalidIdentifier, Supi};
+use rusty_core_udm::{InvalidSlices, Udm};
+use rusty_core_ue::{self as ue, Command, Phone, WrongNetwork};
+
+use crate::{
+    AnyNode, SimKeys, nas_ciphering, subscribers,
+    timeline::{Step, Timeline},
+};
+
+/// What makes the steps of the scenario happen.
+const TIMELINE: NodeId = NodeId::new(0, 0);
+const TIMELINE_NAME: &str = "timeline";
+
+/// The core functions, one of each. A scenario says nothing about them.
+const AMF: NodeId = NodeId::new(1, 0);
+const AUSF: NodeId = NodeId::new(2, 0);
+const UDM: NodeId = NodeId::new(3, 0);
+const AMF_NAME: &str = "amf";
+const AUSF_NAME: &str = "ausf";
+const UDM_NAME: &str = "udm";
+
+/// gNB IDs of different sizes can have the same value, so each size, from 22 to
+/// 32 bits, is a group of its own.
+const FIRST_GNB_GROUP: u32 = 100;
+
+/// Phones fill the groups from this one up to twice its number.
+const FIRST_PHONE_GROUP: u32 = 1 << 22;
+
+/// A run that is ready to start.
+pub struct Simulation {
+    /// The nodes, none of which has started.
+    pub sim: Sim<AnyNode>,
+    /// What to call each node in front of people.
+    pub names: BTreeMap<NodeId, String>,
+    /// The phones that should be registered when the run ends. No other phone
+    /// should be.
+    pub registered_at_end: BTreeSet<NodeId>,
+}
+
+impl Simulation {
+    /// Creates every node of the scenario. All start at time zero, the core functions
+    /// first.
+    ///
+    /// # Errors
+    ///
+    /// If the scenario needs something that cannot be simulated yet. Every other
+    /// error is impossible for a scenario that comes unchanged from
+    /// [`Scenario::parse`].
+    pub fn new(scenario: &Scenario) -> Result<Self, SetupError> {
+        check_support(scenario)?;
+        check_names(scenario)?;
+        let network = &scenario.network;
+        let mut simulation = Self {
+            sim: Sim::new(scenario.seed),
+            names: BTreeMap::new(),
+            registered_at_end: BTreeSet::new(),
+        };
+
+        let amf = Amf::new(amf::Config {
+            name: AMF_NAME.try_into()?,
+            guami: Guami {
+                plmn: network.plmn,
+                amf: AmfId::new(1, 1, 1)?,
+            },
+            slices: network.slices.clone(),
+            ciphering: nas_ciphering(scenario),
+            ausf: AUSF,
+            udm: UDM,
+        })?;
+        simulation.add(AMF, AMF_NAME, AnyNode::Amf(amf))?;
+        let ausf = Ausf::new(ausf::Config {
+            udm: UDM,
+            serving_networks: BTreeSet::from([network.plmn.into()]),
+        });
+        simulation.add(AUSF, AUSF_NAME, AnyNode::Ausf(ausf))?;
+        let udm = Udm::new(subscribers(scenario)?);
+        simulation.add(UDM, UDM_NAME, AnyNode::Udm(udm))?;
+
+        for (name, gnb) in &scenario.gnbs {
+            let node = Gnb::new(gnb::Config {
+                amf: AMF,
+                name: NodeName::try_from(name.as_str())?,
+                id: gnb.id,
+                plmn: network.plmn,
+                tracking_area: gnb.tracking_area,
+                slices: network.slices.clone(),
+            })?;
+            simulation.add(gnb_node(gnb.id), name.as_str(), AnyNode::Gnb(node))?;
+        }
+        for (name, phone) in &scenario.phones {
+            let node = create_phone(scenario, phone)?;
+            let node = AnyNode::Phone(Box::new(node));
+            simulation.add(phone_node(phone.supi), name.as_str(), node)?;
+        }
+        simulation.add_timeline(scenario)?;
+        Ok(simulation)
+    }
+
+    /// Adds what makes the steps happen, unless there are none.
+    fn add_timeline(&mut self, scenario: &Scenario) -> Result<(), SetupError> {
+        let mut steps = Vec::new();
+        for step in &scenario.timeline {
+            let phone = scenario.phones.get(&step.phone);
+            let phone = phone.ok_or(SetupError::UnknownName)?;
+            let node = phone_node(phone.supi);
+            // A phone can do nothing else yet.
+            if step.action != Action::Register {
+                return Err(SetupError::NotSupported("timeline"));
+            }
+            steps.push(Step {
+                at: step.at,
+                phone: node,
+                command: Command::Register,
+            });
+            if phone.subscription == Subscription::Valid {
+                self.registered_at_end.insert(node);
+            }
+        }
+        if steps.is_empty() {
+            return Ok(());
+        }
+        let timeline = AnyNode::Timeline(Timeline::new(steps));
+        self.add(TIMELINE, TIMELINE_NAME, timeline)?;
+        Ok(())
+    }
+
+    fn add(&mut self, id: NodeId, name: &str, node: AnyNode) -> Result<(), DuplicateNode> {
+        self.sim.insert(id, node, Time::ZERO)?;
+        self.names.insert(id, name.to_owned());
+        Ok(())
+    }
+}
+
+fn gnb_node(id: GnbId) -> NodeId {
+    NodeId::new(FIRST_GNB_GROUP + u32::from(id.bits()), id.value())
+}
+
+/// The phone always has the right key. If the scenario wants a wrong one, the core
+/// has it.
+fn create_phone(scenario: &Scenario, phone: &PhoneSection) -> Result<Phone, SetupError> {
+    let gnb = scenario
+        .gnbs
+        .get(&phone.gnb)
+        .ok_or(SetupError::UnknownName)?;
+    let SimKeys { k, opc } = SimKeys::derive(scenario.seed, phone.supi);
+    Ok(Phone::new(ue::Config {
+        gnb: gnb_node(gnb.id),
+        supi: phone.supi,
+        network: scenario.network.plmn,
+        k,
+        opc,
+    })?)
+}
+
+/// A node for each SUPI. An IMSI has up to 15 digits, which take 50 bits, and
+/// zeros in front of it count. So the group holds the number of digits and the
+/// highest 18 bits.
+fn phone_node(supi: Supi) -> NodeId {
+    let digits = supi.without_prefix();
+    let (length, value) = digits.bytes().fold((0, 0), |(length, value), digit| {
+        (length + 1, value * 10 + u64::from(digit & 0x0F))
+    });
+    let [_, _, _, _, low @ ..] = value.to_be_bytes();
+    let [high @ .., _, _, _, _] = value.to_be_bytes();
+    let group = FIRST_PHONE_GROUP | length << 18 | u32::from_be_bytes(high);
+    NodeId::new(group, u32::from_be_bytes(low))
+}
+
+/// Running a scenario without a part of it would give a result that looks right
+/// and is not.
+fn check_support(scenario: &Scenario) -> Result<(), SetupError> {
+    let concealment = scenario.network.security.concealment;
+    if !scenario.phones.is_empty() && concealment != Concealment::None {
+        return Err(SetupError::Concealment);
+    }
+    if scenario.capture.interfaces.contains(&Interface::N1) {
+        return Err(SetupError::CaptureN1);
+    }
+    Ok(())
+}
+
+/// People tell nodes apart by name in the output and in a capture, so no two may
+/// share one.
+fn check_names(scenario: &Scenario) -> Result<(), SetupError> {
+    let core = [TIMELINE_NAME, AMF_NAME, AUSF_NAME, UDM_NAME];
+    let mut names = scenario.gnbs.keys().chain(scenario.phones.keys());
+    let taken = names.find(|name| {
+        let both = scenario.gnbs.contains_key(*name) && scenario.phones.contains_key(*name);
+        both || core.contains(&name.as_str())
+    });
+    taken.map_or(Ok(()), |name| Err(SetupError::NameInUse(name.clone())))
+}
+
+/// Why a scenario cannot run.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum SetupError {
+    /// This section of the scenario has content that nothing implements yet.
+    NotSupported(&'static str),
+    /// Phones have to conceal their identity, which is not implemented yet.
+    Concealment,
+    /// The messages of phones cannot be captured on the radio yet.
+    CaptureN1,
+    /// Something refers to a gNB or a phone that does not exist.
+    UnknownName,
+    /// A gNB or a phone has the name of another node.
+    NameInUse(Name),
+    /// A phone belongs to another network.
+    Phone(WrongNetwork),
+    /// A node cannot introduce itself with the configuration that it gets.
+    Encode(EncodeError),
+    /// A name cannot be sent over N2.
+    Name(InvalidElement),
+    /// An identifier is out of range.
+    Identifier(InvalidIdentifier),
+    /// The slices of the network do not fit in a subscription.
+    Slices(InvalidSlices),
+    /// Two nodes have the same identity.
+    Duplicate(DuplicateNode),
+}
+
+impl fmt::Display for SetupError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::NotSupported(section) => write!(
+                f,
+                "this version cannot simulate what is in the section `{section}` yet"
+            ),
+            Self::Concealment => f.write_str(
+                "phones cannot conceal their identity yet, so the scenario needs \
+                 `concealment: none` in `network.security`",
+            ),
+            Self::CaptureN1 => f.write_str(
+                "`n1` cannot be captured by itself yet. Its messages are inside those of \
+                 `n2`, so `interfaces: [n2]` in `capture` records them",
+            ),
+            Self::UnknownName => f.write_str("there is no gNB or phone with this name"),
+            Self::NameInUse(name) => write!(
+                f,
+                "two nodes would be called `{}`, so give the gNB or phone another name",
+                name.as_str()
+            ),
+            Self::Phone(error) => error.fmt(f),
+            Self::Encode(error) => error.fmt(f),
+            Self::Name(error) => error.fmt(f),
+            Self::Identifier(error) => error.fmt(f),
+            Self::Slices(error) => error.fmt(f),
+            Self::Duplicate(error) => error.fmt(f),
+        }
+    }
+}
+
+impl std::error::Error for SetupError {}
+
+impl From<WrongNetwork> for SetupError {
+    fn from(error: WrongNetwork) -> Self {
+        Self::Phone(error)
+    }
+}
+
+impl From<EncodeError> for SetupError {
+    fn from(error: EncodeError) -> Self {
+        Self::Encode(error)
+    }
+}
+
+impl From<InvalidElement> for SetupError {
+    fn from(error: InvalidElement) -> Self {
+        Self::Name(error)
+    }
+}
+
+impl From<InvalidIdentifier> for SetupError {
+    fn from(error: InvalidIdentifier) -> Self {
+        Self::Identifier(error)
+    }
+}
+
+impl From<InvalidSlices> for SetupError {
+    fn from(error: InvalidSlices) -> Self {
+        Self::Slices(error)
+    }
+}
+
+impl From<DuplicateNode> for SetupError {
+    fn from(error: DuplicateNode) -> Self {
+        Self::Duplicate(error)
+    }
+}

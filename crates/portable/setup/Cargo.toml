@@ -1,0 +1,31 @@
+[package]
+name = "rusty-core-setup"
+description = "Initial state of a run, from its scenario"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+rusty-core-amf = { path = "../../pure/amf" }
+rusty-core-ausf = { path = "../../pure/ausf" }
+rusty-core-codec = { path = "../../pure/codec" }
+rusty-core-crypto = { path = "../../pure/crypto" }
+rusty-core-gnb = { path = "../../pure/gnb" }
+rusty-core-node.workspace = true
+rusty-core-scenario = { path = "../scenario" }
+rusty-core-sim = { path = "../../pure/sim" }
+rusty-core-types = { path = "../../pure/types" }
+rusty-core-udm = { path = "../../pure/udm" }
+rusty-core-ue = { path = "../../pure/ue" }
+serde.workspace = true
+sha2 = "0.11"
+
+[dev-dependencies]
+rusty-core-codec = { path = "../../pure/codec" }
+serde_json.workspace = true
+
+[lints]
+workspace = true

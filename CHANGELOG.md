@@ -7,6 +7,51 @@ vulnerability name its CVE or advisory.
 
 ## [Unreleased]
 
-Nothing yet.
+### Added
+
+- `rusty-core sim`, which runs a scenario in which simulated gNBs connect to the
+  core and simulated phones register, and prints what happens.
+- `rusty-core sim <file> <directory>`, which also [records the run](docs/datasets.md):
+  the messages between gNBs and the core for Wireshark, a manifest with checksums, and
+  the test keys if the scenario asks for them.
+- A check that a registration gives the same bytes in every native run and on wasm.
+- Milenage and the 5G-AKA key hierarchy down to the NAS and gNB keys.
+- Encryption and integrity of NAS signaling with AES (128-NEA2 and 128-NIA2).
+- The NGAP and NAS messages of a registration, decoded and encoded through types
+  of our own.
+- Protection of NAS messages against changes, replay and reading. A scenario
+  can turn the encryption off.
+- The interface of state machines and a deterministic scheduler on virtual time,
+  whose whole state can be saved and copied.
+- One stream of everything that happens in a run, in which each event has a
+  number and names its cause. Messages in it come without their keys, unless a
+  reader asks for them.
+- A simulated gNB, which introduces itself to an AMF and carries NAS messages
+  between it and phones.
+- A simulated phone, which checks that the network is genuine before it answers a
+  challenge, and registers with protected NAS messages.
+- [Scenario files](docs/scenarios.md) that describe an experiment, and
+  `rusty-core validate` to check them.
+- An AUSF and a UDM that authenticate phones with 5G-AKA. A phone must send its
+  identity without protection.
+- Registration of phones in the core: authentication, protection of signaling, the
+  slices that a phone may use and a temporary identity.
+- A phone that comes back with its temporary identity and its keys is registered
+  without a new authentication. Only its first message can be read on the way, and
+  without the slices that it asks for.
+- Recovery from lost messages, silence and collisions during a registration. The AMF
+  repeats what a phone does not answer and then gives up, the UDM corrects its
+  sequence number if the SIM is ahead of it, and phones get new keys before their
+  message counters run out.
+- A simulated phone tries again by itself after a failed registration, and a scenario
+  can make it `register` several times.
+- Subscribers with test keys that come from the seed of the scenario.
+- An AMF that accepts a gNB with NG Setup, or refuses it if they serve no common
+  network.
+
+### Changed
+
+- `rusty-core` without arguments prints its usage. `rusty-core --version` prints
+  the version.
 
 [Unreleased]: https://github.com/aruizrab/rusty-core/commits/main

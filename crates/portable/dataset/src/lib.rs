@@ -1,0 +1,170 @@
+//! Records a run in files that stand on their own.
+//!
+//! [`Recorder`] watches a run and writes a dataset. `docs/datasets.md` describes the
+//! files. The same scenario, seed and version give the same bytes, also in a
+//! browser: this crate does not open files itself, but asks its caller for something
+//! to write to.
+//!
+//! No file holds a key, except `keys.json`, which exists only if the scenario sets
+//! `export_keys`.
+
+mod capture;
+mod keys;
+mod manifest;
+mod pcapng;
+mod sctp;
+
+use std::collections::BTreeMap;
+use std::io::{self, Write};
+
+use rusty_core_node::{EventKind, NodeId, Observer, RunEvent};
+use rusty_core_scenario::{Interface, Scenario};
+use rusty_core_setup::{AnyNode, Event, Message, Timer};
+use serde::Serialize;
+
+use capture::N2Capture;
+use keys::KeyLog;
+use manifest::{Hashing, Manifest};
+
+const SCENARIO: &str = "scenario.yaml";
+const N2: &str = "n2.pcapng";
+const KEYS: &str = "keys.json";
+const MANIFEST: &str = "manifest.json";
+
+/// Writes what the scenario wants to have recorded.
+///
+/// Let it watch the run from the start, then call [`Recorder::finish`].
+///
+/// It creates each file with `F`, which gets the name.
+pub struct Recorder<'a, W, F> {
+    create: F,
+    names: &'a BTreeMap<NodeId, String>,
+    manifest: Manifest,
+    files: BTreeMap<&'static str, W>,
+    n2: Option<N2Capture<Hashing<W>>>,
+    keys: Option<KeyLog>,
+    /// The first error. Nothing is written after it.
+    result: io::Result<()>,
+}
+
+/// A complete dataset.
+#[derive(Debug)]
+pub struct Dataset<W> {
+    /// What the files were written to, by name.
+    pub files: BTreeMap<&'static str, W>,
+    /// SHA-256 of the manifest, in hexadecimal. The manifest has the checksums of
+    /// all other files, so two datasets with the same value are the same.
+    pub checksum: String,
+}
+
+impl<'a, W: Write, F: FnMut(&str) -> io::Result<W>> Recorder<'a, W, F> {
+    /// Starts a dataset. `yaml` is the text that `scenario` was parsed from, and
+    /// `names` says what to call the nodes.
+    ///
+    /// # Errors
+    ///
+    /// If a file cannot be created or written.
+    pub fn new(
+        scenario: &Scenario,
+        yaml: &str,
+        names: &'a BTreeMap<NodeId, String>,
+        create: F,
+    ) -> io::Result<Self> {
+        let mut recorder = Self {
+            create,
+            names,
+            manifest: Manifest::new(scenario),
+            files: BTreeMap::new(),
+            n2: None,
+            keys: scenario.capture.export_keys.then(|| KeyLog::new(scenario)),
+            result: Ok(()),
+        };
+        recorder.write(SCENARIO, yaml.as_bytes())?;
+        for interface in &scenario.capture.interfaces {
+            match interface {
+                Interface::N2 => {
+                    let file = Hashing::new((recorder.create)(N2)?);
+                    recorder.n2 = Some(N2Capture::new(file)?);
+                }
+                Interface::N1 => {
+                    let error = "capturing N1 on the radio is not implemented";
+                    return Err(io::Error::new(io::ErrorKind::Unsupported, error));
+                }
+            }
+        }
+        Ok(recorder)
+    }
+
+    /// Completes the dataset. The manifest comes last, so a dataset without a whole
+    /// one is not complete.
+    ///
+    /// # Errors
+    ///
+    /// If anything could not be written, now or during the run.
+    pub fn finish(mut self) -> io::Result<Dataset<W>> {
+        std::mem::replace(&mut self.result, Ok(()))?;
+        if let Some(n2) = self.n2.take() {
+            self.complete(N2, n2.into_inner())?;
+        }
+        if let Some(keys) = self.keys.take() {
+            self.write(KEYS, &json(&keys.into_export())?)?;
+        }
+        let mut manifest = Hashing::new((self.create)(MANIFEST)?);
+        manifest.write_all(&json(&self.manifest)?)?;
+        let (file, entry) = manifest.finish()?;
+        self.files.insert(MANIFEST, file);
+        Ok(Dataset {
+            files: self.files,
+            checksum: entry.into_sha256(),
+        })
+    }
+
+    fn write(&mut self, name: &'static str, content: &[u8]) -> io::Result<()> {
+        let mut file = Hashing::new((self.create)(name)?);
+        file.write_all(content)?;
+        self.complete(name, file)
+    }
+
+    fn complete(&mut self, name: &'static str, file: Hashing<W>) -> io::Result<()> {
+        let (file, entry) = file.finish()?;
+        self.manifest.add(name, entry);
+        self.files.insert(name, file);
+        Ok(())
+    }
+}
+
+impl<W: Write, F> Observer<AnyNode> for Recorder<'_, W, F> {
+    fn wants_events(&self) -> bool {
+        self.result.is_ok() && (self.n2.is_some() || self.keys.is_some())
+    }
+
+    fn event(&mut self, event: &RunEvent<'_, Message, Timer, Event>) {
+        // One input can cause several events, so the answer of `wants_events` may
+        // be out of date.
+        if self.result.is_err() {
+            return;
+        }
+        let EventKind::Sent { to, message } = event.kind else {
+            return;
+        };
+        let nodes = [event.node, to];
+        if let Some(keys) = &mut self.keys
+            && let Message::Nudm(message) = message.with_keys()
+        {
+            keys.sent(event.id, nodes, message);
+        }
+        if let Some(n2) = &mut self.n2
+            && let Message::N2(octets) = message.without_keys()
+        {
+            let name = |id| self.names.get(&id).cloned().unwrap_or(id.to_string());
+            self.result = n2.sent((event.time, event.id), nodes, &octets, name);
+        }
+    }
+}
+
+/// JSON for people to read, with a line break at the end.
+fn json(value: &impl Serialize) -> io::Result<Vec<u8>> {
+    let mut text = serde_json::to_vec_pretty(value)?;
+    text.push(b'\n');
+    Ok(text)
+}
