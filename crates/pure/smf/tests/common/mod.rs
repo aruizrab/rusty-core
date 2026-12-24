@@ -80,6 +80,7 @@ fn new_upf() -> Upf {
         name: pfcp::NodeId::Name("upf.example".into()),
         n4_address: Ipv4Addr::new(192, 0, 2, 4),
         n3_address: Ipv4Addr::new(192, 0, 2, 5),
+        smfs: [SMF].into(),
         epoch: EPOCH,
     })
 }

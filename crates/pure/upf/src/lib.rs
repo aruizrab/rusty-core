@@ -22,7 +22,7 @@ mod interface;
 mod rules;
 mod sessions;
 
-use alloc::collections::BTreeMap;
+use alloc::collections::{BTreeMap, BTreeSet};
 use core::net::Ipv4Addr;
 
 use rusty_core_codec::pfcp::{
@@ -47,6 +47,9 @@ pub struct Config {
     pub n4_address: Ipv4Addr,
     /// Its address on N3, where tunnels from gNBs end.
     pub n3_address: Ipv4Addr,
+    /// The SMFs to work with. The UPF refuses an association with any other, so that
+    /// strangers can neither control it nor fill its memory.
+    pub smfs: BTreeSet<NodeId>,
     /// The date at the start of the run. Peers notice a restart if it happens at least a
     /// second after the last start.
     pub epoch: Timestamp,

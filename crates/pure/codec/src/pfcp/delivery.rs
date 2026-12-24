@@ -329,10 +329,7 @@ impl<P> Delivery<P> {
         // A heartbeat has no effect that a copy could repeat.
         let keep = !matches!(body, Body::HeartbeatResponse(_));
         let response = send_answer(&to, session, body, ctx)?;
-        self.answers.retain(|_, answers| {
-            answers.forget_old(ctx.now());
-            !answers.order.is_empty()
-        });
+        self.forget_old_answers(ctx.now());
         if keep {
             let expires = ctx.now().after(ANSWER_LIFETIME);
             let answers = self.answers.entry(to.peer).or_default();
@@ -349,13 +346,21 @@ impl<P> Delivery<P> {
     ///
     /// If the answer cannot be encoded. Then nothing is sent.
     pub fn answer_stranger<N: Endpoint>(
-        &self,
+        &mut self,
         to: &ReplyTo,
         session: Option<Seid>,
         body: impl Into<Body>,
         ctx: &mut Ctx<'_, N>,
     ) -> Result<(), EncodeError> {
+        self.forget_old_answers(ctx.now());
         send_answer(to, session, body.into(), ctx).map(|_| ())
+    }
+
+    fn forget_old_answers(&mut self, now: Time) {
+        self.answers.retain(|_, answers| {
+            answers.forget_old(now);
+            !answers.order.is_empty()
+        });
     }
 }
 

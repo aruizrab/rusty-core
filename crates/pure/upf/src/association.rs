@@ -40,7 +40,7 @@ pub(crate) struct Association {
 }
 
 impl Upf {
-    /// Accepts an association with any SMF. One that is there already is replaced, and
+    /// Accepts an association with an SMF of the configuration. One that is there already is replaced, and
     /// its sessions are deleted (TS 29.244 §6.2.6.2.2).
     pub(crate) fn setup_requested(
         &mut self,
@@ -49,6 +49,19 @@ impl Upf {
         reply: ReplyTo,
         ctx: &mut Ctx<'_, Self>,
     ) {
+        if !self.config.smfs.contains(&smf) {
+            let cause = Cause::RequestRejected;
+            ctx.emit(|| Event::Refused { cause, rule: None });
+            let response = AssociationSetupResponse {
+                node: self.config.name.clone(),
+                cause,
+                started: None,
+                up_features: UpFeatures::default(),
+                cp_features: CpFeatures::default(),
+            };
+            self.answer(reply, None, response, ctx);
+            return;
+        }
         // The name identifies an SMF, so it may also have moved to another address.
         let mut old = self.associations.iter();
         let moved = old.find(|(peer, old)| **peer != smf && old.name == request.node);
@@ -221,6 +234,8 @@ impl Upf {
         ctx: &mut Ctx<'_, Self>,
     ) {
         let association = self.associations.get_mut(&smf);
+        // TS 23.007 §19A would store the time of a first request too. We depart from that,
+        // because the request can be from before a restart, see `Recovery::new`.
         let recovery = association.and_then(|association| association.recovery.as_mut());
         let sign = recovery.map_or(Sign::Alive, |recovery| recovery.heartbeat(request.started));
         if sign == Sign::Outdated {

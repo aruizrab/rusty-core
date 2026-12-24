@@ -12,13 +12,14 @@ use rand_chacha::ChaCha8Rng;
 use rand_core::SeedableRng;
 use rusty_core_codec::pfcp::{
     Addresses, ApplicationId, ApplyAction, AssociationReleaseRequest, AssociationSetupRequest,
-    BarId, Body, Cause, CpFeatures, CreateFar, CreatePdr, DestinationInterface, Direction, FSeid,
-    FailedRuleId, Family, FarId, ForwardingParameters, LocalTunnel, Message, ModificationFlags,
-    NetworkInstance, NodeId as Name, OuterHeaderCreation, OuterHeaderRemoval, Pdi, PdnType, PdrId,
-    PhoneAddress, PhoneTraffic, PredefinedRules, QerId, RemoveFar, RemovePdr, Seid,
-    SessionDeletionRequest, SessionEstablishmentRequest, SessionEstablishmentResponse,
-    SessionModificationRequest, SessionModificationResponse, SourceInterface, Timestamp, Tunnel,
-    UpFeatures, UpdateFar, UpdateForwardingParameters, UpdatePdr, UrrId, delivery::Datagram,
+    AssociationSetupResponse, BarId, Body, Cause, CpFeatures, CreateFar, CreatePdr,
+    DestinationInterface, Direction, FSeid, FailedRuleId, Family, FarId, ForwardingParameters,
+    LocalTunnel, Message, ModificationFlags, NetworkInstance, NodeId as Name, OuterHeaderCreation,
+    OuterHeaderRemoval, Pdi, PdnType, PdrId, PhoneAddress, PhoneTraffic, PredefinedRules, QerId,
+    RemoveFar, RemovePdr, Seid, SessionDeletionRequest, SessionEstablishmentRequest,
+    SessionEstablishmentResponse, SessionModificationRequest, SessionModificationResponse,
+    SourceInterface, Timestamp, Tunnel, UpFeatures, UpdateFar, UpdateForwardingParameters,
+    UpdatePdr, UrrId, delivery::Datagram,
 };
 use rusty_core_node::{Ctx, Effect, EventId, Input, Node, NodeId, Time};
 use rusty_core_types::Teid;
@@ -49,6 +50,7 @@ impl Bench {
                 name: Name::Name("upf.example".into()),
                 n4_address: Ipv4Addr::new(192, 0, 2, 4),
                 n3_address: N3,
+                smfs: [SMF, OTHER_SMF].into(),
                 epoch: Timestamp::from_unix(1_800_000_000),
             }),
             random: ChaCha8Rng::seed_from_u64(1),
@@ -68,17 +70,22 @@ impl Bench {
     }
 
     fn associate(&mut self, smf: NodeId, name: &str) {
+        let response = self.ask_to_associate(smf, name);
+        assert_eq!(response.cause, Cause::RequestAccepted);
+        assert_eq!(response.up_features, UpFeatures::FTUP);
+    }
+
+    fn ask_to_associate(&mut self, smf: NodeId, name: &str) -> AssociationSetupResponse {
         let request = AssociationSetupRequest {
             node: Name::Name(name.into()),
             started: Timestamp(1),
             up_features: UpFeatures::default(),
             cp_features: CpFeatures::default(),
         };
-        let Body::AssociationSetupResponse(response) = self.ask(smf, None, request) else {
-            panic!("another answer");
-        };
-        assert_eq!(response.cause, Cause::RequestAccepted);
-        assert_eq!(response.up_features, UpFeatures::FTUP);
+        match self.ask(smf, None, request) {
+            Body::AssociationSetupResponse(response) => *response,
+            other => panic!("{other:?}"),
+        }
     }
 
     /// Returns what it sent.
@@ -344,8 +351,10 @@ fn nothing_is_kept_for_strangers() {
     let mut bench = Bench::new();
     let size = |bench: &Bench| serde_json::to_string(&bench.upf).unwrap().len();
     let before = size(&bench);
-    for _ in 0..10 {
+    for index in 0..10 {
         bench.ask(SMF, Some(Seid(1)), SessionDeletionRequest {});
+        let response = bench.ask_to_associate(NodeId::new(9, index), "stranger.example");
+        assert_eq!(response.cause, Cause::RequestRejected);
     }
     assert_eq!(size(&bench), before);
 }

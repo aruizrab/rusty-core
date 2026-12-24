@@ -138,9 +138,10 @@ fn check_type(
     let (ipv4, ipv6) = (has(SessionType::Ipv4), has(SessionType::Ipv6));
     let wanted = wish.unwrap_or(subscribed.default);
     let (is_subscribed, cause) = match wanted {
+        // A phone that does not say what it wants does not miss anything.
+        _ if ipv4 && wish.is_none() => return Ok(None),
         SessionType::Ipv4 if ipv4 => return Ok(None),
-        // A phone that did not ask for both does not miss one.
-        SessionType::Ipv4v6 if ipv4 => return Ok(wish.map(|_| SmCause::OnlyIpv4Allowed)),
+        SessionType::Ipv4v6 if ipv4 => return Ok(Some(SmCause::OnlyIpv4Allowed)),
         SessionType::Ipv6 if ipv4 => (ipv6, SmCause::OnlyIpv4Allowed),
         SessionType::Ipv6 | SessionType::Ipv4v6 => (ipv6, SmCause::UnknownPduSessionType),
         SessionType::Ipv4 | SessionType::Ethernet | SessionType::Unstructured => {
@@ -201,6 +202,8 @@ mod tests {
             (Some(Ipv4), &[Ipv4v6], Ok(None)),
             (None, &[Ipv4], Ok(None)),
             (None, &[Ipv4v6], Ok(None)),
+            (None, &[Ipv6, Ipv4], Ok(None)),
+            (None, &[Ipv6], Err((NotSupported, Unknown))),
             (Some(Ipv4v6), &[Ipv4v6], Ok(Some(Only4))),
             (Some(Ipv4v6), &[Ipv4], Ok(Some(Only4))),
             (Some(Ipv4), &[Ipv6], Err((Denied, Unknown))),
