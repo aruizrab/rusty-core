@@ -232,3 +232,25 @@ fn records_a_run_in_a_new_directory() {
     assert!(error.starts_with("cannot record in "), "{error}");
     assert_eq!(read("manifest.json"), manifest.as_bytes());
 }
+
+/// The run is recorded all the same.
+#[test]
+fn output_that_nobody_reads_is_an_error_and_not_a_panic() {
+    let directory = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("unread");
+    if directory.exists() {
+        std::fs::remove_dir_all(&directory).unwrap();
+    }
+    let (reader, writer) = std::io::pipe().unwrap();
+    drop(reader);
+
+    let output = Command::new(env!("CARGO_BIN_EXE_rusty-core"))
+        .args(["sim", REGISTRATION, directory.to_str().unwrap()])
+        .stdout(writer)
+        .output()
+        .unwrap();
+
+    assert_eq!(output.status.code(), Some(1));
+    let error = String::from_utf8(output.stderr).unwrap();
+    assert!(error.starts_with("cannot write output: "), "{error}");
+    assert!(directory.join("manifest.json").exists());
+}

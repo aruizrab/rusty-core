@@ -56,10 +56,11 @@ fn octets<const N: usize>(value: &Value) -> [u8; N] {
     std::array::from_fn(|i| u8::from_str_radix(&text[2 * i..2 * i + 2], 16).unwrap())
 }
 
-/// A captured packet: its time, its identifier and the message in it.
+/// A captured packet: its time, its identifier, its SCTP stream and the message in it.
 struct Packet {
     nanoseconds: u64,
     event: u64,
+    stream: u16,
     message: Vec<u8>,
 }
 
@@ -83,6 +84,7 @@ fn packets(mut file: &[u8]) -> Vec<Packet> {
         packets.push(Packet {
             nanoseconds: u64::from(four(block, 12)) << 32 | u64::from(four(block, 16)),
             event: u64::from_le_bytes(options[4..12].try_into().unwrap()),
+            stream: u16::from_be_bytes([packet[60], packet[61]]),
             message: packet[68..52 + length].to_vec(),
         });
     }
@@ -128,6 +130,16 @@ fn a_capture_has_every_message_without_the_key() {
     }
     assert_eq!(keys, 1);
     assert_eq!(captured, sent.0);
+}
+
+/// The streams are told apart by TS 38.412 §7.
+#[test]
+fn messages_about_phones_have_a_stream_of_their_own() {
+    let dataset = record(REGISTRATION, ());
+    let packets = packets(&dataset.files["n2.pcapng"]);
+    let streams: Vec<_> = packets.iter().map(|packet| packet.stream).collect();
+    // Only NG Setup, a request and its answer, is not about a phone.
+    assert_eq!(streams, [0, 0, 1, 1, 1, 1, 1, 1, 1, 1]);
 }
 
 #[test]

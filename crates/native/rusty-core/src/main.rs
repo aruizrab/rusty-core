@@ -77,8 +77,11 @@ fn simulate(path: &Path, directory: Option<&Path>) -> Result<(), String> {
     let result = print_run(path, &scenario, &mut simulation, recording.observer());
     // A run that did not end as it should is worth keeping too.
     let checksum = recording.finish().map_err(cannot_record)?;
-    println!("recorded in {}, sha256:{checksum}", directory.display());
-    result
+    // `println!` would panic if nobody reads the output any more.
+    let place = directory.display();
+    let printed = writeln!(io::stdout(), "recorded in {place}, sha256:{checksum}")
+        .map_err(cannot_write_output);
+    result.and(printed)
 }
 
 /// Runs a scenario and prints what happens. Fails if it does not end as it should.
@@ -92,7 +95,7 @@ fn print_run(
     let mut out = io::BufWriter::new(io::stdout().lock());
     let failed = writeln!(out, "{}", identity(scenario))
         .and_then(|()| sim::run(simulation, end, out, observer))
-        .map_err(|error| format!("cannot write output: {error}"))?;
+        .map_err(cannot_write_output)?;
     if failed.is_empty() {
         Ok(())
     } else {
@@ -102,6 +105,11 @@ fn print_run(
             failed.join(", ")
         ))
     }
+}
+
+#[expect(clippy::needless_pass_by_value, reason = "fits `map_err`")]
+fn cannot_write_output(error: io::Error) -> String {
+    format!("cannot write output: {error}")
 }
 
 fn validate(path: &Path) -> Result<(), String> {

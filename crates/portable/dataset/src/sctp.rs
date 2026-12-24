@@ -10,7 +10,8 @@ use std::net::Ipv6Addr;
 
 use rusty_core_node::NodeId;
 
-/// The port of NGAP (TS 38.412 §7). Both sides use it.
+/// The port on which an AMF listens (TS 38.412 §7). A gNB can send from any port, and
+/// here it uses the same.
 const NGAP_PORT: u16 = 38412;
 /// The payload protocol identifier of NGAP (TS 38.412 §7).
 const NGAP_PROTOCOL: u32 = 60;
