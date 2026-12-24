@@ -16,6 +16,8 @@ pub struct SequenceNumber(u64);
 const INDEX_BITS: u32 = 5;
 const INDEX_MASK: u64 = (1 << INDEX_BITS) - 1;
 const LIMIT: u64 = 1 << 48;
+/// The largest step of the counter that a phone accepts, Δ (TS 33.102 §C.3.2).
+const MAX_STEP: u64 = 1 << 28;
 
 impl SequenceNumber {
     /// The number for the next challenge (TS 33.102 §C.1.1.2 and §C.3.4).
@@ -27,6 +29,19 @@ impl SequenceNumber {
         let seq = (self.0 >> INDEX_BITS) + 1;
         let index = (self.0 + 1) & INDEX_MASK;
         Self::try_from(seq << INDEX_BITS | index).ok()
+    }
+
+    /// Whether a phone takes this number, if `highest` is the highest that it accepted
+    /// so far (TS 33.102 §C.2.1 and §C.2.2). It must be higher, and not too far ahead.
+    pub(crate) const fn follows(self, highest: Self) -> bool {
+        let (counter, highest) = (self.0 >> INDEX_BITS, highest.0 >> INDEX_BITS);
+        counter > highest && counter - highest <= MAX_STEP
+    }
+
+    /// The number that [`Self::to_bytes`] gives as these octets.
+    pub(crate) fn from_bytes(bytes: [u8; 6]) -> Self {
+        let number = |number, octet| number << 8 | u64::from(octet);
+        Self(bytes.into_iter().fold(0, number))
     }
 
     /// The number as sent, most significant octet first.
@@ -86,6 +101,17 @@ mod tests {
     fn is_sent_with_the_most_significant_octet_first() {
         let sqn = SequenceNumber::try_from(0x0102_0304_0506).unwrap();
         assert_eq!(sqn.to_bytes(), [1, 2, 3, 4, 5, 6]);
+        assert_eq!(SequenceNumber::from_bytes(sqn.to_bytes()), sqn);
+    }
+
+    #[test]
+    fn follows_a_lower_number_that_is_not_too_far_away() {
+        let sqn = |counter: u64, index: u64| SequenceNumber(counter << 5 | index);
+        assert!(sqn(6, 0).follows(sqn(5, 31)));
+        assert!(!sqn(5, 31).follows(sqn(5, 0)), "the index does not count");
+        assert!(!sqn(4, 0).follows(sqn(5, 0)));
+        assert!(sqn(5 + MAX_STEP, 0).follows(sqn(5, 0)));
+        assert!(!sqn(6 + MAX_STEP, 0).follows(sqn(5, 0)));
     }
 
     #[test]

@@ -6,7 +6,7 @@ use rusty_core_node::HideKeys;
 use rusty_core_types::{ServingNetworkName, Supi};
 use serde::{Deserialize, Serialize};
 
-use super::{Challenge, Operation, Request, Response, ResponseTo, SupiOrSuci};
+use super::{Challenge, Operation, Request, Response, ResponseTo, Resynchronization, SupiOrSuci};
 
 /// A message of this service, in either direction.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -54,6 +54,7 @@ impl HideKeys for Message {
                     Authenticate {
                         identity: _,
                         serving_network: _,
+                        resynchronization: _,
                     },
             })
             | Self::AuthenticateResponse(Response {
@@ -85,6 +86,9 @@ pub struct Authenticate {
     pub identity: SupiOrSuci,
     /// The network that the phone wants to use.
     pub serving_network: ServingNetworkName,
+    /// Set if the phone found that the sequence number of the last challenge does not
+    /// fit (TS 33.501 §6.1.3.3.2).
+    pub resynchronization: Option<Resynchronization>,
 }
 
 impl Operation for Authenticate {

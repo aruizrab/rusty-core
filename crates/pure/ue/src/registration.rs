@@ -1,195 +1,165 @@
-//! Initial registration (TS 24.501 §5.5.1.2), with the authentication and the
-//! security mode control that happen in it (§5.4.1.3 and §5.4.2).
+//! Initial registration (TS 24.501 §5.5.1.2), and what the phone does when it fails.
 
 use alloc::vec::Vec;
 use core::time::Duration;
 
 use rusty_core_codec::{
     nas::{
-        Algorithm, AuthenticationFailure, AuthenticationRequest, AuthenticationResponse, GmmCause,
-        IdentityRequest, IdentityType, Message as Nas, MobileIdentity, NasContainer, Pdu,
-        RegistrationAccept, RegistrationComplete, RegistrationKind, RegistrationRequest,
-        SecurityContext, SecurityHeader, SecurityModeCommand, SecurityModeComplete,
-        SecurityModeReject, Side, UeSecurityCapability,
+        GmmCause, KeySet, Message as Nas, MobileIdentity, RegistrationAccept, RegistrationComplete,
+        RegistrationKind, RegistrationRequest,
     },
-    ngap::{NasPdu, RrcEstablishmentCause},
+    ngap::RrcEstablishmentCause,
 };
-use rusty_core_crypto::{NasAlgorithm, key::KAmf};
 use rusty_core_node::TimerId;
+use rusty_core_types::Guti;
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    Ctx, Event, Failure, Message, Phone, Registered, State, Timer, Uplink,
-    authentication::{self, Answer},
+    Ctx, Deregistered, Event, Failure, Known, Message, Phone, Registered, State, Timer, Uplink,
+    session::{CAPABILITY, Outcome, Session},
 };
 
-/// How long T3510 and T3520 run (TS 24.501 §10.2).
-const PATIENCE: Duration = Duration::from_secs(15);
-/// After so many refused challenges in a row, the network counts as not genuine
-/// (TS 24.501 §5.4.1.3.7).
-const MAX_REFUSED: u8 = 3;
-
-/// 5G-EA0 and 128-5G-EA2 for ciphering, and 128-5G-IA2 for integrity. The phone
-/// does not claim the algorithms that are not implemented.
-const CAPABILITY: UeSecurityCapability = UeSecurityCapability::nr(0xA0, 0x20);
+/// How long T3510 runs (TS 24.501 §10.2).
+const ANSWER_TIMEOUT: Duration = Duration::from_secs(15);
+/// T3511, the time until the next attempt (TS 24.501 §10.2).
+const SHORT_PAUSE: Duration = Duration::from_secs(10);
+/// T3502, the time after the last attempt until the phone starts from the beginning
+/// (TS 24.501 §10.2). The network could change it, but the simulated one does not.
+const LONG_PAUSE: Duration = Duration::from_mins(12);
+/// After so many attempts, the phone makes a [`LONG_PAUSE`] (TS 24.501 §5.5.1.2.7).
+const MAX_ATTEMPTS: u8 = 5;
 
 /// A registration that is under way.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub(crate) struct Registration {
     /// T3510. It stops while T3520 runs.
     answer_due: Option<TimerId>,
-    /// T3520. It runs after the phone refused a challenge.
-    challenge_due: Option<TimerId>,
-    /// How many challenges in a row the phone refused.
-    refused: u8,
-    /// The keys of the last challenge that it answered, until they are used.
-    new_keys: Option<NewKeys>,
-    /// Protects all messages, once the network started that.
-    security: Option<Security>,
-}
-
-#[derive(Clone, Debug, Serialize, Deserialize)]
-struct NewKeys {
-    /// The number of the key set, ngKSI.
-    key_set: u8,
-    #[serde(with = "rusty_core_crypto::key::exposed")]
-    k_amf: KAmf,
-}
-
-#[derive(Clone, Debug, Serialize, Deserialize)]
-struct Security {
-    key_set: u8,
-    ciphering: NasAlgorithm,
-    context: SecurityContext,
+    /// The octets of the whole request, without protection.
+    request: Vec<u8>,
+    /// The temporary identity from the last registration.
+    guti: Option<Guti>,
+    session: Session,
 }
 
 impl Registration {
-    fn context(&mut self) -> Option<&mut SecurityContext> {
-        self.security.as_mut().map(|security| &mut security.context)
-    }
-
-    /// Makes sure that T3510 runs, and T3520 does not.
-    fn wait_for_answer(&mut self, ctx: &mut Ctx<'_>) {
-        if let Some(timer) = self.challenge_due.take() {
-            ctx.cancel_timer(timer);
-        }
-        self.answer_due
-            .get_or_insert_with(|| ctx.set_timer(PATIENCE, Timer::Registration));
-    }
-
-    /// Makes sure that neither timer runs.
-    fn stop_timers(&mut self, ctx: &mut Ctx<'_>) {
-        let timers = [self.answer_due.take(), self.challenge_due.take()];
-        for timer in timers.into_iter().flatten() {
+    fn stop_waiting(&mut self, ctx: &mut Ctx<'_>) {
+        if let Some(timer) = self.answer_due.take() {
             ctx.cancel_timer(timer);
         }
     }
 
-    pub(crate) fn expired(self, timer: Timer, ctx: &mut Ctx<'_>) -> State {
-        let failure = match timer {
-            Timer::Registration => Failure::NoAnswer,
-            Timer::Challenge => Failure::NetworkNotGenuine,
-        };
-        self.fail(failure, ctx)
+    pub(crate) fn forget_answer(&mut self, ctx: &mut Ctx<'_>) {
+        self.session.forget_answer(ctx);
     }
 
-    /// Ends the registration. The phone forgets its keys, and with them the
-    /// connection.
-    pub(crate) fn fail(mut self, failure: Failure, ctx: &mut Ctx<'_>) -> State {
-        self.stop_timers(ctx);
-        ctx.emit(|| Event::RegistrationFailed(failure));
-        State::Deregistered
-    }
-
-    /// Whether the phone may act on a message without protection
-    /// (TS 24.501 §4.4.4.2).
-    ///
-    /// Of the causes that do not count then, the codec does not know 81 and 82. It
-    /// reads them as an unspecified error.
-    fn may_be_unprotected(&self, message: &Nas) -> bool {
-        match message {
-            Nas::IdentityRequest(IdentityRequest { identity }) => *identity == IdentityType::Suci,
-            Nas::AuthenticationRequest(_) => true,
-            // Only while the phone waits for what follows a challenge
-            // (§5.4.1.3.7, item m).
-            Nas::AuthenticationReject(_) => self.new_keys.is_some() || self.challenge_due.is_some(),
-            Nas::RegistrationReject(reject) => !matches!(
-                reject.cause,
-                GmmCause::NotAuthorizedForCag | GmmCause::PlmnNotAllowedAtLocation
-            ),
-            _ => false,
+    /// Ends the registration, and returns what the phone can use for the next one.
+    pub(crate) fn end(mut self, ctx: &mut Ctx<'_>) -> Known {
+        self.stop_waiting(ctx);
+        Known {
+            guti: self.guti,
+            security: self.session.end(ctx),
         }
     }
+}
 
-    /// Checks a Security Mode Command and makes what protects messages from then on
-    /// (TS 24.501 §5.4.2.3).
-    ///
-    /// # Errors
-    ///
-    /// If the phone has to refuse it, with the cause (§5.4.2.5).
-    fn check(&self, command: &SecurityModeCommand, octets: &[u8]) -> Result<Security, GmmCause> {
-        const UNSPECIFIED: GmmCause = GmmCause::SecurityModeRejectedUnspecified;
+/// What a phone does after a registration that failed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Consequence {
+    /// It forgets everything and does not try again.
+    StartOver,
+    /// It keeps what it has, but does not try again.
+    Stop,
+    /// It tries again soon.
+    TryAgain,
+    /// It does not try again soon, as if it had tried too often.
+    Pause,
+}
 
-        // `SecurityContext` checks the code with 128-NIA2 and does not look at this.
-        if command.integrity != Algorithm::Aes || command.key_set.is_mapped() {
-            return Err(UNSPECIFIED);
-        }
-        let ciphering = NasAlgorithm::try_from(command.ciphering).map_err(|_| UNSPECIFIED)?;
-        let key_set = command.key_set.id();
-        let new_keys = self.new_keys.as_ref();
-        let mut security = if let Some(keys) = new_keys.filter(|keys| keys.key_set == key_set) {
-            Security {
-                key_set,
-                ciphering,
-                context: SecurityContext::new(Side::Phone, &keys.k_amf, ciphering),
+impl Failure {
+    /// TS 24.501 §5.5.1.2.5 and §5.5.1.2.7.
+    ///
+    /// The phone has one cell to connect to. So where a real one looks for another
+    /// cell, area or network, this one stops.
+    const fn consequence(self) -> Consequence {
+        match self {
+            Self::AuthenticationRejected
+            | Self::Rejected(
+                GmmCause::IllegalUe
+                | GmmCause::IllegalMe
+                | GmmCause::ServicesNotAllowed
+                | GmmCause::PlmnNotAllowed
+                | GmmCause::TrackingAreaNotAllowed
+                | GmmCause::RoamingNotAllowed
+                | GmmCause::NoSuitableCells
+                | GmmCause::N1ModeNotAllowed
+                | GmmCause::ServingNetworkNotAuthorized,
+            ) => Consequence::StartOver,
+            // The first is about this cell (§5.4.1.3.7), the second about its slices.
+            Self::NetworkNotGenuine | Self::Rejected(GmmCause::NoNetworkSlicesAvailable) => {
+                Consequence::Stop
             }
-        } else {
-            // The network repeats the command. Counting goes on, because the keys
-            // stay the same.
-            let current = self.security.as_ref();
-            current
-                .filter(|security| security.key_set == key_set && security.ciphering == ciphering)
-                .cloned()
-                .ok_or(UNSPECIFIED)?
-        };
-        security.context.open(octets).map_err(|_| UNSPECIFIED)?;
-        if command.replayed_capability != CAPABILITY {
-            return Err(GmmCause::UeSecurityCapabilitiesMismatch);
+            Self::Rejected(
+                GmmCause::SemanticallyIncorrectMessage
+                | GmmCause::InvalidMandatoryInformation
+                | GmmCause::MessageTypeNotImplemented
+                | GmmCause::InformationElementNotImplemented
+                | GmmCause::ProtocolErrorUnspecified,
+            ) => Consequence::Pause,
+            Self::NoAnswer | Self::NoConnection | Self::ConnectionLost | Self::Rejected(_) => {
+                Consequence::TryAgain
+            }
         }
-        Ok(security)
     }
 }
 
 impl Phone {
-    /// The octets of everything that the phone has to say. All of it may be sent in
-    /// the open (TS 24.501 §4.4.6).
-    fn request(&self) -> Vec<u8> {
-        let request = Nas::from(RegistrationRequest {
+    /// Starts a registration. A phone that was registered before gives the temporary
+    /// identity from then, and protects the request with its keys (TS 24.501 §4.4.6
+    /// and §5.5.1.2.2).
+    pub(crate) fn register(&self, known: Known, ctx: &mut Ctx<'_>) -> Registration {
+        let Known { guti, mut security } = known;
+        let identity = guti.map_or_else(
+            || MobileIdentity::Suci(self.suci.clone()),
+            MobileIdentity::Guti,
+        );
+        if guti.is_none() {
+            // The network finds the keys by the temporary identity.
+            security = None;
+        }
+        let request = RegistrationRequest {
             kind: RegistrationKind::Initial,
             follow_on: false,
-            key_set: None,
-            identity: MobileIdentity::Suci(self.suci.clone()),
+            key_set: (security.as_ref()).and_then(|keys| KeySet::native(keys.key_set)),
+            identity,
             security_capability: Some(CAPABILITY),
             requested_slices: None,
             container: None,
-        });
-        request
+        };
+        let whole = Nas::from(request.clone())
             .encode()
-            .expect("a request without lists always fits")
-    }
-
-    pub(crate) fn register(&self, ctx: &mut Ctx<'_>) -> Registration {
+            .expect("a request without lists always fits");
+        let first = if let Some(security) = &mut security {
+            let Ok(protected) = security.context.protect_initial(&request) else {
+                // Every count is used up, so the keys are of no use any more (§4.4.3.5).
+                let security = None;
+                return self.register(Known { guti, security }, ctx);
+            };
+            protected
+        } else {
+            // All that the phone has to say may be sent in the open.
+            whole.clone()
+        };
         let connect = Uplink::Connect {
             cause: RrcEstablishmentCause::MoSignalling,
-            nas: NasPdu(self.request()),
+            s_tmsi: guti.map(Guti::s_tmsi),
+            nas: first.into(),
         };
         ctx.send(self.gnb, Message::Uplink(connect));
         Registration {
-            answer_due: Some(ctx.set_timer(PATIENCE, Timer::Registration)),
-            challenge_due: None,
-            refused: 0,
-            new_keys: None,
-            security: None,
+            answer_due: Some(ctx.set_timer(ANSWER_TIMEOUT, Timer::Registration)),
+            request: whole,
+            guti,
+            session: Session::new(security),
         }
     }
 
@@ -200,52 +170,33 @@ impl Phone {
         octets: &[u8],
         ctx: &mut Ctx<'_>,
     ) -> State {
-        if let Ok(Pdu::Protected(envelope)) = Pdu::decode(octets)
-            && envelope.header() == SecurityHeader::IntegrityNewContext
-        {
-            // It is not ciphered. `check` finds out whether it is authentic.
-            let command = Nas::decode(envelope.payload()).ok();
-            self.start_security(&mut registration, command.as_ref(), octets, ctx);
-            return State::Registering(registration);
-        }
-        match self.read(&mut registration, octets, ctx) {
-            Some(message) => self.handle_message(registration, message, ctx),
-            None => State::Registering(registration),
-        }
-    }
-
-    /// Reads a message, if it can be read and the phone may act on it. Otherwise
-    /// deals with that.
-    fn read(
-        &self,
-        registration: &mut Registration,
-        octets: &[u8],
-        ctx: &mut Ctx<'_>,
-    ) -> Option<Nas> {
-        if let Some(security) = registration.context() {
-            return security
-                .open(octets)
-                .map_err(|error| self.refuse_unreadable(error, security, ctx))
-                .ok();
-        }
-        if let Ok(Pdu::Protected(_)) = Pdu::decode(octets) {
-            // There are no keys yet to check it with.
-            ctx.emit(|| Event::Untrusted);
-            return None;
-        }
-        match Nas::decode(octets) {
-            Ok(message) if registration.may_be_unprotected(&message) => Some(message),
-            Ok(_) => {
-                ctx.emit(|| Event::Untrusted);
-                None
+        let Registration {
+            session, request, ..
+        } = &mut registration;
+        let outcome = self.receive(session, Some(request), octets, ctx);
+        let state = match outcome {
+            Outcome::Done => State::Registering(registration),
+            Outcome::Answered => {
+                registration
+                    .answer_due
+                    .get_or_insert_with(|| ctx.set_timer(ANSWER_TIMEOUT, Timer::Registration));
+                State::Registering(registration)
             }
-            Err(error) => {
-                if let Some(answer) = error.answer() {
-                    self.send(answer, None, ctx);
-                }
-                ctx.emit(|| Event::Undecodable(error));
-                None
+            Outcome::Refused => {
+                registration.stop_waiting(ctx);
+                State::Registering(registration)
             }
+            Outcome::NotGenuine => self.give_up(registration, Failure::NetworkNotGenuine, ctx),
+            Outcome::Other(message) => self.handle_message(registration, message, ctx),
+        };
+        match state {
+            State::Registering(registration) if registration.session.is_used_up() => {
+                self.give_up(registration, Failure::ConnectionLost, ctx)
+            }
+            State::Registered(registered) if registered.session.is_used_up() => {
+                self.leave(registered, Failure::ConnectionLost, ctx)
+            }
+            other => other,
         }
     }
 
@@ -257,125 +208,94 @@ impl Phone {
         ctx: &mut Ctx<'_>,
     ) -> State {
         match message {
-            Nas::AuthenticationRequest(request) => {
-                return self.answer_challenge(registration, &request, ctx);
-            }
             Nas::AuthenticationReject(_) => {
-                return registration.fail(Failure::AuthenticationRejected, ctx);
+                self.fail(registration, Failure::AuthenticationRejected, ctx)
             }
             Nas::RegistrationReject(reject) => {
-                return registration.fail(Failure::Rejected(reject.cause), ctx);
+                self.fail(registration, Failure::Rejected(reject.cause), ctx)
             }
-            Nas::RegistrationAccept(accept) => {
-                // Without protection, an accept does not get here.
-                if let Some(security) = registration.security.take() {
-                    registration.stop_timers(ctx);
-                    return State::Registered(self.accepted(&accept, security.context, ctx));
-                }
+            // Without protection, an accept does not get here.
+            Nas::RegistrationAccept(accept) if registration.session.is_protected() => {
+                registration.stop_waiting(ctx);
+                self.accepted(&accept, registration, ctx)
             }
-            other => self.handle_any_time(&other, None, registration.context(), ctx),
-        }
-        State::Registering(registration)
-    }
-
-    /// TS 24.501 §5.4.1.3.3, §5.4.1.3.6 and §5.4.1.3.7.
-    fn answer_challenge(
-        &mut self,
-        mut registration: Registration,
-        request: &AuthenticationRequest,
-        ctx: &mut Ctx<'_>,
-    ) -> State {
-        let key_set = request.key_set.id();
-        let in_use = registration.security.as_ref().map(|s| s.key_set) == Some(key_set);
-        let answer = if in_use {
-            Err(AuthenticationFailure {
-                cause: GmmCause::NgksiAlreadyInUse,
-                auts: None,
-            })
-        } else {
-            authentication::answer(&mut self.sim, self.supi, self.network, request)
-        };
-        match answer {
-            Ok(Answer { res_star, k_amf }) => {
-                registration.refused = 0;
-                registration.new_keys = Some(NewKeys { key_set, k_amf });
-                registration.wait_for_answer(ctx);
-                let response = AuthenticationResponse {
-                    res_star: *res_star.as_bytes(),
-                };
-                self.send(response, registration.context(), ctx);
-                ctx.emit(|| Event::NetworkAuthenticated);
-            }
-            Err(failure) => {
-                registration.stop_timers(ctx);
-                registration.refused += 1;
-                self.send(failure, registration.context(), ctx);
-                ctx.emit(|| Event::ChallengeRefused(failure.cause));
-                if registration.refused == MAX_REFUSED {
-                    return registration.fail(Failure::NetworkNotGenuine, ctx);
-                }
-                registration.challenge_due = Some(ctx.set_timer(PATIENCE, Timer::Challenge));
-            }
-        }
-        State::Registering(registration)
-    }
-
-    /// Answers a message that only a Security Mode Command may look like. `command`
-    /// is `None` if it cannot be read.
-    fn start_security(
-        &self,
-        registration: &mut Registration,
-        command: Option<&Nas>,
-        octets: &[u8],
-        ctx: &mut Ctx<'_>,
-    ) {
-        let checked = match command {
-            Some(Nas::SecurityModeCommand(command)) => registration.check(command, octets),
-            Some(_) => {
-                ctx.emit(|| Event::Untrusted);
-                return;
-            }
-            None => Err(GmmCause::SecurityModeRejectedUnspecified),
-        };
-        match checked {
-            Ok(security) => {
-                let ciphering = security.ciphering;
-                // The command may be a repeated one for the keys in use. Then the
-                // new ones still wait for theirs.
-                let key_set = security.key_set;
-                (registration.new_keys).take_if(|keys| keys.key_set == key_set);
-                registration.security = Some(security);
-                registration.wait_for_answer(ctx);
-                // The first request had no protection, so it goes again (§4.4.6).
-                let container = Some(NasContainer(self.request()));
-                let complete = SecurityModeComplete { container };
-                self.send(complete, registration.context(), ctx);
-                ctx.emit(|| Event::Secured { ciphering });
-            }
-            Err(cause) => {
-                // Protected as before the command (§5.4.2.5).
-                self.send(SecurityModeReject { cause }, registration.context(), ctx);
-                ctx.emit(|| Event::SecurityRefused(cause));
+            other => {
+                let Registration { guti, session, .. } = &mut registration;
+                self.handle_any_time(&other, *guti, session, ctx);
+                State::Registering(registration)
             }
         }
     }
 
     /// TS 24.501 §5.5.1.2.4.
     fn accepted(
-        &self,
+        &mut self,
         accept: &RegistrationAccept,
-        mut security: SecurityContext,
+        registration: Registration,
         ctx: &mut Ctx<'_>,
-    ) -> Registered {
+    ) -> State {
+        let Registration {
+            guti: old_guti,
+            mut session,
+            ..
+        } = registration;
+        self.attempts = 0;
+        session.settle(ctx);
         let guti = accept.guti;
         if guti.is_some() {
-            self.send(RegistrationComplete, Some(&mut security), ctx);
+            self.send(RegistrationComplete, &mut session, ctx);
         }
         ctx.emit(|| Event::Registered { guti });
-        Registered {
-            guti,
-            security,
+        State::Registered(Registered {
+            // Without a new one, the old one stays valid.
+            guti: guti.or(old_guti),
+            session,
             connected: true,
+        })
+    }
+
+    /// Ends a registration and the connection with it.
+    pub(crate) fn give_up(
+        &mut self,
+        registration: Registration,
+        failure: Failure,
+        ctx: &mut Ctx<'_>,
+    ) -> State {
+        self.drop_connection(ctx);
+        self.fail(registration, failure, ctx)
+    }
+
+    /// Ends a registration whose connection has ended, or will be ended by the network.
+    pub(crate) fn fail(
+        &mut self,
+        registration: Registration,
+        failure: Failure,
+        ctx: &mut Ctx<'_>,
+    ) -> State {
+        let known = registration.end(ctx);
+        ctx.emit(|| Event::RegistrationFailed(failure));
+        let mut consequence = failure.consequence();
+        if consequence == Consequence::TryAgain {
+            self.attempts += 1;
+            if self.attempts >= MAX_ATTEMPTS {
+                consequence = Consequence::Pause;
+            }
         }
+        let mut pause = |after, timer| {
+            ctx.emit(|| Event::WillRetry { after });
+            Some(ctx.set_timer(after, timer))
+        };
+        State::Deregistered(match consequence {
+            Consequence::StartOver => Deregistered::default(),
+            Consequence::Stop => Deregistered { known, retry: None },
+            Consequence::TryAgain => Deregistered {
+                known,
+                retry: pause(SHORT_PAUSE, Timer::ShortPause),
+            },
+            Consequence::Pause => Deregistered {
+                known: Known::default(),
+                retry: pause(LONG_PAUSE, Timer::LongPause),
+            },
+        })
     }
 }

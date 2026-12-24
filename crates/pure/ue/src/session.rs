@@ -1,0 +1,407 @@
+//! What protects the messages of a phone, and how it gets new keys: authentication and
+//! security mode control (TS 24.501 §5.4.1.3 and §5.4.2). The network can start both
+//! during a registration and later.
+
+use alloc::vec::Vec;
+use core::time::Duration;
+
+use rusty_core_codec::nas::{
+    Algorithm, AuthenticationFailure, AuthenticationRequest, AuthenticationResponse, GmmCause,
+    IdentityRequest, IdentityType, Message as Nas, NasContainer, OpenError, Pdu, ProtectError,
+    SecurityContext, SecurityHeader, SecurityModeCommand, SecurityModeComplete, SecurityModeReject,
+    Side, UeSecurityCapability,
+};
+use rusty_core_crypto::{
+    NasAlgorithm,
+    key::{KAmf, ResStar},
+};
+use rusty_core_node::TimerId;
+use serde::{Deserialize, Serialize};
+
+use crate::{
+    Ctx, Event, Phone, Timer,
+    authentication::{self, Answer},
+};
+
+/// How long T3520 runs (TS 24.501 §10.2).
+const CHALLENGE_TIMEOUT: Duration = Duration::from_secs(15);
+/// How long T3516 runs (TS 24.501 §10.2).
+const ANSWER_LIFETIME: Duration = Duration::from_secs(30);
+/// After so many refused challenges in a row, the network counts as not genuine
+/// (TS 24.501 §5.4.1.3.7).
+const MAX_REFUSED: u8 = 3;
+
+/// 5G-EA0 and 128-5G-EA2 for ciphering, and 128-5G-IA2 for integrity. The phone
+/// does not claim the algorithms that are not implemented.
+pub(crate) const CAPABILITY: UeSecurityCapability = UeSecurityCapability::nr(0xA0, 0x20);
+
+/// How the messages of one connection are protected.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub(crate) struct Session {
+    /// T3520. It runs after the phone refused a challenge.
+    challenge_due: Option<TimerId>,
+    /// How many challenges in a row the phone refused.
+    refused: u8,
+    /// The last answer to a challenge, in case the same one comes again.
+    answered: Option<Answered>,
+    /// The keys of the last challenge that it answered, until they are used.
+    new_keys: Option<NewKeys>,
+    /// The keys of the last connection, which protected the request. The network has
+    /// not shown yet that it has them too.
+    old_security: Option<Security>,
+    /// Protects all messages, once the network started that.
+    security: Option<Security>,
+    /// Whether a message could not be sent because no count was left. The keys are gone
+    /// then.
+    used_up: bool,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+struct Answered {
+    rand: [u8; 16],
+    #[serde(with = "rusty_core_crypto::key::exposed")]
+    res_star: ResStar,
+    /// T3516, after which the phone forgets the answer.
+    lifetime: TimerId,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+struct NewKeys {
+    /// The number of the key set, ngKSI.
+    key_set: u8,
+    #[serde(with = "rusty_core_crypto::key::exposed")]
+    k_amf: KAmf,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub(crate) struct Security {
+    /// The number of the key set, ngKSI.
+    pub(crate) key_set: u8,
+    ciphering: NasAlgorithm,
+    pub(crate) context: SecurityContext,
+}
+
+/// What is left to do after a message of the network.
+pub(crate) enum Outcome {
+    /// Nothing.
+    Done,
+    /// The phone answered the network, and waits for what comes next.
+    Answered,
+    /// The phone refused a challenge, and waits for another one.
+    Refused,
+    /// The phone refused so many challenges that the network is not genuine.
+    NotGenuine,
+    /// The message is about something else.
+    Other(Nas),
+}
+
+impl Session {
+    /// For a connection that starts with a message that these keys protect.
+    pub(crate) fn new(old_security: Option<Security>) -> Self {
+        Self {
+            old_security,
+            ..Self::default()
+        }
+    }
+
+    pub(crate) const fn is_protected(&self) -> bool {
+        self.security.is_some()
+    }
+
+    pub(crate) const fn is_used_up(&self) -> bool {
+        self.used_up
+    }
+
+    /// Ends what is under way, and returns the keys that the phone has.
+    pub(crate) fn end(mut self, ctx: &mut Ctx<'_>) -> Option<Security> {
+        self.settle(ctx);
+        self.security.or(self.old_security)
+    }
+
+    /// Drops everything but the keys in use, because the network is content with them.
+    pub(crate) fn settle(&mut self, ctx: &mut Ctx<'_>) {
+        self.stop_waiting_for_challenge(ctx);
+        self.forget_answer(ctx);
+        self.refused = 0;
+        self.new_keys = None;
+    }
+
+    fn stop_waiting_for_challenge(&mut self, ctx: &mut Ctx<'_>) {
+        if let Some(timer) = self.challenge_due.take() {
+            ctx.cancel_timer(timer);
+        }
+    }
+
+    pub(crate) fn forget_answer(&mut self, ctx: &mut Ctx<'_>) {
+        if let Some(answered) = self.answered.take() {
+            ctx.cancel_timer(answered.lifetime);
+        }
+    }
+
+    /// Whether the phone has keys with this number, which a challenge must not replace.
+    fn has_key_set(&self, key_set: u8) -> bool {
+        let mut in_use = self.security.iter().chain(&self.old_security);
+        in_use.any(|security| security.key_set == key_set)
+    }
+
+    /// Whether the phone may act on a message without protection
+    /// (TS 24.501 §4.4.4.2).
+    ///
+    /// Of the causes that do not count then, the codec does not know 81 and 82. It
+    /// reads them as an unspecified error.
+    fn may_be_unprotected(&self, message: &Nas) -> bool {
+        match message {
+            Nas::IdentityRequest(IdentityRequest { identity }) => *identity == IdentityType::Suci,
+            Nas::AuthenticationRequest(_) => true,
+            // Only while the phone waits for what follows a challenge
+            // (§5.4.1.3.7, item m).
+            Nas::AuthenticationReject(_) => self.new_keys.is_some() || self.challenge_due.is_some(),
+            Nas::RegistrationReject(reject) => !matches!(
+                reject.cause,
+                GmmCause::NotAuthorizedForCag | GmmCause::PlmnNotAllowedAtLocation
+            ),
+            _ => false,
+        }
+    }
+
+    /// Checks a Security Mode Command and makes what protects messages from then on
+    /// (TS 24.501 §5.4.2.3).
+    ///
+    /// # Errors
+    ///
+    /// If the phone has to refuse it, with the cause (§5.4.2.5).
+    fn check(&self, command: &SecurityModeCommand, octets: &[u8]) -> Result<Security, GmmCause> {
+        const UNSPECIFIED: GmmCause = GmmCause::SecurityModeRejectedUnspecified;
+
+        // `SecurityContext` checks the code with 128-NIA2 and does not look at this.
+        if command.integrity != Algorithm::Aes || command.key_set.is_mapped() {
+            return Err(UNSPECIFIED);
+        }
+        let ciphering = NasAlgorithm::try_from(command.ciphering).map_err(|_| UNSPECIFIED)?;
+        let key_set = command.key_set.id();
+        let new_keys = self.new_keys.as_ref();
+        let mut security = if let Some(keys) = new_keys.filter(|keys| keys.key_set == key_set) {
+            Security {
+                key_set,
+                ciphering,
+                context: SecurityContext::new(Side::Phone, &keys.k_amf, ciphering),
+            }
+        } else {
+            // The network repeats the command, or goes on with the keys of the last
+            // registration. Counting goes on, because the keys stay the same.
+            let current = self.security.as_ref().or(self.old_security.as_ref());
+            current
+                .filter(|security| security.key_set == key_set && security.ciphering == ciphering)
+                .cloned()
+                .ok_or(UNSPECIFIED)?
+        };
+        security.context.open(octets).map_err(|_| UNSPECIFIED)?;
+        if command.replayed_capability != CAPABILITY {
+            return Err(GmmCause::UeSecurityCapabilitiesMismatch);
+        }
+        Ok(security)
+    }
+}
+
+impl Phone {
+    /// Reads what the network sent, and deals with all that is about keys.
+    ///
+    /// `request` is the request of the registration that is under way, without
+    /// protection.
+    pub(crate) fn receive(
+        &mut self,
+        session: &mut Session,
+        request: Option<&[u8]>,
+        octets: &[u8],
+        ctx: &mut Ctx<'_>,
+    ) -> Outcome {
+        if let Ok(Pdu::Protected(envelope)) = Pdu::decode(octets)
+            && envelope.header() == SecurityHeader::IntegrityNewContext
+        {
+            // It is not ciphered. `check` finds out whether it is authentic.
+            let command = Nas::decode(envelope.payload()).ok();
+            return self.start_security(session, request, command.as_ref(), octets, ctx);
+        }
+        match self.read(session, octets, ctx) {
+            Some(Nas::AuthenticationRequest(challenge)) => {
+                self.answer_challenge(session, &challenge, ctx)
+            }
+            Some(other) => Outcome::Other(other),
+            None => Outcome::Done,
+        }
+    }
+
+    /// Reads a message, if it can be read and the phone may act on it. Otherwise
+    /// deals with that.
+    fn read(&self, session: &mut Session, octets: &[u8], ctx: &mut Ctx<'_>) -> Option<Nas> {
+        let is_protected = matches!(Pdu::decode(octets), Ok(Pdu::Protected(_)));
+        let opened = if let Some(security) = &mut session.security {
+            security.context.open(octets)
+        } else if is_protected {
+            let Some(mut security) = session.old_security.take() else {
+                // There are no keys yet to check it with.
+                ctx.emit(|| Event::Untrusted);
+                return None;
+            };
+            // An authentic answer shows that the network has the keys. From then on,
+            // everything is protected with them (§4.4.2.5).
+            let opened = security.context.open(octets);
+            if opened == Err(OpenError::NotAuthentic) {
+                session.old_security = Some(security);
+                ctx.emit(|| Event::Untrusted);
+                return None;
+            }
+            let ciphering = security.ciphering;
+            ctx.emit(|| Event::Secured { ciphering });
+            session.security = Some(security);
+            opened
+        } else {
+            match Nas::decode(octets) {
+                Ok(message) if !session.may_be_unprotected(&message) => {
+                    ctx.emit(|| Event::Untrusted);
+                    return None;
+                }
+                decoded => decoded.map_err(OpenError::Decode),
+            }
+        };
+        opened
+            .map_err(|error| {
+                if let Some(answer) = error.answer() {
+                    self.send(answer, session, ctx);
+                }
+                ctx.emit(|| match error {
+                    OpenError::Decode(error) => Event::Undecodable(error),
+                    _ => Event::Untrusted,
+                });
+            })
+            .ok()
+    }
+
+    /// TS 24.501 §5.4.1.3.3, §5.4.1.3.6 and §5.4.1.3.7.
+    fn answer_challenge(
+        &mut self,
+        session: &mut Session,
+        request: &AuthenticationRequest,
+        ctx: &mut Ctx<'_>,
+    ) -> Outcome {
+        let key_set = request.key_set.id();
+        if session.has_key_set(key_set) {
+            let cause = GmmCause::NgksiAlreadyInUse;
+            return self.refuse(session, AuthenticationFailure { cause, auts: None }, ctx);
+        }
+        // The network did not get the answer. The SIM would not take the challenge a
+        // second time.
+        if let (Some(answered), Some(new_keys)) = (&session.answered, &mut session.new_keys)
+            && answered.rand == request.rand
+        {
+            new_keys.key_set = key_set;
+            let res_star = *answered.res_star.as_bytes();
+            self.send(AuthenticationResponse { res_star }, session, ctx);
+            return Outcome::Answered;
+        }
+        match authentication::answer(&mut self.sim, self.supi, self.network, request) {
+            Ok(Answer { res_star, k_amf }) => {
+                session.settle(ctx);
+                session.new_keys = Some(NewKeys { key_set, k_amf });
+                let response = AuthenticationResponse {
+                    res_star: *res_star.as_bytes(),
+                };
+                session.answered = Some(Answered {
+                    rand: request.rand,
+                    res_star,
+                    lifetime: ctx.set_timer(ANSWER_LIFETIME, Timer::AnswerLifetime),
+                });
+                self.send(response, session, ctx);
+                ctx.emit(|| Event::NetworkAuthenticated);
+                Outcome::Answered
+            }
+            Err(failure) => self.refuse(session, failure, ctx),
+        }
+    }
+
+    /// Refuses a challenge (§5.4.1.3.7).
+    fn refuse(
+        &self,
+        session: &mut Session,
+        failure: AuthenticationFailure,
+        ctx: &mut Ctx<'_>,
+    ) -> Outcome {
+        session.stop_waiting_for_challenge(ctx);
+        session.forget_answer(ctx);
+        session.refused += 1;
+        self.send(failure, session, ctx);
+        ctx.emit(|| Event::ChallengeRefused(failure.cause));
+        if session.refused == MAX_REFUSED {
+            return Outcome::NotGenuine;
+        }
+        session.challenge_due = Some(ctx.set_timer(CHALLENGE_TIMEOUT, Timer::Challenge));
+        Outcome::Refused
+    }
+
+    /// Answers a message that only a Security Mode Command may look like. `command`
+    /// is `None` if it cannot be read.
+    fn start_security(
+        &self,
+        session: &mut Session,
+        request: Option<&[u8]>,
+        command: Option<&Nas>,
+        octets: &[u8],
+        ctx: &mut Ctx<'_>,
+    ) -> Outcome {
+        let checked = match command {
+            Some(Nas::SecurityModeCommand(command)) => session.check(command, octets),
+            Some(_) => {
+                ctx.emit(|| Event::Untrusted);
+                return Outcome::Done;
+            }
+            None => Err(GmmCause::SecurityModeRejectedUnspecified),
+        };
+        match checked {
+            Ok(security) => {
+                let ciphering = security.ciphering;
+                // The command may be a repeated one for the keys in use. Then the
+                // new ones still wait for theirs.
+                let key_set = security.key_set;
+                (session.new_keys).take_if(|keys| keys.key_set == key_set);
+                session.old_security = None;
+                session.security = Some(security);
+                session.stop_waiting_for_challenge(ctx);
+                session.forget_answer(ctx);
+                // The first request had no protection, or none that the network could
+                // check, so it goes again (§4.4.6, §5.4.2.3).
+                let container = request.map(|request| NasContainer(Vec::from(request)));
+                self.send(SecurityModeComplete { container }, session, ctx);
+                ctx.emit(|| Event::Secured { ciphering });
+                Outcome::Answered
+            }
+            Err(cause) => {
+                // Protected as before the command (§5.4.2.5).
+                self.send(SecurityModeReject { cause }, session, ctx);
+                ctx.emit(|| Event::SecurityRefused(cause));
+                Outcome::Done
+            }
+        }
+    }
+
+    /// Sends a message to the core, protected if there are keys for that.
+    ///
+    /// If no count is left for that, the phone forgets the keys, and its connection has to
+    /// end (§4.4.3.5).
+    pub(crate) fn send(&self, message: impl Into<Nas>, session: &mut Session, ctx: &mut Ctx<'_>) {
+        let message = message.into();
+        let octets = match &mut session.security {
+            Some(security) => security.context.protect(&message),
+            None => message.encode().map_err(ProtectError::Encode),
+        };
+        match octets {
+            Ok(octets) => self.send_nas(octets, ctx),
+            Err(error) => {
+                if error == ProtectError::CountsUsedUp {
+                    session.security = None;
+                    session.used_up = true;
+                }
+                ctx.emit(|| Event::NotSent(error));
+            }
+        }
+    }
+}

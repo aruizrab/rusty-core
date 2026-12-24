@@ -324,6 +324,14 @@ pub(crate) fn ngap_message() -> impl Strategy<Value = ngap::Message> {
                 .into()
             }
         ),
+        (ue_ids(), cause()).prop_map(|((amf_ue_id, ran_ue_id), cause)| {
+            ngap::UeContextReleaseRequest {
+                amf_ue_id,
+                ran_ue_id,
+                cause: Some(cause),
+            }
+            .into()
+        }),
         (released, cause()).prop_map(|(ue_ids, cause)| {
             ngap::UeContextReleaseCommand {
                 ue_ids,

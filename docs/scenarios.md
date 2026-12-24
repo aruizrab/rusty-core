@@ -24,10 +24,15 @@ A run fails if, at the end:
 than leave it out:
 
 - phones, unless `concealment` in `network.security` is `none`;
-- steps other than one `register` for each phone;
+- steps other than `register`;
 - capturing `n1` by itself. Its messages are inside those of `n2`;
 - a gNB or phone named `amf`, `ausf`, `udm` or `timeline`, or a gNB and a phone with
   the same name. The output could not tell them apart.
+
+A phone can `register` several times. It then drops its connection, whatever it is
+doing, and starts again with the temporary identity and the keys that it has. If a
+registration fails, the phone tries again by itself like a real one, for example ten
+seconds after the core did not answer. For that, `stop` has to leave enough time.
 
 With a directory, the run is also [recorded](datasets.md) there.
 

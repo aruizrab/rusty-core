@@ -14,7 +14,7 @@ use rusty_core_node::HideKeys;
 use rusty_core_types::{Guami, ServingNetworkName, Supi};
 use serde::{Deserialize, Serialize};
 
-use super::{Challenge, Operation, Request, Response, ResponseTo, SupiOrSuci};
+use super::{Challenge, Operation, Request, Response, ResponseTo, Resynchronization, SupiOrSuci};
 
 pub use super::slices::{InvalidSlices, SubscribedSlices};
 
@@ -67,6 +67,7 @@ impl HideKeys for Message {
                     GenerateAuthData {
                         identity: _,
                         serving_network: _,
+                        resynchronization: _,
                     },
             })
             | Self::GenerateAuthDataResponse(Response {
@@ -117,6 +118,9 @@ pub struct GenerateAuthData {
     pub identity: SupiOrSuci,
     /// The network to which the vector will be bound.
     pub serving_network: ServingNetworkName,
+    /// Set if the phone found that the sequence number of the last challenge does not
+    /// fit (TS 33.501 §6.1.3.3.2).
+    pub resynchronization: Option<Resynchronization>,
 }
 
 impl Operation for GenerateAuthData {
