@@ -8,7 +8,7 @@ use oxirush_pfcp::{self as wire, DeviationKind, Interfaces};
 use rusty_core_codec::pfcp::{Cause, DecodeFault, EncodeError, Message, NodeId, Received};
 
 /// Decodes the octets, checks the result, and gives it back.
-pub fn check(octets: &[u8]) -> Option<Received> {
+pub(crate) fn check(octets: &[u8]) -> Option<Received> {
     let result = Message::decode(octets);
     let theirs = wire::Message::decode(octets);
     let received = match result {
@@ -111,14 +111,14 @@ fn only_ours(element: u16) -> bool {
 }
 
 /// What the other implementation finds wrong with a message that we wrote.
-pub fn deviations(octets: &[u8]) -> Vec<String> {
+pub(crate) fn deviations(octets: &[u8]) -> Vec<String> {
     let message = wire::Message::decode(octets).expect("both can read it");
     let found = message.check(Interfaces::N4);
     found.iter().map(ToString::to_string).collect()
 }
 
 /// Groups of elements (TS 29.244, table 8.1.2-1).
-pub const GROUPS: &[u16] = &[
+pub(crate) const GROUPS: &[u16] = &[
     1, 2, 3, 4, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 77, 78, 79, 80, 83, 85, 86, 87, 99,
     102, 187,
 ];
@@ -128,7 +128,7 @@ const FLAGS: &[u16] = &[43, 49, 50, 89, 90, 100, 111, 162];
 
 /// Every element of a message with the groups around it, sorted, because the order is
 /// free (TS 29.244 §8.1.2).
-pub fn elements(message: &[u8]) -> Vec<(Vec<u16>, Vec<u8>)> {
+pub(crate) fn elements(message: &[u8]) -> Vec<(Vec<u16>, Vec<u8>)> {
     fn collect(octets: &[u8], within: &[u16], all: &mut Vec<(Vec<u16>, Vec<u8>)>) {
         for element in wire::framing::ies(octets).flatten() {
             let path = [within, &[element.ie_type]].concat();

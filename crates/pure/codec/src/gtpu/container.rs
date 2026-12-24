@@ -94,7 +94,7 @@ impl Fields<'_> {
     }
 
     /// `None` if the octets end too early, and `Some(None)` without the flag.
-    #[allow(clippy::option_option, reason = "the outer one is an error")]
+    #[expect(clippy::option_option, reason = "the outer one is an error")]
     fn when<T>(
         &mut self,
         flag: bool,
@@ -195,7 +195,7 @@ impl PduSessionContainer {
 
 /// Reads the fields that Release 17 added. A chain of flags says which there are
 /// (TS 38.415 annex A).
-#[allow(clippy::option_option, reason = "the outer one is an error")]
+#[expect(clippy::option_option, reason = "the outer one is an error")]
 fn new_fields(fields: &mut Fields<'_>) -> Option<Option<bool>> {
     let [flags] = fields.field()?;
     let mut last = flags;

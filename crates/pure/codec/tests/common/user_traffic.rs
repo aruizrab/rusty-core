@@ -475,7 +475,7 @@ fn report_bodies() -> [Body; 6] {
 }
 
 /// Messages of the control plane protocol.
-pub fn pfcp() -> Vec<rusty_core_codec::pfcp::Message> {
+pub(crate) fn pfcp() -> Vec<rusty_core_codec::pfcp::Message> {
     let mut messages = vec![Message::session(Seid(0), 1, establishment())];
     messages.extend(node_bodies().map(|body| Message::node(0xFF_FFFF, body)));
     messages.extend(session_bodies().map(|body| Message::session(Seid(u64::MAX), 7, body)));
@@ -485,7 +485,7 @@ pub fn pfcp() -> Vec<rusty_core_codec::pfcp::Message> {
 }
 
 /// Packets of the tunnels.
-pub fn gtpu() -> Vec<Packet<'static>> {
+pub(crate) fn gtpu() -> Vec<Packet<'static>> {
     // A ping from the phone, which Wireshark dissects too.
     const PING: &[u8] = &[
         0x45, 0, 0, 28, 0, 0, 0, 0, 64, 1, 0xF6, 0xDC, 192, 0, 2, 1, 192, 0, 2, 2, // IPv4
