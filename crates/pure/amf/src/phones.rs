@@ -119,7 +119,7 @@ pub(crate) enum Step {
 }
 
 impl Step {
-    pub const fn request(&self) -> Option<&Request> {
+    pub(crate) const fn request(&self) -> Option<&Request> {
         match self {
             Self::Identity(request)
             | Self::Challenge { request, .. }
@@ -135,7 +135,7 @@ impl Step {
     }
 
     /// What the phone got, if it completed its registration.
-    pub fn registration(&self) -> Option<&Registration> {
+    pub(crate) fn registration(&self) -> Option<&Registration> {
         match self {
             Self::Registered { registration, .. } => Some(registration),
             other => other.request()?.registered.as_ref(),
@@ -188,7 +188,7 @@ impl Security {
     /// The key for the gNB. Derive it right after the message that completed the
     /// security mode control or, without one, started the connection
     /// (TS 33.501 §6.8.1.2.2).
-    pub fn k_gnb(&self) -> KGnb {
+    pub(crate) fn k_gnb(&self) -> KGnb {
         let count = self.context.last_received().map_or(0, u32::from);
         KGnb::derive(&self.k_amf, count)
     }
@@ -226,7 +226,7 @@ pub(crate) struct Phones {
 
 impl Phones {
     /// How many are connected.
-    pub fn connected(&self) -> usize {
+    pub(crate) fn connected(&self) -> usize {
         self.by_id.len()
     }
 
@@ -234,7 +234,7 @@ impl Phones {
     ///
     /// Numbers count up, so that one is not used again soon after it became free
     /// (TS 38.413 §10.6).
-    pub fn connect(&mut self, connection: Connection, step: Step) -> AmfUeNgapId {
+    pub(crate) fn connect(&mut self, connection: Connection, step: Step) -> AmfUeNgapId {
         let id = loop {
             let Ok(id) = AmfUeNgapId::try_from(self.next_id) else {
                 self.next_id = 0;
@@ -263,7 +263,7 @@ impl Phones {
     /// Forgets a connection. Returns whether it was known. Stop its timer first.
     ///
     /// If the phone has a temporary identity and keys, those are kept.
-    pub fn disconnect(&mut self, id: AmfUeNgapId) -> bool {
+    pub(crate) fn disconnect(&mut self, id: AmfUeNgapId) -> bool {
         self.drop_question(id);
         let Some(phone) = self.by_id.remove(&id) else {
             return false;
@@ -292,7 +292,7 @@ impl Phones {
 
     /// Forgets the keys and the temporary numbers of a phone that has to start from the
     /// beginning.
-    pub fn forget_keys(&mut self, id: AmfUeNgapId) {
+    pub(crate) fn forget_keys(&mut self, id: AmfUeNgapId) {
         if let Some(phone) = self.by_id.get_mut(&id) {
             phone.security = None;
             let numbers = core::mem::take(&mut phone.numbers);
@@ -302,7 +302,7 @@ impl Phones {
 
     /// Prepares for another request on the same connection. If that is not protected
     /// yet, the request can be from someone else.
-    pub fn start_over(&mut self, id: AmfUeNgapId) {
+    pub(crate) fn start_over(&mut self, id: AmfUeNgapId) {
         self.drop_question(id);
         let Some(phone) = self.by_id.get_mut(&id) else {
             return;
@@ -318,7 +318,7 @@ impl Phones {
     }
 
     /// Forgets what this phone waits for from another function.
-    pub fn drop_question(&mut self, id: AmfUeNgapId) {
+    pub(crate) fn drop_question(&mut self, id: AmfUeNgapId) {
         let phone = self.by_id.get_mut(&id);
         if let Some(question) = phone.and_then(|phone| phone.question.take()) {
             self.by_question.remove(&question);
@@ -326,13 +326,13 @@ impl Phones {
     }
 
     /// The phones that are connected to a gNB.
-    pub fn at(&self, gnb: NodeId) -> Vec<AmfUeNgapId> {
+    pub(crate) fn at(&self, gnb: NodeId) -> Vec<AmfUeNgapId> {
         let there =
             |(id, phone): (&AmfUeNgapId, &Phone)| (phone.connection.gnb == gnb).then_some(*id);
         self.by_id.iter().filter_map(there).collect()
     }
 
-    pub fn connection(&self, id: AmfUeNgapId) -> Option<Connection> {
+    pub(crate) fn connection(&self, id: AmfUeNgapId) -> Option<Connection> {
         self.by_id.get(&id).map(|phone| phone.connection)
     }
 
@@ -342,7 +342,7 @@ impl Phones {
     ///
     /// If the numbers do not belong together (TS 38.413 §10.6), with the cause to
     /// report.
-    pub fn identify(
+    pub(crate) fn identify(
         &self,
         gnb: NodeId,
         id: AmfUeNgapId,
@@ -362,13 +362,13 @@ impl Phones {
 
     /// Takes the step out, so that its content can move to the next one. Put that
     /// back with [`Self::set_step`].
-    pub fn take_step(&mut self, id: AmfUeNgapId) -> Option<Step> {
+    pub(crate) fn take_step(&mut self, id: AmfUeNgapId) -> Option<Step> {
         let phone = self.by_id.get_mut(&id)?;
         Some(core::mem::replace(&mut phone.step, Step::Release))
     }
 
     /// Puts a step in place, unless the phone was let go meanwhile.
-    pub fn set_step(&mut self, id: AmfUeNgapId, step: Step) {
+    pub(crate) fn set_step(&mut self, id: AmfUeNgapId, step: Step) {
         if let Some(phone) = self.by_id.get_mut(&id)
             && !phone.released
         {
@@ -377,7 +377,7 @@ impl Phones {
     }
 
     /// Marks that the gNB was told to let a phone go. Returns whether that is new.
-    pub fn let_go(&mut self, id: AmfUeNgapId) -> bool {
+    pub(crate) fn let_go(&mut self, id: AmfUeNgapId) -> bool {
         let Some(phone) = self.by_id.get_mut(&id) else {
             return false;
         };
@@ -385,12 +385,16 @@ impl Phones {
         !core::mem::replace(&mut phone.released, true)
     }
 
-    pub fn is_released(&self, id: AmfUeNgapId) -> bool {
+    pub(crate) fn is_released(&self, id: AmfUeNgapId) -> bool {
         self.by_id.get(&id).is_none_or(|phone| phone.released)
     }
 
     /// Replaces the timer of the current step. Returns the one before.
-    pub fn set_deadline(&mut self, id: AmfUeNgapId, timer: Option<TimerId>) -> Option<TimerId> {
+    pub(crate) fn set_deadline(
+        &mut self,
+        id: AmfUeNgapId,
+        timer: Option<TimerId>,
+    ) -> Option<TimerId> {
         let deadline = timer.map(|timer| Deadline { timer, expired: 0 });
         let phone = self.by_id.get_mut(&id)?;
         let old = core::mem::replace(&mut phone.deadline, deadline);
@@ -398,25 +402,25 @@ impl Phones {
     }
 
     /// Like [`Self::set_deadline`], for another try in the same step.
-    pub fn extend_deadline(&mut self, id: AmfUeNgapId, timer: TimerId) -> Option<TimerId> {
+    pub(crate) fn extend_deadline(&mut self, id: AmfUeNgapId, timer: TimerId) -> Option<TimerId> {
         let deadline = self.by_id.get_mut(&id)?.deadline.as_mut()?;
         Some(core::mem::replace(&mut deadline.timer, timer))
     }
 
     /// Counts that the timer of the current step expired. Returns how often it did.
-    pub fn expired(&mut self, id: AmfUeNgapId) -> Option<u8> {
+    pub(crate) fn expired(&mut self, id: AmfUeNgapId) -> Option<u8> {
         let deadline = self.by_id.get_mut(&id)?.deadline.as_mut()?;
         deadline.expired += 1;
         Some(deadline.expired)
     }
 
     /// The keys that protect the messages of a phone, if it uses any.
-    pub fn security(&mut self, id: AmfUeNgapId) -> Option<&mut Security> {
+    pub(crate) fn security(&mut self, id: AmfUeNgapId) -> Option<&mut Security> {
         self.by_id.get_mut(&id)?.security.as_mut()
     }
 
     /// Protects a connection with these keys from now on.
-    pub fn use_keys(&mut self, id: AmfUeNgapId, security: Security) {
+    pub(crate) fn use_keys(&mut self, id: AmfUeNgapId, security: Security) {
         if let Some(phone) = self.by_id.get_mut(&id) {
             phone.security = Some(security);
         }
@@ -424,14 +428,14 @@ impl Phones {
 
     /// Marks that the gNB gets what it needs to serve a phone. Returns whether that is
     /// new.
-    pub fn set_up_context(&mut self, id: AmfUeNgapId) -> bool {
+    pub(crate) fn set_up_context(&mut self, id: AmfUeNgapId) -> bool {
         let phone = self.by_id.get_mut(&id);
         phone.is_some_and(|phone| !core::mem::replace(&mut phone.has_context, true))
     }
 
     /// A number for a question to another function about this phone. It replaces the
     /// last one.
-    pub fn ask(&mut self, id: AmfUeNgapId) -> RequestId {
+    pub(crate) fn ask(&mut self, id: AmfUeNgapId) -> RequestId {
         let question = RequestId(self.next_question);
         self.next_question += 1;
         if let Some(phone) = self.by_id.get_mut(&id) {
@@ -444,7 +448,7 @@ impl Phones {
     }
 
     /// The phone that waits for this answer. Each question has one answer.
-    pub fn answered(&mut self, question: RequestId) -> Option<AmfUeNgapId> {
+    pub(crate) fn answered(&mut self, question: RequestId) -> Option<AmfUeNgapId> {
         let id = self.by_question.remove(&question)?;
         self.by_id.get_mut(&id)?.question = None;
         Some(id)
@@ -452,7 +456,7 @@ impl Phones {
 
     /// The keys of the phone that has this temporary number, if they have the number
     /// `key_set`. The phone may still have an older connection.
-    pub fn security_of(&mut self, tmsi: Tmsi, key_set: u8) -> Option<&mut Security> {
+    pub(crate) fn security_of(&mut self, tmsi: Tmsi, key_set: u8) -> Option<&mut Security> {
         let supi = self.by_tmsi.get(&tmsi)?;
         let security = if let Some(absent) = self.absent.get_mut(supi) {
             &mut absent.security
@@ -465,7 +469,7 @@ impl Phones {
 
     /// Gives a new connection to the phone that uses this temporary number, with its
     /// keys. Returns the connection that it had before.
-    pub fn resume(&mut self, id: AmfUeNgapId, tmsi: Tmsi) -> Option<AmfUeNgapId> {
+    pub(crate) fn resume(&mut self, id: AmfUeNgapId, tmsi: Tmsi) -> Option<AmfUeNgapId> {
         let supi = *self.by_tmsi.get(&tmsi)?;
         let (security, numbers, old) = if let Some(absent) = self.absent.remove(&supi) {
             (Some(absent.security), absent.numbers, None)
@@ -490,7 +494,7 @@ impl Phones {
     ///
     /// Keys that it had elsewhere are of no use any more. Its temporary numbers stay
     /// until it confirms a new one.
-    pub fn authenticated(&mut self, id: AmfUeNgapId, supi: Supi) -> Option<AmfUeNgapId> {
+    pub(crate) fn authenticated(&mut self, id: AmfUeNgapId, supi: Supi) -> Option<AmfUeNgapId> {
         if self.by_id.get(&id)?.supi == Some(supi) {
             return None;
         }
@@ -509,13 +513,13 @@ impl Phones {
         old
     }
 
-    pub fn supi(&self, id: AmfUeNgapId) -> Option<Supi> {
+    pub(crate) fn supi(&self, id: AmfUeNgapId) -> Option<Supi> {
         self.by_id.get(&id)?.supi
     }
 
     /// Gives a phone a temporary number that no other phone has, out of `numbers`.
     /// Returns `None` if the phone is not connected or not authenticated.
-    pub fn assign_tmsi(
+    pub(crate) fn assign_tmsi(
         &mut self,
         id: AmfUeNgapId,
         mut numbers: impl FnMut() -> u32,
@@ -536,7 +540,7 @@ impl Phones {
     }
 
     /// The phone has the number that it was given last, so an older one is free.
-    pub fn confirm_tmsi(&mut self, id: AmfUeNgapId) {
+    pub(crate) fn confirm_tmsi(&mut self, id: AmfUeNgapId) {
         if let Some(phone) = self.by_id.get_mut(&id)
             && let Some(given) = phone.numbers.given.take()
             && let Some(old) = phone.numbers.confirmed.replace(given)
@@ -545,7 +549,7 @@ impl Phones {
         }
     }
 
-    pub fn registration(&self, supi: Supi) -> Option<&Registration> {
+    pub(crate) fn registration(&self, supi: Supi) -> Option<&Registration> {
         let id = self.by_supi.get(&supi)?;
         self.by_id.get(id)?.step.registration()
     }

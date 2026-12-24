@@ -117,10 +117,10 @@ pub struct Capture {
 #[non_exhaustive]
 pub struct Security {
     /// Encryption of NAS signaling.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "file::word")]
     pub ciphering: Ciphering,
     /// Concealment of the permanent identity when a phone sends it.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "file::word")]
     pub concealment: Concealment,
 }
 

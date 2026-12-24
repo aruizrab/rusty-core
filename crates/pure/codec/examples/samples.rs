@@ -4,8 +4,7 @@
 //! is there a third time, protected for that.
 
 #[path = "../tests/common/samples.rs"]
-#[allow(
-    dead_code,
+#[expect(
     clippy::unwrap_used,
     reason = "shared with the tests, where these are fine"
 )]

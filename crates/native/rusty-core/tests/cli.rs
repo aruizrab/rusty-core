@@ -52,6 +52,15 @@ fn explains_itself_when_misused() {
 }
 
 #[test]
+fn prints_the_published_schema() {
+    let output = run(&["schema"]);
+
+    assert!(output.status.success());
+    let published = include_str!("../../../../docs/scenario.schema.json");
+    assert_eq!(String::from_utf8(output.stdout).unwrap(), published);
+}
+
+#[test]
 fn accepts_a_valid_scenario() {
     let output = run(&["validate", EXAMPLE]);
 
@@ -253,6 +262,27 @@ fn output_that_nobody_reads_is_an_error_and_not_a_panic() {
     let error = String::from_utf8(output.stderr).unwrap();
     assert!(error.starts_with("cannot write output: "), "{error}");
     assert!(directory.join("manifest.json").exists());
+}
+
+#[test]
+fn output_that_nobody_reads_is_an_error_and_not_a_crash() {
+    for args in [
+        &["validate", REGISTRATION][..],
+        &["schema"],
+        &["--version"],
+        &["--help"],
+    ] {
+        let (reader, writer) = std::io::pipe().unwrap();
+        drop(reader);
+        let output = Command::new(env!("CARGO_BIN_EXE_rusty-core"))
+            .args(args)
+            .stdout(writer)
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(1), "{args:?}");
+        let error = String::from_utf8(output.stderr).unwrap();
+        assert!(error.starts_with("cannot write output: "), "{error}");
+    }
 }
 
 #[test]

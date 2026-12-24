@@ -3,7 +3,7 @@
 //! The keys are made up, because only the AUSF and the SIM can tell. The whole core
 //! with real keys is tested in the setup crate.
 
-#![allow(
+#![expect(
     clippy::unwrap_used,
     reason = "clippy.toml allows it in tests, but not in what tests call"
 )]

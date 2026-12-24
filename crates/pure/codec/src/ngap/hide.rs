@@ -114,7 +114,10 @@ fn without(key: &KGnb, octets: &[u8]) -> Vec<u8> {
     let mut copy = octets.to_vec();
     for (place, found) in octets.windows(key.len()).enumerate() {
         if found == key {
-            copy[place..place + key.len()].fill(0);
+            copy.iter_mut()
+                .skip(place)
+                .take(key.len())
+                .for_each(|octet| *octet = 0);
         }
     }
     copy

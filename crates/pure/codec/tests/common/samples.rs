@@ -3,9 +3,9 @@
 use rusty_core_codec::{nas, ngap};
 use rusty_core_types::{GnbId, Guami, Guti, STmsi, Snssai, Tac, Tai, Tmsi};
 
-pub const RAND: [u8; 16] = [0x11; 16];
-pub const AUTN: [u8; 16] = [0x22; 16];
-pub const KEY: [u8; 32] = [0x33; 32];
+pub(crate) const RAND: [u8; 16] = [0x11; 16];
+pub(crate) const AUTN: [u8; 16] = [0x22; 16];
+pub(crate) const KEY: [u8; 32] = [0x33; 32];
 
 fn guami() -> Guami {
     "999-70-010041".parse().unwrap()
@@ -67,7 +67,7 @@ fn diagnostics() -> ngap::CriticalityDiagnostics {
 
 /// Every NGAP message, in the order of their definitions.
 #[expect(clippy::too_many_lines, reason = "a table with one entry per message")]
-pub fn ngap() -> Vec<ngap::Message> {
+pub(crate) fn ngap() -> Vec<ngap::Message> {
     let amf_ue_id = ngap::AmfUeNgapId::try_from(0xFF_0000_0001).unwrap();
     let ran_ue_id = ngap::RanUeNgapId(0x8000_0001);
     let nas = ngap::NasPdu(vec![0x7E, 0x00, 0x43]);
@@ -206,7 +206,7 @@ fn capability() -> nas::UeSecurityCapability {
 }
 
 /// Every NAS message, in the order of their definitions. Some are there twice.
-pub fn nas() -> Vec<nas::Message> {
+pub(crate) fn nas() -> Vec<nas::Message> {
     let key_set = nas::KeySet::native(3).unwrap();
     let container = nas::NasContainer(vec![0x7E, 0x00, 0x43]);
     let guti: Guti = "5g-guti-9997001004100000001".parse().unwrap();

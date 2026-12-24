@@ -1,10 +1,5 @@
 //! Messages that other implementations sent.
 
-#![allow(
-    clippy::unwrap_used,
-    reason = "clippy.toml allows it in tests, but not in what tests call"
-)]
-
 mod common;
 
 use common::{octets, rows};

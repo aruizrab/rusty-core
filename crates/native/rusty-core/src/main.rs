@@ -2,6 +2,7 @@
 
 use std::env;
 use std::ffi::OsString;
+use std::fmt;
 use std::fs;
 use std::io::{self, Write as _};
 use std::path::Path;
@@ -32,18 +33,9 @@ fn main() -> ExitCode {
         [Some("sim"), _] => simulate(Path::new(&args[1]), None),
         [Some("sim"), _, _] => simulate(Path::new(&args[1]), Some(Path::new(&args[2]))),
         [Some("validate"), _] => validate(Path::new(&args[1])),
-        [Some("schema")] => {
-            print!("{}", json_schema());
-            Ok(())
-        }
-        [Some("--version")] => {
-            println!("rusty-core {}", env!("CARGO_PKG_VERSION"));
-            Ok(())
-        }
-        [Some("--help")] => {
-            println!("{USAGE}");
-            Ok(())
-        }
+        [Some("schema")] => print(format_args!("{}", json_schema())),
+        [Some("--version")] => print(format_args!("rusty-core {}\n", env!("CARGO_PKG_VERSION"))),
+        [Some("--help")] => print(format_args!("{USAGE}\n")),
         _ => {
             eprintln!("{USAGE}");
             return ExitCode::from(2);
@@ -65,8 +57,11 @@ fn simulate(path: &Path, directory: Option<&Path>) -> Result<(), String> {
     let mut simulation = new.map_err(|error| format!("{}: {error}", path.display()))?;
     let Some(directory) = directory else {
         if scenario.capture.export_keys || !scenario.capture.interfaces.is_empty() {
-            // The run matters more than the note, so it goes on if nobody can read it.
             let note = "note: nothing is recorded, because no directory was given";
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "the run matters more than the note, so it goes on if nobody can read it"
+            )]
             let _ = writeln!(io::stderr(), "{note}");
         }
         return print_run(path, &scenario, &mut simulation, ());
@@ -79,10 +74,8 @@ fn simulate(path: &Path, directory: Option<&Path>) -> Result<(), String> {
     let result = print_run(path, &scenario, &mut simulation, recording.observer());
     // A run that did not end as it should is worth keeping too.
     let checksum = recording.finish().map_err(cannot_record)?;
-    // `println!` would panic if nobody reads the output any more.
     let place = directory.display();
-    let printed = writeln!(io::stdout(), "recorded in {place}, sha256:{checksum}")
-        .map_err(cannot_write_output);
+    let printed = print(format_args!("recorded in {place}, sha256:{checksum}\n"));
     result.and(printed)
 }
 
@@ -109,6 +102,14 @@ fn print_run(
     }
 }
 
+/// Unlike `println!`, this does not panic if nobody reads the output any more.
+fn print(text: fmt::Arguments<'_>) -> Result<(), String> {
+    let mut out = io::stdout().lock();
+    out.write_fmt(text)
+        .and_then(|()| out.flush())
+        .map_err(cannot_write_output)
+}
+
 #[expect(clippy::needless_pass_by_value, reason = "fits `map_err`")]
 fn cannot_write_output(error: io::Error) -> String {
     format!("cannot write output: {error}")
@@ -116,9 +117,8 @@ fn cannot_write_output(error: io::Error) -> String {
 
 fn validate(path: &Path) -> Result<(), String> {
     let (_, scenario) = load(path)?;
-    println!("{}: valid", path.display());
-    println!("{}", identity(&scenario));
-    Ok(())
+    let (file, identity) = (path.display(), identity(&scenario));
+    print(format_args!("{file}: valid\n{identity}\n"))
 }
 
 /// What identifies a run, together with the version.

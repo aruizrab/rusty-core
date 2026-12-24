@@ -51,7 +51,7 @@ impl SubscribedSlices {
         }
         let mut sorted: Vec<_> = slices.iter().collect();
         sorted.sort_unstable();
-        if sorted.windows(2).any(|pair| pair[0] == pair[1]) {
+        if sorted.array_windows().any(|[a, b]| a == b) {
             return Err(InvalidSlices::Repeated);
         }
         Ok(slices)

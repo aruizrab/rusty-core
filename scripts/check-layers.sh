@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Enforce the crate layers of docs/adr/0006-crate-layers.md, together with
-# crates/pure/clippy.toml. Usage: scripts/check-layers.sh [workspace directory]
+# the clippy.toml of the layers. Usage: scripts/check-layers.sh [workspace directory]
 set -euo pipefail
 cd "${1:-$(dirname "$0")/..}"
 
@@ -13,7 +13,7 @@ runtimes='tokio|async_.*|futures.*|embassy_.*|embedded_io_async|smol|mio|pollste
 # Conditions that make code differ between builds. CI builds with all features, so
 # it never sees code for when a feature is off.
 varies='\btarget_(abi|arch|endian|env|family|feature|has_atomic|os|pointer_width|vendor)\b|\bdebug_assertions\b'
-varies+='|\bcfg(_attr)?!?\(.*(\b(unix|windows|clippy|panic)\b|\bnot\([^)]*\bfeature\b)'
+varies+='|\bcfg_select!|\bcfg(_attr)?!?\(.*(\b(unix|windows|clippy|panic)\b|\bnot\([^)]*\bfeature\b)'
 
 failed=0
 fail() { echo "error: $1" >&2; failed=1; }
@@ -38,24 +38,58 @@ while IFS=$'\t' read -r name manifest; do
   grep -A1 '^\[lints\]' "$manifest" | grep '^workspace = true' >/dev/null ||
     fail "$name must inherit the workspace lints"
 
+  # `clippy::allow_attributes` does not look at attributes for a whole file.
+  # shellcheck disable=SC2016 # The variables are Perl's.
+  found=$(find "$dir" -name '*.rs' -print0 | xargs -0 perl -0777 -ne '
+    while (/^[ \t]*(#!\[[^\]]*\ballow\s*\([^\]]*\])/mg) {
+      my ($attribute, $start) = ($1, $-[1]);
+      $attribute =~ s/"([^"\\]|\\.)*"//g;
+      next if $attribute =~ /\bclippy::allow_attributes\b/;
+      print "$ARGV:", 1 + (substr($_, 0, $start) =~ tr/\n//), "\n";
+    }')
+  [[ -z $found ]] || fail "$name must use #![expect] instead of #![allow]: $found"
+
   case $dir in
-    crates/pure/*) target=wasm32v1-none ;;
-    crates/portable/*) target=wasm32-unknown-unknown ;;
+    crates/pure/*) layer=crates/pure target=wasm32v1-none ;;
+    crates/portable/*) layer=crates/portable target=wasm32-unknown-unknown ;;
     crates/native/*) continue ;;
     *) fail "$name is in $dir, which is not a known layer"; continue ;;
   esac
 
-  if [[ $dir == crates/pure/* ]]; then
-    [[ ! -e $dir/clippy.toml && ! -e $dir/.clippy.toml ]] ||
-      fail "$name must not replace crates/pure/clippy.toml"
+  package=$(jq --arg name "$name" '.packages[] | select(.source == null and .name == $name)' <<<"$metadata")
+  [[ ! -e $dir/clippy.toml && ! -e $dir/.clippy.toml ]] ||
+    fail "$name must not replace $layer/clippy.toml"
 
-    package=$(jq --arg name "$name" '.packages[] | select(.source == null and .name == $name)' <<<"$metadata")
+  # Dependencies point from native to portable to pure, those of tests too.
+  higher=crates/native/
+  [[ $layer != crates/pure ]] || higher='crates/(native|portable)/'
+  paths=$(jq -r --arg root "$root/" '.dependencies[].path // empty | ltrimstr($root)' <<<"$package")
+  if bad=$(grep -E "^$higher" <<<"$paths" | paste -sd ' '); then
+    fail "$name must not depend on a higher layer: $bad"
+  fi
 
+  # Lints for the code that ships. Tests may do all of this. An exception needs
+  # `#[expect]` with a reason, except for `disallowed_types` in pure crates.
+  lints=(-D clippy::print_stdout -D clippy::print_stderr)
+  if [[ $layer == crates/pure ]]; then
+    # `forbid` for the whole workspace would break derives that expand to an
+    # `allow` of Clippy groups, as those of clap do.
+    lints+=(-F clippy::disallowed_types -D clippy::panic -D clippy::unreachable)
+  fi
+  if [[ $name == rusty-core-codec ]]; then
+    # It reads octets from strangers, and an index out of range panics.
+    lints+=(-D clippy::indexing_slicing -D clippy::string_slice)
+  fi
+
+  if [[ $layer == crates/pure ]]; then
     # The wasm build proves nothing about code that only other builds see. So
     # `no_std` must be unconditional, `std` is for tests only, and code must not
     # vary by platform or build type.
     grep -Fxq '#![no_std]' "$dir/src/lib.rs" ||
       fail "$name must have the line #![no_std] in src/lib.rs"
+    library=$(jq -r '.targets[] | select(.kind | index("lib")) | .src_path' <<<"$package")
+    [[ $library == "$root/$dir/src/lib.rs" ]] ||
+      fail "$name must have its library in src/lib.rs, not in $library"
     source=$(code "$dir")
     if found=$(awk '/extern +crate +std/ && !/#\[cfg\(test\)\]/ && previous !~ /#\[cfg\(test\)\]/ { print; n = 1 }
       { previous = $0 } END { exit !n }' <<<"$source"); then
@@ -99,11 +133,8 @@ while IFS=$'\t' read -r name manifest; do
   cargo build --locked --quiet --lib -p "$name" --all-features --target "$target" ||
     fail "$name must compile for $target"
 
-  # `forbid` for the whole workspace would break derives that expand to an `allow`
-  # of Clippy groups, as those of clap do.
-  [[ $dir != crates/pure/* ]] ||
-    cargo clippy --locked --quiet --lib -p "$name" --all-features -- -F clippy::disallowed_types ||
-    fail "$name must pass Clippy with crates/pure/clippy.toml"
+  cargo clippy --locked --quiet --lib --no-deps -p "$name" --all-features -- "${lints[@]}" ||
+    fail "$name must pass Clippy with the lints of $layer"
 done <<<"$crates"
 
 exit "$failed"

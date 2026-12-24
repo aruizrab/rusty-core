@@ -1,6 +1,9 @@
 //! Tests of the scenario format against `scenarios/one-phone.yaml`.
 
-use rusty_core_scenario::{Action, Interface, Scenario, Subscription, json_schema};
+use std::collections::BTreeSet;
+
+use rusty_core_scenario::{Action, Interface, Name, Scenario, Subscription, json_schema};
+use serde_json::Value;
 
 const EXAMPLE: &str = include_str!("../../../../scenarios/one-phone.yaml");
 
@@ -239,6 +242,102 @@ fn rejects_yaml_that_hides_its_meaning() {
     rejects(&tag, &[("gnb: !include", "unsupported tag")]);
 }
 
+/// Whether a schema allows a fixed set of words.
+fn has_words(schema: &Value) -> bool {
+    let choices = schema["oneOf"].as_array().into_iter().flatten();
+    schema["enum"].is_array()
+        || choices
+            .into_iter()
+            .any(|choice| choice["const"].is_string())
+}
+
+/// Every place below `at` where the published schema expects one of a fixed set of
+/// words, as a JSON pointer.
+fn places_of_words(schema: &Value, at: &str) -> BTreeSet<String> {
+    let node = schema.pointer(at).expect("a place in the schema");
+    let is_definition = at
+        .rsplit_once('/')
+        .is_some_and(|(parent, _)| parent == "/$defs");
+    let target = node["$ref"].as_str().and_then(|to| to.strip_prefix('#'));
+    let target = target.and_then(|to| schema.pointer(to));
+    if target.is_some_and(has_words) || (has_words(node) && !is_definition) {
+        return BTreeSet::from([at.to_owned()]);
+    }
+    let keys: Vec<_> = match node {
+        Value::Object(map) => map.keys().cloned().collect(),
+        Value::Array(list) => (0..list.len()).map(|index| index.to_string()).collect(),
+        _ => Vec::new(),
+    };
+    let keys = keys
+        .iter()
+        .map(|key| key.replace('~', "~0").replace('/', "~1"));
+    keys.flat_map(|key| places_of_words(schema, &format!("{at}/{key}")))
+        .collect()
+}
+
+/// The YAML library reads an enum from such maps too, but the schema does not. If the
+/// schema gets another set of words, this fails until there is a case for it.
+#[test]
+fn rejects_a_map_in_place_of_a_word() {
+    let cases = [
+        (
+            "/$defs/StepFile/properties/do",
+            "do: register",
+            "do: WORD",
+            "register",
+        ),
+        (
+            "/$defs/CaptureFile/properties/interfaces/items",
+            "[n1, n2]",
+            "[n2, WORD]",
+            "n1",
+        ),
+        (
+            "/$defs/Security/properties/ciphering",
+            "  slices:",
+            "  security: {ciphering: WORD}\n  slices:",
+            "nea0",
+        ),
+        (
+            "/$defs/Security/properties/concealment",
+            "  slices:",
+            "  security: {concealment: WORD}\n  slices:",
+            "none",
+        ),
+        (
+            "/$defs/PhoneFile/properties/subscription",
+            "supi:",
+            "subscription: WORD\n    supi:",
+            "unknown",
+        ),
+    ];
+    let schema = serde_json::from_str(&json_schema()).expect("a schema in JSON");
+    let tested = cases.map(|(place, ..)| place.to_owned());
+    assert_eq!(places_of_words(&schema, ""), BTreeSet::from(tested));
+
+    for (_, from, to, word) in cases {
+        let written = |value: &str| edited(from, &to.replace("WORD", value));
+        assert!(Scenario::parse(&written(word)).is_ok(), "{word}");
+        for nothing in ["", " null", " ~", " {}"] {
+            let yaml = written(&format!("{{{word}:{nothing}}}"));
+            let problems = Scenario::parse(&yaml).expect_err(&yaml);
+            assert_eq!(problems[0].message, "expected string scalar");
+        }
+    }
+    let block = edited("do: register", "do:\n      register:");
+    rejects(&block, &[("register:", "expected string scalar")]);
+}
+
+#[test]
+fn limits_the_length_of_a_name() {
+    for (length, valid) in [(0, false), (1, true), (63, true), (64, false)] {
+        let name = "a".repeat(length);
+        assert_eq!(name.parse::<Name>().is_ok(), valid, "{length}");
+        let yaml = EXAMPLE.replace("gnb-1", &format!("\"{name}\""));
+        assert_eq!(Scenario::parse(&yaml).is_ok(), valid, "{length}");
+    }
+}
+
 #[test]
 fn problems_do_not_repeat_identities() {
     for supi in [
@@ -265,6 +364,8 @@ fn names_the_column() {
     // One error from the parser and one contradiction.
     assert_eq!(position(&edited("seed: 1", "seed: x")), (6, 7));
     assert_eq!(position(&edited("[n1, n2]", "[n2, n2]")), (31, 20));
+    // A word is read in two steps, which must not lose the place.
+    assert_eq!(position(&edited("do: register", "do: x")), (25, 9));
 }
 
 #[test]
@@ -391,6 +492,10 @@ fn hash_changes_with_the_meaning() {
 }
 
 #[test]
+#[expect(
+    clippy::let_underscore_must_use,
+    reason = "any result is fine, as long as it is not a panic"
+)]
 fn broken_files_are_errors_and_not_crashes() {
     for end in 0..EXAMPLE.len() {
         let _ = Scenario::parse(&EXAMPLE[..end]);

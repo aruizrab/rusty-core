@@ -25,7 +25,10 @@ const MAX_TRACKING_AREAS: usize = 16;
 fn text(digits: impl Iterator<Item = u8>) -> String {
     let mut text = String::new();
     for digit in digits {
-        // Writing to a string cannot fail.
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "writing to a string cannot fail"
+        )]
         let _ = write!(text, "{digit}");
     }
     text
@@ -151,7 +154,11 @@ macro_rules! same {
         pub(super) const fn $from_wire(wire: $wire) -> Option<$ours> {
             match wire {
                 $(<$wire>::$their => Some($ours::$our),)*
-                #[allow(unreachable_patterns, reason = "where every value has a pair")]
+                #[allow(
+                    clippy::allow_attributes,
+                    unreachable_patterns,
+                    reason = "unreachable only where every value has a pair"
+                )]
                 _ => None,
             }
         }

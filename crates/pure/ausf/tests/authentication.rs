@@ -1,6 +1,6 @@
 //! A scripted AMF and a phone authenticate with the AUSF and the UDM.
 
-#![allow(
+#![expect(
     clippy::unwrap_used,
     reason = "clippy.toml allows it in tests, but not in what tests call"
 )]

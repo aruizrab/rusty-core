@@ -1,6 +1,6 @@
 //! Protected messages, against captures of other cores and against an attacker.
 
-#![allow(
+#![expect(
     clippy::unwrap_used,
     reason = "clippy.toml allows it in tests, but not in what tests call"
 )]

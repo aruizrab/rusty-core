@@ -21,17 +21,17 @@ use rusty_core_sim::Sim;
 use rusty_core_types::{Guti, STmsi};
 use rusty_core_ue::{Command, Config, Downlink, Event, Message, Phone, Timer, Uplink};
 
-pub const GNB: NodeId = NodeId::new(1, 0);
-pub const PHONE: NodeId = NodeId::new(2, 0);
-pub const USER: NodeId = NodeId::new(3, 0);
+pub(crate) const GNB: NodeId = NodeId::new(1, 0);
+pub(crate) const PHONE: NodeId = NodeId::new(2, 0);
+pub(crate) const USER: NodeId = NodeId::new(3, 0);
 
 /// 5G-EA0, 128-5G-EA2 and 128-5G-IA2.
-pub const CAPABILITY: UeSecurityCapability = UeSecurityCapability::nr(0xA0, 0x20);
-pub const KEY_SET: u8 = 2;
+pub(crate) const CAPABILITY: UeSecurityCapability = UeSecurityCapability::nr(0xA0, 0x20);
+pub(crate) const KEY_SET: u8 = 2;
 
 /// What the phone did, in order.
 #[derive(Debug, PartialEq)]
-pub enum Did {
+pub(crate) enum Did {
     Connected(RrcEstablishmentCause, Option<STmsi>, Vec<u8>),
     /// It sent this to the core, without protection or with the right one.
     Said(Nas),
@@ -64,7 +64,7 @@ impl Observer<Phone> for Recorder {
     }
 }
 
-pub fn config() -> Config {
+pub(crate) fn config() -> Config {
     Config {
         gnb: GNB,
         supi: "imsi-999700000000001".parse().unwrap(),
@@ -75,7 +75,7 @@ pub fn config() -> Config {
 }
 
 /// A simulation in which only the phone exists. The test plays everyone else.
-pub struct Bench {
+pub(crate) struct Bench {
     pub sim: Sim<Phone>,
     /// The core's side of the protection. `None` until there is any.
     pub network: Option<SecurityContext>,
@@ -83,11 +83,11 @@ pub struct Bench {
 
 impl Bench {
     /// A phone that nobody uses yet.
-    pub fn new() -> Self {
+    pub(crate) fn new() -> Self {
         Self::with(config())
     }
 
-    pub fn with(config: Config) -> Self {
+    pub(crate) fn with(config: Config) -> Self {
         let mut sim = Sim::new(1);
         sim.insert(PHONE, Phone::new(config).unwrap(), Time::ZERO)
             .unwrap();
@@ -95,7 +95,7 @@ impl Bench {
     }
 
     /// A phone that has sent its request.
-    pub fn registering() -> Self {
+    pub(crate) fn registering() -> Self {
         let mut bench = Self::new();
         bench.register();
         bench
@@ -103,7 +103,7 @@ impl Bench {
 
     /// A phone that has answered a challenge. The core knows the keys, but the
     /// phone does not protect messages yet.
-    pub fn challenged() -> (Self, Expected) {
+    pub(crate) fn challenged() -> (Self, Expected) {
         let mut bench = Self::registering();
         let (challenge, expected) = challenge(1);
         bench.plain(challenge);
@@ -111,7 +111,7 @@ impl Bench {
     }
 
     /// A phone that protects messages.
-    pub fn secured() -> Self {
+    pub(crate) fn secured() -> Self {
         let (mut bench, expected) = Self::challenged();
         bench.network = Some(expected.security(NasAlgorithm::Aes));
         bench.protected(command(NasAlgorithm::Aes));
@@ -119,23 +119,23 @@ impl Bench {
     }
 
     /// A phone that registered and then lost its connection.
-    pub fn idle() -> Self {
+    pub(crate) fn idle() -> Self {
         let mut bench = Self::secured();
         bench.protected(accept());
         bench.radio(Downlink::Release);
         bench
     }
 
-    pub fn phone(&self) -> &Phone {
+    pub(crate) fn phone(&self) -> &Phone {
         self.sim.node(PHONE).unwrap()
     }
 
-    pub fn send(&mut self, from: NodeId, message: Message) -> Vec<Did> {
+    pub(crate) fn send(&mut self, from: NodeId, message: Message) -> Vec<Did> {
         self.sim.send(from, PHONE, message, &mut ());
         self.wait(Duration::ZERO)
     }
 
-    pub fn wait(&mut self, time: Duration) -> Vec<Did> {
+    pub(crate) fn wait(&mut self, time: Duration) -> Vec<Did> {
         let mut recorder = Recorder::default();
         self.sim
             .run_until(self.sim.now().after(time), &mut recorder);
@@ -154,25 +154,25 @@ impl Bench {
         .collect()
     }
 
-    pub fn register(&mut self) -> Vec<Did> {
+    pub(crate) fn register(&mut self) -> Vec<Did> {
         self.send(USER, Message::Command(Command::Register))
     }
 
-    pub fn radio(&mut self, downlink: Downlink) -> Vec<Did> {
+    pub(crate) fn radio(&mut self, downlink: Downlink) -> Vec<Did> {
         self.send(GNB, Message::Downlink(downlink))
     }
 
-    pub fn octets(&mut self, octets: Vec<u8>) -> Vec<Did> {
+    pub(crate) fn octets(&mut self, octets: Vec<u8>) -> Vec<Did> {
         self.radio(Downlink::Nas(NasPdu(octets)))
     }
 
     /// The core sends a message without protection.
-    pub fn plain(&mut self, message: impl Into<Nas>) -> Vec<Did> {
+    pub(crate) fn plain(&mut self, message: impl Into<Nas>) -> Vec<Did> {
         self.octets(message.into().encode().unwrap())
     }
 
     /// The core sends a message with protection.
-    pub fn protected(&mut self, message: impl Into<Nas>) -> Vec<Did> {
+    pub(crate) fn protected(&mut self, message: impl Into<Nas>) -> Vec<Did> {
         let network = self.network.as_mut().unwrap();
         let octets = network.protect(&message.into()).unwrap();
         self.octets(octets)
@@ -180,29 +180,33 @@ impl Bench {
 }
 
 /// What the home network expects after a challenge.
-pub struct Expected {
+pub(crate) struct Expected {
     pub res_star: [u8; 16],
     pub k_amf: KAmf,
 }
 
 impl Expected {
-    pub fn security(&self, ciphering: NasAlgorithm) -> SecurityContext {
+    pub(crate) fn security(&self, ciphering: NasAlgorithm) -> SecurityContext {
         SecurityContext::new(Side::Network, &self.k_amf, ciphering)
     }
 }
 
 /// The sequence number with this counter, always with the same index.
-pub const fn sqn(counter: u64) -> u64 {
+pub(crate) const fn sqn(counter: u64) -> u64 {
     counter << 5 | 1
 }
 
 /// The genuine challenge with a counter, which starts at 1.
-pub fn challenge(counter: u64) -> (AuthenticationRequest, Expected) {
+pub(crate) fn challenge(counter: u64) -> (AuthenticationRequest, Expected) {
     challenge_with(1, counter, [0x80, 0])
 }
 
 /// The challenge of a network with this key and authentication management field.
-pub fn challenge_with(k: u8, counter: u64, amf: [u8; 2]) -> (AuthenticationRequest, Expected) {
+pub(crate) fn challenge_with(
+    k: u8,
+    counter: u64,
+    amf: [u8; 2],
+) -> (AuthenticationRequest, Expected) {
     const NETWORK: &str = "5G:mnc070.mcc999.3gppnetwork.org";
     let milenage = milenage(k);
     let rand = rand(counter);
@@ -229,16 +233,16 @@ pub fn challenge_with(k: u8, counter: u64, amf: [u8; 2]) -> (AuthenticationReque
     (request, expected)
 }
 
-pub fn milenage(k: u8) -> Milenage {
+pub(crate) fn milenage(k: u8) -> Milenage {
     Milenage::new(&K::from_bytes([k; 16]), &Opc::from_bytes([2; 16]))
 }
 
 /// A different one for each counter.
-pub fn rand(counter: u64) -> [u8; 16] {
+pub(crate) fn rand(counter: u64) -> [u8; 16] {
     (u128::from(counter) << 64 | 0xAB).to_be_bytes()
 }
 
-pub fn command(ciphering: NasAlgorithm) -> SecurityModeCommand {
+pub(crate) fn command(ciphering: NasAlgorithm) -> SecurityModeCommand {
     SecurityModeCommand {
         ciphering: ciphering.into(),
         integrity: Algorithm::Aes,
@@ -248,7 +252,7 @@ pub fn command(ciphering: NasAlgorithm) -> SecurityModeCommand {
     }
 }
 
-pub fn accept() -> RegistrationAccept {
+pub(crate) fn accept() -> RegistrationAccept {
     RegistrationAccept {
         access: AccessType::ThreeGpp,
         guti: Some(guti()),
@@ -258,6 +262,6 @@ pub fn accept() -> RegistrationAccept {
     }
 }
 
-pub fn guti() -> Guti {
+pub(crate) fn guti() -> Guti {
     "5g-guti-9997001004100000001".parse().unwrap()
 }
