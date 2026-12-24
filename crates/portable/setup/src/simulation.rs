@@ -1,5 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
+use std::net::Ipv4Addr;
 
 use rusty_core_amf::{self as amf, Amf};
 use rusty_core_ausf::{self as ausf, Ausf};
@@ -86,6 +87,8 @@ impl Simulation {
             ciphering: nas_ciphering(scenario),
             ausf: AUSF,
             udm: UDM,
+            // There is no SMF yet, so the phones get their requests for sessions back.
+            smfs: BTreeMap::new(),
         })?;
         simulation.add(AMF, AMF_NAME, AnyNode::Amf(amf))?;
         let ausf = Ausf::new(ausf::Config {
@@ -96,7 +99,7 @@ impl Simulation {
         let udm = Udm::new(subscribers(scenario)?);
         simulation.add(UDM, UDM_NAME, AnyNode::Udm(udm))?;
 
-        for (name, gnb) in &scenario.gnbs {
+        for ((name, gnb), number) in scenario.gnbs.iter().zip(0..) {
             let node = Gnb::new(gnb::Config {
                 amf: AMF,
                 name: NodeName::try_from(name.as_str())?,
@@ -104,6 +107,7 @@ impl Simulation {
                 plmn: network.plmn,
                 tracking_area: gnb.tracking_area,
                 slices: network.slices.clone(),
+                n3_address: gnb_address(number),
             })?;
             simulation.add(gnb_node(gnb.id), name.as_str(), AnyNode::Gnb(node))?;
         }
@@ -181,6 +185,13 @@ const fn session_type(session_type: scenario::SessionType) -> SessionType {
         scenario::SessionType::Ethernet => SessionType::Ethernet,
         scenario::SessionType::Unstructured => SessionType::Unstructured,
     }
+}
+
+/// The address on N3 of the gNB with this position. It is private, and nothing else in a
+/// run has an address from 10.128.0.0 on.
+fn gnb_address(number: u32) -> Ipv4Addr {
+    let first = Ipv4Addr::new(10, 128, 0, 1);
+    Ipv4Addr::from_bits(first.to_bits().wrapping_add(number))
 }
 
 fn gnb_node(id: GnbId) -> NodeId {

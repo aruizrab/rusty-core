@@ -1,5 +1,10 @@
 //! The radio side of data sessions, of which the AMF passes on what the SMF asks.
 
+#![expect(
+    clippy::unwrap_used,
+    reason = "clippy.toml allows it in tests, but not in what tests call"
+)]
+
 mod common;
 
 use common::{Bench, Did, OTHER_PHONE, PHONE, amf_id, connect, downlink_nas, nas};

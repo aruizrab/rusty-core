@@ -19,9 +19,11 @@ rusty-core-node.workspace = true
 rusty-core-scenario = { path = "../../portable/scenario" }
 rusty-core-setup = { path = "../../portable/setup" }
 rusty-core-sim = { path = "../../pure/sim" }
+rusty-core-smf = { path = "../../pure/smf" }
 rusty-core-types = { path = "../../pure/types" }
 rusty-core-udm = { path = "../../pure/udm" }
 rusty-core-ue = { path = "../../pure/ue" }
+rusty-core-upf = { path = "../../pure/upf" }
 serde.workspace = true
 serde_json.workspace = true
 

@@ -132,6 +132,7 @@ fn a_gnb_of_another_network_is_refused_and_stays_down() {
         ciphering: NasAlgorithm::Aes,
         ausf: node(&original, "ausf"),
         udm: node(&original, "udm"),
+        smfs: [].into(),
     });
     let mut sim = Sim::new(1);
     let gnb = original.sim.node(gnb_node).unwrap().clone();
@@ -539,15 +540,15 @@ fn knows_which_data_sessions_should_be_open_at_the_end() {
     assert_eq!(simulation(&refused).sessions_at_end, [].into());
 }
 
-/// The core drops the request, and the phone gives up in the end.
+/// The AMF returns the request at once.
 #[test]
-fn a_phone_survives_a_core_that_does_not_answer() {
+fn a_phone_learns_that_the_core_has_no_smf() {
     let mut simulation = simulation(&with_steps(&["at: 1500ms, do: open_session"]));
     let phone = node(&simulation, "phone-1");
     let reports = run(&mut simulation.sim).reports;
     let given_up = Event::Phone(ue::Event::SessionNotOpened {
         session: PduSessionId::new(1).unwrap(),
-        reason: ue::SessionFailure::NoAnswer,
+        reason: ue::SessionFailure::NotForwarded(GmmCause::PayloadWasNotForwarded),
     });
     assert_eq!(reports.last(), Some(&given_up));
     assert!(is_registered(&simulation.sim, phone));

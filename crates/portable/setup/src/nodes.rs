@@ -9,12 +9,16 @@ use rusty_core_amf::{self as amf, Amf};
 use rusty_core_ausf::{self as ausf, Ausf};
 use rusty_core_codec::{
     ngap,
+    pfcp::delivery::Datagram,
     sbi::{namf, nausf, nsmf, nudm},
+    traffic::{IpPacket, TunnelDatagram},
 };
 use rusty_core_gnb::{self as gnb, Downlink, Gnb, Uplink};
 use rusty_core_node::{Ctx, HideKeys, Input, Node, NodeId};
+use rusty_core_smf::{self as smf, Smf};
 use rusty_core_udm::{self as udm, Udm};
 use rusty_core_ue::{self as ue, Command, Phone};
+use rusty_core_upf::{self as upf, Upf};
 use serde::{Deserialize, Serialize};
 
 use crate::timeline::{NoEvent, StepDue, Timeline};
@@ -28,6 +32,10 @@ pub enum AnyNode {
     Ausf(Ausf),
     /// The unified data management function.
     Udm(Udm),
+    /// A session management function. No scenario has one yet.
+    Smf(Box<Smf>),
+    /// A user plane function. No scenario has one yet.
+    Upf(Box<Upf>),
     /// A simulated base station.
     Gnb(Gnb),
     /// A simulated phone.
@@ -49,6 +57,12 @@ pub enum Message {
     Nsmf(nsmf::Message),
     /// Between the UDM and a function that asks it.
     Nudm(nudm::Message),
+    /// The octets of one PFCP message, between an SMF and a UPF.
+    N4(Datagram),
+    /// The octets of one GTP-U packet, between a gNB and a UPF.
+    N3(TunnelDatagram),
+    /// One IP packet, between a UPF and a data network.
+    N6(IpPacket),
     /// From a phone to a gNB.
     Uplink(Uplink),
     /// From a gNB to a phone.
@@ -65,6 +79,9 @@ impl HideKeys for Message {
             Self::Nausf(message) => Self::Nausf(message.without_keys()),
             Self::Nsmf(message) => Self::Nsmf(message.without_keys()),
             Self::Nudm(message) => Self::Nudm(message.without_keys()),
+            Self::N4(datagram) => Self::N4(datagram.without_keys()),
+            Self::N3(datagram) => Self::N3(datagram.without_keys()),
+            Self::N6(packet) => Self::N6(packet.without_keys()),
             Self::Uplink(uplink) => Self::Uplink(uplink.without_keys()),
             Self::Downlink(downlink) => Self::Downlink(downlink.without_keys()),
             // Carry no key.
@@ -85,6 +102,9 @@ impl std::fmt::Debug for Message {
             Self::Nausf(message) => message.fmt(f),
             Self::Nsmf(message) => message.fmt(f),
             Self::Nudm(message) => message.fmt(f),
+            Self::N4(datagram) => datagram.fmt(f),
+            Self::N3(datagram) => datagram.fmt(f),
+            Self::N6(packet) => packet.fmt(f),
             Self::Uplink(uplink) => uplink.fmt(f),
             Self::Downlink(downlink) => downlink.fmt(f),
             Self::Command(command) => command.fmt(f),
@@ -99,6 +119,10 @@ pub enum Timer {
     Amf(amf::Timer),
     /// A timer of the AUSF.
     Ausf(ausf::Timer),
+    /// A timer of an SMF.
+    Smf(smf::Timer),
+    /// A timer of a UPF.
+    Upf(upf::Timer),
     /// A timer of a gNB.
     Gnb(gnb::Timer),
     /// A timer of a phone.
@@ -116,6 +140,10 @@ pub enum Event {
     Ausf(ausf::Event),
     /// From the UDM.
     Udm(udm::Event),
+    /// From an SMF.
+    Smf(smf::Event),
+    /// From a UPF.
+    Upf(upf::Event),
     /// From a gNB.
     Gnb(gnb::Event),
     /// From a phone.
@@ -147,6 +175,16 @@ impl Node for AnyNode {
             Self::Udm(udm) => {
                 if let Some(input) = accept(input, to_udm, |_| None, ctx) {
                     ctx.delegate(|ctx| udm.handle(input, ctx));
+                }
+            }
+            Self::Smf(smf) => {
+                if let Some(input) = accept(input, to_smf, smf_timer, ctx) {
+                    ctx.delegate(|ctx| smf.handle(input, ctx));
+                }
+            }
+            Self::Upf(upf) => {
+                if let Some(input) = accept(input, to_upf, upf_timer, ctx) {
+                    ctx.delegate(|ctx| upf.handle(input, ctx));
                 }
             }
             Self::Gnb(gnb) => {
@@ -200,7 +238,12 @@ fn to_amf(message: Message) -> Option<amf::Message> {
         Message::Nausf(message) => Some(amf::Message::Nausf(message)),
         Message::Nsmf(message) => Some(amf::Message::Nsmf(message)),
         Message::Nudm(message) => Some(amf::Message::Nudm(message)),
-        Message::Uplink(_) | Message::Downlink(_) | Message::Command(_) => None,
+        Message::N4(_)
+        | Message::N3(_)
+        | Message::N6(_)
+        | Message::Uplink(_)
+        | Message::Downlink(_)
+        | Message::Command(_) => None,
     }
 }
 
@@ -211,6 +254,9 @@ fn to_ausf(message: Message) -> Option<ausf::Message> {
         Message::N2(_)
         | Message::Namf(_)
         | Message::Nsmf(_)
+        | Message::N4(_)
+        | Message::N3(_)
+        | Message::N6(_)
         | Message::Uplink(_)
         | Message::Downlink(_)
         | Message::Command(_) => None,
@@ -224,12 +270,48 @@ fn to_udm(message: Message) -> Option<udm::Message> {
         | Message::Namf(_)
         | Message::Nausf(_)
         | Message::Nsmf(_)
+        | Message::N4(_)
+        | Message::N3(_)
+        | Message::N6(_)
         | Message::Uplink(_)
         | Message::Downlink(_)
         | Message::Command(_) => None,
     }
 }
 
+fn to_smf(message: Message) -> Option<smf::Message> {
+    match message {
+        Message::Namf(message) => Some(smf::Message::Namf(message)),
+        Message::Nsmf(message) => Some(smf::Message::Nsmf(message)),
+        Message::Nudm(message) => Some(smf::Message::Nudm(message)),
+        Message::N4(datagram) => Some(smf::Message::N4(datagram)),
+        Message::N2(_)
+        | Message::Nausf(_)
+        | Message::N3(_)
+        | Message::N6(_)
+        | Message::Uplink(_)
+        | Message::Downlink(_)
+        | Message::Command(_) => None,
+    }
+}
+
+fn to_upf(message: Message) -> Option<upf::Message> {
+    match message {
+        Message::N4(datagram) => Some(upf::Message::N4(datagram)),
+        Message::N3(datagram) => Some(upf::Message::N3(datagram)),
+        Message::N6(packet) => Some(upf::Message::N6(packet)),
+        Message::N2(_)
+        | Message::Namf(_)
+        | Message::Nausf(_)
+        | Message::Nsmf(_)
+        | Message::Nudm(_)
+        | Message::Uplink(_)
+        | Message::Downlink(_)
+        | Message::Command(_) => None,
+    }
+}
+
+/// A gNB cannot use what a UPF sends it yet.
 fn to_gnb(message: Message) -> Option<gnb::Message> {
     match message {
         Message::N2(octets) => Some(gnb::Message::N2(octets)),
@@ -239,6 +321,9 @@ fn to_gnb(message: Message) -> Option<gnb::Message> {
         | Message::Nausf(_)
         | Message::Nsmf(_)
         | Message::Nudm(_)
+        | Message::N4(_)
+        | Message::N3(_)
+        | Message::N6(_)
         | Message::Command(_) => None,
     }
 }
@@ -252,6 +337,9 @@ fn to_phone(message: Message) -> Option<ue::Message> {
         | Message::Nausf(_)
         | Message::Nsmf(_)
         | Message::Nudm(_)
+        | Message::N4(_)
+        | Message::N3(_)
+        | Message::N6(_)
         | Message::Uplink(_) => None,
     }
 }
@@ -259,35 +347,84 @@ fn to_phone(message: Message) -> Option<ue::Message> {
 fn amf_timer(timer: Timer) -> Option<amf::Timer> {
     match timer {
         Timer::Amf(timer) => Some(timer),
-        Timer::Ausf(_) | Timer::Gnb(_) | Timer::Phone(_) | Timer::Timeline(_) => None,
+        Timer::Ausf(_)
+        | Timer::Smf(_)
+        | Timer::Upf(_)
+        | Timer::Gnb(_)
+        | Timer::Phone(_)
+        | Timer::Timeline(_) => None,
     }
 }
 
 fn ausf_timer(timer: Timer) -> Option<ausf::Timer> {
     match timer {
         Timer::Ausf(timer) => Some(timer),
-        Timer::Amf(_) | Timer::Gnb(_) | Timer::Phone(_) | Timer::Timeline(_) => None,
+        Timer::Amf(_)
+        | Timer::Smf(_)
+        | Timer::Upf(_)
+        | Timer::Gnb(_)
+        | Timer::Phone(_)
+        | Timer::Timeline(_) => None,
+    }
+}
+
+fn smf_timer(timer: Timer) -> Option<smf::Timer> {
+    match timer {
+        Timer::Smf(timer) => Some(timer),
+        Timer::Amf(_)
+        | Timer::Ausf(_)
+        | Timer::Upf(_)
+        | Timer::Gnb(_)
+        | Timer::Phone(_)
+        | Timer::Timeline(_) => None,
+    }
+}
+
+fn upf_timer(timer: Timer) -> Option<upf::Timer> {
+    match timer {
+        Timer::Upf(timer) => Some(timer),
+        Timer::Amf(_)
+        | Timer::Ausf(_)
+        | Timer::Smf(_)
+        | Timer::Gnb(_)
+        | Timer::Phone(_)
+        | Timer::Timeline(_) => None,
     }
 }
 
 fn gnb_timer(timer: Timer) -> Option<gnb::Timer> {
     match timer {
         Timer::Gnb(timer) => Some(timer),
-        Timer::Amf(_) | Timer::Ausf(_) | Timer::Phone(_) | Timer::Timeline(_) => None,
+        Timer::Amf(_)
+        | Timer::Ausf(_)
+        | Timer::Smf(_)
+        | Timer::Upf(_)
+        | Timer::Phone(_)
+        | Timer::Timeline(_) => None,
     }
 }
 
 fn phone_timer(timer: Timer) -> Option<ue::Timer> {
     match timer {
         Timer::Phone(timer) => Some(timer),
-        Timer::Amf(_) | Timer::Ausf(_) | Timer::Gnb(_) | Timer::Timeline(_) => None,
+        Timer::Amf(_)
+        | Timer::Ausf(_)
+        | Timer::Smf(_)
+        | Timer::Upf(_)
+        | Timer::Gnb(_)
+        | Timer::Timeline(_) => None,
     }
 }
 
 fn timeline_timer(timer: Timer) -> Option<StepDue> {
     match timer {
         Timer::Timeline(timer) => Some(timer),
-        Timer::Amf(_) | Timer::Ausf(_) | Timer::Gnb(_) | Timer::Phone(_) => None,
+        Timer::Amf(_)
+        | Timer::Ausf(_)
+        | Timer::Smf(_)
+        | Timer::Upf(_)
+        | Timer::Gnb(_)
+        | Timer::Phone(_) => None,
     }
 }
 
@@ -336,6 +473,27 @@ impl From<udm::Message> for Message {
     }
 }
 
+impl From<smf::Message> for Message {
+    fn from(message: smf::Message) -> Self {
+        match message {
+            smf::Message::N4(datagram) => Self::N4(datagram),
+            smf::Message::Nsmf(message) => Self::Nsmf(message),
+            smf::Message::Namf(message) => Self::Namf(message),
+            smf::Message::Nudm(message) => Self::Nudm(message),
+        }
+    }
+}
+
+impl From<upf::Message> for Message {
+    fn from(message: upf::Message) -> Self {
+        match message {
+            upf::Message::N4(datagram) => Self::N4(datagram),
+            upf::Message::N3(datagram) => Self::N3(datagram),
+            upf::Message::N6(packet) => Self::N6(packet),
+        }
+    }
+}
+
 impl From<gnb::Message> for Message {
     fn from(message: gnb::Message) -> Self {
         match message {
@@ -380,6 +538,18 @@ impl From<udm::Timer> for Timer {
     }
 }
 
+impl From<smf::Timer> for Timer {
+    fn from(timer: smf::Timer) -> Self {
+        Self::Smf(timer)
+    }
+}
+
+impl From<upf::Timer> for Timer {
+    fn from(timer: upf::Timer) -> Self {
+        Self::Upf(timer)
+    }
+}
+
 impl From<gnb::Timer> for Timer {
     fn from(timer: gnb::Timer) -> Self {
         Self::Gnb(timer)
@@ -413,6 +583,18 @@ impl From<ausf::Event> for Event {
 impl From<udm::Event> for Event {
     fn from(event: udm::Event) -> Self {
         Self::Udm(event)
+    }
+}
+
+impl From<smf::Event> for Event {
+    fn from(event: smf::Event) -> Self {
+        Self::Smf(event)
+    }
+}
+
+impl From<upf::Event> for Event {
+    fn from(event: upf::Event) -> Self {
+        Self::Upf(event)
     }
 }
 

@@ -36,9 +36,9 @@ doing, and starts again with the temporary identity and the keys that it has. If
 registration fails, the phone tries again by itself like a real one, for example ten
 seconds after the core did not answer. For that, `stop` has to leave enough time.
 
-**The core does not answer requests for data sessions so far.** A phone with the step
-`open_session` asks five times, 16 seconds apart, and gives up 80 seconds after the
-first request. So the run fails if the session should still be open at the end.
+**Phones do not get data sessions in a scenario so far.** The core of a scenario has no
+session management function (SMF) yet, so it returns the request of a phone with the step
+`open_session` at once. The run fails if the session should still be open at the end.
 
 With a directory, the run is also [recorded](datasets.md) there.
 
