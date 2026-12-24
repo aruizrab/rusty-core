@@ -144,13 +144,17 @@ fn message_name(message: &Message) -> String {
         }
         Message::Downlink(gnb::Downlink::Reject) => "radio connection reject".to_owned(),
         Message::Downlink(gnb::Downlink::Release) => "radio connection release".to_owned(),
-        Message::Command(ue::Command::Register) => "command to register".to_owned(),
-        Message::Command(ue::Command::OpenSession { session, .. }) => {
+        Message::Command(command) => command_name(command),
+    }
+}
+
+fn command_name(command: &ue::Command) -> String {
+    match command {
+        ue::Command::Register => "command to register".to_owned(),
+        ue::Command::OpenSession { session, .. } => {
             format!("command to open data session {session}")
         }
-        Message::Command(ue::Command::CloseSession(session)) => {
-            format!("command to close data session {session}")
-        }
+        ue::Command::CloseSession(session) => format!("command to close data session {session}"),
     }
 }
 
