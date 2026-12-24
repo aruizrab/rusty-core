@@ -46,10 +46,14 @@ expect "another comment does not" fail "$(cites '// TS 24.501\nfn a() {} // §5.
 expect "a reference may wrap" pass "$(cites '// TS 24.501 and TS\n// 33.501 §6.1')"
 expect "other standards are not checked" pass "$(cites '// TS 24.501, RFC 3720 §B.4')"
 expect "another form fails" fail "$(cites '// TS 24.501 clause 5.4')"
-expect "clause numbers come from the contents" "4 4.1 5 A A.1" "$(scripts/clause-numbers.sh <(
-  printf '%s\n' 'Contents' '4 General ........ 7' '4.1   A long title that goes on' '   and on ....... 8' \
-    '5     More ....... 9' 'Annex A (normative): Codes ....... 10' 'A.1   Part ....... 10' '6 Not in the contents'
-) | paste -sd ' ')"
+expect "clause numbers come from contents and headings" "4 4.1 4.1.1 4.1.1.1 4.1.2 4.1.3 5 A A.1" "$(
+  scripts/clause-numbers.sh <(
+    printf '%s\n' 'Contents' '4 General ........ 7' '4.1   A long title that goes on' '   and on ....... 8' \
+      '4.1.1   One ....... 8' '4.1.3   Three ....... 8' '5     More ....... 9' \
+      'Annex A (normative): Codes ....... 10' 'A.1   Part ....... 10' '6 Not a heading' \
+      '4.1.1.1   Deep' '      4.1.2 Centered' '      4.1.7 Not in a gap'
+  ) | paste -sd ' '
+)"
 
 repo=$(mktemp -d)
 trap 'rm -rf "$repo" "$specs"' EXIT

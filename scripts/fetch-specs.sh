@@ -24,12 +24,8 @@ url() {
     "${number:0:4}" "${number:0:4}" "$number" "$major" "$minor" "$patch" "$number" "$major" "$minor" "$patch"
 }
 
+grep '^#' "$list" >"$out/documents.new"
 while IFS=$'\t' read -r document version sum; do
-  if [[ $document == '#'* ]]; then
-    printf '%s' "$document${version:+$'\t'$version}${sum:+$'\t'$sum}" >>"$out/documents.new"
-    echo >>"$out/documents.new"
-    continue
-  fi
   file=$out/$document-$version
   if [[ ! -e $file.pdf ]]; then
     echo "TS $document $version"
@@ -46,5 +42,5 @@ while IFS=$'\t' read -r document version sum; do
     scripts/clause-numbers.sh "$file.txt" >"docs/specs/clauses/$document.txt"
   fi
   printf '%s\t%s\t%s\n' "$document" "$version" "$actual" >>"$out/documents.new"
-done <"$list"
+done < <(grep -v '^#' "$list")
 if $update; then mv "$out/documents.new" "$list"; else rm "$out/documents.new"; fi
