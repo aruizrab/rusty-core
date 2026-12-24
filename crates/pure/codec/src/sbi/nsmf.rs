@@ -6,8 +6,9 @@
 //! kind ([`FromGnb`], [`ToGnb`]) because the AMF chooses the NGAP message by it.
 //!
 //! The SMF answers a request with what has to be sent. What it sends on its own,
-//! such as the message that accepts a session, needs a service of the AMF, which
-//! is not here yet.
+//! such as the message that accepts a session, goes through
+//! [`namf`](super::namf). When a session is gone, it tells the AMF
+//! ([`NotifySmContextStatus`]).
 
 use rusty_core_node::HideKeys;
 use rusty_core_types::{Dnn, Guami, PduSessionId, Snssai, Supi};
@@ -31,6 +32,10 @@ pub enum Message {
     ReleaseSmContext(Request<ReleaseSmContext>),
     /// Answers [`Message::ReleaseSmContext`].
     ReleaseSmContextResponse(ResponseTo<ReleaseSmContext>),
+    /// Tells the AMF that a session is gone.
+    NotifySmContextStatus(Request<NotifySmContextStatus>),
+    /// Answers [`Message::NotifySmContextStatus`].
+    NotifySmContextStatusResponse(ResponseTo<NotifySmContextStatus>),
 }
 
 impl HideKeys for Message {
@@ -78,6 +83,19 @@ impl HideKeys for Message {
                 operation: ReleaseSmContext { context: _ },
             })
             | Self::ReleaseSmContextResponse(Response {
+                id: _,
+                result: Ok(()) | Err(_),
+            })
+            | Self::NotifySmContextStatus(Request {
+                id: _,
+                operation:
+                    NotifySmContextStatus {
+                        supi: _,
+                        session: _,
+                        context: _,
+                    },
+            })
+            | Self::NotifySmContextStatusResponse(Response {
                 id: _,
                 result: Ok(()) | Err(_),
             }) => self.clone(),
@@ -181,6 +199,29 @@ impl Operation for ReleaseSmContext {
     type Error = Error;
 }
 
+/// Tells the AMF that a session is gone: `POST {smContextStatusUri}` with
+/// `SmContextStatusNotification` (TS 29.502 §5.2.2.5). The SMF sends it when the phone
+/// and the gNB have released the session, or when it cannot be established after all. It
+/// does not send it for a session that the AMF ended with [`ReleaseSmContext`].
+///
+/// `RELEASED` is the only status, so it is not said.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NotifySmContextStatus {
+    /// The phone. In the specification, the AMF chooses an address for each session, and
+    /// that says which one is meant. Here the three fields do.
+    pub supi: Supi,
+    /// The session.
+    pub session: PduSessionId,
+    /// Tells the session from a newer one to which the phone gave the same number.
+    pub context: SmContextRef,
+}
+
+impl Operation for NotifySmContextStatus {
+    type Output = ();
+    /// [`Error::ContextNotFound`] if the AMF does not know the phone.
+    type Error = Error;
+}
+
 /// What a gNB said about a session, after `N2SmInfoType` (TS 29.502 §6.1.6.3.12).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum FromGnb {
@@ -207,7 +248,8 @@ pub enum ToGnb {
     Release(Transfer),
 }
 
-/// Why the SMF refuses, from TS 29.502 §6.1.7.3 and TS 29.500 §5.2.7.2.
+/// Why the SMF or, for [`NotifySmContextStatus`], the AMF refuses, from TS 29.502
+/// §6.1.7.3 and TS 29.500 §5.2.7.2.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Error {
     /// `N1_SM_ERROR`: the message of the phone cannot be read.
@@ -230,7 +272,8 @@ pub enum Error {
     PduTypeNotSupported,
     /// `SSC_NOT_SUPPORTED`: the same for the mode.
     SscNotSupported,
-    /// `CONTEXT_NOT_FOUND`: the SMF does not know the session.
+    /// `CONTEXT_NOT_FOUND`: the one that was asked does not know the session or, if it
+    /// is the AMF, the phone.
     ContextNotFound,
     /// `INSUFFICIENT_RESOURCES_SLICE_DNN`: for example, no address is free.
     InsufficientResources,

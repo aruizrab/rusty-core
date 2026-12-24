@@ -8,7 +8,7 @@ use rusty_core_amf as amf;
 use rusty_core_ausf as ausf;
 use rusty_core_codec::{
     ngap,
-    sbi::{Response, nausf, nudm},
+    sbi::{Response, namf, nausf, nsmf, nudm},
 };
 use rusty_core_crypto::NasAlgorithm;
 use rusty_core_gnb as gnb;
@@ -57,6 +57,39 @@ fn message_name(message: &Message) -> String {
             };
             format!("{name} ({} octets)", octets.len())
         }
+        Message::Namf(message) => match message {
+            namf::Message::N1N2MessageTransfer(_) => "message transfer request",
+            namf::Message::N1N2MessageTransferResponse(Response { result: Ok(_), .. }) => {
+                "message transfer response"
+            }
+            namf::Message::N1N2MessageTransferResponse(Response { result: Err(_), .. }) => {
+                "message transfer error"
+            }
+        }
+        .to_owned(),
+        Message::Nsmf(message) => match message {
+            nsmf::Message::CreateSmContext(_) => "session request",
+            nsmf::Message::CreateSmContextResponse(Response { result: Ok(_), .. }) => {
+                "session response"
+            }
+            nsmf::Message::CreateSmContextResponse(Response { result: Err(_), .. }) => {
+                "session error"
+            }
+            nsmf::Message::UpdateSmContext(_) => "session update request",
+            nsmf::Message::UpdateSmContextResponse(Response { result: Ok(_), .. }) => {
+                "session update response"
+            }
+            nsmf::Message::UpdateSmContextResponse(Response { result: Err(_), .. }) => {
+                "session update error"
+            }
+            nsmf::Message::ReleaseSmContext(_) => "session release request",
+            nsmf::Message::ReleaseSmContextResponse(_) => "session release response",
+            nsmf::Message::NotifySmContextStatus(_) => "notice that a session is gone",
+            nsmf::Message::NotifySmContextStatusResponse(_) => {
+                "answer to the notice that a session is gone"
+            }
+        }
+        .to_owned(),
         Message::Nausf(message) => match message {
             nausf::Message::Authenticate(_) => "authentication request",
             nausf::Message::AuthenticateResponse(Response { result: Ok(_), .. }) => {
@@ -86,6 +119,10 @@ fn message_name(message: &Message) -> String {
             nudm::Message::ConfirmAuthResponse(_) => "authentication report response",
             nudm::Message::RegisterAmf(_) => "AMF registration request",
             nudm::Message::RegisterAmfResponse(_) => "AMF registration response",
+            nudm::Message::RegisterSmf(_) => "SMF registration request",
+            nudm::Message::RegisterSmfResponse(_) => "SMF registration response",
+            nudm::Message::DeregisterSmf(_) => "SMF deregistration request",
+            nudm::Message::DeregisterSmfResponse(_) => "SMF deregistration response",
             nudm::Message::GetAccessData(_) => "access data request",
             nudm::Message::GetAccessDataResponse(Response { result: Ok(_), .. }) => "access data",
             nudm::Message::GetAccessDataResponse(Response { result: Err(_), .. }) => {
@@ -153,6 +190,13 @@ fn amf_event(event: &amf::Event, names: &BTreeMap<NodeId, String>) -> String {
         amf::Event::GnbRefused { gnb, cause } => {
             format!("refused gNB {} of network {}: {cause:?}", gnb.gnb, gnb.plmn)
         }
+        amf::Event::TransferRefused(error) => {
+            format!("could not pass on a message of an SMF: {error:?}")
+        }
+        // Leaves out which subscriber it is about.
+        amf::Event::SessionReleased { session, .. } => {
+            format!("learned that session {session} of a phone is gone")
+        }
         amf::Event::Unreadable(error) => format!("got a message it cannot read: {error}"),
         amf::Event::Ignored => "ignored a message that it does not handle yet".to_owned(),
         amf::Event::NotSent(error) => format!("could not send a message: {error}"),
@@ -186,6 +230,12 @@ fn udm_event(event: &udm::Event) -> String {
         udm::Event::ResultRecorded(_) => "recorded a failed authentication".to_owned(),
         udm::Event::AmfRegistered { guami, .. } => {
             format!("recorded that AMF {guami} serves a phone")
+        }
+        udm::Event::SmfRegistered { session, .. } => {
+            format!("recorded which SMF serves session {session} of a phone")
+        }
+        udm::Event::SmfDeregistered { session, .. } => {
+            format!("recorded that session {session} of a phone is gone")
         }
         udm::Event::Refused(error) => format!("refused a request: {error:?}"),
         udm::Event::Ignored => "ignored a message that it does not expect".to_owned(),

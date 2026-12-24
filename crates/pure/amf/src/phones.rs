@@ -9,7 +9,7 @@ use alloc::{
 use rusty_core_codec::{
     nas::{SecurityContext, UeSecurityCapability},
     ngap::{AmfUeNgapId, CauseRadioNetwork, RanUeNgapId},
-    sbi::{RequestId, SupiOrSuci, nausf::Authentication},
+    sbi::{self, RequestId, SupiOrSuci, namf::N1N2MessageTransfer, nausf::Authentication},
 };
 use rusty_core_crypto::key::{KAmf, KGnb, exposed};
 use rusty_core_node::{NodeId, TimerId};
@@ -43,6 +43,31 @@ struct Phone {
     numbers: Numbers,
     /// The keys that protect the connection, once the phone uses them.
     security: Option<Security>,
+    /// What waits until the phone has switched to new keys, in the order of arrival.
+    held: Vec<Held>,
+}
+
+/// Something that an SMF has for a phone. The SMF has no answer yet.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct Held {
+    pub smf: NodeId,
+    pub request: sbi::Request<N1N2MessageTransfer>,
+}
+
+/// Whether a phone can get a message that it did not ask for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Reach {
+    /// The AMF does not know the phone.
+    Unknown,
+    /// The phone is known, but not connected or about to be let go.
+    Idle,
+    /// It is registering.
+    Registering,
+    /// It is registered, and was told to use new keys. It takes the old ones for wrong
+    /// from then on, and the AMF cannot use the new ones before the phone confirms them.
+    ChangingKeys(AmfUeNgapId),
+    /// It is registered and connected.
+    Registered(AmfUeNgapId),
 }
 
 /// A timer that runs while the AMF waits.
@@ -255,6 +280,7 @@ impl Phones {
             supi: None,
             numbers: Numbers::default(),
             security: None,
+            held: Vec::new(),
         };
         self.by_id.insert(id, phone);
         id
@@ -547,6 +573,45 @@ impl Phones {
         {
             self.by_tmsi.remove(&old);
         }
+    }
+
+    /// Whether the phone of this subscriber can get a message.
+    pub(crate) fn reach(&self, supi: Supi) -> Reach {
+        if self.absent.contains_key(&supi) {
+            return Reach::Idle;
+        }
+        let id = self.by_supi.get(&supi);
+        let Some((id, phone)) = id.and_then(|id| Some((*id, self.by_id.get(id)?))) else {
+            return Reach::Unknown;
+        };
+        if phone.released {
+            // The same condition decides in `disconnect` whether the phone stays known.
+            let stays_known = phone.security.is_some() && phone.numbers.all().next().is_some();
+            return if stays_known {
+                Reach::Idle
+            } else {
+                Reach::Unknown
+            };
+        }
+        if phone.step.registration().is_none() {
+            return Reach::Registering;
+        }
+        match phone.step {
+            Step::SecurityMode { .. } => Reach::ChangingKeys(id),
+            _ => Reach::Registered(id),
+        }
+    }
+
+    /// Keeps something for a phone until [`Self::take_held`].
+    pub(crate) fn hold(&mut self, id: AmfUeNgapId, held: Held) {
+        if let Some(phone) = self.by_id.get_mut(&id) {
+            phone.held.push(held);
+        }
+    }
+
+    pub(crate) fn take_held(&mut self, id: AmfUeNgapId) -> Vec<Held> {
+        let phone = self.by_id.get_mut(&id);
+        phone.map_or_else(Vec::new, |phone| core::mem::take(&mut phone.held))
     }
 
     pub(crate) fn registration(&self, supi: Supi) -> Option<&Registration> {

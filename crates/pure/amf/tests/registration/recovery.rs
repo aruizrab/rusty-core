@@ -52,7 +52,7 @@ fn wait_in_vain(network: &mut Network, mut check: impl FnMut(&Log)) -> Log {
     log
 }
 
-fn protected(phone: &mut SecurityContext, message: impl Into<nas::Message>) -> Vec<u8> {
+pub(crate) fn protected(phone: &mut SecurityContext, message: impl Into<nas::Message>) -> Vec<u8> {
     phone.protect(&message.into()).unwrap()
 }
 
@@ -84,7 +84,7 @@ fn accepted() -> (Network, SecurityContext, Guti) {
 }
 
 /// Moves the message counters of the AMF and the phone close to their end.
-fn age(network: &mut Network, phone: &mut SecurityContext, count: u32) {
+pub(crate) fn age(network: &mut Network, phone: &mut SecurityContext, count: u32) {
     fn change(value: &mut serde_json::Value, count: u32) -> usize {
         match value {
             serde_json::Value::Object(fields) => (fields.iter_mut())
@@ -511,6 +511,18 @@ fn a_gnb_can_ask_to_let_a_phone_go() {
 /// Plays the phone from a new challenge to the use of the new keys, which are the same
 /// as before here, but with new counters.
 fn renew(network: &mut Network, old: &mut SecurityContext, asked: &Log) -> (SecurityContext, Log) {
+    let mut new = offer_new_keys(network, old, asked);
+    let complete = protected(&mut new, SecurityModeComplete::default());
+    let log = network.uplink(complete);
+    (new, log)
+}
+
+/// Like [`renew`], until the phone was told to use the new keys. Returns those.
+pub(crate) fn offer_new_keys(
+    network: &mut Network,
+    old: &mut SecurityContext,
+    asked: &Log,
+) -> SecurityContext {
     let [nausf::Message::Authenticate(question)] = &asked.ausf[..] else {
         panic!("unexpected {:?}", asked.ausf);
     };
@@ -527,9 +539,7 @@ fn renew(network: &mut Network, old: &mut SecurityContext, asked: &Log) -> (Secu
     let log = network.confirm(&asked, Ok(genuine()));
     let mut new = phone(NasAlgorithm::Aes);
     new.open(log.nas()).unwrap();
-    let complete = protected(&mut new, SecurityModeComplete::default());
-    let log = network.uplink(complete);
-    (new, log)
+    new
 }
 
 /// TS 24.501 §4.4.3.5.
