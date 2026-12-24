@@ -25,7 +25,9 @@ than leave it out:
 
 - phones, unless `concealment` in `network.security` is `none`;
 - steps other than `register`;
-- capturing `n1` by itself. Its messages are inside those of `n2`.
+- capturing `n1` by itself. Its messages are inside those of `n2`;
+- a gNB or phone named `amf`, `ausf`, `udm` or `timeline`, or a gNB and a phone with
+  the same name. The output could not tell them apart.
 
 A phone can `register` several times. It then drops its connection, whatever it is
 doing, and starts again with the temporary identity and the keys that it has. If a

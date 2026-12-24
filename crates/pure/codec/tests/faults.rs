@@ -202,7 +202,7 @@ fn no_answer_to_an_answer() {
     let response = ngap([0x20, 21, 0], &[]);
     let error = Message::decode(&response).unwrap_err();
     assert_eq!(error.answer(), None);
-    // The same, cut off. That is a transfer syntax error, which clause 10.2 answers
+    // The same, cut off. That is a transfer syntax error, which §10.2 answers
     // whatever the message was.
     let error = Message::decode(&response[..4]).unwrap_err();
     assert!(matches!(error.answer(), Some(Message::ErrorIndication(_))));
@@ -363,6 +363,15 @@ fn session_message_faults() {
             }
             .into(),
         ),
+        // The same, with an unknown element that must be understood.
+        (
+            "2E0501CB 00",
+            F::UnknownType(0xCB),
+            sm::Status {
+                cause: SmCause::MessageTypeNotImplemented,
+            }
+            .into(),
+        ),
         // Without a mandatory element. Each kind has its own answer.
         (
             "2E0501C1",
@@ -404,8 +413,11 @@ fn session_message_faults() {
         ),
         (
             "2E0501C2 11 0009 01 0006 71 31 01 01 FF 01 06 060001 060001",
-            F::Qos,
-            sm::ReleaseRequest { cause: Some(qos) }.into(),
+            F::QosSemantics,
+            sm::ReleaseRequest {
+                cause: Some(semantics),
+            }
+            .into(),
         ),
         (
             "2E0501C2 11 0009 01 0007 31 31 01 01 FF 01 06 060001 060001",
@@ -484,11 +496,32 @@ fn session_message_faults() {
             }
             .into(),
         ),
+        // One that deletes a rule, and a description of a flow without the default rule in a
+        // session of unstructured data.
+        (
+            "2E0501C2 11 0004 01 0001 40 06 060001 060001",
+            F::QosSemantics,
+            sm::ReleaseRequest {
+                cause: Some(semantics),
+            }
+            .into(),
+        ),
+        (
+            "2E0501C2 14 0006 01 0003 30 FF 09 06 060001 060001 79 0006 05 20 41 01 01 09",
+            F::QosSemantics,
+            sm::ReleaseRequest {
+                cause: Some(semantics),
+            }
+            .into(),
+        ),
         // A flow description that deletes the flow.
         (
             "2E0501C2 11 0009 01 0006 31 31 01 01 FF 01 06 060001 060001 79 0003 014000",
-            F::Qos,
-            sm::ReleaseRequest { cause: Some(qos) }.into(),
+            F::QosSemantics,
+            sm::ReleaseRequest {
+                cause: Some(semantics),
+            }
+            .into(),
         ),
         // Flows with a guaranteed rate: 5QI 1 without a rate, 5QI 1 with one, 5QI 9 with
         // one, and flow 1 without a description or with one that has no 5QI.
@@ -588,7 +621,7 @@ fn flows_of_a_session() {
 #[test]
 fn session_message_tolerance() {
     let body = |message| sm::Message::decode(&octets(message)).unwrap().body;
-    // Causes that are not in use mean something else to each side (§9.11.4.2).
+    // Causes that are not in use mean something else to each side (TS 24.501 §9.11.4.2).
     let cause = sm::SmCause::RequestRejectedUnspecified;
     let reject = sm::EstablishmentReject::new(cause);
     assert_eq!(body("2E0501C3 FF"), reject.into());
@@ -728,14 +761,14 @@ fn nas_tolerance() {
     let complete = Ok(nas::RegistrationComplete.into());
     // An unknown element that need not be understood (TS 24.501 §7.6.1).
     assert_eq!(nas::Message::decode(&octets("7E0043 2F0100")), complete);
-    // Numbered, but not specified, so the message is valid (§9.11.3.34).
+    // Numbered, but not specified, so the message is valid (TS 24.501 §9.11.3.34).
     let command = nas::Message::decode(&octets("7E005D420002F070"));
     let Ok(nas::Message::SecurityModeCommand(command)) = command else {
         panic!("{command:?}");
     };
     assert_eq!(command.ciphering, nas::Algorithm::Number4);
     assert_eq!(command.integrity, nas::Algorithm::Aes);
-    // Values that are not in use (§9.11.3.3, §9.11.3.2).
+    // Values that are not in use (TS 24.501 §9.11.3.3, §9.11.3.2).
     let request = nas::IdentityRequest {
         identity: nas::IdentityType::Suci,
     };
@@ -747,6 +780,18 @@ fn nas_tolerance() {
         cause: GmmCause::ProtocolErrorUnspecified,
     };
     assert_eq!(nas::Message::decode(&octets("7E0064FF")), Ok(status.into()));
+    // The same for the type and the result of a registration (TS 24.501 §9.11.3.7, §9.11.3.6).
+    let request = |kind| octets(&format!("7E00417{kind} 000D0199F907F0FF00000000000010"));
+    let initial = nas::Message::decode(&request(1));
+    assert!(initial.is_ok(), "{initial:?}");
+    assert_eq!(nas::Message::decode(&request(0)), initial);
+    let accept = |result| octets(&format!("7E0042010{result}"));
+    let three_gpp = nas::Message::decode(&accept(1));
+    assert!(three_gpp.is_ok(), "{three_gpp:?}");
+    for unused in [0, 4, 5, 6] {
+        assert_eq!(nas::Message::decode(&accept(unused)), three_gpp, "{unused}");
+    }
+    assert!(nas::Message::decode(&accept(7)).is_err(), "reserved");
 }
 
 /// Keys, answers and identities stay out of logs.

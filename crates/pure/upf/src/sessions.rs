@@ -3,7 +3,7 @@
 use alloc::vec::Vec;
 
 use rusty_core_codec::pfcp::{
-    Addresses, Cause, CreatedPdr, FSeid, FailedRuleId, Ignored, MAX_IGNORED, PdnType, Seid,
+    Addresses, Cause, CreatedPdr, FSeid, FailedRuleId, Ignored, PdnType, Seid,
     SessionDeletionResponse, SessionEstablishmentRequest, SessionEstablishmentResponse,
     SessionModificationRequest, SessionModificationResponse, delivery::ReplyTo,
 };
@@ -49,10 +49,8 @@ impl Session {
 ///
 /// This departs from TS 29.244 §7.6.1 on purpose, which wants unknown elements ignored
 /// everywhere: a rule could then apply to packets that the SMF excluded.
-///
-/// A list that is full may have left out some.
 pub(crate) fn understood(ignored: &[Ignored]) -> bool {
-    ignored.len() < MAX_IGNORED && ignored.iter().all(|ignored| ignored.within.is_none())
+    ignored.iter().all(|ignored| ignored.within.is_none())
 }
 
 impl Upf {

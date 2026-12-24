@@ -13,7 +13,7 @@ runtimes='tokio|async_.*|futures.*|embassy_.*|embedded_io_async|smol|mio|pollste
 # Conditions that make code differ between builds. CI builds with all features, so
 # it never sees code for when a feature is off.
 varies='\btarget_(abi|arch|endian|env|family|feature|has_atomic|os|pointer_width|vendor)\b|\bdebug_assertions\b'
-varies+='|\bcfg(_attr)?!?\(.*(\b(unix|windows|clippy|panic)\b|\bnot\([^)]*\bfeature\b)'
+varies+='|\bcfg_select!|\bcfg(_attr)?!?\(.*(\b(unix|windows|clippy|panic)\b|\bnot\([^)]*\bfeature\b)'
 
 failed=0
 fail() { echo "error: $1" >&2; failed=1; }
@@ -42,8 +42,10 @@ while IFS=$'\t' read -r name manifest; do
   # shellcheck disable=SC2016 # The variables are Perl's.
   found=$(find "$dir" -name '*.rs' -print0 | xargs -0 perl -0777 -ne '
     while (/^[ \t]*(#!\[[^\]]*\ballow\s*\([^\]]*\])/mg) {
-      next if index($1, "clippy::allow_attributes") >= 0;
-      print "$ARGV:", 1 + (substr($_, 0, $-[1]) =~ tr/\n//), "\n";
+      my ($attribute, $start) = ($1, $-[1]);
+      $attribute =~ s/"([^"\\]|\\.)*"//g;
+      next if $attribute =~ /\bclippy::allow_attributes\b/;
+      print "$ARGV:", 1 + (substr($_, 0, $start) =~ tr/\n//), "\n";
     }')
   [[ -z $found ]] || fail "$name must use #![expect] instead of #![allow]: $found"
 
@@ -85,6 +87,9 @@ while IFS=$'\t' read -r name manifest; do
     # vary by platform or build type.
     grep -Fxq '#![no_std]' "$dir/src/lib.rs" ||
       fail "$name must have the line #![no_std] in src/lib.rs"
+    library=$(jq -r '.targets[] | select(.kind | index("lib")) | .src_path' <<<"$package")
+    [[ $library == "$root/$dir/src/lib.rs" ]] ||
+      fail "$name must have its library in src/lib.rs, not in $library"
     source=$(code "$dir")
     if found=$(awk '/extern +crate +std/ && !/#\[cfg\(test\)\]/ && previous !~ /#\[cfg\(test\)\]/ { print; n = 1 }
       { previous = $0 } END { exit !n }' <<<"$source"); then
