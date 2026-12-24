@@ -10,12 +10,15 @@ mod common;
 use common::{octets, samples};
 use rusty_core_codec::{
     MAX_MESSAGE_LEN,
-    nas::{self, DecodeError, GmmCause},
+    nas::{self, DecodeError, GmmCause, Side, sm},
     ngap::{
         Cause, CauseProtocol, Criticality, CriticalityDiagnostics, Fault, IeDiagnostics, IeError,
-        KGnb, Message, TriggeringMessage, without_keys,
+        KGnb, Message, SetupFailureTransfer, SetupRequestTransfer, SetupResponseTransfer, Transfer,
+        TransferError, TriggeringMessage, without_keys,
     },
+    session::{BitRate, FiveQi},
 };
+use rusty_core_types::{PduSessionId, Qfi};
 
 /// An NGAP message out of its elements, each with its number, criticality (0 for
 /// reject, 1 for ignore, 2 for notify) and value.
@@ -294,6 +297,23 @@ fn nas_faults() {
             E::UnsupportedIdentity,
             Some(GmmCause::ProtocolErrorUnspecified),
         ),
+        // A session message that does not name the session, and one for session 0.
+        (
+            "7E006701 0004 2E0101D1",
+            E::Conditional,
+            Some(GmmCause::ConditionalIeError),
+        ),
+        (
+            "7E006701 0004 2E0101D1 1200",
+            E::Conditional,
+            Some(GmmCause::ConditionalIeError),
+        ),
+        // A policy for the phone.
+        (
+            "7E006805 0001 00",
+            E::UnsupportedPayload,
+            Some(GmmCause::ProtocolErrorUnspecified),
+        ),
     ] {
         assert_eq!(
             nas::Message::decode(&octets(message)),
@@ -306,6 +326,433 @@ fn nas_faults() {
     }
     let long = vec![0x7E; MAX_MESSAGE_LEN + 1];
     assert_eq!(nas::Message::decode(&long), Err(E::TooLong));
+}
+
+#[test]
+#[expect(clippy::too_many_lines, reason = "a table with one entry per fault")]
+fn session_message_faults() {
+    use sm::{Fault as F, SmCause};
+    let invalid = SmCause::InvalidMandatoryInformation;
+    let (qos, filter) = (
+        SmCause::SyntacticalQosError,
+        SmCause::SyntacticalPacketFilterError,
+    );
+    let semantics = SmCause::SemanticQosError;
+    // Too much is wrong to tell anybody.
+    for (message, fault) in [
+        ("", F::TooShort),
+        ("2E0501", F::TooShort),
+        ("7E0043", F::WrongProtocol),
+        ("2E05FFC1FFFF", F::ReservedTransaction),
+        ("2E1001C1FFFF", F::ReservedSession),
+    ] {
+        let error = sm::Message::decode(&octets(message)).unwrap_err();
+        assert_eq!(error.fault(), fault, "{message}");
+        assert_eq!(error.cause(), None, "{message}");
+        for side in [Side::Phone, Side::Network] {
+            assert_eq!(error.answer(side), None, "{message}");
+        }
+    }
+    for (message, fault, body) in [
+        // The type that the network uses to ask for a change of the session.
+        (
+            "2E0501CB",
+            F::UnknownType(0xCB),
+            sm::Status {
+                cause: SmCause::MessageTypeNotImplemented,
+            }
+            .into(),
+        ),
+        // The same, with an unknown element that must be understood.
+        (
+            "2E0501CB 00",
+            F::UnknownType(0xCB),
+            sm::Status {
+                cause: SmCause::MessageTypeNotImplemented,
+            }
+            .into(),
+        ),
+        // Without a mandatory element. Each kind has its own answer.
+        (
+            "2E0501C1",
+            F::InvalidMandatory,
+            sm::EstablishmentReject::new(invalid).into(),
+        ),
+        (
+            "2E0501C2",
+            F::InvalidMandatory,
+            sm::ReleaseRequest {
+                cause: Some(invalid),
+            }
+            .into(),
+        ),
+        (
+            "2E0501C3",
+            F::InvalidMandatory,
+            sm::Status { cause: invalid }.into(),
+        ),
+        (
+            "2E0501D3",
+            F::InvalidMandatory,
+            sm::ReleaseComplete {
+                cause: Some(invalid),
+            }
+            .into(),
+        ),
+        // An element 0E that must be understood, because its first four bits are 0.
+        (
+            "2E0501D1 0E0100",
+            F::InvalidMandatory,
+            sm::ReleaseReject { cause: invalid }.into(),
+        ),
+        // Rules: for flow 0, one that changes another rule, and one that is cut off.
+        (
+            "2E0501C2 11 0009 01 0006 31 31 01 01 FF 00 06 060001 060001",
+            F::Qos,
+            sm::ReleaseRequest { cause: Some(qos) }.into(),
+        ),
+        (
+            "2E0501C2 11 0009 01 0006 71 31 01 01 FF 01 06 060001 060001",
+            F::QosSemantics,
+            sm::ReleaseRequest {
+                cause: Some(semantics),
+            }
+            .into(),
+        ),
+        (
+            "2E0501C2 11 0009 01 0007 31 31 01 01 FF 01 06 060001 060001",
+            F::Qos,
+            sm::ReleaseRequest { cause: Some(qos) }.into(),
+        ),
+        // One without a filter in a session of IPv4 packets, and one with a filter in a
+        // session of unstructured data.
+        (
+            "2E0501C2 11 0006 01 0003 30 FF 01 06 060001 060001",
+            F::Qos,
+            sm::ReleaseRequest { cause: Some(qos) }.into(),
+        ),
+        (
+            "2E0501C2 14 0009 01 0006 31 31 01 01 FF 01 06 060001 060001",
+            F::Qos,
+            sm::ReleaseRequest { cause: Some(qos) }.into(),
+        ),
+        // None that is the default one.
+        (
+            "2E0501C2 11 0009 01 0006 21 31 01 01 FF 01 06 060001 060001",
+            F::QosSemantics,
+            sm::ReleaseRequest {
+                cause: Some(semantics),
+            }
+            .into(),
+        ),
+        // Two default rules, two with one precedence, and two with one number.
+        (
+            "2E0501C2 11 0012 010006313101010101 020006313101010201 06 060001 060001",
+            F::QosSemantics,
+            sm::ReleaseRequest {
+                cause: Some(semantics),
+            }
+            .into(),
+        ),
+        (
+            "2E0501C2 11 0012 010006313101010101 020006213101010101 06 060001 060001",
+            F::QosSemantics,
+            sm::ReleaseRequest {
+                cause: Some(semantics),
+            }
+            .into(),
+        ),
+        (
+            "2E0501C2 11 0012 010006313101010101 010006213101010201 06 060001 060001",
+            F::QosSemantics,
+            sm::ReleaseRequest {
+                cause: Some(semantics),
+            }
+            .into(),
+        ),
+        // Two in a session of unstructured data, also if the second has a filter.
+        (
+            "2E0501C2 14 000F 010003300101 0200062131010102 01 06 060001 060001",
+            F::QosSemantics,
+            sm::ReleaseRequest {
+                cause: Some(semantics),
+            }
+            .into(),
+        ),
+        (
+            "2E0501C2 14 000C 010003300101 020003200201 06 060001 060001",
+            F::QosSemantics,
+            sm::ReleaseRequest {
+                cause: Some(semantics),
+            }
+            .into(),
+        ),
+        // A filter with the unknown component FF.
+        (
+            "2E0501C2 11 0009 01 0006 31 31 01 FF FF 01 06 060001 060001",
+            F::PacketFilter,
+            sm::ReleaseRequest {
+                cause: Some(filter),
+            }
+            .into(),
+        ),
+        // One that deletes a rule, and a description of a flow without the default rule in a
+        // session of unstructured data.
+        (
+            "2E0501C2 11 0004 01 0001 40 06 060001 060001",
+            F::QosSemantics,
+            sm::ReleaseRequest {
+                cause: Some(semantics),
+            }
+            .into(),
+        ),
+        (
+            "2E0501C2 14 0006 01 0003 30 FF 09 06 060001 060001 79 0006 05 20 41 01 01 09",
+            F::QosSemantics,
+            sm::ReleaseRequest {
+                cause: Some(semantics),
+            }
+            .into(),
+        ),
+        // A flow description that deletes the flow.
+        (
+            "2E0501C2 11 0009 01 0006 31 31 01 01 FF 01 06 060001 060001 79 0003 014000",
+            F::QosSemantics,
+            sm::ReleaseRequest {
+                cause: Some(semantics),
+            }
+            .into(),
+        ),
+        // Flows with a guaranteed rate: 5QI 1 without a rate, 5QI 1 with one, 5QI 9 with
+        // one, and flow 1 without a description or with one that has no 5QI.
+        (
+            "2E0501C2 11 0009 01 0006 31 31 01 01 FF 05 06 060001 060001 79 0006 05 20 41 01 01 01",
+            F::Qos,
+            sm::ReleaseRequest { cause: Some(qos) }.into(),
+        ),
+        (
+            "2E0501C2 11 0009 01 0006 31 31 01 01 FF 05 06 060001 060001 79 0010 05 20 43 01 01 01 02 03 01 0001 03 03 01 0001",
+            F::Qos,
+            sm::ReleaseRequest { cause: Some(qos) }.into(),
+        ),
+        (
+            "2E0501C2 11 0009 01 0006 31 31 01 01 FF 05 06 060001 060001 79 000B 05 20 42 01 01 09 05 03 01 0001",
+            F::Qos,
+            sm::ReleaseRequest { cause: Some(qos) }.into(),
+        ),
+        (
+            "2E0501C2 11 0009 01 0006 31 31 01 01 FF 01 06 060001 060001",
+            F::Qos,
+            sm::ReleaseRequest { cause: Some(qos) }.into(),
+        ),
+        (
+            "2E0501C2 11 0009 01 0006 31 31 01 01 FF 01 06 060001 060001 79 0007 01 20 41 06 02 07D0",
+            F::Qos,
+            sm::ReleaseRequest { cause: Some(qos) }.into(),
+        ),
+    ] {
+        let error = sm::Message::decode(&octets(message)).unwrap_err();
+        assert_eq!(error.fault(), fault, "{message}");
+        let answer = sm::Message {
+            session: Some("5".parse().unwrap()),
+            transaction: sm::Transaction::new(1),
+            body,
+        };
+        // Whoever gets a message that only it can send has no procedure to end.
+        let (receiver, sender) = match octets(message)[3] {
+            0xC1 | 0xD1 => (Side::Network, Side::Phone),
+            _ => (Side::Phone, Side::Network),
+        };
+        assert_eq!(error.answer(receiver), Some(answer.clone()), "{message}");
+        let cause = error.cause().unwrap();
+        let status = sm::Message {
+            body: sm::Status { cause }.into(),
+            ..answer.clone()
+        };
+        assert_eq!(error.answer(sender), Some(status), "{message}");
+        answer.encode().unwrap();
+    }
+    let mut long = octets("2E0501C1FFFF");
+    long.resize(65_536, 0x2F);
+    let error = sm::Message::decode(&long).unwrap_err();
+    assert_eq!(error.fault(), F::TooLong);
+}
+
+/// What a phone and an SMF have to forgive.
+#[test]
+fn flows_of_a_session() {
+    let decode = |message: &str| match sm::Message::decode(&octets(message)).unwrap().body {
+        sm::Body::EstablishmentAccept(accept) => accept,
+        body => panic!("{body:?}"),
+    };
+    // Two descriptions of flow 5. The later one counts.
+    let accept = decode(
+        "2E0501C2 11 0009 01 0006 31 31 01 01 FF 05 06 060001 060001
+         79 000C 05 20 41 01 01 09 05 20 41 01 01 08",
+    );
+    let description = |flow, five_qi| sm::FlowDescription {
+        flow: Qfi::new(flow).unwrap(),
+        five_qi: FiveQi::new(five_qi).unwrap(),
+    };
+    assert_eq!(accept.flows, [description(5, 8)]);
+
+    // What a phone would refuse cannot be sent: a flow twice, one with a guaranteed
+    // rate, flow 0, and a rule for flow 1 without a description.
+    let encode = |flow, flows: &[sm::FlowDescription]| {
+        let mut accept = accept.clone();
+        accept.qos_rules[0].flow = Qfi::new(flow).unwrap();
+        accept.flows = flows.to_vec();
+        sm::Message {
+            session: Some(PduSessionId::new(1).unwrap()),
+            transaction: None,
+            body: accept.into(),
+        }
+        .encode()
+    };
+    let invalid = Err(sm::EncodeError::Invalid("flows"));
+    assert_eq!(encode(5, &[description(5, 9), description(5, 8)]), invalid);
+    assert_eq!(encode(5, &[description(5, 1)]), invalid);
+    assert_eq!(encode(5, &[description(0, 9)]), invalid);
+    assert_eq!(encode(1, &[]), invalid);
+    assert!(encode(1, &[description(1, 9)]).is_ok());
+    assert!(encode(5, &[]).is_ok());
+}
+
+#[test]
+fn session_message_tolerance() {
+    let body = |message| sm::Message::decode(&octets(message)).unwrap().body;
+    // Causes that are not in use mean something else to each side (TS 24.501 §9.11.4.2).
+    let cause = sm::SmCause::RequestRejectedUnspecified;
+    let reject = sm::EstablishmentReject::new(cause);
+    assert_eq!(body("2E0501C3 FF"), reject.into());
+    let cause = Some(sm::SmCause::ProtocolErrorUnspecified);
+    assert_eq!(body("2E0501D1 59FF"), sm::ReleaseRequest { cause }.into());
+    // An unknown element that need not be understood, and an address of type 0, which
+    // is optional.
+    assert_eq!(
+        body("2E0501D1 2F0100"),
+        sm::ReleaseRequest::default().into()
+    );
+    let accept = "2E0501C2 11 0009 01 0006 31 31 01 01 FF 09 06 060001 060001";
+    let sm::Body::EstablishmentAccept(accept) = body(&format!("{accept} 29 01 00")) else {
+        panic!("another message");
+    };
+    assert_eq!(accept.address, None);
+    assert_eq!(accept.ambr.uplink.get(), 1_000_000);
+}
+
+/// More than any value of ours can say, up to 65,535 times 256 Pbit/s.
+#[test]
+fn a_rate_beyond_the_limit_stands_for_the_highest() {
+    let accept = "2E0501C2 11 0009 01 0006 31 31 01 01 FF 09 06 19FFFF 060001";
+    let Ok(sm::Message {
+        body: sm::Body::EstablishmentAccept(accept),
+        ..
+    }) = sm::Message::decode(&octets(accept))
+    else {
+        panic!("refused");
+    };
+    assert_eq!(accept.ambr.downlink, BitRate::MAX);
+}
+
+#[test]
+fn a_session_message_that_cannot_be_said() {
+    let accept = samples::sm()
+        .into_iter()
+        .find_map(|message| match message.body {
+            sm::Body::EstablishmentAccept(accept) => Some(accept),
+            _ => None,
+        });
+    let accept = accept.unwrap();
+    let encode = |change: fn(&mut sm::EstablishmentAccept)| {
+        let mut body = accept.clone();
+        change(&mut body);
+        let message = sm::Message {
+            session: None,
+            transaction: None,
+            body: body.into(),
+        };
+        message.encode()
+    };
+    assert!(encode(|_| ()).is_ok());
+    let invalid = |field| Err(nas::EncodeError::Invalid(field));
+    // 1 bit/s, and 1,000,001 kbit/s.
+    assert_eq!(
+        encode(|accept| accept.ambr.uplink = BitRate::new(1).unwrap()),
+        invalid("ambr")
+    );
+    assert_eq!(
+        encode(|accept| accept.ambr.uplink = BitRate::new(1_000_001_000).unwrap()),
+        invalid("ambr")
+    );
+    assert_eq!(
+        encode(|accept| accept.qos_rules.clear()),
+        invalid("qos_rules")
+    );
+    assert_eq!(
+        encode(|accept| accept.qos_rules[0].id = 0),
+        invalid("qos_rules")
+    );
+    // Not a component of a filter, and one that is cut off.
+    for components in [&[0xFF][..], &[0x30], &[]] {
+        let mut accept = accept.clone();
+        accept.qos_rules[0].filters[0].matches = sm::Matches::Components(components.into());
+        let message = sm::Message {
+            session: None,
+            transaction: None,
+            body: accept.into(),
+        };
+        assert_eq!(message.encode(), invalid("qos_rules"));
+    }
+}
+
+/// Changes an encoded setup request and reads it.
+fn setup_request(change: impl FnOnce(&mut Vec<u8>)) -> Result<SetupRequestTransfer, TransferError> {
+    let Transfer(mut octets) = samples::setup_request_transfer().encode().unwrap();
+    change(&mut octets);
+    SetupRequestTransfer::decode(&octets)
+}
+
+#[test]
+fn transfer_faults() {
+    assert!(setup_request(|_| ()).is_ok());
+    // Element 139, the tunnel, becomes 907, which is unknown and must be understood.
+    let error = setup_request(|octets| {
+        let place = octets.windows(3).position(|part| part == [0, 139, 0]);
+        octets[place.unwrap()] = 3;
+    })
+    .unwrap_err();
+    assert_eq!(error.fault(), Fault::Elements);
+    assert_eq!(error.cause(), REJECT);
+    let expected = [
+        element(907, Criticality::Reject, IeError::NotUnderstood),
+        element(139, Criticality::Reject, IeError::Missing),
+    ];
+    for element in expected {
+        assert!(error.elements().contains(&element), "{error:?}");
+    }
+    // The answer can be sent, and names them.
+    let failure = error.setup_failure();
+    let Transfer(octets) = failure.encode().unwrap();
+    assert_eq!(SetupFailureTransfer::decode(&octets), Ok(failure.clone()));
+    assert_eq!(failure.diagnostics.unwrap().elements, error.elements());
+
+    let cut = setup_request(|octets| octets.truncate(20)).unwrap_err();
+    assert_eq!(cut.fault(), Fault::Malformed);
+    assert_eq!(
+        cut.cause(),
+        Cause::Protocol(CauseProtocol::TransferSyntaxError)
+    );
+    assert_eq!(cut.setup_failure().diagnostics, None);
+    let trailing = setup_request(|octets| octets.push(0)).unwrap_err();
+    assert_eq!(trailing.fault(), Fault::Malformed);
+    let long = SetupResponseTransfer::decode(&vec![0; MAX_MESSAGE_LEN + 1]).unwrap_err();
+    assert_eq!(long.fault(), Fault::TooLong);
+
+    // No flow at all.
+    let mut request = samples::setup_request_transfer();
+    request.flows.clear();
+    assert!(request.encode().is_err());
 }
 
 /// What a receiver has to forgive.
@@ -356,6 +803,7 @@ fn debug_hides_secrets() {
     assert!(ngap.contains("NasPdu(3 octets)"));
     assert!(nas.contains("AuthenticationResponse(..)"));
     assert!(nas.contains("NasContainer(3 octets)"));
+    assert!(ngap.contains("Transfer(1 octets)"));
     // The subscriber number of a SUCI that is not concealed.
     assert!(nas.contains("Null(Msin(<redacted>))") && !nas.contains("0000000001"));
 }

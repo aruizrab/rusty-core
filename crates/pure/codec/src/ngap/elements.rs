@@ -519,6 +519,7 @@ macro_rules! message_list {
         }
     )*};
 }
+pub(super) use message_list;
 
 message_list! {
     SupportedTa, MAX_TRACKING_AREAS;

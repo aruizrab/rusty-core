@@ -149,7 +149,9 @@ impl Ausf {
             | nudm::Message::RegisterAmf(_)
             | nudm::Message::RegisterAmfResponse(_)
             | nudm::Message::GetAccessData(_)
-            | nudm::Message::GetAccessDataResponse(_) => {
+            | nudm::Message::GetAccessDataResponse(_)
+            | nudm::Message::GetSessionData(_)
+            | nudm::Message::GetSessionDataResponse(_) => {
                 ctx.emit(|| Event::Ignored);
             }
         }
@@ -321,6 +323,6 @@ fn refusal(error: nudm::Error) -> nausf::Error {
     match error {
         nudm::Error::UserNotFound => nausf::Error::UserNotFound,
         nudm::Error::UnsupportedProtectionScheme => nausf::Error::UnsupportedProtectionScheme,
-        nudm::Error::SystemFailure => nausf::Error::AvGenerationProblem,
+        nudm::Error::DataNotFound | nudm::Error::SystemFailure => nausf::Error::AvGenerationProblem,
     }
 }
