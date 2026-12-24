@@ -218,6 +218,9 @@ pub enum Event {
 pub enum SessionEnd {
     /// The network released it, by itself or because the phone asked for it.
     Released(SmCause),
+    /// The network released it with a command that has this fault, so its own cause is not
+    /// known.
+    ReleasedWithFault(SmCause),
     /// The phone forgot it without a word from the network that it is released.
     Dropped(SessionFailure),
 }
@@ -226,6 +229,12 @@ impl fmt::Display for SessionEnd {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Released(cause) => write!(f, "the network released it ({cause:?})"),
+            Self::ReleasedWithFault(fault) => {
+                write!(
+                    f,
+                    "the network released it with a faulty command ({fault:?})"
+                )
+            }
             Self::Dropped(failure) => failure.fmt(f),
         }
     }

@@ -602,17 +602,36 @@ fn a_release_says_when_to_ask_again() {
 }
 
 #[test]
-fn a_release_without_a_time_ends_a_wait() {
-    let mut bench = Bench::open();
-    bench.ask(2);
-    let refusal = EstablishmentReject {
-        back_off: Some(BackOff::Deactivated),
-        ..reject(SmCause::InsufficientResources)
+fn a_release_can_end_a_wait() {
+    let waiting = || {
+        let mut bench = Bench::open();
+        bench.ask(2);
+        let refusal = EstablishmentReject {
+            back_off: Some(BackOff::Deactivated),
+            ..reject(SmCause::InsufficientResources)
+        };
+        bench.smf(2, 2, refusal);
+        assert_eq!(bench.ask(2), [not_opened(2, SessionFailure::MustWait)]);
+        bench
     };
-    bench.smf(2, 2, refusal);
-    assert_eq!(bench.ask(2), [not_opened(2, SessionFailure::MustWait)]);
+    let mut bench = waiting();
     bench.smf(1, 0, release(SmCause::NetworkFailure));
     assert_eq!(bench.ask(2), [asked(2, 3, None)]);
+
+    // With this cause, a time does not count.
+    let mut bench = waiting();
+    let command = ReleaseCommand {
+        back_off: Some(BackOff::Seconds(60)),
+        ..release(SmCause::ReactivationRequested)
+    };
+    bench.smf(1, 0, command);
+    assert_eq!(bench.ask(2), [asked(2, 3, None)]);
+
+    // What the network said about the wait is not known.
+    let mut bench = waiting();
+    bench.session_octets(1, without_cause(0, 211).into());
+    assert_eq!(bench.sessions(), NONE);
+    assert_eq!(bench.ask(2), [not_opened(2, SessionFailure::MustWait)]);
 }
 
 #[test]
@@ -763,7 +782,11 @@ fn answers_messages_with_a_fault() {
     // A command to release the session happens nevertheless.
     for (mut bench, number) in [(Bench::open(), 0), (Bench::closing(), 2)] {
         let did = bench.session_octets(1, without_cause(number, 211).into());
-        let expected = [complete(number), released(1, cause)];
+        let closed = Did::Reported(Event::SessionClosed {
+            session: id(1),
+            reason: SessionEnd::ReleasedWithFault(cause),
+        });
+        let expected = [complete(number), closed];
         assert_eq!(after_fault(&did, Fault::InvalidMandatory), expected);
         assert_eq!(bench.wait(FOREVER), NOTHING);
     }
@@ -967,22 +990,24 @@ fn a_number_stands_for_one_session() {
 
 #[test]
 fn every_request_has_a_transaction_of_its_own() {
-    let mut bench = Bench::registered();
+    // Session 1 was closed in transaction 2, and the network may repeat its command.
+    let mut bench = Bench::closing();
+    bench.smf(1, 2, release(SmCause::RegularDeactivation));
     // It stays in use.
     bench.ask(15);
     let cause = SmCause::NetworkFailure;
     let mut numbers = Vec::new();
     while numbers.len() < 300 {
-        let did = bench.ask(1);
+        let did = bench.ask(2);
         let [Did::Said(Nas::UlNasTransport(transport))] = &did[..] else {
             panic!("{did:?}")
         };
         let request = sm::Message::decode(&transport.payload.0).unwrap();
         let number = request.transaction.unwrap().get();
-        bench.smf(1, number, reject(cause));
+        bench.smf(2, number, reject(cause));
         numbers.push(number);
     }
-    let expected = (2..=254).chain(2..);
+    let expected = (4..=254).chain([1]).chain(4..);
     assert!(
         numbers.iter().copied().eq(expected.take(300)),
         "{numbers:?}"

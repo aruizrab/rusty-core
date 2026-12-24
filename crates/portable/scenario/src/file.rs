@@ -504,6 +504,7 @@ impl File {
                     (!by_network.remove(phone)).then(|| no_registration(phone))
                 }
                 ActionWord::OpenSession => {
+                    // Also if it is open, because the network may have refused or closed it.
                     if by_phone.contains(phone) {
                         sessions.insert((phone, session));
                         None

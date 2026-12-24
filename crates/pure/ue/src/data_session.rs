@@ -496,7 +496,7 @@ impl Phone {
                 registered.sessions.drop_session(id, reason, ctx);
             }
             (Body::ReleaseCommand(command), _) => {
-                self.release(registered, id, transaction, command, None, ctx);
+                self.release(registered, id, transaction, Ok(command), ctx);
             }
             (Body::Status(Status { cause }), _) => {
                 registered.sessions.handle_status(id, procedure, cause, ctx);
@@ -578,11 +578,7 @@ impl Phone {
             }
             // A command to release the session, which happens nevertheless (§7.5.3).
             Body::ReleaseComplete(_) => {
-                let command = ReleaseCommand {
-                    cause,
-                    back_off: None,
-                };
-                self.release(registered, id, transaction, command, Some(cause), ctx);
+                self.release(registered, id, transaction, Err(cause), ctx);
             }
             body => self.tell(&mut registered.session, id, transaction, body, ctx),
         }
@@ -634,18 +630,19 @@ impl Phone {
     }
 
     /// The network releases a session, by itself or because the phone asked for it
-    /// (TS 24.501 §6.3.3.3). `fault` is what is wrong with the command.
+    /// (TS 24.501 §6.3.3.3). A command that cannot be read comes as what is wrong with it.
     fn release(
         &mut self,
         registered: &mut Registered,
         id: PduSessionId,
         transaction: Option<Transaction>,
-        command: ReleaseCommand,
-        fault: Option<SmCause>,
+        command: Result<ReleaseCommand, SmCause>,
         ctx: &mut Ctx<'_>,
     ) {
         let sessions = &mut registered.sessions;
-        let complete = ReleaseComplete { cause: fault };
+        let complete = ReleaseComplete {
+            cause: command.err(),
+        };
         let status = match sessions.procedure_of(id, transaction) {
             Procedures::Closing => None,
             // The network overtakes a request of the phone (§6.4.3.5).
@@ -686,15 +683,18 @@ impl Phone {
         if let Some(transaction) = transaction {
             sessions.closed.insert(id, transaction);
         }
-        let ReleaseCommand { cause, back_off } = command;
-        if fault.is_none() {
-            (self.waits).released(entry.dnn, cause, back_off, ctx.now());
-        }
+        let reason = match command {
+            Ok(ReleaseCommand { cause, back_off }) => {
+                (self.waits).released(entry.dnn, cause, back_off, ctx.now());
+                SessionEnd::Released(cause)
+            }
+            Err(fault) => SessionEnd::ReleasedWithFault(fault),
+        };
         self.tell(&mut registered.session, id, transaction, complete, ctx);
         if let State::Open(_) | State::Closing(_, Some(_)) = entry.state {
             ctx.emit(|| Event::SessionClosed {
                 session: id,
-                reason: SessionEnd::Released(cause),
+                reason,
             });
         }
     }

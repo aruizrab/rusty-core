@@ -340,6 +340,8 @@ fn rejects_data_sessions_that_cannot_be() {
         &[on, open, open_2, close, close_2][..],
         &[on, open, close, open, close],
         &[on, open, on, open],
+        // The network may have refused the first request.
+        &[on, open, open],
         // The phone may not know yet that the network ended the registration.
         &[on, open, network, close, open],
     ] {

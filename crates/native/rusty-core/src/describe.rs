@@ -374,6 +374,14 @@ mod tests {
                 "has no data session 1 any more: the network released it (NetworkFailure)",
             ),
             (
+                Event::SessionClosed {
+                    session,
+                    reason: SessionEnd::ReleasedWithFault(SmCause::InvalidMandatoryInformation),
+                },
+                "has no data session 1 any more: the network released it with a faulty command \
+                 (InvalidMandatoryInformation)",
+            ),
+            (
                 Event::SessionNotClosed {
                     session,
                     reason: SessionFailure::NotOpen,
