@@ -1,8 +1,10 @@
 //! Examples from the specifications, rejected input and round trips.
 
 use std::{
+    collections::BTreeSet,
     fmt::{Debug, Display},
     format,
+    hash::{BuildHasher, BuildHasherDefault, DefaultHasher},
     num::NonZeroU8,
     str::FromStr,
     string::{String, ToString},
@@ -11,9 +13,9 @@ use std::{
 };
 
 use crate::{
-    AmfId, ConcealedMsin, GnbId, Guami, Guti, Imsi, InvalidIdentifier, Mcc, Mnc, Msin,
-    PduSessionId, Plmn, ProtectionScheme, RoutingIndicator, STmsi, SchemeOutput, Sd,
-    ServingNetworkName, Snssai, Suci, Supi, Tac, Tai, Tmsi,
+    AmfId, ConcealedMsin, Dnn, GnbId, Guami, Guti, Imsi, InvalidIdentifier, Mcc, Mnc, Msin,
+    PduSessionId, Plmn, ProtectionScheme, Qfi, RoutingIndicator, STmsi, SchemeOutput, Sd,
+    ServingNetworkName, Snssai, Suci, Supi, Tac, Tai, Teid, Tmsi,
 };
 use proptest::{collection::vec, option, prelude::*};
 use serde::{Serialize, de::DeserializeOwned};
@@ -227,6 +229,48 @@ fn session() {
 }
 
 #[test]
+fn user_plane() {
+    round_trip(&Teid(0x2A), "0000002A");
+    rejects::<Teid>(&["", "2A", "00000002A", "+000002A"]);
+
+    round_trip(&parse::<Qfi>("63"), "63");
+    rejects::<Qfi>(&["", "64", "a", "-1"]);
+    assert_eq!(serde_json::to_string(&parse::<Qfi>("9")).unwrap(), "9");
+    assert!(serde_json::from_str::<Qfi>("64").is_err());
+
+    let label = "a".repeat(63);
+    let longest = format!("{label}.{}", "b".repeat(35));
+    for name in ["internet", "a.b-c.1", &longest] {
+        round_trip(&parse::<Dnn>(name), name);
+    }
+    assert!(parse::<Dnn>("a.b-c.1").labels().eq(["a", "b-c", "1"]));
+    let too_long = format!("{longest}b");
+    let long_label = format!("{label}a");
+    rejects::<Dnn>(&[
+        "",
+        ".",
+        "a.",
+        ".a",
+        "a..b",
+        "-a",
+        "a-",
+        "a_b",
+        "é",
+        "*",
+        &too_long,
+        &long_label,
+    ]);
+
+    // TS 23.003 §9.1: the case of letters has no meaning.
+    let (lower, upper) = (parse::<Dnn>("internet"), parse::<Dnn>("Internet"));
+    assert_eq!(lower, upper);
+    assert_eq!(upper.to_string(), "Internet");
+    assert_eq!(BTreeSet::from([lower.clone(), upper.clone()]).len(), 1);
+    let hasher = BuildHasherDefault::<DefaultHasher>::default();
+    assert_eq!(hasher.hash_one(&lower), hasher.hash_one(&upper));
+}
+
+#[test]
 fn gnb() {
     // Examples of TS 29.571 §5.4, `GNbId`.
     round_trip(&GnbId::new(0x382A_3F47, 30).unwrap(), "382A3F47/30");
@@ -377,7 +421,7 @@ proptest! {
                 }
             )+};
         }
-        check!(Plmn, Supi, Suci, AmfId, Guami, Guti, STmsi, Tac, Tai, Snssai, PduSessionId, GnbId);
+        check!(Plmn, Supi, Suci, AmfId, Guami, Guti, STmsi, Tac, Tai, Snssai, PduSessionId, GnbId, Teid, Qfi, Dnn);
     }
 }
 
