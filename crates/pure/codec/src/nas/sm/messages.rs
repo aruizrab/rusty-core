@@ -31,6 +31,8 @@ use crate::{
 
 /// Extended protocol discriminator of session management (TS 24.007 §11.2.3.1.1A).
 const SESSION_MANAGEMENT: u8 = 0x2E;
+/// The most that a transport message can carry (TS 24.501 §9.11.3.39).
+const MAX_LEN: usize = u16::MAX as usize;
 
 /// One message, between our type and that of the crate that knows the octets.
 trait Convert: Sized {
@@ -148,7 +150,7 @@ impl Message {
     }
 
     fn decode_body(octets: &[u8], code: u8) -> Result<Body, Fault> {
-        if octets.len() > crate::MAX_MESSAGE_LEN {
+        if octets.len() > MAX_LEN {
             return Err(Fault::TooLong);
         }
         let message = wire::Message::decode(octets).map_err(|error| match error {
@@ -176,13 +178,15 @@ impl Message {
     ///
     /// If a field does not fit, such as a list that is empty or too long.
     pub fn encode(&self) -> Result<Vec<u8>, EncodeError> {
-        wire::Message::new_5gsm(
+        let octets = wire::Message::new_5gsm(
             self.body.to_wire()?,
             self.session.map_or(0, PduSessionId::get),
             self.transaction.map_or(0, Transaction::get),
         )
-        .encode()
-        .map_err(|_| EncodeError::Invalid("length"))
+        .encode();
+        (octets.ok())
+            .filter(|octets| octets.len() <= MAX_LEN)
+            .ok_or(EncodeError::Invalid("length"))
     }
 }
 

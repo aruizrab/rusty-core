@@ -188,8 +188,8 @@ pub(super) fn ambr_to_wire(ambr: Ambr) -> Result<wire::SessionAmbr, EncodeError>
         .ok_or(EncodeError::Invalid("ambr"))
 }
 
-/// Reads how long a phone waits before it tries again. An unknown unit counts as
-/// absent.
+/// Reads how long a phone waits before it tries again. The unit of 320 hours, which
+/// this timer does not have (TS 24.008 table 10.5.163a), counts as absent.
 pub(in crate::nas) fn back_off_from_wire(timer: &wire::GprsTimer3) -> Option<Timer> {
     if timer.is_deactivated() {
         return Some(Timer::Deactivated);

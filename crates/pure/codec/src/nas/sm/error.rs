@@ -13,7 +13,7 @@ use super::{
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum Fault {
-    /// It is longer than [`MAX_MESSAGE_LEN`](crate::MAX_MESSAGE_LEN).
+    /// It is longer than the 65,535 octets that a transport message can carry.
     TooLong,
     /// It ends before the type of the message (§7.2.1).
     TooShort,

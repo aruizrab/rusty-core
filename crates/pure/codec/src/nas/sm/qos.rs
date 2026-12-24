@@ -36,7 +36,7 @@ pub struct QosRule {
 /// Says which packets a rule is about.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct PacketFilter {
-    /// Number of the filter, from 0 to 15.
+    /// Number of the filter, from 0 to 15, which no other one of the rule has.
     pub id: u8,
     /// Which way the packets go.
     pub direction: Direction,
@@ -201,7 +201,8 @@ pub(super) fn flows_from_wire(
         let flow = Qfi::new(description.qfi).map_err(|_| Fault::Qos)?;
         Ok(FlowDescription {
             flow,
-            // 0 is reserved for both, so this also refuses flow 0.
+            // It has to be there only if it differs from the flow (§6.2.5.1.1.4). 0 is
+            // reserved for both, so this also refuses flow 0.
             five_qi: FiveQi::new(five_qi.unwrap_or(flow.get()))
                 .filter(|_| flow.get() != 0)
                 .ok_or(Fault::Qos)?,

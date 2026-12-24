@@ -9,7 +9,10 @@ use std::{collections::BTreeMap, time::Duration};
 
 use rusty_core_codec::sbi::{
     Request, RequestId, Response, SupiOrSuci,
-    nudm::{AccessData, AuthData, AuthEvent, Error, GenerateAuthData, GetAccessData, RegisterAmf},
+    nudm::{
+        AccessData, AuthData, AuthEvent, Error, GenerateAuthData, GetAccessData, GetSessionData,
+        RegisterAmf,
+    },
 };
 use rusty_core_crypto::key::{K, Opc};
 use rusty_core_node::{EventKind, NodeId, Observer, RunEvent, Time};
@@ -246,6 +249,28 @@ fn tells_the_amf_what_a_phone_may_do_and_remembers_the_amf() {
             log.sent,
             [Message::GetAccessDataResponse(Response { id, result })]
         );
+    }
+}
+
+/// No subscription names a data network yet.
+#[test]
+fn tells_an_smf_that_a_phone_may_not_open_sessions() {
+    let mut network = Network::new(subscriber(0));
+    let stranger = "imsi-999700000000002".parse().unwrap();
+    for (supi, error) in [
+        (supi(), Error::DataNotFound),
+        (stranger, Error::UserNotFound),
+    ] {
+        let operation = GetSessionData {
+            supi,
+            slice: "1".parse().unwrap(),
+            dnn: "internet".parse().unwrap(),
+        };
+        let request = Request { id: ID, operation };
+        let answer = Message::GetSessionDataResponse(request.respond(Err(error)));
+        let log = network.send(Message::GetSessionData(request));
+        assert_eq!(log.sent, [answer]);
+        assert_eq!(log.reported, [Event::Refused(error)]);
     }
 }
 

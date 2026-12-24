@@ -18,8 +18,8 @@
 //!
 //! Every decoder returns a typed error that knows the cause to answer with, and
 //! never panics. Input longer than [`MAX_MESSAGE_LEN`] is refused unread, and
-//! memory grows with the octets that arrived, not with a length they claim. The one
-//! exception has a ceiling: a short list in a NAS message can claim up to 12 KiB.
+//! memory grows with the octets that arrived, not with a length they claim. The
+//! exceptions have a ceiling: a short list in a NAS message can claim up to 12 KiB.
 //!
 //! The crates that do the low-level work are private to this one. No signature
 //! here names their types, so they can be replaced.
