@@ -20,14 +20,18 @@ vulnerability name its CVE or advisory.
 - The NGAP and NAS messages of a registration, decoded and encoded through types
   of our own.
 - The messages that open and close a data session: between phone, gNB and core in
-  NGAP and NAS, and between the AMF, the SMF and the UDM. Nothing opens a session yet.
+  NGAP and NAS, and between the AMF, the SMF and the UDM.
 - The AMF passes on what an SMF has for a registered phone and its gNB, and the UDM
-  remembers which SMF serves a data session. There is no SMF yet.
+  remembers which SMF serves a data session.
 - The messages that control and carry user traffic (PFCP and GTP-U), decoded and encoded
   through types of our own.
 - An SMF and a UPF that control the user plane over PFCP: association, heartbeats, and
   sessions with their rules, also when messages get lost or one of the two restarts.
   They are not part of a scenario yet, and the UPF does not carry traffic yet.
+- The SMF opens and closes IPv4 data sessions: it checks what a phone asks for against its
+  subscription and the configuration, gives it an address of a pool, sets up the UPF, and
+  gives everything back if a step fails. The AMF does not pass on what phones say yet, so
+  no scenario opens a session.
 - Protection of NAS messages against changes, replay and reading. A scenario
   can turn the encryption off.
 - The interface of state machines and a deterministic scheduler on virtual time,

@@ -28,6 +28,8 @@ pub fn subscribers(scenario: &Scenario) -> Result<BTreeMap<Supi, Subscriber>, In
             Subscriber {
                 authentication,
                 slices,
+                // No scenario can open a data session yet.
+                data_networks: BTreeMap::new(),
             },
         ))
     });

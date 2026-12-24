@@ -376,6 +376,8 @@ pub enum Error {
     UserNotFound,
     /// `DATA_NOT_FOUND`: the subscription does not have what was asked for.
     DataNotFound,
+    /// `DNN_NOT_ALLOWED`: the phone may not use the data network of the session.
+    DnnNotAllowed,
     /// `CONTEXT_NOT_FOUND`: nothing is registered that could be removed.
     ContextNotFound,
     /// `UNSUPPORTED_PROTECTION_SCHEME`: the SUCI cannot be read.

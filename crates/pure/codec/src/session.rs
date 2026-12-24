@@ -65,6 +65,12 @@ pub struct InvalidValue {
     expected: &'static str,
 }
 
+impl InvalidValue {
+    pub(crate) const fn expected(what: &'static str) -> Self {
+        Self { expected: what }
+    }
+}
+
 impl core::fmt::Display for InvalidValue {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         write!(f, "expected {}", self.expected)

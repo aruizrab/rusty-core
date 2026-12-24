@@ -1,13 +1,23 @@
 //! What goes into and comes out of the state machine.
 
 use alloc::{boxed::Box, vec::Vec};
+use core::net::Ipv4Addr;
 
-use rusty_core_codec::pfcp::{
-    Cause, CreateFar, CreatePdr, CreateQer, CreatedPdr, DecodeError, EncodeError, FailedRuleId,
-    NodeReportRequest, PdnType, Seid, SessionReportRequest,
-    delivery::{Datagram, Failure, Unanswered},
+use rusty_core_codec::{
+    nas::sm::SmCause,
+    pfcp::{
+        Cause, CreateFar, CreatePdr, CreateQer, CreatedPdr, DecodeError, EncodeError, FailedRuleId,
+        NodeReportRequest, PdnType, Seid, SessionReportRequest,
+        delivery::{Datagram, Failure, Unanswered},
+    },
+    sbi::{
+        namf,
+        nsmf::{self, SmContextRef},
+        nudm,
+    },
 };
 use rusty_core_node::{HideKeys, NodeId};
+use rusty_core_types::{PduSessionId, Supi};
 use serde::{Deserialize, Serialize};
 
 /// What the SMF and its peers send each other.
@@ -15,12 +25,21 @@ use serde::{Deserialize, Serialize};
 pub enum Message {
     /// One PFCP message, to or from a UPF.
     N4(Datagram),
+    /// An AMF opens, changes or closes a data session, or the SMF says that one is gone.
+    Nsmf(nsmf::Message),
+    /// The SMF has something for a phone or its gNB.
+    Namf(namf::Message),
+    /// The SMF asks the UDM about a phone.
+    Nudm(nudm::Message),
 }
 
 impl HideKeys for Message {
     fn without_keys(&self) -> Self {
         match self {
             Self::N4(datagram) => Self::N4(datagram.without_keys()),
+            Self::Nsmf(message) => Self::Nsmf(message.without_keys()),
+            Self::Namf(message) => Self::Namf(message.without_keys()),
+            Self::Nudm(message) => Self::Nudm(message.without_keys()),
         }
     }
 }
@@ -28,6 +47,24 @@ impl HideKeys for Message {
 impl From<Datagram> for Message {
     fn from(datagram: Datagram) -> Self {
         Self::N4(datagram)
+    }
+}
+
+impl From<nsmf::Message> for Message {
+    fn from(message: nsmf::Message) -> Self {
+        Self::Nsmf(message)
+    }
+}
+
+impl From<namf::Message> for Message {
+    fn from(message: namf::Message) -> Self {
+        Self::Namf(message)
+    }
+}
+
+impl From<nudm::Message> for Message {
+    fn from(message: nudm::Message) -> Self {
+        Self::Nudm(message)
     }
 }
 
@@ -40,6 +77,8 @@ pub enum Timer {
     Heartbeat(NodeId),
     /// It is time to try again to set up the association with this UPF.
     Associate(NodeId),
+    /// Something about this data session takes too long, or has to be tried again.
+    DataSession(SmContextRef),
 }
 
 impl From<Unanswered> for Timer {
@@ -98,11 +137,38 @@ pub enum Loss {
     Failed(Failure),
 }
 
-/// What the SMF reports about itself. It names a session by the identifier that it gave
-/// it.
+/// What the SMF reports about itself.
+///
+/// A data session is what a phone has. The other events about sessions are about what a
+/// UPF has, and name it by the identifier that the SMF gave it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum Event {
+    /// A phone has a data session, and packets can go both ways.
+    DataSessionOpened {
+        /// The phone.
+        supi: Supi,
+        /// The session, as the phone numbers it.
+        session: PduSessionId,
+        /// The address of the phone in the data network.
+        address: Ipv4Addr,
+    },
+    /// A phone does not get a data session.
+    DataSessionRefused {
+        /// The phone.
+        supi: Supi,
+        /// The session, as the phone numbers it.
+        session: PduSessionId,
+        /// What the phone is told.
+        cause: SmCause,
+    },
+    /// A data session is gone, or could not be set up and the phone cannot be told.
+    DataSessionReleased {
+        /// The phone.
+        supi: Supi,
+        /// The session, as the phone numbers it.
+        session: PduSessionId,
+    },
     /// A UPF is ready for sessions.
     Associated(NodeId),
     /// A UPF refused an association. The SMF tries again later.

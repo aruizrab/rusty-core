@@ -1,0 +1,1267 @@
+//! The SMF opens and closes data sessions in the real UPF. The test plays the AMF, with
+//! the phone and the gNB behind it, and the UDM.
+
+#![expect(
+    clippy::unwrap_used,
+    reason = "clippy.toml allows it in tests, but not in what tests call"
+)]
+
+#[expect(dead_code, reason = "other tests use the rest")]
+mod common;
+
+use std::{collections::BTreeMap, net::Ipv4Addr, time::Duration};
+
+use common::{Network, UDM, UPF, deliver, smf_config};
+use rusty_core_codec::{
+    nas::{
+        NasContainer,
+        sm::{
+            self, Body, EstablishmentAccept, EstablishmentReject, EstablishmentRequest, PduAddress,
+            ReleaseCommand, ReleaseComplete, ReleaseReject, ReleaseRequest, SmCause, SscModes,
+            Status, Transaction,
+        },
+    },
+    ngap::{
+        self, Cause, CauseNas, CauseRadioNetwork, ReleaseCommandTransfer, SetupRequestTransfer,
+        SetupResponseTransfer, Transfer, TunnelAddress,
+    },
+    pfcp::{
+        self, Addresses, ApplyAction, BitRates, FarId, NetworkInstance, OuterHeaderCreation, PdrId,
+        QerId,
+    },
+    sbi::{
+        Request, RequestId, Response,
+        namf::{self, N1N2MessageTransfer, Transferred},
+        nsmf::{
+            self, CreateError, CreateSmContext, FromGnb, NotifySmContextStatus, ReleaseSmContext,
+            SmContextRef, ToGnb, UpdateError, UpdateSmContext, Updated,
+        },
+        nudm::{self, Allowed, DefaultQos, SessionData},
+    },
+    session::{Ambr, Arp, ArpPriority, BitRate, FiveQi, SessionType, SscMode},
+};
+use rusty_core_node::NodeId;
+use rusty_core_smf::{self as smf, AddressRange, DataNetwork, Event, Message};
+use rusty_core_types::{PduSessionId, Qfi, Supi, Teid};
+
+const AMF: NodeId = NodeId::new(4, 0);
+const OTHER_AMF: NodeId = NodeId::new(4, 1);
+
+const FIRST: Ipv4Addr = Ipv4Addr::new(10, 45, 0, 2);
+const SECOND: Ipv4Addr = Ipv4Addr::new(10, 45, 0, 3);
+const GNB: Ipv4Addr = Ipv4Addr::new(192, 0, 2, 1);
+
+/// Of the first request of a phone and of the one to release its session.
+const OPENING: Option<Transaction> = Transaction::new(1);
+const CLOSING: Option<Transaction> = Transaction::new(2);
+
+const SECONDS: Duration = Duration::from_secs(1);
+
+fn supi(number: u32) -> Supi {
+    format!("imsi-99970{number:010}").parse().unwrap()
+}
+
+fn number() -> PduSessionId {
+    PduSessionId::new(5).unwrap()
+}
+
+fn qos(five_qi: u8) -> DefaultQos {
+    DefaultQos {
+        five_qi: FiveQi::new(five_qi).unwrap(),
+        arp: Arp {
+            priority: ArpPriority::new(8).unwrap(),
+            may_preempt: false,
+            preemptable: true,
+        },
+    }
+}
+
+fn ambr(megabits: u64) -> Ambr {
+    let rate = |megabits| BitRate::new(megabits * 1_000_000).unwrap();
+    Ambr {
+        downlink: rate(megabits),
+        uplink: rate(megabits / 2),
+    }
+}
+
+/// The local policy of a network with room for two phones.
+fn internet() -> DataNetwork {
+    DataNetwork {
+        upf: UPF,
+        addresses: AddressRange::new(FIRST, SECOND).unwrap(),
+        default_qos: qos(9),
+        ambr: ambr(100),
+    }
+}
+
+/// Slice 1 has a network `internet`, and slice 2 one called `company`.
+fn config() -> smf::Config {
+    let networks = |name: &str| BTreeMap::from([(name.parse().unwrap(), internet())]);
+    smf::Config {
+        networks: BTreeMap::from([
+            ("1".parse().unwrap(), networks("internet")),
+            ("2".parse().unwrap(), networks("company")),
+        ]),
+        ..smf_config()
+    }
+}
+
+/// A subscription that leaves everything to local policy.
+fn subscription() -> SessionData {
+    SessionData {
+        types: Allowed {
+            default: SessionType::Ipv4,
+            other: vec![],
+        },
+        ssc_modes: Allowed {
+            default: SscMode::Mode1,
+            other: vec![],
+        },
+        default_qos: None,
+        ambr: None,
+    }
+}
+
+fn message(transaction: Option<Transaction>, body: impl Into<Body>) -> NasContainer {
+    let message = sm::Message {
+        session: Some(number()),
+        transaction,
+        body: body.into(),
+    };
+    NasContainer(message.encode().unwrap())
+}
+
+/// Reads what the SMF has for a phone.
+fn read(nas: Option<&NasContainer>) -> (Option<Transaction>, Body) {
+    let message = sm::Message::decode(&nas.unwrap().0).unwrap();
+    assert_eq!(message.session, Some(number()));
+    (message.transaction, message.body)
+}
+
+fn wants(session_type: SessionType) -> NasContainer {
+    let request = EstablishmentRequest {
+        session_type: Some(session_type),
+        ..EstablishmentRequest::default()
+    };
+    message(OPENING, request)
+}
+
+fn reject(cause: SmCause) -> (Option<Transaction>, Body) {
+    (OPENING, EstablishmentReject::new(cause).into())
+}
+
+/// How a gNB answers that it set a session up.
+fn set_up(address: TunnelAddress, flow: u8) -> FromGnb {
+    let response = SetupResponseTransfer {
+        downlink: ngap::Tunnel {
+            address,
+            teid: Teid(77),
+        },
+        flows: vec![Qfi::new(flow).unwrap()],
+        failed_flows: vec![],
+    };
+    FromGnb::SetUp(response.encode().unwrap())
+}
+
+fn gnb_is_ready() -> FromGnb {
+    set_up(TunnelAddress::V4(GNB), 1)
+}
+
+/// The test does not look into it, and neither does the SMF.
+fn gnb_failed() -> FromGnb {
+    FromGnb::NotSetUp(Transfer(vec![]))
+}
+
+fn gnb_released() -> FromGnb {
+    FromGnb::Released(Transfer(vec![]))
+}
+
+/// The SMF and the UPF, and the last number of a request of the test.
+struct Core {
+    network: Network,
+    last: u64,
+}
+
+impl Core {
+    fn new() -> Self {
+        Self::with(config())
+    }
+
+    /// Everything that led to the association is over.
+    fn with(config: smf::Config) -> Self {
+        let mut network = Network::new();
+        network.restart_smf(config, Duration::ZERO);
+        network.settle();
+        Self { network, last: 0 }
+    }
+
+    /// Takes what the SMF sent to others than the UPF, after everything that is due now.
+    fn sent(&mut self) -> Vec<(NodeId, Message)> {
+        self.network.run(Duration::ZERO);
+        std::mem::take(&mut self.network.outbox)
+    }
+
+    /// Takes the only thing that it sent.
+    fn sent_one(&mut self) -> (NodeId, Message) {
+        let sent = self.sent();
+        assert_eq!(sent.len(), 1, "{sent:?}");
+        sent.into_iter().next().unwrap()
+    }
+
+    /// Takes what it reported about data sessions.
+    fn reported(&mut self) -> Vec<Event> {
+        let (mut events, _) = self.network.settle();
+        events.retain(|event| {
+            matches!(
+                event,
+                Event::DataSessionOpened { .. }
+                    | Event::DataSessionRefused { .. }
+                    | Event::DataSessionReleased { .. }
+            )
+        });
+        events
+    }
+
+    fn next(&mut self) -> RequestId {
+        self.last += 1;
+        RequestId(self.last)
+    }
+
+    /// The AMF passes on the wish for a session.
+    fn create_from(&mut self, amf: NodeId, phone: u32, slice: &str, dnn: &str, nas: NasContainer) {
+        let operation = CreateSmContext {
+            supi: supi(phone),
+            guami: "999-70-010041".parse().unwrap(),
+            session: number(),
+            slice: slice.parse().unwrap(),
+            dnn: dnn.parse().unwrap(),
+            nas,
+        };
+        let id = self.next();
+        let request = nsmf::Message::CreateSmContext(Request { id, operation });
+        self.network.arrive_at_smf(amf, request);
+    }
+
+    fn create(&mut self, phone: u32) {
+        self.create_from(AMF, phone, "1", "internet", wants(SessionType::Ipv4));
+    }
+
+    /// The UDM answers the question of the SMF.
+    fn answer_question(&mut self, result: Result<SessionData, nudm::Error>) {
+        let (to, sent) = self.sent_one();
+        let Message::Nudm(nudm::Message::GetSessionData(request)) = sent else {
+            panic!("{sent:?}");
+        };
+        assert_eq!(to, UDM);
+        let answer = nudm::Message::GetSessionDataResponse(request.respond(result));
+        self.network.arrive_at_smf(UDM, answer);
+    }
+
+    /// The answer to a creation.
+    fn created(&mut self) -> Result<SmContextRef, CreateError> {
+        let (to, sent) = self.sent_one();
+        let Message::Nsmf(nsmf::Message::CreateSmContextResponse(response)) = sent else {
+            panic!("{sent:?}");
+        };
+        assert_eq!((to, response.id), (AMF, RequestId(self.last)));
+        response.result
+    }
+
+    /// The SMF refuses, and keeps nothing.
+    fn assert_refused(&mut self, error: nsmf::Error, cause: SmCause) {
+        let refusal = self.created().unwrap_err();
+        assert_eq!(refusal.error, error);
+        assert_eq!(read(refusal.nas.as_ref()), reject(cause));
+        let refused = Event::DataSessionRefused {
+            supi: supi(1),
+            session: number(),
+            cause,
+        };
+        assert_eq!(self.reported(), [refused]);
+        self.assert_nothing_is_left();
+    }
+
+    /// Asks for a session until the SMF has something for the phone and the gNB.
+    fn offered(&mut self, phone: u32) -> (SmContextRef, Request<N1N2MessageTransfer>) {
+        self.create(phone);
+        self.answer_question(Ok(subscription()));
+        let mut sent = self.sent().into_iter();
+        let (Some(created), Some((AMF, transfer)), None) = (sent.next(), sent.next(), sent.next())
+        else {
+            panic!("not a creation and a transfer");
+        };
+        let Message::Nsmf(nsmf::Message::CreateSmContextResponse(response)) = created.1 else {
+            panic!("{created:?}");
+        };
+        (response.result.unwrap(), transfer_in(transfer))
+    }
+
+    /// Takes a transfer that the SMF sent.
+    fn transfer(&mut self) -> Request<N1N2MessageTransfer> {
+        let (to, sent) = self.sent_one();
+        assert_eq!(to, AMF);
+        transfer_in(sent)
+    }
+
+    fn answer_transfer(
+        &mut self,
+        request: &Request<N1N2MessageTransfer>,
+        result: Result<Transferred, namf::Error>,
+    ) {
+        let answer = namf::Message::N1N2MessageTransferResponse(request.respond(result));
+        self.network.arrive_at_smf(AMF, answer);
+    }
+
+    fn update_from(
+        &mut self,
+        amf: NodeId,
+        context: SmContextRef,
+        nas: Option<NasContainer>,
+        gnb: Option<FromGnb>,
+    ) {
+        let operation = UpdateSmContext { context, nas, gnb };
+        let id = self.next();
+        let request = nsmf::Message::UpdateSmContext(Request { id, operation });
+        self.network.arrive_at_smf(amf, request);
+    }
+
+    /// The gNB says something, and the SMF answers at once and sends something else after
+    /// that.
+    fn gnb_says(
+        &mut self,
+        context: SmContextRef,
+        what: FromGnb,
+    ) -> (Result<Updated, UpdateError>, Vec<Message>) {
+        self.update_from(AMF, context, None, Some(what));
+        self.updated()
+    }
+
+    /// The same for the phone.
+    fn phone_says(
+        &mut self,
+        context: SmContextRef,
+        transaction: Option<Transaction>,
+        what: impl Into<Body>,
+    ) -> (Result<Updated, UpdateError>, Vec<Message>) {
+        self.update_from(AMF, context, Some(message(transaction, what)), None);
+        self.updated()
+    }
+
+    /// The answer to the last update, and what else the SMF sent.
+    fn updated(&mut self) -> (Result<Updated, UpdateError>, Vec<Message>) {
+        let last = RequestId(self.last);
+        let mut answers = Vec::new();
+        let mut others = Vec::new();
+        for (_, message) in self.sent() {
+            match message {
+                Message::Nsmf(nsmf::Message::UpdateSmContextResponse(response)) => {
+                    assert_eq!(response.id, last);
+                    answers.push(response.result);
+                }
+                other => others.push(other),
+            }
+        }
+        assert_eq!(answers.len(), 1, "{answers:?}, {others:?}");
+        (answers.remove(0), others)
+    }
+
+    /// A session that works, and that the UDM knows.
+    fn opened(&mut self, phone: u32) -> SmContextRef {
+        let (context, transfer) = self.offered(phone);
+        self.answer_transfer(&transfer, Ok(Transferred::Initiated));
+        let (answer, sent) = self.gnb_says(context, gnb_is_ready());
+        assert_eq!(answer, Ok(Updated::default()));
+        let [Message::Nudm(nudm::Message::RegisterSmf(request))] = &sent[..] else {
+            panic!("{sent:?}");
+        };
+        let answer = nudm::Message::RegisterSmfResponse(request.respond(Ok(())));
+        self.network.arrive_at_smf(UDM, answer);
+        assert!(matches!(
+            self.reported()[..],
+            [Event::DataSessionOpened { .. }]
+        ));
+        context
+    }
+
+    /// Nothing is left in the UPF, no timer does anything any more, and two phones can have
+    /// the two addresses.
+    fn assert_nothing_is_left(&mut self) {
+        assert_eq!(self.sent(), []);
+        self.network.run(SECONDS * 300);
+        assert_eq!(self.sent(), []);
+        assert_eq!(self.network.sessions_of_upf(), []);
+        assert_eq!(self.network.sessions_of_smf(), []);
+        for phone in [8, 9] {
+            let (context, _) = self.offered(phone);
+            self.release(context);
+            assert_eq!(self.sent().len(), 1);
+        }
+        self.network.settle();
+    }
+
+    /// The AMF ends a session.
+    fn release(&mut self, context: SmContextRef) {
+        let operation = ReleaseSmContext { context };
+        let id = self.next();
+        let request = nsmf::Message::ReleaseSmContext(Request { id, operation });
+        self.network.arrive_at_smf(AMF, request);
+    }
+
+    /// The UPF loses the only session, and the SMF does something about that as soon as it
+    /// finds out.
+    fn restart_upf(&mut self) -> Request<N1N2MessageTransfer> {
+        self.network.restart_upf(SECONDS * 5);
+        while self.network.outbox.is_empty() {
+            self.network.run(SECONDS);
+        }
+        self.network.run(SECONDS * 6);
+        self.transfer()
+    }
+
+    fn rules(&self) -> &rusty_core_upf::Rules {
+        let (_, session) = self.network.upf.sessions().next().unwrap();
+        session.rules()
+    }
+}
+
+fn transfer_in(message: Message) -> Request<N1N2MessageTransfer> {
+    let Message::Namf(namf::Message::N1N2MessageTransfer(request)) = message else {
+        panic!("{message:?}");
+    };
+    request
+}
+
+/// Whether these messages, and no others, tell the AMF that a session is gone, and the
+/// UDM too if it knew it.
+#[track_caller]
+fn assert_ended(sent: &[Message], context: SmContextRef, was_registered: bool) {
+    let mut sent = sent.iter();
+    if was_registered {
+        let message = sent.next().unwrap();
+        let Message::Nudm(nudm::Message::DeregisterSmf(request)) = message else {
+            panic!("{message:?}");
+        };
+        let nudm::DeregisterSmf { supi: of, session } = request.operation;
+        assert_eq!((of, session), (supi(1), number()));
+    }
+    let message = sent.next().unwrap();
+    let Message::Nsmf(nsmf::Message::NotifySmContextStatus(request)) = message else {
+        panic!("{message:?}");
+    };
+    let gone = NotifySmContextStatus {
+        supi: supi(1),
+        session: number(),
+        context,
+    };
+    assert_eq!(request.operation, gone);
+    assert_eq!(sent.next(), None);
+}
+
+fn release_command(gnb: Option<&ToGnb>) -> Cause {
+    let Some(ToGnb::Release(transfer)) = gnb else {
+        panic!("{gnb:?}");
+    };
+    ReleaseCommandTransfer::decode(&transfer.0).unwrap().cause
+}
+
+fn released(phone: u32) -> Event {
+    Event::DataSessionReleased {
+        supi: supi(phone),
+        session: number(),
+    }
+}
+
+/// TS 23.502 §4.3.2.2.1, and what each function gets to know.
+#[test]
+fn a_phone_gets_an_ipv4_session_after_local_policy() {
+    let mut core = Core::new();
+    let (context, transfer) = core.offered(1);
+
+    let operation = &transfer.operation;
+    assert_eq!((operation.supi, operation.session), (supi(1), number()));
+    assert!(!operation.skip_if_idle);
+    let (transaction, body) = read(operation.nas.as_ref());
+    assert_eq!(transaction, OPENING);
+    let Body::EstablishmentAccept(accept) = body else {
+        panic!("{body:?}");
+    };
+    let one = Qfi::new(1).unwrap();
+    let EstablishmentAccept {
+        session_type,
+        ssc_mode,
+        qos_rules,
+        ambr: limit,
+        cause,
+        address,
+        slice,
+        flows,
+        dnn,
+    } = accept;
+    assert_eq!(session_type, SessionType::Ipv4);
+    assert_eq!(ssc_mode, SscMode::Mode1);
+    assert_eq!(qos_rules.len(), 1);
+    assert!(qos_rules[0].default);
+    assert_eq!(qos_rules[0].flow, one);
+    assert_eq!((limit, cause), (ambr(100), None));
+    assert_eq!(address, Some(PduAddress::V4(FIRST)));
+    assert_eq!(slice, Some("1".parse().unwrap()));
+    assert_eq!(dnn, Some("internet".parse().unwrap()));
+    assert_eq!(flows.len(), 1);
+    assert_eq!((flows[0].flow, flows[0].five_qi), (one, qos(9).five_qi));
+
+    let Some(ToGnb::SetUp(setup)) = &operation.gnb else {
+        panic!("{:?}", operation.gnb);
+    };
+    let setup = SetupRequestTransfer::decode(&setup.0).unwrap();
+    assert_eq!(setup.ambr, Some(ambr(100)));
+    assert_eq!(setup.session_type, SessionType::Ipv4);
+    assert_eq!(setup.flows.len(), 1);
+    let flow = &setup.flows[0];
+    assert_eq!(
+        (flow.id, flow.five_qi, flow.arp),
+        (one, qos(9).five_qi, qos(9).arp)
+    );
+    let uplink = core.network.upf.session_of_tunnel(setup.uplink.teid);
+    assert!(uplink.is_some(), "the gNB sends to a tunnel of the UPF");
+
+    // Packets for the phone wait for the tunnel of the gNB.
+    let rules = core.rules();
+    assert_eq!(rules.fars[&FarId(1)].action, ApplyAction::FORW);
+    assert_eq!(rules.fars[&FarId(2)].action, ApplyAction::DROP);
+    let network = NetworkInstance(b"internet".to_vec());
+    assert_eq!(rules.pdrs[&PdrId(2)].detection.network, Some(network));
+    assert_eq!(rules.pdrs[&PdrId(1)].detection.flows, [one]);
+    let limits = &rules.qers[&QerId(1)];
+    let kilobits = BitRates {
+        uplink: 50_000,
+        downlink: 100_000,
+    };
+    assert_eq!((limits.maximum, limits.qfi), (Some(kilobits), Some(one)));
+
+    core.answer_transfer(&transfer, Ok(Transferred::Initiated));
+    assert_eq!(core.reported(), []);
+    let (answer, sent) = core.gnb_says(context, gnb_is_ready());
+    assert_eq!(answer, Ok(Updated::default()));
+    let [Message::Nudm(nudm::Message::RegisterSmf(register))] = &sent[..] else {
+        panic!("{sent:?}");
+    };
+    let registration = nudm::RegisterSmf {
+        supi: supi(1),
+        session: number(),
+        slice: "1".parse().unwrap(),
+        dnn: "internet".parse().unwrap(),
+        plmn: "999-70".parse().unwrap(),
+    };
+    assert_eq!(register.operation, registration);
+    let far = &core.rules().fars[&FarId(2)];
+    let gnb = pfcp::Tunnel {
+        teid: Teid(77),
+        addresses: Addresses::V4(GNB),
+    };
+    assert_eq!(far.action, ApplyAction::FORW);
+    let forwarding = far.forwarding.as_ref().unwrap();
+    assert_eq!(forwarding.outer_header, Some(OuterHeaderCreation(gnb)));
+    let opened = Event::DataSessionOpened {
+        supi: supi(1),
+        session: number(),
+        address: FIRST,
+    };
+    assert_eq!(core.reported(), [opened]);
+
+    // It stays, although the UDM never answers.
+    core.network.run(SECONDS * 300);
+    assert_eq!(core.sent(), []);
+    assert_eq!(core.network.sessions_of_upf().len(), 1);
+}
+
+#[test]
+fn a_subscription_goes_before_local_policy() {
+    let mut core = Core::new();
+    core.create_from(AMF, 1, "1", "Internet", wants(SessionType::Ipv4v6));
+    core.answer_question(Ok(SessionData {
+        types: Allowed {
+            default: SessionType::Ipv4v6,
+            other: vec![],
+        },
+        default_qos: Some(qos(7)),
+        ambr: Some(ambr(20)),
+        ..subscription()
+    }));
+    let transfer = transfer_in(core.sent().pop().unwrap().1);
+    let (_, body) = read(transfer.operation.nas.as_ref());
+    let Body::EstablishmentAccept(accept) = body else {
+        panic!("{body:?}");
+    };
+    assert_eq!(accept.session_type, SessionType::Ipv4);
+    assert_eq!(accept.cause, Some(SmCause::OnlyIpv4Allowed));
+    assert_eq!(accept.ambr, ambr(20));
+    assert_eq!(accept.flows[0].five_qi, qos(7).five_qi);
+}
+
+/// TS 24.501 §6.4.1.4.1.
+#[test]
+fn an_unknown_network_is_refused() {
+    let unknown = SmCause::MissingOrUnknownDnn;
+    let elsewhere = SmCause::MissingOrUnknownDnnInSlice;
+    for (slice, dnn, cause) in [
+        ("1", "nowhere", unknown),
+        ("3", "nowhere", unknown),
+        ("1", "company", elsewhere),
+        ("3", "company", elsewhere),
+    ] {
+        let mut core = Core::new();
+        core.create_from(AMF, 1, slice, dnn, wants(SessionType::Ipv4));
+        core.assert_refused(nsmf::Error::DnnNotSupported, cause);
+    }
+}
+
+/// TS 24.501 §6.4.1.4.1. The table of all combinations is tested where they are compared.
+#[test]
+fn an_unsupported_type_or_mode_is_refused() {
+    use nsmf::Error::{PduTypeDenied, SscDenied};
+    for (wish, cause) in [
+        (SessionType::Ipv6, SmCause::OnlyIpv4Allowed),
+        (SessionType::Ethernet, SmCause::UnknownPduSessionType),
+        (SessionType::Unstructured, SmCause::UnknownPduSessionType),
+    ] {
+        let mut core = Core::new();
+        core.create_from(AMF, 1, "1", "internet", wants(wish));
+        core.answer_question(Ok(subscription()));
+        core.assert_refused(PduTypeDenied, cause);
+    }
+
+    let mut core = Core::new();
+    let request = EstablishmentRequest {
+        ssc_mode: Some(SscMode::Mode3),
+        ..EstablishmentRequest::default()
+    };
+    core.create_from(AMF, 1, "1", "internet", message(OPENING, request));
+    core.answer_question(Ok(subscription()));
+    let refusal = core.created().unwrap_err();
+    assert_eq!(refusal.error, SscDenied);
+    let expected = EstablishmentReject {
+        cause: SmCause::NotSupportedSscMode,
+        back_off: None,
+        allowed_ssc_modes: Some(SscModes {
+            mode_1: true,
+            ..SscModes::default()
+        }),
+    };
+    assert_eq!(read(refusal.nas.as_ref()), (OPENING, expected.into()));
+    core.assert_nothing_is_left();
+}
+
+/// TS 29.524 §5.3.3.2.
+#[test]
+fn a_phone_that_may_not_have_a_session_is_refused() {
+    use SmCause::{
+        NetworkFailure, RequestedServiceOptionNotSubscribed as NotSubscribed,
+        UserAuthenticationOrAuthorizationFailed as NotAuthorized,
+    };
+    use nsmf::Error::{DnnDenied, SubscriptionDenied, SystemFailure};
+    for (answer, error, cause) in [
+        (nudm::Error::UserNotFound, SubscriptionDenied, NotAuthorized),
+        (nudm::Error::DataNotFound, DnnDenied, NotSubscribed),
+        (nudm::Error::SystemFailure, SystemFailure, NetworkFailure),
+    ] {
+        let mut core = Core::new();
+        core.create(1);
+        core.answer_question(Err(answer));
+        core.assert_refused(error, cause);
+    }
+    // A 5QI for flows with a guaranteed rate, and a rate that a phone cannot be told.
+    let odd = BitRate::new(1_500).unwrap();
+    let odd = Ambr {
+        downlink: odd,
+        uplink: odd,
+    };
+    for wrong in [
+        SessionData {
+            default_qos: Some(qos(1)),
+            ..subscription()
+        },
+        SessionData {
+            ambr: Some(odd),
+            ..subscription()
+        },
+    ] {
+        let mut core = Core::new();
+        core.create(1);
+        core.answer_question(Ok(wrong));
+        core.assert_refused(SystemFailure, NetworkFailure);
+    }
+}
+
+#[test]
+fn a_udm_that_does_not_answer_does_not_keep_the_phone_waiting() {
+    let mut core = Core::new();
+    core.create(1);
+    let (_, question) = core.sent_one();
+    core.network.run(SECONDS * 9);
+    assert_eq!(core.sent(), []);
+    core.network.run(SECONDS);
+    core.assert_refused(nsmf::Error::PeerNotResponding, SmCause::NetworkFailure);
+
+    // Its answer comes too late.
+    let Message::Nudm(nudm::Message::GetSessionData(question)) = question else {
+        panic!("{question:?}");
+    };
+    let answer = nudm::Message::GetSessionDataResponse(question.respond(Ok(subscription())));
+    core.network.arrive_at_smf(UDM, answer);
+    core.assert_nothing_is_left();
+}
+
+#[test]
+fn addresses_run_out_and_come_back() {
+    let mut core = Core::new();
+    let first = core.opened(1);
+    let second = core.opened(2);
+    core.create(3);
+    core.answer_question(Ok(subscription()));
+    let refusal = core.created().unwrap_err();
+    assert_eq!(refusal.error, nsmf::Error::InsufficientResources);
+    let cause = SmCause::InsufficientSliceAndDnnResources;
+    assert_eq!(read(refusal.nas.as_ref()), reject(cause));
+
+    core.release(first);
+    core.sent();
+    let (_, transfer) = core.offered(3);
+    let (_, body) = read(transfer.operation.nas.as_ref());
+    let Body::EstablishmentAccept(accept) = body else {
+        panic!("{body:?}");
+    };
+    assert_eq!(accept.address, Some(PduAddress::V4(FIRST)));
+    core.release(second);
+    core.sent();
+    assert_eq!(core.network.sessions_of_upf().len(), 1);
+}
+
+/// The UPF still sends packets with the address until it has deleted the session.
+#[test]
+fn an_address_stays_reserved_until_the_upf_lets_it_go() {
+    let mut core = Core::new();
+    let first = core.opened(1);
+    core.opened(2);
+    core.network.fate = Box::new(|from, octets| {
+        let is_answer = from == UPF && octets[1] == common::DELETION + 1;
+        vec![SECONDS * u32::from(is_answer)]
+    });
+    core.release(first);
+    core.sent();
+    for is_free in [false, true] {
+        core.create(3);
+        core.answer_question(Ok(subscription()));
+        let sent = core.sent();
+        let Message::Nsmf(nsmf::Message::CreateSmContextResponse(response)) = &sent[0].1 else {
+            panic!("{sent:?}");
+        };
+        assert_eq!(response.result.is_ok(), is_free);
+        core.network.run(SECONDS);
+    }
+}
+
+#[test]
+fn a_message_that_does_not_ask_for_a_session_is_refused() {
+    let status = |cause, transaction| Some((transaction, Status { cause }.into()));
+    let request = EstablishmentRequest::default();
+    let release = ReleaseRequest { cause: None };
+    let mut other_session = message(OPENING, request);
+    other_session.0[1] = 6;
+    let mut unknown_type = message(OPENING, request);
+    unknown_type.0[3] = 0xff;
+    // TS 24.501 §7.3.1 c and §7.4.
+    for (nas, answer) in [
+        (
+            message(None, request),
+            status(SmCause::InvalidPtiValue, None),
+        ),
+        (
+            message(OPENING, release),
+            status(SmCause::MessageTypeNotCompatible, OPENING),
+        ),
+        (
+            unknown_type,
+            status(SmCause::MessageTypeNotImplemented, OPENING),
+        ),
+        (other_session, None),
+        (NasContainer(vec![0x2e]), None),
+    ] {
+        let mut core = Core::new();
+        core.create_from(AMF, 1, "1", "internet", nas);
+        let refusal = core.created().unwrap_err();
+        assert_eq!(refusal.error, nsmf::Error::N1SmError);
+        assert_eq!(refusal.nas.as_ref().map(|nas| read(Some(nas))), answer);
+        core.assert_nothing_is_left();
+    }
+}
+
+#[test]
+fn without_an_association_nothing_is_kept() {
+    let mut core = Core::new();
+    core.network.smf_does(|smf, ctx| smf.release(UPF, ctx));
+    core.create(1);
+    core.answer_question(Ok(subscription()));
+    let refusal = core.created().unwrap_err();
+    assert_eq!(refusal.error, nsmf::Error::PeerNotResponding);
+    let cause = SmCause::InsufficientResources;
+    assert_eq!(read(refusal.nas.as_ref()), reject(cause));
+
+    core.network.smf_does(|smf, ctx| smf.associate(UPF, ctx));
+    core.assert_nothing_is_left();
+}
+
+/// The AMF knows the session already when the UPF fails, so the phone is told in a message
+/// of its own (TS 23.502 §4.3.2.2.1, step 18).
+#[test]
+fn a_upf_that_fails_leaves_nothing_behind() {
+    let mut core = Core::new();
+    core.network.fate = common::lose_first(common::ESTABLISHMENT, usize::MAX);
+    core.create(1);
+    core.answer_question(Ok(subscription()));
+    let context = core.created().unwrap();
+    core.network.run(SECONDS * 60);
+    let mut sent: Vec<_> = core
+        .sent()
+        .into_iter()
+        .map(|(_, message)| message)
+        .collect();
+    let reject_message = transfer_in(sent.remove(0)).operation;
+    assert_eq!(reject_message.gnb, None);
+    let cause = SmCause::InsufficientResources;
+    assert_eq!(read(reject_message.nas.as_ref()), reject(cause));
+    assert_ended(&sent, context, false);
+    let refused = Event::DataSessionRefused {
+        supi: supi(1),
+        session: number(),
+        cause,
+    };
+    assert_eq!(core.reported(), [refused]);
+    core.network.fate = Box::new(deliver);
+    core.network.run(SECONDS * 60);
+    core.assert_nothing_is_left();
+}
+
+/// TS 24.501 §6.4.1.7 e.
+#[test]
+fn a_gnb_that_cannot_set_the_session_up_leaves_nothing_behind() {
+    let mut core = Core::new();
+    let (context, _) = core.offered(1);
+    let (answer, sent) = core.gnb_says(context, gnb_failed());
+    let answer = answer.unwrap();
+    assert_eq!(answer.gnb, None);
+    let cause = SmCause::InsufficientResources;
+    assert_eq!(read(answer.nas.as_ref()), reject(cause));
+    assert_ended(&sent, context, false);
+    core.assert_nothing_is_left();
+}
+
+/// The phone may have the session already, so both have to release it.
+#[test]
+fn a_tunnel_that_cannot_be_used_leaves_nothing_behind() {
+    let ipv6 = TunnelAddress::V6("2001:db8::1".parse().unwrap());
+    for answer in [
+        set_up(ipv6, 1),
+        set_up(TunnelAddress::V4(GNB), 2),
+        FromGnb::SetUp(Transfer(vec![0xff])),
+    ] {
+        let mut core = Core::new();
+        let (context, _) = core.offered(1);
+        let (answer, sent) = core.gnb_says(context, answer);
+        assert_eq!(answer.unwrap_err().error, nsmf::Error::N2SmError);
+        let [Message::Namf(_)] = &sent[..] else {
+            panic!("{sent:?}");
+        };
+        let release = transfer_in(sent[0].clone()).operation;
+        assert!(release.skip_if_idle);
+        finish_release(&mut core, context, &release, false);
+    }
+}
+
+/// The phone and the gNB do what a release of the network asks for.
+#[track_caller]
+fn finish_release(
+    core: &mut Core,
+    context: SmContextRef,
+    release: &N1N2MessageTransfer,
+    was_registered: bool,
+) {
+    let command = ReleaseCommand {
+        cause: SmCause::NetworkFailure,
+        back_off: None,
+    };
+    assert_eq!(read(release.nas.as_ref()), (None, command.into()));
+    let cause = CauseRadioNetwork::ReleaseDueTo5gcGeneratedReason;
+    assert_eq!(
+        release_command(release.gnb.as_ref()),
+        Cause::RadioNetwork(cause)
+    );
+    assert_eq!(core.network.sessions_of_upf(), []);
+
+    let done = Ok(Updated::default());
+    assert_eq!(
+        core.gnb_says(context, gnb_released()),
+        (done.clone(), vec![])
+    );
+    let (answer, sent) = core.phone_says(context, None, ReleaseComplete { cause: None });
+    assert_eq!(answer, done);
+    assert_ended(&sent, context, was_registered);
+    assert_eq!(core.reported(), [released(1)]);
+    core.assert_nothing_is_left();
+}
+
+#[test]
+fn a_upf_that_does_not_take_the_tunnel_leaves_nothing_behind() {
+    let mut core = Core::new();
+    let (context, _) = core.offered(1);
+    core.network.fate = common::lose_first(common::MODIFICATION, usize::MAX);
+    core.update_from(AMF, context, None, Some(gnb_is_ready()));
+    core.network.run(SECONDS * 15);
+    let (answer, sent) = core.updated();
+    assert_eq!(answer.unwrap_err().error, nsmf::Error::UpfNotResponding);
+    let release = transfer_in(sent[0].clone()).operation;
+    // The UPF may still have it, until there is a new association.
+    core.network.fate = Box::new(deliver);
+    core.network.run(SECONDS * 10);
+    assert_eq!(sent.len(), 1);
+    finish_release(&mut core, context, &release, false);
+}
+
+#[test]
+fn a_session_ends_if_the_upf_loses_it() {
+    let mut core = Core::new();
+    let context = core.opened(1);
+    let release = core.restart_upf().operation;
+    finish_release(&mut core, context, &release, true);
+}
+
+#[test]
+fn a_session_that_the_udm_does_not_accept_ends() {
+    let mut core = Core::new();
+    let (context, _) = core.offered(1);
+    let (_, sent) = core.gnb_says(context, gnb_is_ready());
+    let [Message::Nudm(nudm::Message::RegisterSmf(request))] = &sent[..] else {
+        panic!("{sent:?}");
+    };
+    let answer = request.respond(Err(nudm::Error::SystemFailure));
+    let answer = nudm::Message::RegisterSmfResponse(answer);
+    core.network.arrive_at_smf(UDM, answer);
+    core.network.settle();
+    let release = core.transfer().operation;
+    finish_release(&mut core, context, &release, false);
+}
+
+#[test]
+fn a_gnb_that_does_not_answer_leaves_nothing_behind() {
+    let mut core = Core::new();
+    let (context, transfer) = core.offered(1);
+    core.answer_transfer(&transfer, Ok(Transferred::Initiated));
+    core.network.run(SECONDS * 59);
+    assert_eq!(core.sent(), []);
+    core.network.run(SECONDS);
+    let release = core.transfer().operation;
+    finish_release(&mut core, context, &release, false);
+}
+
+#[test]
+fn a_phone_that_registers_gets_its_answer_later() {
+    let ongoing = Err(namf::Error::RegistrationOngoing);
+    let mut core = Core::new();
+    let (context, mut transfer) = core.offered(1);
+    for _ in 0..4 {
+        core.answer_transfer(&transfer, ongoing);
+        assert_eq!(core.sent(), []);
+        core.network.run(SECONDS * 2);
+        let again = core.transfer();
+        assert_eq!(again.operation, transfer.operation);
+        assert_ne!(again.id, transfer.id);
+        transfer = again;
+    }
+    // Not forever.
+    core.answer_transfer(&transfer, ongoing);
+    let sent: Vec<_> = core
+        .sent()
+        .into_iter()
+        .map(|(_, message)| message)
+        .collect();
+    assert_ended(&sent, context, false);
+    assert_eq!(core.reported(), [released(1)]);
+    core.assert_nothing_is_left();
+}
+
+#[test]
+fn a_phone_that_cannot_be_reached_has_no_session() {
+    for error in [
+        namf::Error::ContextNotFound,
+        namf::Error::UeNotReachable,
+        namf::Error::SystemFailure,
+    ] {
+        let mut core = Core::new();
+        let (context, transfer) = core.offered(1);
+        core.answer_transfer(&transfer, Err(error));
+        let sent: Vec<_> = core
+            .sent()
+            .into_iter()
+            .map(|(_, message)| message)
+            .collect();
+        assert_ended(&sent, context, false);
+        core.assert_nothing_is_left();
+    }
+}
+
+/// TS 24.501 §6.4.3.3 and TS 23.502 §4.3.4.2.
+#[test]
+fn a_phone_releases_its_session() {
+    // The phone and the gNB answer in any order.
+    for gnb_is_first in [true, false] {
+        let mut core = Core::new();
+        let context = core.opened(1);
+        let request = ReleaseRequest { cause: None };
+        let (answer, sent) = core.phone_says(context, CLOSING, request);
+        assert_eq!(sent, []);
+        let answer = answer.unwrap();
+        let command = ReleaseCommand {
+            cause: SmCause::RegularDeactivation,
+            back_off: None,
+        };
+        assert_eq!(read(answer.nas.as_ref()), (CLOSING, command.into()));
+        let normal = Cause::Nas(CauseNas::NormalRelease);
+        assert_eq!(release_command(answer.gnb.as_ref()), normal);
+        assert_eq!(core.network.sessions_of_upf(), []);
+
+        // It asks again, because the answer is slow (TS 24.501 §6.3.3.5 c).
+        let done = Ok(Updated::default());
+        let ignored = (done.clone(), vec![]);
+        assert_eq!(core.phone_says(context, CLOSING, request), ignored);
+
+        let complete = ReleaseComplete { cause: None };
+        // Of another procedure (TS 24.501 §7.3.1 a).
+        let (answer, sent) = core.phone_says(context, OPENING, complete);
+        let mismatch = Status {
+            cause: SmCause::PtiMismatch,
+        };
+        let answer = answer.unwrap();
+        assert_eq!(read(answer.nas.as_ref()), (OPENING, mismatch.into()));
+        assert_eq!(sent, []);
+
+        let (answer, sent) = if gnb_is_first {
+            assert_eq!(core.gnb_says(context, gnb_released()), ignored);
+            core.phone_says(context, CLOSING, complete)
+        } else {
+            assert_eq!(core.phone_says(context, CLOSING, complete), ignored);
+            core.gnb_says(context, gnb_released())
+        };
+        assert_eq!(answer, done);
+        assert_ended(&sent, context, true);
+        assert_eq!(core.reported(), [released(1)]);
+
+        // Now nobody knows it.
+        let (answer, _) = core.phone_says(context, CLOSING, complete);
+        let error = answer.unwrap_err().error;
+        assert_eq!(error, nsmf::Error::ContextNotFound);
+        core.assert_nothing_is_left();
+    }
+}
+
+/// TS 24.501 §6.3.3.5 a.
+#[test]
+fn a_release_is_asked_for_five_times() {
+    let mut core = Core::new();
+    let context = core.opened(1);
+    let (answer, _) = core.phone_says(context, CLOSING, ReleaseRequest { cause: None });
+    let Updated { nas, gnb } = answer.unwrap();
+    assert_eq!(core.gnb_says(context, gnb_released()).1, []);
+    assert!(gnb.is_some());
+    for _ in 0..4 {
+        core.network.run(SECONDS * 16);
+        let again = core.transfer();
+        assert_eq!(again.operation.nas, nas);
+        // The gNB is done.
+        assert_eq!(again.operation.gnb, None);
+        core.answer_transfer(&again, Err(namf::Error::RegistrationOngoing));
+        assert_eq!(core.sent(), []);
+    }
+    core.network.run(SECONDS * 16);
+    let sent: Vec<_> = core
+        .sent()
+        .into_iter()
+        .map(|(_, message)| message)
+        .collect();
+    assert_ended(&sent, context, true);
+    core.assert_nothing_is_left();
+}
+
+/// TS 23.502 §4.3.4.2, step 3b.
+#[test]
+fn a_phone_that_is_not_connected_need_not_be_told() {
+    for result in [Ok(Transferred::Skipped), Err(namf::Error::UeInCmIdle)] {
+        let mut core = Core::new();
+        let context = core.opened(1);
+        let release = core.restart_upf();
+        core.answer_transfer(&release, result);
+        let sent: Vec<_> = core
+            .sent()
+            .into_iter()
+            .map(|(_, message)| message)
+            .collect();
+        assert_ended(&sent, context, true);
+        core.assert_nothing_is_left();
+    }
+}
+
+/// TS 24.501 §6.5.3.
+#[test]
+fn a_phone_that_does_not_accept_the_session_does_not_keep_it() {
+    for (cause, transaction) in [
+        (SmCause::PtiMismatch, OPENING),
+        (SmCause::InvalidMandatoryInformation, OPENING),
+        (SmCause::InvalidSessionIdentity, CLOSING),
+    ] {
+        let mut core = Core::new();
+        let context = core.opened(1);
+        // One that is about something else changes nothing.
+        let other = Status {
+            cause: SmCause::PtiMismatch,
+        };
+        let ignored = (Ok(Updated::default()), vec![]);
+        assert_eq!(core.phone_says(context, CLOSING, other), ignored);
+
+        let (answer, sent) = core.phone_says(context, transaction, Status { cause });
+        let answer = answer.unwrap();
+        assert_eq!((answer.nas, sent), (None, vec![]));
+        release_command(answer.gnb.as_ref());
+        let (_, sent) = core.gnb_says(context, gnb_released());
+        assert_ended(&sent, context, true);
+        core.assert_nothing_is_left();
+    }
+}
+
+/// TS 24.501 §6.4.3.6 a.
+#[test]
+fn a_session_that_is_not_there_yet_cannot_be_released() {
+    let mut core = Core::new();
+    core.network.fate = Box::new(|from, _| vec![SECONDS * u32::from(from == UPF)]);
+    core.create(1);
+    core.answer_question(Ok(subscription()));
+    let context = core.created().unwrap();
+    let (answer, _) = core.phone_says(context, CLOSING, ReleaseRequest { cause: None });
+    let expected = ReleaseReject {
+        cause: SmCause::InvalidSessionIdentity,
+    };
+    let answer = answer.unwrap();
+    assert_eq!(read(answer.nas.as_ref()), (CLOSING, expected.into()));
+
+    // The AMF gives up while the UPF is still busy.
+    core.release(context);
+    assert_eq!(core.sent().len(), 1);
+    core.network.run(SECONDS * 2);
+    core.network.fate = Box::new(deliver);
+    assert_eq!(core.reported(), [released(1)]);
+    core.assert_nothing_is_left();
+}
+
+/// The AMF does not need to be told what it wanted itself (TS 29.502 §5.2.2.5).
+#[test]
+fn the_amf_ends_a_session() {
+    let mut core = Core::new();
+    let context = core.opened(1);
+    core.release(context);
+    let sent = core.sent();
+    let [
+        (UDM, Message::Nudm(nudm::Message::DeregisterSmf(_))),
+        (AMF, Message::Nsmf(nsmf::Message::ReleaseSmContextResponse(response))),
+    ] = &sent[..]
+    else {
+        panic!("{sent:?}");
+    };
+    assert_eq!(response.result, Ok(()));
+    assert_eq!(core.reported(), [released(1)]);
+
+    core.release(context);
+    let not_found = Response {
+        id: RequestId(core.last),
+        result: Err(nsmf::Error::ContextNotFound),
+    };
+    let not_found = nsmf::Message::ReleaseSmContextResponse(not_found);
+    assert_eq!(core.sent_one(), (AMF, not_found.into()));
+    core.assert_nothing_is_left();
+}
+
+/// The phone lost its session and uses the number again (TS 24.501 §6.4.1.7 c).
+#[test]
+fn a_new_session_replaces_one_with_the_same_number() {
+    for (amf, is_told) in [(AMF, false), (OTHER_AMF, true)] {
+        let mut core = Core::new();
+        let old = core.opened(1);
+        core.create_from(amf, 1, "1", "internet", wants(SessionType::Ipv4));
+        assert_eq!(core.network.sessions_of_upf().len(), 1);
+        let mut sent = core.sent();
+        let question = sent.pop().unwrap().1;
+        assert!(sent.iter().all(|(to, _)| *to == AMF || *to == UDM));
+        let sent: Vec<_> = sent.into_iter().map(|(_, message)| message).collect();
+        if is_told {
+            assert_ended(&sent, old, true);
+        } else {
+            assert_eq!(sent.len(), 1);
+        }
+        assert_eq!(core.network.sessions_of_upf(), []);
+        let Message::Nudm(nudm::Message::GetSessionData(question)) = question else {
+            panic!("{question:?}");
+        };
+        let answer = nudm::Message::GetSessionDataResponse(question.respond(Ok(subscription())));
+        core.network.arrive_at_smf(UDM, answer);
+        assert_eq!(core.sent().len(), 2);
+        assert_eq!(core.network.sessions_of_upf().len(), 1);
+
+        // The old one is gone, and the new one belongs to the AMF that asked for it.
+        core.update_from(AMF, old, None, Some(gnb_is_ready()));
+        let (answer, _) = core.updated();
+        assert_eq!(answer.unwrap_err().error, nsmf::Error::ContextNotFound);
+    }
+}
+
+#[test]
+fn a_request_that_is_replaced_gets_an_answer() {
+    let mut core = Core::new();
+    core.create(1);
+    core.sent_one();
+    core.create(1);
+    let mut sent = core.sent();
+    let (_, question) = sent.pop().unwrap();
+    assert!(matches!(question, Message::Nudm(_)));
+    let [(AMF, Message::Nsmf(nsmf::Message::CreateSmContextResponse(response)))] = &sent[..] else {
+        panic!("{sent:?}");
+    };
+    assert_eq!(response.id, RequestId(core.last - 1));
+    assert!(response.result.is_err());
+}
+
+#[test]
+fn only_the_amf_of_a_session_can_use_it() {
+    let mut core = Core::new();
+    let context = core.opened(1);
+    core.update_from(OTHER_AMF, context, None, None);
+    let (answer, _) = core.updated();
+    assert_eq!(answer.unwrap_err().error, nsmf::Error::ContextNotFound);
+
+    core.update_from(AMF, context, None, None);
+    assert_eq!(core.updated(), (Ok(Updated::default()), vec![]));
+    let nas = message(CLOSING, ReleaseRequest { cause: None });
+    core.update_from(AMF, context, Some(nas), Some(gnb_released()));
+    let (answer, _) = core.updated();
+    assert_eq!(answer.unwrap_err().error, nsmf::Error::SystemFailure);
+    assert_eq!(core.network.sessions_of_upf().len(), 1);
+}
+
+/// Late messages from before the restart do not find a session of after it.
+#[test]
+fn a_restart_forgets_all_sessions() {
+    let mut core = Core::new();
+    let old = core.opened(1);
+    core.network.restart_smf(config(), SECONDS * 2);
+    core.network.settle();
+    assert_eq!(core.network.sessions_of_upf(), []);
+    let new = core.opened(1);
+    assert_ne!(old, new);
+    let (answer, _) = core.gnb_says(old, gnb_is_ready());
+    assert_eq!(answer.unwrap_err().error, nsmf::Error::ContextNotFound);
+}

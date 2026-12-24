@@ -11,13 +11,13 @@ publish.workspace = true
 [dependencies]
 rusty-core-codec = { path = "../codec" }
 rusty-core-node.workspace = true
+rusty-core-types = { path = "../types" }
 serde.workspace = true
 
 [dev-dependencies]
 proptest = { version = "1.12.0", default-features = false, features = ["std"] }
 rand_chacha.workspace = true
 rand_core.workspace = true
-rusty-core-types = { path = "../types" }
 rusty-core-upf = { path = "../upf" }
 serde_json.workspace = true
 

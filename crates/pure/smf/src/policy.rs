@@ -1,0 +1,252 @@
+//! Which session a phone gets: what it asks for, compared with its subscription and with
+//! what the operator configured.
+
+use rusty_core_codec::{
+    nas::sm::{EstablishmentReject, EstablishmentRequest, SmCause, SscModes},
+    pfcp,
+    sbi::{
+        nsmf,
+        nudm::{self, Allowed, DefaultQos, SessionData},
+    },
+    session::{Ambr, SessionType, SscMode},
+};
+use rusty_core_node::NodeId;
+use serde::{Deserialize, Serialize};
+
+use crate::AddressRange;
+
+/// What an operator decides about a data network in a slice.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DataNetwork {
+    /// The UPF that is connected to it, one of those of the configuration.
+    pub upf: NodeId,
+    /// Addresses for phones. Networks that reach each other must not share any, which the
+    /// SMF does not check.
+    pub addresses: AddressRange,
+    /// How the first flow of a session is treated if the subscription does not say it. Its
+    /// 5QI must not stand for a guaranteed rate (TS 23.501 §5.7.2.7).
+    pub default_qos: DefaultQos,
+    /// The most that a session may use if the subscription does not say it. The phone can
+    /// only be told a rate of whole kbit/s (TS 24.501 §9.11.4.14).
+    pub ambr: Ambr,
+}
+
+/// What a phone wants, as far as it says that.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct Wish {
+    session_type: Option<SessionType>,
+    ssc_mode: Option<SscMode>,
+}
+
+impl From<EstablishmentRequest> for Wish {
+    fn from(request: EstablishmentRequest) -> Self {
+        Self {
+            session_type: request.session_type,
+            ssc_mode: request.ssc_mode,
+        }
+    }
+}
+
+/// What a phone gets: always an IPv4 session with SSC mode 1, the only one that the SMF
+/// has.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct Terms {
+    /// Why that is not the type that the phone asked for.
+    pub(crate) cause: Option<SmCause>,
+    pub(crate) qos: DefaultQos,
+    pub(crate) ambr: Ambr,
+}
+
+/// Why a phone does not get a session, for the AMF and for the phone.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Refusal {
+    pub(crate) error: nsmf::Error,
+    pub(crate) reject: EstablishmentReject,
+}
+
+impl Refusal {
+    pub(crate) const fn new(error: nsmf::Error, cause: SmCause) -> Self {
+        let reject = EstablishmentReject::new(cause);
+        Self { error, reject }
+    }
+
+    /// The UDM refused to say what the phone may have (TS 29.524 §5.3.3.2).
+    pub(crate) const fn by_udm(error: nudm::Error) -> Self {
+        match error {
+            nudm::Error::UserNotFound => Self::new(
+                nsmf::Error::SubscriptionDenied,
+                SmCause::UserAuthenticationOrAuthorizationFailed,
+            ),
+            nudm::Error::DataNotFound => Self::new(
+                nsmf::Error::DnnDenied,
+                SmCause::RequestedServiceOptionNotSubscribed,
+            ),
+            // Not answers to this question, or not the fault of the phone.
+            nudm::Error::DnnNotAllowed
+            | nudm::Error::ContextNotFound
+            | nudm::Error::UnsupportedProtectionScheme
+            | nudm::Error::SystemFailure => {
+                Self::new(nsmf::Error::SystemFailure, SmCause::NetworkFailure)
+            }
+        }
+    }
+}
+
+/// What the phone learns if the UPF refuses its session (TS 29.524 §5.4.2).
+pub(crate) const fn refusal_by_upf(cause: pfcp::Cause) -> SmCause {
+    match cause {
+        pfcp::Cause::PfcpEntityInCongestion | pfcp::Cause::NoResourcesAvailable => {
+            SmCause::InsufficientResources
+        }
+        _ => SmCause::RequestRejectedUnspecified,
+    }
+}
+
+/// Compares a wish with the subscription and the configuration (TS 23.502 §4.3.2.2.1,
+/// step 4).
+pub(crate) fn decide(
+    wish: Wish,
+    subscription: &SessionData,
+    network: &DataNetwork,
+) -> Result<Terms, Refusal> {
+    let cause = check_type(wish.session_type, &subscription.types)?;
+    check_mode(wish.ssc_mode, &subscription.ssc_modes)?;
+    let qos = subscription.default_qos.unwrap_or(network.default_qos);
+    // The subscription or the configuration is wrong (TS 23.501 §5.7.2.7).
+    if qos.five_qi.has_guaranteed_rate() {
+        let error = nsmf::Error::SystemFailure;
+        return Err(Refusal::new(error, SmCause::NetworkFailure));
+    }
+    let ambr = subscription.ambr.unwrap_or(network.ambr);
+    Ok(Terms { cause, qos, ambr })
+}
+
+/// Whether the phone can have an IPv4 session. If so, returns what to tell it about that
+/// type (TS 24.501 §6.4.1.3 and §6.4.1.4.1).
+///
+/// A subscription to `IPv4v6` is one to IPv4 and to IPv6 too.
+fn check_type(
+    wish: Option<SessionType>,
+    subscribed: &Allowed<SessionType>,
+) -> Result<Option<SmCause>, Refusal> {
+    let has = |session_type| {
+        subscribed.contains(&session_type) || subscribed.contains(&SessionType::Ipv4v6)
+    };
+    let (ipv4, ipv6) = (has(SessionType::Ipv4), has(SessionType::Ipv6));
+    let wanted = wish.unwrap_or(subscribed.default);
+    let (is_subscribed, cause) = match wanted {
+        SessionType::Ipv4 if ipv4 => return Ok(None),
+        // A phone that did not ask for both does not miss one.
+        SessionType::Ipv4v6 if ipv4 => return Ok(wish.map(|_| SmCause::OnlyIpv4Allowed)),
+        SessionType::Ipv4 if ipv6 => (false, SmCause::OnlyIpv6Allowed),
+        SessionType::Ipv6 if ipv4 => (ipv6, SmCause::OnlyIpv4Allowed),
+        SessionType::Ipv6 | SessionType::Ipv4v6 => (ipv6, SmCause::UnknownPduSessionType),
+        SessionType::Ipv4 | SessionType::Ethernet | SessionType::Unstructured => {
+            (subscribed.contains(&wanted), SmCause::UnknownPduSessionType)
+        }
+    };
+    let error = if is_subscribed {
+        nsmf::Error::PduTypeNotSupported
+    } else {
+        nsmf::Error::PduTypeDenied
+    };
+    Err(Refusal::new(error, cause))
+}
+
+/// Whether the phone can have SSC mode 1. If not, tells it which modes it could have
+/// (TS 24.501 §6.4.1.4.1).
+fn check_mode(wish: Option<SscMode>, subscribed: &Allowed<SscMode>) -> Result<(), Refusal> {
+    let mode_1 = subscribed.contains(&SscMode::Mode1);
+    let wanted = wish.unwrap_or(SscMode::Mode1);
+    if mode_1 && wanted == SscMode::Mode1 {
+        return Ok(());
+    }
+    let error = if subscribed.contains(&wanted) {
+        nsmf::Error::SscNotSupported
+    } else {
+        nsmf::Error::SscDenied
+    };
+    let mut refusal = Refusal::new(error, SmCause::NotSupportedSscMode);
+    refusal.reject.allowed_ssc_modes = mode_1.then_some(SscModes {
+        mode_1,
+        mode_2: false,
+        mode_3: false,
+    });
+    Err(refusal)
+}
+
+#[cfg(test)]
+mod tests {
+    use alloc::vec::Vec;
+
+    use super::{SessionType::*, *};
+
+    fn allowed<T: Copy>(values: &[T]) -> Allowed<T> {
+        Allowed {
+            default: values[0],
+            other: Vec::from(&values[1..]),
+        }
+    }
+
+    /// TS 24.501 §6.4.1.3 and §6.4.1.4.1.
+    #[test]
+    fn a_phone_gets_ipv4_or_learns_what_it_can_have() {
+        use SmCause::{
+            OnlyIpv4Allowed as Only4, OnlyIpv6Allowed as Only6, UnknownPduSessionType as Unknown,
+        };
+        use nsmf::Error::{PduTypeDenied as Denied, PduTypeNotSupported as NotSupported};
+        let cases: &[(Option<SessionType>, &[SessionType], _)] = &[
+            (Some(Ipv4), &[Ipv4], Ok(None)),
+            (Some(Ipv4), &[Ethernet, Ipv4], Ok(None)),
+            (Some(Ipv4), &[Ipv4v6], Ok(None)),
+            (None, &[Ipv4], Ok(None)),
+            (None, &[Ipv4v6], Ok(None)),
+            (Some(Ipv4v6), &[Ipv4v6], Ok(Some(Only4))),
+            (Some(Ipv4v6), &[Ipv4], Ok(Some(Only4))),
+            (Some(Ipv4), &[Ipv6], Err((Denied, Only6))),
+            (Some(Ipv4), &[Ethernet], Err((Denied, Unknown))),
+            (Some(Ipv6), &[Ipv4], Err((Denied, Only4))),
+            (Some(Ipv6), &[Ipv4v6], Err((NotSupported, Only4))),
+            (Some(Ipv6), &[Ipv6], Err((NotSupported, Unknown))),
+            (Some(Ipv6), &[Ethernet], Err((Denied, Unknown))),
+            (Some(Ipv4v6), &[Ipv6], Err((NotSupported, Unknown))),
+            (Some(Ipv4v6), &[Ethernet], Err((Denied, Unknown))),
+            (Some(Ethernet), &[Ipv4], Err((Denied, Unknown))),
+            (
+                Some(Ethernet),
+                &[Ipv4, Ethernet],
+                Err((NotSupported, Unknown)),
+            ),
+            (None, &[Unstructured], Err((NotSupported, Unknown))),
+        ];
+        for (wish, subscribed, expected) in cases {
+            let result = check_type(*wish, &allowed(subscribed));
+            let result = result.map_err(|refusal| (refusal.error, refusal.reject.cause));
+            assert_eq!(result, *expected, "{wish:?} with {subscribed:?}");
+        }
+    }
+
+    /// TS 24.501 §6.4.1.4.1.
+    #[test]
+    fn a_phone_that_wants_another_mode_learns_which_ones_it_can_have() {
+        use SscMode::{Mode1, Mode2};
+        use nsmf::Error::{SscDenied as Denied, SscNotSupported as NotSupported};
+        let cases: &[(Option<SscMode>, &[SscMode], _)] = &[
+            (Some(Mode1), &[Mode1], Ok(())),
+            (None, &[Mode2, Mode1], Ok(())),
+            (None, &[Mode2], Err((Denied, false))),
+            (Some(Mode2), &[Mode1], Err((Denied, true))),
+            (Some(Mode2), &[Mode1, Mode2], Err((NotSupported, true))),
+            (Some(Mode1), &[Mode2], Err((Denied, false))),
+        ];
+        for (wish, subscribed, expected) in cases {
+            let result = check_mode(*wish, &allowed(subscribed));
+            let result = result.map_err(|refusal| {
+                assert_eq!(refusal.reject.cause, SmCause::NotSupportedSscMode);
+                let modes = refusal.reject.allowed_ssc_modes;
+                (refusal.error, modes.is_some_and(|modes| modes.mode_1))
+            });
+            assert_eq!(result, *expected, "{wish:?} with {subscribed:?}");
+        }
+    }
+}

@@ -1,7 +1,7 @@
 //! Associations with user plane functions (TS 29.244 §6.2.6 to §6.2.9), and whether they
 //! still work (TS 23.527 §4.2).
 
-use alloc::boxed::Box;
+use alloc::{boxed::Box, vec::Vec};
 use core::time::Duration;
 
 use rusty_core_codec::pfcp::{
@@ -13,7 +13,7 @@ use rusty_core_codec::pfcp::{
 use rusty_core_node::{Ctx, NodeId, TimerId};
 use serde::{Deserialize, Serialize};
 
-use crate::{Event, Loss, Purpose, Smf, Timer};
+use crate::{Event, Loss, Purpose, Smf, Timer, data_sessions::Change};
 
 /// Time between a heartbeat and the next. Our choice: the shortest that TS 23.007 §20.1
 /// allows for the echo of GTP, which has the same purpose.
@@ -157,13 +157,13 @@ impl Smf {
     }
 
     fn lose_sessions(&mut self, upf: NodeId, ctx: &mut Ctx<'_, Self>) {
-        self.sessions.retain(|&id, session| {
-            let keep = session.upf != upf;
-            if !keep {
-                ctx.emit(|| Event::SessionLost(id));
-            }
-            keep
-        });
+        let sessions = self.sessions.iter();
+        let lost = sessions.filter(|(_, session)| session.upf == upf);
+        for id in lost.map(|(&id, _)| id).collect::<Vec<_>>() {
+            self.sessions.remove(&id);
+            ctx.emit(|| Event::SessionLost(id));
+            self.user_plane_changed(id, &Change::Gone, ctx);
+        }
     }
 
     fn wait(&mut self, upf: NodeId, ctx: &mut Ctx<'_, Self>) {

@@ -1,8 +1,34 @@
 //! Session management function (SMF).
 //!
-//! [`Smf`] is the state machine. So far it controls user plane functions (UPFs) over N4
-//! with PFCP (TS 29.244). Nothing asks it for data sessions yet: what will do so uses
-//! [`Smf::establish`], [`Smf::modify`] and [`Smf::delete`].
+//! [`Smf`] is the state machine. It opens and closes the data sessions of phones, for
+//! which it controls user plane functions (UPFs).
+//!
+//! # Data sessions
+//!
+//! A phone opens one like this (TS 23.502 §4.3.2.2.1). The AMF passes on what phone and
+//! gNB say, and what the SMF has for them.
+//!
+//! ```text
+//! phone, gNB          AMF                 SMF            UDM            UPF
+//!  │── request ───────>│── Create ───────>│               │              │
+//!  │                   │                  │── may it? ───>│              │
+//!  │                   │<─ created ───────│── Session Establishment ────>│
+//!  │<─ accept, tunnel ─│<─ N1N2Transfer ──│<─────────────────── tunnel ──│
+//!  │── tunnel ────────>│── Update ───────>│── Session Modification ─────>│
+//!  │                   │                  │── Register ──>│              │
+//! ```
+//!
+//! The network has to agree with the subscription and with the [`Config`]. Every session
+//! is IPv4 with SSC mode 1, has one flow, and keeps its address until its end.
+//!
+//! If something fails halfway, the phone is told why if it can be, the AMF is told that the
+//! session is gone, and the UPF deletes what it has. Only then somebody else can get the
+//! address.
+//!
+//! # User plane functions
+//!
+//! The SMF controls them over N4 with PFCP (TS 29.244). [`Smf::establish`],
+//! [`Smf::modify`] and [`Smf::delete`] are what data sessions use.
 //!
 //! ```text
 //! SMF                               UPF
@@ -28,7 +54,11 @@
 extern crate alloc;
 
 mod association;
+mod data_sessions;
 mod interface;
+mod policy;
+mod pool;
+mod rules;
 mod sessions;
 
 use alloc::collections::{BTreeMap, BTreeSet};
@@ -39,10 +69,14 @@ use rusty_core_codec::pfcp::{
     delivery::{Arrival, Datagram, Delivery, Failure, ReplyTo},
 };
 use rusty_core_node::{Ctx, Input, Node, NodeId, Time};
+use rusty_core_types::{Dnn, Snssai};
 use serde::{Deserialize, Serialize};
 
 use association::Association;
+use data_sessions::DataSessions;
 pub use interface::{Event, Loss, Message, NewSession, NotSent, Operation, Timer};
+pub use policy::DataNetwork;
+pub use pool::{AddressRange, InvalidRange};
 use sessions::Session;
 
 /// What an operator decides about an SMF.
@@ -54,6 +88,10 @@ pub struct Config {
     pub address: Ipv4Addr,
     /// The UPFs to work with.
     pub upfs: BTreeSet<NodeId>,
+    /// Knows what phones may do.
+    pub udm: NodeId,
+    /// The data networks that phones can reach in each slice.
+    pub networks: BTreeMap<Snssai, BTreeMap<Dnn, DataNetwork>>,
     /// The date at the start of the run. Peers notice a restart if it happens at least a
     /// second after the last start.
     pub epoch: Timestamp,
@@ -72,6 +110,7 @@ pub struct Smf {
     /// By the identifier that the SMF chose.
     sessions: BTreeMap<Seid, Session>,
     next_session: u64,
+    data_sessions: DataSessions,
 }
 
 /// What a request to a UPF is for.
@@ -96,6 +135,7 @@ impl Smf {
             associations: BTreeMap::new(),
             sessions: BTreeMap::new(),
             next_session: 0,
+            data_sessions: DataSessions::default(),
         }
     }
 
@@ -108,7 +148,9 @@ impl Smf {
         self.started = self.config.epoch.after(ctx.now().since(Time::ZERO));
         // Identifiers from before a restart must not name new sessions, or a late
         // message would reach the wrong one.
-        self.next_session = u64::from(self.started.0) << 32 | 1;
+        let first = u64::from(self.started.0) << 32 | 1;
+        self.next_session = first;
+        self.data_sessions.start(first);
         self.delivery.start(ctx);
         for upf in self.config.upfs.clone() {
             self.associate(upf, ctx);
@@ -215,6 +257,9 @@ impl Node for Smf {
             Input::Start => self.start(ctx),
             Input::Message { from, message } => match message {
                 Message::N4(datagram) => self.receive(from, datagram, ctx),
+                Message::Nsmf(message) => self.receive_nsmf(from, message, ctx),
+                Message::Namf(message) => self.receive_namf(from, &message, ctx),
+                Message::Nudm(message) => self.receive_nudm(from, message, ctx),
             },
             Input::Timer(timer) => match timer {
                 Timer::Unanswered(timer) => {
@@ -224,6 +269,7 @@ impl Node for Smf {
                 }
                 Timer::Heartbeat(upf) => self.heartbeat_is_due(upf, ctx),
                 Timer::Associate(upf) => self.associate(upf, ctx),
+                Timer::DataSession(id) => self.data_session_expired(id, ctx),
             },
         }
     }
