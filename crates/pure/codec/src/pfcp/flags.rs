@@ -15,13 +15,15 @@ const fn bit(octet: u32, bit: u32) -> u64 {
     1 << ((octet - 1) * 8 + bit - 1)
 }
 
-/// Defines sets of flags. The number after the name is how many octets are always
-/// sent. Further ones are sent only if they have a flag. What follows `if` says which
+/// Defines sets of flags. The number after the name is how many octets a receiver
+/// needs. The list after it has the lengths that the figure of the element allows, of
+/// which the shortest one that has all flags is sent. Some peers send less than the
+/// figure has, and some refuse to read any other length. What follows `if` says which
 /// sets are valid.
 macro_rules! flags {
     ($(
         $(#[$doc:meta])*
-        $name:ident $least:literal $(if $valid:ident)? {
+        $name:ident $least:literal $lengths:tt $(if $valid:ident)? {
             $($(#[$flag_doc:meta])* $flag:ident = $octet:literal / $bit:literal,)*
         }
     )*) => {$(
@@ -78,7 +80,7 @@ macro_rules! flags {
                 $(if !$valid(self.0) {
                     return Err(EncodeError::Invalid("value"));
                 })?
-                write(self.0, $least, to);
+                write(self.0, &$lengths, to);
                 Ok(())
             }
         }
@@ -100,13 +102,11 @@ fn read(octets: &[u8], least: usize, known: u64, notes: &mut Notes) -> Result<u6
     Ok(all & known)
 }
 
-fn write(flags: u64, least: usize, to: &mut Vec<u8>) {
-    let octets = flags.to_le_bytes();
-    let used = octets
-        .iter()
-        .rposition(|octet| *octet != 0)
-        .map_or(0, |last| last + 1);
-    to.extend(&octets[..used.max(least)]);
+fn write(flags: u64, lengths: &[usize], to: &mut Vec<u8>) {
+    let (octets, used) = (flags.to_le_bytes(), 8 - flags.leading_zeros() as usize / 8);
+    // The longest one has room for every flag.
+    let length = lengths.iter().find(|length| **length >= used);
+    to.extend(&octets[..*length.unwrap_or(&used)]);
 }
 
 /// For sets that need at least one flag.
@@ -129,7 +129,7 @@ const fn one_action(flags: u64) -> bool {
 
 flags! {
     /// What to do with the packets of a rule (TS 29.244 §8.2.26).
-    ApplyAction 1 if one_action {
+    ApplyAction 1 [2] if one_action {
         /// Drop them.
         DROP = 1/1,
         /// Forward them.
@@ -145,7 +145,7 @@ flags! {
     }
 
     /// What a user plane function can do (TS 29.244 §8.2.25).
-    UpFeatures 1 {
+    UpFeatures 1 [2, 4, 6, 8] {
         /// The control plane function can buffer downlink data.
         BUCP = 1/1,
         /// Notifications of downlink data can be delayed.
@@ -257,7 +257,7 @@ flags! {
     }
 
     /// What a control plane function can do (TS 29.244 §8.2.58).
-    CpFeatures 1 {
+    CpFeatures 1 [1, 2] {
         /// Load control.
         LOAD = 1/1,
         /// Overload control.
@@ -279,7 +279,7 @@ flags! {
     }
 
     /// What a report of a node is about (TS 29.244 §8.2.69).
-    NodeReportType 1 if any {
+    NodeReportType 1 [1] if any {
         /// The path to a tunnel peer failed.
         UPFR = 1/1,
         /// The path to a tunnel peer works again.
@@ -287,7 +287,7 @@ flags! {
     }
 
     /// What a report of a session is about (TS 29.244 §8.2.21).
-    ReportType 1 if any {
+    ReportType 1 [1] if any {
         /// Downlink data arrived.
         DLDR = 1/1,
         /// Usage of the session.
@@ -299,7 +299,7 @@ flags! {
     }
 
     /// Flags of a request to modify a session (TS 29.244 §8.2.31).
-    ModificationFlags 1 {
+    ModificationFlags 1 [1] {
         /// Drop what is buffered.
         DROBU = 1/1,
         /// Send end markers to the old tunnel.
@@ -309,13 +309,13 @@ flags! {
     }
 
     /// Flags of a response to a report (TS 29.244 §8.2.32).
-    ReportResponseFlags 1 {
+    ReportResponseFlags 1 [1] {
         /// Drop what is buffered.
         DROBU = 1/1,
     }
 
     /// How usage is measured (TS 29.244 §8.2.40).
-    MeasurementMethod 1 if any {
+    MeasurementMethod 1 [1] if any {
         /// By time.
         DURAT = 1/1,
         /// By volume.
@@ -323,7 +323,7 @@ flags! {
     }
 
     /// Details of how usage is measured (TS 29.244 §8.2.68).
-    MeasurementInformation 1 {
+    MeasurementInformation 1 [1] {
         /// Before limits of the bit rate apply.
         MBQE = 1/1,
         /// Not at the moment.
@@ -335,7 +335,7 @@ flags! {
     }
 
     /// When to report usage (TS 29.244 §8.2.19).
-    ReportingTriggers 2 if any {
+    ReportingTriggers 2 [3] if any {
         /// Regularly.
         PERIO = 1/1,
         /// After a volume.
@@ -351,7 +351,7 @@ flags! {
     }
 
     /// Why usage was reported (TS 29.244 §8.2.41).
-    UsageReportTrigger 2 {
+    UsageReportTrigger 2 [3] {
         /// Regular report.
         PERIO = 1/1,
         /// The volume was reached.
@@ -373,7 +373,7 @@ flags! {
     }
 
     /// What an association release request says (TS 29.244 §8.2.77).
-    ReleaseRequest 1 {
+    ReleaseRequest 1 [1] {
         /// The user plane function asks for the release.
         SARR = 1/1,
         /// It has sent all usage reports that were due.
@@ -381,13 +381,13 @@ flags! {
     }
 
     /// Flags of a request to update an association (TS 29.244 §8.2.120).
-    AssociationUpdateFlags 1 {
+    AssociationUpdateFlags 1 [1] {
         /// The association will be released, so usage reports are due.
         PARPS = 1/1,
     }
 
     /// Which part of the traffic a usage report counts (TS 29.244 §8.2.59).
-    UsageInformation 1 {
+    UsageInformation 1 [1] {
         /// Before a monitoring time.
         BEF = 1/1,
         /// After a monitoring time.

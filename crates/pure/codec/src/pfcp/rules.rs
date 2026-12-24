@@ -434,22 +434,10 @@ impl Conditions for CreateUrr {
                 "volume_threshold",
             ),
             (
-                triggers(ReportingTriggers::VOLQU) && volume,
-                self.volume_quota.is_some(),
-                73,
-                "volume_quota",
-            ),
-            (
                 triggers(ReportingTriggers::TIMTH) && time,
                 self.time_threshold.is_some(),
                 32,
                 "time_threshold",
-            ),
-            (
-                triggers(ReportingTriggers::TIMQU) && time,
-                self.time_quota.is_some(),
-                74,
-                "time_quota",
             ),
             (
                 triggers(ReportingTriggers::QUHTI),

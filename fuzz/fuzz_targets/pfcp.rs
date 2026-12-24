@@ -10,6 +10,7 @@ use rusty_core_fuzz::bounded;
 mod pfcp_oracle;
 
 fuzz_target!(|octets: &[u8]| {
-    drop(bounded(octets, Message::decode));
+    // The same factor as in tests/user_traffic_memory.rs, which says what needs it.
+    drop(bounded(90, octets, Message::decode));
     pfcp_oracle::check(octets);
 });

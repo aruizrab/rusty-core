@@ -111,6 +111,55 @@ fn captured() {
     }
 }
 
+/// Sets of flags are as long as their figures, because some peers refuse any other
+/// length (TS 29.244 §8.2.19, §8.2.25, §8.2.26, §8.2.41 and §8.2.58).
+#[test]
+fn flags_have_the_length_of_their_figure() {
+    let lengths = [
+        (37, &[3][..]),
+        (43, &[2, 4, 6, 8]),
+        (44, &[2]),
+        (63, &[3]),
+        // The copy of the figure that we could read has no date, and 3 octets instead of
+        // 2. Wireshark, which follows Release 17, does not expect the third.
+        (89, &[1, 2]),
+    ];
+    let mut seen = BTreeSet::new();
+    for message in user_traffic::pfcp() {
+        let message = message.encode().unwrap();
+        let header = if message[0] & 1 == 1 { 16 } else { 8 };
+        let mut groups = vec![take_apart(&message[header..])];
+        while let Some(elements) = groups.pop() {
+            for (element, content) in elements {
+                match content {
+                    Content::Group(elements) => groups.push(elements),
+                    Content::Value(value) => {
+                        let lengths = lengths.iter().find(|(other, _)| *other == element);
+                        if let Some((_, lengths)) = lengths {
+                            assert!(lengths.contains(&value.len()), "{element}: {value:02x?}");
+                            seen.insert(element);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    assert_eq!(seen.len(), lengths.len());
+}
+
+/// A peer that does not say which element is wrong still says why it refuses.
+#[test]
+fn a_rejection_needs_no_explanation() {
+    let rejection = octets("2137 0011 0000000000000001 00000100 0013 0001 42");
+    let received = pfcp_oracle::check(&rejection).unwrap();
+    let Body::SessionDeletionResponse(response) = &received.message.body else {
+        panic!("{received:?}")
+    };
+    assert_eq!(response.cause, Cause::MandatoryIeMissing);
+    let refused = received.message.encode();
+    assert_eq!(refused, Err(EncodeError::Missing("offending_element")));
+}
+
 /// Faulty messages, the reason to refuse them, and the message that answers them.
 #[test]
 fn faults() {
@@ -263,6 +312,52 @@ fn wrong_messages_are_not_written() {
     ];
     for (message, error) in table {
         assert_eq!(message.encode(), Err(error), "{:?}", message.header);
+    }
+}
+
+/// A group that needs a list is not left out when the list is empty.
+#[test]
+fn reports_about_nothing_are_not_written() {
+    let report = |kind, report: SessionReportRequest| {
+        let request = SessionReportRequest { kind, ..report };
+        Message::session(Seid(1), 1, request)
+    };
+    let nothing = || SessionReportRequest {
+        kind: ReportType::default(),
+        downlink_data: None,
+        usage: Vec::new(),
+        error_indication: None,
+        more_reports: None,
+    };
+    let table = [
+        (
+            report(
+                ReportType::ERIR,
+                SessionReportRequest {
+                    error_indication: Some(ErrorIndicationReport {
+                        tunnels: Vec::new(),
+                    }),
+                    ..nothing()
+                },
+            ),
+            EncodeError::Missing("tunnels"),
+        ),
+        (
+            report(
+                ReportType::DLDR,
+                SessionReportRequest {
+                    downlink_data: Some(DownlinkDataReport {
+                        pdrs: Vec::new(),
+                        information: Vec::new(),
+                    }),
+                    ..nothing()
+                },
+            ),
+            EncodeError::Missing("pdrs"),
+        ),
+    ];
+    for (message, error) in table {
+        assert_eq!(message.encode(), Err(error), "{message:?}");
     }
 }
 

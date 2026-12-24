@@ -400,6 +400,7 @@ macro_rules! tables {
     (@take $other:ident $field:ident $row:expr) => { $field };
 
     (@empty Mandatory ($value:expr)) => { false };
+    (@empty Several ($value:expr)) => { false };
     (@empty Conditional ($value:expr)) => { $value.is_none() };
     (@empty Optional ($value:expr)) => { $value.is_none() };
     (@empty $other:ident ($value:expr)) => { $value.is_empty() };

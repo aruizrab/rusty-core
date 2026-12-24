@@ -19,10 +19,11 @@
 //! # Checks
 //!
 //! The conditions that a message itself shows are checked in both directions, such as
-//! that a rule to forward packets says where to. The only exception is that a usage
-//! report can be read, but not written, without its times. Whatever needs more than the message
-//! is up to its receiver: whether a rule exists, whether two rules have the same number,
-//! or whether the peer has the feature that an element needs.
+//! that a rule to forward packets says where to. What a peer can leave out without harm
+//! is only checked in what is written: the times of a usage report, and what explains
+//! the cause of a rejection. Whatever needs more than the message is up to its
+//! receiver: whether a rule exists, whether two rules have the same number, or whether
+//! the peer has the feature that an element needs.
 
 mod cause;
 mod element;

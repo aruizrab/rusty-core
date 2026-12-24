@@ -44,7 +44,8 @@ tables! {
         60 Mandatory node: NodeId,
         /// Whether it accepts.
         19 Mandatory cause: Cause,
-        /// When the sender started. Needed if it accepts.
+        /// When the sender started. Needed if it accepts. A rejection only has the
+        /// cause and what explains it (TS 29.244 §7.2.3.2).
         96 Conditional started: Timestamp,
         /// What the sender can do, if it is a user plane function.
         43 Flags up_features: UpFeatures,
@@ -266,8 +267,10 @@ unconditional! {
     SessionDeletionRequest
 }
 
-/// Some reasons to reject have to say which element is meant (TS 29.244 §8.2.22).
-fn names_element(cause: Cause, element: Option<u16>) -> Result<(), Fault> {
+/// Some reasons to reject have to say which element or rule is meant (TS 29.244
+/// §8.2.22 and table 7.5.3.1-1). Only the sender is held to that, because the cause is
+/// worth reading without it.
+fn explained(cause: Cause, element: Option<u16>, rule: Option<FailedRuleId>) -> Result<(), Fault> {
     let named = matches!(
         cause,
         Cause::MandatoryIeMissing | Cause::ConditionalIeMissing | Cause::MandatoryIeIncorrect
@@ -275,20 +278,19 @@ fn names_element(cause: Cause, element: Option<u16>) -> Result<(), Fault> {
     ensure(
         !named || element.is_some(),
         Fault::conditional(40, "offending_element"),
-    )
-}
-
-/// The answer to a request about rules can reject because of one of them. Accepting a
-/// part needs an element that is not supported, and a peer can only do so if
-/// [`CpFeatures::PSUCC`] was announced.
-fn names_rule(cause: Cause, rule: Option<FailedRuleId>) -> Result<(), Fault> {
-    ensure(
-        cause != Cause::RequestPartiallyAccepted,
-        Fault::incorrect(19, "cause"),
     )?;
     ensure(
         cause != Cause::RuleCreationModificationFailure || rule.is_some(),
         Fault::conditional(114, "failed_rule"),
+    )
+}
+
+/// Accepting a part needs an element that is not supported, and a peer can only do so
+/// if [`CpFeatures::PSUCC`] was announced.
+fn not_partial(cause: Cause) -> Result<(), Fault> {
+    ensure(
+        cause != Cause::RequestPartiallyAccepted,
+        Fault::incorrect(19, "cause"),
     )
 }
 
@@ -315,32 +317,40 @@ impl Conditions for NodeReportRequest {
 }
 
 impl Conditions for NodeReportResponse {
-    fn check(&self) -> Result<(), Fault> {
-        names_element(self.cause, self.offending_element)
+    fn check_written(&self) -> Result<(), Fault> {
+        let rule = None;
+        explained(self.cause, self.offending_element, rule)
     }
 }
 
 impl Conditions for SessionEstablishmentResponse {
     fn check(&self) -> Result<(), Fault> {
-        names_element(self.cause, self.offending_element)?;
-        names_rule(self.cause, self.failed_rule)?;
+        not_partial(self.cause)?;
         ensure(
             !self.cause.is_accepted() || self.up_seid.is_some(),
             Fault::conditional(57, "up_seid"),
         )
     }
+
+    fn check_written(&self) -> Result<(), Fault> {
+        explained(self.cause, self.offending_element, self.failed_rule)
+    }
 }
 
 impl Conditions for SessionModificationResponse {
     fn check(&self) -> Result<(), Fault> {
-        names_element(self.cause, self.offending_element)?;
-        names_rule(self.cause, self.failed_rule)
+        not_partial(self.cause)
+    }
+
+    fn check_written(&self) -> Result<(), Fault> {
+        explained(self.cause, self.offending_element, self.failed_rule)
     }
 }
 
 impl Conditions for SessionDeletionResponse {
-    fn check(&self) -> Result<(), Fault> {
-        names_element(self.cause, self.offending_element)
+    fn check_written(&self) -> Result<(), Fault> {
+        let rule = None;
+        explained(self.cause, self.offending_element, rule)
     }
 }
 
@@ -362,8 +372,9 @@ impl Conditions for SessionReportRequest {
 }
 
 impl Conditions for SessionReportResponse {
-    fn check(&self) -> Result<(), Fault> {
-        names_element(self.cause, self.offending_element)
+    fn check_written(&self) -> Result<(), Fault> {
+        let rule = None;
+        explained(self.cause, self.offending_element, rule)
     }
 }
 

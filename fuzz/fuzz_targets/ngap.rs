@@ -6,7 +6,7 @@ use rusty_core_codec::ngap::{EncodeError, Message};
 use rusty_core_fuzz::bounded;
 
 fuzz_target!(|octets: &[u8]| {
-    match bounded(octets, Message::decode) {
+    match bounded(64, octets, Message::decode) {
         Ok(received) => {
             match received.message.encode() {
                 Ok(again) => {

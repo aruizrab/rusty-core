@@ -40,7 +40,7 @@ pub fn check(octets: &[u8]) -> Option<Received> {
             matches!(
                 error,
                 EncodeError::Invalid("session" | "priority")
-                    | EncodeError::Missing("start" | "end")
+                    | EncodeError::Missing("start" | "end" | "offending_element" | "failed_rule")
             ),
             "{error}"
         ),
@@ -50,12 +50,14 @@ pub fn check(octets: &[u8]) -> Option<Received> {
     if received.ignored.is_empty() {
         let theirs = theirs.expect("both can read it");
         for found in theirs.check(Interfaces::N4) {
-            // The times of a usage report, which some peers leave out.
-            let time = matches!(
+            // The times of a usage report, which some peers leave out, and quotas, which
+            // may come later than the trigger that needs them. The table asks for a
+            // quota if there is one to set (TS 29.244 table 7.5.2.4-1).
+            let known = matches!(
                 found.kind,
-                DeviationKind::ConditionalMissing { ie_type: 75 | 76 }
+                DeviationKind::ConditionalMissing { ie_type: 73..=76 }
             );
-            assert!(found.cause.is_none() || time, "they refuse it: {found}");
+            assert!(found.cause.is_none() || known, "they refuse it: {found}");
         }
     }
     Some(received)
