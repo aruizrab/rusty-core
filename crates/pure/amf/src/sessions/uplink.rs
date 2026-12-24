@@ -22,7 +22,7 @@ use super::{
 };
 use crate::{Amf, Event, Message, SmfChoice, n2::send_ngap, phones::Registration};
 
-/// The AMF could not pass a message of a phone on. TS 24.501 §5.4.5.3.1 e) has #91 for
+/// The AMF could not pass a message of a phone on. TS 24.501 §5.4.5.3.2 e) has #91 for
 /// the case that the subscription or the slice does not have the data network, but here
 /// only the SMF knows that.
 const NOT_FORWARDED: GmmCause = GmmCause::PayloadWasNotForwarded;
