@@ -3,8 +3,9 @@ use alloc::{vec, vec::Vec};
 use super::{
     DownlinkNasTransport, ErrorIndication, InitialContextSetupFailure, InitialContextSetupRequest,
     InitialContextSetupResponse, InitialUeMessage, KGnb, Message, NgSetupFailure, NgSetupRequest,
-    NgSetupResponse, UeContextReleaseCommand, UeContextReleaseComplete, UeContextReleaseRequest,
-    UplinkNasTransport,
+    NgSetupResponse, PduSessionResourceReleaseCommand, PduSessionResourceReleaseResponse,
+    PduSessionResourceSetupRequest, PduSessionResourceSetupResponse, UeContextReleaseCommand,
+    UeContextReleaseComplete, UeContextReleaseRequest, UplinkNasTransport,
 };
 
 /// A copy of an encoded message with zeros in place of `K_gNB`. Everything else
@@ -16,6 +17,7 @@ use super::{
 /// An element that decoding skips, because this crate does not implement it, stays
 /// in the copy. If a future one holds a key, it has to be added here.
 #[must_use]
+#[expect(clippy::too_many_lines, reason = "a table with one entry per message")]
 pub fn without_keys(octets: &[u8]) -> Vec<u8> {
     let Ok(received) = Message::decode(octets) else {
         return vec![0; octets.len()];
@@ -94,6 +96,34 @@ pub fn without_keys(octets: &[u8]) -> Vec<u8> {
         | Message::UeContextReleaseComplete(UeContextReleaseComplete {
             amf_ue_id: _,
             ran_ue_id: _,
+            location: _,
+            diagnostics: _,
+        })
+        // Of a transfer, the types here can say no key either.
+        | Message::PduSessionResourceSetupRequest(PduSessionResourceSetupRequest {
+            amf_ue_id: _,
+            ran_ue_id: _,
+            nas: _,
+            sessions: _,
+            ue_ambr: _,
+        })
+        | Message::PduSessionResourceSetupResponse(PduSessionResourceSetupResponse {
+            amf_ue_id: _,
+            ran_ue_id: _,
+            set_up: _,
+            failed: _,
+            diagnostics: _,
+        })
+        | Message::PduSessionResourceReleaseCommand(PduSessionResourceReleaseCommand {
+            amf_ue_id: _,
+            ran_ue_id: _,
+            nas: _,
+            sessions: _,
+        })
+        | Message::PduSessionResourceReleaseResponse(PduSessionResourceReleaseResponse {
+            amf_ue_id: _,
+            ran_ue_id: _,
+            released: _,
             location: _,
             diagnostics: _,
         })

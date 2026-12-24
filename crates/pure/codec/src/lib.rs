@@ -2,25 +2,27 @@
 //!
 //! - [`ngap`]: what a gNB and the AMF say to each other (TS 38.413).
 //! - [`nas`]: what a phone and the AMF say to each other (TS 24.501), and how it is
-//!   protected with the algorithms of `rusty-core-crypto`.
-//!
+//!   protected with the algorithms of `rusty-core-crypto`. [`nas::sm`] is what a
+//!   phone and the SMF say to each other through the AMF.
 //! - [`sbi`]: what core functions ask each other (TS 29.5xx).
 //! - [`pfcp`]: what the SMF and the UPF say to each other (TS 29.244).
 //! - [`gtpu`]: what carries the packets of users between a gNB and the UPF
 //!   (TS 29.281 and TS 38.415).
+//! - [`session`]: values that several of them use to describe a data session.
 //!
-//! The first three cover the messages of an initial registration, the others data
-//! sessions, as Release 17 defines them. Those of [`sbi`] have no encoding yet, so
-//! what follows is about the other four. The types here have no field or value of a later release, so a function
-//! cannot send one.
+//! They cover an initial registration, setting up and releasing a data session, and
+//! carrying its traffic, as Release 17 defines them. Those of [`sbi`] have no encoding
+//! yet, so what follows is about the other four protocols. The types here have no
+//! field or value of a later release, so a function cannot send one.
 //!
 //! # Decoding hostile input
 //!
 //! Every decoder returns a typed error that knows the cause to answer with, and
 //! never panics. NGAP and NAS longer than [`MAX_MESSAGE_LEN`] and PFCP longer than
 //! [`pfcp::MAX_MESSAGE_LEN`] are refused unread. Decoding GTP-U takes no memory. For
-//! the others, memory grows with the octets that arrived, not with a length they claim. The one
-//! exception has a ceiling: a short list in a NAS message can claim up to 12 KiB.
+//! the others, memory grows with the octets that arrived, not with a length they
+//! claim. The exceptions have a ceiling: a short list in a NAS message can claim up
+//! to 12 KiB.
 //!
 //! The crates that do the low-level work are private to this one. No signature
 //! here names their types, so they can be replaced.
@@ -34,6 +36,7 @@ pub mod nas;
 pub mod ngap;
 pub mod pfcp;
 pub mod sbi;
+pub mod session;
 
 /// The longest NGAP or NAS message that is decoded, in octets.
 ///
