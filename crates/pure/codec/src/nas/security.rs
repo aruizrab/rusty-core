@@ -256,6 +256,18 @@ impl SecurityContext {
         self.next_received.previous()
     }
 
+    /// Whether one of the counters gets close to its end. The network should then
+    /// authenticate the phone again, because new keys start to count at zero
+    /// (TS 24.501 §4.4.3.5).
+    ///
+    /// How close is our choice. What is left is enough for an authentication in which
+    /// messages are lost and repeated.
+    #[must_use]
+    pub fn needs_new_keys(&self) -> bool {
+        const LIMIT: u32 = (1 << 24) - 1024;
+        self.next_sent.0 >= LIMIT || self.next_received.0 >= LIMIT
+    }
+
     /// Encrypts or decrypts, which is one operation.
     fn apply_cipher(&self, count: NasCount, direction: Direction, data: &mut [u8]) {
         match self.ciphering {

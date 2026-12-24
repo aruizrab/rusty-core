@@ -204,6 +204,14 @@ fn theirs() -> Vec<NGAPPDU<'static>> {
             CriticalityDiagnostics(diagnostics()),
         ),
         build_ngap!(
+            UEContextReleaseRequest,
+            AMF_UE_NGAP_ID(AMF_UE_ID),
+            RAN_UE_NGAP_ID(RAN_UE_ID),
+            Cause(Cause::radioNetwork(
+                CauseRadioNetwork::radio_connection_with_ue_lost
+            )),
+        ),
+        build_ngap!(
             UEContextReleaseCommand,
             UE_NGAP_IDs(UENGAPIDs::uE_NGAP_ID_pair(UENGAPIDPair {
                 amf_ue_ngap_id: AMFUENGAPID(AMF_UE_ID),

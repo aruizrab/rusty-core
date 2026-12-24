@@ -170,6 +170,7 @@ fn ausf_event(event: &ausf::Event) -> String {
 fn udm_event(event: &udm::Event) -> String {
     match event {
         udm::Event::ChallengeMade(_) => "made a challenge".to_owned(),
+        udm::Event::Resynchronized(_) => "goes on with the sequence number of the phone".to_owned(),
         udm::Event::ResultRecorded(result) if result.success => {
             "recorded a successful authentication".to_owned()
         }

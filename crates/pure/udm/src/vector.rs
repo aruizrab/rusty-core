@@ -1,7 +1,10 @@
 use alloc::string::ToString;
 
-use rusty_core_codec::sbi::{Challenge, nudm::HomeVector};
-use rusty_core_crypto::{InputTooLong, Milenage, key::KAusf, key::ResStar};
+use rusty_core_codec::sbi::{Challenge, Resynchronization, nudm::HomeVector};
+use rusty_core_crypto::{
+    InputTooLong, Milenage,
+    key::{KAusf, Mac, ResStar},
+};
 use rusty_core_types::ServingNetworkName;
 
 use crate::{Authentication, SequenceNumber};
@@ -37,6 +40,32 @@ pub(crate) fn home_vector(
         xres_star: ResStar::derive(&ck, &ik, &network, &rand, &milenage.f2(&rand))?,
         k_ausf: KAusf::derive(&ck, &ik, &network, hidden_sqn)?,
     })
+}
+
+/// Takes the place of the authentication management field in AUTS (TS 33.102 §6.3.3).
+const RESYNC_AMF: [u8; 2] = [0, 0];
+
+/// The number for the last challenge, in the sense that the next one fits the phone
+/// (TS 33.102 §6.3.5).
+///
+/// It stays as it is if it fits already, or if the request is not from the phone.
+/// Otherwise it becomes the highest number that the phone accepted.
+pub(crate) fn resynchronize(
+    subscriber: &Authentication,
+    request: &Resynchronization,
+) -> SequenceNumber {
+    let Resynchronization { rand, auts } = request;
+    let [a, b, c, d, e, f, code @ ..] = *auts;
+    let milenage = Milenage::new(&subscriber.k, &subscriber.opc);
+    let of_phone = milenage.f5_star(rand).mask([a, b, c, d, e, f]);
+    let highest = SequenceNumber::from_bytes(of_phone);
+    let fits = (subscriber.sqn.next()).is_some_and(|next| next.follows(highest));
+    // Compares in constant time.
+    if fits || milenage.f1_star(rand, of_phone, RESYNC_AMF) != Mac::from_bytes(code) {
+        subscriber.sqn
+    } else {
+        highest
+    }
 }
 
 #[cfg(test)]

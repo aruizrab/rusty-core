@@ -266,6 +266,7 @@ impl Core {
         let request = self.request(Authenticate {
             identity,
             serving_network: network(plmn),
+            resynchronization: None,
         });
         let expected = request.id;
         let log = self.send(AMF, nausf::Message::Authenticate(request));
@@ -449,6 +450,7 @@ fn gives_up_on_a_udm_that_does_not_answer() {
     let request = core.request(Authenticate {
         identity: suci(),
         serving_network: network("999-70"),
+        resynchronization: None,
     });
     let id = request.id;
     let log = core.send(AMF, nausf::Message::Authenticate(request));
@@ -476,6 +478,7 @@ fn only_the_udm_can_answer_for_the_udm() {
     let request = core.request(Authenticate {
         identity: suci(),
         serving_network: network("999-70"),
+        resynchronization: None,
     });
     core.send(AMF, nausf::Message::Authenticate(request));
     let result = Err(nudm::Error::UserNotFound);
