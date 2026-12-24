@@ -404,8 +404,11 @@ fn session_message_faults() {
         ),
         (
             "2E0501C2 11 0009 01 0006 71 31 01 01 FF 01 06 060001 060001",
-            F::Qos,
-            sm::ReleaseRequest { cause: Some(qos) }.into(),
+            F::QosSemantics,
+            sm::ReleaseRequest {
+                cause: Some(semantics),
+            }
+            .into(),
         ),
         (
             "2E0501C2 11 0009 01 0007 31 31 01 01 FF 01 06 060001 060001",
@@ -484,11 +487,32 @@ fn session_message_faults() {
             }
             .into(),
         ),
+        // One that deletes a rule, and a description of a flow without the default rule in a
+        // session of unstructured data.
+        (
+            "2E0501C2 11 0004 01 0001 40 06 060001 060001",
+            F::QosSemantics,
+            sm::ReleaseRequest {
+                cause: Some(semantics),
+            }
+            .into(),
+        ),
+        (
+            "2E0501C2 14 0006 01 0003 30 FF 09 06 060001 060001 79 0006 05 20 41 01 01 09",
+            F::QosSemantics,
+            sm::ReleaseRequest {
+                cause: Some(semantics),
+            }
+            .into(),
+        ),
         // A flow description that deletes the flow.
         (
             "2E0501C2 11 0009 01 0006 31 31 01 01 FF 01 06 060001 060001 79 0003 014000",
-            F::Qos,
-            sm::ReleaseRequest { cause: Some(qos) }.into(),
+            F::QosSemantics,
+            sm::ReleaseRequest {
+                cause: Some(semantics),
+            }
+            .into(),
         ),
         // Flows with a guaranteed rate: 5QI 1 without a rate, 5QI 1 with one, 5QI 9 with
         // one, and flow 1 without a description or with one that has no 5QI.

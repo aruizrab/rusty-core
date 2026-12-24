@@ -246,7 +246,8 @@ pub struct EstablishmentAccept {
     pub address: Option<PduAddress>,
     /// The slice. Only a session for emergencies has none.
     pub slice: Option<Snssai>,
-    /// The flows whose number is not their 5QI, each once.
+    /// The flows whose number is not their 5QI, each once. For a session of unstructured
+    /// data, only the flow of the default rule.
     pub flows: Vec<FlowDescription>,
     /// The data network. Only a session for emergencies has none.
     pub dnn: Option<Dnn>,
@@ -261,7 +262,7 @@ impl Convert for EstablishmentAccept {
         let qos_rules = rules_from_wire(&wire.authorized_qos_rules, session_type)?;
         let flows = (wire.authorized_qos_flow_descriptions.as_ref())
             .map_or(Ok(Vec::new()), flows_from_wire)?;
-        check_flows(&qos_rules, &flows)?;
+        check_flows(&qos_rules, &flows, session_type)?;
         Ok(Self {
             session_type,
             ssc_mode: ssc_mode_from_wire(wire.selected_ssc_mode).ok_or(Fault::InvalidMandatory)?,
@@ -286,7 +287,8 @@ impl Convert for EstablishmentAccept {
         wire.fgsm_cause = self.cause.map(cause_to_wire);
         wire.pdu_address = self.address.map(address_to_wire);
         wire.s_nssai = self.slice.map(slice_to_wire);
-        wire.authorized_qos_flow_descriptions = flows_to_wire(&self.qos_rules, &self.flows)?;
+        wire.authorized_qos_flow_descriptions =
+            flows_to_wire(&self.qos_rules, &self.flows, self.session_type)?;
         wire.dnn = self.dnn.as_ref().map(dnn_to_wire).transpose()?;
         Ok(wire)
     }

@@ -809,6 +809,9 @@ fn accept() -> impl Strategy<Value = sm::EstablishmentAccept> {
                 }
                 // Each flow once, and with a description if its number would stand for a
                 // guaranteed rate.
+                if session_type == SessionType::Unstructured {
+                    flows.retain(|description| description.flow == qos_rules[0].flow);
+                }
                 let mut described = BTreeSet::new();
                 flows.retain(|description| described.insert(description.flow));
                 for flow in qos_rules.iter().map(|rule| rule.flow) {
