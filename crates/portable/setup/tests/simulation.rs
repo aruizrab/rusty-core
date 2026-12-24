@@ -1,0 +1,570 @@
+//! The real core, gNBs and phones in one simulation.
+
+use rusty_core_amf::{self as amf, Amf};
+use rusty_core_codec::{
+    nas::{self, AuthenticationRequest, GmmCause, KeySet},
+    ngap::{
+        self, Cause, CauseMisc, InitialContextSetupRequest, KGnb, NasPdu, RrcEstablishmentCause,
+        UeSecurityCapabilities,
+    },
+    sbi::{
+        RequestId, Response,
+        nausf::{self, Confirmation},
+        nudm,
+    },
+};
+use rusty_core_crypto::{
+    Milenage, NasAlgorithm,
+    key::{KAmf, KNasEnc, KNasInt, KSeaf},
+};
+use rusty_core_gnb::{self as gnb, Downlink, Uplink};
+use rusty_core_node::{EventKind, HideKeys, Input, NodeId, Observer, RunEvent, Time};
+use rusty_core_scenario::Scenario;
+use rusty_core_setup::{
+    AnyNode, Event, Message, SetupError, SimKeys, Simulation, Timer, subscribers,
+};
+use rusty_core_sim::Sim;
+use rusty_core_ue::{self as ue, Command};
+
+const ONE_GNB: &str = include_str!("../../../../scenarios/one-gnb.yaml");
+const ONE_PHONE: &str = include_str!("../../../../scenarios/one-phone.yaml");
+const ONE_REGISTRATION: &str = include_str!("../../../../scenarios/one-registration.yaml");
+const PHONE: NodeId = NodeId::new(1000, 1);
+
+/// What nodes reported, and everything as somebody would show and store it.
+#[derive(Default)]
+struct Log {
+    reports: Vec<Event>,
+    all: Vec<String>,
+}
+
+impl Observer<AnyNode> for Log {
+    fn event(&mut self, event: &RunEvent<'_, Message, Timer, Event>) {
+        self.all.push(format!("{event:?}"));
+        let stored = match event.kind {
+            EventKind::Sent { message, .. }
+            | EventKind::Input(Input::Message { message, .. })
+            | EventKind::Lost(Input::Message { message, .. }) => {
+                Some(serde_json::to_string(&message.without_keys()))
+            }
+            EventKind::TimerSet { timer, .. }
+            | EventKind::Input(Input::Timer(timer))
+            | EventKind::Lost(Input::Timer(timer)) => Some(serde_json::to_string(timer)),
+            // Reports do not implement `Serialize`, and the others carry nothing.
+            EventKind::Input(Input::Start)
+            | EventKind::Lost(Input::Start)
+            | EventKind::TimerCancelled { .. }
+            | EventKind::Reported(_) => None,
+        };
+        if let Some(stored) = stored {
+            self.all
+                .push(stored.expect("messages and timers can be saved"));
+        }
+        if let EventKind::Reported(report) = event.kind {
+            self.reports.push(report.clone());
+        }
+    }
+}
+
+fn simulation(yaml: &str) -> Simulation {
+    let scenario = Scenario::parse(yaml).expect("a valid scenario");
+    Simulation::new(&scenario).expect("a scenario that can run")
+}
+
+fn node(simulation: &Simulation, name: &str) -> NodeId {
+    let mut names = simulation.names.iter();
+    let found = names.find(|(_, other)| *other == name);
+    *found.expect("a node with this name").0
+}
+
+fn run(sim: &mut Sim<AnyNode>) -> Log {
+    let mut log = Log::default();
+    while sim.step(&mut log) {}
+    log
+}
+
+fn is_ready(sim: &Sim<AnyNode>, id: NodeId) -> bool {
+    matches!(sim.node(id), Some(AnyNode::Gnb(gnb)) if gnb.is_ready())
+}
+
+fn is_registered(sim: &Sim<AnyNode>, id: NodeId) -> bool {
+    matches!(sim.node(id), Some(AnyNode::Phone(phone)) if phone.is_registered())
+}
+
+fn amf(simulation: &Simulation) -> &Amf {
+    match simulation.sim.node(node(simulation, "amf")) {
+        Some(AnyNode::Amf(amf)) => amf,
+        _ => panic!("no AMF"),
+    }
+}
+
+/// The gNB IDs differ only in their size, so they must not become the same node.
+fn two_gnbs() -> String {
+    let second = "  gnb-2:\n    id: 0000001/25\n    tracking_area: \"000002\"\n\nphones:";
+    ONE_GNB.replace("\nphones:", second)
+}
+
+#[test]
+fn every_gnb_connects_to_the_amf() {
+    let mut simulation = simulation(&two_gnbs());
+
+    run(&mut simulation.sim);
+
+    let amf = amf(&simulation);
+    for (name, id) in [("gnb-1", "000001/24"), ("gnb-2", "0000001/25")] {
+        let node = node(&simulation, name);
+        assert!(is_ready(&simulation.sim, node), "{name}");
+        assert_eq!(amf.gnb(node).map(|gnb| gnb.id), Some(id.parse().unwrap()));
+    }
+}
+
+/// A scenario has one network, so the test changes the network of the AMF.
+#[test]
+fn a_gnb_of_another_network_is_refused_and_stays_down() {
+    let original = simulation(ONE_GNB);
+    let (amf_node, gnb_node) = (node(&original, "amf"), node(&original, "gnb-1"));
+    let amf = Amf::new(amf::Config {
+        name: "amf".try_into().unwrap(),
+        guami: "001-01-010041".parse().unwrap(),
+        slices: vec!["1".parse().unwrap()],
+        ciphering: NasAlgorithm::Aes,
+        ausf: node(&original, "ausf"),
+        udm: node(&original, "udm"),
+    });
+    let mut sim = Sim::new(1);
+    let gnb = original.sim.node(gnb_node).unwrap().clone();
+    let amf = AnyNode::Amf(amf.unwrap());
+    sim.insert(amf_node, amf, Time::ZERO).unwrap();
+    sim.insert(gnb_node, gnb, Time::ZERO).unwrap();
+
+    let reports = run(&mut sim).reports;
+
+    assert!(!is_ready(&sim, gnb_node));
+    let unknown = Cause::Misc(CauseMisc::UnknownPlmnOrSnpn);
+    assert!(
+        matches!(
+            &reports[..],
+            [
+                Event::Amf(amf::Event::GnbRefused { cause, .. }),
+                Event::Gnb(gnb::Event::SetupRefused { cause: Some(told), retry_after: None }),
+            ] if *cause == unknown && *told == unknown
+        ),
+        "{reports:?}"
+    );
+}
+
+/// The AMF never says when to try again, so the test speaks for it.
+#[test]
+fn a_gnb_that_was_told_to_wait_tries_again() {
+    let original = simulation(ONE_GNB);
+    let (amf, gnb) = (node(&original, "amf"), node(&original, "gnb-1"));
+    let mut sim = Sim::new(1);
+    let alone = original.sim.node(gnb).unwrap().clone();
+    sim.insert(gnb, alone, Time::ZERO).unwrap();
+    sim.run_until(Time::ZERO, &mut ());
+    let refusal = ngap::NgSetupFailure {
+        cause: Some(Cause::Misc(CauseMisc::Unspecified)),
+        time_to_wait: Some(ngap::TimeToWait::Seconds1),
+        diagnostics: None,
+    };
+    let refusal = ngap::Message::from(refusal).encode().unwrap();
+    sim.send(amf, gnb, Message::N2(refusal), &mut ());
+    sim.run_until(Time::from_nanos(999_999_999), &mut ());
+
+    let mut requests = Requests::default();
+    sim.run_until(Time::from_nanos(1_000_000_000), &mut requests);
+
+    assert_eq!(requests.0, 1);
+}
+
+/// Counts the NG Setup Requests that gNBs send.
+#[derive(Default)]
+struct Requests(usize);
+
+impl Observer<AnyNode> for Requests {
+    fn event(&mut self, event: &RunEvent<'_, Message, Timer, Event>) {
+        if let EventKind::Sent { message, .. } = event.kind
+            && let Message::N2(octets) = message.without_keys()
+        {
+            let message = ngap::Message::decode(&octets).expect("valid NGAP").message;
+            self.0 += usize::from(matches!(message, ngap::Message::NgSetupRequest(_)));
+        }
+    }
+}
+
+/// This one is cut short. The registration of a phone is tested in registration.rs.
+#[test]
+fn a_phone_whose_first_message_is_broken_is_released() {
+    let mut simulation = simulation(ONE_GNB);
+    let gnb = node(&simulation, "gnb-1");
+    run(&mut simulation.sim);
+
+    let connect = Uplink::Connect {
+        cause: RrcEstablishmentCause::MoSignalling,
+        s_tmsi: None,
+        nas: NasPdu(vec![0x7E, 0, 0x41]),
+    };
+    let sim = &mut simulation.sim;
+    sim.send(PHONE, gnb, Message::Uplink(connect), &mut ());
+    let reports = run(sim).reports;
+
+    assert!(
+        matches!(
+            &reports[..],
+            [
+                Event::Gnb(gnb::Event::PhoneConnected { phone: PHONE, .. }),
+                Event::Amf(amf::Event::PhoneConnected { .. }),
+                Event::Amf(amf::Event::UnreadableNas { .. }),
+                Event::Amf(amf::Event::NotRegistered { .. }),
+                Event::Gnb(gnb::Event::PhoneReleased { phone: PHONE, .. }),
+                Event::Amf(amf::Event::PhoneReleased(_)),
+            ]
+        ),
+        "{reports:?}"
+    );
+}
+
+#[test]
+fn nodes_drop_what_is_not_for_them() {
+    let mut simulation = simulation(ONE_REGISTRATION);
+    run(&mut simulation.sim);
+    let command = Message::Command(Command::Register);
+    let radio = Message::Downlink(Downlink::Release);
+    let from_ausf = Message::Nausf(nausf::Message::ConfirmResponse(Response {
+        id: RequestId(0),
+        result: Err(nausf::Error::ContextNotFound),
+    }));
+
+    for (name, message) in [
+        ("amf", &radio),
+        ("ausf", &radio),
+        ("udm", &from_ausf),
+        ("gnb-1", &from_ausf),
+        ("phone-1", &from_ausf),
+        ("amf", &command),
+        ("ausf", &command),
+        ("udm", &command),
+        ("gnb-1", &command),
+        ("timeline", &command),
+    ] {
+        let to = node(&simulation, name);
+        let sim = &mut simulation.sim;
+        sim.send(PHONE, to, message.clone(), &mut ());
+        let reports = run(sim).reports;
+        assert_eq!(reports, [Event::Misdirected { from: PHONE }], "{name}");
+    }
+}
+
+#[test]
+fn a_saved_run_continues_as_if_nothing_happened() {
+    let save = |sim: &Sim<AnyNode>| serde_json::to_string(sim).expect("the state can be saved");
+    for yaml in [&two_gnbs(), ONE_REGISTRATION] {
+        let mut original = simulation(yaml).sim;
+        loop {
+            let mut restored: Sim<AnyNode> = serde_json::from_str(&save(&original)).unwrap();
+            let mut copy = original.clone();
+            assert_eq!(run(&mut restored).all, run(&mut copy).all);
+            assert_eq!(save(&restored), save(&copy));
+            if !original.step(&mut ()) {
+                break;
+            }
+        }
+    }
+}
+
+#[test]
+fn refuses_what_it_would_have_to_leave_out() {
+    let twice = ONE_REGISTRATION.replace(
+        "\ncapture:",
+        "  - at: 1500ms\n    phone: phone-1\n    do: register\n\ncapture:",
+    );
+    let leave = twice.replacen("do: register\n\n", "do: deregister\n\n", 1);
+    let radio = ONE_GNB.replace("interfaces: []", "interfaces: [n1, n2]");
+    for (yaml, error) in [
+        (&twice[..], SetupError::NotSupported("timeline")),
+        (&leave, SetupError::NotSupported("timeline")),
+        (&radio, SetupError::CaptureN1),
+        (ONE_PHONE, SetupError::Concealment),
+    ] {
+        let scenario = Scenario::parse(yaml).expect("a valid scenario");
+        assert_eq!(Simulation::new(&scenario).err(), Some(error));
+    }
+}
+
+#[test]
+fn refuses_two_nodes_with_one_name() {
+    for name in ["amf", "ausf", "udm", "timeline", "phone-1"] {
+        let yaml = ONE_REGISTRATION.replace("gnb-1", name);
+        let scenario = Scenario::parse(&yaml).expect("a valid scenario");
+        let error = SetupError::NameInUse(name.parse().unwrap());
+        assert_eq!(Simulation::new(&scenario).err(), Some(error));
+    }
+    let yaml = ONE_REGISTRATION.replace("phone-1", "udm");
+    let scenario = Scenario::parse(&yaml).expect("a valid scenario");
+    let error = SetupError::NameInUse("udm".parse().unwrap());
+    assert_eq!(Simulation::new(&scenario).err(), Some(error));
+}
+
+/// The test speaks for the AMF, so that it knows the key.
+#[test]
+fn the_key_of_a_phone_stays_out_of_what_is_shown_or_stored() {
+    let mut simulation = simulation(ONE_GNB);
+    let (amf, gnb) = (node(&simulation, "amf"), node(&simulation, "gnb-1"));
+    let sim = &mut simulation.sim;
+    run(sim);
+    let request = InitialContextSetupRequest {
+        amf_ue_id: 1.try_into().unwrap(),
+        ran_ue_id: 0.into(),
+        guami: "999-70-010041".parse().unwrap(),
+        allowed_slices: vec!["1".parse().unwrap()],
+        security_capabilities: UeSecurityCapabilities {
+            nr_encryption: 0,
+            nr_integrity: 0,
+            eutra_encryption: 0,
+            eutra_integrity: 0,
+        },
+        key: KGnb::from_bytes([0xAB; 32]),
+        nas: None,
+    };
+    let octets = ngap::Message::from(request).encode().unwrap();
+    let mut log = Log::default();
+
+    // One that arrives, and one that is lost.
+    for to in [gnb, PHONE] {
+        let message = Message::N2(octets.clone());
+        sim.send(amf, to, message, &mut log);
+        while sim.step(&mut log) {}
+    }
+
+    let count = |text: &str| log.all.iter().filter(|line| line.contains(text)).count();
+    assert_eq!(count("171,171"), 0, "{:?}", log.all);
+    assert_eq!(count("171, 171"), 0, "{:?}", log.all);
+    let stored = serde_json::to_string(&Message::N2(octets).without_keys()).unwrap();
+    assert_eq!(count(&stored), 4, "{:?}", log.all);
+}
+
+/// What a [`Log`] has, and the keys that nodes really sent each other.
+#[derive(Default)]
+struct KeyLog {
+    log: Log,
+    k_ausf: Vec<[u8; 32]>,
+    k_seaf: Vec<[u8; 32]>,
+    k_gnb: Vec<[u8; 32]>,
+}
+
+impl Observer<AnyNode> for KeyLog {
+    fn event(&mut self, event: &RunEvent<'_, Message, Timer, Event>) {
+        self.log.event(event);
+        let EventKind::Sent { message, .. } = event.kind else {
+            return;
+        };
+        match message.with_keys() {
+            Message::Nudm(nudm::Message::GenerateAuthDataResponse(Response {
+                result: Ok(data),
+                ..
+            })) => self.k_ausf.push(*data.vector.k_ausf.as_bytes()),
+            Message::Nausf(nausf::Message::ConfirmResponse(Response {
+                result: Ok(Confirmation::Success { k_seaf, .. }),
+                ..
+            })) => self.k_seaf.push(*k_seaf.as_bytes()),
+            Message::N2(octets) => {
+                if let ngap::Message::InitialContextSetupRequest(request) =
+                    ngap::Message::decode(octets).expect("valid NGAP").message
+                {
+                    self.k_gnb.push(*request.key.as_bytes());
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+/// Whether a line has these octets, in hexadecimal or as a list of numbers.
+fn contains(line: &str, key: &[u8]) -> bool {
+    let hexadecimal: Vec<_> = key.iter().map(|octet| format!("{octet:02x}")).collect();
+    let hexadecimal = hexadecimal.concat();
+    let list = format!("{key:?}");
+    let list = list.trim_matches(['[', ']']);
+    let line = line.to_lowercase();
+    [&hexadecimal, list, &list.replace(' ', "")]
+        .iter()
+        .any(|text| line.contains(text))
+}
+
+/// `OPc`, and the keys of TS 33.501 §6.2 that nodes keep or send each other. Snapshots
+/// have to contain them. That shows that these are the keys of this run and that the
+/// search finds a key.
+#[test]
+fn a_registration_shows_and_stores_no_key() {
+    let scenario = Scenario::parse(ONE_REGISTRATION).expect("a valid scenario");
+    let mut sim = simulation(ONE_REGISTRATION).sim;
+    let mut log = KeyLog::default();
+    let mut snapshots = Vec::new();
+    while sim.step(&mut log) {
+        snapshots.push(serde_json::to_string(&sim).expect("the state can be saved"));
+    }
+
+    let only = |keys: &[[u8; 32]]| {
+        let [key] = keys[..] else {
+            panic!("sent {} times", keys.len())
+        };
+        key
+    };
+    let (k_ausf, k_seaf, k_gnb) = (only(&log.k_ausf), only(&log.k_seaf), only(&log.k_gnb));
+    let supi = scenario.phones["phone-1"].supi;
+    let SimKeys { k, opc } = SimKeys::derive(scenario.seed, supi);
+    let k_amf = KAmf::derive(&KSeaf::from_bytes(k_seaf), &supi.without_prefix(), &[0, 0]);
+    let k_amf = k_amf.expect("short inputs");
+    let k_nas_int = KNasInt::derive(&k_amf, NasAlgorithm::Aes);
+    let k_nas_enc = KNasEnc::derive(&k_amf, NasAlgorithm::Aes);
+
+    for (name, key) in [
+        ("K", &k.as_bytes()[..]),
+        ("OPc", opc.as_bytes()),
+        ("K_AUSF", &k_ausf),
+        ("K_SEAF", &k_seaf),
+        ("K_AMF", k_amf.as_bytes()),
+        ("K_NASint", k_nas_int.as_bytes()),
+        ("K_NASenc", k_nas_enc.as_bytes()),
+        ("K_gNB", &k_gnb),
+    ] {
+        let in_snapshot = snapshots.iter().any(|snapshot| contains(snapshot, key));
+        assert!(in_snapshot, "no snapshot has {name}");
+        let leak = log.log.all.iter().find(|line| contains(line, key));
+        assert_eq!(leak, None, "{name}");
+    }
+}
+
+/// N2 can carry the key of a phone.
+#[test]
+fn debug_output_leaves_out_the_octets_of_n2() {
+    let message = Message::N2(vec![0xAB; 3]);
+    assert_eq!(format!("{message:?}"), "N2(3 octets)");
+}
+
+#[test]
+fn a_phone_registers_when_the_timeline_says_so() {
+    let unprotected = ONE_REGISTRATION.replace("security:\n", "security:\n    ciphering: nea0\n");
+    for (yaml, ciphering) in [
+        (ONE_REGISTRATION, NasAlgorithm::Aes),
+        (&unprotected, NasAlgorithm::Null),
+    ] {
+        let mut simulation = simulation(yaml);
+        let phone = node(&simulation, "phone-1");
+        assert_eq!(simulation.registered_at_end, [phone].into());
+        let sim = &mut simulation.sim;
+
+        let mut log = Log::default();
+        sim.run_until(Time::from_nanos(999_999_999), &mut log);
+        assert_eq!(log.reports.len(), 2, "only the gNB and the AMF");
+        let reports = run(sim).reports;
+
+        assert!(is_registered(sim, phone));
+        let secured = Event::Phone(ue::Event::Secured { ciphering });
+        assert!(reports.contains(&secured), "{reports:?}");
+        let supi = "imsi-999700000000001".parse().unwrap();
+        let registration = amf(&simulation).registration(supi);
+        let guti = Some(registration.expect("the core knows the phone").guti);
+        let registered = Event::Phone(ue::Event::Registered { guti });
+        assert!(reports.contains(&registered), "{reports:?}");
+    }
+}
+
+#[test]
+fn a_phone_that_the_core_refuses_learns_why() {
+    for (subscription, failure) in [
+        ("wrong_key", ue::Failure::AuthenticationRejected),
+        ("unknown", ue::Failure::Rejected(GmmCause::IllegalUe)),
+    ] {
+        let line = format!("gnb: gnb-1\n    subscription: {subscription}");
+        let mut simulation = simulation(&ONE_REGISTRATION.replace("gnb: gnb-1", &line));
+        let phone = node(&simulation, "phone-1");
+        assert_eq!(simulation.registered_at_end, [].into());
+
+        let reports = run(&mut simulation.sim).reports;
+
+        assert!(!is_registered(&simulation.sim, phone));
+        assert_eq!(amf(&simulation).connected_phones(), 0);
+        let failed = Event::Phone(ue::Event::RegistrationFailed(failure));
+        assert!(reports.contains(&failed), "{reports:?}");
+    }
+}
+
+/// Each phone gets a challenge from what the core knows about it.
+#[test]
+fn a_phone_believes_the_core_only_if_both_have_the_same_key() {
+    let wrong = ONE_REGISTRATION.replace("gnb: gnb-1", "gnb: gnb-1\n    subscription: wrong_key");
+    let refused = ue::Event::ChallengeRefused(GmmCause::MacFailure);
+    for (yaml, expected) in [
+        (ONE_REGISTRATION, ue::Event::NetworkAuthenticated),
+        (&wrong, refused),
+    ] {
+        let scenario = Scenario::parse(yaml).expect("a valid scenario");
+        let simulation = Simulation::new(&scenario).expect("a scenario that can run");
+        let (gnb, phone) = (node(&simulation, "gnb-1"), node(&simulation, "phone-1"));
+        let is_valid = expected == ue::Event::NetworkAuthenticated;
+        assert_eq!(simulation.registered_at_end.contains(&phone), is_valid);
+
+        // The phone alone, so that the test can speak for the network.
+        let mut sim = Sim::new(1);
+        let alone = simulation.sim.node(phone).unwrap().clone();
+        sim.insert(phone, alone, Time::ZERO).unwrap();
+        sim.send(PHONE, phone, Message::Command(Command::Register), &mut ());
+        sim.run_until(Time::ZERO, &mut ());
+        let known = subscribers(&scenario).unwrap().into_values().next();
+        let challenge = challenge(&known.unwrap().authentication);
+        let challenge = Downlink::Nas(NasPdu(challenge.encode().unwrap()));
+        sim.send(gnb, phone, Message::Downlink(challenge), &mut ());
+        let mut log = Log::default();
+        sim.run_until(Time::ZERO, &mut log);
+
+        assert_eq!(log.reports, [Event::Phone(expected)]);
+    }
+}
+
+fn challenge(known: &rusty_core_udm::Authentication) -> nas::Message {
+    let milenage = Milenage::new(&known.k, &known.opc);
+    let (rand, sqn, amf) = ([3; 16], [0, 0, 0, 0, 0, 0x21], [0x80, 0]);
+    let hidden = milenage.f5(&rand).mask(sqn);
+    let code = milenage.f1(&rand, sqn, amf);
+    let autn = [&hidden[..], &amf, code.as_bytes()].concat();
+    let request = AuthenticationRequest {
+        key_set: KeySet::native(0).expect("a valid number"),
+        abba: vec![0, 0],
+        rand,
+        autn: autn.try_into().expect("16 octets"),
+    };
+    request.into()
+}
+
+/// These numbers do not fit in 32 bits and differ in what a careless conversion
+/// drops: the highest digits, the lowest one and a zero in front.
+#[test]
+fn every_phone_is_a_node_of_its_own() {
+    let phones = |supis: &[&str], plmn: &str| {
+        let mut text = String::new();
+        for (number, supi) in supis.iter().enumerate() {
+            let phone = format!("  phone-{number}:\n    supi: imsi-{supi}\n    gnb: gnb-1\n");
+            text.push_str(&phone);
+        }
+        let start = ONE_REGISTRATION.find("  phone-1:").unwrap();
+        let yaml = format!(
+            "{}{text}timeline: []\n{}",
+            &ONE_REGISTRATION[..start],
+            &ONE_REGISTRATION[ONE_REGISTRATION.find("capture:").unwrap()..]
+        );
+        simulation(&yaml.replace("999-70", plmn))
+    };
+    let many = phones(
+        &[
+            "999709999999999",
+            "999700000000000",
+            "999700000000001",
+            "99970000000001",
+        ],
+        "999-70",
+    );
+    assert_eq!(many.names.len(), 4 + 4);
+    let zeros = phones(&["001010000000001", "00101000000001"], "001-01");
+    assert_eq!(zeros.names.len(), 4 + 2);
+}

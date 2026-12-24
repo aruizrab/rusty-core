@@ -1,0 +1,113 @@
+//! The parts of the pcapng file format that a capture needs
+//! (draft-ietf-opsawg-pcapng-06).
+
+use std::io::{self, Write};
+use std::net::Ipv6Addr;
+
+use rusty_core_node::{EventId, Time};
+
+/// The link type of a packet that starts with its IPv6 header.
+const LINKTYPE_IPV6: u16 = 229;
+/// Ends a list of options, and with it a list of names.
+const END: (u16, &[u8]) = (0, &[]);
+
+/// Writes a capture of one interface.
+///
+/// The time of a packet is its virtual time, as if the run began on 1 January 1970.
+pub(crate) struct PcapngWriter<W> {
+    out: W,
+}
+
+impl<W: Write> PcapngWriter<W> {
+    /// Starts a capture. `interface` is the name of what is captured.
+    pub(crate) fn new(out: W, interface: &str) -> io::Result<Self> {
+        let mut writer = Self { out };
+
+        let mut section = Vec::new();
+        section.extend(0x1A2B_3C4D_u32.to_le_bytes()); // Tells the byte order.
+        section.extend(1_u16.to_le_bytes());
+        section.extend(0_u16.to_le_bytes());
+        section.extend(u64::MAX.to_le_bytes()); // The length is not known yet.
+        let application = concat!("rusty-core ", env!("CARGO_PKG_VERSION"));
+        entries(&mut section, &[(4, application.as_bytes()), END]);
+        writer.block(0x0A0D_0D0A, &section)?;
+
+        let mut description = Vec::new();
+        description.extend(LINKTYPE_IPV6.to_le_bytes());
+        description.extend([0; 2]);
+        description.extend(0_u32.to_le_bytes()); // No limit on the length of packets.
+        let nanoseconds = (9, &[9][..]);
+        entries(
+            &mut description,
+            &[(2, interface.as_bytes()), nanoseconds, END],
+        );
+        writer.block(1, &description)?;
+        Ok(writer)
+    }
+
+    /// Says what to call an address from here on.
+    pub(crate) fn name(&mut self, address: Ipv6Addr, name: &str) -> io::Result<()> {
+        let mut record = address.octets().to_vec();
+        record.extend(name.as_bytes());
+        record.push(0);
+        let mut names = Vec::new();
+        entries(&mut names, &[(2, &record), END]);
+        self.block(4, &names)
+    }
+
+    /// Adds a packet. `event` becomes its identifier, which no other packet may have.
+    pub(crate) fn packet(
+        &mut self,
+        time: Time,
+        event: Option<EventId>,
+        packet: &[u8],
+    ) -> io::Result<()> {
+        let length = length(packet)?.to_le_bytes();
+        let time = time.as_nanos().to_le_bytes();
+        let (low, high) = time.split_at(4);
+        let mut block = vec![0; 4]; // The first and only interface.
+        block.extend([high, low].concat());
+        block.extend(length);
+        block.extend(length);
+        block.extend(packet);
+        pad(&mut block);
+        if let Some(event) = event {
+            entries(&mut block, &[(5, &event.as_u64().to_le_bytes()), END]);
+        }
+        self.block(6, &block)
+    }
+
+    /// Hands back what it wrote to.
+    pub(crate) fn into_inner(self) -> W {
+        self.out
+    }
+
+    /// `body` has to be padded.
+    fn block(&mut self, kind: u32, body: &[u8]) -> io::Result<()> {
+        let length = length(body)?.saturating_add(12).to_le_bytes();
+        self.out.write_all(&kind.to_le_bytes())?;
+        self.out.write_all(&length)?;
+        self.out.write_all(body)?;
+        self.out.write_all(&length)
+    }
+}
+
+/// Options and names have the same form: a code, a length and a padded value.
+/// Values must be shorter than 64 KiB.
+fn entries(block: &mut Vec<u8>, entries: &[(u16, &[u8])]) {
+    for (code, value) in entries {
+        let length = u16::try_from(value.len()).expect("only short values are written");
+        block.extend(code.to_le_bytes());
+        block.extend(length.to_le_bytes());
+        block.extend(*value);
+        pad(block);
+    }
+}
+
+fn pad(block: &mut Vec<u8>) {
+    block.resize(block.len().next_multiple_of(4), 0);
+}
+
+fn length(octets: &[u8]) -> io::Result<u32> {
+    u32::try_from(octets.len()).map_err(|_| io::ErrorKind::InvalidInput.into())
+}

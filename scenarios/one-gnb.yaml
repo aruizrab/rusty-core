@@ -1,0 +1,24 @@
+# yaml-language-server: $schema=../docs/scenario.schema.json
+#
+# One gNB connects to the core, and nothing else happens.
+# The format is described in docs/scenarios.md.
+format: 1
+seed: 1
+
+network:
+  plmn: 999-70 # Country code 999 is for internal use, so it matches no operator.
+  slices: ["1"]
+
+gnbs:
+  gnb-1:
+    id: 000001/24
+    tracking_area: "000001"
+
+phones: {}
+timeline: []
+
+capture:
+  interfaces: []
+
+stop:
+  at: 1s

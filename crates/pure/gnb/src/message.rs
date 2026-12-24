@@ -1,0 +1,171 @@
+//! What a gNB exchanges with others and reports about itself.
+
+use alloc::vec::Vec;
+use core::{fmt, time::Duration};
+
+use rusty_core_codec::ngap::{
+    self, Cause, DecodeError, EncodeError, NasPdu, NodeName, RanUeNgapId, RrcEstablishmentCause,
+};
+use rusty_core_node::{HideKeys, NodeId};
+use rusty_core_types::STmsi;
+use serde::{Deserialize, Serialize};
+
+/// What a gNB receives and sends.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Message {
+    /// The octets of one NGAP message, to or from the AMF.
+    N2(Vec<u8>),
+    /// From a phone.
+    Uplink(Uplink),
+    /// To a phone.
+    Downlink(Downlink),
+}
+
+impl HideKeys for Message {
+    fn without_keys(&self) -> Self {
+        match self {
+            Self::N2(octets) => Self::N2(ngap::without_keys(octets)),
+            Self::Uplink(uplink) => Self::Uplink(uplink.without_keys()),
+            Self::Downlink(downlink) => Self::Downlink(downlink.without_keys()),
+        }
+    }
+}
+
+/// Leaves out the octets of N2, because some messages there carry a key.
+impl fmt::Debug for Message {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::N2(octets) => write!(f, "N2({} octets)", octets.len()),
+            Self::Uplink(uplink) => uplink.fmt(f),
+            Self::Downlink(downlink) => downlink.fmt(f),
+        }
+    }
+}
+
+/// What a phone tells the gNB over the radio.
+///
+/// This stands for the RRC messages of TS 38.331, which are not encoded. Only
+/// what they carry for the core matters here.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Uplink {
+    /// The phone connects. It drops any connection it had.
+    Connect {
+        /// Why it connects.
+        cause: RrcEstablishmentCause,
+        /// Its temporary identity, if it has one.
+        s_tmsi: Option<STmsi>,
+        /// Its first message to the core.
+        nas: NasPdu,
+    },
+    /// Another message to the core.
+    Nas(NasPdu),
+}
+
+/// NAS messages carry no keys, so this changes nothing.
+impl HideKeys for Uplink {
+    fn without_keys(&self) -> Self {
+        match self {
+            Self::Connect {
+                cause: _,
+                s_tmsi: _,
+                nas: NasPdu(_),
+            }
+            | Self::Nas(NasPdu(_)) => self.clone(),
+        }
+    }
+}
+
+/// What the gNB tells a phone over the radio. See [`Uplink`].
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Downlink {
+    /// The phone cannot connect, because the gNB cannot pass its first message on.
+    Reject,
+    /// A message from the core.
+    Nas(NasPdu),
+    /// The connection ends, or there was none.
+    Release,
+}
+
+/// NAS messages carry no keys, so this changes nothing.
+impl HideKeys for Downlink {
+    fn without_keys(&self) -> Self {
+        match self {
+            Self::Reject | Self::Nas(NasPdu(_)) | Self::Release => self.clone(),
+        }
+    }
+}
+
+/// What a timer of a gNB is for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Timer {
+    /// Ask the AMF again to accept this gNB.
+    RetrySetup,
+}
+
+/// What a gNB reports about itself.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Event {
+    /// The AMF accepted the gNB. Phones can connect from now on.
+    SetupComplete {
+        /// The name of the AMF.
+        amf: NodeName,
+    },
+    /// The AMF refused the gNB.
+    SetupRefused {
+        /// Why, if the AMF said so.
+        cause: Option<Cause>,
+        /// How long the gNB waits before it tries again. `None` if it gave up.
+        retry_after: Option<Duration>,
+    },
+    /// A phone connected.
+    PhoneConnected {
+        /// The phone.
+        phone: NodeId,
+        /// The number that the gNB gave it.
+        ran_ue_id: RanUeNgapId,
+    },
+    /// A phone was turned away, because the AMF has not accepted the gNB or the
+    /// first message of the phone is too long.
+    PhoneRejected {
+        /// The phone.
+        phone: NodeId,
+    },
+    /// The gNB has what it needs from the AMF to serve a phone.
+    PhoneContextSetUp {
+        /// The phone.
+        phone: NodeId,
+    },
+    /// A phone is no longer connected.
+    PhoneReleased {
+        /// The phone.
+        phone: NodeId,
+        /// The number that the gNB gave it.
+        ran_ue_id: RanUeNgapId,
+        /// Why.
+        reason: ReleaseReason,
+    },
+    /// A message was dropped, because its sender should not have sent it now.
+    Unexpected {
+        /// The sender.
+        from: NodeId,
+    },
+    /// The AMF sent something that is not a valid message.
+    Undecodable(DecodeError),
+    /// The AMF named a phone in a way that does not fit what the gNB knows.
+    WrongPhone(Cause),
+    /// The AMF reports a fault in what the gNB sent.
+    ReportedByAmf(Option<Cause>),
+    /// The gNB could not encode a message, because a phone sent too much.
+    Unsendable(EncodeError),
+}
+
+/// Why a phone is no longer connected.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ReleaseReason {
+    /// The AMF asked for it. It should say why.
+    Command(Option<Cause>),
+    /// The phone connected again.
+    Reconnected,
+    /// The gNB and the AMF do not agree on its numbers (TS 38.413 §10.6).
+    Mismatch,
+}

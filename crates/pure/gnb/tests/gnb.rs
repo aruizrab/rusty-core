@@ -1,0 +1,618 @@
+//! What a gNB does with each thing that the AMF and phones can tell it.
+
+mod common;
+
+use std::time::Duration;
+
+use common::{
+    AMF, Bench, Did, GNB, OTHER_PHONE, PHONE, amf_id, config, connect, downlink_nas, nas,
+    setup_response,
+};
+use rusty_core_codec::ngap::{
+    self, Cause, CauseMisc, CauseNas, CauseProtocol, CauseRadioNetwork, CriticalityDiagnostics,
+    IeDiagnostics, IeError, RanUeNgapId, TimeToWait, TriggeringMessage, UeNgapIds,
+};
+use rusty_core_gnb::{Downlink, Event, Gnb, Message, ReleaseReason, Uplink};
+use rusty_core_node::{HideKeys, NodeId, Time};
+use rusty_core_types::{GnbId, Snssai};
+
+const WRONG_STATE: Cause = Cause::Protocol(CauseProtocol::MessageNotCompatibleWithReceiverState);
+const UNKNOWN: Cause = Cause::RadioNetwork(CauseRadioNetwork::UnknownLocalUeNgapId);
+const INCONSISTENT: Cause = Cause::RadioNetwork(CauseRadioNetwork::InconsistentRemoteUeNgapId);
+
+fn location() -> ngap::UserLocation {
+    ngap::UserLocation {
+        cell_plmn: config().plmn,
+        cell: ngap::CellIdentity::new(config().id, 1).expect("a cell"),
+        tai: "999-70-000001".parse().expect("an area"),
+        time_stamp: None,
+    }
+}
+
+fn error(amf: Option<u64>, ran: Option<u32>, cause: Cause) -> ngap::ErrorIndication {
+    ngap::ErrorIndication {
+        amf_ue_id: amf.map(amf_id),
+        ran_ue_id: ran.map(RanUeNgapId),
+        cause: Some(cause),
+        diagnostics: None,
+        s_tmsi: None,
+    }
+}
+
+fn release(ue_ids: UeNgapIds) -> ngap::UeContextReleaseCommand {
+    ngap::UeContextReleaseCommand {
+        ue_ids,
+        cause: Some(Cause::Nas(CauseNas::Deregister)),
+    }
+}
+
+fn context_request(amf: u64, ran: u32) -> ngap::InitialContextSetupRequest {
+    ngap::InitialContextSetupRequest {
+        amf_ue_id: amf_id(amf),
+        ran_ue_id: ran.into(),
+        guami: "999-70-010041".parse().expect("an identity"),
+        allowed_slices: config().slices,
+        security_capabilities: ngap::UeSecurityCapabilities {
+            nr_encryption: 0x4000,
+            nr_integrity: 0x4000,
+            eutra_encryption: 0,
+            eutra_integrity: 0,
+        },
+        key: ngap::KGnb::from_bytes([0xAB; 32]),
+        nas: Some(nas(0x42)),
+    }
+}
+
+#[test]
+fn a_message_can_leave_the_key_of_a_phone_out() {
+    let n2 = |key| {
+        let mut request = context_request(7, 0);
+        request.key = ngap::KGnb::from_bytes(key);
+        let octets = ngap::Message::from(request).encode();
+        Message::N2(octets.expect("a valid message"))
+    };
+    assert_eq!(n2([0xAB; 32]).without_keys(), n2([0; 32]));
+}
+
+fn to_amf(message: impl Into<ngap::Message>) -> Did {
+    Did::ToAmf(message.into())
+}
+
+fn released(phone: NodeId, ran: u32, reason: ReleaseReason) -> Did {
+    Did::Reported(Event::PhoneReleased {
+        phone,
+        ran_ue_id: ran.into(),
+        reason,
+    })
+}
+
+fn unexpected(from: NodeId) -> Did {
+    Did::Reported(Event::Unexpected { from })
+}
+
+// NG Setup.
+
+#[test]
+fn introduces_itself_and_is_accepted() {
+    let mut bench = Bench::new();
+    let request = ngap::NgSetupRequest {
+        gnb: ngap::GlobalGnbId {
+            plmn: config().plmn,
+            gnb: config().id,
+        },
+        name: Some(config().name),
+        tracking_areas: vec![ngap::SupportedTa {
+            tac: config().tracking_area,
+            plmns: vec![ngap::PlmnSupport {
+                plmn: config().plmn,
+                slices: config().slices,
+            }],
+        }],
+        default_paging_drx: Some(ngap::PagingDrx::V128),
+    };
+    assert_eq!(bench.run_until(Time::ZERO), [to_amf(request)]);
+    assert!(!bench.gnb().is_ready());
+
+    let amf = setup_response().name;
+    assert_eq!(
+        bench.amf(setup_response()),
+        [Did::Reported(Event::SetupComplete { amf })]
+    );
+    assert!(bench.gnb().is_ready());
+}
+
+fn refusal(time_to_wait: Option<TimeToWait>) -> ngap::NgSetupFailure {
+    ngap::NgSetupFailure {
+        cause: Some(Cause::Misc(CauseMisc::UnknownPlmnOrSnpn)),
+        time_to_wait,
+        diagnostics: None,
+    }
+}
+
+#[test]
+fn stays_down_when_refused_without_a_time() {
+    let mut bench = Bench::new();
+    bench.run_until(Time::ZERO);
+    assert_eq!(
+        bench.amf(refusal(None)),
+        [Did::Reported(Event::SetupRefused {
+            cause: refusal(None).cause,
+            retry_after: None,
+        })]
+    );
+    assert_eq!(bench.0.next_time(), None);
+    assert!(!bench.gnb().is_ready());
+}
+
+#[test]
+fn tries_again_after_the_time_that_the_amf_gives() {
+    for (time_to_wait, seconds) in TimeToWait::ALL.iter().zip([1, 2, 5, 10, 20, 60]) {
+        let mut bench = Bench::new();
+        bench.run_until(Time::ZERO);
+        bench.amf(refusal(Some(*time_to_wait)));
+        let retry = Time::ZERO.after(Duration::from_secs(seconds));
+        assert_eq!(bench.run_until(Time::from_nanos(retry.as_nanos() - 1)), []);
+        assert!(matches!(
+            bench.run_until(retry)[..],
+            [Did::ToAmf(ngap::Message::NgSetupRequest(_))]
+        ));
+        bench.amf(setup_response());
+        assert!(bench.gnb().is_ready());
+    }
+    assert_eq!(TimeToWait::ALL.len(), 6);
+}
+
+#[test]
+fn ignores_answers_that_it_is_not_waiting_for() {
+    let mut bench = Bench::ready();
+    assert_eq!(bench.amf(refusal(None)), [unexpected(AMF)]);
+    assert!(bench.gnb().is_ready());
+
+    let mut bench = Bench::new();
+    bench.run_until(Time::ZERO);
+    bench.amf(refusal(None));
+    assert_eq!(bench.amf(setup_response()), [unexpected(AMF)]);
+    assert!(!bench.gnb().is_ready());
+}
+
+#[test]
+fn needs_a_valid_configuration() {
+    let with_slices = |slices| {
+        let mut config = config();
+        config.slices = slices;
+        Gnb::new(config).is_ok()
+    };
+    assert!(!with_slices(vec![]));
+    assert!(with_slices(vec![Snssai::new(1, None); 1024]));
+    assert!(!with_slices(vec![Snssai::new(1, None); 1025]));
+}
+
+#[test]
+fn every_size_of_identity_has_room_for_the_cell() {
+    for bits in 22..=32 {
+        let mut config = config();
+        config.id = GnbId::new(u32::MAX >> (32 - bits), bits).unwrap();
+        let mut bench = Bench(rusty_core_sim::Sim::new(1));
+        let gnb = Gnb::new(config).unwrap();
+        bench.0.insert(GNB, gnb, Time::ZERO).unwrap();
+        bench.run_until(Time::ZERO);
+        bench.amf(setup_response());
+        assert_eq!(bench.phone(PHONE, connect()).len(), 2);
+    }
+}
+
+// Signaling between phones and the core.
+
+#[test]
+fn carries_messages_both_ways() {
+    let mut bench = Bench::ready();
+    let first = ngap::InitialUeMessage {
+        ran_ue_id: RanUeNgapId(0),
+        nas: nas(0x41),
+        location: location(),
+        establishment_cause: Some(ngap::RrcEstablishmentCause::MoSignalling),
+        s_tmsi: Some("004100000001".parse().unwrap()),
+        context_requested: true,
+        allowed_slices: None,
+    };
+    let connected = Event::PhoneConnected {
+        phone: PHONE,
+        ran_ue_id: RanUeNgapId(0),
+    };
+    assert_eq!(
+        bench.phone(PHONE, connect()),
+        [to_amf(first), Did::Reported(connected)]
+    );
+    assert_eq!(
+        bench.amf(downlink_nas(7, 0)),
+        [Did::ToPhone(PHONE, Downlink::Nas(nas(0x56)))]
+    );
+    let uplink = ngap::UplinkNasTransport {
+        amf_ue_id: amf_id(7),
+        ran_ue_id: RanUeNgapId(0),
+        nas: nas(0x57),
+        location: Some(location()),
+    };
+    assert_eq!(bench.phone(PHONE, Uplink::Nas(nas(0x57))), [to_amf(uplink)]);
+}
+
+#[test]
+fn keeps_phones_apart() {
+    let mut bench = Bench::with_phone(7);
+    bench.phone(OTHER_PHONE, connect());
+    assert_eq!(
+        bench.amf(downlink_nas(8, 1)),
+        [Did::ToPhone(OTHER_PHONE, Downlink::Nas(nas(0x56)))]
+    );
+    assert_eq!(
+        bench.amf(downlink_nas(7, 0)),
+        [Did::ToPhone(PHONE, Downlink::Nas(nas(0x56)))]
+    );
+    let sent = bench.phone(OTHER_PHONE, Uplink::Nas(nas(0x57)));
+    assert!(
+        matches!(&sent[..], [Did::ToAmf(ngap::Message::UplinkNasTransport(m))]
+            if m.amf_ue_id == amf_id(8) && m.ran_ue_id == RanUeNgapId(1))
+    );
+}
+
+#[test]
+fn turns_phones_away_without_a_core() {
+    let mut bench = Bench::new();
+    bench.run_until(Time::ZERO);
+    assert_eq!(
+        bench.phone(PHONE, connect()),
+        [
+            Did::ToPhone(PHONE, Downlink::Reject),
+            Did::Reported(Event::PhoneRejected { phone: PHONE }),
+        ]
+    );
+}
+
+#[test]
+fn drops_what_it_cannot_pass_on() {
+    let mut bench = Bench::ready();
+    let more = || Uplink::Nas(nas(0x57));
+    // Not connected.
+    assert_eq!(
+        bench.phone(PHONE, more()),
+        [Did::ToPhone(PHONE, Downlink::Release), unexpected(PHONE)]
+    );
+    // Connected, but the AMF has not given it a number.
+    bench.phone(PHONE, connect());
+    assert_eq!(bench.phone(PHONE, more()), [unexpected(PHONE)]);
+    // Not a phone.
+    assert_eq!(bench.phone(AMF, connect()), [unexpected(AMF)]);
+    assert_eq!(bench.phone(GNB, connect()), [unexpected(GNB)]);
+    // Not from where it should come.
+    let octets = ngap::Message::from(setup_response()).encode().unwrap();
+    assert_eq!(bench.send(PHONE, Message::N2(octets)), [unexpected(PHONE)]);
+    assert_eq!(
+        bench.send(PHONE, Message::Downlink(Downlink::Release)),
+        [unexpected(PHONE)]
+    );
+}
+
+#[test]
+fn turns_away_a_phone_whose_first_message_is_too_long() {
+    let too_long = || ngap::NasPdu(vec![0; 200_000]);
+    let connect_with_too_much = Uplink::Connect {
+        cause: ngap::RrcEstablishmentCause::MoSignalling,
+        s_tmsi: None,
+        nas: too_long(),
+    };
+    let unsendable = Did::Reported(Event::Unsendable(ngap::EncodeError::TooLong));
+    let mut bench = Bench::ready();
+    assert_eq!(
+        bench.phone(PHONE, connect_with_too_much),
+        [
+            unsendable,
+            Did::ToPhone(PHONE, Downlink::Reject),
+            Did::Reported(Event::PhoneRejected { phone: PHONE }),
+        ]
+    );
+    // It is not connected, and can try again.
+    assert_eq!(
+        bench.phone(PHONE, Uplink::Nas(nas(0x57)))[0],
+        Did::ToPhone(PHONE, Downlink::Release)
+    );
+    assert_eq!(bench.phone(PHONE, connect()).len(), 2);
+
+    // A later message that is too long is only lost.
+    let mut bench = Bench::with_phone(7);
+    let did = bench.phone(PHONE, Uplink::Nas(too_long()));
+    assert!(matches!(did[..], [Did::Reported(Event::Unsendable(_))]));
+    assert_eq!(bench.phone(PHONE, Uplink::Nas(nas(0x57))).len(), 1);
+}
+
+#[test]
+fn a_phone_that_connects_again_gets_a_new_number() {
+    let mut bench = Bench::with_phone(7);
+    let did = bench.phone(PHONE, connect());
+    assert_eq!(did[0], released(PHONE, 0, ReleaseReason::Reconnected));
+    assert_eq!(did.len(), 3);
+    // The AMF finds out when it uses the old one.
+    assert_eq!(
+        bench.amf(downlink_nas(7, 0)),
+        [
+            to_amf(error(Some(7), Some(0), UNKNOWN)),
+            Did::Reported(Event::WrongPhone(UNKNOWN)),
+        ]
+    );
+    assert_eq!(bench.amf(downlink_nas(8, 1)).len(), 1);
+}
+
+#[test]
+fn sets_up_a_context() {
+    let mut bench = Bench::ready();
+    bench.phone(PHONE, connect());
+    let response = ngap::InitialContextSetupResponse {
+        amf_ue_id: amf_id(7),
+        ran_ue_id: RanUeNgapId(0),
+        diagnostics: None,
+    };
+    assert_eq!(
+        bench.amf(context_request(7, 0)),
+        [
+            Did::ToPhone(PHONE, Downlink::Nas(nas(0x42))),
+            to_amf(response),
+            Did::Reported(Event::PhoneContextSetUp { phone: PHONE }),
+        ]
+    );
+}
+
+#[test]
+fn releases_a_phone() {
+    let by_both = UeNgapIds::Pair {
+        amf: amf_id(7),
+        ran: RanUeNgapId(0),
+    };
+    for ue_ids in [by_both, UeNgapIds::Amf(amf_id(7))] {
+        let mut bench = Bench::with_phone(7);
+        let complete = ngap::UeContextReleaseComplete {
+            amf_ue_id: amf_id(7),
+            ran_ue_id: RanUeNgapId(0),
+            location: Some(location()),
+            diagnostics: None,
+        };
+        assert_eq!(
+            bench.amf(release(ue_ids)),
+            [
+                released(PHONE, 0, ReleaseReason::Command(release(ue_ids).cause)),
+                Did::ToPhone(PHONE, Downlink::Release),
+                to_amf(complete),
+            ]
+        );
+        assert!(matches!(
+            bench.amf(release(ue_ids))[..],
+            [
+                Did::ToAmf(ngap::Message::ErrorIndication(_)),
+                Did::Reported(Event::WrongPhone(_))
+            ]
+        ));
+    }
+}
+
+// Numbers that do not fit (TS 38.413 §10.6).
+
+#[test]
+fn an_unknown_number_ends_the_connection_with_the_other_number() {
+    let mut bench = Bench::with_phone(7);
+    assert_eq!(
+        bench.amf(context_request(7, 99)),
+        [
+            to_amf(error(Some(7), Some(99), UNKNOWN)),
+            Did::Reported(Event::WrongPhone(UNKNOWN)),
+            released(PHONE, 0, ReleaseReason::Mismatch),
+            Did::ToPhone(PHONE, Downlink::Release),
+        ]
+    );
+}
+
+#[test]
+fn a_changed_number_is_refused() {
+    let mut bench = Bench::with_phone(7);
+    assert_eq!(
+        bench.amf(downlink_nas(8, 0)),
+        [
+            to_amf(error(Some(8), Some(0), INCONSISTENT)),
+            Did::Reported(Event::WrongPhone(INCONSISTENT)),
+        ]
+    );
+    assert_eq!(bench.amf(downlink_nas(7, 0)).len(), 1);
+}
+
+#[test]
+fn a_number_belongs_to_one_phone() {
+    let mut bench = Bench::with_phone(7);
+    bench.phone(OTHER_PHONE, connect());
+    assert_eq!(
+        bench.amf(downlink_nas(7, 1)),
+        [
+            to_amf(error(Some(7), Some(1), INCONSISTENT)),
+            Did::Reported(Event::WrongPhone(INCONSISTENT)),
+            released(PHONE, 0, ReleaseReason::Mismatch),
+            Did::ToPhone(PHONE, Downlink::Release),
+        ]
+    );
+}
+
+#[test]
+fn an_error_about_numbers_ends_the_connection() {
+    for (cause, ids) in [
+        (UNKNOWN, (Some(7), Some(0))),
+        (INCONSISTENT, (Some(7), Some(0))),
+        (UNKNOWN, (Some(7), None)),
+    ] {
+        let mut bench = Bench::with_phone(7);
+        assert_eq!(
+            bench.amf(error(ids.0, ids.1, cause)),
+            [
+                Did::Reported(Event::ReportedByAmf(Some(cause))),
+                released(PHONE, 0, ReleaseReason::Mismatch),
+                Did::ToPhone(PHONE, Downlink::Release),
+            ]
+        );
+    }
+    // Any other error only gets reported.
+    let mut bench = Bench::with_phone(7);
+    assert_eq!(
+        bench.amf(error(Some(7), Some(0), WRONG_STATE)),
+        [Did::Reported(Event::ReportedByAmf(Some(WRONG_STATE)))]
+    );
+}
+
+// Messages that are wrong in themselves (TS 38.413 §10.2 to §10.4).
+
+#[test]
+fn answers_octets_that_are_not_a_message() {
+    let mut bench = Bench::ready();
+    let syntax = Cause::Protocol(CauseProtocol::TransferSyntaxError);
+    assert!(matches!(
+        &bench.send(AMF, Message::N2(vec![0xFF; 3]))[..],
+        [
+            Did::ToAmf(ngap::Message::ErrorIndication(answer)),
+            Did::Reported(Event::Undecodable(_))
+        ] if answer.cause == Some(syntax)
+    ));
+}
+
+#[test]
+fn refuses_requests_that_only_a_gnb_sends() {
+    let mut bench = Bench::ready();
+    let uplink = ngap::UplinkNasTransport {
+        amf_ue_id: amf_id(7),
+        ran_ue_id: RanUeNgapId(0),
+        nas: nas(0x57),
+        location: Some(location()),
+    };
+    let mut refused = error(Some(7), Some(0), WRONG_STATE);
+    refused.diagnostics = Some(CriticalityDiagnostics {
+        procedure_code: Some(46),
+        triggering_message: Some(TriggeringMessage::Initiating),
+        ..CriticalityDiagnostics::default()
+    });
+    assert_eq!(bench.amf(uplink), [to_amf(refused), unexpected(AMF)]);
+
+    let first = ngap::InitialUeMessage {
+        ran_ue_id: RanUeNgapId(3),
+        nas: nas(0x41),
+        location: location(),
+        establishment_cause: Some(ngap::RrcEstablishmentCause::MoData),
+        s_tmsi: None,
+        context_requested: false,
+        allowed_slices: None,
+    };
+    let mut refused = error(None, Some(3), WRONG_STATE);
+    refused.diagnostics = Some(CriticalityDiagnostics {
+        procedure_code: Some(15),
+        triggering_message: Some(TriggeringMessage::Initiating),
+        ..CriticalityDiagnostics::default()
+    });
+    assert_eq!(bench.amf(first), [to_amf(refused), unexpected(AMF)]);
+}
+
+#[test]
+fn refuses_a_setup_that_the_amf_starts() {
+    let mut bench = Bench::ready();
+    let request = ngap::NgSetupRequest {
+        gnb: ngap::GlobalGnbId {
+            plmn: config().plmn,
+            gnb: config().id,
+        },
+        name: None,
+        tracking_areas: vec![ngap::SupportedTa {
+            tac: config().tracking_area,
+            plmns: setup_response().plmns,
+        }],
+        default_paging_drx: Some(ngap::PagingDrx::V32),
+    };
+    let failure = ngap::NgSetupFailure {
+        cause: Some(WRONG_STATE),
+        time_to_wait: None,
+        diagnostics: None,
+    };
+    assert_eq!(bench.amf(request), [to_amf(failure), unexpected(AMF)]);
+    assert!(bench.gnb().is_ready());
+}
+
+/// Appends an element that nobody knows and whose sender wants to be told so.
+fn with_unknown_element(message: impl Into<ngap::Message>) -> Message {
+    let mut octets = message.into().encode().expect("a valid message");
+    // Choice and procedure, criticality, length, extension bit, count, elements.
+    assert!(octets[3] < 0x7B, "the length must fit in one octet");
+    octets[3] += 5;
+    octets[6] += 1;
+    // Identifier 65000, criticality "notify", one octet of content.
+    octets.extend([0xFD, 0xE8, 0x80, 1, 0]);
+    Message::N2(octets)
+}
+
+#[test]
+fn tells_the_amf_which_elements_it_ignored() {
+    let ignored = |code, part, criticality| {
+        Some(CriticalityDiagnostics {
+            procedure_code: Some(code),
+            triggering_message: Some(part),
+            procedure_criticality: Some(criticality),
+            elements: vec![IeDiagnostics {
+                criticality: ngap::Criticality::Notify,
+                id: 65000,
+                error: IeError::NotUnderstood,
+            }],
+        })
+    };
+    let notify = Cause::Protocol(CauseProtocol::AbstractSyntaxErrorIgnoreAndNotify);
+
+    // In an Error Indication, if the message has no answer.
+    let mut bench = Bench::new();
+    bench.run_until(Time::ZERO);
+    let did = bench.send(AMF, with_unknown_element(setup_response()));
+    let mut told = error(None, None, notify);
+    let part = TriggeringMessage::SuccessfulOutcome;
+    told.diagnostics = ignored(21, part, ngap::Criticality::Reject);
+    assert_eq!(did[1], to_amf(told));
+    assert!(bench.gnb().is_ready());
+
+    bench.phone(PHONE, connect());
+    let did = bench.send(AMF, with_unknown_element(downlink_nas(7, 0)));
+    let mut told = error(Some(7), Some(0), notify);
+    let part = TriggeringMessage::Initiating;
+    told.diagnostics = ignored(4, part, ngap::Criticality::Ignore);
+    assert_eq!(
+        did,
+        [Did::ToPhone(PHONE, Downlink::Nas(nas(0x56))), to_amf(told)]
+    );
+
+    // In the answer, if there is one.
+    let did = bench.send(AMF, with_unknown_element(context_request(7, 0)));
+    let expected = ignored(14, part, ngap::Criticality::Reject);
+    assert!(
+        matches!(&did[1], Did::ToAmf(ngap::Message::InitialContextSetupResponse(r))
+            if r.diagnostics == expected)
+    );
+    let command = release(UeNgapIds::Amf(amf_id(7)));
+    let did = bench.send(AMF, with_unknown_element(command));
+    let expected = ignored(41, part, ngap::Criticality::Reject);
+    assert!(
+        matches!(&did[2], Did::ToAmf(ngap::Message::UeContextReleaseComplete(r))
+            if r.diagnostics == expected)
+    );
+}
+
+#[test]
+fn no_debug_output_or_state_holds_the_key() {
+    let mut bench = Bench::ready();
+    bench.phone(PHONE, connect());
+    let octets = ngap::Message::from(context_request(7, 0)).encode().unwrap();
+    let length = octets.len();
+    let message = Message::N2(octets);
+    assert_eq!(format!("{message:?}"), format!("N2({length} octets)"));
+
+    let did = bench.send(AMF, message);
+    assert_eq!(did.len(), 3);
+    let state = serde_json::to_string(bench.gnb()).unwrap();
+    for text in [format!("{did:?}"), state] {
+        assert!(!text.contains("171,171") && !text.contains("171, 171"));
+        assert!(!text.to_lowercase().contains("abab"));
+    }
+}

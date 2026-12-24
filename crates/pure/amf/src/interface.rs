@@ -1,0 +1,131 @@
+//! What goes into and comes out of the state machine.
+
+use alloc::vec::Vec;
+use core::fmt;
+
+use rusty_core_codec::{
+    nas::{GmmCause, OpenError, ProtectError},
+    ngap::{self, AmfUeNgapId, Cause, DecodeError, EncodeError, GlobalGnbId},
+    sbi::{nausf, nudm},
+};
+use rusty_core_node::{HideKeys, NodeId};
+use rusty_core_types::Guti;
+use serde::{Deserialize, Serialize};
+
+/// What the AMF and its peers send each other.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Message {
+    /// The octets of one NGAP message, to or from a gNB.
+    N2(Vec<u8>),
+    /// To or from the AUSF.
+    Nausf(nausf::Message),
+    /// To or from the UDM.
+    Nudm(nudm::Message),
+}
+
+impl HideKeys for Message {
+    fn without_keys(&self) -> Self {
+        match self {
+            Self::N2(octets) => Self::N2(ngap::without_keys(octets)),
+            Self::Nausf(message) => Self::Nausf(message.without_keys()),
+            Self::Nudm(message) => Self::Nudm(message.without_keys()),
+        }
+    }
+}
+
+/// Shows only the length of an NGAP message, because it can hold the key of a
+/// phone. The other messages hide their keys themselves.
+impl fmt::Debug for Message {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::N2(octets) => write!(f, "N2({} octets)", octets.len()),
+            Self::Nausf(message) => message.fmt(f),
+            Self::Nudm(message) => message.fmt(f),
+        }
+    }
+}
+
+/// The AMF sets no timers yet.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Timer {}
+
+/// What the AMF reports about itself. It names a phone by the number that it gave
+/// the connection on N2.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Event {
+    /// A gNB completed NG Setup.
+    GnbAccepted(GlobalGnbId),
+    /// A gNB was refused.
+    GnbRefused {
+        /// The gNB.
+        gnb: GlobalGnbId,
+        /// Why.
+        cause: Cause,
+    },
+    /// A phone connected.
+    PhoneConnected {
+        /// The phone.
+        phone: AmfUeNgapId,
+        /// The gNB that it uses.
+        gnb: NodeId,
+    },
+    /// A phone proved who it is.
+    Authenticated(AmfUeNgapId),
+    /// A phone completed its registration.
+    Registered {
+        /// The phone.
+        phone: AmfUeNgapId,
+        /// Its new temporary identity.
+        guti: Guti,
+    },
+    /// A phone was not registered.
+    NotRegistered {
+        /// The phone.
+        phone: AmfUeNgapId,
+        /// Why.
+        reason: Failure,
+    },
+    /// The connection of a phone ended, and with it what the AMF knew about it.
+    PhoneReleased(AmfUeNgapId),
+    /// A message of a phone was not accepted.
+    UnreadableNas {
+        /// The phone.
+        phone: AmfUeNgapId,
+        /// Why.
+        error: OpenError,
+    },
+    /// A message of a phone was dropped, because it does not fit what the AMF is
+    /// doing.
+    UnexpectedNas(AmfUeNgapId),
+    /// The AMF made a message for a phone that cannot be sent.
+    NasNotSent {
+        /// The phone.
+        phone: AmfUeNgapId,
+        /// Why.
+        error: ProtectError,
+    },
+    /// A gNB named a phone in a way that does not fit what the AMF knows.
+    WrongPhone(Cause),
+    /// A message could not be accepted as NGAP. It was answered if the
+    /// specification asks for that.
+    Unreadable(DecodeError),
+    /// A message was dropped, because the AMF does not handle its kind or did not
+    /// ask for it.
+    Ignored,
+    /// The AMF made a message that cannot be encoded, and did not send it.
+    NotSent(EncodeError),
+}
+
+/// Why a phone was not registered.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Failure {
+    /// It did not prove who it is, and got an Authentication Reject.
+    Authentication,
+    /// It got a Registration Reject with this cause.
+    Rejected(GmmCause),
+    /// It refused the Security Mode Command with this cause.
+    SecurityModeRefused(GmmCause),
+    /// The gNB could not serve it. It should say why.
+    ContextNotSetUp(Option<Cause>),
+}

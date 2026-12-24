@@ -1,0 +1,26 @@
+# NAS messages of other implementations, one of every length for each kind of
+# message and sender. Copied from tests/fixtures/captured.tsv of oxirush-nas 0.8.0
+# (Apache-2.0), whose author captured them in a lab run on 2026-10-12. The
+# subscribers and keys are test values.
+#
+# Expected, the last column:
+#   same      our encoder writes the same octets
+#   drops X   we drop the octets X, each an optional element that is not implemented.
+#             X>Y stands for octets that we write as Y. The sender uses the form of
+#             a list of areas for several networks, but they are all of one, so we
+#             write the form for that (TS 24.501 §9.11.3.9)
+#
+# message	sender	octets	without protection	expected
+AuthenticationRequest	free5GC v4.2.3	7e00560002000021cd5c5af5444d91e369196d063119dbe820105fc2be10849080001296434701604095	7e00560002000021cd5c5af5444d91e369196d063119dbe820105fc2be10849080001296434701604095	same
+SecurityModeCommand	free5GC v4.2.3	7e03cfac058a007e005d2200022020e1360102	7e005d2200022020e1360102	drops e1
+RegistrationAccept	free5GC v4.2.3	7e029697855301e48857409cf124d617184068507f7fd6e4f5a38d2c6c2204a5ce35c1a65a981ef5f4a42304827a96b809e101	7e0042010177000bf202f839cafe000000000154070002f839000001150504010102032101005e010616012c	drops 210100 16012c
+AuthenticationReject	free5GC v4.2.3	7e0058	7e0058	same
+AuthenticationRequest	Open5GS v2.8.0	7e005600020000212fcc41f5da5d9915664aee4fc9e94c2c2010193372d62a278000de8460a6f0cb94ab	7e005600020000212fcc41f5da5d9915664aee4fc9e94c2c2010193372d62a278000de8460a6f0cb94ab	same
+SecurityModeCommand	Open5GS v2.8.0	7e03400ff6b8007e005d2200022020e1360102	7e005d2200022020e1360102	drops e1
+RegistrationAccept	Open5GS v2.8.0	7e026c5b49d101928617ed1ffc98cd81f54da34e4ba69a9f6901481f3d6aeac3976aaf1049fc239a95516fd624ed5ac669	7e0042010177000bf202f839020040c00006cf54074002f83900000115050401010203210201005e0192	drops 21020100 540740>540700
+AuthenticationReject	Open5GS v2.8.0	7e0058	7e0058	same
+GmmStatus	Open5GS v2.8.0	7e023f3b50ed0377789177	7e00645b	same
+RegistrationRequest	PacketRusher 20250225	7e004179000d0102f8390000000000000000102e022020	7e004179000d0102f8390000000000000000102e022020	same
+AuthenticationResponse	PacketRusher 20250225	7e00572d10fc5764060459a2f6ab8f41d630bdaca2	7e00572d10fc5764060459a2f6ab8f41d630bdaca2	same
+SecurityModeComplete	PacketRusher 20250225	7e040329f8f100744de51df4f5296cc02f12df82de33479e2f633e6fee0024717a33a6a53a00508c2e2a6abea60f82decd49fa	7e005e77000915110000000000000071001a7e004109000d0102f8390000000000000000101001072e022020	drops 770009151100000000000000
+RegistrationComplete	PacketRusher 20250225	7e02a4fdb2190182bd0f	7e0043	same
