@@ -73,7 +73,7 @@
 //! - It waits for an SMF without a time limit. A phone asks again if nothing happens.
 //! - Sessions for emergencies, over several accesses, or from another access or 4G.
 //! - It does not tell the SMF that the gNB let a phone go, so the UPF goes on sending
-//!   packets to the old tunnel (TS 23.502 §4.2.6, steps 5 to 7).
+//!   packets to the old tunnel (TS 23.502 §4.2.6, steps 5 to 7, issue #173).
 //! - A registered phone can only register from the start again. There are no periodic
 //!   registrations, so the AMF does not notice that a phone is gone unless the gNB says
 //!   so.
