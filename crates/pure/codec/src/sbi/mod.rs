@@ -91,6 +91,29 @@ pub struct Challenge {
     pub autn: [u8; 16],
 }
 
+/// What a phone answers to a challenge whose sequence number does not fit,
+/// `ResynchronizationInfo` (TS 29.503 §6.3.6.2.6). It crosses the radio in the clear
+/// and is no secret.
+#[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Resynchronization {
+    /// The random number of that challenge.
+    pub rand: [u8; 16],
+    /// The number that the phone expects, hidden, and a code that proves where it is
+    /// from (TS 33.102 §6.3.3).
+    pub auts: [u8; 14],
+}
+
+impl fmt::Debug for Resynchronization {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let rand = u128::from_be_bytes(self.rand);
+        write!(f, "Resynchronization {{ rand: {rand:032x}, auts: ")?;
+        for octet in self.auts {
+            write!(f, "{octet:02x}")?;
+        }
+        f.write_str(" }")
+    }
+}
+
 impl fmt::Debug for Challenge {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let [rand, autn] = [self.rand, self.autn].map(u128::from_be_bytes);

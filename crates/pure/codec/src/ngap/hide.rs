@@ -3,7 +3,8 @@ use alloc::{vec, vec::Vec};
 use super::{
     DownlinkNasTransport, ErrorIndication, InitialContextSetupFailure, InitialContextSetupRequest,
     InitialContextSetupResponse, InitialUeMessage, KGnb, Message, NgSetupFailure, NgSetupRequest,
-    NgSetupResponse, UeContextReleaseCommand, UeContextReleaseComplete, UplinkNasTransport,
+    NgSetupResponse, UeContextReleaseCommand, UeContextReleaseComplete, UeContextReleaseRequest,
+    UplinkNasTransport,
 };
 
 /// A copy of an encoded message with zeros in place of `K_gNB`. Everything else
@@ -80,6 +81,11 @@ pub fn without_keys(octets: &[u8]) -> Vec<u8> {
             ran_ue_id: _,
             cause: _,
             diagnostics: _,
+        })
+        | Message::UeContextReleaseRequest(UeContextReleaseRequest {
+            amf_ue_id: _,
+            ran_ue_id: _,
+            cause: _,
         })
         | Message::UeContextReleaseCommand(UeContextReleaseCommand {
             ue_ids: _,

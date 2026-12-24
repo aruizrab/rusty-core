@@ -11,12 +11,12 @@ use common::{any, octets, samples};
 use proptest::{prelude::*, sample::select};
 use rusty_core_codec::nas::{
     Algorithm, AuthenticationRequest, DecodeError, GmmCause, GmmStatus, Message, NasContainer,
-    NotImplemented, OpenError, Pdu, ProtectError, RegistrationComplete, SecurityContext,
-    SecurityHeader, SecurityModeComplete, Side, protect,
+    NotImplemented, OpenError, Pdu, ProtectError, RegistrationComplete, RegistrationRequest,
+    SecurityContext, SecurityHeader, SecurityModeComplete, Side, protect,
 };
 use rusty_core_crypto::{
     Direction, Milenage, NasAlgorithm, NasCount,
-    key::{K, KAmf, KAusf, KNasInt, KSeaf, Opc},
+    key::{K, KAmf, KAusf, KNasEnc, KNasInt, KSeaf, Opc},
 };
 
 /// What a core sent to a phone, from tests/fixtures/captured.tsv of oxirush-nas
@@ -88,6 +88,14 @@ fn pair(ciphering: NasAlgorithm) -> (SecurityContext, SecurityContext) {
     let k_amf = KAmf::from_bytes([7; 32]);
     let side = |side| SecurityContext::new(side, &k_amf, ciphering);
     (side(Side::Phone), side(Side::Network))
+}
+
+/// One that asks for slices, which must not be sent in the clear.
+fn request() -> RegistrationRequest {
+    match samples::nas().swap_remove(0) {
+        Message::RegistrationRequest(request) => request,
+        other => panic!("not a request but {other:?}"),
+    }
 }
 
 fn status(cause: GmmCause) -> Message {
@@ -214,9 +222,7 @@ fn another_header_type_is_refused() {
     // Without encryption, the message inside can be read whatever the header says.
     for message in samples::nas() {
         let (mut phone, network) = pair(NasAlgorithm::Null);
-        let Ok(sent) = phone.protect(&message) else {
-            continue;
-        };
+        let sent = phone.protect(&message).unwrap();
         let accepted = (0..16).filter(|header| {
             let mut changed = sent.clone();
             changed[1] = *header;
@@ -294,12 +300,129 @@ fn the_security_mode_command_is_readable_before_it_is_checked() {
     assert_eq!(Message::decode(envelope.payload()), Ok(command));
 }
 
+/// What anyone on the way can read, and the rest under encryption.
+#[test]
+fn a_request_that_starts_a_connection_hides_only_what_it_must() {
+    let request = request();
+    assert!(request.requested_slices.is_some());
+    let (mut phone, mut network) = pair(NasAlgorithm::Aes);
+    // The counts go on from the last connection.
+    let last = phone.protect(&RegistrationComplete.into()).unwrap();
+    network.open(&last).unwrap();
+
+    let sent = phone.protect_initial(&request).unwrap();
+
+    let Pdu::Protected(envelope) = Pdu::decode(&sent).unwrap() else {
+        panic!("not protected");
+    };
+    assert_eq!(envelope.header(), SecurityHeader::Integrity);
+    assert_eq!(envelope.sequence_number(), 1);
+    let Ok(Message::RegistrationRequest(readable)) = Message::decode(envelope.payload()) else {
+        panic!("not readable");
+    };
+    let NasContainer(hidden) = readable.container.clone().unwrap();
+    assert_eq!(
+        RegistrationRequest {
+            container: None,
+            ..readable
+        },
+        request.cleartext()
+    );
+    let mut whole = Message::from(request.clone()).encode().unwrap();
+    assert_ne!(hidden, whole);
+    let k_nas_enc = KNasEnc::derive(&KAmf::from_bytes([7; 32]), NasAlgorithm::Aes);
+    k_nas_enc.apply_nea2(NasCount::new(0, 1), Direction::Uplink, &mut whole);
+    assert_eq!(hidden, whole);
+
+    assert_eq!(network.open_initial(&sent), Ok(request));
+    assert_eq!(network.last_received(), Some(NasCount::new(0, 1)));
+    assert_eq!(network.open_initial(&sent), Err(OpenError::NotAuthentic));
+}
+
+#[test]
+fn a_request_without_secrets_has_no_container() {
+    let (mut phone, mut network) = pair(NasAlgorithm::Aes);
+    let request = request().cleartext();
+    let sent = phone.protect_initial(&request).unwrap();
+    let plain = Message::from(request.clone()).encode().unwrap();
+    assert_eq!(sent[7..], plain);
+    assert_eq!(network.open_initial(&sent), Ok(request));
+}
+
+#[test]
+fn a_request_on_a_secured_connection_is_ciphered_as_a_whole() {
+    let (mut phone, mut network) = pair(NasAlgorithm::Aes);
+    let message = Message::from(request());
+    let sent = phone.protect(&message).unwrap();
+    assert_eq!(sent[1], SecurityHeader::IntegrityCiphered as u8);
+    assert_ne!(sent[7..], message.encode().unwrap());
+    assert_eq!(network.clone().open(&sent), Ok(message));
+    // Each way to protect a request is refused in the place of the other.
+    let wrong = Err(OpenError::WrongProtection);
+    assert_eq!(network.open_initial(&sent), wrong);
+    let sent = phone.protect_initial(&request()).unwrap();
+    assert_eq!(network.open(&sent), Err(OpenError::WrongProtection));
+}
+
+#[test]
+fn a_changed_request_is_refused_but_can_still_be_read() {
+    let (mut phone, mut network) = pair(NasAlgorithm::Aes);
+    let sent = phone.protect_initial(&request()).unwrap();
+    let before = network.clone();
+    for place in (0..sent.len()).filter(|place| *place != 1) {
+        let mut changed = sent.clone();
+        changed[place] ^= 1;
+        assert!(network.open_initial(&changed).is_err(), "octet {place}");
+    }
+    assert_eq!(network, before);
+
+    // Keys that the network does not have.
+    let mut stranger = OPEN5GS.side(Side::Phone, NasAlgorithm::Aes);
+    let foreign = stranger.protect_initial(&request()).unwrap();
+    assert_eq!(network.open_initial(&foreign), Err(OpenError::NotAuthentic));
+    let Ok(Pdu::Protected(envelope)) = Pdu::decode(&foreign) else {
+        panic!("not protected");
+    };
+    let read = Message::decode(envelope.payload());
+    assert!(
+        matches!(read, Ok(Message::RegistrationRequest(read)) if read.identity == request().identity)
+    );
+    assert_eq!(network.open_initial(&sent), Ok(request()));
+}
+
+/// A phone that has the keys can still put anything into the container.
+#[test]
+fn a_container_must_hold_a_request() {
+    let unknown = OpenError::Decode(DecodeError::UnknownType(0xFF));
+    for (inside, error) in [
+        (vec![0x7E, 0, 0x43], OpenError::WrongProtection),
+        (vec![0x7E, 0, 0xFF], unknown),
+    ] {
+        let outside = RegistrationRequest {
+            container: Some(NasContainer(inside)),
+            ..request().cleartext()
+        };
+        let payload = Message::from(outside).encode().unwrap();
+        let sent = protect(SecurityHeader::Integrity, 0, &payload, |covered| {
+            let key = KNasInt::derive(&KAmf::from_bytes([7; 32]), NasAlgorithm::Aes);
+            let count = NasCount::new(0, 0);
+            *key.nia2(count, Direction::Uplink, covered).as_bytes()
+        });
+        let (_, mut network) = pair(NasAlgorithm::Null);
+        assert_eq!(network.open_initial(&sent), Err(error));
+    }
+}
+
 #[test]
 fn a_message_that_cannot_be_sent_uses_up_no_count() {
     let (mut phone, _) = pair(NasAlgorithm::Aes);
     let before = phone.clone();
-    let initial = samples::nas().remove(0);
-    assert_eq!(phone.protect(&initial), Err(ProtectError::InitialMessage));
+    let faulty = RegistrationRequest {
+        requested_slices: Some(Vec::new()),
+        ..request()
+    };
+    let error = phone.protect_initial(&faulty).unwrap_err();
+    assert!(matches!(error, ProtectError::Encode(_)), "{error:?}");
     let container = Some(NasContainer(Vec::new()));
     let faulty = SecurityModeComplete { container }.into();
     let error = phone.protect(&faulty).unwrap_err();
@@ -347,18 +470,21 @@ proptest! {
     fn any_message_arrives(message in any::nas_message()) {
         for ciphering in [NasAlgorithm::Aes, NasAlgorithm::Null] {
             let (mut phone, mut network) = pair(ciphering);
-            let sent = match phone.protect(&message) {
-                Err(ProtectError::InitialMessage) => {
-                    prop_assert!(matches!(message, Message::RegistrationRequest(_)));
-                    continue;
-                }
-                sent => sent.unwrap(),
-            };
+            let sent = phone.protect(&message).unwrap();
             let plain = message.encode().unwrap();
             let secret = ciphering == NasAlgorithm::Aes
                 && !matches!(message, Message::SecurityModeCommand(_));
             prop_assert_eq!(sent[7..] != plain[..], secret);
             prop_assert_eq!(network.open(&sent), Ok(message.clone()));
+            if let Message::RegistrationRequest(request) = &message {
+                // A container inside another may not fit, and nobody sends one.
+                let request = RegistrationRequest {
+                    container: None,
+                    ..request.clone()
+                };
+                let sent = phone.protect_initial(&request).unwrap();
+                prop_assert_eq!(network.open_initial(&sent), Ok(request));
+            }
         }
     }
 
@@ -382,6 +508,17 @@ proptest! {
             let key = KNasInt::derive(&KAmf::from_bytes([7; 32]), NasAlgorithm::Aes);
             *key.nia2(count, Direction::Uplink, covered).as_bytes()
         });
+        // The same, as the message that starts a connection.
+        let initial = network.clone().open_initial(&sent);
+        if let Ok(whole) = initial {
+            prop_assert_eq!(header, SecurityHeader::Integrity);
+            let Ok(Message::RegistrationRequest(outside)) = Message::decode(&payload) else {
+                panic!("not a request");
+            };
+            let inside = outside.container.clone().map(|container| Message::decode(&container.0));
+            let without_container = RegistrationRequest { container: None, ..outside };
+            prop_assert_eq!(inside.unwrap_or(Ok(without_container.into())), Ok(whole.into()));
+        }
         match network.open(&sent) {
             Ok(message) => prop_assert_eq!(Message::decode(&payload), Ok(message)),
             Err(OpenError::Decode(error)) => {

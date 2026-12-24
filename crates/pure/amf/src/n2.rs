@@ -45,10 +45,17 @@ impl Amf {
             }
             ngap::Message::InitialContextSetupFailure(failure) => {
                 let id = failure.amf_ue_id;
-                if self.identify(from, id, failure.ran_ue_id, ctx) {
+                // It can also come after the AMF was told that the phone is gone.
+                if self.identify(from, id, failure.ran_ue_id, ctx) && !self.phones.is_released(id) {
                     let reason = Failure::ContextNotSetUp(failure.cause);
                     ctx.emit(|| Event::NotRegistered { phone: id, reason });
-                    self.release(id, CauseNas::Unspecified, ctx);
+                    self.release(id, Cause::Nas(CauseNas::Unspecified), ctx);
+                }
+            }
+            ngap::Message::UeContextReleaseRequest(request) => {
+                let id = request.amf_ue_id;
+                if self.identify(from, id, request.ran_ue_id, ctx) {
+                    self.connection_lost(id, request.cause, ctx);
                 }
             }
             // The last message about a phone, so wrong numbers get no answer (§10.6).
@@ -140,6 +147,15 @@ impl Amf {
         }
     }
 
+    /// Lets a phone go because its gNB asks for it (§8.3.2.2). If the reason is
+    /// inactivity, the AMF could keep it to send something first, but it never has
+    /// anything waiting.
+    fn connection_lost(&mut self, id: AmfUeNgapId, cause: Option<Cause>, ctx: &mut Ctx<'_, Self>) {
+        self.abort(id, Failure::ConnectionLost(cause), ctx);
+        let unspecified = Cause::RadioNetwork(CauseRadioNetwork::Unspecified);
+        self.release(id, cause.unwrap_or(unspecified), ctx);
+    }
+
     /// Hands a NAS message to the gNB of a phone.
     pub(crate) fn send_nas(&self, id: AmfUeNgapId, nas: NasPdu, ctx: &mut Ctx<'_, Self>) {
         if let Some(connection) = self.phones.connection(id) {
@@ -153,18 +169,22 @@ impl Amf {
         }
     }
 
-    /// Tells the gNB to let a phone go. The AMF forgets it once the gNB did.
-    pub(crate) fn release(&mut self, id: AmfUeNgapId, cause: CauseNas, ctx: &mut Ctx<'_, Self>) {
+    /// Tells the gNB to let a phone go. The AMF forgets the connection once the gNB did.
+    /// The keys of the phone stay, so that it can come back.
+    pub(crate) fn release(&mut self, id: AmfUeNgapId, cause: Cause, ctx: &mut Ctx<'_, Self>) {
         let Some(connection) = self.phones.connection(id) else {
             return;
         };
-        self.phones.set_step(id, Step::Release);
+        if !self.phones.let_go(id) {
+            return;
+        }
+        self.start_timer(id, &Step::Release, ctx);
         let command = UeContextReleaseCommand {
             ue_ids: UeNgapIds::Pair {
                 amf: id,
                 ran: connection.ran_id,
             },
-            cause: Some(Cause::Nas(cause)),
+            cause: Some(cause),
         };
         send_ngap(connection.gnb, &command.into(), ctx);
     }
@@ -179,8 +199,13 @@ impl Amf {
         }
     }
 
-    fn forget(&mut self, id: AmfUeNgapId, ctx: &mut Ctx<'_, Self>) {
-        if self.phones.remove(id) {
+    /// Ends a connection. The keys of a registered phone stay, so that it can come back.
+    pub(crate) fn forget(&mut self, id: AmfUeNgapId, ctx: &mut Ctx<'_, Self>) {
+        self.abort(id, Failure::ConnectionLost(None), ctx);
+        if let Some(timer) = self.phones.set_deadline(id, None) {
+            ctx.cancel_timer(timer);
+        }
+        if self.phones.disconnect(id) {
             ctx.emit(|| Event::PhoneReleased(id));
         }
     }

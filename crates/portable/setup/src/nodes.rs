@@ -85,6 +85,8 @@ impl std::fmt::Debug for Message {
 /// What a timer is for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Timer {
+    /// A timer of the AMF.
+    Amf(amf::Timer),
     /// A timer of the AUSF.
     Ausf(ausf::Timer),
     /// A timer of a gNB.
@@ -123,7 +125,7 @@ impl Node for AnyNode {
     fn handle(&mut self, input: Input<Message, Timer>, ctx: &mut Ctx<'_, Self>) {
         match self {
             Self::Amf(amf) => {
-                if let Some(input) = accept(input, to_amf, |_| None, ctx) {
+                if let Some(input) = accept(input, to_amf, amf_timer, ctx) {
                     ctx.delegate(|ctx| amf.handle(input, ctx));
                 }
             }
@@ -226,31 +228,38 @@ fn to_phone(message: Message) -> Option<ue::Message> {
     }
 }
 
+fn amf_timer(timer: Timer) -> Option<amf::Timer> {
+    match timer {
+        Timer::Amf(timer) => Some(timer),
+        Timer::Ausf(_) | Timer::Gnb(_) | Timer::Phone(_) | Timer::Timeline(_) => None,
+    }
+}
+
 fn ausf_timer(timer: Timer) -> Option<ausf::Timer> {
     match timer {
         Timer::Ausf(timer) => Some(timer),
-        Timer::Gnb(_) | Timer::Phone(_) | Timer::Timeline(_) => None,
+        Timer::Amf(_) | Timer::Gnb(_) | Timer::Phone(_) | Timer::Timeline(_) => None,
     }
 }
 
 fn gnb_timer(timer: Timer) -> Option<gnb::Timer> {
     match timer {
         Timer::Gnb(timer) => Some(timer),
-        Timer::Ausf(_) | Timer::Phone(_) | Timer::Timeline(_) => None,
+        Timer::Amf(_) | Timer::Ausf(_) | Timer::Phone(_) | Timer::Timeline(_) => None,
     }
 }
 
 fn phone_timer(timer: Timer) -> Option<ue::Timer> {
     match timer {
         Timer::Phone(timer) => Some(timer),
-        Timer::Ausf(_) | Timer::Gnb(_) | Timer::Timeline(_) => None,
+        Timer::Amf(_) | Timer::Ausf(_) | Timer::Gnb(_) | Timer::Timeline(_) => None,
     }
 }
 
 fn timeline_timer(timer: Timer) -> Option<StepDue> {
     match timer {
         Timer::Timeline(timer) => Some(timer),
-        Timer::Ausf(_) | Timer::Gnb(_) | Timer::Phone(_) => None,
+        Timer::Amf(_) | Timer::Ausf(_) | Timer::Gnb(_) | Timer::Phone(_) => None,
     }
 }
 
@@ -312,13 +321,11 @@ impl From<ue::Message> for Message {
         match message {
             ue::Message::Command(command) => Self::Command(command),
             ue::Message::Uplink(uplink) => Self::Uplink(match uplink {
-                ue::Uplink::Connect { cause, nas } => Uplink::Connect {
-                    cause,
-                    // The phone has none when it connects.
-                    s_tmsi: None,
-                    nas,
-                },
+                ue::Uplink::Connect { cause, s_tmsi, nas } => {
+                    Uplink::Connect { cause, s_tmsi, nas }
+                }
                 ue::Uplink::Nas(nas) => Uplink::Nas(nas),
+                ue::Uplink::Release => Uplink::Release,
             }),
             ue::Message::Downlink(downlink) => Self::Downlink(downlink_from_phone(downlink)),
         }
@@ -327,7 +334,7 @@ impl From<ue::Message> for Message {
 
 impl From<amf::Timer> for Timer {
     fn from(timer: amf::Timer) -> Self {
-        match timer {}
+        Self::Amf(timer)
     }
 }
 

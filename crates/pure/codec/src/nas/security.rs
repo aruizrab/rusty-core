@@ -10,7 +10,10 @@ use rusty_core_crypto::{
 };
 use serde::{Deserialize, Serialize};
 
-use super::{Algorithm, DecodeError, EncodeError, Message, Pdu, SecurityHeader, envelope};
+use super::{
+    Algorithm, DecodeError, EncodeError, Message, NasContainer, Pdu, ProtectedMessage,
+    RegistrationRequest, SecurityHeader, envelope,
+};
 
 /// Which end of the connection a [`SecurityContext`] belongs to.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -114,6 +117,9 @@ impl SecurityContext {
 
     /// Encodes and protects a message, in the way that its type requires.
     ///
+    /// The message that starts a connection needs [`protect_initial`](Self::protect_initial)
+    /// instead.
+    ///
     /// Call it again to send a message again, because each transmission needs a
     /// count of its own (TS 24.501 §4.4.3.1).
     ///
@@ -121,22 +127,51 @@ impl SecurityContext {
     ///
     /// If the message cannot be sent. No count is used up then.
     pub fn protect(&mut self, message: &Message) -> Result<Vec<u8>, ProtectError> {
-        let header = required_header(message).ok_or(ProtectError::InitialMessage)?;
+        let header = required_header(message);
         let mut payload = message.encode().map_err(ProtectError::Encode)?;
         let count = self.next_sent.current().ok_or(ProtectError::CountsUsedUp)?;
-        self.next_sent = self.next_sent.next();
-
-        let direction = self.side.sends();
-        // The code covers the ciphered message (§4.4.4.1).
         if header.is_ciphered() {
-            self.apply_cipher(count, direction, &mut payload);
+            self.apply_cipher(count, self.side.sends(), &mut payload);
         }
-        Ok(envelope::protect(
-            header,
-            count.sequence_number(),
-            &payload,
-            |covered| *self.k_nas_int.nia2(count, direction, covered).as_bytes(),
-        ))
+        Ok(self.seal(header, count, &payload))
+    }
+
+    /// Protects a request that starts a connection, by a phone that still has keys
+    /// (TS 24.501 §4.4.6).
+    ///
+    /// The network has to read who sent it before it knows the keys. So the request is
+    /// not ciphered, and leaves out what may not be said in the clear. If there is such
+    /// a thing, the whole request is inside the container, which is ciphered.
+    ///
+    /// # Errors
+    ///
+    /// If the message cannot be sent. No count is used up then.
+    pub fn protect_initial(
+        &mut self,
+        request: &RegistrationRequest,
+    ) -> Result<Vec<u8>, ProtectError> {
+        let count = self.next_sent.current().ok_or(ProtectError::CountsUsedUp)?;
+        let mut readable = request.cleartext();
+        if readable != *request {
+            let whole = Message::from(request.clone()).encode();
+            let mut whole = whole.map_err(ProtectError::Encode)?;
+            // The key stream is as long as the request (§4.4.3.4).
+            self.apply_cipher(count, self.side.sends(), &mut whole);
+            readable.container = Some(NasContainer(whole));
+        }
+        let payload = Message::from(readable).encode();
+        let payload = payload.map_err(ProtectError::Encode)?;
+        Ok(self.seal(SecurityHeader::Integrity, count, &payload))
+    }
+
+    /// Adds the code and the envelope, and uses up the count. The code covers the
+    /// message as it is sent, so ciphering comes first (§4.4.4.1).
+    fn seal(&mut self, header: SecurityHeader, count: NasCount, payload: &[u8]) -> Vec<u8> {
+        self.next_sent = self.next_sent.next();
+        let direction = self.side.sends();
+        envelope::protect(header, count.sequence_number(), payload, |covered| {
+            *self.k_nas_int.nia2(count, direction, covered).as_bytes()
+        })
     }
 
     /// Checks, deciphers and decodes what arrived.
@@ -154,6 +189,49 @@ impl SecurityContext {
     ///
     /// If the message is not authentic, was accepted before, or cannot be decoded.
     pub fn open(&mut self, octets: &[u8]) -> Result<Message, OpenError> {
+        let (count, message) = self.verify(octets)?;
+        let mut payload = message.payload().to_vec();
+        if message.header().is_ciphered() {
+            self.apply_cipher(count, self.side.receives(), &mut payload);
+        }
+        let decoded = Message::decode(&payload).map_err(OpenError::Decode)?;
+        // The code does not cover the header type.
+        if required_header(&decoded) != message.header() {
+            return Err(OpenError::WrongProtection);
+        }
+        Ok(decoded)
+    }
+
+    /// Checks a request that starts a connection, and returns the whole request that
+    /// the phone made (TS 24.501 §4.4.6).
+    ///
+    /// After an error, the network can still read the request with [`Pdu::decode`] and
+    /// authenticate the phone (§4.4.4.3). A message that is not authentic changes
+    /// nothing here.
+    ///
+    /// # Errors
+    ///
+    /// If the message is not authentic, was accepted before, cannot be decoded, or is
+    /// not protected like [`protect_initial`](Self::protect_initial) does it.
+    pub fn open_initial(&mut self, octets: &[u8]) -> Result<RegistrationRequest, OpenError> {
+        let (count, message) = self.verify(octets)?;
+        // The code does not cover the header type.
+        if message.header() != SecurityHeader::Integrity {
+            return Err(OpenError::WrongProtection);
+        }
+        let mut request = decode_request(message.payload())?;
+        let Some(NasContainer(mut whole)) = request.container.take() else {
+            return Ok(request);
+        };
+        self.apply_cipher(count, self.side.receives(), &mut whole);
+        decode_request(&whole)
+    }
+
+    /// Takes a message apart if it is authentic and new, and uses up its count.
+    fn verify<'a>(
+        &mut self,
+        octets: &'a [u8],
+    ) -> Result<(NasCount, ProtectedMessage<'a>), OpenError> {
         let Ok(Pdu::Protected(message)) = Pdu::decode(octets) else {
             return Err(OpenError::NotProtected);
         };
@@ -166,26 +244,28 @@ impl SecurityContext {
             return Err(OpenError::NotAuthentic);
         }
         self.next_received = counter.next();
-
-        let mut payload = message.payload().to_vec();
-        if message.header().is_ciphered() {
-            self.apply_cipher(count, direction, &mut payload);
-        }
-        let decoded = Message::decode(&payload).map_err(OpenError::Decode)?;
-        // The code does not cover the header type.
-        if required_header(&decoded) != Some(message.header()) {
-            return Err(OpenError::WrongProtection);
-        }
-        Ok(decoded)
+        Ok((count, message))
     }
 
     /// The count of the latest message that was accepted, or `None` before the first.
     ///
-    /// Right after the Security Mode Complete, `K_gNB` is derived from it (TS 33.501
-    /// §6.8.1.2.2).
+    /// `K_gNB` is derived from it, right after the Security Mode Complete or a request
+    /// that [`open_initial`](Self::open_initial) accepted (TS 33.501 §6.8.1.2.2).
     #[must_use]
     pub fn last_received(&self) -> Option<NasCount> {
         self.next_received.previous()
+    }
+
+    /// Whether one of the counters gets close to its end. The network should then
+    /// authenticate the phone again, because new keys start to count at zero
+    /// (TS 24.501 §4.4.3.5).
+    ///
+    /// How close is our choice. What is left is enough for an authentication in which
+    /// messages are lost and repeated.
+    #[must_use]
+    pub fn needs_new_keys(&self) -> bool {
+        const LIMIT: u32 = (1 << 24) - 1024;
+        self.next_sent.0 >= LIMIT || self.next_received.0 >= LIMIT
     }
 
     /// Encrypts or decrypts, which is one operation.
@@ -200,15 +280,30 @@ impl SecurityContext {
 /// How a message has to be protected on a connection that is secured, whatever the
 /// algorithms are (TS 24.501 §4.4.5, §5.4.2.2 and §5.4.2.3).
 ///
-/// `None` stands for a message that can start a connection. The network may then
-/// have to read it before it knows the keys, so it has rules of its own (§4.4.6),
-/// which are not implemented.
-const fn required_header(message: &Message) -> Option<SecurityHeader> {
+/// It names every message, so that a new one gets its protection by a decision.
+const fn required_header(message: &Message) -> SecurityHeader {
     match message {
-        Message::RegistrationRequest(_) => None,
-        Message::SecurityModeCommand(_) => Some(SecurityHeader::IntegrityNewContext),
-        Message::SecurityModeComplete(_) => Some(SecurityHeader::IntegrityCipheredNewContext),
-        _ => Some(SecurityHeader::IntegrityCiphered),
+        Message::SecurityModeCommand(_) => SecurityHeader::IntegrityNewContext,
+        Message::SecurityModeComplete(_) => SecurityHeader::IntegrityCipheredNewContext,
+        Message::RegistrationRequest(_)
+        | Message::RegistrationAccept(_)
+        | Message::RegistrationComplete(_)
+        | Message::RegistrationReject(_)
+        | Message::AuthenticationRequest(_)
+        | Message::AuthenticationResponse(_)
+        | Message::AuthenticationReject(_)
+        | Message::AuthenticationFailure(_)
+        | Message::IdentityRequest(_)
+        | Message::IdentityResponse(_)
+        | Message::SecurityModeReject(_)
+        | Message::GmmStatus(_) => SecurityHeader::IntegrityCiphered,
+    }
+}
+
+fn decode_request(octets: &[u8]) -> Result<RegistrationRequest, OpenError> {
+    match Message::decode(octets).map_err(OpenError::Decode)? {
+        Message::RegistrationRequest(request) => Ok(request),
+        _ => Err(OpenError::WrongProtection),
     }
 }
 
@@ -286,9 +381,6 @@ impl From<NasAlgorithm> for Algorithm {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum ProtectError {
-    /// It can start a connection, which needs a protection that is not implemented
-    /// (TS 24.501 §4.4.6).
-    InitialMessage,
     /// It cannot be encoded.
     Encode(EncodeError),
     /// Every count was used. The phone has to authenticate again
@@ -299,7 +391,6 @@ pub enum ProtectError {
 impl fmt::Display for ProtectError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
-            Self::InitialMessage => "protecting an initial NAS message is not implemented",
             Self::Encode(_) => "NAS message cannot be encoded",
             Self::CountsUsedUp => "no NAS COUNT is left for these keys",
         })
@@ -310,7 +401,7 @@ impl core::error::Error for ProtectError {
     fn source(&self) -> Option<&(dyn core::error::Error + 'static)> {
         match self {
             Self::Encode(error) => Some(error),
-            Self::InitialMessage | Self::CountsUsedUp => None,
+            Self::CountsUsedUp => None,
         }
     }
 }
@@ -325,7 +416,7 @@ pub enum OpenError {
     /// changed, made with other keys, or accepted before.
     NotAuthentic,
     /// It is authentic, but not protected in the way that its type requires. This
-    /// includes one that can start a connection, which is not implemented.
+    /// includes something else in the place of a request that starts a connection.
     WrongProtection,
     /// It is authentic, but cannot be decoded.
     Decode(DecodeError),
@@ -411,6 +502,23 @@ mod tests {
         let (mut again, _) = pair(0);
         let first = again.protect(&message).unwrap();
         assert_eq!(network.open(&first), Err(OpenError::NotAuthentic));
+    }
+
+    #[test]
+    fn either_counter_can_ask_for_new_keys() {
+        const FEW_LEFT: u32 = LAST + 1 - 1024;
+        assert!(!pair(FEW_LEFT - 2).0.needs_new_keys());
+        let message = RegistrationComplete.into();
+        for protects_first in [true, false] {
+            let (mut phone, mut network) = pair(FEW_LEFT - 1);
+            assert!(!phone.needs_new_keys());
+            if protects_first {
+                phone.protect(&message).unwrap();
+            } else {
+                phone.open(&network.protect(&message).unwrap()).unwrap();
+            }
+            assert!(phone.needs_new_keys());
+        }
     }
 
     #[test]

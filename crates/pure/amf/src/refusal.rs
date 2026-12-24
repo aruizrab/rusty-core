@@ -1,39 +1,54 @@
-//! How the AMF refuses a phone, and with which cause.
+//! How the AMF refuses a phone, and with which cause (TS 24.501 §5.5.1.2.5).
 
 use rusty_core_codec::{
-    nas::{AuthenticationReject, GmmCause, RegistrationReject, SecurityContext},
-    ngap::{AmfUeNgapId, CauseNas},
+    nas::{AuthenticationReject, GmmCause, RegistrationReject},
+    ngap::{AmfUeNgapId, Cause, CauseNas},
     sbi::{nausf, nudm},
 };
 use rusty_core_node::Ctx;
 
-use crate::{Amf, Event, Failure};
+use crate::{Amf, Event, Failure, phones::Step};
 
 impl Amf {
-    /// Ends a registration with a Registration Reject (§5.5.1.2.5).
-    pub(crate) fn reject(
-        &mut self,
-        id: AmfUeNgapId,
-        cause: GmmCause,
-        security: Option<&mut SecurityContext>,
-        ctx: &mut Ctx<'_, Self>,
-    ) {
-        let message = RegistrationReject { cause };
-        match security {
-            Some(security) => self.send_protected(id, message, security, ctx),
-            None => self.send_plain(id, message, ctx),
-        }
+    /// Ends a registration with a Registration Reject (§5.5.1.2.5). The phone has to
+    /// start from the beginning.
+    pub(crate) fn reject(&mut self, id: AmfUeNgapId, cause: GmmCause, ctx: &mut Ctx<'_, Self>) {
+        self.send(id, RegistrationReject { cause }, ctx);
         let reason = Failure::Rejected(cause);
         ctx.emit(|| Event::NotRegistered { phone: id, reason });
-        self.release(id, CauseNas::NormalRelease, ctx);
+        self.phones.forget_keys(id);
+        self.release(id, Cause::Nas(CauseNas::NormalRelease), ctx);
     }
 
-    /// Ends a registration with an Authentication Reject (§5.4.1.3.5).
+    /// Ends a step in which another function cannot help. A phone that only gets new
+    /// keys stays registered with those that it has.
+    pub(crate) fn refuse(
+        &mut self,
+        id: AmfUeNgapId,
+        step: &Step,
+        cause: GmmCause,
+        ctx: &mut Ctx<'_, Self>,
+    ) {
+        match (step.request(), step.registration()) {
+            (Some(request), Some(registration)) => {
+                let step = Step::Registered {
+                    request: request.clone(),
+                    registration: registration.clone(),
+                };
+                self.enter(id, step, ctx);
+            }
+            _ => self.reject(id, cause, ctx),
+        }
+    }
+
+    /// Refuses a phone that did not prove who it is, with an Authentication Reject
+    /// (§5.4.1.3.5).
     pub(crate) fn reject_authentication(&mut self, id: AmfUeNgapId, ctx: &mut Ctx<'_, Self>) {
-        self.send_plain(id, AuthenticationReject, ctx);
+        self.send(id, AuthenticationReject, ctx);
         let reason = Failure::Authentication;
         ctx.emit(|| Event::NotRegistered { phone: id, reason });
-        self.release(id, CauseNas::AuthenticationFailure, ctx);
+        self.phones.forget_keys(id);
+        self.release(id, Cause::Nas(CauseNas::AuthenticationFailure), ctx);
     }
 }
 
