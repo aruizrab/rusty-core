@@ -10,7 +10,22 @@ use super::{EncodeError, take};
 #[derive(
     Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, serde::Serialize, serde::Deserialize,
 )]
+#[serde(try_from = "u8", into = "u8")]
 pub struct PagingPolicyIndicator(u8);
+
+impl TryFrom<u8> for PagingPolicyIndicator {
+    type Error = &'static str;
+
+    fn try_from(number: u8) -> Result<Self, Self::Error> {
+        Self::new(number).ok_or("a paging policy indicator is from 0 to 7")
+    }
+}
+
+impl From<PagingPolicyIndicator> for u8 {
+    fn from(indicator: PagingPolicyIndicator) -> Self {
+        indicator.0
+    }
+}
 
 impl PagingPolicyIndicator {
     /// `None` if the number is above 7.

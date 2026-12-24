@@ -81,6 +81,8 @@ The number is how often a lint fired outside of tests.
   `assert!` and arithmetic on values from the network?
 - Does a `_ =>` arm hide a message that should be handled or reported?
 - Is the reason of an `#[expect]` true, and is its scope as small as it can be?
+- Does an `#[allow]` that names `clippy::allow_attributes` or
+  `clippy::allow_attributes_without_reason` have to be one? No check stops it.
 - Do the types rule out invalid states, and do names say what things are?
 - Does code repeat what another crate already offers?
 - Does a file or a type do too much, whatever its length?

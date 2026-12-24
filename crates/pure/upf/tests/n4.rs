@@ -696,6 +696,23 @@ fn unknown_elements_only_matter_inside_rules() {
     }
 }
 
+/// A rule without content counts as absent, but the SMF wanted something.
+#[test]
+fn an_empty_rule_is_refused() {
+    let mut bench = Bench::associated();
+    let id = bench.establish(establishment()).up_seid.unwrap().seid;
+    for element in [10, 15] {
+        let mut octets = bench.encoded(Some(id), modification());
+        octets.extend([0, element, 0, 0]);
+        octets[3] += 4;
+        let answer = bench.octets(SMF, octets).unwrap();
+        let Body::SessionModificationResponse(response) = answer.body else {
+            panic!("{answer:?}");
+        };
+        assert_eq!(response.cause, Cause::ServiceNotSupported);
+    }
+}
+
 #[test]
 fn what_it_cannot_read_is_answered_with_the_name_of_the_session() {
     let mut bench = Bench::associated();

@@ -16,6 +16,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     Ctx, Deregistered, Event, Failure, Known, Message, Phone, Registered, State, Timer, Uplink,
+    data_session::DataSessions,
     session::{CAPABILITY, Outcome, Session},
 };
 
@@ -250,6 +251,7 @@ impl Phone {
             // Without a new one, the old one stays valid.
             guti: guti.or(old_guti),
             session,
+            sessions: DataSessions::default(),
             connected: true,
         })
     }

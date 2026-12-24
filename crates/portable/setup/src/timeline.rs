@@ -53,7 +53,7 @@ impl Node for Timeline {
             }
             Input::Timer(StepDue(number)) => {
                 if let Some(step) = self.steps.get(number) {
-                    ctx.send(step.phone, ue::Message::Command(step.command));
+                    ctx.send(step.phone, ue::Message::Command(step.command.clone()));
                 }
             }
             // Nobody has a reason to send it anything.

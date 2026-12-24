@@ -561,6 +561,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "regex-lite"
+version = "0.1.9"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "cab834c73d247e67f4fae452806d17d3c7501756d98c8808d7c9c7aa7d18f973"
+
+[[package]]
 name = "regex-syntax"
 version = "0.8.12"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -586,6 +592,7 @@ dependencies = [
  "rusty-core-scenario",
  "rusty-core-setup",
  "rusty-core-sim",
+ "rusty-core-types",
  "rusty-core-udm",
  "rusty-core-ue",
  "serde",
@@ -695,6 +702,7 @@ dependencies = [
 name = "rusty-core-scenario"
 version = "0.0.0"
 dependencies = [
+ "regex-lite",
  "rusty-core-types",
  "schemars",
  "serde",
