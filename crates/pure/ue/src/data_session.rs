@@ -1,0 +1,739 @@
+//! The data sessions of a phone: how it opens and closes them, and what it does when the
+//! network closes one (TS 24.501 §6).
+
+use alloc::{boxed::Box, collections::BTreeMap, vec::Vec};
+use core::time::Duration;
+
+use rusty_core_codec::{
+    nas::{
+        DlNasTransport, NasContainer, RequestType, Side, UlNasTransport,
+        sm::{
+            self, Body, EstablishmentAccept, EstablishmentRequest, FlowDescription, PduAddress,
+            QosRule, ReleaseCommand, ReleaseComplete, ReleaseRequest, SmCause, Status, Transaction,
+        },
+    },
+    session::{Ambr, SessionType, SscMode},
+};
+use rusty_core_node::TimerId;
+use rusty_core_types::{Dnn, PduSessionId, Snssai};
+use serde::{Deserialize, Serialize};
+
+use crate::{Ctx, Event, Phone, Registered, SessionEnd, SessionFailure, Timer, session::Session};
+
+/// How long T3580 and T3582 run (TS 24.501 §10.3).
+const ANSWER_TIMEOUT: Duration = Duration::from_secs(16);
+/// How often the phone sends a request before it gives up (TS 24.501 §6.4.1.6 and
+/// §6.4.3.5).
+const MAX_SENT: u8 = 5;
+
+/// An open data session, as the network described it (TS 24.501 §6.4.1.3).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DataSession {
+    /// What it carries.
+    pub session_type: SessionType,
+    /// What happens to it when the phone moves.
+    pub ssc_mode: SscMode,
+    /// The address of the phone. Only a session that carries IP packets has one.
+    pub address: Option<PduAddress>,
+    /// The data network.
+    pub dnn: Option<Dnn>,
+    /// The slice.
+    pub slice: Option<Snssai>,
+    /// Which packets belong to which flow.
+    pub qos_rules: Vec<QosRule>,
+    /// The flows whose number is not their 5QI.
+    pub flows: Vec<FlowDescription>,
+    /// The most that the flows may use together.
+    pub ambr: Ambr,
+}
+
+/// The data sessions of a registered phone. One that is not here is inactive.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub(crate) struct DataSessions {
+    all: BTreeMap<PduSessionId, Entry>,
+    /// The transaction in which each session was last closed because the phone asked for
+    /// it. If the network did not get the confirmation, it closes the session again in
+    /// that transaction (§6.3.3.3).
+    closed: BTreeMap<PduSessionId, Transaction>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+struct Entry {
+    /// The data network that the phone asked for.
+    dnn: Option<Dnn>,
+    state: State,
+}
+
+/// The states of TS 24.501 §6.1.3.2 that are implemented, without the inactive one.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+enum State {
+    Opening(Procedure),
+    Open(Box<DataSession>),
+    /// The session is absent if the phone could not use what the network offered.
+    Closing(Procedure, Option<Box<DataSession>>),
+}
+
+/// A request that the network has not answered yet.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+struct Procedure {
+    transaction: Transaction,
+    /// The octets of the request.
+    request: Vec<u8>,
+    /// How often it was sent.
+    sent: u8,
+    /// T3580 or T3582.
+    answer_due: TimerId,
+}
+
+/// Which procedure of a session the transaction of a message belongs to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Procedures {
+    Opening,
+    Closing,
+    /// The network started the procedure.
+    OfNetwork,
+    /// None that the phone knows.
+    Unknown,
+}
+
+impl State {
+    const fn procedure(&self) -> Option<&Procedure> {
+        match self {
+            Self::Opening(procedure) | Self::Closing(procedure, _) => Some(procedure),
+            Self::Open(_) => None,
+        }
+    }
+}
+
+impl DataSessions {
+    pub(crate) fn open(&self) -> impl Iterator<Item = (PduSessionId, &DataSession)> {
+        self.all
+            .iter()
+            .filter_map(|(id, entry)| match &entry.state {
+                State::Open(session) => Some((*id, &**session)),
+                State::Opening(_) | State::Closing(..) => None,
+            })
+    }
+
+    /// The next number that no procedure uses (TS 24.501 §6.4.1.2). `last` is the one that
+    /// was given out last, and changes.
+    fn new_transaction(&self, last: &mut u8) -> Transaction {
+        let mut used = (self.all.values())
+            .filter_map(|entry| entry.state.procedure())
+            .map(|procedure| procedure.transaction)
+            .chain(self.closed.values().copied())
+            .collect::<Vec<_>>();
+        used.sort_unstable();
+        loop {
+            *last = if *last >= 254 { 1 } else { *last + 1 };
+            // At most two numbers per session are in use, so this ends soon.
+            if let Some(new) = Transaction::new(*last)
+                && used.binary_search(&new).is_err()
+            {
+                return new;
+            }
+        }
+    }
+
+    fn procedure_of(&self, id: PduSessionId, transaction: Option<Transaction>) -> Procedures {
+        let Some(transaction) = transaction else {
+            return Procedures::OfNetwork;
+        };
+        match self.all.get(&id).map(|entry| &entry.state) {
+            Some(State::Opening(procedure)) if procedure.transaction == transaction => {
+                Procedures::Opening
+            }
+            Some(State::Closing(procedure, _)) if procedure.transaction == transaction => {
+                Procedures::Closing
+            }
+            _ => Procedures::Unknown,
+        }
+    }
+
+    /// Takes a session out, and stops waiting for an answer about it.
+    fn take(&mut self, id: PduSessionId, ctx: &mut Ctx<'_>) -> Option<Entry> {
+        let entry = self.all.remove(&id)?;
+        if let Some(procedure) = entry.state.procedure() {
+            ctx.cancel_timer(procedure.answer_due);
+        }
+        Some(entry)
+    }
+
+    /// Forgets a session without telling the network.
+    fn drop_session(&mut self, id: PduSessionId, reason: SessionFailure, ctx: &mut Ctx<'_>) {
+        let Some(entry) = self.take(id, ctx) else {
+            return;
+        };
+        match entry.state {
+            State::Opening(_) => ctx.emit(|| Event::SessionNotOpened {
+                session: id,
+                reason,
+            }),
+            State::Open(_) | State::Closing(_, Some(_)) => ctx.emit(|| Event::SessionClosed {
+                session: id,
+                reason: SessionEnd::Dropped(reason),
+            }),
+            // The phone has already reported that it did not open.
+            State::Closing(_, None) => {}
+        }
+    }
+
+    /// The registration ended, and the sessions with it. The specification says so of a
+    /// phone that deregisters (TS 24.501 §5.5.2.2.3).
+    pub(crate) fn end(mut self, ctx: &mut Ctx<'_>) {
+        while let Some(id) = self.all.keys().next().copied() {
+            self.drop_session(id, SessionFailure::RegistrationEnded, ctx);
+        }
+    }
+
+    /// The connection ended. Open sessions stay.
+    ///
+    /// The phone does not come back by itself to repeat its requests, so it ends as it
+    /// would without any answer (TS 24.501 §6.4.1.6 and §6.4.3.5).
+    pub(crate) fn disconnect(&mut self, ctx: &mut Ctx<'_>) {
+        let entries = self.all.iter();
+        let waiting: Vec<_> = entries
+            .filter(|(_, entry)| entry.state.procedure().is_some())
+            .map(|(id, _)| *id)
+            .collect();
+        for id in waiting {
+            self.drop_session(id, SessionFailure::ConnectionLost, ctx);
+        }
+    }
+
+    /// The network reports an error (TS 24.501 §6.5.2).
+    fn handle_status(
+        &mut self,
+        id: PduSessionId,
+        procedure: Procedures,
+        cause: SmCause,
+        ctx: &mut Ctx<'_>,
+    ) {
+        ctx.emit(|| Event::ReportedBySmf { session: id, cause });
+        let is_known = matches!(procedure, Procedures::Opening | Procedures::Closing);
+        let aborts = match cause {
+            SmCause::PtiMismatch | SmCause::InvalidPtiValue => is_known,
+            SmCause::MessageTypeNotImplemented => true,
+            _ => false,
+        };
+        if !aborts {
+            return;
+        }
+        let reason = SessionFailure::Aborted(cause);
+        match self.all.get_mut(&id) {
+            // It stays open, because only the attempt to close it ends.
+            Some(Entry {
+                state: state @ State::Closing(_, Some(_)),
+                ..
+            }) => {
+                if let State::Closing(procedure, Some(session)) = state {
+                    ctx.cancel_timer(procedure.answer_due);
+                    *state = State::Open(session.clone());
+                }
+                ctx.emit(|| Event::SessionNotClosed {
+                    session: id,
+                    reason,
+                });
+            }
+            Some(Entry {
+                state: State::Opening(_) | State::Closing(_, None),
+                ..
+            }) => self.drop_session(id, reason, ctx),
+            Some(Entry {
+                state: State::Open(_),
+                ..
+            })
+            | None => {}
+        }
+    }
+}
+
+/// Whether a session has the address that its type needs (TS 24.501 §6.2.4.2).
+const fn has_address(accept: &EstablishmentAccept) -> bool {
+    match accept.session_type {
+        SessionType::Ipv4 => matches!(accept.address, Some(PduAddress::V4(_))),
+        SessionType::Ipv6 => matches!(accept.address, Some(PduAddress::V6(_))),
+        SessionType::Ipv4v6 => matches!(accept.address, Some(PduAddress::V4v6(..))),
+        SessionType::Ethernet | SessionType::Unstructured => true,
+    }
+}
+
+impl Phone {
+    /// Asks for a session (TS 24.501 §6.4.1.2).
+    pub(crate) fn open_session(
+        &mut self,
+        registered: &mut Registered,
+        id: PduSessionId,
+        session_type: SessionType,
+        dnn: Option<Dnn>,
+        ctx: &mut Ctx<'_>,
+    ) {
+        let refusal = if !registered.connected {
+            Some(SessionFailure::NotConnected)
+        } else if registered.sessions.all.contains_key(&id) {
+            Some(SessionFailure::InUse)
+        } else if self.waits.forbid(dnn.as_ref(), ctx.now()) {
+            Some(SessionFailure::MustWait)
+        } else {
+            None
+        };
+        if let Some(reason) = refusal {
+            ctx.emit(|| Event::SessionNotOpened {
+                session: id,
+                reason,
+            });
+            return;
+        }
+        let request = EstablishmentRequest {
+            session_type: Some(session_type),
+            ..EstablishmentRequest::default()
+        };
+        let procedure = self.start(registered, id, request.into(), ctx);
+        let state = State::Opening(procedure);
+        let entry = Entry { dnn, state };
+        self.request(id, &entry, &mut registered.session, ctx);
+        registered.sessions.all.insert(id, entry);
+    }
+
+    /// Asks to release a session (TS 24.501 §6.4.3.2).
+    pub(crate) fn close_session(
+        &mut self,
+        registered: &mut Registered,
+        id: PduSessionId,
+        ctx: &mut Ctx<'_>,
+    ) {
+        let entry = registered.sessions.all.remove(&id);
+        let reason = match entry {
+            Some(Entry {
+                dnn,
+                state: State::Open(session),
+            }) if registered.connected => {
+                let cause = SmCause::RegularDeactivation;
+                self.start_closing(registered, id, dnn, cause, Some(session), ctx);
+                return;
+            }
+            Some(entry) => {
+                let is_open = matches!(entry.state, State::Open(_));
+                registered.sessions.all.insert(id, entry);
+                if is_open {
+                    SessionFailure::NotConnected
+                } else {
+                    SessionFailure::NotOpen
+                }
+            }
+            None => SessionFailure::NotOpen,
+        };
+        ctx.emit(|| Event::SessionNotClosed {
+            session: id,
+            reason,
+        });
+    }
+
+    fn start_closing(
+        &mut self,
+        registered: &mut Registered,
+        id: PduSessionId,
+        dnn: Option<Dnn>,
+        cause: SmCause,
+        session: Option<Box<DataSession>>,
+        ctx: &mut Ctx<'_>,
+    ) {
+        let request = ReleaseRequest { cause: Some(cause) };
+        let procedure = self.start(registered, id, request.into(), ctx);
+        let state = State::Closing(procedure, session);
+        let entry = Entry { dnn, state };
+        self.request(id, &entry, &mut registered.session, ctx);
+        registered.sessions.all.insert(id, entry);
+    }
+
+    /// Prepares a request in a transaction of its own.
+    fn start(
+        &mut self,
+        registered: &Registered,
+        id: PduSessionId,
+        body: Body,
+        ctx: &mut Ctx<'_>,
+    ) -> Procedure {
+        let transaction = (registered.sessions).new_transaction(&mut self.last_transaction);
+        let request = sm::Message {
+            session: Some(id),
+            transaction: Some(transaction),
+            body,
+        };
+        Procedure {
+            transaction,
+            request: request.encode().expect("requests are short"),
+            sent: 1,
+            answer_due: ctx.set_timer(ANSWER_TIMEOUT, Timer::SessionAnswer(id)),
+        }
+    }
+
+    /// Sends the request of a session that is opening or closing, for the first time or
+    /// again (TS 24.501 §5.4.5.2.2).
+    fn request(&self, id: PduSessionId, entry: &Entry, session: &mut Session, ctx: &mut Ctx<'_>) {
+        let (procedure, request, dnn) = match &entry.state {
+            State::Opening(procedure) => (procedure, Some(RequestType::Initial), entry.dnn.clone()),
+            State::Closing(procedure, _) => (procedure, None, None),
+            State::Open(_) => return,
+        };
+        let transport = UlNasTransport {
+            session: id,
+            payload: NasContainer(procedure.request.clone()),
+            request,
+            slice: None,
+            dnn,
+        };
+        self.send(transport, session, ctx);
+    }
+
+    /// Sends a message that needs no answer.
+    fn tell(
+        &self,
+        session: &mut Session,
+        id: PduSessionId,
+        transaction: Option<Transaction>,
+        body: impl Into<Body>,
+        ctx: &mut Ctx<'_>,
+    ) {
+        let message = sm::Message {
+            session: Some(id),
+            transaction,
+            body: body.into(),
+        };
+        let transport = UlNasTransport {
+            session: id,
+            payload: NasContainer(message.encode().expect("a cause always fits")),
+            request: None,
+            slice: None,
+            dnn: None,
+        };
+        self.send(transport, session, ctx);
+    }
+
+    /// T3580 or T3582 expired (TS 24.501 §6.4.1.6 and §6.4.3.5).
+    pub(crate) fn repeat_session_request(
+        &self,
+        registered: &mut Registered,
+        id: PduSessionId,
+        ctx: &mut Ctx<'_>,
+    ) {
+        let Some(entry) = registered.sessions.all.get_mut(&id) else {
+            return;
+        };
+        let (State::Opening(procedure) | State::Closing(procedure, _)) = &mut entry.state else {
+            return;
+        };
+        if procedure.sent >= MAX_SENT {
+            (registered.sessions).drop_session(id, SessionFailure::NoAnswer, ctx);
+            return;
+        }
+        procedure.sent += 1;
+        procedure.answer_due = ctx.set_timer(ANSWER_TIMEOUT, Timer::SessionAnswer(id));
+        self.request(id, entry, &mut registered.session, ctx);
+    }
+
+    /// Handles what the core sends about a session (TS 24.501 §5.4.5.3.3).
+    pub(crate) fn handle_transport(
+        &mut self,
+        registered: &mut Registered,
+        transport: &DlNasTransport,
+        ctx: &mut Ctx<'_>,
+    ) {
+        let id = transport.session;
+        let NasContainer(octets) = &transport.payload;
+        let decoded = sm::Message::decode(octets);
+        if transport.cause.is_some() {
+            self.handle_returned_message(registered, transport, decoded.ok(), ctx);
+            return;
+        }
+        let (message, fault) = match decoded {
+            Ok(message) => (message, None),
+            Err(error) => {
+                ctx.emit(|| Event::UndecodableSession(error));
+                let Some(answer) = error.answer(Side::Phone) else {
+                    return;
+                };
+                (answer, error.cause())
+            }
+        };
+        // The number 0 in the message is ignored (§7.3.2), and so is another session than
+        // the one that the AMF names.
+        if message.session != Some(id) {
+            self.drop_message(ctx);
+            return;
+        }
+        match fault {
+            None => self.handle_session_message(registered, id, message, ctx),
+            Some(cause) => self.handle_faulty_message(registered, id, message, cause, ctx),
+        }
+    }
+
+    fn handle_session_message(
+        &mut self,
+        registered: &mut Registered,
+        id: PduSessionId,
+        message: sm::Message,
+        ctx: &mut Ctx<'_>,
+    ) {
+        let transaction = message.transaction;
+        let procedure = registered.sessions.procedure_of(id, transaction);
+        match (message.body, procedure) {
+            (Body::EstablishmentAccept(accept), Procedures::Opening) => {
+                self.accept(registered, id, transaction, accept, ctx);
+            }
+            // §6.4.1.4.
+            (Body::EstablishmentReject(reject), Procedures::Opening) => {
+                if let Some(Entry { dnn, .. }) = registered.sessions.all.get(&id) {
+                    let dnn = dnn.clone();
+                    (self.waits).rejected(dnn, reject.cause, reject.back_off, ctx.now());
+                }
+                let reason = SessionFailure::Rejected(reject.cause);
+                registered.sessions.drop_session(id, reason, ctx);
+            }
+            // The phone closes it anyway (§6.4.3.4).
+            (Body::ReleaseReject(reject), Procedures::Closing) => {
+                let reason = SessionFailure::Rejected(reject.cause);
+                registered.sessions.drop_session(id, reason, ctx);
+            }
+            (Body::ReleaseCommand(command), _) => {
+                self.release(registered, id, transaction, Ok(command), ctx);
+            }
+            (Body::Status(Status { cause }), _) => {
+                registered.sessions.handle_status(id, procedure, cause, ctx);
+            }
+            (
+                Body::EstablishmentAccept(_)
+                | Body::EstablishmentReject(_)
+                | Body::ReleaseReject(_),
+                _,
+            ) => self.refuse_answer(registered, id, transaction, procedure, ctx),
+            // What only a phone sends (§7.4).
+            _ => {
+                let cause = SmCause::MessageTypeNotImplemented;
+                self.tell(
+                    &mut registered.session,
+                    id,
+                    transaction,
+                    Status { cause },
+                    ctx,
+                );
+                self.drop_message(ctx);
+            }
+        }
+    }
+
+    /// Handles an answer of the network that fits no request (TS 24.501 §7.3.1 and §7.4).
+    fn refuse_answer(
+        &self,
+        registered: &mut Registered,
+        id: PduSessionId,
+        transaction: Option<Transaction>,
+        procedure: Procedures,
+        ctx: &mut Ctx<'_>,
+    ) {
+        let cause = match procedure {
+            Procedures::OfNetwork => None,
+            Procedures::Unknown => Some(SmCause::PtiMismatch),
+            Procedures::Opening | Procedures::Closing => Some(SmCause::MessageTypeNotCompatible),
+        };
+        if let Some(cause) = cause {
+            self.tell(
+                &mut registered.session,
+                id,
+                transaction,
+                Status { cause },
+                ctx,
+            );
+        }
+        self.drop_message(ctx);
+    }
+
+    /// Handles a message that the phone cannot use as it is. `answer` is what the codec
+    /// would answer, which also tells what kind of message it was.
+    fn handle_faulty_message(
+        &mut self,
+        registered: &mut Registered,
+        id: PduSessionId,
+        answer: sm::Message,
+        cause: SmCause,
+        ctx: &mut Ctx<'_>,
+    ) {
+        let transaction = answer.transaction;
+        match answer.body {
+            // An accept (§6.4.1.3 and §7.5.3).
+            Body::ReleaseRequest(_) => {
+                let procedure = registered.sessions.procedure_of(id, transaction);
+                if procedure != Procedures::Opening {
+                    self.refuse_answer(registered, id, transaction, procedure, ctx);
+                    return;
+                }
+                let Some(Entry { dnn, .. }) = registered.sessions.take(id, ctx) else {
+                    return;
+                };
+                ctx.emit(|| Event::SessionNotOpened {
+                    session: id,
+                    reason: SessionFailure::Unusable(cause),
+                });
+                self.start_closing(registered, id, dnn, cause, None, ctx);
+            }
+            // A command to release the session, which happens nevertheless (§7.5.3).
+            Body::ReleaseComplete(_) => {
+                self.release(registered, id, transaction, Err(cause), ctx);
+            }
+            body => self.tell(&mut registered.session, id, transaction, body, ctx),
+        }
+    }
+
+    /// The session is there (TS 24.501 §6.4.1.3).
+    fn accept(
+        &self,
+        registered: &mut Registered,
+        id: PduSessionId,
+        transaction: Option<Transaction>,
+        accept: EstablishmentAccept,
+        ctx: &mut Ctx<'_>,
+    ) {
+        if !has_address(&accept) {
+            // No clause says what to do then, so the general rule holds (§7.8).
+            let cause = SmCause::SemanticallyIncorrectMessage;
+            self.tell(
+                &mut registered.session,
+                id,
+                transaction,
+                Status { cause },
+                ctx,
+            );
+            self.drop_message(ctx);
+            return;
+        }
+        let Some(Entry { dnn, .. }) = registered.sessions.take(id, ctx) else {
+            return;
+        };
+        let session = DataSession {
+            session_type: accept.session_type,
+            ssc_mode: accept.ssc_mode,
+            address: accept.address,
+            dnn: accept.dnn,
+            slice: accept.slice,
+            qos_rules: accept.qos_rules,
+            flows: accept.flows,
+            ambr: accept.ambr,
+        };
+        ctx.emit(|| Event::SessionOpened {
+            session: id,
+            session_type: session.session_type,
+            address: session.address,
+            dnn: session.dnn.clone(),
+        });
+        let state = State::Open(Box::new(session));
+        registered.sessions.all.insert(id, Entry { dnn, state });
+    }
+
+    /// The network releases a session, by itself or because the phone asked for it
+    /// (TS 24.501 §6.3.3.3). A command that cannot be read comes as what is wrong with it.
+    fn release(
+        &mut self,
+        registered: &mut Registered,
+        id: PduSessionId,
+        transaction: Option<Transaction>,
+        command: Result<ReleaseCommand, SmCause>,
+        ctx: &mut Ctx<'_>,
+    ) {
+        let sessions = &mut registered.sessions;
+        let complete = ReleaseComplete {
+            cause: command.err(),
+        };
+        let status = match sessions.procedure_of(id, transaction) {
+            Procedures::Closing => None,
+            // The network overtakes a request of the phone (§6.4.3.5).
+            Procedures::OfNetwork => match sessions.all.get(&id).map(|entry| &entry.state) {
+                Some(State::Open(_) | State::Closing(..)) => None,
+                // The command is about an earlier session with this number (§6.4.1.6).
+                Some(State::Opening(_)) => {
+                    self.drop_message(ctx);
+                    return;
+                }
+                None => Some(SmCause::InvalidSessionIdentity),
+            },
+            Procedures::Opening => {
+                self.drop_message(ctx);
+                return;
+            }
+            // The network did not get the confirmation (§7.3.1).
+            Procedures::Unknown if sessions.closed.get(&id).copied() == transaction => {
+                self.tell(&mut registered.session, id, transaction, complete, ctx);
+                return;
+            }
+            Procedures::Unknown => Some(SmCause::PtiMismatch),
+        };
+        if let Some(cause) = status {
+            self.tell(
+                &mut registered.session,
+                id,
+                transaction,
+                Status { cause },
+                ctx,
+            );
+            self.drop_message(ctx);
+            return;
+        }
+        let Some(entry) = sessions.take(id, ctx) else {
+            return;
+        };
+        if let Some(transaction) = transaction {
+            sessions.closed.insert(id, transaction);
+        }
+        let reason = match command {
+            Ok(ReleaseCommand { cause, back_off }) => {
+                (self.waits).released(entry.dnn, cause, back_off, ctx.now());
+                SessionEnd::Released(cause)
+            }
+            Err(fault) => SessionEnd::ReleasedWithFault(fault),
+        };
+        self.tell(&mut registered.session, id, transaction, complete, ctx);
+        if let State::Open(_) | State::Closing(_, Some(_)) = entry.state {
+            ctx.emit(|| Event::SessionClosed {
+                session: id,
+                reason,
+            });
+        }
+    }
+
+    /// The AMF sends a message of the phone back that it could not pass on
+    /// (TS 24.501 §6.4.1.4.2, §6.4.1.6 and §6.4.3.5).
+    fn handle_returned_message(
+        &mut self,
+        registered: &mut Registered,
+        transport: &DlNasTransport,
+        returned: Option<sm::Message>,
+        ctx: &mut Ctx<'_>,
+    ) {
+        let id = transport.session;
+        let sessions = &mut registered.sessions;
+        let returned = returned.filter(|message| message.session == Some(id));
+        let (Some(cause), Some(message)) = (transport.cause, returned) else {
+            self.drop_message(ctx);
+            return;
+        };
+        let procedure = sessions.procedure_of(id, message.transaction);
+        match (message.body, procedure) {
+            (Body::EstablishmentRequest(_), Procedures::Opening) => {
+                if let Some(Entry { dnn, .. }) = sessions.all.get(&id) {
+                    let dnn = dnn.clone();
+                    (self.waits).not_forwarded(dnn, cause, transport.back_off, ctx.now());
+                }
+            }
+            (Body::ReleaseRequest(_), Procedures::Closing) => {}
+            _ => {
+                self.drop_message(ctx);
+                return;
+            }
+        }
+        sessions.drop_session(id, SessionFailure::NotForwarded(cause), ctx);
+    }
+
+    fn drop_message(&self, ctx: &mut Ctx<'_>) {
+        let from = self.gnb;
+        ctx.emit(|| Event::Unexpected { from });
+    }
+}

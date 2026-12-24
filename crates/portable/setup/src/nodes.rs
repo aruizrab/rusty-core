@@ -67,8 +67,10 @@ impl HideKeys for Message {
             Self::Nudm(message) => Self::Nudm(message.without_keys()),
             Self::Uplink(uplink) => Self::Uplink(uplink.without_keys()),
             Self::Downlink(downlink) => Self::Downlink(downlink.without_keys()),
-            // Carries no key.
-            Self::Command(Command::Register) => self.clone(),
+            // Carry no key.
+            Self::Command(
+                Command::Register | Command::OpenSession { .. } | Command::CloseSession(_),
+            ) => self.clone(),
         }
     }
 }

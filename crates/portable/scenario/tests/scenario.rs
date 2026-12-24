@@ -1,6 +1,11 @@
 //! Tests of the scenario format against `scenarios/one-phone.yaml`.
 
-use rusty_core_scenario::{Action, Interface, Name, Scenario, Subscription, json_schema};
+use std::collections::BTreeSet;
+
+use rusty_core_scenario::{
+    Action, Interface, Name, Scenario, SessionType, Subscription, json_schema,
+};
+use rusty_core_types::PduSessionId;
 
 const EXAMPLE: &str = include_str!("../../../../scenarios/one-phone.yaml");
 
@@ -39,7 +44,9 @@ fn reads_the_example() {
     assert_eq!(phone.gnb.as_str(), "gnb-1");
     assert_eq!(phone.subscription, Subscription::Valid);
     let steps = scenario.timeline.iter();
-    let steps: Vec<_> = steps.map(|step| (step.at.as_secs(), step.action)).collect();
+    let steps: Vec<_> = steps
+        .map(|step| (step.at.as_secs(), step.action.clone()))
+        .collect();
     assert_eq!(steps, [(1, Action::Register), (6, Action::Deregister)]);
     assert_eq!(scenario.capture.interfaces, [Interface::N1, Interface::N2]);
     assert!(scenario.capture.export_keys);
@@ -230,6 +237,127 @@ fn rejects_ending_a_registration_that_does_not_exist() {
     }
 }
 
+/// The steps of a timeline with these actions.
+fn actions(actions: &[&str]) -> Vec<Action> {
+    let scenario = Scenario::parse(&timeline(actions)).expect("a valid scenario");
+    scenario
+        .timeline
+        .into_iter()
+        .map(|step| step.action)
+        .collect()
+}
+
+#[test]
+fn reads_data_sessions() {
+    let session = |number| PduSessionId::new(number).unwrap();
+    let steps = actions(&[
+        "register",
+        "open_session",
+        "open_session, session: 15, session_type: ipv4v6, dnn: Internet.example",
+        "close_session, session: 15",
+        "close_session",
+    ]);
+    let [
+        Action::Register,
+        Action::OpenSession(first),
+        Action::OpenSession(second),
+        Action::CloseSession(closed_first),
+        Action::CloseSession(closed_second),
+    ] = &steps[..]
+    else {
+        panic!("{steps:?}")
+    };
+    assert_eq!(first.session, session(1));
+    assert_eq!(first.session_type, SessionType::Ipv4);
+    assert_eq!(first.dnn, None);
+    assert_eq!(second.session, session(15));
+    assert_eq!(second.session_type, SessionType::Ipv4v6);
+    assert_eq!(second.dnn, Some("Internet.example".parse().unwrap()));
+    assert_eq!([closed_first, closed_second], [&session(15), &session(1)]);
+
+    for (word, session_type) in [
+        ("ipv4", SessionType::Ipv4),
+        ("ipv6", SessionType::Ipv6),
+        ("ethernet", SessionType::Ethernet),
+        ("unstructured", SessionType::Unstructured),
+    ] {
+        let open = format!("open_session, session_type: {word}");
+        let steps = actions(&["register", &open]);
+        assert!(
+            matches!(&steps[1], Action::OpenSession(open) if open.session_type == session_type),
+            "{steps:?}"
+        );
+    }
+}
+
+#[test]
+fn rejects_wrong_details_of_a_data_session() {
+    let long = format!("open_session, dnn: {}", ["a"; 51].join("."));
+    for (step, message) in [
+        ("open_session, session: 0", "PDU"),
+        ("open_session, session: 16", "PDU"),
+        ("open_session, session:", ""),
+        ("open_session, session: null", ""),
+        ("open_session, session_type: ipv5", "unknown variant `ipv5`"),
+        ("open_session, session_type:", ""),
+        ("open_session, dnn: in_ternet", "DNN"),
+        ("open_session, dnn: a..b", "DNN"),
+        ("open_session, dnn:", "null is not allowed"),
+        (&long, "DNN"),
+        ("register, session: 1", "`session` only belongs to"),
+        ("register, session_type: ipv4", "only belongs to `open"),
+        ("register, dnn: internet", "`dnn` only belongs to `open"),
+        ("close_session, session_type: ipv4", "only belongs to"),
+        ("close_session, dnn: internet", "only belongs to"),
+    ] {
+        let yaml = timeline(&["register", "open_session", step]);
+        rejects(&yaml, &[("- {at: 2s", message)]);
+    }
+}
+
+#[test]
+fn rejects_data_sessions_that_cannot_be() {
+    let (on, off, power) = ("register", "deregister", "switch_off");
+    let (network, open, close) = ("network_deregister", "open_session", "close_session");
+    let (open_2, close_2) = ("open_session, session: 2", "close_session, session: 2");
+    let not_registered = "is not registered";
+    let nothing = "has no session 1 that this step could close";
+    for (actions, wrong, message) in [
+        (&[open][..], 0, not_registered),
+        (&[on, off, open], 2, not_registered),
+        (&[on, power, open], 2, not_registered),
+        (&[on, close], 1, nothing),
+        (&[on, open_2, close], 2, nothing),
+        (&[on, open, close_2], 2, "has no session 2"),
+        (&[on, open, close, close], 3, nothing),
+        (&[on, open, off, close], 3, nothing),
+        (&[on, open, on, close], 3, nothing),
+    ] {
+        let line = format!("- {{at: {wrong}s");
+        rejects(&timeline(actions), &[(&line, message)]);
+    }
+    for steps in [
+        &[on, open, open_2, close, close_2][..],
+        &[on, open, close, open, close],
+        &[on, open, on, open],
+        // The network may have refused the first request.
+        &[on, open, open],
+        // The phone may not know yet that the network ended the registration.
+        &[on, open, network, close, open],
+    ] {
+        assert_eq!(actions(steps).len(), steps.len());
+    }
+    // What another phone does is of no use.
+    let phone = "phone-2: {gnb: gnb-1, supi: imsi-999700000000002}\n  phone-1:";
+    let yaml = timeline(&[on, open, close])
+        .replacen("phone-1:", phone, 1)
+        .replace(
+            "phone: phone-1, do: close_session",
+            "phone: phone-2, do: close_session",
+        );
+    rejects(&yaml, &[("- {at: 2s", "phone-2 has no session 1")]);
+}
+
 #[test]
 fn rejects_yaml_that_hides_its_meaning() {
     let merge = edited("    gnb: gnb-1", "    <<: {gnb: gnb-1}");
@@ -244,6 +372,11 @@ fn rejects_yaml_that_hides_its_meaning() {
 fn rejects_a_map_in_place_of_a_word() {
     for (from, to, word) in [
         ("do: register", "do: WORD", "register"),
+        (
+            "do: deregister",
+            "do: open_session\n    session_type: WORD",
+            "ipv6",
+        ),
         ("[n1, n2]", "[n2, WORD]", "n1"),
         (
             "  slices:",
@@ -430,6 +563,27 @@ fn hash_changes_with_the_meaning() {
         let changed = Scenario::parse(&edited(from, to)).unwrap().hash();
         assert_ne!(changed, original, "{from} -> {to}");
     }
+}
+
+#[test]
+fn hash_covers_data_sessions() {
+    let hash = |step: &str| {
+        let yaml = timeline(&["register", "open_session, session: 2", step]);
+        Scenario::parse(&yaml).unwrap().hash()
+    };
+    let steps = [
+        "open_session",
+        "open_session, session: 3",
+        "open_session, session_type: ipv6",
+        "open_session, dnn: internet",
+        "open_session, dnn: ims",
+        "close_session, session: 2",
+    ];
+    let hashes: BTreeSet<_> = steps.map(hash).into();
+    assert_eq!(hashes.len(), steps.len());
+    // Spelling out a default changes nothing.
+    let spelled_out = "open_session, session: 1, session_type: ipv4";
+    assert_eq!(hash(spelled_out), hash(steps[0]));
 }
 
 #[test]

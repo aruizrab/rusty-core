@@ -23,6 +23,9 @@ vulnerability name its CVE or advisory.
   NGAP and NAS, and between the AMF, the SMF and the UDM.
 - The AMF passes on what an SMF has for a registered phone and its gNB, and the UDM
   remembers which SMF serves a data session.
+- Data sessions of simulated phones, with the steps `open_session` and `close_session`
+  of a scenario. A phone uses the address that it gets, and reports why the network
+  refused. The core does not answer it yet.
 - The messages that control and carry user traffic (PFCP and GTP-U), decoded and encoded
   through types of our own.
 - An SMF and a UPF that control the user plane over PFCP: association, heartbeats, and

@@ -147,7 +147,7 @@ pub(super) fn ssc_modes_to_wire(modes: SscModes) -> wire::AllowedSscMode {
 ///
 /// Of an IPv6 address it only has the lower half, from which the phone makes a
 /// link-local address. The upper half comes later, in a router advertisement.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum PduAddress {
     /// An IPv4 address.
     V4(Ipv4Addr),

@@ -3,14 +3,17 @@ use std::fmt;
 
 use rusty_core_amf::{self as amf, Amf};
 use rusty_core_ausf::{self as ausf, Ausf};
-use rusty_core_codec::ngap::{EncodeError, InvalidElement, NodeName};
+use rusty_core_codec::{
+    ngap::{EncodeError, InvalidElement, NodeName},
+    session::SessionType,
+};
 use rusty_core_gnb::{self as gnb, Gnb};
 use rusty_core_node::{NodeId, Time};
 use rusty_core_scenario::{
-    Action, Concealment, Interface, Phone as PhoneSection, Scenario, Subscription,
+    self as scenario, Action, Concealment, Interface, Phone as PhoneSection, Scenario, Subscription,
 };
 use rusty_core_sim::{DuplicateNode, Sim};
-use rusty_core_types::{AmfId, GnbId, Guami, InvalidIdentifier, Supi};
+use rusty_core_types::{AmfId, GnbId, Guami, InvalidIdentifier, PduSessionId, Supi};
 use rusty_core_udm::{InvalidSlices, Udm};
 use rusty_core_ue::{self as ue, Command, Phone, WrongNetwork};
 
@@ -45,6 +48,9 @@ pub struct Simulation {
     /// The phones that should be registered when the run ends. No other phone
     /// should be.
     pub registered_at_end: BTreeSet<NodeId>,
+    /// The data sessions that should be open when the run ends, with their phones. No
+    /// other one should be.
+    pub sessions_at_end: BTreeSet<(NodeId, PduSessionId)>,
 }
 
 impl Simulation {
@@ -63,6 +69,7 @@ impl Simulation {
             sim: Sim::new(scenario.seed),
             names: BTreeMap::new(),
             registered_at_end: BTreeSet::new(),
+            sessions_at_end: BTreeSet::new(),
         };
 
         let amf = Amf::new(amf::Config {
@@ -112,18 +119,40 @@ impl Simulation {
             let phone = scenario.phones.get(&step.phone);
             let phone = phone.ok_or(SetupError::UnknownName)?;
             let node = phone_node(phone.supi);
-            // A phone can do nothing else yet.
-            if step.action != Action::Register {
-                return Err(SetupError::NotSupported("timeline"));
-            }
+            let is_valid = phone.subscription == Subscription::Valid;
+            let command = match &step.action {
+                Action::Register => {
+                    if is_valid {
+                        self.registered_at_end.insert(node);
+                    }
+                    // It starts without any session.
+                    self.sessions_at_end.retain(|(phone, _)| *phone != node);
+                    Command::Register
+                }
+                Action::OpenSession(open) => {
+                    if is_valid {
+                        self.sessions_at_end.insert((node, open.session));
+                    }
+                    Command::OpenSession {
+                        session: open.session,
+                        session_type: session_type(open.session_type),
+                        dnn: open.dnn.clone(),
+                    }
+                }
+                Action::CloseSession(session) => {
+                    self.sessions_at_end.remove(&(node, *session));
+                    Command::CloseSession(*session)
+                }
+                // A phone cannot do this yet.
+                Action::Deregister | Action::SwitchOff | Action::NetworkDeregister => {
+                    return Err(SetupError::NotSupported("timeline"));
+                }
+            };
             steps.push(Step {
                 at: step.at,
                 phone: node,
-                command: Command::Register,
+                command,
             });
-            if phone.subscription == Subscription::Valid {
-                self.registered_at_end.insert(node);
-            }
         }
         if steps.is_empty() {
             return Ok(());
@@ -137,6 +166,16 @@ impl Simulation {
         self.sim.insert(id, node, Time::ZERO)?;
         self.names.insert(id, name.to_owned());
         Ok(())
+    }
+}
+
+const fn session_type(session_type: scenario::SessionType) -> SessionType {
+    match session_type {
+        scenario::SessionType::Ipv4 => SessionType::Ipv4,
+        scenario::SessionType::Ipv6 => SessionType::Ipv6,
+        scenario::SessionType::Ipv4v6 => SessionType::Ipv4v6,
+        scenario::SessionType::Ethernet => SessionType::Ethernet,
+        scenario::SessionType::Unstructured => SessionType::Unstructured,
     }
 }
 
