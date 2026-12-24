@@ -218,10 +218,26 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9cb4dd9c4d8bc51116c2cc02cf42d9d0f0e2fcb6555043088b9d7197e595f4cb"
 
 [[package]]
+name = "oxirush-gtp-u"
+version = "0.3.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ede6f7298b1937038c30b97a575a14a47429de3240d4d2440f46b87f032f0824"
+
+[[package]]
 name = "oxirush-nas"
 version = "0.8.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "50ad8acfb622dd10b667e4923bf0272a7912a75fd3f6023c7fd377ddea64e923"
+dependencies = [
+ "oxirush-utils",
+ "pastey",
+]
+
+[[package]]
+name = "oxirush-pfcp"
+version = "0.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "22eb6d4952e2cb71fc589c02af1464c97bd008e2181e07b276888a4373a809b8"
 dependencies = [
  "oxirush-utils",
  "pastey",
@@ -284,6 +300,8 @@ version = "0.0.0"
 dependencies = [
  "oxirush-aper",
  "oxirush-nas",
+ "oxirush-pfcp",
+ "oxirush-utils",
  "rusty-core-crypto",
  "rusty-core-node",
  "rusty-core-types",
@@ -310,8 +328,11 @@ name = "rusty-core-fuzz"
 version = "0.0.0"
 dependencies = [
  "libfuzzer-sys",
+ "oxirush-gtp-u",
+ "oxirush-pfcp",
  "peak_alloc",
  "rusty-core-codec",
+ "rusty-core-types",
 ]
 
 [[package]]

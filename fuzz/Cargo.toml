@@ -11,8 +11,12 @@ cargo-fuzz = true
 
 [dependencies]
 libfuzzer-sys = "0.4.13"
+# These two are what the targets compare the codecs of user traffic with.
+oxirush-gtp-u = { version = "=0.3.0", default-features = false }
+oxirush-pfcp = { version = "=0.1.0", default-features = false }
 peak_alloc = "0.3.0"
 rusty-core-codec = { path = "../crates/pure/codec" }
+rusty-core-types = { path = "../crates/pure/types" }
 
 [[bin]]
 name = "ngap"
@@ -31,6 +35,20 @@ bench = false
 [[bin]]
 name = "session"
 path = "fuzz_targets/session.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "pfcp"
+path = "fuzz_targets/pfcp.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "gtpu"
+path = "fuzz_targets/gtpu.rs"
 test = false
 doc = false
 bench = false

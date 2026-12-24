@@ -12,6 +12,9 @@ publish.workspace = true
 # Pinned, because a new version may write other octets.
 oxirush-aper = { version = "=0.4.0", default-features = false }
 oxirush-nas = { version = "=0.8.0", default-features = false }
+oxirush-pfcp = { version = "=0.1.0", default-features = false }
+# Not used here. It writes the octets of `oxirush-pfcp`, which does not pin it.
+oxirush-utils = { version = "=0.3.0", default-features = false }
 rusty-core-crypto = { path = "../crypto" }
 rusty-core-node = { workspace = true }
 rusty-core-types = { path = "../types" }
@@ -19,12 +22,18 @@ serde = { workspace = true }
 zeroize = { version = "1.9.2", default-features = false }
 
 [dev-dependencies]
+# Another decoder of GTP-U, to compare ours with.
+oxirush-gtp-u = { version = "=0.3.0", default-features = false }
 # Another encoder, to compare ours with. It does not build without std.
 oxirush-ngap = "=0.8.0"
 # Measures how much memory decoding takes.
 peak_alloc = "0.3.0"
 proptest = { version = "1.12.0", default-features = false, features = ["std"] }
 serde_json = { workspace = true }
+
+# The version of `oxirush-utils` matters, although no code here names it, see above.
+[package.metadata.cargo-shear]
+ignored = ["oxirush-utils"]
 
 [lints]
 workspace = true

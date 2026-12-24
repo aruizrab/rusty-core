@@ -75,6 +75,21 @@ The first corpus is captures and vectors that we may redistribute.
 - Upgrading either crate can change the bytes of a run, so it is a deliberate change with its own pull
   request.
 
+## Changes while building it
+
+Added 2026-12-24 with [#89](https://github.com/aruizrab/rusty-core/issues/89), which built the codecs.
+
+- `oxirush-pfcp` reads and writes single values and the lengths around them, but not whole messages. Which
+  elements a message has comes from our own Release 17 tables. That bounds the memory of a decoded message:
+  a test holds it to 90 times its size, which is under 1 MiB for the longest message we accept. It also
+  names every element that was ignored, and gives us the check of the release profile. The full messages
+  of `oxirush-pfcp`, and its check of them, are now an independent second opinion in tests and fuzzing.
+- There is one fuzz target per protocol, `pfcp` and `gtpu`, instead of two. Each checks all properties of
+  its two rows above. What a decoded PFCP message encodes to has the same elements, but not always the
+  same bytes, because their order is free and we write the order of the tables.
+- `gtpu` also fails if only one of the two decoders accepts a packet, unless the reason is on the list of
+  known differences in `crates/pure/codec/tests/common/gtpu_oracle.rs`.
+
 ## Alternatives
 
 - **`rs-pfcp`.** Older and more used, but it would need a fork to build for wasm and further changes to
