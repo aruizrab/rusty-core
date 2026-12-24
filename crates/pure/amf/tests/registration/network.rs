@@ -2,7 +2,7 @@
 
 use std::time::Duration;
 
-use rusty_core_amf::{Amf, Config, Event, Failure, Message as Sent};
+use rusty_core_amf::{Amf, Config, Event, Failure, Message as Sent, SmfChoice};
 use rusty_core_codec::{
     nas::{
         self, AuthenticationResponse, IdentityRequest, IdentityType, KeySet, MobileIdentity,
@@ -33,7 +33,10 @@ pub(crate) const GNB: NodeId = NodeId::new(2, 0);
 pub(crate) const OTHER_GNB: NodeId = NodeId::new(2, 1);
 pub(crate) const AUSF: NodeId = NodeId::new(3, 0);
 pub(crate) const UDM: NodeId = NodeId::new(4, 0);
+/// Serves slice 1.
 pub(crate) const SMF: NodeId = NodeId::new(5, 0);
+/// Serves slice 3. Nobody serves slice 2.
+pub(crate) const OTHER_SMF: NodeId = NodeId::new(5, 1);
 
 pub(crate) const RAN_ID: RanUeNgapId = RanUeNgapId(5);
 pub(crate) const CHALLENGE: Challenge = Challenge {
@@ -144,8 +147,9 @@ pub(crate) struct Log {
     pub n2: Vec<ngap::Message>,
     pub ausf: Vec<nausf::Message>,
     pub udm: Vec<nudm::Message>,
-    /// To an SMF.
+    /// To the SMF of slice 1.
     pub smf: Vec<Sent>,
+    pub other_smf: Vec<Sent>,
     pub reported: Vec<Event>,
 }
 
@@ -157,8 +161,12 @@ impl Observer<Amf> for Log {
                 Sent::Nausf(message) => self.ausf.push(message.clone()),
                 Sent::Nudm(message) => self.udm.push(message.clone()),
                 message @ (Sent::Namf(_) | Sent::Nsmf(_)) => {
-                    assert_eq!(to, SMF);
-                    self.smf.push(message.clone());
+                    let log = match to {
+                        SMF => &mut self.smf,
+                        OTHER_SMF => &mut self.other_smf,
+                        _ => panic!("{to:?} is no SMF"),
+                    };
+                    log.push(message.clone());
                 }
             },
             EventKind::Reported(report) => self.reported.push(report.clone()),
@@ -203,6 +211,7 @@ impl Log {
         assert_eq!(self.ausf, []);
         assert_eq!(self.udm, []);
         assert_eq!(self.smf, []);
+        assert_eq!(self.other_smf, []);
     }
 }
 
@@ -226,6 +235,12 @@ impl Network {
             ciphering,
             ausf: AUSF,
             udm: UDM,
+            smfs: [("1", SMF, "internet"), ("3", OTHER_SMF, "company")]
+                .map(|(slice, smf, dnn)| {
+                    let default_dnn = dnn.parse().unwrap();
+                    (slice.parse().unwrap(), SmfChoice { smf, default_dnn })
+                })
+                .into(),
         });
         sim.insert(AMF, amf.unwrap(), Time::ZERO).unwrap();
         let mut network = Self {

@@ -218,7 +218,7 @@ pub struct NotifySmContextStatus {
 
 impl Operation for NotifySmContextStatus {
     type Output = ();
-    /// [`Error::ContextNotFound`] if the AMF does not know the phone.
+    /// [`Error::ContextNotFound`] if the AMF does not know the session any more.
     type Error = Error;
 }
 
@@ -272,8 +272,7 @@ pub enum Error {
     PduTypeNotSupported,
     /// `SSC_NOT_SUPPORTED`: the same for the mode.
     SscNotSupported,
-    /// `CONTEXT_NOT_FOUND`: the one that was asked does not know the session or, if it
-    /// is the AMF, the phone.
+    /// `CONTEXT_NOT_FOUND`: the one that was asked does not know the session.
     ContextNotFound,
     /// `INSUFFICIENT_RESOURCES_SLICE_DNN`: for example, no address is free.
     InsufficientResources,

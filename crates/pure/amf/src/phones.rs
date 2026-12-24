@@ -9,12 +9,14 @@ use alloc::{
 use rusty_core_codec::{
     nas::{SecurityContext, UeSecurityCapability},
     ngap::{AmfUeNgapId, CauseRadioNetwork, RanUeNgapId},
-    sbi::{self, RequestId, SupiOrSuci, namf::N1N2MessageTransfer, nausf::Authentication},
+    sbi::{RequestId, SupiOrSuci, nausf::Authentication},
 };
 use rusty_core_crypto::key::{KAmf, KGnb, exposed};
 use rusty_core_node::{NodeId, TimerId};
 use rusty_core_types::{Guti, Snssai, Supi, Tai, Tmsi};
 use serde::{Deserialize, Serialize};
+
+use crate::sessions::{Delivery, radio::RadioSessions};
 
 /// Where a phone is connected.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -44,14 +46,9 @@ struct Phone {
     /// The keys that protect the connection, once the phone uses them.
     security: Option<Security>,
     /// What waits until the phone has switched to new keys, in the order of arrival.
-    held: Vec<Held>,
-}
-
-/// Something that an SMF has for a phone. The SMF has no answer yet.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub(crate) struct Held {
-    pub smf: NodeId,
-    pub request: sbi::Request<N1N2MessageTransfer>,
+    held: Vec<Delivery>,
+    /// What the gNB was told about the sessions of the phone.
+    radio: RadioSessions,
 }
 
 /// Whether a phone can get a message that it did not ask for.
@@ -226,6 +223,8 @@ pub struct Registration {
     pub guti: Guti,
     /// The slices that it may use, 1 to 8.
     pub allowed_slices: Vec<Snssai>,
+    /// The one of them that a data session gets if the phone names none.
+    pub default_slice: Snssai,
 }
 
 /// A phone that left, and can come back with its temporary identity.
@@ -281,6 +280,7 @@ impl Phones {
             numbers: Numbers::default(),
             security: None,
             held: Vec::new(),
+            radio: RadioSessions::default(),
         };
         self.by_id.insert(id, phone);
         id
@@ -459,11 +459,22 @@ impl Phones {
         phone.is_some_and(|phone| !core::mem::replace(&mut phone.has_context, true))
     }
 
+    /// A number for a question to another function, which nothing else has.
+    pub(crate) const fn new_question(&mut self) -> RequestId {
+        let question = RequestId(self.next_question);
+        self.next_question += 1;
+        question
+    }
+
+    /// The sessions of a phone at the gNB where it is connected.
+    pub(crate) fn radio(&mut self, id: AmfUeNgapId) -> Option<&mut RadioSessions> {
+        self.by_id.get_mut(&id).map(|phone| &mut phone.radio)
+    }
+
     /// A number for a question to another function about this phone. It replaces the
     /// last one.
     pub(crate) fn ask(&mut self, id: AmfUeNgapId) -> RequestId {
-        let question = RequestId(self.next_question);
-        self.next_question += 1;
+        let question = self.new_question();
         if let Some(phone) = self.by_id.get_mut(&id) {
             if let Some(old) = phone.question.replace(question) {
                 self.by_question.remove(&old);
@@ -603,13 +614,13 @@ impl Phones {
     }
 
     /// Keeps something for a phone until [`Self::take_held`].
-    pub(crate) fn hold(&mut self, id: AmfUeNgapId, held: Held) {
+    pub(crate) fn hold(&mut self, id: AmfUeNgapId, held: Delivery) {
         if let Some(phone) = self.by_id.get_mut(&id) {
             phone.held.push(held);
         }
     }
 
-    pub(crate) fn take_held(&mut self, id: AmfUeNgapId) -> Vec<Held> {
+    pub(crate) fn take_held(&mut self, id: AmfUeNgapId) -> Vec<Delivery> {
         let phone = self.by_id.get_mut(&id);
         phone.map_or_else(Vec::new, |phone| core::mem::take(&mut phone.held))
     }

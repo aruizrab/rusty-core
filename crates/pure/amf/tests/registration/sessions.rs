@@ -11,12 +11,13 @@ use rusty_core_codec::{
     sbi::{
         Request, RequestId, Response,
         namf::{self, Error, N1N2MessageTransfer, Transferred},
-        nsmf::{self, NotifySmContextStatus, SmContextRef, ToGnb},
+        nsmf::{self, NotifySmContextStatus, ToGnb},
     },
 };
 use rusty_core_types::PduSessionId;
 
 use crate::{
+    data_sessions::{FIRST, open},
     network::*,
     recovery::{age, offer_new_keys, protected},
 };
@@ -26,6 +27,13 @@ const LOST: Cause = Cause::RadioNetwork(CauseRadioNetwork::Unspecified);
 
 fn session() -> PduSessionId {
     "5".parse().unwrap()
+}
+
+/// A registered phone, and an SMF that has a context for its session.
+fn with_session() -> (Network, SecurityContext) {
+    let (mut network, mut phone) = Network::registered();
+    open(&mut network, &mut phone, 5, FIRST);
+    (network, phone)
 }
 
 fn payload() -> NasContainer {
@@ -83,7 +91,7 @@ fn assert_carries(phone: &mut SecurityContext, NasPdu(octets): &NasPdu) {
 /// TS 23.502 §4.3.2.2.1, steps 11 and 12.
 #[test]
 fn sets_up_a_session_at_the_gnb_and_the_phone() {
-    let (mut network, mut phone) = Network::registered();
+    let (mut network, mut phone) = with_session();
     let log = transfer(&mut network, with_nas(set_up()));
 
     assert_eq!(log.smf, [answer(Ok(Transferred::Initiated))]);
@@ -111,7 +119,7 @@ fn sets_up_a_session_at_the_gnb_and_the_phone() {
 /// TS 23.502 §4.3.4.2, step 4.
 #[test]
 fn releases_a_session_at_the_gnb_and_the_phone() {
-    let (mut network, mut phone) = Network::registered();
+    let (mut network, mut phone) = with_session();
     let log = transfer(&mut network, with_nas(release()));
 
     assert_eq!(log.smf, [answer(Ok(Transferred::Initiated))]);
@@ -133,7 +141,7 @@ fn releases_a_session_at_the_gnb_and_the_phone() {
 
 #[test]
 fn a_message_can_be_for_the_phone_or_the_gnb_alone() {
-    let (mut network, mut phone) = Network::registered();
+    let (mut network, mut phone) = with_session();
     let log = transfer(&mut network, with_nas(None));
     assert_eq!(log.smf, [answer(Ok(Transferred::Initiated))]);
     assert_eq!(log.n2.len(), 1);
@@ -153,7 +161,7 @@ fn a_message_can_be_for_the_phone_or_the_gnb_alone() {
 
 #[test]
 fn refuses_what_cannot_be_sent() {
-    let (mut network, _) = Network::registered();
+    let (mut network, _) = with_session();
     let nothing = N1N2MessageTransfer {
         nas: None,
         ..with_nas(None)
@@ -191,6 +199,7 @@ fn says_why_a_phone_cannot_be_reached() {
     let log = transfer(&mut network, with_nas(None));
     assert_refused(&log, Error::RegistrationOngoing);
     network.uplink(protected(&mut phone, RegistrationComplete));
+    open(&mut network, &mut phone, 5, FIRST);
 
     // The gNB loses the phone. It makes no difference whether it has let it go already.
     network.n2(UeContextReleaseRequest {
@@ -244,7 +253,7 @@ fn a_phone_that_was_refused_is_not_known() {
 
 /// Until the AMF asks for a challenge, because the counts of the keys are nearly used up.
 fn needing_new_keys() -> (Network, SecurityContext, Log) {
-    let (mut network, mut old) = Network::registered();
+    let (mut network, mut old) = with_session();
     age(&mut network, &mut old, (1 << 24) - 1000);
     let asked = network.uplink(protected(&mut old, RegistrationComplete));
     (network, old, asked)
@@ -308,7 +317,7 @@ fn a_message_that_waits_is_refused_if_the_phone_leaves() {
 /// Messages of an SMF use up the counts of the keys as well (TS 24.501 §4.4.3.5).
 #[test]
 fn a_phone_gets_new_keys_before_an_smf_uses_up_the_old_ones() {
-    let (mut network, mut phone) = Network::registered();
+    let (mut network, mut phone) = with_session();
     age(&mut network, &mut phone, (1 << 24) - 1000);
     let log = transfer(&mut network, with_nas(None));
     assert_eq!(log.smf, [answer(Ok(Transferred::Initiated))]);
@@ -318,7 +327,7 @@ fn a_phone_gets_new_keys_before_an_smf_uses_up_the_old_ones() {
 /// TS 29.502 §5.2.2.5.
 #[test]
 fn learns_that_a_session_is_gone() {
-    let (mut network, _) = Network::registered();
+    let (mut network, _) = with_session();
     let stranger = "imsi-999700000000002".parse().unwrap();
     let session = session();
     for (supi, result) in [
@@ -328,7 +337,7 @@ fn learns_that_a_session_is_gone() {
         let operation = NotifySmContextStatus {
             supi,
             session,
-            context: SmContextRef(1),
+            context: FIRST,
         };
         let request = Request { id: ID, operation };
         let message = nsmf::Message::NotifySmContextStatus(request);

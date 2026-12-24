@@ -1,0 +1,123 @@
+//! Which SMF serves which session.
+
+use alloc::{collections::BTreeMap, vec::Vec};
+
+use rusty_core_codec::sbi::{RequestId, namf, nsmf::SmContextRef};
+use rusty_core_node::NodeId;
+use rusty_core_types::{PduSessionId, Snssai, Supi};
+use serde::{Deserialize, Serialize};
+
+/// Names a session at the SMF that serves it. A phone can use a number again for another
+/// session, but this stays unique.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct Owner {
+    pub smf: NodeId,
+    pub context: SmContextRef,
+}
+
+/// What the AMF knows about a session of a phone, the "PDU session routing context" of
+/// TS 24.501 §5.4.5.2.3.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct Route {
+    pub smf: NodeId,
+    pub slice: Snssai,
+    pub state: State,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) enum State {
+    /// The SMF was asked for a context, with this question.
+    Asked(RequestId),
+    /// The SMF has one. This does not say that the session was accepted.
+    Known(SmContextRef),
+}
+
+impl Route {
+    /// `None` until the SMF has named its context.
+    pub(crate) const fn owner(&self) -> Option<Owner> {
+        match self.state {
+            State::Asked(_) => None,
+            State::Known(context) => Some(Owner {
+                smf: self.smf,
+                context,
+            }),
+        }
+    }
+}
+
+/// What an SMF was asked.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct Question {
+    pub smf: NodeId,
+    /// `None` if the SMF was asked for a new context.
+    pub context: Option<SmContextRef>,
+    pub supi: Supi,
+    pub session: PduSessionId,
+}
+
+/// The sessions of all phones. They outlast the connection of their phone.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct Sessions {
+    routes: BTreeMap<Supi, BTreeMap<PduSessionId, Route>>,
+    questions: BTreeMap<RequestId, Question>,
+}
+
+impl Sessions {
+    pub(crate) fn route(&self, supi: Supi, session: PduSessionId) -> Option<Route> {
+        self.routes.get(&supi)?.get(&session).copied()
+    }
+
+    /// Replaces the one that the phone had under the same number.
+    pub(crate) fn insert(&mut self, supi: Supi, session: PduSessionId, route: Route) {
+        self.routes.entry(supi).or_default().insert(session, route);
+    }
+
+    pub(crate) fn remove(&mut self, supi: Supi, session: PduSessionId) -> Option<Route> {
+        let of_phone = self.routes.get_mut(&supi)?;
+        let route = of_phone.remove(&session);
+        if of_phone.is_empty() {
+            self.routes.remove(&supi);
+        }
+        route
+    }
+
+    /// The sessions of a phone.
+    pub(crate) fn of(&self, supi: Supi) -> Vec<PduSessionId> {
+        let of_phone = self.routes.get(&supi);
+        of_phone.map_or_else(Vec::new, |of_phone| of_phone.keys().copied().collect())
+    }
+
+    /// Whether the phone still has this session, and not another one with the same number.
+    pub(crate) fn is_current(&self, supi: Supi, session: PduSessionId, owner: Owner) -> bool {
+        let route = self.route(supi, session);
+        route.and_then(|route| route.owner()) == Some(owner)
+    }
+
+    /// Finds the session that an SMF has something for.
+    ///
+    /// # Errors
+    ///
+    /// If this SMF does not serve it. Another one does if the phone has begun anew
+    /// (TS 29.518 §5.2.2.3.1.2).
+    pub(crate) fn served_by(
+        &self,
+        smf: NodeId,
+        supi: Supi,
+        session: PduSessionId,
+    ) -> Result<Owner, namf::Error> {
+        match self.route(supi, session) {
+            Some(route) if route.smf != smf => Err(namf::Error::InvalidSmContext),
+            route => (route.and_then(|route| route.owner())).ok_or(namf::Error::ContextNotFound),
+        }
+    }
+
+    pub(crate) fn asked(&mut self, id: RequestId, question: Question) {
+        self.questions.insert(id, question);
+    }
+
+    /// What this SMF answers. Each question has one answer.
+    pub(crate) fn answered(&mut self, smf: NodeId, id: RequestId) -> Option<Question> {
+        self.questions.get(&id).filter(|asked| asked.smf == smf)?;
+        self.questions.remove(&id)
+    }
+}

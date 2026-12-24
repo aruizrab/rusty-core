@@ -1,0 +1,80 @@
+//! What the gNB of a phone was told about its sessions.
+
+use alloc::collections::{BTreeMap, VecDeque};
+
+use rusty_core_types::PduSessionId;
+use serde::{Deserialize, Serialize};
+
+use super::contexts::Owner;
+
+/// What a gNB has to do for a session.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) enum Task {
+    SetUp,
+    Release,
+}
+
+/// Who gave a gNB a task, and wants to know the outcome.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) enum Client {
+    /// The SMF that serves the session.
+    Smf(Owner),
+    /// The AMF on its own. It does not wait for the outcome.
+    Amf,
+}
+
+/// A task that the gNB has not answered yet.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+struct Pending {
+    task: Task,
+    client: Client,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+struct RadioSession {
+    /// Whether the gNB has the session, or will have it once it has done its tasks.
+    is_set_up: bool,
+    /// In the order in which they were sent.
+    pending: VecDeque<Pending>,
+}
+
+/// The sessions of a phone at its gNB.
+///
+/// The gNB names a session only by its number, which the phone may use again while an
+/// answer is under way. The order of the answers says which session each is about.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct RadioSessions(BTreeMap<PduSessionId, RadioSession>);
+
+impl RadioSessions {
+    /// Records that the gNB was told to do something.
+    pub(crate) fn told(&mut self, session: PduSessionId, task: Task, client: Client) {
+        let radio = self.0.entry(session).or_default();
+        radio.is_set_up = task == Task::SetUp;
+        radio.pending.push_back(Pending { task, client });
+    }
+
+    pub(crate) fn is_set_up(&self, session: PduSessionId) -> bool {
+        self.0.get(&session).is_some_and(|radio| radio.is_set_up)
+    }
+
+    /// Records an answer of the gNB. Returns who wants to know it, or `None` if the gNB was
+    /// not told to do this.
+    pub(crate) fn answered(
+        &mut self,
+        session: PduSessionId,
+        task: Task,
+        succeeded: bool,
+    ) -> Option<Client> {
+        let radio = self.0.get_mut(&session)?;
+        let position = radio.pending.iter().position(|told| told.task == task)?;
+        // The gNB never answered what came before.
+        let told = radio.pending.drain(..=position).next_back()?;
+        if radio.pending.is_empty() {
+            radio.is_set_up = task == Task::SetUp && succeeded;
+            if !radio.is_set_up {
+                self.0.remove(&session);
+            }
+        }
+        Some(told.client)
+    }
+}

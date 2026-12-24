@@ -1,0 +1,272 @@
+//! What phones and gNBs say about sessions, on the way to the SMF.
+
+use rusty_core_codec::{
+    nas::{GmmCause, NasContainer, RequestType, UlNasTransport},
+    ngap::{
+        AmfUeNgapId, Cause, CauseNas, PduSessionResourceReleaseCommand,
+        PduSessionResourceReleaseResponse, PduSessionResourceSetupResponse, ReleaseCommandTransfer,
+        SessionItem,
+    },
+    sbi::{
+        Request, RequestId,
+        nsmf::{self, CreateSmContext, FromGnb, ReleaseSmContext, UpdateSmContext},
+    },
+};
+use rusty_core_node::Ctx;
+use rusty_core_types::{PduSessionId, Supi};
+
+use super::{
+    Delivery,
+    contexts::{Owner, Question, Route, State},
+    radio::{Client, Task},
+};
+use crate::{Amf, Event, Message, SmfChoice, n2::send_ngap, phones::Registration};
+
+/// The AMF could not pass a message of a phone on. TS 24.501 §5.4.5.3.1 e) has #91 for
+/// the case that the subscription or the slice does not have the data network, but here
+/// only the SMF knows that.
+const NOT_FORWARDED: GmmCause = GmmCause::PayloadWasNotForwarded;
+
+impl Amf {
+    /// Passes a message of a registered phone to the SMF that serves the session, or
+    /// chooses one for a new session (TS 24.501 §5.4.5.2.3 and §5.4.5.2.5).
+    pub(crate) fn receive_transport(
+        &mut self,
+        id: AmfUeNgapId,
+        registration: &Registration,
+        transport: UlNasTransport,
+        ctx: &mut Ctx<'_, Self>,
+    ) {
+        let Some(supi) = self.phones.supi(id) else {
+            return;
+        };
+        let UlNasTransport {
+            session,
+            payload,
+            request,
+            slice,
+            dnn,
+        } = transport;
+        let is_allowed = slice.is_none_or(|slice| registration.allowed_slices.contains(&slice));
+        let route = self.sessions.route(supi, session);
+        let owner = route.and_then(|route| route.owner());
+        match (request, owner) {
+            (Some(RequestType::Initial), _) => {
+                let slice = slice.unwrap_or(registration.default_slice);
+                let choice = self.config.smfs.get(&slice).filter(|_| is_allowed);
+                let Some(SmfChoice { smf, default_dnn }) = choice.cloned() else {
+                    return self.send_back(id, supi, session, payload, ctx);
+                };
+                // §5.4.5.2.5 a) 12).
+                self.give_up_session(id, supi, session, ctx);
+                let operation = CreateSmContext {
+                    supi,
+                    guami: self.config.guami,
+                    session,
+                    slice,
+                    dnn: dnn.unwrap_or(default_dnn),
+                    nas: payload,
+                };
+                let question = Question {
+                    smf,
+                    context: None,
+                    supi,
+                    session,
+                };
+                let question = self.ask_smf(question, ctx, |id| {
+                    nsmf::Message::CreateSmContext(Request { id, operation })
+                });
+                let state = State::Asked(question);
+                let route = Route { smf, slice, state };
+                self.sessions.insert(supi, session, route);
+            }
+            (None, Some(owner)) => {
+                self.update(owner, supi, session, Some(payload), None, ctx);
+            }
+            (Some(RequestType::Modification), Some(owner)) if is_allowed => {
+                self.update(owner, supi, session, Some(payload), None, ctx);
+            }
+            // The slice is not allowed, no SMF has the session (yet), or it is something
+            // that is not implemented: a session that comes from another access or from 4G,
+            // one over several accesses, or an emergency.
+            _ => self.send_back(id, supi, session, payload, ctx),
+        }
+    }
+
+    /// Returns a message to the phone that no SMF got (§5.4.5.3.1 e).
+    fn send_back(
+        &mut self,
+        id: AmfUeNgapId,
+        supi: Supi,
+        session: PduSessionId,
+        nas: NasContainer,
+        ctx: &mut Ctx<'_, Self>,
+    ) {
+        ctx.emit(|| Event::NotForwarded { phone: id, session });
+        let delivery = Delivery {
+            nas: Some(nas),
+            cause: Some(NOT_FORWARDED),
+            ..Delivery::new(supi, session)
+        };
+        self.deliver(delivery, ctx);
+    }
+
+    /// Handles what the gNB did about new sessions (TS 38.413 §8.2.1.2).
+    pub(crate) fn sessions_set_up(
+        &mut self,
+        id: AmfUeNgapId,
+        response: PduSessionResourceSetupResponse,
+        ctx: &mut Ctx<'_, Self>,
+    ) {
+        for SessionItem { session, transfer } in response.set_up.into_iter().flatten() {
+            self.gnb_answered(id, session, FromGnb::SetUp(transfer), ctx);
+        }
+        for SessionItem { session, transfer } in response.failed.into_iter().flatten() {
+            self.gnb_answered(id, session, FromGnb::NotSetUp(transfer), ctx);
+        }
+    }
+
+    /// The same for sessions that it had to release (§8.2.2.2).
+    pub(crate) fn sessions_released(
+        &mut self,
+        id: AmfUeNgapId,
+        response: PduSessionResourceReleaseResponse,
+        ctx: &mut Ctx<'_, Self>,
+    ) {
+        for SessionItem { session, transfer } in response.released.into_iter().flatten() {
+            self.gnb_answered(id, session, FromGnb::Released(transfer), ctx);
+        }
+    }
+
+    /// Passes on what the gNB said, unless the session is gone since.
+    fn gnb_answered(
+        &mut self,
+        id: AmfUeNgapId,
+        session: PduSessionId,
+        answer: FromGnb,
+        ctx: &mut Ctx<'_, Self>,
+    ) {
+        let (task, succeeded) = match answer {
+            FromGnb::SetUp(_) => (Task::SetUp, true),
+            FromGnb::NotSetUp(_) => (Task::SetUp, false),
+            FromGnb::Released(_) => (Task::Release, true),
+        };
+        let radio = self.phones.radio(id);
+        let client = radio.and_then(|radio| radio.answered(session, task, succeeded));
+        match (client, self.phones.supi(id)) {
+            (Some(Client::Smf(owner)), Some(supi)) => {
+                if self.sessions.is_current(supi, session, owner) {
+                    self.update(owner, supi, session, None, Some(answer), ctx);
+                }
+            }
+            // The AMF had the session released on its own.
+            (Some(Client::Amf), _) => {}
+            _ => ctx.emit(|| Event::Ignored),
+        }
+    }
+
+    fn update(
+        &mut self,
+        owner: Owner,
+        supi: Supi,
+        session: PduSessionId,
+        nas: Option<NasContainer>,
+        gnb: Option<FromGnb>,
+        ctx: &mut Ctx<'_, Self>,
+    ) {
+        let operation = UpdateSmContext {
+            context: owner.context,
+            nas,
+            gnb,
+        };
+        let question = Question {
+            smf: owner.smf,
+            context: Some(owner.context),
+            supi,
+            session,
+        };
+        self.ask_smf(question, ctx, |id| {
+            nsmf::Message::UpdateSmContext(Request { id, operation })
+        });
+    }
+
+    /// Asks an SMF something. Its answer finds the session again.
+    fn ask_smf(
+        &mut self,
+        question: Question,
+        ctx: &mut Ctx<'_, Self>,
+        message: impl FnOnce(RequestId) -> nsmf::Message,
+    ) -> RequestId {
+        let id = self.phones.new_question();
+        self.sessions.asked(id, question);
+        ctx.send(question.smf, Message::Nsmf(message(id)));
+        id
+    }
+
+    /// Ends all sessions of a phone that starts anew or is gone, at their SMFs and at the
+    /// gNB where the phone is connected with the number `id`.
+    pub(crate) fn give_up_sessions(
+        &mut self,
+        id: AmfUeNgapId,
+        supi: Supi,
+        ctx: &mut Ctx<'_, Self>,
+    ) {
+        for session in self.sessions.of(supi) {
+            self.give_up_session(id, supi, session, ctx);
+        }
+    }
+
+    /// Ends a session without a word to the phone, if there is one with this number.
+    fn give_up_session(
+        &mut self,
+        id: AmfUeNgapId,
+        supi: Supi,
+        session: PduSessionId,
+        ctx: &mut Ctx<'_, Self>,
+    ) {
+        if let Some(route) = self.sessions.remove(supi, session) {
+            ctx.emit(|| Event::SessionGivenUp { supi, session });
+            // An SMF that has not named its context yet is told once it does.
+            if let Some(owner) = route.owner() {
+                self.release_context(owner, ctx);
+            }
+        }
+        self.release_at_gnb(id, session, ctx);
+    }
+
+    /// Asks an SMF to end a session (TS 29.502 §5.2.2.4). Nothing depends on its answer.
+    pub(super) fn release_context(&mut self, owner: Owner, ctx: &mut Ctx<'_, Self>) {
+        let request = Request {
+            id: self.phones.new_question(),
+            operation: ReleaseSmContext {
+                context: owner.context,
+            },
+        };
+        let message = nsmf::Message::ReleaseSmContext(request);
+        ctx.send(owner.smf, Message::Nsmf(message));
+    }
+
+    /// Without this, the gNB would refuse another session with the same number
+    /// (TS 38.413 §8.2.1.4).
+    fn release_at_gnb(&mut self, id: AmfUeNgapId, session: PduSessionId, ctx: &mut Ctx<'_, Self>) {
+        let connection = self.phones.connection(id);
+        let radio = self.phones.radio(id);
+        let radio = radio.filter(|radio| radio.is_set_up(session));
+        let (Some(connection), Some(radio)) = (connection, radio) else {
+            return;
+        };
+        let cause = Cause::Nas(CauseNas::NormalRelease);
+        let transfer = match (ReleaseCommandTransfer { cause }).encode() {
+            Ok(transfer) => transfer,
+            Err(error) => return ctx.emit(|| Event::NotSent(error)),
+        };
+        radio.told(session, Task::Release, Client::Amf);
+        let command = PduSessionResourceReleaseCommand {
+            amf_ue_id: id,
+            ran_ue_id: connection.ran_id,
+            nas: None,
+            sessions: [SessionItem { session, transfer }].into(),
+        };
+        send_ngap(connection.gnb, &command.into(), ctx);
+    }
+}

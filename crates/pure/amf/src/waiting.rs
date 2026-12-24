@@ -62,7 +62,7 @@ impl Amf {
             self.phones.set_step(id, step);
             if !is_changing_keys {
                 let held = self.phones.take_held(id);
-                self.transfer_held(held, ctx);
+                self.deliver_held(held, ctx);
             }
         }
     }

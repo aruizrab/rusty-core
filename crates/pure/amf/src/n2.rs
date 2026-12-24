@@ -66,6 +66,19 @@ impl Amf {
                     Err(_) => ctx.emit(|| Event::Ignored),
                 }
             }
+            // What the gNB did not understand of the request changes nothing.
+            ngap::Message::PduSessionResourceSetupResponse(response) => {
+                let id = response.amf_ue_id;
+                if self.identify(from, id, response.ran_ue_id, ctx) {
+                    self.sessions_set_up(id, response, ctx);
+                }
+            }
+            ngap::Message::PduSessionResourceReleaseResponse(response) => {
+                let id = response.amf_ue_id;
+                if self.identify(from, id, response.ran_ue_id, ctx) {
+                    self.sessions_released(id, response, ctx);
+                }
+            }
             ngap::Message::ErrorIndication(error) => self.error_reported(from, &error, ctx),
             _ => ctx.emit(|| Event::Ignored),
         }
@@ -188,7 +201,7 @@ impl Amf {
         };
         send_ngap(connection.gnb, &command.into(), ctx);
         let held = self.phones.take_held(id);
-        self.transfer_held(held, ctx);
+        self.deliver_held(held, ctx);
     }
 
     /// Erases an earlier setup of a gNB. A new one replaces what was agreed on, and
@@ -201,17 +214,20 @@ impl Amf {
         }
     }
 
-    /// Ends a connection. The keys of a registered phone stay, so that it can come back.
+    /// Ends a connection. The keys and the sessions of a registered phone stay, so that it
+    /// can come back.
     pub(crate) fn forget(&mut self, id: AmfUeNgapId, ctx: &mut Ctx<'_, Self>) {
         self.abort(id, Failure::ConnectionLost(None), ctx);
         if let Some(timer) = self.phones.set_deadline(id, None) {
             ctx.cancel_timer(timer);
         }
         let held = self.phones.take_held(id);
+        let supi = self.phones.supi(id);
         if self.phones.disconnect(id) {
             ctx.emit(|| Event::PhoneReleased(id));
         }
-        self.transfer_held(held, ctx);
+        self.deliver_held(held, ctx);
+        self.give_up_sessions_if_unknown(id, supi, ctx);
     }
 }
 

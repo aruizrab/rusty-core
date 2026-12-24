@@ -135,6 +135,21 @@ pub enum Event {
     WrongPhone(Cause),
     /// The AMF could not send what an SMF had for a phone or its gNB, and told the SMF.
     TransferRefused(namf::Error),
+    /// A phone got a session message back, because no SMF could get it.
+    NotForwarded {
+        /// The phone.
+        phone: AmfUeNgapId,
+        /// The session that the message is about.
+        session: PduSessionId,
+    },
+    /// The AMF ended a data session, because the phone started anew, replaced it or is
+    /// gone. The SMF is told as soon as it has a context for it.
+    SessionGivenUp {
+        /// The phone.
+        supi: Supi,
+        /// The session.
+        session: PduSessionId,
+    },
     /// An SMF said that a data session is gone.
     SessionReleased {
         /// The phone, which need not be connected.

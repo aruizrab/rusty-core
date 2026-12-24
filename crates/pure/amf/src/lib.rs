@@ -22,15 +22,31 @@
 //! A phone that was registered before can protect its request with the keys from then.
 //! If that is in order, the AMF goes on with `RegisterAmf` at once (TS 24.501 §4.4.2.5).
 //!
-//! For a phone that is registered, it passes on what an SMF has for the phone and its gNB
-//! (TS 23.502 §4.3.2.2.1, steps 11 and 12):
+//! For a phone that is registered, it passes session messages between the phone and its
+//! gNB on one side and the SMF on the other. This opens a session (TS 23.502
+//! §4.3.2.2.1):
 //!
 //! ```text
 //! phone            gNB                    AMF                      SMF
+//!  │── request ─────┼─────────────────────>│── CreateSmContext ────>│
+//!  │                │                      │<─ its context ─────────│
 //!  │                │                      │<─ N1N2MessageTransfer ─│
 //!  │                │<─ session request ───│── what became of it ──>│
-//!  │<─ NAS message ─│                      │                        │
+//!  │<─ accept ──────│                      │                        │
+//!  │                │── tunnel or failure >│── UpdateSmContext ────>│
 //! ```
+//!
+//! # Which SMF
+//!
+//! The slice decides ([`Config::smfs`]). From then on, the AMF remembers for each session
+//! the SMF and the name that the SMF gave it, also while the phone has no connection. It
+//! forgets them when the SMF says that the session is gone.
+//!
+//! A phone can open another session with the number of an old one. The AMF then ends the
+//! old one, and tells late messages about it from those about the new one.
+//!
+//! When a phone registers from the start, or cannot come back, the AMF ends all its
+//! sessions.
 //!
 //! # When something goes wrong
 //!
@@ -54,8 +70,10 @@
 //! # What it leaves out
 //!
 //! - There is no paging. A phone without a connection counts as not reachable.
-//! - It does not know which SMF serves which session, so it passes nothing on to an SMF, and
-//!   does not refuse a message from the wrong one (issue #31).
+//! - It waits for an SMF without a time limit. A phone asks again if nothing happens.
+//! - Sessions for emergencies, over several accesses, or from another access or 4G.
+//! - It does not tell the SMF that the gNB let a phone go, so the UPF goes on sending
+//!   packets to the old tunnel (TS 23.502 §4.2.6, steps 5 to 7).
 //! - A registered phone can only register from the start again. There are no periodic
 //!   registrations, so the AMF does not notice that a phone is gone unless the gNB says
 //!   so.
@@ -97,12 +115,13 @@ use alloc::{
 use rusty_core_codec::ngap::{self, EncodeError, NodeName};
 use rusty_core_crypto::NasAlgorithm;
 use rusty_core_node::{Ctx, Input, Node, NodeId};
-use rusty_core_types::{GnbId, Guami, Plmn, Snssai, Supi, Tac};
+use rusty_core_types::{Dnn, GnbId, Guami, Plmn, Snssai, Supi, Tac};
 use serde::{Deserialize, Serialize};
 
 pub use interface::{Event, Failure, Message, Timer};
 use phones::Phones;
 pub use phones::Registration;
+use sessions::contexts::Sessions;
 
 /// What an operator decides about an AMF.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -119,6 +138,17 @@ pub struct Config {
     pub ausf: NodeId,
     /// The UDM to ask.
     pub udm: NodeId,
+    /// The SMF for each slice. In a slice without one, no phone gets a data session.
+    pub smfs: BTreeMap<Snssai, SmfChoice>,
+}
+
+/// Which SMF serves the data sessions of a slice.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SmfChoice {
+    /// The SMF.
+    pub smf: NodeId,
+    /// The data network of a session for which the phone names none.
+    pub default_dnn: Dnn,
 }
 
 /// A gNB that completed NG Setup.
@@ -139,6 +169,7 @@ pub struct Amf {
     config: Config,
     gnbs: BTreeMap<NodeId, Gnb>,
     phones: Phones,
+    sessions: Sessions,
 }
 
 impl Amf {
@@ -154,6 +185,7 @@ impl Amf {
             config,
             gnbs: BTreeMap::new(),
             phones: Phones::default(),
+            sessions: Sessions::default(),
         })
     }
 
