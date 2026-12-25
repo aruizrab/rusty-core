@@ -1,6 +1,9 @@
 //! Which session a phone gets: what it asks for, compared with its subscription and with
 //! what the operator configured.
 
+use alloc::collections::BTreeMap;
+use core::fmt;
+
 use rusty_core_codec::{
     nas::sm::{EstablishmentReject, EstablishmentRequest, SmCause, SscModes},
     pfcp,
@@ -11,6 +14,7 @@ use rusty_core_codec::{
     session::{Ambr, SessionType, SscMode},
 };
 use rusty_core_node::NodeId;
+use rusty_core_types::{Dnn, Snssai};
 use serde::{Deserialize, Serialize};
 
 use crate::AddressRange;
@@ -20,8 +24,9 @@ use crate::AddressRange;
 pub struct DataNetwork {
     /// The UPF that is connected to it, one of those of the configuration.
     pub upf: NodeId,
-    /// Addresses for phones. Networks that reach each other must not share any, which the
-    /// SMF does not check.
+    /// Addresses for phones. Networks with different names may share some, because the UPF
+    /// keeps them apart (TS 23.501 §5.6.12). So if two such networks reach each other, give
+    /// them different ones: the SMF cannot know that.
     pub addresses: AddressRange,
     /// How the first flow of a session is treated if the subscription does not say it. Its
     /// 5QI must not stand for a guaranteed rate. TS 23.501 §5.7.2.7 allows one here, but
@@ -30,6 +35,54 @@ pub struct DataNetwork {
     /// The most that a session may use if the subscription does not say it. The phone can
     /// only be told a rate of whole kbit/s (TS 24.501 §9.11.4.14).
     pub ambr: Ambr,
+}
+
+/// Two slices have the same data network, and addresses in common there. A packet for such an
+/// address could be for two phones.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SharedAddresses {
+    /// The name of the network.
+    pub dnn: Dnn,
+    /// The slices.
+    pub slices: [Snssai; 2],
+}
+
+impl fmt::Display for SharedAddresses {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let Self {
+            dnn,
+            slices: [one, other],
+        } = self;
+        let dnn = dnn.as_str();
+        write!(
+            f,
+            "the slices {one} and {other} have the same addresses in the data network `{dnn}`"
+        )
+    }
+}
+
+impl core::error::Error for SharedAddresses {}
+
+/// Checks that each address of a data network belongs to one slice, whichever UPFs they
+/// have.
+pub(crate) fn check_addresses(
+    networks: &BTreeMap<Snssai, BTreeMap<Dnn, DataNetwork>>,
+) -> Result<(), SharedAddresses> {
+    for (position, (&slice, of_slice)) in networks.iter().enumerate() {
+        for (&earlier, of_earlier) in networks.iter().take(position) {
+            for (dnn, network) in of_slice {
+                if let Some(same) = of_earlier.get(dnn)
+                    && same.addresses.overlaps(network.addresses)
+                {
+                    return Err(SharedAddresses {
+                        dnn: dnn.clone(),
+                        slices: [earlier, slice],
+                    });
+                }
+            }
+        }
+    }
+    Ok(())
 }
 
 /// What a phone wants, as far as it says that.

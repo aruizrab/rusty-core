@@ -12,7 +12,7 @@ use rusty_core_codec::{
     session::{Ambr, Arp, ArpPriority, BitRate, FiveQi, SessionType, SscMode},
 };
 use rusty_core_node::NodeId;
-use rusty_core_smf::{self as smf, AddressRange, DataNetwork};
+use rusty_core_smf::{self as smf, AddressRange, DataNetwork, Smf};
 use rusty_core_types::{Dnn, Snssai};
 use rusty_core_upf as upf;
 
@@ -64,7 +64,7 @@ pub(crate) fn data_networks(slices: &[Snssai]) -> BTreeMap<Snssai, BTreeMap<Dnn,
     slices.map(|slice| (slice, networks.clone())).collect()
 }
 
-pub(crate) fn smf(slices: &[Snssai], upf: NodeId, udm: NodeId) -> smf::Config {
+pub(crate) fn smf(slices: &[Snssai], upf: NodeId, udm: NodeId) -> Smf {
     let networks = slices.iter().zip(0..).map(|(slice, number)| {
         let network = DataNetwork {
             upf,
@@ -85,14 +85,15 @@ pub(crate) fn smf(slices: &[Snssai], upf: NodeId, udm: NodeId) -> smf::Config {
         };
         (*slice, BTreeMap::from([(internet(), network)]))
     });
-    smf::Config {
+    Smf::new(smf::Config {
         name: pfcp::NodeId::Ipv4(N4_ADDRESS_OF_SMF),
         address: N4_ADDRESS_OF_SMF,
         upfs: [upf].into(),
         udm,
         networks: networks.collect(),
         epoch: EPOCH,
-    }
+    })
+    .expect("each slice has addresses of its own")
 }
 
 /// The addresses for phones in the slice with this position, all different. They are in

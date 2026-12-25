@@ -37,6 +37,10 @@ impl AddressRange {
         Ipv4Addr::from_bits(address.to_bits() + 1)
     }
 
+    pub(crate) fn overlaps(self, other: Self) -> bool {
+        self.first <= other.last && other.first <= self.last
+    }
+
     fn len(self) -> u64 {
         u64::from(self.last.to_bits() - self.first.to_bits()) + 1
     }
@@ -129,6 +133,23 @@ mod tests {
         for last in [1, 2, 3, 1] {
             assert_eq!(pool.take(range), Some(address(last)));
             pool.give_back(address(last));
+        }
+    }
+
+    #[test]
+    fn ranges_overlap_if_they_share_an_address() {
+        let range = |(first, last)| AddressRange::new(address(first), address(last)).unwrap();
+        let middle = range((3, 6));
+        for (other, expected) in [
+            ((1, 2), false),
+            ((1, 3), true),
+            ((4, 5), true),
+            ((1, 9), true),
+            ((6, 9), true),
+            ((7, 9), false),
+        ] {
+            assert_eq!(middle.overlaps(range(other)), expected, "{other:?}");
+            assert_eq!(range(other).overlaps(middle), expected, "{other:?}");
         }
     }
 
