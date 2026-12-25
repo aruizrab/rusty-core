@@ -86,13 +86,15 @@ impl Refusals {
             ctx.set_timer(SHORTEST + more, Timer::Refusal)
         });
         let may_try_again = match kind {
-            // Item 1. The refusal after the last that is counted makes the SIM invalid.
+            // Item 1. A refusal that is counted only forbids the area, which T3247 always lifts.
+            // The one after the last that is counted makes the SIM invalid (a, iii).
             Kind::Sim => {
                 let is_doubted = self.of_sim < MAX_DOUBTED;
                 self.of_sim += u8::from(is_doubted);
                 is_doubted
             }
-            // Item 5. Here, the last that is counted is the one that the phone believes.
+            // Item 5. Each one disables N1 mode here, which T3247 lifts only below the limit. So
+            // the last that is counted is the one that the phone believes.
             Kind::N1Mode => {
                 self.of_n1_mode = MAX_DOUBTED.min(self.of_n1_mode + 1);
                 self.of_n1_mode < MAX_DOUBTED
