@@ -221,9 +221,11 @@ impl Simulation {
                 }
                 Action::OpenSession(open) => {
                     let session = (node, open.session);
-                    // A phone does not open a session again that it has, also if it loses it
-                    // at the same time.
+                    // A phone that only just started to register does not open a session yet.
+                    // Nor does it open one again that it has, also if it loses it at the same
+                    // time.
                     if self.registered_at_end.contains(&node)
+                        && last_registrations.get(&node) != Some(&step.at)
                         && last_closings.get(&session) != Some(&step.at)
                         && self.sessions_at_end.insert(session)
                     {

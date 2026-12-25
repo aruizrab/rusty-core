@@ -152,7 +152,8 @@ cannot call it yet.
 
 A step that ends a session does nothing if the phone only asks for the session at the same
 time, because there is none yet. And a phone that still has a session does not open it again
-at the moment when it ends. So leave some time between these steps too.
+at the moment when it ends. Nor does a phone open a session at the moment when it starts to
+register, because it is not registered yet. So leave some time between these steps too.
 
 A phone only does this while it is registered and connected. Otherwise it reports that
 it could not. The same happens if the session is in use already, or if the network told

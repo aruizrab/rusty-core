@@ -613,9 +613,9 @@ fn knows_which_data_sessions_should_be_open_at_the_end() {
   phone-2: {supi: imsi-999700000000002, gnb: gnb-1}";
     let steps = "timeline:
   - {at: 100ms, phone: phone-0, do: register}
-  - {at: 100ms, phone: phone-0, do: open_session, session: 15}
   - {at: 100ms, phone: phone-2, do: register}
-  - {at: 100ms, phone: phone-2, do: open_session}";
+  - {at: 200ms, phone: phone-0, do: open_session, session: 15}
+  - {at: 200ms, phone: phone-2, do: open_session}";
     let several = with_steps(&[
         open,
         "at: 1500ms, do: open_session, session: 15",
@@ -634,11 +634,17 @@ fn knows_which_data_sessions_should_be_open_at_the_end() {
     assert_eq!(simulation(&refused).sessions_at_end, [].into());
 }
 
-/// Every order of up to four steps, with and without a session before them. The run decides
+/// Every order of up to four steps of a registered phone, with and without a session
+/// before them. The run decides
 /// what is right.
 #[test]
 fn knows_what_steps_at_the_same_time_do_to_a_data_session() {
-    const STEPS: [&str; 3] = ["open_session", "close_session", "network_close_session"];
+    const STEPS: [&str; 4] = [
+        "register",
+        "open_session",
+        "close_session",
+        "network_close_session",
+    ];
     let mut orders = vec![vec![]];
     let mut start = 0;
     for _ in 0..4 {
@@ -671,6 +677,7 @@ fn knows_what_steps_at_the_same_time_do_to_a_data_session() {
                 .map(|(number, _)| (id, number))
                 .collect();
             assert_eq!(simulation.sessions_at_end, open, "{steps:?}");
+            assert!(phone.is_registered(), "{steps:?}");
             outcomes[open.len()] += 1;
         }
     }
@@ -1011,6 +1018,29 @@ fn the_phones_of_groups_register_and_open_sessions() {
     for (phone, expected) in &others.0 {
         assert_eq!(commands.0.get(phone), Some(expected));
     }
+}
+
+/// `validate` refuses a time of zero, which would be too early.
+#[test]
+fn a_group_can_open_its_sessions_right_after_it_registers() {
+    let yaml = TWO_GROUPS
+        .replace("open_session_after: 500ms", "open_session_after: 1ns")
+        .replace("open_session_after: 1s", "open_session_after: 1ns");
+    assert_eq!(yaml.matches("after: 1ns").count(), 2);
+    let mut simulation = simulation(&yaml);
+    assert_eq!(simulation.sessions_at_end.len(), 50);
+
+    let end = Time::from_nanos(10_000_000_000);
+    simulation.sim.run_until(end, &mut ());
+
+    let phones = simulation.sim.nodes().filter_map(|(id, node)| match node {
+        AnyNode::Phone(phone) => Some((id, phone)),
+        _ => None,
+    });
+    let open: BTreeSet<_> = phones
+        .flat_map(|(id, phone)| phone.data_sessions().map(move |(session, _)| (id, session)))
+        .collect();
+    assert_eq!(open, simulation.sessions_at_end);
 }
 
 #[test]
