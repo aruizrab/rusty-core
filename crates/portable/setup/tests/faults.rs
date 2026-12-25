@@ -243,6 +243,38 @@ fn faults_on_the_sbi_pass() {
     strikes("sbi");
 }
 
+/// The first try of every phone to register is lost, so they are told to open their data
+/// sessions long before they can.
+#[test]
+fn phones_of_a_group_open_their_sessions_after_a_late_registration() {
+    let yaml = "format: 1
+seed: 1
+network: {plmn: 999-70, slices: [\"1\"]}
+gnbs:
+  gnb-1: {id: 000001/24, tracking_area: \"000001\"}
+phones: {}
+groups:
+  meters:
+    count: 10
+    first_supi: imsi-999700000000001
+    gnbs: [gnb-1]
+    arrival: {start: 1s, pattern: together}
+    open_session_after: 1s
+timeline: []
+faults:
+  lost: {at: 1s, for: 1s, do: drop, interface: n2}
+capture: {interfaces: []}
+stop: {at: 60s}
+";
+    let (simulation, log) = run(&Scenario::parse(yaml).unwrap());
+    assert!(log.struck.len() >= 10, "{:?}", log.struck);
+    let phones = simulation.sim.nodes().filter_map(|(_, node)| match node {
+        AnyNode::Phone(phone) => Some(phone.data_sessions().count()),
+        _ => None,
+    });
+    assert_eq!(phones.collect::<Vec<_>>(), [1; 10]);
+}
+
 /// At rest, and in the middle of registrations, sessions, pings and phones that leave.
 #[test]
 fn restarts_pass() {

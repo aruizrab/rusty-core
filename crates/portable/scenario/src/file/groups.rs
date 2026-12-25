@@ -45,9 +45,9 @@ pub(super) struct GroupFile {
     slice: Option<Spanned<Snssai>>,
     /// When the phones register.
     arrival: ArrivalFile,
-    /// How long after its registration each phone opens an IPv4 data session, such as "1s".
-    /// More than zero, because it has to be registered first. If absent, it does not open
-    /// one.
+    /// How long after it starts to register each phone opens an IPv4 data session, such as
+    /// "1s". More than zero, because it has to be registered first. If it is not by then, it
+    /// opens the session as soon as it is. If absent, it does not open one.
     #[serde(default, deserialize_with = "present")]
     #[schemars(with = "Time", transform = without_default)]
     open_session_after: Option<Spanned<Time>>,

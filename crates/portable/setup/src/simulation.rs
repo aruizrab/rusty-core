@@ -224,6 +224,8 @@ impl Simulation {
             let phone = phone.ok_or(SetupError::UnknownName)?;
             let node = phone_node(phone.supi);
             let is_valid = phone.subscription == Subscription::Valid;
+            // It has lost its sessions, and does not ask for new ones before it is registered.
+            let is_registering = last.registrations.get(&node) == Some(&step.at);
             let mut target = node;
             let command = match &step.action {
                 Action::Register => {
@@ -247,7 +249,7 @@ impl Simulation {
                 Action::NetworkDeregister => {
                     // The AMF hears of the removal before a registration that starts at the
                     // same time, which then goes on (TS 24.501 §5.5.2.3.5 d).
-                    if last.registrations.get(&node) != Some(&step.at) {
+                    if !is_registering {
                         self.expect_gone(node);
                     }
                     target = AMF;
@@ -259,12 +261,10 @@ impl Simulation {
                 }
                 Action::OpenSession(open) => {
                     let session = (node, open.session);
-                    // A phone that only just started to register does not open a session yet.
-                    // Nor does it open one again that it has, also if it loses it at the same
-                    // time.
+                    // A phone does not open a session again that it has, also if it loses it at
+                    // the same time. If it only just started to register, it has none.
                     if self.registered_at_end.contains(&node)
-                        && last.registrations.get(&node) != Some(&step.at)
-                        && last.closings.get(&session) != Some(&step.at)
+                        && (is_registering || last.closings.get(&session) != Some(&step.at))
                         && self.sessions_at_end.insert(session)
                     {
                         last.openings.insert(session, step.at);
@@ -272,8 +272,13 @@ impl Simulation {
                     open_session(open).into()
                 }
                 Action::CloseSession(session) => {
-                    // A phone does not close a session that it only just asked for.
-                    self.expect_closed((node, *session), step.at, &mut last);
+                    if is_registering {
+                        // The phone has not asked for it yet, and does not any more.
+                        self.sessions_at_end.remove(&(node, *session));
+                    } else {
+                        // A phone does not close a session that it only just asked for.
+                        self.expect_closed((node, *session), step.at, &mut last);
+                    }
                     Command::CloseSession(*session).into()
                 }
                 Action::NetworkCloseSession(session) => {

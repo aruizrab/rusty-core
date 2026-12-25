@@ -34,8 +34,8 @@ pub struct Group {
     pub slice: Option<Snssai>,
     /// When its phones register.
     pub arrival: Arrival,
-    /// How long after its registration each phone opens a data session. If absent, it does
-    /// not.
+    /// How long after it starts to register each phone opens a data session, or later once it is
+    /// registered. If absent, it does not.
     #[serde(
         serialize_with = "optional_nanos",
         skip_serializing_if = "Option::is_none"

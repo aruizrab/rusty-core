@@ -34,6 +34,9 @@
 //! tries again after 30 to 60 minutes. Only after ten such refusals that are about its SIM or
 //! its use of 5G, and no success in between, does it stop for good (TS 24.501 §5.3.20.2).
 //!
+//! A phone that is told to open a data session before it is registered does so once it is, if it
+//! is registering or is going to try again by itself (TS 24.501 §6.1.1).
+//!
 //! If the network did not get an answer, the phone answers the same message again. It
 //! takes new keys at any time.
 //!
@@ -113,7 +116,7 @@ use rusty_core_node::{Input, Node, NodeId, TimerId};
 use rusty_core_types::{Guti, PduSessionId, Plmn, Supi};
 use serde::{Deserialize, Serialize};
 
-use data_session::DataSessions;
+use data_session::{DataSessions, Wanted};
 use deregistration::Leaving;
 use identity::Identity;
 use misbehavior::Misbehaving;
@@ -174,6 +177,8 @@ pub struct Phone {
     last_transaction: u8,
     /// Which data sessions it may not ask for at the moment.
     waits: Waits,
+    /// The data sessions that it asks for once it is registered.
+    wanted: Vec<Wanted>,
     pings: Pings,
     traffic: OwnTraffic,
     /// Only for a phone that misbehaves, because an honest one needs nothing of it.
@@ -206,6 +211,11 @@ struct Deregistered {
 }
 
 impl Deregistered {
+    /// Whether the phone registers by itself, without being told to.
+    const fn will_register(&self) -> bool {
+        self.retry.is_some() || self.register_after_refusal || self.register_on_release
+    }
+
     /// The phone does not register by itself any more.
     fn stop_waiting(&mut self, ctx: &mut Ctx<'_>) {
         self.register_on_release = false;
@@ -239,6 +249,17 @@ struct Registered {
     connected: bool,
 }
 
+impl State {
+    /// Whether the phone is registering, or does so later by itself.
+    const fn will_register(&self) -> bool {
+        match self {
+            Self::Registering(_) => true,
+            Self::Deregistered(deregistered) => deregistered.will_register(),
+            Self::Registered(_) | Self::Leaving(_) => false,
+        }
+    }
+}
+
 impl Phone {
     /// Creates a phone, which does nothing until it is told to.
     ///
@@ -264,6 +285,7 @@ impl Phone {
             refusals: Refusals::default(),
             last_transaction: 0,
             waits: Waits::default(),
+            wanted: Vec::new(),
             pings: Pings::default(),
             traffic: OwnTraffic::default(),
             misbehaving: None,
@@ -307,7 +329,10 @@ impl Phone {
 
     fn handle_command(&mut self, command: Command, ctx: &mut Ctx<'_>) {
         match command {
-            Command::Register => self.register_and_behave(ctx),
+            Command::Register => {
+                self.forget_wanted(ctx);
+                self.register_and_behave(ctx);
+            }
             Command::Deregister => {
                 self.behave(ctx);
                 self.traffic.stop(ctx);
@@ -324,8 +349,12 @@ impl Phone {
                 dnn,
             } => self.advance(|phone, state| {
                 let State::Registered(mut registered) = state else {
-                    let reason = SessionFailure::NotConnected;
-                    ctx.emit(|| Event::SessionNotOpened { session, reason });
+                    let wanted = Wanted {
+                        session,
+                        session_type,
+                        dnn,
+                    };
+                    phone.open_later(wanted, state.will_register(), ctx);
                     return state;
                 };
                 phone.open_session(&mut registered, session, session_type, dnn, ctx);
@@ -333,8 +362,7 @@ impl Phone {
             }),
             Command::CloseSession(session) => self.advance(|phone, state| {
                 let State::Registered(mut registered) = state else {
-                    let reason = SessionFailure::NotConnected;
-                    ctx.emit(|| Event::SessionNotClosed { session, reason });
+                    phone.close_unregistered(session, ctx);
                     return state;
                 };
                 phone.close_session(&mut registered, session, ctx);
@@ -670,5 +698,6 @@ impl Node for Phone {
                 }
             },
         }
+        self.open_wanted(ctx);
     }
 }
