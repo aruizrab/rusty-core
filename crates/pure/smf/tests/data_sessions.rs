@@ -943,6 +943,7 @@ fn a_message_that_does_not_ask_for_a_session_is_refused() {
     let status = |cause, transaction| Some((transaction, Status { cause }.into()));
     let request = EstablishmentRequest::default();
     let release = ReleaseRequest { cause: None };
+    let refusal = EstablishmentReject::new(SmCause::NetworkFailure);
     let mut other_session = message(OPENING, request);
     other_session.0[1] = 6;
     let mut unknown_type = message(OPENING, request);
@@ -956,6 +957,15 @@ fn a_message_that_does_not_ask_for_a_session_is_refused() {
         (
             message(OPENING, release),
             status(SmCause::MessageTypeNotCompatible, OPENING),
+        ),
+        (
+            message(None, release),
+            status(SmCause::InvalidPtiValue, None),
+        ),
+        // Only the network sends this one.
+        (
+            message(OPENING, refusal),
+            status(SmCause::MessageTypeNotImplemented, OPENING),
         ),
         (
             unknown_type,
@@ -1517,6 +1527,26 @@ fn a_phone_that_does_not_accept_the_session_does_not_keep_it() {
         let (_, sent) = core.gnb_says(context, gnb_released());
         assert_ended(&sent, context, true);
         core.assert_nothing_is_left();
+    }
+}
+
+/// TS 24.501 §7.3.1 c and §7.4.
+#[test]
+fn a_message_that_does_not_fit_changes_nothing() {
+    let request = Body::from(EstablishmentRequest::default());
+    let refusal = EstablishmentReject::new(SmCause::NetworkFailure).into();
+    for (transaction, message, cause) in [
+        (None, request.clone(), SmCause::InvalidPtiValue),
+        (OPENING, request, SmCause::MessageTypeNotCompatible),
+        (OPENING, refusal, SmCause::MessageTypeNotImplemented),
+    ] {
+        let mut core = Core::new();
+        let context = core.opened(1);
+        let (answer, sent) = core.phone_says(context, transaction, message);
+        let answer = answer.unwrap();
+        let expected = (transaction, Status { cause }.into());
+        assert_eq!(read(answer.nas.as_ref()), expected);
+        assert_eq!((answer.gnb, sent), (None, vec![]));
     }
 }
 

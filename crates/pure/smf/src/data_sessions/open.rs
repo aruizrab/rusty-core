@@ -465,8 +465,11 @@ fn read_request(
             return Ok((transaction, request.into()));
         }
         // TS 24.501 §7.3.1 c.
-        (sm::Body::EstablishmentRequest(_), None) => SmCause::InvalidPtiValue,
+        (sm::Body::EstablishmentRequest(_) | sm::Body::ReleaseRequest(_), None) => {
+            SmCause::InvalidPtiValue
+        }
         // TS 24.501 §7.4.
+        (body, _) if !body.is_for(Side::Network) => SmCause::MessageTypeNotImplemented,
         _ => SmCause::MessageTypeNotCompatible,
     };
     let session = Some(session);

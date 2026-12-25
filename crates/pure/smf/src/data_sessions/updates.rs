@@ -107,7 +107,10 @@ impl Smf {
             sm::Body::Status(Status { cause }) => {
                 return self.phone_reported(id, update, transaction, cause, ctx);
             }
+            // TS 24.501 §7.3.1 c.
+            sm::Body::EstablishmentRequest(_) if transaction.is_none() => SmCause::InvalidPtiValue,
             // TS 24.501 §7.4.
+            body if !body.is_for(Side::Network) => SmCause::MessageTypeNotImplemented,
             _ => SmCause::MessageTypeNotCompatible,
         };
         let nas = session.message(transaction, Status { cause });

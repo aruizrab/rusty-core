@@ -806,6 +806,17 @@ fn releases_a_session_that_was_offered_with_a_fault() {
     let expected = [told(1, 9, SmCause::PtiMismatch), unexpected()];
     assert_eq!(after_fault(&did, Fault::QosSemantics), expected);
     assert_eq!(bench.sessions(), [1]);
+
+    // Nor if the accept names no transaction or no session (TS 24.501 §7.3).
+    for (session, number) in [(1, 0), (0, 1)] {
+        let mut bench = Bench::registered();
+        bench.ask(1);
+        let mut octets = faulty_accept(1, 1);
+        octets[1..3].copy_from_slice(&[session, number]);
+        let did = bench.session_octets(1, octets);
+        assert_eq!(after_fault(&did, Fault::QosSemantics), NOTHING);
+        assert_eq!(bench.wait(TIMER), [asked(1, 1, None)]);
+    }
 }
 
 /// Session 1 and a command of the network to change it, without what it should say.

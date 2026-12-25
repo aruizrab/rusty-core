@@ -23,7 +23,7 @@ use super::{
 };
 use crate::{
     nas::{
-        Timer,
+        Side, Timer,
         convert::{dnn_from_wire, dnn_to_wire, slice_from_wire, slice_to_wire},
     },
     session::{Ambr, SessionType, SscMode},
@@ -54,8 +54,9 @@ pub struct Message {
     pub body: Body,
 }
 
+/// Lists the messages, each with its number and who can receive it.
 macro_rules! bodies {
-    ($($name:ident is $wire:ident = $code:expr,)*) => {
+    ($($name:ident is $wire:ident = $code:path, for $($receiver:ident)|+;)*) => {
         /// What a message says. Every type that is implemented is here.
         #[derive(Clone, Debug, PartialEq, Eq)]
         #[non_exhaustive]
@@ -69,6 +70,23 @@ macro_rules! bodies {
         impl Body {
             /// The type of each message (TS 24.501 §9.7).
             const CODES: &[u8] = &[$($code),*];
+
+            /// Whether this side can receive messages of this type (TS 24.501 §8.3).
+            pub(super) const fn is_type_for(code: u8, receiver: Side) -> bool {
+                match code {
+                    $($code => matches!(receiver, $(Side::$receiver)|+),)*
+                    _ => false,
+                }
+            }
+
+            /// Whether this side can receive the message. If not, its type counts as one
+            /// that does not exist (TS 24.501 §7.4).
+            #[must_use]
+            pub const fn is_for(&self, receiver: Side) -> bool {
+                match self {
+                    $(Self::$name(_) => Self::is_type_for($code, receiver),)*
+                }
+            }
 
             fn from_wire(message: Wire, code: u8) -> Result<Self, Fault> {
                 match message {
@@ -96,24 +114,40 @@ macro_rules! bodies {
 
 bodies! {
     EstablishmentRequest is PduSessionEstablishmentRequest = Message::ESTABLISHMENT_REQUEST,
+        for Network;
     EstablishmentAccept is PduSessionEstablishmentAccept = Message::ESTABLISHMENT_ACCEPT,
-    EstablishmentReject is PduSessionEstablishmentReject = 195,
-    ReleaseRequest is PduSessionReleaseRequest = Message::RELEASE_REQUEST,
-    ReleaseReject is PduSessionReleaseReject = 210,
-    ReleaseCommand is PduSessionReleaseCommand = Message::RELEASE_COMMAND,
-    ReleaseComplete is PduSessionReleaseComplete = 212,
-    Status is FiveGsmStatus = 214,
+        for Phone;
+    EstablishmentReject is PduSessionEstablishmentReject = Message::ESTABLISHMENT_REJECT,
+        for Phone;
+    ReleaseRequest is PduSessionReleaseRequest = Message::RELEASE_REQUEST, for Network;
+    ReleaseReject is PduSessionReleaseReject = Message::RELEASE_REJECT, for Phone;
+    ReleaseCommand is PduSessionReleaseCommand = Message::RELEASE_COMMAND, for Phone;
+    ReleaseComplete is PduSessionReleaseComplete = Message::RELEASE_COMPLETE, for Network;
+    Status is FiveGsmStatus = Message::STATUS, for Phone | Network;
 }
 
 impl Message {
-    // Types of messages (TS 24.501 §9.7), of those whose faults have an answer of
-    // their own.
+    // Types of messages (TS 24.501 §9.7).
     pub(super) const ESTABLISHMENT_REQUEST: u8 = 193;
     pub(super) const ESTABLISHMENT_ACCEPT: u8 = 194;
+    pub(super) const ESTABLISHMENT_REJECT: u8 = 195;
     pub(super) const RELEASE_REQUEST: u8 = 209;
+    pub(super) const RELEASE_REJECT: u8 = 210;
     pub(super) const RELEASE_COMMAND: u8 = 211;
+    const RELEASE_COMPLETE: u8 = 212;
+    const STATUS: u8 = 214;
+    // These are not implemented, but the checks of the header know them.
+    pub(super) const AUTHENTICATION_COMMAND: u8 = 197;
+    pub(super) const AUTHENTICATION_COMPLETE: u8 = 198;
+    pub(super) const AUTHENTICATION_RESULT: u8 = 199;
+    pub(super) const MODIFICATION_REQUEST: u8 = 201;
+    pub(super) const MODIFICATION_REJECT: u8 = 202;
 
     /// Decodes a message, which must take up all the octets.
+    ///
+    /// This does not know who received it. So a message whose content is correct can still
+    /// be for the other side, which [`Body::is_for`] tells, or have a transaction or a session
+    /// that does not fit (TS 24.501 §7.3). Whoever receives it checks that.
     ///
     /// # Errors
     ///

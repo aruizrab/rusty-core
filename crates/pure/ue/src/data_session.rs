@@ -462,7 +462,7 @@ impl Phone {
                 let Some(answer) = error.answer(Side::Phone) else {
                     return;
                 };
-                (answer, error.cause())
+                (answer, error.cause(Side::Phone))
             }
         };
         // The number 0 in the message is ignored (§7.3.2), and so is another session than
