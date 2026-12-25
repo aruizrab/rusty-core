@@ -146,6 +146,11 @@ impl Endpoint {
         &self.local.addresses
     }
 
+    /// All associations, also those that are not open yet or are closing.
+    pub fn associations(&self) -> impl Iterator<Item = AssociationId> {
+        self.associations.keys().copied()
+    }
+
     /// Opens an association. [`Event::Opened`] or [`Event::Closed`] says what came of it.
     /// `peers` are addresses of one peer, the preferred one first.
     ///

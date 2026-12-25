@@ -59,18 +59,7 @@ second implementation to test against until then.
 
 ## What each cluster needs
 
-| Pod | Works through |
-|---|---|
-| Runs as root with default capabilities, Kubernetes `baseline` policy | `NET_RAW`, which containerd grants by default |
-| Asks for `NET_RAW` explicitly | Not allowed by `baseline` or `restricted` |
-| Runs as a normal user | `NET_RAW` granted **and** set on the program file |
-| `restricted` policy | Only the kernel transport |
-
-For a normal user, the program file must carry `cap_net_raw+p` and the program must enable the capability
-itself. With the more common `+ep`, the container does not start at all where `NET_RAW` is not granted.
-This also works with `allowPrivilegeEscalation: false`, but only if the runtime starts the program directly:
-that setting makes Linux ignore the file's capability when a shell or wrapper starts it. Tested in pods on
-containerd 2.3.
+[sctp.md](../sctp.md) lists it.
 
 ## Consequences
 
@@ -92,13 +81,24 @@ containerd 2.3.
   pod and through a Service. After the module was loaded there, one short association still completed,
   because the kernel's ABORT carried a bad checksum. That is luck and not a reason to rely on it.
 - Managed clusters, OpenShift, other container runtimes and other network plugins.
-- Moving to the kernel transport while running.
 - Long runs and high rates.
 
 Since then our own SCTP is written ([#85](https://github.com/aruizrab/rusty-core/issues/85)), in `crates/pure/sctp`.
 `scripts/check-sctp.sh` tests it in CI against the kernel of Ubuntu 24.04 in both roles, over IPv4 and IPv6, with
 10% of packets lost, with one of several addresses failing, and with a restart of either side. Hostile input is
 covered by tests and fuzzing.
+
+The choice is written too ([#86](https://github.com/aruizrab/rusty-core/issues/86)), in `crates/native/transport`.
+The same script tests all four rows of the table above, moving to the kernel while running, and a normal user with
+and without `NET_RAW`. For the sockets it uses two libraries, so that we need no `unsafe`:
+
+- **`rustix`** for the raw sockets. It is widely used, and also raises the capability.
+- **`lksctp`** 0.3.0 for the kernel's SCTP. It is new and has few users, but it is small, depends only on `libc`,
+  and reports every event that we need with several addresses. The others we looked at miss some of that or need an
+  async runtime. Only one file of ours uses it, and the tests cover that file against a real kernel.
+
+With the kernel, each association has a socket and a thread of its own. Otherwise all of them would share the
+buffer for sending, and one peer that takes nothing could stop N2 for everybody.
 
 ## Alternatives
 

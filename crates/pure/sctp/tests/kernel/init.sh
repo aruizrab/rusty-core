@@ -6,9 +6,8 @@
 mount -t proc proc /proc
 mount -t sysfs sys /sys
 mount -t devtmpfs dev /dev
-for module in libcrc32c udp_tunnel ip6_udp_tunnel sctp; do
-  insmod /modules/$module.ko
-done
+# shellcheck disable=SC2154 # The kernel sets it, from its command line.
+[ "$sctp" = false ] || /modules/load
 
 cd /proc/sys/net || exit
 for link in 0 1; do
@@ -24,12 +23,15 @@ ip address add 192.0.2.2/24 dev eth0
 ip address add 198.51.100.2/24 dev eth1
 ip address add 2001:db8:1::2/64 dev eth0
 ip address add 2001:db8:2::2/64 dev eth1
-# The usual values, but a tenth of each time, so that the tests take less long.
-echo 300 >sctp/rto_initial
-echo 100 >sctp/rto_min
-echo 6000 >sctp/rto_max
-echo 3000 >sctp/hb_interval
-echo 20 >sctp/sack_timeout
+if [ -e sctp ]; then
+  # The usual values, but a tenth of each time, so that the tests take less long.
+  echo 300 >sctp/rto_initial
+  echo 100 >sctp/rto_min
+  echo 6000 >sctp/rto_max
+  echo 3000 >sctp/hb_interval
+  echo 20 >sctp/sack_timeout
+fi
+cd /
 
 exec </dev/ttyS1 >/dev/ttyS1 2>&1
 stty -echo -onlcr

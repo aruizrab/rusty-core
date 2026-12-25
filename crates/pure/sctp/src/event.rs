@@ -60,6 +60,15 @@ pub struct Datagram {
 #[serde(transparent)]
 pub struct AssociationId(pub(crate) u64);
 
+impl AssociationId {
+    /// Names an association of something else that has the same events, such as the SCTP of
+    /// an operating system. An [`Endpoint`](crate::Endpoint) counts its own from zero.
+    #[must_use]
+    pub const fn from_number(number: u64) -> Self {
+        Self(number)
+    }
+}
+
 /// A message of the user.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Message {
