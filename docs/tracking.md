@@ -15,7 +15,7 @@ existing one first. An issue has:
 | Status | `status:triage` `status:ready` `status:in-progress` `status:blocked` `status:in-review` | exactly one while open, none when closed |
 | Priority | `priority:critical` `priority:high` `priority:medium` `priority:low` | exactly one after triage |
 | Area | `area:*` | one or more after triage |
-| Milestone | | set once the work is committed to, and always for missing 3GPP behavior; never on a goal |
+| Milestone | | set once the work is committed to, and always for missing 3GPP behavior; never on a goal. An issue without one can be taken at any time |
 
 Dependencies between issues use GitHub's "blocked by" relation. Labels are defined in
 [`.github/labels.json`](../.github/labels.json); change them there.
@@ -78,14 +78,20 @@ repeat a label change or say that work continues.
 
 ## Milestones
 
-A milestone is a version that does something demonstrable, and its description
-says what. It closes when all its issues are closed. Move unfinished issues out
+A milestone is a set of issues that together achieve something you can see. Its
+name says what, and its description says when it is achieved. It is not a version
+and is never named after one: a release contains whatever is on `main` by then,
+often parts of several milestones. In documents, name a planned feature's
+milestone, not a version.
+
+It closes when all its issues are closed. Move unfinished issues out
 explicitly, with a comment, rather than letting a milestone linger.
 
-Milestones are not a queue. Work on several can go on at once, and the number of a
-milestone never holds an issue back. Only an open issue in its "blocked by" list
+Milestones are not a queue. Work on several can go on at once, and a milestone
+never holds an issue back. Only an open issue in its "blocked by" list
 does. Add such a link only if the work really cannot start without the other.
-Releases still come out in the order of their versions.
+[ROADMAP.md](../ROADMAP.md#milestones) lists them in the order that we prefer, for
+when there is a choice.
 
 There is no project board. It would be a second copy of the status that can
 drift from the labels. Filter issues by label or milestone instead.

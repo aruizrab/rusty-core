@@ -140,16 +140,16 @@ it.
 | Goal | Difference | Reason |
 |---|---|---|
 | `interop` | OCUDU instead of srsRAN | It is the successor of srsRAN. [#192](https://github.com/aruizrab/rusty-core/issues/192) also writes down whether srsRAN works |
-| `control-plane` | The MCP server comes with v0.5.0, not in milestone M3 as the maintainer's original text planned | An agent first needs a live core that it can pause and change |
+| `control-plane` | The MCP server comes with the milestone "AI agents operate the core", not with M3 as the maintainer's original text planned | An agent first needs a live core that it can pause and change |
 | `real-bytes` | Independent oracles are weaker for NAS and PFCP today: captured messages and vectors, no second encoder | None was at hand. [#186](https://github.com/aruizrab/rusty-core/issues/186) adds one |
 
 ### Later than the rest
 
 | Goal | Difference |
 |---|---|
-| `core-functions` | PCF and NSSF come with v0.6.0. Until then policy and slices come from the scenario. The NRF comes with v0.7.0, when functions first have to find each other |
-| `core-functions`, `packaging` | The NWDAF subset ([#187](https://github.com/aruizrab/rusty-core/issues/187)) and the Kubernetes operator ([#188](https://github.com/aruizrab/rusty-core/issues/188)) come with v0.8.0, after all other functions |
-| `core-functions` | Roaming ([#286](https://github.com/aruizrab/rusty-core/issues/286)), 4G ([#288](https://github.com/aruizrab/rusty-core/issues/288)) and voice ([#287](https://github.com/aruizrab/rusty-core/issues/287)) come after v0.8.0, one release each |
-| `interop` | Real radio hardware ([#289](https://github.com/aruizrab/rusty-core/issues/289)) has an open issue but no release, because it needs equipment and perhaps a license to transmit |
-| `real-bytes`, `dataset` | The capture of calls between functions comes with v0.7.0 ([#185](https://github.com/aruizrab/rusty-core/issues/185)). Before that they are typed messages, recorded as events |
-| `releases` | Everything follows Release 17 until v0.6.0 |
+| `core-functions` | PCF and NSSF come with the milestone "Slices and policies change during a run". Until then policy and slices come from the scenario. The NRF comes with "The core runs on a Kubernetes cluster", when functions first have to find each other |
+| `core-functions`, `packaging` | The NWDAF subset ([#187](https://github.com/aruizrab/rusty-core/issues/187)) and the Kubernetes operator ([#188](https://github.com/aruizrab/rusty-core/issues/188)) come after all other functions |
+| `core-functions` | Roaming ([#286](https://github.com/aruizrab/rusty-core/issues/286)), 4G ([#288](https://github.com/aruizrab/rusty-core/issues/288)) and voice ([#287](https://github.com/aruizrab/rusty-core/issues/287)) come after that, each as a milestone of its own |
+| `interop` | Real radio hardware ([#289](https://github.com/aruizrab/rusty-core/issues/289)) has an open issue but no milestone, because it needs equipment and perhaps a license to transmit |
+| `real-bytes`, `dataset` | The capture of calls between functions comes with the milestone "The core runs on a Kubernetes cluster" ([#185](https://github.com/aruizrab/rusty-core/issues/185)). Before that they are typed messages, recorded as events |
+| `releases` | Everything follows Release 17 until the milestone "One scenario mixes 3GPP releases" |

@@ -25,42 +25,47 @@ that would compete with everything above. If you need one, use
 
 ## Milestones
 
-Each milestone is a collection of issues that together can be demonstrated. There are no dates, because there is no
-track record yet to base them on.
+A milestone is a set of issues that together achieve something you can see. It is not a version: a release contains
+whatever is on `main` by then, which can be parts of several milestones. The [changelog](CHANGELOG.md) says which version
+brought what. There are no dates, because there is no track record yet to base them on.
 
-**They are not a queue.** Several can be worked on at once. An issue waits only for the issues that it names as
-blocking, never for an earlier milestone. Releases come out in the order of their versions, so a later milestone that
-is finished early waits for its release, not for its work.
+**They are not a queue.** The table is in the order in which we would rather work, so when two issues are equally ready,
+take the one of the earlier milestone. But several can be worked on at once, and an issue waits only for the issues that
+it names as blocking, never for a milestone.
 
-| Milestone | Done when |
+| Milestone | Achieved when |
 |---|---|
-| **v0.1.0: One phone registers, reproducibly** | One command runs a YAML scenario in which a simulated phone registers; Wireshark decodes the capture, and running it again, natively or as wasm, gives the same bytes |
-| **v0.2.0: Sessions, faults and datasets** | A population of phones opens data sessions while faults are injected, and the run produces events, KPIs, ground-truth labels and a manifest |
-| **v0.3.0: External simulators attach** | UERANSIM and PacketRusher register and pass traffic against an unprivileged container that needs no kernel module; a first web viewer opens a saved run |
-| **v0.4.0: A live core in the browser** | The landing page runs a real scenario in the visitor's browser, which can be paused, stepped and forked from the web console |
-| **v0.5.0: Agents operate the core** | An LLM agent diagnoses and repairs an injected fault through MCP, and every action it took is in the audit log |
-| **v0.6.0: Mobility, radio and 3GPP releases** | Phones move between cells under a radio model, slices and policy are dynamic, and one scenario mixes releases |
-| **v0.7.0: Distributed on Kubernetes** | One container per function, using the standard HTTP/2 interfaces, passes the same scenarios |
-| **v0.8.0: Analytics and automated clusters** | The core offers a subset of the NWDAF, and a Kubernetes operator installs and updates it |
-| **v0.9.0: Roaming** | A phone of one simulated network registers and uses data in another |
-| **v0.10.0: Working with 4G** | A phone moves between 5G and 4G and keeps its session |
-| **v0.11.0: Voice calls** | Two simulated phones call each other through the core |
-| **v1.0.0: Measured scale and stable formats** | Scale results are published, and the scenario, dataset and API formats have compatibility guarantees. See [below](#when-10-comes) |
+| **One phone registers, and every run repeats exactly** | One command runs a YAML scenario in which a simulated phone registers; Wireshark decodes the capture, and running it again, natively or as wasm, gives the same bytes |
+| **Every run is a complete dataset** | A population of phones opens data sessions while faults are injected, and the run produces events, KPIs, ground-truth labels and a manifest |
+| **Outside simulators connect to the core** | UERANSIM and PacketRusher register and pass traffic against an unprivileged container that needs no kernel module |
+| **A saved run opens in the browser** | The web console opens a recorded run and shows its messages, down to their bytes |
+| **A live core runs in the browser** | The landing page runs a real scenario in the visitor's browser, which can be paused, stepped and forked from the web console |
+| **AI agents operate the core** | An LLM agent diagnoses and repairs an injected fault through MCP, and every action it took is in the audit log |
+| **Phones move between cells** | Groups of phones move under a radio model, and are handed over over Xn and N2 without losing their sessions |
+| **Slices and policies change during a run** | An NSSF chooses slices and a PCF decides policy, and a change of policy reaches open sessions |
+| **One scenario mixes 3GPP releases** | Nodes of Release 17, 18 and 19 run in one scenario, and none sends anything that its release does not have |
+| **The core runs on a Kubernetes cluster** | One container per function, using the standard HTTP/2 interfaces, passes the same scenarios, installed by a Helm chart or an operator |
+| **The core analyses its own data** | The core offers a subset of the NWDAF, and its results are compared with the ground truth |
+| **Phones roam into other networks** | A phone of one simulated network registers and uses data in another |
+| **Phones move between 5G and 4G** | A phone moves between 5G and 4G and keeps its session |
+| **Phones call each other** | Two simulated phones call each other through the core |
+| **Labs can rely on speed and formats** | Scale results are published, and the scenario, dataset and API formats have compatibility guarantees. See [below](#when-10-comes) |
 
-**v0.1.0 is the minimum core that runs**, and nothing more: one gNB, one phone, one successful
+**The first is the minimum core that runs**, and nothing more: one gNB, one phone, one successful
 registration, and proof that it repeats. It is built and on `main`.
-Everything after it is a feature added to a core that already works. The first published release is v0.2.0.
+Everything after it is a feature added to a core that already works.
 
 Every requirement of a goal has at least one issue. Those of later milestones are outlines, which are refined or
 split when somebody starts them, because a detailed plan made now would be a guess.
 
-**Why outside simulators are released before the browser.** Our phones, radios and core share one codebase, so
+**Why outside simulators come before the browser.** Our phones, radios and core share one codebase, so
 they can all misread the specification in the same way and still agree with each other. Wireshark checks
 that messages are well formed, not that the behavior is right. Datasets from a core that has never
 talked to anyone else would be hard to trust.
 
-**Without a release:** [real radio hardware and phones](https://github.com/aruizrab/rusty-core/issues/289). It needs
-equipment and perhaps a license to transmit, so no release waits for it.
+**Without a milestone:** issues that anyone can take at any time and that nothing waits for, such as
+[real radio hardware and phones](https://github.com/aruizrab/rusty-core/issues/289), which needs equipment and perhaps a
+license to transmit.
 
 ## When 1.0 comes
 
@@ -69,11 +74,12 @@ that breaks the scenario, dataset or API formats needs a new major version, and 
 minor one.
 
 So 1.0 is a promise about the formats, not the end of the list of features. It comes when the formats have settled and
-labs start to rely on them. After each release from v0.8.0 on, the maintainer decides whether that is so. It does not come
-earlier, because handover, separate processes and analytics still change the formats.
+labs start to rely on them, and the maintainer decides when that is. It does not come before these milestones are
+achieved, because they still change the formats: "Phones move between cells", "The core runs on a Kubernetes cluster"
+and "The core analyses its own data".
 
-Features keep their order whatever the number: if 1.0 comes before roaming, roaming is released as 1.1 instead of 0.9.
-There is no rush to 1.0, and work goes on release after release until everything in the [goals](docs/goals.md) is there.
+What is achieved after that comes in a 1.x release, unless it breaks a format.
+There is no rush to 1.0, and work goes on until everything in the [goals](docs/goals.md) is there.
 
 ## What is hard
 
