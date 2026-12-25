@@ -681,6 +681,47 @@ fn knows_what_steps_at_the_same_time_do_to_a_data_session() {
     assert!(outcomes.iter().all(|count| *count > 10), "{outcomes:?}");
 }
 
+/// Such a phone registers a moment later than it is told to. The run decides what is right.
+#[test]
+fn knows_what_a_phone_that_misbehaved_at_the_same_time_does_with_a_data_session() {
+    const STEPS: [&str; 5] = [
+        "register",
+        "open_session",
+        "close_session",
+        "network_close_session",
+        "network_deregister",
+    ];
+    let mut outcomes = [0; 2];
+    for how in ["replay", "flood", "malformed", "wrong_keys"] {
+        for order in orders(&STEPS, 3) {
+            let first = ["at: 1500ms, do: open_session".to_owned()].into_iter();
+            let steps = [how, "register"].into_iter().chain(order);
+            let steps = first.chain(steps.map(|step| format!("at: 1600ms, do: {step}")));
+            let steps: Vec<_> = steps.collect();
+            let yaml = with_steps(&Vec::from_iter(steps.iter().map(String::as_str)));
+            // `validate` refuses to close what nobody opened.
+            if Scenario::parse(&yaml).is_err() {
+                continue;
+            }
+            let mut simulation = simulation(&yaml);
+            let id = node(&simulation, "phone-1");
+            let end = Time::from_nanos(2_000_000_000);
+            simulation.sim.run_until(end, &mut ());
+            let Some(AnyNode::Phone(phone)) = simulation.sim.node(id) else {
+                panic!("no phone");
+            };
+            let open: BTreeSet<_> = phone
+                .data_sessions()
+                .map(|(number, _)| (id, number))
+                .collect();
+            assert_eq!(simulation.sessions_at_end, open, "{steps:?}");
+            assert!(phone.is_registered(), "{steps:?}");
+            outcomes[open.len()] += 1;
+        }
+    }
+    assert!(outcomes.iter().all(|count| *count > 10), "{outcomes:?}");
+}
+
 /// `ONE_REGISTRATION` with a data session and two pings.
 fn pings() -> String {
     with_steps(&[

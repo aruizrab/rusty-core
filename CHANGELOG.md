@@ -133,6 +133,10 @@ vulnerability name its CVE or advisory.
   minutes, because anyone could have sent it. It stops for good after about ten such refusals
   that are about its SIM or its use of 5G. That includes phones with a wrong key, so longer runs
   with them differ from before.
+- A phone that is told to open a data session while it is still registering, or before it tries
+  again, opens it once it is registered. Before, it never did. Without faults, this only changes
+  runs in which a phone has to `register` and `open_session` at the same moment, or in which the
+  network refuses or removes a phone that is told to open a session.
 - A run needs about half as much memory: 1 GiB is now enough for 100,000 phones with a data
   session each, if nothing is recorded.
 - `rusty-core` without arguments prints its usage. `rusty-core --version` prints

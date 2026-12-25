@@ -42,6 +42,11 @@ seconds after the core did not answer. For that, `stop` has to leave enough time
 is refused before its signaling is protected, such as one with a `wrong_key`, tries again after
 30 to 60 minutes, because anyone could have sent the refusal (TS 24.501 §5.3.20.2).
 
+A phone can only open a data session once it is registered (TS 24.501 §6.1.1). If it is told to
+before, for example because a fault delays its registration, it does so as soon as it is
+registered. That holds only while it is registering or going to try again by itself, and until it
+has to `register` anew or to leave.
+
 A phone can leave by itself (`deregister`, `switch_off`) or be removed
 (`network_deregister`), which also ends its data sessions. After that it stays away until
 it has to `register` again. A phone that left by itself then uses the keys that it has. One
@@ -225,7 +230,7 @@ groups:
 | `subscription` | What the core knows about the phones, as in `phones` | `valid` |
 | `slice` | The only slice in their subscription | All slices of the network |
 | `arrival` | When they register: from `start` on, in a `pattern` | Required |
-| `open_session_after` | Time from its registration until a phone opens data session 1, with IPv4. More than zero | No data session |
+| `open_session_after` | Time from when a phone starts to register until it opens data session 1, with IPv4. More than zero. If it is not registered by then, it opens the session as soon as it is | No data session |
 | `device` | Kind of [device](#traffic), which decides what the phones send | No kind |
 | `traffic` | What the phones send, instead of what the `device` does | That of the `device`, or none |
 | `real_packets` | Which share of the phones sends every packet, such as `"10%"` | `"100%"` |

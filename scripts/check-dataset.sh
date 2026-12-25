@@ -69,8 +69,13 @@ phones = one("""SELECT count(DISTINCT node) FROM events
     WHERE kind = 'sent' AND interface = 'n1' AND node NOT LIKE 'gnb-%'""")
 if phones != 1000:
     sys.exit(f"error: {phones} phones, not 1000")
-opened = at_least("phones that opened a data session", 900, """SELECT count(DISTINCT node)
+opened = at_least("phones that opened a data session", 950, """SELECT count(DISTINCT node)
     FROM events WHERE kind = 'reported' AND name = 'SessionOpened'""")
+nothing("a phone registered, but never opened the data session that it wants", """
+    SELECT DISTINCT node FROM events WHERE kind = 'reported' AND name = 'Registered'
+        AND node SIMILAR TO '(people|cameras|meters)-[0-9]+'
+        AND node NOT IN (SELECT node FROM events
+            WHERE kind = 'reported' AND name = 'SessionOpened')""")
 for direction in "In", "Out":
     at_least(f"user packets on N3, {direction}", 40_000, f"""SELECT
         sum((data->>'value')::UBIGINT)::BIGINT FROM events

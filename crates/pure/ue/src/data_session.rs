@@ -19,7 +19,10 @@ use rusty_core_node::TimerId;
 use rusty_core_types::{Dnn, PduSessionId, SmallMap, Snssai};
 use serde::{Deserialize, Serialize};
 
-use crate::{Ctx, Event, Phone, Registered, SessionEnd, SessionFailure, Timer, session::Session};
+use crate::{
+    Ctx, Event, Phone, Registered, SessionEnd, SessionFailure, State as PhoneState, Timer,
+    session::Session,
+};
 
 /// How long T3580 and T3582 run (TS 24.501 §10.3).
 const ANSWER_TIMEOUT: Duration = Duration::from_secs(16);
@@ -49,6 +52,14 @@ pub struct DataSession {
     pub flows: Vec<FlowDescription>,
     /// The most that the flows may use together.
     pub ambr: Ambr,
+}
+
+/// A session that a phone asks for once it is registered.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub(crate) struct Wanted {
+    pub(crate) session: PduSessionId,
+    pub(crate) session_type: SessionType,
+    pub(crate) dnn: Option<Dnn>,
 }
 
 /// The data sessions of a registered phone. One that is not here is inactive.
@@ -264,6 +275,70 @@ const fn has_address(accept: &EstablishmentAccept) -> bool {
 }
 
 impl Phone {
+    /// Remembers a session that the phone cannot ask for before it is registered
+    /// (TS 24.501 §6.1.1), unless it is not going to be.
+    pub(crate) fn open_later(&mut self, wanted: Wanted, will_register: bool, ctx: &mut Ctx<'_>) {
+        let session = wanted.session;
+        let reason = if !will_register {
+            SessionFailure::NotConnected
+        } else if self.wanted.iter().any(|other| other.session == session) {
+            SessionFailure::InUse
+        } else {
+            self.wanted.push(wanted);
+            return;
+        };
+        ctx.emit(|| Event::SessionNotOpened { session, reason });
+    }
+
+    /// Asks for the sessions that the phone remembers, if it is registered now. Forgets them
+    /// if it is not going to be.
+    pub(crate) fn open_wanted(&mut self, ctx: &mut Ctx<'_>) {
+        if self.wanted.is_empty() {
+            return;
+        }
+        self.advance(|phone, state| match state {
+            PhoneState::Registered(mut registered) => {
+                for wanted in core::mem::take(&mut phone.wanted) {
+                    let Wanted {
+                        session,
+                        session_type,
+                        dnn,
+                    } = wanted;
+                    phone.open_session(&mut registered, session, session_type, dnn, ctx);
+                }
+                phone.stay(registered, ctx)
+            }
+            state => {
+                if !phone.will_register(&state) {
+                    phone.forget_wanted(ctx);
+                }
+                state
+            }
+        });
+    }
+
+    /// The phone does not ask any more for the sessions that it remembers.
+    pub(crate) fn forget_wanted(&mut self, ctx: &mut Ctx<'_>) {
+        for Wanted { session, .. } in core::mem::take(&mut self.wanted) {
+            let reason = SessionFailure::RegistrationEnded;
+            ctx.emit(|| Event::SessionNotOpened { session, reason });
+        }
+    }
+
+    /// Closes a session while the phone is not registered. It can only be one that the phone
+    /// has not asked for yet.
+    pub(crate) fn close_unregistered(&mut self, session: PduSessionId, ctx: &mut Ctx<'_>) {
+        let before = self.wanted.len();
+        self.wanted.retain(|wanted| wanted.session != session);
+        if self.wanted.len() < before {
+            let reason = SessionFailure::Withdrawn;
+            ctx.emit(|| Event::SessionNotOpened { session, reason });
+        } else {
+            let reason = SessionFailure::NotConnected;
+            ctx.emit(|| Event::SessionNotClosed { session, reason });
+        }
+    }
+
     /// Asks for a session (TS 24.501 §6.4.1.2).
     pub(crate) fn open_session(
         &mut self,

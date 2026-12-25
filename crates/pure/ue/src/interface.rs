@@ -97,7 +97,8 @@ pub enum Command {
     /// Leave the network without waiting for an answer, because the phone is switched off. It
     /// comes back when it is told to register.
     SwitchOff,
-    /// Ask for a data session (TS 24.501 §6.4.1).
+    /// Ask for a data session (TS 24.501 §6.4.1). A phone that is registering, or tries again
+    /// by itself later, asks once it is registered.
     OpenSession {
         /// The number that the session gets.
         session: PduSessionId,
@@ -479,6 +480,8 @@ pub enum SessionFailure {
     RegistrationEnded,
     /// The phone has no connection as a registered phone.
     NotConnected,
+    /// The phone was told to close the session before it could ask for it.
+    Withdrawn,
     /// The phone uses the number of the session already.
     InUse,
     /// The network told the phone to wait before it asks again.
@@ -504,6 +507,7 @@ impl fmt::Display for SessionFailure {
             Self::ConnectionLost => "the connection ended too early",
             Self::RegistrationEnded => "the registration ended",
             Self::NotConnected => "the phone is not registered or has no connection",
+            Self::Withdrawn => "the phone does not want it any more",
             Self::InUse => "the session is in use",
             Self::MustWait => "the phone has to wait before it asks again",
             Self::NotOpen => "the session is not open",

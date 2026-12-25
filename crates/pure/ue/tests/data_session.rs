@@ -13,7 +13,8 @@ use common::{Bench, Did, GNB, USER, accept as registration_accept};
 use rusty_core_codec::{
     nas::{
         AccessType, AuthenticationReject, DlNasTransport, GmmCause, Message as Nas, NasContainer,
-        NetworkDeregistrationRequest, RequestType, Timer as BackOff, UlNasTransport,
+        NetworkDeregistrationRequest, RegistrationReject, RequestType, Timer as BackOff,
+        UlNasTransport,
         sm::{
             self, Body, Direction, EstablishmentAccept, EstablishmentReject, EstablishmentRequest,
             Fault, FlowDescription, Matches, PacketFilter, PduAddress, QosRule, ReleaseCommand,
@@ -22,6 +23,7 @@ use rusty_core_codec::{
     },
     session::{Ambr, BitRate, FiveQi, SessionType, SscMode},
 };
+use rusty_core_crypto::NasAlgorithm;
 use rusty_core_sim::Sim;
 use rusty_core_types::{Dnn, PduSessionId, Qfi};
 use rusty_core_ue::{
@@ -1059,10 +1061,121 @@ fn the_sessions_end_with_the_registration() {
 #[test]
 fn needs_a_registration() {
     let missing = SessionFailure::NotConnected;
-    for mut bench in [Bench::new(), Bench::registering(), Bench::secured()] {
+    let mut left = Bench::registered();
+    left.tell(Command::SwitchOff);
+    for mut bench in [Bench::new(), left] {
         assert_eq!(bench.ask(1), [not_opened(1, missing)]);
         assert_eq!(bench.close(1), [not_closed(1, missing)]);
+        bench.register();
+        assert_eq!(bench.close(1), [not_closed(1, missing)]);
     }
+}
+
+#[test]
+fn waits_until_the_phone_is_registered() {
+    let mut bench = Bench::secured();
+    assert_eq!(bench.ask(1), NOTHING);
+    assert_eq!(bench.ask_for(2, Some(dnn("internet"))), NOTHING);
+    assert_eq!(bench.ask(1), [not_opened(1, SessionFailure::InUse)]);
+
+    let did = bench.protected(registration_accept());
+    let asks = [asked(1, 1, None), asked(2, 2, Some(dnn("internet")))];
+    assert!(did.ends_with(&asks), "{did:?}");
+    assert_eq!(bench.smf(1, 1, accept()), [opened(1, &accept())]);
+    assert_eq!(bench.sessions(), [1]);
+}
+
+#[test]
+fn waits_for_the_next_try_to_register() {
+    let mut bench = Bench::registering();
+    assert_eq!(bench.ask(1), NOTHING);
+    bench.radio(Downlink::Release);
+    assert_eq!(bench.ask(2), NOTHING);
+
+    // The phone tries again after ten seconds.
+    let did = bench.wait(Duration::from_secs(10));
+    assert!(matches!(did[..], [Did::Connected(..)]), "{did:?}");
+    let did = authenticate_and_accept(&mut bench);
+    let asks = [asked(1, 1, None), asked(2, 2, None)];
+    assert!(did.ends_with(&asks), "{did:?}");
+}
+
+/// The network authenticates a phone that has asked to register, and accepts it.
+fn authenticate_and_accept(bench: &mut Bench) -> Vec<Did> {
+    let (challenge, expected) = common::challenge(1);
+    bench.plain(challenge);
+    bench.network = Some(expected.security(NasAlgorithm::Aes));
+    bench.protected(common::command(NasAlgorithm::Aes));
+    bench.protected(registration_accept())
+}
+
+/// Anyone could have sent the refusal, so the phone tries again after 30 to 60 minutes.
+#[test]
+fn waits_while_the_phone_doubts_a_refusal() {
+    let mut bench = Bench::registering();
+    let cause = GmmCause::IllegalUe;
+    let did = bench.plain(RegistrationReject { cause });
+    let Some(Did::Reported(Event::WillRetry { after })) = did.last() else {
+        panic!("the phone does not try again: {did:?}")
+    };
+    bench.radio(Downlink::Release);
+    assert_eq!(bench.ask(1), NOTHING);
+
+    let did = bench.wait(*after);
+    assert!(matches!(did[..], [Did::Connected(..)]), "{did:?}");
+    let did = authenticate_and_accept(&mut bench);
+    assert!(did.ends_with(&[asked(1, 1, None)]), "{did:?}");
+}
+
+#[test]
+fn waits_if_the_network_wants_the_phone_to_register_again() {
+    let mut bench = Bench::registered();
+    bench.protected(NetworkDeregistrationRequest {
+        register_again: true,
+        access: AccessType::ThreeGpp,
+        cause: None,
+    });
+    assert_eq!(bench.ask(1), NOTHING);
+
+    let did = bench.radio(Downlink::Release);
+    assert!(matches!(did[..], [Did::Connected(..)]), "{did:?}");
+    let did = bench.protected(registration_accept());
+    assert!(did.ends_with(&[asked(1, 1, None)]), "{did:?}");
+}
+
+#[test]
+fn a_session_that_waits_can_be_closed() {
+    let mut bench = Bench::secured();
+    bench.ask(1);
+    let withdrawn = not_opened(1, SessionFailure::Withdrawn);
+    assert_eq!(bench.close(1), [withdrawn]);
+    let did = bench.protected(registration_accept());
+    assert!(!did.contains(&asked(1, 1, None)), "{did:?}");
+}
+
+#[test]
+fn stops_waiting_if_the_phone_will_not_register() {
+    let ended = [not_opened(1, SessionFailure::RegistrationEnded)];
+    let waiting = || {
+        let mut bench = Bench::secured();
+        assert_eq!(bench.ask(1), NOTHING);
+        bench
+    };
+    let not_opened_in = |did: Vec<Did>| {
+        let all = did.into_iter();
+        all.filter(|did| matches!(did, Did::Reported(Event::SessionNotOpened { .. })))
+            .collect::<Vec<_>>()
+    };
+    for command in [Command::Register, Command::Deregister, Command::SwitchOff] {
+        assert_eq!(not_opened_in(waiting().tell(command)), ended);
+    }
+    // The network may say this for good, because the message is protected.
+    let mut refused = waiting();
+    assert_eq!(
+        not_opened_in(refused.protected(AuthenticationReject)),
+        ended
+    );
+    assert_eq!(refused.wait(FOREVER), NOTHING);
 }
 
 #[test]

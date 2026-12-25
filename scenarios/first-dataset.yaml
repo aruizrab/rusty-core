@@ -2,9 +2,7 @@
 #
 # A population of 1,000 phones registers, opens data sessions and sends traffic through four
 # gNBs, while messages go wrong, a gNB loses its association, the AMF restarts and four phones
-# misbehave. One phone also pings, closes its sessions and leaves. Some phones never open a
-# session after a fault delays their registration, because they only ask once:
-# https://github.com/aruizrab/rusty-core/issues/316.
+# misbehave. One phone also pings, closes its sessions and leaves.
 # scripts/check-dataset.sh checks what this records with tools of others.
 # The format is described in docs/scenarios.md.
 format: 1
