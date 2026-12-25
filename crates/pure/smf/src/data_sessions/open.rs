@@ -224,7 +224,7 @@ impl Smf {
     }
 
     /// Refuses a session before the AMF knows its context (TS 29.502 §5.2.2.2.1).
-    fn refuse(&mut self, id: SmContextRef, refusal: Refusal, ctx: &mut Ctx<'_, Self>) {
+    pub(super) fn refuse(&mut self, id: SmContextRef, refusal: Refusal, ctx: &mut Ctx<'_, Self>) {
         let Some(data) = self.forget(id, ctx) else {
             return;
         };

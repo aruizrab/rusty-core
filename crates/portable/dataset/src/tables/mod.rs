@@ -215,6 +215,7 @@ fn message_content(message: Message) -> io::Result<Content> {
         Message::Nudm(message) => in_words("nudm", tagged(&message)?),
         Message::Command(command) => in_words("command", tagged(&command)?),
         Message::AmfCommand(command) => in_words("command", tagged(&command)?),
+        Message::SmfCommand(command) => in_words("command", tagged(&command)?),
         Message::Uplink(uplink) => match uplink {
             Uplink::Connect { cause, s_tmsi, nas } => {
                 let mut content = on_n1(nas.0);

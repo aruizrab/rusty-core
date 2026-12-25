@@ -482,23 +482,26 @@ fn the_tables_say_what_was_sent() {
         && row["kind"] == "reported"));
 }
 
-/// The network removes a phone, which is a command to the AMF and not to the phone.
+/// What the network ends is a command to a function and not to the phone.
 #[test]
-fn the_tables_say_why_a_phone_left() {
-    let step = "    do: register\n  - { at: 1500ms, phone: phone-1, do: network_deregister }\n";
-    let rows = rows(&record(
-        &REGISTRATION.replace("    do: register\n", step),
-        (),
-    ));
+fn the_tables_say_what_the_network_ended() {
+    let steps = "
+  - { at: 4200ms, phone: phone-1, do: network_close_session }
+  - { at: 4500ms, phone: phone-1, do: network_deregister }
+
+capture:";
+    let rows = rows(&record(&PING.replace("\n\ncapture:", steps), ()));
     let find = |node: &str, kind: &str, name: &str| {
         let wanted =
             |row: &&Value| row["node"] == node && row["kind"] == kind && row["name"] == name;
         rows.iter().find(wanted).expect("a row")
     };
 
-    let command = find("timeline", "sent", "Deregister");
-    assert_eq!(command["interface"], "command");
-    assert_eq!(command["peer"], "amf");
+    for (name, peer) in [("ReleaseSession", "smf"), ("Deregister", "amf")] {
+        let command = find("timeline", "sent", name);
+        assert_eq!(command["interface"], "command");
+        assert_eq!(command["peer"], peer);
+    }
     for node in ["amf", "phone-1"] {
         let left = find(node, "reported", "Deregistered");
         assert!(left["data"].to_string().contains("Removed"), "{left}");

@@ -94,7 +94,7 @@ sent, a timer is set or a node reports. Follow `cause` or `timer` to get them fo
 | `n2`, `n3`, `n4` | As in the [captures](#capture) | The NGAP, GTP-U or PFCP message in `octets`. It has no `name` if it cannot be read |
 | `n6` | UPF and data network | The IP packet in `octets` |
 | `namf`, `nausf`, `nsmf`, `nudm` | Core functions, by the service that they use | The request or response in `data`, because it is not encoded. Octets in it are lists of numbers |
-| `command` | The timeline and a phone or the AMF | What the [step](scenarios.md#steps) makes it do |
+| `command` | The timeline and a phone, the AMF or an SMF | What the [step](scenarios.md#steps) makes it do |
 
 A packet with `stands_for` in `data` is an example for that many packets.
 

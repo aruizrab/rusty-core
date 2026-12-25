@@ -8,14 +8,14 @@ use rusty_core_codec::{
     sbi::{
         Request,
         namf::{self, N1N2MessageTransfer},
-        nsmf::{SmContextRef, ToGnb, Updated},
+        nsmf::{self, SmContextRef, ToGnb, Updated},
     },
 };
 use rusty_core_node::Ctx;
 use serde::{Deserialize, Serialize};
 
 use super::{Asker, DataSession, End, Stage, answer_update};
-use crate::Smf;
+use crate::{Command, Event, Smf, policy::Refusal};
 
 /// T3592 (TS 24.501 §10.3).
 const PHONE_TIMEOUT: Duration = Duration::from_secs(16);
@@ -121,6 +121,39 @@ impl Smf {
         };
         let messages = self.release_data_session(id, release, ctx);
         self.send_release(id, messages, ctx);
+    }
+
+    /// The operator wants a session to end, whatever the phone does with it.
+    pub(crate) fn commanded(&mut self, command: Command, ctx: &mut Ctx<'_, Self>) {
+        let Command::ReleaseSession {
+            supi,
+            session,
+            cause,
+        } = command;
+        let of_phone = self.data_sessions.by_phone.get(&supi);
+        let id = of_phone.and_then(|sessions| sessions.get(&session));
+        let found = id.and_then(|id| Some((*id, self.data_sessions.contexts.get(id)?)));
+        let Some((id, data)) = found else {
+            return ctx.emit(|| Event::NothingToRelease { supi, session });
+        };
+        // TS 24.501 §6.4.1.4.1 has no such cause for a session that never was.
+        let refusal = if cause == SmCause::RegularDeactivation {
+            SmCause::RequestRejectedUnspecified
+        } else {
+            cause
+        };
+        match data.stage {
+            Stage::Checking { .. } => {
+                let error = nsmf::Error::SystemFailure;
+                self.refuse(id, Refusal::new(error, refusal), ctx);
+            }
+            Stage::Creating { .. } | Stage::Postponed(_) => self.reject_late(id, refusal, ctx),
+            Stage::Offering(_) | Stage::Connecting { .. } | Stage::Active => {
+                self.release_from_network(id, cause, ctx);
+            }
+            // It ends already.
+            Stage::Releasing(_) => {}
+        }
     }
 
     /// Starts a release, and returns what to send. It frees the user plane first

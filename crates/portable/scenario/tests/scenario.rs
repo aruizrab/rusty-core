@@ -258,6 +258,8 @@ fn reads_data_sessions() {
         "open_session, session: 15, session_type: ipv4v6, dnn: Internet.example",
         "close_session, session: 15",
         "close_session",
+        "network_close_session, session: 15",
+        "network_close_session",
     ]);
     let [
         Action::Register,
@@ -265,6 +267,8 @@ fn reads_data_sessions() {
         Action::OpenSession(second),
         Action::CloseSession(closed_first),
         Action::CloseSession(closed_second),
+        Action::NetworkCloseSession(released_first),
+        Action::NetworkCloseSession(released_second),
     ] = &steps[..]
     else {
         panic!("{steps:?}")
@@ -275,7 +279,9 @@ fn reads_data_sessions() {
     assert_eq!(second.session, session(15));
     assert_eq!(second.session_type, SessionType::Ipv4v6);
     assert_eq!(second.dnn, Some("Internet.example".parse().unwrap()));
-    assert_eq!([closed_first, closed_second], [&session(15), &session(1)]);
+    let numbers = [&session(15), &session(1)];
+    assert_eq!([closed_first, closed_second], numbers);
+    assert_eq!([released_first, released_second], numbers);
 
     for (word, session_type) in [
         ("ipv4", SessionType::Ipv4),
@@ -313,6 +319,11 @@ fn rejects_wrong_details_of_a_data_session() {
         ("register, dnn: internet", "`dnn` only belongs to `open"),
         ("close_session, session_type: ipv4", "only belongs to"),
         ("close_session, dnn: internet", "only belongs to"),
+        (
+            "network_close_session, session_type: ipv4",
+            "only belongs to",
+        ),
+        ("network_close_session, dnn: internet", "only belongs to"),
         ("ping, session: 0", "PDU"),
         ("ping, session_type: ipv4", "only belongs to"),
         ("ping, dnn: internet", "only belongs to"),
@@ -327,6 +338,7 @@ fn rejects_data_sessions_that_cannot_be() {
     let (on, off, power) = ("register", "deregister", "switch_off");
     let (network, open, close) = ("network_deregister", "open_session", "close_session");
     let (open_2, close_2) = ("open_session, session: 2", "close_session, session: 2");
+    let release = "network_close_session";
     let not_registered = "is not registered";
     let nothing = "has no session 1 that this step could close";
     for (actions, wrong, message) in [
@@ -339,6 +351,11 @@ fn rejects_data_sessions_that_cannot_be() {
         (&[on, open, close, close], 3, nothing),
         (&[on, open, off, close], 3, nothing),
         (&[on, open, on, close], 3, nothing),
+        (&[on, release], 1, nothing),
+        (&[on, open, release, release], 3, nothing),
+        (&[on, open, close, release, close], 4, nothing),
+        (&[on, open, off, release], 3, nothing),
+        (&[on, open, on, release], 3, nothing),
     ] {
         let line = format!("- {{at: {wrong}s");
         rejects(&timeline(actions), &[(&line, message)]);
@@ -349,6 +366,9 @@ fn rejects_data_sessions_that_cannot_be() {
         &[on, open, on, open],
         // The network may have refused the first request.
         &[on, open, open],
+        // Both may end the same session at once.
+        &[on, open, close, release],
+        &[on, open, release, close, open, release],
         // The phone may not know yet that the network ended the registration.
         &[on, open, network, close, open],
     ] {
@@ -689,6 +709,7 @@ fn hash_covers_data_sessions() {
         "open_session, dnn: internet",
         "open_session, dnn: ims",
         "close_session, session: 2",
+        "network_close_session, session: 2",
         "ping, session: 2",
         "ping, session: 3",
     ];

@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use rusty_core_amf::{self as amf, Amf};
 use rusty_core_codec::{
-    nas::{self, AuthenticationRequest, GmmCause, KeySet},
+    nas::{self, AuthenticationRequest, GmmCause, KeySet, sm::SmCause},
     ngap::{
         self, Cause, CauseMisc, InitialContextSetupRequest, KGnb, NasPdu, RrcEstablishmentCause,
         UeSecurityCapabilities,
@@ -30,6 +30,7 @@ use rusty_core_setup::{
     AnyNode, Event, Message, SetupError, SimKeys, Simulation, Timer, home_network_key, subscribers,
 };
 use rusty_core_sim::Sim;
+use rusty_core_smf as smf;
 use rusty_core_types::{PduSessionId, Suci};
 use rusty_core_ue::{self as ue, Command};
 
@@ -264,6 +265,12 @@ fn nodes_drop_what_is_not_for_them() {
         cause: GmmCause::ServicesNotAllowed,
     });
 
+    let release = Message::from(smf::Command::ReleaseSession {
+        supi: "imsi-999700000000001".parse().unwrap(),
+        session: PduSessionId::new(1).unwrap(),
+        cause: SmCause::RegularDeactivation,
+    });
+
     for (name, message) in [
         ("amf", &radio),
         ("ausf", &radio),
@@ -280,6 +287,13 @@ fn nodes_drop_what_is_not_for_them() {
         ("internet", &removal),
         ("gnb-1", &removal),
         ("phone-1", &removal),
+        ("amf", &release),
+        ("ausf", &release),
+        ("udm", &release),
+        ("upf", &release),
+        ("internet", &release),
+        ("gnb-1", &release),
+        ("phone-1", &release),
         ("amf", &command),
         ("ausf", &command),
         ("udm", &command),
@@ -617,6 +631,49 @@ fn knows_which_data_sessions_should_be_open_at_the_end() {
     let yaml = with_steps(&[open]);
     let refused = yaml.replace("gnb: gnb-1", "gnb: gnb-1\n    subscription: wrong_key");
     assert_eq!(simulation(&refused).sessions_at_end, [].into());
+}
+
+/// Every order of up to four steps, with and without a session before them. The run decides
+/// what is right.
+#[test]
+fn knows_what_steps_at_the_same_time_do_to_a_data_session() {
+    const STEPS: [&str; 3] = ["open_session", "close_session", "network_close_session"];
+    let mut orders = vec![vec![]];
+    let mut start = 0;
+    for _ in 0..4 {
+        let longest = orders[start..].to_vec();
+        start = orders.len();
+        for order in longest {
+            orders.extend(STEPS.map(|step| [&order[..], &[step]].concat()));
+        }
+    }
+    let mut outcomes = [0; 2];
+    for before in [&[][..], &["at: 1500ms, do: open_session".to_owned()]] {
+        for order in &orders {
+            let steps = order.iter().map(|step| format!("at: 1600ms, do: {step}"));
+            let steps: Vec<_> = before.iter().cloned().chain(steps).collect();
+            let yaml = with_steps(&Vec::from_iter(steps.iter().map(String::as_str)));
+            // `validate` refuses to close what nobody opened.
+            if Scenario::parse(&yaml).is_err() {
+                continue;
+            }
+            let mut simulation = simulation(&yaml);
+            let id = node(&simulation, "phone-1");
+            simulation
+                .sim
+                .run_until(Time::from_nanos(2_000_000_000), &mut ());
+            let Some(AnyNode::Phone(phone)) = simulation.sim.node(id) else {
+                panic!("no phone");
+            };
+            let open: BTreeSet<_> = phone
+                .data_sessions()
+                .map(|(number, _)| (id, number))
+                .collect();
+            assert_eq!(simulation.sessions_at_end, open, "{steps:?}");
+            outcomes[open.len()] += 1;
+        }
+    }
+    assert!(outcomes.iter().all(|count| *count > 10), "{outcomes:?}");
 }
 
 /// `ONE_REGISTRATION` with a data session and two pings.
