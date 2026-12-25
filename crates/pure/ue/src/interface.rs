@@ -49,6 +49,11 @@ impl HideKeys for Message {
                     to: _,
                     traffic: _,
                     until: _,
+                }
+                | Command::Misbehave {
+                    how: _,
+                    count: _,
+                    every: _,
                 },
             )
             | Self::Uplink(
@@ -123,6 +128,35 @@ pub enum Command {
         /// From when on the phone sends nothing. It still takes what it asked for before.
         until: Time,
     },
+    /// Do what no honest phone does, in place of any earlier misbehavior. It ends early if
+    /// the phone is told to register, to leave or to switch off. If it sent something at
+    /// the moment when it has to register, it waits for 1 ns, so that no answer to that gets
+    /// in the way.
+    ///
+    /// Until the phone registers again, nobody can say in which state it is.
+    Misbehave {
+        /// What it does.
+        how: Misbehavior,
+        /// How many messages it sends.
+        count: u32,
+        /// The time between two of them. The first one goes out at once.
+        every: Duration,
+    },
+}
+
+/// What a phone does that no honest one does.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Misbehavior {
+    /// It sends again what it sent before, octet for octet. It needs to
+    /// [remember](crate::Phone::remember) that.
+    Replay,
+    /// It asks to be registered, each time on a new connection, and never answers.
+    Flood,
+    /// It sends messages with random damage or of random octets, also with valid
+    /// protection, and such packets if it has a data session.
+    Malformed,
+    /// It sends messages that it protects with keys that the network does not have.
+    WrongKeys,
 }
 
 /// The traffic of a phone: bursts of packets, and what comes back for each.
@@ -212,6 +246,8 @@ pub enum Timer {
     ShortPause,
     /// T3502: time to try again after many attempts.
     LongPause,
+    /// T3247: time to forget that somebody refused the phone without protection.
+    Refusal,
     /// T3516: the answer to a challenge is no longer of use.
     AnswerLifetime,
     /// T3519: time to conceal the permanent identity anew.
@@ -222,6 +258,8 @@ pub enum Timer {
     PingAnswer(u16),
     /// Time for the next burst of traffic.
     Burst,
+    /// Time for the next message of a phone that misbehaves, or to register after that.
+    Misbehave,
     /// The phone was switched off, and the network did not end its connection.
     PowerOff,
 }
@@ -359,6 +397,10 @@ pub enum Event {
         /// How much it was.
         amount: Amount,
     },
+    /// The phone misbehaves on purpose. What it sends next is a part of that.
+    Misbehaves(Misbehavior),
+    /// The phone was told to replay messages, but does not know any that it sent.
+    NothingToReplay,
     /// A packet was dropped, because it is not an answer that the phone waits for.
     PacketDropped {
         /// The session that it came in.

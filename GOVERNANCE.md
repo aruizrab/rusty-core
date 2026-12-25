@@ -36,9 +36,11 @@ the head commit pinned, so nothing slips in after the review.
 
 These wait for the maintainer, who decides on the issue or pull request:
 
-- the scope of the project;
+- the scope of the project, which includes every change to the
+  [goals](docs/goals.md) and to where the plan deviates from them;
 - the roadmap;
 - the license;
+- an exception to the ban on `unsafe` code;
 - promises made in the maintainer's name, such as response times and support
   periods.
 

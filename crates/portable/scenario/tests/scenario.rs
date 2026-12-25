@@ -4,7 +4,7 @@ use std::collections::BTreeSet;
 
 use regex_lite::Regex;
 use rusty_core_scenario::{
-    Action, Interface, Name, Scenario, SessionType, Subscription, json_schema,
+    Action, Interface, MisbehaviorKind, Name, Scenario, SessionType, Subscription, json_schema,
 };
 use rusty_core_types::{Dnn, PduSessionId};
 use serde_json::Value;
@@ -247,6 +247,58 @@ fn actions(actions: &[&str]) -> Vec<Action> {
         .into_iter()
         .map(|step| step.action)
         .collect()
+}
+
+/// An attacker need not be registered.
+#[test]
+fn reads_misbehavior_at_any_time() {
+    let steps = actions(&[
+        "replay, count: 7, every: 20ms",
+        "register",
+        "flood",
+        "malformed, count: 9",
+        "wrong_keys, every: 1s",
+    ]);
+    let found: Vec<_> = steps
+        .iter()
+        .filter_map(|step| match step {
+            Action::Misbehave(it) => Some((it.how, it.count, it.every.as_millis())),
+            _ => None,
+        })
+        .collect();
+    let expected = [
+        (MisbehaviorKind::Replay, 7, 20),
+        (MisbehaviorKind::Flood, 1, 100),
+        (MisbehaviorKind::Malformed, 9, 100),
+        (MisbehaviorKind::WrongKeys, 1, 1000),
+    ];
+    assert_eq!(found, expected);
+}
+
+#[test]
+fn rejects_wrong_details_of_misbehavior() {
+    let only = "only belongs to `replay`, `flood`, `malformed` and `wrong_keys`";
+    for (step, message) in [
+        ("register, count: 2", format!("`count` {only}")),
+        ("register, every: 2s", format!("`every` {only}")),
+        ("flood, count: 0", "`count` has to be more than zero".into()),
+        (
+            "flood, every: 0s",
+            "`every` has to be more than zero".into(),
+        ),
+        ("flood, session: 1", "`session` only belongs to".into()),
+    ] {
+        rejects(&timeline(&[step]), &[("- {at: 0s", &message)]);
+    }
+}
+
+#[test]
+fn hash_covers_misbehavior() {
+    let hash = |step| Scenario::parse(&timeline(&[step])).unwrap().hash();
+    let flood = hash("flood");
+    for other in ["malformed", "flood, count: 2", "flood, every: 1s"] {
+        assert_ne!(hash(other), flood, "{other}");
+    }
 }
 
 #[test]
@@ -788,6 +840,10 @@ fn the_defaults_of_a_step_in_the_schema_are_real() {
     assert_eq!(default("session"), 1);
     assert_eq!(default("session_type"), "ipv4");
     assert_eq!(default("dnn"), &Value::Null);
+    assert_eq!(default("count"), 1);
+    assert_eq!(default("every"), "100ms");
+    let steps = actions(&["flood, count: 1, every: 100ms"]);
+    assert_eq!(steps, actions(&["flood"]));
     let steps = actions(&["register", "open_session, session: 1, session_type: ipv4"]);
     assert_eq!(steps, actions(&["register", "open_session"]));
 }

@@ -15,7 +15,7 @@ use rusty_core_types::Guti;
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    Ctx, Deregistered, Event, Failure, Known, Message, Phone, Registered, State, Timer, Uplink,
+    Ctx, Deregistered, Event, Failure, Known, Phone, Registered, State, Timer, Uplink,
     data_session::DataSessions,
     session::{CAPABILITY, Outcome, Session},
 };
@@ -72,9 +72,9 @@ impl Registration {
 /// What a phone does after a registration that failed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Consequence {
-    /// It forgets everything and does not try again.
+    /// It forgets everything and does not try again, unless it doubts the refusal.
     StartOver,
-    /// It keeps what it has, but does not try again.
+    /// It keeps what it has, but does not try again, with the same exception.
     Stop,
     /// It tries again soon.
     TryAgain,
@@ -157,7 +157,7 @@ impl Phone {
             s_tmsi: guti.map(Guti::s_tmsi),
             nas: first.into(),
         };
-        ctx.send(self.gnb, Message::Uplink(connect));
+        self.send_signaling(connect, ctx);
         Registration {
             answer_due: Some(ctx.set_timer(ANSWER_TIMEOUT, Timer::Registration)),
             request: whole,
@@ -250,6 +250,7 @@ impl Phone {
             ..
         } = registration;
         self.reset_attempts(ctx);
+        self.refusals.accepted();
         session.settle(ctx);
         let guti = accept.guti;
         if guti.is_some() {
@@ -283,6 +284,12 @@ impl Phone {
         failure: Failure,
         ctx: &mut Ctx<'_>,
     ) -> State {
+        let doubted = if registration.session.is_protected() {
+            self.refusals.believe(failure);
+            None
+        } else {
+            self.refusals.doubt(failure, ctx)
+        };
         let known = registration.end(ctx);
         ctx.emit(|| Event::RegistrationFailed(failure));
         let mut consequence = failure.consequence();
@@ -294,6 +301,11 @@ impl Phone {
         }
         if consequence == Consequence::StartOver {
             self.reset_attempts(ctx);
+        }
+        let stops = matches!(consequence, Consequence::StartOver | Consequence::Stop);
+        let register_after_refusal = stops && doubted.is_some();
+        if let Some(after) = doubted.filter(|_| stops) {
+            ctx.emit(|| Event::WillRetry { after });
         }
         let mut pause = |after, timer| {
             ctx.emit(|| Event::WillRetry { after });
@@ -308,6 +320,7 @@ impl Phone {
         State::Deregistered(Deregistered {
             known,
             retry,
+            register_after_refusal,
             register_on_release: false,
             power_off: None,
         })

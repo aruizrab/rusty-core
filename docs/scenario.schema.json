@@ -42,6 +42,26 @@
           "const": "ping",
           "description": "The phone sends one ping to a host in the data network of a session.",
           "type": "string"
+        },
+        {
+          "const": "replay",
+          "description": "The phone misbehaves: it sends again what it sent before.",
+          "type": "string"
+        },
+        {
+          "const": "flood",
+          "description": "The phone misbehaves: it asks to be registered again and again, each time on a new\nconnection, and never answers.",
+          "type": "string"
+        },
+        {
+          "const": "malformed",
+          "description": "The phone misbehaves: it sends damaged and random messages, also with valid protection.",
+          "type": "string"
+        },
+        {
+          "const": "wrong_keys",
+          "description": "The phone misbehaves: it protects messages with keys that the core does not have.",
+          "type": "string"
         }
       ]
     },
@@ -558,6 +578,13 @@
           "$ref": "#/$defs/Time",
           "description": "Virtual time since the start of the run, such as \"250ms\"."
         },
+        "count": {
+          "default": 1,
+          "description": "How many messages a phone sends that misbehaves. 1 if absent.",
+          "format": "uint32",
+          "minimum": 1,
+          "type": "integer"
+        },
         "dnn": {
           "$ref": "#/$defs/DnnText",
           "description": "Name of the data network that `open_session` asks for, such as \"internet\". The\ncore chooses if it is absent."
@@ -565,6 +592,11 @@
         "do": {
           "$ref": "#/$defs/Action",
           "description": "What happens."
+        },
+        "every": {
+          "$ref": "#/$defs/Time",
+          "default": "100ms",
+          "description": "The time between two messages of a phone that misbehaves. More than zero."
         },
         "phone": {
           "$ref": "#/$defs/Name",

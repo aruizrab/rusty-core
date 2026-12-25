@@ -4,7 +4,7 @@ Date: 2026-12-23. Status: accepted.
 
 ## Context
 
-N2 runs over SCTP. [ADR 4, proposed in #42](https://github.com/aruizrab/rusty-core/pull/42), says that
+N2 runs over SCTP. [ADR 4](0004-no-kernel-dependencies.md) says that
 no kernel module may be required, so SCTP runs in user space over a raw IP socket. This record amends
 that decision for N2: user space alone is not enough. A full association had never been tested. [Issue #9](https://github.com/aruizrab/rusty-core/issues/9) tested it
 against the SCTP of a stock Ubuntu kernel (6.8) in a virtual machine.
