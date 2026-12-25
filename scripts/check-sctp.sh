@@ -1,0 +1,40 @@
+#!/usr/bin/env bash
+# Compare our SCTP with that of the Linux kernel, in both roles. The kernel runs in a
+# virtual machine, because where it has SCTP it answers our packets too.
+# Usage: scripts/check-sctp.sh [name of a test]
+#
+# Needs gcc, zstd, and the Ubuntu packages qemu-system-x86, busybox-static and cpio.
+# Without /dev/kvm it works too, but takes some minutes.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+sources=$PWD/crates/pure/sctp/tests/kernel
+export SCTP_VM=$PWD/target/sctp-vm
+mkdir -p "$SCTP_VM"
+
+# The kernel of the current Ubuntu, unpacked but not installed.
+kernel=$(apt-cache depends linux-image-generic | sed -n 's/.*Depends: linux-image-\([0-9].*\)/\1/p' | head -n1)
+[ -n "$kernel" ] || { echo "error: apt knows no kernel" >&2; exit 1; }
+if [ ! -e "$SCTP_VM/$kernel" ]; then
+  (cd "$SCTP_VM" && apt-get download "linux-image-$kernel" "linux-modules-$kernel")
+  rm -rf "$SCTP_VM/unpacked"
+  for package in "$SCTP_VM"/linux-*"$kernel"_*.deb; do
+    dpkg -x "$package" "$SCTP_VM/unpacked"
+    rm "$package"
+  done
+  mv "$SCTP_VM/unpacked" "$SCTP_VM/$kernel"
+fi
+ln -sfn "$kernel/boot/vmlinuz-$kernel" "$SCTP_VM/kernel"
+
+root=$(mktemp -d)
+trap 'rm -rf "$root"' EXIT
+mkdir -p "$root"/{bin,dev,modules,proc,sys}
+cp "$(command -v busybox)" "$root/bin/busybox"
+gcc -static -O2 -Wall -Wextra -Werror -o "$root/bin/peer" "$sources/peer.c"
+install -m 755 "$sources/init.sh" "$root/init"
+for module in lib/libcrc32c net/ipv4/udp_tunnel net/ipv6/ip6_udp_tunnel net/sctp/sctp; do
+  zstd -dq -o "$root/modules/${module##*/}.ko" \
+    "$SCTP_VM/$kernel/lib/modules/$kernel/kernel/$module.ko.zst"
+done
+(cd "$root" && find . | cpio --quiet -o -H newc | gzip -1) >"$SCTP_VM/files"
+
+cargo test --locked -p rusty-core-sctp --test kernel -- --ignored "$@"

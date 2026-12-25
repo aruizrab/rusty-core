@@ -93,7 +93,12 @@ containerd 2.3.
   because the kernel's ABORT carried a bad checksum. That is luck and not a reason to rely on it.
 - Managed clusters, OpenShift, other container runtimes and other network plugins.
 - Moving to the kernel transport while running.
-- IPv6, long runs, high rates and hostile input.
+- Long runs and high rates.
+
+Since then our own SCTP is written ([#85](https://github.com/aruizrab/rusty-core/issues/85)), in `crates/pure/sctp`.
+`scripts/check-sctp.sh` tests it in CI against the kernel of Ubuntu 24.04 in both roles, over IPv4 and IPv6, with
+10% of packets lost, with one of several addresses failing, and with a restart of either side. Hostile input is
+covered by tests and fuzzing.
 
 ## Alternatives
 

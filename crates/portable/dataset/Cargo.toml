@@ -16,6 +16,7 @@ rusty-core-crypto = { path = "../../pure/crypto" }
 rusty-core-gnb = { path = "../../pure/gnb" }
 rusty-core-node.workspace = true
 rusty-core-scenario = { path = "../scenario" }
+rusty-core-sctp = { path = "../../pure/sctp" }
 rusty-core-setup = { path = "../setup" }
 rusty-core-types = { path = "../../pure/types" }
 rusty-core-ue = { path = "../../pure/ue" }
