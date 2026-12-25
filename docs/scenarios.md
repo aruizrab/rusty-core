@@ -78,7 +78,8 @@ that support JSON Schema use it for completion when the file starts with:
 | `network` | Identity of the network, its slices and how it protects signaling |
 | `gnbs` | Simulated base stations, by name |
 | `phones` | Simulated phones, by name, and whether the core knows them |
-| `timeline` | What each phone does and when |
+| `groups` | [Groups](#groups) of phones that are alike. The only section that can be absent |
+| `timeline` | What each phone in `phones` does and when |
 | `capture` | Interfaces to record, and whether to export the test keys |
 | `stop` | When the run ends |
 
@@ -86,12 +87,12 @@ Quote identifiers that consist only of digits, such as `"1"` or `"000001"`.
 `validate` also reads them without quotes, but an editor takes them for numbers
 and marks them as wrong.
 
-Every section is required, and unknown keys are errors, so a file never relies
+Every section but `groups` is required, and unknown keys are errors, so a file never relies
 on something that this version ignores.
 
 Subscriber keys are not in the file. They are generated from the seed. Every
-phone may use all slices of the network, at most 16. The lowest one is its
-default, which it gets when it does not ask for a slice.
+phone may use all slices of the network, at most 16, unless its group has a `slice`. The
+lowest one is its default, which it gets when it does not ask for a slice.
 
 A scenario must also make sense as a whole. For example, a phone must connect to
 a gNB that exists, and no step may come after the end of the run. After each
@@ -139,6 +140,47 @@ A phone only does this while it is registered and connected. Otherwise it report
 it could not. The same happens if the session is in use already, or if the network told
 the phone to wait before it asks again. A phone that registers again starts without data
 sessions.
+
+## Groups
+
+A group stands for many phones, so that a file does not have to list each one. Try
+[`two-groups.yaml`](../scenarios/two-groups.yaml).
+
+```yaml
+groups:
+  sensors:
+    count: 200
+    first_supi: imsi-999700000001001
+    gnbs: [gnb-1, gnb-2]
+    slice: "3"
+    arrival: {start: 1s, pattern: random, within: 30s}
+    open_session_after: 1s
+```
+
+| Key | Says | If absent |
+|---|---|---|
+| `count` | How many phones it has. All groups together have at most 500,000 | Required |
+| `first_supi` | Permanent identity of the first phone. Each other one is one higher than the one before | Required |
+| `gnbs` | The gNBs that the phones connect to, in turn | Required |
+| `subscription` | What the core knows about the phones, as in `phones` | `valid` |
+| `slice` | The only slice in their subscription | All slices of the network |
+| `arrival` | When they register: from `start` on, in a `pattern` | Required |
+| `open_session_after` | Time from its registration until a phone opens data session 1, with IPv4 | No data session |
+
+| `pattern` | The phones register |
+|---|---|
+| `together` | all at `start` |
+| `steady` | one after the other, with the time `every` in between |
+| `random` | each at a random time of its own, before the time `within` has passed |
+
+The phones have the name of the group and a number: `sensors-1`, `sensors-2` and so on.
+The `timeline` cannot name them yet. They register once, and do nothing after opening
+the data session.
+
+What a phone is and when it does something depends only on the seed, its group and its own
+SUPI. So changing a group, or adding phones to it, leaves the other phones as they were.
+What the core gives a phone, such as its IP address, can still change, because all phones
+share the core.
 
 ## Protection of signaling
 

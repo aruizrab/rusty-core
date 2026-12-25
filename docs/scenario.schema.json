@@ -40,6 +40,52 @@
         }
       ]
     },
+    "ArrivalFile": {
+      "additionalProperties": false,
+      "properties": {
+        "every": {
+          "$ref": "#/$defs/Time",
+          "description": "Time from one phone to the next. Only for `steady`, which needs it."
+        },
+        "pattern": {
+          "$ref": "#/$defs/ArrivalPattern",
+          "description": "How they are spread from then on."
+        },
+        "start": {
+          "$ref": "#/$defs/Time",
+          "description": "Virtual time from which the phones register."
+        },
+        "within": {
+          "$ref": "#/$defs/Time",
+          "description": "Time in which all phones register. Only for `random`, which needs it."
+        }
+      },
+      "required": [
+        "start",
+        "pattern"
+      ],
+      "type": "object"
+    },
+    "ArrivalPattern": {
+      "description": "How the arrivals of a group are spread.",
+      "oneOf": [
+        {
+          "const": "together",
+          "description": "All phones at once.",
+          "type": "string"
+        },
+        {
+          "const": "steady",
+          "description": "One phone after the other, with the time `every` in between.",
+          "type": "string"
+        },
+        {
+          "const": "random",
+          "description": "Each phone at a random time of its own, before the time `within` has passed. That is\nalso what a Poisson process looks like once the number of arrivals is known.",
+          "type": "string"
+        }
+      ]
+    },
     "CaptureFile": {
       "additionalProperties": false,
       "properties": {
@@ -120,6 +166,57 @@
       "required": [
         "id",
         "tracking_area"
+      ],
+      "type": "object"
+    },
+    "GroupFile": {
+      "additionalProperties": false,
+      "description": "Phones that have the same configuration. They are called like the group, followed by a\nhyphen and their number from 1.",
+      "properties": {
+        "arrival": {
+          "$ref": "#/$defs/ArrivalFile",
+          "description": "When the phones register."
+        },
+        "count": {
+          "description": "How many phones the group has. All groups together have at most 500000.",
+          "format": "uint32",
+          "maximum": 500000,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "first_supi": {
+          "description": "Permanent identity of the first phone: \"imsi-\" and up to 15 digits that start with\nthe PLMN of the network. Each other phone is one higher than the one before.",
+          "pattern": "^imsi-[0-9]{5,15}$",
+          "type": "string"
+        },
+        "gnbs": {
+          "description": "Names of the gNBs that the phones connect to. They take turns: the first phone uses\nthe first gNB, the second phone the second one, and so on.",
+          "items": {
+            "$ref": "#/$defs/Name"
+          },
+          "minItems": 1,
+          "type": "array",
+          "uniqueItems": true
+        },
+        "open_session_after": {
+          "$ref": "#/$defs/Time",
+          "description": "How long after its registration each phone opens an IPv4 data session, such as \"1s\".\nIf absent, it does not open one."
+        },
+        "slice": {
+          "$ref": "#/$defs/SliceText",
+          "description": "The only slice in the subscription of these phones. If absent, they may use every\nslice of the network."
+        },
+        "subscription": {
+          "$ref": "#/$defs/Subscription",
+          "default": "valid",
+          "description": "What the core knows about these phones."
+        }
+      },
+      "required": [
+        "count",
+        "first_supi",
+        "gnbs",
+        "arrival"
       ],
       "type": "object"
     },
@@ -366,6 +463,16 @@
       },
       "type": "object"
     },
+    "groups": {
+      "additionalProperties": false,
+      "description": "Groups of simulated phones by name.",
+      "patternProperties": {
+        "^[a-z0-9-]{1,63}$": {
+          "$ref": "#/$defs/GroupFile"
+        }
+      },
+      "type": "object"
+    },
     "network": {
       "$ref": "#/$defs/NetworkFile",
       "description": "The core network."
@@ -391,7 +498,7 @@
       "description": "When the run ends."
     },
     "timeline": {
-      "description": "What happens, in order of time. Steps at the same time happen in the\norder written.",
+      "description": "What happens to the phones in `phones`, in order of time. Steps at the same\ntime happen in the order written.",
       "items": {
         "$ref": "#/$defs/StepFile"
       },

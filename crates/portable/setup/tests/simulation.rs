@@ -1,5 +1,6 @@
 //! The real core, gNBs and phones in one simulation.
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::net::Ipv4Addr;
 use std::time::Duration;
 
@@ -32,6 +33,7 @@ use rusty_core_sim::Sim;
 use rusty_core_types::PduSessionId;
 use rusty_core_ue::{self as ue, Command};
 
+const TWO_GROUPS: &str = include_str!("../../../../scenarios/two-groups.yaml");
 const ONE_GNB: &str = include_str!("../../../../scenarios/one-gnb.yaml");
 const ONE_PHONE: &str = include_str!("../../../../scenarios/one-phone.yaml");
 const ONE_REGISTRATION: &str = include_str!("../../../../scenarios/one-registration.yaml");
@@ -796,4 +798,63 @@ fn every_phone_is_a_node_of_its_own() {
     assert_eq!(many.names.len(), CORE + 4);
     let zeros = phones(&["001010000000001", "00101000000001"], "001-01");
     assert_eq!(zeros.names.len(), CORE + 2);
+}
+
+/// The commands that phones get, by phone.
+#[derive(Default)]
+struct CommandsByPhone(BTreeMap<NodeId, Vec<(u64, Command)>>);
+
+impl Observer<AnyNode> for CommandsByPhone {
+    fn event(&mut self, event: &RunEvent<'_, Message, Timer, Event>) {
+        if let EventKind::Input(Input::Message { message, .. }) = event.kind
+            && let Message::Command(command) = message.with_keys()
+        {
+            let commands = self.0.entry(event.node).or_default();
+            commands.push((event.time.as_nanos(), command.clone()));
+        }
+    }
+}
+
+#[test]
+fn the_phones_of_groups_register_and_open_sessions() {
+    let mut original = simulation(TWO_GROUPS);
+    assert_eq!(original.registered_at_end.len(), 50);
+    assert_eq!(original.sessions_at_end.len(), 50);
+    let end = Time::from_nanos(10_000_000_000);
+    let mut commands = CommandsByPhone::default();
+
+    original.sim.run_until(end, &mut commands);
+
+    let phones = original.sim.nodes().filter_map(|(id, node)| match node {
+        AnyNode::Phone(phone) => Some((id, phone)),
+        _ => None,
+    });
+    let mut open = BTreeSet::new();
+    for (id, phone) in phones {
+        assert!(phone.is_registered());
+        open.extend(phone.data_sessions().map(|(session, _)| (id, session)));
+    }
+    assert_eq!(open, original.sessions_at_end);
+
+    // Phones of one group get the same commands, whatever the other one does.
+    let mut changed = simulation(&TWO_GROUPS.replace("count: 30", "count: 5"));
+    let mut others = CommandsByPhone::default();
+    changed.sim.run_until(end, &mut others);
+    assert_eq!(others.0.len(), 25);
+    for (phone, expected) in &others.0 {
+        assert_eq!(commands.0.get(phone), Some(expected));
+    }
+}
+
+#[test]
+fn checks_groups_like_phones() {
+    let error = |from, to| {
+        let yaml = TWO_GROUPS.replace(from, to);
+        let scenario = Scenario::parse(&yaml).expect("a valid scenario");
+        Simulation::new(&scenario).err()
+    };
+    let conceal = error("concealment: none", "concealment: profile_a");
+    assert_eq!(conceal, Some(SetupError::Concealment));
+    let taken = SetupError::NameInUse("people-1".parse().unwrap());
+    assert_eq!(error("gnb-1", "people-1"), Some(taken));
 }

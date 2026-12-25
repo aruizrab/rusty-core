@@ -61,6 +61,20 @@ fn a_phone_may_use_every_slice_of_the_network() {
 }
 
 #[test]
+fn a_group_can_be_limited_to_one_slice() {
+    let yaml = include_str!("../../../../scenarios/two-groups.yaml");
+    let known = subscribers(&Scenario::parse(yaml).unwrap()).unwrap();
+    assert_eq!(known.len(), 50);
+    for (phone, slice) in [("imsi-999700000000020", "1"), ("imsi-999700000001030", "3")] {
+        let subscriber = &known[&supi(phone)];
+        let slice = slice.parse().unwrap();
+        let expected = SubscribedSlices::new([slice], []).unwrap();
+        assert_eq!(subscriber.slices, expected);
+        assert!(subscriber.data_networks.keys().eq([&slice]));
+    }
+}
+
+#[test]
 fn every_valid_scenario_has_slices_that_fit() {
     let slices = |count: usize| format!("{:?}", (1..=count).collect::<Vec<_>>());
     let largest = scenario(&slices(SubscribedSlices::MAX));

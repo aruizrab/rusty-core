@@ -83,7 +83,8 @@ impl Simulation {
     /// [`Scenario::parse`].
     pub fn new(scenario: &Scenario) -> Result<Self, SetupError> {
         check_support(scenario)?;
-        check_names(scenario)?;
+        let phones = scenario.every_phone();
+        check_names(scenario, &phones)?;
         let network = &scenario.network;
         let mut simulation = Self {
             sim: Sim::new(scenario.seed),
@@ -143,20 +144,24 @@ impl Simulation {
             simulation.add(id, name.as_str(), AnyNode::Gnb(node))?;
             simulation.addresses.insert(id, gnb_address(number));
         }
-        for (name, phone) in &scenario.phones {
+        for (name, phone) in &phones {
             let node = create_phone(scenario, phone)?;
             let node = AnyNode::Phone(Box::new(node));
             simulation.add(phone_node(phone.supi), name.as_str(), node)?;
         }
-        simulation.add_timeline(scenario)?;
+        simulation.add_timeline(scenario.every_step(), &phones)?;
         Ok(simulation)
     }
 
     /// Adds what makes the steps happen, unless there are none.
-    fn add_timeline(&mut self, scenario: &Scenario) -> Result<(), SetupError> {
+    fn add_timeline(
+        &mut self,
+        planned: Vec<scenario::Step>,
+        phones: &BTreeMap<Name, PhoneSection>,
+    ) -> Result<(), SetupError> {
         let mut steps = Vec::new();
-        for step in &scenario.timeline {
-            let phone = scenario.phones.get(&step.phone);
+        for step in planned {
+            let phone = phones.get(&step.phone);
             let phone = phone.ok_or(SetupError::UnknownName)?;
             let node = phone_node(phone.supi);
             let is_valid = phone.subscription == Subscription::Valid;
@@ -274,7 +279,8 @@ fn phone_node(supi: Supi) -> NodeId {
 /// and is not.
 fn check_support(scenario: &Scenario) -> Result<(), SetupError> {
     let concealment = scenario.network.security.concealment;
-    if !scenario.phones.is_empty() && concealment != Concealment::None {
+    let has_phones = !scenario.phones.is_empty() || !scenario.groups.is_empty();
+    if has_phones && concealment != Concealment::None {
         return Err(SetupError::Concealment);
     }
     if scenario.capture.interfaces.contains(&Interface::N1) {
@@ -285,7 +291,10 @@ fn check_support(scenario: &Scenario) -> Result<(), SetupError> {
 
 /// People tell nodes apart by name in the output and in a capture, so no two may
 /// share one.
-fn check_names(scenario: &Scenario) -> Result<(), SetupError> {
+fn check_names(
+    scenario: &Scenario,
+    phones: &BTreeMap<Name, PhoneSection>,
+) -> Result<(), SetupError> {
     let core = [
         TIMELINE_NAME,
         AMF_NAME,
@@ -295,9 +304,9 @@ fn check_names(scenario: &Scenario) -> Result<(), SetupError> {
         UPF_NAME,
         user_plane::INTERNET,
     ];
-    let mut names = scenario.gnbs.keys().chain(scenario.phones.keys());
+    let mut names = scenario.gnbs.keys().chain(phones.keys());
     let taken = names.find(|name| {
-        let both = scenario.gnbs.contains_key(*name) && scenario.phones.contains_key(*name);
+        let both = scenario.gnbs.contains_key(*name) && phones.contains_key(*name);
         both || core.contains(&name.as_str())
     });
     taken.map_or(Ok(()), |name| Err(SetupError::NameInUse(name.clone())))

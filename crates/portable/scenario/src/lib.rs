@@ -15,6 +15,9 @@ use serde::{Deserialize, Serialize, Serializer};
 use sha2::{Digest, Sha256};
 
 mod file;
+mod groups;
+
+pub use groups::{Arrival, ArrivalPattern, Group};
 
 /// A validated experiment. Together with the version of the program, it
 /// determines every byte of a simulated run.
@@ -34,9 +37,14 @@ pub struct Scenario {
     pub network: Network,
     /// Simulated base stations by name.
     pub gnbs: BTreeMap<Name, Gnb>,
-    /// Simulated phones by name.
+    /// Simulated phones that the file lists one by one, by name.
+    /// [`Scenario::every_phone`] also has those of the groups.
     pub phones: BTreeMap<Name, Phone>,
-    /// What happens, in order. Steps at the same time keep this order.
+    /// Groups of simulated phones by name.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub groups: BTreeMap<Name, Group>,
+    /// What happens to the listed phones, in order. Steps at the same time keep this
+    /// order. [`Scenario::every_step`] also has those of the groups.
     pub timeline: Vec<Step>,
     /// What to record.
     pub capture: Capture,
@@ -76,6 +84,10 @@ pub struct Phone {
     pub gnb: Name,
     /// What the core knows about it.
     pub subscription: Subscription,
+    /// The only slice in its subscription. If absent, it may use every slice of the
+    /// network.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub slice: Option<Snssai>,
 }
 
 /// One entry of the timeline.
@@ -85,7 +97,7 @@ pub struct Step {
     /// Virtual time since the start of the run.
     #[serde(serialize_with = "as_nanos")]
     pub at: Duration,
-    /// The phone it concerns: a key of [`Scenario::phones`].
+    /// The phone it concerns: a key of [`Scenario::every_phone`].
     pub phone: Name,
     /// What happens.
     #[serde(rename = "do")]
@@ -235,6 +247,9 @@ pub enum Interface {
 pub struct Name(#[schemars(regex(pattern = r"^[a-z0-9-]{1,63}$"))] String);
 
 impl Name {
+    /// The most characters that a name has.
+    const MAX_LENGTH: usize = 63;
+
     /// The name as text.
     #[must_use]
     pub fn as_str(&self) -> &str {
@@ -247,7 +262,7 @@ impl TryFrom<String> for Name {
 
     fn try_from(text: String) -> Result<Self, String> {
         let allowed = |b: u8| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-';
-        if (1..=63).contains(&text.len()) && text.bytes().all(allowed) {
+        if (1..=Self::MAX_LENGTH).contains(&text.len()) && text.bytes().all(allowed) {
             Ok(Self(text))
         } else {
             Err(format!(
