@@ -35,7 +35,7 @@ Titles of pull requests become commits on `main` and follow
 `type(scope): summary`. Types are `feat`, `fix`, `docs`, `refactor`, `perf`,
 `test`, `build`, `ci`, `chore` and `revert`. The scope is optional. Mark breaking
 changes with `!`. The type decides the [next version](docs/releasing.md#version-and-changelog),
-and titles of `feat`, `fix`, `perf` and `build` become its changelog, so write them for users.
+and titles of `feat`, `fix`, `perf`, `revert` and `build` become its changelog, so write them for users.
 
 ## References to specifications
 
@@ -67,6 +67,7 @@ scripts/check-layers.sh
 scripts/check-specs.sh        # After changing a reference to a specification.
 cargo shear --deny-warnings    # Needs cargo-shear.
 scripts/check-layers-tests.sh # After changing a rule.
+scripts/release-tests.sh      # After changing how versions and changelogs are made.
 scripts/version-tests.sh      # After changing crates/portable/dataset/build.rs.
 scripts/check-repeatable.sh   # Needs Node.js and wasm-bindgen-cli.
 scripts/check-wireshark.sh    # After changing the codec. Needs tshark.

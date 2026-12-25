@@ -32,6 +32,8 @@ echo "$*" | sed -E 's/ --body-file [^ ]+//' >>"$CALLS"
 case "$1 $2" in
   api*) echo success ;;
   'pr list') cat "$CALLS.number" ;;
+  'release list') cat "$CALLS.published" ;;
+  workflow*) [[ ! -e $CALLS.broken ]] ;;
 esac
 EOF
 cat >"$work/bin/cargo" <<'EOF'
@@ -65,13 +67,13 @@ prepared() { # commit
 }
 policy() { # head, author, branch
   if PR_TITLE='chore: release 0.2.0' PR_BODY='' PR_AUTHOR=$2 PR_BRANCH=$3 PR_IS_FORK=false \
-    BASE_SHA=HEAD HEAD_SHA=$1 scripts/check-pull-request.sh >/dev/null 2>&1; then echo pass; else echo fail; fi
+    BASE_SHA=main HEAD_SHA=$1 scripts/check-pull-request.sh >/dev/null 2>&1; then echo pass; else echo fail; fi
 }
 versions() { sed -n 's/^version = "\(.*\)"/\1/p' | paste -sd ' '; }
 
 git add .
 land 'docs: start'
-: >"$CALLS.number"
+touch "$CALLS.number" "$CALLS.published"
 expect "a change that users do not notice is no release" "" "$(run update-release.sh)"
 land 'feat(amf): add a (#1)'
 land 'fix: mend b (#2)'
@@ -106,6 +108,13 @@ changed=$(
   git rev-parse HEAD
   git checkout -q main
 )
+expect "a change under it is noticed" fail "$(
+  git checkout -q --detach
+  git commit -q --allow-empty -m 'chore: hide something'
+  scripts/commit-release.sh 0.2.0 >/dev/null
+  scripts/check-prepared.sh HEAD >/dev/null 2>&1 || echo "not even prepared"
+  policy "$(git rev-parse HEAD)" 'github-actions[bot]' automation/release
+  git checkout -q main)"
 expect "a change in it is noticed" fail "$(policy "$changed" 'github-actions[bot]' automation/release)"
 
 expect "a candidate is tagged and built" "workflow run release.yml --ref v0.2.0-rc.1" \
@@ -117,13 +126,20 @@ expect "a candidate leaves main alone" 0.2.0-dev "$(versions <Cargo.toml)"
 
 git merge -q --squash "$release" >/dev/null
 land 'chore: release 0.2.0 (#7)'
-expect "a merged release is tagged and built" "workflow run release.yml --ref v0.2.0" \
+touch "$CALLS.broken"
+expect "a build that does not start is noticed" failed "$(run update-release.sh | head -n 1)"
+rm "$CALLS.broken"
+expect "a merged release is tagged, and built on the next try" "workflow run release.yml --ref v0.2.0" \
   "$(run update-release.sh | tail -n 1)"
+echo v0.2.0 >"$CALLS.published"
 expect "its tag is on main" "$(git rev-parse HEAD)" "$(git rev-parse 'v0.2.0^{commit}')"
-expect "it is not released twice" "" "$(run update-release.sh)"
+expect "it is not released twice" "release list --exclude-drafts --limit 100 --json tagName --jq .[].tagName" \
+  "$(run update-release.sh)"
 expect "a candidate without changes is refused" failed "$(run start-candidate.sh)"
 land 'fix: mend c (#8)'
 expect "a fix is a patch" 0.2.1 "$(scripts/next-version.sh)"
+land 'revert: mend c (#12)'
+expect "taking something back is a patch too" 0.2.1 "$(scripts/next-version.sh)"
 land 'feat: add d (#9)'
 expect "a feature is a minor version" 0.3.0 "$(scripts/next-version.sh)"
 land 'refactor!: change e (#10)'
@@ -139,8 +155,27 @@ expect "a release has only what is new" "### Breaking changes
 
 ### Fixes
 
-- mend c ([#8](https://github.com/aruizrab/rusty-core/pull/8))" "$(scripts/release-notes.sh 0.3.0 CHANGELOG.md)"
+- mend c ([#8](https://github.com/aruizrab/rusty-core/pull/8))
+
+### Reverted
+
+- mend c ([#12](https://github.com/aruizrab/rusty-core/pull/12))" "$(scripts/release-notes.sh 0.3.0 CHANGELOG.md)"
 git checkout -q -- .
+
+# A release whose CI fails is never tagged. The fix takes it back.
+run update-release.sh >/dev/null
+git merge -q --squash origin/automation/release >/dev/null
+land 'chore: release 0.3.0 (#13)'
+land 'fix: mend g (#14)'
+expect "a release that was left out is noticed" failed "$(run update-release.sh)"
+git revert --no-commit HEAD~
+land 'fix: mend h (#15)'
+expect "after it is taken back, the next one has everything" "pr edit 7 --title chore: release 0.3.0" \
+  "$(run update-release.sh | tail -n 1)"
+git fetch -q origin
+git show origin/automation/release:CHANGELOG.md >"$work/changelog"
+expect "with what was in it" "add d mend h mend g mend c" "$(scripts/release-notes.sh 0.3.0 "$work/changelog" |
+  sed -nE 's/^- ((add|mend) .) .*#(9|8|14|15)\].*/\1/p' | paste -sd ' ')"
 git tag v1.0.0
 land 'feat!: change f (#11)'
 expect "a breaking change after 1.0 is a major version" 2.0.0 "$(scripts/next-version.sh)"

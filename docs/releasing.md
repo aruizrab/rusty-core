@@ -31,11 +31,15 @@ It holds the next version and its changelog.
 
 1. Open it and tap **Approve workflows to run**. GitHub asks for this because a workflow
    wrote the pull request.
-2. When the checks have passed, tap **Squash and merge**.
+2. When the checks have passed, tap **Squash and merge**. If GitHub asks for an approval
+   first, because no person wrote the commit, open **Files changed** and approve it there.
 
 CI then runs once more on `main`, and the release is published about half an hour after
 the merge. The pull request is not reviewed: the check `pr-policy` makes its commit
-again and fails if there is any difference. Do not edit it. The next merge to `main`
+again with the scripts of `main`, and fails if there is any difference. Someone with write access
+could avoid that only by changing the workflow of the check in the same pull request. So look at
+**Files changed** before you merge: there are always four, `CHANGELOG.md`, `Cargo.toml`,
+`Cargo.lock` and `fuzz/Cargo.lock`. Do not edit the pull request. The next merge to `main`
 replaces it.
 
 ## Version and changelog
@@ -44,7 +48,7 @@ replaces it.
 |---|---|---|
 | A breaking change (`!`) | 0.2.0 to 0.3.0 | 1.2.0 to 2.0.0 |
 | `feat` | 0.2.0 to 0.3.0 | 1.2.0 to 1.3.0 |
-| `fix`, `perf` or `build` | 0.2.0 to 0.2.1 | 1.2.0 to 1.2.1 |
+| `fix`, `perf`, `revert` or `build` | 0.2.0 to 0.2.1 | 1.2.0 to 1.2.1 |
 | Only other types | No release | No release |
 
 - **More than a title:** write it under `Unreleased` in the [changelog](../CHANGELOG.md),
@@ -58,8 +62,11 @@ replaces it.
 - **The build fails by chance:** open the run and tap **Re-run failed jobs**. Nothing is
   published before all files are signed and uploaded.
 - **The code of a candidate has to change:** fix `main` and start the next one.
-- **The merge made no tag:** open the CI run of the merged commit and re-run it. A later
+- **The merge made no release:** open the CI run of the merged commit and re-run it. A later
   merge can cancel a waiting run.
+- **CI of the merged commit cannot pass:** the pull request with the fix also takes the
+  release back, with `git revert --no-commit` of its commit. Then the next release pull request
+  has the version and everything in it again.
 - **It is already published:** never replace it. Merge the fix and make the next release. If the
   old one is harmful, say so at the top of its notes.
 
@@ -72,6 +79,8 @@ The maintainer sets these once under
 
 - **Actions**, **General**, **Workflow permissions**: select **Allow GitHub Actions to create and
   approve pull requests**. Otherwise there is no release pull request.
+- **General**, **Pull Requests**, **Allow squash merging**: select **Pull request title** as the default
+  commit message, because the title is what we check and what the changelog uses.
 - **General**, **Releases**: select **Enable release immutability**. GitHub then refuses
   changes to the files and the tag of a published release.
 

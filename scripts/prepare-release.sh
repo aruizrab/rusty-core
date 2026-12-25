@@ -31,6 +31,7 @@ breaking:Breaking changes
 feat:Features
 fix:Fixes
 perf:Performance
+revert:Reverted
 build:Dependencies and build
 KINDS
 

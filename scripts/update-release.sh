@@ -7,12 +7,24 @@ cd "$(dirname "$0")/.."
 
 branch=automation/release # Only this script writes to it.
 version=$(sed -nE 's/^version = "(.*)"$/\1/p' Cargo.toml)
-if [[ $version =~ ^[0-9.]+$ && -z $(git tag --list "v$version") ]] && scripts/check-prepared.sh HEAD; then
-  scripts/check-release.sh "v$version"
-  git push --quiet origin "HEAD:refs/tags/v$version"
-  # A tag that a workflow creates starts no other workflow.
-  gh workflow run release.yml --ref "v$version"
-  exit
+if [[ $version =~ ^[0-9.]+$ ]]; then
+  tag=v$version
+  tagged=$(git rev-parse --verify --quiet "refs/tags/$tag^{commit}" || true)
+  if [[ -z $tagged ]] && scripts/check-prepared.sh HEAD; then
+    scripts/check-release.sh "$tag"
+    git push --quiet origin "HEAD:refs/tags/$tag"
+    tagged=$(git rev-parse HEAD)
+  elif [[ -z $tagged ]] && grep -qF "## [$version] - " CHANGELOG.md; then
+    echo "::error::$version was merged but never released. docs/releasing.md says how to go on" >&2
+    exit 1
+  fi
+  if [[ $tagged == "$(git rev-parse HEAD)" ]]; then
+    published=$(gh release list --exclude-drafts --limit 100 --json tagName --jq '.[].tagName')
+    # A tag that a workflow creates starts no other workflow. An earlier try may have
+    # failed after it created the tag.
+    grep -qxF "$tag" <<<"$published" || gh workflow run release.yml --ref "$tag"
+    exit
+  fi
 fi
 
 git fetch --quiet origin main

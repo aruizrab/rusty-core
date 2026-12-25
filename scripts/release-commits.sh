@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Print the commits since the last release that change something for users, one per line:
-# breaking, feat, fix, perf or build, a tab, and the title without its type.
+# breaking, feat, fix, perf, revert or build, a tab, and the title without its type.
 # Other types change nothing in the program. Release candidates do not count as releases.
 # Needs the full history and its tags.
 # Usage: scripts/release-commits.sh [--last], which prints the last version instead
@@ -19,6 +19,6 @@ while IFS= read -r line; do
   type=${BASH_REMATCH[1]} scope=${BASH_REMATCH[3]} breaking=${BASH_REMATCH[4]} summary=${BASH_REMATCH[5]}
   [[ -z $breaking ]] || type=breaking
   case $type in
-    breaking | feat | fix | perf | build) printf '%s\t%s\n' "$type" "${scope:+**$scope:** }$summary" ;;
+    breaking | feat | fix | perf | revert | build) printf '%s\t%s\n' "$type" "${scope:+**$scope:** }$summary" ;;
   esac
 done < <(git log --first-parent --format=%s "${last:+$last..}HEAD")
