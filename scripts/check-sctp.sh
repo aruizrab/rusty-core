@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# Compare our SCTP with that of the Linux kernel, in both roles. The kernel runs in a
-# virtual machine, because where it has SCTP it answers our packets too.
+# Compare our SCTP with that of the Linux kernel, in both roles, and check which of them the
+# core uses where. The kernel runs in a virtual machine, because where it has SCTP it answers
+# our packets too.
 # Usage: scripts/check-sctp.sh [name of a test]
 #
 # Needs gcc, zstd, and the Ubuntu packages qemu-system-x86, busybox-static and cpio.
@@ -31,12 +32,21 @@ fi
 ln -sfn "$kernel/boot/vmlinuz-$kernel" "$SCTP_VM/kernel"
 
 root=$(mktemp -d)
+chmod 755 "$root" # Normal users of the machine need it too.
 trap 'rm -rf "$root"' EXIT
 mkdir -p "$root"/{bin,dev,modules,proc,sys}
 cp "$(command -v busybox)" "$root/bin/busybox"
 gcc -static -O2 -Wall -Wextra -Werror -o "$root/bin/peer" "$sources/peer.c"
+gcc -static -O2 -Wall -Wextra -Werror -o "$root/bin/user" crates/native/transport/tests/node/user.c
 install -m 755 "$sources/init.sh" "$root/init"
 zstd -dq --output-dir-flat "$root/modules" "${files[@]:1}"
+install -m 755 "$sources/load.sh" "$root/modules/load"
+# The machine has no libraries.
+target=$(rustc -vV | sed -n 's/^host: //p')
+RUSTFLAGS='-C target-feature=+crt-static' \
+  cargo build --locked -p rusty-core-transport --example echo --target "$target"
+cp "target/$target/debug/examples/echo" "$root/bin/echo-n2"
 (cd "$root" && find . | cpio --quiet -o -H newc | gzip -1) >"$SCTP_VM/files"
 
-cargo test --locked -p rusty-core-sctp --test kernel -- --ignored "$@"
+cargo test --locked -p rusty-core-sctp -p rusty-core-transport --test kernel --test node -- \
+  --ignored "$@"

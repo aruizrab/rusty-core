@@ -36,7 +36,7 @@ pub(crate) struct Vm {
 }
 
 impl Vm {
-    pub(crate) fn start(name: &str) -> Self {
+    pub(crate) fn start(name: &str, has_module: bool) -> Self {
         let files = std::env::var("SCTP_VM").expect("scripts/check-sctp.sh runs these tests");
         let files = PathBuf::from(files);
         let directory =
@@ -50,7 +50,9 @@ impl Vm {
             .arg(files.join("kernel"))
             .arg("-initrd")
             .arg(files.join("files"))
-            .args(["-append", "console=ttyS0 panic=-1 quiet"])
+            .arg("-append")
+            // What the kernel does not know, it passes to init.sh.
+            .arg(format!("console=ttyS0 panic=-1 quiet sctp={has_module}"))
             .args(["-serial", "file:kernel.log", "-serial", "stdio"]);
         let links = [0, 1].map(|link| {
             let socket = UnixDatagram::bind(directory.join(format!("our-{link}"))).unwrap();
