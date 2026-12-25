@@ -191,17 +191,18 @@ impl Amf {
         self.release(id, cause.unwrap_or(unspecified), ctx);
     }
 
-    /// Hands a NAS message to the gNB of a phone.
-    pub(crate) fn send_nas(&self, id: AmfUeNgapId, nas: NasPdu, ctx: &mut Ctx<'_, Self>) {
-        if let Some(connection) = self.phones.connection(id) {
-            let message = DownlinkNasTransport {
-                amf_ue_id: id,
-                ran_ue_id: connection.ran_id,
-                nas,
-                allowed_slices: None,
-            };
-            send_ngap(connection.gnb, &message.into(), ctx);
-        }
+    /// Hands a NAS message to the gNB of a phone. Returns whether it could be sent.
+    pub(crate) fn send_nas(&self, id: AmfUeNgapId, nas: NasPdu, ctx: &mut Ctx<'_, Self>) -> bool {
+        let Some(connection) = self.phones.connection(id) else {
+            return false;
+        };
+        let message = DownlinkNasTransport {
+            amf_ue_id: id,
+            ran_ue_id: connection.ran_id,
+            nas,
+            allowed_slices: None,
+        };
+        send_ngap(connection.gnb, &message.into(), ctx)
     }
 
     /// Tells the gNB to let a phone go. The AMF forgets the connection once the gNB did, or

@@ -227,7 +227,9 @@ impl Amf {
             resend_request: request.resend,
         };
         match new.context.protect(&command.into()) {
-            Ok(octets) => self.send_nas(id, octets.into(), ctx),
+            Ok(octets) => {
+                self.send_nas(id, octets.into(), ctx);
+            }
             Err(error) => not_sent(id, error, ctx),
         }
     }

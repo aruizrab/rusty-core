@@ -68,7 +68,7 @@ impl Amf {
             if !is_changing_keys {
                 let held = self.phones.take_held(id);
                 if is_registered {
-                    self.deliver_with_old_keys(id, held, ctx);
+                    self.deliver_after_key_change(id, held, ctx);
                 } else {
                     self.deliver_held(held, ctx);
                 }
