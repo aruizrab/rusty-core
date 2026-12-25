@@ -25,15 +25,17 @@ expect "a bad title fails" fail "$(policy 'Add x' 'Closes #1' alex false)"
 expect "a missing issue fails" fail "$(policy 'fix: x' '' alex false)"
 expect "dependabot needs no issue" pass "$(policy 'build: bump x' '' 'dependabot[bot]' false)"
 
-scale() { # commit
-  jq -nc --arg commit "$1" '{phones: {microseconds_per_phone: 300, kibibytes_per_phone: 18.5},
+scale() { # commit, instructions if they were counted
+  jq -nc --arg commit "$1" --argjson counted "${2:-null}" '{phones: {microseconds_per_phone: 300, kibibytes_per_phone: 18.5},
     messages: {messages_per_phone: 46}, scheduler: {inputs_per_second: 4000000},
-    recorded: {microseconds_per_phone: 380, kibibytes_per_phone: 19.5},
+    recorded: ({microseconds_per_phone: 380, kibibytes_per_phone: 19.5}
+      + if $counted then {instructions_per_phone: $counted} else {} end),
     $commit, date: "2026-12-25T04:00:00+00:00", processor: "A"}'
 }
-rest='2026-12-25 | 300 µs | 380 µs | 18.5 KiB | 19.5 KiB | 46 | 4000000 | A |'
-expect "the newest measurement comes first" "| 2222222 | $rest
-| 1111111 | $rest" "$({ scale 11111111; scale 22222222; } | scripts/scale-table.sh | tail -n +3)"
+times='2026-12-25 | 300 µs | 380 µs'
+rest='18.5 KiB | 19.5 KiB | 46 | 4000000 | A |'
+expect "the newest measurement comes first" "| 2222222 | $times | 6300000 | $rest
+| 1111111 | $times |  | $rest" "$({ scale 11111111; scale 22222222 6300000; } | scripts/scale-table.sh | tail -n +3)"
 
 specs=$(mktemp -d)
 mkdir -p "$specs/docs/specs/clauses"
