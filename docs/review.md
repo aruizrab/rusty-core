@@ -7,7 +7,9 @@ seen how it was done, and runs on a different model.
 ## Rules
 
 1. **Every pull request is reviewed**, once its checks pass and it is out of
-   draft.
+   draft. The [release pull request](releasing.md#official-release) is the exception: a
+   script writes it, a check compares it with what the script makes, and only the
+   maintainer merges it.
 2. **The reviewer starts fresh.** It is a new agent that has not seen the
    author's conversation. It may inherit general project background from the tool
    that starts it, such as project notes and this repository's agent

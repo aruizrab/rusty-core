@@ -1,0 +1,31 @@
+name: Start a release candidate
+
+# docs/releasing.md says when and how. Publishes a pre-release of the newest commit on main.
+on:
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: start-candidate
+  cancel-in-progress: false
+
+jobs:
+  tag:
+    name: Check and tag
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      actions: write # Starts the release workflow.
+      checks: read # Asks whether CI passed.
+      contents: write # Creates the tag.
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - run: rustup toolchain install # Reads rust-toolchain.toml.
+      - run: gh auth setup-git && scripts/start-candidate.sh
+        env:
+          GH_TOKEN: ${{ github.token }}

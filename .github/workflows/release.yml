@@ -1,12 +1,12 @@
 name: Release
 
-# Builds and signs what a version tag names, and leaves it as a draft release. Only a
-# person publishes it: see docs/releasing.md. A pull request that changes what is
-# in a release tries the build, without signing or a draft.
+# Builds, signs and publishes what a version tag names. docs/releasing.md says who decides
+# that. A pull request that changes what is in a release tries the build, without signing
+# or publishing.
 on:
   push:
     tags: ["v[0-9]*"]
-  workflow_dispatch: # For start-release.yml, on a tag.
+  workflow_dispatch: # For the workflows that create a tag.
   pull_request:
     paths:
       - .github/release/**
@@ -83,8 +83,8 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
-  draft:
-    name: Sign and draft
+  publish:
+    name: Sign and publish
     needs: build
     # Without a condition of its own, it would also be skipped when only "check" was.
     if: ${{ !cancelled() && needs.build.result == 'success' && github.event_name != 'pull_request' && github.ref_type == 'tag' }}
@@ -92,7 +92,7 @@ jobs:
     timeout-minutes: 10
     permissions:
       attestations: write
-      contents: write # Creates the draft.
+      contents: write # Creates the release.
       id-token: write # Signs as this workflow.
     env:
       GH_TOKEN: ${{ github.token }}
@@ -122,7 +122,7 @@ jobs:
         with:
           subject-path: dist/rusty-core-${{ github.ref_name }}-aarch64-unknown-linux-musl.tar.gz
           sbom-path: dist/rusty-core-${{ github.ref_name }}-aarch64-unknown-linux-musl.cdx.json
-      - name: Leave a draft release
+      - name: Publish
         env:
           BUNDLE: ${{ steps.provenance.outputs.bundle-path }}
-        run: scripts/draft-release.sh "$TAG" dist "$BUNDLE"
+        run: scripts/publish-release.sh "$TAG" dist "$BUNDLE"

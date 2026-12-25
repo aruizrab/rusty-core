@@ -11,7 +11,10 @@ title='^(feat|fix|docs|refactor|perf|test|build|ci|chore|revert)(\([a-z0-9-]+\))
 [[ $PR_TITLE =~ $title ]] ||
   fail "Title must follow Conventional Commits, for example 'feat(amf): handle registration request'."
 
-if [[ $PR_AUTHOR != 'dependabot[bot]' && -z $("$(dirname "$0")/linked-issues.sh" <<<"${PR_BODY:-}") ]]; then
+# The release pull request closes no issue. Instead, nothing else may be in it.
+if [[ $PR_AUTHOR == 'github-actions[bot]' && $PR_IS_FORK == false && ${PR_BRANCH:-} == automation/release ]]; then
+  "$(dirname "$0")/check-prepared.sh" "$HEAD_SHA" || fail "Only scripts/update-release.sh may write this pull request."
+elif [[ $PR_AUTHOR != 'dependabot[bot]' && -z $("$(dirname "$0")/linked-issues.sh" <<<"${PR_BODY:-}") ]]; then
   fail "Link the issue this closes in the description, for example 'Closes #12'."
 fi
 

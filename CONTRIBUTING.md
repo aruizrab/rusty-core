@@ -21,8 +21,9 @@ an approach in an issue before writing a large change.
 - **One purpose.** Split unrelated changes.
 - **Tests.** New behavior and bug fixes come with automated tests. A change that
   adds major functionality without them is not accepted.
-- **Documentation**, updated in the same pull request. Changes that users notice
-  get a line in the [changelog](CHANGELOG.md). A new interface or actor, or a secret in
+- **Documentation**, updated in the same pull request. If users
+  need to know more than the title says, write it under `Unreleased` in the
+  [changelog](CHANGELOG.md). A new interface or actor, or a secret in
   a new place, goes into the [threat model](docs/threat-model.md).
 - **Spec references**, where code follows a 3GPP rule. [How to write
   them](#references-to-specifications).
@@ -33,7 +34,8 @@ Titles of pull requests become commits on `main` and follow
 [Conventional Commits](https://www.conventionalcommits.org/en/v1.0.0/):
 `type(scope): summary`. Types are `feat`, `fix`, `docs`, `refactor`, `perf`,
 `test`, `build`, `ci`, `chore` and `revert`. The scope is optional. Mark breaking
-changes with `!`.
+changes with `!`. The type decides the [next version](docs/releasing.md#version-and-changelog),
+and titles of `feat`, `fix`, `perf` and `build` become its changelog, so write them for users.
 
 ## References to specifications
 

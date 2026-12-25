@@ -36,7 +36,7 @@ recordings that do not expose real people ([#298](https://github.com/aruizrab/ru
 | Core function | Serves the other functions | Yes in one process. Between processes only after it proved who it is (planned) |
 | Person or AI agent on the control API (planned) | Reads state, operates the core, changes the experiment | As far as their role goes |
 | Other websites in the user's browser (planned) | Try to reach a core on the same computer | No |
-| Maintainer | Directs, approves releases | Yes |
+| Maintainer | Directs, makes official releases | Yes |
 | AI agent that develops | Writes, reviews and merges with the maintainer's access | Within [GOVERNANCE.md](../GOVERNANCE.md). It can be deceived |
 | Contributor, and anyone who writes on GitHub | Proposes code and text | No, until it is reviewed |
 | Dependencies, build tools and GitHub | Become part of what we ship, or make it | We have to trust them, and limit what each can reach |
@@ -147,10 +147,11 @@ missing.
 |---|---|---|---|---|
 | A dependency or build tool turns hostile | Medium | **High** | Dependencies come only from crates.io, locked with checksums. Routine updates wait seven days. Known holes and withdrawn versions fail CI. Actions are pinned by commit. The job that builds can neither sign nor write | |
 | The code of a dependency uses the maintainer's access while an agent builds or tests | Low | **High** | Routine updates wait seven days. Agents do not run pull requests from forks and from Dependabot when they review | **[#312](https://github.com/aruizrab/rusty-core/issues/312)** |
-| Text on GitHub deceives an AI agent, which has the maintainer's access | High | **High** | Agents treat text from others as information, not orders ([AGENTS.md](../AGENTS.md)). A review counts only from the maintainer's account, pull requests from forks wait for the maintainer, and only the maintainer publishes. GitHub cannot enforce the last three | |
+| Text on GitHub deceives an AI agent, which has the maintainer's access | High | **High** | Agents treat text from others as information, not orders ([AGENTS.md](../AGENTS.md)). A review counts only from the maintainer's account, pull requests from forks wait for the maintainer, and only the maintainer makes official releases. GitHub cannot enforce the last three | |
 | An agent merges a mistake or a hidden weakness | Medium | **High** | An agent with another model and no part in the work [reviews each change](review.md). GitHub demands that CI passes, which includes short fuzzing. The review and CodeQL are rules that agents follow | |
 | Someone takes over the maintainer's account | Low | **High** | Nobody can push to `main` without a pull request and passing checks. Published releases cannot be changed. An owner of the account can still switch both off | |
 | A pull request steals a secret or poisons a release | Medium | **High** | The repository has no stored secrets. Forks get a token that can only read, and a release uses no cache | |
+| Something unreviewed gets into a release | Low | **High** | A release commit changes only the version and the changelog, and a check makes it again and compares. CI must have passed on the code. The job that makes it has the token of its run, no stored secret. An agent could merge the release pull request against the [rules](../GOVERNANCE.md#merging), but its checks start only after someone with write access approves them | |
 | A download was replaced | Low | **High** | Each file will have signed provenance, which [the readme](../README.md#download-and-verify) shows how to check. Nobody is forced to | Container image: [#181](https://github.com/aruizrab/rusty-core/issues/181) |
 
 ## What remains
