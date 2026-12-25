@@ -251,12 +251,11 @@ impl Gnb {
             self.first_message_failed(error, ctx);
             return;
         }
-        if let Some(id) = error.ran_ue_id {
-            self.release(id, ReleaseReason::Mismatch, ctx);
-        }
-        if let Some(id) = error.amf_ue_id {
-            self.release_amf_id(id, ctx);
-        }
+        self.release_named(
+            (error.amf_ue_id, error.ran_ue_id),
+            ReleaseReason::Mismatch,
+            ctx,
+        );
     }
 
     /// Lets a phone go if the AMF reports a fault in its first message. The AMF does not
@@ -289,20 +288,31 @@ impl Gnb {
             .ok()
     }
 
-    /// Reports numbers that do not fit, and ends the connection that the number of
-    /// the AMF belonged to, because that number is no longer reliable (§10.6).
+    /// Reports numbers that do not fit, and ends the connections that have one of them.
+    ///
+    /// §10.6 asks for both only in the first answer of the AMF about a phone, and later for
+    /// those with the wrong number. But the AMF cannot see in the report which one that was.
+    /// Ending both keeps the two sides in agreement.
     fn wrong_phone(&mut self, ids: UeIds, cause: CauseRadioNetwork, ctx: &mut Ctx<'_>) {
         let cause = Cause::RadioNetwork(cause);
         self.send_error(ids, cause, None, ctx);
         ctx.emit(|| Event::WrongPhone(cause));
-        if let (Some(amf_id), _) = ids {
-            self.release_amf_id(amf_id, ctx);
-        }
+        self.release_named(ids, ReleaseReason::Mismatch, ctx);
     }
 
-    fn release_amf_id(&mut self, id: AmfUeNgapId, ctx: &mut Ctx<'_>) {
-        if let Some(connection) = self.connections.of_amf_id(id) {
-            self.release(connection.ran_id, ReleaseReason::Mismatch, ctx);
+    /// Ends the connections that have one of these numbers. If the numbers do not belong
+    /// together, that can be two.
+    pub(crate) fn release_named(
+        &mut self,
+        (amf_id, ran_id): UeIds,
+        reason: ReleaseReason,
+        ctx: &mut Ctx<'_>,
+    ) {
+        if let Some(id) = ran_id {
+            self.release(id, reason, ctx);
+        }
+        if let Some(connection) = amf_id.and_then(|id| self.connections.of_amf_id(id)) {
+            self.release(connection.ran_id, reason, ctx);
         }
     }
 }

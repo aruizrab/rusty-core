@@ -564,16 +564,27 @@ fn an_unknown_number_ends_the_connection_with_the_other_number() {
 }
 
 #[test]
-fn a_changed_number_is_refused() {
+fn a_changed_number_ends_the_connection() {
     let mut bench = Bench::with_phone(7);
     assert_eq!(
         bench.amf(downlink_nas(8, 0)),
         [
             to_amf(error(Some(8), Some(0), INCONSISTENT)),
             Did::Reported(Event::WrongPhone(INCONSISTENT)),
+            released(PHONE, 0, ReleaseReason::Mismatch),
+            Did::ToPhone(PHONE, Downlink::Release),
         ]
     );
-    assert_eq!(bench.amf(downlink_nas(7, 0)).len(), 1);
+}
+
+/// The AMF can give it to the next phone.
+#[test]
+fn a_number_is_free_after_its_phone_was_released() {
+    let mut bench = Bench::with_phone(7);
+    bench.amf(release(both()));
+    bench.phone(OTHER_PHONE, connect());
+    let expected = Did::ToPhone(OTHER_PHONE, Downlink::Nas(downlink_nas(7, 1).nas));
+    assert_eq!(bench.amf(downlink_nas(7, 1)), [expected]);
 }
 
 #[test]
@@ -585,10 +596,14 @@ fn a_number_belongs_to_one_phone() {
         [
             to_amf(error(Some(7), Some(1), INCONSISTENT)),
             Did::Reported(Event::WrongPhone(INCONSISTENT)),
+            released(OTHER_PHONE, 1, ReleaseReason::Mismatch),
+            Did::ToPhone(OTHER_PHONE, Downlink::Release),
             released(PHONE, 0, ReleaseReason::Mismatch),
             Did::ToPhone(PHONE, Downlink::Release),
         ]
     );
+    // Nothing is left of either.
+    assert_eq!(bench.gnb().known_phones(), 0);
 }
 
 #[test]

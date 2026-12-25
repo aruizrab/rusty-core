@@ -26,13 +26,7 @@ impl Gnb {
             }
             ResetType::Connections(connections) => {
                 for ids in &connections {
-                    if let Some(id) = ids.ran() {
-                        self.release(id, ReleaseReason::Reset, ctx);
-                    }
-                    let named = ids.amf().and_then(|id| self.connections.of_amf_id(id));
-                    if let Some(connection) = named {
-                        self.release(connection.ran_id, ReleaseReason::Reset, ctx);
-                    }
+                    self.release_named((ids.amf(), ids.ran()), ReleaseReason::Reset, ctx);
                 }
                 // A list cannot be empty.
                 (!connections.is_empty()).then_some(connections)
