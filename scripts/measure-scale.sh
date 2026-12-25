@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Measure the scenario of the scale target, print one line of JSON with the results, and
-# fail if it got much worse. docs/performance.md explains the numbers. Needs Linux and jq.
+# fail if it got much worse. docs/performance.md explains the numbers. Needs Linux, jq and
+# valgrind.
 #
 #   measure-scale.sh [phones]
 set -euo pipefail
@@ -19,27 +20,43 @@ measure=target/release/examples/measure
 "$measure" messages "$phones" >"$work/messages"
 "$measure" scheduler "$phones" >"$work/scheduler"
 
+# Times depend on the machine and on what else it does. How many instructions a run takes does
+# not, so this finds more work for each phone. It does not see waiting for memory or the disk, or
+# what only many phones make slower. Valgrind needs 50 times as long, so there are
+# fewer phones. The limit below is for this number of them.
+counted=1000
+valgrind --tool=callgrind --callgrind-out-file="$work/callgrind" --log-file="$work/valgrind" \
+  "$measure" phones "$counted" "$work/counted" >/dev/null || { cat "$work/valgrind" >&2; exit 1; }
+instructions=$(sed -n 's/^totals: //p' "$work/callgrind")
+[[ $instructions =~ ^[1-9][0-9]*$ ]] || { echo "error: valgrind counted nothing" >&2; exit 1; }
+
 jq --null-input --compact-output \
   --arg commit "$(git rev-parse HEAD)" \
   --arg date "$(git show --no-patch --format=%cI HEAD)" \
   --arg processor "$(sed -n 's/^model name\s*: //p' /proc/cpuinfo | head -n 1)" \
+  --argjson instructions "$((instructions / counted))" \
   --slurpfile phones "$work/phones" --slurpfile recorded "$work/recorded" \
   --slurpfile messages "$work/messages" --slurpfile scheduler "$work/scheduler" \
-  '{$commit, $date, $processor, phones: $phones[0], recorded: $recorded[0],
+  '{$commit, $date, $processor, phones: $phones[0],
+    recorded: ($recorded[0] + {instructions_per_phone: $instructions}),
     messages: $messages[0], scheduler: $scheduler[0]}' | tee "$work/results"
+cat "$work/results" >&2
 
-# Where there is a target, it is the limit: 1 GiB is 10.48 KiB for each of 100,000 phones. The
-# memory of a recorded run and the messages have limits a little above what they were when we
-# set them. Lower those when they improve.
+# The targets are the limits of the times and the memory, recorded or not: 60 s are 600
+# microseconds and 1 GiB is 10.48 KiB for each of 100,000 phones. The instructions and the
+# messages have limits a little above what they were when we set them. Lower those when they
+# improve.
 jq --raw-output '
   [ (select(.phones.microseconds_per_phone > 600) |
       "a phone takes \(.phones.microseconds_per_phone) microseconds, more than 600"),
     (select(.phones.kibibytes_per_phone > 10.48) |
       "a phone needs \(.phones.kibibytes_per_phone) KiB, more than 10.48"),
+    (select(.recorded.instructions_per_phone > 5900000) |
+      "a recorded phone takes \(.recorded.instructions_per_phone) instructions, more than 5900000"),
     (select(.recorded.microseconds_per_phone > 600) |
       "a recorded phone takes \(.recorded.microseconds_per_phone) microseconds, more than 600"),
-    (select(.recorded.kibibytes_per_phone > 11.5) |
-      "a recorded phone needs \(.recorded.kibibytes_per_phone) KiB, more than 11.5"),
+    (select(.recorded.kibibytes_per_phone > 10.48) |
+      "a recorded phone needs \(.recorded.kibibytes_per_phone) KiB, more than 10.48"),
     (select(.messages.messages_per_phone > 48) |
       "a phone needs \(.messages.messages_per_phone) messages, more than 48"),
     (select(.scheduler.inputs_per_second < 2000000) |

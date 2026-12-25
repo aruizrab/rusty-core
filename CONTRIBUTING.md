@@ -70,7 +70,7 @@ scripts/check-capture.sh      # After changing what a run records. Needs tshark.
 scripts/check-tables.sh       # The same. Needs Python with duckdb.
 scripts/check-quick-start.sh  # The same. Needs tshark and the client of DuckDB.
 scripts/fuzz.sh               # After changing the codec. Needs cargo-fuzz.
-scripts/measure-scale.sh      # After changing what a phone costs. Needs Linux and jq.
+scripts/measure-scale.sh      # After changing what a phone costs. Needs Linux, jq and valgrind.
 ```
 
 CI also builds the documentation, checks dependencies with

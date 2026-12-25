@@ -26,7 +26,7 @@
 //! ```
 
 use core::cell::Cell;
-use core::fmt;
+use core::fmt::{self, Write as _};
 use core::marker::PhantomData;
 
 use serde::de::{Error, Visitor};
@@ -84,7 +84,13 @@ struct Hex<'a>(&'a [u8]);
 
 impl fmt::Display for Hex<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        self.0.iter().try_for_each(|octet| write!(f, "{octet:02x}"))
+        const DIGITS: &[u8; 16] = b"0123456789abcdef";
+        let digit = |value: u8| char::from(DIGITS[usize::from(value)]);
+        // To format each octet as a number would take several times as long.
+        self.0.iter().try_for_each(|octet| {
+            f.write_char(digit(octet >> 4))?;
+            f.write_char(digit(octet & 0xF))
+        })
     }
 }
 

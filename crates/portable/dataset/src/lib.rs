@@ -62,7 +62,7 @@ pub struct Recorder<'a, W: Write + Send, F> {
     n2: Option<N2Capture<Hashing<W>>>,
     n3: Option<UdpCapture<Hashing<W>>>,
     n4: Option<UdpCapture<Hashing<W>>>,
-    keys: Option<KeyLog>,
+    keys: Option<KeyLog<Hashing<W>>>,
     /// The first error. Nothing is written after it.
     result: io::Result<()>,
 }
@@ -104,10 +104,14 @@ impl<'a, W: Write + Send, F: FnMut(&str) -> io::Result<W>> Recorder<'a, W, F> {
             n2: None,
             n3: None,
             n4: None,
-            keys: scenario.capture.export_keys.then(|| KeyLog::new(scenario)),
+            keys: None,
             result: Ok(()),
         };
         recorder.write(SCENARIO, yaml.as_bytes())?;
+        if scenario.capture.export_keys {
+            let file = Hashing::new((recorder.create)(KEYS)?);
+            recorder.keys = Some(KeyLog::new(scenario, file)?);
+        }
         for interface in &scenario.capture.interfaces {
             match interface {
                 Interface::N2 => {
@@ -154,7 +158,7 @@ impl<'a, W: Write + Send, F: FnMut(&str) -> io::Result<W>> Recorder<'a, W, F> {
             self.complete(N4, n4.into_inner())?;
         }
         if let Some(keys) = self.keys.take() {
-            self.write(KEYS, &json(&keys.into_export())?)?;
+            self.complete(KEYS, keys.finish()?)?;
         }
         let mut manifest = Hashing::new((self.create)(MANIFEST)?);
         manifest.write_all(&json(&self.manifest)?)?;
@@ -206,7 +210,7 @@ impl<W: Write + Send, F> Recorder<'_, W, F> {
         if let Some(keys) = &mut self.keys
             && let Message::Nudm(message) = message.with_keys()
         {
-            keys.sent(event.id, nodes, message);
+            keys.sent(event.id, nodes, message)?;
         }
         let when = (event.time, event.id);
         let name = |id| node_name(self.names, id).into_owned();

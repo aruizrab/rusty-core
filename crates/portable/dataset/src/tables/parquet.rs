@@ -182,7 +182,7 @@ impl Columns {
             .add(content.name.as_ref().map(|name| name.as_bytes()));
         self.octets.add(content.octets.as_deref());
         let data = content.data.as_ref();
-        self.data.add(data.map(|data| data.get().as_bytes()));
+        self.data.add(data.map(String::as_bytes));
     }
 }
 

@@ -356,6 +356,28 @@ fn the_keys_of_phones_in_groups_are_exported() {
     }
 }
 
+/// The program writes `keys.json` piece by piece, so nothing else makes it look whole.
+#[test]
+fn the_keys_are_laid_out_as_other_json() {
+    let open = REGISTRATION.replace("concealment: profile_a", "concealment: none");
+    for yaml in [REGISTRATION, &open] {
+        let dataset = record(yaml, ());
+        let expected = serde_json::to_string_pretty(&json(&dataset, "keys.json")).unwrap();
+        let written = std::str::from_utf8(&dataset.files["keys.json"]).unwrap();
+        let written = written.strip_suffix('\n').unwrap();
+        // Parsed objects have their fields in another order.
+        let lines = |text: &str| {
+            let lines = text
+                .lines()
+                .map(|line| line.trim_end_matches(',').to_owned());
+            let mut lines: Vec<_> = lines.collect();
+            lines.sort();
+            lines
+        };
+        assert_eq!(lines(written), lines(&expected));
+    }
+}
+
 #[test]
 fn a_scenario_that_captures_nothing_still_has_its_events() {
     let yaml = without_export().replace("interfaces: [n2]", "interfaces: []");
