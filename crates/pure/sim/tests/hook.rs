@@ -124,6 +124,9 @@ impl Observer<Memory> for Log {
             EventKind::Input(Input::Message { message, .. }) => {
                 format!("got {}", message.with_keys().0)
             }
+            EventKind::Lost(Input::Message { message, .. }) => {
+                format!("lost {}", message.with_keys().0)
+            }
             EventKind::Sent { message, .. } => format!("sent {}", message.with_keys().0),
             EventKind::Input(Input::Start) => "started".to_owned(),
             _ => return,
@@ -213,6 +216,30 @@ fn a_copy_has_the_fault_as_its_cause_and_the_original_does_not() {
     assert_eq!(log.chain("got 2"), chain);
     let chain = ["sent 2", "1 changed to Number(20, 0)", "got 20"];
     assert_eq!(log.chain("got 20"), chain);
+}
+
+#[test]
+fn a_copy_never_overtakes_the_original() {
+    let copy = (2, Trick::Duplicate(Duration::ZERO));
+    let (got, _) = with(&[copy, (2, Trick::Replace(20))]);
+    assert_eq!(got, all_at(1, &[1, 20, 2, 3]));
+    let (got, log) = with(&[copy, copy, (2, Trick::Drop)]);
+    assert_eq!(got, all_at(1, &[1, 2, 2, 3]));
+    assert_eq!(log.chain("2 dropped"), ["sent 2", "2 dropped"]);
+}
+
+#[test]
+fn messages_on_a_lost_connection_are_lost() {
+    let (mut sim, mut log) = run(Script {
+        tampering: vec![(2, Trick::Delay(MILLI * 9)), (3, Trick::Delay(MILLI * 2))],
+        cuts: [milli(5)].into(),
+        ..Script::default()
+    });
+    sim.run_until(milli(100), &mut log);
+    let got = &sim.node(B).unwrap().got;
+    assert_eq!(*got, [(milli(1), 1), (milli(3), 3), (milli(5), 7)]);
+    let chain = ["sent 2", "0 delayed by 9ms", "lost 2"];
+    assert_eq!(log.chain("lost 2"), chain);
 }
 
 #[test]

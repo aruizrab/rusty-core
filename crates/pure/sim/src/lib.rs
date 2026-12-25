@@ -49,8 +49,8 @@ use alloc::{collections::BTreeMap, vec::Vec};
 use core::{fmt, mem, time::Duration};
 
 use rusty_core_node::{
-    Ctx, Effect, EventId, EventKind, FaultEffect, Input, Node, NodeId, Observed, Observer,
-    RunEvent, Time,
+    Ctx, Effect, EventId, EventKind, FaultEffect, HideKeys, Input, Node, NodeId, Observed,
+    Observer, RunEvent, Time,
 };
 use serde::{Deserialize, Serialize};
 
@@ -336,46 +336,79 @@ impl<N: Node, H: Hook<N>> Sim<N, H> {
         // The last thing that happened to the message, which causes its arrival.
         let mut last = sent;
         let mut delay = Duration::ZERO;
+        let mut is_dropped = false;
+        let mut copies = Vec::new();
         for Interference { fault, tampering } in interferences {
+            if let Tampering::Duplicate(after) = tampering {
+                copies.push((fault, last, delay, after, message.clone()));
+                continue;
+            }
             let id = self.next_id.take_next();
-            let mut happened = |effect| {
-                let event = RunEvent {
-                    id,
-                    cause: Some(last),
-                    time: now,
-                    node: from,
-                    kind: EventKind::Fault { fault, effect },
-                };
-                publish(observer, &event);
+            let effect = match &tampering {
+                Tampering::Drop => FaultEffect::Dropped,
+                Tampering::Delay(by) => FaultEffect::Delayed { by: *by },
+                Tampering::Replace(other) => FaultEffect::Changed(Observed::new(other)),
+                Tampering::Duplicate(after) => FaultEffect::Duplicated { after: *after },
             };
+            let kind = EventKind::Fault { fault, effect };
+            publish(observer, &event(id, last, from, now, kind));
             match tampering {
                 Tampering::Drop => {
-                    happened(FaultEffect::Dropped);
-                    return;
+                    is_dropped = true;
+                    break;
                 }
-                Tampering::Delay(by) => {
-                    happened(FaultEffect::Delayed { by });
-                    delay = delay.saturating_add(by);
-                }
-                Tampering::Replace(other) => {
-                    happened(FaultEffect::Changed(Observed::new(&other)));
-                    message = other;
-                }
-                Tampering::Duplicate(after) => {
-                    happened(FaultEffect::Duplicated { after });
-                    let time = now.after(delay.saturating_add(after));
-                    self.deliver((time, id), [from, to], message.clone());
-                    continue;
-                }
+                Tampering::Delay(by) => delay = delay.saturating_add(by),
+                Tampering::Replace(other) => message = other,
+                // They are set apart above.
+                Tampering::Duplicate(_) => {}
             }
             last = id;
         }
-        self.deliver((now.after(delay), last), [from, to], message);
+        if !is_dropped {
+            self.deliver((now.after(delay), last), [from, to], message);
+        }
+        // What is due at the same time arrives in the order of the numbers. So the copies get
+        // theirs last, or they would overtake the original.
+        for (fault, cause, delay, after, copy) in copies {
+            let id = self.next_id.take_next();
+            let effect = FaultEffect::Duplicated { after };
+            let kind = EventKind::Fault { fault, effect };
+            publish(observer, &event(id, cause, from, now, kind));
+            let time = now.after(delay.saturating_add(after));
+            self.deliver((time, id), [from, to], copy);
+        }
     }
 
     fn deliver(&mut self, key: (Time, EventId), [from, to]: [NodeId; 2], message: N::Message) {
         let input = Input::Message { from, message };
         self.queue.insert(key, Pending { to, input });
+    }
+
+    /// Discards the messages between two nodes that are under way.
+    fn lose_messages_between(
+        &mut self,
+        ends: [NodeId; 2],
+        observer: &mut (impl Observer<N> + ?Sized),
+    ) {
+        let is_between = |pending: &Pending<N::Message, N::Timer>| {
+            let Input::Message { from, .. } = pending.input else {
+                return false;
+            };
+            let [one, other] = ends;
+            [from, pending.to] == [one, other] || [from, pending.to] == [other, one]
+        };
+        for ((_, request), Pending { to, input }) in
+            self.queue.extract_if(.., |_, pending| is_between(pending))
+        {
+            let event = RunEvent {
+                id: self.next_id.take_next(),
+                cause: Some(request),
+                time: self.now,
+                node: to,
+                kind: EventKind::Lost(input.observed()),
+            };
+            publish(observer, &event);
+        }
     }
 
     /// Does what the hook wants with a node, and publishes it.
@@ -412,6 +445,7 @@ impl<N: Node, H: Hook<N>> Sim<N, H> {
             }
             Incident::Disconnect { from, notice } => {
                 happened(FaultEffect::Disconnected { from });
+                self.lose_messages_between([from, node], observer);
                 for [sender, to] in [[from, node], [node, from]] {
                     let id = self.next_id.take_next();
                     let event = RunEvent {
@@ -442,6 +476,23 @@ impl<N: Node, H: Hook<N>> Sim<N, H> {
             self.step(observer);
         }
         self.now = self.now.max(end);
+    }
+}
+
+/// An event with a cause.
+const fn event<M: HideKeys, T, E>(
+    id: EventId,
+    cause: EventId,
+    node: NodeId,
+    time: Time,
+    kind: EventKind<'_, M, T, E>,
+) -> RunEvent<'_, M, T, E> {
+    RunEvent {
+        id,
+        cause: Some(cause),
+        time,
+        node,
+        kind,
     }
 }
 

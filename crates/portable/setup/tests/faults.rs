@@ -12,10 +12,11 @@ use std::{
     time::Duration,
 };
 
+use rusty_core_codec::traffic::TunnelDatagram;
 use rusty_core_node::{EventId, EventKind, FaultEffect, NodeId, Observer, RunEvent, Time};
 use rusty_core_scenario::Scenario;
 use rusty_core_setup::{AnyNode, Event, Faults, Message, Simulation, Timer};
-use rusty_core_sim::Sim;
+use rusty_core_sim::{Hook, Interference, Sending, Sim, Tampering};
 
 const NODES: [&str; 6] = ["amf", "ausf", "udm", "smf", "upf", "gnb-1"];
 const INTERFACES: [&str; 6] = ["radio", "n2", "n3", "n4", "n6", "sbi"];
@@ -390,6 +391,55 @@ fn a_fault_does_not_change_with_others() {
     let alone = times(fault);
     assert_ne!(alone, []);
     assert_eq!(times(&format!("{fault}{others}")), alone);
+}
+
+/// Which of many packets on N3 the fault `z` strikes, by their places. Packets that another fault
+/// dropped before are in the second list.
+fn struck_by_z(others: &str) -> [BTreeSet<u32>; 2] {
+    let ours = "  z: {at: 0s, do: change, interface: n3, chance: \"40%\", count: 200}\n";
+    let simulation = Simulation::new(&scenario(1, &format!("{ours}{others}"))).unwrap();
+    let ends = ["upf", "gnb-1"].map(|name| id(&simulation, name));
+    let z = simulation.faults.iter().position(|name| name == "z");
+    let mut faults = simulation.sim.hook().clone();
+    let mut places = [BTreeSet::new(), BTreeSet::new()];
+    for place in 0..1000 {
+        let message = Message::N3(TunnelDatagram {
+            octets: vec![1; 40],
+            marking: None,
+            stands_for: None,
+        });
+        let interferences = faults.sending(&Sending {
+            now: Time::ZERO,
+            from: ends[0],
+            to: ends[1],
+            message: &message,
+        });
+        for Interference { fault, tampering } in interferences {
+            if usize::try_from(fault).ok() == z {
+                places[0].insert(place);
+            } else if tampering == Tampering::Drop {
+                places[1].insert(place);
+            }
+        }
+    }
+    places
+}
+
+/// Other faults on the same interface can change a message before, or drop it. Then it still
+/// counts, so that everything after it is struck as before.
+#[test]
+fn a_fault_does_not_change_with_others_on_the_same_messages() {
+    let [alone, _] = struck_by_z("");
+    assert_eq!(alone.len(), 200);
+    for others in [
+        "  a: {at: 0s, do: change, interface: n3, chance: \"60%\"}\n",
+        "  a: {at: 0s, do: drop, interface: n3, chance: \"30%\"}\n",
+        "  a: {at: 0s, do: change, interface: n3, chance: \"60%\"}
+  b: {at: 0s, do: drop, interface: n3, chance: \"30%\"}\n",
+    ] {
+        let [struck, dropped] = struck_by_z(others);
+        assert_eq!(struck, &alone - &dropped, "{others}");
+    }
 }
 
 #[test]

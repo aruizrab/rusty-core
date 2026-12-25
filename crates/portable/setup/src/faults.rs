@@ -40,7 +40,11 @@ struct OnMessages {
     /// How many messages it can still strike. Any number if absent.
     left: Option<u32>,
     effect: Effect,
-    random: RandomStream,
+    /// Decides which messages it strikes.
+    chances: RandomStream,
+    /// Decides how they change. It is apart, because how much of it a message takes depends on
+    /// what other faults did to that message.
+    content: RandomStream,
 }
 
 #[derive(Clone, Copy, Serialize, Deserialize)]
@@ -100,7 +104,7 @@ impl Faults {
                 FaultKind::Messages(fault) => {
                     let ends = [&fault.from, &fault.to];
                     let [from, to] = ends.map(|end| end.as_ref().map(find).transpose());
-                    let random = random_stream(seed, name);
+                    let random = random_streams(seed, name);
                     let ends = [from?, to?];
                     let fault = OnMessages::new(fault, number, at, ends, random);
                     all.on_messages.push(fault);
@@ -146,12 +150,12 @@ const fn is_gnb(node: &AnyNode) -> bool {
     matches!(node, AnyNode::Gnb(_))
 }
 
-/// Depends only on the seed and the name, so that a fault does the same whatever others
+/// They depend only on the seed and the name, so that a fault does the same whatever others
 /// there are.
-fn random_stream(seed: u64, name: &Name) -> RandomStream {
+fn random_streams(seed: u64, name: &Name) -> [RandomStream; 2] {
     let hash = Sha256::digest(name.as_str());
     let number = |at| u32::from_be_bytes(std::array::from_fn(|i| hash[at + i]));
-    RandomStream::new(seed, NodeId::new(number(0) | FIRST_GROUP, number(4)))
+    [0, 8].map(|at| RandomStream::new(seed, NodeId::new(number(at) | FIRST_GROUP, number(at + 4))))
 }
 
 impl OnMessages {
@@ -160,7 +164,7 @@ impl OnMessages {
         number: u32,
         start: Time,
         [from, to]: [Option<NodeId>; 2],
-        random: RandomStream,
+        [chances, content]: [RandomStream; 2],
     ) -> Self {
         Self {
             number,
@@ -177,20 +181,28 @@ impl OnMessages {
                 MessageEffect::Change => Effect::Change,
                 MessageEffect::Duplicate(by) => Effect::Duplicate(by),
             },
-            random,
+            chances,
+            content,
         }
     }
 
-    /// Whether it strikes this message. That uses up a random number for each message that
-    /// it could strike.
+    /// Whether it strikes this message, which then counts as one of the most that it strikes.
+    /// It has to be asked about every message, also about one that another fault dropped. Else
+    /// that fault would change which messages this one strikes later.
     fn strikes(&mut self, sending: &Sending<'_, Message>) -> bool {
         let is = |wanted: Option<NodeId>, node| wanted.is_none_or(|wanted| wanted == node);
-        (self.start..self.end).contains(&sending.now)
+        let strikes = (self.start..self.end).contains(&sending.now)
             && self.left != Some(0)
             && is(self.from, sending.from)
             && is(self.to, sending.to)
             && interface(sending.message) == Some(self.interface)
-            && self.random.below(100) < u64::from(self.chance)
+            && self.chances.below(100) < u64::from(self.chance)
+            && (!matches!(self.effect, Effect::Change)
+                || octets(&mut sending.message.clone()).is_some());
+        if strikes && let Some(left) = &mut self.left {
+            *left -= 1;
+        }
+        strikes
     }
 
     /// `None` if there is nothing in the message that it could change.
@@ -201,7 +213,7 @@ impl OnMessages {
             Effect::Duplicate(after) => Tampering::Duplicate(after),
             Effect::Change => {
                 let mut changed = message.clone();
-                change(octets(&mut changed)?, &mut self.random);
+                change(octets(&mut changed)?, &mut self.content);
                 Tampering::Replace(changed)
             }
         })
@@ -213,26 +225,21 @@ impl Hook<AnyNode> for Faults {
         let mut interferences = Vec::new();
         // Set once a fault has changed the message, for those after it.
         let mut changed = None;
+        let mut is_dropped = false;
         for fault in &mut self.on_messages {
-            if !fault.strikes(sending) {
+            if !fault.strikes(sending) || is_dropped {
                 continue;
             }
             let message = changed.as_ref().unwrap_or(sending.message);
             let Some(tampering) = fault.tamper(message) else {
                 continue;
             };
-            if let Some(left) = &mut fault.left {
-                *left -= 1;
-            }
             if let Tampering::Replace(message) = &tampering {
                 changed = Some(message.clone());
             }
-            let is_dropped = tampering == Tampering::Drop;
+            is_dropped = tampering == Tampering::Drop;
             let fault = fault.number;
             interferences.push(Interference { fault, tampering });
-            if is_dropped {
-                break;
-            }
         }
         interferences
     }

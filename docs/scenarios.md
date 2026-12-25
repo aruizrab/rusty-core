@@ -281,7 +281,7 @@ has a time (`at`) and says what goes wrong (`do`):
 | `change` | One random part of each message is different: a bit, an octet, a few octets more, or an earlier end |
 | `duplicate` | Messages arrive twice |
 | `restart` | A core function or gNB loses its state and starts again at once |
-| `disconnect` | The N2 association of a gNB is lost, and both ends learn of it |
+| `disconnect` | The N2 association of a gNB is lost with the messages under way, and both ends learn of it |
 
 `restart` and `disconnect` only need a `node`: `amf`, `ausf`, `udm`, `smf`, `upf` or a gNB for
 `restart`, and a gNB for `disconnect`. If the AMF restarts, all its N2 associations are lost
@@ -306,12 +306,14 @@ A few things to know:
 - `drop` on `n2` also drops what SCTP would send again, so it stands for a worse failure
   than a lost packet.
 - If several faults strike one message, they do so in alphabetical order of their names. What
-  strikes it after `duplicate` does not strike the copy.
+  strikes it after `duplicate` does not strike the copy, so a later `delay` can put the original
+  behind its copy.
 - Which messages a fault strikes depends on the seed and its name. Adding or removing other faults
-  does not change that, unless they change which messages there are.
+  does not change that, unless they change which messages there are. A message that another
+  fault dropped counts, but nothing more happens to it.
 - A restarted function has the configuration and subscribers that it started with. Messages that
-  were on their way still reach it. A phone only learns that its gNB restarted when it uses its
-  connection the next time.
+  were on their way still reach it, except on an association that is lost. A phone only learns
+  that its gNB restarted when it uses its connection the next time.
 
 ## Protection of signaling
 

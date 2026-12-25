@@ -200,10 +200,10 @@ fn faults_are_shown_by_name() {
     let faults = "\nfaults:
   copy: {at: 1s, do: duplicate, by: 20ms, interface: n4, from: smf, count: 1}
   crash: {at: 3500ms, do: restart, node: smf}
-  cut: {at: 3600ms, do: disconnect, node: gnb-1}
+  cut: {at: 4500ms, do: disconnect, node: gnb-1}
   late: {at: 2s, do: delay, by: 10ms, interface: n4, from: upf, count: 1}
   lost: {at: 3s, do: drop, interface: n6, to: internet}
-  noise: {at: 2s, do: change, interface: n3}
+  noise: {at: 4s, do: change, interface: n3}
 
 capture:";
     let path = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("faults.yaml");
@@ -220,7 +220,8 @@ capture:";
         "upf       fault late: this message is 10ms late\n",
         "upf       fault lost: this message is lost\n",
         "gnb-1     fault noise: this message changes to ",
-        "without faults, this would be wrong: phone-1 has 0 of 2 answers to its pings",
+        "without faults, this would be wrong: gnb-1 is not connected to the core, \
+         phone-1 has 0 of 2 answers to its pings",
     ] {
         assert!(text.contains(line), "{line} is not in {text}");
     }

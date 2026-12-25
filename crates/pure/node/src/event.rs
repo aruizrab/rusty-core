@@ -31,7 +31,8 @@ pub struct RunEvent<'a, M: HideKeys, T, E> {
 pub enum EventKind<'a, M: HideKeys, T, E> {
     /// The node was started, got a message, or one of its timers expired.
     Input(Input<Observed<'a, M>, &'a T>),
-    /// An input was discarded because its receiver does not exist.
+    /// An input was discarded because its receiver does not exist, or lost its connection to
+    /// the sender while the message was under way.
     Lost(Input<Observed<'a, M>, &'a T>),
     /// The node sent a message.
     Sent {

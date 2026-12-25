@@ -53,14 +53,15 @@ pub struct Interference<M> {
 /// What a fault does to a message.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Tampering<M> {
-    /// Loses it. What follows in the list does not happen.
+    /// Loses it. What follows in the list does not happen. Copies made before still arrive.
     Drop,
     /// Delivers it later. Several delays add up.
     Delay(Duration),
     /// Puts another one in its place.
     Replace(M),
-    /// Also delivers a copy, this long after the original. What follows in the list does not
-    /// happen to the copy.
+    /// Also delivers a copy, this long after the original would arrive without what follows
+    /// in the list, which does not happen to the copy. If both arrive at the same time, the
+    /// original comes first.
     Duplicate(Duration),
 }
 
@@ -81,8 +82,8 @@ pub enum Incident<N: Node> {
     /// It loses its state and its timers, and starts again from the state given here. Messages
     /// that are on their way to it still arrive. Its random numbers go on.
     Restart(N),
-    /// Its connection to another node is lost. Each of the two gets a message that says so, in
-    /// the name of the other.
+    /// Its connection to another node is lost, and with it all messages between the two that
+    /// are under way. Each of them gets a message that says so, in the name of the other.
     Disconnect {
         /// The other node.
         from: NodeId,
