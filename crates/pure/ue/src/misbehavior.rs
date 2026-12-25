@@ -39,12 +39,21 @@ const SESSION: PduSessionId = match PduSessionId::new(15) {
     Err(_) => panic!("15 is a valid number"),
 };
 
+/// How long it is silent before it registers. By then every answer to what it sent before is
+/// there, unless a fault holds it up.
+const CALM: Duration = Duration::from_millis(10);
+
+/// The kind of message that asks to leave the network.
+const GOODBYE: u64 = 3;
+
 /// What a phone needs to misbehave.
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub(crate) struct Misbehaving {
     /// The last signaling messages that it sent, the oldest first.
     sent: VecDeque<Uplink>,
     plan: Option<Plan>,
+    /// When it registers after it misbehaved.
+    comeback: Option<TimerId>,
 }
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize)]
@@ -72,11 +81,35 @@ impl Phone {
         self.misbehaving.get_or_insert_default();
     }
 
-    /// Ends all misbehavior.
-    pub(crate) fn behave(&mut self, ctx: &mut Ctx<'_>) {
-        let plan = (self.misbehaving.as_mut()).and_then(|misbehaving| misbehaving.plan.take());
-        if let Some(next) = plan.and_then(|plan| plan.next) {
-            ctx.cancel_timer(next);
+    /// Ends all misbehavior. Returns whether there was any since the last call.
+    pub(crate) fn behave(&mut self, ctx: &mut Ctx<'_>) -> bool {
+        let Some(misbehaving) = &mut self.misbehaving else {
+            return false;
+        };
+        let plan = misbehaving.plan.take();
+        let next = plan.and_then(|plan| plan.next);
+        for timer in next.into_iter().chain(misbehaving.comeback.take()) {
+            ctx.cancel_timer(timer);
+        }
+        plan.is_some()
+    }
+
+    /// Registers like an honest phone, but not at once if it misbehaved until now. Else the
+    /// answer to its last message could end the new connection, because a gNB does not say
+    /// which connection an answer belongs to.
+    pub(crate) fn register_and_behave(&mut self, ctx: &mut Ctx<'_>) {
+        if self.behave(ctx) {
+            self.advance(|phone, state| {
+                let known = phone.stop_everything(state, ctx);
+                State::Deregistered(Deregistered {
+                    known,
+                    ..Deregistered::default()
+                })
+            });
+            let comeback = ctx.set_timer(CALM, Timer::Misbehave);
+            self.misbehaving.get_or_insert_default().comeback = Some(comeback);
+        } else {
+            self.register_anew(ctx);
         }
     }
 
@@ -111,8 +144,14 @@ impl Phone {
 
     /// Sends the next message, and plans the one after it.
     pub(crate) fn misbehave(&mut self, ctx: &mut Ctx<'_>) {
-        let plan = (self.misbehaving.as_mut()).and_then(|misbehaving| misbehaving.plan.as_mut());
-        let Some(plan) = plan else {
+        let Some(misbehaving) = &mut self.misbehaving else {
+            return;
+        };
+        if misbehaving.comeback.take().is_some() {
+            self.register_anew(ctx);
+            return;
+        }
+        let Some(plan) = &mut misbehaving.plan else {
             return;
         };
         plan.next = None;
@@ -174,17 +213,20 @@ impl Phone {
             ctx.send(self.gnb, Message::Uplink(uplink));
             return;
         }
+        let is_protected = ctx.random_below(4) > 0;
         let mut octets = if ctx.random_below(4) == 0 {
             nonsense(ctx)
         } else {
-            let message = self.some_message(ctx).encode();
+            // If the core believed one that says goodbye, it would forget the keys, and could
+            // check none of what follows.
+            let kinds = if is_protected { GOODBYE } else { GOODBYE + 1 };
+            let message = self.some_message(kinds, ctx).encode();
             let mut octets = message.expect("short messages always fit");
             for _ in 0..=ctx.random_below(3) {
                 damage(&mut octets, &mut |bound| ctx.random_below(bound));
             }
             octets
         };
-        let is_protected = ctx.random_below(4) > 0;
         // Like the messages of an honest phone, or the core would not look further.
         let header = if self.is_connected() {
             SecurityHeader::IntegrityCiphered
@@ -209,7 +251,7 @@ impl Phone {
         ctx.fill_random(&mut key);
         let key = KAmf::from_bytes(key);
         let mut context = SecurityContext::new(Side::Phone, &key, NasAlgorithm::Aes);
-        let message = self.some_message(ctx);
+        let message = self.some_message(GOODBYE + 1, ctx);
         let protected = if self.is_connected() {
             context.protect(&message)
         } else {
@@ -286,11 +328,11 @@ impl Phone {
     }
 
     /// One of the messages that an honest phone could send. If the core took it for a real one,
-    /// it would do something.
-    fn some_message(&mut self, ctx: &mut Ctx<'_>) -> Nas {
-        match ctx.random_below(4) {
+    /// it would do something. Picks from this many kinds, of which [`GOODBYE`] is the last.
+    fn some_message(&mut self, kinds: u64, ctx: &mut Ctx<'_>) -> Nas {
+        match ctx.random_below(kinds) {
             0 => self.registration_request(ctx),
-            1 => {
+            GOODBYE => {
                 let request = DeregistrationRequest {
                     switch_off: ctx.random_below(2) == 0,
                     access: AccessType::ThreeGpp,
@@ -299,7 +341,7 @@ impl Phone {
                 };
                 request.into()
             }
-            2 => {
+            1 => {
                 let identity = Some(self.identity(None, ctx));
                 IdentityResponse { identity }.into()
             }

@@ -129,7 +129,8 @@ pub enum Command {
         until: Time,
     },
     /// Do what no honest phone does, in place of any earlier misbehavior. It ends early if
-    /// the phone is told to register, to leave or to switch off.
+    /// the phone is told to register, to leave or to switch off. To register, it waits for
+    /// 10 ms, so that no answer to what it sent before gets in the way.
     ///
     /// Until the phone registers again, nobody can say in which state it is.
     Misbehave {
@@ -254,7 +255,7 @@ pub enum Timer {
     PingAnswer(u16),
     /// Time for the next burst of traffic.
     Burst,
-    /// Time for the next message of a phone that misbehaves.
+    /// Time for the next message of a phone that misbehaves, or to register after that.
     Misbehave,
     /// The phone was switched off, and the network did not end its connection.
     PowerOff,

@@ -295,14 +295,7 @@ impl Phone {
 
     fn handle_command(&mut self, command: Command, ctx: &mut Ctx<'_>) {
         match command {
-            Command::Register => {
-                self.behave(ctx);
-                self.advance(|phone, state| {
-                    phone.reset_attempts(ctx);
-                    let known = phone.stop_everything(state, ctx);
-                    State::Registering(phone.register(known, ctx))
-                });
-            }
+            Command::Register => self.register_and_behave(ctx),
             Command::Deregister => {
                 self.behave(ctx);
                 self.traffic.stop(ctx);
@@ -346,6 +339,14 @@ impl Phone {
                 self.start_misbehaving(how, count, every, ctx);
             }
         }
+    }
+
+    fn register_anew(&mut self, ctx: &mut Ctx<'_>) {
+        self.advance(|phone, state| {
+            phone.reset_attempts(ctx);
+            let known = phone.stop_everything(state, ctx);
+            State::Registering(phone.register(known, ctx))
+        });
     }
 
     /// Ends whatever goes on, without a word to the network. Returns what the phone can use

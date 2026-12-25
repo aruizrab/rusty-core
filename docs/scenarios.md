@@ -173,7 +173,7 @@ A phone can also do what no honest one does. Try
 |---|---|
 | `replay` | messages that it sent before, octet for octet, picked at random from its last 32 |
 | `flood` | requests to be registered, each on a new connection, without ever answering |
-| `malformed` | messages with random damage or of random octets, most of them with valid protection, and such packets if it has a data session |
+| `malformed` | messages with random damage or of random octets, most of them with valid protection (but then never a request to leave), and such packets if it has a data session |
 | `wrong_keys` | messages that make sense, but are protected with keys that the core does not have |
 
 | Key | Says | If absent |
@@ -189,7 +189,8 @@ timeline:
 ```
 
 A phone can misbehave at any time, also before it registers. It stops early when it has to
-`register`, `deregister` or `switch_off`, or misbehave in another way. From then on until it
+`register`, `deregister` or `switch_off`, or misbehave in another way. It registers 10 ms after
+the `register`, so that no answer to its last message gets in the way. From then on until it
 has to `register` again, nobody can say in which state it is. So the run does not
 check that, nor the number of its answered pings if it sent any in this time. All other phones
 have to get what they ask for, or the run fails.

@@ -155,6 +155,22 @@ fn wrong_keys_do_no_harm() {
     does_no_harm_at_any_time("wrong_keys, count: 1000, every: 20ms");
 }
 
+/// The answers to its last messages must not end its new registration, also if it sends them at
+/// the very moment when it has to register.
+#[test]
+fn a_phone_that_is_interrupted_is_served() {
+    for misbehavior in ["replay", "flood", "malformed", "wrong_keys"] {
+        let endless = format!("{misbehavior}, count: 10000, every: 20ms");
+        does_no_harm(&[
+            (900, "register"),
+            (2000, "open_session"),
+            (35_000, &endless),
+        ]);
+        let last = format!("{misbehavior}, count: 251, every: 20ms");
+        does_no_harm(&[(900, "register"), (35_000, &last)]);
+    }
+}
+
 /// None of these messages proves anything, so the AMF neither takes one for a phone that comes
 /// back nor lets a phone leave.
 #[test]

@@ -11,7 +11,7 @@ use std::time::Duration;
 
 use common::{Bench, CAPABILITY, Did, GNB, PHONE, USER, challenge, guti};
 use rusty_core_codec::{
-    nas::{Message as Nas, MobileIdentity, Pdu, SecurityHeader},
+    nas::{Message as Nas, MobileIdentity, OpenError, Pdu, SecurityHeader},
     ngap::NasPdu,
 };
 use rusty_core_node::{EventKind, Observer, RunEvent, Time};
@@ -162,13 +162,12 @@ fn malformed_messages_are_of_every_kind() {
                 authentic += 1;
                 readable += 1;
             }
-            // Only an authentic one has an answer.
-            Err(error) if error.answer().is_some() => authentic += 1,
+            Err(OpenError::Decode(_) | OpenError::WrongProtection) => authentic += 1,
             Err(_) => plain += 1,
         }
     }
     assert!(plain > 50, "{plain}");
-    assert!(authentic > 150, "{authentic}");
+    assert!(authentic > 220, "{authentic}");
     // Some damage does not make a message unreadable, which only makes it strange.
     assert!(readable > 0 && readable < authentic, "{readable}");
 }
@@ -211,6 +210,7 @@ fn nobody_has_the_wrong_keys() {
 #[test]
 fn a_command_to_register_or_leave_ends_it() {
     for command in [Command::Register, Command::Deregister, Command::SwitchOff] {
+        let is_register = matches!(command, Command::Register);
         let mut bench = Bench::registered();
         misbehave(&mut bench.sim, Misbehavior::Malformed, 1000, 1);
         let mut log = Log::default();
@@ -219,7 +219,10 @@ fn a_command_to_register_or_leave_ends_it() {
         sim.run_until(sim.now(), &mut log);
         let mut log = Log::default();
         sim.run_until(sim.now().after(Duration::from_secs(1)), &mut log);
-        assert_eq!(log.sent, []);
+        // Only its request to register, once the answers to the rest are there.
+        let connects: Vec<_> = log.signaling().iter().map(|(new, _)| *new).collect();
+        let expected: &[bool] = if is_register { &[true] } else { &[] };
+        assert_eq!(connects, expected);
     }
 }
 
