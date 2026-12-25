@@ -69,8 +69,13 @@ struct OnNode {
 enum NodeEvent {
     /// It starts again from this state.
     Restart(Box<AnyNode>),
-    /// The association between this gNB and the AMF, given here, is lost.
-    Disconnect(NodeId),
+    /// The association between this gNB and the AMF is lost.
+    Disconnect {
+        amf: NodeId,
+        /// Whether the AMF learns of it, and not only the gNB. An AMF that restarts at the same
+        /// time does not, because its new life never had this association.
+        tells_amf: bool,
+    },
 }
 
 impl Faults {
@@ -98,6 +103,15 @@ impl Faults {
             let node = nodes.get(name.as_str());
             node.copied().ok_or(SetupError::UnknownName)
         };
+        // Also for associations that other faults cut at the same time.
+        let cut = |at| {
+            let restarts = |fault: &Fault| {
+                fault.at == at
+                    && matches!(&fault.kind, FaultKind::Restart(node) if find(node) == Ok(amf))
+            };
+            let tells_amf = !faults.values().any(restarts);
+            NodeEvent::Disconnect { amf, tells_amf }
+        };
         let mut all = Self::default();
         for ((name, fault), number) in faults.iter().zip(0..) {
             let at = Time::ZERO.after(fault.at);
@@ -120,7 +134,7 @@ impl Faults {
                                 number,
                                 at,
                                 node: gnb,
-                                event: NodeEvent::Disconnect(amf),
+                                event: cut(fault.at),
                             });
                         }
                     }
@@ -136,7 +150,7 @@ impl Faults {
                     number,
                     at,
                     node: find(gnb)?,
-                    event: NodeEvent::Disconnect(amf),
+                    event: cut(fault.at),
                 }),
             }
         }
@@ -260,8 +274,9 @@ impl Hook<AnyNode> for Faults {
         } = self.on_nodes.pop()?;
         let event = match event {
             NodeEvent::Restart(state) => Incident::Restart(*state),
-            NodeEvent::Disconnect(from) => Incident::Disconnect {
-                from,
+            NodeEvent::Disconnect { amf, tells_amf } => Incident::Disconnect {
+                from: amf,
+                tells_other: tells_amf,
                 notice: Message::N2Lost,
             },
         };

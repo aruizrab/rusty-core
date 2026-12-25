@@ -62,6 +62,8 @@ struct Script {
     tampering: Vec<(u32, Trick)>,
     restarts: VecDeque<Time>,
     cuts: VecDeque<Time>,
+    /// Whether only B learns of a cut.
+    hides_cuts: bool,
 }
 
 #[derive(Clone, Copy, Serialize, Deserialize)]
@@ -99,7 +101,12 @@ impl Hook<Memory> for Script {
         } else {
             self.cuts.pop_front_if(is_due)?;
             let notice = Number(7, 0);
-            (Incident::Disconnect { from: A, notice }, 200)
+            let event = Incident::Disconnect {
+                from: A,
+                tells_other: !self.hides_cuts,
+                notice,
+            };
+            (event, 200)
         };
         let node = B;
         Some(Action { fault, node, event })
@@ -281,6 +288,20 @@ fn both_ends_learn_that_their_connection_is_lost() {
     assert_eq!(log.chain("got 7"), chain);
 }
 
+#[test]
+fn only_one_end_learns_of_it_if_the_hook_says_so() {
+    let (mut sim, mut log) = run(Script {
+        cuts: [milli(5)].into(),
+        hides_cuts: true,
+        ..Script::default()
+    });
+    sim.run_until(milli(100), &mut log);
+    assert_eq!(sim.node(A).unwrap().got, []);
+    assert_eq!(sim.node(B).unwrap().got.last(), Some(&(milli(5), 7)));
+    let notices = log.0.iter().filter(|(.., text)| text == "sent 7");
+    assert_eq!(notices.count(), 1);
+}
+
 /// It acts before what is due at the same time, and never in the past.
 #[test]
 fn a_hook_acts_in_time() {
@@ -306,6 +327,7 @@ fn a_saved_run_keeps_its_hook() {
         tampering: vec![(9, Trick::Drop), (3, Trick::Delay(MILLI * 5))],
         restarts: [milli(5)].into(),
         cuts: [milli(7)].into(),
+        ..Script::default()
     });
     let saved = serde_json::to_string(&sim).unwrap();
     let mut restored: Sim<Memory, Script> = serde_json::from_str(&saved).unwrap();
@@ -326,6 +348,7 @@ fn faults_take_their_numbers_also_when_nobody_watches() {
         tampering: vec![(1, Trick::Drop), (2, Trick::Duplicate(MILLI))],
         restarts: [milli(5)].into(),
         cuts: [milli(7)].into(),
+        ..Script::default()
     };
     let (mut watched, mut log) = run(script);
     let mut alone = watched.clone();

@@ -99,7 +99,7 @@ get them for the other rows.
 | `Changed` | It arrives as in `octets` of this row |
 | `Duplicated` | A copy arrives too, `after_ns` later. This row is the cause of the copy only |
 | `Restarted` | The node lost its state and starts again |
-| `Disconnected` | The node and `peer` lost their association. Both get an `N2Lost`, which is no real message |
+| `Disconnected` | The node and `peer` lost their association. Both get an `N2Lost`, which is no real message, except an AMF that restarts at that moment |
 | `LostUnderWay` | A message to `peer` was lost with the association. `request` in `data` is the row that would have caused its arrival, and `cause` is the `Disconnected` row |
 
 | `interface` | Between | Content |
