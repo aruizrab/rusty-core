@@ -1,2 +1,4 @@
-# For scripts/check-tables.sh in CI: the wheel for Python 3.12 and later on x86-64 Linux.
+# For CI, on x86-64 Linux: the package for scripts/check-tables.sh, for Python 3.12 and later,
+# and the command line client for scripts/check-quick-start.sh.
 duckdb==2.0.1 --hash=sha256:39ffeb136abed770a496e5592a464f18a07b1543e7ddb1ff6453215e179f1647
+duckdb-cli==2.0.1 --hash=sha256:44131cf22c717febcb9bb9f1ae117690f1e2ff6947a3154150ddf2ad40d8b31b
