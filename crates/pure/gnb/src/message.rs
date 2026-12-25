@@ -160,6 +160,8 @@ pub enum Event {
         /// How long the gNB waits before it tries again. `None` if it gave up.
         retry_after: Option<Duration>,
     },
+    /// The AMF did not answer in time. The gNB asks again.
+    SetupNotAnswered,
     /// A phone connected.
     PhoneConnected {
         /// The phone.

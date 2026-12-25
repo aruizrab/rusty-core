@@ -27,7 +27,7 @@ const fn second(number: u64) -> Time {
     Time::from_nanos(number * 1_000_000_000)
 }
 
-/// Which of the messages on N2 do not arrive at a node, once the gNB is connected.
+/// Which of the messages on N2 do not arrive at a node.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 enum Loss {
     /// Those with these numbers, counted from zero.
@@ -41,7 +41,9 @@ enum Loss {
 struct Lossy {
     node: AnyNode,
     loss: Loss,
-    /// How many messages on N2 were for this node since the gNB is connected.
+    /// Whether messages can also be lost at time zero, when the gNB connects.
+    from_start: bool,
+    /// How many messages on N2 were for this node, of those that could be lost.
     count: u32,
 }
 
@@ -55,7 +57,7 @@ impl Node for Lossy {
             message: Message::N2(_),
             ..
         } = &input
-            && ctx.now() > Time::ZERO
+            && (self.from_start || ctx.now() > Time::ZERO)
         {
             let is_lost = match &self.loss {
                 Loss::Numbers(numbers) => numbers.contains(&self.count),
@@ -94,7 +96,16 @@ struct Run {
 
 impl Run {
     /// The phone comes and goes while messages get lost.
-    fn new(seed: u64, [to_amf, to_gnb]: &[Loss; 2], departure: Departure) -> Self {
+    fn new(seed: u64, losses: &[Loss; 2], departure: Departure) -> Self {
+        let mut run = Self::start(seed, losses, false);
+        run.sim.run_until(REGISTRATION, &mut ());
+        run.tell_phone(Command::Register);
+        run.leave(departure);
+        run
+    }
+
+    /// `from_start` says whether messages can also be lost while the gNB connects.
+    fn start(seed: u64, [to_amf, to_gnb]: &[Loss; 2], from_start: bool) -> Self {
         let scenario = Scenario::parse(ONE_REGISTRATION).unwrap();
         let simulation = Simulation::new(&scenario).unwrap();
         let named = |name| {
@@ -114,21 +125,18 @@ impl Run {
                 let node = Lossy {
                     node: node.clone(),
                     loss,
+                    from_start,
                     count: 0,
                 };
                 sim.insert(id, node, Time::ZERO).unwrap();
             }
         }
-        let mut run = Self {
+        Self {
             sim,
             amf,
             gnb,
             phone,
-        };
-        run.sim.run_until(REGISTRATION, &mut ());
-        run.tell_phone(Command::Register);
-        run.leave(departure);
-        run
+        }
     }
 
     fn tell_phone(&mut self, command: Command) {
@@ -151,6 +159,11 @@ impl Run {
 
     fn received(&self, node: NodeId) -> u32 {
         self.sim.node(node).unwrap().count
+    }
+
+    fn is_gnb_ready(&self) -> bool {
+        let gnb = &self.sim.node(self.gnb).unwrap().node;
+        matches!(gnb, AnyNode::Gnb(gnb) if gnb.is_ready())
     }
 
     /// How many connections the gNB and the AMF know.
@@ -190,6 +203,21 @@ fn random_losses_leave_nothing_behind() {
         let losses = [Loss::Percent(20), Loss::Percent(20)];
         let run = Run::new(seed, &losses, departure);
         assert_eq!(run.connections(), [0, 0], "{departure:?}, seed {seed}");
+    }
+}
+
+/// The request of the gNB to be accepted is lost, or the answer, up to four times.
+#[test]
+fn a_gnb_connects_although_its_setup_is_lost() {
+    for (direction, length) in (0..2).flat_map(|direction| (1..5).map(move |n| (direction, n))) {
+        let mut losses = [NOTHING, NOTHING];
+        losses[direction] = Loss::Numbers(0..length);
+        let mut run = Run::start(1, &losses, true);
+        run.sim.run_until(second(5 * u64::from(length)), &mut ());
+        assert!(run.is_gnb_ready(), "{losses:?}");
+        run.tell_phone(Command::Register);
+        run.sim.run_until(DEPARTURE, &mut ());
+        assert_eq!(run.connections(), [1, 1], "{losses:?}");
     }
 }
 

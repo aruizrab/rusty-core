@@ -163,6 +163,37 @@ fn tries_again_after_the_time_that_the_amf_gives() {
 }
 
 #[test]
+fn asks_again_while_the_amf_is_silent() {
+    let mut bench = Bench::new();
+    let request = bench.run_until(Time::ZERO);
+    for tries in 1..=20 {
+        let retry = Time::ZERO.after(Duration::from_secs(5 * tries));
+        assert_eq!(bench.run_until(Time::from_nanos(retry.as_nanos() - 1)), []);
+        bench.save_and_load();
+        let did = bench.run_until(retry);
+        assert_eq!(did[..1], [Did::Reported(Event::SetupNotAnswered)]);
+        assert_eq!(did[1..], request);
+    }
+    assert!(!bench.gnb().is_ready());
+
+    bench.amf(setup_response());
+    assert!(bench.gnb().is_ready());
+    assert_eq!(bench.0.next_time(), None);
+}
+
+#[test]
+fn waits_as_long_as_the_amf_says_after_an_unanswered_request() {
+    let mut bench = Bench::new();
+    let retry = Time::ZERO.after(Duration::from_secs(5));
+    bench.run_until(retry);
+    bench.amf(refusal(Some(TimeToWait::Seconds20)));
+    let next = retry.after(Duration::from_secs(20));
+    assert_eq!(bench.0.next_time(), Some(next));
+    // Only the request, because the AMF did answer.
+    assert_eq!(bench.run_until(next).len(), 1);
+}
+
+#[test]
 fn ignores_answers_that_it_is_not_waiting_for() {
     let mut bench = Bench::ready();
     assert_eq!(bench.amf(refusal(None)), [unexpected(AMF)]);

@@ -37,13 +37,13 @@ pub use message::{Downlink, DropReason, Event, Message, ReleaseReason, Timer, Up
 pub use sessions::DataSession;
 
 use alloc::{collections::BTreeMap, vec, vec::Vec};
-use core::net::Ipv4Addr;
+use core::{net::Ipv4Addr, time::Duration};
 
 use rusty_core_codec::ngap::{
     self, CellIdentity, EncodeError, GlobalGnbId, InitialUeMessage, NgSetupRequest, NodeName,
     PagingDrx, PlmnSupport, SupportedTa, UplinkNasTransport, UserLocation,
 };
-use rusty_core_node::{Input, Node, NodeId};
+use rusty_core_node::{Input, Node, NodeId, TimerId};
 use rusty_core_types::{GnbId, PduSessionId, Plmn, Snssai, Tac, Tai};
 use serde::{Deserialize, Serialize};
 
@@ -52,6 +52,11 @@ use sessions::DataSessions;
 
 /// The number of the only cell of a gNB.
 const CELL: u16 = 1;
+
+/// How long the AMF may take to answer the setup of the gNB. TS 38.413 §8.7.1 sets no limit
+/// and does not say what to do then. Our gNB asks again, because either message may be lost,
+/// for as long as the AMF is silent: without it, a gNB is of no use.
+const SETUP_TIMEOUT: Duration = Duration::from_secs(5);
 
 type Ctx<'a> = rusty_core_node::Ctx<'a, Gnb>;
 
@@ -124,6 +129,8 @@ enum Setup {
 pub struct Gnb {
     config: Config,
     setup: Setup,
+    /// Runs until the gNB asks the AMF again to accept it.
+    setup_timer: Option<TimerId>,
     connections: Connections,
     sessions: DataSessions,
 }
@@ -139,6 +146,7 @@ impl Gnb {
         Ok(Self {
             config,
             setup: Setup::NotStarted,
+            setup_timer: None,
             connections: Connections::default(),
             sessions: DataSessions::default(),
         })
@@ -170,6 +178,19 @@ impl Gnb {
     fn request_setup(&mut self, ctx: &mut Ctx<'_>) {
         self.setup = Setup::Requested;
         self.send_n2(self.config.setup_request(), ctx);
+        self.retry_setup_after(SETUP_TIMEOUT, ctx);
+    }
+
+    /// Asks the AMF after this time, unless [`Self::stop_setup_timer`] is called before.
+    fn retry_setup_after(&mut self, delay: Duration, ctx: &mut Ctx<'_>) {
+        self.stop_setup_timer(ctx);
+        self.setup_timer = Some(ctx.set_timer(delay, Timer::RetrySetup));
+    }
+
+    fn stop_setup_timer(&mut self, ctx: &mut Ctx<'_>) {
+        if let Some(timer) = self.setup_timer.take() {
+            ctx.cancel_timer(timer);
+        }
     }
 
     /// Sends a message to the AMF. Returns whether it could be encoded, which
@@ -260,9 +281,11 @@ impl Node for Gnb {
         match input {
             Input::Start => self.request_setup(ctx),
             Input::Timer(Timer::RetrySetup) => {
-                if self.setup == Setup::Refused {
-                    self.request_setup(ctx);
+                self.setup_timer = None;
+                if self.setup == Setup::Requested {
+                    ctx.emit(|| Event::SetupNotAnswered);
                 }
+                self.request_setup(ctx);
             }
             Input::Timer(Timer::Release(id)) => self.release_expired(id, ctx),
             Input::Message { from, message } => match message {
