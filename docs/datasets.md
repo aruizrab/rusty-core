@@ -10,9 +10,9 @@ The directory must not exist yet, so a run never overwrites another.
 
 [`first-dataset.yaml`](../scenarios/first-dataset.yaml) is a complete example: 1,000 phones with data
 sessions and traffic, six faults and four phones that misbehave. Record it with
-`cargo run --release`, which writes about 125 MB. Of the 66 phones that never open a session, 64
-do not because of a fault and because phones in a group
-[ask only once](https://github.com/aruizrab/rusty-core/issues/316). The scenario does not ask the other two to.
+`cargo run --release`, which writes about 130 MB. Eleven phones never open
+a session: nine that faults keep from registering before the run ends, and two that misbehave and are not told to
+open one.
 
 `scripts/check-dataset.sh` records this in CI and checks it only with programs of others. Among
 other things, each captured message has to have the same octets as its row in the table. Whatever
