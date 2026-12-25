@@ -291,7 +291,7 @@ const fn kind(message: &Message) -> Option<&'static str> {
         Message::N6(_) => "N6",
         Message::Uplink(_) => "radio, uplink",
         Message::Downlink(_) => "radio, downlink",
-        Message::Command(_) | Message::AmfCommand(_) => return None,
+        Message::Command(_) | Message::AmfCommand(_) | Message::SmfCommand(_) => return None,
     })
 }
 
