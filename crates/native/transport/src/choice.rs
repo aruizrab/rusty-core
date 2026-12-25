@@ -53,6 +53,8 @@ pub struct Unavailable {
     pub user_space: Option<Problem>,
     /// What is wrong with that of the kernel. None if it was not tried.
     pub kernel: Option<Problem>,
+    /// Whether the kernel has its module loaded.
+    pub has_module: bool,
 }
 
 /// An error of the system.
@@ -85,6 +87,7 @@ pub(crate) fn open(settings: &Settings) -> Result<(Opened, Reason), Unavailable>
         };
         return kernel().map(|opened| (opened, reason)).map_err(|error| {
             problems.kernel = Some(error.into());
+            problems.has_module = has_module();
             problems
         });
     }
@@ -102,6 +105,7 @@ pub(crate) fn open(settings: &Settings) -> Result<(Opened, Reason), Unavailable>
     // other program on this machine that has its own SCTP.
     kernel().map(|opened| (opened, reason)).map_err(|error| {
         problems.kernel = Some(error.into());
+        problems.has_module = has_module();
         problems
     })
 }
@@ -168,7 +172,7 @@ impl fmt::Display for Unavailable {
                  file: setcap cap_net_raw+p",
             );
         }
-        if self.kernel.is_some() {
+        if self.kernel.is_some() && !self.has_module {
             remedies.push("load the kernel module on this machine: modprobe sctp");
         }
         if !remedies.is_empty() {

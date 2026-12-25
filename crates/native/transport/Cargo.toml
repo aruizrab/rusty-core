@@ -8,7 +8,8 @@ license.workspace = true
 repository.workspace = true
 publish.workspace = true
 
-[dependencies]
+# On other systems the crate is empty.
+[target.'cfg(target_os = "linux")'.dependencies]
 getrandom = { version = "0.4.4", features = ["sys_rng"] }
 lksctp = { version = "0.3.0", default-features = false }
 rand_core.workspace = true
@@ -16,7 +17,7 @@ rustix = { version = "1.1.5", features = ["net", "thread"] }
 rusty-core-node.workspace = true
 rusty-core-sctp = { path = "../../pure/sctp" }
 
-[dev-dependencies]
+[target.'cfg(target_os = "linux")'.dev-dependencies]
 rand_chacha.workspace = true
 serde_json.workspace = true
 

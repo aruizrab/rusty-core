@@ -164,7 +164,7 @@ impl Shared {
             Opened::UserSpace(sockets) => {
                 let problem = |error| Unavailable {
                     user_space: Some(error),
-                    kernel: None,
+                    ..Unavailable::default()
                 };
                 let sockets: Vec<_> = sockets.into_iter().map(Arc::new).collect();
                 for socket in &sockets {
@@ -182,8 +182,9 @@ impl Shared {
                 let shared = Arc::clone(self);
                 let accept = move || kernel::accept(&shared, generation, &listener);
                 spawn("n2-listen", accept).map_err(|error| Unavailable {
-                    user_space: None,
                     kernel: Some(error.into()),
+                    has_module: true,
+                    ..Unavailable::default()
                 })?;
                 state.backend = Backend::Kernel(Kernel::default());
                 Kind::Kernel

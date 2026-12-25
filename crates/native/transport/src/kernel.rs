@@ -1,8 +1,10 @@
 //! The SCTP of the Linux kernel. The [`lksctp`] crate wraps the system calls, and only this
 //! file knows it.
 //!
-//! Each association has a socket and a thread of its own. With one socket for all, a peer
-//! that takes nothing would fill the buffer that everybody sends from.
+//! Peers connect to one socket, and each association is then taken off it, to a socket and a
+//! thread of its own. If all shared one, a peer that takes nothing would fill the buffer
+//! that everybody sends from. A socket for one association from the start (the "one-to-one
+//! style" of RFC 6458) would do that too, but Linux lets it neither send ABORT nor tell why.
 
 use std::collections::BTreeMap;
 use std::io;
@@ -16,6 +18,7 @@ use lksctp::{
     PeerAddrChangeState, PeerAddrParams, Ppid, RcvInfo, RecvMsg, RtoInfo, SackInfo, SctpSocket,
     SendFlags, SendInfo, SppFlags, Style,
 };
+use rustix::io::Errno;
 use rusty_core_sctp::{AssociationId, CloseReason, Config, Event, Message, SendError};
 
 use crate::Settings;
@@ -29,7 +32,7 @@ const SEND_PATIENCE: Duration = Duration::from_millis(1);
 /// had before.
 const FIRST: u64 = 1 << 32;
 
-/// The socket that peers connect to.
+/// The socket that peers connect to (the "one-to-many style" of RFC 6458).
 pub(crate) struct Listener(SctpSocket);
 
 impl Listener {
@@ -41,7 +44,7 @@ impl Listener {
         } else {
             Family::Ipv6
         };
-        let socket = SctpSocket::new(family, Style::OneToOne)?;
+        let socket = SctpSocket::new(family, Style::OneToMany)?;
         socket.set_init_params(&InitParams {
             num_ostreams: config.streams,
             max_instreams: config.streams,
@@ -125,8 +128,7 @@ impl Kernel {
     pub(crate) fn shut_down(&mut self, association: AssociationId) {
         if let Some(link) = self.links.get(&association) {
             // Sending fails from now on, and the thread hears when the peer has everything.
-            // If this fails, it is over already.
-            drop(link.socket.shutdown(std::net::Shutdown::Write));
+            end(&link.socket, AssocId::FUTURE, SendFlags::EOF);
         }
     }
 
@@ -146,10 +148,16 @@ impl Kernel {
     }
 }
 
-/// Tells the peer that it is over. The socket closes once its thread notices.
+/// Ends the only association of a socket at once. The socket closes once its thread notices.
 fn abort(socket: &SctpSocket) {
+    end(socket, AssocId::FUTURE, SendFlags::ABORT);
+}
+
+/// Ends an association, with EOF once the peer has everything or with ABORT at once.
+fn end(socket: &SctpSocket, assoc_id: AssocId, flags: SendFlags) {
     let info = SendInfo {
-        flags: SendFlags::ABORT,
+        flags,
+        assoc_id,
         ..SendInfo::default()
     };
     drop(socket.send_msg(&[], &info)); // It can only fail if it is over already.
@@ -182,6 +190,10 @@ impl Link {
                 Ok(_) => Ok(()),
                 Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
                 Err(error) if error.kind() == io::ErrorKind::WouldBlock => Err(SendError::Full),
+                // Longer than the buffer that the system allows.
+                Err(error) if Errno::from_io_error(&error) == Some(Errno::MSGSIZE) => {
+                    Err(SendError::TooLong)
+                }
                 Err(_) => Err(SendError::NotOpen),
             };
         }
@@ -190,31 +202,40 @@ impl Link {
 
 /// Waits for new associations, until it is not needed any more.
 pub(crate) fn accept(shared: &Arc<Shared>, generation: u32, listener: &Listener) {
+    // Only notifications matter here, and they do not go into the buffer.
+    let mut buffer = [0; 1024];
     while let Some(state) = shared.lock_for_reading(generation) {
         drop(state);
-        match listener.0.accept() {
-            Ok((socket, peer)) => {
-                let mut state = shared.lock();
-                if !state.needs(generation) || !add(shared, &mut state, generation, socket, peer) {
-                    continue;
-                }
-                shared.wake(&state);
+        let new = match listener.0.recv_msg(&mut buffer) {
+            Ok(RecvMsg::Notification(Notification::AssocChange(change)))
+                if change.state == AssocChangeState::CommUp =>
+            {
+                change.assoc_id
             }
-            Err(error) if is_harmless(&error) => {}
-            // Such as too many open files.
-            Err(_) => thread::sleep(PATIENCE),
+            // What is left of an association that ended before it could be taken off.
+            Ok(_) => continue,
+            Err(error) if is_harmless(&error) => continue,
+            // Such as too little memory.
+            Err(_) => {
+                thread::sleep(PATIENCE);
+                continue;
+            }
+        };
+        // What has arrived for it moves with it.
+        let Ok(socket) = listener.0.peeloff(new) else {
+            // It is over already, or there are too many open files.
+            end(&listener.0, new, SendFlags::ABORT);
+            continue;
+        };
+        let mut state = shared.lock();
+        if state.needs(generation) && add(shared, &mut state, generation, socket) {
+            shared.wake(&state);
         }
     }
 }
 
 /// Puts an association into use. Returns whether that worked.
-fn add(
-    shared: &Arc<Shared>,
-    state: &mut State,
-    generation: u32,
-    socket: SctpSocket,
-    peer: SocketAddr,
-) -> bool {
+fn add(shared: &Arc<Shared>, state: &mut State, generation: u32, socket: SctpSocket) -> bool {
     let Backend::Kernel(kernel) = &mut state.backend else {
         return false;
     };
@@ -223,6 +244,9 @@ fn add(
     let timeouts = timeouts.and_then(|()| socket.set_send_timeout(Some(SEND_PATIENCE)));
     let (Ok(status), Ok(())) = (status, timeouts) else {
         return false; // It is over already.
+    };
+    let Some(peer) = status.primary.address else {
+        return false;
     };
     if kernel.links.len() >= shared.settings.config.max_associations {
         abort(&socket);

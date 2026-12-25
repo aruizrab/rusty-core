@@ -1,6 +1,7 @@
 //! Which SCTP the core uses on a machine, and whether peers can use it. Each test starts a
 //! virtual machine in which the example `echo` runs, and plays the radios with our own
 //! SCTP. Run by scripts/check-sctp.sh.
+#![cfg(target_os = "linux")]
 #![expect(
     clippy::unwrap_used,
     reason = "clippy.toml allows it in tests, but not in what tests call"
@@ -13,9 +14,9 @@ mod lab;
 #[path = "../../../../pure/sctp/tests/kernel/vm.rs"]
 mod vm;
 
-use common::{GNB_PORT, Host, ip};
+use common::{AMF_PORT, GNB_PORT, Host, ip, message};
 use lab::{ITS_V4, ITS_V6, Lab, OUR_V4, OUR_V6, config};
-use rusty_core_sctp::CloseReason;
+use rusty_core_sctp::{CloseReason, Config};
 
 const OURS: &str = "using our own SCTP in user space, because ";
 const KERNEL: &str = "using the SCTP of the kernel, because ";
@@ -94,6 +95,78 @@ fn peers_come_and_go(name: &str, ours: &[&str], its: &[&str], has_module: bool, 
     lab.down.extend(ours.iter().map(|address| ip(address)));
     let line = lab.wait_for_line("Closed");
     assert!(line.contains("Unreachable"), "{line}");
+}
+
+/// Everything that the core does to associations. `echo` obeys some messages.
+fn the_core_ends_associations(name: &str, has_module: bool, line: &str) {
+    let mut lab = start(name, &OUR_V4, has_module);
+    lab.vm.run(&format!("{} &", echo("auto", &ITS_V4)));
+    lab.wait_for_line(line);
+    let aborted = CloseReason::AbortedByPeer { cause: BY_USER };
+
+    for (command, reason) in [("shut down", CloseReason::Finished), ("abort", aborted)] {
+        let id = lab.connect(&ITS_V4[..1]);
+        lab.exchange(id, 10, 100, |_| {});
+        lab.waiting.push_back((id, message(0, command.as_bytes())));
+        wait_for_end(&mut lab, reason);
+    }
+
+    // A message that is longer than allowed. The peer has to have a higher limit to send it.
+    let usual = config();
+    let generous = Config {
+        max_message: 2 * usual.max_message,
+        receive_window: 2 * usual.receive_window,
+        ..usual
+    };
+    lab.host = Host::new(&OUR_V4, GNB_PORT + 1, generous, 2);
+    let id = lab.connect(&ITS_V4[..1]);
+    let too_long = vec![0; config().max_message + 1];
+    lab.waiting.push_back((id, message(0, &too_long)));
+    lab.wait_until("closed", |lab| !lab.reasons().is_empty());
+    assert!(
+        matches!(lab.reasons()[..], [CloseReason::AbortedByPeer { .. }]),
+        "{:?}",
+        lab.reasons()
+    );
+    lab.wait_for_line("Closed { association: AssociationId(");
+    lab.host.events.clear();
+
+    // `echo` allows two at a time, and the third is refused.
+    for port in [GNB_PORT + 2, GNB_PORT + 3] {
+        lab.host = Host::new(&OUR_V4, port, config(), 3);
+        lab.seen = 0;
+        lab.connect(&ITS_V4[..1]);
+    }
+    let second = std::mem::replace(&mut lab.host, Host::new(&OUR_V4, GNB_PORT + 4, config(), 4));
+    lab.seen = 0;
+    let peers = [ip(ITS_V4[0])];
+    lab.call(|endpoint, ctx| endpoint.connect(&peers, AMF_PORT, ctx))
+        .unwrap();
+    lab.wait_until("refused", |lab| !lab.reasons().is_empty());
+    assert!(
+        matches!(lab.reasons()[..], [CloseReason::AbortedByPeer { .. }]),
+        "{:?}",
+        lab.reasons()
+    );
+
+    // The core ends, and tells everybody.
+    lab.host = second;
+    lab.seen = lab.host.events.len();
+    let id = lab.host.opened().unwrap();
+    lab.waiting.push_back((id, message(0, b"end")));
+    wait_for_end(&mut lab, aborted);
+}
+
+#[test]
+#[ignore = "needs a virtual machine"]
+fn the_core_ends_associations_of_ours() {
+    the_core_ends_associations("ends-ours", false, OURS);
+}
+
+#[test]
+#[ignore = "needs a virtual machine"]
+fn the_core_ends_associations_of_the_kernel() {
+    the_core_ends_associations("ends-kernel", true, KERNEL);
 }
 
 #[test]
@@ -206,4 +279,13 @@ fn the_choice_can_be_forced() {
     lab.vm.run(&echo("auto", &ITS_V4));
     let line = lab.wait_for_line("SCTP does not work");
     assert!(line.contains("choose another port"), "{line}");
+
+    // Less room than a message needs.
+    lab.vm
+        .run("killall echo; echo 16384 >/proc/sys/net/core/wmem_max");
+    lab.vm.run(&format!("{} &", echo("auto", &ITS_V4)));
+    lab.wait_for_line(KERNEL);
+    let id = lab.connect(&ITS_V4[..1]);
+    lab.waiting.push_back((id, message(0, &vec![0; 100_000])));
+    lab.wait_for_line("the message is too long");
 }

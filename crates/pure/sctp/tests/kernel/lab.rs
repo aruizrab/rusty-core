@@ -35,7 +35,7 @@ pub(crate) struct Lab {
     /// Whether to return each message.
     pub(crate) echoes: bool,
     /// Messages that wait until there is room for them.
-    waiting: VecDeque<(AssociationId, Message)>,
+    pub(crate) waiting: VecDeque<(AssociationId, Message)>,
     /// Events that were looked at.
     pub(crate) seen: usize,
     pub(crate) lines: Vec<String>,

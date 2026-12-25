@@ -97,7 +97,7 @@ and without `NET_RAW`. For the sockets it uses two libraries, so that we need no
   and reports every event that we need with several addresses. The others we looked at miss some of that or need an
   async runtime. Only one file of ours uses it, and the tests cover that file against a real kernel.
 
-With the kernel, each association has a socket and a thread of its own. Otherwise all of them would share the
+With the kernel, each association gets a socket and a thread of its own. Otherwise all of them would share the
 buffer for sending, and one peer that takes nothing could stop N2 for everybody.
 
 ## Alternatives
