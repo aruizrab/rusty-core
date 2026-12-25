@@ -381,17 +381,18 @@ fn a_burst_waits_for_the_new_keys_up_to_a_limit() {
 /// (TS 24.501 §4.4.3.5). Each message of the SMF lets the AMF ask the AUSF once more.
 #[test]
 fn an_ausf_that_fails_does_not_cost_the_last_counts() {
-    let answers_with_error = |network: &mut Network, asked: &Log| {
+    fn answers_with_error(network: &mut Network, asked: &Log) -> Log {
         let [nausf::Message::Authenticate(question)] = &asked.ausf[..] else {
             panic!("unexpected {:?}", asked.ausf);
         };
         let error = question.respond(Err(nausf::Error::UpstreamServerError));
         let error = nausf::Message::AuthenticateResponse(error);
         network.send(AUSF, Sent::Nausf(error))
-    };
-    let never_answers = |network: &mut Network, _: &Log| network.wait(Duration::from_secs(11));
-    let failures: [&dyn Fn(&mut Network, &Log) -> Log; 2] = [&answers_with_error, &never_answers];
-    for fail in failures {
+    }
+    fn never_answers(network: &mut Network, _: &Log) -> Log {
+        network.wait(Duration::from_secs(11))
+    }
+    for fail in [answers_with_error, never_answers] {
         let (mut network, mut old, mut asked) = needing_new_keys();
         let mut sent = 0;
         for _ in 0..1100 {
