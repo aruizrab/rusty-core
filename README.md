@@ -67,6 +67,8 @@ download, but does not show who made it.
   and [issues](https://github.com/aruizrab/rusty-core/issues). They are the
   only record of what is planned, under way and done.
   [How tracking works](docs/tracking.md).
+- **Direction:** [goals](docs/goals.md), [roadmap](ROADMAP.md) and
+  [architecture](docs/architecture.md).
 - **Code:** [`crates`](crates), sorted by
   [what each crate may do](CONTRIBUTING.md#where-code-goes).
 - **Questions and bugs:** [open an issue](https://github.com/aruizrab/rusty-core/issues/new/choose).
