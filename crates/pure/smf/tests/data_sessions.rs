@@ -16,9 +16,9 @@ use rusty_core_codec::{
     nas::{
         NasContainer,
         sm::{
-            self, Body, EstablishmentAccept, EstablishmentReject, EstablishmentRequest, PduAddress,
-            ReleaseCommand, ReleaseComplete, ReleaseReject, ReleaseRequest, SmCause, SscModes,
-            Status, Transaction,
+            self, Body, Direction, EstablishmentAccept, EstablishmentReject, EstablishmentRequest,
+            Matches, PacketFilter, PduAddress, QosRule, ReleaseCommand, ReleaseComplete,
+            ReleaseReject, ReleaseRequest, SmCause, SscModes, Status, Transaction,
         },
     },
     ngap::{
@@ -44,8 +44,8 @@ use rusty_core_node::NodeId;
 use rusty_core_smf::{self as smf, AddressRange, DataNetwork, Event, Message};
 use rusty_core_types::{PduSessionId, Qfi, Supi, Teid};
 
-const AMF: NodeId = NodeId::new(4, 0);
-const OTHER_AMF: NodeId = NodeId::new(4, 1);
+const AMF: NodeId = NodeId::new(6, 0);
+const OTHER_AMF: NodeId = NodeId::new(6, 1);
 
 const FIRST: Ipv4Addr = Ipv4Addr::new(10, 45, 0, 2);
 const SECOND: Ipv4Addr = Ipv4Addr::new(10, 45, 0, 3);
@@ -555,9 +555,19 @@ fn a_phone_gets_an_ipv4_session_after_local_policy() {
     } = accept;
     assert_eq!(session_type, SessionType::Ipv4);
     assert_eq!(ssc_mode, SscMode::Mode1);
-    assert_eq!(qos_rules.len(), 1);
-    assert!(qos_rules[0].default);
-    assert_eq!(qos_rules[0].flow, one);
+    let rule = QosRule {
+        id: 1,
+        default: true,
+        filters: vec![PacketFilter {
+            id: 0,
+            direction: Direction::Both,
+            matches: Matches::All,
+        }],
+        // The highest, as TS 24.501 §6.2.5.1.1.2 demands.
+        precedence: 255,
+        flow: one,
+    };
+    assert_eq!(qos_rules, [rule]);
     assert_eq!((limit, cause), (ambr(100), None));
     assert_eq!(address, Some(PduAddress::V4(FIRST)));
     assert_eq!(slice, Some("1".parse().unwrap()));
@@ -943,16 +953,23 @@ fn a_upf_that_refuses_a_session_leaves_nothing_behind() {
 
 #[test]
 fn a_upf_that_refuses_the_tunnel_leaves_nothing_behind() {
-    let mut core = Core::new();
-    let (context, _) = core.offered(1);
-    let caught = core.catch(common::MODIFICATION);
-    core.update_from(AMF, context, None, Some(gnb_is_ready()));
-    core.upf_refuses(&caught, pfcp::Cause::RequestRejected);
-    let (answer, sent) = core.updated();
-    assert_eq!(answer.unwrap_err().error, nsmf::Error::UpfNotResponding);
-    assert_eq!(sent.len(), 1);
-    let release = transfer_in(sent[0].clone()).operation;
-    finish_release(&mut core, context, &release, false);
+    use pfcp::Cause::{RequestRejected, SessionContextNotFound};
+    for refusal in [RequestRejected, SessionContextNotFound] {
+        let mut core = Core::new();
+        let (context, _) = core.offered(1);
+        let caught = core.catch(common::MODIFICATION);
+        if refusal == SessionContextNotFound {
+            // The SMF does not know yet that the UPF lost the session.
+            core.network.restart_upf(SECONDS);
+        }
+        core.update_from(AMF, context, None, Some(gnb_is_ready()));
+        core.upf_refuses(&caught, refusal);
+        let (answer, sent) = core.updated();
+        assert_eq!(answer.unwrap_err().error, nsmf::Error::UpfNotResponding);
+        assert_eq!(sent.len(), 1);
+        let release = transfer_in(sent[0].clone()).operation;
+        finish_release(&mut core, context, &release, false);
+    }
 }
 
 /// TS 24.501 §6.4.1.7 e.

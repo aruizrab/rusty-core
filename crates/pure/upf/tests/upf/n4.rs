@@ -1,326 +1,20 @@
 //! What the UPF does with messages that our SMF would not send. The tests of the SMF
 //! cover the rest, with this UPF.
 
-#![expect(
-    clippy::unwrap_used,
-    reason = "clippy.toml allows it in tests, but not in what tests call"
-)]
+use crate::bench::*;
+use std::net::Ipv4Addr;
 
-use std::{net::Ipv4Addr, time::Duration};
-
-use rand_chacha::ChaCha8Rng;
-use rand_core::SeedableRng;
 use rusty_core_codec::pfcp::{
-    Addresses, ApplicationId, ApplyAction, AssociationReleaseRequest, AssociationSetupRequest,
-    AssociationSetupResponse, BarId, Body, Cause, CpFeatures, CreateFar, CreatePdr,
-    DestinationInterface, Direction, FSeid, FailedRuleId, Family, FarId, ForwardingParameters,
+    Addresses, ApplicationId, ApplyAction, AssociationReleaseRequest, BarId, Body, Cause,
+    DestinationInterface, Direction, Dscp, FailedRuleId, Family, FarId, ForwardingParameters,
     LocalTunnel, Message, ModificationFlags, NetworkInstance, NodeId as Name, OuterHeaderCreation,
-    OuterHeaderRemoval, Pdi, PdnType, PdrId, PhoneAddress, PhoneTraffic, PredefinedRules, QerId,
+    OuterHeaderRemoval, PdnType, PdrId, PhoneAddress, PhoneTraffic, PredefinedRules, QerId,
     RemoveFar, RemovePdr, Seid, SessionDeletionRequest, SessionEstablishmentRequest,
-    SessionEstablishmentResponse, SessionModificationRequest, SessionModificationResponse,
-    SourceInterface, Timestamp, Tunnel, UpFeatures, UpdateFar, UpdateForwardingParameters,
-    UpdatePdr, UrrId, delivery::Datagram,
+    SessionModificationRequest, SourceInterface, Tunnel, UrrId,
 };
-use rusty_core_node::{Ctx, Effect, EventId, Input, Node, NodeId, Time};
-use rusty_core_types::Teid;
-use rusty_core_upf::{Config, End, Event, Message as Packet, Timer, Upf};
-
-const UPF: NodeId = NodeId::new(2, 0);
-const SMF: NodeId = NodeId::new(1, 0);
-const OTHER_SMF: NodeId = NodeId::new(1, 1);
-const N3: Ipv4Addr = Ipv4Addr::new(192, 0, 2, 5);
-const ELSEWHERE: Ipv4Addr = Ipv4Addr::new(192, 0, 2, 9);
-/// The name that the SMF gives its session.
-const REMOTE: Seid = Seid(0xA0);
-const FAILURE: Cause = Cause::RuleCreationModificationFailure;
-
-struct Bench {
-    upf: Upf,
-    random: ChaCha8Rng,
-    next_id: EventId,
-    sequence: u32,
-    events: Vec<Event>,
-}
-
-impl Bench {
-    /// A UPF without associations.
-    fn new() -> Self {
-        let mut bench = Self {
-            upf: Upf::new(Config {
-                name: Name::Name("upf.example".into()),
-                n4_address: Ipv4Addr::new(192, 0, 2, 4),
-                n3_address: N3,
-                smfs: [SMF, OTHER_SMF].into(),
-                epoch: Timestamp::from_unix(1_800_000_000),
-            }),
-            random: ChaCha8Rng::seed_from_u64(1),
-            next_id: EventId::default(),
-            sequence: 0,
-            events: Vec::new(),
-        };
-        assert_eq!(bench.input(Input::Start), []);
-        bench
-    }
-
-    /// A UPF with an association.
-    fn associated() -> Self {
-        let mut bench = Self::new();
-        bench.associate(SMF, "smf.example");
-        bench
-    }
-
-    fn associate(&mut self, smf: NodeId, name: &str) {
-        let response = self.ask_to_associate(smf, name);
-        assert_eq!(response.cause, Cause::RequestAccepted);
-        assert_eq!(response.up_features, UpFeatures::FTUP);
-    }
-
-    fn ask_to_associate(&mut self, smf: NodeId, name: &str) -> AssociationSetupResponse {
-        let request = AssociationSetupRequest {
-            node: Name::Name(name.into()),
-            started: Timestamp(1),
-            up_features: UpFeatures::default(),
-            cp_features: CpFeatures::default(),
-        };
-        match self.ask(smf, None, request) {
-            Body::AssociationSetupResponse(response) => *response,
-            other => panic!("{other:?}"),
-        }
-    }
-
-    /// Returns what it sent.
-    fn input(&mut self, input: Input<Packet, Timer>) -> Vec<(NodeId, Vec<u8>)> {
-        let mut effects = Vec::new();
-        let (random, next_id) = (&mut self.random, &mut self.next_id);
-        let now = Time::ZERO.after(Duration::from_secs(1));
-        let mut ctx = Ctx::new(now, UPF, random, next_id, &mut effects, true);
-        self.upf.handle(input, &mut ctx);
-        let saved = serde_json::to_string(&self.upf).unwrap();
-        assert_eq!(serde_json::from_str::<Upf>(&saved).unwrap(), self.upf);
-        self.events.clear();
-        let mut sent = Vec::new();
-        for effect in effects {
-            match effect {
-                Effect::Send { to, message, .. } => {
-                    let Packet::N4(datagram) = message;
-                    sent.push((to, datagram.0));
-                }
-                Effect::Emit { event, .. } => self.events.push(event),
-                Effect::SetTimer { .. } | Effect::CancelTimer { .. } => {}
-            }
-        }
-        sent
-    }
-
-    /// The octets arrive, and at most one answer comes back.
-    fn octets(&mut self, from: NodeId, octets: Vec<u8>) -> Option<Message> {
-        let message = Packet::N4(Datagram(octets));
-        let sent = self.input(Input::Message { from, message });
-        let decoded = sent.into_iter().map(|(to, octets)| {
-            assert_eq!(to, from);
-            Message::decode(&octets).unwrap().message
-        });
-        // A heartbeat follows the answer to a setup.
-        let mut answers = decoded.filter(|m| !matches!(m.body, Body::HeartbeatRequest(_)));
-        let answer = answers.next();
-        assert_eq!(answers.next(), None);
-        answer
-    }
-
-    fn encoded(&mut self, session: Option<Seid>, body: impl Into<Body>) -> Vec<u8> {
-        self.sequence += 1;
-        let message = match session {
-            Some(session) => Message::session(session, self.sequence, body),
-            None => Message::node(self.sequence, body),
-        };
-        message.encode().unwrap()
-    }
-
-    /// Sends a request and returns the answer.
-    fn ask(&mut self, from: NodeId, session: Option<Seid>, body: impl Into<Body>) -> Body {
-        let octets = self.encoded(session, body);
-        let answer = self.octets(from, octets).unwrap();
-        assert_eq!(answer.header.sequence, self.sequence);
-        if let Some(named) = answer.header.session {
-            // The name that the SMF gave, or none if there is no such session.
-            assert!([REMOTE, Seid(0)].contains(&named));
-        }
-        answer.body
-    }
-
-    fn establish(&mut self, request: SessionEstablishmentRequest) -> SessionEstablishmentResponse {
-        match self.ask(SMF, Some(Seid(0)), request) {
-            Body::SessionEstablishmentResponse(response) => *response,
-            other => panic!("{other:?}"),
-        }
-    }
-
-    fn modify(
-        &mut self,
-        id: Seid,
-        request: SessionModificationRequest,
-    ) -> SessionModificationResponse {
-        match self.ask(SMF, Some(id), request) {
-            Body::SessionModificationResponse(response) => *response,
-            other => panic!("{other:?}"),
-        }
-    }
-
-    /// The request is refused and changes nothing.
-    #[track_caller]
-    fn refuses_to_establish(&mut self, request: SessionEstablishmentRequest, why: Why) {
-        let before: Vec<_> = self.upf.sessions().map(|(id, _)| id).collect();
-        let response = self.establish(request);
-        assert_eq!((response.cause, response.failed_rule), why);
-        assert_eq!(response.up_seid, None);
-        assert_eq!(response.created_pdrs, []);
-        let (cause, rule) = why;
-        assert_eq!(self.events, [Event::Refused { cause, rule }]);
-        assert!(self.upf.sessions().map(|(id, _)| id).eq(before));
-    }
-
-    #[track_caller]
-    fn refuses_to_modify(&mut self, id: Seid, request: SessionModificationRequest, why: Why) {
-        let before = self.upf.clone();
-        let response = self.modify(id, request);
-        assert_eq!((response.cause, response.failed_rule), why);
-        assert!(self.upf.sessions().eq(before.sessions()));
-    }
-}
-
-type Why = (Cause, Option<FailedRuleId>);
-
-fn pdr(id: u16, tunnel: Option<LocalTunnel>) -> CreatePdr {
-    CreatePdr {
-        id: PdrId(id),
-        precedence: 100,
-        detection: Pdi {
-            source: SourceInterface::Access,
-            tunnel,
-            network: None,
-            phone: Vec::new(),
-            filters: Vec::new(),
-            application: None,
-            flows: Vec::new(),
-        },
-        outer_header_removal: Some(OuterHeaderRemoval::GtpUdpIpv4),
-        far: Some(FarId(1)),
-        urrs: Vec::new(),
-        qers: Vec::new(),
-        predefined_rules: Vec::new(),
-    }
-}
-
-fn far(id: u32) -> CreateFar {
-    CreateFar {
-        id: FarId(id),
-        action: ApplyAction::DROP,
-        forwarding: None,
-        bar: None,
-    }
-}
-
-fn forwarding(destination: DestinationInterface) -> ForwardingParameters {
-    ForwardingParameters {
-        destination,
-        network: None,
-        outer_header: None,
-        transport_level_marking: None,
-    }
-}
-
-const fn choose(same_as: Option<u8>) -> LocalTunnel {
-    let family = Family::V4;
-    LocalTunnel::Choose { family, same_as }
-}
-
-const fn given(teid: u32, address: Ipv4Addr) -> LocalTunnel {
-    LocalTunnel::Given(Tunnel {
-        teid: Teid(teid),
-        addresses: Addresses::V4(address),
-    })
-}
-
-fn establishment() -> SessionEstablishmentRequest {
-    SessionEstablishmentRequest {
-        node: Name::Name("smf.example".into()),
-        cp_seid: FSeid {
-            seid: REMOTE,
-            addresses: Addresses::V4(Ipv4Addr::new(192, 0, 2, 3)),
-        },
-        pdrs: vec![pdr(1, Some(choose(None)))],
-        fars: vec![far(1)],
-        urrs: Vec::new(),
-        qers: Vec::new(),
-        bar: None,
-        pdn_type: Some(PdnType::Ipv4),
-        inactivity_timer: None,
-    }
-}
-
-fn modification() -> SessionModificationRequest {
-    SessionModificationRequest {
-        cp_seid: None,
-        remove_pdrs: Vec::new(),
-        remove_fars: Vec::new(),
-        remove_urrs: Vec::new(),
-        remove_qers: Vec::new(),
-        remove_bar: None,
-        create_pdrs: Vec::new(),
-        create_fars: Vec::new(),
-        create_urrs: Vec::new(),
-        create_qers: Vec::new(),
-        create_bar: None,
-        update_pdrs: Vec::new(),
-        update_fars: Vec::new(),
-        update_urrs: Vec::new(),
-        update_qers: Vec::new(),
-        update_bar: None,
-        flags: ModificationFlags::default(),
-        query_urrs: Vec::new(),
-        inactivity_timer: None,
-        query: None,
-    }
-}
-
-fn update_pdr(id: u16) -> UpdatePdr {
-    UpdatePdr {
-        id: PdrId(id),
-        outer_header_removal: None,
-        precedence: None,
-        detection: None,
-        far: None,
-        urrs: Vec::new(),
-        qers: Vec::new(),
-        activate: Vec::new(),
-        deactivate: Vec::new(),
-    }
-}
-
-fn update_far(id: u32, forwarding: Option<UpdateForwardingParameters>) -> UpdateFar {
-    UpdateFar {
-        id: FarId(id),
-        action: Some(ApplyAction::FORW),
-        forwarding,
-        bar: None,
-    }
-}
-
-fn new_forwarding() -> UpdateForwardingParameters {
-    UpdateForwardingParameters {
-        destination: Some(DestinationInterface::Access),
-        network: None,
-        outer_header: None,
-        transport_level_marking: None,
-        flags: ModificationFlags::default(),
-    }
-}
-
-/// Changes something in a request that would work.
-fn with<T>(mut request: T, change: impl FnOnce(&mut T)) -> T {
-    change(&mut request);
-    request
-}
+use rusty_core_node::NodeId;
+use rusty_core_types::{Qfi, Teid};
+use rusty_core_upf::{End, Event};
 
 const fn failed_pdr(id: u16) -> Why {
     (FAILURE, Some(FailedRuleId::Pdr(PdrId(id))))
@@ -359,9 +53,23 @@ fn nothing_is_kept_for_strangers() {
     assert_eq!(size(&bench), before);
 }
 
+/// Changes a request that would work.
+type Alter = fn(&mut SessionEstablishmentRequest);
+
+#[track_caller]
+fn are_refused(cases: &[(Alter, Why)]) {
+    let mut bench = Bench::associated();
+    for (alter, why) in cases {
+        bench.refuses_to_establish(with(establishment(), alter), *why);
+    }
+    // Nothing of them is left.
+    let response = bench.establish(establishment());
+    assert_eq!(response.cause, Cause::RequestAccepted);
+    assert_eq!(bench.upf.sessions().count(), 1);
+}
+
 #[test]
 fn rules_that_it_cannot_apply_are_refused() {
-    type Alter = fn(&mut SessionEstablishmentRequest);
     let cases: &[(Alter, Why)] = &[
         // A rule that does not exist.
         (|r| r.pdrs[0].far = Some(FarId(2)), failed_pdr(1)),
@@ -431,14 +139,102 @@ fn rules_that_it_cannot_apply_are_refused() {
             (Cause::ServiceNotSupported, None),
         ),
     ];
-    let mut bench = Bench::associated();
-    for (alter, why) in cases {
-        bench.refuses_to_establish(with(establishment(), alter), *why);
-    }
-    // Nothing of them is left.
-    let response = bench.establish(establishment());
-    assert_eq!(response.cause, Cause::RequestAccepted);
-    assert_eq!(bench.upf.sessions().count(), 1);
+    are_refused(cases);
+}
+
+/// Makes the rule one for packets from the data network, with addresses of the phone.
+fn from_network(request: &mut SessionEstablishmentRequest, phones: &[Direction]) {
+    let detection = &mut request.pdrs[0].detection;
+    detection.source = SourceInterface::Core;
+    detection.tunnel = None;
+    let phone = |&direction| PhoneTraffic {
+        direction,
+        address: PhoneAddress::Given(Addresses::V4(Ipv4Addr::new(10, 45, 0, 2))),
+    };
+    detection.phone = phones.iter().map(phone).collect();
+}
+
+/// No packet could be forwarded as such rules want.
+#[test]
+fn rules_for_impossible_ways_are_refused() {
+    let cases: &[(Alter, Why)] = &[
+        // A packet filter that it cannot apply, and a tunnel from another UPF.
+        (
+            |r| r.pdrs[0].detection.filters = vec![filter("permit out udp from any to assigned")],
+            failed_pdr(1),
+        ),
+        (
+            |r| r.pdrs[0].detection.source = SourceInterface::Core,
+            failed_pdr(1),
+        ),
+        // To the phone without a tunnel, and to the data network in one.
+        (
+            |r| {
+                r.fars[0].action = ApplyAction::FORW;
+                r.fars[0].forwarding = Some(forwarding(DestinationInterface::Access));
+            },
+            failed_far(1),
+        ),
+        (
+            |r| {
+                r.fars[0].action = ApplyAction::FORW;
+                r.fars[0].forwarding = Some(with(forwarding(DestinationInterface::Core), |f| {
+                    f.outer_header = Some(to_gnb(9));
+                }));
+            },
+            failed_far(1),
+        ),
+        // To the data network with a marking, which only the header of a tunnel can have.
+        (
+            |r| {
+                r.fars[0].action = ApplyAction::FORW;
+                r.fars[0].forwarding = Some(with(forwarding(DestinationInterface::Core), |f| {
+                    f.transport_level_marking = Some(Dscp(46));
+                }));
+            },
+            failed_far(1),
+        ),
+        // From one gNB to another.
+        (
+            |r| {
+                r.fars[0].action = ApplyAction::FORW;
+                r.fars[0].forwarding = Some(with(forwarding(DestinationInterface::Access), |f| {
+                    f.outer_header = Some(to_gnb(9));
+                }));
+            },
+            failed_pdr(1),
+        ),
+        // On to the data network with the header of the tunnel, and back to it.
+        (
+            |r| {
+                r.fars[0].action = ApplyAction::FORW;
+                r.fars[0].forwarding = Some(forwarding(DestinationInterface::Core));
+                r.pdrs[0].outer_header_removal = None;
+            },
+            failed_pdr(1),
+        ),
+        (
+            |r| {
+                r.fars[0].action = ApplyAction::FORW;
+                r.fars[0].forwarding = Some(forwarding(DestinationInterface::Core));
+                from_network(r, &[Direction::Destination]);
+            },
+            failed_pdr(1),
+        ),
+        // From the data network without the address of a phone, with one that only the
+        // sender could have, and in a flow. From the phone without any tunnel.
+        (|r| from_network(r, &[]), failed_pdr(1)),
+        (|r| from_network(r, &[Direction::Source]), failed_pdr(1)),
+        (
+            |r| {
+                from_network(r, &[Direction::Destination]);
+                r.pdrs[0].detection.flows = vec![Qfi::new(9).unwrap()];
+            },
+            failed_pdr(1),
+        ),
+        (|r| r.pdrs[0].detection.tunnel = None, failed_pdr(1)),
+    ];
+    are_refused(cases);
 }
 
 #[test]
@@ -483,7 +279,8 @@ fn rules_of_one_request_can_share_a_tunnel() {
 #[test]
 fn an_update_changes_only_what_it_names() {
     let mut bench = Bench::associated();
-    let response = bench.establish(establishment());
+    // One forwarding rule is on the way to a gNB, which no uplink rule may use.
+    let response = bench.establish(with(establishment(), |r| r.fars.push(far(2))));
     let id = response.up_seid.unwrap().seid;
     let tunnel = response.created_pdrs[0].tunnel.unwrap();
 
@@ -495,7 +292,7 @@ fn an_update_changes_only_what_it_names() {
     let request = with(modification(), |r| {
         let mut new = new_forwarding();
         new.outer_header = Some(gnb);
-        r.update_fars = vec![update_far(1, Some(new))];
+        r.update_fars = vec![update_far(2, Some(new))];
         r.update_pdrs = vec![with(update_pdr(1), |pdr| pdr.precedence = Some(7))];
     });
     assert_eq!(bench.modify(id, request).cause, Cause::RequestAccepted);
@@ -503,7 +300,7 @@ fn an_update_changes_only_what_it_names() {
         let mut new = new_forwarding();
         new.destination = None;
         new.network = Some(network.clone());
-        r.update_fars = vec![update_far(1, Some(new))];
+        r.update_fars = vec![update_far(2, Some(new))];
         // The tunnel that it chose may be named again.
         let mut detection = pdr(1, Some(LocalTunnel::Given(tunnel))).detection;
         detection.network = Some(network.clone());
@@ -516,7 +313,7 @@ fn an_update_changes_only_what_it_names() {
     expected_pdr.precedence = 7;
     expected_pdr.detection.network = Some(network.clone());
     assert_eq!(session.rules().pdrs[&PdrId(1)], expected_pdr);
-    let mut expected_far = far(1);
+    let mut expected_far = far(2);
     expected_far.action = ApplyAction::FORW;
     expected_far.forwarding = Some(ForwardingParameters {
         destination: DestinationInterface::Access,
@@ -524,7 +321,7 @@ fn an_update_changes_only_what_it_names() {
         outer_header: Some(gnb),
         transport_level_marking: None,
     });
-    assert_eq!(session.rules().fars[&FarId(1)], expected_far);
+    assert_eq!(session.rules().fars[&FarId(2)], expected_far);
     assert_eq!(bench.upf.session_of_tunnel(tunnel.teid), Some(id));
 }
 

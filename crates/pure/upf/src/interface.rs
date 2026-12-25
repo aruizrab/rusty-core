@@ -1,10 +1,17 @@
 //! What goes into and comes out of the state machine.
 
-use rusty_core_codec::pfcp::{
-    Cause, DecodeError, EncodeError, FailedRuleId, Seid,
-    delivery::{Datagram, Failure, Unanswered},
+use core::net::IpAddr;
+
+use rusty_core_codec::{
+    gtpu,
+    pfcp::{
+        Cause, DecodeError, EncodeError, FailedRuleId, Seid,
+        delivery::{Datagram, Failure, Unanswered},
+    },
+    traffic::{Amount, IpPacket, TunnelDatagram},
 };
 use rusty_core_node::{HideKeys, NodeId};
+use rusty_core_types::Teid;
 use serde::{Deserialize, Serialize};
 
 /// What the UPF and its peers send each other.
@@ -12,12 +19,18 @@ use serde::{Deserialize, Serialize};
 pub enum Message {
     /// One PFCP message, to or from an SMF.
     N4(Datagram),
+    /// One GTP-U packet, to or from a gNB.
+    N3(TunnelDatagram),
+    /// One IP packet, to or from a data network.
+    N6(IpPacket),
 }
 
 impl HideKeys for Message {
     fn without_keys(&self) -> Self {
         match self {
             Self::N4(datagram) => Self::N4(datagram.without_keys()),
+            Self::N3(datagram) => Self::N3(datagram.without_keys()),
+            Self::N6(packet) => Self::N6(packet.without_keys()),
         }
     }
 }
@@ -56,6 +69,26 @@ pub enum End {
     Failed(Failure),
 }
 
+/// Why user packets are dropped.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DropReason {
+    /// They came in a tunnel that does not exist.
+    UnknownTunnel,
+    /// No detection rule is about them. So their sender or receiver is not the phone of
+    /// a session, or the SMF allows less than what they are.
+    NoMatch,
+    /// A rule says so, or the detection rule has no forwarding rule any more.
+    Rule,
+    /// A rule for quality of service lets nothing pass in this direction.
+    GateClosed,
+    /// They are not IPv4 packets.
+    NotIpv4,
+    /// The rules send them to a gNB or a data network that the UPF does not know.
+    NoRoute,
+    /// They do not fit in a tunnel.
+    TooLong,
+}
+
 /// What the UPF reports about itself. It names a session by the identifier that it gave
 /// it.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -87,6 +120,25 @@ pub enum Event {
     },
     /// A request cannot be read. It was answered if the specification asks for that.
     Unreadable(DecodeError),
+    /// User packets were dropped.
+    Dropped {
+        /// The session that they belong to, if that is known.
+        session: Option<Seid>,
+        /// Why.
+        reason: DropReason,
+        /// How many.
+        amount: Amount,
+    },
+    /// A packet from a gNB cannot be read. It was answered if the specification asks for
+    /// that.
+    UnreadableTunnelPacket(gtpu::DecodeError),
+    /// A gNB does not know a tunnel to which the UPF sent packets.
+    TunnelLost {
+        /// The tunnel.
+        teid: Teid,
+        /// The address of the gNB.
+        address: IpAddr,
+    },
     /// A message was dropped, because the UPF does not handle its kind or did not wait
     /// for it.
     Ignored,

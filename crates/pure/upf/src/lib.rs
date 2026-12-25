@@ -1,9 +1,23 @@
 //! User plane function (UPF).
 //!
-//! [`Upf`] is the state machine. So far it has the control side: over N4 (TS 29.244) SMFs
-//! tell it with rules what to do with the packets of each session. It keeps the rules
-//! and chooses the tunnels that packets from the phones arrive in. It does not see
-//! packets yet.
+//! [`Upf`] is the state machine. Over N4 (TS 29.244), SMFs tell it with rules what to do
+//! with the packets of each session. Between gNBs (N3) and data networks (N6) it forwards
+//! the packets.
+//!
+//! # How a packet is forwarded
+//!
+//! A packet from a gNB is in a tunnel, which belongs to a session. A packet from a data
+//! network goes to the address of a phone, by which the UPF finds the session. In the
+//! session, the first detection rule that matches decides (TS 29.244 §5.2.1). A packet
+//! that no rule matches is dropped, for example one with a forged sender, as long as the
+//! SMF put the address of the phone in the rule.
+//!
+//! Different sessions must not have rules for the same packets (TS 29.244 §5.2.1), which
+//! is up to the SMF. If they do, the newest session gets the packets.
+//!
+//! A message can be an example that stands for many packets, see
+//! [`traffic`](rusty_core_codec::traffic). The UPF does the same with it as with one
+//! packet, but counts all of them.
 //!
 //! # What it refuses
 //!
@@ -11,22 +25,33 @@
 //! nothing (TS 29.244 §5.2.9). That includes a rule of which it does not understand a
 //! part, because without that part the rule would mean something else. It has no usage
 //! reports, buffering, predefined rules, detection of applications or of inactivity, no
-//! addresses for phones to choose from, and only IPv4 sessions.
+//! addresses for phones to choose from, no tunnels to other UPFs (N9), no forwarding
+//! from one gNB to another, no marking of packets to data networks, no rules for packets
+//! that belong to no session, and only IPv4 sessions.
+//!
+//! # What it ignores
+//!
+//! - The bit rates of rules for quality of service. Nothing limits traffic yet (#168).
+//! - The network instance of packets from phones, because all gNBs are in one network.
+//! - That a gNB lost a tunnel. It reports an event, but does not tell the SMF
+//!   (#169).
 
 #![no_std]
 
 extern crate alloc;
 
 mod association;
+mod filter;
+mod forwarding;
 mod interface;
 mod rules;
 mod sessions;
 
 use alloc::collections::{BTreeMap, BTreeSet};
-use core::net::Ipv4Addr;
+use core::{net::Ipv4Addr, time::Duration};
 
 use rusty_core_codec::pfcp::{
-    self, Body, Seid, Timestamp,
+    self, Body, NetworkInstance, Seid, Timestamp,
     delivery::{Arrival, Datagram, Delivery, Failure, ReplyTo},
 };
 use rusty_core_node::{Ctx, Input, Node, NodeId, Time};
@@ -34,9 +59,9 @@ use rusty_core_types::Teid;
 use serde::{Deserialize, Serialize};
 
 use association::Association;
-pub use interface::{End, Event, Message, Timer};
+pub use interface::{DropReason, End, Event, Message, Timer};
 pub use rules::Rules;
-pub use sessions::Session;
+pub use sessions::{Session, Traffic};
 
 /// What an operator decides about a UPF.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -50,6 +75,15 @@ pub struct Config {
     /// The SMFs to work with. The UPF refuses an association with any other, so that
     /// strangers can neither control it nor fill its memory.
     pub smfs: BTreeSet<NodeId>,
+    /// The gNBs that it can send to, by their address on N3.
+    pub gnbs: BTreeMap<Ipv4Addr, NodeId>,
+    /// The data networks that it is connected to, by the name that rules use. A rule
+    /// that names none means the only one, and sends nothing if there are several.
+    pub data_networks: BTreeMap<NodeId, NetworkInstance>,
+    /// How long after its start it does not tell gNBs that they use a tunnel that does
+    /// not exist. This gives SMFs time to set up sessions again after a restart
+    /// (TS 23.527 §4.3.2).
+    pub silence_after_start: Duration,
     /// The date at the start of the run. Peers notice a restart if it happens at least a
     /// second after the last start.
     pub epoch: Timestamp,
@@ -63,6 +97,8 @@ pub struct Upf {
     config: Config,
     /// When it started, which tells peers whether it restarted.
     started: Timestamp,
+    /// Until when it does not report unknown tunnels to gNBs.
+    silent_until: Time,
     /// The UPF only asks for heartbeats, so there is nothing to say about a request.
     delivery: Delivery<()>,
     associations: BTreeMap<NodeId, Association>,
@@ -70,6 +106,8 @@ pub struct Upf {
     sessions: BTreeMap<Seid, Session>,
     /// The session that each tunnel belongs to.
     tunnels: BTreeMap<Teid, Seid>,
+    /// The sessions that packets to each address of a phone may belong to.
+    phones: BTreeSet<(Ipv4Addr, Seid)>,
     next_session: u64,
 }
 
@@ -79,11 +117,14 @@ impl Upf {
     pub fn new(config: Config) -> Self {
         Self {
             started: config.epoch,
+            // It has not started yet.
+            silent_until: Time::MAX,
             config,
             delivery: Delivery::default(),
             associations: BTreeMap::new(),
             sessions: BTreeMap::new(),
             tunnels: BTreeMap::new(),
+            phones: BTreeSet::new(),
             next_session: 0,
         }
     }
@@ -104,6 +145,7 @@ impl Upf {
         // Identifiers from before a restart must not name new sessions, or a late
         // request would change the wrong one.
         self.next_session = u64::from(self.started.0) << 32 | 1;
+        self.silent_until = ctx.now().after(self.config.silence_after_start);
         self.delivery.start(ctx);
     }
 
@@ -195,6 +237,8 @@ impl Node for Upf {
             Input::Start => self.start(ctx),
             Input::Message { from, message } => match message {
                 Message::N4(datagram) => self.receive(from, datagram, ctx),
+                Message::N3(datagram) => self.receive_from_gnb(from, &datagram, ctx),
+                Message::N6(packet) => self.receive_from_network(from, &packet, ctx),
             },
             Input::Timer(timer) => match timer {
                 Timer::Unanswered(timer) => {
