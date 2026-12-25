@@ -95,7 +95,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     permissions:
-      actions: read # To get the results of earlier commits.
+      actions: read # To get the results of earlier runs.
       contents: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -105,9 +105,9 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
-      # Each commit on main adds a line to what the one before it kept, so the file outlives
+      # Each run on main adds a line to what the one before it kept, so the file outlives
       # the 90 days that GitHub keeps each copy.
-      - name: Get the results of earlier commits on main
+      - name: Get the results of earlier runs on main
         id: earlier
         env:
           GH_TOKEN: ${{ github.token }}

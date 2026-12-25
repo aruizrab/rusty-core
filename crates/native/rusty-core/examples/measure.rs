@@ -30,6 +30,8 @@ Usage: measure <command>
   phones <count>              Register phones and open a data session for each,
                               without looking at what happens
   phones <count> <directory>  The same, and record everything in a new directory
+  concealment <how> <count>   The first, with another way for phones to hide their
+                              identity: none, profile_a or profile_b
   messages <count>            Count the messages and events of the same run
   scheduler <nodes>           Pass messages between nodes that do nothing else";
 
@@ -38,6 +40,8 @@ const GNBS: u32 = 50;
 /// The scale target has this much virtual time. Nobody waits for it: a run is as fast as
 /// the machine can do it.
 const SECONDS: u32 = 60;
+/// How phones hide their permanent identity unless a scenario says otherwise.
+const DEFAULT: &str = "profile_a";
 
 type Result<T> = std::result::Result<T, Box<dyn error::Error>>;
 
@@ -45,9 +49,10 @@ fn main() -> ExitCode {
     let args: Vec<String> = env::args().skip(1).collect();
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
     let result = match args[..] {
-        ["phones", count] => count_from(count).and_then(|count| phones(count, None)),
+        ["phones", count] => count_from(count).and_then(|count| phones(count, DEFAULT, None)),
+        ["concealment", how, count] => count_from(count).and_then(|count| phones(count, how, None)),
         ["phones", count, directory] => {
-            count_from(count).and_then(|count| phones(count, Some(Path::new(directory))))
+            count_from(count).and_then(|count| phones(count, DEFAULT, Some(Path::new(directory))))
         }
         ["messages", count] => count_from(count).and_then(messages),
         ["scheduler", nodes] => count_from(nodes).and_then(scheduler),
@@ -78,16 +83,18 @@ fn count_from(argument: &str) -> Result<NonZeroU32> {
 ///
 /// They arrive at random times during almost the whole run, because the target is about a
 /// steady rate and not about all phones at once.
-fn scenario(phones: NonZeroU32, capture: bool) -> String {
-    let mut yaml = "\
+fn scenario(phones: NonZeroU32, concealment: &str, capture: bool) -> String {
+    let mut yaml = format!(
+        "\
 format: 1
 seed: 1
 network:
   plmn: 999-70
   slices: [\"1\"]
+  security: {{concealment: {concealment}}}
 gnbs:
 "
-    .to_owned();
+    );
     let mut names = Vec::new();
     for number in 1..=GNBS {
         writeln!(
@@ -120,8 +127,8 @@ stop: {{at: {SECONDS}s}}
 }
 
 /// Time and memory of a run. What is not measured is the time to end the process.
-fn phones(count: NonZeroU32, directory: Option<&Path>) -> Result<Value> {
-    let yaml = scenario(count, directory.is_some());
+fn phones(count: NonZeroU32, concealment: &str, directory: Option<&Path>) -> Result<Value> {
+    let yaml = scenario(count, concealment, directory.is_some());
     let started = Instant::now();
     let (scenario, mut simulation) = prepare(&yaml)?;
     let setup = started.elapsed();
@@ -142,6 +149,7 @@ fn phones(count: NonZeroU32, directory: Option<&Path>) -> Result<Value> {
         "measured": if directory.is_some() { "phones, all recorded" } else { "phones" },
         "phones": count,
         "gnbs": GNBS,
+        "concealment": concealment,
         "setup_seconds": rounded(setup.as_secs_f64()),
         "run_seconds": rounded(run.as_secs_f64()),
         "microseconds_per_phone": rounded((setup + run).as_secs_f64() * 1e6 / phones),
@@ -168,6 +176,9 @@ fn record(
     simulation: &mut Simulation,
     directory: &Path,
 ) -> io::Result<()> {
+    if let Some(parent) = directory.parent() {
+        fs::create_dir_all(parent)?;
+    }
     fs::create_dir(directory)?;
     let create = |name: &str| File::create_new(directory.join(name)).map(BufWriter::new);
     let Simulation {
@@ -224,7 +235,7 @@ fn rounded(value: f64) -> f64 {
 
 /// Counts what happens. This makes a run slower, so nothing is timed.
 fn messages(count: NonZeroU32) -> Result<Value> {
-    let (_, mut simulation) = prepare(&scenario(count, false))?;
+    let (_, mut simulation) = prepare(&scenario(count, DEFAULT, false))?;
     let mut counts = Counts::default();
     simulation.sim.run_until(end(), &mut counts);
     check(&simulation)?;

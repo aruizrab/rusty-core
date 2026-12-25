@@ -3,7 +3,8 @@
 This page compares a run with the scale target: 100,000 phones on 50 gNBs register and open
 a data session within 60 seconds, on one processor core and in 1 GiB of memory.
 
-**The speed targets hold. The memory target does not: a run needs 1.8 GiB.** About 56,000
+**The speed targets hold with the default settings. The memory target does not: a run needs
+1.8 GiB.** About 56,000
 phones fit in 1 GiB.
 
 | Target | Measured | Holds |
@@ -11,10 +12,10 @@ phones fit in 1 GiB.
 | At most 60 s for 100,000 phones | 29 to 34 s | Yes |
 | At most 1 GiB of memory | 1.78 GiB | **No** |
 | At least 50,000 messages per second | 138,000 to 165,000, or 72,000 to 86,000 without the calls between core functions | Yes |
-| At least 2 million scheduler events per second | 3.7 to 4.4 million | Yes, for the scheduler alone |
+| At least 2 million scheduler events per second (inputs that reach a node) | 3.7 to 4.4 million | Yes, for the scheduler alone |
 
-Measured on 25 December 2026 at commit 698e43c, on a shared cloud machine with an Intel Xeon
-at 2.3 GHz. Three equal runs differed by 20%, so do not read more into the times. A run uses
+Measured on 25 December 2026, between commits 698e43c and 365ffbf, on a shared cloud machine with an Intel Xeon
+at 2.3 GHz. Equal runs differed by 20%, so do not read more into the times. A run uses
 one thread. It ends as soon as it can and does not wait for the 60 seconds of virtual time.
 
 ## Repeat it
@@ -23,17 +24,19 @@ one thread. It ends as soon as it can and does not wait for the 60 seconds of vi
 cargo build --release --example measure
 target/release/examples/measure phones 100000            # Nothing recorded
 target/release/examples/measure phones 100000 runs/scale # Everything recorded
+target/release/examples/measure concealment profile_b 100000
 target/release/examples/measure messages 100000
 target/release/examples/measure scheduler 100000
 ```
 
 This needs Linux. The second command also writes the scenario, which
 `rusty-core sim` can run. The phones arrive at random times over 57 seconds and open a data
-session half a second later. They send no traffic. `scripts/measure-scale.sh` runs all four.
+session half a second later. They send no traffic. `scripts/measure-scale.sh` runs all
+but the third.
 
 CI does the same for every pull request and every commit on `main`. The summary of the CI
-run has a table with the last 30 commits. The job fails if a phone takes more than
-600 microseconds, if the scheduler misses its target, or if memory or messages grow by more
+run has a table with this run and the last ones on `main`. The job fails if a phone takes more than
+600 microseconds, recorded or not, if the scheduler misses its target, or if memory or messages grow by more
 than a few percent.
 
 ## Per phone
@@ -51,10 +54,10 @@ starts.
 
 Two things change the time:
 
-- **How phones hide their identity.** This is about half of the work: half of all
-  instructions are for Curve25519 (`profile_a`, the default). With 20,000 phones, `sim` took
-  4.1 s without it, 7.2 s with `profile_a` and 14.2 s with `profile_b`. At that rate,
-  100,000 phones with `profile_b` take 71 s and **miss the target**.
+- **How phones hide their identity.** This is more than half of the work. With `profile_a`,
+  the default, a profiler counts two thirds of all instructions in Curve25519. Without it
+  (`none`), 100,000 phones take 13 s. With `profile_b`, they took 61 to 64 s in four runs,
+  so they **just miss the target**.
 - **The build.** The static binaries of a release use another memory allocator (musl). With
   it, one run took 39 s and 1.93 GiB.
 
@@ -73,8 +76,7 @@ Setting up the gNBs is not in these numbers. A phone causes 51 inputs to nodes (
 timers and commands) and 156 events in all.
 
 The scheduler was measured with nodes that only ask each other, answer, and set and cancel a
-timer. One event is one input that reaches a node. In a real run, the nodes need most of the
-time, so it delivers about 150,000 to 180,000 inputs per second.
+timer. In a real run, the nodes need most of the time, so it delivers about 150,000 to 180,000 inputs per second.
 
 ## What would have to change
 
@@ -85,4 +87,4 @@ recorded. That leaves little room, and nobody has tried it yet:
 [#262](https://github.com/aruizrab/rusty-core/issues/262) has the details.
 
 **Time:** nothing for the default. For `profile_b`, the calculations on its curve would have to
-get faster.
+get a little faster.
