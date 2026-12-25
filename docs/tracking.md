@@ -11,33 +11,26 @@ existing one first. An issue has:
 
 | | Labels | Rule |
 |---|---|---|
-| Type | `type:goal` `type:feature` `type:bug` `type:spike` `type:design` `type:test` `type:docs` `type:chore` | exactly one |
+| Type | `type:feature` `type:bug` `type:spike` `type:design` `type:test` `type:docs` `type:chore` | exactly one |
 | Status | `status:triage` `status:ready` `status:in-progress` `status:blocked` `status:in-review` | exactly one while open, none when closed |
 | Priority | `priority:critical` `priority:high` `priority:medium` `priority:low` | exactly one after triage |
 | Area | `area:*` | one or more after triage |
-| Milestone | | set once the work is committed to, and always for missing 3GPP behavior; never on a goal. An issue without one can be taken at any time |
+| Milestone | | set once the work is committed to, and always for missing 3GPP behavior. An issue without one can be taken at any time |
 
 Dependencies between issues use GitHub's "blocked by" relation. Labels are defined in
 [`.github/labels.json`](../.github/labels.json); change them there.
 
 ## Goals
 
-GitHub has no goals of its own, so each goal in [goals.md](goals.md) is an issue
-with the label `type:goal`. Its body lists the requirements, each with the issues
-that implement it. Those issues are its sub-issues, so GitHub shows how many are
-closed.
+[goals.md](goals.md) holds what the maintainer wants, and below each goal its
+requirements with the issues that cover them. Goals have no issues of their own:
+[milestones](#milestones) are the steps to reach them, and the standing rules
+among them apply to every change.
 
-- An issue has one parent at most. If it serves several goals, the others name it
-  in their requirements.
-- Give every new feature, and every bug or test that serves a goal, the goal as its
-  parent. Upkeep of the repository needs none.
-- Tick a requirement when it is met on `main`, not when its issue closes.
-- The wording in `goals.md` belongs to the maintainer, and the issue only repeats
-  it. Adding issues to a requirement is routine. Changing a requirement is not.
-- A goal is `in-progress` once work on any of its issues has started, and `ready`
-  before that. It is never `blocked`. Its priority says how much it matters
-  compared with other goals.
-- A goal closes when all its requirements are met and the maintainer agrees.
+- When an issue covers a requirement that no listed issue covers, add it to
+  `goals.md` in the pull request that closes it, or in an earlier one.
+- The wording and the requirements belong to the maintainer. Adding an issue to a
+  requirement is routine. Changing a requirement is not.
 
 ## Status
 

@@ -3,7 +3,7 @@
 This file explains where Rusty Core is going and why. It does not track progress: the
 [milestones](https://github.com/aruizrab/rusty-core/milestones) and
 [issues](https://github.com/aruizrab/rusty-core/issues) do, and they win if they disagree with this file.
-What the project must become is in the [goals](docs/goals.md).
+What the project must become is in the [goals](docs/goals.md), and milestones are the steps to reach them.
 
 ## What it is
 
