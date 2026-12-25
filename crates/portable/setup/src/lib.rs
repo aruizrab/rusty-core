@@ -11,6 +11,7 @@
 //! scenario asks for.
 
 mod ciphering;
+mod faults;
 mod home_network;
 mod keys;
 mod nodes;
@@ -20,6 +21,7 @@ mod timeline;
 mod user_plane;
 
 pub use ciphering::nas_ciphering;
+pub use faults::Faults;
 pub use home_network::home_network_key;
 pub use keys::SimKeys;
 pub use nodes::{AnyNode, Event, Message, Timer};

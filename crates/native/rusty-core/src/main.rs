@@ -93,6 +93,12 @@ fn print_run(
         .map_err(cannot_write_output)?;
     if failed.is_empty() {
         Ok(())
+    } else if !scenario.faults.is_empty() {
+        // Nobody can say what should happen then. That it ends is all that is certain.
+        let failed = failed.join(", ");
+        print(format_args!(
+            "without faults, this would be wrong: {failed}\n"
+        ))
     } else {
         Err(format!(
             "{}: the run did not end as it should: {}",

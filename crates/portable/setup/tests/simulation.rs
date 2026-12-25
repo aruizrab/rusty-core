@@ -27,7 +27,8 @@ use rusty_core_gnb::{self as gnb, Downlink, Uplink};
 use rusty_core_node::{EventKind, HideKeys, Input, NodeId, Observer, RunEvent, Time};
 use rusty_core_scenario::Scenario;
 use rusty_core_setup::{
-    AnyNode, Event, Message, SetupError, SimKeys, Simulation, Timer, home_network_key, subscribers,
+    AnyNode, Event, Faults, Message, SetupError, SimKeys, Simulation, Timer, home_network_key,
+    subscribers,
 };
 use rusty_core_sim::Sim;
 use rusty_core_smf as smf;
@@ -72,6 +73,7 @@ impl Observer<AnyNode> for Log {
             EventKind::Input(Input::Start)
             | EventKind::Lost(Input::Start)
             | EventKind::TimerCancelled { .. }
+            | EventKind::Fault { .. }
             | EventKind::Reported(_) => None,
         };
         if let Some(stored) = stored {
@@ -97,22 +99,22 @@ fn node(simulation: &Simulation, name: &str) -> NodeId {
 
 /// Two seconds are enough for everything that a test starts. The SMF and the UPF check on
 /// each other forever, so nothing waits for the end.
-fn run(sim: &mut Sim<AnyNode>) -> Log {
+fn run(sim: &mut Sim<AnyNode, Faults>) -> Log {
     let mut log = Log::default();
     sim.run_until(sim.now().after(Duration::from_secs(2)), &mut log);
     log
 }
 
 /// Whether something is still to happen before this time.
-fn goes_on(sim: &Sim<AnyNode>, end: Time) -> bool {
+fn goes_on(sim: &Sim<AnyNode, Faults>, end: Time) -> bool {
     sim.next_time().is_some_and(|next| next < end)
 }
 
-fn is_ready(sim: &Sim<AnyNode>, id: NodeId) -> bool {
+fn is_ready(sim: &Sim<AnyNode, Faults>, id: NodeId) -> bool {
     matches!(sim.node(id), Some(AnyNode::Gnb(gnb)) if gnb.is_ready())
 }
 
-fn is_registered(sim: &Sim<AnyNode>, id: NodeId) -> bool {
+fn is_registered(sim: &Sim<AnyNode, Faults>, id: NodeId) -> bool {
     matches!(sim.node(id), Some(AnyNode::Phone(phone)) if phone.is_registered())
 }
 
@@ -157,7 +159,7 @@ fn a_gnb_of_another_network_is_refused_and_stays_down() {
         udm: node(&original, "udm"),
         smfs: [].into(),
     });
-    let mut sim = Sim::new(1);
+    let mut sim = Sim::with_hook(1, Faults::default());
     let gnb = original.sim.node(gnb_node).unwrap().clone();
     let amf = AnyNode::Amf(amf.unwrap());
     sim.insert(amf_node, amf, Time::ZERO).unwrap();
@@ -184,7 +186,7 @@ fn a_gnb_of_another_network_is_refused_and_stays_down() {
 fn a_gnb_that_was_told_to_wait_tries_again() {
     let original = simulation(ONE_GNB);
     let (amf, gnb) = (node(&original, "amf"), node(&original, "gnb-1"));
-    let mut sim = Sim::new(1);
+    let mut sim = Sim::with_hook(1, Faults::default());
     let alone = original.sim.node(gnb).unwrap().clone();
     sim.insert(gnb, alone, Time::ZERO).unwrap();
     sim.run_until(Time::ZERO, &mut ());
@@ -311,11 +313,13 @@ fn nodes_drop_what_is_not_for_them() {
 
 #[test]
 fn a_saved_run_continues_as_if_nothing_happened() {
-    let save = |sim: &Sim<AnyNode>| serde_json::to_string(sim).expect("the state can be saved");
+    let save =
+        |sim: &Sim<AnyNode, Faults>| serde_json::to_string(sim).expect("the state can be saved");
     for yaml in [&two_gnbs(), &pings()] {
         let mut original = simulation(yaml).sim;
         loop {
-            let mut restored: Sim<AnyNode> = serde_json::from_str(&save(&original)).unwrap();
+            let mut restored: Sim<AnyNode, Faults> =
+                serde_json::from_str(&save(&original)).unwrap();
             let mut copy = original.clone();
             assert_eq!(run(&mut restored).all, run(&mut copy).all);
             assert_eq!(save(&restored), save(&copy));
@@ -846,7 +850,7 @@ fn a_phone_believes_the_core_only_if_both_have_the_same_key() {
         assert_eq!(simulation.registered_at_end.contains(&phone), is_valid);
 
         // The phone alone, so that the test can speak for the network.
-        let mut sim = Sim::new(1);
+        let mut sim = Sim::with_hook(1, Faults::default());
         let alone = simulation.sim.node(phone).unwrap().clone();
         sim.insert(phone, alone, Time::ZERO).unwrap();
         sim.send(PHONE, phone, Message::Command(Command::Register), &mut ());

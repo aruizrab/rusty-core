@@ -9,7 +9,7 @@ use rusty_core_amf as amf;
 use rusty_core_codec::nas::GmmCause;
 use rusty_core_node::{EventKind, NodeId, Observer, RunEvent, Time};
 use rusty_core_scenario::Scenario;
-use rusty_core_setup::{AnyNode, Event, Message, Simulation, Timer};
+use rusty_core_setup::{AnyNode, Event, Faults, Message, Simulation, Timer};
 use rusty_core_sim::Sim;
 use rusty_core_types::Supi;
 use rusty_core_udm as udm;
@@ -54,7 +54,7 @@ const fn second(number: u64) -> Time {
 
 /// A run in which the phone is told to register at these times, in milliseconds.
 struct Run {
-    sim: Sim<AnyNode>,
+    sim: Sim<AnyNode, Faults>,
     amf: NodeId,
     phone: NodeId,
 }
@@ -228,7 +228,7 @@ fn a_phone_registers_once_the_core_answers_again() {
         .filter(|(id, _)| *id != ausf)
         .map(|(id, node)| (id, node.clone()))
         .collect();
-    let mut sim = Sim::new(1);
+    let mut sim = Sim::with_hook(1, Faults::default());
     for (id, node) in nodes {
         sim.insert(id, node, Time::ZERO).unwrap();
     }

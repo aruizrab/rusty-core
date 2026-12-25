@@ -9,7 +9,7 @@ use schemars::JsonSchema;
 use serde::Deserialize;
 use serde_saphyr::{Location, Spanned};
 
-use super::{File, Problems, SliceText, Time, Word, present, without_default, word};
+use super::{File, Percent, Problems, SliceText, Time, Word, present, without_default, word};
 use crate::{
     Arrival, ArrivalPattern, Device, Group, GroupTraffic, Name, Subscription, Timing,
     groups::LAST_ANSWERS,
@@ -104,33 +104,6 @@ struct BurstFile {
 impl BurstFile {
     fn burst(&self) -> Result<Burst, InvalidBurst> {
         Burst::new(self.packets, self.octets)
-    }
-}
-
-/// A share: a whole number from 0 to 100 and a percent sign.
-#[derive(Clone, Copy, Deserialize, JsonSchema)]
-#[serde(try_from = "String")]
-#[schemars(!try_from)]
-struct Percent(#[schemars(with = "String", regex(pattern = r"^(100|[1-9]?[0-9])%$"))] u8);
-
-impl TryFrom<String> for Percent {
-    type Error = String;
-
-    fn try_from(text: String) -> Result<Self, String> {
-        let number = text.strip_suffix('%').filter(|digits| {
-            let is_plain = digits.bytes().all(|digit| digit.is_ascii_digit());
-            is_plain && (*digits == "0" || !digits.starts_with('0'))
-        });
-        number
-            .and_then(|digits| digits.parse().ok())
-            .filter(|&number| number <= 100)
-            .map(Self)
-            .ok_or_else(|| {
-                format!(
-                    "invalid share {text:?}, expected a whole number from 0 to 100 and a \
-                     percent sign, such as 10%"
-                )
-            })
     }
 }
 

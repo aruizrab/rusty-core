@@ -14,10 +14,12 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize, Serializer};
 use sha2::{Digest, Sha256};
 
+mod faults;
 mod file;
 mod groups;
 mod traffic;
 
+pub use faults::{Fault, FaultInterface, FaultKind, MessageEffect, MessageFault};
 pub use groups::{Arrival, ArrivalPattern, Group};
 pub use traffic::{Device, GroupTraffic, Timing, Traffic};
 
@@ -48,6 +50,9 @@ pub struct Scenario {
     /// What happens to the listed phones, in order. Steps at the same time keep this
     /// order. [`Scenario::every_step`] also has those of the groups.
     pub timeline: Vec<Step>,
+    /// What goes wrong on purpose, by name.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub faults: BTreeMap<Name, Fault>,
     /// What to record.
     pub capture: Capture,
     /// When the run ends.

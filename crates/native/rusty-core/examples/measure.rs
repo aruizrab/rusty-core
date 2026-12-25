@@ -285,7 +285,8 @@ impl Observer<AnyNode> for Counts {
             EventKind::Lost(_)
             | EventKind::TimerSet { .. }
             | EventKind::TimerCancelled { .. }
-            | EventKind::Reported(_) => {}
+            | EventKind::Reported(_)
+            | EventKind::Fault { .. } => {}
         }
     }
 }

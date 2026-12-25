@@ -1,12 +1,12 @@
 use rand_chacha::ChaCha8Rng;
 use rand_core::SeedableRng;
-use rusty_core_node::NodeId;
+use rusty_core_node::{NodeId, random_below};
 use serde::{Deserialize, Serialize};
 
-/// The random numbers of one node.
+/// A stream of random numbers: the one of a node, or one that a [`Hook`](crate::Hook) keeps.
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(into = "Position", from = "Position")]
-pub(crate) struct RandomStream {
+pub struct RandomStream {
     seed: u64,
     rng: ChaCha8Rng,
 }
@@ -21,13 +21,22 @@ struct Position {
 }
 
 impl RandomStream {
-    pub(crate) fn new(seed: u64, node: NodeId) -> Self {
+    /// The stream of the node with this identifier, from its start. A hook has to choose one
+    /// that no node has.
+    #[must_use]
+    pub fn new(seed: u64, node: NodeId) -> Self {
         Position {
             seed,
             stream: node.as_u64(),
             word: 0,
         }
         .into()
+    }
+
+    /// A random number from 0 up to but not including `bound`, all equally likely. Returns 0
+    /// if `bound` is 0.
+    pub fn below(&mut self, bound: u64) -> u64 {
+        random_below(&mut self.rng, bound)
     }
 
     pub(crate) fn rng(&mut self) -> &mut ChaCha8Rng {
