@@ -11,7 +11,8 @@
 //!
 //! Once registered, it [opens](Command::OpenSession) and
 //! [closes](Command::CloseSession) data sessions, and keeps what the network gives it for
-//! each ([`DataSession`]). In an open IPv4 session it can [ping](Command::Ping) a host.
+//! each ([`DataSession`]). In an open IPv4 session it can [ping](Command::Ping) a host, and
+//! exchange [test traffic](Command::StartTraffic) with it.
 //!
 //! It leaves the network when it is told to [deregister](Command::Deregister) or is
 //! [switched off](Command::SwitchOff), or when the network says so. A phone without a
@@ -52,8 +53,8 @@
 //!   update its registration (TS 24.501 §6.4.3.5).
 //! - It asks only for new sessions, not for changes. If the network refuses a type of
 //!   session or asks the phone to open one again, it waits for the next command.
-//! - Pings are its only traffic, and it answers none. It drops every packet that is not an
-//!   answer to one of its pings.
+//! - Pings and test traffic are all that it sends. It drops every packet that it did not ask
+//!   for, and does not notice when traffic that it asked for is lost.
 //! - It cannot tell the flow of a packet if a rule of the network looks into packets.
 //! - It does not know the commands of the network to change or authenticate a session, and
 //!   answers with 5GSM STATUS, cause 97 (TS 24.501 §7.4).
@@ -72,13 +73,15 @@ mod ping;
 mod registration;
 mod session;
 mod sim_card;
+mod traffic;
 mod waits;
 
 pub use data_session::DataSession;
 pub use interface::{
-    Command, Departure, Downlink, Event, Failure, Message, PingFailure, SessionEnd, SessionFailure,
-    Timer, Uplink,
+    Command, Departure, Downlink, Event, Failure, Message, SendFailure, SessionEnd, SessionFailure,
+    Timer, Timing, Traffic, Uplink,
 };
+pub use traffic::TrafficCounts;
 
 use alloc::vec::Vec;
 use core::fmt;
@@ -100,6 +103,7 @@ use ping::Pings;
 use registration::Registration;
 use session::{Outcome, Security, Session};
 use sim_card::SimCard;
+use traffic::OwnTraffic;
 use waits::Waits;
 
 type Ctx<'a> = rusty_core_node::Ctx<'a, Phone>;
@@ -149,6 +153,7 @@ pub struct Phone {
     /// Which data sessions it may not ask for at the moment.
     waits: Waits,
     pings: Pings,
+    traffic: OwnTraffic,
     state: State,
 }
 
@@ -221,6 +226,7 @@ impl Phone {
             last_transaction: 0,
             waits: Waits::default(),
             pings: Pings::default(),
+            traffic: OwnTraffic::default(),
             state: State::Deregistered(Deregistered::default()),
         })
     }
@@ -244,6 +250,12 @@ impl Phone {
     #[must_use]
     pub const fn answered_pings(&self) -> u64 {
         self.pings.answered()
+    }
+
+    /// What it did with its traffic so far.
+    #[must_use]
+    pub const fn traffic(&self) -> TrafficCounts {
+        self.traffic.counts()
     }
 
     /// Takes the state out, handles an input and puts the next state in.
@@ -284,9 +296,11 @@ impl Phone {
                 State::Registering(phone.register(known, ctx))
             }),
             Command::Deregister => {
+                self.traffic.stop(ctx);
                 self.advance(|phone, state| phone.leave_network(state, false, ctx));
             }
             Command::SwitchOff => {
+                self.traffic.stop(ctx);
                 self.advance(|phone, state| phone.leave_network(state, true, ctx));
             }
             Command::OpenSession {
@@ -312,6 +326,12 @@ impl Phone {
                 phone.stay(registered, ctx)
             }),
             Command::Ping { session, to } => self.ping(session, to, ctx),
+            Command::StartTraffic {
+                session,
+                to,
+                traffic,
+                until,
+            } => self.traffic.start(session, to, (traffic, until), ctx),
         }
     }
 
@@ -367,6 +387,10 @@ impl Phone {
     fn handle_timer(&mut self, timer: Timer, ctx: &mut Ctx<'_>) {
         if let Timer::PingAnswer(number) = timer {
             self.give_up_ping(number, ctx);
+            return;
+        }
+        if timer == Timer::Burst {
+            self.send_burst(ctx);
             return;
         }
         self.advance(|phone, state| match (state, timer) {

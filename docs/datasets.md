@@ -53,6 +53,8 @@ so some of what it shows is made up:
   later. On N3 and N4 they are UDP over IPv4.
 - **Addresses** on N2 come from the range for documentation. On N3 and N4 they are
   [those that the nodes use](scenarios.md#run). The file has the name of each.
+- **A comment** such as "stands for 100 packets with 135800 octets" marks a packet on N3 that is
+  sent in place of others, see [`real_packets`](scenarios.md#traffic).
 - **The packet identifier** is the number of the event in which the message was sent.
 
 Every message is recorded once, when it is sent, even if nobody gets it.

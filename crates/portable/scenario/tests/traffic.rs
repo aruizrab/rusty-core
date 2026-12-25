@@ -1,0 +1,292 @@
+//! Tests of the traffic of groups against `scenarios/traffic.yaml`.
+
+use std::collections::BTreeMap;
+use std::time::Duration;
+
+use rusty_core_codec::load::Burst;
+use rusty_core_scenario::{Action, Device, Name, Scenario, Timing, Traffic, json_schema};
+use rusty_core_types::PduSessionId;
+use serde_json::Value;
+
+const EXAMPLE: &str = include_str!("../../../../scenarios/traffic.yaml");
+const UPLINK: &str = "uplink: {packets: 2, octets: 200}";
+
+/// The example with one piece of text, which must exist, replaced.
+fn edited(from: &str, to: &str) -> String {
+    assert!(
+        EXAMPLE.contains(from),
+        "the example does not contain {from:?}"
+    );
+    EXAMPLE.replacen(from, to, 1)
+}
+
+fn parse(yaml: &str) -> Scenario {
+    Scenario::parse(yaml).expect("a valid scenario")
+}
+
+/// The traffic of each phone, and when it starts.
+fn traffic(scenario: &Scenario) -> BTreeMap<Name, (Duration, Traffic)> {
+    let steps = scenario.every_step().into_iter();
+    let traffic = steps.filter_map(|step| match step.action {
+        Action::StartTraffic(traffic) => Some((step.phone, (step.at, traffic))),
+        _ => None,
+    });
+    traffic.collect()
+}
+
+/// The traffic of the phones in one group.
+fn of_group(scenario: &Scenario, group: &str) -> BTreeMap<Name, (Duration, Traffic)> {
+    let mut traffic = traffic(scenario);
+    let prefix = format!("{group}-");
+    traffic.retain(|phone, _| phone.as_str().starts_with(&prefix));
+    traffic
+}
+
+/// How many phones of a group send real packets.
+fn real(scenario: &Scenario, group: &str) -> usize {
+    let traffic = of_group(scenario, group);
+    traffic.values().filter(|(_, traffic)| traffic.real).count()
+}
+
+/// Expects one problem, at the line that starts like this and with this in its message.
+fn rejects(yaml: &str, line: &str, message: &str) {
+    let problems = Scenario::parse(yaml).expect_err("the scenario should be rejected");
+    let [problem] = &problems[..] else {
+        panic!("{problems:?}")
+    };
+    let at = usize::try_from(problem.line).expect("a line number") - 1;
+    let text = yaml.lines().nth(at).unwrap_or_default().trim();
+    assert!(text.starts_with(line), "{problem} is at {text:?}");
+    assert!(problem.message.contains(message), "{problem}");
+}
+
+#[test]
+fn phones_send_what_their_group_or_device_says() {
+    let scenario = parse(EXAMPLE);
+    let phones = traffic(&scenario);
+    assert_eq!(phones.len(), 54);
+    let burst = |packets, octets| Burst::new(packets, octets).unwrap();
+    for (phone, every, timing, uplink, downlink) in [
+        (
+            "people-1",
+            20,
+            Timing::Random,
+            burst(20, 100),
+            Some(burst(100, 1358)),
+        ),
+        (
+            "cameras-4",
+            1,
+            Timing::Steady,
+            burst(100, 1358),
+            Some(burst(5, 60)),
+        ),
+        ("meters-30", 5, Timing::Steady, burst(2, 200), None),
+    ] {
+        let (at, traffic) = &phones[phone];
+        assert_eq!(traffic.session, PduSessionId::new(1).unwrap());
+        assert_eq!(traffic.every, Duration::from_secs(every), "{phone}");
+        assert_eq!(traffic.timing, timing, "{phone}");
+        assert_eq!(traffic.uplink, uplink, "{phone}");
+        assert_eq!(traffic.downlink, downlink, "{phone}");
+        assert_eq!(traffic.until, Duration::from_secs(29), "{phone}");
+        // It starts with the data session.
+        let steps = scenario.every_step();
+        let mut steps = steps.iter().filter(|step| step.phone.as_str() == phone);
+        let open = steps.find(|step| matches!(step.action, Action::OpenSession(_)));
+        assert_eq!(open.unwrap().at, *at, "{phone}");
+    }
+    assert_eq!(scenario.groups["cameras"].device, Some(Device::Camera));
+    assert_eq!(scenario.groups["meters"].device, None);
+}
+
+#[test]
+fn a_group_can_change_the_traffic_of_its_device() {
+    let yaml = edited("    traffic:\n", "    device: sensor\n    traffic:\n");
+    let changed = parse(&yaml);
+    assert_eq!(changed.groups["meters"].device, Some(Device::Sensor));
+    assert_eq!(traffic(&changed), traffic(&parse(EXAMPLE)));
+
+    let sensor = edited("device: camera", "device: sensor");
+    let (_, sensor) = &traffic(&parse(&sensor))["cameras-1"];
+    assert_eq!(sensor.every, Duration::from_secs(60));
+    assert_eq!(sensor.timing, Timing::Random);
+    assert_eq!(sensor.uplink, Burst::new(1, 100).unwrap());
+    assert_eq!(sensor.downlink, Some(Burst::new(1, 60).unwrap()));
+
+    // Random if the file does not say it.
+    let random = edited("      timing: steady\n", "");
+    let (_, random) = &traffic(&parse(&random))["meters-1"];
+    assert_eq!(random.timing, Timing::Random);
+}
+
+#[test]
+fn a_group_without_traffic_sends_none() {
+    let quiet = edited("    device: camera\n    real_packets: \"0%\"\n", "");
+    let quiet = parse(&quiet);
+    assert_eq!(quiet.every_phone().len(), 54);
+    assert_eq!(of_group(&quiet, "cameras"), BTreeMap::new());
+    assert_eq!(traffic(&quiet).len(), 50);
+}
+
+/// With 4,000 phones, a tenth is 400, give or take 19 (one standard deviation).
+#[test]
+fn the_share_of_real_packets_is_kept() {
+    let many = |share: &str| {
+        let yaml = edited("count: 20", "count: 4000").replace("\"10%\"", share);
+        // The other groups need identities that are still free.
+        let yaml = yaml.replace("000001001", "000009001");
+        parse(&yaml.replace("000002001", "000009101"))
+    };
+    let tenth = many("\"10%\"");
+    let count = real(&tenth, "people");
+    assert!((320..=480).contains(&count), "{count}");
+    assert_eq!(real(&many("\"0%\""), "people"), 0);
+    assert_eq!(real(&many("\"100%\""), "people"), 4000);
+
+    // Whoever sends real packets also does with a larger share.
+    let half = of_group(&many("\"50%\""), "people");
+    let tenth = of_group(&tenth, "people");
+    let chosen = tenth.iter().filter(|(_, (_, traffic))| traffic.real);
+    for (phone, _) in chosen {
+        assert!(half[phone].1.real, "{phone}");
+    }
+
+    let absent = edited("    real_packets: \"10%\"\n", "");
+    assert_eq!(real(&parse(&absent), "people"), 20);
+}
+
+/// Which phones do so is part of the result of a seed, so change it only on purpose.
+/// Computed with Python.
+#[test]
+fn the_choice_of_phones_stays_the_same_between_versions() {
+    let phones = of_group(&parse(EXAMPLE), "people");
+    let chosen = phones.iter().filter(|(_, (_, traffic))| traffic.real);
+    let chosen: Vec<_> = chosen.map(|(phone, _)| phone.as_str()).collect();
+    assert_eq!(chosen, ["people-13", "people-17"]);
+}
+
+#[test]
+fn changing_one_group_leaves_the_traffic_of_the_others() {
+    let original = of_group(&parse(EXAMPLE), "people");
+    for (from, to) in [
+        ("count: 30", "count: 3"),
+        ("device: camera", "device: sensor"),
+        ("\"0%\"", "\"50%\""),
+        ("every: 5s", "every: 1ms"),
+        ("  cameras:", "  aliens:"),
+    ] {
+        let changed = parse(&edited(from, to));
+        assert_eq!(of_group(&changed, "people"), original, "{to}");
+    }
+}
+
+#[test]
+fn hash_covers_traffic() {
+    let original = parse(EXAMPLE).hash();
+    let with_downlink = format!("{UPLINK}\n      downlink: {{packets: 1, octets: 60}}");
+    for (from, to) in [
+        ("device: camera", "device: smartphone"),
+        ("    traffic:", "    device: sensor\n    traffic:"),
+        ("\"0%\"", "\"1%\""),
+        ("every: 5s", "every: 6s"),
+        ("timing: steady", "timing: random"),
+        ("packets: 2", "packets: 3"),
+        ("octets: 200", "octets: 201"),
+        (UPLINK, &with_downlink),
+    ] {
+        assert_ne!(parse(&edited(from, to)).hash(), original, "{to}");
+    }
+    let spelled_out = edited("    traffic:", "    real_packets: \"100%\"\n    traffic:");
+    assert_eq!(parse(&spelled_out).hash(), original);
+    let random = edited("timing: steady", "timing: random");
+    let default = edited("      timing: steady\n", "");
+    assert_eq!(parse(&random).hash(), parse(&default).hash());
+}
+
+/// A tool may write the defaults of the schema into a file.
+#[test]
+fn the_defaults_in_the_schema_are_real() {
+    let schema: Value = serde_json::from_str(&json_schema()).unwrap();
+    let default = |place: &str| schema.pointer(&format!("/$defs/{place}/default"));
+    let share = default("GroupFile/properties/real_packets");
+    assert_eq!(share, Some(&"100%".into()));
+    let timing = default("TrafficFile/properties/timing");
+    assert_eq!(timing, Some(&"random".into()));
+    for key in ["device", "traffic"] {
+        assert_eq!(default(&format!("GroupFile/properties/{key}")), None);
+    }
+}
+
+#[test]
+fn rejects_traffic_that_cannot_be() {
+    const LIMITS: &str = "a burst has 1 to 10000 packets of 32 to 1358 octets";
+    for (from, to, line, message) in [
+        (
+            "device: camera",
+            "device: car",
+            "device:",
+            "unknown variant",
+        ),
+        ("device: camera", "device:", "device:", ""),
+        ("\"0%\"", "\"101%\"", "real_packets:", "invalid share"),
+        ("\"0%\"", "\"010%\"", "real_packets:", "invalid share"),
+        ("\"0%\"", "\"%\"", "real_packets:", "invalid share"),
+        ("\"0%\"", "\"+5%\"", "real_packets:", "invalid share"),
+        ("\"0%\"", "\"0.5%\"", "real_packets:", "invalid share"),
+        ("\"0%\"", "50", "real_packets:", "invalid share"),
+        (
+            "    device: camera\n",
+            "",
+            "real_packets:",
+            "needs the key `device` or `traffic`",
+        ),
+        ("every: 5s", "every: 0s", "every: 0s", "more than zero"),
+        ("packets: 2", "packets: 0", "uplink:", LIMITS),
+        ("packets: 2", "packets: 10001", "uplink:", LIMITS),
+        ("octets: 200", "octets: 31", "uplink:", LIMITS),
+        ("octets: 200", "octets: 1359", "uplink:", LIMITS),
+        (
+            UPLINK,
+            "uplink: {packets: 1, octets: 60}\n      downlink: {packets: 0, octets: 60}",
+            "downlink:",
+            LIMITS,
+        ),
+        ("timing: steady", "timing: often", "timing: often", ""),
+        ("timing: steady", "rate: 5", "rate: 5", "unknown field"),
+    ] {
+        rejects(&edited(from, to), line, message);
+    }
+}
+
+#[test]
+fn traffic_needs_a_data_session() {
+    let without = |text: &str| edited("    open_session_after: 1s\n", text);
+    rejects(
+        &without(""),
+        "device: camera",
+        "`device` needs the key `open_session_after`",
+    );
+    let meters = EXAMPLE.replace("every: 100ms\n    open_session_after: 1s", "every: 100ms");
+    let message = "`traffic` needs the key `open_session_after`";
+    rejects(&meters, "every: 5s", message);
+    rejects(
+        &without("    open_session_after: 0s\n"),
+        "open_session_after: 0s",
+        "the registration takes some time",
+    );
+    assert!(Scenario::parse(&without("    open_session_after: 1ns\n")).is_ok());
+}
+
+/// The cameras open their sessions after two seconds, and the last meter after 5.9.
+#[test]
+fn traffic_needs_time() {
+    let message = "not all of these phones can send traffic";
+    let quick = |stop: &str| {
+        let yaml = edited("within: 5s", "within: 1s");
+        yaml.replace("at: 30s", &format!("at: {stop}"))
+    };
+    rejects(&quick("6900ms"), "start: 2s", message);
+    assert!(Scenario::parse(&quick("6900001us")).is_ok());
+    rejects(&quick("5900ms"), "start: 2s", "the run stops before");
+}

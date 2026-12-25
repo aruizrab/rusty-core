@@ -8,8 +8,8 @@ use serde::Serialize;
 use sha2::{Digest, Sha256};
 
 use crate::{
-    Action, Name, OpenSession, Phone, Scenario, SessionType, Step, Subscription, as_nanos,
-    file::DEFAULT_SESSION,
+    Action, Device, GroupTraffic, Name, OpenSession, Phone, Scenario, SessionType, Step,
+    Subscription, Traffic, as_nanos, file::DEFAULT_SESSION,
 };
 
 /// Phones that have the same configuration.
@@ -41,6 +41,13 @@ pub struct Group {
         skip_serializing_if = "Option::is_none"
     )]
     pub open_session_after: Option<Duration>,
+    /// What kind of device its phones are. This is only a label, because `traffic` says what
+    /// they send.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub device: Option<Device>,
+    /// What each phone sends once it opens its data session. If absent, nothing.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub traffic: Option<GroupTraffic>,
 }
 
 /// When the phones of a group register.
@@ -65,6 +72,10 @@ pub enum ArrivalPattern {
     /// Each phone at a random time before this much has passed.
     Random(#[serde(serialize_with = "as_nanos")] Duration),
 }
+
+/// How long before the end of the run the phones stop sending traffic. This is our choice,
+/// and much longer than a packet needs in both directions.
+pub(crate) const LAST_ANSWERS: Duration = Duration::from_secs(1);
 
 impl Group {
     /// The identity of the phone with this position, from 0.
@@ -111,6 +122,11 @@ impl Scenario {
         phones
     }
 
+    /// When the phones stop sending traffic, so that what they asked for still arrives.
+    fn traffic_end(&self) -> Duration {
+        self.stop.at.saturating_sub(LAST_ANSWERS)
+    }
+
     /// Everything that happens, in order: the timeline and what the groups do.
     ///
     /// The step of a phone in a group depends only on the seed, its group and its own
@@ -139,9 +155,22 @@ impl Scenario {
                     };
                     steps.push(Step {
                         at: at + wait,
-                        phone,
+                        phone: phone.clone(),
                         action: Action::OpenSession(open),
                     });
+                    steps.extend(group.traffic.map(|traffic| Step {
+                        at: at + wait,
+                        phone,
+                        action: Action::StartTraffic(Traffic {
+                            session: DEFAULT_SESSION,
+                            every: traffic.every,
+                            timing: traffic.timing,
+                            uplink: traffic.uplink,
+                            downlink: traffic.downlink,
+                            real: is_real(self.seed, group.supi(index), traffic.real_percent),
+                            until: self.traffic_end(),
+                        }),
+                    }));
                 }
             }
         }
@@ -174,10 +203,21 @@ impl Name {
 /// It comes from a hash and not from the random stream of a node, because it has to stay the
 /// same whatever else is in the scenario.
 fn random_time(purpose: &str, seed: u64, supi: Supi, limit: Duration) -> Duration {
+    let nanos = random_below(purpose, seed, supi, limit.as_nanos());
+    Duration::from_nanos(u64::try_from(nanos).unwrap_or(u64::MAX))
+}
+
+/// Whether a phone sends real packets, if this share of the phones does. A phone that does
+/// also does with every larger share.
+fn is_real(seed: u64, supi: Supi, percent: u8) -> bool {
+    random_below("real packets", seed, supi, 100) < percent.into()
+}
+
+/// A number from zero up to `limit`, but not `limit` itself unless that is zero.
+fn random_below(purpose: &str, seed: u64, supi: Supi, limit: u128) -> u128 {
     let hash = Sha256::digest(format!("rusty-core random time/{purpose}/{seed}/{supi}"));
     let random = u64::from_be_bytes(std::array::from_fn(|i| hash[i]));
-    let nanos = (u128::from(random) * limit.as_nanos()) >> 64;
-    Duration::from_nanos(u64::try_from(nanos).unwrap_or(u64::MAX))
+    (u128::from(random) * limit) >> 64
 }
 
 #[expect(clippy::ref_option, reason = "serde passes a reference to the field")]

@@ -13,8 +13,8 @@ use crate::describe::describe;
 ///
 /// The list says what is not as it should be at the end: a gNB that is not
 /// connected to the core, a phone or data session that is not registered or open and
-/// should be, or the other way around, or a phone that got more or fewer answers to its
-/// pings than it should. If it is empty, the run was a success.
+/// should be, or the other way around, a phone that got more or fewer answers to its
+/// pings than it should, or one that did not get all the traffic that it asked for. If it is empty, the run was a success.
 ///
 /// # Errors
 ///
@@ -49,6 +49,7 @@ pub(crate) fn run(
     let (mut gnbs, mut connected, mut phones, mut registered) = (0, 0, 0, 0);
     let mut sessions = BTreeSet::new();
     let mut all_answers = 0;
+    let (mut sent, mut received, mut bursts_not_sent) = (0_u64, 0_u64, 0_u64);
     let mut failed = Vec::new();
     for (id, node) in sim.nodes() {
         let name = || name(names, id);
@@ -78,6 +79,17 @@ pub(crate) fn run(
                         "{name} has {answers} of {expected} answers to its pings"
                     ));
                 }
+                let traffic = phone.traffic();
+                sent = sent.saturating_add(traffic.sent.packets);
+                received = received.saturating_add(traffic.received.packets);
+                bursts_not_sent = bursts_not_sent.saturating_add(traffic.bursts_not_sent);
+                if traffic.received != traffic.wanted {
+                    let (name, got, all) = (name(), traffic.received, traffic.wanted);
+                    failed.push(format!(
+                        "{name} got {} of {} packets of the traffic that it asked for",
+                        got.packets, all.packets
+                    ));
+                }
             }
             AnyNode::Amf(_)
             | AnyNode::Ausf(_)
@@ -98,6 +110,15 @@ pub(crate) fn run(
     }
     if all_answers > 0 {
         write!(out, ", {all_answers} pings answered")?;
+    }
+    if sent > 0 {
+        write!(
+            out,
+            ", {sent} packets of traffic sent and {received} received"
+        )?;
+    }
+    if bursts_not_sent > 0 {
+        write!(out, ", {bursts_not_sent} bursts not sent")?;
     }
     writeln!(out)?;
     out.flush()?;
@@ -235,6 +256,43 @@ mod tests {
         let end = Time::from_nanos(5_000_000_000);
         let failed = run(&mut simulation, end, Vec::new(), ()).unwrap();
         assert_eq!(failed, ["phone-1 has 2 of 0 answers to its pings"]);
+    }
+
+    /// No scenario leads to this, so the test removes the data network by hand.
+    #[test]
+    fn names_a_phone_that_did_not_get_its_traffic() {
+        let traffic = include_str!("../../../../scenarios/traffic.yaml");
+        let scenario = Scenario::parse(traffic).unwrap();
+        let mut simulation = Simulation::new(&scenario).unwrap();
+        let end = Time::from_nanos(3_500_000_000);
+        let mut out = Vec::new();
+        let failed = run(&mut simulation, end, &mut out, ()).unwrap();
+        // Some phones are still to come.
+        let is_about_traffic = |problem: &String| problem.contains("traffic");
+        assert!(!failed.iter().any(is_about_traffic), "{failed:?}");
+        let text = String::from_utf8(out).unwrap();
+        for line in [
+            "2.000000000  timeline   sends command to exchange traffic with 198.51.100.1 in data session 1 to cameras-1\n",
+            "3.000000000  cameras-1  sent 100 packets (135800 octets) of traffic in data session 1\n",
+            "3.000000000  cameras-1  got 5 packets (300 octets) of traffic in data session 1\n",
+            "3.000000000  internet   got 100 packets (135800 octets) of traffic from 10.0.0.",
+            "3.000000000  internet   sent 5 packets (300 octets) of traffic to 10.0.0.",
+        ] {
+            assert!(text.contains(line), "{line} is not in {text}");
+        }
+        assert!(text.contains(" packets of traffic sent and "), "{text}");
+
+        let mut simulation = Simulation::new(&scenario).unwrap();
+        let mut without = Sim::new(1);
+        for (id, node) in simulation.sim.nodes() {
+            if !matches!(node, AnyNode::DataNetwork(_)) {
+                without.insert(id, node.clone(), Time::ZERO).unwrap();
+            }
+        }
+        simulation.sim = without;
+        let failed = run(&mut simulation, end, Vec::new(), ()).unwrap();
+        let expected = "cameras-1 got 0 of 5 packets of the traffic that it asked for".to_owned();
+        assert!(failed.contains(&expected), "{failed:?}");
     }
 
     /// The SMF only has IPv4.

@@ -13,6 +13,7 @@ use rusty_core_codec::{
     ngap,
     pfcp::{self, delivery::Datagram},
     sbi::{Response, namf, nausf, nsmf, nudm},
+    traffic::Amount,
 };
 use rusty_core_crypto::NasAlgorithm;
 use rusty_core_data_network as data_network;
@@ -204,6 +205,9 @@ fn command_name(command: &ue::Command) -> String {
         ue::Command::Ping { session, to } => {
             format!("command to ping {to} in data session {session}")
         }
+        ue::Command::StartTraffic { session, to, .. } => {
+            format!("command to exchange traffic with {to} in data session {session}")
+        }
     }
 }
 
@@ -379,11 +383,27 @@ fn upf_event(event: &upf::Event, names: &BTreeMap<NodeId, String>) -> String {
 fn data_network_event(event: &data_network::Event, names: &BTreeMap<NodeId, String>) -> String {
     match event {
         data_network::Event::PingAnswered { from } => format!("answered a ping from {from}"),
-        data_network::Event::Dropped => "dropped a packet that is not a ping to it".to_owned(),
+        data_network::Event::TrafficReceived { from, amount } => {
+            format!("got {} of traffic from {from}", size(*amount))
+        }
+        data_network::Event::TrafficSent { to, amount } => {
+            format!("sent {} of traffic to {to}", size(*amount))
+        }
+        data_network::Event::Dropped => {
+            "dropped a packet that is neither a ping nor traffic for it".to_owned()
+        }
         data_network::Event::Unexpected { from } => {
             format!("dropped an unexpected message from {}", name(names, *from))
         }
     }
+}
+
+fn size(Amount { packets, octets }: Amount) -> String {
+    let packets = match packets {
+        1 => "1 packet".to_owned(),
+        packets => format!("{packets} packets"),
+    };
+    format!("{packets} ({octets} octets)")
 }
 
 fn tunnel(teid: Teid) -> String {
@@ -513,6 +533,18 @@ fn phone_event(event: &ue::Event, names: &BTreeMap<NodeId, String>) -> String {
         }
         ue::Event::PingNotSent { session, reason } => {
             format!("could not send a ping in data session {session}: {reason}")
+        }
+        ue::Event::BurstSent { session, amount } => {
+            format!(
+                "sent {} of traffic in data session {session}",
+                size(*amount)
+            )
+        }
+        ue::Event::BurstNotSent { session, reason } => {
+            format!("could not send traffic in data session {session}: {reason}")
+        }
+        ue::Event::TrafficReceived { session, amount } => {
+            format!("got {} of traffic in data session {session}", size(*amount))
         }
         ue::Event::PacketDropped { session } => {
             format!("dropped a packet that it did not expect in data session {session}")

@@ -462,6 +462,22 @@ fn rejects_a_map_in_place_of_a_word() {
              arrival: {start: 1s, pattern: WORD}}\ntimeline:",
             "together",
         ),
+        (
+            "/$defs/GroupFile/properties/device",
+            "timeline:",
+            "groups:\n  a: {count: 1, first_supi: imsi-999700000000002, gnbs: [gnb-1], \
+             arrival: {start: 1ms, pattern: together}, open_session_after: 1ms, \
+             device: WORD}\ntimeline:",
+            "camera",
+        ),
+        (
+            "/$defs/TrafficFile/properties/timing",
+            "timeline:",
+            "groups:\n  a: {count: 1, first_supi: imsi-999700000000002, gnbs: [gnb-1], \
+             arrival: {start: 1ms, pattern: together}, open_session_after: 1ms, \
+             traffic: {every: 1s, timing: WORD, uplink: {packets: 1, octets: 100}}}\ntimeline:",
+            "steady",
+        ),
     ];
     let schema = serde_json::from_str(&json_schema()).expect("a schema in JSON");
     let tested = cases.map(|(place, ..)| place.to_owned());

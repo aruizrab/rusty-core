@@ -4,7 +4,10 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::io::{self, Write};
 use std::net::Ipv4Addr;
 
-use rusty_core_codec::{ngap, pfcp::Dscp};
+use rusty_core_codec::{
+    ngap,
+    traffic::{Amount, TunnelDatagram},
+};
 use rusty_core_node::{EventId, NodeId, Time};
 
 use crate::pcapng::{LinkType, PcapngWriter};
@@ -49,7 +52,7 @@ impl<W: Write> N2Capture<W> {
         // A message in several packets has its number at the first.
         let numbers = std::iter::once(Some(event)).chain(std::iter::repeat(None));
         for (packet, number) in packets.iter().zip(numbers) {
-            self.file.packet(time, number, packet)?;
+            self.file.packet(time, number, None, packet)?;
         }
         Ok(())
     }
@@ -82,7 +85,11 @@ impl<W: Write> UdpCapture<W> {
         &mut self,
         (time, event): (Time, EventId),
         [from, to]: [NodeId; 2],
-        (marking, octets): (Option<Dscp>, &[u8]),
+        TunnelDatagram {
+            octets,
+            marking,
+            stands_for,
+        }: &TunnelDatagram,
         addresses: &BTreeMap<NodeId, Ipv4Addr>,
         name: impl Fn(NodeId) -> String,
     ) -> io::Result<()> {
@@ -96,8 +103,12 @@ impl<W: Write> UdpCapture<W> {
                 self.file.name(address.into(), &name(node))?;
             }
         }
-        let packet = udp::packet(ends, self.port, marking, octets)?;
-        self.file.packet(time, Some(event), &packet)
+        let packet = udp::packet(ends, self.port, *marking, octets)?;
+        let comment = stands_for.map(|Amount { packets, octets }| {
+            format!("stands for {packets} packets with {octets} octets")
+        });
+        let comment = comment.as_deref();
+        self.file.packet(time, Some(event), comment, &packet)
     }
 
     pub(crate) fn into_inner(self) -> W {

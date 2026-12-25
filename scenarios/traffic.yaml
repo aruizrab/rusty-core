@@ -1,0 +1,67 @@
+# yaml-language-server: $schema=../docs/scenario.schema.json
+#
+# Three groups of phones send different traffic through one gNB. Only some of the phones
+# send every packet. The format is described in docs/scenarios.md.
+format: 1
+seed: 1
+
+network:
+  plmn: 999-70 # Country code 999 is for internal use, so it matches no operator.
+  slices: ["1", "3"]
+  security:
+    concealment: none # Phones cannot conceal their identity yet.
+
+gnbs:
+  gnb-1:
+    id: 000001/24
+    tracking_area: "000001"
+
+phones: {}
+
+groups:
+  people:
+    count: 20
+    first_supi: imsi-999700000000001
+    gnbs: [gnb-1]
+    slice: "1"
+    arrival:
+      start: 1s
+      pattern: random
+      within: 5s
+    open_session_after: 500ms
+    device: smartphone
+    real_packets: "10%"
+  cameras:
+    count: 4
+    first_supi: imsi-999700000001001
+    gnbs: [gnb-1]
+    slice: "1"
+    arrival:
+      start: 1s
+      pattern: together
+    open_session_after: 1s
+    device: camera
+    real_packets: "0%"
+  meters:
+    count: 30
+    first_supi: imsi-999700000002001
+    gnbs: [gnb-1]
+    slice: "3"
+    arrival:
+      start: 2s
+      pattern: steady
+      every: 100ms
+    open_session_after: 1s
+    traffic:
+      every: 5s
+      timing: steady
+      uplink: {packets: 2, octets: 200}
+
+timeline: []
+
+capture:
+  interfaces: [n2, n3, n4]
+  export_keys: true
+
+stop:
+  at: 30s

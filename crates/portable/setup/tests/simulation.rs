@@ -679,7 +679,7 @@ fn a_phone_without_a_data_session_gets_no_answer() {
     assert_eq!(answered.1, 0, "only one");
     assert!(answered.0.is_some());
     let not_sent = count(|event| matches!(event, ue::Event::PingNotSent { .. }));
-    let reason = ue::PingFailure::NotOpen;
+    let reason = ue::SendFailure::NotOpen;
     let first = Event::Phone(ue::Event::PingNotSent { session, reason });
     assert_eq!(not_sent, (Some(first), 2));
 }

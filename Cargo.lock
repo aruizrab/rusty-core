@@ -716,6 +716,7 @@ name = "rusty-core-scenario"
 version = "0.0.0"
 dependencies = [
  "regex-lite",
+ "rusty-core-codec",
  "rusty-core-types",
  "schemars",
  "serde",
