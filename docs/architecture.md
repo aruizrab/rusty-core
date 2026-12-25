@@ -107,6 +107,11 @@ release and checksums.
   Otherwise any website the user visits could try to drive it.
 - In `sim`, each action is recorded with its virtual time. Replaying the log reproduces the session.
 
+## Security
+
+[threat-model.md](threat-model.md) lists everyone who can influence the system, every interface, and what protects
+each from the others.
+
 ## 3GPP releases
 
 Release 17 is the baseline. Release 18 and 19 are profiles set per node. Codecs may understand newer
