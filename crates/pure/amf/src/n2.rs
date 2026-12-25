@@ -204,16 +204,24 @@ impl Amf {
         }
     }
 
-    /// Tells the gNB to let a phone go. The AMF forgets the connection once the gNB did.
+    /// Tells the gNB to let a phone go. The AMF forgets the connection once the gNB did, or
+    /// does not answer.
     /// The keys of the phone stay, so that it can come back.
     pub(crate) fn release(&mut self, id: AmfUeNgapId, cause: Cause, ctx: &mut Ctx<'_, Self>) {
-        let Some(connection) = self.phones.connection(id) else {
-            return;
-        };
-        if !self.phones.let_go(id) {
+        if !self.phones.let_go(id, cause) {
             return;
         }
         self.start_timer(id, &Step::Release, ctx);
+        self.command_release(id, cause, ctx);
+        let held = self.phones.take_held(id);
+        self.deliver_held(held, ctx);
+    }
+
+    /// Sends the command to let a phone go (§8.3.3.2), for the first time or again.
+    pub(crate) fn command_release(&self, id: AmfUeNgapId, cause: Cause, ctx: &mut Ctx<'_, Self>) {
+        let Some(connection) = self.phones.connection(id) else {
+            return;
+        };
         let command = UeContextReleaseCommand {
             ue_ids: UeNgapIds::Pair {
                 amf: id,
@@ -222,8 +230,6 @@ impl Amf {
             cause: Some(cause),
         };
         send_ngap(connection.gnb, &command.into(), ctx);
-        let held = self.phones.take_held(id);
-        self.deliver_held(held, ctx);
     }
 
     /// Ends a connection. The keys and the sessions of a registered phone stay, so that it

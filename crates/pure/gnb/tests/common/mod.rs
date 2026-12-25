@@ -122,6 +122,12 @@ impl Bench {
         recorder.0
     }
 
+    /// Goes on from a saved copy.
+    pub(crate) fn save_and_load(&mut self) {
+        let saved = serde_json::to_string(&self.0).expect("can be saved");
+        self.0 = serde_json::from_str(&saved).expect("can be read");
+    }
+
     pub(crate) fn send(&mut self, from: NodeId, message: Message) -> Vec<Did> {
         self.0.send(from, GNB, message, &mut ());
         self.run_until(self.0.now())

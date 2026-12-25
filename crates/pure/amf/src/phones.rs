@@ -8,7 +8,7 @@ use alloc::{
 
 use rusty_core_codec::{
     nas::{GmmCause, SecurityContext, UeSecurityCapability},
-    ngap::{AmfUeNgapId, CauseRadioNetwork, RanUeNgapId},
+    ngap::{AmfUeNgapId, Cause, CauseRadioNetwork, RanUeNgapId},
     sbi::{RequestId, SupiOrSuci, nausf::Authentication},
 };
 use rusty_core_crypto::key::{KAmf, KGnb, exposed};
@@ -32,8 +32,8 @@ pub(crate) struct Connection {
 struct Phone {
     connection: Connection,
     step: Step,
-    /// Whether the gNB was told to let it go. Nothing else happens with it then.
-    released: bool,
+    /// Why the gNB was told to let it go, if it was. Nothing else happens with it then.
+    released: Option<Cause>,
     /// Whether the gNB got what it needs to serve the phone.
     has_context: bool,
     /// The question to another function that this phone waits for.
@@ -284,7 +284,7 @@ impl Phones {
         let phone = Phone {
             connection,
             step,
-            released: false,
+            released: None,
             has_context: false,
             question: None,
             deadline: None,
@@ -462,23 +462,32 @@ impl Phones {
     /// Puts a step in place, unless the phone was let go meanwhile.
     pub(crate) fn set_step(&mut self, id: AmfUeNgapId, step: Step) {
         if let Some(phone) = self.by_id.get_mut(&id)
-            && !phone.released
+            && phone.released.is_none()
         {
             phone.step = step;
         }
     }
 
     /// Marks that the gNB was told to let a phone go. Returns whether that is new.
-    pub(crate) fn let_go(&mut self, id: AmfUeNgapId) -> bool {
+    pub(crate) fn let_go(&mut self, id: AmfUeNgapId, cause: Cause) -> bool {
         let Some(phone) = self.by_id.get_mut(&id) else {
             return false;
         };
         phone.step = Step::Release;
-        !core::mem::replace(&mut phone.released, true)
+        let is_new = phone.released.is_none();
+        phone.released.get_or_insert(cause);
+        is_new
     }
 
     pub(crate) fn is_released(&self, id: AmfUeNgapId) -> bool {
-        self.by_id.get(&id).is_none_or(|phone| phone.released)
+        self.by_id
+            .get(&id)
+            .is_none_or(|phone| phone.released.is_some())
+    }
+
+    /// Why the gNB was told to let a phone go, if it was.
+    pub(crate) fn release_cause(&self, id: AmfUeNgapId) -> Option<Cause> {
+        self.by_id.get(&id)?.released
     }
 
     /// Replaces the timer of the current step. Returns the one before.
@@ -676,7 +685,7 @@ impl Phones {
         let Some((id, phone)) = id.and_then(|id| Some((*id, self.by_id.get(id)?))) else {
             return Reach::Unknown;
         };
-        if phone.released {
+        if phone.released.is_some() {
             // The same condition decides in `disconnect` whether the phone stays known.
             let stays_known = phone.security.is_some() && phone.numbers.all().next().is_some();
             return idle_if(stays_known && phone.is_registered);

@@ -28,8 +28,6 @@
 //! - It does not limit the rate of packets, and treats all flows alike.
 //! - Flows with a guaranteed rate, and changes of a session.
 //! - It learns at once that a phone is gone, and does not notice inactivity.
-//! - It waits for the AMF without a time limit after it asked it to let a phone go
-//!   (issue #144).
 
 #![no_std]
 
@@ -38,6 +36,7 @@ extern crate alloc;
 mod connections;
 mod message;
 mod n2;
+mod release;
 mod reset;
 mod sessions;
 mod user_plane;
@@ -49,9 +48,8 @@ use alloc::{collections::BTreeMap, vec, vec::Vec};
 use core::net::Ipv4Addr;
 
 use rusty_core_codec::ngap::{
-    self, Cause, CauseRadioNetwork, CellIdentity, EncodeError, GlobalGnbId, InitialUeMessage,
-    NgSetupRequest, NodeName, PagingDrx, PlmnSupport, RanUeNgapId, SupportedTa,
-    UeContextReleaseRequest, UplinkNasTransport, UserLocation,
+    self, CellIdentity, EncodeError, GlobalGnbId, InitialUeMessage, NgSetupRequest, NodeName,
+    PagingDrx, PlmnSupport, SupportedTa, UplinkNasTransport, UserLocation,
 };
 use rusty_core_node::{Input, Node, NodeId};
 use rusty_core_types::{GnbId, PduSessionId, Plmn, Snssai, Tac, Tai};
@@ -171,6 +169,13 @@ impl Gnb {
         sessions.into_iter().flatten()
     }
 
+    /// How many phones the gNB keeps a number for. Phones that are gone count until the AMF
+    /// has let them go too, or does not answer.
+    #[must_use]
+    pub fn known_phones(&self) -> usize {
+        self.connections.len()
+    }
+
     fn request_setup(&mut self, ctx: &mut Ctx<'_>) {
         self.setup = Setup::Requested;
         self.send_n2(self.config.setup_request(), ctx);
@@ -247,52 +252,6 @@ impl Gnb {
             }
         }
     }
-
-    /// Ends the connection of a phone that is gone, and asks the AMF to end it too
-    /// (TS 38.413 §8.3.2.2). Returns whether there was one.
-    fn lose(&mut self, phone: NodeId, reason: ReleaseReason, ctx: &mut Ctx<'_>) -> bool {
-        let Some(connection) = self.connections.of_phone(phone) else {
-            return false;
-        };
-        let ran_ue_id = connection.ran_id;
-        let sessions = self.sessions.remove_all(ran_ue_id);
-        if let Some(amf_ue_id) = connection.amf_id {
-            // The numbers stay in use until the AMF answers (§10.6).
-            self.connections.lose_phone(phone);
-            let cause = CauseRadioNetwork::RadioConnectionWithUeLost;
-            let request = UeContextReleaseRequest {
-                amf_ue_id,
-                ran_ue_id,
-                sessions: (!sessions.is_empty()).then_some(sessions),
-                cause: Some(Cause::RadioNetwork(cause)),
-            };
-            self.send_n2(request, ctx);
-        } else {
-            // There is no way to name the phone to the AMF. It finds out when it sends
-            // something.
-            self.connections.remove(ran_ue_id);
-        }
-        report_release(phone, ran_ue_id, reason, ctx);
-        true
-    }
-
-    /// Ends a connection with its data sessions, and tells the phone, if it is still there.
-    fn release(&mut self, id: RanUeNgapId, reason: ReleaseReason, ctx: &mut Ctx<'_>) {
-        let connection = self.connections.remove(id);
-        self.sessions.remove_all(id);
-        if let Some(phone) = connection.and_then(|connection| connection.phone) {
-            report_release(phone, id, reason, ctx);
-            ctx.send(phone, Message::Downlink(Downlink::Release));
-        }
-    }
-}
-
-fn report_release(phone: NodeId, ran_ue_id: RanUeNgapId, reason: ReleaseReason, ctx: &mut Ctx<'_>) {
-    ctx.emit(|| Event::PhoneReleased {
-        phone,
-        ran_ue_id,
-        reason,
-    });
 }
 
 /// Turns away a phone that is not connected.
@@ -314,6 +273,7 @@ impl Node for Gnb {
                     self.request_setup(ctx);
                 }
             }
+            Input::Timer(Timer::Release(id)) => self.release_expired(id, ctx),
             Input::Message { from, message } => match message {
                 Message::N2(octets) if from == self.config.amf => self.handle_n2(&octets, ctx),
                 Message::N2Lost if from == self.config.amf => self.amf_lost(ctx),

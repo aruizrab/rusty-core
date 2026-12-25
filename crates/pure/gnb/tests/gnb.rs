@@ -5,8 +5,8 @@ mod common;
 use std::time::Duration;
 
 use common::{
-    AMF, Bench, Did, GNB, OTHER_PHONE, PHONE, amf_id, config, connect, downlink_nas, nas,
-    setup_response,
+    AMF, Bench, Did, GNB, OTHER_PHONE, PHONE, amf_id, config, connect, downlink_nas, good, nas,
+    session, set_up, setup_response,
 };
 use rusty_core_codec::ngap::{
     self, Cause, CauseMisc, CauseNas, CauseProtocol, CauseRadioNetwork, CriticalityDiagnostics,
@@ -378,6 +378,60 @@ fn forgets_a_lost_phone_that_the_amf_gave_no_number() {
             Did::Reported(Event::WrongPhone(UNKNOWN)),
         ]
     );
+}
+
+/// The AMF does not answer, so the gNB asks five times and then forgets the phone.
+#[test]
+fn stops_to_wait_for_a_silent_amf() {
+    let mut bench = Bench::with_phone(7);
+    bench.amf(set_up(vec![good(5)]));
+    let request = || {
+        let sessions = Some(vec![ngap::ListedSession(session(5))]);
+        to_amf(ngap::UeContextReleaseRequest {
+            sessions,
+            ..release_request()
+        })
+    };
+    assert_eq!(bench.phone(PHONE, Uplink::Release)[0], request());
+    for number in 1..5 {
+        // Not a moment earlier.
+        let almost = Time::from_nanos(number * 5_000_000_000 - 1);
+        assert_eq!(bench.run_until(almost), []);
+        bench.save_and_load();
+        assert_eq!(bench.run_until(seconds(number * 5)), [request()]);
+        assert_eq!(bench.gnb().known_phones(), 1);
+    }
+    let gave_up = Event::ReleaseNotAnswered {
+        ran_ue_id: RanUeNgapId(0),
+    };
+    assert_eq!(bench.run_until(seconds(100)), [Did::Reported(gave_up)]);
+    assert_eq!(bench.gnb().known_phones(), 0);
+    // The AMF learns it when it speaks up again.
+    let did = bench.amf(release(both()));
+    assert_eq!(did[0], to_amf(error(Some(7), Some(0), UNKNOWN)));
+}
+
+/// Both ways in which the AMF can answer, at the first try and later.
+#[test]
+fn asks_no_more_once_the_amf_answers() {
+    for wait in [0, 12] {
+        for answer in [
+            ngap::Message::from(release(both())),
+            error(Some(7), Some(0), UNKNOWN).into(),
+        ] {
+            let mut bench = Bench::with_phone(7);
+            bench.phone(PHONE, Uplink::Release);
+            bench.run_until(seconds(wait));
+            bench.amf(answer);
+            assert_eq!(bench.gnb().known_phones(), 0);
+            // Its timer is gone too.
+            assert_eq!(bench.0.next_time(), None);
+        }
+    }
+}
+
+const fn seconds(number: u64) -> Time {
+    Time::from_nanos(number * 1_000_000_000)
 }
 
 /// The numbers of the first phone.
