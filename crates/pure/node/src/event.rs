@@ -1,3 +1,5 @@
+use core::time::Duration;
+
 use crate::{EventId, HideKeys, Input, Node, NodeId, Observed, Time};
 
 /// One entry in the stream of everything that happens in a run.
@@ -13,6 +15,7 @@ pub struct RunEvent<'a, M: HideKeys, T, E> {
     pub id: EventId,
     /// The event that led to this one: the send for a message, the setting for a
     /// timer that expires, and the input being handled for all that a node does.
+    /// A fault that struck the message or restarted the node takes the place of these.
     /// `None` if the reason lies outside the run.
     pub cause: Option<EventId>,
     /// When it happened.
@@ -52,6 +55,53 @@ pub enum EventKind<'a, M: HideKeys, T, E> {
     /// The node reported something about itself through
     /// [`Ctx::emit`](crate::Ctx::emit).
     Reported(&'a E),
+    /// A fault was injected. For a fault in a message, the node is its sender, and the cause
+    /// is the event of sending it, or the fault that struck the same message before.
+    Fault {
+        /// The number of the fault, by which whoever injects it tells it from others.
+        fault: u32,
+        /// What it did.
+        effect: FaultEffect<'a, M>,
+    },
+}
+
+/// What an injected fault did.
+#[derive(Debug, PartialEq, Eq)]
+pub enum FaultEffect<'a, M: HideKeys> {
+    /// The message never arrives.
+    Dropped,
+    /// The message arrives later. That it arrives names this event as its cause, as it does
+    /// after the next two.
+    Delayed {
+        /// By how much.
+        by: Duration,
+    },
+    /// The message arrives like this.
+    Changed(Observed<'a, M>),
+    /// A copy of the message arrives too. This event is the cause of the copy, and the
+    /// original keeps its own.
+    Duplicated {
+        /// How long after the original it was to arrive.
+        after: Duration,
+    },
+    /// The node lost its state and starts again.
+    Restarted,
+    /// The node lost its connection to another one. What tells both ends of it has this
+    /// event as its cause, and so has the loss of each message under way between them.
+    Disconnected {
+        /// The other end.
+        from: NodeId,
+    },
+    /// A message that the node sent was under way when the connection was lost.
+    LostUnderWay {
+        /// Where it was going.
+        to: NodeId,
+        /// The message as it would have arrived.
+        message: Observed<'a, M>,
+        /// The event that would have caused its arrival, because the cause of this one is the
+        /// lost connection.
+        request: EventId,
+    },
 }
 
 /// Watches a run. It cannot influence it.

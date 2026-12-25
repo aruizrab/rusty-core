@@ -57,7 +57,9 @@ so some of what it shows is made up:
   sent in place of others, see [`real_packets`](scenarios.md#traffic).
 - **The packet identifier** is the number of the event in which the message was sent.
 
-Every message is recorded once, when it is sent, even if nobody gets it.
+Every message is recorded once, when it is sent, even if nobody gets it. So
+[faults](scenarios.md#faults) do not show in a capture: a changed message is there as it was
+before, and a copy is missing.
 
 K_gNB, the key that the AMF gives a gNB, is always replaced by zeros. If a message
 cannot be decoded, nobody can say where it holds a key, so all of it is zeros. N3 and N4
