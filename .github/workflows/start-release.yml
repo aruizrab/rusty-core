@@ -1,0 +1,45 @@
+name: Start a release
+
+# docs/releasing.md says when and how. Tags the commit and builds it, and publishes nothing.
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: The tag to create, such as v0.2.0
+        required: true
+
+permissions: {}
+
+concurrency:
+  group: start-release
+  cancel-in-progress: false
+
+jobs:
+  tag:
+    name: Check and tag
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      actions: write # Starts the release workflow.
+      checks: read # Asks whether CI passed.
+      contents: write # Creates the tag.
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      TAG: ${{ inputs.tag }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - run: rustup toolchain install # Reads rust-toolchain.toml.
+      - run: scripts/check-release.sh "$TAG"
+      - name: Create the tag, unless an earlier try did
+        run: |
+          if existing=$(git rev-parse --verify --quiet "refs/tags/$TAG^{commit}"); then
+            [[ $existing == "$GITHUB_SHA" ]] || { echo "::error::$TAG is another commit, $existing"; exit 1; }
+          else
+            gh api --silent "repos/$GH_REPO/git/refs" -f ref="refs/tags/$TAG" -f sha="$GITHUB_SHA"
+          fi
+      # A tag that a workflow creates starts no other workflow.
+      - run: gh workflow run release.yml --ref "$TAG"

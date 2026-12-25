@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Run a registration in three processes, one of them on wasm as in a browser, and
+# Run a ping through the core in three processes, one of them on wasm as in a browser, and
 # compare every event and every file of the dataset. Needs Node.js and
 # wasm-bindgen-test-runner, which comes with wasm-bindgen-cli in the version of
 # wasm-bindgen in Cargo.lock.
@@ -14,7 +14,7 @@ run() { # What to call the run, option for cargo...
   local name=$1 output
   shift
   output=$(cargo test --locked -p rusty-core-dataset --test repeatable "$@" \
-    a_registration_gives_the_same_bytes_again 2>&1) ||
+    a_ping_gives_the_same_bytes_again 2>&1) ||
     { echo "error: the $name run failed" >&2; echo "$output" >&2; exit 1; }
   # A filter that matches nothing is a success for cargo.
   grep -q '1 passed' <<<"$output" ||
@@ -28,7 +28,7 @@ CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUNNER=wasm-bindgen-test-runner \
   run wasm --target wasm32-unknown-unknown
 
 # The command records the same files as the test. sha256sum names those that differ.
-cargo run --quiet --locked -- sim scenarios/one-registration.yaml "$work/dataset" >/dev/null
+cargo run --quiet --locked -- sim scenarios/one-ping.yaml "$work/dataset" >/dev/null
 sed -n 's/^file \(.*\) sha256:\(.*\)$/\2  \1/p' "$RUN_LOG" >"$work/checksums"
 (cd "$work/dataset" && sha256sum --check --strict --quiet "$work/checksums") ||
   { echo 'error: rusty-core sim records other files than the test' >&2; exit 1; }

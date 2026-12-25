@@ -17,6 +17,11 @@ const REGISTRATION: &str = concat!(
     "/../../../scenarios/one-registration.yaml"
 );
 
+const PING: &str = concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../../scenarios/one-ping.yaml"
+);
+
 fn run(args: &[&str]) -> Output {
     Command::new(env!("CARGO_BIN_EXE_rusty-core"))
         .args(args)
@@ -110,10 +115,18 @@ fn runs_a_scenario_and_tells_what_happens() {
     assert_eq!(
         events,
         "\
-0.000000000  gnb-1  sends NgSetupRequest (52 octets) to amf
-0.000000000  amf    sends NgSetupResponse (45 octets) to gnb-1
-0.000000000  amf    accepted gNB 000001/24 of network 999-70
-0.000000000  gnb-1  connected to AMF amf
+0.000000000  smf       sends HeartbeatRequest (16 octets) to upf
+0.000000000  gnb-1     sends NgSetupRequest (52 octets) to amf
+0.000000000  upf       sends HeartbeatResponse (16 octets) to smf
+0.000000000  amf       sends NgSetupResponse (45 octets) to gnb-1
+0.000000000  amf       accepted gNB 000001/24 of network 999-70
+0.000000000  smf       sends AssociationSetupRequest (25 octets) to upf
+0.000000000  gnb-1     connected to AMF amf
+0.000000000  upf       works for smf
+0.000000000  upf       sends AssociationSetupResponse (36 octets) to smf
+0.000000000  upf       sends HeartbeatRequest (16 octets) to smf
+0.000000000  smf       can use upf
+0.000000000  smf       sends HeartbeatResponse (16 octets) to upf
 1.000000000  end: 1 of 1 gNBs connected
 "
     );
@@ -127,7 +140,7 @@ fn refuses_to_run_what_it_cannot_simulate() {
     assert_eq!(output.status.code(), Some(1));
     assert_eq!(output.stdout, b"");
     let text = String::from_utf8(output.stderr).unwrap();
-    assert!(text.contains("needs `concealment: none`"), "{text}");
+    assert!(text.contains("`n1` cannot be captured"), "{text}");
 }
 
 #[test]
@@ -151,6 +164,167 @@ fn registers_a_phone() {
         "{text}"
     );
     assert_eq!(run(&["sim", REGISTRATION]).stdout, output.stdout);
+}
+
+#[test]
+fn sends_a_ping_through_the_core() {
+    let output = run(&["sim", PING]);
+
+    assert!(output.status.success());
+    let text = String::from_utf8(output.stdout.clone()).unwrap();
+    let start = text.find("3.000000000").expect("the first ping");
+    let end = text.find("4.000000000").expect("the second ping");
+    assert_eq!(
+        text[start..end],
+        *"\
+3.000000000  timeline  sends command to ping 198.51.100.1 in data session 1 to phone-1
+3.000000000  phone-1   sends IP packet (84 octets) to gnb-1
+3.000000000  gnb-1     sends tunnel packet (100 octets) to upf
+3.000000000  upf       sends IP packet (84 octets) to internet
+3.000000000  internet  answered a ping from 10.0.0.1
+3.000000000  internet  sends IP packet (84 octets) to upf
+3.000000000  upf       sends tunnel packet (100 octets) to gnb-1
+3.000000000  gnb-1     sends IP packet (84 octets) to phone-1
+3.000000000  phone-1   got the answer of 198.51.100.1 to a ping in data session 1 after 0ns
+"
+    );
+    let end = "1 of 1 phones registered, 1 data sessions open, 2 pings answered\n";
+    assert!(text.ends_with(end), "{text}");
+    assert_eq!(run(&["sim", PING]).stdout, output.stdout);
+}
+
+/// Nobody can say what should happen with faults, so the run is a success.
+#[test]
+fn faults_are_shown_by_name() {
+    let example = std::fs::read_to_string(PING).unwrap();
+    let faults = "  - {at: 4200ms, phone: phone-1, do: deregister}
+
+faults:
+  copy: {at: 1s, do: duplicate, by: 20ms, interface: n4, from: smf, count: 1}
+  crash: {at: 3500ms, do: restart, node: smf}
+  cut: {at: 4500ms, do: disconnect, node: gnb-1}
+  held: {at: 4s, do: delay, by: 5s, interface: n2}
+  late: {at: 2s, do: delay, by: 10ms, interface: n4, from: upf, count: 1}
+  lost: {at: 3s, do: drop, interface: n6, to: internet}
+  noise: {at: 4s, do: change, interface: n3}
+
+capture:";
+    let path = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("faults.yaml");
+    std::fs::write(&path, example.replace("\ncapture:", faults)).unwrap();
+
+    let output = run(&["sim", path.to_str().unwrap()]);
+
+    assert!(output.status.success());
+    let text = String::from_utf8(output.stdout).unwrap();
+    for line in [
+        "smf       fault copy: also sends a copy, 20ms later, which later faults do not touch\n",
+        "smf       fault crash: loses its state and starts again\n",
+        "gnb-1     fault cut: loses its association with amf\n",
+        "gnb-1     fault cut: UplinkNasTransport (67 octets) to amf is lost on the way\n",
+        "upf       fault late: this message is 10ms late\n",
+        "upf       fault lost: this message is lost\n",
+        "gnb-1     fault noise: this message changes to ",
+        "without faults, this would be wrong: gnb-1 is not connected to the core, \
+         phone-1 has 0 of 2 answers to its pings",
+    ] {
+        assert!(text.contains(line), "{line} is not in {text}");
+    }
+}
+
+/// The run does what it should, so it is a success.
+#[test]
+fn a_phone_without_a_data_session_gets_no_answer() {
+    let example = std::fs::read_to_string(PING).unwrap();
+    let session = "  - at: 2s\n    phone: phone-1\n    do: open_session\n";
+    let without = example.replace(session, "");
+    assert_ne!(without, example);
+    let path = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("no-session.yaml");
+    std::fs::write(&path, without).unwrap();
+
+    let output = run(&["sim", path.to_str().unwrap()]);
+
+    assert!(output.status.success());
+    let text = String::from_utf8(output.stdout).unwrap();
+    let line = "phone-1   could not send a ping in data session 1: the session is not open\n";
+    assert_eq!(text.matches(line).count(), 2, "{text}");
+    assert!(!text.contains("IP packet"), "{text}");
+    assert!(text.ends_with("1 of 1 phones registered\n"), "{text}");
+}
+
+/// The run does what it should, so it is a success.
+#[test]
+fn a_phone_can_leave_in_every_way() {
+    let example = std::fs::read_to_string(PING).unwrap();
+    let directory = std::path::Path::new(env!("CARGO_TARGET_TMPDIR"));
+    for (step, lines) in [
+        (
+            "deregister",
+            [
+                "timeline  sends command to leave the network to phone-1\n",
+                "amf       let a phone leave\n",
+                "phone-1   is not registered any more: the phone wanted to leave\n",
+            ],
+        ),
+        (
+            "switch_off",
+            [
+                "timeline  sends command to switch off to phone-1\n",
+                "amf       learned that a phone is switched off\n",
+                "phone-1   is not registered any more: the phone is switched off\n",
+            ],
+        ),
+        (
+            "network_deregister",
+            [
+                "timeline  sends command to remove a phone from the network: ServicesNotAllowed \
+                 to amf\n",
+                "amf       removed a phone from the network: ServicesNotAllowed\n",
+                "phone-1   is not registered any more: the network made it leave \
+                 (ServicesNotAllowed)\n",
+            ],
+        ),
+    ] {
+        let leave = format!("  - {{at: 4500ms, phone: phone-1, do: {step}}}\n\ncapture:");
+        let path = directory.join(format!("{step}.yaml"));
+        std::fs::write(&path, example.replace("\ncapture:", &leave)).unwrap();
+
+        let output = run(&["sim", path.to_str().unwrap()]);
+
+        assert!(output.status.success(), "{step}");
+        let text = String::from_utf8(output.stdout).unwrap();
+        for line in lines.into_iter().chain([
+            "udm       recorded that no AMF serves a phone any more\n",
+            "smf       ended session 1 of a phone\n",
+            "phone-1   has no data session 1 any more: ",
+            "gnb-1     released phone-1: Command(Some(Nas(Deregister)))\n",
+            ", 0 of 1 phones registered, 2 pings answered\n",
+        ]) {
+            assert!(text.contains(line), "{line} is not in {text}");
+        }
+        assert!(!text.contains("999700000000001"), "{text}");
+    }
+}
+
+#[test]
+fn the_network_can_end_a_data_session() {
+    let example = std::fs::read_to_string(PING).unwrap();
+    let release = "  - {at: 4500ms, phone: phone-1, do: network_close_session}\n\ncapture:";
+    let path = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("network-close.yaml");
+    std::fs::write(&path, example.replace("\ncapture:", release)).unwrap();
+
+    let output = run(&["sim", path.to_str().unwrap()]);
+
+    assert!(output.status.success());
+    let text = String::from_utf8(output.stdout).unwrap();
+    for line in [
+        "timeline  sends command to end session 1 of a phone: RegularDeactivation to smf\n",
+        "smf       ended session 1 of a phone\n",
+        "phone-1   has no data session 1 any more: the network released it (RegularDeactivation)\n",
+        ", 1 of 1 phones registered, 2 pings answered\n",
+    ] {
+        assert!(text.contains(line), "{line} is not in {text}");
+    }
+    assert!(!text.contains("999700000000001"), "{text}");
 }
 
 /// The run does what it should, so it is a success.
@@ -220,7 +394,13 @@ fn records_a_run_in_a_new_directory() {
     assert!(last.starts_with(&start), "{text}");
     let read = |name| std::fs::read(directory.join(name)).unwrap();
     let manifest = String::from_utf8(read("manifest.json")).unwrap();
-    for name in ["scenario.yaml", "n2.pcapng", "keys.json"] {
+    for name in [
+        "scenario.yaml",
+        "events.jsonl",
+        "events.parquet",
+        "n2.pcapng",
+        "keys.json",
+    ] {
         assert!(!read(name).is_empty(), "{name}");
         assert!(manifest.contains(name), "{manifest}");
     }

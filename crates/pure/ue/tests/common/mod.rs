@@ -2,15 +2,22 @@
 //!
 //! The network computes its side of the authentication here, from the key and with
 //! the cryptography crate alone.
+#![allow(
+    clippy::allow_attributes,
+    dead_code,
+    reason = "every test file uses a part of it"
+)]
 
 use std::time::Duration;
 
 use rusty_core_codec::{
     nas::{
-        AccessType, Algorithm, AuthenticationRequest, KeySet, Message as Nas, RegistrationAccept,
-        SecurityContext, SecurityModeCommand, Side, UeSecurityCapability,
+        AccessType, Algorithm, AuthenticationRequest, InitialMessage, KeySet, Message as Nas,
+        RegistrationAccept, SecurityContext, SecurityHeader, SecurityModeCommand, Side,
+        UeSecurityCapability,
     },
     ngap::{NasPdu, RrcEstablishmentCause},
+    traffic::IpPacket,
 };
 use rusty_core_crypto::{
     Milenage, NasAlgorithm,
@@ -18,7 +25,7 @@ use rusty_core_crypto::{
 };
 use rusty_core_node::{EventKind, NodeId, Observer, RunEvent, Time};
 use rusty_core_sim::Sim;
-use rusty_core_types::{Guti, STmsi};
+use rusty_core_types::{Guti, PduSessionId, Qfi, STmsi};
 use rusty_core_ue::{Command, Config, Downlink, Event, Message, Phone, Timer, Uplink};
 
 pub(crate) const GNB: NodeId = NodeId::new(1, 0);
@@ -35,6 +42,10 @@ pub(crate) enum Did {
     Connected(RrcEstablishmentCause, Option<STmsi>, Vec<u8>),
     /// It sent this to the core, without protection or with the right one.
     Said(Nas),
+    /// It sent this on a connection that it has, protected like the message that starts one.
+    Repeated(InitialMessage),
+    /// It sent a packet in this flow of a data session.
+    Packet(PduSessionId, Qfi, IpPacket),
     /// It dropped its connection.
     Left,
     Reported(Event),
@@ -71,6 +82,7 @@ pub(crate) fn config() -> Config {
         network: "999-70".parse().unwrap(),
         k: K::from_bytes([1; 16]),
         opc: Opc::from_bytes([2; 16]),
+        concealment_key: None,
     }
 }
 
@@ -118,10 +130,16 @@ impl Bench {
         bench
     }
 
-    /// A phone that registered and then lost its connection.
-    pub(crate) fn idle() -> Self {
+    /// A registered phone that is connected.
+    pub(crate) fn registered() -> Self {
         let mut bench = Self::secured();
         bench.protected(accept());
+        bench
+    }
+
+    /// A phone that registered and then lost its connection.
+    pub(crate) fn idle() -> Self {
+        let mut bench = Self::registered();
         bench.radio(Downlink::Release);
         bench
     }
@@ -145,11 +163,19 @@ impl Bench {
             Raw::Sent(Uplink::Connect { cause, s_tmsi, nas }) => {
                 Did::Connected(cause, s_tmsi, nas.0)
             }
+            Raw::Sent(Uplink::Data {
+                session,
+                flow,
+                packet,
+            }) => Did::Packet(session, flow, packet),
             Raw::Sent(Uplink::Release) => Did::Left,
-            Raw::Sent(Uplink::Nas(NasPdu(octets))) => Did::Said(match &mut self.network {
-                Some(network) => network.open(&octets).unwrap(),
-                None => Nas::decode(&octets).unwrap(),
-            }),
+            Raw::Sent(Uplink::Nas(NasPdu(octets))) => match &mut self.network {
+                Some(network) if octets[1] == SecurityHeader::Integrity as u8 => {
+                    Did::Repeated(network.open_initial(&octets).unwrap())
+                }
+                Some(network) => Did::Said(network.open(&octets).unwrap()),
+                None => Did::Said(Nas::decode(&octets).unwrap()),
+            },
         })
         .collect()
     }
@@ -164,6 +190,20 @@ impl Bench {
 
     pub(crate) fn octets(&mut self, octets: Vec<u8>) -> Vec<Did> {
         self.radio(Downlink::Nas(NasPdu(octets)))
+    }
+
+    /// Lets the phone use up its counts, up to this many. It must have sent a Security Mode
+    /// Complete and a Registration Complete, and nothing else under protection.
+    pub(crate) fn leave_counts(&mut self, left: u32) {
+        let saved = serde_json::to_string(&self.sim).unwrap();
+        let count = format!("\"next_sent\":{}", (1 << 24) - left);
+        let used_up = saved.replace("\"next_sent\":2", &count);
+        assert_ne!(used_up, saved);
+        self.sim = serde_json::from_str(&used_up).unwrap();
+        let saved = serde_json::to_string(&self.network).unwrap();
+        let count = count.replace("sent", "received");
+        let used_up = saved.replace("\"next_received\":2", &count);
+        self.network = serde_json::from_str(&used_up).unwrap();
     }
 
     /// The core sends a message without protection.

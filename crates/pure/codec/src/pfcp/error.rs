@@ -2,10 +2,12 @@
 
 use core::{error::Error, fmt};
 
+use serde::Serialize;
+
 use super::{Body, Cause, Header, Message, NodeId, Seid, VersionNotSupportedResponse, messages};
 
 /// What is wrong with a message that cannot be read.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize)]
 #[non_exhaustive]
 pub enum DecodeFault {
     /// It is longer than [`MAX_MESSAGE_LEN`](super::MAX_MESSAGE_LEN).
@@ -34,7 +36,7 @@ pub enum DecodeFault {
 }
 
 /// A message that cannot be read.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 pub struct DecodeError {
     pub(super) fault: DecodeFault,
     /// Type and header, if they could be read.
@@ -52,6 +54,18 @@ impl DecodeError {
     #[must_use]
     pub fn header(&self) -> Option<Header> {
         self.start.map(|(_, header)| header)
+    }
+
+    /// Whether it is an answer. `false` if that cannot be told.
+    #[must_use]
+    pub fn is_response(&self) -> bool {
+        self.start
+            .is_some_and(|(kind, _)| messages::is_response(kind))
+    }
+
+    /// Whether it answers a request of this type.
+    pub(super) fn answers(&self, request: u8) -> bool {
+        (self.start).is_some_and(|(kind, _)| messages::answers(kind, request))
     }
 
     /// The cause to reject a request with. `None` if the standard has no cause for the
@@ -105,7 +119,7 @@ impl fmt::Display for DecodeError {
 impl Error for DecodeError {}
 
 /// Why a message cannot be written.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 pub enum EncodeError {
     /// This field is needed, because of the table or because of another field.
     Missing(&'static str),

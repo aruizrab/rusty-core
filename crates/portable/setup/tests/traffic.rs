@@ -1,0 +1,194 @@
+//! The traffic of groups of phones through the whole core, against `scenarios/traffic.yaml`.
+
+use std::collections::BTreeMap;
+
+use rusty_core_codec::traffic::Amount;
+use rusty_core_node::{EventKind, Observer, RunEvent, Time};
+use rusty_core_scenario::Scenario;
+use rusty_core_setup::{AnyNode, Event, Faults, Message, Simulation, Timer};
+use rusty_core_sim::Sim;
+use rusty_core_ue::{self as ue, TrafficCounts};
+
+const EXAMPLE: &str = include_str!("../../../../scenarios/traffic.yaml");
+
+fn edited(changes: &[(&str, &str)]) -> String {
+    let mut yaml = EXAMPLE.to_owned();
+    for (from, to) in changes {
+        assert!(yaml.contains(from), "the example does not contain {from:?}");
+        yaml = yaml.replace(from, to);
+    }
+    yaml
+}
+
+/// What phones report about their traffic, by name, and how many packets crossed N3.
+#[derive(Default)]
+struct Log {
+    phones: BTreeMap<String, Vec<(u64, ue::Event)>>,
+    on_n3: usize,
+}
+
+struct Watch<'a>(&'a Simulation, Log);
+
+impl Observer<AnyNode> for Watch<'_> {
+    fn event(&mut self, event: &RunEvent<'_, Message, Timer, Event>) {
+        let report = match event.kind {
+            EventKind::Reported(Event::Phone(report)) => report,
+            EventKind::Sent { message, .. } => {
+                self.1.on_n3 += usize::from(matches!(message.with_keys(), Message::N3(_)));
+                return;
+            }
+            _ => return,
+        };
+        if matches!(
+            report,
+            ue::Event::BurstSent { .. } | ue::Event::BurstNotSent { .. }
+        ) {
+            let phone = self.0.names[&event.node].clone();
+            let events = self.1.phones.entry(phone).or_default();
+            events.push((event.time.as_nanos(), report.clone()));
+        }
+    }
+}
+
+/// What one phone did, and when, and how much it was in the end.
+type Phone<'a> = (&'a String, &'a Vec<(u64, ue::Event)>, &'a TrafficCounts);
+
+/// What is left of a run at its end.
+struct Run {
+    log: Log,
+    phones: BTreeMap<String, TrafficCounts>,
+    /// Uplink, downlink and what was dropped, for all sessions in the UPF.
+    upf: [Amount; 3],
+}
+
+impl Run {
+    fn new(yaml: &str) -> Self {
+        let scenario = Scenario::parse(yaml).expect("a valid scenario");
+        let simulation = Simulation::new(&scenario).expect("a scenario that can run");
+        let mut sim = simulation.sim.clone();
+        let mut watch = Watch(&simulation, Log::default());
+        sim.run_until(Time::ZERO.after(scenario.stop.at), &mut watch);
+        let mut run = Self {
+            log: watch.1,
+            phones: BTreeMap::new(),
+            upf: [Amount::default(); 3],
+        };
+        for (id, node) in sim.nodes() {
+            match node {
+                AnyNode::Phone(phone) => {
+                    let name = simulation.names[&id].clone();
+                    run.phones.insert(name, phone.traffic());
+                }
+                AnyNode::Upf(upf) => {
+                    for (_, session) in upf.sessions() {
+                        let traffic = session.traffic();
+                        let found = [traffic.uplink, traffic.downlink, traffic.dropped];
+                        for (all, found) in run.upf.iter_mut().zip(found) {
+                            *all = all.plus(found);
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        run
+    }
+
+    /// All phones together.
+    fn sent_and_received(&self) -> [Amount; 2] {
+        let counts = self.phones.values();
+        counts.fold([Amount::default(); 2], |[sent, received], counts| {
+            [sent.plus(counts.sent), received.plus(counts.received)]
+        })
+    }
+
+    /// What the phones of a group did.
+    fn group(&self, name: &str) -> Vec<Phone<'_>> {
+        let phones = self.log.phones.iter();
+        let phones = phones.filter(|(phone, _)| phone.starts_with(&format!("{name}-")));
+        phones
+            .map(|(phone, events)| (phone, events, &self.phones[phone]))
+            .collect()
+    }
+}
+
+#[test]
+fn every_packet_arrives_and_the_upf_counts_it() {
+    let run = Run::new(EXAMPLE);
+    let [sent, received] = run.sent_and_received();
+    assert_eq!(run.upf, [sent, received, Amount::default()]);
+    assert!(sent.packets > 10_000 && received.packets > 1000);
+    for (phone, counts) in &run.phones {
+        assert_eq!(counts.received, counts.wanted, "{phone}");
+        assert_eq!(counts.bursts_not_sent, 0, "{phone}");
+    }
+    // From 3 s to 28 s.
+    let camera = run.phones["cameras-1"];
+    let (packets, octets) = (26 * 100, 26 * 100 * 1358);
+    assert_eq!(camera.sent, Amount { packets, octets });
+    let (packets, octets) = (26 * 5, 26 * 5 * 60);
+    assert_eq!(camera.received, Amount { packets, octets });
+}
+
+/// Sending fewer messages must not change the result.
+#[test]
+fn examples_count_like_real_packets() {
+    let none = Run::new(&edited(&[("\"10%\"", "\"0%\"")]));
+    let all = Run::new(&edited(&[("\"10%\"", "\"100%\""), ("\"0%\"", "\"100%\"")]));
+    assert_eq!(none.phones, all.phones);
+    assert_eq!(none.upf, all.upf);
+    assert_eq!(none.log.phones, all.log.phones);
+    let [uplink, downlink, _] = all.upf;
+    assert_eq!(all.log.on_n3 as u64, uplink.packets + downlink.packets);
+    assert!(none.log.on_n3 * 5 < all.log.on_n3, "{}", none.log.on_n3);
+}
+
+#[test]
+fn a_group_sends_the_same_whatever_the_others_do() {
+    let original = Run::new(EXAMPLE);
+    let people = original.group("people");
+    assert!(people.len() > 10);
+    for change in [
+        ("count: 30", "count: 60"),
+        ("device: camera", "device: smartphone"),
+        ("every: 5s", "every: 700ms"),
+        ("  cameras:", "  aliens:"),
+        ("\"0%\"", "\"100%\""),
+    ] {
+        let changed = Run::new(&edited(&[change]));
+        assert_eq!(changed.group("people"), people, "{change:?}");
+    }
+    let other_seed = Run::new(&edited(&[("seed: 1", "seed: 2")]));
+    assert_ne!(other_seed.group("people"), people);
+}
+
+#[test]
+fn a_phone_that_the_core_refuses_sends_nothing() {
+    let refused = (
+        "device: camera",
+        "device: camera\n    subscription: wrong_key",
+    );
+    let run = Run::new(&edited(&[refused]));
+    let camera = run.phones["cameras-1"];
+    let expected = TrafficCounts {
+        bursts_not_sent: 26,
+        ..TrafficCounts::default()
+    };
+    assert_eq!(camera, expected);
+}
+
+#[test]
+fn a_saved_run_goes_on_with_its_traffic() {
+    let scenario = Scenario::parse(EXAMPLE).unwrap();
+    let mut sim = Simulation::new(&scenario).unwrap().sim;
+    sim.run_until(Time::from_nanos(7_000_000_000), &mut ());
+    let text = serde_json::to_string(&sim).unwrap();
+    let mut restored: Sim<AnyNode, Faults> = serde_json::from_str(&text).unwrap();
+    let end = Time::from_nanos(15_000_000_000);
+    sim.run_until(end, &mut ());
+    restored.run_until(end, &mut ());
+    assert_eq!(
+        serde_json::to_string(&restored).unwrap(),
+        serde_json::to_string(&sim).unwrap()
+    );
+}

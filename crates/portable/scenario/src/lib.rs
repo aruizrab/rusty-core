@@ -9,12 +9,19 @@ use std::fmt::{self, Write as _};
 use std::str::FromStr;
 use std::time::Duration;
 
-use rusty_core_types::{GnbId, Plmn, Snssai, Supi, Tac};
+use rusty_core_types::{Dnn, GnbId, PduSessionId, Plmn, Snssai, Supi, Tac};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize, Serializer};
 use sha2::{Digest, Sha256};
 
+mod faults;
 mod file;
+mod groups;
+mod traffic;
+
+pub use faults::{Fault, FaultInterface, FaultKind, MessageEffect, MessageFault};
+pub use groups::{Arrival, ArrivalPattern, Group};
+pub use traffic::{Device, GroupTraffic, Timing, Traffic};
 
 /// A validated experiment. Together with the version of the program, it
 /// determines every byte of a simulated run.
@@ -34,10 +41,18 @@ pub struct Scenario {
     pub network: Network,
     /// Simulated base stations by name.
     pub gnbs: BTreeMap<Name, Gnb>,
-    /// Simulated phones by name.
+    /// Simulated phones that the file lists one by one, by name.
+    /// [`Scenario::every_phone`] also has those of the groups.
     pub phones: BTreeMap<Name, Phone>,
-    /// What happens, in order. Steps at the same time keep this order.
+    /// Groups of simulated phones by name.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub groups: BTreeMap<Name, Group>,
+    /// What happens to the listed phones, in order. Steps at the same time keep this
+    /// order. [`Scenario::every_step`] also has those of the groups.
     pub timeline: Vec<Step>,
+    /// What goes wrong on purpose, by name.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub faults: BTreeMap<Name, Fault>,
     /// What to record.
     pub capture: Capture,
     /// When the run ends.
@@ -76,6 +91,10 @@ pub struct Phone {
     pub gnb: Name,
     /// What the core knows about it.
     pub subscription: Subscription,
+    /// The only slice in its subscription. If absent, it may use every slice of the
+    /// network.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub slice: Option<Snssai>,
 }
 
 /// One entry of the timeline.
@@ -85,7 +104,7 @@ pub struct Step {
     /// Virtual time since the start of the run.
     #[serde(serialize_with = "as_nanos")]
     pub at: Duration,
-    /// The phone it concerns: a key of [`Scenario::phones`].
+    /// The phone it concerns: a key of [`Scenario::every_phone`].
     pub phone: Name,
     /// What happens.
     #[serde(rename = "do")]
@@ -162,7 +181,7 @@ pub enum Subscription {
 }
 
 /// Something that happens to a phone.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Action {
     /// The phone starts an initial registration (TS 23.502 §4.2.2.2).
@@ -174,6 +193,47 @@ pub enum Action {
     SwitchOff,
     /// The network deregisters the phone (TS 24.501 §5.5.2.3).
     NetworkDeregister,
+    /// The phone asks for a data session (TS 24.501 §6.4.1).
+    OpenSession(OpenSession),
+    /// The phone asks to release this data session (TS 24.501 §6.4.3).
+    CloseSession(PduSessionId),
+    /// The network releases this data session (TS 24.501 §6.3.3).
+    NetworkCloseSession(PduSessionId),
+    /// The phone sends one ping in this data session.
+    Ping(PduSessionId),
+    /// The phone exchanges traffic with a host in the data network from now on. Only phones
+    /// in groups do this.
+    StartTraffic(Traffic),
+}
+
+/// The data session that a phone asks for.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[non_exhaustive]
+pub struct OpenSession {
+    /// The number that the phone gives it.
+    pub session: PduSessionId,
+    /// What it should carry.
+    pub session_type: SessionType,
+    /// The data network. The core chooses if it is absent.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub dnn: Option<Dnn>,
+}
+
+/// What a data session carries (TS 23.501 §5.6.10).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum SessionType {
+    /// IPv4 packets.
+    #[default]
+    Ipv4,
+    /// IPv6 packets.
+    Ipv6,
+    /// Packets of both.
+    Ipv4v6,
+    /// Ethernet frames.
+    Ethernet,
+    /// Data that the network does not look into.
+    Unstructured,
 }
 
 /// An interface whose messages can be captured.
@@ -186,6 +246,10 @@ pub enum Interface {
     N1,
     /// Between gNB and AMF.
     N2,
+    /// Between gNB and UPF.
+    N3,
+    /// Between SMF and UPF.
+    N4,
 }
 
 /// Name of a gNB or phone: 1 to 63 lowercase letters, digits and hyphens.
@@ -195,6 +259,9 @@ pub enum Interface {
 pub struct Name(#[schemars(regex(pattern = r"^[a-z0-9-]{1,63}$"))] String);
 
 impl Name {
+    /// The most characters that a name has.
+    const MAX_LENGTH: usize = 63;
+
     /// The name as text.
     #[must_use]
     pub fn as_str(&self) -> &str {
@@ -207,7 +274,7 @@ impl TryFrom<String> for Name {
 
     fn try_from(text: String) -> Result<Self, String> {
         let allowed = |b: u8| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-';
-        if (1..=63).contains(&text.len()) && text.bytes().all(allowed) {
+        if (1..=Self::MAX_LENGTH).contains(&text.len()) && text.bytes().all(allowed) {
             Ok(Self(text))
         } else {
             Err(format!(

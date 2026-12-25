@@ -22,15 +22,50 @@
 //! A phone that was registered before can protect its request with the keys from then.
 //! If that is in order, the AMF goes on with `RegisterAmf` at once (TS 24.501 §4.4.2.5).
 //!
-//! For a phone that is registered, it passes on what an SMF has for the phone and its gNB
-//! (TS 23.502 §4.3.2.2.1, steps 11 and 12):
+//! For a phone that is registered, it passes session messages between the phone and its
+//! gNB on one side and the SMF on the other. This opens a session (TS 23.502
+//! §4.3.2.2.1):
 //!
 //! ```text
 //! phone            gNB                    AMF                      SMF
+//!  │── request ─────┼─────────────────────>│── CreateSmContext ────>│
+//!  │                │                      │<─ its context ─────────│
 //!  │                │                      │<─ N1N2MessageTransfer ─│
 //!  │                │<─ session request ───│── what became of it ──>│
-//!  │<─ NAS message ─│                      │                        │
+//!  │<─ accept ──────│                      │                        │
+//!  │                │── tunnel or failure >│── UpdateSmContext ────>│
 //! ```
+//!
+//! # Which SMF
+//!
+//! The slice decides ([`Config::smfs`]). From then on, the AMF remembers for each session
+//! the SMF and the name that the SMF gave it, also while the phone has no connection. It
+//! forgets them when the SMF says that the session is gone.
+//!
+//! A phone can open another session with the number of an old one. The AMF then ends the
+//! old one, and tells late messages about it from those about the new one.
+//!
+//! When a phone registers from the start, leaves or cannot come back, the AMF ends all its
+//! sessions.
+//!
+//! # When a phone leaves
+//!
+//! A phone can leave by itself, also when it is switched off, or an operator can
+//! [make it leave](Command::Deregister) (TS 23.502 §4.2.2.3):
+//!
+//! ```text
+//! phone                      AMF                       SMFs, UDM
+//!  │── Deregistration Request >│── ReleaseSmContext ───────>│
+//!  │                           │── DeregisterAmf ──────────>│
+//!  │<─ Deregistration Accept ──│ not if it is switched off  │
+//! ```
+//!
+//! Then the gNB lets the phone go. If the phone has to leave, the AMF sends the request, and
+//! the phone the answer. A phone without a connection learns nothing, because there is no
+//! paging. The AMF only stops to count it as registered.
+//!
+//! The AMF also tells the UDM about a phone that it rejects after `RegisterAmf`, or that
+//! cannot come back.
 //!
 //! # When something goes wrong
 //!
@@ -51,11 +86,21 @@
 //! While a registered phone switches to new keys, it cannot read messages with the old ones.
 //! What an SMF has for it waits until that is over.
 //!
+//! # When a gNB fails
+//!
+//! A gNB that lost what it knew about its phones resets them, or sets up again (TS 38.413
+//! §8.7.4 and §8.7.1). If its association is lost, whoever runs the AMF says so with
+//! [`Message::N2Lost`]. In each case the connections of these phones end. Those that are
+//! registered stay so and can come back, through any gNB.
+//!
 //! # What it leaves out
 //!
+//! - It never loses a part of its own state, so it does not start an NG Reset.
 //! - There is no paging. A phone without a connection counts as not reachable.
-//! - It does not know which SMF serves which session, so it passes nothing on to an SMF, and
-//!   does not refuse a message from the wrong one (issue #31).
+//! - It waits for an SMF without a time limit. A phone asks again if nothing happens.
+//! - Sessions for emergencies, over several accesses, or from another access or 4G.
+//! - It does not tell the SMF that the gNB let a phone go, so the UPF goes on sending
+//!   packets to the old tunnel (TS 23.502 §4.2.6, steps 5 to 7, issue #173).
 //! - A registered phone can only register from the start again. There are no periodic
 //!   registrations, so the AMF does not notice that a phone is gone unless the gNB says
 //!   so.
@@ -64,12 +109,17 @@
 //! - There is no PCF, so the steps with it are skipped (TS 23.502 §4.2.2.2.2, steps
 //!   15, 16 and 21b).
 //! - It does not subscribe to changes in the UDM (step 14c).
-//! - It keeps the temporary identity and the keys of a phone that left, also if the AMF
-//!   ended the connection itself. They go when the phone is authenticated again or
-//!   rejected, or when its message counters are used up, however long that takes. That is
-//!   one entry at most for each subscriber.
-//! - The UDM is not told that a phone left, and goes on naming this AMF, also for one that
-//!   is rejected after step 14a.
+//! - It keeps the temporary identity and the keys of a phone without a connection, also if
+//!   the phone left by itself (TS 33.501 §6.8.1.1.1). They go when the phone is
+//!   authenticated again or rejected, when it confirms that it was removed, or when its
+//!   message counters are used up, however long that takes. A phone that was removed and
+//!   did not confirm it may still have its keys, and can register with them. That is one
+//!   entry at most for each subscriber.
+//! - It never tells a phone to leave and register again.
+//! - It does not authenticate a phone that connects only to leave, and whose request it
+//!   cannot check. It drops the request.
+//! - While a phone switches to new keys, the AMF cannot tell it to leave, and only ends its
+//!   connection.
 
 #![no_std]
 
@@ -78,6 +128,7 @@ extern crate alloc;
 extern crate std;
 
 mod authentication;
+mod deregistration;
 mod interface;
 mod n2;
 mod nas_transport;
@@ -85,6 +136,7 @@ mod ng_setup;
 mod phones;
 mod refusal;
 mod registration;
+mod reset;
 mod sessions;
 mod slices;
 mod waiting;
@@ -97,12 +149,13 @@ use alloc::{
 use rusty_core_codec::ngap::{self, EncodeError, NodeName};
 use rusty_core_crypto::NasAlgorithm;
 use rusty_core_node::{Ctx, Input, Node, NodeId};
-use rusty_core_types::{GnbId, Guami, Plmn, Snssai, Supi, Tac};
+use rusty_core_types::{Dnn, GnbId, Guami, Plmn, Snssai, Supi, Tac};
 use serde::{Deserialize, Serialize};
 
-pub use interface::{Event, Failure, Message, Timer};
+pub use interface::{Command, Departure, Event, Failure, Message, Timer};
 use phones::Phones;
 pub use phones::Registration;
+use sessions::contexts::Sessions;
 
 /// What an operator decides about an AMF.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -119,6 +172,17 @@ pub struct Config {
     pub ausf: NodeId,
     /// The UDM to ask.
     pub udm: NodeId,
+    /// The SMF for each slice. In a slice without one, no phone gets a data session.
+    pub smfs: BTreeMap<Snssai, SmfChoice>,
+}
+
+/// Which SMF serves the data sessions of a slice.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SmfChoice {
+    /// The SMF.
+    pub smf: NodeId,
+    /// The data network of a session for which the phone names none.
+    pub default_dnn: Dnn,
 }
 
 /// A gNB that completed NG Setup.
@@ -139,6 +203,9 @@ pub struct Amf {
     config: Config,
     gnbs: BTreeMap<NodeId, Gnb>,
     phones: Phones,
+    sessions: Sessions,
+    /// The phones for which the UDM was told that this AMF serves them.
+    known_to_udm: BTreeSet<Supi>,
 }
 
 impl Amf {
@@ -154,6 +221,8 @@ impl Amf {
             config,
             gnbs: BTreeMap::new(),
             phones: Phones::default(),
+            sessions: Sessions::default(),
+            known_to_udm: BTreeSet::new(),
         })
     }
 
@@ -186,7 +255,11 @@ impl Node for Amf {
             // The gNB speaks first (TS 38.413 §8.7.1.1).
             Input::Start => {}
             Input::Message { from, message } => match message {
+                Message::Command(Command::Deregister { supi, cause }) => {
+                    self.remove(supi, cause, ctx);
+                }
                 Message::N2(octets) => self.receive_ngap(from, &octets, ctx),
+                Message::N2Lost => self.gnb_lost(from, ctx),
                 Message::Namf(message) => self.receive_namf(from, message, ctx),
                 Message::Nsmf(message) => self.receive_nsmf(from, message, ctx),
                 Message::Nausf(message) if from == self.config.ausf => {

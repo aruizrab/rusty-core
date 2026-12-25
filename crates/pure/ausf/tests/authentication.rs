@@ -8,6 +8,7 @@
 use std::{
     collections::{BTreeMap, BTreeSet},
     fmt::Write,
+    num::NonZeroU8,
     time::Duration,
 };
 
@@ -18,13 +19,13 @@ use rusty_core_codec::sbi::{
     nudm,
 };
 use rusty_core_crypto::{
-    Milenage,
-    key::{HresStar, K, KAusf, KSeaf, Opc, ResStar},
+    Milenage, Profile,
+    key::{HomeNetworkPrivateKey, HresStar, K, KAusf, KSeaf, Opc, ResStar},
 };
 use rusty_core_node::{Ctx, EventKind, Input, Node, NodeId, Observer, RunEvent, Time};
 use rusty_core_sim::Sim;
-use rusty_core_types::{Plmn, ServingNetworkName, Supi};
-use rusty_core_udm::{SequenceNumber, SubscribedSlices, Subscriber, Udm};
+use rusty_core_types::{Plmn, ServingNetworkName, SmallMap, Supi};
+use rusty_core_udm::{HomeNetworkKey, SequenceNumber, SubscribedSlices, Subscriber, Udm};
 use serde::{Deserialize, Serialize};
 
 const AUSF: NodeId = NodeId::new(1, 0);
@@ -206,8 +207,16 @@ impl Core {
                 sqn: SequenceNumber::default(),
             },
             slices: SubscribedSlices::new(["1".parse().unwrap()], []).unwrap(),
+            data_networks: SmallMap::new(),
         };
-        let udm = Udm::new(BTreeMap::from([(supi(), subscriber)]));
+        let key = HomeNetworkKey {
+            profile: Profile::A,
+            private_key: HomeNetworkPrivateKey::from_bytes([5; 32]),
+        };
+        let udm = Udm::new(
+            BTreeMap::from([(supi(), subscriber)]),
+            BTreeMap::from([(NonZeroU8::MIN, key)]),
+        );
         core.sim.insert(UDM, Home::Udm(udm), Time::ZERO).unwrap();
         core
     }
@@ -458,9 +467,11 @@ fn passes_on_why_the_udm_refuses() {
     for (suci, error) in [
         ("suci-0-999-70-0-0-0-0000000002", Error::UserNotFound),
         (
-            "suci-0-999-70-0-1-1-00FF",
+            "suci-0-999-70-0-3-1-00FF",
             Error::UnsupportedProtectionScheme,
         ),
+        ("suci-0-999-70-0-1-2-00FF", Error::InvalidPublicKeyId),
+        ("suci-0-999-70-0-1-1-00FF", Error::InvalidSchemeOutput),
     ] {
         let mut core = Core::new();
         let identity = SupiOrSuci::Suci(suci.parse().unwrap());

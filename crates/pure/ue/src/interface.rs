@@ -1,14 +1,20 @@
 //! What a phone exchanges with others and reports about itself.
 
-use core::{fmt, time::Duration};
+use core::{fmt, net::Ipv4Addr, time::Duration};
 
 use rusty_core_codec::{
-    nas::{DecodeError, GmmCause, ProtectError},
+    load::Burst,
+    nas::{
+        DecodeError, GmmCause, ProtectError,
+        sm::{self, PduAddress, SmCause},
+    },
     ngap::{NasPdu, RrcEstablishmentCause},
+    session::SessionType,
+    traffic::{Amount, IpPacket},
 };
 use rusty_core_crypto::NasAlgorithm;
-use rusty_core_node::{HideKeys, NodeId};
-use rusty_core_types::{Guti, STmsi};
+use rusty_core_node::{HideKeys, NodeId, Time};
+use rusty_core_types::{Dnn, Guti, PduSessionId, Qfi, STmsi};
 use serde::{Deserialize, Serialize};
 
 /// What a phone receives and sends.
@@ -22,12 +28,29 @@ pub enum Message {
     Downlink(Downlink),
 }
 
-/// NAS messages carry no keys, so this changes nothing. RES* in an Authentication
-/// Response stays, because it crosses the radio in the clear anyway.
+/// NAS messages and packets carry no keys, so this changes nothing. RES* in an
+/// Authentication Response stays, because it crosses the radio in the clear anyway.
 impl HideKeys for Message {
     fn without_keys(&self) -> Self {
         match self {
-            Self::Command(Command::Register)
+            Self::Command(
+                Command::Register
+                | Command::Deregister
+                | Command::SwitchOff
+                | Command::OpenSession {
+                    session: _,
+                    session_type: _,
+                    dnn: _,
+                }
+                | Command::CloseSession(_)
+                | Command::Ping { session: _, to: _ }
+                | Command::StartTraffic {
+                    session: _,
+                    to: _,
+                    traffic: _,
+                    until: _,
+                },
+            )
             | Self::Uplink(
                 Uplink::Connect {
                     cause: _,
@@ -40,23 +63,97 @@ impl HideKeys for Message {
             | Self::Downlink(Downlink::Reject | Downlink::Nas(NasPdu(_)) | Downlink::Release) => {
                 self.clone()
             }
+            Self::Uplink(Uplink::Data {
+                session,
+                flow,
+                packet,
+            }) => Self::Uplink(Uplink::Data {
+                session: *session,
+                flow: *flow,
+                packet: packet.without_keys(),
+            }),
+            Self::Downlink(Downlink::Data { session, packet }) => Self::Downlink(Downlink::Data {
+                session: *session,
+                packet: packet.without_keys(),
+            }),
         }
     }
 }
 
 /// What the user of a phone makes it do.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Command {
     /// Start an initial registration (TS 24.501 §5.5.1.2). A phone that is registered, or
-    /// about to be, drops its connection and starts again, with the keys that it still
-    /// has.
+    /// about to be, drops its connection and its data sessions and starts again, with the
+    /// keys that it still has.
     Register,
+    /// Leave the network, and wait until it agrees (TS 24.501 §5.5.2.2).
+    Deregister,
+    /// Leave the network without waiting for an answer, because the phone is switched off. It
+    /// comes back when it is told to register.
+    SwitchOff,
+    /// Ask for a data session (TS 24.501 §6.4.1).
+    OpenSession {
+        /// The number that the session gets.
+        session: PduSessionId,
+        /// What it should carry.
+        session_type: SessionType,
+        /// The data network. The core chooses if it is absent.
+        dnn: Option<Dnn>,
+    },
+    /// Ask to release a data session (TS 24.501 §6.4.3).
+    CloseSession(PduSessionId),
+    /// Send one ping, and wait for the answer.
+    Ping {
+        /// The data session to send it in.
+        session: PduSessionId,
+        /// The host to ask.
+        to: Ipv4Addr,
+    },
+    /// Exchange test traffic with a host from now on, in place of any earlier traffic. It
+    /// goes on until the phone is told to leave the network or is switched off, or until the
+    /// time given here.
+    StartTraffic {
+        /// The data session to use.
+        session: PduSessionId,
+        /// The host, which has to understand [test traffic](rusty_core_codec::load).
+        to: Ipv4Addr,
+        /// What to send and when.
+        traffic: Traffic,
+        /// From when on the phone sends nothing. It still takes what it asked for before.
+        until: Time,
+    },
+}
+
+/// The traffic of a phone: bursts of packets, and what comes back for each.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Traffic {
+    /// Time from one burst to the next, and before the first one. With [`Timing::Random`],
+    /// it is the average.
+    pub every: Duration,
+    /// How regular the bursts are.
+    pub timing: Timing,
+    /// What the phone sends.
+    pub uplink: Burst,
+    /// What the phone asks the host to send back for each of its bursts, if anything.
+    pub downlink: Option<Burst>,
+    /// Whether every packet is sent. Otherwise one message stands for each burst.
+    pub real: bool,
+}
+
+/// How regular the bursts of a phone are.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Timing {
+    /// Always the same time apart.
+    Steady,
+    /// After a random time, from zero up to twice the average.
+    Random,
 }
 
 /// What a phone tells the gNB over the radio.
 ///
-/// This stands for the RRC messages of TS 38.331, as far as they matter to the
-/// core.
+/// This stands for the RRC messages of TS 38.331 and the packets on the radio, as far as
+/// they matter to the core.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Uplink {
     /// The phone connects.
@@ -70,6 +167,15 @@ pub enum Uplink {
     },
     /// Another message to the core.
     Nas(NasPdu),
+    /// A packet for the data network of a session.
+    Data {
+        /// The session.
+        session: PduSessionId,
+        /// The flow that the packet belongs to.
+        flow: Qfi,
+        /// The packet.
+        packet: IpPacket,
+    },
     /// The phone drops the connection. There is no such message in RRC. It stands for
     /// what a gNB does to find out that a phone is gone.
     Release,
@@ -82,6 +188,13 @@ pub enum Downlink {
     Reject,
     /// A message from the core.
     Nas(NasPdu),
+    /// A packet from the data network of a session.
+    Data {
+        /// The session.
+        session: PduSessionId,
+        /// The packet.
+        packet: IpPacket,
+    },
     /// The connection ends, or there was none.
     Release,
 }
@@ -91,6 +204,8 @@ pub enum Downlink {
 pub enum Timer {
     /// T3510: the network neither accepted nor rejected the registration.
     Registration,
+    /// T3521: the network did not let the phone go.
+    Deregistration,
     /// T3520: the network did not react after the phone refused its challenge.
     Challenge,
     /// T3511: time for the next attempt to register.
@@ -99,10 +214,20 @@ pub enum Timer {
     LongPause,
     /// T3516: the answer to a challenge is no longer of use.
     AnswerLifetime,
+    /// T3519: time to conceal the permanent identity anew.
+    SuciLifetime,
+    /// T3580 or T3582: the network did not answer a request about this data session.
+    SessionAnswer(PduSessionId),
+    /// Nobody answered the ping with this number.
+    PingAnswer(u16),
+    /// Time for the next burst of traffic.
+    Burst,
+    /// The phone was switched off, and the network did not end its connection.
+    PowerOff,
 }
 
 /// What a phone reports about itself.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub enum Event {
     /// The network proved that it is genuine, and the phone answered its challenge.
     NetworkAuthenticated,
@@ -130,7 +255,10 @@ pub enum Event {
     /// The phone dropped its connection, and stays registered.
     Disconnected(Failure),
     /// The phone is not registered any more.
-    Deregistered(Failure),
+    Deregistered(Departure),
+    /// The phone was told to leave, but is not registered. It does not try to register by
+    /// itself any more.
+    NothingToLeave,
     /// A message was dropped, because the phone may not trust it.
     Untrusted,
     /// The core sent something that cannot be read.
@@ -145,10 +273,235 @@ pub enum Event {
     ReportedByCore(GmmCause),
     /// The phone could not send a message.
     NotSent(ProtectError),
+    /// A data session is open.
+    SessionOpened {
+        /// Its number.
+        session: PduSessionId,
+        /// What it carries.
+        session_type: SessionType,
+        /// The address that the phone got.
+        address: Option<PduAddress>,
+        /// The data network.
+        dnn: Option<Dnn>,
+    },
+    /// A data session that the phone was told to open did not open.
+    SessionNotOpened {
+        /// Its number.
+        session: PduSessionId,
+        /// Why.
+        reason: SessionFailure,
+    },
+    /// An open data session is gone.
+    SessionClosed {
+        /// Its number.
+        session: PduSessionId,
+        /// Why.
+        reason: SessionEnd,
+    },
+    /// The phone was told to close a data session, and did not.
+    SessionNotClosed {
+        /// Its number.
+        session: PduSessionId,
+        /// Why.
+        reason: SessionFailure,
+    },
+    /// The core sent something about a data session that cannot be read.
+    UndecodableSession(sm::DecodeError),
+    /// The core reports a fault in what the phone sent about a data session.
+    ReportedBySmf {
+        /// The number of the session.
+        session: PduSessionId,
+        /// What is wrong.
+        cause: SmCause,
+    },
+    /// A ping was answered.
+    PingAnswered {
+        /// The session that it was sent in.
+        session: PduSessionId,
+        /// The host.
+        by: Ipv4Addr,
+        /// How long that took.
+        after: Duration,
+    },
+    /// Nobody answered a ping in time.
+    PingNotAnswered {
+        /// The session that it was sent in.
+        session: PduSessionId,
+        /// The host that should have.
+        by: Ipv4Addr,
+    },
+    /// The phone was told to send a ping, and could not.
+    PingNotSent {
+        /// The session.
+        session: PduSessionId,
+        /// Why.
+        reason: SendFailure,
+    },
+    /// The phone sent a burst of its traffic.
+    BurstSent {
+        /// The session that it was sent in.
+        session: PduSessionId,
+        /// How much it was, whether as real packets or as an example.
+        amount: Amount,
+    },
+    /// It was time for a burst, and the phone could not send it. It tries again when the
+    /// next one is due.
+    BurstNotSent {
+        /// The session.
+        session: PduSessionId,
+        /// Why.
+        reason: SendFailure,
+    },
+    /// Traffic arrived that the phone had asked for.
+    TrafficReceived {
+        /// The session that it came in.
+        session: PduSessionId,
+        /// How much it was.
+        amount: Amount,
+    },
+    /// A packet was dropped, because it is not an answer that the phone waits for.
+    PacketDropped {
+        /// The session that it came in.
+        session: PduSessionId,
+    },
+}
+
+/// Why a phone could not send a ping or a burst of traffic.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+pub enum SendFailure {
+    /// The phone has no connection as a registered phone.
+    NotConnected,
+    /// The data session is not open.
+    NotOpen,
+    /// The phone has no IPv4 address in the session.
+    NoIpv4Address,
+    /// The rules of the session do not say in which flow to send it, or not in a way
+    /// that the phone understands.
+    NoFlow,
+}
+
+impl fmt::Display for SendFailure {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::NotConnected => "the phone is not registered or has no connection",
+            Self::NotOpen => "the session is not open",
+            Self::NoIpv4Address => "the phone has no IPv4 address",
+            Self::NoFlow => "the phone does not know which flow to use",
+        })
+    }
+}
+
+/// Why a data session is gone.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+pub enum SessionEnd {
+    /// The network released it, by itself or because the phone asked for it.
+    Released(SmCause),
+    /// The network released it with a command that has this fault, so its own cause is not
+    /// known.
+    ReleasedWithFault(SmCause),
+    /// The phone forgot it without a word from the network that it is released.
+    Dropped(SessionFailure),
+}
+
+impl fmt::Display for SessionEnd {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Released(cause) => write!(f, "the network released it ({cause:?})"),
+            Self::ReleasedWithFault(fault) => {
+                write!(
+                    f,
+                    "the network released it with a faulty command ({fault:?})"
+                )
+            }
+            Self::Dropped(failure) => failure.fmt(f),
+        }
+    }
+}
+
+/// Why something about a data session did not work.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+pub enum SessionFailure {
+    /// The network refused the request.
+    Rejected(SmCause),
+    /// The AMF could not pass the request on.
+    NotForwarded(GmmCause),
+    /// The network offered a session with a fault, and the phone asks to release it.
+    Unusable(SmCause),
+    /// The network could not handle the request.
+    Aborted(SmCause),
+    /// The network did not answer, however often the phone asked.
+    NoAnswer,
+    /// The connection ended before the network answered.
+    ConnectionLost,
+    /// The phone is not registered any more, or registers again.
+    RegistrationEnded,
+    /// The phone has no connection as a registered phone.
+    NotConnected,
+    /// The phone uses the number of the session already.
+    InUse,
+    /// The network told the phone to wait before it asks again.
+    MustWait,
+    /// There is no open session with this number.
+    NotOpen,
+}
+
+impl fmt::Display for SessionFailure {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Rejected(cause) => return write!(f, "the network rejected it ({cause:?})"),
+            Self::NotForwarded(cause) => {
+                return write!(f, "the core could not pass the request on ({cause:?})");
+            }
+            Self::Unusable(cause) => {
+                return write!(f, "the network offered it with a fault ({cause:?})");
+            }
+            Self::Aborted(cause) => {
+                return write!(f, "the network could not handle the request ({cause:?})");
+            }
+            Self::NoAnswer => "the network did not answer",
+            Self::ConnectionLost => "the connection ended too early",
+            Self::RegistrationEnded => "the registration ended",
+            Self::NotConnected => "the phone is not registered or has no connection",
+            Self::InUse => "the session is in use",
+            Self::MustWait => "the phone has to wait before it asks again",
+            Self::NotOpen => "the session is not open",
+        })
+    }
+}
+
+/// Why a phone is not registered any more.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+pub enum Departure {
+    /// It wanted to leave.
+    Wanted,
+    /// It is switched off.
+    SwitchedOff,
+    /// The network made it leave. It should say why.
+    Removed(Option<GmmCause>),
+    /// The network wants it to register again, which it does as soon as its connection has
+    /// ended.
+    ToRegisterAgain,
+    /// The network does not believe any more that it is genuine.
+    AuthenticationRejected,
+}
+
+impl fmt::Display for Departure {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Wanted => "the phone wanted to leave",
+            Self::SwitchedOff => "the phone is switched off",
+            Self::Removed(Some(cause)) => {
+                return write!(f, "the network made it leave ({cause:?})");
+            }
+            Self::Removed(None) => "the network made it leave",
+            Self::ToRegisterAgain => "the network wants it to register again",
+            Self::AuthenticationRejected => "the network rejected the authentication",
+        })
+    }
 }
 
 /// Why a registration or a connection ended.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 pub enum Failure {
     /// The network rejected the registration.
     Rejected(GmmCause),

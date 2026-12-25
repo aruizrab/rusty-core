@@ -1,0 +1,109 @@
+//! How a connection ends (TS 38.413 §8.3.2 and §8.3.3).
+//!
+//! The specification does not say what to do if the AMF does not answer the request to let
+//! a phone go. This gNB asks again, because either message may be lost, and then forgets the
+//! phone. If the AMF has forgotten it already, it answers with an Error Indication (§10.6).
+
+use core::time::Duration;
+
+use rusty_core_codec::ngap::{
+    AmfUeNgapId, Cause, CauseRadioNetwork, ListedSession, RanUeNgapId, UeContextReleaseRequest,
+};
+use rusty_core_node::NodeId;
+use rusty_core_types::PduSessionId;
+
+use crate::{
+    Ctx, Downlink, Event, Gnb, Message, ReleaseReason, Timer,
+    connections::{Connection, Lost},
+};
+
+/// How long the AMF may take to let a phone go. Our choice, the same as in our AMF.
+const RELEASE_TIMEOUT: Duration = Duration::from_secs(5);
+/// At this expiry the gNB forgets the phone, instead of asking again. Our choice.
+const LAST_EXPIRY: u8 = 5;
+
+impl Gnb {
+    /// Ends the connection of a phone that is gone, and asks the AMF to end it too
+    /// (§8.3.2.2). Returns whether there was one.
+    pub(crate) fn lose(&mut self, phone: NodeId, reason: ReleaseReason, ctx: &mut Ctx<'_>) -> bool {
+        let Some(connection) = self.connections.of_phone(phone) else {
+            return false;
+        };
+        let ran_ue_id = connection.ran_id;
+        let sessions = self.sessions.remove_all(ran_ue_id);
+        if let Some(amf_ue_id) = connection.amf_id {
+            // The numbers stay in use until the AMF answers (§10.6).
+            self.request_release(amf_ue_id, ran_ue_id, &sessions, ctx);
+            let lost = Lost {
+                timer: ctx.set_timer(RELEASE_TIMEOUT, Timer::Release(ran_ue_id)),
+                expired: 0,
+                sessions,
+            };
+            self.connections.lose_phone(phone, lost);
+        } else {
+            // There is no way to name the phone to the AMF. It finds out when it sends
+            // something.
+            self.connections.remove(ran_ue_id);
+        }
+        report_release(phone, ran_ue_id, reason, ctx);
+        true
+    }
+
+    fn request_release(
+        &self,
+        amf_ue_id: AmfUeNgapId,
+        ran_ue_id: RanUeNgapId,
+        sessions: &[PduSessionId],
+        ctx: &mut Ctx<'_>,
+    ) {
+        let cause = CauseRadioNetwork::RadioConnectionWithUeLost;
+        let request = UeContextReleaseRequest {
+            amf_ue_id,
+            ran_ue_id,
+            sessions: (!sessions.is_empty())
+                .then(|| sessions.iter().copied().map(ListedSession).collect()),
+            cause: Some(Cause::RadioNetwork(cause)),
+        };
+        self.send_n2(request, ctx);
+    }
+
+    /// The AMF did not answer the request to let a phone go.
+    pub(crate) fn release_expired(&mut self, id: RanUeNgapId, ctx: &mut Ctx<'_>) {
+        // The timer of a phone that the AMF let go was cancelled.
+        let Some((amf_ue_id, lost)) = self.connections.lost(id) else {
+            return;
+        };
+        lost.expired += 1;
+        if lost.expired < LAST_EXPIRY {
+            lost.timer = ctx.set_timer(RELEASE_TIMEOUT, Timer::Release(id));
+            let sessions = lost.sessions.clone();
+            self.request_release(amf_ue_id, id, &sessions, ctx);
+        } else {
+            self.connections.remove(id);
+            ctx.emit(|| Event::ReleaseNotAnswered { ran_ue_id: id });
+        }
+    }
+
+    /// Ends a connection with its data sessions, and tells the phone, if it is still there.
+    pub(crate) fn release(&mut self, id: RanUeNgapId, reason: ReleaseReason, ctx: &mut Ctx<'_>) {
+        self.sessions.remove_all(id);
+        let Some((Connection { phone, .. }, lost)) = self.connections.remove(id) else {
+            return;
+        };
+        if let Some(lost) = lost {
+            ctx.cancel_timer(lost.timer);
+        }
+        if let Some(phone) = phone {
+            report_release(phone, id, reason, ctx);
+            ctx.send(phone, Message::Downlink(Downlink::Release));
+        }
+    }
+}
+
+fn report_release(phone: NodeId, ran_ue_id: RanUeNgapId, reason: ReleaseReason, ctx: &mut Ctx<'_>) {
+    ctx.emit(|| Event::PhoneReleased {
+        phone,
+        ran_ue_id,
+        reason,
+    });
+}

@@ -17,9 +17,9 @@ use super::{
         access_from_wire, access_to_wire, areas_from_wire, areas_to_wire, capability_from_wire,
         capability_to_wire, cause_from_wire, cause_to_wire, dnn_from_wire, dnn_to_wire,
         identity_from_wire, identity_to_wire, identity_type_from_wire, identity_type_to_wire,
-        key_set_from_wire, key_set_to_wire, kind_from_wire, kind_to_wire, request_from_wire,
-        request_to_wire, slice_from_wire, slice_to_wire, slices_from_wire, slices_to_wire,
-        timer_from_wire, timer_to_wire,
+        key_set_from_wire, key_set_to_wire, kind_from_wire, kind_to_wire, left_access_from_wire,
+        left_access_to_wire, request_from_wire, request_to_wire, slice_from_wire, slice_to_wire,
+        slices_from_wire, slices_to_wire, timer_from_wire, timer_to_wire,
     },
     envelope::Pdu,
     sm::{back_off_from_wire, back_off_to_wire},
@@ -49,6 +49,14 @@ macro_rules! messages {
         }
 
         impl Message {
+            /// The name of the message, such as `RegistrationRequest`.
+            #[must_use]
+            pub const fn name(&self) -> &'static str {
+                match self {
+                    $(Self::$name(_) => stringify!($name),)*
+                }
+            }
+
             fn from_wire(message: Wire, code: u8) -> Result<Self, DecodeError> {
                 match message {
                     $(Wire::$wire(message) => $name::from_wire(*message).map(Self::$name),)*
@@ -78,6 +86,10 @@ messages! {
     RegistrationAccept is RegistrationAccept,
     RegistrationComplete is RegistrationComplete,
     RegistrationReject is RegistrationReject,
+    DeregistrationRequest is DeregistrationRequestUeOriginating,
+    DeregistrationAccept is DeregistrationAcceptUeOriginating,
+    NetworkDeregistrationRequest is DeregistrationRequestUeTerminated,
+    NetworkDeregistrationAccept is DeregistrationAcceptUeTerminated,
     AuthenticationRequest is AuthenticationRequest,
     AuthenticationResponse is AuthenticationResponse,
     AuthenticationReject is AuthenticationReject,
@@ -299,13 +311,13 @@ impl Convert for RegistrationAccept {
 
 /// Defines a message that has no elements which are implemented.
 macro_rules! empty_messages {
-    ($($(#[$doc:meta])* $name:ident,)*) => {$(
+    ($($(#[$doc:meta])* $name:ident is $wire:ident,)*) => {$(
         $(#[$doc])*
         #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
         pub struct $name;
 
         impl Convert for $name {
-            type Wire = wire::$name;
+            type Wire = wire::$wire;
 
             fn from_wire(_: Self::Wire) -> Result<Self, DecodeError> {
                 Ok(Self)
@@ -320,9 +332,13 @@ macro_rules! empty_messages {
 
 empty_messages! {
     /// The phone took over what the network assigned (TS 24.501 §8.2.8).
-    RegistrationComplete,
+    RegistrationComplete is RegistrationComplete,
     /// The network does not believe the phone (TS 24.501 §8.2.5).
-    AuthenticationReject,
+    AuthenticationReject is AuthenticationReject,
+    /// The network lets a phone go that asked for it (TS 24.501 §8.2.13).
+    DeregistrationAccept is DeregistrationAcceptUeOriginating,
+    /// The phone goes because the network told it to (TS 24.501 §8.2.15).
+    NetworkDeregistrationAccept is DeregistrationAcceptUeTerminated,
 }
 
 /// Defines a message that has a cause and nothing else that is implemented.
@@ -356,6 +372,85 @@ cause_messages! {
     SecurityModeReject,
     /// Reports an error (TS 24.501 §8.2.29).
     GmmStatus,
+}
+
+/// A phone wants to leave the network (TS 24.501 §8.2.12).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DeregistrationRequest {
+    /// Whether it is switched off. Then it does not wait for an answer.
+    pub switch_off: bool,
+    /// The access that it leaves.
+    pub access: AccessType,
+    /// The keys it has.
+    pub key_set: Option<KeySet>,
+    /// Who it is.
+    pub identity: MobileIdentity,
+}
+
+impl Convert for DeregistrationRequest {
+    type Wire = wire::DeregistrationRequestUeOriginating;
+
+    fn from_wire(wire: Self::Wire) -> Result<Self, DecodeError> {
+        let kind = wire.de_registration_type;
+        Ok(Self {
+            switch_off: kind.switch_off(),
+            access: deregistration_access(kind)?,
+            key_set: key_set_from_wire(wire.ngksi),
+            identity: identity_from_wire(&wire.fgs_mobile_identity)?
+                .ok_or(DecodeError::InvalidMandatory)?,
+        })
+    }
+
+    fn to_wire(&self) -> Result<Self::Wire, EncodeError> {
+        let mut kind = deregistration_type(self.access);
+        kind.set_switch_off(self.switch_off);
+        Ok(Self::Wire::new(
+            kind,
+            key_set_to_wire(self.key_set),
+            identity_to_wire(&self.identity)?,
+        ))
+    }
+}
+
+/// The network makes a phone leave (TS 24.501 §8.2.14).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct NetworkDeregistrationRequest {
+    /// Whether the phone has to register again right away.
+    pub register_again: bool,
+    /// The access that it has to leave.
+    pub access: AccessType,
+    /// Why.
+    pub cause: Option<GmmCause>,
+}
+
+impl Convert for NetworkDeregistrationRequest {
+    type Wire = wire::DeregistrationRequestUeTerminated;
+
+    fn from_wire(wire: Self::Wire) -> Result<Self, DecodeError> {
+        let kind = wire.de_registration_type;
+        Ok(Self {
+            register_again: kind.re_registration_required(),
+            access: deregistration_access(kind)?,
+            cause: wire.fgmm_cause.map(cause_from_wire),
+        })
+    }
+
+    fn to_wire(&self) -> Result<Self::Wire, EncodeError> {
+        let mut kind = deregistration_type(self.access);
+        kind.set_re_registration_required(self.register_again);
+        let mut wire = Self::Wire::new(kind);
+        wire.fgmm_cause = self.cause.map(cause_to_wire);
+        Ok(wire)
+    }
+}
+
+/// Reads the access. The value that is left is reserved (§9.11.3.20).
+fn deregistration_access(kind: wire::DeRegistrationType) -> Result<AccessType, DecodeError> {
+    left_access_from_wire(kind.access_type()).ok_or(DecodeError::InvalidMandatory)
+}
+
+fn deregistration_type(access: AccessType) -> wire::DeRegistrationType {
+    wire::DeRegistrationType::new(left_access_to_wire(access).into())
 }
 
 /// The network challenges a phone with 5G AKA (TS 24.501 §8.2.1).

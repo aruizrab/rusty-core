@@ -1,18 +1,20 @@
 //! Runs a scenario on virtual time and tells what happens, one line per event.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::{self, Write};
 
 use rusty_core_node::{NodeId, Observer, RunEvent, Time};
 use rusty_core_setup::{AnyNode, Event, Message, Simulation, Timer};
+use rusty_core_types::PduSessionId;
 
 use crate::describe::describe;
 
 /// Runs until `end` and writes what happens to `out`, while `observer` watches too.
 ///
 /// The list says what is not as it should be at the end: a gNB that is not
-/// connected to the core, or a phone that is not registered and should be, or the
-/// other way around. If it is empty, the run was a success.
+/// connected to the core, a phone or data session that is not registered or open and
+/// should be, or the other way around, a phone that got more or fewer answers to its
+/// pings than it should, or one that did not get all the traffic that it asked for. If it is empty, the run was a success.
 ///
 /// # Errors
 ///
@@ -27,9 +29,14 @@ pub(crate) fn run(
         sim,
         names,
         registered_at_end,
+        sessions_at_end,
+        answered_pings: expected_answers,
+        faults,
+        ..
     } = simulation;
     let printer = Printer {
         names,
+        faults,
         width: names.values().map(String::len).max().unwrap_or(0),
         out,
         result: Ok(()),
@@ -42,6 +49,9 @@ pub(crate) fn run(
     result?;
 
     let (mut gnbs, mut connected, mut phones, mut registered) = (0, 0, 0, 0);
+    let mut sessions = BTreeSet::new();
+    let mut all_answers = 0;
+    let (mut sent, mut received, mut bursts_not_sent) = (0_u64, 0_u64, 0_u64);
     let mut failed = Vec::new();
     for (id, node) in sim.nodes() {
         let name = || name(names, id);
@@ -61,13 +71,56 @@ pub(crate) fn run(
                     (true, false) => failed.push(format!("{} is registered", name())),
                     (true, true) | (false, false) => {}
                 }
+                sessions.extend(phone.data_sessions().map(|(session, _)| (id, session)));
+                let answers = phone.answered_pings();
+                all_answers += answers;
+                let expected = expected_answers.get(&id).copied().unwrap_or(0);
+                if answers != expected {
+                    let name = name();
+                    failed.push(format!(
+                        "{name} has {answers} of {expected} answers to its pings"
+                    ));
+                }
+                let traffic = phone.traffic();
+                sent = sent.saturating_add(traffic.sent.packets);
+                received = received.saturating_add(traffic.received.packets);
+                bursts_not_sent = bursts_not_sent.saturating_add(traffic.bursts_not_sent);
+                if traffic.received != traffic.wanted {
+                    let (name, got, all) = (name(), traffic.received, traffic.wanted);
+                    failed.push(format!(
+                        "{name} got {} of {} packets of the traffic that it asked for",
+                        got.packets, all.packets
+                    ));
+                }
             }
-            AnyNode::Amf(_) | AnyNode::Ausf(_) | AnyNode::Udm(_) | AnyNode::Timeline(_) => {}
+            AnyNode::Amf(_)
+            | AnyNode::Ausf(_)
+            | AnyNode::Udm(_)
+            | AnyNode::Smf(_)
+            | AnyNode::Upf(_)
+            | AnyNode::DataNetwork(_)
+            | AnyNode::Timeline(_) => {}
         }
     }
+    failed.extend(wrong_sessions(sessions_at_end, &sessions, names));
     write!(out, "{end}  end: {connected} of {gnbs} gNBs connected")?;
     if phones > 0 {
         write!(out, ", {registered} of {phones} phones registered")?;
+    }
+    if !sessions.is_empty() {
+        write!(out, ", {} data sessions open", sessions.len())?;
+    }
+    if all_answers > 0 {
+        write!(out, ", {all_answers} pings answered")?;
+    }
+    if sent > 0 {
+        write!(
+            out,
+            ", {sent} packets of traffic sent and {received} received"
+        )?;
+    }
+    if bursts_not_sent > 0 {
+        write!(out, ", {bursts_not_sent} bursts not sent")?;
     }
     writeln!(out)?;
     out.flush()?;
@@ -81,6 +134,8 @@ pub(crate) fn name(names: &BTreeMap<NodeId, String>, id: NodeId) -> String {
 
 struct Printer<'a, W> {
     names: &'a BTreeMap<NodeId, String>,
+    /// The names of the faults.
+    faults: &'a [String],
     /// Length of the longest name.
     width: usize,
     out: W,
@@ -99,7 +154,7 @@ impl<W: Write> Observer<AnyNode> for Printer<'_, W> {
         if self.result.is_err() {
             return;
         }
-        if let Some(text) = describe(&event.kind, self.names) {
+        if let Some(text) = describe(&event.kind, self.names, self.faults) {
             let (time, name) = (event.time, name(self.names, event.node));
             let width = self.width;
             self.result = writeln!(self.out, "{time}  {name:width$}  {text}");
@@ -107,9 +162,27 @@ impl<W: Write> Observer<AnyNode> for Printer<'_, W> {
     }
 }
 
+/// The data sessions that are missing and those that should not be there.
+fn wrong_sessions(
+    expected: &BTreeSet<(NodeId, PduSessionId)>,
+    open: &BTreeSet<(NodeId, PduSessionId)>,
+    names: &BTreeMap<NodeId, String>,
+) -> Vec<String> {
+    let missing = expected.difference(open).map(|(phone, session)| {
+        let name = name(names, *phone);
+        format!("{name} does not have data session {session}")
+    });
+    let extra = open.difference(expected).map(|(phone, session)| {
+        let name = name(names, *phone);
+        format!("{name} has data session {session}")
+    });
+    missing.chain(extra).collect()
+}
+
 #[cfg(test)]
 mod tests {
     use rusty_core_scenario::Scenario;
+    use rusty_core_setup::Faults;
     use rusty_core_sim::Sim;
 
     use super::*;
@@ -126,7 +199,7 @@ mod tests {
     #[test]
     fn names_what_does_not_connect_or_register() {
         let mut simulation = example();
-        let mut without_amf = Sim::new(1);
+        let mut without_amf = Sim::with_hook(1, Faults::default());
         for (id, node) in simulation.sim.nodes() {
             if !matches!(node, AnyNode::Amf(_)) {
                 without_amf.insert(id, node.clone(), Time::ZERO).unwrap();
@@ -155,6 +228,99 @@ mod tests {
         simulation.registered_at_end.clear();
         let failed = run(&mut simulation, END, Vec::new(), ()).unwrap();
         assert_eq!(failed, ["phone-1 is registered"]);
+    }
+
+    #[test]
+    fn names_data_sessions_that_are_not_as_they_should_be() {
+        let phone = NodeId::new(1000, 1);
+        let names = [(phone, "phone-1".to_owned())].into();
+        let sessions = |numbers: [u8; 2]| {
+            let id = |number| PduSessionId::new(number).unwrap();
+            numbers.map(|number| (phone, id(number))).into()
+        };
+        assert_eq!(
+            wrong_sessions(&sessions([1, 2]), &sessions([2, 3]), &names),
+            [
+                "phone-1 does not have data session 1",
+                "phone-1 has data session 3"
+            ]
+        );
+    }
+
+    #[test]
+    fn names_a_phone_with_too_few_or_too_many_answers() {
+        let mut simulation = example();
+        let phone = *simulation.registered_at_end.first().unwrap();
+        simulation.answered_pings.insert(phone, 2);
+        let failed = run(&mut simulation, END, Vec::new(), ()).unwrap();
+        assert_eq!(failed, ["phone-1 has 0 of 2 answers to its pings"]);
+
+        let ping = include_str!("../../../../scenarios/one-ping.yaml");
+        let mut simulation = Simulation::new(&Scenario::parse(ping).unwrap()).unwrap();
+        simulation.answered_pings.clear();
+        let end = Time::from_nanos(5_000_000_000);
+        let failed = run(&mut simulation, end, Vec::new(), ()).unwrap();
+        assert_eq!(failed, ["phone-1 has 2 of 0 answers to its pings"]);
+    }
+
+    /// No scenario leads to this, so the test removes the data network by hand.
+    #[test]
+    fn names_a_phone_that_did_not_get_its_traffic() {
+        let traffic = include_str!("../../../../scenarios/traffic.yaml");
+        let scenario = Scenario::parse(traffic).unwrap();
+        let mut simulation = Simulation::new(&scenario).unwrap();
+        let end = Time::from_nanos(3_500_000_000);
+        let mut out = Vec::new();
+        let failed = run(&mut simulation, end, &mut out, ()).unwrap();
+        // Some phones are still to come.
+        let is_about_traffic = |problem: &String| problem.contains("traffic");
+        assert!(!failed.iter().any(is_about_traffic), "{failed:?}");
+        let text = String::from_utf8(out).unwrap();
+        for line in [
+            "2.000000000  timeline   sends command to exchange traffic with 198.51.100.1 in data session 1 to cameras-1\n",
+            "3.000000000  cameras-1  sent 100 packets (135800 octets) of traffic in data session 1\n",
+            "3.000000000  cameras-1  got 5 packets (300 octets) of traffic in data session 1\n",
+            "3.000000000  internet   got 100 packets (135800 octets) of traffic from 10.0.0.",
+            "3.000000000  internet   sent 5 packets (300 octets) of traffic to 10.0.0.",
+        ] {
+            assert!(text.contains(line), "{line} is not in {text}");
+        }
+        assert!(text.contains(" packets of traffic sent and "), "{text}");
+
+        let mut simulation = Simulation::new(&scenario).unwrap();
+        let mut without = Sim::with_hook(1, Faults::default());
+        for (id, node) in simulation.sim.nodes() {
+            if !matches!(node, AnyNode::DataNetwork(_)) {
+                without.insert(id, node.clone(), Time::ZERO).unwrap();
+            }
+        }
+        simulation.sim = without;
+        let failed = run(&mut simulation, end, Vec::new(), ()).unwrap();
+        let expected = "cameras-1 got 0 of 5 packets of the traffic that it asked for".to_owned();
+        assert!(failed.contains(&expected), "{failed:?}");
+    }
+
+    /// The SMF only has IPv4.
+    #[test]
+    fn a_session_that_does_not_open_is_a_failure() {
+        let open =
+            "do: register\n  - {at: 1500ms, phone: phone-1, do: open_session, session_type: ipv6}";
+        let scenario = Scenario::parse(&EXAMPLE.replace("do: register", open));
+        let mut simulation = Simulation::new(&scenario.unwrap()).unwrap();
+        let mut out = Vec::new();
+
+        let failed = run(&mut simulation, END, &mut out, ()).unwrap();
+
+        assert_eq!(failed, ["phone-1 does not have data session 1"]);
+        let text = String::from_utf8(out).unwrap();
+        for line in [
+            "1.500000000  timeline  sends command to open data session 1 to phone-1\n",
+            "1.500000000  smf       refused session 1 of a phone: OnlyIpv4Allowed\n",
+            "1.500000000  phone-1   could not open data session 1: the network rejected it (OnlyIpv4Allowed)\n",
+            "end: 1 of 1 gNBs connected, 1 of 1 phones registered\n",
+        ] {
+            assert!(text.contains(line), "{line} is not in {text}");
+        }
     }
 
     #[test]

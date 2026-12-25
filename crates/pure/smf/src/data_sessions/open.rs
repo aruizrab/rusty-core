@@ -1,0 +1,487 @@
+//! Opens a data session (TS 23.502 §4.3.2.2.1, TS 24.501 §6.4.1).
+
+use core::time::Duration;
+
+use rusty_core_codec::{
+    nas::{
+        NasContainer, Side,
+        sm::{self, EstablishmentReject, SmCause, Status, Transaction},
+    },
+    ngap::SetupResponseTransfer,
+    pfcp::CreatedPdr,
+    sbi::{
+        Request,
+        namf::{self, N1N2MessageTransfer, Transferred},
+        nsmf::{self, CreateError, CreateSmContext, SmContextRef, Updated},
+        nudm::{self, GetSessionData, RegisterSmf, SessionData},
+    },
+};
+use rusty_core_node::{Ctx, NodeId};
+use rusty_core_types::{Dnn, PduSessionId, Supi};
+
+use super::{
+    Asker, DataSession, End, Offer, Stage, UserPlane, answer_creation, answer_other_session,
+    answer_unreadable, answer_update, encode, update_error,
+};
+use crate::{
+    Event, NotSent, Smf, Timer,
+    policy::{self, DataNetwork, Refusal, Wish},
+    rules,
+};
+
+/// How long the UDM may take. Our choice: shorter than a phone waits for the network
+/// (T3580, 16 seconds), so that it is told before it asks again.
+const UDM_TIMEOUT: Duration = Duration::from_secs(10);
+/// How long to wait before the AMF is asked again about a phone that was registering, and
+/// how often to ask. Our choice.
+const RETRY_AFTER: Duration = Duration::from_secs(2);
+const MAX_TRIES: u8 = 5;
+/// How long the AMF and the gNB may take to set a session up. Our choice: longer than the
+/// AMF holds messages back while a phone switches to new keys, which can take 30 seconds.
+const GNB_TIMEOUT: Duration = Duration::from_secs(60);
+
+impl Smf {
+    /// Steps 3 and 4.
+    pub(super) fn creation_requested(
+        &mut self,
+        amf: NodeId,
+        request: Request<CreateSmContext>,
+        ctx: &mut Ctx<'_, Self>,
+    ) {
+        let create = Asker {
+            node: amf,
+            request: request.id,
+        };
+        let CreateSmContext {
+            supi,
+            guami,
+            session,
+            slice,
+            dnn,
+            nas,
+        } = request.operation;
+        let (transaction, wish) = match read_request(session, &nas) {
+            Ok(request) => request,
+            Err(nas) => {
+                let error = nsmf::Error::N1SmError;
+                return answer_creation(create, Err(CreateError { error, nas }), ctx);
+            }
+        };
+        self.replace(amf, supi, session, ctx);
+        let networks = self.config.networks.get(&slice);
+        let Some((dnn, _)) = networks.and_then(|networks| networks.get_key_value(&dnn)) else {
+            let refusal = self.unknown_network(&dnn);
+            let nas = encode(&sm::Message {
+                session: Some(session),
+                transaction: Some(transaction),
+                body: refusal.reject.into(),
+            });
+            let error = refusal.error;
+            answer_creation(create, Err(CreateError { error, nas }), ctx);
+            return ctx.emit(|| Event::DataSessionRefused {
+                supi,
+                session,
+                cause: refusal.reject.cause,
+            });
+        };
+        let dnn = dnn.clone();
+        let id = SmContextRef(self.data_sessions.new_id());
+        let data = DataSession {
+            amf,
+            supi,
+            session,
+            slice,
+            dnn: dnn.clone(),
+            plmn: guami.plmn,
+            transaction,
+            stage: Stage::Checking { create, wish },
+            timer: Some(ctx.set_timer(UDM_TIMEOUT, Timer::DataSession(id))),
+            question: None,
+            user_plane: None,
+            is_registered: false,
+        };
+        self.data_sessions.contexts.insert(id, data);
+        let of_phone = self.data_sessions.by_phone.entry(supi).or_default();
+        of_phone.insert(session, id);
+        let operation = GetSessionData { supi, slice, dnn };
+        let request = |id| nudm::Message::GetSessionData(Request { id, operation }).into();
+        self.ask(id, self.config.udm, request, ctx);
+    }
+
+    /// A phone starts anew with a number that it already uses, so it does not have the old
+    /// session any more (TS 24.501 §6.4.1.7 c).
+    fn replace(&mut self, amf: NodeId, supi: Supi, session: PduSessionId, ctx: &mut Ctx<'_, Self>) {
+        let of_phone = self.data_sessions.by_phone.get(&supi);
+        let Some(&old) = of_phone.and_then(|sessions| sessions.get(&session)) else {
+            return;
+        };
+        // Another AMF still thinks that it has the session (TS 29.502 §5.2.2.2.1).
+        let end = if self.is_known_to(amf, old) {
+            End::ByAmf
+        } else {
+            End::Released
+        };
+        self.close(old, end, ctx);
+    }
+
+    /// TS 24.501 §6.4.1.4.1: #70 says that the data network exists, but in another slice.
+    fn unknown_network(&self, dnn: &Dnn) -> Refusal {
+        let mut slices = self.config.networks.values();
+        let cause = if slices.any(|networks| networks.contains_key(dnn)) {
+            SmCause::MissingOrUnknownDnnInSlice
+        } else {
+            SmCause::MissingOrUnknownDnn
+        };
+        Refusal::new(nsmf::Error::DnnNotSupported, cause)
+    }
+
+    pub(super) fn subscription_is_late(&mut self, id: SmContextRef, ctx: &mut Ctx<'_, Self>) {
+        let error = nsmf::Error::PeerNotResponding;
+        self.refuse(id, Refusal::new(error, SmCause::NetworkFailure), ctx);
+    }
+
+    /// Steps 5 to 10. The AMF gets its answer once nothing but the UPF can fail.
+    pub(super) fn subscription_answered(
+        &mut self,
+        id: SmContextRef,
+        result: Result<SessionData, nudm::Error>,
+        ctx: &mut Ctx<'_, Self>,
+    ) {
+        let Some(session) = self.data_sessions.contexts.get(&id) else {
+            return;
+        };
+        let Stage::Checking { create, wish } = session.stage else {
+            return;
+        };
+        let result = result
+            .map_err(Refusal::by_udm)
+            .and_then(|subscription| self.create_user_plane(id, wish, &subscription, ctx));
+        match result {
+            Ok(stage) => {
+                self.enter(id, stage, None, ctx);
+                answer_creation(create, Ok(id), ctx);
+            }
+            Err(refusal) => self.refuse(id, refusal, ctx),
+        }
+    }
+
+    fn create_user_plane(
+        &mut self,
+        id: SmContextRef,
+        wish: Wish,
+        subscription: &SessionData,
+        ctx: &mut Ctx<'_, Self>,
+    ) -> Result<Stage, Refusal> {
+        let failure = Refusal::new(nsmf::Error::SystemFailure, SmCause::NetworkFailure);
+        let session = self.data_sessions.contexts.get(&id).ok_or(failure)?;
+        let (slice, dnn) = (session.slice, session.dnn.clone());
+        let network = self.config.networks.get(&slice);
+        let network = network.and_then(|networks| networks.get(&dnn));
+        let &DataNetwork { upf, addresses, .. } = network.ok_or(failure)?;
+        let terms = policy::decide(wish, subscription, network.ok_or(failure)?)?;
+
+        let pools = self.data_sessions.pools.entry(slice).or_default();
+        let pool = pools.entry(dnn.clone()).or_default();
+        let address = pool.take(addresses).ok_or(Refusal::new(
+            nsmf::Error::InsufficientResources,
+            SmCause::InsufficientSliceAndDnnResources,
+        ))?;
+        // The message can only fail if a rate cannot be written.
+        let accept = rules::accept(&terms, address, slice, dnn.clone());
+        let session = self.data_sessions.contexts.get_mut(&id);
+        let accept = session.and_then(|session| session.message(Some(session.transaction), accept));
+        let result = accept.ok_or(failure).and_then(|accept| {
+            let rules = rules::user_plane(address, &dnn, terms.ambr);
+            let seid = self
+                .establish(upf, rules, ctx)
+                .map_err(|error| match error {
+                    NotSent::NotAssociated => Refusal::new(
+                        nsmf::Error::PeerNotResponding,
+                        SmCause::InsufficientResources,
+                    ),
+                    NotSent::UnknownSession | NotSent::Busy | NotSent::Invalid(_) => failure,
+                })?;
+            Ok((seid, accept))
+        });
+        let (seid, accept) = match result {
+            Ok(created) => created,
+            Err(refusal) => {
+                self.data_sessions.give_back(slice, &dnn, address);
+                return Err(refusal);
+            }
+        };
+        let plane = UserPlane {
+            context: Some(id),
+            slice,
+            dnn,
+            address,
+        };
+        self.data_sessions.user_planes.insert(seid, plane);
+        if let Some(session) = self.data_sessions.contexts.get_mut(&id) {
+            session.user_plane = Some(seid);
+        }
+        Ok(Stage::Creating { terms, accept })
+    }
+
+    /// Refuses a session before the AMF knows its context (TS 29.502 §5.2.2.2.1).
+    pub(super) fn refuse(&mut self, id: SmContextRef, refusal: Refusal, ctx: &mut Ctx<'_, Self>) {
+        let Some(data) = self.forget(id, ctx) else {
+            return;
+        };
+        let Refusal { error, reject } = refusal;
+        if let Stage::Checking { create, .. } = data.stage {
+            let nas = data.reject(reject);
+            answer_creation(create, Err(CreateError { error, nas }), ctx);
+        }
+        ctx.emit(|| Event::DataSessionRefused {
+            supi: data.supi,
+            session: data.session,
+            cause: reject.cause,
+        });
+    }
+
+    /// Refuses a session after the AMF was told its context (step 18).
+    pub(super) fn reject_late(
+        &mut self,
+        id: SmContextRef,
+        cause: SmCause,
+        ctx: &mut Ctx<'_, Self>,
+    ) {
+        let Some(session) = self.data_sessions.contexts.get(&id) else {
+            return;
+        };
+        let operation = N1N2MessageTransfer {
+            supi: session.supi,
+            session: session.session,
+            slice: session.slice,
+            nas: session.reject(EstablishmentReject::new(cause)),
+            gnb: None,
+            skip_if_idle: true,
+        };
+        let request = |id| namf::Message::N1N2MessageTransfer(Request { id, operation }).into();
+        self.tell(session.amf, request, ctx);
+        self.close(id, End::Refused(cause), ctx);
+    }
+
+    /// Step 10b: the UPF is ready.
+    pub(super) fn user_plane_created(
+        &mut self,
+        id: SmContextRef,
+        created: &[CreatedPdr],
+        ctx: &mut Ctx<'_, Self>,
+    ) {
+        let Some(session) = self.data_sessions.contexts.get(&id) else {
+            return;
+        };
+        let Stage::Creating { terms, accept } = &session.stage else {
+            return;
+        };
+        let transfer = rules::uplink_tunnel(created)
+            .and_then(|uplink| rules::setup_request(terms, uplink).encode().ok());
+        let Some(transfer) = transfer else {
+            // The UPF accepted without a tunnel that can be used.
+            return self.reject_late(id, SmCause::NetworkFailure, ctx);
+        };
+        let offer = Offer {
+            accept: accept.clone(),
+            gnb: nsmf::ToGnb::SetUp(transfer),
+            tries: 0,
+        };
+        self.offer(id, offer, ctx);
+    }
+
+    /// Step 11: has the AMF tell the phone and the gNB.
+    pub(super) fn offer(&mut self, id: SmContextRef, mut offer: Offer, ctx: &mut Ctx<'_, Self>) {
+        let Some(session) = self.data_sessions.contexts.get(&id) else {
+            return;
+        };
+        let amf = session.amf;
+        let operation = N1N2MessageTransfer {
+            supi: session.supi,
+            session: session.session,
+            slice: session.slice,
+            nas: Some(offer.accept.clone()),
+            gnb: Some(offer.gnb.clone()),
+            skip_if_idle: false,
+        };
+        offer.tries += 1;
+        self.enter(id, Stage::Offering(offer), Some(GNB_TIMEOUT), ctx);
+        let request = |id| namf::Message::N1N2MessageTransfer(Request { id, operation }).into();
+        self.ask(id, amf, request, ctx);
+    }
+
+    /// What the AMF did with a message for the phone or the gNB.
+    pub(super) fn transfer_answered(
+        &mut self,
+        id: SmContextRef,
+        result: Result<Transferred, namf::Error>,
+        ctx: &mut Ctx<'_, Self>,
+    ) {
+        let Some(session) = self.data_sessions.contexts.get(&id) else {
+            return;
+        };
+        match (&session.stage, result) {
+            (
+                Stage::Offering(offer),
+                Err(namf::Error::RegistrationOngoing | namf::Error::InsufficientResources),
+            ) if offer.tries < MAX_TRIES => {
+                let offer = offer.clone();
+                self.enter(id, Stage::Postponed(offer), Some(RETRY_AFTER), ctx);
+            }
+            // A release is tried again anyway when the timer expires.
+            (_, Ok(Transferred::Initiated))
+            | (
+                Stage::Releasing(_),
+                Err(namf::Error::RegistrationOngoing | namf::Error::InsufficientResources),
+            ) => {}
+            // Another SMF has a newer session with this number, so the AMF must not be told
+            // (TS 29.518 §5.2.2.3.1.2).
+            (Stage::Offering(_) | Stage::Releasing(_), Err(namf::Error::InvalidSmContext)) => {
+                self.close(id, End::ByAmf, ctx);
+            }
+            // Neither the phone nor the gNB can be told. So the session is not set up, or
+            // there is nothing left to release (TS 23.502 §4.3.4.2, step 3b).
+            (Stage::Offering(_) | Stage::Releasing(_), _) => self.close(id, End::Released, ctx),
+            _ => {}
+        }
+    }
+
+    /// Steps 14 to 16: the gNB has set the session up.
+    pub(super) fn set_up(
+        &mut self,
+        id: SmContextRef,
+        update: Asker,
+        response: Option<&SetupResponseTransfer>,
+        ctx: &mut Ctx<'_, Self>,
+    ) {
+        let session = self.data_sessions.contexts.get(&id);
+        match session.map(|session| (&session.stage, session.user_plane)) {
+            Some((Stage::Offering(_), Some(seid))) => {
+                let Some(tunnel) = response.and_then(rules::downlink_tunnel) else {
+                    let error = nsmf::Error::N2SmError;
+                    answer_update(update, Err(update_error(error)), ctx);
+                    return self.release_from_network(id, SmCause::NetworkFailure, ctx);
+                };
+                self.enter(id, Stage::Connecting { update }, None, ctx);
+                if self.modify(seid, rules::towards(tunnel), ctx).is_err() {
+                    self.user_plane_failed(id, SmCause::NetworkFailure, ctx);
+                }
+            }
+            // It crossed a release, which the gNB answers too.
+            Some((Stage::Releasing(_), _)) => answer_update(update, Ok(Updated::default()), ctx),
+            _ => answer_update(update, Err(update_error(nsmf::Error::SystemFailure)), ctx),
+        }
+    }
+
+    /// Steps 14 and 18: the gNB has not set the session up, so the phone did not get the
+    /// message that accepts it (TS 24.501 §6.4.1.7 e).
+    pub(super) fn not_set_up(&mut self, id: SmContextRef, update: Asker, ctx: &mut Ctx<'_, Self>) {
+        let Some(session) = self.data_sessions.contexts.get(&id) else {
+            return;
+        };
+        match session.stage {
+            Stage::Offering(_) => {
+                let cause = SmCause::InsufficientResources;
+                let nas = session.reject(EstablishmentReject::new(cause));
+                answer_update(update, Ok(Updated { nas, gnb: None }), ctx);
+                self.close(id, End::Refused(cause), ctx);
+            }
+            Stage::Releasing(_) => self.gnb_released(id, update, ctx),
+            _ => answer_update(update, Err(update_error(nsmf::Error::SystemFailure)), ctx),
+        }
+    }
+
+    /// Steps 16b to 17: packets can go both ways.
+    pub(super) fn user_plane_connected(&mut self, id: SmContextRef, ctx: &mut Ctx<'_, Self>) {
+        let Some(session) = self.data_sessions.contexts.get_mut(&id) else {
+            return;
+        };
+        let Stage::Connecting { update } = session.stage else {
+            return;
+        };
+        session.is_registered = true;
+        let operation = RegisterSmf {
+            supi: session.supi,
+            session: session.session,
+            slice: session.slice,
+            dnn: session.dnn.clone(),
+            plmn: session.plmn,
+        };
+        let (supi, number) = (session.supi, session.session);
+        let seid = session.user_plane;
+        self.enter(id, Stage::Active, None, ctx);
+        let request = |id| nudm::Message::RegisterSmf(Request { id, operation }).into();
+        self.ask(id, self.config.udm, request, ctx);
+        answer_update(update, Ok(Updated::default()), ctx);
+        let plane = seid.and_then(|seid| self.data_sessions.user_planes.get(&seid));
+        if let Some(&UserPlane { address, .. }) = plane {
+            ctx.emit(|| Event::DataSessionOpened {
+                supi,
+                session: number,
+                address,
+            });
+        }
+    }
+
+    /// A session that the UDM does not accept has to end. If the UDM does not answer, it
+    /// can stay: the subscription was checked.
+    pub(super) fn registration_answered(
+        &mut self,
+        id: SmContextRef,
+        result: Result<(), nudm::Error>,
+        ctx: &mut Ctx<'_, Self>,
+    ) {
+        let Err(error) = result else {
+            return;
+        };
+        let Some(session) = self.data_sessions.contexts.get_mut(&id) else {
+            return;
+        };
+        session.is_registered = false;
+        // It could be on its way out already.
+        if session.stage != Stage::Active {
+            return;
+        }
+        let cause = match error {
+            // TS 29.524 §5.3.2.2.
+            nudm::Error::UserNotFound => SmCause::UserAuthenticationOrAuthorizationFailed,
+            nudm::Error::DnnNotAllowed => SmCause::MissingOrUnknownDnnInSlice,
+            _ => SmCause::NetworkFailure,
+        };
+        self.release_from_network(id, cause, ctx);
+    }
+}
+
+/// Reads the request for a session. If that fails, returns what to tell the phone.
+fn read_request(
+    session: PduSessionId,
+    nas: &NasContainer,
+) -> Result<(Transaction, Wish), Option<NasContainer>> {
+    let message =
+        sm::Message::decode(&nas.0).map_err(|error| answer_unreadable(error, |_| false))?;
+    if message.session != Some(session) {
+        return Err(answer_other_session(&message));
+    }
+    let transaction = message.transaction;
+    let cause = match (message.body, transaction) {
+        (sm::Body::EstablishmentRequest(request), Some(transaction)) => {
+            return Ok((transaction, request.into()));
+        }
+        // TS 24.501 §7.3.1 c.
+        (sm::Body::EstablishmentRequest(_) | sm::Body::ReleaseRequest(_), None) => {
+            SmCause::InvalidPtiValue
+        }
+        // TS 24.501 §7.3.1 a.
+        (sm::Body::ReleaseComplete(_), _) => SmCause::PtiMismatch,
+        // TS 24.501 §7.4.
+        (body, _) if !body.is_for(Side::Network) => SmCause::MessageTypeNotImplemented,
+        _ => SmCause::MessageTypeNotCompatible,
+    };
+    let session = Some(session);
+    let body = Status { cause }.into();
+    Err(encode(&sm::Message {
+        session,
+        transaction,
+        body,
+    }))
+}

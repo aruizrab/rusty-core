@@ -6,22 +6,30 @@
 )]
 
 use std::cell::RefCell;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::{self, Write};
+use std::sync::atomic::{AtomicUsize, Ordering};
 
+use bytes::Bytes;
+use parquet::{
+    file::reader::{FileReader, SerializedFileReader},
+    record::Field,
+};
 use rusty_core_codec::{nas, ngap};
 use rusty_core_crypto::{
     Direction, NasCount,
     key::{KAmf, KGnb, KNasEnc, KNasInt},
 };
 use rusty_core_dataset::{Dataset, Recorder};
-use rusty_core_node::{EventKind, Observer, RunEvent, Time};
+use rusty_core_node::{EventId, EventKind, Input, NodeId, Observer, RunEvent, Time};
 use rusty_core_scenario::Scenario;
-use rusty_core_setup::{AnyNode, Event, Message, Simulation, Timer};
+use rusty_core_setup::{AnyNode, Event, Message, SimKeys, Simulation, Timer};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
 const REGISTRATION: &str = include_str!("../../../../scenarios/one-registration.yaml");
+const PING: &str = include_str!("../../../../scenarios/one-ping.yaml");
+const FAULTS: &str = include_str!("../../../../scenarios/faults.yaml");
 
 fn without_export() -> String {
     let changed = REGISTRATION.replace("export_keys: true", "export_keys: false");
@@ -33,7 +41,13 @@ fn without_export() -> String {
 fn record(yaml: &str, watch: impl Observer<AnyNode>) -> Dataset<Vec<u8>> {
     let scenario = Scenario::parse(yaml).expect("a valid scenario");
     let mut simulation = Simulation::new(&scenario).expect("a scenario that can run");
-    let recorder = Recorder::new(&scenario, yaml, &simulation.names, |_| Ok(Vec::new()));
+    let recorder = Recorder::new(
+        &scenario,
+        yaml,
+        &simulation.names,
+        &simulation.addresses,
+        |_| Ok(Vec::new()),
+    );
     let mut observers = (recorder.expect("memory can be written"), watch);
     let end = Time::ZERO.after(scenario.stop.at);
     simulation.sim.run_until(end, &mut observers);
@@ -64,8 +78,24 @@ struct Packet {
     message: Vec<u8>,
 }
 
-/// Reads what a capture of short messages has.
-fn packets(mut file: &[u8]) -> Vec<Packet> {
+/// Reads a capture of N2 that has only short messages.
+fn packets(file: &[u8]) -> Vec<Packet> {
+    let packets = captured(file).into_iter();
+    let packets = packets.map(|(nanoseconds, event, packet)| {
+        // The headers of IPv6, SCTP and the chunk, whose length counts its own.
+        let length = usize::from(u16::from_be_bytes([packet[54], packet[55]]));
+        Packet {
+            nanoseconds,
+            event,
+            stream: u16::from_be_bytes([packet[60], packet[61]]),
+            message: packet[68..52 + length].to_vec(),
+        }
+    });
+    packets.collect()
+}
+
+/// The time, the identifier and the octets of every packet in a capture.
+fn captured(mut file: &[u8]) -> Vec<(u64, u64, Vec<u8>)> {
     fn four(from: &[u8], at: usize) -> u32 {
         u32::from_le_bytes(from[at..at + 4].try_into().unwrap())
     }
@@ -79,14 +109,11 @@ fn packets(mut file: &[u8]) -> Vec<Packet> {
         let packet = &block[28..28 + four(block, 20) as usize];
         let options = &block[28 + packet.len().next_multiple_of(4)..];
         assert_eq!(options[..4], [5, 0, 8, 0]);
-        // The headers of IPv6, SCTP and the chunk, whose length counts its own.
-        let length = usize::from(u16::from_be_bytes([packet[54], packet[55]]));
-        packets.push(Packet {
-            nanoseconds: u64::from(four(block, 12)) << 32 | u64::from(four(block, 16)),
-            event: u64::from_le_bytes(options[4..12].try_into().unwrap()),
-            stream: u16::from_be_bytes([packet[60], packet[61]]),
-            message: packet[68..52 + length].to_vec(),
-        });
+        packets.push((
+            u64::from(four(block, 12)) << 32 | u64::from(four(block, 16)),
+            u64::from_le_bytes(options[4..12].try_into().unwrap()),
+            packet.to_vec(),
+        ));
     }
     packets
 }
@@ -132,6 +159,120 @@ fn a_capture_has_every_message_without_the_key() {
     assert_eq!(captured, sent.0);
 }
 
+/// Something that was sent over UDP.
+struct Datagram {
+    nanoseconds: u64,
+    event: u64,
+    nodes: [NodeId; 2],
+    port: u16,
+    octets: Vec<u8>,
+}
+
+#[derive(Default)]
+struct Datagrams(Vec<Datagram>);
+
+impl Observer<AnyNode> for Datagrams {
+    fn event(&mut self, event: &RunEvent<'_, Message, Timer, Event>) {
+        let EventKind::Sent { to, message } = event.kind else {
+            return;
+        };
+        let (port, octets) = match message.without_keys() {
+            Message::N3(datagram) => (2152, datagram.octets),
+            Message::N4(datagram) => (8805, datagram.0),
+            _ => return,
+        };
+        self.0.push(Datagram {
+            nanoseconds: event.time.as_nanos(),
+            event: event.id.as_u64(),
+            nodes: [event.node, to],
+            port,
+            octets,
+        });
+    }
+}
+
+/// `scripts/check-capture.sh` checks the headers.
+#[test]
+fn captures_have_everything_between_gnb_upf_and_smf() {
+    let mut sent = Datagrams::default();
+    let dataset = record(PING, &mut sent);
+    let addresses = Simulation::new(&Scenario::parse(PING).unwrap()).unwrap();
+    let addresses = addresses.addresses;
+
+    for (name, port) in [("n3.pcapng", 2152), ("n4.pcapng", 8805)] {
+        let of_port = sent.0.iter().filter(|sent| sent.port == port);
+        let expected = of_port.map(|sent| {
+            let ends = sent.nodes.map(|node| addresses[&node].octets()).concat();
+            let octets = sent.octets.clone();
+            (sent.nanoseconds, sent.event, ends, port, octets)
+        });
+        let captured = captured(&dataset.files[name]).into_iter();
+        let captured = captured.map(|(time, id, packet)| {
+            let port = u16::from_be_bytes([packet[22], packet[23]]);
+            (
+                time,
+                id,
+                packet[12..20].to_vec(),
+                port,
+                packet[28..].to_vec(),
+            )
+        });
+        let captured: Vec<_> = captured.collect();
+        assert_eq!(captured, expected.collect::<Vec<_>>());
+        assert!(captured.len() >= 4, "{name}");
+    }
+}
+
+/// The comment of a packet is option 1, before its identifier.
+#[test]
+fn a_packet_that_stands_for_many_says_so() {
+    let traffic = include_str!("../../../../scenarios/traffic.yaml");
+    let of_cameras = |share: &str| {
+        let (start, rest) = traffic.split_once("  people:").expect("people");
+        let (_, rest) = rest.split_once("  cameras:").expect("cameras");
+        let yaml = format!("{start}  cameras:{rest}").replace("\"0%\"", share);
+        let mut dataset = record(&yaml, ());
+        dataset.files.remove("n3.pcapng").expect("a capture of N3")
+    };
+    let count = |file: &[u8], text: &str| {
+        let length = u16::try_from(text.len()).unwrap().to_le_bytes();
+        let option = [&[1, 0], &length, text.as_bytes()].concat();
+        let parts = file.windows(option.len());
+        parts.filter(|part| *part == option).count()
+    };
+    // Four cameras, from 3 s to 28 s.
+    let (uplink, downlink) = (
+        "stands for 100 packets with 135800 octets",
+        "stands for 5 packets with 300 octets",
+    );
+    let examples = of_cameras("\"0%\"");
+    assert_eq!(count(&examples, uplink), 4 * 26);
+    assert_eq!(count(&examples, downlink), 4 * 26);
+    // A burst of one packet is that packet, so there is nothing to say.
+    let single = traffic.replace("packets: 2, octets: 200}", "packets: 1, octets: 200}");
+    let single = single.replace("    traffic:", "    real_packets: \"0%\"\n    traffic:");
+    let single = &record(&single, ()).files["n3.pcapng"];
+    assert_eq!(count(single, "stands for 1 packets with 200 octets"), 0);
+    let real = of_cameras("\"100%\"");
+    assert_eq!(count(&real, uplink) + count(&real, downlink), 0);
+}
+
+#[test]
+fn a_capture_names_the_nodes() {
+    let dataset = record(PING, ());
+    for (file, names) in [
+        ("n2.pcapng", ["gnb-1", "amf"]),
+        ("n3.pcapng", ["gnb-1", "upf"]),
+        ("n4.pcapng", ["smf", "upf"]),
+    ] {
+        for name in names {
+            let name = format!("{name}\0");
+            let mut parts = dataset.files[file].windows(name.len());
+            assert!(parts.any(|part| part == name.as_bytes()), "{file}: {name}");
+        }
+    }
+}
+
 /// The streams are told apart by TS 38.412 §7.
 #[test]
 fn messages_about_phones_have_a_stream_of_their_own() {
@@ -155,7 +296,25 @@ fn the_manifest_describes_every_other_file() {
 
     let listed = manifest["files"].as_object().unwrap();
     let names: Vec<_> = listed.keys().map(String::as_str).collect();
-    assert_eq!(names, ["keys.json", "n2.pcapng", "scenario.yaml"]);
+    assert_eq!(
+        names,
+        [
+            "events.jsonl",
+            "events.parquet",
+            "keys.json",
+            "n2.pcapng",
+            "scenario.yaml"
+        ]
+    );
+    assert_eq!(manifest["tables"]["schema"], 1);
+    // The file itself has the versions too.
+    let reader = SerializedFileReader::new(Bytes::from(dataset.files["events.parquet"].clone()));
+    let metadata = reader.unwrap().metadata().file_metadata().clone();
+    let writer = manifest["tables"]["parquet_writer"].as_str();
+    assert_eq!(metadata.created_by(), writer);
+    let pairs = metadata.key_value_metadata().unwrap();
+    let schema = pairs.iter().find(|pair| pair.key == "rusty_core.schema");
+    assert_eq!(schema.unwrap().value.as_deref(), Some("1"));
     assert_eq!(dataset.files.len(), names.len() + 1);
     for (name, entry) in listed {
         let file = &dataset.files[name.as_str()];
@@ -180,11 +339,274 @@ fn the_same_scenario_and_seed_give_the_same_files() {
 }
 
 #[test]
-fn a_scenario_that_records_nothing_still_says_what_ran() {
+fn the_keys_of_phones_in_groups_are_exported() {
+    let groups = include_str!("../../../../scenarios/two-groups.yaml");
+    let keys = json(&record(groups, ()), "keys.json");
+    let phones = keys["phones"].as_object().unwrap();
+    assert_eq!(phones.len(), 50);
+    for (phone, supi) in [
+        ("people-1", "imsi-999700000000001"),
+        ("sensors-30", "imsi-999700000001030"),
+    ] {
+        let expected = SimKeys::derive(1, supi.parse().unwrap());
+        assert_eq!(phones[phone]["supi"], supi);
+        assert_eq!(&octets(&phones[phone]["k"]), expected.k.as_bytes());
+        assert_eq!(&octets(&phones[phone]["opc"]), expected.opc.as_bytes());
+    }
+}
+
+#[test]
+fn a_scenario_that_captures_nothing_still_has_its_events() {
     let yaml = without_export().replace("interfaces: [n2]", "interfaces: []");
     let dataset = record(&yaml, ());
     let names: Vec<_> = dataset.files.keys().copied().collect();
-    assert_eq!(names, ["manifest.json", "scenario.yaml"]);
+    assert_eq!(
+        names,
+        [
+            "events.jsonl",
+            "events.parquet",
+            "manifest.json",
+            "scenario.yaml"
+        ]
+    );
+}
+
+/// The rows of the JSONL file.
+fn rows(dataset: &Dataset<Vec<u8>>) -> Vec<Value> {
+    let text = std::str::from_utf8(&dataset.files["events.jsonl"]).unwrap();
+    assert!(text.ends_with('\n'));
+    text.lines()
+        .map(|line| serde_json::from_str(line).expect("valid JSON"))
+        .collect()
+}
+
+/// The rows of the Parquet file, in the form of those in the JSONL file.
+fn parquet_rows(dataset: &Dataset<Vec<u8>>) -> Vec<Value> {
+    let file = Bytes::from(dataset.files["events.parquet"].clone());
+    let reader = SerializedFileReader::new(file).expect("a Parquet file");
+    let rows = reader.get_row_iter(None).unwrap();
+    let rows = rows.map(|row| {
+        let row = row.unwrap();
+        let fields = row.get_column_iter().filter_map(|(name, field)| {
+            let value = match field {
+                Field::Null => return None,
+                Field::ULong(number) => (*number).into(),
+                Field::Str(text) if name == "data" => serde_json::from_str(text).unwrap(),
+                Field::Str(text) => text.clone().into(),
+                Field::Bytes(octets) if name == "octets" => hexadecimal(octets.data()).into(),
+                other => panic!("{name} is {other:?}"),
+            };
+            Some((name.clone(), value))
+        });
+        Value::Object(fields.collect())
+    });
+    rows.collect()
+}
+
+/// Counts what the tables should have: each event, by what it is.
+#[derive(Default)]
+struct Events(Vec<(u64, Option<u64>, u64, &'static str)>);
+
+impl Observer<AnyNode> for Events {
+    fn event(&mut self, event: &RunEvent<'_, Message, Timer, Event>) {
+        let kind = match &event.kind {
+            EventKind::Input(Input::Start) => "started",
+            EventKind::Input(Input::Message { .. }) => "received",
+            EventKind::Input(Input::Timer(_)) => "timer_expired",
+            EventKind::Lost(_) => "lost",
+            EventKind::Sent { .. } => "sent",
+            EventKind::TimerSet { .. } => "timer_set",
+            EventKind::TimerCancelled { .. } => "timer_cancelled",
+            EventKind::Reported(_) => "reported",
+            EventKind::Fault { .. } => "fault",
+        };
+        let cause = event.cause.map(EventId::as_u64);
+        let (id, time) = (event.id.as_u64(), event.time.as_nanos());
+        self.0.push((id, cause, time, kind));
+    }
+}
+
+#[test]
+fn both_tables_have_every_event() {
+    for scenario in [PING, FAULTS] {
+        let mut events = Events::default();
+        let dataset = record(scenario, &mut events);
+
+        let rows = rows(&dataset);
+
+        assert_eq!(parquet_rows(&dataset), rows);
+        assert_eq!(rows.len(), events.0.len());
+        for (row, (id, cause, time, kind)) in rows.iter().zip(events.0) {
+            assert_eq!(row["id"], id);
+            assert_eq!(row["cause"].as_u64(), cause, "{row}");
+            assert_eq!(row["time_ns"], time, "{row}");
+            assert_eq!(row["kind"], kind, "{row}");
+        }
+    }
+}
+
+#[test]
+fn the_tables_say_what_was_sent() {
+    let dataset = record(PING, ());
+    let rows = rows(&dataset);
+    let sent = |interface: &str| -> Vec<_> {
+        let is_sent = |row: &&Value| row["kind"] == "sent" && row["interface"] == interface;
+        rows.iter().filter(is_sent).collect()
+    };
+
+    for (interface, file) in [("n3", "n3.pcapng"), ("n4", "n4.pcapng")] {
+        let captured = captured(&dataset.files[file]).into_iter();
+        let captured = captured.map(|(time, id, packet)| (time, id, hexadecimal(&packet[28..])));
+        let in_table = sent(interface).into_iter().map(|row| {
+            let octets = row["octets"].as_str().unwrap().to_owned();
+            (
+                row["time_ns"].as_u64().unwrap(),
+                row["id"].as_u64().unwrap(),
+                octets,
+            )
+        });
+        assert!(captured.eq(in_table), "{interface}");
+    }
+    let n2 = packets(&dataset.files["n2.pcapng"]).into_iter();
+    let n2 = n2.map(|packet| Value::from(hexadecimal(&packet.message)));
+    assert!(n2.eq(sent("n2").iter().map(|row| row["octets"].clone())));
+
+    let request = sent("n1")[0];
+    assert_eq!(request["node"], "phone-1");
+    assert_eq!(request["peer"], "gnb-1");
+    assert_eq!(request["name"], "RegistrationRequest");
+    assert_eq!(request["data"]["cause"], "MoSignalling");
+    // The Registration Accept is encrypted, so nobody on the way can name it.
+    assert!(sent("n1").iter().any(|row| row.get("name").is_none()));
+    assert_eq!(sent("command")[0]["name"], "Register");
+    assert_eq!(sent("nudm")[0]["name"], "GenerateAuthData");
+    assert_eq!(sent("n6")[0]["octets"], sent("radio")[0]["octets"]);
+    assert!(rows.iter().any(|row| row["name"] == "PhoneConnected"
+        && row["node"] == "amf"
+        && row["kind"] == "reported"));
+}
+
+/// What the network ends is a command to a function and not to the phone.
+#[test]
+fn the_tables_say_what_the_network_ended() {
+    let steps = "
+  - { at: 4200ms, phone: phone-1, do: network_close_session }
+  - { at: 4500ms, phone: phone-1, do: network_deregister }
+
+capture:";
+    let rows = rows(&record(&PING.replace("\n\ncapture:", steps), ()));
+    let find = |node: &str, kind: &str, name: &str| {
+        let wanted =
+            |row: &&Value| row["node"] == node && row["kind"] == kind && row["name"] == name;
+        rows.iter().find(wanted).expect("a row")
+    };
+
+    for (name, peer) in [("ReleaseSession", "smf"), ("Deregister", "amf")] {
+        let command = find("timeline", "sent", name);
+        assert_eq!(command["interface"], "command");
+        assert_eq!(command["peer"], peer);
+    }
+    for node in ["amf", "phone-1"] {
+        let left = find(node, "reported", "Deregistered");
+        assert!(left["data"].to_string().contains("Removed"), "{left}");
+    }
+}
+
+/// So whoever follows the causes finds the fault behind anything that it led to.
+#[test]
+fn the_tables_say_what_a_fault_did_and_led_to() {
+    let rows = rows(&record(FAULTS, ()));
+    let by_id: BTreeMap<_, _> = rows.iter().map(|row| (row["id"].as_u64(), row)).collect();
+    let mut seen = BTreeSet::new();
+    let mut led_to = BTreeSet::new();
+    for found in &rows {
+        if found["kind"] == "fault" {
+            let fault = found["data"]["fault"].as_str().unwrap();
+            seen.insert((fault, found["name"].as_str().unwrap()));
+        }
+        if let Some(cause) = by_id.get(&found["cause"].as_u64())
+            && cause["kind"] == "fault"
+        {
+            led_to.insert((
+                cause["name"].as_str().unwrap(),
+                found["kind"].as_str().unwrap(),
+            ));
+        }
+    }
+    for fault in [
+        ("broken-radio", "Changed"),
+        ("crash", "Disconnected"),
+        ("crash", "Restarted"),
+        ("cut", "Disconnected"),
+        ("double-n3", "Duplicated"),
+        ("lossy-n2", "Dropped"),
+        ("lost-setup", "Dropped"),
+        ("slow-n4", "Delayed"),
+    ] {
+        assert!(seen.contains(&fault), "{fault:?} in {seen:?}");
+    }
+    for effect in [
+        ("Changed", "received"),
+        ("Delayed", "received"),
+        ("Disconnected", "sent"),
+        ("Duplicated", "received"),
+        ("Restarted", "started"),
+    ] {
+        assert!(led_to.contains(&effect), "{effect:?} in {led_to:?}");
+    }
+}
+
+/// What arrives, expires or is cancelled is described where it was sent or set.
+#[test]
+fn rows_lead_to_the_one_with_the_content() {
+    let rows = rows(&record(PING, ()));
+    let row = |id: &Value| rows.iter().find(|row| row["id"] == *id).expect("a row");
+    let mut seen = [0; 3];
+    for found in &rows {
+        let (origin, number) = match found["kind"].as_str().unwrap() {
+            "received" => (row(&found["cause"]), 0),
+            "timer_expired" => {
+                assert_eq!(found["timer"], found["cause"]);
+                (row(&found["timer"]), 1)
+            }
+            "timer_cancelled" => (row(&found["timer"]), 2),
+            _ => continue,
+        };
+        seen[number] += 1;
+        let kind = if number == 0 { "sent" } else { "timer_set" };
+        assert_eq!(origin["kind"], kind);
+        assert!(found.get("octets").is_none() && found.get("data").is_none());
+        if number == 0 {
+            assert_eq!(origin["peer"], found["node"]);
+            assert_eq!(origin["node"], found["peer"]);
+            assert_eq!(origin["interface"], found["interface"]);
+        } else {
+            assert_eq!(origin["timer"], origin["id"]);
+            assert_eq!(origin["node"], found["node"]);
+        }
+        if number == 1 {
+            assert_eq!(origin["expires_ns"], found["time_ns"]);
+        }
+        if number != 2 {
+            assert_eq!(origin.get("name"), found.get("name"));
+        }
+    }
+    assert!(seen.iter().all(|&number| number > 0), "{seen:?}");
+}
+
+/// Other rows call nodes by number, and only these say which is which.
+#[test]
+fn each_start_says_the_number_of_the_node() {
+    let rows = rows(&record(PING, ()));
+    let started = rows.iter().filter(|row| row["kind"] == "started");
+    let started: BTreeMap<_, _> = started
+        .map(|row| {
+            let node: NodeId = serde_json::from_value(row["data"]["number"].clone()).unwrap();
+            (node, row["node"].as_str().unwrap().to_owned())
+        })
+        .collect();
+    let simulation = Simulation::new(&Scenario::parse(PING).unwrap()).unwrap();
+    assert_eq!(started, simulation.names);
 }
 
 /// Takes the keys from a run that exports them, and looks for them in the same run
@@ -206,6 +628,7 @@ fn no_file_has_a_key_unless_the_scenario_asks() {
         octets::<32>(&authentication["k_ausf"]).to_vec(),
         octets::<32>(&authentication["k_seaf"]).to_vec(),
         octets::<32>(&authentication["k_amf"]).to_vec(),
+        octets::<32>(&exported["home_network_key"]["private_key"]).to_vec(),
     ];
     // Also shows that the exported K_AMF is the one that the core uses.
     let k_amf = KAmf::from_bytes(octets(&authentication["k_amf"]));
@@ -221,8 +644,13 @@ fn no_file_has_a_key_unless_the_scenario_asks() {
         for key in &keys {
             let found = file.windows(key.len()).any(|octets| octets == key);
             assert!(!found && !text.contains(&hexadecimal(key)), "{name}");
+            // As JSON writes octets that have no form of their own.
+            let list = serde_json::to_string(key).unwrap();
+            assert!(!text.contains(list.trim_matches(['[', ']'])), "{name}");
         }
     }
+    // The Parquet file is compressed, so a search in it proves nothing.
+    assert_eq!(parquet_rows(&dataset), rows(&dataset));
     // The capture itself does not depend on the export.
     let with_export = record(REGISTRATION, ());
     assert_eq!(with_export.files["n2.pcapng"], dataset.files["n2.pcapng"]);
@@ -288,13 +716,13 @@ fn the_exported_keys_open_every_encrypted_message() {
 }
 
 /// The files of a disk with this much space left, which take what fits.
-struct Disk<'a>(&'a RefCell<usize>);
+struct Disk<'a>(&'a AtomicUsize);
 
 impl Write for Disk<'_> {
     fn write(&mut self, octets: &[u8]) -> io::Result<usize> {
-        let mut free = self.0.borrow_mut();
-        let written = octets.len().min(*free);
-        *free -= written;
+        let free = self.0.load(Ordering::Relaxed);
+        let written = octets.len().min(free);
+        self.0.store(free - written, Ordering::Relaxed);
         if written == 0 && !octets.is_empty() {
             return Err(io::ErrorKind::StorageFull.into());
         }
@@ -319,20 +747,25 @@ fn a_full_disk_never_leaves_a_dataset_that_looks_complete() {
     let scenario = Scenario::parse(REGISTRATION).unwrap();
 
     for space in (0..needed).step_by(97).chain([needed - 1, needed]) {
-        let free = RefCell::new(space);
+        let free = AtomicUsize::new(space);
         let created = RefCell::new(Vec::new());
         let mut simulation = Simulation::new(&scenario).unwrap();
         let create = |name: &str| {
             created.borrow_mut().push(name.to_owned());
             Ok(Disk(&free))
         };
-        let result = Recorder::new(&scenario, REGISTRATION, &simulation.names, create).and_then(
-            |mut recorder| {
-                let end = Time::ZERO.after(scenario.stop.at);
-                simulation.sim.run_until(end, &mut recorder);
-                recorder.finish()
-            },
-        );
+        let result = Recorder::new(
+            &scenario,
+            REGISTRATION,
+            &simulation.names,
+            &simulation.addresses,
+            create,
+        )
+        .and_then(|mut recorder| {
+            let end = Time::ZERO.after(scenario.stop.at);
+            simulation.sim.run_until(end, &mut recorder);
+            recorder.finish()
+        });
 
         assert_eq!(result.is_ok(), space == needed, "{space}");
         let has_manifest = created.borrow().iter().any(|name| name == "manifest.json");

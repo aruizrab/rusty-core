@@ -5,8 +5,8 @@ mod common;
 use std::time::Duration;
 
 use common::{
-    AMF, Bench, Did, GNB, OTHER_PHONE, PHONE, amf_id, config, connect, downlink_nas, nas,
-    setup_response,
+    AMF, Bench, Did, GNB, OTHER_PHONE, PHONE, amf_id, config, connect, downlink_nas, good, nas,
+    session, set_up, setup_response,
 };
 use rusty_core_codec::ngap::{
     self, Cause, CauseMisc, CauseNas, CauseProtocol, CauseRadioNetwork, CriticalityDiagnostics,
@@ -160,6 +160,51 @@ fn tries_again_after_the_time_that_the_amf_gives() {
         assert!(bench.gnb().is_ready());
     }
     assert_eq!(TimeToWait::ALL.len(), 6);
+}
+
+#[test]
+fn asks_again_while_the_amf_is_silent() {
+    let mut bench = Bench::new();
+    let request = bench.run_until(Time::ZERO);
+    for tries in 1..=20 {
+        let retry = Time::ZERO.after(Duration::from_secs(5 * tries));
+        assert_eq!(bench.run_until(Time::from_nanos(retry.as_nanos() - 1)), []);
+        bench.save_and_load();
+        let did = bench.run_until(retry);
+        assert_eq!(did[..1], [Did::Reported(Event::SetupNotAnswered)]);
+        assert_eq!(did[1..], request);
+    }
+    assert!(!bench.gnb().is_ready());
+
+    bench.amf(setup_response());
+    assert!(bench.gnb().is_ready());
+    assert_eq!(bench.0.next_time(), None);
+}
+
+/// Such as when a fault on the way made the request unreadable.
+#[test]
+fn asks_again_after_an_error_that_decides_nothing() {
+    let mut bench = Bench::new();
+    let request = bench.run_until(Time::ZERO);
+    let cause = Cause::Protocol(CauseProtocol::TransferSyntaxError);
+    let did = bench.amf(error(None, None, cause));
+    assert_eq!(did, [Did::Reported(Event::ReportedByAmf(Some(cause)))]);
+
+    let did = bench.run_until(Time::ZERO.after(Duration::from_secs(5)));
+    assert_eq!(did[..1], [Did::Reported(Event::SetupNotAnswered)]);
+    assert_eq!(did[1..], request);
+}
+
+#[test]
+fn waits_as_long_as_the_amf_says_after_an_unanswered_request() {
+    let mut bench = Bench::new();
+    let retry = Time::ZERO.after(Duration::from_secs(5));
+    bench.run_until(retry);
+    bench.amf(refusal(Some(TimeToWait::Seconds20)));
+    let next = retry.after(Duration::from_secs(20));
+    assert_eq!(bench.0.next_time(), Some(next));
+    // Only the request, because the AMF did answer.
+    assert_eq!(bench.run_until(next).len(), 1);
 }
 
 #[test]
@@ -380,6 +425,60 @@ fn forgets_a_lost_phone_that_the_amf_gave_no_number() {
     );
 }
 
+/// The AMF does not answer, so the gNB asks five times and then forgets the phone.
+#[test]
+fn stops_to_wait_for_a_silent_amf() {
+    let mut bench = Bench::with_phone(7);
+    bench.amf(set_up(vec![good(5)]));
+    let request = || {
+        let sessions = Some(vec![ngap::ListedSession(session(5))]);
+        to_amf(ngap::UeContextReleaseRequest {
+            sessions,
+            ..release_request()
+        })
+    };
+    assert_eq!(bench.phone(PHONE, Uplink::Release)[0], request());
+    for number in 1..5 {
+        // Not a moment earlier.
+        let almost = Time::from_nanos(number * 5_000_000_000 - 1);
+        assert_eq!(bench.run_until(almost), []);
+        bench.save_and_load();
+        assert_eq!(bench.run_until(seconds(number * 5)), [request()]);
+        assert_eq!(bench.gnb().known_phones(), 1);
+    }
+    let gave_up = Event::ReleaseNotAnswered {
+        ran_ue_id: RanUeNgapId(0),
+    };
+    assert_eq!(bench.run_until(seconds(100)), [Did::Reported(gave_up)]);
+    assert_eq!(bench.gnb().known_phones(), 0);
+    // The AMF learns it when it speaks up again.
+    let did = bench.amf(release(both()));
+    assert_eq!(did[0], to_amf(error(Some(7), Some(0), UNKNOWN)));
+}
+
+/// Both ways in which the AMF can answer, at the first try and later.
+#[test]
+fn asks_no_more_once_the_amf_answers() {
+    for wait in [0, 12] {
+        for answer in [
+            ngap::Message::from(release(both())),
+            error(Some(7), Some(0), UNKNOWN).into(),
+        ] {
+            let mut bench = Bench::with_phone(7);
+            bench.phone(PHONE, Uplink::Release);
+            bench.run_until(seconds(wait));
+            bench.amf(answer);
+            assert_eq!(bench.gnb().known_phones(), 0);
+            // Its timer is gone too.
+            assert_eq!(bench.0.next_time(), None);
+        }
+    }
+}
+
+const fn seconds(number: u64) -> Time {
+    Time::from_nanos(number * 1_000_000_000)
+}
+
 /// The numbers of the first phone.
 fn both() -> UeNgapIds {
     UeNgapIds::Pair {
@@ -393,6 +492,7 @@ fn release_request() -> ngap::UeContextReleaseRequest {
     ngap::UeContextReleaseRequest {
         amf_ue_id: amf_id(7),
         ran_ue_id: RanUeNgapId(0),
+        sessions: None,
         cause: Some(Cause::RadioNetwork(cause)),
     }
 }
@@ -464,16 +564,27 @@ fn an_unknown_number_ends_the_connection_with_the_other_number() {
 }
 
 #[test]
-fn a_changed_number_is_refused() {
+fn a_changed_number_ends_the_connection() {
     let mut bench = Bench::with_phone(7);
     assert_eq!(
         bench.amf(downlink_nas(8, 0)),
         [
             to_amf(error(Some(8), Some(0), INCONSISTENT)),
             Did::Reported(Event::WrongPhone(INCONSISTENT)),
+            released(PHONE, 0, ReleaseReason::Mismatch),
+            Did::ToPhone(PHONE, Downlink::Release),
         ]
     );
-    assert_eq!(bench.amf(downlink_nas(7, 0)).len(), 1);
+}
+
+/// The AMF can give it to the next phone.
+#[test]
+fn a_number_is_free_after_its_phone_was_released() {
+    let mut bench = Bench::with_phone(7);
+    bench.amf(release(both()));
+    bench.phone(OTHER_PHONE, connect());
+    let expected = Did::ToPhone(OTHER_PHONE, Downlink::Nas(downlink_nas(7, 1).nas));
+    assert_eq!(bench.amf(downlink_nas(7, 1)), [expected]);
 }
 
 #[test]
@@ -485,10 +596,14 @@ fn a_number_belongs_to_one_phone() {
         [
             to_amf(error(Some(7), Some(1), INCONSISTENT)),
             Did::Reported(Event::WrongPhone(INCONSISTENT)),
+            released(OTHER_PHONE, 1, ReleaseReason::Mismatch),
+            Did::ToPhone(OTHER_PHONE, Downlink::Release),
             released(PHONE, 0, ReleaseReason::Mismatch),
             Did::ToPhone(PHONE, Downlink::Release),
         ]
     );
+    // Nothing is left of either.
+    assert_eq!(bench.gnb().known_phones(), 0);
 }
 
 #[test]

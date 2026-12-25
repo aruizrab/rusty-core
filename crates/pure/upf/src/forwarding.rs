@@ -1,0 +1,354 @@
+//! Forwards user packets (TS 23.501 §5.8.2, TS 29.244 §5.2.1), and answers what gNBs say
+//! about tunnels (TS 29.281 §7).
+
+use alloc::vec::Vec;
+use core::net::IpAddr;
+
+use rusty_core_codec::{
+    gtpu::{Downlink, Message as TunnelMessage, Packet, PduSessionContainer},
+    pfcp::{
+        ApplyAction, CreatePdr, Direction, ForwardingParameters, LocalTunnel, NetworkInstance,
+        OuterHeaderCreation, Pdi, PhoneTraffic, Seid, SourceInterface,
+    },
+    traffic::{Amount, IpPacket, Ipv4Header, TunnelDatagram},
+};
+use rusty_core_node::{Ctx, NodeId};
+use rusty_core_types::{Qfi, Teid};
+
+use crate::{
+    DropReason, Event, Message, Session, Upf,
+    filter::{Filter, Way},
+    rules::given_address,
+};
+
+/// Where a user packet came from.
+enum Origin<'a> {
+    /// A phone, by its tunnel and, if the gNB said so, in this flow.
+    Tunnel(Teid, Option<Qfi>),
+    /// A data network.
+    Network(&'a NetworkInstance),
+}
+
+/// What the rules want done with a packet.
+struct Orders<'a> {
+    forwarding: &'a ForwardingParameters,
+    /// What to tell the gNB about the flow.
+    flow: Option<Downlink>,
+}
+
+/// A user packet, or the example for several.
+struct UserPacket<'a> {
+    octets: &'a [u8],
+    stands_for: Option<Amount>,
+}
+
+impl UserPacket<'_> {
+    fn amount(&self) -> Amount {
+        self.stands_for.unwrap_or(Amount {
+            packets: 1,
+            octets: self.octets.len() as u64,
+        })
+    }
+}
+
+impl Origin<'_> {
+    const fn way(&self) -> Way {
+        match self {
+            Self::Tunnel(..) => Way::Uplink,
+            Self::Network(_) => Way::Downlink,
+        }
+    }
+
+    /// Whether a detection rule is about a packet from here. Every field has to match, and
+    /// of a field with several values one of them (TS 29.244 §5.2.1).
+    fn matches(&self, detection: &Pdi, filters: &[Filter], header: &Ipv4Header) -> bool {
+        let here = match self {
+            Self::Tunnel(teid, flow) => {
+                let mut tunnel = detection.tunnel.iter();
+                let flows = &detection.flows;
+                detection.source == SourceInterface::Access
+                    && tunnel
+                        .all(|it| matches!(it, LocalTunnel::Given(tunnel) if tunnel.teid == *teid))
+                    && (flows.is_empty() || flow.is_some_and(|flow| flows.contains(&flow)))
+            }
+            Self::Network(name) => {
+                // A packet from there is in no flow yet.
+                detection.source == SourceInterface::Core
+                    && detection.network.iter().all(|network| network == *name)
+                    && detection.flows.is_empty()
+            }
+        };
+        let is_phone = |phone: &PhoneTraffic| {
+            let address = match phone.direction {
+                Direction::Source => header.source,
+                Direction::Destination => header.destination,
+            };
+            given_address(phone) == Some(address)
+        };
+        let phones = &detection.phone;
+        here && (phones.is_empty() || phones.iter().any(is_phone))
+            && (filters.is_empty() || filters.iter().any(|it| it.matches(header, self.way())))
+    }
+}
+
+impl Session {
+    /// The first detection rule that is about a packet.
+    fn detect(&self, origin: &Origin<'_>, header: &Ipv4Header) -> Option<&CreatePdr> {
+        let mut order = self.order().iter();
+        order.find_map(|(id, filters)| {
+            let pdr = self.rules().pdrs.get(id)?;
+            origin
+                .matches(&pdr.detection, filters, header)
+                .then_some(pdr)
+        })
+    }
+
+    /// What to do with packets of this detection rule.
+    fn orders(&self, pdr: &CreatePdr, way: Way) -> Result<Orders<'_>, DropReason> {
+        let rules = self.rules();
+        let far = pdr.far.and_then(|id| rules.fars.get(&id));
+        let far = far.filter(|far| far.action == ApplyAction::FORW);
+        let forwarding = far.and_then(|far| far.forwarding.as_ref());
+        let forwarding = forwarding.ok_or(DropReason::Rule)?;
+
+        // One closed gate is enough (TS 29.244 §5.4.3).
+        let qers = || pdr.qers.iter().filter_map(|id| rules.qers.get(id));
+        let is_open = qers().all(|qer| match way {
+            Way::Uplink => qer.gate.uplink_open,
+            Way::Downlink => qer.gate.downlink_open,
+        });
+        if !is_open {
+            return Err(DropReason::GateClosed);
+        }
+
+        // These rules also mark the packets with their flow (TS 29.244 §5.4.2).
+        let flow = qers().find_map(|qer| qer.qfi).map(|flow| Downlink {
+            reflective: qers().any(|qer| qer.reflective == Some(true)),
+            paging_policy: qers().find_map(|qer| qer.paging_policy),
+            ..Downlink::new(flow)
+        });
+        Ok(Orders { forwarding, flow })
+    }
+}
+
+impl Upf {
+    /// A packet arrived on N3.
+    pub(crate) fn receive_from_gnb(
+        &mut self,
+        gnb: NodeId,
+        datagram: &TunnelDatagram,
+        ctx: &mut Ctx<'_, Self>,
+    ) {
+        let packet = match Packet::decode(&datagram.octets) {
+            Ok(packet) => packet,
+            Err(error) => {
+                ctx.emit(|| Event::UnreadableTunnelPacket(error));
+                if let Some(answer) = error.answer(0) {
+                    send_about_tunnels(gnb, &answer, ctx);
+                }
+                return;
+            }
+        };
+        match packet.message {
+            TunnelMessage::Data(octets) => {
+                let packet_in_tunnel = UserPacket {
+                    octets,
+                    stands_for: datagram.stands_for,
+                };
+                let flow = match packet.container {
+                    Some(PduSessionContainer::Uplink(uplink)) => Some(uplink.qfi),
+                    _ => None,
+                };
+                self.receive_from_phone(gnb, packet.teid, flow, &packet_in_tunnel, ctx);
+            }
+            TunnelMessage::EchoRequest => {
+                let answer = Packet {
+                    teid: Teid(0),
+                    // Always there, unless the gNB makes a mistake (TS 29.281 §5.1).
+                    sequence: Some(packet.sequence.unwrap_or(0)),
+                    container: None,
+                    message: TunnelMessage::EchoResponse,
+                };
+                send_about_tunnels(gnb, &answer, ctx);
+            }
+            TunnelMessage::ErrorIndication { teid, address } => {
+                ctx.emit(|| Event::TunnelLost { teid, address });
+            }
+            TunnelMessage::EchoResponse
+            | TunnelMessage::SupportedExtensionHeaders(_)
+            | TunnelMessage::EndMarker => ctx.emit(|| Event::Ignored),
+        }
+    }
+
+    fn receive_from_phone(
+        &mut self,
+        gnb: NodeId,
+        teid: Teid,
+        flow: Option<Qfi>,
+        packet: &UserPacket<'_>,
+        ctx: &mut Ctx<'_, Self>,
+    ) {
+        let Some(id) = self.session_of_tunnel(teid) else {
+            self.drop(None, DropReason::UnknownTunnel, packet, ctx);
+            // Silent if the packet names no tunnel (TS 29.281 §7.3.1), and for a while
+            // after the start (TS 23.527 §4.3.2).
+            if teid != Teid(0) && ctx.now() >= self.silent_until {
+                let answer = Packet {
+                    teid: Teid(0),
+                    // It means nothing here (TS 29.281 §4.3.1), but has to be there.
+                    sequence: Some(0),
+                    container: None,
+                    message: TunnelMessage::ErrorIndication {
+                        teid,
+                        address: IpAddr::V4(self.config.n3_address),
+                    },
+                };
+                send_about_tunnels(gnb, &answer, ctx);
+            }
+            return;
+        };
+        if packet.octets.is_empty() {
+            // It measures delays (TS 29.281 §5.2.2.7), which we do not.
+            ctx.emit(|| Event::Ignored);
+            return;
+        }
+        self.forward(&[id], &Origin::Tunnel(teid, flow), packet, ctx);
+    }
+
+    /// A packet arrived on N6.
+    pub(crate) fn receive_from_network(
+        &mut self,
+        from: NodeId,
+        packet: &IpPacket,
+        ctx: &mut Ctx<'_, Self>,
+    ) {
+        let Some(network) = self.config.data_networks.get(&from).cloned() else {
+            ctx.emit(|| Event::Ignored);
+            return;
+        };
+        let packet = UserPacket {
+            octets: &packet.octets,
+            stands_for: packet.stands_for,
+        };
+        let phone = Ipv4Header::decode(packet.octets).map(|header| header.destination);
+        let sessions = phone.map(|phone| (phone, Seid(0))..=(phone, Seid(u64::MAX)));
+        let sessions = sessions.map(|range| self.phones.range(range));
+        // The newest first.
+        let sessions = sessions.into_iter().flatten().rev().map(|&(_, id)| id);
+        let sessions: Vec<_> = sessions.collect();
+        self.forward(&sessions, &Origin::Network(&network), &packet, ctx);
+    }
+
+    /// Forwards a packet as the first of these sessions that has a rule for it wants.
+    fn forward(
+        &mut self,
+        sessions: &[Seid],
+        origin: &Origin<'_>,
+        packet: &UserPacket<'_>,
+        ctx: &mut Ctx<'_, Self>,
+    ) {
+        let way = origin.way();
+        // A tunnel tells the session also if no rule matches. An address does not, because
+        // it can be of another phone in another data network.
+        let mut session = match origin {
+            Origin::Tunnel(..) => sessions.first().copied(),
+            Origin::Network(_) => None,
+        };
+        let result = match Ipv4Header::decode(packet.octets) {
+            None => Err(DropReason::NotIpv4),
+            Some(header) => {
+                let found = sessions.iter().find_map(|id| {
+                    let session = self.sessions.get(id)?;
+                    Some((id, session, session.detect(origin, &header)?))
+                });
+                match found {
+                    None => Err(DropReason::NoMatch),
+                    Some((&id, found, pdr)) => {
+                        session = Some(id);
+                        let orders = found.orders(pdr, way);
+                        orders.and_then(|orders| self.send(&orders, packet, ctx))
+                    }
+                }
+            }
+        };
+        if let Err(reason) = result {
+            self.drop(session, reason, packet, ctx);
+        } else if let Some(session) = session.and_then(|id| self.sessions.get_mut(&id)) {
+            session.count(|traffic| {
+                let sum = match way {
+                    Way::Uplink => &mut traffic.uplink,
+                    Way::Downlink => &mut traffic.downlink,
+                };
+                *sum = sum.plus(packet.amount());
+            });
+        }
+    }
+
+    fn send(
+        &self,
+        orders: &Orders<'_>,
+        packet: &UserPacket<'_>,
+        ctx: &mut Ctx<'_, Self>,
+    ) -> Result<(), DropReason> {
+        let stands_for = packet.stands_for;
+        let (to, message) =
+            if let Some(OuterHeaderCreation(tunnel)) = orders.forwarding.outer_header {
+                let gnb = tunnel.addresses.v4();
+                let gnb = gnb.and_then(|address| self.config.gnbs.get(&address));
+                let in_tunnel = Packet {
+                    teid: tunnel.teid,
+                    sequence: None,
+                    container: orders.flow.map(PduSessionContainer::Downlink),
+                    message: TunnelMessage::Data(packet.octets),
+                };
+                let datagram = TunnelDatagram {
+                    octets: in_tunnel.encode().map_err(|_| DropReason::TooLong)?,
+                    // TS 29.244 §5.4.13.
+                    marking: orders.forwarding.transport_level_marking,
+                    stands_for,
+                };
+                (gnb, Message::N3(datagram))
+            } else {
+                let octets = packet.octets.to_vec();
+                let network = self.data_network(orders.forwarding.network.as_ref());
+                (network, Message::N6(IpPacket { octets, stands_for }))
+            };
+        ctx.send(*to.ok_or(DropReason::NoRoute)?, message);
+        Ok(())
+    }
+
+    /// The data network with this name, or the only one.
+    fn data_network(&self, name: Option<&NetworkInstance>) -> Option<&NodeId> {
+        let mut networks = self.config.data_networks.iter();
+        let (node, _) = networks.find(|(_, network)| name.is_none_or(|name| *network == name))?;
+        let is_clear = name.is_some() || networks.next().is_none();
+        is_clear.then_some(node)
+    }
+
+    fn drop(
+        &mut self,
+        id: Option<Seid>,
+        reason: DropReason,
+        packet: &UserPacket<'_>,
+        ctx: &mut Ctx<'_, Self>,
+    ) {
+        let amount = packet.amount();
+        if let Some(session) = id.and_then(|id| self.sessions.get_mut(&id)) {
+            session.count(|traffic| traffic.dropped = traffic.dropped.plus(amount));
+        }
+        ctx.emit(|| Event::Dropped {
+            session: id,
+            reason,
+            amount,
+        });
+    }
+}
+
+/// Sends a message that is not about user packets.
+fn send_about_tunnels(gnb: NodeId, packet: &Packet<'_>, ctx: &mut Ctx<'_, Upf>) {
+    match packet.encode() {
+        Ok(octets) => ctx.send(gnb, Message::N3(TunnelDatagram::new(octets))),
+        // The UPF fills in every field that the encoder checks.
+        Err(_) => ctx.emit(|| Event::Ignored),
+    }
+}

@@ -3,7 +3,8 @@
 use alloc::{collections::BTreeMap, vec::Vec};
 
 use rusty_core_codec::ngap::{AmfUeNgapId, CauseRadioNetwork, RanUeNgapId};
-use rusty_core_node::NodeId;
+use rusty_core_node::{NodeId, TimerId};
+use rusty_core_types::PduSessionId;
 use serde::{Deserialize, Serialize};
 
 /// A connection of a phone. If the phone is gone, it only exists on N2, until the AMF
@@ -18,6 +19,17 @@ pub(crate) struct Connection {
     pub(crate) amf_id: Option<AmfUeNgapId>,
 }
 
+/// What the gNB needs to ask the AMF again to let a phone go that is gone.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct Lost {
+    /// Runs until the next try.
+    pub(crate) timer: TimerId,
+    /// How often it expired already.
+    pub(crate) expired: u8,
+    /// The data sessions that the phone had.
+    pub(crate) sessions: Vec<PduSessionId>,
+}
+
 /// All connections. Each phone and each number belongs to at most one.
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(from = "Saved", into = "Saved")]
@@ -26,9 +38,15 @@ pub(crate) struct Connections {
     by_ran_id: BTreeMap<RanUeNgapId, Connection>,
     by_amf_id: BTreeMap<AmfUeNgapId, RanUeNgapId>,
     by_phone: BTreeMap<NodeId, RanUeNgapId>,
+    /// One entry for each connection whose phone is gone.
+    lost: BTreeMap<RanUeNgapId, Lost>,
 }
 
 impl Connections {
+    pub(crate) fn len(&self) -> usize {
+        self.by_ran_id.len()
+    }
+
     /// Connects a phone that is not connected, and gives it a number.
     ///
     /// Numbers count up, so that one is not used again soon after it became free
@@ -94,20 +112,38 @@ impl Connections {
         self.by_ran_id.get(ran_id).copied()
     }
 
+    pub(crate) fn of_ran_id(&self, ran_id: RanUeNgapId) -> Option<Connection> {
+        self.by_ran_id.get(&ran_id).copied()
+    }
+
     pub(crate) fn of_amf_id(&self, amf_id: AmfUeNgapId) -> Option<Connection> {
         let ran_id = self.by_amf_id.get(&amf_id)?;
         self.by_ran_id.get(ran_id).copied()
     }
 
+    /// The numbers of all connections, also of those whose phone is gone.
+    pub(crate) fn all(&self) -> Vec<RanUeNgapId> {
+        self.by_ran_id.keys().copied().collect()
+    }
+
     /// Marks that a phone is gone. Its numbers stay in use.
-    pub(crate) fn lose_phone(&mut self, phone: NodeId) {
+    pub(crate) fn lose_phone(&mut self, phone: NodeId, lost: Lost) {
         let ran_id = self.by_phone.remove(&phone);
         if let Some(connection) = ran_id.and_then(|id| self.by_ran_id.get_mut(&id)) {
             connection.phone = None;
+            self.lost.insert(connection.ran_id, lost);
         }
     }
 
-    pub(crate) fn remove(&mut self, ran_id: RanUeNgapId) -> Option<Connection> {
+    /// A phone that is gone, with the number that the AMF gave it.
+    pub(crate) fn lost(&mut self, ran_id: RanUeNgapId) -> Option<(AmfUeNgapId, &mut Lost)> {
+        let amf_id = self.by_ran_id.get(&ran_id)?.amf_id?;
+        Some((amf_id, self.lost.get_mut(&ran_id)?))
+    }
+
+    /// Forgets a connection. If its phone was gone already, the timer in [`Lost`] has to be
+    /// stopped.
+    pub(crate) fn remove(&mut self, ran_id: RanUeNgapId) -> Option<(Connection, Option<Lost>)> {
         let connection = self.by_ran_id.remove(&ran_id)?;
         if let Some(phone) = connection.phone {
             self.by_phone.remove(&phone);
@@ -115,7 +151,7 @@ impl Connections {
         if let Some(amf_id) = connection.amf_id {
             self.by_amf_id.remove(&amf_id);
         }
-        Some(connection)
+        Some((connection, self.lost.remove(&ran_id)))
     }
 }
 
@@ -124,6 +160,7 @@ impl Connections {
 struct Saved {
     next_id: u32,
     connections: Vec<Connection>,
+    lost: Vec<(RanUeNgapId, Lost)>,
 }
 
 impl From<Connections> for Saved {
@@ -131,6 +168,7 @@ impl From<Connections> for Saved {
         Self {
             next_id: all.next_id,
             connections: all.by_ran_id.into_values().collect(),
+            lost: all.lost.into_iter().collect(),
         }
     }
 }
@@ -139,6 +177,7 @@ impl From<Saved> for Connections {
     fn from(saved: Saved) -> Self {
         let mut all = Self {
             next_id: saved.next_id,
+            lost: saved.lost.into_iter().collect(),
             ..Self::default()
         };
         for connection in saved.connections {

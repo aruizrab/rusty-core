@@ -26,7 +26,7 @@ use rusty_core_crypto::{
     key::{K, Opc},
 };
 use rusty_core_sim::Sim;
-use rusty_core_ue::{Config, Downlink, Event, Failure, Message, Phone, WrongNetwork};
+use rusty_core_ue::{Config, Departure, Downlink, Event, Failure, Message, Phone, WrongNetwork};
 
 /// T3510 and T3520.
 const TIMER: Duration = Duration::from_secs(15);
@@ -175,6 +175,7 @@ fn derives_the_same_keys_as_other_cores() {
             network: "208-93".parse().unwrap(),
             k: K::from_bytes(0x8baf_473f_2f8f_d094_87cc_cbd7_097c_6862_u128.to_be_bytes()),
             opc: Opc::from_bytes(0x8e27_b6af_0e69_2e75_0f32_667a_3b14_605d_u128.to_be_bytes()),
+            concealment_key: None,
         });
         bench.register();
 
@@ -516,10 +517,15 @@ fn trusts_few_messages_without_protection() {
 
 #[test]
 fn a_protected_reject_ends_the_registration() {
-    let cause = GmmCause::PlmnNotAllowedAtLocation;
-    let did = Bench::secured().protected(RegistrationReject { cause });
-    let retry = will_retry(SHORT_PAUSE);
-    assert_eq!(did, [failed(Failure::Rejected(cause)), retry]);
+    // The second is an abnormal case for a phone that is no IAB-node (TS 24.501 §5.5.1.2.5).
+    for cause in [
+        GmmCause::PlmnNotAllowedAtLocation,
+        GmmCause::IabNodeNotAuthorized,
+    ] {
+        let did = Bench::secured().protected(RegistrationReject { cause });
+        let retry = will_retry(SHORT_PAUSE);
+        assert_eq!(did, [failed(Failure::Rejected(cause)), retry]);
+    }
     let did = Bench::secured().protected(AuthenticationReject);
     assert_eq!(did, [failed(Failure::AuthenticationRejected)]);
 }
@@ -622,7 +628,7 @@ fn comes_back_with_its_keys() {
         };
         assert_eq!(*s_tmsi, Some(guti().s_tmsi()));
         let network = bench.network.as_mut().unwrap();
-        assert_eq!(network.open_initial(first), Ok(second_request()));
+        assert_eq!(network.open_initial(first), Ok(second_request().into()));
         assert!(!bench.phone().is_registered());
 
         let did = bench.protected(RegistrationAccept {
@@ -713,21 +719,8 @@ fn a_forged_answer_does_not_cost_a_phone_its_old_keys() {
 #[test]
 fn starts_without_keys_when_no_count_is_left() {
     let mut bench = Bench::idle();
-    use_up_counts(&mut bench, 0);
+    bench.leave_counts(0);
     assert_eq!(request_in(&bench.register()), without_keys());
-}
-
-/// The phone has sent a Security Mode Complete and a Registration Complete.
-fn use_up_counts(bench: &mut Bench, left: u32) {
-    let saved = serde_json::to_string(&bench.sim).unwrap();
-    let count = format!("\"next_sent\":{}", (1 << 24) - left);
-    let used_up = saved.replace("\"next_sent\":2", &count);
-    assert_ne!(used_up, saved);
-    bench.sim = serde_json::from_str(&used_up).unwrap();
-    let saved = serde_json::to_string(&bench.network).unwrap();
-    let count = count.replace("sent", "received");
-    let used_up = saved.replace("\"next_received\":2", &count);
-    bench.network = serde_json::from_str(&used_up).unwrap();
 }
 
 /// The request in the open, which has to be the last thing that the phone did.
@@ -762,7 +755,7 @@ fn first_request() -> RegistrationRequest {
 fn ends_the_connection_when_no_count_is_left() {
     let mut bench = Bench::secured();
     bench.protected(accept());
-    use_up_counts(&mut bench, 1);
+    bench.leave_counts(1);
     let identity = IdentityType::Suci;
     assert_eq!(bench.protected(IdentityRequest { identity }).len(), 1);
     let did = bench.protected(IdentityRequest { identity });
@@ -823,7 +816,7 @@ fn tries_again_with_its_keys() {
         let [Did::Connected(_, Some(_), octets)] = &did[..] else {
             panic!("{did:?}")
         };
-        assert_eq!(network.open_initial(octets), Ok(second_request()));
+        assert_eq!(network.open_initial(octets), Ok(second_request().into()));
     }
 }
 
@@ -856,7 +849,7 @@ fn what_follows_a_reject_depends_on_the_cause() {
             panic!("{did:?}")
         };
         let network = bench.network.as_mut().unwrap();
-        assert_eq!(network.open_initial(octets), Ok(second_request()));
+        assert_eq!(network.open_initial(octets), Ok(second_request().into()));
     };
     let (mut bench, did) = rejected(GmmCause::NoNetworkSlicesAvailable);
     assert_eq!(did, []);
@@ -894,7 +887,7 @@ fn starts_again_at_any_time_when_it_is_told_to() {
         panic!("{did:?}")
     };
     let network = bench.network.as_mut().unwrap();
-    assert_eq!(network.open_initial(first), Ok(second_request()));
+    assert_eq!(network.open_initial(first), Ok(second_request().into()));
     assert!(!bench.phone().is_registered());
 }
 
@@ -944,7 +937,7 @@ fn takes_new_keys_while_it_is_registered() {
         ..second_request()
     };
     let network = bench.network.as_mut().unwrap();
-    assert_eq!(network.open_initial(first), Ok(request));
+    assert_eq!(network.open_initial(first), Ok(request.into()));
 }
 
 /// TS 24.501 §5.4.1.3.5 and §5.4.1.3.7.
@@ -975,7 +968,7 @@ fn a_registered_phone_does_not_trust_every_challenge() {
     assert!(bench.phone().is_registered());
 
     let mut bench = registered();
-    let rejected = Event::Deregistered(Failure::AuthenticationRejected);
+    let rejected = Event::Deregistered(Departure::AuthenticationRejected);
     let did = bench.protected(AuthenticationReject);
     assert_eq!(did, [Did::Reported(rejected)]);
     assert_eq!(bench.wait(FOREVER), []);

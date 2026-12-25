@@ -348,7 +348,41 @@ fn session_message() -> impl Strategy<Value = ngap::Message> {
 }
 
 pub(crate) fn ngap_message() -> impl Strategy<Value = ngap::Message> {
-    prop_oneof![3 => other_ngap_message(), 1 => session_message()]
+    prop_oneof![6 => other_ngap_message(), 2 => session_message(), 1 => reset_message()]
+}
+
+fn reset_message() -> impl Strategy<Value = ngap::Message> {
+    let connection = ue_ids().prop_flat_map(|(amf, ran)| {
+        prop_oneof![
+            Just(ngap::ConnectionIds::Pair { amf, ran }),
+            Just(ngap::ConnectionIds::Amf(amf)),
+            Just(ngap::ConnectionIds::Ran(ran)),
+        ]
+    });
+    let connection = connection.boxed();
+    let connections = prop_oneof![
+        8 => vec(connection.clone(), 1..200),
+        // In several parts.
+        1 => vec(connection, 16_300..16_500),
+    ];
+    let connections = connections.boxed();
+    let reset = prop_oneof![
+        1 => Just(ngap::ResetType::All),
+        3 => connections.clone().prop_map(ngap::ResetType::Connections),
+    ];
+    prop_oneof![
+        (cause(), reset).prop_map(|(cause, reset)| {
+            let cause = Some(cause);
+            ngap::NgReset { cause, reset }.into()
+        }),
+        (of(connections), of(diagnostics())).prop_map(|(connections, diagnostics)| {
+            ngap::NgResetAcknowledge {
+                connections,
+                diagnostics,
+            }
+            .into()
+        }),
+    ]
 }
 
 #[expect(clippy::too_many_lines, reason = "a table with one entry per message")]
@@ -497,14 +531,18 @@ fn other_ngap_message() -> impl Strategy<Value = ngap::Message> {
                 .into()
             }
         ),
-        (ue_ids(), cause()).prop_map(|((amf_ue_id, ran_ue_id), cause)| {
-            ngap::UeContextReleaseRequest {
-                amf_ue_id,
-                ran_ue_id,
-                cause: Some(cause),
+        (ue_ids(), of(vec(session(), 1..=256)), cause()).prop_map(
+            |((amf_ue_id, ran_ue_id), sessions, cause)| {
+                let listed = |ids: Vec<_>| ids.into_iter().map(ngap::ListedSession).collect();
+                ngap::UeContextReleaseRequest {
+                    amf_ue_id,
+                    ran_ue_id,
+                    sessions: sessions.map(listed),
+                    cause: Some(cause),
+                }
+                .into()
             }
-            .into()
-        }),
+        ),
         (released, cause()).prop_map(|(ue_ids, cause)| {
             ngap::UeContextReleaseCommand {
                 ue_ids,
@@ -589,6 +627,7 @@ pub(crate) fn nas_message() -> impl Strategy<Value = nas::Message> {
         AccessType::NonThreeGpp,
         AccessType::Both,
     ]);
+    let left = access.clone();
     let identity_type = select(&[
         IdentityType::Suci,
         IdentityType::Guti,
@@ -644,6 +683,27 @@ pub(crate) fn nas_message() -> impl Strategy<Value = nas::Message> {
         ),
         Just(nas::RegistrationComplete.into()),
         gmm_cause().prop_map(|cause| nas::RegistrationReject { cause }.into()),
+        (any::<bool>(), left.clone(), of(key_set()), identity()).prop_map(
+            |(switch_off, access, key_set, identity)| {
+                nas::DeregistrationRequest {
+                    switch_off,
+                    access,
+                    key_set,
+                    identity,
+                }
+                .into()
+            }
+        ),
+        Just(nas::DeregistrationAccept.into()),
+        (any::<bool>(), left, of(gmm_cause())).prop_map(|(register_again, access, cause)| {
+            nas::NetworkDeregistrationRequest {
+                register_again,
+                access,
+                cause,
+            }
+            .into()
+        }),
+        Just(nas::NetworkDeregistrationAccept.into()),
         (key_set(), vec(any::<u8>(), 2..=255), any::<[[u8; 16]; 2]>()).prop_map(
             |(key_set, abba, [rand, autn])| {
                 nas::AuthenticationRequest {

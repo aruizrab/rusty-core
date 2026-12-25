@@ -35,6 +35,10 @@ pub enum Message {
     RegisterAmf(Request<RegisterAmf>),
     /// Answers [`Message::RegisterAmf`].
     RegisterAmfResponse(ResponseTo<RegisterAmf>),
+    /// Says that an AMF does not serve a phone any more.
+    DeregisterAmf(Request<DeregisterAmf>),
+    /// Answers [`Message::DeregisterAmf`].
+    DeregisterAmfResponse(ResponseTo<DeregisterAmf>),
     /// Says that the sender serves a session.
     RegisterSmf(Request<RegisterSmf>),
     /// Answers [`Message::RegisterSmf`].
@@ -108,6 +112,14 @@ impl HideKeys for Message {
                 operation: RegisterAmf { supi: _, guami: _ },
             })
             | Self::RegisterAmfResponse(Response {
+                id: _,
+                result: Ok(()) | Err(_),
+            })
+            | Self::DeregisterAmf(Request {
+                id: _,
+                operation: DeregisterAmf { supi: _, guami: _ },
+            })
+            | Self::DeregisterAmfResponse(Response {
                 id: _,
                 result: Ok(()) | Err(_),
             })
@@ -248,6 +260,25 @@ impl Operation for RegisterAmf {
     type Error = Error;
 }
 
+/// Says that an AMF does not serve a phone any more:
+/// `PATCH /{ueId}/registrations/amf-3gpp-access` with
+/// `Amf3GppAccessRegistrationModification` (TS 29.503 §6.2.6.2.7). Its purge flag is
+/// always set, because an AMF changes nothing else, so it is not said.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DeregisterAmf {
+    /// The phone.
+    pub supi: Supi,
+    /// The identity of the AMF.
+    pub guami: Guami,
+}
+
+impl Operation for DeregisterAmf {
+    type Output = ();
+    /// [`Error::ContextNotFound`] if no AMF serves the phone, and
+    /// [`Error::InvalidGuami`] if another one does.
+    type Error = Error;
+}
+
 /// Says that the sender serves a session:
 /// `PUT /{ueId}/registrations/smf-registrations/{pduSessionId}` with `SmfRegistration`
 /// (TS 29.503 §6.2.6.2.4). It replaces what the UDM knew about that session.
@@ -376,10 +407,20 @@ pub enum Error {
     UserNotFound,
     /// `DATA_NOT_FOUND`: the subscription does not have what was asked for.
     DataNotFound,
+    /// `DNN_NOT_ALLOWED`: the phone may not use the data network of the session.
+    DnnNotAllowed,
     /// `CONTEXT_NOT_FOUND`: nothing is registered that could be removed.
     ContextNotFound,
-    /// `UNSUPPORTED_PROTECTION_SCHEME`: the SUCI cannot be read.
+    /// `INVALID_GUAMI`: another AMF serves the phone.
+    InvalidGuami,
+    /// `UNSUPPORTED_PROTECTION_SCHEME`: the home network does not know how the SUCI is
+    /// protected.
     UnsupportedProtectionScheme,
+    /// `INVALID_HN_PUBLIC_KEY_IDENTIFIER`: the home network has no such key for the scheme
+    /// of the SUCI.
+    InvalidPublicKeyId,
+    /// `INVALID_SCHEME_OUTPUT`: the SUCI cannot be decrypted, whatever the reason.
+    InvalidSchemeOutput,
     /// `SYSTEM_FAILURE`: for example, the sequence numbers ran out.
     SystemFailure,
 }

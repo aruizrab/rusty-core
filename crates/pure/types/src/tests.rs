@@ -114,6 +114,34 @@ fn supi() {
 }
 
 #[test]
+fn counts_up_from_an_identity() {
+    let supi: Supi = parse("imsi-001010000000009");
+    assert_eq!(supi.plus(0), Some(supi));
+    assert_eq!(supi.plus(1), Some(parse("imsi-001010000000010")));
+    assert_eq!(supi.plus(u32::MAX), Some(parse("imsi-001014294967304")));
+    let last: Supi = parse("imsi-99998");
+    assert_eq!(last.plus(1), Some(parse("imsi-99999")));
+    assert_eq!(last.plus(2), None);
+}
+
+#[test]
+fn packed_msin() {
+    // The scheme input of TS 33.501 §C.4.2.1.
+    let msin: Msin = parse("001002086");
+    assert_eq!(msin.to_packed(), [0x00, 0x01, 0x20, 0x80, 0xF6]);
+    for wrong in [
+        &[][..],
+        &[0xFF],
+        &[0x1F],
+        &[0xF1, 0x21],
+        &[0x21, 0xA3],
+        &[0x21; 6],
+    ] {
+        assert!(Msin::from_packed(wrong).is_err(), "{wrong:X?}");
+    }
+}
+
+#[test]
 fn suci() {
     // The null scheme example of TS 23.003 §2.2B.
     let null: Suci = parse("suci-0-234-15-678-0-0-0999999999");
@@ -351,6 +379,14 @@ proptest! {
         prop_assert_eq!(imsi.msin(plmn), Some(msin));
         round_trip(&plmn, &format!("{}-{}", plmn.mcc, plmn.mnc));
         round_trip(&Supi::Imsi(imsi), &format!("imsi-{}{}{msin}", plmn.mcc, plmn.mnc));
+    }
+
+    #[test]
+    fn packed_msin_round_trip(digits in digits(1..=10)) {
+        let msin = Msin::from_digits(digits.iter().copied()).unwrap();
+        let packed = msin.to_packed();
+        prop_assert_eq!(packed.len(), digits.len().div_ceil(2));
+        prop_assert_eq!(Msin::from_packed(&packed), Ok(msin));
     }
 
     #[test]

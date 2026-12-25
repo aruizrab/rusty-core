@@ -5,12 +5,13 @@ use core::net::{Ipv4Addr, Ipv6Addr};
 
 use oxirush_pfcp as wire;
 use rusty_core_types::Teid;
+use serde::{Deserialize, Serialize};
 
 use super::{DestinationInterface, NetworkInstance};
 use crate::pfcp::element::{Element, Notes, Value};
 
 /// The address of a node: IPv4, IPv6 or both.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum Addresses {
     /// Only IPv4.
     V4(Ipv4Addr),
@@ -50,7 +51,7 @@ impl Addresses {
 }
 
 /// Which addresses the user plane function has to choose.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum Family {
     /// One of IPv4.
     V4,
@@ -80,7 +81,7 @@ impl Family {
 }
 
 /// Name of a node (TS 29.244 §8.2.38).
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum NodeId {
     /// An IPv4 address.
     Ipv4(Ipv4Addr),
@@ -113,11 +114,13 @@ impl Value for NodeId {
 
 /// Name of a session, chosen by the function that receives messages with it. 0 stands
 /// for a session whose name is not known (TS 29.244 §7.2.2.4.2).
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(
+    Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize,
+)]
 pub struct Seid(pub u64);
 
 /// Where a function receives messages about a session (TS 29.244 §8.2.37).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct FSeid {
     /// Name of the session.
     pub seid: Seid,
@@ -150,7 +153,7 @@ impl Value for FSeid {
 
 /// One end of a tunnel for user traffic (TS 29.244 §8.2.3). It has the same number at
 /// both addresses.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct Tunnel {
     /// Number of the tunnel at its receiver.
     pub teid: Teid,
@@ -186,7 +189,7 @@ impl Value for Tunnel {
 }
 
 /// The tunnel that packets arrive in (TS 29.244 §8.2.3).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum LocalTunnel {
     /// The control plane function chose it.
     Given(Tunnel),
@@ -230,7 +233,7 @@ impl Value for LocalTunnel {
 }
 
 /// Which address of a packet is that of the phone (TS 29.244 §8.2.62).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum Direction {
     /// The source, so the packet comes from the phone.
     Source,
@@ -243,7 +246,7 @@ pub enum Direction {
 /// The prefix of an IPv6 address has 64 bits. Other lengths need features that
 /// [`UpFeatures::IP6PL`](crate::pfcp::UpFeatures::IP6PL) and prefix delegation stand for,
 /// and are refused.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum PhoneAddress {
     /// The control plane function chose it.
     Given(Addresses),
@@ -254,7 +257,7 @@ pub enum PhoneAddress {
 }
 
 /// Packets from or to a phone (TS 29.244 §8.2.62).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct PhoneTraffic {
     /// Whether the packets come from the phone or go to it.
     pub direction: Direction,
@@ -327,7 +330,7 @@ impl Value for Addresses {
 
 /// The tunnel to put packets in (TS 29.244 §8.2.56). Other outer headers are not
 /// supported, and refused.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct OuterHeaderCreation(pub Tunnel);
 
 impl Value for OuterHeaderCreation {
@@ -362,7 +365,7 @@ impl Value for OuterHeaderCreation {
 }
 
 /// A node at the other end of tunnels (TS 29.244 §8.2.70).
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize)]
 pub struct TunnelPeer {
     /// Its address.
     pub addresses: Addresses,

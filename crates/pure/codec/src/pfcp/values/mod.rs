@@ -5,6 +5,9 @@ mod traffic;
 mod usage;
 
 use alloc::{borrow::ToOwned, vec::Vec};
+use core::time::Duration;
+
+use serde::{Deserialize, Serialize};
 
 pub use self::{endpoints::*, traffic::*, usage::*};
 use super::{
@@ -43,7 +46,9 @@ numbers! { u8, u16, u32, }
 macro_rules! named_numbers {
     ($($(#[$doc:meta])* $name:ident($type:ty);)*) => {$(
         $(#[$doc])*
-        #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+        #[derive(
+            Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize,
+        )]
         pub struct $name(pub $type);
 
         impl Element for $name {
@@ -86,13 +91,20 @@ impl Timestamp {
         #[expect(clippy::cast_possible_truncation, reason = "eras are meant to be lost")]
         Self(seconds.wrapping_add(2_208_988_800) as u32)
     }
+
+    /// The moment this much later, in whole seconds.
+    #[must_use]
+    pub const fn after(self, time: Duration) -> Self {
+        #[expect(clippy::cast_possible_truncation, reason = "eras are meant to be lost")]
+        Self(self.0.wrapping_add(time.as_secs() as u32))
+    }
 }
 
 /// Text or octets that the two functions have agreed on.
 macro_rules! names {
     ($($(#[$doc:meta])* $name:ident;)*) => {$(
         $(#[$doc])*
-        #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+        #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
         pub struct $name(pub Vec<u8>);
 
         impl Element for $name {
@@ -134,7 +146,7 @@ macro_rules! choices {
         }
     )*) => {$(
         $(#[$doc])*
-        #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+        #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
         pub enum $name {
             $($(#[$choice_doc])* $choice = $code,)*
         }
@@ -232,7 +244,7 @@ choices! {
 }
 
 /// The rule that could not be stored or applied (TS 29.244 §8.2.80).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize)]
 pub enum FailedRuleId {
     /// A packet detection rule.
     Pdr(PdrId),

@@ -42,6 +42,22 @@ pub enum Effect<M, T, E> {
     },
 }
 
+/// A random number from 0 up to but not including `bound`, all equally likely. Returns 0 if
+/// `bound` is 0. Nodes use [`Ctx::random_below`].
+pub fn random_below(rng: &mut dyn Rng, bound: u64) -> u64 {
+    if bound == 0 {
+        return 0;
+    }
+    // Drop the lowest values, so that the rest is a multiple of `bound`.
+    let excess = bound.wrapping_neg() % bound;
+    loop {
+        let value = rng.next_u64();
+        if value >= excess {
+            return value % bound;
+        }
+    }
+}
+
 /// The only way for a node to reach anything outside its own state.
 pub struct Ctx<'a, N: Node> {
     now: Time,
@@ -145,17 +161,7 @@ impl<'a, N: Node> Ctx<'a, N> {
     /// A random number from 0 up to but not including `bound`, all equally
     /// likely. Returns 0 if `bound` is 0.
     pub fn random_below(&mut self, bound: u64) -> u64 {
-        if bound == 0 {
-            return 0;
-        }
-        // Drop the lowest values, so that the rest is a multiple of `bound`.
-        let excess = bound.wrapping_neg() % bound;
-        loop {
-            let value = self.rng.next_u64();
-            if value >= excess {
-                return value % bound;
-            }
-        }
+        random_below(self.rng, bound)
     }
 
     /// Lets a node that is part of this one handle an input.

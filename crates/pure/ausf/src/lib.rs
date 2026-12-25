@@ -148,6 +148,8 @@ impl Ausf {
             | nudm::Message::ConfirmAuth(_)
             | nudm::Message::RegisterAmf(_)
             | nudm::Message::RegisterAmfResponse(_)
+            | nudm::Message::DeregisterAmf(_)
+            | nudm::Message::DeregisterAmfResponse(_)
             | nudm::Message::RegisterSmf(_)
             | nudm::Message::RegisterSmfResponse(_)
             | nudm::Message::DeregisterSmf(_)
@@ -327,8 +329,12 @@ fn refusal(error: nudm::Error) -> nausf::Error {
     match error {
         nudm::Error::UserNotFound => nausf::Error::UserNotFound,
         nudm::Error::UnsupportedProtectionScheme => nausf::Error::UnsupportedProtectionScheme,
-        nudm::Error::DataNotFound | nudm::Error::ContextNotFound | nudm::Error::SystemFailure => {
-            nausf::Error::AvGenerationProblem
-        }
+        nudm::Error::InvalidPublicKeyId => nausf::Error::InvalidPublicKeyId,
+        nudm::Error::InvalidSchemeOutput => nausf::Error::InvalidSchemeOutput,
+        nudm::Error::DataNotFound
+        | nudm::Error::DnnNotAllowed
+        | nudm::Error::ContextNotFound
+        | nudm::Error::InvalidGuami
+        | nudm::Error::SystemFailure => nausf::Error::AvGenerationProblem,
     }
 }

@@ -1,0 +1,393 @@
+//! Sessions in user plane functions (TS 29.244 §6.3).
+
+use alloc::{boxed::Box, vec::Vec};
+use core::time::Duration;
+
+use rusty_core_codec::pfcp::{
+    Addresses, Body, Cause, EncodeError, FSeid, FailedRuleId, ReportResponseFlags, Seid,
+    SessionDeletionRequest, SessionEstablishmentRequest, SessionModificationRequest,
+    SessionReportRequest, SessionReportResponse,
+    delivery::{Failure, ReplyTo},
+};
+use rusty_core_node::{Ctx, NodeId};
+use serde::{Deserialize, Serialize};
+
+use crate::{
+    Association, Event, Loss, NewSession, NotSent, Operation, Purpose, Smf, Timer,
+    data_sessions::Change,
+};
+
+/// How long to wait before the UPF is asked again to delete a session. Our choice: PFCP does
+/// not say what to do about a refusal, and a reason such as congestion goes away again.
+const DELETE_AGAIN_AFTER: Duration = Duration::from_secs(30);
+
+/// A session that the SMF has in a UPF.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct Session {
+    pub(crate) upf: NodeId,
+    state: State,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+enum State {
+    /// The UPF was asked to create it.
+    Establishing { then_delete: bool },
+    /// It exists, under this name of the UPF.
+    Ready(Seid),
+    /// The UPF was asked to change it.
+    Modifying { remote: Seid, then_delete: bool },
+    /// The UPF was asked to delete it. If it refused, it is asked again later.
+    Deleting(Seid),
+}
+
+impl Smf {
+    /// Asks a UPF to create a session, and returns the identifier that events name it
+    /// by. [`Event::SessionEstablished`], [`Event::SessionRefused`] or
+    /// [`Event::SessionLost`] follows.
+    ///
+    /// # Errors
+    ///
+    /// If the request was not sent. Then there is no session, and no event follows.
+    pub fn establish(
+        &mut self,
+        upf: NodeId,
+        session: NewSession,
+        ctx: &mut Ctx<'_, Self>,
+    ) -> Result<Seid, NotSent> {
+        if !self.is_associated(upf) {
+            return Err(NotSent::NotAssociated);
+        }
+        let id = Seid(self.next_session);
+        let NewSession {
+            pdn_type,
+            pdrs,
+            fars,
+            qers,
+        } = session;
+        let request = SessionEstablishmentRequest {
+            node: self.config.name.clone(),
+            cp_seid: FSeid {
+                seid: id,
+                addresses: Addresses::V4(self.config.address),
+            },
+            pdrs,
+            fars,
+            urrs: Vec::new(),
+            qers,
+            bar: None,
+            pdn_type: Some(pdn_type),
+            inactivity_timer: None,
+        };
+        // The UPF has not chosen a name yet (TS 29.244 §7.2.2.4.2).
+        let session = Some(Seid(0));
+        self.delivery
+            .request(upf, session, request, Purpose::Establish(id), ctx)
+            .map_err(NotSent::Invalid)?;
+        self.next_session += 1;
+        let state = State::Establishing { then_delete: false };
+        self.sessions.insert(id, Session { upf, state });
+        Ok(id)
+    }
+
+    /// Asks the UPF to change a session. [`Event::SessionModified`],
+    /// [`Event::SessionRefused`] or [`Event::SessionLost`] follows.
+    ///
+    /// # Errors
+    ///
+    /// If the request was not sent. Then the session stays as it is, and no event
+    /// follows.
+    pub fn modify(
+        &mut self,
+        id: Seid,
+        changes: SessionModificationRequest,
+        ctx: &mut Ctx<'_, Self>,
+    ) -> Result<(), NotSent> {
+        let session = self.sessions.get_mut(&id).ok_or(NotSent::UnknownSession)?;
+        if !matches!(
+            self.associations.get(&session.upf),
+            Some(Association::Up { .. })
+        ) {
+            return Err(NotSent::NotAssociated);
+        }
+        let State::Ready(remote) = session.state else {
+            return Err(NotSent::Busy);
+        };
+        let purpose = Purpose::Modify(id);
+        self.delivery
+            .request(session.upf, Some(remote), changes, purpose, ctx)
+            .map_err(NotSent::Invalid)?;
+        session.state = State::Modifying {
+            remote,
+            then_delete: false,
+        };
+        Ok(())
+    }
+
+    /// Deletes a session, as soon as the UPF has answered what it was asked before.
+    /// [`Event::SessionDeleted`] or [`Event::SessionLost`] follows, and nothing about what
+    /// was under way.
+    ///
+    /// If the UPF refuses, which [`Event::SessionRefused`] reports, the SMF asks again later
+    /// for as long as the association lasts. It does not give up the association, because
+    /// that would end the sessions of all other phones too.
+    ///
+    /// # Errors
+    ///
+    /// If the SMF does not know the session, or is not able to ask the UPF. It does
+    /// nothing if the session is being deleted already.
+    pub fn delete(&mut self, id: Seid, ctx: &mut Ctx<'_, Self>) -> Result<(), NotSent> {
+        let session = self.sessions.get_mut(&id).ok_or(NotSent::UnknownSession)?;
+        if !matches!(
+            self.associations.get(&session.upf),
+            Some(Association::Up { .. })
+        ) {
+            return Err(NotSent::NotAssociated);
+        }
+        match &mut session.state {
+            State::Establishing { then_delete } | State::Modifying { then_delete, .. } => {
+                *then_delete = true;
+                Ok(())
+            }
+            State::Deleting(_) => Ok(()),
+            State::Ready(remote) => {
+                let remote = *remote;
+                self.send_deletion(id, remote, ctx)
+                    .map_err(NotSent::Invalid)
+            }
+        }
+    }
+
+    fn send_deletion(
+        &mut self,
+        id: Seid,
+        remote: Seid,
+        ctx: &mut Ctx<'_, Self>,
+    ) -> Result<(), EncodeError> {
+        let Some(session) = self.sessions.get_mut(&id) else {
+            return Ok(());
+        };
+        let request = SessionDeletionRequest {};
+        let purpose = Purpose::Delete(id);
+        self.delivery
+            .request(session.upf, Some(remote), request, purpose, ctx)?;
+        session.state = State::Deleting(remote);
+        Ok(())
+    }
+
+    /// Asks the UPF again to delete a session.
+    pub(crate) fn delete_again(&mut self, id: Seid, ctx: &mut Ctx<'_, Self>) {
+        let Some(session) = self.sessions.get(&id) else {
+            return;
+        };
+        // An association that is ending takes the session with it.
+        if let State::Deleting(remote) = session.state
+            && self.is_associated(session.upf)
+            && let Err(error) = self.send_deletion(id, remote, ctx)
+        {
+            ctx.emit(|| Event::NotSent(error));
+        }
+    }
+
+    pub(crate) fn establishment_answered(
+        &mut self,
+        upf: NodeId,
+        id: Seid,
+        result: Result<Body, Failure>,
+        ctx: &mut Ctx<'_, Self>,
+    ) {
+        let response = match result {
+            Ok(Body::SessionEstablishmentResponse(response)) => *response,
+            other => return self.unusable(upf, &other, ctx),
+        };
+        let Some(session) = self.sessions.get_mut(&id) else {
+            return;
+        };
+        let then_delete = session.state == State::Establishing { then_delete: true };
+        match response.up_seid {
+            Some(FSeid { seid: remote, .. }) if response.cause.is_accepted() => {
+                session.state = State::Ready(remote);
+                let created = response.created_pdrs;
+                if !self.delete_now(id, remote, then_delete, ctx) {
+                    ctx.emit(|| Event::SessionEstablished {
+                        session: id,
+                        created: created.clone(),
+                    });
+                    self.user_plane_changed(id, &Change::Created(created), ctx);
+                }
+            }
+            _ if then_delete => self.deleted(id, ctx),
+            _ => {
+                self.sessions.remove(&id);
+                let operation = Operation::Establish;
+                self.refused(id, operation, response.cause, response.failed_rule, ctx);
+            }
+        }
+        self.check_association(upf, response.cause, ctx);
+    }
+
+    pub(crate) fn modification_answered(
+        &mut self,
+        upf: NodeId,
+        id: Seid,
+        result: Result<Body, Failure>,
+        ctx: &mut Ctx<'_, Self>,
+    ) {
+        let response = match result {
+            Ok(Body::SessionModificationResponse(response)) => *response,
+            other => return self.unusable(upf, &other, ctx),
+        };
+        let Some(session) = self.sessions.get_mut(&id) else {
+            return;
+        };
+        let State::Modifying {
+            remote,
+            then_delete,
+        } = session.state
+        else {
+            return;
+        };
+        if response.cause == Cause::SessionContextNotFound {
+            if then_delete {
+                self.deleted(id, ctx);
+            } else {
+                self.sessions.remove(&id);
+                ctx.emit(|| Event::SessionLost(id));
+                self.user_plane_changed(id, &Change::Gone, ctx);
+            }
+            return;
+        }
+        session.state = State::Ready(remote);
+        if !self.delete_now(id, remote, then_delete, ctx) {
+            if response.cause.is_accepted() {
+                let created = response.created_pdrs;
+                ctx.emit(|| Event::SessionModified {
+                    session: id,
+                    created,
+                });
+                self.user_plane_changed(id, &Change::Modified, ctx);
+            } else {
+                let operation = Operation::Modify;
+                self.refused(id, operation, response.cause, response.failed_rule, ctx);
+            }
+        }
+        self.check_association(upf, response.cause, ctx);
+    }
+
+    pub(crate) fn deletion_answered(
+        &mut self,
+        upf: NodeId,
+        id: Seid,
+        result: Result<Body, Failure>,
+        ctx: &mut Ctx<'_, Self>,
+    ) {
+        let cause = match result {
+            Ok(Body::SessionDeletionResponse(response)) => response.cause,
+            other => return self.unusable(upf, &other, ctx),
+        };
+        let Some(session) = self.sessions.get_mut(&id) else {
+            return;
+        };
+        let State::Deleting(_) = session.state else {
+            return;
+        };
+        // One that the UPF does not have is gone too.
+        if cause.is_accepted() || cause == Cause::SessionContextNotFound {
+            self.deleted(id, ctx);
+        } else {
+            // Nobody cancels it: if the session is gone by then, it does nothing.
+            ctx.set_timer(DELETE_AGAIN_AFTER, Timer::DeleteAgain(id));
+            self.refused(id, Operation::Delete, cause, None, ctx);
+        }
+        self.check_association(upf, cause, ctx);
+    }
+
+    /// Deletes a session if somebody asked for that while the UPF was busy with it.
+    fn delete_now(
+        &mut self,
+        id: Seid,
+        remote: Seid,
+        then_delete: bool,
+        ctx: &mut Ctx<'_, Self>,
+    ) -> bool {
+        if then_delete && let Err(error) = self.send_deletion(id, remote, ctx) {
+            ctx.emit(|| Event::NotSent(error));
+        }
+        then_delete
+    }
+
+    fn deleted(&mut self, id: Seid, ctx: &mut Ctx<'_, Self>) {
+        self.sessions.remove(&id);
+        ctx.emit(|| Event::SessionDeleted(id));
+        self.user_plane_changed(id, &Change::Gone, ctx);
+    }
+
+    /// Nobody knows whether the UPF did what it was asked for. Starting anew is the only
+    /// way to be sure of what it has.
+    fn unusable(&mut self, upf: NodeId, result: &Result<Body, Failure>, ctx: &mut Ctx<'_, Self>) {
+        // The delivery only passes on a response of the right kind.
+        if let Err(reason) = result {
+            self.lose(upf, Loss::Failed(*reason), ctx);
+        }
+    }
+
+    /// A UPF without the association does not have its sessions either.
+    fn check_association(&mut self, upf: NodeId, cause: Cause, ctx: &mut Ctx<'_, Self>) {
+        if cause == Cause::NoEstablishedPfcpAssociation {
+            self.lose(upf, Loss::Forgotten, ctx);
+        }
+    }
+
+    /// Passes a report on (TS 29.244 §6.3.5.3).
+    pub(crate) fn session_reported(
+        &mut self,
+        upf: NodeId,
+        id: Seid,
+        report: Box<SessionReportRequest>,
+        reply: ReplyTo,
+        ctx: &mut Ctx<'_, Self>,
+    ) {
+        let mut cause = self.cause_for(upf, ctx);
+        let session = self.sessions.get(&id).filter(|session| session.upf == upf);
+        if cause.is_accepted() && session.is_none() {
+            cause = Cause::SessionContextNotFound;
+            ctx.emit(|| Event::Refused(cause));
+        }
+        let remote = session.and_then(|session| match session.state {
+            State::Establishing { .. } => None,
+            State::Ready(remote) | State::Modifying { remote, .. } | State::Deleting(remote) => {
+                Some(remote)
+            }
+        });
+        let response = SessionReportResponse {
+            cause,
+            offending_element: None,
+            update_bar: None,
+            flags: ReportResponseFlags::default(),
+        };
+        // 0 if the name is not known (TS 29.244 §7.2.2.4.2).
+        self.answer(reply, Some(remote.unwrap_or_default()), response, ctx);
+        if cause.is_accepted() {
+            ctx.emit(|| Event::SessionReport {
+                session: id,
+                report,
+            });
+        }
+    }
+
+    fn refused(
+        &mut self,
+        session: Seid,
+        operation: Operation,
+        cause: Cause,
+        rule: Option<FailedRuleId>,
+        ctx: &mut Ctx<'_, Self>,
+    ) {
+        ctx.emit(|| Event::SessionRefused {
+            session,
+            operation,
+            cause,
+            rule,
+        });
+        self.user_plane_changed(session, &Change::Refused(operation, cause), ctx);
+    }
+}

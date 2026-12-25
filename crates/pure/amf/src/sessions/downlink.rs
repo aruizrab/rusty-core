@@ -1,0 +1,392 @@
+//! What SMFs have for phones and gNBs.
+
+use alloc::{vec, vec::Vec};
+
+use rusty_core_codec::{
+    nas::{DlNasTransport, NasContainer},
+    ngap::{
+        self, AmfUeNgapId, NasPdu, PduSessionResourceReleaseCommand,
+        PduSessionResourceSetupRequest, SessionItem, SessionToSetUp,
+    },
+    sbi::{
+        Request, RequestId, Response, ResponseTo,
+        namf::{self, N1N2MessageTransfer, Transferred},
+        nsmf::{
+            self, CreateSmContext, NotifySmContextStatus, ToGnb, UpdateError, UpdateSmContext,
+            Updated,
+        },
+    },
+};
+use rusty_core_node::{Ctx, NodeId};
+use rusty_core_types::{PduSessionId, Supi};
+
+use super::{
+    Delivery, GnbPart,
+    contexts::{Owner, Question, State},
+    radio::{Client, Task},
+};
+use crate::{Amf, Event, Message, n2::send_ngap, phones::Reach};
+
+impl Amf {
+    /// An SMF has something on its own (TS 29.518 §5.2.2.3.1).
+    pub(super) fn transfer_requested(
+        &mut self,
+        smf: NodeId,
+        request: Request<N1N2MessageTransfer>,
+        ctx: &mut Ctx<'_, Self>,
+    ) {
+        let id = request.id;
+        let N1N2MessageTransfer {
+            supi,
+            session,
+            slice,
+            nas,
+            gnb,
+            skip_if_idle,
+        } = request.operation;
+        // This is checked now and not when the message is sent, because the SMF may give
+        // the session up while the message waits, such as one that refuses the session.
+        let owner = match self.phones.reach(supi) {
+            Reach::Unknown => Err(namf::Error::ContextNotFound),
+            Reach::Registering(_) | Reach::Accepted(_) => Err(namf::Error::RegistrationOngoing),
+            Reach::Idle | Reach::ChangingKeys(_) | Reach::Registered(_) => {
+                self.sessions.served_by(smf, supi, session)
+            }
+        };
+        match owner {
+            Ok(owner) => {
+                let gnb = gnb.map(|command| GnbPart {
+                    owner,
+                    slice,
+                    command,
+                });
+                let delivery = Delivery {
+                    nas,
+                    gnb,
+                    skip_if_idle,
+                    asked_by: Some((smf, id)),
+                    ..Delivery::new(supi, session)
+                };
+                self.deliver(delivery, ctx);
+            }
+            Err(error) => {
+                ctx.emit(|| Event::TransferRefused(error));
+                answer_transfer(smf, id, Err(error), ctx);
+            }
+        }
+    }
+
+    /// An SMF made a context for a session, or refused to.
+    pub(super) fn creation_answered(
+        &mut self,
+        smf: NodeId,
+        response: ResponseTo<CreateSmContext>,
+        ctx: &mut Ctx<'_, Self>,
+    ) {
+        let Response { id, result } = response;
+        let Some(Question { supi, session, .. }) = self.sessions.answered(smf, id) else {
+            return ctx.emit(|| Event::Ignored);
+        };
+        let route = self.sessions.route(supi, session);
+        let waiting = route.filter(|route| route.state == State::Asked(id));
+        match (waiting, result) {
+            (Some(mut route), Ok(context)) => {
+                route.state = State::Known(context);
+                self.sessions.insert(supi, session, route);
+            }
+            (Some(_), Err(error)) => {
+                self.sessions.remove(supi, session);
+                if error.nas.is_some() {
+                    let delivery = Delivery {
+                        nas: error.nas,
+                        ..Delivery::new(supi, session)
+                    };
+                    self.deliver(delivery, ctx);
+                }
+            }
+            // The phone does not want this session any more.
+            (None, Ok(context)) => self.release_context(Owner { smf, context }, ctx),
+            (None, Err(_)) => {}
+        }
+    }
+
+    /// An SMF answers what a phone or a gNB said.
+    pub(super) fn update_answered(
+        &mut self,
+        smf: NodeId,
+        response: ResponseTo<UpdateSmContext>,
+        ctx: &mut Ctx<'_, Self>,
+    ) {
+        let Some(Question {
+            context: Some(context),
+            supi,
+            session,
+            ..
+        }) = self.sessions.answered(smf, response.id)
+        else {
+            return ctx.emit(|| Event::Ignored);
+        };
+        let owner = Owner { smf, context };
+        let route = self.sessions.route(supi, session);
+        let Some(route) = route.filter(|route| route.owner() == Some(owner)) else {
+            // The session is gone since.
+            return;
+        };
+        let (Updated { nas, gnb }, error) = match response.result {
+            Ok(updated) => (updated, None),
+            Err(UpdateError { error, nas, gnb }) => (Updated { nas, gnb }, Some(error)),
+        };
+        if error == Some(nsmf::Error::ContextNotFound) {
+            self.sessions.remove(supi, session);
+            ctx.emit(|| Event::SessionReleased { supi, session });
+        }
+        if nas.is_some() || gnb.is_some() {
+            let gnb = gnb.map(|command| GnbPart {
+                owner,
+                slice: route.slice,
+                command,
+            });
+            let delivery = Delivery {
+                nas,
+                gnb,
+                ..Delivery::new(supi, session)
+            };
+            self.deliver(delivery, ctx);
+        }
+    }
+
+    /// An SMF says that a session is gone (TS 29.502 §5.2.2.5). It can also mean an older
+    /// session with the same number, which the AMF does not have any more.
+    pub(super) fn session_gone(
+        &mut self,
+        smf: NodeId,
+        request: &Request<NotifySmContextStatus>,
+        ctx: &mut Ctx<'_, Self>,
+    ) {
+        let NotifySmContextStatus {
+            supi,
+            session,
+            context,
+        } = request.operation;
+        let owner = Owner { smf, context };
+        let result = if self.sessions.is_current(supi, session, owner) {
+            self.sessions.remove(supi, session);
+            ctx.emit(|| Event::SessionReleased { supi, session });
+            Ok(())
+        } else {
+            Err(nsmf::Error::ContextNotFound)
+        };
+        let response = nsmf::Message::NotifySmContextStatusResponse(request.respond(result));
+        ctx.send(smf, Message::Nsmf(response));
+    }
+
+    /// Handles what waited for a phone to switch to new keys.
+    pub(crate) fn deliver_held(&mut self, held: Vec<Delivery>, ctx: &mut Ctx<'_, Self>) {
+        for delivery in held {
+            self.deliver(delivery, ctx);
+        }
+    }
+
+    /// Handles what waited for a phone that did not get new keys. If the old ones have too
+    /// few counts left, messages for the phone are refused. Waiting on would ask for new keys
+    /// again at once, for as long as the AUSF fails.
+    pub(crate) fn deliver_with_old_keys(
+        &mut self,
+        id: AmfUeNgapId,
+        held: Vec<Delivery>,
+        ctx: &mut Ctx<'_, Self>,
+    ) {
+        for delivery in held {
+            if delivery.nas.is_some() && self.phones.saves_counts(id) {
+                report_delivery(&delivery, Err(namf::Error::InsufficientResources), ctx);
+            } else {
+                self.deliver(delivery, ctx);
+            }
+        }
+    }
+
+    /// Sends something to a phone or its gNB, and tells the SMF what became of it if it
+    /// asked for that.
+    pub(super) fn deliver(&mut self, delivery: Delivery, ctx: &mut Ctx<'_, Self>) {
+        let reach = self.phones.reach(delivery.supi);
+        let result = match reach {
+            Reach::ChangingKeys(id) => return self.hold(id, delivery, ctx),
+            // What is only for the gNB uses up no counts.
+            Reach::Registered(id) if delivery.nas.is_some() && self.phones.saves_counts(id) => {
+                self.hold(id, delivery, ctx);
+                // An earlier try to get new keys may have failed.
+                return self.renew_keys_if_needed(id, ctx);
+            }
+            Reach::Registered(id) => self.pass_on(id, &delivery, ctx),
+            Reach::Registering(_) | Reach::Accepted(_) => Err(namf::Error::RegistrationOngoing),
+            Reach::Idle => without_connection(&delivery),
+            Reach::Unknown => Err(namf::Error::ContextNotFound),
+        };
+        report_delivery(&delivery, result, ctx);
+        // These messages use up the counts of the keys too.
+        if let Reach::Registered(id) = reach {
+            self.renew_keys_if_needed(id, ctx);
+        }
+    }
+
+    /// Lets something wait until the phone has its new keys, unless too much does already.
+    /// Then it is dropped, and the SMF learns that if it asked for the delivery. What it only
+    /// answered to the phone or the gNB is lost like a message on the radio.
+    fn hold(&mut self, id: AmfUeNgapId, delivery: Delivery, ctx: &mut Ctx<'_, Self>) {
+        if let Some(delivery) = self.phones.hold(id, delivery) {
+            let error = namf::Error::InsufficientResources;
+            report_delivery(&delivery, Err(error), ctx);
+        }
+    }
+
+    /// Sends it to a phone that is connected (TS 23.502 §4.3.2.2.1, step 12, and
+    /// §4.3.4.2, step 4).
+    fn pass_on(
+        &mut self,
+        id: AmfUeNgapId,
+        delivery: &Delivery,
+        ctx: &mut Ctx<'_, Self>,
+    ) -> Result<Transferred, namf::Error> {
+        let session = delivery.session;
+        let connection = self.phones.connection(id);
+        let connection = connection.ok_or(namf::Error::SystemFailure)?;
+        // It may have waited until the phone gave the session up.
+        if let Some(GnbPart {
+            owner,
+            command: ToGnb::SetUp(_),
+            ..
+        }) = delivery.gnb
+            && !self.sessions.is_current(delivery.supi, session, owner)
+        {
+            return Err(namf::Error::ContextNotFound);
+        }
+        let nas = match &delivery.nas {
+            Some(payload) => Some(
+                self.wrap(id, delivery, payload, ctx)
+                    .ok_or(namf::Error::SystemFailure)?,
+            ),
+            None => None,
+        };
+        let Some(GnbPart {
+            owner,
+            slice,
+            command,
+        }) = &delivery.gnb
+        else {
+            let nas = nas.ok_or(namf::Error::MandatoryIeMissing)?;
+            self.send_nas(id, nas, ctx);
+            return Ok(Transferred::Initiated);
+        };
+        let (amf_ue_id, ran_ue_id) = (id, connection.ran_id);
+        let (task, message): (_, ngap::Message) = match command {
+            ToGnb::SetUp(transfer) => {
+                let request = PduSessionResourceSetupRequest {
+                    amf_ue_id,
+                    ran_ue_id,
+                    nas: None,
+                    sessions: vec![SessionToSetUp {
+                        session,
+                        // The phone gets it only if the gNB can set the session up
+                        // (TS 38.413 §8.2.1.2).
+                        nas,
+                        slice: *slice,
+                        transfer: transfer.clone(),
+                    }],
+                    // The subscription does not say how much a phone may send.
+                    ue_ambr: None,
+                };
+                (Task::SetUp, request.into())
+            }
+            ToGnb::Release(transfer) => {
+                let command = PduSessionResourceReleaseCommand {
+                    amf_ue_id,
+                    ran_ue_id,
+                    nas,
+                    sessions: vec![SessionItem {
+                        session,
+                        transfer: transfer.clone(),
+                    }],
+                };
+                (Task::Release, command.into())
+            }
+        };
+        if !send_ngap(connection.gnb, &message, ctx) {
+            return Err(namf::Error::SystemFailure);
+        }
+        if let Some(radio) = self.phones.radio(id) {
+            radio.told(session, task, Client::Smf(*owner));
+        }
+        Ok(Transferred::Initiated)
+    }
+
+    /// Puts a session message in one of the AMF (TS 24.501 §5.4.5.3.2 a and e).
+    fn wrap(
+        &mut self,
+        id: AmfUeNgapId,
+        delivery: &Delivery,
+        payload: &NasContainer,
+        ctx: &mut Ctx<'_, Self>,
+    ) -> Option<NasPdu> {
+        let message = DlNasTransport {
+            session: delivery.session,
+            payload: payload.clone(),
+            cause: delivery.cause,
+            back_off: None,
+        };
+        self.protect(id, message, ctx)
+    }
+}
+
+impl Delivery {
+    /// For the session with this number. It has no content yet.
+    pub(super) const fn new(supi: Supi, session: PduSessionId) -> Self {
+        Self {
+            supi,
+            session,
+            nas: None,
+            cause: None,
+            gnb: None,
+            skip_if_idle: false,
+            asked_by: None,
+        }
+    }
+}
+
+/// Reports what became of something, also to the SMF if it asked for that.
+fn report_delivery(
+    delivery: &Delivery,
+    result: Result<Transferred, namf::Error>,
+    ctx: &mut Ctx<'_, Amf>,
+) {
+    if let Err(error) = result {
+        ctx.emit(|| Event::TransferRefused(error));
+    }
+    if let Some((smf, id)) = delivery.asked_by {
+        answer_transfer(smf, id, result, ctx);
+    }
+}
+
+fn answer_transfer(
+    smf: NodeId,
+    id: RequestId,
+    result: Result<Transferred, namf::Error>,
+    ctx: &mut Ctx<'_, Amf>,
+) {
+    let response = namf::Message::N1N2MessageTransferResponse(Response { id, result });
+    ctx.send(smf, Message::Namf(response));
+}
+
+/// What the SMF learns if a phone is known but not connected (TS 29.518 §5.2.2.3.1.2).
+/// The AMF does not page it.
+fn without_connection(delivery: &Delivery) -> Result<Transferred, namf::Error> {
+    match delivery.gnb.as_ref().map(|part| &part.command) {
+        // This holds even if the message for the phone can be skipped. The specifications
+        // disagree here: TS 23.502 §4.3.4.2 step 3b answers that the message was not
+        // transferred, with no exception for a request that also has a part for the gNB.
+        // TS 29.518 demands this error and only recommends that answer, and it defines the
+        // protocol, so it wins. An SMF that releases a session must expect the error.
+        Some(ToGnb::Release(_)) => Err(namf::Error::UeInCmIdle),
+        None if delivery.skip_if_idle => Ok(Transferred::Skipped),
+        Some(ToGnb::SetUp(_)) | None => Err(namf::Error::UeNotReachable),
+    }
+}

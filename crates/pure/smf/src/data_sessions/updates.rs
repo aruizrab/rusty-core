@@ -1,0 +1,156 @@
+//! What phones and gNBs say about their sessions (TS 29.502 §5.2.2.3).
+
+use rusty_core_codec::{
+    nas::{
+        NasContainer, Side,
+        sm::{self, ReleaseReject, SmCause, Status, Transaction},
+    },
+    ngap::SetupResponseTransfer,
+    sbi::{
+        Request,
+        nsmf::{self, FromGnb, SmContextRef, UpdateError, UpdateSmContext, Updated},
+    },
+};
+use rusty_core_node::{Ctx, NodeId};
+
+use super::{Asker, Stage, answer_other_session, answer_unreadable, answer_update, update_error};
+use crate::Smf;
+
+impl Smf {
+    pub(super) fn sm_update_requested(
+        &mut self,
+        amf: NodeId,
+        request: Request<UpdateSmContext>,
+        ctx: &mut Ctx<'_, Self>,
+    ) {
+        let update = Asker {
+            node: amf,
+            request: request.id,
+        };
+        let UpdateSmContext { context, nas, gnb } = request.operation;
+        if !self.is_known_to(amf, context) {
+            let error = nsmf::Error::ContextNotFound;
+            return answer_update(update, Err(update_error(error)), ctx);
+        }
+        match (nas, gnb) {
+            (None, None) => answer_update(update, Ok(Updated::default()), ctx),
+            (Some(nas), None) => self.phone_said(context, update, &nas, ctx),
+            (None, Some(FromGnb::SetUp(transfer))) => {
+                let response = SetupResponseTransfer::decode(&transfer.0).ok();
+                self.set_up(context, update, response.as_ref(), ctx);
+            }
+            // What these say more than their kind changes nothing.
+            (None, Some(FromGnb::NotSetUp(_))) => self.not_set_up(context, update, ctx),
+            (None, Some(FromGnb::Released(_))) => self.gnb_released(context, update, ctx),
+            // They come in separate messages of the gNB, so the AMF does not join them.
+            (Some(_), Some(_)) => {
+                let error = nsmf::Error::SystemFailure;
+                answer_update(update, Err(update_error(error)), ctx);
+            }
+        }
+    }
+
+    fn phone_said(
+        &mut self,
+        id: SmContextRef,
+        update: Asker,
+        nas: &NasContainer,
+        ctx: &mut Ctx<'_, Self>,
+    ) {
+        let Some(session) = self.data_sessions.contexts.get(&id) else {
+            return;
+        };
+        let unreadable = |nas| {
+            let error = nsmf::Error::N1SmError;
+            Err(UpdateError {
+                nas,
+                ..update_error(error)
+            })
+        };
+        let message = match sm::Message::decode(&nas.0) {
+            Ok(message) if message.session == Some(session.session) => message,
+            Ok(message) => {
+                let nas = answer_other_session(&message);
+                return answer_update(update, unreadable(nas), ctx);
+            }
+            Err(error) => {
+                let nas = answer_unreadable(error, |of| self.is_releasing(id, of));
+                return answer_update(update, unreadable(nas), ctx);
+            }
+        };
+        let transaction = message.transaction;
+        let cause = match message.body {
+            sm::Body::ReleaseRequest(_) => match (transaction, &session.stage) {
+                (Some(_), Stage::Offering(_) | Stage::Connecting { .. } | Stage::Active) => {
+                    return self.release_requested(id, update, transaction, ctx);
+                }
+                // The phone gets its answer from the release that is under way
+                // (TS 24.501 §6.3.3.5 c).
+                (Some(_), Stage::Releasing(_)) => {
+                    return answer_update(update, Ok(Updated::default()), ctx);
+                }
+                // The phone does not have the session yet (TS 24.501 §6.4.3.6 a).
+                (Some(_), _) => {
+                    let cause = SmCause::InvalidSessionIdentity;
+                    let nas = session.message(transaction, ReleaseReject { cause });
+                    return answer_update(update, Ok(Updated { nas, gnb: None }), ctx);
+                }
+                // TS 24.501 §7.3.1 c.
+                (None, _) => SmCause::InvalidPtiValue,
+            },
+            sm::Body::ReleaseComplete(_) => {
+                if self.is_releasing(id, transaction) {
+                    return self.phone_released(id, update, ctx);
+                }
+                // TS 24.501 §7.3.1 a.
+                SmCause::PtiMismatch
+            }
+            sm::Body::Status(Status { cause }) => {
+                return self.phone_reported(id, update, transaction, cause, ctx);
+            }
+            // TS 24.501 §7.3.1 c.
+            sm::Body::EstablishmentRequest(_) if transaction.is_none() => SmCause::InvalidPtiValue,
+            // TS 24.501 §7.4.
+            body if !body.is_for(Side::Network) => SmCause::MessageTypeNotImplemented,
+            _ => SmCause::MessageTypeNotCompatible,
+        };
+        let nas = session.message(transaction, Status { cause });
+        answer_update(update, Ok(Updated { nas, gnb: None }), ctx);
+    }
+
+    /// The phone found an error in what it got (TS 24.501 §6.5.3).
+    fn phone_reported(
+        &mut self,
+        id: SmContextRef,
+        update: Asker,
+        transaction: Option<Transaction>,
+        cause: SmCause,
+        ctx: &mut Ctx<'_, Self>,
+    ) {
+        let Some(session) = self.data_sessions.contexts.get(&id) else {
+            return;
+        };
+        let ends_procedure = matches!(
+            cause,
+            SmCause::PtiMismatch
+                | SmCause::InvalidPtiValue
+                | SmCause::InvalidMandatoryInformation
+                | SmCause::MessageTypeNotImplemented
+        );
+        let has_no_session = cause == SmCause::InvalidSessionIdentity;
+        match session.stage {
+            // The phone did not accept the session, or does not know it.
+            Stage::Offering(_) | Stage::Connecting { .. } | Stage::Active
+                if has_no_session || ends_procedure && transaction == Some(session.transaction) =>
+            {
+                self.release_at_gnb(id, update, ctx);
+            }
+            Stage::Releasing(_)
+                if has_no_session || ends_procedure && self.is_releasing(id, transaction) =>
+            {
+                self.phone_released(id, update, ctx);
+            }
+            _ => answer_update(update, Ok(Updated::default()), ctx),
+        }
+    }
+}

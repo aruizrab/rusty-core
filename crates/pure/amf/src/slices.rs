@@ -36,6 +36,16 @@ pub(crate) fn allowed(
     }
 }
 
+/// The slice of a data session for which the phone names none (TS 24.501 §5.4.5.2.3 a).
+/// If several come into question, the first one is our choice.
+///
+/// There is none only if `allowed` is empty.
+pub(crate) fn for_sessions(allowed: &[Snssai], subscribed: &SubscribedSlices) -> Option<Snssai> {
+    let is_default = |slice: &&Snssai| subscribed.default().contains(slice);
+    let default = allowed.iter().find(is_default);
+    default.or_else(|| allowed.first()).copied()
+}
+
 #[cfg(test)]
 mod tests {
     use alloc::vec;
@@ -68,6 +78,22 @@ mod tests {
             let available = slices(available).into_iter().collect();
             let result = allowed(&slices(requested), &subscribed, &available);
             assert_eq!(result, slices(expected));
+        }
+    }
+
+    #[test]
+    fn selects_the_slice_of_a_session() {
+        let subscribed = SubscribedSlices::new(slices([5, 6]), slices(1..5)).unwrap();
+        for (allowed, expected) in [
+            (vec![3], Some(3)),
+            (vec![1, 5], Some(5)),
+            // The choice is ours.
+            (vec![1, 5, 6], Some(5)),
+            (vec![3, 4], Some(3)),
+            (vec![], None),
+        ] {
+            let expected = expected.map(|sst| Snssai::new(sst, None));
+            assert_eq!(for_sessions(&slices(allowed), &subscribed), expected);
         }
     }
 }

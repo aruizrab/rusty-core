@@ -2,6 +2,8 @@
 
 use alloc::{boxed::Box, vec::Vec};
 
+use serde::Serialize;
+
 use super::{
     AdditionalReports, AssociationUpdateFlags, Cause, CpFeatures, CreateBar, CreateFar, CreatePdr,
     CreateQer, CreateUrr, CreatedPdr, DownlinkDataReport, EncodeError, ErrorIndicationReport,
@@ -99,6 +101,7 @@ tables! {
     VersionNotSupportedResponse {}
 
     /// Reports something that is not about one session (TS 29.244 §7.4.5.1).
+    #[derive(Serialize)]
     NodeReportRequest {
         /// Name of the sender.
         60 Mandatory node: NodeId,
@@ -158,7 +161,8 @@ tables! {
         114 Conditional failed_rule: FailedRuleId,
     }
 
-    /// Changes a session (TS 29.244 §7.5.4).
+    /// Changes a session (TS 29.244 §7.5.4). The default changes nothing.
+    #[derive(Default)]
     SessionModificationRequest {
         /// Where the sender receives messages about the session from now on.
         57 Conditional cp_seid: FSeid,
@@ -234,6 +238,7 @@ tables! {
     }
 
     /// Reports something about a session (TS 29.244 §7.5.8).
+    #[derive(Serialize)]
     SessionReportRequest {
         /// What the report is about.
         39 Mandatory kind: ReportType,
@@ -532,6 +537,12 @@ impl Body {
 /// Whether messages of this type are answers (TS 29.244 §7.3).
 pub(super) const fn is_response(message_type: u8) -> bool {
     matches!(message_type, 2 | 6 | 8 | 10 | 11 | 13 | 51 | 53 | 55 | 57)
+}
+
+/// Whether a response of this type can answer a request of that type (TS 29.244 §7.3).
+/// The refusal of the version of the protocol answers any.
+pub(super) const fn answers(response: u8, request: u8) -> bool {
+    response == 11 || response == request + 1
 }
 
 /// Whether messages of this type are about one session (TS 29.244 §7.3).

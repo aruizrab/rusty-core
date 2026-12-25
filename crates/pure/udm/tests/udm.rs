@@ -5,25 +5,31 @@
     reason = "clippy.toml allows it in tests, but not in what tests call"
 )]
 
-use std::{collections::BTreeMap, time::Duration};
+use std::{collections::BTreeMap, num::NonZeroU8, time::Duration};
 
-use rusty_core_codec::sbi::{
-    Request, RequestId, Response, Resynchronization, SupiOrSuci,
-    nudm::{
-        AccessData, AuthData, AuthEvent, DeregisterSmf, Error, GenerateAuthData, GetAccessData,
-        GetSessionData, RegisterAmf, RegisterSmf,
+use rusty_core_codec::{
+    sbi::{
+        Request, RequestId, Response, Resynchronization, SupiOrSuci,
+        nudm::{
+            AccessData, Allowed, AuthData, AuthEvent, DeregisterAmf, DeregisterSmf, Error,
+            GenerateAuthData, GetAccessData, GetSessionData, RegisterAmf, RegisterSmf, SessionData,
+        },
     },
+    session::{SessionType, SscMode},
 };
 use rusty_core_crypto::{
-    Milenage,
-    key::{K, Opc},
+    Milenage, Profile,
+    key::{HomeNetworkPrivateKey, K, Opc},
 };
 use rusty_core_node::{EventKind, NodeId, Observer, RunEvent, Time};
 use rusty_core_sim::Sim;
-use rusty_core_types::{Plmn, ServingNetworkName, Supi};
+use rusty_core_types::{
+    ConcealedMsin, Msin, Plmn, ProtectionScheme, SchemeOutput, ServingNetworkName, SmallMap, Suci,
+    Supi,
+};
 use rusty_core_udm::{
-    Authentication, Event, Message, SequenceNumber, ServingSmf, SubscribedSlices, Subscriber,
-    Timer, Udm,
+    Authentication, Event, HomeNetworkKey, Message, SequenceNumber, ServingSmf, SubscribedSlices,
+    Subscriber, Timer, Udm,
 };
 
 const UDM: NodeId = NodeId::new(1, 0);
@@ -46,6 +52,51 @@ fn subscriber(sqn: u64) -> Subscriber {
             sqn: sqn.try_into().unwrap(),
         },
         slices: SubscribedSlices::new(["1".parse().unwrap()], []).unwrap(),
+        data_networks: SmallMap::from([(
+            "1".parse().unwrap(),
+            SmallMap::from([("internet".parse().unwrap(), session_data())]),
+        )]),
+    }
+}
+
+const KEY_A: NonZeroU8 = NonZeroU8::MIN;
+const KEY_B: NonZeroU8 = NonZeroU8::MAX;
+
+fn home_network_keys() -> BTreeMap<NonZeroU8, HomeNetworkKey> {
+    let key = |profile| HomeNetworkKey {
+        profile,
+        private_key: HomeNetworkPrivateKey::from_bytes([5; 32]),
+    };
+    BTreeMap::from([(KEY_A, key(Profile::A)), (KEY_B, key(Profile::B))])
+}
+
+/// What a phone of this home network makes of these octets.
+fn conceal(key_id: NonZeroU8, input: &[u8]) -> Vec<u8> {
+    let key = &home_network_keys()[&key_id];
+    let public_key = key.private_key.public_key(key.profile).unwrap();
+    public_key.conceal(input, |octets| octets.fill(6))
+}
+
+fn concealed(scheme: u8, key_id: NonZeroU8, output: Vec<u8>) -> SupiOrSuci {
+    let scheme = ProtectionScheme::new(scheme).unwrap();
+    let msin = ConcealedMsin::new(scheme, key_id, output).unwrap();
+    let output = SchemeOutput::Concealed(msin);
+    let plmn = "999-70".parse().unwrap();
+    SupiOrSuci::Suci(Suci::new(plmn, "0".parse().unwrap(), output).unwrap())
+}
+
+fn session_data() -> SessionData {
+    SessionData {
+        types: Allowed {
+            default: SessionType::Ipv4,
+            other: vec![],
+        },
+        ssc_modes: Allowed {
+            default: SscMode::Mode1,
+            other: vec![SscMode::Mode2],
+        },
+        default_qos: None,
+        ambr: None,
     }
 }
 
@@ -79,7 +130,7 @@ struct Network(Sim<Udm>);
 impl Network {
     fn new(subscriber: Subscriber) -> Self {
         let mut sim = Sim::new(1);
-        let udm = Udm::new(BTreeMap::from([(supi(), subscriber)]));
+        let udm = Udm::new(BTreeMap::from([(supi(), subscriber)]), home_network_keys());
         sim.insert(UDM, udm, Time::ZERO).unwrap();
         Self(sim)
     }
@@ -150,6 +201,78 @@ fn reads_the_identity_from_a_suci_with_the_null_scheme() {
 }
 
 #[test]
+fn reveals_a_concealed_identity() {
+    let msin = "0000000001".parse::<Msin>().unwrap().to_packed();
+    for (scheme, key_id) in [(1, KEY_A), (2, KEY_B)] {
+        let mut network = Network::new(subscriber(0));
+        let identity = concealed(scheme, key_id, conceal(key_id, &msin));
+        let (result, reported) = network.generate(identity);
+        assert_eq!(result.unwrap().supi, Some(supi()));
+        assert_eq!(reported, [Event::ChallengeMade(supi())]);
+    }
+}
+
+#[test]
+fn does_not_say_what_is_wrong_with_a_concealed_identity() {
+    let msin = "0000000001".parse::<Msin>().unwrap().to_packed();
+    let good = conceal(KEY_A, &msin);
+    let mut wrong_tag = good.clone();
+    *wrong_tag.last_mut().unwrap() ^= 1;
+    let mut wrong_key = good.clone();
+    wrong_key[0] ^= 1;
+    for output in [
+        vec![1],
+        good[..39].to_vec(),
+        [&good[..], &[0]].concat(),
+        wrong_tag,
+        wrong_key,
+        vec![0; 45],
+        conceal(KEY_B, &msin),
+        // Authentic, but no subscriber: nothing, a digit above 9, and too many digits
+        // for an MSIN and an IMSI.
+        conceal(KEY_A, &[]),
+        conceal(KEY_A, &[0x1A]),
+        conceal(KEY_A, &[0x11; 6]),
+        conceal(KEY_A, &[0x11; 1000]),
+    ] {
+        let mut network = Network::new(subscriber(0));
+        let (result, reported) = network.generate(concealed(1, KEY_A, output));
+        let error = Error::InvalidSchemeOutput;
+        assert_eq!(result, Err(error));
+        assert_eq!(reported, [Event::Refused(error)]);
+    }
+}
+
+#[test]
+fn needs_a_key_for_the_scheme() {
+    let other = NonZeroU8::new(2).unwrap();
+    for (scheme, key_id, error) in [
+        (1, other, Error::InvalidPublicKeyId),
+        (1, KEY_B, Error::InvalidPublicKeyId),
+        (2, KEY_A, Error::InvalidPublicKeyId),
+        (3, KEY_A, Error::UnsupportedProtectionScheme),
+        (15, other, Error::UnsupportedProtectionScheme),
+    ] {
+        let mut network = Network::new(subscriber(0));
+        let (result, _) = network.generate(concealed(scheme, key_id, vec![0; 45]));
+        assert_eq!(result, Err(error), "scheme {scheme}, key {key_id}");
+    }
+}
+
+#[test]
+fn a_home_network_key_is_saved_and_not_shown() {
+    let key = &home_network_keys()[&KEY_A];
+    let saved = serde_json::to_string(key).unwrap();
+    assert!(saved.contains("050505"), "{saved}");
+    let restored: HomeNetworkKey = serde_json::from_str(&saved).unwrap();
+    assert_eq!(&restored, key);
+    assert_eq!(
+        format!("{key:?}"),
+        "HomeNetworkKey { profile: A, private_key: HomeNetworkPrivateKey(..) }"
+    );
+}
+
+#[test]
 fn does_not_repeat_an_identity_that_the_request_had() {
     let mut network = Network::new(subscriber(0));
     let (result, _) = network.generate(SupiOrSuci::Supi(supi()));
@@ -184,8 +307,8 @@ fn refuses_what_it_cannot_authenticate() {
         ),
         (
             0,
-            suci("suci-0-999-70-0-1-1-00FF"),
-            Error::UnsupportedProtectionScheme,
+            concealed(1, KEY_A, conceal(KEY_A, &[0x21])),
+            Error::UserNotFound,
         ),
         (last_sqn, SupiOrSuci::Supi(supi()), Error::SystemFailure),
     ] {
@@ -276,6 +399,48 @@ fn tells_the_amf_what_a_phone_may_do_and_remembers_the_amf() {
     }
 }
 
+/// TS 29.503 §5.3.2.4.2. Only the pointer of the AMF may differ (§6.2.6.2.7).
+#[test]
+fn forgets_the_amf_only_for_that_amf() {
+    let mut network = Network::new(subscriber(0));
+    let stranger = "imsi-999700000000002".parse().unwrap();
+    let register = |supi| {
+        let guami = "999-70-010041".parse().unwrap();
+        let operation = RegisterAmf { supi, guami };
+        Message::RegisterAmf(Request { id: ID, operation })
+    };
+    let mut leave = |supi, guami: &str| {
+        network.send(register(self::supi()));
+        let guami = guami.parse().unwrap();
+        let operation = DeregisterAmf { supi, guami };
+        let request = Request { id: ID, operation };
+        let first = network.send(Message::DeregisterAmf(request.clone()));
+        let serves = network.udm().serving_amf(self::supi()).is_some();
+        let second = network.send(Message::DeregisterAmf(request));
+        [first, second].map(|log| (log.sent, log.reported, serves))
+    };
+    let answer = |result| [Message::DeregisterAmfResponse(Response { id: ID, result })];
+    let refused = |error| (answer(Err(error)).to_vec(), vec![Event::Refused(error)]);
+
+    for guami in ["999-70-010041", "999-70-010042"] {
+        let [first, second] = leave(supi(), guami);
+        let events = vec![Event::AmfDeregistered(supi())];
+        assert_eq!(first, (answer(Ok(())).to_vec(), events, false), "{guami}");
+        assert_eq!((second.0, second.1), refused(Error::ContextNotFound));
+    }
+    for (supi, guami, error) in [
+        (supi(), "999-71-010041", Error::InvalidGuami),
+        (supi(), "999-70-020041", Error::InvalidGuami),
+        (supi(), "999-70-010081", Error::InvalidGuami),
+        (stranger, "999-70-010041", Error::UserNotFound),
+    ] {
+        for (sent, reported, serves) in leave(supi, guami) {
+            assert_eq!((sent, reported), refused(error), "{guami}");
+            assert!(serves, "{guami}");
+        }
+    }
+}
+
 /// Two SMFs, of which the second takes a session over from the first.
 #[test]
 fn remembers_which_smf_serves_a_session() {
@@ -285,16 +450,17 @@ fn remembers_which_smf_serves_a_session() {
     }
     let (first, second) = (NodeId::new(3, 0), NodeId::new(3, 1));
     let session = "5".parse().unwrap();
-    let register = |supi| {
+    let register_for = |supi, dnn: &str| {
         let operation = RegisterSmf {
             supi,
             session,
             slice: "1".parse().unwrap(),
-            dnn: "internet".parse().unwrap(),
+            dnn: dnn.parse().unwrap(),
             plmn: "999-70".parse().unwrap(),
         };
         Message::RegisterSmf(Request { id: ID, operation })
     };
+    let register = |supi| register_for(supi, "internet");
     let registered = |result| Message::RegisterSmfResponse(Response { id: ID, result });
     let deregister = |supi, session: &str| {
         let session = session.parse().unwrap();
@@ -317,6 +483,10 @@ fn remembers_which_smf_serves_a_session() {
         };
         assert_eq!(network.udm().serving_smf(supi, session), Some(&serving));
     }
+
+    // The phone may not use this data network, so nothing changes.
+    let (sent, _) = ask(&mut network, first, register_for(supi(), "company"));
+    assert_eq!(sent, [registered(Err(Error::DnnNotAllowed))]);
 
     // The first one does not serve it any more, and nobody serves another session.
     for (smf, number) in [(first, "5"), (second, "6")] {
@@ -344,26 +514,33 @@ fn remembers_which_smf_serves_a_session() {
     assert_eq!(sent, [deregistered(Err(Error::UserNotFound))]);
 }
 
-/// No subscription names a data network yet.
 #[test]
-fn tells_an_smf_that_a_phone_may_not_open_sessions() {
+fn tells_an_smf_which_sessions_a_phone_may_have() {
     let mut network = Network::new(subscriber(0));
-    let stranger = "imsi-999700000000002".parse().unwrap();
-    for (supi, error) in [
-        (supi(), Error::DataNotFound),
-        (stranger, Error::UserNotFound),
-    ] {
+    let mut ask = |supi: &str, slice: &str, dnn: &str| {
         let operation = GetSessionData {
-            supi,
-            slice: "1".parse().unwrap(),
-            dnn: "internet".parse().unwrap(),
+            supi: supi.parse().unwrap(),
+            slice: slice.parse().unwrap(),
+            dnn: dnn.parse().unwrap(),
         };
-        let request = Request { id: ID, operation };
-        let answer = Message::GetSessionDataResponse(request.respond(Err(error)));
-        let log = network.send(Message::GetSessionData(request));
-        assert_eq!(log.sent, [answer]);
-        assert_eq!(log.reported, [Event::Refused(error)]);
-    }
+        let request = Message::GetSessionData(Request { id: ID, operation });
+        let log = network.send(request);
+        let [Message::GetSessionDataResponse(response)] = &log.sent[..] else {
+            panic!("{:?}", log.sent);
+        };
+        assert_eq!(response.id, ID);
+        let error = response.result.as_ref().err();
+        let reported: Vec<_> = error.map(|&e| Event::Refused(e)).into_iter().collect();
+        assert_eq!(log.reported, reported);
+        response.result.clone()
+    };
+    let (known, stranger) = ("imsi-999700000000001", "imsi-999700000000002");
+    assert_eq!(ask(known, "1", "Internet"), Ok(session_data()));
+    let not_found = Err(Error::DataNotFound);
+    assert_eq!(ask(known, "1", "company"), not_found);
+    assert_eq!(ask(known, "2", "internet"), not_found);
+    let nobody = Err(Error::UserNotFound);
+    assert_eq!(ask(stranger, "1", "internet"), nobody);
 }
 
 #[test]

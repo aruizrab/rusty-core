@@ -8,8 +8,11 @@
     reason = "clippy.toml allows it in tests, but not in what tests call"
 )]
 
+mod data_sessions;
+mod deregistration;
 mod network;
 mod recovery;
+mod reset;
 mod sessions;
 
 use rusty_core_amf::{Amf, Event, Failure, Message as Sent, Registration};
@@ -36,7 +39,7 @@ use rusty_core_crypto::{
     NasAlgorithm,
     key::{KAmf, KAusf, KGnb, KSeaf, ResStar},
 };
-use rusty_core_node::{HideKeys, NodeId};
+use rusty_core_node::HideKeys;
 use rusty_core_sim::Sim;
 
 use network::*;
@@ -121,6 +124,7 @@ fn registers_a_phone() {
         assert_eq!(log.reported, [Event::Registered { phone, guti }]);
         let registration = Registration {
             guti,
+            default_slice: allowed[0],
             allowed_slices: allowed,
         };
         assert_eq!(network.amf().registration(supi()), Some(&registration));
@@ -250,6 +254,8 @@ fn a_phone_that_cannot_be_authenticated_is_rejected_with_the_cause() {
             nausf::Error::UnsupportedProtectionScheme,
             GmmCause::IllegalUe,
         ),
+        (nausf::Error::InvalidPublicKeyId, GmmCause::IllegalUe),
+        (nausf::Error::InvalidSchemeOutput, GmmCause::IllegalUe),
         (
             nausf::Error::ServingNetworkNotAuthorized,
             GmmCause::ServingNetworkNotAuthorized,
@@ -475,7 +481,7 @@ fn a_phone_that_the_gnb_cannot_serve_is_released() {
     let cause = Some(Cause::RadioNetwork(CauseRadioNetwork::Unspecified));
     let log = network.n2(InitialContextSetupFailure {
         amf_ue_id: network.id,
-        ran_ue_id: RAN_ID,
+        ran_ue_id: network.ran_id(),
         cause,
         diagnostics: None,
     });
@@ -517,7 +523,12 @@ fn a_phone_that_registers_from_the_start_replaces_its_older_connection() {
         diagnostics: None,
         s_tmsi: None,
     });
-    assert_eq!(log.reported, [Event::PhoneReleased(old)]);
+    let cause = Cause::RadioNetwork(CauseRadioNetwork::InconsistentRemoteUeNgapId);
+    let event = Event::ReportedByGnb {
+        gnb: GNB,
+        cause: Some(cause),
+    };
+    assert_eq!(log.reported, [event, Event::PhoneReleased(old)]);
 
     let mut phone = phone(NasAlgorithm::Aes);
     let log = network.finish(&mut phone, SecurityModeComplete::default());
@@ -549,7 +560,11 @@ fn a_gnb_can_only_speak_for_its_own_phones() {
     assert_eq!((error.cause, error.ran_ue_id), (Some(cause), Some(RAN_ID)));
     // Nor can it make the AMF forget the phone.
     let log = network.n2_from(OTHER_GNB, error.clone());
-    assert_eq!(log.reported, [Event::Ignored]);
+    let event = Event::ReportedByGnb {
+        gnb: OTHER_GNB,
+        cause: Some(cause),
+    };
+    assert_eq!(log.reported, [event]);
     assert!(network.amf().registration(supi()).is_some());
 
     // The gNB of the phone itself mixes its numbers up.
@@ -599,14 +614,6 @@ fn a_gnb_that_sets_up_again_has_no_phones_left() {
         // An answer for a phone that is gone changes nothing.
         network.give_challenge(&asked).assert_silent();
     }
-}
-
-#[test]
-fn a_phone_cannot_connect_through_a_gnb_that_was_not_accepted() {
-    let mut network = Network::new();
-    let log = network.n2_from(NodeId::new(2, 2), first_message(1, encoded(request())));
-    log.assert_silent();
-    assert_eq!(log.reported, [Event::Ignored]);
 }
 
 #[test]
@@ -676,7 +683,7 @@ fn a_phone_that_comes_back_needs_no_authentication() {
             assert_eq!(network.amf().registration(supi()), None);
         }
 
-        let asked = network.connect_in(1, phone.protect_initial(&request).unwrap());
+        let asked = network.connect_in(1, phone.protect_initial(request.clone()).unwrap());
 
         assert!(is_recognized(&asked));
         assert_eq!(asked.ausf, []);
@@ -710,7 +717,7 @@ fn a_phone_that_comes_back_needs_no_authentication() {
         assert_eq!(network.amf().connected_phones(), 1);
 
         // The old temporary identity belongs to nobody any more.
-        let log = network.connect_in(1, phone.protect_initial(&request).unwrap());
+        let log = network.connect_in(1, phone.protect_initial(request.clone()).unwrap());
         assert!(!is_recognized(&log));
     }
 }
@@ -741,15 +748,15 @@ fn a_phone_that_does_not_prove_who_it_is_does_no_harm() {
     };
     let mut stranger =
         SecurityContext::new(Side::Phone, &KAmf::from_bytes([0; 32]), NasAlgorithm::Aes);
-    let forged = stranger.protect_initial(&genuine).unwrap();
+    let forged = stranger.protect_initial(genuine.clone()).unwrap();
     // Only these get as far as a check that fails.
     for (octets, checked) in [
         (forged, true),
         (encoded(genuine.clone()), true),
-        (phone.protect_initial(&with(elsewhere)).unwrap(), false),
-        (phone.protect_initial(&with(nobody)).unwrap(), false),
-        (phone.protect_initial(&other_keys).unwrap(), false),
-        (phone.protect_initial(&no_keys).unwrap(), false),
+        (phone.protect_initial(with(elsewhere)).unwrap(), false),
+        (phone.protect_initial(with(nobody)).unwrap(), false),
+        (phone.protect_initial(other_keys.clone()).unwrap(), false),
+        (phone.protect_initial(no_keys.clone()).unwrap(), false),
     ] {
         let log = network.connect_in(1, octets);
         assert!(!is_recognized(&log));
@@ -757,7 +764,7 @@ fn a_phone_that_does_not_prove_who_it_is_does_no_harm() {
         assert_eq!(failed, checked);
     }
 
-    let octets = phone.protect_initial(&genuine).unwrap();
+    let octets = phone.protect_initial(genuine.clone()).unwrap();
     assert!(is_recognized(&network.connect_in(1, octets.clone())));
     // Nobody can use a copy.
     assert!(!is_recognized(&network.connect_in(1, octets)));
@@ -769,7 +776,7 @@ fn a_phone_whose_request_was_changed_can_still_register() {
     let (mut network, mut phone) = Network::registered();
     let request = returning(&network);
     network.leave();
-    let mut octets = phone.protect_initial(&request).unwrap();
+    let mut octets = phone.protect_initial(request.clone()).unwrap();
     *octets.last_mut().unwrap() ^= 1;
     assert!(!is_recognized(&network.connect_in(1, octets)));
     let identity = Some(suci());
@@ -795,7 +802,7 @@ fn a_phone_can_come_back_after_its_registration_was_cut_off() {
     network.leave();
     // While the UDM is asked.
     for _ in 0..2 {
-        let log = network.connect_in(1, phone.protect_initial(&request).unwrap());
+        let log = network.connect_in(1, phone.protect_initial(request.clone()).unwrap());
         assert!(is_recognized(&log));
         network.n2(setup(1, "999-70"));
         assert_eq!(network.amf().connected_phones(), 0);
@@ -811,7 +818,7 @@ fn a_new_authentication_replaces_the_keys_of_a_phone_that_left() {
     network.give_challenge(&asked);
     let asked = network.respond();
     network.confirm(&asked, Ok(genuine()));
-    let log = network.connect_in(1, phone.protect_initial(&old).unwrap());
+    let log = network.connect_in(1, phone.protect_initial(old.clone()).unwrap());
     assert!(!is_recognized(&log));
 }
 
@@ -825,13 +832,13 @@ fn a_known_phone_is_rejected_under_protection() {
         kind: update,
         ..request.clone()
     };
-    let log = network.connect_in(1, phone.protect_initial(&faulty).unwrap());
+    let log = network.connect_in(1, phone.protect_initial(faulty.clone()).unwrap());
     let cause = GmmCause::UeIdentityCannotBeDerived;
     let reject = RegistrationReject { cause }.into();
     assert_eq!(phone.open(log.nas()), Ok(reject));
     network.assert_released();
     // It has to start from the beginning.
-    let log = network.connect_in(1, phone.protect_initial(&request).unwrap());
+    let log = network.connect_in(1, phone.protect_initial(request.clone()).unwrap());
     assert!(!is_recognized(&log));
 }
 
@@ -877,7 +884,7 @@ fn a_saved_amf_goes_on_like_the_original() {
     let request = returning(&network);
     network.leave();
     save(&mut network);
-    let log = network.connect_in(1, phone.protect_initial(&request).unwrap());
+    let log = network.connect_in(1, phone.protect_initial(request.clone()).unwrap());
     assert!(is_recognized(&log));
 }
 

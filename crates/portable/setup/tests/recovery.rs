@@ -5,13 +5,11 @@
     reason = "clippy.toml allows it in tests, but not in what tests call"
 )]
 
-use std::time::Duration;
-
 use rusty_core_amf as amf;
 use rusty_core_codec::nas::GmmCause;
 use rusty_core_node::{EventKind, NodeId, Observer, RunEvent, Time};
 use rusty_core_scenario::Scenario;
-use rusty_core_setup::{AnyNode, Event, Message, Simulation, Timer};
+use rusty_core_setup::{AnyNode, Event, Faults, Message, Simulation, Timer};
 use rusty_core_sim::Sim;
 use rusty_core_types::Supi;
 use rusty_core_udm as udm;
@@ -50,9 +48,13 @@ impl Log {
     }
 }
 
+const fn second(number: u64) -> Time {
+    Time::from_nanos(number * 1_000_000_000)
+}
+
 /// A run in which the phone is told to register at these times, in milliseconds.
 struct Run {
-    sim: Sim<AnyNode>,
+    sim: Sim<AnyNode, Faults>,
     amf: NodeId,
     phone: NodeId,
 }
@@ -76,8 +78,7 @@ impl Run {
 
     fn until(&mut self, seconds: u64) -> Log {
         let mut log = Log::default();
-        let end = Time::ZERO.after(Duration::from_secs(seconds));
-        self.sim.run_until(end, &mut log);
+        self.sim.run_until(second(seconds), &mut log);
         log
     }
 
@@ -148,7 +149,8 @@ fn a_collision_at_any_moment_ends_well() {
         let mut run = Run::new(&[1000]);
         run.until(0);
         let mut steps = 0;
-        while run.sim.step(&mut ()) {
+        while (run.sim.next_time()).is_some_and(|next| next <= second(1)) {
+            run.sim.step(&mut ());
             steps += 1;
         }
         steps
@@ -226,7 +228,7 @@ fn a_phone_registers_once_the_core_answers_again() {
         .filter(|(id, _)| *id != ausf)
         .map(|(id, node)| (id, node.clone()))
         .collect();
-    let mut sim = Sim::new(1);
+    let mut sim = Sim::with_hook(1, Faults::default());
     for (id, node) in nodes {
         sim.insert(id, node, Time::ZERO).unwrap();
     }

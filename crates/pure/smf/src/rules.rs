@@ -1,0 +1,226 @@
+//! What the UPF, the gNB and the phone are told about a new session. It has one flow, for
+//! all packets.
+
+use alloc::{vec, vec::Vec};
+use core::net::Ipv4Addr;
+
+use rusty_core_codec::{
+    nas::sm::{
+        self as nas, EstablishmentAccept, FlowDescription, Matches, PacketFilter, PduAddress,
+        QosRule,
+    },
+    ngap::{self, QosFlow, SetupRequestTransfer, SetupResponseTransfer, TunnelAddress},
+    pfcp::{
+        Addresses, ApplyAction, BitRates, CreateFar, CreatePdr, CreateQer, CreatedPdr,
+        DestinationInterface, Direction, Family, FarId, ForwardingParameters, GateStatus,
+        LocalTunnel, ModificationFlags, NetworkInstance, OuterHeaderCreation, OuterHeaderRemoval,
+        Pdi, PdnType, PdrId, PhoneAddress, PhoneTraffic, QerId, SessionModificationRequest,
+        SourceInterface, Tunnel, UpdateFar, UpdateForwardingParameters,
+    },
+    session::{Ambr, SessionType, SscMode},
+};
+use rusty_core_types::{Dnn, Qfi, Snssai};
+
+use crate::{NewSession, policy::Terms};
+
+/// The only flow of a session.
+const FLOW: Qfi = match Qfi::new(1) {
+    Ok(flow) => flow,
+    Err(_) => panic!("1 is a flow number"),
+};
+
+/// Precedence of the rule for the phone. The default rule must have the highest value if it
+/// matches all packets (TS 24.501 §6.2.5.1.1.2).
+const RULE_PRECEDENCE: u8 = 255;
+/// Precedence of the detection rules in the UPF. Each direction has only one, so any value
+/// does.
+const PDR_PRECEDENCE: u32 = 255;
+
+/// Packets from the phone.
+const UPLINK: (PdrId, FarId) = (PdrId(1), FarId(1));
+/// Packets to the phone.
+const DOWNLINK: (PdrId, FarId) = (PdrId(2), FarId(2));
+const LIMITS: QerId = QerId(1);
+
+/// The rules for the UPF (TS 23.501 §5.8.2.11). It drops packets for the phone until
+/// [`towards`] says where the gNB is.
+pub(crate) fn user_plane(address: Ipv4Addr, dnn: &Dnn, ambr: Ambr) -> NewSession {
+    let data_network = NetworkInstance(dnn.as_str().as_bytes().to_vec());
+    let phone = |direction| {
+        vec![PhoneTraffic {
+            direction,
+            address: PhoneAddress::Given(Addresses::V4(address)),
+        }]
+    };
+    let pdr = |(id, far), detection, outer_header_removal| CreatePdr {
+        id,
+        precedence: PDR_PRECEDENCE,
+        detection,
+        outer_header_removal,
+        far: Some(far),
+        urrs: Vec::new(),
+        qers: vec![LIMITS],
+        predefined_rules: Vec::new(),
+    };
+    let from_phone = Pdi {
+        source: SourceInterface::Access,
+        tunnel: Some(LocalTunnel::Choose {
+            family: Family::V4,
+            same_as: None,
+        }),
+        network: None,
+        // Another source address would be forged.
+        phone: phone(Direction::Source),
+        filters: Vec::new(),
+        application: None,
+        flows: vec![FLOW],
+    };
+    let to_phone = Pdi {
+        source: SourceInterface::Core,
+        tunnel: None,
+        network: Some(data_network.clone()),
+        phone: phone(Direction::Destination),
+        filters: Vec::new(),
+        application: None,
+        flows: Vec::new(),
+    };
+    NewSession {
+        pdn_type: PdnType::Ipv4,
+        pdrs: vec![
+            pdr(UPLINK, from_phone, Some(OuterHeaderRemoval::GtpUdpIpv4)),
+            pdr(DOWNLINK, to_phone, None),
+        ],
+        fars: vec![
+            CreateFar {
+                id: UPLINK.1,
+                action: ApplyAction::FORW,
+                forwarding: Some(ForwardingParameters {
+                    destination: DestinationInterface::Core,
+                    network: Some(data_network),
+                    outer_header: None,
+                    transport_level_marking: None,
+                }),
+                bar: None,
+            },
+            CreateFar {
+                id: DOWNLINK.1,
+                action: ApplyAction::DROP,
+                forwarding: None,
+                bar: None,
+            },
+        ],
+        qers: vec![limits(ambr)],
+    }
+}
+
+/// Marks packets for the phone with their flow, and limits the rate of the whole session,
+/// which has no other flow.
+fn limits(ambr: Ambr) -> CreateQer {
+    CreateQer {
+        id: LIMITS,
+        correlation: None,
+        gate: GateStatus {
+            uplink_open: true,
+            downlink_open: true,
+        },
+        maximum: Some(BitRates {
+            uplink: ambr.uplink.get().div_ceil(1000),
+            downlink: ambr.downlink.get().div_ceil(1000),
+        }),
+        guaranteed: None,
+        qfi: Some(FLOW),
+        reflective: None,
+        paging_policy: None,
+        averaging_window: None,
+    }
+}
+
+/// The tunnel that the UPF chose for packets from the phone.
+pub(crate) fn uplink_tunnel(created: &[CreatedPdr]) -> Option<ngap::Tunnel> {
+    let created = created.iter().find(|created| created.id == UPLINK.0)?;
+    let tunnel = created.tunnel?;
+    Some(ngap::Tunnel {
+        address: TunnelAddress::V4(tunnel.addresses.v4()?),
+        teid: tunnel.teid,
+    })
+}
+
+/// The tunnel that the gNB chose for packets to the phone. `None` if the UPF cannot use
+/// it, or if it is not for the flow of the session.
+pub(crate) fn downlink_tunnel(response: &SetupResponseTransfer) -> Option<Tunnel> {
+    let ngap::Tunnel { address, teid } = response.downlink;
+    let (TunnelAddress::V4(address) | TunnelAddress::Both(address, _)) = address else {
+        return None;
+    };
+    response.flows.contains(&FLOW).then_some(Tunnel {
+        teid,
+        addresses: Addresses::V4(address),
+    })
+}
+
+/// Has the UPF send packets for the phone to the gNB.
+pub(crate) fn towards(gnb: Tunnel) -> SessionModificationRequest {
+    SessionModificationRequest {
+        update_fars: vec![UpdateFar {
+            id: DOWNLINK.1,
+            action: Some(ApplyAction::FORW),
+            forwarding: Some(UpdateForwardingParameters {
+                destination: Some(DestinationInterface::Access),
+                network: None,
+                outer_header: Some(OuterHeaderCreation(gnb)),
+                transport_level_marking: None,
+                flags: ModificationFlags::default(),
+            }),
+            bar: None,
+        }],
+        ..SessionModificationRequest::default()
+    }
+}
+
+/// What the phone is told (TS 24.501 §6.4.1.3).
+pub(crate) fn accept(
+    terms: &Terms,
+    address: Ipv4Addr,
+    slice: Snssai,
+    dnn: Dnn,
+) -> EstablishmentAccept {
+    EstablishmentAccept {
+        session_type: SessionType::Ipv4,
+        ssc_mode: SscMode::Mode1,
+        qos_rules: vec![QosRule {
+            id: 1,
+            default: true,
+            filters: vec![PacketFilter {
+                id: 0,
+                direction: nas::Direction::Both,
+                matches: Matches::All,
+            }],
+            precedence: RULE_PRECEDENCE,
+            flow: FLOW,
+        }],
+        ambr: terms.ambr,
+        cause: terms.cause,
+        address: Some(PduAddress::V4(address)),
+        slice: Some(slice),
+        // The number of the flow is not its 5QI.
+        flows: vec![FlowDescription {
+            flow: FLOW,
+            five_qi: terms.qos.five_qi,
+        }],
+        dnn: Some(dnn),
+    }
+}
+
+/// What the gNB is told (TS 38.413 §9.3.4.1).
+pub(crate) fn setup_request(terms: &Terms, uplink: ngap::Tunnel) -> SetupRequestTransfer {
+    SetupRequestTransfer {
+        ambr: Some(terms.ambr),
+        uplink,
+        session_type: SessionType::Ipv4,
+        flows: vec![QosFlow {
+            id: FLOW,
+            five_qi: terms.qos.five_qi,
+            arp: terms.qos.arp,
+        }],
+    }
+}

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Tests for the pull request scripts that need no network.
+# Tests for the scripts that need no network.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -24,6 +24,16 @@ expect "a good pull request passes" pass "$(policy 'feat(amf): add x' 'Closes #1
 expect "a bad title fails" fail "$(policy 'Add x' 'Closes #1' alex false)"
 expect "a missing issue fails" fail "$(policy 'fix: x' '' alex false)"
 expect "dependabot needs no issue" pass "$(policy 'build: bump x' '' 'dependabot[bot]' false)"
+
+scale() { # commit
+  jq -nc --arg commit "$1" '{phones: {microseconds_per_phone: 300, kibibytes_per_phone: 18.5},
+    messages: {messages_per_phone: 46}, scheduler: {inputs_per_second: 4000000},
+    recorded: {microseconds_per_phone: 380, kibibytes_per_phone: 19.5},
+    $commit, date: "2026-12-25T04:00:00+00:00", processor: "A"}'
+}
+rest='2026-12-25 | 300 µs | 380 µs | 18.5 KiB | 19.5 KiB | 46 | 4000000 | A |'
+expect "the newest measurement comes first" "| 2222222 | $rest
+| 1111111 | $rest" "$({ scale 11111111; scale 22222222; } | scripts/scale-table.sh | tail -n +3)"
 
 specs=$(mktemp -d)
 mkdir -p "$specs/docs/specs/clauses"
@@ -70,6 +80,24 @@ expect "clause numbers come from contents and headings" "4 4.1 4.1.1 4.1.1.1 4.1
   ) | paste -sd ' '
 )"
 
+notes() { # version
+  if scripts/release-notes.sh "$1" "$specs/changelog.md" 2>/dev/null; then return; fi
+  echo refused
+}
+printf '%s\n' '# Changelog' '## [Unreleased]' '- Later' '' '## [1.1.0] - 2027-02-01' '' 'Text that' 'wraps.' '' \
+  '### Added' '' '- One [file](docs/a.md)' '  and [more](docs/b.md#c), [web](https://example.com/x).' '- Two' '' \
+  '## [1.0.0]' '- No date' '## [0.9.0] - 2027-01-01' '### Added' '[1.1.0]: https://example.com' >"$specs/changelog.md"
+files=https://github.com/aruizrab/rusty-core/blob/v1.1.0
+expect "release notes are unwrapped, with links that work" "Text that wraps.
+
+### Added
+
+- One [file]($files/docs/a.md) and [more]($files/docs/b.md#c), [web](https://example.com/x).
+- Two" "$(notes 1.1.0)"
+expect "a release without a date is refused" refused "$(notes 1.0.0)"
+expect "a release without changes is refused" refused "$(notes 0.9.0)"
+expect "a release that the changelog does not have is refused" refused "$(notes 1.1)"
+
 repo=$(mktemp -d)
 trap 'rm -rf "$repo" "$specs"' EXIT
 cp -R scripts "$repo/"
@@ -84,3 +112,26 @@ git commit -q --allow-empty --signoff -m signed
 expect "a signed-off fork commit passes" pass "$(policy 'fix: x' 'Closes #1' dev true "$base")"
 git commit -q --allow-empty -m unsigned
 expect "an unsigned fork commit fails" fail "$(policy 'fix: x' 'Closes #1' dev true "$base")"
+
+# A gh that knows the releases in $repo/releases and notes what it is asked to change.
+mkdir "$repo/bin" "$repo/files"
+cat >"$repo/bin/gh" <<'EOF'
+#!/usr/bin/env bash
+if [[ $1 == api && $2 == --paginate ]]; then cat releases; else echo "$*" >>calls; fi
+EOF
+chmod +x "$repo/bin/gh"
+printf '%s\n' '## [1.0.0-rc.1] - 2027-01-01' '- One' '## [1.0.0] - 2027-01-02' '- Two' >CHANGELOG.md
+touch bundle files/a
+draft() { # tag, releases that exist
+  echo "$2" >releases
+  : >calls
+  PATH=$repo/bin:$PATH GITHUB_REPOSITORY=o/r scripts/draft-release.sh "$1" files bundle 2>/dev/null || echo refused
+  sed -E 's/ --notes-file [^ ]+//' calls
+}
+created='release create v1.0.0 files/a files/rusty-core-v1.0.0.sigstore.json --draft --verify-tag --title Rusty Core v1.0.0 --repo o/r'
+expect "a release is only a draft" "$created" "$(draft v1.0.0 '[{"id": 1, "tag_name": "v0.9.0", "draft": false}]')"
+expect "a new draft replaces the old one" "api --method DELETE repos/o/r/releases/2
+$created" "$(draft v1.0.0 '[{"id": 2, "tag_name": "v1.0.0", "draft": true}]')"
+expect "a published release stays as it is" refused "$(draft v1.0.0 '[{"id": 2, "tag_name": "v1.0.0", "draft": false}]')"
+rm files/*.json
+expect "a release candidate is a prerelease" 1 "$(draft v1.0.0-rc.1 '[]' | grep -c -- ' --draft .* --prerelease')"

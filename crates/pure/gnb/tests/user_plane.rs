@@ -1,0 +1,330 @@
+//! The packets of phones, in tunnels between the gNB and a UPF.
+
+#![expect(
+    clippy::unwrap_used,
+    reason = "clippy.toml allows it in tests, but not in what tests call"
+)]
+
+mod common;
+
+use common::{
+    AMF, Bench, Did, OTHER_PHONE, PHONE, UPF, flow, good, item, release, session, set_up, wanted,
+};
+use rusty_core_codec::{
+    gtpu::{self, Packet, PduSessionContainer},
+    ngap::{Tunnel, TunnelAddress},
+    traffic::{Amount, IpPacket, TunnelDatagram},
+};
+use rusty_core_gnb::{Downlink, DropReason, Event, Gnb, Message, Uplink};
+use rusty_core_sim::Sim;
+use rusty_core_types::{Qfi, Teid};
+
+const NOTHING: [Did; 0] = [];
+/// The tunnel of the UPF in [`wanted`].
+const TO_UPF: Teid = Teid(500);
+/// The gNB numbers its tunnels from here on.
+const TO_GNB: Teid = Teid(1);
+
+fn qfi(number: u8) -> Qfi {
+    Qfi::new(number).unwrap()
+}
+
+/// What an example can stand for.
+const MANY: Option<Amount> = Some(Amount {
+    packets: 1000,
+    octets: 60_000,
+});
+
+/// The gNB carries anything and does not look into it.
+fn ip(octets: &[u8]) -> IpPacket {
+    IpPacket {
+        octets: octets.into(),
+        stands_for: None,
+    }
+}
+
+fn from_phone(number: u8, in_flow: u8, packet: IpPacket) -> Uplink {
+    Uplink::Data {
+        session: session(number),
+        flow: qfi(in_flow),
+        packet,
+    }
+}
+
+/// A packet in the tunnel to the gNB.
+fn for_phone(teid: Teid, in_flow: u8, octets: &[u8]) -> Packet<'_> {
+    let about = gtpu::Downlink::new(qfi(in_flow));
+    Packet {
+        teid,
+        sequence: None,
+        container: Some(PduSessionContainer::Downlink(about)),
+        message: gtpu::Message::Data(octets),
+    }
+}
+
+fn dropped(reason: DropReason) -> Did {
+    Did::Reported(Event::PacketDropped(reason))
+}
+
+impl Bench {
+    /// A phone with session 1, which has flow 1.
+    fn with_session() -> Self {
+        let mut bench = Self::with_phone(7);
+        bench.amf(set_up(vec![good(1)]));
+        assert_eq!(bench.gnb().data_sessions(PHONE).count(), 1);
+        bench
+    }
+
+    fn upf(&mut self, packet: &Packet<'_>) -> Vec<Did> {
+        self.upf_octets(packet.encode().unwrap())
+    }
+
+    fn upf_octets(&mut self, octets: Vec<u8>) -> Vec<Did> {
+        self.send(UPF, Message::N3(TunnelDatagram::new(octets)))
+    }
+}
+
+/// What the gNB told the UPF, without the reports.
+fn answers(did: &[Did]) -> Vec<Packet<'_>> {
+    let sent = did.iter().filter_map(|did| match did {
+        Did::ToUpf(datagram) => Some(Packet::decode(&datagram.octets).unwrap()),
+        _ => None,
+    });
+    sent.collect()
+}
+
+/// TS 38.415 §5.5.2.2 wants the flow in every packet to the UPF.
+#[test]
+fn a_packet_of_a_phone_goes_into_the_tunnel_of_its_session() {
+    let mut bench = Bench::with_session();
+    let packet = IpPacket {
+        octets: b"packet".to_vec(),
+        stands_for: MANY,
+    };
+
+    let did = bench.phone(PHONE, from_phone(1, 1, packet.clone()));
+
+    let [Did::ToUpf(datagram)] = &did[..] else {
+        panic!("{did:?}");
+    };
+    assert_eq!(datagram.stands_for, packet.stands_for);
+    let expected = Packet {
+        teid: TO_UPF,
+        sequence: None,
+        container: Some(PduSessionContainer::Uplink(gtpu::Uplink::new(qfi(1)))),
+        message: gtpu::Message::Data(b"packet"),
+    };
+    assert_eq!(Packet::decode(&datagram.octets), Ok(expected));
+}
+
+#[test]
+fn a_packet_in_a_tunnel_goes_to_its_phone() {
+    let mut bench = Bench::with_session();
+    let datagram = TunnelDatagram {
+        octets: for_phone(TO_GNB, 1, b"packet").encode().unwrap(),
+        marking: None,
+        stands_for: MANY,
+    };
+    let expected = Downlink::Data {
+        session: session(1),
+        packet: IpPacket {
+            octets: b"packet".to_vec(),
+            stands_for: datagram.stands_for,
+        },
+    };
+    let did = bench.send(UPF, Message::N3(datagram));
+    assert_eq!(did, [Did::ToPhone(PHONE, expected)]);
+}
+
+#[test]
+fn a_phone_can_only_use_its_own_sessions_and_flows() {
+    let mut bench = Bench::with_session();
+    for (phone, number, in_flow, reason) in [
+        (PHONE, 2, 1, DropReason::UnknownSession),
+        (PHONE, 1, 2, DropReason::UnknownFlow),
+        (OTHER_PHONE, 1, 1, DropReason::UnknownSession),
+    ] {
+        let did = bench.phone(phone, from_phone(number, in_flow, ip(b"packet")));
+        assert_eq!(did, [dropped(reason)]);
+    }
+}
+
+#[test]
+fn a_packet_that_cannot_reach_a_upf_is_dropped() {
+    let mut bench = Bench::with_phone(7);
+    let mut elsewhere = wanted();
+    let teid = TO_UPF;
+    let address = TunnelAddress::V4([192, 0, 2, 101].into());
+    elsewhere.uplink = Tunnel { address, teid };
+    let elsewhere = item(2, elsewhere.encode().unwrap());
+    bench.amf(set_up(vec![good(1), elsewhere]));
+    assert_eq!(bench.gnb().data_sessions(PHONE).count(), 2);
+
+    let did = bench.phone(PHONE, from_phone(2, 1, ip(b"packet")));
+    assert_eq!(did, [dropped(DropReason::NoRoute)]);
+    let long = vec![0; usize::from(u16::MAX)];
+    let did = bench.phone(PHONE, from_phone(1, 1, ip(&long)));
+    assert_eq!(did, [dropped(DropReason::TooLong)]);
+}
+
+/// TS 29.281 §7.3.1, which also wants silence about the tunnel 0.
+#[test]
+fn the_upf_learns_that_a_tunnel_does_not_exist() {
+    let mut bench = Bench::with_session();
+    let unknown = Teid(77);
+    let did = bench.upf(&for_phone(unknown, 1, b"packet"));
+    let expected = Packet {
+        teid: Teid(0),
+        sequence: Some(0),
+        container: None,
+        message: gtpu::Message::ErrorIndication {
+            teid: unknown,
+            address: [192, 0, 2, 1].into(),
+        },
+    };
+    assert_eq!(answers(&did), [expected]);
+    assert!(did.contains(&dropped(DropReason::UnknownTunnel)));
+
+    let did = bench.upf(&for_phone(Teid(0), 1, b"packet"));
+    assert_eq!(did, [dropped(DropReason::UnknownTunnel)]);
+}
+
+/// The tunnel ends with its session, and with the connection of the phone.
+#[test]
+fn a_tunnel_does_not_outlive_its_session() {
+    let mut closed = Bench::with_session();
+    closed.amf(release(&[1]));
+    let mut gone = Bench::with_session();
+    gone.phone(PHONE, Uplink::Release);
+    for mut bench in [closed, gone] {
+        let did = bench.upf(&for_phone(TO_GNB, 1, b"packet"));
+        assert_eq!(answers(&did).len(), 1);
+        assert!(did.contains(&dropped(DropReason::UnknownTunnel)));
+        let did = bench.phone(PHONE, from_phone(1, 1, ip(b"packet")));
+        assert_eq!(did, [dropped(DropReason::UnknownSession)]);
+    }
+}
+
+#[test]
+fn a_packet_without_a_flow_of_the_session_is_dropped() {
+    let mut bench = Bench::with_session();
+    let other = for_phone(TO_GNB, 2, b"packet");
+    let without = Packet {
+        container: None,
+        ..other
+    };
+    let wrong_way = Packet {
+        container: Some(PduSessionContainer::Uplink(gtpu::Uplink::new(qfi(1)))),
+        ..other
+    };
+    for packet in [other, without, wrong_way] {
+        assert_eq!(bench.upf(&packet), [dropped(DropReason::UnknownFlow)]);
+    }
+}
+
+#[test]
+fn every_session_has_its_own_tunnel() {
+    let mut bench = Bench::with_phone(7);
+    let mut second = wanted();
+    second.uplink.teid = Teid(501);
+    second.flows = vec![flow(2, 9)];
+    let second = item(2, second.encode().unwrap());
+    bench.amf(set_up(vec![good(1), second]));
+
+    for (number, teid) in [(1, 500), (2, 501)] {
+        let did = bench.phone(PHONE, from_phone(number, number, ip(b"packet")));
+        let [packet] = answers(&did)[..] else {
+            panic!("{did:?}");
+        };
+        assert_eq!(packet.teid, Teid(teid));
+        let did = bench.upf(&for_phone(Teid(number.into()), number, b"packet"));
+        let expected = Downlink::Data {
+            session: session(number),
+            packet: ip(b"packet"),
+        };
+        assert_eq!(did, [Did::ToPhone(PHONE, expected)]);
+    }
+}
+
+#[test]
+fn the_gnb_answers_what_is_not_about_a_phone() {
+    let mut bench = Bench::ready();
+    let about_nothing = |message| Packet {
+        teid: Teid(0),
+        sequence: Some(9),
+        container: None,
+        message,
+    };
+    // TS 29.281 §7.2.2: with the number of the request.
+    let did = bench.upf(&about_nothing(gtpu::Message::EchoRequest));
+    let expected = about_nothing(gtpu::Message::EchoResponse);
+    assert_eq!(answers(&did), [expected]);
+    assert_eq!(did.len(), 1);
+
+    let lost = gtpu::Message::ErrorIndication {
+        teid: TO_UPF,
+        address: [192, 0, 2, 100].into(),
+    };
+    let did = bench.upf(&about_nothing(lost));
+    assert_eq!(did, [Did::Reported(Event::TunnelLost(TO_UPF))]);
+
+    let end = Packet {
+        sequence: None,
+        teid: TO_GNB,
+        ..about_nothing(gtpu::Message::EndMarker)
+    };
+    for packet in [about_nothing(gtpu::Message::EchoResponse), end] {
+        let did = bench.upf(&packet);
+        assert_eq!(did, [Did::Reported(Event::Unexpected { from: UPF })]);
+    }
+}
+
+/// An extension header that a receiver has to understand (TS 29.281 §5.2.1).
+#[test]
+fn the_upf_learns_what_the_gnb_can_read() {
+    let mut bench = Bench::with_session();
+    let unknown = vec![0x34, 255, 0, 8, 0, 0, 0, 1, 0, 0, 0, 0xC1, 1, 0, 0, 0];
+    let did = bench.upf_octets(unknown);
+    let error = gtpu::DecodeError::NotUnderstood {
+        extension: 0xC1,
+        answered: true,
+    };
+    let unreadable = Did::Reported(Event::UnreadableTunnelPacket(error));
+    assert!(did.contains(&unreadable), "{did:?}");
+    assert!(
+        matches!(
+            answers(&did)[..],
+            [Packet {
+                message: gtpu::Message::SupportedExtensionHeaders(_),
+                ..
+            }]
+        ),
+        "{did:?}"
+    );
+
+    let error = gtpu::DecodeError::TooShort;
+    let did = bench.upf_octets(vec![0x30]);
+    assert_eq!(did, [Did::Reported(Event::UnreadableTunnelPacket(error))]);
+}
+
+#[test]
+fn only_a_upf_can_send_in_a_tunnel() {
+    let mut bench = Bench::with_session();
+    let datagram = TunnelDatagram::new(for_phone(TO_GNB, 1, b"packet").encode().unwrap());
+    for from in [AMF, PHONE] {
+        let did = bench.send(from, Message::N3(datagram.clone()));
+        assert_eq!(did, [Did::Reported(Event::Unexpected { from })]);
+    }
+}
+
+#[test]
+fn a_saved_gnb_still_knows_its_tunnels() {
+    let mut bench = Bench::with_session();
+    let saved = serde_json::to_string(&bench.0).unwrap();
+    let restored: Sim<Gnb> = serde_json::from_str(&saved).unwrap();
+    let mut restored = Bench(restored);
+    let packet = for_phone(TO_GNB, 1, b"packet");
+    let did = bench.upf(&packet);
+    assert_ne!(did, NOTHING);
+    assert_eq!(restored.upf(&packet), did);
+}

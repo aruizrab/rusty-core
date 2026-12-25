@@ -34,9 +34,12 @@ costly to change later.
   Every message type has to say what its keys are, through `HideKeys`. Timers have
   to be `Copy`, which types that hold keys are not.
 - **Messages take no time by themselves.** Delay and loss belong to hooks and to
-  the radio model. A hook that changes, delays or drops a message will be part of
+  the radio model. A hook that changes, delays or drops a message is part of
   the runtime, between sending a message and queueing it. It is not an observer,
   because its state must be in snapshots.
+- **What a hook does is an event.** It names as its cause the sending of the message, or the
+  hook's event before it, and what arrives in the end names it. So the consequences of a
+  fault can be found by following causes. A message lost with its connection names that loss.
 - **Node identifiers come from the scenario**, not from the order of creation,
   and select a `ChaCha8` stream under the seed of the run. A new node leaves the
   random numbers of the others unchanged.

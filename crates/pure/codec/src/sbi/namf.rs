@@ -87,8 +87,12 @@ pub enum Transferred {
 /// Why the AMF sent nothing, from TS 29.518 §6.1.7.3 and TS 29.500 §5.2.7.2.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Error {
-    /// `CONTEXT_NOT_FOUND`: the AMF does not know the phone.
+    /// `CONTEXT_NOT_FOUND`: the AMF does not know the phone or, which the specification
+    /// leaves open, no session of the phone with this number.
     ContextNotFound,
+    /// `INVALID_SM_CONTEXT`: another SMF serves the session with this number. The one that
+    /// asks has to forget its own, without telling the AMF (§5.2.2.3.1.2).
+    InvalidSmContext,
     /// `TEMPORARY_REJECT_REGISTRATION_ONGOING`: the phone is registering. The SMF may
     /// try again later.
     RegistrationOngoing,
@@ -99,6 +103,9 @@ pub enum Error {
     UeNotReachable,
     /// `MANDATORY_IE_MISSING`: there is nothing to send.
     MandatoryIeMissing,
+    /// `INSUFFICIENT_RESOURCES`: too much waits for the phone already, or it needs new keys
+    /// and did not get them. The SMF may try again later.
+    InsufficientResources,
     /// `SYSTEM_FAILURE`: for example, the message is too long.
     SystemFailure,
 }

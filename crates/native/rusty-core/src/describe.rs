@@ -3,19 +3,28 @@
 //! Of a message, this shows only its name and length.
 
 use std::collections::BTreeMap;
+use std::net::Ipv6Addr;
 
 use rusty_core_amf as amf;
 use rusty_core_ausf as ausf;
 use rusty_core_codec::{
+    gtpu,
+    nas::sm::PduAddress,
     ngap,
+    pfcp::{self, delivery::Datagram},
     sbi::{Response, namf, nausf, nsmf, nudm},
+    traffic::Amount,
 };
 use rusty_core_crypto::NasAlgorithm;
+use rusty_core_data_network as data_network;
 use rusty_core_gnb as gnb;
-use rusty_core_node::{EventKind, NodeId};
+use rusty_core_node::{EventKind, FaultEffect, NodeId};
 use rusty_core_setup::{Event, Message, Timer};
+use rusty_core_smf as smf;
+use rusty_core_types::Teid;
 use rusty_core_udm as udm;
 use rusty_core_ue as ue;
+use rusty_core_upf as upf;
 
 use crate::sim::name;
 
@@ -23,6 +32,7 @@ use crate::sim::name;
 pub(crate) fn describe(
     kind: &EventKind<'_, Message, Timer, Event>,
     names: &BTreeMap<NodeId, String>,
+    faults: &[String],
 ) -> Option<String> {
     Some(match kind {
         EventKind::Sent { to, message } => {
@@ -36,16 +46,48 @@ pub(crate) fn describe(
         EventKind::Reported(Event::Amf(event)) => amf_event(event, names),
         EventKind::Reported(Event::Ausf(event)) => ausf_event(event),
         EventKind::Reported(Event::Udm(event)) => udm_event(event),
+        EventKind::Reported(Event::Smf(event)) => smf_event(event, names),
+        EventKind::Reported(Event::Upf(event)) => upf_event(event, names),
+        EventKind::Reported(Event::DataNetwork(event)) => data_network_event(event, names),
         EventKind::Reported(Event::Gnb(event)) => gnb_event(event, names),
         EventKind::Reported(Event::Phone(event)) => phone_event(event, names),
         EventKind::Reported(Event::Misdirected { from }) => {
             format!("cannot handle a message from {}", name(names, *from))
+        }
+        EventKind::Fault { fault, effect } => {
+            let number = usize::try_from(*fault).ok();
+            let fault = number.and_then(|number| faults.get(number));
+            let fault = fault.map_or("without a name", String::as_str);
+            format!("fault {fault}: {}", fault_effect(effect, names))
         }
         // The sender has already been shown sending it.
         EventKind::Input(_) | EventKind::TimerSet { .. } | EventKind::TimerCancelled { .. } => {
             return None;
         }
     })
+}
+
+/// Right after the message that it is about has been shown.
+fn fault_effect(effect: &FaultEffect<'_, Message>, names: &BTreeMap<NodeId, String>) -> String {
+    match effect {
+        FaultEffect::Dropped => "this message is lost".to_owned(),
+        FaultEffect::Delayed { by } => format!("this message is {by:?} late"),
+        FaultEffect::Changed(message) => {
+            let name = message_name(&message.without_keys());
+            format!("this message changes to {name}")
+        }
+        FaultEffect::Duplicated { after } => {
+            format!("also sends a copy, {after:?} later, which later faults do not touch")
+        }
+        FaultEffect::Restarted => "loses its state and starts again".to_owned(),
+        FaultEffect::Disconnected { from } => {
+            format!("loses its association with {}", name(names, *from))
+        }
+        FaultEffect::LostUnderWay { to, message, .. } => {
+            let message = message_name(&message.without_keys());
+            format!("{message} to {} is lost on the way", name(names, *to))
+        }
+    }
 }
 
 fn message_name(message: &Message) -> String {
@@ -57,6 +99,7 @@ fn message_name(message: &Message) -> String {
             };
             format!("{name} ({} octets)", octets.len())
         }
+        Message::N2Lost => "loss of the N2 association".to_owned(),
         Message::Namf(message) => match message {
             namf::Message::N1N2MessageTransfer(_) => "message transfer request",
             namf::Message::N1N2MessageTransferResponse(Response { result: Ok(_), .. }) => {
@@ -107,42 +150,98 @@ fn message_name(message: &Message) -> String {
             }
         }
         .to_owned(),
-        Message::Nudm(message) => match message {
-            nudm::Message::GenerateAuthData(_) => "authentication data request",
-            nudm::Message::GenerateAuthDataResponse(Response { result: Ok(_), .. }) => {
-                "authentication data"
-            }
-            nudm::Message::GenerateAuthDataResponse(Response { result: Err(_), .. }) => {
-                "authentication data error"
-            }
-            nudm::Message::ConfirmAuth(_) => "authentication report",
-            nudm::Message::ConfirmAuthResponse(_) => "authentication report response",
-            nudm::Message::RegisterAmf(_) => "AMF registration request",
-            nudm::Message::RegisterAmfResponse(_) => "AMF registration response",
-            nudm::Message::RegisterSmf(_) => "SMF registration request",
-            nudm::Message::RegisterSmfResponse(_) => "SMF registration response",
-            nudm::Message::DeregisterSmf(_) => "SMF deregistration request",
-            nudm::Message::DeregisterSmfResponse(_) => "SMF deregistration response",
-            nudm::Message::GetAccessData(_) => "access data request",
-            nudm::Message::GetAccessDataResponse(Response { result: Ok(_), .. }) => "access data",
-            nudm::Message::GetAccessDataResponse(Response { result: Err(_), .. }) => {
-                "access data error"
-            }
-            nudm::Message::GetSessionData(_) => "session data request",
-            nudm::Message::GetSessionDataResponse(Response { result: Ok(_), .. }) => "session data",
-            nudm::Message::GetSessionDataResponse(Response { result: Err(_), .. }) => {
-                "session data error"
-            }
+        Message::Nudm(message) => nudm_name(message).to_owned(),
+        Message::N4(Datagram(octets)) => {
+            let name = match pfcp::Message::decode(octets) {
+                Ok(received) => received.message.body.name(),
+                Err(_) => "unreadable PFCP",
+            };
+            format!("{name} ({} octets)", octets.len())
         }
-        .to_owned(),
+        Message::N3(datagram) => tunnel_packet_name(&datagram.octets),
+        Message::N6(packet) => format!("IP packet ({} octets)", packet.octets.len()),
         Message::Uplink(gnb::Uplink::Connect { .. }) => "radio connection request".to_owned(),
         Message::Uplink(gnb::Uplink::Release) => "loss of the radio connection".to_owned(),
+        Message::Uplink(gnb::Uplink::Data { packet, .. })
+        | Message::Downlink(gnb::Downlink::Data { packet, .. }) => {
+            format!("IP packet ({} octets)", packet.octets.len())
+        }
         Message::Uplink(gnb::Uplink::Nas(_)) | Message::Downlink(gnb::Downlink::Nas(_)) => {
             "NAS message".to_owned()
         }
         Message::Downlink(gnb::Downlink::Reject) => "radio connection reject".to_owned(),
         Message::Downlink(gnb::Downlink::Release) => "radio connection release".to_owned(),
-        Message::Command(ue::Command::Register) => "command to register".to_owned(),
+        Message::Command(command) => command_name(command),
+        // Leaves out which phone it is.
+        Message::AmfCommand(amf::Command::Deregister { cause, .. }) => {
+            format!("command to remove a phone from the network: {cause:?}")
+        }
+        Message::SmfCommand(smf::Command::ReleaseSession { session, cause, .. }) => {
+            format!("command to end session {session} of a phone: {cause:?}")
+        }
+    }
+}
+
+fn tunnel_packet_name(octets: &[u8]) -> String {
+    let name = match gtpu::Packet::decode(octets).map(|packet| packet.message) {
+        Ok(gtpu::Message::Data(_)) => "tunnel packet",
+        Ok(gtpu::Message::EchoRequest) => "tunnel echo request",
+        Ok(gtpu::Message::EchoResponse) => "tunnel echo response",
+        Ok(gtpu::Message::ErrorIndication { .. }) => "tunnel error",
+        Ok(gtpu::Message::SupportedExtensionHeaders(_)) => "list of tunnel extensions",
+        Ok(gtpu::Message::EndMarker) => "end of a tunnel",
+        Err(_) => "unreadable tunnel packet",
+    };
+    format!("{name} ({} octets)", octets.len())
+}
+
+const fn nudm_name(message: &nudm::Message) -> &'static str {
+    match message {
+        nudm::Message::GenerateAuthData(_) => "authentication data request",
+        nudm::Message::GenerateAuthDataResponse(Response { result: Ok(_), .. }) => {
+            "authentication data"
+        }
+        nudm::Message::GenerateAuthDataResponse(Response { result: Err(_), .. }) => {
+            "authentication data error"
+        }
+        nudm::Message::ConfirmAuth(_) => "authentication report",
+        nudm::Message::ConfirmAuthResponse(_) => "authentication report response",
+        nudm::Message::RegisterAmf(_) => "AMF registration request",
+        nudm::Message::RegisterAmfResponse(_) => "AMF registration response",
+        nudm::Message::DeregisterAmf(_) => "AMF deregistration request",
+        nudm::Message::DeregisterAmfResponse(_) => "AMF deregistration response",
+        nudm::Message::RegisterSmf(_) => "SMF registration request",
+        nudm::Message::RegisterSmfResponse(_) => "SMF registration response",
+        nudm::Message::DeregisterSmf(_) => "SMF deregistration request",
+        nudm::Message::DeregisterSmfResponse(_) => "SMF deregistration response",
+        nudm::Message::GetAccessData(_) => "access data request",
+        nudm::Message::GetAccessDataResponse(Response { result: Ok(_), .. }) => "access data",
+        nudm::Message::GetAccessDataResponse(Response { result: Err(_), .. }) => {
+            "access data error"
+        }
+        nudm::Message::GetSessionData(_) => "session data request",
+        nudm::Message::GetSessionDataResponse(Response { result: Ok(_), .. }) => "session data",
+        nudm::Message::GetSessionDataResponse(Response { result: Err(_), .. }) => {
+            "session data error"
+        }
+    }
+}
+
+fn command_name(command: &ue::Command) -> String {
+    match command {
+        ue::Command::Register => "command to register".to_owned(),
+        ue::Command::Deregister => "command to leave the network".to_owned(),
+        ue::Command::SwitchOff => "command to switch off".to_owned(),
+        ue::Command::OpenSession { session, .. } => {
+            format!("command to open data session {session}")
+        }
+        ue::Command::CloseSession(session) => format!("command to close data session {session}"),
+        ue::Command::Ping { session, to } => {
+            format!("command to ping {to} in data session {session}")
+        }
+        ue::Command::StartTraffic { session, to, .. } => {
+            format!("command to exchange traffic with {to} in data session {session}")
+        }
     }
 }
 
@@ -190,10 +289,38 @@ fn amf_event(event: &amf::Event, names: &BTreeMap<NodeId, String>) -> String {
         amf::Event::GnbRefused { gnb, cause } => {
             format!("refused gNB {} of network {}: {cause:?}", gnb.gnb, gnb.plmn)
         }
+        amf::Event::GnbLost(gnb) => format!("lost {}", name(names, *gnb)),
+        amf::Event::GnbReset { gnb, cause } => {
+            format!("was reset by {}: {}", name(names, *gnb), reason(*cause))
+        }
+        amf::Event::ReportedByGnb { gnb, cause } => {
+            format!(
+                "got an error from {}: {}",
+                name(names, *gnb),
+                reason(*cause)
+            )
+        }
         amf::Event::TransferRefused(error) => {
             format!("could not pass on a message of an SMF: {error:?}")
         }
-        // Leaves out which subscriber it is about.
+        amf::Event::NotForwarded { phone, session } => format!(
+            "returned a message about session {session} to phone {}, because no SMF has it",
+            phone.get()
+        ),
+        // These leave out which subscriber they are about.
+        amf::Event::Deregistered { departure, .. } => match departure {
+            amf::Departure::Wanted => "let a phone leave".to_owned(),
+            amf::Departure::SwitchedOff => "learned that a phone is switched off".to_owned(),
+            amf::Departure::Removed(cause) => {
+                format!("removed a phone from the network: {cause:?}")
+            }
+        },
+        amf::Event::NothingToDeregister(_) => {
+            "could not remove a phone, because it is not registered".to_owned()
+        }
+        amf::Event::SessionGivenUp { session, .. } => {
+            format!("ended session {session} of a phone")
+        }
         amf::Event::SessionReleased { session, .. } => {
             format!("learned that session {session} of a phone is gone")
         }
@@ -231,6 +358,7 @@ fn udm_event(event: &udm::Event) -> String {
         udm::Event::AmfRegistered { guami, .. } => {
             format!("recorded that AMF {guami} serves a phone")
         }
+        udm::Event::AmfDeregistered(_) => "recorded that no AMF serves a phone any more".to_owned(),
         udm::Event::SmfRegistered { session, .. } => {
             format!("recorded which SMF serves session {session} of a phone")
         }
@@ -244,6 +372,92 @@ fn udm_event(event: &udm::Event) -> String {
     }
 }
 
+/// Leaves out which subscriber it is about.
+fn smf_event(event: &smf::Event, names: &BTreeMap<NodeId, String>) -> String {
+    match event {
+        smf::Event::DataSessionOpened {
+            session, address, ..
+        } => format!("opened session {session} of a phone with address {address}"),
+        smf::Event::DataSessionRefused { session, cause, .. } => {
+            format!("refused session {session} of a phone: {cause:?}")
+        }
+        smf::Event::DataSessionReleased { session, .. } => {
+            format!("ended session {session} of a phone")
+        }
+        smf::Event::NothingToRelease { session, .. } => {
+            format!("could not end session {session} of a phone, because it does not have it")
+        }
+        smf::Event::Associated(upf) => format!("can use {}", name(names, *upf)),
+        smf::Event::SessionEstablished { session, .. } => {
+            format!("has the tunnels of session {:#x} in the UPF", session.0)
+        }
+        smf::Event::SessionModified { session, .. } => {
+            format!("changed session {:#x} in the UPF", session.0)
+        }
+        smf::Event::SessionDeleted(session) => {
+            format!("deleted session {:#x} in the UPF", session.0)
+        }
+        // Events contain no keys, see `Node::Event`.
+        other => format!("{other:?}"),
+    }
+}
+
+fn upf_event(event: &upf::Event, names: &BTreeMap<NodeId, String>) -> String {
+    match event {
+        upf::Event::Associated(smf) => format!("works for {}", name(names, *smf)),
+        upf::Event::SessionEstablished(session) => format!("created session {:#x}", session.0),
+        upf::Event::SessionModified(session) => format!("changed session {:#x}", session.0),
+        upf::Event::SessionDeleted(session) => format!("deleted session {:#x}", session.0),
+        upf::Event::Dropped {
+            session, reason, ..
+        } => {
+            let session = session.map(|session| format!(" of session {:#x}", session.0));
+            format!(
+                "dropped a packet{}: {reason:?}",
+                session.unwrap_or_default()
+            )
+        }
+        upf::Event::UnreadableTunnelPacket(error) => {
+            format!("got a tunnel packet it cannot read: {error}")
+        }
+        upf::Event::TunnelLost { teid, address } => {
+            format!("learned that {address} does not know {}", tunnel(*teid))
+        }
+        // Events contain no keys, see `Node::Event`.
+        other => format!("{other:?}"),
+    }
+}
+
+fn data_network_event(event: &data_network::Event, names: &BTreeMap<NodeId, String>) -> String {
+    match event {
+        data_network::Event::PingAnswered { from } => format!("answered a ping from {from}"),
+        data_network::Event::TrafficReceived { from, amount } => {
+            format!("got {} of traffic from {from}", size(*amount))
+        }
+        data_network::Event::TrafficSent { to, amount } => {
+            format!("sent {} of traffic to {to}", size(*amount))
+        }
+        data_network::Event::Dropped => {
+            "dropped a packet that is neither a ping nor traffic for it".to_owned()
+        }
+        data_network::Event::Unexpected { from } => {
+            format!("dropped an unexpected message from {}", name(names, *from))
+        }
+    }
+}
+
+fn size(Amount { packets, octets }: Amount) -> String {
+    let packets = match packets {
+        1 => "1 packet".to_owned(),
+        packets => format!("{packets} packets"),
+    };
+    format!("{packets} ({octets} octets)")
+}
+
+fn tunnel(teid: Teid) -> String {
+    format!("tunnel {:#010x}", teid.0)
+}
+
 fn gnb_event(event: &gnb::Event, names: &BTreeMap<NodeId, String>) -> String {
     let name = |id: &NodeId| name(names, *id);
     match event {
@@ -255,14 +469,37 @@ fn gnb_event(event: &gnb::Event, names: &BTreeMap<NodeId, String>) -> String {
             };
             format!("was refused by the AMF ({}) and {retry}", reason(*cause))
         }
+        gnb::Event::AmfLost => "lost the AMF".to_owned(),
+        gnb::Event::Reset { cause } => format!("was reset by the AMF: {}", reason(*cause)),
+        gnb::Event::SetupNotAnswered => {
+            "was neither accepted nor refused by the AMF and asks again".to_owned()
+        }
         gnb::Event::PhoneConnected { phone, .. } => format!("connected {}", name(phone)),
         gnb::Event::PhoneRejected { phone } => format!("turned {} away", name(phone)),
         gnb::Event::PhoneContextSetUp { phone } => {
             format!("can serve {}", name(phone))
         }
+        gnb::Event::SessionSetUp { phone, session } => {
+            format!("set up data session {session} of {}", name(phone))
+        }
+        gnb::Event::SessionNotSetUp {
+            phone,
+            session,
+            cause,
+        } => format!(
+            "could not set up data session {session} of {}: {cause:?}",
+            name(phone)
+        ),
+        gnb::Event::SessionReleased { phone, session } => {
+            format!("released data session {session} of {}", name(phone))
+        }
         gnb::Event::PhoneReleased { phone, reason, .. } => {
             format!("released {}: {reason:?}", name(phone))
         }
+        gnb::Event::ReleaseNotAnswered { ran_ue_id } => format!(
+            "got no answer from the AMF about a lost phone with number {} and forgot it",
+            ran_ue_id.0
+        ),
         gnb::Event::Unexpected { from } => {
             format!("dropped an unexpected message from {}", name(from))
         }
@@ -274,6 +511,13 @@ fn gnb_event(event: &gnb::Event, names: &BTreeMap<NodeId, String>) -> String {
             format!("got an error from the AMF: {}", reason(*cause))
         }
         gnb::Event::Unsendable(error) => format!("could not send a message: {error}"),
+        gnb::Event::PacketDropped(reason) => format!("dropped a packet: {reason:?}"),
+        gnb::Event::UnreadableTunnelPacket(error) => {
+            format!("got a tunnel packet it cannot read: {error}")
+        }
+        gnb::Event::TunnelLost(teid) => {
+            format!("learned that the UPF does not know {}", tunnel(*teid))
+        }
     }
 }
 
@@ -298,7 +542,10 @@ fn phone_event(event: &ue::Event, names: &BTreeMap<NodeId, String>) -> String {
         ue::Event::RegistrationFailed(failure) => format!("could not register: {failure}"),
         ue::Event::WillRetry { after } => format!("will try to register again in {after:?}"),
         ue::Event::Disconnected(failure) => format!("dropped its connection: {failure}"),
-        ue::Event::Deregistered(failure) => format!("is not registered any more: {failure}"),
+        ue::Event::Deregistered(departure) => format!("is not registered any more: {departure}"),
+        ue::Event::NothingToLeave => {
+            "does not have to leave, because it is not registered".to_owned()
+        }
         ue::Event::Untrusted => "dropped a message that it cannot trust".to_owned(),
         ue::Event::Undecodable(error) => format!("got a message it cannot read: {error}"),
         ue::Event::Unexpected { from } => {
@@ -306,6 +553,73 @@ fn phone_event(event: &ue::Event, names: &BTreeMap<NodeId, String>) -> String {
         }
         ue::Event::ReportedByCore(cause) => format!("got an error from the core: {cause:?}"),
         ue::Event::NotSent(error) => format!("could not send a message: {error}"),
+        ue::Event::SessionOpened {
+            session,
+            session_type,
+            address,
+            dnn,
+        } => {
+            let network = dnn.as_ref().map(|dnn| format!(" to {}", dnn.as_str()));
+            let address = address.map(|address| format!(" with address {}", show(address)));
+            format!(
+                "has data session {session} ({session_type:?}){}{}",
+                network.unwrap_or_default(),
+                address.unwrap_or_default()
+            )
+        }
+        ue::Event::SessionNotOpened { session, reason } => {
+            format!("could not open data session {session}: {reason}")
+        }
+        ue::Event::SessionClosed { session, reason } => {
+            format!("has no data session {session} any more: {reason}")
+        }
+        ue::Event::SessionNotClosed { session, reason } => {
+            format!("could not close data session {session}: {reason}")
+        }
+        ue::Event::UndecodableSession(error) => {
+            format!("got a message it cannot read: {error}")
+        }
+        ue::Event::ReportedBySmf { session, cause } => {
+            format!("got an error from the core about data session {session}: {cause:?}")
+        }
+        ue::Event::PingAnswered { session, by, after } => {
+            format!("got the answer of {by} to a ping in data session {session} after {after:?}")
+        }
+        ue::Event::PingNotAnswered { session, by } => {
+            format!("got no answer from {by} to a ping in data session {session}")
+        }
+        ue::Event::PingNotSent { session, reason } => {
+            format!("could not send a ping in data session {session}: {reason}")
+        }
+        ue::Event::BurstSent { session, amount } => {
+            format!(
+                "sent {} of traffic in data session {session}",
+                size(*amount)
+            )
+        }
+        ue::Event::BurstNotSent { session, reason } => {
+            format!("could not send traffic in data session {session}: {reason}")
+        }
+        ue::Event::TrafficReceived { session, amount } => {
+            format!("got {} of traffic in data session {session}", size(*amount))
+        }
+        ue::Event::PacketDropped { session } => {
+            format!("dropped a packet that it did not expect in data session {session}")
+        }
+    }
+}
+
+/// An IPv6 address is not complete yet, so this shows the link-local one
+/// (TS 24.501 §9.11.4.10).
+fn show(address: PduAddress) -> String {
+    let link_local = |identifier: [u8; 8]| {
+        let bits = 0xFE80 << 112 | u128::from(u64::from_be_bytes(identifier));
+        Ipv6Addr::from_bits(bits)
+    };
+    match address {
+        PduAddress::V4(v4) => v4.to_string(),
+        PduAddress::V6(v6) => link_local(v6).to_string(),
+        PduAddress::V4v6(v4, v6) => format!("{v4} and {}", link_local(v6)),
     }
 }
 
@@ -314,4 +628,128 @@ fn reason(cause: Option<ngap::Cause>) -> String {
         || "no reason given".to_owned(),
         |cause| format!("{cause:?}"),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use rusty_core_codec::{nas::sm::SmCause, session::SessionType};
+    use rusty_core_types::PduSessionId;
+    use rusty_core_ue::{Event, SessionEnd, SessionFailure};
+
+    use super::*;
+
+    /// No scenario leads to some of these.
+    #[test]
+    fn tells_what_happens_to_data_sessions() {
+        let session = PduSessionId::new(1).unwrap();
+        let identifier = [0, 0, 0, 0, 0, 0, 0, 1];
+        let opened = |session_type, address, dnn: Option<&str>| Event::SessionOpened {
+            session,
+            session_type,
+            address,
+            dnn: dnn.map(|dnn| dnn.parse().unwrap()),
+        };
+        let v4 = [10, 0, 0, 1].into();
+        let cause = SmCause::NetworkFailure;
+        for (event, text) in [
+            (
+                opened(SessionType::Ipv4, Some(PduAddress::V4(v4)), Some("ims")),
+                "has data session 1 (Ipv4) to ims with address 10.0.0.1",
+            ),
+            (
+                opened(SessionType::Ipv6, Some(PduAddress::V6(identifier)), None),
+                "has data session 1 (Ipv6) with address fe80::1",
+            ),
+            (
+                opened(
+                    SessionType::Ipv4v6,
+                    Some(PduAddress::V4v6(v4, identifier)),
+                    None,
+                ),
+                "has data session 1 (Ipv4v6) with address 10.0.0.1 and fe80::1",
+            ),
+            (
+                opened(SessionType::Ethernet, None, None),
+                "has data session 1 (Ethernet)",
+            ),
+            (
+                Event::SessionNotOpened {
+                    session,
+                    reason: SessionFailure::Rejected(cause),
+                },
+                "could not open data session 1: the network rejected it (NetworkFailure)",
+            ),
+            (
+                Event::SessionClosed {
+                    session,
+                    reason: SessionEnd::Released(cause),
+                },
+                "has no data session 1 any more: the network released it (NetworkFailure)",
+            ),
+            (
+                Event::SessionClosed {
+                    session,
+                    reason: SessionEnd::ReleasedWithFault(SmCause::InvalidMandatoryInformation),
+                },
+                "has no data session 1 any more: the network released it with a faulty command \
+                 (InvalidMandatoryInformation)",
+            ),
+            (
+                Event::SessionNotClosed {
+                    session,
+                    reason: SessionFailure::NotOpen,
+                },
+                "could not close data session 1: the session is not open",
+            ),
+        ] {
+            assert_eq!(phone_event(&event, &BTreeMap::new()), text);
+        }
+    }
+
+    /// The output of a run is not the place for the identities of subscribers.
+    #[test]
+    fn data_sessions_in_the_core_do_not_name_the_subscriber() {
+        let supi = "imsi-999700000000001".parse().unwrap();
+        let session = PduSessionId::new(1).unwrap();
+        let address = [10, 45, 0, 2].into();
+        let cause = SmCause::NetworkFailure;
+        for (event, text) in [
+            (
+                smf::Event::DataSessionOpened {
+                    supi,
+                    session,
+                    address,
+                },
+                "opened session 1 of a phone with address 10.45.0.2",
+            ),
+            (
+                smf::Event::DataSessionRefused {
+                    supi,
+                    session,
+                    cause,
+                },
+                "refused session 1 of a phone: NetworkFailure",
+            ),
+            (
+                smf::Event::DataSessionReleased { supi, session },
+                "ended session 1 of a phone",
+            ),
+            (
+                smf::Event::NothingToRelease { supi, session },
+                "could not end session 1 of a phone, because it does not have it",
+            ),
+        ] {
+            assert_eq!(smf_event(&event, &BTreeMap::new()), text);
+        }
+        let given_up = amf::Event::SessionGivenUp { supi, session };
+        assert_eq!(
+            amf_event(&given_up, &BTreeMap::new()),
+            "ended session 1 of a phone"
+        );
+        let nothing = amf::Event::NothingToDeregister(supi);
+        assert_eq!(
+            amf_event(&nothing, &BTreeMap::new()),
+            "could not remove a phone, because it is not registered"
+        );
+    }
 }

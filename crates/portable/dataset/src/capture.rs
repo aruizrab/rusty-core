@@ -1,13 +1,18 @@
-//! The capture of N2.
+//! The captures, one for each interface.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::{self, Write};
+use std::net::Ipv4Addr;
 
-use rusty_core_codec::ngap;
+use rusty_core_codec::{
+    ngap,
+    traffic::{Amount, TunnelDatagram},
+};
 use rusty_core_node::{EventId, NodeId, Time};
 
-use crate::pcapng::PcapngWriter;
+use crate::pcapng::{LinkType, PcapngWriter};
 use crate::sctp::{Associations, Stream, address};
+use crate::udp;
 
 /// Writes every NGAP message once, when it is sent.
 pub(crate) struct N2Capture<W> {
@@ -20,7 +25,7 @@ pub(crate) struct N2Capture<W> {
 impl<W: Write> N2Capture<W> {
     pub(crate) fn new(out: W) -> io::Result<Self> {
         Ok(Self {
-            file: PcapngWriter::new(out, "n2")?,
+            file: PcapngWriter::new(out, "n2", LinkType::Ipv6)?,
             associations: Associations::default(),
             named: BTreeSet::new(),
         })
@@ -36,7 +41,7 @@ impl<W: Write> N2Capture<W> {
     ) -> io::Result<()> {
         for node in [from, to] {
             if self.named.insert(node) {
-                self.file.name(address(node), &name(node))?;
+                self.file.name(address(node).into(), &name(node))?;
             }
         }
         let stream = match ngap::Message::decode(octets) {
@@ -47,9 +52,65 @@ impl<W: Write> N2Capture<W> {
         // A message in several packets has its number at the first.
         let numbers = std::iter::once(Some(event)).chain(std::iter::repeat(None));
         for (packet, number) in packets.iter().zip(numbers) {
-            self.file.packet(time, number, packet)?;
+            self.file.packet(time, number, None, packet)?;
         }
         Ok(())
+    }
+
+    pub(crate) fn into_inner(self) -> W {
+        self.file.into_inner()
+    }
+}
+
+/// Writes every message of an interface over UDP once, when it is sent.
+pub(crate) struct UdpCapture<W> {
+    file: PcapngWriter<W>,
+    port: u16,
+    /// The nodes whose names are in the file.
+    named: BTreeSet<NodeId>,
+}
+
+impl<W: Write> UdpCapture<W> {
+    /// `port` is where the protocol of this interface listens.
+    pub(crate) fn new(out: W, interface: &str, port: u16) -> io::Result<Self> {
+        Ok(Self {
+            file: PcapngWriter::new(out, interface, LinkType::Ipv4)?,
+            port,
+            named: BTreeSet::new(),
+        })
+    }
+
+    /// Adds a message. Both nodes need an address.
+    pub(crate) fn sent(
+        &mut self,
+        (time, event): (Time, EventId),
+        [from, to]: [NodeId; 2],
+        TunnelDatagram {
+            octets,
+            marking,
+            stands_for,
+        }: &TunnelDatagram,
+        addresses: &BTreeMap<NodeId, Ipv4Addr>,
+        name: impl Fn(NodeId) -> String,
+    ) -> io::Result<()> {
+        let address = |node| {
+            let error = || io::Error::other(format!("{} has no address", name(node)));
+            addresses.get(&node).copied().ok_or_else(error)
+        };
+        let ends = [address(from)?, address(to)?];
+        for (node, address) in [from, to].into_iter().zip(ends) {
+            if self.named.insert(node) {
+                self.file.name(address.into(), &name(node))?;
+            }
+        }
+        let packet = udp::packet(ends, self.port, *marking, octets)?;
+        // One that stands for a single packet is that packet.
+        let others = stands_for.filter(|amount| amount.packets != 1);
+        let comment = others.map(|Amount { packets, octets }| {
+            format!("stands for {packets} packets with {octets} octets")
+        });
+        let comment = comment.as_deref();
+        self.file.packet(time, Some(event), comment, &packet)
     }
 
     pub(crate) fn into_inner(self) -> W {

@@ -9,6 +9,7 @@
 //! In a rule that is changed, a field that is `None` or empty stays as it is.
 
 use rusty_core_types::Qfi;
+use serde::{Deserialize, Serialize};
 
 use super::{
     Addresses, ApplicationId, ApplyAction, BarId, BitRates, DestinationInterface,
@@ -24,6 +25,7 @@ use crate::gtpu::PagingPolicyIndicator;
 tables! {
     /// A packet detection rule: which packets it is about, and what to do with them
     /// (TS 29.244 §7.5.2.2).
+    #[derive(Serialize, Deserialize)]
     CreatePdr {
         /// Number of the rule.
         56 Mandatory id: PdrId,
@@ -45,6 +47,7 @@ tables! {
 
     /// Which packets a detection rule is about (TS 29.244 §7.5.2.2, table 2). All
     /// fields have to match.
+    #[derive(Serialize, Deserialize)]
     Pdi {
         /// Where the packets come from.
         20 Mandatory source: SourceInterface,
@@ -63,6 +66,7 @@ tables! {
     }
 
     /// A forwarding action rule (TS 29.244 §7.5.2.3).
+    #[derive(Serialize, Deserialize)]
     CreateFar {
         /// Number of the rule.
         108 Mandatory id: FarId,
@@ -75,6 +79,7 @@ tables! {
     }
 
     /// Where packets go to (TS 29.244 §7.5.2.3, table 2).
+    #[derive(Serialize, Deserialize)]
     ForwardingParameters {
         /// The side to send them to.
         42 Mandatory destination: DestinationInterface,
@@ -87,6 +92,7 @@ tables! {
     }
 
     /// A rule for quality of service (TS 29.244 §7.5.2.5).
+    #[derive(Serialize, Deserialize)]
     CreateQer {
         /// Number of the rule.
         109 Mandatory id: QerId,
@@ -293,6 +299,7 @@ tables! {
     }
 
     /// What the user plane function chose for a detection rule (TS 29.244 §7.5.3.2).
+    #[derive(Serialize)]
     CreatedPdr {
         /// Number of the rule.
         56 Mandatory id: PdrId,
@@ -303,6 +310,7 @@ tables! {
     }
 
     /// What was measured (TS 29.244 §7.5.5.2 and §7.5.8.3).
+    #[derive(Serialize)]
     UsageReport {
         /// Number of the rule.
         81 Mandatory id: UrrId,
@@ -353,6 +361,7 @@ tables! {
     }
 
     /// Downlink data arrived that is not delivered (TS 29.244 §7.5.8.2).
+    #[derive(Serialize)]
     DownlinkDataReport {
         /// The detection rules that it matched.
         56 Several pdrs: PdrId,
@@ -361,12 +370,14 @@ tables! {
     }
 
     /// A tunnel peer answered that it does not know a tunnel (TS 29.244 §7.5.8.4).
+    #[derive(Serialize)]
     ErrorIndicationReport {
         /// Those tunnels, at the peer.
         21 Several tunnels: Tunnel,
     }
 
     /// Tunnel peers whose state changed (TS 29.244 §7.4.5.1.2 and §7.4.5.1.3).
+    #[derive(Serialize)]
     PathReport {
         /// The peers.
         103 Several peers: TunnelPeer,

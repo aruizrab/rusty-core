@@ -6,14 +6,28 @@
 //! see [`Message::N2`]. On the side of the phones it exchanges [`Uplink`] and
 //! [`Downlink`], which stand for RRC.
 //!
+//! For each data session of a phone, the AMF passes on what the SMF asks, and the gNB
+//! answers with its end of a tunnel to the UPF (TS 38.413 §8.2.1). In the tunnels it
+//! carries the packets of phones as GTP-U in real octets, see [`Message::N3`].
+//!
+//! # When N2 fails
+//!
+//! If the AMF resets phones, the gNB lets them go (TS 38.413 §8.7.4). If the association with
+//! the AMF is lost, whoever runs the gNB says so with [`Message::N2Lost`]. The gNB then lets
+//! all phones go, and sets up again.
+//!
 //! # What it leaves out
 //!
+//! - It never loses a part of its own state, so it does not start an NG Reset.
 //! - The radio is not encrypted, so the gNB neither checks the algorithms in an
 //!   Initial Context Setup Request nor keeps the key.
-//! - It has one cell, one network and one AMF, and no data sessions.
+//! - It has one cell, one network and one AMF.
+//! - It does not check whether it supports the slice of a session, because the AMF did.
+//! - It keeps a session whose tunnel the UPF does not know, and only reports it
+//!   (issue #176).
+//! - It does not limit the rate of packets, and treats all flows alike.
+//! - Flows with a guaranteed rate, and changes of a session.
 //! - It learns at once that a phone is gone, and does not notice inactivity.
-//! - It waits for the AMF without a time limit after it asked it to let a phone go
-//!   (issue #144).
 
 #![no_std]
 
@@ -22,24 +36,36 @@ extern crate alloc;
 mod connections;
 mod message;
 mod n2;
+mod release;
+mod reset;
+mod sessions;
+mod user_plane;
 
-pub use message::{Downlink, Event, Message, ReleaseReason, Timer, Uplink};
+pub use message::{Downlink, DropReason, Event, Message, ReleaseReason, Timer, Uplink};
+pub use sessions::DataSession;
 
-use alloc::{vec, vec::Vec};
+use alloc::{collections::BTreeMap, vec, vec::Vec};
+use core::{net::Ipv4Addr, time::Duration};
 
 use rusty_core_codec::ngap::{
-    self, Cause, CauseRadioNetwork, CellIdentity, EncodeError, GlobalGnbId, InitialUeMessage,
-    NgSetupRequest, NodeName, PagingDrx, PlmnSupport, RanUeNgapId, SupportedTa,
-    UeContextReleaseRequest, UplinkNasTransport, UserLocation,
+    self, CellIdentity, EncodeError, GlobalGnbId, InitialUeMessage, NgSetupRequest, NodeName,
+    PagingDrx, PlmnSupport, SupportedTa, UplinkNasTransport, UserLocation,
 };
-use rusty_core_node::{Input, Node, NodeId};
-use rusty_core_types::{GnbId, Plmn, Snssai, Tac, Tai};
+use rusty_core_node::{Input, Node, NodeId, TimerId};
+use rusty_core_types::{GnbId, PduSessionId, Plmn, Snssai, Tac, Tai};
 use serde::{Deserialize, Serialize};
 
 use connections::Connections;
+use sessions::DataSessions;
 
 /// The number of the only cell of a gNB.
 const CELL: u16 = 1;
+
+/// How long the AMF may take to accept or refuse the gNB. TS 38.413 §8.7.1 sets no limit and
+/// does not say what to do then. Our gNB asks again, because either message may be lost, and
+/// never gives up: without an AMF, it is of no use. An Error Indication decides nothing, so
+/// the gNB asks again after one too.
+const SETUP_TIMEOUT: Duration = Duration::from_secs(5);
 
 type Ctx<'a> = rusty_core_node::Ctx<'a, Gnb>;
 
@@ -58,6 +84,10 @@ pub struct Config {
     pub tracking_area: Tac,
     /// The slices it supports, 1 to 1024.
     pub slices: Vec<Snssai>,
+    /// Its address on N3, where UPFs send the packets to its phones.
+    pub n3_address: Ipv4Addr,
+    /// The UPFs that it can send to, by their address on N3.
+    pub upfs: BTreeMap<Ipv4Addr, NodeId>,
 }
 
 impl Config {
@@ -99,7 +129,8 @@ impl Config {
 enum Setup {
     NotStarted,
     Requested,
-    Refused,
+    /// The AMF refused the gNB, or is lost. A timer runs if the gNB tries again.
+    Down,
     Complete,
 }
 
@@ -108,7 +139,10 @@ enum Setup {
 pub struct Gnb {
     config: Config,
     setup: Setup,
+    /// Runs until the gNB asks the AMF again to accept it.
+    setup_timer: Option<TimerId>,
     connections: Connections,
+    sessions: DataSessions,
 }
 
 impl Gnb {
@@ -122,7 +156,9 @@ impl Gnb {
         Ok(Self {
             config,
             setup: Setup::NotStarted,
+            setup_timer: None,
             connections: Connections::default(),
+            sessions: DataSessions::default(),
         })
     }
 
@@ -132,9 +168,39 @@ impl Gnb {
         self.setup == Setup::Complete
     }
 
+    /// The data sessions of a phone that are set up, in the order of their numbers.
+    pub fn data_sessions(
+        &self,
+        phone: NodeId,
+    ) -> impl Iterator<Item = (PduSessionId, &DataSession)> {
+        let connection = self.connections.of_phone(phone);
+        let sessions = connection.map(|connection| self.sessions.of(connection.ran_id));
+        sessions.into_iter().flatten()
+    }
+
+    /// How many phones the gNB keeps a number for. Phones that are gone count until the AMF
+    /// has let them go too, or does not answer.
+    #[must_use]
+    pub fn known_phones(&self) -> usize {
+        self.connections.len()
+    }
+
     fn request_setup(&mut self, ctx: &mut Ctx<'_>) {
         self.setup = Setup::Requested;
         self.send_n2(self.config.setup_request(), ctx);
+        self.retry_setup_after(SETUP_TIMEOUT, ctx);
+    }
+
+    /// Asks the AMF after this time, unless [`Self::stop_setup_timer`] is called before.
+    fn retry_setup_after(&mut self, delay: Duration, ctx: &mut Ctx<'_>) {
+        self.stop_setup_timer(ctx);
+        self.setup_timer = Some(ctx.set_timer(delay, Timer::RetrySetup));
+    }
+
+    fn stop_setup_timer(&mut self, ctx: &mut Ctx<'_>) {
+        if let Some(timer) = self.setup_timer.take() {
+            ctx.cancel_timer(timer);
+        }
     }
 
     /// Sends a message to the AMF. Returns whether it could be encoded, which
@@ -196,6 +262,11 @@ impl Gnb {
                 }
                 ctx.emit(|| Event::Unexpected { from: phone });
             }
+            Uplink::Data {
+                session,
+                flow,
+                packet,
+            } => self.receive_from_phone(phone, session, flow, &packet, ctx),
             Uplink::Release => {
                 if !self.lose(phone, ReleaseReason::PhoneLost, ctx) {
                     ctx.emit(|| Event::Unexpected { from: phone });
@@ -203,49 +274,6 @@ impl Gnb {
             }
         }
     }
-
-    /// Ends the connection of a phone that is gone, and asks the AMF to end it too
-    /// (TS 38.413 §8.3.2.2). Returns whether there was one.
-    fn lose(&mut self, phone: NodeId, reason: ReleaseReason, ctx: &mut Ctx<'_>) -> bool {
-        let Some(connection) = self.connections.of_phone(phone) else {
-            return false;
-        };
-        let ran_ue_id = connection.ran_id;
-        if let Some(amf_ue_id) = connection.amf_id {
-            // The numbers stay in use until the AMF answers (§10.6).
-            self.connections.lose_phone(phone);
-            let cause = CauseRadioNetwork::RadioConnectionWithUeLost;
-            let request = UeContextReleaseRequest {
-                amf_ue_id,
-                ran_ue_id,
-                cause: Some(Cause::RadioNetwork(cause)),
-            };
-            self.send_n2(request, ctx);
-        } else {
-            // There is no way to name the phone to the AMF. It finds out when it sends
-            // something.
-            self.connections.remove(ran_ue_id);
-        }
-        report_release(phone, ran_ue_id, reason, ctx);
-        true
-    }
-
-    /// Ends a connection and tells the phone, if it is still there.
-    fn release(&mut self, id: RanUeNgapId, reason: ReleaseReason, ctx: &mut Ctx<'_>) {
-        let connection = self.connections.remove(id);
-        if let Some(phone) = connection.and_then(|connection| connection.phone) {
-            report_release(phone, id, reason, ctx);
-            ctx.send(phone, Message::Downlink(Downlink::Release));
-        }
-    }
-}
-
-fn report_release(phone: NodeId, ran_ue_id: RanUeNgapId, reason: ReleaseReason, ctx: &mut Ctx<'_>) {
-    ctx.emit(|| Event::PhoneReleased {
-        phone,
-        ran_ue_id,
-        reason,
-    });
 }
 
 /// Turns away a phone that is not connected.
@@ -263,16 +291,27 @@ impl Node for Gnb {
         match input {
             Input::Start => self.request_setup(ctx),
             Input::Timer(Timer::RetrySetup) => {
-                if self.setup == Setup::Refused {
-                    self.request_setup(ctx);
+                self.setup_timer = None;
+                if self.setup == Setup::Requested {
+                    ctx.emit(|| Event::SetupNotAnswered);
                 }
+                self.request_setup(ctx);
             }
+            Input::Timer(Timer::Release(id)) => self.release_expired(id, ctx),
             Input::Message { from, message } => match message {
                 Message::N2(octets) if from == self.config.amf => self.handle_n2(&octets, ctx),
+                Message::N2Lost if from == self.config.amf => self.amf_lost(ctx),
+                Message::N3(datagram) if self.config.upfs.values().any(|upf| *upf == from) => {
+                    self.receive_from_upf(from, &datagram, ctx);
+                }
                 Message::Uplink(uplink) if from != self.config.amf && from != ctx.node() => {
                     self.handle_uplink(from, uplink, ctx);
                 }
-                Message::N2(_) | Message::Uplink(_) | Message::Downlink(_) => {
+                Message::N2(_)
+                | Message::N2Lost
+                | Message::N3(_)
+                | Message::Uplink(_)
+                | Message::Downlink(_) => {
                     ctx.emit(|| Event::Unexpected { from });
                 }
             },

@@ -11,8 +11,8 @@ use rusty_core_crypto::{
 use serde::{Deserialize, Serialize};
 
 use super::{
-    Algorithm, DecodeError, EncodeError, Message, NasContainer, Pdu, ProtectedMessage,
-    RegistrationRequest, SecurityHeader, envelope,
+    Algorithm, DecodeError, DeregistrationRequest, EncodeError, Message, NasContainer, Pdu,
+    ProtectedMessage, RegistrationRequest, SecurityHeader, envelope,
 };
 
 /// Which end of the connection a [`SecurityContext`] belongs to.
@@ -136,31 +136,37 @@ impl SecurityContext {
         Ok(self.seal(header, count, &payload))
     }
 
-    /// Protects a request that starts a connection, by a phone that still has keys
+    /// Protects the message that starts a connection, by a phone that still has keys
     /// (TS 24.501 §4.4.6).
     ///
-    /// The network has to read who sent it before it knows the keys. So the request is
+    /// The network has to read who sent it before it knows the keys. So the message is
     /// not ciphered, and leaves out what may not be said in the clear. If there is such
-    /// a thing, the whole request is inside the container, which is ciphered.
+    /// a thing, the whole message is inside the container, which is ciphered.
     ///
     /// # Errors
     ///
     /// If the message cannot be sent. No count is used up then.
     pub fn protect_initial(
         &mut self,
-        request: &RegistrationRequest,
+        message: impl Into<InitialMessage>,
     ) -> Result<Vec<u8>, ProtectError> {
         let count = self.next_sent.current().ok_or(ProtectError::CountsUsedUp)?;
-        let mut readable = request.cleartext();
-        if readable != *request {
-            let whole = Message::from(request.clone()).encode();
-            let mut whole = whole.map_err(ProtectError::Encode)?;
-            // The key stream is as long as the request (§4.4.3.4).
-            self.apply_cipher(count, self.side.sends(), &mut whole);
-            readable.container = Some(NasContainer(whole));
-        }
-        let payload = Message::from(readable).encode();
-        let payload = payload.map_err(ProtectError::Encode)?;
+        let readable = match message.into() {
+            InitialMessage::Registration(request) => {
+                let mut readable = request.cleartext();
+                if readable != request {
+                    let whole = Message::from(request).encode();
+                    let mut whole = whole.map_err(ProtectError::Encode)?;
+                    // The key stream is as long as the request (§4.4.3.4).
+                    self.apply_cipher(count, self.side.sends(), &mut whole);
+                    readable.container = Some(NasContainer(whole));
+                }
+                Message::from(readable)
+            }
+            // Everything in it may be said in the clear (§4.4.6).
+            InitialMessage::Deregistration(request) => request.into(),
+        };
+        let payload = readable.encode().map_err(ProtectError::Encode)?;
         Ok(self.seal(SecurityHeader::Integrity, count, &payload))
     }
 
@@ -202,10 +208,10 @@ impl SecurityContext {
         Ok(decoded)
     }
 
-    /// Checks a request that starts a connection, and returns the whole request that
+    /// Checks the message that starts a connection, and returns the whole message that
     /// the phone made (TS 24.501 §4.4.6).
     ///
-    /// After an error, the network can still read the request with [`Pdu::decode`] and
+    /// After an error, the network can still read the message with [`Pdu::decode`] and
     /// authenticate the phone (§4.4.4.3). A message that is not authentic changes
     /// nothing here.
     ///
@@ -213,18 +219,26 @@ impl SecurityContext {
     ///
     /// If the message is not authentic, was accepted before, cannot be decoded, or is
     /// not protected like [`protect_initial`](Self::protect_initial) does it.
-    pub fn open_initial(&mut self, octets: &[u8]) -> Result<RegistrationRequest, OpenError> {
+    pub fn open_initial(&mut self, octets: &[u8]) -> Result<InitialMessage, OpenError> {
         let (count, message) = self.verify(octets)?;
         // The code does not cover the header type.
         if message.header() != SecurityHeader::Integrity {
             return Err(OpenError::WrongProtection);
         }
-        let mut request = decode_request(message.payload())?;
-        let Some(NasContainer(mut whole)) = request.container.take() else {
-            return Ok(request);
-        };
-        self.apply_cipher(count, self.side.receives(), &mut whole);
-        decode_request(&whole)
+        match Message::decode(message.payload()).map_err(OpenError::Decode)? {
+            Message::RegistrationRequest(mut request) => {
+                let Some(NasContainer(mut whole)) = request.container.take() else {
+                    return Ok(request.into());
+                };
+                self.apply_cipher(count, self.side.receives(), &mut whole);
+                match Message::decode(&whole).map_err(OpenError::Decode)? {
+                    Message::RegistrationRequest(request) => Ok(request.into()),
+                    _ => Err(OpenError::WrongProtection),
+                }
+            }
+            Message::DeregistrationRequest(request) => Ok(request.into()),
+            _ => Err(OpenError::WrongProtection),
+        }
     }
 
     /// Takes a message apart if it is authentic and new, and uses up its count.
@@ -260,12 +274,19 @@ impl SecurityContext {
     /// authenticate the phone again, because new keys start to count at zero
     /// (TS 24.501 §4.4.3.5).
     ///
-    /// How close is our choice. What is left is enough for an authentication in which
-    /// messages are lost and repeated.
+    /// How close is our choice: 1024 counts are left then. An authentication in which
+    /// messages are lost and repeated needs far fewer. The sender has to keep other
+    /// messages from using them up, see [`sends_left`](Self::sends_left).
     #[must_use]
     pub fn needs_new_keys(&self) -> bool {
-        const LIMIT: u32 = (1 << 24) - 1024;
+        const LIMIT: u32 = Counter::END - 1024;
         self.next_sent.0 >= LIMIT || self.next_received.0 >= LIMIT
+    }
+
+    /// How many messages this side can still protect with these keys.
+    #[must_use]
+    pub const fn sends_left(&self) -> u32 {
+        Counter::END.saturating_sub(self.next_sent.0)
     }
 
     /// Encrypts or decrypts, which is one operation.
@@ -289,6 +310,10 @@ const fn required_header(message: &Message) -> SecurityHeader {
         | Message::RegistrationAccept(_)
         | Message::RegistrationComplete(_)
         | Message::RegistrationReject(_)
+        | Message::DeregistrationRequest(_)
+        | Message::DeregistrationAccept(_)
+        | Message::NetworkDeregistrationRequest(_)
+        | Message::NetworkDeregistrationAccept(_)
         | Message::AuthenticationRequest(_)
         | Message::AuthenticationResponse(_)
         | Message::AuthenticationReject(_)
@@ -302,10 +327,25 @@ const fn required_header(message: &Message) -> SecurityHeader {
     }
 }
 
-fn decode_request(octets: &[u8]) -> Result<RegistrationRequest, OpenError> {
-    match Message::decode(octets).map_err(OpenError::Decode)? {
-        Message::RegistrationRequest(request) => Ok(request),
-        _ => Err(OpenError::WrongProtection),
+/// A message with which a phone can start a connection (TS 24.501 §4.4.6). The service
+/// requests are not implemented.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum InitialMessage {
+    /// It wants to register.
+    Registration(RegistrationRequest),
+    /// It wants to leave.
+    Deregistration(DeregistrationRequest),
+}
+
+impl From<RegistrationRequest> for InitialMessage {
+    fn from(request: RegistrationRequest) -> Self {
+        Self::Registration(request)
+    }
+}
+
+impl From<DeregistrationRequest> for InitialMessage {
+    fn from(request: DeregistrationRequest) -> Self {
+        Self::Deregistration(request)
     }
 }
 
@@ -315,6 +355,9 @@ fn decode_request(octets: &[u8]) -> Result<RegistrationRequest, OpenError> {
 struct Counter(u32);
 
 impl Counter {
+    /// One past the largest count, which has 24 bits (TS 24.501 §4.4.3.1).
+    const END: u32 = 1 << 24;
+
     /// The count, or `None` if they are used up.
     fn current(self) -> Option<NasCount> {
         let [0, high, low, sequence_number] = self.0.to_be_bytes() else {
@@ -380,7 +423,7 @@ impl From<NasAlgorithm> for Algorithm {
 }
 
 /// Why a message was not protected.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[non_exhaustive]
 pub enum ProtectError {
     /// It cannot be encoded.
@@ -409,7 +452,7 @@ impl core::error::Error for ProtectError {
 }
 
 /// Why a message was not accepted.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[non_exhaustive]
 pub enum OpenError {
     /// It has no protection, or an envelope that cannot be read.
@@ -418,7 +461,7 @@ pub enum OpenError {
     /// changed, made with other keys, or accepted before.
     NotAuthentic,
     /// It is authentic, but not protected in the way that its type requires. This
-    /// includes something else in the place of a request that starts a connection.
+    /// includes something else in the place of a message that starts a connection.
     WrongProtection,
     /// It is authentic, but cannot be decoded.
     Decode(DecodeError),
@@ -521,6 +564,23 @@ mod tests {
             }
             assert!(phone.needs_new_keys());
         }
+    }
+
+    #[test]
+    fn tells_how_many_messages_can_still_be_sent() {
+        let (mut phone, mut network) = pair(LAST - 1);
+        assert_eq!(phone.sends_left(), 2);
+        let message = RegistrationComplete.into();
+        for left in [1, 0] {
+            phone.protect(&message).unwrap();
+            assert_eq!(phone.sends_left(), left);
+        }
+        assert_eq!(phone.protect(&message), Err(ProtectError::CountsUsedUp));
+        // What arrives uses up none.
+        assert_eq!(network.sends_left(), 2);
+        phone = pair(LAST - 1).0;
+        network.open(&phone.protect(&message).unwrap()).unwrap();
+        assert_eq!(network.sends_left(), 2);
     }
 
     #[test]

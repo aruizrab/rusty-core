@@ -6,7 +6,7 @@ scenario, seed and version of Rusty Core give the same bytes in simulation.
 ## Run
 
 ```sh
-cargo run -- sim scenarios/one-registration.yaml [directory]
+cargo run -- sim scenarios/one-ping.yaml [directory]
 ```
 
 This prints the hash of the scenario, its seed, and one line for each thing that
@@ -16,23 +16,51 @@ is 0 if the run did what it should, 2 if the command is wrong, and 1 otherwise.
 A run fails if, at the end:
 
 - a gNB is not connected to the core;
-- a phone is not registered, although the timeline makes it register and its
-  `subscription` is `valid`;
-- a phone is registered, although the core should not know it or has a wrong key.
+- a phone is not registered, although the timeline makes it register, does not make it
+  leave after that, and its `subscription` is `valid`;
+- a phone is registered, although the core should not know it or has a wrong key, or
+  although the timeline makes it leave;
+- a phone with a `valid` subscription does not have a data session that the timeline
+  makes it open and does not close, or a phone has any other data session;
+- a phone with a `valid` subscription did not get an answer to each `ping` in a data
+  session that the timeline keeps open at that time, or a phone got any other answer;
+- a phone in a group did not get all the [traffic](#traffic) that it asked for.
+
+With [faults](#faults), nobody can say what should happen. So the run succeeds even then,
+and its last line names what would be wrong without faults.
 
 **Not everything can be simulated so far.** `sim` refuses the following, rather
 than leave it out:
 
-- phones, unless `concealment` in `network.security` is `none`;
-- steps other than `register`;
 - capturing `n1` by itself. Its messages are inside those of `n2`;
-- a gNB or phone named `amf`, `ausf`, `udm` or `timeline`, or a gNB and a phone with
-  the same name. The output could not tell them apart.
+- a gNB or phone named `amf`, `ausf`, `udm`, `smf`, `upf`, `internet` or `timeline`, or a
+  gNB and a phone with the same name. The output could not tell them apart.
 
 A phone can `register` several times. It then drops its connection, whatever it is
 doing, and starts again with the temporary identity and the keys that it has. If a
 registration fails, the phone tries again by itself like a real one, for example ten
 seconds after the core did not answer. For that, `stop` has to leave enough time.
+
+A phone can leave by itself (`deregister`, `switch_off`) or be removed
+(`network_deregister`), which also ends its data sessions. After that it stays away until
+it has to `register` again. A phone that left by itself then uses the keys that it has. One
+that was removed forgets them and is authenticated again (TS 24.501 §5.5.2.3.2), unless it
+had no connection when it was removed: the core cannot call it yet, so it does not learn
+of it. A `register` at the same time as a `network_deregister` wins, because the core hears
+of the removal first.
+
+Every slice leads to one data network, `internet`. **Only IPv4 data sessions with it
+work so far.** A phone that asks for `ipv4v6` gets an IPv4 session. The core refuses the
+other types and other data networks, and then the run fails, unless the timeline closes the
+session again. A scenario cannot change what the core uses:
+
+| What | Value |
+|---|---|
+| Phones | 10.0.0.1 to 10.127.255.254, a part of it for each slice |
+| gNBs, towards the UPF | From 10.128.0.1 on |
+| SMF and UPF | 172.16.0.1 and 172.16.0.2 |
+| Host that answers pings and traffic | 198.51.100.1 |
+| Quality of service | 5QI 9, up to 100 Mbit/s to the phone and 50 Mbit/s from it. Nothing limits the rates yet |
 
 With a directory, the run is also [recorded](datasets.md) there.
 
@@ -61,7 +89,9 @@ that support JSON Schema use it for completion when the file starts with:
 | `network` | Identity of the network, its slices and how it protects signaling |
 | `gnbs` | Simulated base stations, by name |
 | `phones` | Simulated phones, by name, and whether the core knows them |
-| `timeline` | What each phone does and when |
+| `groups` | [Groups](#groups) of phones that are alike. Can be absent |
+| `timeline` | What each phone in `phones` does and when |
+| `faults` | What goes [wrong](#faults) on purpose, by name. Can be absent |
 | `capture` | Interfaces to record, and whether to export the test keys |
 | `stop` | When the run ends |
 
@@ -69,18 +99,222 @@ Quote identifiers that consist only of digits, such as `"1"` or `"000001"`.
 `validate` also reads them without quotes, but an editor takes them for numbers
 and marks them as wrong.
 
-Every section is required, and unknown keys are errors, so a file never relies
+Every section but `groups` and `faults` is required, and unknown keys are errors, so a file never relies
 on something that this version ignores.
 
 Subscriber keys are not in the file. They are generated from the seed. Every
-phone may use all slices of the network, at most 16. The lowest one is its
-default, which it gets when it does not ask for a slice.
+phone may use all slices of the network, at most 16, unless its group has a `slice`. The
+lowest one is its default, which it gets when it does not ask for a slice.
 
 A scenario must also make sense as a whole. For example, a phone must connect to
 a gNB that exists, and no step may come after the end of the run. After each
 `register`, the phone can leave once and the network can remove it once. Both may
-happen, so that they can collide. The schema cannot express these rules, so use
-`validate` to be sure.
+happen, so that they can collide. A phone can open a data session only while it is
+registered. After each `open_session`, the phone and the network can each close the session
+once. The schema cannot express these rules, so use `validate` to be sure.
+
+## Steps
+
+Each step of the `timeline` has a time (`at`), a `phone` and what it does (`do`):
+
+| `do` | The phone |
+|---|---|
+| `register` | registers, as described under [Run](#run) |
+| `deregister` | leaves the network and stays on |
+| `switch_off` | leaves the network because it is switched off |
+| `network_deregister` | is removed by the network, because it may not use it |
+| `open_session` | asks for a data session |
+| `close_session` | asks to release a data session |
+| `network_close_session` | loses a data session, because the network releases it |
+| `ping` | sends one ping to a host in the data network |
+
+The last four have more keys, all optional:
+
+| Key | Says | If absent |
+|---|---|---|
+| `session` | Number of the data session, from 1 to 15 | 1 |
+| `session_type` | What it carries: `ipv4`, `ipv6`, `ipv4v6`, `ethernet` or `unstructured`. Only for `open_session` | `ipv4` |
+| `dnn` | Name of the data network, such as `internet`. Only for `open_session` | The core chooses |
+
+```yaml
+timeline:
+  - {at: 1s, phone: phone-1, do: register}
+  - {at: 2s, phone: phone-1, do: open_session, session: 2, dnn: internet}
+  - {at: 5s, phone: phone-1, do: close_session, session: 2}
+```
+
+A `ping` is a real packet, which goes through the gNB and the UPF. The phone waits ten
+seconds for the answer. A step does not wait for the one before, so leave some time
+between `open_session` and `ping`, and between `ping` and a step that ends the session,
+because a phone drops the answer once it gives up the session. A phone may also `ping` without a data session, which
+then has to stay without an answer.
+
+Either side can release a session (`close_session`, `network_close_session`), or both at
+once. Afterwards its address is free, and the phone may open another one right away. A phone
+without a connection does not learn that the network released its session, because the core
+cannot call it yet.
+
+A step that ends a session does nothing if the phone only asks for the session at the same
+time, because there is none yet. And a phone that still has a session does not open it again
+at the moment when it ends. Nor does a phone open a session at the moment when it starts to
+register, because it is not registered yet. So leave some time between these steps too.
+
+A phone only does this while it is registered and connected. Otherwise it reports that
+it could not. The same happens if the session is in use already, or if the network told
+the phone to wait before it asks again. A phone that registers again starts without data
+sessions.
+
+## Groups
+
+A group stands for many phones, so that a file does not have to list each one. Try
+[`two-groups.yaml`](../scenarios/two-groups.yaml).
+
+```yaml
+groups:
+  sensors:
+    count: 200
+    first_supi: imsi-999700000001001
+    gnbs: [gnb-1, gnb-2]
+    slice: "3"
+    arrival: {start: 1s, pattern: random, within: 30s}
+    open_session_after: 1s
+```
+
+| Key | Says | If absent |
+|---|---|---|
+| `count` | How many phones it has. All groups together have at most 500,000 | Required |
+| `first_supi` | Permanent identity of the first phone. Each other one is one higher than the one before | Required |
+| `gnbs` | The gNBs that the phones connect to, in turn | Required |
+| `subscription` | What the core knows about the phones, as in `phones` | `valid` |
+| `slice` | The only slice in their subscription | All slices of the network |
+| `arrival` | When they register: from `start` on, in a `pattern` | Required |
+| `open_session_after` | Time from its registration until a phone opens data session 1, with IPv4. More than zero | No data session |
+| `device` | Kind of [device](#traffic), which decides what the phones send | No kind |
+| `traffic` | What the phones send, instead of what the `device` does | That of the `device`, or none |
+| `real_packets` | Which share of the phones sends every packet, such as `"10%"` | `"100%"` |
+
+| `pattern` | The phones register |
+|---|---|
+| `together` | all at `start` |
+| `steady` | one after the other, with the time `every` in between |
+| `random` | each at a random time of its own, before the time `within` has passed |
+
+The phones have the name of the group and a number: `sensors-1`, `sensors-2` and so on.
+The `timeline` cannot name them yet. They register once, open the data session, and then
+only exchange traffic.
+
+Large groups need memory: a release build used about 4.9 GB for 500,000 phones with a data
+session each, and nothing recorded. [Speed and memory](performance.md) has more numbers.
+
+What a phone is and when it does something depends only on the seed, its group and its own
+SUPI. So changing a group, or adding phones to it, leaves the other phones as they were.
+What the core gives a phone, such as its IP address, can still change, because all phones
+share the core.
+
+### Traffic
+
+A phone with `traffic` sends bursts of UDP packets to a host in the data network, through the
+gNB and the UPF. For each burst, the host can send one back. Try
+[`traffic.yaml`](../scenarios/traffic.yaml).
+
+```yaml
+groups:
+  meters:
+    # and everything else that a group needs
+    open_session_after: 1s
+    traffic:
+      every: 5s
+      timing: steady
+      uplink: {packets: 2, octets: 200}
+      downlink: {packets: 1, octets: 60}
+    real_packets: "10%"
+```
+
+| Key | Says | If absent |
+|---|---|---|
+| `every` | Time from one burst to the next, and before the first | Required |
+| `timing` | `steady`: always this time. `random`: a random time from zero up to twice as long | `random` |
+| `uplink` | What the phone sends: 1 to 10,000 `packets` of 32 to 1358 `octets` each, with the IP header | Required |
+| `downlink` | What the host sends back, in the same form | Nothing |
+
+Instead, a group can say what `device` its phones are:
+
+| `device` | Every | `timing` | `uplink` | `downlink` |
+|---|---|---|---|---|
+| `smartphone` | 20 s | `random` | 20 packets of 100 octets | 100 packets of 1358 octets |
+| `sensor` | 60 s | `random` | 1 packet of 100 octets | 1 packet of 60 octets |
+| `camera` | 1 s | `steady` | 100 packets of 1358 octets | 5 packets of 60 octets |
+
+These are simple examples that we chose, not measurements of real devices. For a study of
+real traffic, write your own numbers in `traffic`.
+
+Sending every packet of many phones takes long. So `real_packets` can limit that to a share of
+the phones. For the others, one message stands for each burst, and everybody who counts
+traffic, such as the UPF, counts it as the whole burst. The counts are the same, but a capture
+has [fewer packets](datasets.md#capture). The seed decides which phones send every packet, and
+with a larger share, those phones still do. The share is the chance of each phone, so a small
+group can differ from it: with 20 phones and `"10%"`, about one seed in eight picks none.
+
+The traffic starts when the phone opens the data session, and ends one second before the run,
+so that everything arrives. A phone that cannot send a burst, for example because its
+session is not open yet, reports that and drops it. That is not a failure of the run, but
+its last line says how many there were.
+
+## Faults
+
+A fault makes something go wrong on purpose, for example to see how the core copes. Try
+[`faults.yaml`](../scenarios/faults.yaml).
+
+```yaml
+faults:
+  lossy-n2: {at: 5s, for: 10s, do: drop, interface: n2, chance: "10%"}
+  slow-n4: {at: 5s, do: delay, by: 50ms, interface: n4, to: upf}
+  crash: {at: 30s, do: restart, node: amf}
+```
+
+Each one has a name of your choice, which the output shows with everything that it does. It
+has a time (`at`) and says what goes wrong (`do`):
+
+| `do` | What happens |
+|---|---|
+| `drop` | Messages do not arrive |
+| `delay` | Messages arrive later. Those sent after them can overtake them |
+| `change` | One random part of each message is different: a bit, an octet, a few octets more, or an earlier end |
+| `duplicate` | Messages arrive twice |
+| `restart` | A core function or gNB loses its state and starts again at once |
+| `disconnect` | The N2 association of a gNB is lost with the messages under way, and both ends learn of it |
+
+`restart` and `disconnect` only need a `node`: `amf`, `ausf`, `udm`, `smf`, `upf` or a gNB for
+`restart`, and a gNB for `disconnect`. If the AMF restarts, all its N2 associations are lost
+too. The other four have these keys:
+
+| Key | Says | If absent |
+|---|---|---|
+| `interface` | Which messages it strikes: those on the `radio`, `n2`, `n3`, `n4` or `n6`, or between the core functions (`sbi`) | Required |
+| `from` | Only messages from this node: a gNB, a phone, also one of a group, a core function or `internet` | Any node |
+| `to` | Only messages to this node | Any node |
+| `for` | How long it strikes messages | Until the end |
+| `chance` | The chance of each message, in whole percent | `"100%"` |
+| `count` | The most messages that it strikes | All |
+| `by` | How much later the message of `delay` arrives, or the copy of `duplicate` | Required for `delay`. The copy arrives right after the original |
+
+A few things to know:
+
+- `change` does not work on `sbi`, because these messages have no octets yet.
+- A changed message is what the receiver would get if checksums of the network missed the
+  change. It can have lasting effects, as on a real network. For example, the AMF can accept a gNB
+  under a wrong identity, or refuse it for good.
+- `drop` on `n2` also drops what SCTP would send again, so it stands for a worse failure
+  than a lost packet.
+- If several faults strike one message, they do so in alphabetical order of their names. What
+  strikes it after `duplicate` does not strike the copy, so a later `delay` can put the original
+  behind its copy.
+- Which messages a fault strikes depends on the seed and its name. Adding or removing other faults
+  does not change that, unless they change which messages there are. A message that another
+  fault dropped counts, but nothing more happens to it.
+- A restarted function has the configuration and subscribers that it started with. Messages that
+  were on their way still reach it, except on an association that is lost. A phone only learns
+  that its gNB restarted when it uses its connection the next time.
 
 ## Protection of signaling
 
@@ -95,6 +329,19 @@ also encrypted:
 
 To read `nea0` messages, Wireshark needs the option "Try to detect and decode
 5G-EA0 ciphered messages" of its NAS-5GS protocol.
+
+`concealment` in `network.security` decides how a phone hides its permanent identity when
+it has no temporary one (TS 33.501 Annex C):
+
+| Value | A phone sends its identity |
+|---|---|
+| `profile_a`, the default | encrypted for the home network, with Curve25519 |
+| `profile_b` | encrypted for the home network, with secp256r1 |
+| `none` | in the open, so that anyone can read it in a capture |
+
+The keys of the home network and of the phones come from the seed, so a run still repeats
+exactly. A phone sends the same encrypted identity for up to a minute, as TS 24.501
+demands (T3519, §10.2).
 
 NEA1, NIA1, NEA3 and NIA3 are not implemented. They use SNOW 3G and ZUC. NIA0,
 which would leave signaling open to changes, cannot be chosen.

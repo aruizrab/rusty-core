@@ -6,17 +6,23 @@
 //!
 //! A scenario does not contain keys, only the seed from which both sides get
 //! them: the simulated phone through [`SimKeys::derive`], and the core through
-//! [`subscribers`]. [`nas_ciphering`] gives the encryption of signaling that the
+//! [`subscribers`]. [`home_network_key`] does the same for the key that reveals concealed
+//! identities. [`nas_ciphering`] gives the encryption of signaling that the
 //! scenario asks for.
 
 mod ciphering;
+mod faults;
+mod home_network;
 mod keys;
 mod nodes;
 mod simulation;
 mod subscribers;
 mod timeline;
+mod user_plane;
 
 pub use ciphering::nas_ciphering;
+pub use faults::Faults;
+pub use home_network::home_network_key;
 pub use keys::SimKeys;
 pub use nodes::{AnyNode, Event, Message, Timer};
 pub use simulation::{SetupError, Simulation};

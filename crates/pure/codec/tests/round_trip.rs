@@ -95,8 +95,9 @@ fn messages_about_one_phone() {
         .filter(|message| !message.is_ue_associated())
         .map(ngap::Message::name)
         .collect();
-    assert!(about_none.iter().all(|name| name.starts_with("NgSetup")));
-    assert!(about_none.len() >= 3, "{about_none:?}");
+    let whole_node = |name: &&str| name.starts_with("NgSetup") || name.starts_with("NgReset");
+    assert!(about_none.iter().all(whole_node), "{about_none:?}");
+    assert!(about_none.len() >= 5, "{about_none:?}");
 
     let mut error = ngap::ErrorIndication {
         amf_ue_id: None,

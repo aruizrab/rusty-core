@@ -3,11 +3,12 @@
 use core::net::Ipv4Addr;
 
 use oxirush_nas::nas_5gs as wire;
+use serde::{Deserialize, Serialize};
 
 use super::{EncodeError, Fault};
 use crate::{
     nas::{Timer, convert::same},
-    session::{Ambr, BitRate, SessionType, SscMode},
+    session::{Ambr, BitRate, InvalidValue, SessionType, SscMode},
 };
 
 /// Tells apart the procedures that a phone starts, from 1 to 254
@@ -15,7 +16,8 @@ use crate::{
 ///
 /// Where a message has an `Option` of it, `None` is the number 0, which says that
 /// the network started the procedure. 255 is reserved.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(try_from = "u8", into = "u8")]
 pub struct Transaction(u8);
 
 impl Transaction {
@@ -32,6 +34,20 @@ impl Transaction {
     #[must_use]
     pub const fn get(self) -> u8 {
         self.0
+    }
+}
+
+impl TryFrom<u8> for Transaction {
+    type Error = InvalidValue;
+
+    fn try_from(number: u8) -> Result<Self, InvalidValue> {
+        Self::new(number).ok_or(InvalidValue::expected("a transaction from 1 to 254"))
+    }
+}
+
+impl From<Transaction> for u8 {
+    fn from(transaction: Transaction) -> Self {
+        transaction.0
     }
 }
 
@@ -131,7 +147,7 @@ pub(super) fn ssc_modes_to_wire(modes: SscModes) -> wire::AllowedSscMode {
 ///
 /// Of an IPv6 address it only has the lower half, from which the phone makes a
 /// link-local address. The upper half comes later, in a router advertisement.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum PduAddress {
     /// An IPv4 address.
     V4(Ipv4Addr),

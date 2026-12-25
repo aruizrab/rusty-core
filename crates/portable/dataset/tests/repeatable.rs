@@ -15,12 +15,13 @@
 use std::fmt::Write as _;
 
 use rusty_core_dataset::Recorder;
-use rusty_core_node::{EventKind, Input, Observed, Observer, RunEvent, Time};
+use rusty_core_node::{EventKind, FaultEffect, Input, Observed, Observer, RunEvent, Time};
 use rusty_core_scenario::Scenario;
 use rusty_core_setup::{AnyNode, Event, Message, Simulation, Timer};
 use sha2::{Digest, Sha256};
 
-const REGISTRATION: &str = include_str!("../../../../scenarios/one-registration.yaml");
+/// Uses every node of the core, and records everything that a scenario can.
+const PING: &str = include_str!("../../../../scenarios/one-ping.yaml");
 
 /// Writes every event as a line.
 #[derive(Default)]
@@ -35,6 +36,10 @@ impl Observer<AnyNode> for Log {
             EventKind::TimerSet { at, timer } => format!("set a timer for {at}: {timer:?}"),
             EventKind::TimerCancelled { set } => format!("cancelled timer {}", set.as_u64()),
             EventKind::Reported(report) => format!("reported {report:?}"),
+            EventKind::Fault { fault, effect } => match effect {
+                FaultEffect::Changed(message) => format!("fault {fault}: {}", content(*message)),
+                effect => format!("fault {fault}: {effect:?}"),
+            },
         };
         let cause = event
             .cause
@@ -76,7 +81,13 @@ fn hexadecimal(octets: &[u8]) -> String {
 fn run(yaml: &str) -> String {
     let scenario = Scenario::parse(yaml).expect("a valid scenario");
     let mut simulation = Simulation::new(&scenario).expect("a scenario that can run");
-    let recorder = Recorder::new(&scenario, yaml, &simulation.names, |_| Ok(Vec::new()));
+    let recorder = Recorder::new(
+        &scenario,
+        yaml,
+        &simulation.names,
+        &simulation.addresses,
+        |_| Ok(Vec::new()),
+    );
     let mut observers = (Log::default(), recorder.expect("memory can be written"));
     let end = Time::ZERO.after(scenario.stop.at);
     simulation.sim.run_until(end, &mut observers);
@@ -118,7 +129,7 @@ fn first_difference(expected: &str, actual: &str) -> Option<String> {
 )]
 fn expected(actual: &str) -> String {
     let Some(path) = std::env::var_os("RUN_LOG") else {
-        return run(REGISTRATION);
+        return run(PING);
     };
     if !std::fs::exists(&path).unwrap() {
         std::fs::write(&path, actual).unwrap();
@@ -134,19 +145,20 @@ fn expected(_: &str) -> String {
 
 #[cfg_attr(not(target_family = "wasm"), test)]
 #[cfg_attr(target_family = "wasm", wasm_bindgen_test::wasm_bindgen_test)]
-fn a_registration_gives_the_same_bytes_again() {
-    let actual = run(REGISTRATION);
+fn a_ping_gives_the_same_bytes_again() {
+    let actual = run(PING);
     if let Some(difference) = first_difference(&expected(&actual), &actual) {
         panic!("{difference}");
     }
 }
 
-/// Another seed changes the first random number, which is in the challenge of the UDM.
+/// Another seed changes the first random number, which the SMF uses to number what it
+/// sends to the UPF.
 #[cfg(not(target_family = "wasm"))]
 #[test]
 fn a_difference_names_the_first_event() {
-    let expected = run(REGISTRATION);
-    let actual = run(&REGISTRATION.replace("seed: 1", "seed: 2"));
+    let expected = run(PING);
+    let actual = run(&PING.replace("seed: 1", "seed: 2"));
 
     let difference = first_difference(&expected, &actual).expect("another seed, another run");
 
@@ -157,7 +169,7 @@ fn a_difference_names_the_first_event() {
         .count();
     let line = expected.lines().nth(same).unwrap();
     assert!(line.starts_with("event "), "{line}");
-    assert!(line.contains("GenerateAuthDataResponse"), "{line}");
+    assert!(line.contains("\"N4\""), "{line}");
     assert!(difference.contains(line), "{difference}");
 }
 
@@ -165,8 +177,8 @@ fn a_difference_names_the_first_event() {
 #[cfg(not(target_family = "wasm"))]
 #[test]
 fn a_difference_in_a_file_names_the_file() {
-    let expected = run(REGISTRATION);
-    let actual = run(&format!("{REGISTRATION}# The end.\n"));
+    let expected = run(PING);
+    let actual = run(&format!("{PING}# The end.\n"));
 
     let difference = first_difference(&expected, &actual).expect("another file");
 

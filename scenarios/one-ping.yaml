@@ -1,0 +1,43 @@
+# yaml-language-server: $schema=../docs/scenario.schema.json
+#
+# One phone registers, opens a data session and pings a host in the data network.
+# The format is described in docs/scenarios.md.
+format: 1
+seed: 1
+
+network:
+  plmn: 999-70 # Country code 999 is for internal use, so it matches no operator.
+  slices: ["1"]
+  security:
+    concealment: profile_a # How phones hide their permanent identity.
+
+gnbs:
+  gnb-1:
+    id: 000001/24
+    tracking_area: "000001"
+
+phones:
+  phone-1:
+    supi: imsi-999700000000001
+    gnb: gnb-1
+
+timeline:
+  - at: 1s
+    phone: phone-1
+    do: register
+  - at: 2s
+    phone: phone-1
+    do: open_session
+  - at: 3s
+    phone: phone-1
+    do: ping
+  - at: 4s
+    phone: phone-1
+    do: ping
+
+capture:
+  interfaces: [n2, n3, n4]
+  export_keys: true
+
+stop:
+  at: 5s

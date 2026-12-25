@@ -1,10 +1,12 @@
+use serde::{Deserialize, Serialize};
+
 /// Defines a set of causes, so that each number stands in one place.
 macro_rules! causes {
     ($(#[$set_doc:meta])* $set:ident {
         $($(#[$doc:meta])* $name:ident = $code:literal,)*
     }) => {
         $(#[$set_doc])*
-        #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+        #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
         #[non_exhaustive]
         pub enum $set {
             $($(#[$doc])* $name = $code,)*
@@ -83,6 +85,8 @@ GmmCause {
     RestrictedServiceArea = 28,
     /// Redirection to EPC required.
     RedirectionToEpcRequired = 31,
+    /// IAB-node operation not authorized.
+    IabNodeNotAuthorized = 36,
     /// LADN not available.
     LadnNotAvailable = 43,
     /// No network slices available.

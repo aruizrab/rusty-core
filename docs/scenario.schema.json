@@ -22,8 +22,99 @@
           "const": "network_deregister",
           "description": "The network deregisters the phone (TS 24.501 §5.5.2.3).",
           "type": "string"
+        },
+        {
+          "const": "open_session",
+          "description": "The phone asks for a data session (TS 24.501 §6.4.1).",
+          "type": "string"
+        },
+        {
+          "const": "close_session",
+          "description": "The phone asks to release a data session (TS 24.501 §6.4.3).",
+          "type": "string"
+        },
+        {
+          "const": "network_close_session",
+          "description": "The network releases a data session (TS 24.501 §6.3.3).",
+          "type": "string"
+        },
+        {
+          "const": "ping",
+          "description": "The phone sends one ping to a host in the data network of a session.",
+          "type": "string"
         }
       ]
+    },
+    "ArrivalFile": {
+      "additionalProperties": false,
+      "properties": {
+        "every": {
+          "$ref": "#/$defs/Time",
+          "description": "Time from one phone to the next. Only for `steady`, which needs it."
+        },
+        "pattern": {
+          "$ref": "#/$defs/ArrivalPattern",
+          "description": "How they are spread from then on."
+        },
+        "start": {
+          "$ref": "#/$defs/Time",
+          "description": "Virtual time from which the phones register."
+        },
+        "within": {
+          "$ref": "#/$defs/Time",
+          "description": "Time in which all phones register. Only for `random`, which needs it."
+        }
+      },
+      "required": [
+        "start",
+        "pattern"
+      ],
+      "type": "object"
+    },
+    "ArrivalPattern": {
+      "description": "How the arrivals of a group are spread.",
+      "oneOf": [
+        {
+          "const": "together",
+          "description": "All phones at once.",
+          "type": "string"
+        },
+        {
+          "const": "steady",
+          "description": "One phone after the other, with the time `every` in between.",
+          "type": "string"
+        },
+        {
+          "const": "random",
+          "description": "Each phone at a random time of its own, before the time `within` has passed. That is\nalso what a Poisson process looks like once the number of arrivals is known.",
+          "type": "string"
+        }
+      ]
+    },
+    "BurstFile": {
+      "additionalProperties": false,
+      "description": "Packets that are sent at once.",
+      "properties": {
+        "octets": {
+          "description": "Length of each IP packet.",
+          "format": "uint16",
+          "maximum": 1358,
+          "minimum": 32,
+          "type": "integer"
+        },
+        "packets": {
+          "description": "How many packets.",
+          "format": "uint16",
+          "maximum": 10000,
+          "minimum": 1,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "packets",
+        "octets"
+      ],
+      "type": "object"
     },
     "CaptureFile": {
       "additionalProperties": false,
@@ -82,6 +173,156 @@
         }
       ]
     },
+    "Device": {
+      "description": "A kind of device. Each has traffic of its own.",
+      "oneOf": [
+        {
+          "const": "smartphone",
+          "description": "Mostly receives: about every 20 seconds, at random times, it sends 20 packets of 100\noctets and gets 100 of 1358.",
+          "type": "string"
+        },
+        {
+          "const": "sensor",
+          "description": "Rarely sends, and little: about once a minute, at random times, one packet of 100\noctets, and gets one of 60.",
+          "type": "string"
+        },
+        {
+          "const": "camera",
+          "description": "Sends video all the time: every second, it sends 100 packets of 1358 octets and gets 5\nof 60.",
+          "type": "string"
+        }
+      ]
+    },
+    "DnnText": {
+      "description": "Labels of letters, digits and hyphens with dots in between. A label has at most 63\ncharacters, and all of them 99.",
+      "maxLength": 99,
+      "pattern": "^[0-9A-Za-z]([0-9A-Za-z-]{0,61}[0-9A-Za-z])?(\\.[0-9A-Za-z]([0-9A-Za-z-]{0,61}[0-9A-Za-z])?)*$",
+      "type": "string"
+    },
+    "Fault": {
+      "description": "What a fault does.",
+      "oneOf": [
+        {
+          "const": "drop",
+          "description": "Messages do not arrive.",
+          "type": "string"
+        },
+        {
+          "const": "delay",
+          "description": "Messages arrive later. Others can overtake them.",
+          "type": "string"
+        },
+        {
+          "const": "change",
+          "description": "A random part of each message is different when it arrives.",
+          "type": "string"
+        },
+        {
+          "const": "duplicate",
+          "description": "Messages arrive twice.",
+          "type": "string"
+        },
+        {
+          "const": "restart",
+          "description": "A core function or gNB loses its state and starts again at once.",
+          "type": "string"
+        },
+        {
+          "const": "disconnect",
+          "description": "The N2 association of a gNB is lost.",
+          "type": "string"
+        }
+      ]
+    },
+    "FaultFile": {
+      "additionalProperties": false,
+      "description": "Something that goes wrong on purpose.",
+      "properties": {
+        "at": {
+          "$ref": "#/$defs/Time",
+          "description": "Virtual time at which it happens, or from which on it strikes messages."
+        },
+        "by": {
+          "$ref": "#/$defs/Time",
+          "description": "How much later the message of `delay` or the copy of `duplicate` arrives. `delay` needs\nit. Without it, the copy arrives right after the original."
+        },
+        "chance": {
+          "$ref": "#/$defs/Percent",
+          "default": "100%",
+          "description": "The chance of each message, such as \"10%\". More than zero."
+        },
+        "count": {
+          "description": "The most messages that it strikes. All if absent.",
+          "format": "uint32",
+          "minimum": 1,
+          "type": "integer"
+        },
+        "do": {
+          "$ref": "#/$defs/Fault",
+          "description": "What goes wrong."
+        },
+        "for": {
+          "$ref": "#/$defs/Time",
+          "description": "How long it strikes messages. Until the end of the run if absent."
+        },
+        "from": {
+          "$ref": "#/$defs/Name",
+          "description": "Only messages that this node sends: a gNB, a phone, `amf`, `ausf`, `udm`, `smf`, `upf`\nor `internet`. Any if absent."
+        },
+        "interface": {
+          "$ref": "#/$defs/FaultInterface",
+          "description": "The interface whose messages it strikes. Every fault in messages needs it."
+        },
+        "node": {
+          "$ref": "#/$defs/Name",
+          "description": "The node of `restart`: `amf`, `ausf`, `udm`, `smf`, `upf` or a gNB. The gNB of\n`disconnect`."
+        },
+        "to": {
+          "$ref": "#/$defs/Name",
+          "description": "Only messages to this node. Any if absent."
+        }
+      },
+      "required": [
+        "at",
+        "do"
+      ],
+      "type": "object"
+    },
+    "FaultInterface": {
+      "description": "Where a fault strikes messages.",
+      "oneOf": [
+        {
+          "const": "radio",
+          "description": "Between a phone and its gNB: signaling, packets, and the connection itself.",
+          "type": "string"
+        },
+        {
+          "const": "n2",
+          "description": "Between a gNB and the AMF.",
+          "type": "string"
+        },
+        {
+          "const": "n3",
+          "description": "Between a gNB and the UPF.",
+          "type": "string"
+        },
+        {
+          "const": "n4",
+          "description": "Between the SMF and the UPF.",
+          "type": "string"
+        },
+        {
+          "const": "n6",
+          "description": "Between the UPF and the data network.",
+          "type": "string"
+        },
+        {
+          "const": "sbi",
+          "description": "Between the AMF, AUSF, UDM and SMF.",
+          "type": "string"
+        }
+      ]
+    },
     "GnbFile": {
       "additionalProperties": false,
       "properties": {
@@ -102,6 +343,70 @@
       ],
       "type": "object"
     },
+    "GroupFile": {
+      "additionalProperties": false,
+      "description": "Phones that have the same configuration. They are called like the group, followed by a\nhyphen and their number from 1.",
+      "properties": {
+        "arrival": {
+          "$ref": "#/$defs/ArrivalFile",
+          "description": "When the phones register."
+        },
+        "count": {
+          "description": "How many phones the group has. All groups together have at most 500000.",
+          "format": "uint32",
+          "maximum": 500000,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "device": {
+          "$ref": "#/$defs/Device",
+          "description": "What kind of device the phones are, which decides their traffic unless `traffic` does."
+        },
+        "first_supi": {
+          "description": "Permanent identity of the first phone: \"imsi-\" and up to 15 digits that start with\nthe PLMN of the network. Each other phone is one higher than the one before.",
+          "pattern": "^imsi-[0-9]{5,15}$",
+          "type": "string"
+        },
+        "gnbs": {
+          "description": "Names of the gNBs that the phones connect to. They take turns: the first phone uses\nthe first gNB, the second phone the second one, and so on.",
+          "items": {
+            "$ref": "#/$defs/Name"
+          },
+          "minItems": 1,
+          "type": "array",
+          "uniqueItems": true
+        },
+        "open_session_after": {
+          "$ref": "#/$defs/Time",
+          "description": "How long after its registration each phone opens an IPv4 data session, such as \"1s\".\nMore than zero, because it has to be registered first. If absent, it does not open\none."
+        },
+        "real_packets": {
+          "$ref": "#/$defs/Percent",
+          "default": "100%",
+          "description": "Which share of the phones sends and gets every packet of its traffic, such as \"10%\".\nFor the others, one message stands for many packets, which is much faster. It is the\nchance of each phone, so the share of a small group can differ. All of them if absent."
+        },
+        "slice": {
+          "$ref": "#/$defs/SliceText",
+          "description": "The only slice in the subscription of these phones. If absent, they may use every\nslice of the network."
+        },
+        "subscription": {
+          "$ref": "#/$defs/Subscription",
+          "default": "valid",
+          "description": "What the core knows about these phones."
+        },
+        "traffic": {
+          "$ref": "#/$defs/TrafficFile",
+          "description": "What each phone sends from when it opens its data session until one second before the\nend of the run. If this and `device` are absent, nothing."
+        }
+      },
+      "required": [
+        "count",
+        "first_supi",
+        "gnbs",
+        "arrival"
+      ],
+      "type": "object"
+    },
     "Interface": {
       "description": "An interface whose messages can be captured.",
       "oneOf": [
@@ -113,6 +418,16 @@
         {
           "const": "n2",
           "description": "Between gNB and AMF.",
+          "type": "string"
+        },
+        {
+          "const": "n3",
+          "description": "Between gNB and UPF.",
+          "type": "string"
+        },
+        {
+          "const": "n4",
+          "description": "Between SMF and UPF.",
           "type": "string"
         }
       ]
@@ -155,6 +470,11 @@
       ],
       "type": "object"
     },
+    "Percent": {
+      "description": "A share: a whole number from 0 to 100 and a percent sign.",
+      "pattern": "^(100|[1-9]?[0-9])%$",
+      "type": "string"
+    },
     "PhoneFile": {
       "additionalProperties": false,
       "properties": {
@@ -196,6 +516,36 @@
       },
       "type": "object"
     },
+    "SessionType": {
+      "description": "What a data session carries (TS 23.501 §5.6.10).",
+      "oneOf": [
+        {
+          "const": "ipv4",
+          "description": "IPv4 packets.",
+          "type": "string"
+        },
+        {
+          "const": "ipv6",
+          "description": "IPv6 packets.",
+          "type": "string"
+        },
+        {
+          "const": "ipv4v6",
+          "description": "Packets of both.",
+          "type": "string"
+        },
+        {
+          "const": "ethernet",
+          "description": "Ethernet frames.",
+          "type": "string"
+        },
+        {
+          "const": "unstructured",
+          "description": "Data that the network does not look into.",
+          "type": "string"
+        }
+      ]
+    },
     "SliceText": {
       "description": "A slice: its type (SST) in decimal, optionally followed by a hyphen and a\ndifferentiator (SD) of six hexadecimal digits. Examples: \"1\", \"1-0000FF\".",
       "pattern": "^[0-9]{1,3}(-[0-9A-Fa-f]{6})?$",
@@ -208,6 +558,10 @@
           "$ref": "#/$defs/Time",
           "description": "Virtual time since the start of the run, such as \"250ms\"."
         },
+        "dnn": {
+          "$ref": "#/$defs/DnnText",
+          "description": "Name of the data network that `open_session` asks for, such as \"internet\". The\ncore chooses if it is absent."
+        },
         "do": {
           "$ref": "#/$defs/Action",
           "description": "What happens."
@@ -215,6 +569,19 @@
         "phone": {
           "$ref": "#/$defs/Name",
           "description": "Name of the phone it concerns."
+        },
+        "session": {
+          "default": 1,
+          "description": "Number of the data session that `open_session`, `close_session`,\n`network_close_session` or `ping` is about. 1 if absent.",
+          "format": "uint8",
+          "maximum": 15,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "session_type": {
+          "$ref": "#/$defs/SessionType",
+          "default": "ipv4",
+          "description": "What the session of `open_session` should carry. `ipv4` if absent."
         }
       },
       "required": [
@@ -261,6 +628,49 @@
       "description": "Virtual time: a whole number and one of the units ns, us, ms, s, min and h.",
       "pattern": "^[0-9]+(ns|us|ms|s|min|h)$",
       "type": "string"
+    },
+    "Timing": {
+      "description": "How regular the bursts of a phone are.",
+      "oneOf": [
+        {
+          "const": "random",
+          "description": "Each one after a random time, from zero up to twice `every`.",
+          "type": "string"
+        },
+        {
+          "const": "steady",
+          "description": "Always the time `every` apart.",
+          "type": "string"
+        }
+      ]
+    },
+    "TrafficFile": {
+      "additionalProperties": false,
+      "description": "Bursts of packets that a phone sends to a host in the data network, and what it gets\nback.",
+      "properties": {
+        "downlink": {
+          "$ref": "#/$defs/BurstFile",
+          "description": "What the host sends back for each burst. If absent, nothing."
+        },
+        "every": {
+          "$ref": "#/$defs/Time",
+          "description": "Time from one burst of a phone to its next, and before its first. An average if\n`timing` is `random`."
+        },
+        "timing": {
+          "$ref": "#/$defs/Timing",
+          "default": "random",
+          "description": "How regular the bursts are."
+        },
+        "uplink": {
+          "$ref": "#/$defs/BurstFile",
+          "description": "What the phone sends in each burst."
+        }
+      },
+      "required": [
+        "every",
+        "uplink"
+      ],
+      "type": "object"
     }
   },
   "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -270,6 +680,16 @@
     "capture": {
       "$ref": "#/$defs/CaptureFile",
       "description": "What to record."
+    },
+    "faults": {
+      "additionalProperties": false,
+      "description": "What goes wrong on purpose, by name. The name tells apart what each fault did.",
+      "patternProperties": {
+        "^[a-z0-9-]{1,63}$": {
+          "$ref": "#/$defs/FaultFile"
+        }
+      },
+      "type": "object"
     },
     "format": {
       "const": 1,
@@ -284,6 +704,16 @@
       "patternProperties": {
         "^[a-z0-9-]{1,63}$": {
           "$ref": "#/$defs/GnbFile"
+        }
+      },
+      "type": "object"
+    },
+    "groups": {
+      "additionalProperties": false,
+      "description": "Groups of simulated phones by name.",
+      "patternProperties": {
+        "^[a-z0-9-]{1,63}$": {
+          "$ref": "#/$defs/GroupFile"
         }
       },
       "type": "object"
@@ -313,7 +743,7 @@
       "description": "When the run ends."
     },
     "timeline": {
-      "description": "What happens, in order of time. Steps at the same time happen in the\norder written.",
+      "description": "What happens to the phones in `phones`, in order of time. Steps at the same\ntime happen in the order written.",
       "items": {
         "$ref": "#/$defs/StepFile"
       },

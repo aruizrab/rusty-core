@@ -244,6 +244,22 @@ fn to_set_up(
     }
 }
 
+fn connection(amf: Option<u64>, ran: Option<u32>) -> UEAssociatedLogicalNGConnectionItem {
+    UEAssociatedLogicalNGConnectionItem {
+        amf_ue_ngap_id: amf.map(AMFUENGAPID),
+        ran_ue_ngap_id: ran.map(RANUENGAPID),
+        ie_extensions: None,
+    }
+}
+
+fn connections() -> UEAssociatedLogicalNGConnectionList {
+    UEAssociatedLogicalNGConnectionList(vec![
+        connection(Some(AMF_UE_ID), Some(RAN_UE_ID)),
+        connection(Some(AMF_UE_ID), None),
+        connection(None, Some(RAN_UE_ID)),
+    ])
+}
+
 /// The messages of [`samples::ngap`], built by hand with the other implementation.
 /// It sets the criticalities on its own.
 #[expect(clippy::too_many_lines, reason = "a table with one entry per message")]
@@ -349,6 +365,14 @@ fn theirs() -> Vec<NGAPPDU<'static>> {
             UEContextReleaseRequest,
             AMF_UE_NGAP_ID(AMF_UE_ID),
             RAN_UE_NGAP_ID(RAN_UE_ID),
+            PDUSessionResourceListCxtRelReq(PDUSessionResourceListCxtRelReq(
+                [5, 15]
+                    .map(|id| PDUSessionResourceItemCxtRelReq {
+                        pdu_session_id: PDUSessionID(id),
+                        ie_extensions: None,
+                    })
+                    .into()
+            )),
             Cause(Cause::radioNetwork(
                 CauseRadioNetwork::radio_connection_with_ue_lost
             )),
@@ -436,6 +460,21 @@ fn theirs() -> Vec<NGAPPDU<'static>> {
             CriticalityDiagnostics(diagnostics()),
         ),
         build_ngap!(
+            NGReset,
+            Cause(Cause::misc(CauseMisc::hardware_failure)),
+            ResetType(ResetType::nG_Interface(ResetAll::reset_all)),
+        ),
+        build_ngap!(
+            NGReset,
+            Cause(Cause::misc(CauseMisc::om_intervention)),
+            ResetType(ResetType::partOfNG_Interface(connections())),
+        ),
+        build_ngap!(
+            NGResetAcknowledge,
+            UE_associatedLogicalNG_connectionList(connections()),
+            CriticalityDiagnostics(diagnostics()),
+        ),
+        build_ngap!(
             ErrorIndication,
             AMF_UE_NGAP_ID(AMF_UE_ID),
             RAN_UE_NGAP_ID(RAN_UE_ID),
@@ -456,6 +495,63 @@ fn every_message_has_the_same_octets() {
         // The other implementation knows which elements a message may have.
         assert!(theirs.check().unwrap().is_empty(), "{theirs}");
     }
+}
+
+/// Lists of more than 16,383 items are split, and the length of each part takes one octet,
+/// two octets or the form for a fragment (X.691 §11.9.3.5 to §11.9.3.8).
+#[test]
+fn a_reset_of_any_length_has_the_same_octets() {
+    let all: Vec<_> = (0..30_000).collect();
+    for count in [1, 127, 128, 16_383, 16_384, 16_385, 30_000] {
+        let numbers = &all[..count];
+        let connections = numbers.iter().copied().map(ours::RanUeNgapId);
+        let ours = ours::Message::from(ours::NgReset {
+            cause: Some(ours::Cause::Misc(ours::CauseMisc::Unspecified)),
+            reset: ours::ResetType::Connections(
+                connections.map(ours::ConnectionIds::Ran).collect(),
+            ),
+        });
+        let items = numbers.iter().map(|ran| connection(None, Some(*ran)));
+        let list = UEAssociatedLogicalNGConnectionList(items.collect());
+        let theirs = build_ngap!(
+            NGReset,
+            Cause(Cause::misc(CauseMisc::unspecified)),
+            ResetType(ResetType::partOfNG_Interface(list)),
+        );
+        let octets = ours.encode().unwrap();
+        assert!(octets == theirs.unwrap().encode().unwrap(), "{count}");
+        assert!(
+            ours::Message::decode(&octets).unwrap().message == ours,
+            "{count}"
+        );
+    }
+}
+
+/// TS 38.413 §8.7.4.4.
+#[test]
+fn a_reset_can_have_items_without_a_number() {
+    let reset = |items| {
+        let list = UEAssociatedLogicalNGConnectionList(items);
+        let message = build_ngap!(
+            NGReset,
+            Cause(Cause::misc(CauseMisc::unspecified)),
+            ResetType(ResetType::partOfNG_Interface(list)),
+        );
+        let octets = message.unwrap().encode().unwrap();
+        match ours::Message::decode(&octets)?.message {
+            ours::Message::NgReset(reset) => Ok(reset.reset),
+            other => panic!("{other:?}"),
+        }
+    };
+    let named = |ids| Ok::<_, ours::DecodeError>(ours::ResetType::Connections(ids));
+    let empty = || connection(None, None);
+    let one = ours::ConnectionIds::Ran(RAN_UE_ID.into());
+    let items = vec![empty(), connection(None, Some(RAN_UE_ID)), empty()];
+    assert_eq!(reset(items), named(vec![one]));
+    assert_eq!(reset(vec![empty()]), named(vec![]));
+    // They count, so that a short message cannot claim a longer list.
+    let most = || (0..65_536).map(|_| empty()).collect();
+    assert_eq!(reset(most()), named(vec![]));
 }
 
 /// Only the letters and digits, because both sides write names in their own way.

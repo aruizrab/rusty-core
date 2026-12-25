@@ -1,0 +1,53 @@
+# yaml-language-server: $schema=../docs/scenario.schema.json
+#
+# Two groups of phones, each with a slice of its own, register over two gNBs and open data
+# sessions. The format is described in docs/scenarios.md.
+format: 1
+seed: 1
+
+network:
+  plmn: 999-70 # Country code 999 is for internal use, so it matches no operator.
+  slices: ["1", "3"]
+  security:
+    concealment: profile_b # How phones hide their permanent identity.
+
+gnbs:
+  gnb-1:
+    id: 000001/24
+    tracking_area: "000001"
+  gnb-2:
+    id: 000002/24
+    tracking_area: "000001"
+
+phones: {}
+
+groups:
+  people:
+    count: 20
+    first_supi: imsi-999700000000001
+    gnbs: [gnb-1, gnb-2]
+    slice: "1"
+    arrival:
+      start: 1s
+      pattern: random
+      within: 8s
+    open_session_after: 500ms
+  sensors:
+    count: 30
+    first_supi: imsi-999700000001001
+    gnbs: [gnb-2]
+    slice: "3"
+    arrival:
+      start: 2s
+      pattern: steady
+      every: 100ms
+    open_session_after: 1s
+
+timeline: []
+
+capture:
+  interfaces: [n2, n3, n4]
+  export_keys: true
+
+stop:
+  at: 10s

@@ -31,6 +31,7 @@ fn config() -> Config {
         ciphering: NasAlgorithm::Aes,
         ausf: NodeId::new(3, 0),
         udm: NodeId::new(4, 0),
+        smfs: [].into(),
     }
 }
 
@@ -260,7 +261,6 @@ fn answers_octets_that_are_no_message() {
 fn drops_messages_that_it_does_not_handle() {
     let mut network = Network::new();
     network.send(encoded(request(&["999-70"])));
-    // Answering an Error Indication could go on forever.
     let indication = ErrorIndication {
         amf_ue_id: None,
         ran_ue_id: None,
@@ -268,10 +268,19 @@ fn drops_messages_that_it_does_not_handle() {
         diagnostics: None,
         s_tmsi: None,
     };
-    for octets in [encoded(indication), encoded(accepted())] {
+    let reported = Event::ReportedByGnb {
+        gnb: GNB,
+        cause: indication.cause,
+    };
+    // Answering an Error Indication could go on forever. A wrong answer gets no answer
+    // (TS 38.413 §10.4).
+    for (octets, expected) in [
+        (encoded(indication), reported),
+        (encoded(accepted()), Event::Ignored),
+    ] {
         let log = network.send(octets);
         assert_eq!(log.sent, []);
-        assert_eq!(log.reported, [Event::Ignored]);
+        assert_eq!(log.reported, [expected]);
     }
     assert!(network.gnb().is_some());
 }

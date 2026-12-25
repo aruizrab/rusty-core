@@ -2,26 +2,38 @@
 
 #![allow(
     clippy::allow_attributes,
+    clippy::unwrap_used,
     dead_code,
     reason = "not every test uses everything"
 )]
 
-use rusty_core_codec::ngap::{self, AmfUeNgapId, NasPdu, RrcEstablishmentCause};
+use rusty_core_codec::{
+    ngap::{
+        self, AmfUeNgapId, Cause, CauseNas, NasPdu, PduSessionResourceReleaseCommand,
+        PduSessionResourceSetupRequest, QosFlow, RanUeNgapId, ReleaseCommandTransfer,
+        RrcEstablishmentCause, SessionItem, SessionToSetUp, SetupRequestTransfer, Transfer, Tunnel,
+        TunnelAddress,
+    },
+    session::{Ambr, Arp, ArpPriority, BitRate, FiveQi, SessionType},
+    traffic::TunnelDatagram,
+};
 use rusty_core_gnb::{Config, Downlink, Event, Gnb, Message, Timer, Uplink};
 use rusty_core_node::{EventKind, NodeId, Observer, RunEvent, Time};
 use rusty_core_sim::Sim;
-use rusty_core_types::GnbId;
+use rusty_core_types::{GnbId, PduSessionId, Qfi, Teid};
 
 pub(crate) const AMF: NodeId = NodeId::new(0, 0);
 pub(crate) const GNB: NodeId = NodeId::new(1, 0);
 pub(crate) const PHONE: NodeId = NodeId::new(2, 0);
 pub(crate) const OTHER_PHONE: NodeId = NodeId::new(2, 1);
+pub(crate) const UPF: NodeId = NodeId::new(3, 0);
 
 /// What the gNB did, in order.
 #[derive(Debug, PartialEq)]
 pub(crate) enum Did {
     ToAmf(ngap::Message),
     ToPhone(NodeId, Downlink),
+    ToUpf(TunnelDatagram),
     Reported(Event),
 }
 
@@ -39,8 +51,12 @@ impl Observer<Gnb> for Recorder {
                     assert_eq!(to, AMF);
                     Did::ToAmf(decode(octets))
                 }
+                Message::N3(datagram) => {
+                    assert_eq!(to, UPF);
+                    Did::ToUpf(datagram.clone())
+                }
                 Message::Downlink(downlink) => Did::ToPhone(to, downlink.clone()),
-                Message::Uplink(_) => panic!("a gNB sent {message:?}"),
+                Message::N2Lost | Message::Uplink(_) => panic!("a gNB sent {message:?}"),
             },
             EventKind::Reported(event) => Did::Reported(event.clone()),
             _ => return,
@@ -62,6 +78,8 @@ pub(crate) fn config() -> Config {
         plmn: "999-70".parse().expect("a valid network"),
         tracking_area: "000001".parse().expect("a valid area"),
         slices: vec!["1".parse().expect("a valid slice")],
+        n3_address: [192, 0, 2, 1].into(),
+        upfs: [([192, 0, 2, 100].into(), UPF)].into(),
     }
 }
 
@@ -102,6 +120,12 @@ impl Bench {
         let mut recorder = Recorder::default();
         self.0.run_until(end, &mut recorder);
         recorder.0
+    }
+
+    /// Goes on from a saved copy.
+    pub(crate) fn save_and_load(&mut self) {
+        let saved = serde_json::to_string(&self.0).expect("can be saved");
+        self.0 = serde_json::from_str(&saved).expect("can be read");
     }
 
     pub(crate) fn send(&mut self, from: NodeId, message: Message) -> Vec<Did> {
@@ -158,5 +182,80 @@ pub(crate) fn downlink_nas(amf: u64, ran: u32) -> ngap::DownlinkNasTransport {
         ran_ue_id: ran.into(),
         nas: nas(0x56),
         allowed_slices: None,
+    }
+}
+
+pub(crate) fn session(number: u8) -> PduSessionId {
+    PduSessionId::new(number).unwrap()
+}
+
+pub(crate) fn flow(id: u8, five_qi: u8) -> QosFlow {
+    QosFlow {
+        id: Qfi::new(id).unwrap(),
+        five_qi: FiveQi::new(five_qi).unwrap(),
+        arp: Arp {
+            priority: ArpPriority::new(8).unwrap(),
+            may_preempt: false,
+            preemptable: true,
+        },
+    }
+}
+
+/// The tunnel end in the UPF.
+pub(crate) fn uplink() -> Tunnel {
+    Tunnel {
+        address: TunnelAddress::V4([192, 0, 2, 100].into()),
+        teid: Teid(500),
+    }
+}
+
+pub(crate) fn wanted() -> SetupRequestTransfer {
+    let rate = BitRate::new(1_000_000).unwrap();
+    SetupRequestTransfer {
+        ambr: Some(Ambr {
+            downlink: rate,
+            uplink: rate,
+        }),
+        uplink: uplink(),
+        session_type: SessionType::Ipv4,
+        flows: vec![flow(1, 9)],
+    }
+}
+
+pub(crate) fn item(number: u8, transfer: Transfer) -> SessionToSetUp {
+    SessionToSetUp {
+        session: session(number),
+        nas: Some(nas(number)),
+        slice: "1".parse().unwrap(),
+        transfer,
+    }
+}
+
+pub(crate) fn good(number: u8) -> SessionToSetUp {
+    item(number, wanted().encode().unwrap())
+}
+
+pub(crate) fn set_up(sessions: Vec<SessionToSetUp>) -> PduSessionResourceSetupRequest {
+    PduSessionResourceSetupRequest {
+        amf_ue_id: amf_id(7),
+        ran_ue_id: RanUeNgapId(0),
+        nas: None,
+        sessions,
+        ue_ambr: None,
+    }
+}
+
+pub(crate) fn release(numbers: &[u8]) -> PduSessionResourceReleaseCommand {
+    let cause = Cause::Nas(CauseNas::NormalRelease);
+    let transfer = ReleaseCommandTransfer { cause }.encode().unwrap();
+    let item = |number: &u8| SessionItem {
+        session: session(*number),
+        transfer: transfer.clone(),
+    };
+    PduSessionResourceReleaseCommand {
+        amf_ue_id: amf_id(7),
+        ran_ue_id: RanUeNgapId(0),
+        nas: Some(nas(0xD3)),
+        sessions: numbers.iter().map(item).collect(),
     }
 }

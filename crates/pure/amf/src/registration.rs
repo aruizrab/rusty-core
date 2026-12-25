@@ -8,8 +8,8 @@ use alloc::{vec, vec::Vec};
 use rusty_core_codec::{
     nas::{
         self, AccessType, Algorithm, DecodeError, GmmCause, GmmStatus, IdentityRequest,
-        IdentityType, KeySet, MobileIdentity, OpenError, RegistrationAccept, RegistrationKind,
-        RegistrationRequest, UeSecurityCapability,
+        IdentityType, InitialMessage, KeySet, MobileIdentity, OpenError, RegistrationAccept,
+        RegistrationKind, RegistrationRequest, UeSecurityCapability,
     },
     ngap::{self, AmfUeNgapId, Cause, CauseNas, InitialContextSetupRequest},
     sbi::{
@@ -33,7 +33,7 @@ use crate::{
 
 impl Amf {
     /// Handles the first message of a phone.
-    pub(crate) fn start_registration(
+    pub(crate) fn receive_first(
         &mut self,
         id: AmfUeNgapId,
         octets: &[u8],
@@ -42,6 +42,9 @@ impl Amf {
         match read_unverified(octets) {
             Ok((nas::Message::RegistrationRequest(request), was_protected)) => {
                 self.begin(id, octets, &request, was_protected, ctx);
+            }
+            Ok((nas::Message::DeregistrationRequest(request), _)) => {
+                self.leave_from_idle(id, octets, &request, ctx);
             }
             Ok(_) => {
                 ctx.emit(|| Event::UnexpectedNas(id));
@@ -62,7 +65,9 @@ impl Amf {
         was_protected: bool,
         ctx: &mut Ctx<'_, Self>,
     ) {
-        if let Some((request, key_set)) = self.recognize(id, octets, request, ctx) {
+        if let Some((InitialMessage::Registration(request), key_set)) =
+            self.recognize(id, octets, &request.identity, request.key_set, ctx)
+        {
             return self.continue_with_keys(id, &request, key_set, ctx);
         }
         // A phone only protects its request if it has keys. The AMF does not have them,
@@ -82,32 +87,30 @@ impl Amf {
         }
     }
 
-    /// Finds the phone that has the temporary identity in a request, and checks with its
-    /// keys that the request is its own (§4.4.2.5, §4.4.6). Returns the whole request and
+    /// Finds the phone that has the temporary identity in a first message, and checks with
+    /// its keys that the message is its own (§4.4.2.5, §4.4.6). Returns the whole message and
     /// the number of the keys, which protect the connection from then on.
     ///
     /// If the check fails, the phone has to be authenticated. What is known about it stays,
-    /// because the request may come from someone else (§4.4.4.3).
-    fn recognize(
+    /// because the message may come from someone else (§4.4.4.3).
+    pub(crate) fn recognize(
         &mut self,
         id: AmfUeNgapId,
         octets: &[u8],
-        readable: &RegistrationRequest,
+        identity: &MobileIdentity,
+        key_set: Option<KeySet>,
         ctx: &mut Ctx<'_, Self>,
-    ) -> Option<(RegistrationRequest, u8)> {
-        let MobileIdentity::Guti(Guti { guami, tmsi }) = readable.identity else {
+    ) -> Option<(InitialMessage, u8)> {
+        let MobileIdentity::Guti(Guti { guami, tmsi }) = *identity else {
             return None;
         };
-        let key_set = readable
-            .key_set
-            .filter(|key_set| !key_set.is_mapped())?
-            .id();
+        let key_set = key_set.filter(|key_set| !key_set.is_mapped())?.id();
         if guami != self.config.guami {
             return None;
         }
         let security = self.phones.security_of(tmsi, key_set)?;
-        let request = match security.context.open_initial(octets) {
-            Ok(request) => request,
+        let message = match security.context.open_initial(octets) {
+            Ok(message) => message,
             Err(error) => {
                 ctx.emit(|| Event::UnreadableNas { phone: id, error });
                 return None;
@@ -118,7 +121,7 @@ impl Amf {
         if let Some(old) = old {
             self.release(old, Cause::Nas(CauseNas::NormalRelease), ctx);
         }
-        Some((request, key_set))
+        Some((message, key_set))
     }
 
     /// Goes on with a phone whose request was protected with keys that the AMF knows. It
@@ -169,7 +172,9 @@ impl Amf {
             }
             return;
         }
+        let supi = self.phones.supi(id);
         self.phones.start_over(id);
+        self.clean_up_if_unknown(supi, ctx);
         match self.phones.security(id).map(|security| security.key_set) {
             // The request was protected with them.
             Some(key_set) => self.continue_with_keys(id, request, key_set, ctx),
@@ -252,6 +257,9 @@ impl Amf {
                 Some((nas::Message::RegistrationRequest(request), was_protected)) => {
                     self.begin_again(id, octets, step, &request, was_protected, ctx);
                 }
+                Some((nas::Message::DeregistrationRequest(request), _)) => {
+                    self.receive_deregistration(id, step, &request, ctx);
+                }
                 Some((message, _)) => self.receive_expected(id, step, message, ctx),
                 None => self.phones.set_step(id, step),
             },
@@ -315,6 +323,16 @@ impl Amf {
                 self.enter(id, step, ctx);
                 ctx.emit(|| Event::Registered { phone: id, guti });
             }
+            (Step::Removal(_), nas::Message::NetworkDeregistrationAccept(_)) => {
+                self.removal_accepted(id, ctx);
+            }
+            (step, nas::Message::UlNasTransport(transport)) if step.registration().is_some() => {
+                let registration = step.registration().cloned();
+                self.phones.set_step(id, step);
+                if let Some(registration) = registration {
+                    self.receive_transport(id, &registration, transport, ctx);
+                }
+            }
             (step, _) => {
                 self.phones.set_step(id, step);
                 ctx.emit(|| Event::UnexpectedNas(id));
@@ -376,6 +394,12 @@ impl Amf {
                         self.ask_access_data(id, request, k_gnb, ctx);
                     }
                     (Step::UdmRegistration { .. }, Err(error)) => {
+                        // The UDM remembers nothing about a phone that it does not have.
+                        if error == nudm::Error::UserNotFound
+                            && let Some(supi) = self.phones.supi(id)
+                        {
+                            self.known_to_udm.remove(&supi);
+                        }
                         self.reject(id, refusal_by_udm(error), ctx);
                     }
                     (step, _) => self.wrong_answer(id, step, ctx),
@@ -395,11 +419,14 @@ impl Amf {
                     (step, _) => self.wrong_answer(id, step, ctx),
                 }
             }
+            // The AMF is done with the phone already.
+            nudm::Message::DeregisterAmfResponse(_) => {}
             nudm::Message::GenerateAuthData(_)
             | nudm::Message::GenerateAuthDataResponse(_)
             | nudm::Message::ConfirmAuth(_)
             | nudm::Message::ConfirmAuthResponse(_)
             | nudm::Message::RegisterAmf(_)
+            | nudm::Message::DeregisterAmf(_)
             | nudm::Message::RegisterSmf(_)
             | nudm::Message::RegisterSmfResponse(_)
             | nudm::Message::DeregisterSmf(_)
@@ -446,6 +473,10 @@ impl Amf {
             return;
         };
         self.enter(id, Step::UdmRegistration { request, k_gnb }, ctx);
+        // The phone has no session any more. The clause says so for an AMF from which the
+        // phone went to another one (step 14d).
+        self.give_up_sessions(id, supi, ctx);
+        self.known_to_udm.insert(supi);
         let operation = RegisterAmf {
             supi,
             guami: self.config.guami,
@@ -497,7 +528,8 @@ impl Amf {
             .unwrap_or_default();
         available.retain(|slice| self.config.slices.contains(slice));
         let allowed_slices = slices::allowed(&request.slices, &data.slices, &available);
-        if allowed_slices.is_empty() {
+        let default_slice = slices::for_sessions(&allowed_slices, &data.slices);
+        let Some(default_slice) = default_slice else {
             // Cause 62 is only for a phone that asked for slices (§A.1). For another,
             // we choose the cause that makes it look for a better area.
             let cause = if request.slices.is_empty() {
@@ -506,7 +538,7 @@ impl Amf {
                 GmmCause::NoNetworkSlicesAvailable
             };
             return self.reject(id, cause, ctx);
-        }
+        };
 
         // Nobody must be able to guess the number (TS 33.501 §6.12.3).
         let numbers = || {
@@ -522,6 +554,7 @@ impl Amf {
         let registration = Registration {
             guti,
             allowed_slices,
+            default_slice,
         };
         if self.phones.set_up_context(id) {
             let accept = accept_message(&registration, area);
@@ -541,6 +574,7 @@ impl Amf {
         } else {
             self.send_accept(id, &registration, ctx);
         }
+        self.phones.registered(id);
         let step = Step::Accepted {
             request,
             registration,
@@ -565,7 +599,7 @@ impl Amf {
         ctx.send(self.config.ausf, Message::Nausf(message));
     }
 
-    fn ask_udm(&self, message: nudm::Message, ctx: &mut Ctx<'_, Self>) {
+    pub(crate) fn ask_udm(&self, message: nudm::Message, ctx: &mut Ctx<'_, Self>) {
         ctx.send(self.config.udm, Message::Nudm(message));
     }
 }

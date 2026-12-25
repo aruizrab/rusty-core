@@ -3,11 +3,15 @@
 use alloc::vec::Vec;
 use core::{fmt, time::Duration};
 
-use rusty_core_codec::ngap::{
-    self, Cause, DecodeError, EncodeError, NasPdu, NodeName, RanUeNgapId, RrcEstablishmentCause,
+use rusty_core_codec::{
+    gtpu,
+    ngap::{
+        self, Cause, DecodeError, EncodeError, NasPdu, NodeName, RanUeNgapId, RrcEstablishmentCause,
+    },
+    traffic::{IpPacket, TunnelDatagram},
 };
 use rusty_core_node::{HideKeys, NodeId};
-use rusty_core_types::STmsi;
+use rusty_core_types::{PduSessionId, Qfi, STmsi, Teid};
 use serde::{Deserialize, Serialize};
 
 /// What a gNB receives and sends.
@@ -15,6 +19,11 @@ use serde::{Deserialize, Serialize};
 pub enum Message {
     /// The octets of one NGAP message, to or from the AMF.
     N2(Vec<u8>),
+    /// From whoever carries N2, in the name of the AMF: the association with it is lost.
+    /// Tell both ends. An AMF that alone forgets the gNB refuses every phone from there.
+    N2Lost,
+    /// One GTP-U packet, to or from a UPF.
+    N3(TunnelDatagram),
     /// From a phone.
     Uplink(Uplink),
     /// To a phone.
@@ -25,6 +34,8 @@ impl HideKeys for Message {
     fn without_keys(&self) -> Self {
         match self {
             Self::N2(octets) => Self::N2(ngap::without_keys(octets)),
+            Self::N2Lost => Self::N2Lost,
+            Self::N3(datagram) => Self::N3(datagram.without_keys()),
             Self::Uplink(uplink) => Self::Uplink(uplink.without_keys()),
             Self::Downlink(downlink) => Self::Downlink(downlink.without_keys()),
         }
@@ -36,6 +47,8 @@ impl fmt::Debug for Message {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::N2(octets) => write!(f, "N2({} octets)", octets.len()),
+            Self::N2Lost => f.write_str("N2Lost"),
+            Self::N3(datagram) => datagram.fmt(f),
             Self::Uplink(uplink) => uplink.fmt(f),
             Self::Downlink(downlink) => downlink.fmt(f),
         }
@@ -44,8 +57,8 @@ impl fmt::Debug for Message {
 
 /// What a phone tells the gNB over the radio.
 ///
-/// This stands for the RRC messages of TS 38.331, which are not encoded. Only
-/// what they carry for the core matters here.
+/// This stands for the RRC messages of TS 38.331 and the packets on the radio, which are
+/// not encoded. Only what they carry for the core matters here.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Uplink {
     /// The phone connects. It drops any connection it had.
@@ -59,12 +72,21 @@ pub enum Uplink {
     },
     /// Another message to the core.
     Nas(NasPdu),
+    /// A packet for the data network of a session.
+    Data {
+        /// The session.
+        session: PduSessionId,
+        /// The flow that the phone put it in.
+        flow: Qfi,
+        /// The packet.
+        packet: IpPacket,
+    },
     /// The phone drops the connection. There is no such message in RRC. It stands for
     /// what a gNB does to find out that a phone is gone.
     Release,
 }
 
-/// NAS messages carry no keys, so this changes nothing.
+/// NAS messages and packets carry no keys, so this changes nothing.
 impl HideKeys for Uplink {
     fn without_keys(&self) -> Self {
         match self {
@@ -75,6 +97,15 @@ impl HideKeys for Uplink {
             }
             | Self::Nas(NasPdu(_))
             | Self::Release => self.clone(),
+            Self::Data {
+                session,
+                flow,
+                packet,
+            } => Self::Data {
+                session: *session,
+                flow: *flow,
+                packet: packet.without_keys(),
+            },
         }
     }
 }
@@ -86,15 +117,26 @@ pub enum Downlink {
     Reject,
     /// A message from the core.
     Nas(NasPdu),
+    /// A packet from the data network of a session.
+    Data {
+        /// The session.
+        session: PduSessionId,
+        /// The packet.
+        packet: IpPacket,
+    },
     /// The connection ends, or there was none.
     Release,
 }
 
-/// NAS messages carry no keys, so this changes nothing.
+/// NAS messages and packets carry no keys, so this changes nothing.
 impl HideKeys for Downlink {
     fn without_keys(&self) -> Self {
         match self {
             Self::Reject | Self::Nas(NasPdu(_)) | Self::Release => self.clone(),
+            Self::Data { session, packet } => Self::Data {
+                session: *session,
+                packet: packet.without_keys(),
+            },
         }
     }
 }
@@ -104,10 +146,12 @@ impl HideKeys for Downlink {
 pub enum Timer {
     /// Ask the AMF again to accept this gNB.
     RetrySetup,
+    /// The AMF has not let go of a phone that is gone, which has this number.
+    Release(RanUeNgapId),
 }
 
 /// What a gNB reports about itself.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub enum Event {
     /// The AMF accepted the gNB. Phones can connect from now on.
     SetupComplete {
@@ -121,6 +165,16 @@ pub enum Event {
         /// How long the gNB waits before it tries again. `None` if it gave up.
         retry_after: Option<Duration>,
     },
+    /// The association with the AMF is lost, and with it the connections of all phones. If
+    /// the gNB was not refused before, it soon sets up again.
+    AmfLost,
+    /// The AMF lost what it knew about some or all phones, and the gNB let them go.
+    Reset {
+        /// Why, if the AMF said so.
+        cause: Option<Cause>,
+    },
+    /// The AMF neither accepted nor refused the gNB in time. The gNB asks again.
+    SetupNotAnswered,
     /// A phone connected.
     PhoneConnected {
         /// The phone.
@@ -139,7 +193,30 @@ pub enum Event {
         /// The phone.
         phone: NodeId,
     },
-    /// A phone is no longer connected.
+    /// A phone can use a data session.
+    SessionSetUp {
+        /// The phone.
+        phone: NodeId,
+        /// The session.
+        session: PduSessionId,
+    },
+    /// The gNB cannot serve a data session of a phone, and told the SMF why.
+    SessionNotSetUp {
+        /// The phone.
+        phone: NodeId,
+        /// The session.
+        session: PduSessionId,
+        /// Why.
+        cause: Cause,
+    },
+    /// The core ended a data session.
+    SessionReleased {
+        /// The phone.
+        phone: NodeId,
+        /// The session.
+        session: PduSessionId,
+    },
+    /// A phone is no longer connected, and has no data session here any more.
     PhoneReleased {
         /// The phone.
         phone: NodeId,
@@ -147,6 +224,12 @@ pub enum Event {
         ran_ue_id: RanUeNgapId,
         /// Why.
         reason: ReleaseReason,
+    },
+    /// The AMF did not answer when the gNB asked it several times to let a phone go. The gNB
+    /// has forgotten the phone, but the AMF may still take it for connected.
+    ReleaseNotAnswered {
+        /// The number that the gNB gave the phone.
+        ran_ue_id: RanUeNgapId,
     },
     /// A message was dropped, because its sender should not have sent it now.
     Unexpected {
@@ -161,10 +244,32 @@ pub enum Event {
     ReportedByAmf(Option<Cause>),
     /// The gNB could not encode a message, because a phone sent too much.
     Unsendable(EncodeError),
+    /// A packet to or from a phone was dropped.
+    PacketDropped(DropReason),
+    /// A UPF sent a packet that cannot be read. It was answered if the specification asks
+    /// for that.
+    UnreadableTunnelPacket(gtpu::DecodeError),
+    /// The UPF does not know this tunnel, in which the gNB sent it a packet.
+    TunnelLost(Teid),
+}
+
+/// Why a packet was dropped.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+pub enum DropReason {
+    /// The phone has no such data session.
+    UnknownSession,
+    /// It came in a tunnel that does not exist.
+    UnknownTunnel,
+    /// It is in no flow of its data session.
+    UnknownFlow,
+    /// Its tunnel leads to a UPF that the gNB does not know.
+    NoRoute,
+    /// It does not fit in a tunnel.
+    TooLong,
 }
 
 /// Why a phone is no longer connected.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 pub enum ReleaseReason {
     /// The AMF asked for it. It should say why.
     Command(Option<Cause>),
@@ -174,4 +279,10 @@ pub enum ReleaseReason {
     Reconnected,
     /// The gNB and the AMF do not agree on its numbers (TS 38.413 §10.6).
     Mismatch,
+    /// The AMF did not accept its first message, so it does not know the phone.
+    NotAccepted,
+    /// The AMF reset the connection.
+    Reset,
+    /// The association with the AMF is lost.
+    AmfLost,
 }

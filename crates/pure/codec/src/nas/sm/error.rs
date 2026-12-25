@@ -3,6 +3,7 @@
 use core::fmt;
 
 use rusty_core_types::PduSessionId;
+use serde::Serialize;
 
 use super::{
     Body, EstablishmentReject, Message, ReleaseComplete, ReleaseReject, ReleaseRequest, SmCause,
@@ -11,7 +12,7 @@ use super::{
 use crate::nas::Side;
 
 /// What is wrong with a received message.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize)]
 #[non_exhaustive]
 pub enum Fault {
     /// It is longer than the 65,535 octets that a transport message can carry.
@@ -46,15 +47,86 @@ pub enum Fault {
 }
 
 /// The start of a message, which can be read even if the rest cannot.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 pub(super) struct Header {
     pub(super) session: Option<PduSessionId>,
     pub(super) transaction: Option<Transaction>,
     pub(super) code: u8,
 }
 
+/// A procedure of a data session (TS 24.501 §6.3 and §6.4).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Procedure {
+    /// It sets a session up.
+    Establishment,
+    /// It changes a session. That is not implemented, so none is ever under way.
+    Modification,
+    /// It releases a session.
+    Release,
+}
+
+/// What the header of a message says about its fate, before anybody looks at the content.
+enum Verdict {
+    /// Nobody gets an answer.
+    Ignored,
+    /// The header is already wrong.
+    Wrong(SmCause),
+    /// The content decides.
+    Fine,
+}
+
+impl Header {
+    /// Checks what the numbers alone tell, in the order that §7.1 demands: the transaction,
+    /// the session, the type.
+    ///
+    /// Whether a number is in use is not known here.
+    const fn verdict(self, receiver: Side) -> Verdict {
+        match (receiver, self.code, self.transaction) {
+            // §7.3.1, network, b and c.
+            (Side::Network, Message::AUTHENTICATION_COMPLETE, Some(_))
+            | (
+                Side::Network,
+                Message::ESTABLISHMENT_REQUEST
+                | Message::MODIFICATION_REQUEST
+                | Message::RELEASE_REQUEST,
+                None,
+            )
+            // §7.3.1, phone, d.
+            | (
+                Side::Phone,
+                Message::AUTHENTICATION_COMMAND | Message::AUTHENTICATION_RESULT,
+                Some(_),
+            ) => return Verdict::Wrong(SmCause::InvalidPtiValue),
+            // §7.3.1, phone, e.
+            (
+                Side::Phone,
+                Message::ESTABLISHMENT_ACCEPT
+                | Message::ESTABLISHMENT_REJECT
+                | Message::MODIFICATION_REJECT
+                | Message::RELEASE_REJECT,
+                None,
+            ) => return Verdict::Ignored,
+            _ => {}
+        }
+        match (receiver, self.code, self.session) {
+            // §7.3.2, phone, a.
+            (Side::Phone, _, None) => Verdict::Ignored,
+            // §7.3.2, network, b. A request to change a session would get a reject too
+            // (a), but that message is not implemented, so it goes on to its type.
+            (Side::Network, Message::RELEASE_REQUEST, None) => {
+                Verdict::Wrong(SmCause::InvalidSessionIdentity)
+            }
+            // §7.4.
+            _ if !Body::is_type_for(self.code, receiver) => {
+                Verdict::Wrong(SmCause::MessageTypeNotImplemented)
+            }
+            _ => Verdict::Fine,
+        }
+    }
+}
+
 /// Why a message was not accepted.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 pub struct DecodeError {
     pub(super) fault: Fault,
     /// Absent if the message is ignored or could not be read that far.
@@ -75,9 +147,24 @@ impl DecodeError {
         self.fault
     }
 
-    /// The cause to report, or `None` for a message that is ignored.
+    /// The cause that the side that received the message reports, or `None` if it ignores
+    /// the message.
+    ///
+    /// It can be about the header and not the [`fault`](Self::fault), because the checks have
+    /// an order (§7.1): the transaction (§7.3.1), the session (§7.3.2), the type (§7.4) and
+    /// then the content. Only what the message itself shows is checked. Whether its
+    /// transaction or session is in use is for the receiver to find out. For the transaction,
+    /// [`ends`](Self::ends) says when that matters more than this cause.
     #[must_use]
-    pub const fn cause(self) -> Option<SmCause> {
+    pub const fn cause(self, receiver: Side) -> Option<SmCause> {
+        let Some(header) = self.header else {
+            return None;
+        };
+        match header.verdict(receiver) {
+            Verdict::Ignored => return None,
+            Verdict::Wrong(cause) => return Some(cause),
+            Verdict::Fine => {}
+        }
         Some(match self.fault {
             Fault::TooShort
             | Fault::WrongProtocol
@@ -92,27 +179,65 @@ impl DecodeError {
         })
     }
 
-    /// The message to answer with, or `None` if nobody can be told.
+    /// The procedure that the message ends, or `None` if it is a message that ends none for
+    /// this receiver.
+    ///
+    /// The transaction of such a message must be that of a procedure under way, and this is
+    /// checked before the content (§7.1). So if it is not, the receiver reports
+    /// [`SmCause::PtiMismatch`] and not the [`cause`](Self::cause) (§7.3.1, network, a, and
+    /// phone, a to c). An exception is a message that the phone ignores, which has no cause.
+    ///
+    /// Commands to release a session are not among them, because the phone has to look at
+    /// more than that: the network can repeat one that the phone has already followed.
+    #[must_use]
+    pub const fn ends(self, receiver: Side) -> Option<Procedure> {
+        let Some(header) = self.header else {
+            return None;
+        };
+        match (receiver, header.code) {
+            (Side::Phone, Message::ESTABLISHMENT_ACCEPT | Message::ESTABLISHMENT_REJECT) => {
+                Some(Procedure::Establishment)
+            }
+            (Side::Phone, Message::MODIFICATION_REJECT)
+            | (
+                Side::Network,
+                Message::MODIFICATION_COMPLETE | Message::MODIFICATION_COMMAND_REJECT,
+            ) => Some(Procedure::Modification),
+            // The network also starts this by itself, and then there is no transaction.
+            (Side::Phone, Message::MODIFICATION_COMMAND) if header.transaction.is_some() => {
+                Some(Procedure::Modification)
+            }
+            (Side::Phone, Message::RELEASE_REJECT) | (Side::Network, Message::RELEASE_COMPLETE) => {
+                Some(Procedure::Release)
+            }
+            _ => None,
+        }
+    }
+
+    /// The message to answer with, or `None` if nobody can be told. It reports the
+    /// [`cause`](Self::cause).
     ///
     /// It ends the procedure of the faulty message where the specification says how
-    /// (§7.5.3), and is a [`Status`] otherwise. That depends on the side that received
+    /// (§7.3.2, §7.5.3), and is a [`Status`] otherwise. That depends on the side that received
     /// it, because a phone has no message to end what only a phone starts.
     ///
     /// A phone that was offered a session with a fault in its `QoS` asks to release
     /// it. Often, §6.4.1.3 lets it keep the session and ask for a change, such as when
     /// only a rule or flow besides the default one is at fault. That is not implemented.
     ///
-    /// Whether the message has a transaction and a session comes first (§7.3), and is not
-    /// checked here. Without them, there is another answer or none.
-    ///
-    /// The answer has the transaction of the faulty message. For a request to
-    /// release a session, which starts a transaction, the phone can take another.
+    /// The answer has the transaction and the session of the faulty message, also if they are
+    /// wrong. For a request to release a session, which starts a transaction, the phone can
+    /// take another.
     #[must_use]
     pub fn answer(self, receiver: Side) -> Option<Message> {
-        let (cause, header) = (self.cause()?, self.header?);
+        let (cause, header) = (self.cause(receiver)?, self.header?);
         let ends_procedure = matches!(
-            self.fault,
-            Fault::InvalidMandatory | Fault::Qos | Fault::QosSemantics | Fault::PacketFilter
+            cause,
+            SmCause::InvalidSessionIdentity
+                | SmCause::InvalidMandatoryInformation
+                | SmCause::SyntacticalQosError
+                | SmCause::SemanticQosError
+                | SmCause::SyntacticalPacketFilterError
         );
         let body: Body = match (receiver, header.code) {
             (Side::Network, Message::ESTABLISHMENT_REQUEST) if ends_procedure => {
