@@ -23,7 +23,8 @@ A run fails if, at the end:
 - a phone with a `valid` subscription does not have a data session that the timeline
   makes it open and does not close, or a phone has any other data session;
 - a phone with a `valid` subscription did not get an answer to each `ping` in a data
-  session that the timeline keeps open at that time, or a phone got any other answer.
+  session that the timeline keeps open at that time, or a phone got any other answer;
+- a phone in a group did not get all the [traffic](#traffic) that it asked for.
 
 **Not everything can be simulated so far.** `sim` refuses the following, rather
 than leave it out:
@@ -55,7 +56,7 @@ session again. A scenario cannot change what the core uses:
 | Phones | 10.0.0.1 to 10.127.255.254, a part of it for each slice |
 | gNBs, towards the UPF | From 10.128.0.1 on |
 | SMF and UPF | 172.16.0.1 and 172.16.0.2 |
-| Host that answers pings | 198.51.100.1 |
+| Host that answers pings and traffic | 198.51.100.1 |
 | Quality of service | 5QI 9, up to 100 Mbit/s to the phone and 50 Mbit/s from it. Nothing limits the rates yet |
 
 With a directory, the run is also [recorded](datasets.md) there.
@@ -172,7 +173,10 @@ groups:
 | `subscription` | What the core knows about the phones, as in `phones` | `valid` |
 | `slice` | The only slice in their subscription | All slices of the network |
 | `arrival` | When they register: from `start` on, in a `pattern` | Required |
-| `open_session_after` | Time from its registration until a phone opens data session 1, with IPv4 | No data session |
+| `open_session_after` | Time from its registration until a phone opens data session 1, with IPv4. More than zero | No data session |
+| `device` | Kind of [device](#traffic), which decides what the phones send | No kind |
+| `traffic` | What the phones send, instead of what the `device` does | That of the `device`, or none |
+| `real_packets` | Which share of the phones sends every packet, such as `"10%"` | `"100%"` |
 
 | `pattern` | The phones register |
 |---|---|
@@ -181,8 +185,8 @@ groups:
 | `random` | each at a random time of its own, before the time `within` has passed |
 
 The phones have the name of the group and a number: `sensors-1`, `sensors-2` and so on.
-The `timeline` cannot name them yet. They register once, and do nothing after opening
-the data session.
+The `timeline` cannot name them yet. They register once, open the data session, and then
+only exchange traffic.
 
 Large groups need memory: a release build used about 9.5 GB for 500,000 phones with a data
 session each, and nothing recorded.
@@ -191,6 +195,55 @@ What a phone is and when it does something depends only on the seed, its group a
 SUPI. So changing a group, or adding phones to it, leaves the other phones as they were.
 What the core gives a phone, such as its IP address, can still change, because all phones
 share the core.
+
+### Traffic
+
+A phone with `traffic` sends bursts of UDP packets to a host in the data network, through the
+gNB and the UPF. For each burst, the host can send one back. Try
+[`traffic.yaml`](../scenarios/traffic.yaml).
+
+```yaml
+groups:
+  meters:
+    # and everything else that a group needs
+    open_session_after: 1s
+    traffic:
+      every: 5s
+      timing: steady
+      uplink: {packets: 2, octets: 200}
+      downlink: {packets: 1, octets: 60}
+    real_packets: "10%"
+```
+
+| Key | Says | If absent |
+|---|---|---|
+| `every` | Time from one burst to the next, and before the first | Required |
+| `timing` | `steady`: always this time. `random`: a random time from zero up to twice as long | `random` |
+| `uplink` | What the phone sends: 1 to 10,000 `packets` of 32 to 1358 `octets` each, with the IP header | Required |
+| `downlink` | What the host sends back, in the same form | Nothing |
+
+Instead, a group can say what `device` its phones are:
+
+| `device` | Every | `timing` | `uplink` | `downlink` |
+|---|---|---|---|---|
+| `smartphone` | 20 s | `random` | 20 packets of 100 octets | 100 packets of 1358 octets |
+| `sensor` | 60 s | `random` | 1 packet of 100 octets | 1 packet of 60 octets |
+| `camera` | 1 s | `steady` | 100 packets of 1358 octets | 5 packets of 60 octets |
+
+These are simple examples that we chose, not measurements of real devices. For a study of
+real traffic, write your own numbers in `traffic`.
+
+Sending every packet of many phones takes long. So `real_packets` can limit that to a share of
+the phones. For the others, one message stands for each burst, and everybody who counts
+traffic, such as the UPF, counts it as the whole burst. The counts are the same, but a capture
+has [fewer packets](datasets.md#capture). The seed decides which phones send every packet, and
+with a larger share, those phones still do. The share is the chance of each phone, so a small
+group can differ from it: with 20 phones and `"10%"`, about one seed in eight picks none.
+
+The traffic starts when the phone opens the data session, and ends one second before the run,
+so that everything arrives. A phone that cannot send a burst, for example because its
+session is not open yet, reports that and drops it. That is not a failure of the run, but
+its last line says how many there were.
 
 ## Protection of signaling
 

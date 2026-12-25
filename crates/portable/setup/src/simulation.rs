@@ -235,6 +235,7 @@ impl Simulation {
                     let (session, to) = (*session, HOST);
                     Command::Ping { session, to }.into()
                 }
+                Action::StartTraffic(traffic) => start_traffic(traffic).into(),
             };
             steps.push(Step {
                 at: step.at,
@@ -271,6 +272,24 @@ impl Simulation {
         self.sim.insert(id, node, Time::ZERO)?;
         self.names.insert(id, name.to_owned());
         Ok(())
+    }
+}
+
+fn start_traffic(traffic: &scenario::Traffic) -> Command {
+    Command::StartTraffic {
+        session: traffic.session,
+        to: HOST,
+        traffic: ue::Traffic {
+            every: traffic.every,
+            timing: match traffic.timing {
+                scenario::Timing::Random => ue::Timing::Random,
+                scenario::Timing::Steady => ue::Timing::Steady,
+            },
+            uplink: traffic.uplink,
+            downlink: traffic.downlink,
+            real: traffic.real,
+        },
+        until: Time::ZERO.after(traffic.until),
     }
 }
 

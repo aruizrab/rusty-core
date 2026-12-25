@@ -9,6 +9,7 @@ use std::net::Ipv4Addr;
 
 use rusty_core_codec::{
     icmp::{Echo, EchoKind},
+    load::{Burst, LoadPacket},
     traffic::{Amount, IpPacket},
 };
 use rusty_core_data_network::{Config, DataNetwork, Event, Timer};
@@ -85,6 +86,64 @@ fn a_ping_is_answered_through_the_upf() {
     }
 }
 
+const LOAD: LoadPacket = LoadPacket {
+    source: PHONE,
+    destination: HOST,
+    wanted: None,
+};
+
+fn burst(packets: u16, octets: u16) -> Burst {
+    Burst::new(packets, octets).unwrap()
+}
+
+fn load(packet: LoadPacket, real: bool) -> IpPacket {
+    burst(5, 100).send(packet, real).next().unwrap()
+}
+
+#[test]
+fn traffic_is_answered_with_what_it_asks_for() {
+    let wanted = burst(3, 200);
+    let asking = LoadPacket {
+        wanted: Some(wanted),
+        ..LOAD
+    };
+    let answer = LoadPacket {
+        source: HOST,
+        destination: PHONE,
+        wanted: None,
+    };
+    for (real, received, messages) in [(true, (1, 100), 3), (false, (5, 500), 1)] {
+        let log = after(UPF, load(asking, real));
+        let answers: Vec<_> = (wanted.send(answer, real).map(|packet| (UPF, packet))).collect();
+        assert_eq!(answers.len(), messages);
+        assert_eq!(log.sent, answers);
+        let (packets, octets) = received;
+        let reports = [
+            Event::TrafficReceived {
+                from: PHONE,
+                amount: Amount { packets, octets },
+            },
+            Event::TrafficSent {
+                to: PHONE,
+                amount: wanted.amount(),
+            },
+        ];
+        assert_eq!(log.reports, reports);
+    }
+}
+
+#[test]
+fn traffic_that_asks_for_nothing_gets_nothing() {
+    let log = after(UPF, load(LOAD, true));
+    assert_eq!(log.sent, []);
+    let amount = Amount {
+        packets: 1,
+        octets: 100,
+    };
+    let from = PHONE;
+    assert_eq!(log.reports, [Event::TrafficReceived { from, amount }]);
+}
+
 #[test]
 fn everything_else_is_dropped() {
     let to_nobody = Echo {
@@ -96,10 +155,18 @@ fn everything_else_is_dropped() {
         destination: HOST,
         ..PING.reply()
     };
+    let destination = Ipv4Addr::new(198, 51, 100, 2);
+    let elsewhere = LoadPacket {
+        destination,
+        wanted: Some(burst(3, 200)),
+        ..LOAD
+    };
+    let elsewhere = load(elsewhere, true);
     for (from, octets, report) in [
         (UPF, to_nobody.encode().unwrap(), Event::Dropped),
         // An answer to an answer would never end.
         (UPF, to_itself.encode().unwrap(), Event::Dropped),
+        (UPF, elsewhere.octets, Event::Dropped),
         (UPF, vec![0x45; 28], Event::Dropped),
         (UPF, vec![], Event::Dropped),
         (

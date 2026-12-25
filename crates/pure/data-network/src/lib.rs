@@ -1,7 +1,8 @@
 //! Simulated data network, such as the internet: what a phone reaches through the UPF.
 //!
 //! A [`DataNetwork`] is a [`Node`] with one host, which answers pings (IETF RFC 1122
-//! §3.2.2.6) and nothing else. It sends everything back through its UPF, and does not
+//! §3.2.2.6) and [test traffic](rusty_core_codec::load), and nothing else. It sends
+//! everything back through its UPF, and does not
 //! check whether a phone has the address that a packet comes from.
 
 #![no_std]
@@ -12,7 +13,8 @@ use core::net::Ipv4Addr;
 
 use rusty_core_codec::{
     icmp::{Echo, EchoKind},
-    traffic::IpPacket,
+    load::LoadPacket,
+    traffic::{Amount, IpPacket},
 };
 use rusty_core_node::{Ctx, Input, Node, NodeId};
 use serde::{Deserialize, Serialize};
@@ -44,7 +46,21 @@ pub enum Event {
         /// Who sent it.
         from: Ipv4Addr,
     },
-    /// A packet was dropped, because it is not a ping to the host.
+    /// Test traffic arrived.
+    TrafficReceived {
+        /// Who sent it.
+        from: Ipv4Addr,
+        /// How much it was.
+        amount: Amount,
+    },
+    /// The host sent test traffic, because it was asked to.
+    TrafficSent {
+        /// Who asked for it.
+        to: Ipv4Addr,
+        /// How much it was, whether as real packets or as an example.
+        amount: Amount,
+    },
+    /// A packet was dropped, because it is neither a ping nor test traffic for the host.
     Dropped,
     /// A message was dropped, because it does not come from the UPF.
     Unexpected {
@@ -67,7 +83,12 @@ impl DataNetwork {
         let Some((from, octets)) =
             ping.and_then(|ping| Some((ping.source, ping.reply().encode()?)))
         else {
-            ctx.emit(|| Event::Dropped);
+            let load = LoadPacket::decode(&packet.octets)
+                .filter(|load| load.destination == self.config.host);
+            match load {
+                Some(load) => self.receive_load(load, packet, ctx),
+                None => ctx.emit(|| Event::Dropped),
+            }
             return;
         };
         ctx.emit(|| Event::PingAnswered { from });
@@ -77,6 +98,31 @@ impl DataNetwork {
             stands_for: packet.stands_for,
         };
         ctx.send(self.config.upf, answer);
+    }
+}
+
+impl DataNetwork {
+    fn receive_load(&self, load: LoadPacket, packet: &IpPacket, ctx: &mut Ctx<'_, Self>) {
+        let from = load.source;
+        ctx.emit(|| Event::TrafficReceived {
+            from,
+            amount: packet.amount(),
+        });
+        let Some(wanted) = load.wanted else { return };
+        ctx.emit(|| Event::TrafficSent {
+            to: from,
+            amount: wanted.amount(),
+        });
+        let answer = LoadPacket {
+            source: self.config.host,
+            destination: from,
+            wanted: None,
+        };
+        // The answer to an example is an example.
+        let is_real = packet.stands_for.is_none();
+        for packet in wanted.send(answer, is_real) {
+            ctx.send(self.config.upf, packet);
+        }
     }
 }
 

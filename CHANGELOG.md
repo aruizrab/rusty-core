@@ -22,6 +22,9 @@ vulnerability name its CVE or advisory.
   `internet`.
 - Groups of phones in a scenario, by number, gNBs, slice, subscription and arrival pattern,
   without listing each phone.
+- Traffic of these phones: bursts of packets to the data network and back, by kind of device
+  or in detail. A scenario can have only a share of the phones send every packet. For the
+  others, one message stands for many packets, and the UPF counts them all the same.
 - A check that a ping through the core gives the same bytes in every native run and on wasm.
 - Milenage and the 5G-AKA key hierarchy down to the NAS and gNB keys.
 - Encryption and integrity of NAS signaling with AES (128-NEA2 and 128-NIA2).

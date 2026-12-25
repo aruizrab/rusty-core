@@ -66,10 +66,12 @@ impl<W: Write> PcapngWriter<W> {
     }
 
     /// Adds a packet. `event` becomes its identifier, which no other packet may have.
+    /// Wireshark shows the comment.
     pub(crate) fn packet(
         &mut self,
         time: Time,
         event: Option<EventId>,
+        comment: Option<&str>,
         packet: &[u8],
     ) -> io::Result<()> {
         let length = length(packet)?.to_le_bytes();
@@ -81,8 +83,13 @@ impl<W: Write> PcapngWriter<W> {
         block.extend(length);
         block.extend(packet);
         pad(&mut block);
-        if let Some(event) = event {
-            entries(&mut block, &[(5, &event.as_u64().to_le_bytes()), END]);
+        let event = event.map(|event| event.as_u64().to_le_bytes());
+        let mut options = Vec::new();
+        options.extend(comment.map(|comment| (1, comment.as_bytes())));
+        options.extend(event.as_ref().map(|event| (5, &event[..])));
+        if !options.is_empty() {
+            options.push(END);
+            entries(&mut block, &options);
         }
         self.block(6, &block)
     }

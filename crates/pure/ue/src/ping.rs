@@ -1,4 +1,4 @@
-//! Pings to hosts in data networks (IETF RFC 792): the only packets that a phone sends.
+//! Pings to hosts in data networks (IETF RFC 792).
 
 use alloc::collections::BTreeMap;
 use core::{net::Ipv4Addr, time::Duration};
@@ -12,7 +12,7 @@ use rusty_core_node::{Time, TimerId};
 use rusty_core_types::{PduSessionId, Qfi};
 use serde::{Deserialize, Serialize};
 
-use crate::{Ctx, DataSession, Event, Message, Phone, PingFailure, State, Timer, Uplink};
+use crate::{Ctx, DataSession, Event, Message, Phone, SendFailure, State, Timer, Uplink};
 
 /// How long the phone waits for an answer. This is our choice.
 const ANSWER_TIMEOUT: Duration = Duration::from_secs(10);
@@ -73,25 +73,28 @@ impl DataSession {
 
 impl Phone {
     /// An open session of a connected phone.
-    fn usable_session(&self, id: PduSessionId) -> Result<&DataSession, PingFailure> {
+    fn usable_session(&self, id: PduSessionId) -> Result<&DataSession, SendFailure> {
         match &self.state {
             State::Registered(registered) if registered.connected => {
                 let mut sessions = registered.sessions.open();
                 let found = sessions.find(|(other, _)| *other == id);
-                found.map(|(_, it)| it).ok_or(PingFailure::NotOpen)
+                found.map(|(_, it)| it).ok_or(SendFailure::NotOpen)
             }
-            _ => Err(PingFailure::NotConnected),
+            _ => Err(SendFailure::NotConnected),
         }
+    }
+
+    /// The address and the flow for IPv4 packets that the phone sends in a session.
+    pub(crate) fn way_out(&self, session: PduSessionId) -> Result<(Ipv4Addr, Qfi), SendFailure> {
+        let open = self.usable_session(session)?;
+        let from = open.ipv4_address().ok_or(SendFailure::NoIpv4Address)?;
+        let flow = flow_of(&open.qos_rules).ok_or(SendFailure::NoFlow)?;
+        Ok((from, flow))
     }
 
     /// Sends a ping.
     pub(crate) fn ping(&mut self, session: PduSessionId, to: Ipv4Addr, ctx: &mut Ctx<'_>) {
-        let way = self.usable_session(session).and_then(|open| {
-            let from = open.ipv4_address().ok_or(PingFailure::NoIpv4Address)?;
-            let flow = flow_of(&open.qos_rules).ok_or(PingFailure::NoFlow)?;
-            Ok((from, flow))
-        });
-        let (from, flow) = match way {
+        let (from, flow) = match self.way_out(session) {
             Ok(way) => way,
             Err(reason) => {
                 ctx.emit(|| Event::PingNotSent { session, reason });
@@ -132,7 +135,8 @@ impl Phone {
         ctx.send(self.gnb, Message::Uplink(uplink));
     }
 
-    /// A packet arrived in a session. The phone only understands answers to its pings.
+    /// A packet arrived in a session. The phone only understands answers to its pings, and
+    /// traffic that it asked for.
     pub(crate) fn receive_packet(
         &mut self,
         session: PduSessionId,
@@ -144,7 +148,9 @@ impl Phone {
             _ => None,
         };
         let Some(ping) = answered else {
-            ctx.emit(|| Event::PacketDropped { session });
+            if !self.receive_traffic(session, packet, ctx) {
+                ctx.emit(|| Event::PacketDropped { session });
+            }
             return;
         };
         ctx.cancel_timer(ping.answer_due);

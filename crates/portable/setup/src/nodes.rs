@@ -96,7 +96,8 @@ impl HideKeys for Message {
                 | Command::SwitchOff
                 | Command::OpenSession { .. }
                 | Command::CloseSession(_)
-                | Command::Ping { .. },
+                | Command::Ping { .. }
+                | Command::StartTraffic { .. },
             )
             | Self::AmfCommand(amf::Command::Deregister { supi: _, cause: _ }) => self.clone(),
         }
