@@ -2,19 +2,19 @@
 //!
 //! This is the only place that writes a key to a file.
 
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, num::NonZeroU8};
 
 use rusty_core_codec::sbi::{
     RequestId, SupiOrSuci,
     nudm::{self, GenerateAuthData},
 };
 use rusty_core_crypto::{
-    NasAlgorithm,
-    key::{K, KAmf, KAusf, KNasEnc, KNasInt, KSeaf, Opc, exposed},
+    NasAlgorithm, Profile,
+    key::{HomeNetworkPrivateKey, K, KAmf, KAusf, KNasEnc, KNasInt, KSeaf, Opc, exposed},
 };
 use rusty_core_node::{EventId, NodeId};
 use rusty_core_scenario::{Ciphering, Name, Scenario};
-use rusty_core_setup::{SimKeys, nas_ciphering};
+use rusty_core_setup::{SimKeys, home_network_key, nas_ciphering};
 use rusty_core_types::Supi;
 use serde::Serialize;
 
@@ -35,7 +35,20 @@ pub(crate) struct KeyExport {
     phones: BTreeMap<Name, PhoneKeys>,
     /// How NAS messages are encrypted.
     ciphering: Ciphering,
+    /// What reveals the identities of phones, if they conceal them.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    home_network_key: Option<HomeNetworkKey>,
     authentications: Vec<Authentication>,
+}
+
+/// The key pair of the home network (TS 33.501 Annex C). The public key follows from this.
+#[derive(Serialize)]
+struct HomeNetworkKey {
+    /// What phones call it.
+    id: NonZeroU8,
+    profile: Profile,
+    #[serde(with = "exposed")]
+    private_key: HomeNetworkPrivateKey,
 }
 
 /// What is in the SIM of a phone.
@@ -80,6 +93,11 @@ impl KeyLog {
             export: KeyExport {
                 phones: phones.collect(),
                 ciphering: scenario.network.security.ciphering,
+                home_network_key: home_network_key(scenario).map(|(id, key)| HomeNetworkKey {
+                    id,
+                    profile: key.profile,
+                    private_key: key.private_key,
+                }),
                 authentications: Vec::new(),
             },
             algorithm: nas_ciphering(scenario),

@@ -9,7 +9,7 @@ network:
   plmn: 999-70 # Country code 999 is for internal use, so it matches no operator.
   slices: ["1", "3"]
   security:
-    concealment: none # Phones cannot conceal their identity yet.
+    concealment: profile_b # How phones hide their permanent identity.
 
 gnbs:
   gnb-1:

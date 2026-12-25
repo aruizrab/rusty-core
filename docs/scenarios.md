@@ -28,7 +28,6 @@ A run fails if, at the end:
 **Not everything can be simulated so far.** `sim` refuses the following, rather
 than leave it out:
 
-- phones, unless `concealment` in `network.security` is `none`;
 - capturing `n1` by itself. Its messages are inside those of `n2`;
 - a gNB or phone named `amf`, `ausf`, `udm`, `smf`, `upf`, `internet` or `timeline`, or a
   gNB and a phone with the same name. The output could not tell them apart.
@@ -206,6 +205,19 @@ also encrypted:
 
 To read `nea0` messages, Wireshark needs the option "Try to detect and decode
 5G-EA0 ciphered messages" of its NAS-5GS protocol.
+
+`concealment` in `network.security` decides how a phone hides its permanent identity when
+it has no temporary one (TS 33.501 Annex C):
+
+| Value | A phone sends its identity |
+|---|---|
+| `profile_a`, the default | encrypted for the home network, with Curve25519 |
+| `profile_b` | encrypted for the home network, with secp256r1 |
+| `none` | in the open, so that anyone can read it in a capture |
+
+The keys of the home network and of the phones come from the seed, so a run still repeats
+exactly. A phone sends the same encrypted identity for up to a minute, as TS 24.501
+demands (T3519, §10.2).
 
 NEA1, NIA1, NEA3 and NIA3 are not implemented. They use SNOW 3G and ZUC. NIA0,
 which would leave signaling open to changes, cannot be chosen.

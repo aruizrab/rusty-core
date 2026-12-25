@@ -60,10 +60,12 @@ impl Amf {
 pub(crate) fn refusal_by_ausf(error: nausf::Error) -> GmmCause {
     match error {
         nausf::Error::ServingNetworkNotAuthorized => GmmCause::ServingNetworkNotAuthorized,
-        // "The identity of the phone is not acceptable" (TS 24.501 §A.1).
-        nausf::Error::UserNotFound | nausf::Error::UnsupportedProtectionScheme => {
-            GmmCause::IllegalUe
-        }
+        // "The identity of the phone is not acceptable" (TS 24.501 §A.1). The phone does not
+        // learn whether its SUCI could be read.
+        nausf::Error::UserNotFound
+        | nausf::Error::UnsupportedProtectionScheme
+        | nausf::Error::InvalidPublicKeyId
+        | nausf::Error::InvalidSchemeOutput => GmmCause::IllegalUe,
         // Not the fault of the phone, so it may try again.
         nausf::Error::AvGenerationProblem
         | nausf::Error::UpstreamServerError
@@ -75,13 +77,15 @@ pub(crate) fn refusal_by_ausf(error: nausf::Error) -> GmmCause {
 pub(crate) fn refusal_by_udm(error: nudm::Error) -> GmmCause {
     match error {
         nudm::Error::UserNotFound => GmmCause::IllegalUe,
-        // The clause has no cause for a wrong scheme or a failure. The others are only
+        // The clause has no cause for a SUCI that cannot be read or a failure. The others are only
         // answers to an SMF, or to an AMF that does not serve the phone any more.
         nudm::Error::DataNotFound
         | nudm::Error::DnnNotAllowed
         | nudm::Error::ContextNotFound
         | nudm::Error::InvalidGuami
         | nudm::Error::UnsupportedProtectionScheme
+        | nudm::Error::InvalidPublicKeyId
+        | nudm::Error::InvalidSchemeOutput
         | nudm::Error::SystemFailure => GmmCause::ProtocolErrorUnspecified,
     }
 }

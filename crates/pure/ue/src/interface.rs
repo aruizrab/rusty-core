@@ -169,6 +169,8 @@ pub enum Timer {
     LongPause,
     /// T3516: the answer to a challenge is no longer of use.
     AnswerLifetime,
+    /// T3519: time to conceal the permanent identity anew.
+    SuciLifetime,
     /// T3580 or T3582: the network did not answer a request about this data session.
     SessionAnswer(PduSessionId),
     /// Nobody answered the ping with this number.

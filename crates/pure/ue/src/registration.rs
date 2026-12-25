@@ -123,7 +123,7 @@ impl Phone {
     /// Starts a registration. A phone that was registered before gives the temporary
     /// identity from then, and protects the request with its keys (TS 24.501 §4.4.6
     /// and §5.5.1.2.2).
-    pub(crate) fn register(&self, known: Known, ctx: &mut Ctx<'_>) -> Registration {
+    pub(crate) fn register(&mut self, known: Known, ctx: &mut Ctx<'_>) -> Registration {
         let Known { guti, mut security } = known;
         if guti.is_none() {
             // The network finds the keys by the temporary identity.
@@ -133,7 +133,7 @@ impl Phone {
             kind: RegistrationKind::Initial,
             follow_on: false,
             key_set: (security.as_ref()).and_then(|keys| KeySet::native(keys.key_set)),
-            identity: self.identity(guti),
+            identity: self.identity(guti, ctx),
             security_capability: Some(CAPABILITY),
             requested_slices: None,
             container: None,
@@ -249,7 +249,7 @@ impl Phone {
             mut session,
             ..
         } = registration;
-        self.attempts = 0;
+        self.reset_attempts(ctx);
         session.settle(ctx);
         let guti = accept.guti;
         if guti.is_some() {
@@ -291,6 +291,9 @@ impl Phone {
             if self.attempts >= MAX_ATTEMPTS {
                 consequence = Consequence::Pause;
             }
+        }
+        if consequence == Consequence::StartOver {
+            self.reset_attempts(ctx);
         }
         let mut pause = |after, timer| {
             ctx.emit(|| Event::WillRetry { after });

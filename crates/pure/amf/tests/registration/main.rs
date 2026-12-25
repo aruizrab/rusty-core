@@ -253,6 +253,8 @@ fn a_phone_that_cannot_be_authenticated_is_rejected_with_the_cause() {
             nausf::Error::UnsupportedProtectionScheme,
             GmmCause::IllegalUe,
         ),
+        (nausf::Error::InvalidPublicKeyId, GmmCause::IllegalUe),
+        (nausf::Error::InvalidSchemeOutput, GmmCause::IllegalUe),
         (
             nausf::Error::ServingNetworkNotAuthorized,
             GmmCause::ServingNetworkNotAuthorized,
