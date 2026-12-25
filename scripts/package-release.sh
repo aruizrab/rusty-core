@@ -48,10 +48,15 @@ cargo cyclonedx --manifest-path "$crate" --format json --spec-version 1.5 --targ
 # and fail if a crate that is in the binary is not listed.
 cargo tree --locked --package rusty-core --target "$target" --edges normal --prefix none --no-dedupe |
   sed -E 's/^([^ ]+) v([^ ]+).*/\1 \2/' | sort -u >"$work/crates"
-jq --rawfile crates "$work/crates" '
+# With SOURCE_DATE_EPOCH, cargo-cyclonedx writes no serial number, but actions/attest refuses
+# an SBOM without one. So make a UUID (version 8) from the archive, the same in each build.
+hash=$(sha256sum <"$output/$name.tar.gz")
+serial=urn:uuid:${hash:0:8}-${hash:8:4}-8${hash:12:3}-8${hash:15:3}-${hash:18:12}
+jq --rawfile crates "$work/crates" --arg serial "$serial" '
   ($crates | split("\n") | map(select(. != ""))) as $shipped
   | def id: "\(.name) \(.version)";
   ([.components[] | select(id | IN($shipped[]) | not)."bom-ref"]) as $extra
+  | .serialNumber = $serial
   | .components |= map(select(."bom-ref" | IN($extra[]) | not))
   | .dependencies |= map(select(.ref | IN($extra[]) | not)
       | if .dependsOn then .dependsOn -= $extra else . end)

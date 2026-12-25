@@ -7,7 +7,7 @@ vulnerability name its CVE or advisory.
 
 ## [Unreleased]
 
-## [0.2.0-rc.1] - 2026-12-25
+## [0.2.0-rc.2] - 2026-12-25
 
 ### Added
 
