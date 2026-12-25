@@ -63,6 +63,10 @@ jq --rawfile crates "$work/crates" --arg serial "$serial" '
   | ($shipped - [(.metadata.component, .components[]) | id]) as $missing
   | if $missing == [] then . else error("the SBOM lacks \($missing)") end
 ' "$(dirname "$crate")/$sbom.json" >"$output/$sbom.json"
+# What actions/attest asks for, checked here because it signs only on a tag.
+jq -e '.bomFormat == "CycloneDX" and .specVersion
+  and (.serialNumber // "" | test("^urn:uuid:[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$"))' \
+  "$output/$sbom.json" >/dev/null || { echo "error: the SBOM cannot be signed" >&2; exit 1; }
 
 # Try what users get, not what cargo built.
 mkdir "$work/try"
