@@ -635,8 +635,7 @@ fn knows_which_data_sessions_should_be_open_at_the_end() {
 }
 
 /// Every order of up to four steps of a registered phone, with and without a session
-/// before them. The run decides
-/// what is right.
+/// before them. The run decides what is right.
 #[test]
 fn knows_what_steps_at_the_same_time_do_to_a_data_session() {
     const STEPS: [&str; 4] = [
