@@ -612,6 +612,31 @@ fn knows_which_data_sessions_should_be_open_at_the_end() {
             ],
             false,
         ),
+        (
+            &[
+                open,
+                &format!("at: 1600ms, {release}"),
+                "at: 1600ms, do: open_session",
+            ],
+            false,
+        ),
+        (
+            &[
+                open,
+                "at: 1600ms, do: close_session",
+                "at: 1600ms, do: open_session",
+            ],
+            false,
+        ),
+        // Later, it can.
+        (
+            &[
+                open,
+                &format!("at: 1600ms, {release}"),
+                "at: 1700ms, do: open_session",
+            ],
+            true,
+        ),
     ] {
         let mut simulation = simulation(&with_steps(steps));
         let expected = stays.then_some((phone(&simulation), first));

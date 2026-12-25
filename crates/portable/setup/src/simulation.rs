@@ -176,6 +176,7 @@ impl Simulation {
         let mut steps = Vec::new();
         let mut last_registrations = BTreeMap::new();
         let mut last_openings = BTreeMap::new();
+        let mut last_closings = BTreeMap::new();
         for step in planned {
             let phone = phones.get(&step.phone);
             let phone = phone.ok_or(SetupError::UnknownName)?;
@@ -215,8 +216,10 @@ impl Simulation {
                 }
                 Action::OpenSession(open) => {
                     let session = (node, open.session);
-                    // A phone does not open a session again that it has.
+                    // A phone does not open a session again that it has, also if it loses it
+                    // at the same time.
                     if self.registered_at_end.contains(&node)
+                        && last_closings.get(&session) != Some(&step.at)
                         && self.sessions_at_end.insert(session)
                     {
                         last_openings.insert(session, step.at);
@@ -229,14 +232,19 @@ impl Simulation {
                     command.into()
                 }
                 Action::CloseSession(session) => {
-                    self.sessions_at_end.remove(&(node, *session));
+                    if self.sessions_at_end.remove(&(node, *session)) {
+                        last_closings.insert((node, *session), step.at);
+                    }
                     Command::CloseSession(*session).into()
                 }
                 Action::NetworkCloseSession(session) => {
                     // The SMF hears of the release before a request that a phone sends at the
                     // same time.
-                    if last_openings.get(&(node, *session)) != Some(&step.at) {
-                        self.sessions_at_end.remove(&(node, *session));
+                    let key = (node, *session);
+                    if last_openings.get(&key) != Some(&step.at)
+                        && self.sessions_at_end.remove(&key)
+                    {
+                        last_closings.insert(key, step.at);
                     }
                     target = SMF;
                     smf::Command::ReleaseSession {
