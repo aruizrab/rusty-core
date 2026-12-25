@@ -131,7 +131,6 @@ it.
 | `hardened` | A scenario can export keys into the dataset, but only keys that the simulation generated itself, never configured ones | Encrypted signaling cannot be read without them. [#290](https://github.com/aruizrab/rusty-core/issues/290) adds a decrypted copy that needs no keys |
 | `core-functions` | Not every procedure and option of the 3GPP specifications will be there. Every gap gets an issue with a milestone when it is found | The specifications are too large for this project |
 | `hardened`, `real-bytes` | Security algorithms based on SNOW 3G and ZUC are missing, and the documentation says so | Both need a signed undertaking and a fee, and ZUC a patent license too. [#41](https://github.com/aruizrab/rusty-core/issues/41) stays open for when that changes |
-| `scale` | With everything recorded, a run misses the targets for time and memory. With `profile_b` concealment, it just misses the time | [performance.md](performance.md) has the numbers. The targets stay. [#294](https://github.com/aruizrab/rusty-core/issues/294) plans faster recording, and if it still falls short, the targets count without recording |
 
 `unsafe` is not a deviation: it is forbidden in every crate, and only the maintainer can grant an exception.
 
