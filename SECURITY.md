@@ -30,4 +30,4 @@ Fixes come only as a new release, never as a patch to an older one. While 1.x is
 supported and 1.4 is its newest release, a fix for 1.2 is in the release after 1.4, so
 update to that one. Before 1.0, that update can contain breaking changes.
 
-There are no releases yet, so for now fixes are on `main`.
+Until the first release, fixes are on `main`.
