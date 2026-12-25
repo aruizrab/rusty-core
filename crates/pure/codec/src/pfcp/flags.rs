@@ -109,9 +109,17 @@ fn write(flags: u64, lengths: &[usize], to: &mut Vec<u8>) {
     to.extend(octets.iter().take(*length.unwrap_or(&used)));
 }
 
-/// For sets that need at least one flag.
+/// For sets that need at least one flag that we have, because a receiver can do nothing
+/// with the others alone.
 const fn any(flags: u64, _all: u64) -> bool {
     flags != 0
+}
+
+/// For sets that need at least one flag, and still make sense to a receiver that does
+/// not have it. That includes spare bits, which a later release may use, but only those in
+/// the first eight octets.
+const fn any_sent(_flags: u64, all: u64) -> bool {
+    all != 0
 }
 
 /// Packets are dropped, forwarded or buffered. The flags for notifications belong to
@@ -327,7 +335,7 @@ flags! {
     }
 
     /// Details of how usage is measured (TS 29.244 §8.2.68).
-    MeasurementInformation 1 [1] {
+    MeasurementInformation 1 [1] if any_sent {
         /// Before limits of the bit rate apply.
         MBQE = 1/1,
         /// Not at the moment.
@@ -355,7 +363,7 @@ flags! {
     }
 
     /// Why usage was reported (TS 29.244 §8.2.41).
-    UsageReportTrigger 2 [3] {
+    UsageReportTrigger 2 [3] if any_sent {
         /// Regular report.
         PERIO = 1/1,
         /// The volume was reached.
