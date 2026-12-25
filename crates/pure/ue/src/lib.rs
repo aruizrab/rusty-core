@@ -30,6 +30,10 @@
 //! keeps its keys and its temporary identity until the fifth failure. It stops if the
 //! network told it to, or did not prove that it is genuine.
 //!
+//! Anyone can refuse a phone in a message without protection. Then the phone stops too, but
+//! tries again after 30 to 60 minutes. Only after ten such refusals that are about its SIM or
+//! its use of 5G, and no success in between, does it stop for good (TS 24.501 §5.3.20.2).
+//!
 //! If the network did not get an answer, the phone answers the same message again. It
 //! takes new keys at any time.
 //!
@@ -80,6 +84,7 @@ mod identity;
 mod interface;
 mod misbehavior;
 mod ping;
+mod refusals;
 mod registration;
 mod session;
 mod sim_card;
@@ -113,6 +118,7 @@ use deregistration::Leaving;
 use identity::Identity;
 use misbehavior::Misbehaving;
 use ping::Pings;
+use refusals::Refusals;
 use registration::Registration;
 use session::{Outcome, Security, Session};
 use sim_card::SimCard;
@@ -163,6 +169,7 @@ pub struct Phone {
     sim: SimCard,
     /// How many registrations in a row failed, the registration attempt counter.
     attempts: u8,
+    refusals: Refusals,
     /// The number of the last transaction about a data session, or 0 before the first.
     last_transaction: u8,
     /// Which data sessions it may not ask for at the moment.
@@ -189,6 +196,9 @@ struct Deregistered {
     known: Known,
     /// T3511 or T3502, after which the phone registers by itself.
     retry: Option<TimerId>,
+    /// Whether it registers by itself once T3247 expires, because it doubts that the network
+    /// refused it.
+    register_after_refusal: bool,
     /// Whether it registers by itself once the network has ended the connection.
     register_on_release: bool,
     /// Runs while a phone that is switched off still has a radio connection.
@@ -199,6 +209,7 @@ impl Deregistered {
     /// The phone does not register by itself any more.
     fn stop_waiting(&mut self, ctx: &mut Ctx<'_>) {
         self.register_on_release = false;
+        self.register_after_refusal = false;
         if let Some(timer) = self.retry.take() {
             ctx.cancel_timer(timer);
         }
@@ -250,6 +261,7 @@ impl Phone {
             network,
             sim: SimCard::new(k, opc),
             attempts: 0,
+            refusals: Refusals::default(),
             last_transaction: 0,
             waits: Waits::default(),
             pings: Pings::default(),
@@ -453,6 +465,20 @@ impl Phone {
                 phone.reset_attempts(ctx);
                 State::Registering(phone.register(known, ctx))
             }
+            (state, Timer::Refusal) => {
+                phone.refusals.expired();
+                match state {
+                    State::Deregistered(Deregistered {
+                        known,
+                        register_after_refusal: true,
+                        ..
+                    }) => {
+                        phone.reset_attempts(ctx);
+                        State::Registering(phone.register(known, ctx))
+                    }
+                    other => other,
+                }
+            }
             (State::Deregistered(mut deregistered), Timer::PowerOff) => {
                 deregistered.power_off = None;
                 phone.drop_connection(ctx);
@@ -502,6 +528,7 @@ impl Phone {
             }
             // TS 24.501 §5.4.1.3.5.
             Outcome::Other(nas::Message::AuthenticationReject(_)) => {
+                self.refusals.believe(Failure::AuthenticationRejected);
                 registered.session.end(ctx);
                 registered.sessions.end(ctx);
                 self.identity.forget_suci(ctx);
