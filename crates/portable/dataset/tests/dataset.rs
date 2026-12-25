@@ -96,7 +96,7 @@ fn packets(file: &[u8]) -> Vec<Packet> {
     packets.collect()
 }
 
-/// The time, the identifier and the octets of every packet in a capture.
+/// The time, the identifier and the octets of every packet in a capture. Leaves out comments.
 fn captured(mut file: &[u8]) -> Vec<(u64, u64, Vec<u8>)> {
     fn four(from: &[u8], at: usize) -> u32 {
         u32::from_le_bytes(from[at..at + 4].try_into().unwrap())
@@ -109,7 +109,11 @@ fn captured(mut file: &[u8]) -> Vec<(u64, u64, Vec<u8>)> {
             continue;
         }
         let packet = &block[28..28 + four(block, 20) as usize];
-        let options = &block[28 + packet.len().next_multiple_of(4)..];
+        let mut options = &block[28 + packet.len().next_multiple_of(4)..];
+        if options[..2] == [1, 0] {
+            let length = usize::from(u16::from_le_bytes([options[2], options[3]]));
+            options = &options[4 + length.next_multiple_of(4)..];
+        }
         assert_eq!(options[..4], [5, 0, 8, 0]);
         packets.push((
             u64::from(four(block, 12)) << 32 | u64::from(four(block, 16)),
@@ -204,6 +208,101 @@ fn a_capture_of_the_radio_has_every_message_of_a_phone() {
     let captured = captured(&dataset.files["n1.pcapng"]);
     assert_eq!(captured, expected.collect::<Vec<_>>());
     assert!(captured.len() > 8, "{}", captured.len());
+}
+
+/// Whether the message in a packet of N1 has a header that says it is encrypted.
+fn is_ciphered(packet: &[u8]) -> bool {
+    matches!(nas::Pdu::decode(&packet[56..]), Ok(nas::Pdu::Protected(message))
+        if message.header().is_ciphered())
+}
+
+/// `scripts/check-capture.sh` has Wireshark read the copy.
+#[test]
+fn the_decrypted_copy_reads_like_a_run_without_encryption() {
+    let edited = |from: &str, to: &str| {
+        let yaml = PING.replace(from, to);
+        assert_ne!(yaml, PING);
+        record(&yaml, ()).files
+    };
+    let files = record(PING, ()).files;
+    let sent = captured(&files["n1.pcapng"]);
+    let copy = captured(&files["n1-decrypted.pcapng"]);
+    let encrypted = sent.iter().filter(|(_, _, packet)| is_ciphered(packet));
+    let encrypted = encrypted.count();
+    assert!(encrypted >= 5, "{encrypted}");
+    assert!(!copy.iter().any(|(_, _, packet)| is_ciphered(packet)));
+
+    // Each message has the same time, event and nodes, and only the encrypted ones differ. They
+    // say so.
+    assert_eq!(sent.len(), copy.len());
+    for (sent, copy) in sent.iter().zip(&copy) {
+        assert_eq!(
+            (sent.0, sent.1, &sent.2[..56]),
+            (copy.0, copy.1, &copy.2[..56])
+        );
+        assert_eq!(sent.2 != copy.2, is_ciphered(&sent.2));
+    }
+    let comments = |file: &[u8]| {
+        let text = b"decrypted, was sent with";
+        file.windows(text.len()).filter(|part| part == text).count()
+    };
+    assert_eq!(comments(&files["n1-decrypted.pcapng"]), encrypted);
+    assert_eq!(comments(&files["n1.pcapng"]), 0);
+
+    // Without encryption, the phone and the core say the same, except that the Security Mode
+    // Command chooses it, which is not encrypted.
+    let open = edited("  security:", "  security:\n    ciphering: nea0");
+    let open = captured(&open["n1-decrypted.pcapng"]);
+    assert_eq!(open.len(), copy.len());
+    let differ = open.iter().zip(&copy).filter(|(open, copy)| open != copy);
+    assert_eq!(differ.count(), 1);
+
+    // The copy changes nothing else, and does not need the export of keys.
+    let without = edited("  decrypted_n1: true\n", "");
+    assert!(!without.contains_key("n1-decrypted.pcapng"));
+    for name in ["events.jsonl", "keys.json", "n1.pcapng", "n2.pcapng"] {
+        assert_eq!(without[name], files[name], "{name}");
+    }
+    let without = edited("export_keys: true", "export_keys: false");
+    assert!(!without.contains_key("keys.json"));
+    assert_eq!(without["n1-decrypted.pcapng"], files["n1-decrypted.pcapng"]);
+}
+
+/// Everything that can happen to the keys of a phone: it loses them, it comes back with them, it
+/// gets new ones, and the AMF restarts.
+#[test]
+fn only_what_was_broken_on_purpose_cannot_be_decrypted() {
+    let (start, end) = FAULTS.split_once("\nfaults:\n").unwrap();
+    let (_, end) = end.split_once("\ncapture:").unwrap();
+    let fault = "{at: 0s, do: change, interface: n2, from: amf, chance: \"60%\"}";
+    let changes = format!("{start}\nfaults:\n  broken-n2: {fault}\ncapture:{end}");
+
+    for yaml in [FAULTS, MISBEHAVIOR, &changes] {
+        let yaml = yaml.replace("\ncapture:", "\ncapture:\n  decrypted_n1: true");
+        let dataset = record(&yaml, ());
+        let rows = rows(&dataset).into_iter();
+        let rows: BTreeMap<_, _> = rows.map(|row| (row["id"].as_u64().unwrap(), row)).collect();
+        let copy = &dataset.files["n1-decrypted.pcapng"];
+        let text = b"as it was sent, because no key";
+        let comments = copy.windows(text.len()).filter(|part| part == text);
+        let comments = comments.count();
+        let encrypted: Vec<_> = captured(copy)
+            .into_iter()
+            .filter(|(_, _, packet)| is_ciphered(packet))
+            .collect();
+        assert!(
+            encrypted.len() <= comments,
+            "a message does not say that it is encrypted"
+        );
+        for (_, id, _) in encrypted {
+            let source = &rows[&rows[&id]["label"].as_u64().expect("a label")];
+            if source["name"] == "Misbehaves" {
+                assert_eq!(source["node"], rows[&id]["node"]);
+            } else {
+                assert_eq!(source["name"], "Changed");
+            }
+        }
+    }
 }
 
 /// Something that was sent over UDP.
@@ -359,6 +458,7 @@ fn the_manifest_describes_every_other_file() {
             "events.parquet",
             "keys.json",
             "metrics.txt",
+            "n1-decrypted.pcapng",
             "n1.pcapng",
             "n2.pcapng",
             "n3.pcapng",
@@ -779,9 +879,11 @@ fn each_start_says_the_number_of_the_node() {
 fn no_file_has_a_key_unless_the_scenario_asks() {
     let mut sent = Sent::default();
     let exported = json(&record(REGISTRATION, &mut sent), "keys.json");
-    let dataset = record(&without_export(), ());
+    let yaml = without_export().replace("\ncapture:", "\ncapture:\n  decrypted_n1: true");
+    let dataset = record(&yaml, ());
 
     assert!(!dataset.files.contains_key("keys.json"));
+    assert!(dataset.files.contains_key("n1-decrypted.pcapng"));
     let phone = &exported["phones"]["phone-1"];
     let authentication = &exported["authentications"][0];
     let mut keys = vec![

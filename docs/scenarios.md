@@ -98,7 +98,7 @@ that support JSON Schema use it for completion when the file starts with:
 | `groups` | [Groups](#groups) of phones that are alike. Can be absent |
 | `timeline` | What each phone in `phones` does and when |
 | `faults` | What goes [wrong](#faults) on purpose, by name. Can be absent |
-| `capture` | Interfaces to record, whether to export the test keys, and how often to [measure](datasets.md#measurements) |
+| `capture` | Interfaces to record, whether to export the test keys and to add a [decrypted copy](datasets.md#encrypted-messages) of N1, and how often to [measure](datasets.md#measurements) |
 | `stop` | When the run ends |
 
 Quote identifiers that consist only of digits, such as `"1"` or `"000001"`.
@@ -366,7 +366,7 @@ also encrypted:
 
 | Value | Algorithm | A capture is readable |
 |---|---|---|
-| `nea2`, the default | 128-NEA2 | with the keys, see `export_keys` |
+| `nea2`, the default | 128-NEA2 | with the keys, see `export_keys`, or in a copy, see `decrypted_n1` |
 | `nea0` | None | without keys |
 
 To read `nea0` messages, Wireshark needs the option "Try to detect and decode

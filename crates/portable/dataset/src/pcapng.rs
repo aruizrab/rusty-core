@@ -30,8 +30,14 @@ pub(crate) struct PcapngWriter<W> {
 }
 
 impl<W: Write> PcapngWriter<W> {
-    /// Starts a capture. `interface` is the name of what is captured.
-    pub(crate) fn new(out: W, interface: &str, link: LinkType) -> io::Result<Self> {
+    /// Starts a capture. `interface` is the name of what is captured. Wireshark shows the comment
+    /// with what it knows about the file.
+    pub(crate) fn new(
+        out: W,
+        interface: &str,
+        link: LinkType,
+        comment: Option<&str>,
+    ) -> io::Result<Self> {
         let mut writer = Self { out };
 
         let mut section = Vec::new();
@@ -40,7 +46,10 @@ impl<W: Write> PcapngWriter<W> {
         section.extend(0_u16.to_le_bytes());
         section.extend(u64::MAX.to_le_bytes()); // The length is not known yet.
         let application = format!("rusty-core {VERSION}");
-        entries(&mut section, &[(4, application.as_bytes()), END]);
+        let mut options = vec![(4, application.as_bytes())];
+        options.extend(comment.map(|comment| (1, comment.as_bytes())));
+        options.push(END);
+        entries(&mut section, &options);
         writer.block(0x0A0D_0D0A, &section)?;
 
         let mut description = Vec::new();

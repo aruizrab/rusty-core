@@ -22,9 +22,21 @@ pub(crate) struct N1Capture<W> {
 }
 
 impl<W: Write> N1Capture<W> {
+    /// The messages as they are sent.
     pub(crate) fn new(out: W) -> io::Result<Self> {
+        Self::with(out, "n1", None)
+    }
+
+    /// A copy without encryption, which has to say so.
+    pub(crate) fn decrypted(out: W) -> io::Result<Self> {
+        let comment = "A decrypted copy of N1, not what was sent. A comment at each message that \
+                       differs says how it was sent.";
+        Self::with(out, "n1-decrypted", Some(comment))
+    }
+
+    fn with(out: W, interface: &str, comment: Option<&str>) -> io::Result<Self> {
         Ok(Self {
-            file: PcapngWriter::new(out, "n1", LinkType::ExportedPdu)?,
+            file: PcapngWriter::new(out, interface, LinkType::ExportedPdu, comment)?,
             named: BTreeSet::new(),
         })
     }
@@ -39,6 +51,7 @@ impl<W: Write> N1Capture<W> {
         (time, event): (Time, EventId),
         [from, to]: [NodeId; 2],
         octets: &[u8],
+        comment: Option<&str>,
         name: impl Fn(NodeId) -> String,
     ) -> io::Result<()> {
         for node in [from, to] {
@@ -62,7 +75,7 @@ impl<W: Write> N1Capture<W> {
             packet.extend(value);
         }
         packet.extend(octets);
-        self.file.packet(time, Some(event), None, &packet)
+        self.file.packet(time, Some(event), comment, &packet)
     }
 
     pub(crate) fn into_inner(self) -> W {
@@ -81,7 +94,7 @@ pub(crate) struct N2Capture<W> {
 impl<W: Write> N2Capture<W> {
     pub(crate) fn new(out: W) -> io::Result<Self> {
         Ok(Self {
-            file: PcapngWriter::new(out, "n2", LinkType::Ipv6)?,
+            file: PcapngWriter::new(out, "n2", LinkType::Ipv6, None)?,
             associations: Associations::default(),
             named: BTreeSet::new(),
         })
@@ -130,7 +143,7 @@ impl<W: Write> UdpCapture<W> {
     /// `port` is where the protocol of this interface listens.
     pub(crate) fn new(out: W, interface: &str, port: u16) -> io::Result<Self> {
         Ok(Self {
-            file: PcapngWriter::new(out, interface, LinkType::Ipv4)?,
+            file: PcapngWriter::new(out, interface, LinkType::Ipv4, None)?,
             port,
             named: BTreeSet::new(),
         })

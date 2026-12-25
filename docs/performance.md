@@ -68,6 +68,9 @@ Everything means the event tables, N1, N2, N3, N4 and the keys. The tables take 
 recording adds, and nearly all of the space: 2.9 GB as JSONL and 0.2 GB as Parquet. Of the memory,
 4.2 KiB is there before the run starts.
 
+A [decrypted copy of N1](datasets.md#encrypted-messages) is off by default and not in these numbers. With
+20,000 phones it adds 0.3 KiB for each phone, for the keys, and less than a tenth to the time.
+
 Two things change the time:
 
 - **How phones hide their identity.** This is about half of the work. With `profile_a`,

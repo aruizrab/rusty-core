@@ -9,6 +9,7 @@
 //! `export_keys`.
 
 mod capture;
+mod decrypt;
 mod keys;
 mod manifest;
 mod openmetrics;
@@ -24,14 +25,16 @@ use std::io::{self, Write};
 use std::net::Ipv4Addr;
 
 use rusty_core_codec::{pfcp::delivery::Datagram, traffic::TunnelDatagram};
+use rusty_core_crypto::Direction;
 use rusty_core_gnb::{Downlink, Uplink};
 use rusty_core_node::{EventKind, NodeId, Observed, Observer, RunEvent};
 use rusty_core_scenario::{Interface, Scenario};
-use rusty_core_setup::{AnyNode, Event, Measurement, Message, Timer};
+use rusty_core_setup::{AnyNode, Event, Measurement, Message, Timer, nas_ciphering};
 use serde::Serialize;
 
 use capture::{N1Capture, N2Capture, UdpCapture};
-use keys::KeyLog;
+use decrypt::{Copy, Decrypter};
+use keys::{Authentications, KeyLog};
 use manifest::{Hashing, Manifest};
 use openmetrics::OpenMetrics;
 use tables::Tables;
@@ -39,6 +42,7 @@ pub use version::VERSION;
 
 const SCENARIO: &str = "scenario.yaml";
 const N1: &str = "n1.pcapng";
+const N1_DECRYPTED: &str = "n1-decrypted.pcapng";
 const N2: &str = "n2.pcapng";
 const N3: &str = "n3.pcapng";
 const N4: &str = "n4.pcapng";
@@ -68,9 +72,12 @@ pub struct Recorder<'a, W: Write + Send, F> {
     tables: Option<Tables<Hashing<W>>>,
     metrics: OpenMetrics,
     n1: Option<N1Capture<Hashing<W>>>,
+    decrypted: Option<(Decrypter, N1Capture<Hashing<W>>)>,
     n2: Option<N2Capture<Hashing<W>>>,
     n3: Option<UdpCapture<Hashing<W>>>,
     n4: Option<UdpCapture<Hashing<W>>>,
+    /// Only if something needs the keys.
+    authentications: Option<Authentications>,
     keys: Option<KeyLog<Hashing<W>>>,
     /// The first error. Nothing is written after it.
     result: io::Result<()>,
@@ -112,9 +119,11 @@ impl<'a, W: Write + Send, F: FnMut(&str) -> io::Result<W>> Recorder<'a, W, F> {
             tables: Some(tables),
             metrics: OpenMetrics::default(),
             n1: None,
+            decrypted: None,
             n2: None,
             n3: None,
             n4: None,
+            authentications: None,
             keys: None,
             result: Ok(()),
         };
@@ -122,6 +131,14 @@ impl<'a, W: Write + Send, F: FnMut(&str) -> io::Result<W>> Recorder<'a, W, F> {
         if scenario.capture.export_keys {
             let file = Hashing::new((recorder.create)(KEYS)?);
             recorder.keys = Some(KeyLog::new(scenario, file)?);
+        }
+        if scenario.capture.decrypted_n1 {
+            let file = Hashing::new((recorder.create)(N1_DECRYPTED)?);
+            let decrypter = Decrypter::new(nas_ciphering(scenario));
+            recorder.decrypted = Some((decrypter, N1Capture::decrypted(file)?));
+        }
+        if recorder.keys.is_some() || recorder.decrypted.is_some() {
+            recorder.authentications = Some(Authentications::new(scenario));
         }
         for interface in &scenario.capture.interfaces {
             match interface {
@@ -165,6 +182,9 @@ impl<'a, W: Write + Send, F: FnMut(&str) -> io::Result<W>> Recorder<'a, W, F> {
         }
         if let Some(n1) = self.n1.take() {
             self.complete(N1, n1.into_inner())?;
+        }
+        if let Some((_, copy)) = self.decrypted.take() {
+            self.complete(N1_DECRYPTED, copy.into_inner())?;
         }
         if let Some(n2) = self.n2.take() {
             self.complete(N2, n2.into_inner())?;
@@ -228,10 +248,16 @@ impl<W: Write + Send, F> Recorder<'_, W, F> {
         hidden: &Message,
     ) -> io::Result<()> {
         let nodes = [event.node, to];
-        if let Some(keys) = &mut self.keys
+        if let Some(authentications) = &mut self.authentications
             && let Message::Nudm(message) = message.with_keys()
+            && let Some(authentication) = authentications.sent(event.id, nodes, message)
         {
-            keys.sent(event.id, nodes, message)?;
+            if let Some(keys) = &mut self.keys {
+                keys.add(&authentication)?;
+            }
+            if let Some((decrypter, _)) = &mut self.decrypted {
+                decrypter.authentication(&authentication);
+            }
         }
         let when = (event.time, event.id);
         let name = |id| node_name(self.names, id).into_owned();
@@ -239,7 +265,33 @@ impl<W: Write + Send, F> Recorder<'_, W, F> {
             Message::Uplink(Uplink::Connect { nas, .. } | Uplink::Nas(nas))
             | Message::Downlink(Downlink::Nas(nas)) => {
                 if let Some(n1) = &mut self.n1 {
-                    n1.sent(when, nodes, &nas.0, name)?;
+                    n1.sent(when, nodes, &nas.0, None, name)?;
+                }
+                if let Some((decrypter, copy)) = &mut self.decrypted {
+                    let (phone, direction) = match hidden {
+                        Message::Uplink(_) => (event.node, Direction::Uplink),
+                        _ => (to, Direction::Downlink),
+                    };
+                    let (octets, comment) = match decrypter.open(phone, direction, &nas.0) {
+                        Copy::Same => (None, None),
+                        Copy::Opened {
+                            octets,
+                            header,
+                            sequence_number,
+                        } => {
+                            let comment = format!(
+                                "decrypted, was sent with security header type {header} and sequence \
+                                 number {sequence_number}"
+                            );
+                            (Some(octets), Some(comment))
+                        }
+                        Copy::Unreadable => {
+                            let comment = "as it was sent, because no key of the phone fits";
+                            (None, Some(comment.to_owned()))
+                        }
+                    };
+                    let octets = octets.as_ref().unwrap_or(&nas.0);
+                    copy.sent(when, nodes, octets, comment.as_deref(), name)?;
                 }
             }
             Message::N2(octets) => {
