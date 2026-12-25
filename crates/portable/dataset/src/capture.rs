@@ -47,8 +47,8 @@ impl<W: Write> N1Capture<W> {
             }
         }
         let [from, to] = [from, to].map(|node| address(node).octets());
-        // The tags of wsutil/exported_pdu_tlvs.h in Wireshark, whose values have to be padded to
-        // four octets: the dissector, both addresses and the end.
+        // The tags of wsutil/exported_pdu_tlvs.h in Wireshark: the dissector, both addresses and the
+        // end. The length of a value has to be a multiple of four, which it is for all of these.
         let mut packet = Vec::new();
         for (tag, value) in [
             (12_u16, &b"nas-5gs\0"[..]),

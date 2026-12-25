@@ -255,8 +255,9 @@ so some of what it shows is made up:
   sent in place of others, see [`real_packets`](scenarios.md#traffic).
 - **The packet identifier** is the number of the event in which the message was sent.
 
-`n1.pcapng` has each message as it crosses the radio, between the phone and its gNB. The gNB passes it
-on inside a message on N2, so the same one is also in `n2.pcapng`.
+`n1.pcapng` has each message as it is sent on the radio, between the phone and its gNB. The gNB passes
+it on inside a message on N2, so usually the same one is also in `n2.pcapng`. The two differ if a message
+gets lost or changed on the way.
 
 Every message is recorded once, when it is sent, even if nobody gets it. So
 [faults](scenarios.md#faults) do not show in a capture: a changed message is there as it was

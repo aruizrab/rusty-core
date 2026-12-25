@@ -36,7 +36,7 @@ timeline:
     do: ping
 
 capture:
-  interfaces: [n2, n3, n4]
+  interfaces: [n1, n2, n3, n4]
   export_keys: true
 
 stop:

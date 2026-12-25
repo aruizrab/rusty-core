@@ -46,8 +46,7 @@ record() { # scenario, directory
   cargo run --quiet --locked -- sim "$1" "$2" >"$2.txt"
 }
 
-sed 's/interfaces: \[/&n1, /' scenarios/one-ping.yaml >"$work/scenario.yaml"
-scenario=$work/scenario.yaml
+scenario=scenarios/one-ping.yaml
 record "$scenario" "$work/encrypted"
 total=0
 for interface in n1 n2 n3 n4; do

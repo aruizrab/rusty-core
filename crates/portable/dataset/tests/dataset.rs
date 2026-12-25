@@ -183,7 +183,7 @@ impl Observer<AnyNode> for Radio {
 /// `scripts/check-capture.sh` has Wireshark read them.
 #[test]
 fn a_capture_of_the_radio_has_every_message_of_a_phone() {
-    let yaml = PING.replace("[n2, n3, n4]", "[n1]");
+    let yaml = PING.replace("[n1, n2, n3, n4]", "[n1]");
     let mut sent = Radio::default();
     let dataset = record(&yaml, &mut sent);
 
@@ -332,8 +332,8 @@ fn messages_about_phones_have_a_stream_of_their_own() {
 
 #[test]
 fn the_manifest_describes_every_other_file() {
-    let dataset = record(REGISTRATION, ());
-    let scenario = Scenario::parse(REGISTRATION).unwrap();
+    let dataset = record(PING, ());
+    let scenario = Scenario::parse(PING).unwrap();
 
     let manifest = json(&dataset, "manifest.json");
     assert_eq!(manifest["format"], 1);
@@ -350,7 +350,10 @@ fn the_manifest_describes_every_other_file() {
             "events.parquet",
             "keys.json",
             "metrics.txt",
+            "n1.pcapng",
             "n2.pcapng",
+            "n3.pcapng",
+            "n4.pcapng",
             "scenario.yaml"
         ]
     );
@@ -371,17 +374,17 @@ fn the_manifest_describes_every_other_file() {
     }
     let checksum = Sha256::digest(&dataset.files["manifest.json"]);
     assert_eq!(dataset.checksum, hexadecimal(&checksum));
-    assert_eq!(dataset.files["scenario.yaml"], REGISTRATION.as_bytes());
+    assert_eq!(dataset.files["scenario.yaml"], PING.as_bytes());
 }
 
 #[test]
 fn the_same_scenario_and_seed_give_the_same_files() {
-    let first = record(REGISTRATION, ());
-    let again = record(REGISTRATION, ());
+    let first = record(PING, ());
+    let again = record(PING, ());
     assert_eq!(first.files, again.files);
     assert_eq!(first.checksum, again.checksum);
 
-    let other = record(&REGISTRATION.replace("seed: 1", "seed: 2"), ());
+    let other = record(&PING.replace("seed: 1", "seed: 2"), ());
     assert_ne!(first.checksum, other.checksum);
     assert_ne!(first.files["n2.pcapng"], other.files["n2.pcapng"]);
 }
