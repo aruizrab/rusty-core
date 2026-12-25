@@ -145,6 +145,93 @@ fn flags_have_the_length_of_their_figure() {
     assert_eq!(seen.len(), lengths.len());
 }
 
+/// The message with this content in every element of a type, or `None` if it has none.
+fn with_content(message: &[u8], wanted: u16, content: &[u8]) -> Option<Vec<u8>> {
+    fn replace(elements: &mut [(u16, Content)], wanted: u16, content: &[u8]) -> bool {
+        let mut found = false;
+        for (element, old) in elements {
+            if let Content::Group(inner) = old {
+                found |= replace(inner, wanted, content);
+            } else if *element == wanted {
+                *old = Content::Value(content.to_vec());
+                found = true;
+            }
+        }
+        found
+    }
+    let header = if message[0] & 1 == 1 { 16 } else { 8 };
+    let mut elements = take_apart(&message[header..]);
+    replace(&mut elements, wanted, content)
+        .then(|| with_elements(message, &put_together(&elements)))
+}
+
+/// These need at least one flag (TS 29.244 §8.2.3, §8.2.13, §8.2.19, §8.2.21, §8.2.26,
+/// §8.2.37, §8.2.40, §8.2.41, §8.2.44, §8.2.50, §8.2.56, §8.2.62, §8.2.68, §8.2.69 and
+/// §8.2.70).
+#[test]
+fn elements_without_a_flag_are_refused() {
+    let elements = [
+        21, 31, 37, 39, 44, 57, 62, 63, 66, 73, 84, 93, 100, 101, 103,
+    ];
+    let mut seen = BTreeSet::new();
+    for message in user_traffic::pfcp() {
+        let message = message.encode().unwrap();
+        for element in elements {
+            let Some(changed) = with_content(&message, element, &[0; 32]) else {
+                continue;
+            };
+            seen.insert(element);
+            pfcp_oracle::check(&changed);
+            match Message::decode(&changed) {
+                Err(error) => {
+                    let cause = Cause::MandatoryIeIncorrect;
+                    assert_eq!(error.fault(), DecodeFault::Element { cause, element });
+                }
+                // An optional element that is wrong counts as absent.
+                Ok(received) => {
+                    let mut ignored = received.ignored.iter();
+                    assert!(
+                        ignored.any(|ignored| ignored.element == element),
+                        "{element}"
+                    );
+                }
+            }
+        }
+    }
+    assert_eq!(seen.len(), elements.len());
+}
+
+/// Messages that the fuzz target found.
+#[test]
+fn findings_are_refused() {
+    for [issue, message, element] in rows(include_str!("fixtures/pfcp-findings.tsv")) {
+        let error = Message::decode(&octets(message)).unwrap_err();
+        let (cause, element) = (Cause::MandatoryIeIncorrect, element.parse().unwrap());
+        let fault = DecodeFault::Element { cause, element };
+        assert_eq!(error.fault(), fault, "#{issue}");
+    }
+}
+
+/// A flag that we do not have is one too: RADI of Measurement Information and START of
+/// Usage Report Trigger (TS 29.244 §8.2.68 and §8.2.41).
+#[test]
+fn a_flag_that_we_do_not_have_is_enough() {
+    for (element, content) in [(100, &[0b100][..]), (63, &[0b1_0000, 0, 0])] {
+        let mut count = 0;
+        for message in user_traffic::pfcp() {
+            let message = message.encode().unwrap();
+            let Some(message) = with_content(&message, element, content) else {
+                continue;
+            };
+            let ignored = pfcp_oracle::check(&message).unwrap().ignored;
+            assert_ne!(ignored, []);
+            assert!(ignored.iter().all(|ignored| ignored.element == element));
+            count += 1;
+        }
+        assert_ne!(count, 0, "{element}");
+    }
+}
+
 /// A sender cannot hide with other elements that a rule lost its filter.
 #[test]
 fn every_ignored_element_is_listed() {
