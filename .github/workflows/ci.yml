@@ -36,6 +36,7 @@ jobs:
       - run: cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
       - run: scripts/check-layers.sh
       - run: scripts/check-layers-tests.sh
+      - run: scripts/version-tests.sh
       - run: cargo test --workspace --all-features --locked
       - run: cargo run --locked -- sim scenarios/one-gnb.yaml
       - run: cargo run --locked -- sim scenarios/one-registration.yaml

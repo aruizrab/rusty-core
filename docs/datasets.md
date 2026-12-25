@@ -37,11 +37,11 @@ for example by a full disk.
 
 ## Repeat a run
 
-Run `scenario.yaml` with the version of Rusty Core that the manifest names. The
+Run `scenario.yaml` with the version of Rusty Core that the manifest names, built from its
+`commit`. The
 command prints the checksum of the manifest at the end. If it is the same as
 before, so is every file but `host.json`, which the manifest leaves out for this
-reason. Until the first release every build has the version 0.0.0, so also note the
-commit that you used.
+reason.
 
 CI runs a ping through the core twice as a native program and once as wasm, as a browser would,
 and compares every event and every file but `host.json`. If this check fails, it
@@ -52,7 +52,8 @@ Parquet files also depend on the program that writes them, so its version is fix
 | Key in `manifest.json` | Says |
 |---|---|
 | `format` | Version of the layout of the directory and its JSON files, always 1 for now. New files and new keys can come without a new version, so skip those you do not know |
-| `version` | Version of Rusty Core |
+| `version` | Version of Rusty Core, a `+` and the start of the commit. It ends with `.modified` if somebody changed the source after that commit, and then nobody else can repeat the run. `rusty-core --version` prints it too |
+| `commit` | The commit that was built. This key and the `+` are missing if the build could not ask Git, for example in a downloaded archive of the source |
 | `scenario` | [Hash of the scenario](scenarios.md#hash), which a comment does not change |
 | `seed` | Start of all random streams |
 | `tables` | Version of the columns of the [event tables](#events) (`schema`), and what wrote the Parquet file (`parquet_writer`) |

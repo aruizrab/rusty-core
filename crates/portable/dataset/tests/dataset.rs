@@ -20,7 +20,7 @@ use rusty_core_crypto::{
     Direction, NasCount,
     key::{KAmf, KGnb, KNasEnc, KNasInt},
 };
-use rusty_core_dataset::{Dataset, Recorder};
+use rusty_core_dataset::{Dataset, Recorder, VERSION};
 use rusty_core_gnb::{Downlink, Uplink};
 use rusty_core_node::{EventId, EventKind, Input, NodeId, Observer, RunEvent, Time};
 use rusty_core_scenario::Scenario;
@@ -337,7 +337,16 @@ fn the_manifest_describes_every_other_file() {
 
     let manifest = json(&dataset, "manifest.json");
     assert_eq!(manifest["format"], 1);
-    assert_eq!(manifest["version"], env!("CARGO_PKG_VERSION"));
+    assert_eq!(manifest["version"], VERSION);
+    // `scripts/version-tests.sh` tests what comes after it.
+    assert!(VERSION.starts_with(env!("CARGO_PKG_VERSION")));
+    match VERSION.split_once('+') {
+        Some((_, build)) => {
+            let commit = manifest["commit"].as_str().unwrap();
+            assert_eq!(build.trim_end_matches(".modified"), &commit[..12]);
+        }
+        None => assert_eq!(manifest.get("commit"), None),
+    }
     assert_eq!(manifest["scenario"], scenario.hash());
     assert_eq!(manifest["seed"], 1);
 

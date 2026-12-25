@@ -1,0 +1,55 @@
+#!/usr/bin/env bash
+# Tests what a build says about its commit, by running the build script in small repositories.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+rustc --edition 2024 -o "$work/build" crates/portable/dataset/build.rs
+
+# Nothing of the machine that runs this may matter.
+export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_SYSTEM=/dev/null
+export GIT_AUTHOR_NAME=a GIT_AUTHOR_EMAIL=a@example.org
+export GIT_COMMITTER_NAME=a GIT_COMMITTER_EMAIL=a@example.org
+unset GIT_DIR GIT_WORK_TREE
+
+expect() { # name, expected version, directory
+  local found
+  found=$(cd "$3/crates/portable/dataset" && CARGO_PKG_VERSION=1.2.3 "$work/build" |
+    sed -n 's/^cargo:rustc-env=RUSTY_CORE_VERSION=//p')
+  if [[ $found != "$2" ]]; then
+    echo "FAIL $1: expected '$2', got '$found'" >&2
+    exit 1
+  fi
+  echo "ok   $1"
+}
+
+repo=$work/repo
+mkdir -p "$repo/crates/portable/dataset"
+touch "$repo/crates/code.rs" "$repo/README.md" "$repo/Cargo.toml" "$repo/Cargo.lock"
+expect "a build without a repository has only a version" 1.2.3 "$repo"
+
+git -C "$repo" init --quiet
+expect "neither does one without a commit" 1.2.3 "$repo"
+
+git -C "$repo" add .
+git -C "$repo" commit --quiet --message one
+commit=$(git -C "$repo" rev-parse HEAD)
+version=1.2.3+${commit:0:12}
+expect "a build names its commit" "$version" "$repo"
+
+echo text >"$repo/README.md"
+expect "a text is not part of the program" "$version" "$repo"
+echo code >"$repo/crates/code.rs"
+expect "a changed file is noticed" "$version.modified" "$repo"
+git -C "$repo" checkout --quiet crates/code.rs
+touch "$repo/crates/new.rs"
+expect "a new file is noticed" "$version.modified" "$repo"
+rm "$repo/crates/new.rs"
+
+git -C "$repo" worktree add --quiet "$work/tree"
+mkdir -p "$work/tree/crates/portable/dataset"
+expect "a second working tree works too" "$version" "$work/tree"
+
+mkdir -p "$repo/copy/crates/portable/dataset"
+expect "a copy inside another repository does not name that one" 1.2.3 "$repo/copy"

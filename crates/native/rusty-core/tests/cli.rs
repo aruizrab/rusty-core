@@ -36,7 +36,7 @@ fn prints_its_version() {
     assert!(output.status.success());
     assert_eq!(
         String::from_utf8(output.stdout).unwrap(),
-        format!("rusty-core {}\n", env!("CARGO_PKG_VERSION"))
+        format!("rusty-core {}\n", rusty_core_dataset::VERSION)
     );
 }
 

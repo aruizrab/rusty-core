@@ -16,6 +16,7 @@ mod pcapng;
 mod sctp;
 mod tables;
 mod udp;
+mod version;
 
 use std::borrow::Cow;
 use std::collections::BTreeMap;
@@ -34,6 +35,7 @@ use keys::KeyLog;
 use manifest::{Hashing, Manifest};
 use openmetrics::OpenMetrics;
 use tables::Tables;
+pub use version::VERSION;
 
 const SCENARIO: &str = "scenario.yaml";
 const N1: &str = "n1.pcapng";
