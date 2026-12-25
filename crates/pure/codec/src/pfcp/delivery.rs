@@ -118,7 +118,7 @@ pub enum Arrival<P> {
 
 /// Why a request has no usable answer. Nobody knows whether the peer did what it was
 /// asked for.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 pub enum Failure {
     /// The peer did not answer any of the tries.
     Silence,

@@ -299,6 +299,7 @@ tables! {
     }
 
     /// What the user plane function chose for a detection rule (TS 29.244 §7.5.3.2).
+    #[derive(Serialize)]
     CreatedPdr {
         /// Number of the rule.
         56 Mandatory id: PdrId,
@@ -309,6 +310,7 @@ tables! {
     }
 
     /// What was measured (TS 29.244 §7.5.5.2 and §7.5.8.3).
+    #[derive(Serialize)]
     UsageReport {
         /// Number of the rule.
         81 Mandatory id: UrrId,
@@ -359,6 +361,7 @@ tables! {
     }
 
     /// Downlink data arrived that is not delivered (TS 29.244 §7.5.8.2).
+    #[derive(Serialize)]
     DownlinkDataReport {
         /// The detection rules that it matched.
         56 Several pdrs: PdrId,
@@ -367,12 +370,14 @@ tables! {
     }
 
     /// A tunnel peer answered that it does not know a tunnel (TS 29.244 §7.5.8.4).
+    #[derive(Serialize)]
     ErrorIndicationReport {
         /// Those tunnels, at the peer.
         21 Several tunnels: Tunnel,
     }
 
     /// Tunnel peers whose state changed (TS 29.244 §7.4.5.1.2 and §7.4.5.1.3).
+    #[derive(Serialize)]
     PathReport {
         /// The peers.
         103 Several peers: TunnelPeer,

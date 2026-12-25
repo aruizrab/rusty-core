@@ -4,7 +4,7 @@ This page compares a run with the scale target: 100,000 phones on 50 gNBs regist
 a data session within 60 seconds, on one processor core and in 1 GiB of memory.
 
 **All targets hold with the default settings and nothing recorded.** With everything
-recorded, a run needs 3% more than 1 GiB.
+recorded, a run needs 5% more than 1 GiB, and took 65 s instead of 60 on this machine.
 
 | Target | Measured | Holds |
 |---|---|---|
@@ -46,9 +46,10 @@ core and the radio.
 | | Time | Memory | 100,000 phones |
 |---|---|---|---|
 | Nothing recorded | 260 to 345 µs | 9.7 KiB | 26 to 34 s, 0.92 GiB |
-| Everything recorded | 340 to 385 µs | 10.8 KiB | 34 to 38 s, 1.03 GiB, and 340 MB of files |
+| Everything recorded | 550 to 650 µs | 11.0 KiB | 65 s, 1.05 GiB, and 3.5 GB of files |
 
-Everything means N2, N3, N4 and the keys. Of the memory, 4.2 KiB is there before the run
+Everything means the event tables, N2, N3, N4 and the keys. The tables take about 200 µs of
+that and nearly all of the space: 2.9 GB as JSONL and 0.2 GB as Parquet. Of the memory, 4.2 KiB is there before the run
 starts.
 
 Two things change the time:
@@ -80,7 +81,7 @@ timer. In a real run, the nodes need most of the time, so it delivers about 150,
 
 ## What would have to change
 
-**Memory:** little room is left. A recorded run is 27 MiB over the target, and features that
+**Memory:** little room is left. A recorded run is about 50 MiB over the target, and features that
 store more for each phone will add to that. The parts that are there before the run starts,
 4.2 KiB per phone, are the next candidates.
 

@@ -57,7 +57,7 @@ impl From<Unanswered> for Timer {
 }
 
 /// Why an association ended.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 pub enum End {
     /// The SMF released it.
     Released,
@@ -70,7 +70,7 @@ pub enum End {
 }
 
 /// Why user packets are dropped.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 pub enum DropReason {
     /// They came in a tunnel that does not exist.
     UnknownTunnel,
@@ -91,7 +91,7 @@ pub enum DropReason {
 
 /// What the UPF reports about itself. It names a session by the identifier that it gave
 /// it.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[non_exhaustive]
 pub enum Event {
     /// An SMF set up an association.

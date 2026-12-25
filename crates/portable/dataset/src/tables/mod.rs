@@ -1,0 +1,712 @@
+//! The event tables: one row for each event of a run.
+//!
+//! `docs/datasets.md` describes the columns. Both formats have the same rows.
+
+pub(crate) mod parquet;
+
+use std::borrow::Cow;
+use std::collections::BTreeMap;
+use std::io::{self, Write};
+use std::time::Duration;
+
+use rusty_core_codec::{
+    gtpu,
+    nas::{self, Pdu},
+    ngap,
+    pfcp::{self, delivery::Datagram},
+    traffic::{IpPacket, TunnelDatagram},
+};
+use rusty_core_gnb::{Downlink, Uplink};
+use rusty_core_node::{EventId, EventKind, FaultEffect, Input, NodeId, Observed, RunEvent};
+use rusty_core_setup::{Event, Message, Timer};
+use serde::{Serialize, Serializer};
+use serde_json::value::{RawValue, to_raw_value};
+use serde_json::{Map, Value, json};
+
+use self::parquet::ParquetTable;
+use crate::node_name;
+
+/// Version of the columns and of what they mean. What is in `name` and `data` follows
+/// the types of the program and is not covered.
+pub(crate) const SCHEMA: u32 = 1;
+
+/// One event. A field that does not apply is absent.
+#[derive(Debug, Serialize)]
+struct Row<'a> {
+    id: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    cause: Option<u64>,
+    time_ns: u64,
+    node: Cow<'a, str>,
+    kind: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    peer: Option<Cow<'a, str>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    timer: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    expires_ns: Option<u64>,
+    #[serde(flatten)]
+    content: Content,
+}
+
+/// What was sent, set or reported.
+#[derive(Debug, Default, Serialize)]
+struct Content {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    interface: Option<&'static str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    name: Option<Cow<'static, str>>,
+    #[serde(
+        serialize_with = "hexadecimal",
+        skip_serializing_if = "Option::is_none"
+    )]
+    octets: Option<Vec<u8>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    data: Option<Box<RawValue>>,
+}
+
+/// The interface and the name of a message.
+type Called = (Option<&'static str>, Option<Cow<'static, str>>);
+
+/// Both files.
+pub(crate) struct Tables<W: Write + Send> {
+    /// The names of the faults of the scenario. Events have the place in this list.
+    faults: Vec<String>,
+    /// What messages under way are called, by the event of sending them. To find out again
+    /// when they arrive takes longer than all the rest of that row.
+    under_way: BTreeMap<EventId, Called>,
+    /// The current line of `jsonl`. Its memory is used again.
+    line: Vec<u8>,
+    jsonl: W,
+    parquet: ParquetTable<W>,
+}
+
+impl<W: Write + Send> Tables<W> {
+    pub(crate) fn new(faults: Vec<String>, jsonl: W, parquet: W) -> io::Result<Self> {
+        let parquet = ParquetTable::new(parquet)?;
+        Ok(Self {
+            faults,
+            under_way: BTreeMap::new(),
+            line: Vec::new(),
+            jsonl,
+            parquet,
+        })
+    }
+
+    /// `message` is what a node sent, without keys, if the event is that.
+    pub(crate) fn add(
+        &mut self,
+        event: &RunEvent<'_, Message, Timer, Event>,
+        message: Option<Message>,
+        names: &BTreeMap<NodeId, String>,
+    ) -> io::Result<()> {
+        let known = self.called(event);
+        let row = Row::new(event, message, known, names, &self.faults)?;
+        if matches!(event.kind, EventKind::Sent { .. }) {
+            let called = (row.content.interface, row.content.name.clone());
+            self.under_way.insert(event.id, called);
+        }
+        self.line.clear();
+        serde_json::to_writer(&mut self.line, &row)?;
+        self.line.push(b'\n');
+        self.jsonl.write_all(&self.line)?;
+        self.parquet.add(&row)
+    }
+
+    /// What the message is called that ends its way with this event.
+    ///
+    /// A message that a fault struck counts as unknown from then on, because it may have
+    /// changed.
+    fn called(&mut self, event: &RunEvent<'_, Message, Timer, Event>) -> Option<Called> {
+        let sent = match &event.kind {
+            EventKind::Input(Input::Message { .. })
+            | EventKind::Lost(Input::Message { .. })
+            | EventKind::Fault {
+                effect:
+                    FaultEffect::Dropped
+                    | FaultEffect::Delayed { .. }
+                    | FaultEffect::Changed(_)
+                    | FaultEffect::Duplicated { .. },
+                ..
+            } => event.cause?,
+            EventKind::Fault {
+                effect: FaultEffect::LostUnderWay { request, .. },
+                ..
+            } => *request,
+            _ => return None,
+        };
+        self.under_way.remove(&sent)
+    }
+
+    /// Completes the files, and returns the one with JSONL first.
+    pub(crate) fn finish(self) -> io::Result<(W, W)> {
+        Ok((self.jsonl, self.parquet.finish()?))
+    }
+}
+
+impl<'a> Row<'a> {
+    fn new(
+        event: &RunEvent<'_, Message, Timer, Event>,
+        sent: Option<Message>,
+        known: Option<Called>,
+        names: &'a BTreeMap<NodeId, String>,
+        faults: &[String],
+    ) -> io::Result<Self> {
+        let cause = event.cause.map(EventId::as_u64);
+        let mut row = Self {
+            id: event.id.as_u64(),
+            cause,
+            time_ns: event.time.as_nanos(),
+            node: node_name(names, event.node),
+            kind: "",
+            peer: None,
+            timer: None,
+            expires_ns: None,
+            content: Content::default(),
+        };
+        match &event.kind {
+            EventKind::Input(input) => {
+                row.kind = match input {
+                    Input::Start => "started",
+                    Input::Message { .. } => "received",
+                    Input::Timer(_) => "timer_expired",
+                };
+                row.input(input, known, names)?;
+                if matches!(input, Input::Start) {
+                    // `data` in other rows has numbers of nodes. This says whose they are.
+                    row.content.data = Some(to_raw_value(&json!({ "number": event.node }))?);
+                }
+            }
+            EventKind::Lost(input) => {
+                row.kind = "lost";
+                row.input(input, known, names)?;
+            }
+            EventKind::Sent { to, message } => {
+                row.kind = "sent";
+                row.peer = Some(node_name(names, *to));
+                row.content = message_content(sent.unwrap_or_else(|| message.without_keys()))?;
+            }
+            EventKind::TimerSet { at, timer } => {
+                row.kind = "timer_set";
+                row.timer = Some(row.id);
+                row.expires_ns = Some(at.as_nanos());
+                row.content = timer_content(timer)?;
+            }
+            EventKind::TimerCancelled { set } => {
+                row.kind = "timer_cancelled";
+                row.timer = Some(set.as_u64());
+            }
+            EventKind::Reported(report) => {
+                row.kind = "reported";
+                row.content = report_content(report)?;
+            }
+            EventKind::Fault { fault, effect } => {
+                row.kind = "fault";
+                let number = usize::try_from(*fault).ok();
+                let fault = number.and_then(|number| faults.get(number));
+                row.fault(json!(fault), effect, names)?;
+            }
+        }
+        Ok(row)
+    }
+
+    /// Says what arrived. All of its content is in the row of its cause already.
+    fn input(
+        &mut self,
+        input: &Input<Observed<'_, Message>, &Timer>,
+        known: Option<Called>,
+        names: &'a BTreeMap<NodeId, String>,
+    ) -> io::Result<()> {
+        let content = match input {
+            Input::Start => return Ok(()),
+            Input::Message { from, message } => {
+                self.peer = Some(node_name(names, *from));
+                match known {
+                    Some((interface, name)) => Content {
+                        interface,
+                        name,
+                        ..Content::default()
+                    },
+                    None => message_content(message.without_keys())?,
+                }
+            }
+            Input::Timer(timer) => {
+                self.timer = self.cause;
+                timer_content(timer)?
+            }
+        };
+        self.content = Content {
+            octets: None,
+            data: None,
+            ..content
+        };
+        Ok(())
+    }
+
+    /// Says what a fault did. `fault` is its name in the scenario.
+    fn fault(
+        &mut self,
+        fault: Value,
+        effect: &FaultEffect<'_, Message>,
+        names: &'a BTreeMap<NodeId, String>,
+    ) -> io::Result<()> {
+        let mut more = ("", Value::Null);
+        let name = match effect {
+            FaultEffect::Dropped => "Dropped",
+            FaultEffect::Delayed { by } => {
+                more = ("by_ns", nanoseconds(*by));
+                "Delayed"
+            }
+            FaultEffect::Changed(message) => {
+                self.content = message_content(message.without_keys())?;
+                "Changed"
+            }
+            FaultEffect::Duplicated { after } => {
+                more = ("after_ns", nanoseconds(*after));
+                "Duplicated"
+            }
+            FaultEffect::Restarted => "Restarted",
+            FaultEffect::Disconnected { from } => {
+                self.peer = Some(node_name(names, *from));
+                "Disconnected"
+            }
+            // The message itself is in the row that `request` leads to.
+            FaultEffect::LostUnderWay {
+                to,
+                message: _,
+                request,
+            } => {
+                self.peer = Some(node_name(names, *to));
+                more = ("request", json!(request));
+                "LostUnderWay"
+            }
+        };
+        self.content.name = Some(name.into());
+        // What a changed message has apart from its octets stays.
+        let mut data: Map<String, Value> = match &self.content.data {
+            Some(message) => serde_json::from_str(message.get())?,
+            None => Map::new(),
+        };
+        let (name, value) = more;
+        for (name, value) in [("fault", fault), (name, value)] {
+            if !value.is_null() {
+                data.insert(name.to_owned(), value);
+            }
+        }
+        self.content.data = Some(to_raw_value(&data)?);
+        Ok(())
+    }
+
+    /// Roughly how much memory the parts of any length take.
+    fn size(&self) -> usize {
+        let data = self.content.data.as_ref().map(|data| data.get().len());
+        self.content.octets.as_ref().map_or(0, Vec::len) + data.unwrap_or(0)
+    }
+}
+
+/// `message` must hold no keys.
+fn message_content(message: Message) -> io::Result<Content> {
+    Ok(match message {
+        Message::N2(octets) => {
+            let name = ngap::Message::decode(&octets).map(|received| received.message.name());
+            on_wire("n2", name.ok(), octets)
+        }
+        // There is no such message. It tells both ends that the association is lost.
+        Message::N2Lost => in_words("n2", tagged(&Message::N2Lost)?),
+        Message::N3(TunnelDatagram {
+            octets,
+            marking,
+            stands_for,
+        }) => {
+            let name = gtpu::Packet::decode(&octets).map(|packet| packet.message.name());
+            let mut content = on_wire("n3", name.ok(), octets);
+            content.data = present([
+                ("marking", json!(marking)),
+                ("stands_for", json!(stands_for)),
+            ])?;
+            content
+        }
+        Message::N4(Datagram(octets)) => {
+            let name = pfcp::Message::decode(&octets).map(|received| received.message.body.name());
+            on_wire("n4", name.ok(), octets)
+        }
+        Message::N6(IpPacket { octets, stands_for }) => {
+            let mut content = on_wire("n6", None, octets);
+            content.data = present([("stands_for", json!(stands_for))])?;
+            content
+        }
+        Message::Namf(message) => in_words("namf", tagged(&message)?),
+        Message::Nausf(message) => in_words("nausf", tagged(&message)?),
+        Message::Nsmf(message) => in_words("nsmf", tagged(&message)?),
+        Message::Nudm(message) => in_words("nudm", tagged(&message)?),
+        Message::Command(command) => in_words("command", tagged(&command)?),
+        Message::AmfCommand(command) => in_words("command", tagged(&command)?),
+        Message::SmfCommand(command) => in_words("command", tagged(&command)?),
+        Message::Uplink(uplink) => match uplink {
+            Uplink::Connect { cause, s_tmsi, nas } => {
+                let mut content = on_n1(nas.0);
+                content.data = present([("cause", json!(cause)), ("s_tmsi", json!(s_tmsi))])?;
+                content
+            }
+            Uplink::Nas(nas) => on_n1(nas.0),
+            Uplink::Data {
+                session,
+                flow,
+                packet: IpPacket { octets, stands_for },
+            } => {
+                let mut content = on_wire("radio", Some("Data"), octets);
+                content.data = present([
+                    ("session", json!(session)),
+                    ("flow", json!(flow)),
+                    ("stands_for", json!(stands_for)),
+                ])?;
+                content
+            }
+            Uplink::Release => in_words("radio", tagged(&Uplink::Release)?),
+        },
+        Message::Downlink(downlink) => match downlink {
+            Downlink::Nas(nas) => on_n1(nas.0),
+            Downlink::Data {
+                session,
+                packet: IpPacket { octets, stands_for },
+            } => {
+                let mut content = on_wire("radio", Some("Data"), octets);
+                content.data = present([
+                    ("session", json!(session)),
+                    ("stands_for", json!(stands_for)),
+                ])?;
+                content
+            }
+            downlink @ (Downlink::Reject | Downlink::Release) => {
+                in_words("radio", tagged(&downlink)?)
+            }
+        },
+    })
+}
+
+fn nanoseconds(duration: Duration) -> Value {
+    json!(u64::try_from(duration.as_nanos()).unwrap_or(u64::MAX))
+}
+
+/// The fields that have a value, or nothing if none has.
+fn present<const N: usize>(fields: [(&str, Value); N]) -> io::Result<Option<Box<RawValue>>> {
+    let fields = fields.into_iter().filter(|(_, value)| !value.is_null());
+    let fields: Map<_, _> = fields
+        .map(|(name, value)| (name.to_owned(), value))
+        .collect();
+    if fields.is_empty() {
+        return Ok(None);
+    }
+    Ok(Some(to_raw_value(&fields)?))
+}
+
+/// A NAS message. Its name is unknown if it is encrypted, or marked as such.
+fn on_n1(octets: Vec<u8>) -> Content {
+    let plain = match Pdu::decode(&octets) {
+        Ok(Pdu::Plain(plain)) => Some(plain),
+        Ok(Pdu::Protected(message)) if !message.header().is_ciphered() => Some(message.payload()),
+        Ok(Pdu::Protected(_)) | Err(_) => None,
+    };
+    let message = plain.and_then(|plain| nas::Message::decode(plain).ok());
+    let name = message.map(|message| message.name());
+    on_wire("n1", name, octets)
+}
+
+fn on_wire(interface: &'static str, name: Option<&'static str>, octets: Vec<u8>) -> Content {
+    Content {
+        interface: Some(interface),
+        name: name.map(Cow::Borrowed),
+        octets: Some(octets),
+        data: None,
+    }
+}
+
+fn in_words(interface: &'static str, content: Content) -> Content {
+    Content {
+        interface: Some(interface),
+        ..content
+    }
+}
+
+fn timer_content(timer: &Timer) -> io::Result<Content> {
+    match timer {
+        Timer::Amf(timer) => tagged(timer),
+        Timer::Ausf(timer) => tagged(timer),
+        Timer::Smf(timer) => tagged(timer),
+        Timer::Upf(timer) => tagged(timer),
+        Timer::Gnb(timer) => tagged(timer),
+        Timer::Phone(timer) => tagged(timer),
+        Timer::Timeline(step) => Ok(Content {
+            name: Some("StepDue".into()),
+            data: Some(to_raw_value(step)?),
+            ..Content::default()
+        }),
+    }
+}
+
+fn report_content(report: &Event) -> io::Result<Content> {
+    match report {
+        Event::Amf(event) => tagged(event),
+        Event::Ausf(event) => tagged(event),
+        Event::Udm(event) => tagged(event),
+        Event::Smf(event) => tagged(event),
+        Event::Upf(event) => tagged(event),
+        Event::DataNetwork(event) => tagged(event),
+        Event::Gnb(event) => tagged(event),
+        Event::Phone(event) => tagged(event),
+        Event::Misdirected { .. } => tagged(report),
+    }
+}
+
+/// Takes the value of an enum apart into the name of its variant and what is in it.
+fn tagged(value: &impl Serialize) -> io::Result<Content> {
+    let text = serde_json::to_string(value)?;
+    let (name, data) = if text.starts_with('"') {
+        (serde_json::from_str::<String>(&text)?, None)
+    } else {
+        let not_an_enum = || io::Error::other(format!("{text} does not say what it is"));
+        let fields: BTreeMap<String, Box<RawValue>> =
+            serde_json::from_str(&text).map_err(|_| not_an_enum())?;
+        let mut fields = fields.into_iter();
+        match (fields.next(), fields.next()) {
+            (Some((name, data)), None) => (name, Some(data)),
+            _ => return Err(not_an_enum()),
+        }
+    };
+    Ok(Content {
+        name: Some(name.into()),
+        data: data.filter(|data| data.get() != "null"),
+        ..Content::default()
+    })
+}
+
+#[expect(clippy::ref_option, reason = "serde asks for this type")]
+fn hexadecimal<S: Serializer>(octets: &Option<Vec<u8>>, to: S) -> Result<S::Ok, S::Error> {
+    const DIGITS: &[u8; 16] = b"0123456789abcdef";
+    let octets = octets.as_deref().unwrap_or_default();
+    let mut text = String::with_capacity(2 * octets.len());
+    for octet in octets {
+        for digit in [octet >> 4, octet & 0xF] {
+            text.push(char::from(DIGITS[usize::from(digit)]));
+        }
+    }
+    to.serialize_str(&text)
+}
+
+/// Events that a run of the tests in `tests/dataset.rs` does not have.
+#[cfg(test)]
+mod tests {
+    use rusty_core_codec::{pfcp::Dscp, traffic::Amount};
+    use rusty_core_node::Time;
+    use rusty_core_types::{PduSessionId, Qfi};
+
+    use super::*;
+
+    const NODE: NodeId = NodeId::new(0, 0);
+    const PEER: NodeId = NodeId::new(1, 0);
+
+    /// The row of an event with number 1 that event 0 led to, as JSON.
+    fn row(kind: EventKind<'_, Message, Timer, Event>) -> Value {
+        let mut next = EventId::default();
+        let cause = next.take_next();
+        let event = RunEvent {
+            id: next,
+            cause: Some(cause),
+            time: Time::ZERO,
+            node: NODE,
+            kind,
+        };
+        let names = BTreeMap::from([(NODE, "node".to_owned()), (PEER, "peer".to_owned())]);
+        serde_json::to_value(Row::new(&event, None, None, &names, &["cut".to_owned()]).unwrap())
+            .unwrap()
+    }
+
+    fn sent(message: &Message) -> Value {
+        let message = Observed::new(message);
+        row(EventKind::Sent { to: PEER, message })
+    }
+
+    #[test]
+    fn a_lost_input_says_what_did_not_arrive() {
+        let common = json!({ "id": 1, "cause": 0, "time_ns": 0, "node": "node", "kind": "lost" });
+        let with = |more: Value| {
+            let mut row = common.clone();
+            let fields = more.as_object().unwrap().clone();
+            row.as_object_mut().unwrap().extend(fields);
+            row
+        };
+
+        let message = Message::Downlink(Downlink::Release);
+        let input = Input::Message {
+            from: PEER,
+            message: Observed::new(&message),
+        };
+        assert_eq!(
+            row(EventKind::Lost(input)),
+            with(json!({ "peer": "peer", "interface": "radio", "name": "Release" }))
+        );
+
+        let timer = Timer::Gnb(rusty_core_gnb::Timer::RetrySetup);
+        assert_eq!(
+            row(EventKind::Lost(Input::Timer(&timer))),
+            with(json!({ "timer": 0, "name": "RetrySetup" }))
+        );
+
+        assert_eq!(row(EventKind::Lost(Input::Start)), common);
+    }
+
+    #[test]
+    fn a_fault_says_which_one_it_is_and_what_it_did() {
+        let fault = |effect: FaultEffect<'_, Message>| {
+            let row = row(EventKind::Fault { fault: 0, effect });
+            assert_eq!(row["kind"], "fault");
+            let mut row = row.as_object().unwrap().clone();
+            row.retain(|name, _| {
+                ["name", "peer", "interface", "octets", "data"].contains(&&**name)
+            });
+            Value::Object(row)
+        };
+        let by = Duration::from_millis(2);
+        let changed = |message: &Message| fault(FaultEffect::Changed(Observed::new(message)));
+        // Nobody can tell where a key is in such a message, so all of it is hidden.
+        let n2 = Message::N2(vec![0xFF; 3]);
+        let radio = Message::Downlink(Downlink::Data {
+            session: PduSessionId::new(1).unwrap(),
+            packet: IpPacket {
+                octets: vec![0x45],
+                stands_for: None,
+            },
+        });
+        let lost = FaultEffect::LostUnderWay {
+            to: PEER,
+            message: Observed::new(&n2),
+            request: EventId::default(),
+        };
+
+        for (row, expected) in [
+            (
+                fault(FaultEffect::Dropped),
+                json!({ "name": "Dropped", "data": { "fault": "cut" } }),
+            ),
+            (
+                fault(FaultEffect::Delayed { by }),
+                json!({ "name": "Delayed", "data": { "fault": "cut", "by_ns": 2_000_000 } }),
+            ),
+            (
+                fault(FaultEffect::Duplicated { after: by }),
+                json!({ "name": "Duplicated", "data": { "fault": "cut", "after_ns": 2_000_000 } }),
+            ),
+            (
+                changed(&n2),
+                json!({ "name": "Changed", "interface": "n2", "octets": "000000",
+                    "data": { "fault": "cut" } }),
+            ),
+            (
+                changed(&radio),
+                json!({ "name": "Changed", "interface": "radio", "octets": "45",
+                    "data": { "fault": "cut", "session": 1 } }),
+            ),
+            (
+                fault(FaultEffect::Restarted),
+                json!({ "name": "Restarted", "data": { "fault": "cut" } }),
+            ),
+            (
+                fault(FaultEffect::Disconnected { from: PEER }),
+                json!({ "name": "Disconnected", "peer": "peer", "data": { "fault": "cut" } }),
+            ),
+            (
+                fault(lost),
+                json!({ "name": "LostUnderWay", "peer": "peer",
+                    "data": { "fault": "cut", "request": 0 } }),
+            ),
+        ] {
+            assert_eq!(row, expected);
+        }
+    }
+
+    #[test]
+    fn a_message_that_cannot_be_read_has_no_name() {
+        let octets = vec![0xFF; 3];
+        let nas = ngap::NasPdu(octets.clone());
+        let messages = [
+            ("n1", Message::Uplink(Uplink::Nas(nas))),
+            ("n2", Message::N2(octets.clone())),
+            ("n3", Message::N3(TunnelDatagram::new(octets.clone()))),
+            ("n4", Message::N4(Datagram(octets))),
+        ];
+        for (interface, message) in messages {
+            let row = sent(&message);
+            assert_eq!(row["interface"], interface);
+            assert_eq!(row.get("name"), None, "{interface}");
+            // Nobody knows where a key would be in N2, so all of it is hidden.
+            let shown = if interface == "n2" {
+                "000000"
+            } else {
+                "ffffff"
+            };
+            assert_eq!(row["octets"], shown, "{interface}");
+        }
+    }
+
+    #[test]
+    fn a_tunnel_datagram_says_how_it_is_marked_and_what_it_stands_for() {
+        let amount = Amount {
+            packets: 10,
+            octets: 840,
+        };
+        let row = sent(&Message::N3(TunnelDatagram {
+            octets: vec![0xFF],
+            marking: Some(Dscp(46)),
+            stands_for: Some(amount),
+        }));
+        assert_eq!(
+            row["data"],
+            json!({ "marking": 46, "stands_for": { "packets": 10, "octets": 840 } })
+        );
+    }
+
+    #[test]
+    fn a_packet_that_stands_for_itself_does_not_say_so() {
+        let packet = || IpPacket {
+            octets: vec![0x45],
+            stands_for: None,
+        };
+        let session = PduSessionId::new(1).unwrap();
+        for (message, data) in [
+            (Message::N3(TunnelDatagram::new(vec![0xFF])), None),
+            (Message::N6(packet()), None),
+            (
+                Message::Uplink(Uplink::Data {
+                    session,
+                    flow: Qfi::new(1).unwrap(),
+                    packet: packet(),
+                }),
+                Some(json!({ "session": 1, "flow": 1 })),
+            ),
+            (
+                Message::Downlink(Downlink::Data {
+                    session,
+                    packet: packet(),
+                }),
+                Some(json!({ "session": 1 })),
+            ),
+        ] {
+            assert_eq!(sent(&message).get("data"), data.as_ref());
+        }
+    }
+
+    #[test]
+    fn a_radio_message_without_content_has_its_name() {
+        for (message, name) in [
+            (Message::Uplink(Uplink::Release), "Release"),
+            (Message::Downlink(Downlink::Reject), "Reject"),
+            (Message::Downlink(Downlink::Release), "Release"),
+        ] {
+            let row = sent(&message);
+            assert_eq!(row["interface"], "radio");
+            assert_eq!(row["name"], name);
+            assert_eq!(row.get("octets"), None);
+            assert_eq!(row.get("data"), None);
+        }
+    }
+}
