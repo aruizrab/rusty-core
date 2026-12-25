@@ -1,5 +1,7 @@
 //! What an SMF has for a phone and its gNB, and how the SMF learns what became of it.
 
+use core::time::Duration;
+
 use rusty_core_amf::{Event, Message as Sent};
 use rusty_core_codec::{
     nas::{self, DlNasTransport, NasContainer, RegistrationComplete, SecurityContext},
@@ -11,6 +13,7 @@ use rusty_core_codec::{
     sbi::{
         Request, RequestId, Response,
         namf::{self, Error, N1N2MessageTransfer, Transferred},
+        nausf,
         nsmf::{self, NotifySmContextStatus, ToGnb},
     },
 };
@@ -322,6 +325,112 @@ fn a_phone_gets_new_keys_before_an_smf_uses_up_the_old_ones() {
     let log = transfer(&mut network, with_nas(None));
     assert_eq!(log.smf, [answer(Ok(Transferred::Initiated))]);
     assert_eq!(log.ausf.len(), 1);
+}
+
+/// A burst neither fills the memory nor uses up the counts that the authentication needs
+/// (TS 24.501 §4.4.3.5).
+#[test]
+fn a_burst_waits_for_the_new_keys_up_to_a_limit() {
+    let (mut network, mut old, asked) = needing_new_keys();
+    let mut answers = Vec::new();
+    let mut waiting = 0;
+    for _ in 0..2000 {
+        let log = transfer(&mut network, with_nas(None));
+        assert_eq!(log.ausf, [], "the authentication goes on");
+        if log.smf.is_empty() {
+            log.assert_silent();
+            assert_eq!(log.reported, []);
+            waiting += 1;
+        } else {
+            if !log.n2.is_empty() {
+                assert_carries(&mut old, &NasPdu(log.nas().to_vec()));
+            }
+            answers.extend(log.smf);
+        }
+    }
+    let sent = answers
+        .iter()
+        .filter(|sent| **sent == answer(Ok(Transferred::Initiated)));
+    // The old keys are used until the reserve begins, and 1000 counts were left.
+    assert_eq!(sent.count(), 1000 - 512);
+    assert_eq!(waiting, 32);
+    let refused = answer(Err(Error::InsufficientResources));
+    assert_eq!(answers.last(), Some(&refused));
+    assert_eq!(answers.len(), 2000 - waiting);
+
+    let mut new = offer_new_keys(&mut network, &mut old, &asked);
+    let log = transfer(&mut network, with_nas(None));
+    assert_refused(&log, Error::InsufficientResources);
+
+    let complete = nas::SecurityModeComplete::default();
+    let log = network.uplink(protected(&mut new, complete));
+    assert_eq!(log.smf, vec![answer(Ok(Transferred::Initiated)); waiting]);
+    for message in &log.n2 {
+        let ngap::Message::DownlinkNasTransport(message) = message else {
+            panic!("unexpected {message:?}");
+        };
+        assert_carries(&mut new, &message.nas);
+    }
+    assert!(network.amf().registration(supi()).is_some());
+    // The phone can get messages at once again.
+    let log = transfer(&mut network, with_nas(None));
+    assert_eq!(log.smf, [answer(Ok(Transferred::Initiated))]);
+}
+
+/// The counts that the authentication needs stay, however often the AUSF fails
+/// (TS 24.501 §4.4.3.5). Each message of the SMF lets the AMF ask the AUSF once more.
+#[test]
+fn an_ausf_that_fails_does_not_cost_the_last_counts() {
+    fn answers_with_error(network: &mut Network, asked: &Log) -> Log {
+        let [nausf::Message::Authenticate(question)] = &asked.ausf[..] else {
+            panic!("unexpected {:?}", asked.ausf);
+        };
+        let error = question.respond(Err(nausf::Error::UpstreamServerError));
+        let error = nausf::Message::AuthenticateResponse(error);
+        network.send(AUSF, Sent::Nausf(error))
+    }
+    fn never_answers(network: &mut Network, _: &Log) -> Log {
+        network.wait(Duration::from_secs(11))
+    }
+    for fail in [answers_with_error, never_answers] {
+        let (mut network, mut old, mut asked) = needing_new_keys();
+        let mut sent = 0;
+        for _ in 0..1100 {
+            let failed = fail(&mut network, &asked);
+            assert_eq!(
+                failed.ausf,
+                [],
+                "nothing waits, so the AMF does not ask again"
+            );
+            asked = transfer(&mut network, with_nas(None));
+            assert_eq!(asked.ausf.len(), 1);
+            if asked.n2.is_empty() {
+                assert_eq!(asked.smf, [], "it waits");
+            } else {
+                assert_carries(&mut old, &NasPdu(asked.nas().to_vec()));
+                sent += 1;
+            }
+        }
+        assert_eq!(sent, 1000 - 512);
+        // The message that waits is refused when the AUSF fails.
+        let log = fail(&mut network, &asked);
+        assert_refused(&log, Error::InsufficientResources);
+        // What is only for the gNB needs no counts.
+        let only_gnb = N1N2MessageTransfer {
+            nas: None,
+            ..with_nas(release())
+        };
+        let log = transfer(&mut network, only_gnb);
+        assert_eq!(log.smf, [answer(Ok(Transferred::Initiated))]);
+
+        // Once the AUSF works again, the phone gets its new keys.
+        let mut new = offer_new_keys(&mut network, &mut old, &log);
+        let complete = nas::SecurityModeComplete::default();
+        network.uplink(protected(&mut new, complete));
+        let log = transfer(&mut network, with_nas(None));
+        assert_eq!(log.smf, [answer(Ok(Transferred::Initiated))]);
+        assert_carries(&mut new, &NasPdu(log.nas().to_vec()));
+    }
 }
 
 /// TS 29.502 §5.2.2.5.

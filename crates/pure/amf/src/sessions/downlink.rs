@@ -187,26 +187,55 @@ impl Amf {
         }
     }
 
+    /// Handles what waited for a phone that did not get new keys. If the old ones have too
+    /// few counts left, messages for the phone are refused. Waiting on would ask for new keys
+    /// again at once, for as long as the AUSF fails.
+    pub(crate) fn deliver_with_old_keys(
+        &mut self,
+        id: AmfUeNgapId,
+        held: Vec<Delivery>,
+        ctx: &mut Ctx<'_, Self>,
+    ) {
+        for delivery in held {
+            if delivery.nas.is_some() && self.phones.saves_counts(id) {
+                report_delivery(&delivery, Err(namf::Error::InsufficientResources), ctx);
+            } else {
+                self.deliver(delivery, ctx);
+            }
+        }
+    }
+
     /// Sends something to a phone or its gNB, and tells the SMF what became of it if it
     /// asked for that.
     pub(super) fn deliver(&mut self, delivery: Delivery, ctx: &mut Ctx<'_, Self>) {
         let reach = self.phones.reach(delivery.supi);
         let result = match reach {
-            Reach::ChangingKeys(id) => return self.phones.hold(id, delivery),
+            Reach::ChangingKeys(id) => return self.hold(id, delivery, ctx),
+            // What is only for the gNB uses up no counts.
+            Reach::Registered(id) if delivery.nas.is_some() && self.phones.saves_counts(id) => {
+                self.hold(id, delivery, ctx);
+                // An earlier try to get new keys may have failed.
+                return self.renew_keys_if_needed(id, ctx);
+            }
             Reach::Registered(id) => self.pass_on(id, &delivery, ctx),
             Reach::Registering(_) | Reach::Accepted(_) => Err(namf::Error::RegistrationOngoing),
             Reach::Idle => without_connection(&delivery),
             Reach::Unknown => Err(namf::Error::ContextNotFound),
         };
-        if let Err(error) = result {
-            ctx.emit(|| Event::TransferRefused(error));
-        }
-        if let Some((smf, id)) = delivery.asked_by {
-            answer_transfer(smf, id, result, ctx);
-        }
+        report_delivery(&delivery, result, ctx);
         // These messages use up the counts of the keys too.
         if let Reach::Registered(id) = reach {
             self.renew_keys_if_needed(id, ctx);
+        }
+    }
+
+    /// Lets something wait until the phone has its new keys, unless too much does already.
+    /// Then it is dropped, and the SMF learns that if it asked for the delivery. What it only
+    /// answered to the phone or the gNB is lost like a message on the radio.
+    fn hold(&mut self, id: AmfUeNgapId, delivery: Delivery, ctx: &mut Ctx<'_, Self>) {
+        if let Some(delivery) = self.phones.hold(id, delivery) {
+            let error = namf::Error::InsufficientResources;
+            report_delivery(&delivery, Err(error), ctx);
         }
     }
 
@@ -320,6 +349,20 @@ impl Delivery {
             skip_if_idle: false,
             asked_by: None,
         }
+    }
+}
+
+/// Reports what became of something, also to the SMF if it asked for that.
+fn report_delivery(
+    delivery: &Delivery,
+    result: Result<Transferred, namf::Error>,
+    ctx: &mut Ctx<'_, Amf>,
+) {
+    if let Err(error) = result {
+        ctx.emit(|| Event::TransferRefused(error));
+    }
+    if let Some((smf, id)) = delivery.asked_by {
+        answer_transfer(smf, id, result, ctx);
     }
 }
 

@@ -62,7 +62,9 @@ vulnerability name its CVE or advisory.
   could get the same address.
 - The AMF passes the messages about data sessions between phones, gNBs and SMFs. It picks
   the SMF by slice, returns to the phone what no SMF can get, and ends the sessions of a
-  phone that registers from the start.
+  phone that registers from the start. While a phone changes its keys, up to 32 of these
+  messages wait for it. The AMF drops those beyond that, and answers with an error if an SMF
+  asked for the delivery.
 - Simulated gNBs set up and release data sessions: they keep the tunnel to the UPF and the
   flows, give each session a tunnel of its own, and name the sessions of a phone whose
   connection is lost. They carry the packets of phones in tunnels to the UPF, and tell it
