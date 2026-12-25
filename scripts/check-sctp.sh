@@ -14,9 +14,14 @@ mkdir -p "$SCTP_VM"
 # The kernel of the current Ubuntu, unpacked but not installed.
 kernel=$(apt-cache depends linux-image-generic | sed -n 's/.*Depends: linux-image-\([0-9].*\)/\1/p' | head -n1)
 [ -n "$kernel" ] || { echo "error: apt knows no kernel" >&2; exit 1; }
-if [ ! -e "$SCTP_VM/$kernel" ]; then
+files=("$SCTP_VM/$kernel/boot/vmlinuz-$kernel")
+for module in lib/libcrc32c net/ipv4/udp_tunnel net/ipv6/ip6_udp_tunnel net/sctp/sctp; do
+  files+=("$SCTP_VM/$kernel/lib/modules/$kernel/kernel/$module.ko.zst")
+done
+# The cache of CI keeps the directories of target/, but not files that Cargo doesn't know.
+if ! ls "${files[@]}" >/dev/null 2>&1; then
   (cd "$SCTP_VM" && apt-get download "linux-image-$kernel" "linux-modules-$kernel")
-  rm -rf "$SCTP_VM/unpacked"
+  rm -rf "$SCTP_VM/unpacked" "${SCTP_VM:?}/$kernel"
   for package in "$SCTP_VM"/linux-*"$kernel"_*.deb; do
     dpkg -x "$package" "$SCTP_VM/unpacked"
     rm "$package"
@@ -31,10 +36,7 @@ mkdir -p "$root"/{bin,dev,modules,proc,sys}
 cp "$(command -v busybox)" "$root/bin/busybox"
 gcc -static -O2 -Wall -Wextra -Werror -o "$root/bin/peer" "$sources/peer.c"
 install -m 755 "$sources/init.sh" "$root/init"
-for module in lib/libcrc32c net/ipv4/udp_tunnel net/ipv6/ip6_udp_tunnel net/sctp/sctp; do
-  zstd -dq -o "$root/modules/${module##*/}.ko" \
-    "$SCTP_VM/$kernel/lib/modules/$kernel/kernel/$module.ko.zst"
-done
+zstd -dq --output-dir-flat "$root/modules" "${files[@]:1}"
 (cd "$root" && find . | cpio --quiet -o -H newc | gzip -1) >"$SCTP_VM/files"
 
 cargo test --locked -p rusty-core-sctp --test kernel -- --ignored "$@"
