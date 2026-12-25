@@ -9,7 +9,8 @@ most likely serious problem is an attack on how it is built and published. **Tha
 when it opens its first network port**, in the milestone "Outside simulators connect to the core". What most has to be there by then: keys and random numbers
 that do not follow from the seed ([#295](https://github.com/aruizrab/rusty-core/issues/295)), a decision about who may attach ([#296](https://github.com/aruizrab/rusty-core/issues/296)), a limit on what
 strangers make the core remember ([#297](https://github.com/aruizrab/rusty-core/issues/297)), phones that cannot reach the host or the cluster ([#29](https://github.com/aruizrab/rusty-core/issues/29)), and
-recordings that do not expose real people ([#298](https://github.com/aruizrab/rusty-core/issues/298)).
+recordings that do not expose real people ([#298](https://github.com/aruizrab/rusty-core/issues/298)). A release can contain parts of a milestone, so
+released programs leave out the command `run` until these are there ([#191](https://github.com/aruizrab/rusty-core/issues/191)).
 
 **It is not made for a production network**, now or with these fixed.
 

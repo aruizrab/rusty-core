@@ -46,7 +46,23 @@ expect "milestones end at the next chapter" $'One: Text\nTwo: More' "$(milestone
 expect "a relative link in a milestone is refused" refused "$(milestones '\n### One\n\n[here](x.md)\n')"
 expect "a file without milestones is refused" refused "$(milestones 'Intro\n')"
 expect "the milestones in the goals can be copied" 15 "$(scripts/sync-milestones.sh --print | wc -l)"
-rm "$goals"
+gh() { # stands in for GitHub, which has the first milestone and one that is not in the file
+  if [[ $* == *per_page* ]]; then
+    scripts/sync-milestones.sh --print | jq -s '[.[0] + {number: 7, state: "open"}, {title: "Old", number: 8, state: "open"}]'
+  else
+    cat >/dev/null
+    echo "$3 $4 $5" >>"$calls"
+  fi
+}
+calls=$(mktemp)
+export calls
+export -f gh
+synced=$(GH_REPO=a/b scripts/sync-milestones.sh)
+unset -f gh
+expect "a milestone is updated if it exists and created if not" "1 -X PATCH repos/a/b/milestones/7,14 -X POST repos/a/b/milestones" \
+  "$(sort "$calls" | uniq -c | sed 's/^ *//' | paste -sd ,)"
+expect "a milestone that is not in the file is reported" "::warning::Old is not in docs/goals.md. Was it renamed there?" "$(grep :: <<<"$synced")"
+rm "$goals" "$calls"
 
 guide=$(mktemp)
 follow() { # guide, with ~~~ around its blocks

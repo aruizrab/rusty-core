@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Copy the milestones in docs/goals.md to GitHub: each heading below "## Milestones"
 # is a title, and the text below it the description. A missing milestone is created.
-# Milestones missing from the file are left alone.
+# Open milestones that are missing from the file are left alone, with a warning.
 # Usage: GH_REPO=owner/name scripts/sync-milestones.sh
 #        scripts/sync-milestones.sh --print [file]   One JSON object for each, and no change
 set -euo pipefail
@@ -36,3 +36,7 @@ while IFS= read -r milestone; do
   fi
   echo "synced $title"
 done <<<"$wanted"
+
+jq -r --argjson wanted "$(jq -sc 'map(.title)' <<<"$wanted")" '
+  .[] | select(.state == "open" and (.title | IN($wanted[]) | not))
+  | "::warning::\(.title) is not in docs/goals.md. Was it renamed there?"' <<<"$existing"

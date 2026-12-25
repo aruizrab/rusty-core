@@ -55,9 +55,9 @@ that breaks the scenario, dataset or API formats needs a new major version, and 
 minor one.
 
 So 1.0 is a promise about the formats, not the end of the list of features. It comes when the formats have settled and
-labs start to rely on them, and the maintainer decides when that is. It does not come before these milestones are
-achieved, because they still change the formats: "Phones move between cells", "The core runs on a Kubernetes cluster"
-and "The core analyses its own data".
+labs start to rely on them, and the maintainer decides when that is. It does not come before all milestones
+up to "The core analyses its own data" in the [list](docs/goals.md#milestones) are achieved, because they still
+change the formats.
 
 What is achieved after that comes in a 1.x release, unless it breaks a format.
 There is no rush to 1.0, and work goes on until everything in the [goals](docs/goals.md) is there.

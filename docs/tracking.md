@@ -72,11 +72,13 @@ repeat a label change or say that work continues.
 ## Milestones
 
 A milestone is a set of issues that together achieve something you can see. Its
-name says what, and its description says when it is achieved. It is not a version
-and is never named after one: a release contains whatever is on `main` by then,
-often parts of several milestones. The text comes from `goals.md`, and the tracking
-workflow copies it to GitHub, so never edit a milestone there. In documents, name a planned feature's
-milestone, not a version.
+name says what, and its description says when it is achieved. It is not a
+version and is never named after one: a release contains whatever is on `main`
+by then, often parts of several milestones. The text comes from `goals.md`, and
+the tracking workflow copies it to GitHub, so never edit a milestone there. The
+one exception is a new name: change the title on GitHub right before the merge,
+because the workflow finds milestones by their title. In documents, name a
+planned feature's milestone, not a version.
 
 It closes when all its requirements are met. Move unfinished issues out
 explicitly, with a comment, rather than letting a milestone linger.

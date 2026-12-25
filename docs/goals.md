@@ -38,7 +38,7 @@ They are in the order in which we prefer to work, but [not a queue](../ROADMAP.m
 `sim` runs all functions and the RAN in one process on virtual time, faster than real time and bit for bit reproducible. This is the minimum core that runs, and everything after it is a feature added to a core that already works.
 
 - A simulated gNB and phone that register: [#43](https://github.com/aruizrab/rusty-core/issues/43), [#78](https://github.com/aruizrab/rusty-core/issues/78)
-- AMF: phones register, come back and may stay silent: [#14](https://github.com/aruizrab/rusty-core/issues/14), [#20](https://github.com/aruizrab/rusty-core/issues/20), [#80](https://github.com/aruizrab/rusty-core/issues/80), [#112](https://github.com/aruizrab/rusty-core/issues/112)
+- AMF: phones register: [#14](https://github.com/aruizrab/rusty-core/issues/14), [#20](https://github.com/aruizrab/rusty-core/issues/20)
 - AUSF and UDM/UDR, with 5G-AKA: [#18](https://github.com/aruizrab/rusty-core/issues/18), [#19](https://github.com/aruizrab/rusty-core/issues/19)
 - `sim` on virtual time, and the same bytes every time: [#79](https://github.com/aruizrab/rusty-core/issues/79), [#45](https://github.com/aruizrab/rusty-core/issues/45)
 - A schema-validated scenario file with topology, timeline, capture, stop condition and seed: [#22](https://github.com/aruizrab/rusty-core/issues/22), [#100](https://github.com/aruizrab/rusty-core/issues/100)
@@ -54,8 +54,10 @@ Every run gives a pcapng per interface that Wireshark decodes, event tables in J
 
 A schema-validated YAML document describes topology, UE populations, a timeline of events, faults and config changes, capture settings, a stop condition and the seed. Scenario plus seed plus version is the whole experiment.
 
+Some of this comes with later milestones: agent actions and changes of the configuration with "AI agents operate the core", and the capture of calls between functions, and hooks on them, with "The core runs on a Kubernetes cluster".
+
 - SMF and UPF, with data sessions that open, carry traffic and end: [#27](https://github.com/aruizrab/rusty-core/issues/27), [#28](https://github.com/aruizrab/rusty-core/issues/28), [#30](https://github.com/aruizrab/rusty-core/issues/30), [#31](https://github.com/aruizrab/rusty-core/issues/31), [#136](https://github.com/aruizrab/rusty-core/issues/136), [#32](https://github.com/aruizrab/rusty-core/issues/32), [#130](https://github.com/aruizrab/rusty-core/issues/130), [#131](https://github.com/aruizrab/rusty-core/issues/131)
-- AMF: phones leave, and lost or broken connections are cleaned up: [#21](https://github.com/aruizrab/rusty-core/issues/21), [#81](https://github.com/aruizrab/rusty-core/issues/81), [#109](https://github.com/aruizrab/rusty-core/issues/109)
+- AMF: phones come back, may stay silent and leave, and lost or broken connections are cleaned up: [#112](https://github.com/aruizrab/rusty-core/issues/112), [#80](https://github.com/aruizrab/rusty-core/issues/80), [#21](https://github.com/aruizrab/rusty-core/issues/21), [#81](https://github.com/aruizrab/rusty-core/issues/81), [#109](https://github.com/aruizrab/rusty-core/issues/109)
 - UE profiles: device class, slice, traffic, and real GTP-U for a sampled subset of phones: [#46](https://github.com/aruizrab/rusty-core/issues/46)
 - UE profiles: misbehaviour: [#47](https://github.com/aruizrab/rusty-core/issues/47), [#271](https://github.com/aruizrab/rusty-core/issues/271)
 - Faults in the timeline, hooks that mutate, delay and drop, malformed input, and ground-truth labels: [#47](https://github.com/aruizrab/rusty-core/issues/47)
@@ -73,6 +75,8 @@ A schema-validated YAML document describes topology, UE populations, a timeline 
 
 A real-time mode with real N2 and N3 lets UERANSIM, PacketRusher and srsRAN attach. One day, real radio hardware and phones do too.
 
+Real radio hardware and phones have an open issue ([#289](https://github.com/aruizrab/rusty-core/issues/289)), but the milestone does not wait for it.
+
 `run` is real time, all in one, on the wall clock with real N2 (SCTP 38412) and N3 (GTP-U UDP 2152).
 
 - `run`, with real N2 and N3: [#191](https://github.com/aruizrab/rusty-core/issues/191), [#85](https://github.com/aruizrab/rusty-core/issues/85), [#86](https://github.com/aruizrab/rusty-core/issues/86)
@@ -84,7 +88,6 @@ A real-time mode with real N2 and N3 lets UERANSIM, PacketRusher and srsRAN atta
 - Prometheus can ask a live core: [#310](https://github.com/aruizrab/rusty-core/issues/310)
 - AUSF and UDM/UDR, with EAP-AKA': [#236](https://github.com/aruizrab/rusty-core/issues/236)
 - Strangers cannot harm it: own keys, a decision about who may attach, limits, and no real identities in recordings: [#295](https://github.com/aruizrab/rusty-core/issues/295), [#296](https://github.com/aruizrab/rusty-core/issues/296), [#297](https://github.com/aruizrab/rusty-core/issues/297), [#298](https://github.com/aruizrab/rusty-core/issues/298)
-- Real radio hardware and phones. The milestone does not wait for this: [#289](https://github.com/aruizrab/rusty-core/issues/289)
 
 ### A saved run opens in the browser
 
