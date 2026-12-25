@@ -14,9 +14,10 @@ phones fit in 1 GiB.
 | At least 50,000 messages per second | 138,000 to 165,000, or 72,000 to 86,000 without the calls between core functions | Yes |
 | At least 2 million scheduler events per second (inputs that reach a node) | 3.7 to 4.4 million | Yes, for the scheduler alone |
 
-Measured on 25 December 2026, between commits 698e43c and 365ffbf, on a shared cloud machine with an Intel Xeon
-at 2.3 GHz. Equal runs differed by 20%, so do not read more into the times. A run uses
-one thread. It ends as soon as it can and does not wait for the 60 seconds of virtual time.
+Measured on 25 December 2026, between commits 698e43c and 365ffbf, on a shared cloud machine
+with an Intel Xeon at 2.3 GHz. Equal runs differed by 20%, so do not read more into the
+times. A run uses one thread. It ends as soon as it can and does not wait for the 60 seconds
+of virtual time.
 
 ## Repeat it
 
@@ -35,9 +36,9 @@ session half a second later. They send no traffic. `scripts/measure-scale.sh` ru
 but the third.
 
 CI does the same for every pull request and every commit on `main`. The summary of the CI
-run has a table with this run and the last ones on `main`. The job fails if a phone takes more than
-600 microseconds, recorded or not, if the scheduler misses its target, or if memory or messages grow by more
-than a few percent.
+run has a table with this run and the last ones on `main`. The job fails if a phone takes
+more than 600 microseconds, recorded or not, if the scheduler misses its target, or if
+memory or messages grow by more than a few percent.
 
 ## Per phone
 
@@ -76,7 +77,8 @@ Setting up the gNBs is not in these numbers. A phone causes 51 inputs to nodes (
 timers and commands) and 156 events in all.
 
 The scheduler was measured with nodes that only ask each other, answer, and set and cancel a
-timer. In a real run, the nodes need most of the time, so it delivers about 150,000 to 180,000 inputs per second.
+timer. In a real run, the nodes need most of the time, so it delivers about 150,000 to
+180,000 inputs per second.
 
 ## What would have to change
 
