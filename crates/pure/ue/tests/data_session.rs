@@ -806,6 +806,17 @@ fn releases_a_session_that_was_offered_with_a_fault() {
     let expected = [told(1, 9, SmCause::PtiMismatch), unexpected()];
     assert_eq!(after_fault(&did, Fault::QosSemantics), expected);
     assert_eq!(bench.sessions(), [1]);
+
+    // Nor if the accept names no transaction or no session (TS 24.501 §7.3).
+    for (session, number) in [(1, 0), (0, 1)] {
+        let mut bench = Bench::registered();
+        bench.ask(1);
+        let mut octets = faulty_accept(1, 1);
+        octets[1..3].copy_from_slice(&[session, number]);
+        let did = bench.session_octets(1, octets);
+        assert_eq!(after_fault(&did, Fault::QosSemantics), NOTHING);
+        assert_eq!(bench.wait(TIMER), [asked(1, 1, None)]);
+    }
 }
 
 /// Session 1 and a command of the network to change it, without what it should say.
@@ -855,6 +866,28 @@ fn answers_messages_with_a_fault() {
     let did = bench.session_octets(1, without_cause(2, 0xFF).into());
     let rest = after_fault(&did, Fault::UnknownType(0xFF));
     assert_eq!(rest, [told(1, 2, SmCause::MessageTypeNotImplemented)]);
+    // The transaction comes before the content (TS 24.501 §7.1 and §7.3.1), and so does what
+    // the phone waits for (§7.4).
+    for (number, code, fault, cause) in [
+        (9, 194, Fault::InvalidMandatory, SmCause::PtiMismatch),
+        (9, 195, Fault::InvalidMandatory, SmCause::PtiMismatch),
+        (9, 210, Fault::InvalidMandatory, SmCause::PtiMismatch),
+        (9, 211, Fault::InvalidMandatory, SmCause::PtiMismatch),
+        (9, 202, Fault::UnknownType(202), SmCause::PtiMismatch),
+        (
+            2,
+            195,
+            Fault::InvalidMandatory,
+            SmCause::MessageTypeNotCompatible,
+        ),
+    ] {
+        let did = bench.session_octets(1, without_cause(number, code).into());
+        let expected = [told(1, number, cause), unexpected()];
+        assert_eq!(after_fault(&did, fault), expected, "{number}, {code}");
+    }
+    let did = Bench::open().session_octets(1, vec![0x2E, 1, 9, 203]);
+    let expected = [told(1, 9, SmCause::PtiMismatch), unexpected()];
+    assert_eq!(after_fault(&did, Fault::UnknownType(203)), expected);
     let did = bench.session_octets(1, vec![0x2E, 1]);
     assert_eq!(after_fault(&did, Fault::TooShort), NOTHING);
     assert_eq!(bench.wait(TIMER), [asked_to_close(1, 2)]);
