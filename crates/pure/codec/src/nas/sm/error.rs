@@ -3,6 +3,7 @@
 use core::fmt;
 
 use rusty_core_types::PduSessionId;
+use serde::Serialize;
 
 use super::{
     Body, EstablishmentReject, Message, ReleaseComplete, ReleaseReject, ReleaseRequest, SmCause,
@@ -11,7 +12,7 @@ use super::{
 use crate::nas::Side;
 
 /// What is wrong with a received message.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize)]
 #[non_exhaustive]
 pub enum Fault {
     /// It is longer than the 65,535 octets that a transport message can carry.
@@ -46,7 +47,7 @@ pub enum Fault {
 }
 
 /// The start of a message, which can be read even if the rest cannot.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 pub(super) struct Header {
     pub(super) session: Option<PduSessionId>,
     pub(super) transaction: Option<Transaction>,
@@ -54,7 +55,7 @@ pub(super) struct Header {
 }
 
 /// Why a message was not accepted.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 pub struct DecodeError {
     pub(super) fault: Fault,
     /// Absent if the message is ignored or could not be read that far.

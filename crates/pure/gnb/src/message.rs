@@ -144,7 +144,7 @@ pub enum Timer {
 }
 
 /// What a gNB reports about itself.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub enum Event {
     /// The AMF accepted the gNB. Phones can connect from now on.
     SetupComplete {
@@ -231,7 +231,7 @@ pub enum Event {
 }
 
 /// Why a packet was dropped.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 pub enum DropReason {
     /// The phone has no such data session.
     UnknownSession,
@@ -246,7 +246,7 @@ pub enum DropReason {
 }
 
 /// Why a phone is no longer connected.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 pub enum ReleaseReason {
     /// The AMF asked for it. It should say why.
     Command(Option<Cause>),

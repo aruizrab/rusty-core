@@ -101,7 +101,7 @@ pub struct NewSession {
 }
 
 /// Something that a UPF is asked to do with a session.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 pub enum Operation {
     /// Create it.
     Establish,
@@ -126,7 +126,7 @@ pub enum NotSent {
 }
 
 /// What ended an association that the SMF did not want to end.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 pub enum Loss {
     /// The UPF restarted.
     Restarted,
@@ -141,7 +141,7 @@ pub enum Loss {
 ///
 /// A data session is what a phone has. The other events about sessions are about what a
 /// UPF has, and name it by the identifier that the SMF gave it.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[non_exhaustive]
 pub enum Event {
     /// A phone has a data session, and packets can go both ways.

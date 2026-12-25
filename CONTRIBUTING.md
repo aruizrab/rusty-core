@@ -67,7 +67,8 @@ scripts/check-layers-tests.sh # After changing a rule.
 scripts/check-repeatable.sh   # Needs Node.js and wasm-bindgen-cli.
 scripts/check-wireshark.sh    # After changing the codec. Needs tshark.
 scripts/check-capture.sh      # After changing what a run records. Needs tshark.
-scripts/fuzz.sh               # The same. Needs cargo-fuzz.
+scripts/check-tables.sh       # The same. Needs Python with duckdb.
+scripts/fuzz.sh               # After changing the codec. Needs cargo-fuzz.
 ```
 
 CI also builds the documentation, checks dependencies with

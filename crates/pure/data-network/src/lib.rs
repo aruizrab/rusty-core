@@ -37,7 +37,7 @@ pub struct DataNetwork {
 pub enum Timer {}
 
 /// What a data network reports about itself.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub enum Event {
     /// The host answered a ping.
     PingAnswered {

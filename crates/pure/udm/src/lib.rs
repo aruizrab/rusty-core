@@ -69,7 +69,7 @@ pub struct ServingSmf {
 pub enum Timer {}
 
 /// What the UDM reports about itself.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[non_exhaustive]
 pub enum Event {
     /// It made a challenge for this phone.

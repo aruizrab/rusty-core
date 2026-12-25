@@ -15,6 +15,8 @@ vulnerability name its CVE or advisory.
 - `rusty-core sim <file> <directory>`, which also [records the run](docs/datasets.md):
   the messages on N2, N3 and N4 for Wireshark, a manifest with checksums, and the test
   keys if the scenario asks for them.
+- Every recorded run has all its events as a table, in JSONL and Parquet: each message,
+  timer and report of a node, with the event that caused it and without keys.
 - The step `ping`: a phone sends a packet through the gNB and the UPF to a simulated data
   network, which answers. Every scenario now has an SMF, a UPF and the data network
   `internet`.

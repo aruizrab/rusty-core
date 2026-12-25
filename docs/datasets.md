@@ -11,6 +11,7 @@ The directory must not exist yet, so a run never overwrites another.
 | File | Holds | Written |
 |---|---|---|
 | `scenario.yaml` | A copy of the scenario file | Always |
+| `events.jsonl`, `events.parquet` | [Everything that happened](#events), as a table in two formats | Always |
 | `n2.pcapng` | The messages between gNBs and the AMF, with those of phones inside | If `interfaces` in `capture` has `n2` |
 | `n3.pcapng` | The packets of phones in tunnels (GTP-U) between gNBs and the UPF | If `interfaces` has `n3` |
 | `n4.pcapng` | The messages between SMF and UPF (PFCP) | If `interfaces` has `n4` |
@@ -33,6 +34,7 @@ CI runs a ping through the core twice as a native program and once as wasm, as a
 and compares every event and every file but `host.json`. If this check fails, it
 prints the first event that differs, or the first file if all events are the same. It
 also names each file that differs from what `sim` records. Run it with `scripts/check-repeatable.sh`.
+Parquet files also depend on the program that writes them, so its version is fixed.
 
 | Key in `manifest.json` | Says |
 |---|---|
@@ -40,7 +42,69 @@ also names each file that differs from what `sim` records. Run it with `scripts/
 | `version` | Version of Rusty Core |
 | `scenario` | [Hash of the scenario](scenarios.md#hash), which a comment does not change |
 | `seed` | Start of all random streams |
+| `tables` | Version of the columns of the [event tables](#events) (`schema`), and what wrote the Parquet file (`parquet_writer`) |
 | `files` | Length in octets and SHA-256 of each file |
+
+## Events
+
+`events.jsonl` and `events.parquet` have the same rows, one for each event, in the order
+in which things happened. Any tool for tables reads them. With
+[DuckDB](https://duckdb.org), this shows what the nodes reported:
+
+```sql
+SELECT time_ns / 1e9 AS seconds, node, name, data
+FROM 'runs/first/events.parquet' WHERE kind = 'reported' ORDER BY id;
+```
+
+| Column | Type | Holds |
+|---|---|---|
+| `id` | 64-bit number | The number of the event. It rises, and some numbers are missing |
+| `cause` | 64-bit number | The `id` of the event that led to this one |
+| `time_ns` | 64-bit number | Virtual time in nanoseconds since the start |
+| `node` | Text | The node that did it, or that it happened to |
+| `kind` | Text | What happened, see below |
+| `peer` | Text | The other node of a message |
+| `timer` | 64-bit number | For a timer, the `id` of the event that set it |
+| `expires_ns` | 64-bit number | When a timer that is set will expire, as `time_ns` |
+| `interface` | Text | Where a message was sent, see below |
+| `name` | Text | The name of the message, timer or report |
+| `octets` | Octets, in JSONL as hexadecimal text | The message as it was sent |
+| `data` | JSON | What there is to know apart from `octets` |
+
+A value that does not apply is null in Parquet and absent in JSONL. Numbers have no
+sign and can need all 64 bits, also in `data`, so do not read them as floating point.
+
+| `kind` | Means | `cause` |
+|---|---|---|
+| `started` | The node started. `number` in `data` is what `data` in other rows calls it | None |
+| `sent` | It sent a message | What the node was handling |
+| `received` | A message arrived | Its `sent` row |
+| `lost` | A message or timer was for a node that does not exist | Its `sent` or `timer_set` row |
+| `timer_set`, `timer_cancelled` | It set or cancelled a timer | What the node was handling |
+| `timer_expired` | A timer expired | Its `timer_set` row |
+| `reported` | The node says that its state changed, or that something went wrong | What the node was handling |
+
+`octets` and `data` are only where a message is sent, a timer is set or a node reports.
+Follow `cause` or `timer` to get them for the other rows.
+
+| `interface` | Between | Content |
+|---|---|---|
+| `n1` | Phone and gNB, for the AMF | The NAS message in `octets`. An encrypted one has no `name` |
+| `radio` | Phone and gNB | Everything else on the radio, which is not encoded. User packets are in `octets` |
+| `n2`, `n3`, `n4` | As in the [captures](#capture) | The NGAP, GTP-U or PFCP message in `octets`. It has no `name` if it cannot be read |
+| `n6` | UPF and data network | The IP packet in `octets` |
+| `namf`, `nausf`, `nsmf`, `nudm` | Core functions, by the service that they use | The request or response in `data`, because it is not encoded. Octets in it are lists of numbers |
+| `command` | The timeline and a phone | What the [step](scenarios.md#steps) makes the phone do |
+
+A packet with `stands_for` in `data` is an example for that many packets.
+
+The tables hold no keys: they are zeros, as in the captures. They do hold the permanent
+identities (SUPI) of the simulated phones in the clear.
+
+`schema` in the manifest, and `rusty_core.schema` in the metadata of the Parquet file,
+change when a column does, or what it means. The values of `name` and the fields in `data`
+follow the program and can change with every version until 1.0. Measurements and faults
+are not simulated yet, so they have no rows.
 
 ## Capture
 

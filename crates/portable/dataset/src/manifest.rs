@@ -8,6 +8,8 @@ use rusty_core_scenario::Scenario;
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 
+use crate::tables::{self, parquet};
+
 /// Version of the layout of the directory and of the files that are JSON.
 const FORMAT: u32 = 1;
 
@@ -21,8 +23,18 @@ pub(crate) struct Manifest {
     /// [`Scenario::hash`].
     scenario: String,
     seed: u64,
+    tables: Tables,
     /// Every other file of the dataset, by name.
     files: BTreeMap<&'static str, FileEntry>,
+}
+
+/// What somebody has to know about the event tables to read or repeat them.
+#[derive(Serialize)]
+struct Tables {
+    /// [`tables::SCHEMA`].
+    schema: u32,
+    /// The program that wrote the Parquet file. Another version of it gives other octets.
+    parquet_writer: &'static str,
 }
 
 #[derive(Serialize)]
@@ -38,6 +50,10 @@ impl Manifest {
             version: env!("CARGO_PKG_VERSION"),
             scenario: scenario.hash(),
             seed: scenario.seed,
+            tables: Tables {
+                schema: tables::SCHEMA,
+                parquet_writer: parquet::WRITER,
+            },
             files: BTreeMap::new(),
         }
     }

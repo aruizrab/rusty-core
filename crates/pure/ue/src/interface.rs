@@ -167,7 +167,7 @@ pub enum Timer {
 }
 
 /// What a phone reports about itself.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub enum Event {
     /// The network proved that it is genuine, and the phone answered its challenge.
     NetworkAuthenticated,
@@ -282,7 +282,7 @@ pub enum Event {
 }
 
 /// Why a phone could not send a ping.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 pub enum PingFailure {
     /// The phone has no connection as a registered phone.
     NotConnected,
@@ -307,7 +307,7 @@ impl fmt::Display for PingFailure {
 }
 
 /// Why a data session is gone.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 pub enum SessionEnd {
     /// The network released it, by itself or because the phone asked for it.
     Released(SmCause),
@@ -334,7 +334,7 @@ impl fmt::Display for SessionEnd {
 }
 
 /// Why something about a data session did not work.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 pub enum SessionFailure {
     /// The network refused the request.
     Rejected(SmCause),
@@ -385,7 +385,7 @@ impl fmt::Display for SessionFailure {
 }
 
 /// Why a registration or a connection ended.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 pub enum Failure {
     /// The network rejected the registration.
     Rejected(GmmCause),

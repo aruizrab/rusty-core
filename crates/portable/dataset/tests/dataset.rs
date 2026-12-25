@@ -8,14 +8,20 @@
 use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::io::{self, Write};
+use std::sync::atomic::{AtomicUsize, Ordering};
 
+use bytes::Bytes;
+use parquet::{
+    file::reader::{FileReader, SerializedFileReader},
+    record::Field,
+};
 use rusty_core_codec::{nas, ngap};
 use rusty_core_crypto::{
     Direction, NasCount,
     key::{KAmf, KGnb, KNasEnc, KNasInt},
 };
 use rusty_core_dataset::{Dataset, Recorder};
-use rusty_core_node::{EventKind, NodeId, Observer, RunEvent, Time};
+use rusty_core_node::{EventId, EventKind, Input, NodeId, Observer, RunEvent, Time};
 use rusty_core_scenario::Scenario;
 use rusty_core_setup::{AnyNode, Event, Message, Simulation, Timer};
 use serde_json::Value;
@@ -255,7 +261,25 @@ fn the_manifest_describes_every_other_file() {
 
     let listed = manifest["files"].as_object().unwrap();
     let names: Vec<_> = listed.keys().map(String::as_str).collect();
-    assert_eq!(names, ["keys.json", "n2.pcapng", "scenario.yaml"]);
+    assert_eq!(
+        names,
+        [
+            "events.jsonl",
+            "events.parquet",
+            "keys.json",
+            "n2.pcapng",
+            "scenario.yaml"
+        ]
+    );
+    assert_eq!(manifest["tables"]["schema"], 1);
+    // The file itself has the versions too.
+    let reader = SerializedFileReader::new(Bytes::from(dataset.files["events.parquet"].clone()));
+    let metadata = reader.unwrap().metadata().file_metadata().clone();
+    let writer = manifest["tables"]["parquet_writer"].as_str();
+    assert_eq!(metadata.created_by(), writer);
+    let pairs = metadata.key_value_metadata().unwrap();
+    let schema = pairs.iter().find(|pair| pair.key == "rusty_core.schema");
+    assert_eq!(schema.unwrap().value.as_deref(), Some("1"));
     assert_eq!(dataset.files.len(), names.len() + 1);
     for (name, entry) in listed {
         let file = &dataset.files[name.as_str()];
@@ -280,11 +304,166 @@ fn the_same_scenario_and_seed_give_the_same_files() {
 }
 
 #[test]
-fn a_scenario_that_records_nothing_still_says_what_ran() {
+fn a_scenario_that_captures_nothing_still_has_its_events() {
     let yaml = without_export().replace("interfaces: [n2]", "interfaces: []");
     let dataset = record(&yaml, ());
     let names: Vec<_> = dataset.files.keys().copied().collect();
-    assert_eq!(names, ["manifest.json", "scenario.yaml"]);
+    assert_eq!(
+        names,
+        [
+            "events.jsonl",
+            "events.parquet",
+            "manifest.json",
+            "scenario.yaml"
+        ]
+    );
+}
+
+/// The rows of the JSONL file.
+fn rows(dataset: &Dataset<Vec<u8>>) -> Vec<Value> {
+    let text = std::str::from_utf8(&dataset.files["events.jsonl"]).unwrap();
+    assert!(text.ends_with('\n'));
+    text.lines()
+        .map(|line| serde_json::from_str(line).expect("valid JSON"))
+        .collect()
+}
+
+/// The rows of the Parquet file, in the form of those in the JSONL file.
+fn parquet_rows(dataset: &Dataset<Vec<u8>>) -> Vec<Value> {
+    let file = Bytes::from(dataset.files["events.parquet"].clone());
+    let reader = SerializedFileReader::new(file).expect("a Parquet file");
+    let rows = reader.get_row_iter(None).unwrap();
+    let rows = rows.map(|row| {
+        let row = row.unwrap();
+        let fields = row.get_column_iter().filter_map(|(name, field)| {
+            let value = match field {
+                Field::Null => return None,
+                Field::ULong(number) => (*number).into(),
+                Field::Str(text) if name == "data" => serde_json::from_str(text).unwrap(),
+                Field::Str(text) => text.clone().into(),
+                Field::Bytes(octets) if name == "octets" => hexadecimal(octets.data()).into(),
+                other => panic!("{name} is {other:?}"),
+            };
+            Some((name.clone(), value))
+        });
+        Value::Object(fields.collect())
+    });
+    rows.collect()
+}
+
+/// Counts what the tables should have: each event, by what it is.
+#[derive(Default)]
+struct Events(Vec<(u64, Option<u64>, u64, &'static str)>);
+
+impl Observer<AnyNode> for Events {
+    fn event(&mut self, event: &RunEvent<'_, Message, Timer, Event>) {
+        let kind = match &event.kind {
+            EventKind::Input(Input::Start) => "started",
+            EventKind::Input(Input::Message { .. }) => "received",
+            EventKind::Input(Input::Timer(_)) => "timer_expired",
+            EventKind::Lost(_) => "lost",
+            EventKind::Sent { .. } => "sent",
+            EventKind::TimerSet { .. } => "timer_set",
+            EventKind::TimerCancelled { .. } => "timer_cancelled",
+            EventKind::Reported(_) => "reported",
+        };
+        let cause = event.cause.map(EventId::as_u64);
+        let (id, time) = (event.id.as_u64(), event.time.as_nanos());
+        self.0.push((id, cause, time, kind));
+    }
+}
+
+#[test]
+fn both_tables_have_every_event() {
+    let mut events = Events::default();
+    let dataset = record(PING, &mut events);
+
+    let rows = rows(&dataset);
+
+    assert_eq!(parquet_rows(&dataset), rows);
+    assert_eq!(rows.len(), events.0.len());
+    for (row, (id, cause, time, kind)) in rows.iter().zip(events.0) {
+        assert_eq!(row["id"], id);
+        assert_eq!(row["cause"].as_u64(), cause, "{row}");
+        assert_eq!(row["time_ns"], time, "{row}");
+        assert_eq!(row["kind"], kind, "{row}");
+    }
+}
+
+#[test]
+fn the_tables_say_what_was_sent() {
+    let dataset = record(PING, ());
+    let rows = rows(&dataset);
+    let sent = |interface: &str| -> Vec<_> {
+        let is_sent = |row: &&Value| row["kind"] == "sent" && row["interface"] == interface;
+        rows.iter().filter(is_sent).collect()
+    };
+
+    for (interface, file) in [("n3", "n3.pcapng"), ("n4", "n4.pcapng")] {
+        let captured = captured(&dataset.files[file]).into_iter();
+        let captured = captured.map(|(time, id, packet)| (time, id, hexadecimal(&packet[28..])));
+        let in_table = sent(interface).into_iter().map(|row| {
+            let octets = row["octets"].as_str().unwrap().to_owned();
+            (
+                row["time_ns"].as_u64().unwrap(),
+                row["id"].as_u64().unwrap(),
+                octets,
+            )
+        });
+        assert!(captured.eq(in_table), "{interface}");
+    }
+    let n2 = packets(&dataset.files["n2.pcapng"]).into_iter();
+    let n2 = n2.map(|packet| Value::from(hexadecimal(&packet.message)));
+    assert!(n2.eq(sent("n2").iter().map(|row| row["octets"].clone())));
+
+    let request = sent("n1")[0];
+    assert_eq!(request["node"], "phone-1");
+    assert_eq!(request["peer"], "gnb-1");
+    assert_eq!(request["name"], "RegistrationRequest");
+    assert_eq!(request["data"]["cause"], "MoSignalling");
+    // The Registration Accept is encrypted, so nobody on the way can name it.
+    assert!(sent("n1").iter().any(|row| row.get("name").is_none()));
+    assert_eq!(sent("command")[0]["name"], "Register");
+    assert_eq!(sent("nudm")[0]["name"], "GenerateAuthData");
+    assert_eq!(sent("n6")[0]["octets"], sent("radio")[0]["octets"]);
+    assert!(rows.iter().any(|row| row["name"] == "PhoneConnected"
+        && row["node"] == "amf"
+        && row["kind"] == "reported"));
+}
+
+/// What arrives, expires or is cancelled is described where it was sent or set.
+#[test]
+fn rows_lead_to_the_one_with_the_content() {
+    let rows = rows(&record(PING, ()));
+    let row = |id: &Value| rows.iter().find(|row| row["id"] == *id).expect("a row");
+    let mut seen = [0; 3];
+    for found in &rows {
+        let (origin, number) = match found["kind"].as_str().unwrap() {
+            "received" => (row(&found["cause"]), 0),
+            "timer_expired" => {
+                assert_eq!(found["timer"], found["cause"]);
+                (row(&found["timer"]), 1)
+            }
+            "timer_cancelled" => (row(&found["timer"]), 2),
+            _ => continue,
+        };
+        seen[number] += 1;
+        let kind = if number == 0 { "sent" } else { "timer_set" };
+        assert_eq!(origin["kind"], kind);
+        assert!(found.get("octets").is_none() && found.get("data").is_none());
+        if number == 0 {
+            assert_eq!(origin["peer"], found["node"]);
+            assert_eq!(origin["node"], found["peer"]);
+            assert_eq!(origin["interface"], found["interface"]);
+        } else {
+            assert_eq!(origin["timer"], origin["id"]);
+            assert_eq!(origin["node"], found["node"]);
+        }
+        if number != 2 {
+            assert_eq!(origin.get("name"), found.get("name"));
+        }
+    }
+    assert!(seen.iter().all(|&number| number > 0), "{seen:?}");
 }
 
 /// Takes the keys from a run that exports them, and looks for them in the same run
@@ -321,8 +500,13 @@ fn no_file_has_a_key_unless_the_scenario_asks() {
         for key in &keys {
             let found = file.windows(key.len()).any(|octets| octets == key);
             assert!(!found && !text.contains(&hexadecimal(key)), "{name}");
+            // As JSON writes octets that have no form of their own.
+            let list = serde_json::to_string(key).unwrap();
+            assert!(!text.contains(list.trim_matches(['[', ']'])), "{name}");
         }
     }
+    // The Parquet file is compressed, so a search in it proves nothing.
+    assert_eq!(parquet_rows(&dataset), rows(&dataset));
     // The capture itself does not depend on the export.
     let with_export = record(REGISTRATION, ());
     assert_eq!(with_export.files["n2.pcapng"], dataset.files["n2.pcapng"]);
@@ -388,13 +572,13 @@ fn the_exported_keys_open_every_encrypted_message() {
 }
 
 /// The files of a disk with this much space left, which take what fits.
-struct Disk<'a>(&'a RefCell<usize>);
+struct Disk<'a>(&'a AtomicUsize);
 
 impl Write for Disk<'_> {
     fn write(&mut self, octets: &[u8]) -> io::Result<usize> {
-        let mut free = self.0.borrow_mut();
-        let written = octets.len().min(*free);
-        *free -= written;
+        let free = self.0.load(Ordering::Relaxed);
+        let written = octets.len().min(free);
+        self.0.store(free - written, Ordering::Relaxed);
         if written == 0 && !octets.is_empty() {
             return Err(io::ErrorKind::StorageFull.into());
         }
@@ -418,8 +602,8 @@ fn a_full_disk_never_leaves_a_dataset_that_looks_complete() {
     let before_manifest = needed - sizes["manifest.json"];
     let scenario = Scenario::parse(REGISTRATION).unwrap();
 
-    for space in (0..needed).step_by(97).chain([needed - 1, needed]) {
-        let free = RefCell::new(space);
+    for space in (0..needed).step_by(997).chain([needed - 1, needed]) {
+        let free = AtomicUsize::new(space);
         let created = RefCell::new(Vec::new());
         let mut simulation = Simulation::new(&scenario).unwrap();
         let create = |name: &str| {

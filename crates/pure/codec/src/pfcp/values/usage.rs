@@ -2,6 +2,8 @@
 
 use alloc::vec::Vec;
 
+use serde::Serialize;
+
 use super::first;
 use crate::pfcp::{
     EncodeError,
@@ -9,7 +11,7 @@ use crate::pfcp::{
 };
 
 /// Amounts of traffic (TS 29.244 §8.2.13 and §8.2.50). At least one field is needed.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize)]
 pub struct Volume {
     /// Both directions together.
     pub total: Option<u64>,
@@ -79,7 +81,7 @@ impl Element for Volume {
 }
 
 /// Traffic that was counted (TS 29.244 §8.2.44). At least one number is needed.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize)]
 pub struct VolumeMeasurement {
     /// Counted in octets.
     pub octets: Volume,
@@ -113,7 +115,7 @@ impl Element for VolumeMeasurement {
 }
 
 /// How many usage reports follow in other messages (TS 29.244 §8.2.91).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize)]
 pub enum AdditionalReports {
     /// So many, up to 32,767.
     Number(u16),

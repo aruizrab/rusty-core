@@ -70,7 +70,7 @@ pub enum Timer {
 
 /// What the AMF reports about itself. It names a phone by the number that it gave
 /// the connection on N2.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[non_exhaustive]
 pub enum Event {
     /// A gNB completed NG Setup.
@@ -168,7 +168,7 @@ pub enum Event {
 }
 
 /// Why a phone was not registered.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 pub enum Failure {
     /// It did not prove who it is, and got an Authentication Reject.
     Authentication,

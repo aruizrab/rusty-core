@@ -45,7 +45,7 @@ jobs:
           RUSTDOCFLAGS: -D warnings
 
   codec:
-    name: Wireshark and fuzzing
+    name: Wireshark, DuckDB and fuzzing
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     permissions:
@@ -64,6 +64,8 @@ jobs:
       - run: sudo apt-get update && sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends tshark
       - run: scripts/check-wireshark.sh
       - run: scripts/check-capture.sh
+      - run: pip3 install --break-system-packages --only-binary :all: duckdb==2.0.1
+      - run: scripts/check-tables.sh
       - run: cargo install cargo-fuzz --version 0.13.2 --locked
       - run: scripts/fuzz.sh 30
 

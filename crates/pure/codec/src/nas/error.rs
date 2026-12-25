@@ -2,10 +2,12 @@
 
 use core::fmt;
 
+use serde::Serialize;
+
 use super::{GmmCause, GmmStatus, Message};
 
 /// Why a message was not accepted.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize)]
 #[non_exhaustive]
 pub enum DecodeError {
     /// It is longer than [`MAX_MESSAGE_LEN`](crate::MAX_MESSAGE_LEN).
@@ -80,7 +82,7 @@ impl fmt::Display for DecodeError {
 impl core::error::Error for DecodeError {}
 
 /// Why a message cannot be sent. The text names the field.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[non_exhaustive]
 pub enum EncodeError {
     /// The field does not fit, such as a list that is empty or too long.
