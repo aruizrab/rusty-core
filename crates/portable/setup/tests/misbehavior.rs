@@ -6,7 +6,7 @@
     reason = "clippy.toml allows it in tests, but not in what tests call"
 )]
 
-use std::{collections::BTreeMap, fmt::Write, time::Duration};
+use std::{fmt::Write, time::Duration};
 
 use rusty_core_amf as amf;
 use rusty_core_node::{EventKind, NodeId, Observer, RunEvent, Time};
@@ -19,7 +19,7 @@ const VILLAIN: &str = "villain";
 /// Two honest phones register at one second, use a data session, leave and come back. Another
 /// one at the gNB of the first does what `steps` say, each with its time in milliseconds.
 fn scenario(seed: u64, steps: &[(u32, &str)]) -> Scenario {
-    let mut all = BTreeMap::new();
+    let mut all = Vec::new();
     for phone in HONEST {
         for (at, action) in [
             (1000, "register"),
@@ -30,12 +30,13 @@ fn scenario(seed: u64, steps: &[(u32, &str)]) -> Scenario {
             (14_000, "open_session"),
             (18_000, "ping"),
         ] {
-            all.insert((at, phone), action);
+            all.push((at, phone, action));
         }
     }
-    all.extend(steps.iter().map(|(at, action)| ((*at, VILLAIN), *action)));
+    all.extend(steps.iter().map(|(at, action)| (*at, VILLAIN, *action)));
+    all.sort_by_key(|(at, ..)| *at);
     let mut timeline = String::new();
-    for ((at, phone), action) in all {
+    for (at, phone, action) in all {
         writeln!(timeline, "  - {{at: {at}ms, phone: {phone}, do: {action}}}").unwrap();
     }
     let yaml = format!(
@@ -156,7 +157,7 @@ fn wrong_keys_do_no_harm() {
 }
 
 /// The answers to its last messages must not end its new registration, also if it sends them at
-/// the very moment when it has to register.
+/// the very moment when it has to register, or if another command comes first.
 #[test]
 fn a_phone_that_is_interrupted_is_served() {
     for misbehavior in ["replay", "flood", "malformed", "wrong_keys"] {
@@ -168,6 +169,10 @@ fn a_phone_that_is_interrupted_is_served() {
         ]);
         let last = format!("{misbehavior}, count: 251, every: 20ms");
         does_no_harm(&[(900, "register"), (35_000, &last)]);
+        for first in ["deregister", "switch_off", "register"] {
+            let start = [(900, "register"), (2000, "open_session")];
+            does_no_harm(&[&start[..], &[(35_000, &endless), (40_000, first)]].concat());
+        }
     }
 }
 

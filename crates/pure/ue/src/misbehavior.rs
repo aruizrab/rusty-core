@@ -19,7 +19,7 @@ use rusty_core_codec::{
     traffic::IpPacket,
 };
 use rusty_core_crypto::{NasAlgorithm, key::KAmf};
-use rusty_core_node::TimerId;
+use rusty_core_node::{Time, TimerId};
 use rusty_core_types::{Guti, PduSessionId};
 use serde::{Deserialize, Serialize};
 
@@ -53,6 +53,8 @@ pub(crate) struct Misbehaving {
     /// The last signaling messages that it sent, the oldest first.
     sent: VecDeque<Uplink>,
     plan: Option<Plan>,
+    /// When it sent the last message of a plan.
+    last: Option<Time>,
     /// When it registers after it misbehaved.
     comeback: Option<TimerId>,
 }
@@ -82,24 +84,25 @@ impl Phone {
         self.misbehaving.get_or_insert_default();
     }
 
-    /// Ends all misbehavior. Returns whether there was any since the last call.
-    pub(crate) fn behave(&mut self, ctx: &mut Ctx<'_>) -> bool {
+    /// Ends all misbehavior.
+    pub(crate) fn behave(&mut self, ctx: &mut Ctx<'_>) {
         let Some(misbehaving) = &mut self.misbehaving else {
-            return false;
+            return;
         };
         let plan = misbehaving.plan.take();
         let next = plan.and_then(|plan| plan.next);
         for timer in next.into_iter().chain(misbehaving.comeback.take()) {
             ctx.cancel_timer(timer);
         }
-        plan.is_some()
     }
 
-    /// Registers like an honest phone, but not at once if it misbehaved until now. Else the
-    /// answer to its last message could end the new connection, because a gNB does not say
-    /// which connection an answer belongs to.
+    /// Registers like an honest phone, but not at once if it misbehaved at this very moment.
+    /// Else the answer to its last message could end the new connection, because a gNB does not
+    /// say which connection an answer belongs to.
     pub(crate) fn register_and_behave(&mut self, ctx: &mut Ctx<'_>) {
-        if self.behave(ctx) {
+        self.behave(ctx);
+        let last = self.misbehaving.as_ref().and_then(|own| own.last);
+        if last == Some(ctx.now()) {
             self.advance(|phone, state| {
                 let known = phone.stop_everything(state, ctx);
                 State::Deregistered(Deregistered {
@@ -160,6 +163,7 @@ impl Phone {
             return;
         };
         plan.left = left;
+        misbehaving.last = Some(ctx.now());
         let how = plan.how;
         if left > 0 {
             plan.next = Some(ctx.set_timer(plan.every, Timer::Misbehave));
