@@ -20,8 +20,8 @@ use rusty_core_node::{Ctx, NodeId};
 use rusty_core_types::{Dnn, PduSessionId, Supi};
 
 use super::{
-    Asker, DataSession, End, Offer, Stage, UserPlane, answer_creation, answer_update, encode,
-    update_error,
+    Asker, DataSession, End, Offer, Stage, UserPlane, answer_creation, answer_other_session,
+    answer_unreadable, answer_update, encode, update_error,
 };
 use crate::{
     Event, NotSent, Smf, Timer,
@@ -457,11 +457,10 @@ fn read_request(
     session: PduSessionId,
     nas: &NasContainer,
 ) -> Result<(Transaction, Wish), Option<NasContainer>> {
-    let message = sm::Message::decode(&nas.0)
-        .map_err(|error| error.answer(Side::Network).as_ref().and_then(encode))?;
-    // The AMF and the phone mean different sessions, so there is nobody to tell.
+    let message =
+        sm::Message::decode(&nas.0).map_err(|error| answer_unreadable(error, |_| false))?;
     if message.session != Some(session) {
-        return Err(None);
+        return Err(answer_other_session(&message));
     }
     let transaction = message.transaction;
     let cause = match (message.body, transaction) {
@@ -469,8 +468,13 @@ fn read_request(
             return Ok((transaction, request.into()));
         }
         // TS 24.501 §7.3.1 c.
-        (sm::Body::EstablishmentRequest(_), None) => SmCause::InvalidPtiValue,
+        (sm::Body::EstablishmentRequest(_) | sm::Body::ReleaseRequest(_), None) => {
+            SmCause::InvalidPtiValue
+        }
+        // TS 24.501 §7.3.1 a.
+        (sm::Body::ReleaseComplete(_), _) => SmCause::PtiMismatch,
         // TS 24.501 §7.4.
+        (body, _) if !body.is_for(Side::Network) => SmCause::MessageTypeNotImplemented,
         _ => SmCause::MessageTypeNotCompatible,
     };
     let session = Some(session);

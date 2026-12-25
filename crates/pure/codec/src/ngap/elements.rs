@@ -364,7 +364,7 @@ impl Aper for Vec<Snssai> {
 }
 
 /// Identity of a gNB in the world (TS 38.413 §9.3.1.6).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize)]
 pub struct GlobalGnbId {
     /// The network of the gNB.
     pub plmn: Plmn,
@@ -824,7 +824,7 @@ impl Aper for KGnb {
 
 /// What a receiver does with an information element that it does not understand
 /// or that is missing (TS 38.413 §10.3.2).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize)]
 pub enum Criticality {
     /// Reject the procedure.
     Reject,
@@ -850,7 +850,7 @@ impl Aper for Criticality {
 }
 
 /// The part that a message plays in its procedure (TS 38.413 §9.3.1.3).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize)]
 pub enum TriggeringMessage {
     /// It starts the procedure.
     Initiating,
@@ -877,6 +877,7 @@ impl Aper for TriggeringMessage {
 
 enumerated! {
     /// What was wrong with an information element (TS 38.413 §9.3.1.3).
+    #[derive(Serialize)]
     pub IeError {
         /// It is unknown, not implemented, or has such a value.
         NotUnderstood,
@@ -887,7 +888,7 @@ enumerated! {
 }
 
 /// An information element that a receiver had trouble with.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize)]
 pub struct IeDiagnostics {
     /// The criticality that the receiver applied.
     pub criticality: Criticality,

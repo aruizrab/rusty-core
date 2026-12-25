@@ -85,6 +85,8 @@ GmmCause {
     RestrictedServiceArea = 28,
     /// Redirection to EPC required.
     RedirectionToEpcRequired = 31,
+    /// IAB-node operation not authorized.
+    IabNodeNotAuthorized = 36,
     /// LADN not available.
     LadnNotAvailable = 43,
     /// No network slices available.

@@ -2,6 +2,8 @@
 
 use alloc::vec::Vec;
 
+use serde::Serialize;
+
 use super::{
     EncodeError,
     element::{Element, Fault, Notes},
@@ -11,7 +13,7 @@ use super::{
 macro_rules! causes {
     ($($(#[$doc:meta])* $name:ident = $code:literal,)*) => {
         /// Whether a request was accepted, and why not (TS 29.244 §8.2.1).
-        #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+        #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize)]
         #[non_exhaustive]
         pub enum Cause {
             $($(#[$doc])* $name = $code,)*

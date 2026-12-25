@@ -427,7 +427,7 @@ impl From<NasAlgorithm> for Algorithm {
 }
 
 /// Why a message was not protected.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[non_exhaustive]
 pub enum ProtectError {
     /// It cannot be encoded.
@@ -456,7 +456,7 @@ impl core::error::Error for ProtectError {
 }
 
 /// Why a message was not accepted.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[non_exhaustive]
 pub enum OpenError {
     /// It has no protection, or an envelope that cannot be read.

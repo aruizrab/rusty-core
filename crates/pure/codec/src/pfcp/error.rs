@@ -2,10 +2,12 @@
 
 use core::{error::Error, fmt};
 
+use serde::Serialize;
+
 use super::{Body, Cause, Header, Message, NodeId, Seid, VersionNotSupportedResponse, messages};
 
 /// What is wrong with a message that cannot be read.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize)]
 #[non_exhaustive]
 pub enum DecodeFault {
     /// It is longer than [`MAX_MESSAGE_LEN`](super::MAX_MESSAGE_LEN).
@@ -34,7 +36,7 @@ pub enum DecodeFault {
 }
 
 /// A message that cannot be read.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 pub struct DecodeError {
     pub(super) fault: DecodeFault,
     /// Type and header, if they could be read.
@@ -117,7 +119,7 @@ impl fmt::Display for DecodeError {
 impl Error for DecodeError {}
 
 /// Why a message cannot be written.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 pub enum EncodeError {
     /// This field is needed, because of the table or because of another field.
     Missing(&'static str),
