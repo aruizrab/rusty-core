@@ -75,7 +75,8 @@ Setting up the gNBs adds less than 0.01 to these numbers. A phone causes 51 inpu
 timers and commands) and 156 events in all.
 
 The scheduler was measured with nodes that only ask each other, answer, and set and cancel a
-timer. In a real run, the nodes need most of the time, so it delivers about 150,000 to0,000 inputs per second.
+timer. In a real run, the nodes need most of the time, so it delivers about 150,000 to
+200,000 inputs per second.
 
 ## What would have to change
 

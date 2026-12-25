@@ -225,6 +225,7 @@ mod tests {
                 } else {
                     prop_assert_eq!(map.remove(&key), model.remove(&key));
                 }
+                prop_assert!(map.few.len() <= 8 && (map.few.is_empty() || map.many.is_empty()));
                 prop_assert!(map.iter().eq(&model));
                 prop_assert!(map.keys().eq(model.keys()));
                 prop_assert!(map.values().eq(model.values()));
@@ -253,5 +254,15 @@ mod tests {
         }
         map.remove(&1);
         assert_eq!(map.few.capacity(), 2);
+    }
+
+    /// Otherwise a peer that adds many entries would make it slow.
+    #[test]
+    fn turns_into_a_btree_map_when_it_grows() {
+        let mut map: SmallMap<_, _> = (0..8).map(|key| (key, key)).collect();
+        assert_eq!((map.few.len(), map.many.len()), (8, 0));
+        map.insert(8, 8);
+        assert_eq!((map.few.len(), map.many.len()), (0, 9));
+        assert_eq!(map.few.capacity(), 0);
     }
 }
