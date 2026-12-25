@@ -72,16 +72,23 @@ if phones != 1000:
 opened = at_least("phones that opened a data session", 900, """SELECT count(DISTINCT node)
     FROM events WHERE kind = 'reported' AND name = 'SessionOpened'""")
 for direction in "In", "Out":
-    at_least(f"user packets on N3, {direction}", 50_000, f"""SELECT
+    at_least(f"user packets on N3, {direction}", 40_000, f"""SELECT
         sum((data->>'value')::UBIGINT)::BIGINT FROM events
         WHERE kind = 'measured' AND name = 'GTP.{direction}DataPktN3UPF'""")
+
+# One phone does what the others do not: it pings, and it leaves without a session.
+reports = [name for name, in db.sql("""SELECT name FROM events
+    WHERE kind = 'reported' AND node = 'visitor' ORDER BY id""").fetchall()]
+if reports != ["NetworkAuthenticated", "Secured", "Registered", "SessionOpened", "PingAnswered",
+               "SessionClosed", "SessionOpened", "SessionClosed", "Deregistered"]:
+    sys.exit(f"error: the phone visitor reports {reports}")
 
 # Every fault and misbehavior of the scenario happened, and all but lost messages, which
 # have no consequences, are the label of others.
 effects = dict(db.sql("""SELECT coalesce(source.data->>'fault', source.data->>'$'), count(event.id)
     FROM events AS source LEFT JOIN events AS event ON event.label = source.id
     WHERE source.kind = 'fault' OR source.name = 'Misbehaves' GROUP BY 1""").fetchall())
-expected = {"lossy-n2", "slow-n4", "broken-radio", "double-n3", "cut",
+expected = {"lossy-n2", "slow-n4", "broken-radio", "double-n3", "cut", "crash",
             "Replay", "Flood", "Malformed", "WrongKeys"}
 if effects.keys() != expected:
     sys.exit(f"error: the sources of labels are {sorted(effects)}")
@@ -100,8 +107,8 @@ nothing("a label is wrong", """
     SELECT event.id, event.label FROM events AS event
     LEFT JOIN events AS cause ON cause.id = event.cause
     LEFT JOIN before ON before.id = event.id
-    WHERE event.kind != 'measured' AND event.label IS DISTINCT FROM
-        CASE WHEN cause.kind = 'fault' THEN cause.id ELSE coalesce(before.source, cause.label) END""")
+    WHERE event.label IS DISTINCT FROM
+        CASE WHEN event.kind = 'measured' THEN NULL WHEN cause.kind = 'fault' THEN cause.id ELSE coalesce(before.source, cause.label) END""")
 
 
 def tshark(capture, *arguments):
@@ -121,14 +128,15 @@ def compare(interface, capture):
     # Wireshark only has the octets of a message as one field if nothing reads them further.
     payload = (["--disable-protocol", "ngap", "-e", "data.data"] if interface == "n2"
                else ["-E", "occurrence=f", "-e", "udp.payload"])
-    captured = {int(number): octets for number, octets in tshark(capture, *payload)}
+    packets = tshark(capture, *payload)
+    captured = {int(number): octets for number, octets in packets}
     # N2Lost has no octets, because it is no real message.
     sent = {number: octets.hex() for number, octets in db.sql(f"""SELECT id, octets FROM events
         WHERE kind = 'sent' AND interface = '{interface}' AND octets IS NOT NULL""").fetchall()}
     if not sent:
         sys.exit(f"error: no message was sent on {interface}")
     different = sum(captured.get(number) != sent.get(number) for number in captured | sent)
-    return len(sent), different
+    return len(sent), different + len(packets) - len(captured) # Also if one is there twice.
 
 
 COMMENT = 0x100000 # The severity of a comment in the capture, which is no complaint.
@@ -151,16 +159,17 @@ with open(f"{run}/n2.pcapng", "rb") as whole, open(f"{work}/damaged.pcapng", "wb
 if compare("n2", f"{work}/damaged.pcapng")[1] == 0:
     sys.exit("error: a changed message in the capture was not noticed")
 
-# What Wireshark finds wrong was broken on purpose, so it has the label of that.
+# What Wireshark finds wrong was broken on purpose, so it has the label of that. Only gNBs pass
+# such messages on. The core has the label too when it answers, but has to answer correctly.
 if not complaints:
     sys.exit("error: Wireshark finds nothing wrong, although phones send malformed messages")
 db.sql("CREATE TABLE complaints (id UBIGINT, interface VARCHAR, message VARCHAR)")
 db.executemany("INSERT INTO complaints VALUES (?, ?, ?)", complaints)
 nothing("Wireshark finds something wrong that nobody broke", """
-    SELECT complaints.*, source.data FROM complaints JOIN events USING (id)
+    SELECT complaints.*, events.node, source.data FROM complaints JOIN events USING (id)
     LEFT JOIN events AS source ON source.id = events.label
     WHERE coalesce(source.data->>'fault', source.data->>'$', '')
-        NOT IN ('broken-radio', 'Malformed', 'WrongKeys')""")
+        NOT IN ('broken-radio', 'Malformed', 'WrongKeys') OR events.node NOT LIKE 'gnb-%'""")
 
 labelled = one("SELECT count(label) FROM events")
 print(f"{phones} phones, of which {opened} opened a data session, and {labelled} events with labels")

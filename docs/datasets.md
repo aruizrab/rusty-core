@@ -9,11 +9,15 @@ cargo run -- sim scenarios/one-ping.yaml runs/first
 The directory must not exist yet, so a run never overwrites another.
 
 [`first-dataset.yaml`](../scenarios/first-dataset.yaml) is a complete example: 1,000 phones with data
-sessions and traffic, five faults and four phones that misbehave. Record it with
-`cargo run --release`, which writes about 130 MB. `scripts/check-dataset.sh` does this in CI
-and checks the result only with programs of others. Among other things, each captured message has to have
-the same octets as its row in the table, and whatever Wireshark finds wrong has to have the
-label of a fault or misbehavior that broke it.
+sessions and traffic, six faults and four phones that misbehave. Record it with
+`cargo run --release`, which writes about 125 MB. Of the 66 phones that never open a session, 64
+do not because of a fault and because phones in a group
+[ask only once](https://github.com/aruizrab/rusty-core/issues/316). The scenario does not ask the other two to.
+
+`scripts/check-dataset.sh` records this in CI and checks it only with programs of others. Among
+other things, each captured message has to have the same octets as its row in the table. Whatever
+Wireshark finds wrong has to come from a phone and have the label of a fault or misbehavior that
+breaks messages.
 
 | File | Holds | Written |
 |---|---|---|

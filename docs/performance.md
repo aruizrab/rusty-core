@@ -85,13 +85,13 @@ traffic for a minute, with faults and with phones that misbehave:
 
 | | Time | Per phone | Memory | Per phone |
 |---|---|---|---|---|
-| Nothing recorded | 0.33 s | 0.33 ms | 19 MiB | 19 KiB |
-| Everything recorded | 0.84 to 0.91 s | 0.84 to 0.91 ms | 39 MiB | 40 KiB, and 130 KB of files |
+| Nothing recorded | 0.33 to 0.34 s | 0.33 ms | 19 MiB | 19 KiB |
+| Everything recorded | 0.83 to 0.84 s | 0.84 ms | 36 MiB | 37 KiB, and 125 KB of files |
 
-This is the whole program, measured from outside in five runs without recording and eight with it,
+This is the whole program, measured from outside in five runs of each kind,
 on 25 December 2026, on another machine than the numbers above. It includes what does not
 depend on the number of phones, which counts for more with only 1,000 of them. So do not
-multiply it. The run has 330,000 events, 330 for each phone. Repeat it with GNU time:
+multiply it. The run has 323,000 events, 323 for each phone. Repeat it with GNU time:
 
 ```sh
 cargo build --release

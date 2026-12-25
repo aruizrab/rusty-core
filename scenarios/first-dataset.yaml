@@ -1,7 +1,10 @@
 # yaml-language-server: $schema=../docs/scenario.schema.json
 #
 # A population of 1,000 phones registers, opens data sessions and sends traffic through four
-# gNBs, while messages go wrong, a gNB loses its association and four phones misbehave.
+# gNBs, while messages go wrong, a gNB loses its association, the AMF restarts and four phones
+# misbehave. One phone also pings, closes its sessions and leaves. Some phones never open a
+# session after a fault delays their registration, because they only ask once:
+# https://github.com/aruizrab/rusty-core/issues/316.
 # scripts/check-dataset.sh checks what this records with tools of others.
 # The format is described in docs/scenarios.md.
 format: 1
@@ -28,6 +31,9 @@ gnbs:
     tracking_area: "000001"
 
 phones:
+  visitor:
+    supi: imsi-999700000000005
+    gnb: gnb-1
   replayer:
     supi: imsi-999700000000001
     gnb: gnb-1
@@ -61,7 +67,7 @@ groups:
     device: camera
     real_packets: "0%"
   meters:
-    count: 650
+    count: 649
     first_supi: imsi-999700000003001
     gnbs: [gnb-3, gnb-4]
     slice: "3"
@@ -73,15 +79,22 @@ groups:
       downlink: {packets: 1, octets: 60}
 
 timeline:
+  - {at: 1s, phone: visitor, do: register}
   - {at: 1s, phone: replayer, do: register}
   - {at: 1s, phone: broken, do: register}
   - {at: 1s, phone: impostor, do: register}
+  - {at: 2s, phone: visitor, do: open_session}
   - {at: 2s, phone: replayer, do: open_session}
   - {at: 2s, phone: broken, do: open_session}
+  - {at: 3s, phone: visitor, do: ping}
+  - {at: 4s, phone: visitor, do: close_session}
+  - {at: 5s, phone: visitor, do: open_session}
   - {at: 5s, phone: replayer, do: replay, count: 50, every: 200ms}
   - {at: 5s, phone: flooder, do: flood, count: 500, every: 20ms}
   - {at: 5s, phone: broken, do: malformed, count: 100, every: 100ms}
   - {at: 5s, phone: impostor, do: wrong_keys, count: 50, every: 200ms}
+  - {at: 6s, phone: visitor, do: network_close_session}
+  - {at: 7s, phone: visitor, do: deregister}
 
 faults:
   lossy-n2: {at: 10s, for: 10s, do: drop, interface: n2, chance: "2%"}
@@ -89,6 +102,7 @@ faults:
   broken-radio: {at: 20s, for: 10s, do: change, interface: radio, chance: "2%"}
   double-n3: {at: 30s, for: 10s, do: duplicate, by: 10ms, interface: n3, chance: "20%"}
   cut: {at: 45s, do: disconnect, node: gnb-2}
+  crash: {at: 55s, do: restart, node: amf}
 
 capture:
   interfaces: [n2, n3, n4]
