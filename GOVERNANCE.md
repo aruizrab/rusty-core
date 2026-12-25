@@ -36,6 +36,8 @@ the head commit pinned, so nothing slips in after the review.
 
 These wait for the maintainer, who decides on the issue or pull request:
 
+- every official release: no agent merges the release pull request from the branch
+  `automation/release`, approves its workflow runs, or pushes a version tag;
 - the scope of the project, which includes every change to the
   [goals](docs/goals.md) and to where the plan deviates from them;
 - the roadmap;
@@ -49,6 +51,9 @@ authority, so a change that removes or weakens this section, the review rules or
 a required check waits for the maintainer; one that tightens them does not. And
 a pull request from a fork waits too, because its checks run the workflow files
 it brings with it.
+
+Agents may start a [release candidate](docs/releasing.md#release-candidate) when something
+is worth testing. The maintainer allowed this on 2026-12-25.
 
 If it is unclear whether a change is one of these, treat it as one. The
 maintainer delegated merging on 2026-12-23.

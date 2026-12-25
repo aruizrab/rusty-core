@@ -45,9 +45,9 @@ cargo run -- sim scenarios/one-ping.yaml runs/first
 
 ## Download and verify
 
-There is no release yet, so build from source. Each release will have
-static binaries for Linux on x86-64 and ARM64 under
-[Releases](https://github.com/aruizrab/rusty-core/releases). Before you run one, check
+Each release has static binaries for Linux on x86-64 and ARM64 under
+[Releases](https://github.com/aruizrab/rusty-core/releases). Until the first one is
+there, build from source. Before you run one, check
 that it was built from this repository. This needs the
 [GitHub CLI](https://cli.github.com), signed in to any account:
 

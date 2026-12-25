@@ -1,0 +1,14 @@
+#!/usr/bin/env bash
+# Tag a release candidate of the checked-out commit of main, and start its build.
+# Called by .github/workflows/start-candidate.yml.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+
+version=$(scripts/next-version.sh --candidate)
+[[ -n $version ]] || { echo "::error::nothing changed for users since the last release" >&2; exit 1; }
+scripts/commit-release.sh "$version"
+scripts/check-release.sh "v$version"
+git push --quiet origin "HEAD:refs/tags/v$version"
+# A tag that a workflow creates starts no other workflow.
+gh workflow run release.yml --ref "v$version"
+echo "v$version is being built" >>"$GITHUB_STEP_SUMMARY"

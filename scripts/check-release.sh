@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Check that the checked-out commit can be released under a tag: the version and the
-# changelog say so, it is on main, and CI passed there.
+# Check that the checked-out commit can be released under a tag: scripts/prepare-release.sh
+# made it, it is on main or is a candidate made from there, and CI passed.
 # Needs the full history, and the gh CLI unless the last check is skipped.
 # Usage: scripts/check-release.sh <tag> [--skip-ci]
 set -euo pipefail
@@ -14,8 +14,12 @@ version=$(cargo metadata --locked --no-deps --format-version 1 |
 [[ $tag == "v$version" ]] || fail "Cargo.toml has version $version, so the tag is v$version and not $tag"
 
 scripts/release-notes.sh "$version" >/dev/null
+scripts/check-prepared.sh HEAD
 
-commit=$(git rev-parse HEAD)
+# CI does not run on a candidate, which has the code of its parent.
+tested=HEAD
+[[ $version != *-* ]] || tested=HEAD^
+commit=$(git rev-parse "$tested")
 git merge-base --is-ancestor "$commit" origin/main || fail "$commit is not on main"
 
 [[ ${2:-} == --skip-ci ]] && exit

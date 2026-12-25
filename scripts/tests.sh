@@ -175,11 +175,12 @@ touch bundle files/a
 draft() { # tag, releases that exist
   echo "$2" >releases
   : >calls
-  PATH=$repo/bin:$PATH GITHUB_REPOSITORY=o/r scripts/draft-release.sh "$1" files bundle 2>/dev/null || echo refused
+  PATH=$repo/bin:$PATH GITHUB_REPOSITORY=o/r scripts/publish-release.sh "$1" files bundle 2>/dev/null || echo refused
   sed -E 's/ --notes-file [^ ]+//' calls
 }
-created='release create v1.0.0 files/a files/rusty-core-v1.0.0.sigstore.json --draft --verify-tag --title Rusty Core v1.0.0 --repo o/r'
-expect "a release is only a draft" "$created" "$(draft v1.0.0 '[{"id": 1, "tag_name": "v0.9.0", "draft": false}]')"
+created='release create v1.0.0 files/a files/rusty-core-v1.0.0.sigstore.json --draft --verify-tag --title Rusty Core v1.0.0 --repo o/r
+release edit v1.0.0 --draft=false --repo o/r'
+expect "a release is published after its files are there" "$created" "$(draft v1.0.0 '[{"id": 1, "tag_name": "v0.9.0", "draft": false}]')"
 expect "a new draft replaces the old one" "api --method DELETE repos/o/r/releases/2
 $created" "$(draft v1.0.0 '[{"id": 2, "tag_name": "v1.0.0", "draft": true}]')"
 expect "a published release stays as it is" refused "$(draft v1.0.0 '[{"id": 2, "tag_name": "v1.0.0", "draft": false}]')"

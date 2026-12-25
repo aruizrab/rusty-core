@@ -1,0 +1,56 @@
+#!/usr/bin/env bash
+# Set a version in Cargo.toml and both lock files, and write its section of the changelog:
+# the text under Unreleased, then the commits since the last release.
+# The result depends only on the commit, its tags and the arguments.
+# Usage: scripts/prepare-release.sh <version> <YYYY-MM-DD>
+set -euo pipefail
+cd "$(dirname "$0")/.."
+
+version=${1:?}
+date=${2:?}
+[[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+(-rc\.[0-9]+)?$ && $date =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}$ ]] ||
+  { echo "error: '$version' is not a version, or '$date' not a date" >&2; exit 1; }
+if grep -qF "## [$version]" CHANGELOG.md; then
+  echo "error: the changelog already has $version" >&2
+  exit 1
+fi
+[[ $(grep -cxF '## [Unreleased]' CHANGELOG.md) == 1 ]] ||
+  { echo "error: the changelog needs one heading '## [Unreleased]'" >&2; exit 1; }
+
+commits=$(scripts/release-commits.sh)
+section=$(mktemp)
+trap 'rm -f "$section"' EXIT
+while IFS=: read -r kind heading; do
+  entries=$(sed -n "s/^$kind\t//p" <<<"$commits")
+  [[ -n $entries ]] || continue
+  printf '### %s\n\n' "$heading"
+  sed -E 's,\(#([0-9]+)\)$,([#\1](https://github.com/aruizrab/rusty-core/pull/\1)),; s/^/- /' <<<"$entries"
+  echo
+done >"$section" <<'KINDS'
+breaking:Breaking changes
+feat:Features
+fix:Fixes
+perf:Performance
+revert:Reverted
+build:Dependencies and build
+KINDS
+
+# The text under Unreleased ends at the next version or at the links at the end.
+awk -v heading="## [$version] - $date" -v section="$section" '
+  function finish() {
+    while ((getline line < section) > 0) print line
+    on = 0
+  }
+  on && (/^## / || /^\[[^]]+\]: /) { finish() }
+  { print }
+  $0 == "## [Unreleased]" { printf "\n%s\n", heading; on = 1 }
+  { empty = $0 == "" }
+  END { if (on) { if (!empty) print ""; finish() } }
+' CHANGELOG.md >CHANGELOG.md.new
+mv CHANGELOG.md.new CHANGELOG.md
+sed -i "/^\[Unreleased\]: /a [$version]: https://github.com/aruizrab/rusty-core/releases/tag/v$version" CHANGELOG.md
+
+sed -i -E "s/^version = \".*\"$/version = \"$version\"/" Cargo.toml
+# Only our crates have this name. The one of the fuzz targets has a version of its own.
+sed -i -E "/^name = \"rusty-core(-.*)?\"$/ { /-fuzz\"$/! { n; s/^version = \".*\"$/version = \"$version\"/ } }" \
+  Cargo.lock fuzz/Cargo.lock

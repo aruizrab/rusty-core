@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
-# Create the draft of a release with its files, in place of an earlier draft. It never
-# publishes, and never touches a published release.
+# Publish a release with its files. It is a draft until all files are there, because GitHub
+# does not allow changes afterwards. Replaces the draft of an earlier try, and never
+# touches a published release.
 # Called by .github/workflows/release.yml.
-# Usage: scripts/draft-release.sh <tag> <directory> <provenance bundle>
+# Usage: scripts/publish-release.sh <tag> <directory> <provenance bundle>
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -28,3 +29,4 @@ done
 options=(--draft --verify-tag --title "Rusty Core $tag" --notes-file "$notes")
 [[ $tag != *-* ]] || options+=(--prerelease)
 gh release create "$tag" "$files"/* "${options[@]}" --repo "$GITHUB_REPOSITORY"
+gh release edit "$tag" --draft=false --repo "$GITHUB_REPOSITORY"

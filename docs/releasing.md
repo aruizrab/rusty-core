@@ -1,56 +1,91 @@
 # Releasing
 
-A release is a tag on `main` with signed files. Only the maintainer decides to
-make one, and only the maintainer publishes it. An agent prepares the pull request,
-and starts or publishes nothing that the maintainer did not ask for by its version.
+Work lands on `main` all the time. A release is a tag for one state of it, with signed
+files. The version and the changelog come from the titles of the merged pull requests.
 
-## Steps
+| | Who decides | How |
+|---|---|---|
+| Official release, such as `v0.3.0` | Only the maintainer | Merges the release pull request |
+| Release candidate, such as `v0.3.0-rc.1` | The maintainer, or an agent when something is worth testing | Starts a workflow |
 
-Every step works in a browser, also on a phone.
+Everything after that runs by itself: tag, build, signatures and publishing. Every step
+works in a browser, also on a phone.
 
-1. **Prepare.** A pull request sets the version in `Cargo.toml` and in both lock files
-   (`cargo check`, also in `fuzz`), and moves the entries under
-   `Unreleased` in the changelog to `## [0.2.0] - 2027-01-31`, with the day of the
-   release. The section becomes the release notes. It names what changed for users and
-   each fixed vulnerability. Merge it, and wait until CI has passed on `main`.
-2. **Start.** Open
-   [Start a release](https://github.com/aruizrab/rusty-core/actions/workflows/start-release.yml),
-   tap **Run workflow**, keep the branch `main`, type the tag, such as `v0.2.0`, and
-   tap the green button. It checks the version, the changelog and CI, and creates the
-   tag. The [Release](https://github.com/aruizrab/rusty-core/actions/workflows/release.yml)
-   workflow then builds and signs the files, and leaves a draft. Pushing the tag with
-   git does the same.
-3. **Look.** Open the draft under
-   [Releases](https://github.com/aruizrab/rusty-core/releases). Only people with write
-   access see it. Read the notes, and [verify a file](../README.md#download-and-verify).
-4. **Publish.** Tap the pencil on the draft, then **Publish release**.
-5. **Go on.** A pull request sets the next version with `-dev`, such as `0.3.0-dev`,
-   so that builds from `main` do not look like the release.
+## Release candidate
 
-Do not use **Draft a new release** on GitHub. It makes a release without our files.
+Open [Start a release candidate](https://github.com/aruizrab/rusty-core/actions/workflows/start-candidate.yml),
+tap **Run workflow**, keep the branch `main`, and tap the green button. After about
+15 minutes the pre-release is under [Releases](https://github.com/aruizrab/rusty-core/releases).
+
+It has the newest commit of `main`, whose CI must have passed. The workflow finds the
+version and the number. If the candidate has a bug, fix it on `main` and start the next one.
+
+The tag names a commit beside `main` that changes only the version and the changelog. So
+the program knows its version, and `main` keeps the changelog for the official release.
+
+## Official release
+
+After each merge, once CI has passed on `main`, the workflow updates the
+[release pull request](https://github.com/aruizrab/rusty-core/pulls?q=is%3Aopen+head%3Aautomation%2Frelease).
+It holds the next version and its changelog.
+
+1. Open it and tap **Approve workflows to run**. GitHub asks for this because a workflow
+   wrote the pull request.
+2. When the checks have passed, tap **Squash and merge**. If GitHub asks for an approval
+   first, because no person wrote the commit, open **Files changed** and approve it there.
+
+CI then runs once more on `main`, and the release is published about half an hour after
+the merge. The pull request is not reviewed: the check `pr-policy` makes its commit
+again with the scripts of `main`, and fails if there is any difference. If anyone but the
+workflow pushes to its branch, another workflow, which the pull request cannot change, closes
+it. So do not edit it, and do not tap **Update branch**. The next merge to `main` updates it
+or opens a new one.
+
+## Version and changelog
+
+| Since the last release | Before 1.0 | After 1.0 |
+|---|---|---|
+| A breaking change (`!`) | 0.2.0 to 0.3.0 | 1.2.0 to 2.0.0 |
+| `feat` | 0.2.0 to 0.3.0 | 1.2.0 to 1.3.0 |
+| `fix`, `perf`, `revert` or `build` | 0.2.0 to 0.2.1 | 1.2.0 to 1.2.1 |
+| Only other types | No release | No release |
+
+- **More than a title:** write it under `Unreleased` in the [changelog](../CHANGELOG.md),
+  for example what users have to change, or the advisory of a fixed vulnerability. It
+  comes first in the next release.
+- **Another version:** set a higher one in `Cargo.toml` and both lock files, such as `1.0.0-dev`.
+  The maintainer decides on 1.0.
 
 ## If something goes wrong
 
-- **A check fails:** nothing was tagged. Fix it on `main` and start again.
-- **The build fails by chance:** open the run and tap **Re-run failed jobs**. A new
-  draft replaces the old one.
-- **The code has to change before publishing:** delete the draft, then the tag under
-  [Tags](https://github.com/aruizrab/rusty-core/tags). Fix `main` and start again.
-- **It is already published:** never replace it. Release a new patch version. If the
+- **The build fails by chance:** open the run and tap **Re-run failed jobs**. Nothing is
+  published before all files are signed and uploaded.
+- **The code of a candidate has to change:** fix `main` and start the next one.
+- **The merge made no release:** open the CI run of the merged commit and re-run it. A later
+  merge can cancel a waiting run.
+- **CI of the merged commit cannot pass, or its build or signing:** the release was never
+  published, so take it back. The maintainer deletes its draft under
+  [Releases](https://github.com/aruizrab/rusty-core/releases) and its tag under
+  [Tags](https://github.com/aruizrab/rusty-core/tags), if they exist. Then the pull request with the fix
+  also reverts the release commit, with `git revert --no-commit`. The next release pull
+  request has the version and everything in it again. If the tag stayed, the next version
+  would leave out what was in this one.
+- **It is already published:** never replace it. Merge the fix and make the next release. If the
   old one is harmful, say so at the top of its notes.
 
-## Before the first release
+Do not use **Draft a new release** on GitHub. It makes a release without our files.
 
-Under [Settings](https://github.com/aruizrab/rusty-core/settings), in the section
-**Releases**, select **Enable release immutability**. GitHub then refuses changes to the
-files and the tag of a published release. It does not apply to releases that were
-published before.
+## Settings
 
-Signing and drafting have never run, because they need a tag. Try them first with a
-release candidate, such as `v0.2.0-rc.1`: follow the steps up to the draft, verify a file,
-then delete the draft and the tag. The signatures stay in the public log of Sigstore.
-Afterwards a pull request moves the entries of the candidate back under `Unreleased` and
-sets the version to `0.2.0-dev`, so that `v0.2.0` gets the complete section.
+The maintainer sets these once under
+[Settings](https://github.com/aruizrab/rusty-core/settings):
+
+- **Actions**, **General**, **Workflow permissions**: select **Allow GitHub Actions to create and
+  approve pull requests**. Otherwise there is no release pull request.
+- **General**, **Pull Requests**, **Allow squash merging**: select **Pull request title** as the default
+  commit message, because the title is what we check and what the changelog uses.
+- **General**, **Releases**: select **Enable release immutability**. GitHub then refuses
+  changes to the files and the tag of a published release.
 
 ## What a release has
 
