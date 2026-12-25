@@ -127,6 +127,15 @@ if git init --quiet --ref-format=reftable "$work/other" 2>/dev/null; then
   expect_built "a program names its commit with branches in a reftable" ""
   git -C "$project" reset --quiet --soft HEAD~
   expect_built "the next build notices another commit in a reftable" ""
+
+  commit_all two
+  main=$project
+  project=$work/linked
+  package=$project/crates/portable/dataset
+  git -C "$main" worktree add --quiet -b linked "$project"
+  expect_built "a second working tree does too" ""
+  git -C "$main" update-ref refs/heads/linked linked~
+  expect_built "it notices that its branch moves from elsewhere" ""
 else
   echo "skip branches in a reftable, which $(git --version) does not know"
 fi

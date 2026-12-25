@@ -47,6 +47,9 @@ fn commit() -> Option<(String, bool)> {
     for name in ["HEAD", "index", "refs/heads", "reftable"] {
         watch(&root.join(git(root, &["rev-parse", "--git-path", name])?));
     }
+    // A second working tree has a `reftable` of its own for `HEAD`. The branches are in the first one's.
+    let shared = git(root, &["rev-parse", "--git-common-dir"])?;
+    watch(&root.join(shared).join("reftable"));
     for name in SOURCE {
         watch(&root.join(name));
     }
