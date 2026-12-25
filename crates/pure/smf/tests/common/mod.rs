@@ -1,5 +1,5 @@
 //! An SMF and a UPF, and a network between them that can lose, repeat and delay what
-//! they send each other.
+//! they send each other. What the SMF sends others is kept for the test.
 
 use std::{collections::BTreeMap, net::Ipv4Addr, time::Duration};
 
@@ -21,6 +21,7 @@ pub(crate) const SMF: NodeId = NodeId::new(1, 0);
 pub(crate) const UPF: NodeId = NodeId::new(2, 0);
 pub(crate) const GNB: NodeId = NodeId::new(3, 0);
 pub(crate) const INTERNET: NodeId = NodeId::new(4, 0);
+pub(crate) const UDM: NodeId = NodeId::new(5, 0);
 
 /// Types of PFCP messages, the second octet (TS 29.244 §7.3).
 pub(crate) const HEARTBEAT: u8 = 1;
@@ -59,6 +60,8 @@ pub(crate) struct Network {
     /// What the UPF sent to gNBs and data networks.
     pub(crate) user_traffic: Vec<(NodeId, upf::Message)>,
     pub(crate) fate: Fate,
+    /// What the SMF sent to others than the UPF.
+    pub(crate) outbox: Vec<(NodeId, smf::Message)>,
     queue: BTreeMap<(Time, EventId), Due>,
     next_id: EventId,
     random: [ChaCha8Rng; 2],
@@ -71,6 +74,8 @@ pub(crate) fn smf_config() -> smf::Config {
         name: pfcp::NodeId::Name("smf.example".into()),
         address: Ipv4Addr::new(192, 0, 2, 3),
         upfs: [UPF].into(),
+        udm: UDM,
+        networks: BTreeMap::new(),
         epoch: EPOCH,
     }
 }
@@ -133,6 +138,7 @@ impl Network {
             sent: Vec::new(),
             user_traffic: Vec::new(),
             fate,
+            outbox: Vec::new(),
             queue: BTreeMap::new(),
             next_id: EventId::default(),
             random: [1, 2].map(ChaCha8Rng::seed_from_u64),
@@ -193,8 +199,11 @@ impl Network {
         for effect in effects {
             match effect {
                 Effect::Send { id, to, message } => {
-                    let smf::Message::N4(datagram) = message;
-                    self.send(id, SMF, to, &datagram);
+                    if let smf::Message::N4(datagram) = message {
+                        self.send(id, SMF, to, &datagram);
+                    } else {
+                        self.outbox.push((to, message));
+                    }
                 }
                 Effect::SetTimer { id, timer } => {
                     let due = Due::SmfTimer(self.restarts[0], timer);
@@ -273,8 +282,8 @@ impl Network {
     }
 
     /// Something arrives at the SMF.
-    pub(crate) fn arrive_at_smf(&mut self, from: NodeId, datagram: Datagram) {
-        let message = smf::Message::N4(datagram);
+    pub(crate) fn arrive_at_smf(&mut self, from: NodeId, message: impl Into<smf::Message>) {
+        let message = message.into();
         let input = Input::Message { from, message };
         self.smf_does(|smf, ctx| smf.handle(input, ctx));
     }

@@ -1,0 +1,225 @@
+//! Releases a data session (TS 23.502 §4.3.4.2, TS 24.501 §6.3.3 and §6.4.3).
+
+use core::time::Duration;
+
+use rusty_core_codec::{
+    nas::sm::{ReleaseCommand, SmCause, Transaction},
+    ngap::{Cause, CauseNas, CauseRadioNetwork, ReleaseCommandTransfer},
+    sbi::{
+        Request,
+        namf::{self, N1N2MessageTransfer},
+        nsmf::{SmContextRef, ToGnb, Updated},
+    },
+};
+use rusty_core_node::Ctx;
+use serde::{Deserialize, Serialize};
+
+use super::{Asker, DataSession, End, Stage, answer_update};
+use crate::Smf;
+
+/// T3592 (TS 24.501 §10.3).
+const PHONE_TIMEOUT: Duration = Duration::from_secs(16);
+/// At this expiry the SMF gives up, instead of sending the command again
+/// (TS 24.501 §6.3.3.5 a).
+const LAST_EXPIRY: u8 = 5;
+
+/// A release that is under way.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(super) struct Release {
+    /// The request of the phone, or `None` if the network releases the session.
+    transaction: Option<Transaction>,
+    cause: SmCause,
+    /// Whether the phone still has to say that it is done.
+    phone: bool,
+    /// The same for the gNB.
+    gnb: bool,
+    expiries: u8,
+}
+
+impl DataSession {
+    /// What the phone and the gNB have to be told, if they are not done yet.
+    fn release_messages(&self) -> Updated {
+        let Stage::Releasing(release) = &self.stage else {
+            return Updated::default();
+        };
+        let Release {
+            transaction, cause, ..
+        } = *release;
+        let command = ReleaseCommand {
+            cause,
+            back_off: None,
+        };
+        let nas = release.phone.then(|| self.message(transaction, command));
+        let gnb = release.gnb.then(|| {
+            let cause = if cause == SmCause::RegularDeactivation {
+                Cause::Nas(CauseNas::NormalRelease)
+            } else {
+                Cause::RadioNetwork(CauseRadioNetwork::ReleaseDueTo5gcGeneratedReason)
+            };
+            // Never fails.
+            let transfer = ReleaseCommandTransfer { cause }.encode().ok()?;
+            Some(ToGnb::Release(transfer))
+        });
+        Updated {
+            nas: nas.flatten(),
+            gnb: gnb.flatten(),
+        }
+    }
+}
+
+impl Smf {
+    /// The phone wants to release its session (TS 24.501 §6.4.3.3).
+    pub(super) fn release_requested(
+        &mut self,
+        id: SmContextRef,
+        update: Asker,
+        transaction: Option<Transaction>,
+        ctx: &mut Ctx<'_, Self>,
+    ) {
+        let release = Release {
+            transaction,
+            cause: SmCause::RegularDeactivation,
+            phone: true,
+            gnb: true,
+            expiries: 0,
+        };
+        let messages = self.release_data_session(id, release, ctx);
+        answer_update(update, Ok(messages), ctx);
+    }
+
+    /// The phone does not have the session, but the gNB may.
+    pub(super) fn release_at_gnb(
+        &mut self,
+        id: SmContextRef,
+        update: Asker,
+        ctx: &mut Ctx<'_, Self>,
+    ) {
+        let release = Release {
+            transaction: None,
+            cause: SmCause::NetworkFailure,
+            phone: false,
+            gnb: true,
+            expiries: 0,
+        };
+        let messages = self.release_data_session(id, release, ctx);
+        answer_update(update, Ok(messages), ctx);
+    }
+
+    /// The network cannot keep a session that the phone or the gNB may already have.
+    pub(super) fn release_from_network(
+        &mut self,
+        id: SmContextRef,
+        cause: SmCause,
+        ctx: &mut Ctx<'_, Self>,
+    ) {
+        let release = Release {
+            transaction: None,
+            cause,
+            phone: true,
+            gnb: true,
+            expiries: 0,
+        };
+        let messages = self.release_data_session(id, release, ctx);
+        self.send_release(id, messages, ctx);
+    }
+
+    /// Starts a release, and returns what to send. It frees the user plane first
+    /// (TS 23.502 §4.3.4.2, step 2).
+    fn release_data_session(
+        &mut self,
+        id: SmContextRef,
+        release: Release,
+        ctx: &mut Ctx<'_, Self>,
+    ) -> Updated {
+        self.drop_user_plane(id, ctx);
+        let session = self.data_sessions.contexts.get(&id);
+        if let Some(Stage::Connecting { update }) = session.map(|session| &session.stage) {
+            answer_update(*update, Ok(Updated::default()), ctx);
+        }
+        self.enter(id, Stage::Releasing(release), Some(PHONE_TIMEOUT), ctx);
+        let session = self.data_sessions.contexts.get(&id);
+        session.map_or_else(Updated::default, DataSession::release_messages)
+    }
+
+    /// Has the AMF tell the phone and the gNB. A phone that is not connected does not need
+    /// it, because it finds out when it comes back (TS 23.502 §4.3.4.2, step 3b).
+    fn send_release(&mut self, id: SmContextRef, messages: Updated, ctx: &mut Ctx<'_, Self>) {
+        let Some(session) = self.data_sessions.contexts.get(&id) else {
+            return;
+        };
+        let amf = session.amf;
+        let Updated { nas, gnb } = messages;
+        let operation = N1N2MessageTransfer {
+            supi: session.supi,
+            session: session.session,
+            slice: session.slice,
+            nas,
+            gnb,
+            skip_if_idle: true,
+        };
+        let request = |id| namf::Message::N1N2MessageTransfer(Request { id, operation }).into();
+        self.ask(id, amf, request, ctx);
+    }
+
+    /// Whether a release with this transaction is under way.
+    pub(super) fn is_releasing(&self, id: SmContextRef, of: Option<Transaction>) -> bool {
+        let session = self.data_sessions.contexts.get(&id);
+        let stage = session.map(|session| &session.stage);
+        matches!(stage, Some(Stage::Releasing(Release { transaction, .. })) if *transaction == of)
+    }
+
+    pub(super) fn phone_released(
+        &mut self,
+        id: SmContextRef,
+        update: Asker,
+        ctx: &mut Ctx<'_, Self>,
+    ) {
+        self.released_by(id, update, |release| release.phone = false, ctx);
+    }
+
+    pub(super) fn gnb_released(
+        &mut self,
+        id: SmContextRef,
+        update: Asker,
+        ctx: &mut Ctx<'_, Self>,
+    ) {
+        self.released_by(id, update, |release| release.gnb = false, ctx);
+    }
+
+    /// Ends the session once nobody has it any more.
+    fn released_by(
+        &mut self,
+        id: SmContextRef,
+        update: Asker,
+        note: impl FnOnce(&mut Release),
+        ctx: &mut Ctx<'_, Self>,
+    ) {
+        answer_update(update, Ok(Updated::default()), ctx);
+        let session = self.data_sessions.contexts.get_mut(&id);
+        if let Some(Stage::Releasing(release)) = session.map(|session| &mut session.stage) {
+            note(release);
+            if !release.phone && !release.gnb {
+                self.close(id, End::Released, ctx);
+            }
+        }
+    }
+
+    /// Sends again what was not answered, until it is no use any more. A gNB alone does not
+    /// get another chance.
+    pub(super) fn release_is_late(&mut self, id: SmContextRef, ctx: &mut Ctx<'_, Self>) {
+        let Some(session) = self.data_sessions.contexts.get(&id) else {
+            return;
+        };
+        let Stage::Releasing(mut release) = session.stage else {
+            return;
+        };
+        release.expiries += 1;
+        if !release.phone || release.expiries >= LAST_EXPIRY {
+            return self.close(id, End::Released, ctx);
+        }
+        self.enter(id, Stage::Releasing(release), Some(PHONE_TIMEOUT), ctx);
+        let session = self.data_sessions.contexts.get(&id);
+        let messages = session.map_or_else(Updated::default, DataSession::release_messages);
+        self.send_release(id, messages, ctx);
+    }
+}

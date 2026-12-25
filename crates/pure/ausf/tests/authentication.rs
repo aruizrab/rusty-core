@@ -206,6 +206,7 @@ impl Core {
                 sqn: SequenceNumber::default(),
             },
             slices: SubscribedSlices::new(["1".parse().unwrap()], []).unwrap(),
+            data_networks: BTreeMap::new(),
         };
         let udm = Udm::new(BTreeMap::from([(supi(), subscriber)]));
         core.sim.insert(UDM, Home::Udm(udm), Time::ZERO).unwrap();

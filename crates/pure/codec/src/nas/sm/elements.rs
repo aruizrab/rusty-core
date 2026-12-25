@@ -41,9 +41,7 @@ impl TryFrom<u8> for Transaction {
     type Error = InvalidValue;
 
     fn try_from(number: u8) -> Result<Self, InvalidValue> {
-        Self::new(number).ok_or(InvalidValue {
-            expected: "a transaction from 1 to 254",
-        })
+        Self::new(number).ok_or(InvalidValue::expected("a transaction from 1 to 254"))
     }
 }
 

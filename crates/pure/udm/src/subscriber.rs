@@ -1,4 +1,8 @@
+use alloc::collections::BTreeMap;
+
+use rusty_core_codec::sbi::nudm::SessionData;
 use rusty_core_crypto::key::{K, Opc, exposed};
+use rusty_core_types::{Dnn, Snssai};
 use serde::{Deserialize, Serialize};
 
 use crate::{SequenceNumber, SubscribedSlices};
@@ -12,6 +16,16 @@ pub struct Subscriber {
     pub authentication: Authentication,
     /// Slices that the phone may use.
     pub slices: SubscribedSlices,
+    /// Data networks that the phone may use in each slice, and which sessions it may have
+    /// there.
+    pub data_networks: BTreeMap<Snssai, BTreeMap<Dnn, SessionData>>,
+}
+
+impl Subscriber {
+    /// Which sessions the phone may have with a data network, if any.
+    pub(crate) fn sessions(&self, slice: Snssai, dnn: &Dnn) -> Option<&SessionData> {
+        self.data_networks.get(&slice)?.get(dnn)
+    }
 }
 
 /// The authentication subscription (TS 29.505 §5.4.2.2). The algorithm is always
@@ -42,6 +56,7 @@ mod tests {
                 sqn: SequenceNumber::default().next().unwrap(),
             },
             slices: SubscribedSlices::new(["1".parse().unwrap()], []).unwrap(),
+            data_networks: BTreeMap::new(),
         }
     }
 

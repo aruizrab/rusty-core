@@ -22,7 +22,7 @@ vulnerability name its CVE or advisory.
 - The messages that open and close a data session: between phone, gNB and core in
   NGAP and NAS, and between the AMF, the SMF and the UDM.
 - The AMF passes on what an SMF has for a registered phone and its gNB, and the UDM
-  remembers which SMF serves a data session. There is no SMF yet.
+  remembers which SMF serves a data session.
 - Data sessions of simulated phones, with the steps `open_session` and `close_session`
   of a scenario. A phone uses the address that it gets, and reports why the network
   refused. The core does not answer it yet.
@@ -31,6 +31,10 @@ vulnerability name its CVE or advisory.
 - An SMF and a UPF that control the user plane over PFCP: association, heartbeats, and
   sessions with their rules, also when messages get lost or one of the two restarts.
   They are not part of a scenario yet.
+- The SMF opens and closes IPv4 data sessions: it checks what a phone asks for against its
+  subscription and the configuration, gives it an address of a pool, sets up the UPF, and
+  gives everything back if a step fails. The AMF does not pass on what phones say yet, so
+  no scenario opens a session.
 - The UPF forwards the IPv4 packets of phones by the rules of the SMF, between the tunnels
   of the gNBs (GTP-U) and data networks. It answers echo requests and reports unknown
   tunnels. One message can stand for many packets, so that big runs do not need to send

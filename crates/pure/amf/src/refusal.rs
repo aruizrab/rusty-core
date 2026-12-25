@@ -78,6 +78,7 @@ pub(crate) fn refusal_by_udm(error: nudm::Error) -> GmmCause {
         // The clause has no cause for a wrong scheme or a failure. The others are only
         // answers to an SMF.
         nudm::Error::DataNotFound
+        | nudm::Error::DnnNotAllowed
         | nudm::Error::ContextNotFound
         | nudm::Error::UnsupportedProtectionScheme
         | nudm::Error::SystemFailure => GmmCause::ProtocolErrorUnspecified,

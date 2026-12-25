@@ -7,12 +7,15 @@
 
 use std::{collections::BTreeMap, time::Duration};
 
-use rusty_core_codec::sbi::{
-    Request, RequestId, Response, Resynchronization, SupiOrSuci,
-    nudm::{
-        AccessData, AuthData, AuthEvent, DeregisterSmf, Error, GenerateAuthData, GetAccessData,
-        GetSessionData, RegisterAmf, RegisterSmf,
+use rusty_core_codec::{
+    sbi::{
+        Request, RequestId, Response, Resynchronization, SupiOrSuci,
+        nudm::{
+            AccessData, Allowed, AuthData, AuthEvent, DeregisterSmf, Error, GenerateAuthData,
+            GetAccessData, GetSessionData, RegisterAmf, RegisterSmf, SessionData,
+        },
     },
+    session::{SessionType, SscMode},
 };
 use rusty_core_crypto::{
     Milenage,
@@ -46,6 +49,25 @@ fn subscriber(sqn: u64) -> Subscriber {
             sqn: sqn.try_into().unwrap(),
         },
         slices: SubscribedSlices::new(["1".parse().unwrap()], []).unwrap(),
+        data_networks: BTreeMap::from([(
+            "1".parse().unwrap(),
+            BTreeMap::from([("internet".parse().unwrap(), session_data())]),
+        )]),
+    }
+}
+
+fn session_data() -> SessionData {
+    SessionData {
+        types: Allowed {
+            default: SessionType::Ipv4,
+            other: vec![],
+        },
+        ssc_modes: Allowed {
+            default: SscMode::Mode1,
+            other: vec![SscMode::Mode2],
+        },
+        default_qos: None,
+        ambr: None,
     }
 }
 
@@ -285,16 +307,17 @@ fn remembers_which_smf_serves_a_session() {
     }
     let (first, second) = (NodeId::new(3, 0), NodeId::new(3, 1));
     let session = "5".parse().unwrap();
-    let register = |supi| {
+    let register_for = |supi, dnn: &str| {
         let operation = RegisterSmf {
             supi,
             session,
             slice: "1".parse().unwrap(),
-            dnn: "internet".parse().unwrap(),
+            dnn: dnn.parse().unwrap(),
             plmn: "999-70".parse().unwrap(),
         };
         Message::RegisterSmf(Request { id: ID, operation })
     };
+    let register = |supi| register_for(supi, "internet");
     let registered = |result| Message::RegisterSmfResponse(Response { id: ID, result });
     let deregister = |supi, session: &str| {
         let session = session.parse().unwrap();
@@ -317,6 +340,10 @@ fn remembers_which_smf_serves_a_session() {
         };
         assert_eq!(network.udm().serving_smf(supi, session), Some(&serving));
     }
+
+    // The phone may not use this data network, so nothing changes.
+    let (sent, _) = ask(&mut network, first, register_for(supi(), "company"));
+    assert_eq!(sent, [registered(Err(Error::DnnNotAllowed))]);
 
     // The first one does not serve it any more, and nobody serves another session.
     for (smf, number) in [(first, "5"), (second, "6")] {
@@ -344,26 +371,33 @@ fn remembers_which_smf_serves_a_session() {
     assert_eq!(sent, [deregistered(Err(Error::UserNotFound))]);
 }
 
-/// No subscription names a data network yet.
 #[test]
-fn tells_an_smf_that_a_phone_may_not_open_sessions() {
+fn tells_an_smf_which_sessions_a_phone_may_have() {
     let mut network = Network::new(subscriber(0));
-    let stranger = "imsi-999700000000002".parse().unwrap();
-    for (supi, error) in [
-        (supi(), Error::DataNotFound),
-        (stranger, Error::UserNotFound),
-    ] {
+    let mut ask = |supi: &str, slice: &str, dnn: &str| {
         let operation = GetSessionData {
-            supi,
-            slice: "1".parse().unwrap(),
-            dnn: "internet".parse().unwrap(),
+            supi: supi.parse().unwrap(),
+            slice: slice.parse().unwrap(),
+            dnn: dnn.parse().unwrap(),
         };
-        let request = Request { id: ID, operation };
-        let answer = Message::GetSessionDataResponse(request.respond(Err(error)));
-        let log = network.send(Message::GetSessionData(request));
-        assert_eq!(log.sent, [answer]);
-        assert_eq!(log.reported, [Event::Refused(error)]);
-    }
+        let request = Message::GetSessionData(Request { id: ID, operation });
+        let log = network.send(request);
+        let [Message::GetSessionDataResponse(response)] = &log.sent[..] else {
+            panic!("{:?}", log.sent);
+        };
+        assert_eq!(response.id, ID);
+        let error = response.result.as_ref().err();
+        let reported: Vec<_> = error.map(|&e| Event::Refused(e)).into_iter().collect();
+        assert_eq!(log.reported, reported);
+        response.result.clone()
+    };
+    let (known, stranger) = ("imsi-999700000000001", "imsi-999700000000002");
+    assert_eq!(ask(known, "1", "Internet"), Ok(session_data()));
+    let not_found = Err(Error::DataNotFound);
+    assert_eq!(ask(known, "1", "company"), not_found);
+    assert_eq!(ask(known, "2", "internet"), not_found);
+    let nobody = Err(Error::UserNotFound);
+    assert_eq!(ask(stranger, "1", "internet"), nobody);
 }
 
 #[test]

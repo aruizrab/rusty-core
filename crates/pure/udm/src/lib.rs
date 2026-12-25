@@ -3,9 +3,11 @@
 //! [`Udm`] is the state machine. It knows what the home network stores about each
 //! [`Subscriber`], makes the challenges that authenticate phones, and keeps the
 //! results (TS 29.503 §5.4). It tells the AMF what a phone may do (§5.2) and
-//! remembers which AMF serves it, and which SMF each of its data sessions (§5.3). All of its state serializes, keys included, so that a
-//! snapshot is complete. Never put a [`Subscriber`] in an event or an API
-//! response.
+//! remembers which AMF serves it, and which SMF each of its data sessions (§5.3).
+//! It tells an SMF which data sessions a phone may have (§5.2).
+//!
+//! All of its state serializes, keys included, so that a snapshot is complete. Never put a
+//! [`Subscriber`] in an event or an API response.
 
 #![no_std]
 
@@ -209,9 +211,6 @@ impl Udm {
     }
 
     /// Records which SMF serves a data session (TS 29.503 §5.3.2.2.4).
-    ///
-    /// It does not check whether the phone may use the data network, because a
-    /// [`Subscriber`] names none yet.
     fn register_smf(
         &mut self,
         smf: NodeId,
@@ -225,8 +224,9 @@ impl Udm {
             ref dnn,
             plmn,
         } = *request;
-        if !self.subscribers.contains_key(&supi) {
-            return Err(Error::UserNotFound);
+        let subscriber = self.subscribers.get(&supi).ok_or(Error::UserNotFound)?;
+        if subscriber.sessions(slice, dnn).is_none() {
+            return Err(Error::DnnNotAllowed);
         }
         let serving = ServingSmf {
             smf,
@@ -272,14 +272,11 @@ impl Udm {
         })
     }
 
-    /// A [`Subscriber`] names no data networks yet, so nobody may use one.
     fn session_data(&self, request: &GetSessionData) -> Result<SessionData, Error> {
-        let known = self.subscribers.contains_key(&request.supi);
-        Err(if known {
-            Error::DataNotFound
-        } else {
-            Error::UserNotFound
-        })
+        let GetSessionData { supi, slice, dnn } = request;
+        let subscriber = self.subscribers.get(supi).ok_or(Error::UserNotFound)?;
+        let data = subscriber.sessions(*slice, dnn);
+        data.cloned().ok_or(Error::DataNotFound)
     }
 }
 

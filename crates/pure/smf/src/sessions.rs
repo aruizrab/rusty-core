@@ -11,7 +11,9 @@ use rusty_core_codec::pfcp::{
 use rusty_core_node::{Ctx, NodeId};
 use serde::{Deserialize, Serialize};
 
-use crate::{Association, Event, Loss, NewSession, NotSent, Operation, Purpose, Smf};
+use crate::{
+    Association, Event, Loss, NewSession, NotSent, Operation, Purpose, Smf, data_sessions::Change,
+};
 
 /// A session that the SMF has in a UPF.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -184,15 +186,16 @@ impl Smf {
                 if !self.delete_now(id, remote, then_delete, ctx) {
                     ctx.emit(|| Event::SessionEstablished {
                         session: id,
-                        created,
+                        created: created.clone(),
                     });
+                    self.user_plane_changed(id, &Change::Created(created), ctx);
                 }
             }
             _ if then_delete => self.deleted(id, ctx),
             _ => {
                 self.sessions.remove(&id);
                 let operation = Operation::Establish;
-                refused(id, operation, response.cause, response.failed_rule, ctx);
+                self.refused(id, operation, response.cause, response.failed_rule, ctx);
             }
         }
         self.check_association(upf, response.cause, ctx);
@@ -225,6 +228,7 @@ impl Smf {
             } else {
                 self.sessions.remove(&id);
                 ctx.emit(|| Event::SessionLost(id));
+                self.user_plane_changed(id, &Change::Gone, ctx);
             }
             return;
         }
@@ -236,9 +240,10 @@ impl Smf {
                     session: id,
                     created,
                 });
+                self.user_plane_changed(id, &Change::Modified, ctx);
             } else {
                 let operation = Operation::Modify;
-                refused(id, operation, response.cause, response.failed_rule, ctx);
+                self.refused(id, operation, response.cause, response.failed_rule, ctx);
             }
         }
         self.check_association(upf, response.cause, ctx);
@@ -266,7 +271,7 @@ impl Smf {
             self.deleted(id, ctx);
         } else {
             session.state = State::Ready(remote);
-            refused(id, Operation::Delete, cause, None, ctx);
+            self.refused(id, Operation::Delete, cause, None, ctx);
         }
         self.check_association(upf, cause, ctx);
     }
@@ -288,6 +293,7 @@ impl Smf {
     fn deleted(&mut self, id: Seid, ctx: &mut Ctx<'_, Self>) {
         self.sessions.remove(&id);
         ctx.emit(|| Event::SessionDeleted(id));
+        self.user_plane_changed(id, &Change::Gone, ctx);
     }
 
     /// Nobody knows whether the UPF did what it was asked for. Starting anew is the only
@@ -342,19 +348,21 @@ impl Smf {
             });
         }
     }
-}
 
-fn refused(
-    session: Seid,
-    operation: Operation,
-    cause: Cause,
-    rule: Option<FailedRuleId>,
-    ctx: &mut Ctx<'_, Smf>,
-) {
-    ctx.emit(|| Event::SessionRefused {
-        session,
-        operation,
-        cause,
-        rule,
-    });
+    fn refused(
+        &mut self,
+        session: Seid,
+        operation: Operation,
+        cause: Cause,
+        rule: Option<FailedRuleId>,
+        ctx: &mut Ctx<'_, Self>,
+    ) {
+        ctx.emit(|| Event::SessionRefused {
+            session,
+            operation,
+            cause,
+            rule,
+        });
+        self.user_plane_changed(session, &Change::Refused(operation, cause), ctx);
+    }
 }

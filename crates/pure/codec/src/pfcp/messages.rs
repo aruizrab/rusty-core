@@ -158,7 +158,8 @@ tables! {
         114 Conditional failed_rule: FailedRuleId,
     }
 
-    /// Changes a session (TS 29.244 §7.5.4).
+    /// Changes a session (TS 29.244 §7.5.4). The default changes nothing.
+    #[derive(Default)]
     SessionModificationRequest {
         /// Where the sender receives messages about the session from now on.
         57 Conditional cp_seid: FSeid,
