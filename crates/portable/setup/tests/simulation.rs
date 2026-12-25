@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use rusty_core_amf::{self as amf, Amf};
 use rusty_core_codec::{
-    nas::{self, AuthenticationRequest, GmmCause, KeySet},
+    nas::{self, AuthenticationRequest, GmmCause, KeySet, sm::SmCause},
     ngap::{
         self, Cause, CauseMisc, InitialContextSetupRequest, KGnb, NasPdu, RrcEstablishmentCause,
         UeSecurityCapabilities,
@@ -30,6 +30,7 @@ use rusty_core_setup::{
     AnyNode, Event, Message, SetupError, SimKeys, Simulation, Timer, subscribers,
 };
 use rusty_core_sim::Sim;
+use rusty_core_smf as smf;
 use rusty_core_types::PduSessionId;
 use rusty_core_ue::{self as ue, Command};
 
@@ -265,6 +266,12 @@ fn nodes_drop_what_is_not_for_them() {
         cause: GmmCause::ServicesNotAllowed,
     });
 
+    let release = Message::from(smf::Command::ReleaseSession {
+        supi: "imsi-999700000000001".parse().unwrap(),
+        session: PduSessionId::new(1).unwrap(),
+        cause: SmCause::RegularDeactivation,
+    });
+
     for (name, message) in [
         ("amf", &radio),
         ("ausf", &radio),
@@ -281,6 +288,13 @@ fn nodes_drop_what_is_not_for_them() {
         ("internet", &removal),
         ("gnb-1", &removal),
         ("phone-1", &removal),
+        ("amf", &release),
+        ("ausf", &release),
+        ("udm", &release),
+        ("upf", &release),
+        ("internet", &release),
+        ("gnb-1", &release),
+        ("phone-1", &release),
         ("amf", &command),
         ("ausf", &command),
         ("udm", &command),
@@ -581,6 +595,33 @@ fn knows_which_data_sessions_should_be_open_at_the_end() {
             ended.registered_at_end.len(),
             usize::from(step == "register")
         );
+    }
+    let release = "do: network_close_session";
+    let phone = |simulation: &Simulation| node(simulation, "phone-1");
+    let first = PduSessionId::new(1).unwrap();
+    // The core hears of the release first if both happen at once, but a phone does not ask
+    // for a session that it has.
+    for (steps, stays) in [
+        (&[open, &format!("at: 1600ms, {release}")][..], false),
+        (&[open, &format!("at: 1500ms, {release}")], true),
+        (
+            &[
+                open,
+                "at: 1600ms, do: open_session",
+                &format!("at: 1600ms, {release}"),
+            ],
+            false,
+        ),
+    ] {
+        let mut simulation = simulation(&with_steps(steps));
+        let expected = stays.then_some((phone(&simulation), first));
+        assert_eq!(simulation.sessions_at_end, expected.into_iter().collect());
+        let end = Time::from_nanos(2_000_000_000);
+        simulation.sim.run_until(end, &mut ());
+        let Some(AnyNode::Phone(phone)) = simulation.sim.node(phone(&simulation)) else {
+            panic!("no phone");
+        };
+        assert_eq!(phone.data_sessions().count(), usize::from(stays));
     }
     // The phone may not have noticed yet, which `validate` accepts.
     let late = with_steps(&[

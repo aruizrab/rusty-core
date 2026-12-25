@@ -144,6 +144,9 @@ fn message_name(message: &Message) -> String {
         Message::AmfCommand(amf::Command::Deregister { cause, .. }) => {
             format!("command to remove a phone from the network: {cause:?}")
         }
+        Message::SmfCommand(smf::Command::ReleaseSession { session, cause, .. }) => {
+            format!("command to end session {session} of a phone: {cause:?}")
+        }
     }
 }
 
@@ -334,6 +337,9 @@ fn smf_event(event: &smf::Event, names: &BTreeMap<NodeId, String>) -> String {
         }
         smf::Event::DataSessionReleased { session, .. } => {
             format!("ended session {session} of a phone")
+        }
+        smf::Event::NothingToRelease { session, .. } => {
+            format!("could not end session {session} of a phone, because it does not have it")
         }
         smf::Event::Associated(upf) => format!("can use {}", name(names, *upf)),
         smf::Event::SessionEstablished { session, .. } => {
@@ -644,6 +650,10 @@ mod tests {
             (
                 smf::Event::DataSessionReleased { supi, session },
                 "ended session 1 of a phone",
+            ),
+            (
+                smf::Event::NothingToRelease { supi, session },
+                "could not end session 1 of a phone, because it does not have it",
             ),
         ] {
             assert_eq!(smf_event(&event, &BTreeMap::new()), text);

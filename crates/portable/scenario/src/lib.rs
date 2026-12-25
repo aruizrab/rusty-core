@@ -190,6 +190,8 @@ pub enum Action {
     OpenSession(OpenSession),
     /// The phone asks to release this data session (TS 24.501 §6.4.3).
     CloseSession(PduSessionId),
+    /// The network releases this data session (TS 24.501 §6.3.3).
+    NetworkCloseSession(PduSessionId),
     /// The phone sends one ping in this data session.
     Ping(PduSessionId),
 }

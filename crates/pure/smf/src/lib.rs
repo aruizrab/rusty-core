@@ -21,6 +21,20 @@
 //! The network has to agree with the subscription and with the [`Config`]. Every session
 //! is IPv4 with SSC mode 1, has one flow, and keeps its address until its end.
 //!
+//! The phone or the operator can end it at any time (TS 23.502 §4.3.4.2), the operator with
+//! [`Command::ReleaseSession`]. The UPF deletes its part first. Then the phone and the gNB
+//! have to confirm.
+//!
+//! ```text
+//! phone, gNB          AMF                 SMF            UDM            UPF
+//!  │── request ───────>│── Update ───────>│── Session Deletion ────────>│
+//!  │<─ command ────────│<─ updated ───────│               │              │
+//!  │   or, if the operator wants it:      │── Session Deletion ────────>│
+//!  │<─ command ────────│<─ N1N2Transfer ──│               │              │
+//!  │── confirmed ─────>│── Update ───────>│── Deregister >│              │
+//!  │                   │<─ Notify ────────│               │              │
+//! ```
+//!
 //! If something fails halfway, the phone is told why if it can be, the AMF is told that the
 //! session is gone, and the UPF deletes what it has. Only then somebody else can get the
 //! address.
@@ -78,7 +92,7 @@ use serde::{Deserialize, Serialize};
 
 use association::Association;
 use data_sessions::DataSessions;
-pub use interface::{Event, Loss, Message, NewSession, NotSent, Operation, Timer};
+pub use interface::{Command, Event, Loss, Message, NewSession, NotSent, Operation, Timer};
 pub use policy::{DataNetwork, SharedAddresses};
 pub use pool::{AddressRange, InvalidRange};
 use sessions::Session;
@@ -270,6 +284,7 @@ impl Node for Smf {
         match input {
             Input::Start => self.start(ctx),
             Input::Message { from, message } => match message {
+                Message::Command(command) => self.commanded(command, ctx),
                 Message::N4(datagram) => self.receive(from, datagram, ctx),
                 Message::Nsmf(message) => self.receive_nsmf(from, message, ctx),
                 Message::Namf(message) => self.receive_namf(from, &message, ctx),

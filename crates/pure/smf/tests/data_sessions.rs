@@ -41,11 +41,12 @@ use rusty_core_codec::{
     session::{Ambr, Arp, ArpPriority, BitRate, FiveQi, SessionType, SscMode},
 };
 use rusty_core_node::NodeId;
-use rusty_core_smf::{self as smf, AddressRange, DataNetwork, Event, Message, Smf};
+use rusty_core_smf::{self as smf, AddressRange, Command, DataNetwork, Event, Message, Smf};
 use rusty_core_types::{Dnn, PduSessionId, Qfi, Supi, Teid};
 
 const AMF: NodeId = NodeId::new(6, 0);
 const OTHER_AMF: NodeId = NodeId::new(6, 1);
+const OPERATOR: NodeId = NodeId::new(9, 0);
 
 const FIRST: Ipv4Addr = Ipv4Addr::new(10, 45, 0, 2);
 const SECOND: Ipv4Addr = Ipv4Addr::new(10, 45, 0, 3);
@@ -217,6 +218,7 @@ impl Core {
                 Event::DataSessionOpened { .. }
                     | Event::DataSessionRefused { .. }
                     | Event::DataSessionReleased { .. }
+                    | Event::NothingToRelease { .. }
             )
         });
         events
@@ -397,6 +399,16 @@ impl Core {
             assert_eq!(self.sent().len(), 1);
         }
         self.network.settle();
+    }
+
+    /// The operator ends the session of the first phone.
+    fn command(&mut self, cause: SmCause) {
+        let command = Command::ReleaseSession {
+            supi: supi(1),
+            session: number(),
+            cause,
+        };
+        self.network.arrive_at_smf(OPERATOR, command);
     }
 
     /// The AMF ends a session.
@@ -1308,6 +1320,129 @@ fn a_phone_releases_its_session() {
         let (answer, _) = core.phone_says(context, CLOSING, complete);
         let error = answer.unwrap_err().error;
         assert_eq!(error, nsmf::Error::ContextNotFound);
+        core.assert_nothing_is_left();
+    }
+}
+
+/// TS 23.502 §4.3.4.2, step 1e, and TS 24.501 §6.3.3.2.
+#[test]
+fn the_operator_ends_a_session() {
+    for (cause, for_gnb) in [
+        (
+            SmCause::RegularDeactivation,
+            Cause::Nas(CauseNas::NormalRelease),
+        ),
+        (
+            SmCause::OperatorDeterminedBarring,
+            Cause::RadioNetwork(CauseRadioNetwork::ReleaseDueTo5gcGeneratedReason),
+        ),
+    ] {
+        let mut core = Core::new();
+        let context = core.opened(1);
+        core.command(cause);
+        let transfer = core.transfer();
+        let N1N2MessageTransfer { nas, gnb, .. } = &transfer.operation;
+        let command = ReleaseCommand {
+            cause,
+            back_off: None,
+        };
+        assert_eq!(read(nas.as_ref()), (None, command.into()));
+        assert_eq!(release_command(gnb.as_ref()), for_gnb);
+        assert_eq!(core.network.sessions_of_upf(), []);
+        core.answer_transfer(&transfer, Ok(Transferred::Initiated));
+
+        // The operator repeats it, and the phone wants the same (TS 24.501 §6.3.3.5 c).
+        core.command(cause);
+        assert_eq!(core.sent(), []);
+        let ignored = (Ok(Updated::default()), vec![]);
+        let request = ReleaseRequest { cause: None };
+        assert_eq!(core.phone_says(context, CLOSING, request), ignored);
+
+        assert_eq!(core.gnb_says(context, gnb_released()), ignored);
+        let (_, sent) = core.phone_says(context, None, ReleaseComplete { cause: None });
+        assert_ended(&sent, context, true);
+        assert_eq!(core.reported(), [released(1)]);
+
+        core.command(cause);
+        let nothing = Event::NothingToRelease {
+            supi: supi(1),
+            session: number(),
+        };
+        assert_eq!(core.reported(), [nothing]);
+        core.assert_nothing_is_left();
+    }
+}
+
+/// The phone learns why if it can be told (TS 24.501 §6.4.1.4.1).
+#[test]
+fn the_operator_ends_a_session_that_is_being_set_up() {
+    for (cause, refusal) in [
+        (
+            SmCause::RegularDeactivation,
+            SmCause::RequestRejectedUnspecified,
+        ),
+        (
+            SmCause::OperatorDeterminedBarring,
+            SmCause::OperatorDeterminedBarring,
+        ),
+    ] {
+        // The UDM has not answered.
+        let mut core = Core::new();
+        core.create(1);
+        assert_eq!(core.sent().len(), 1);
+        core.command(cause);
+        core.assert_refused(nsmf::Error::SystemFailure, refusal);
+
+        // The UPF has not answered.
+        let mut core = Core::new();
+        core.network.fate = Box::new(|from, _| vec![SECONDS * u32::from(from == UPF)]);
+        core.create(1);
+        core.answer_question(Ok(subscription()));
+        let context = core.created().unwrap();
+        core.command(cause);
+        assert_rejected_late(&mut core, context, refusal);
+
+        // The phone is registering.
+        let mut core = Core::new();
+        let (context, transfer) = core.offered(1);
+        core.answer_transfer(&transfer, Err(namf::Error::RegistrationOngoing));
+        core.command(cause);
+        assert_rejected_late(&mut core, context, refusal);
+    }
+}
+
+/// The phone and the gNB may have the session already.
+#[test]
+fn the_operator_ends_a_session_that_the_gnb_sets_up() {
+    // The gNB answers before or after the command, or not at all.
+    for gnb_answers in [Some(true), Some(false), None] {
+        let mut core = Core::new();
+        let (context, transfer) = core.offered(1);
+        core.answer_transfer(&transfer, Ok(Transferred::Initiated));
+        if gnb_answers == Some(true) {
+            core.network.fate = Box::new(|from, _| vec![SECONDS * u32::from(from == UPF)]);
+            core.update_from(AMF, context, None, Some(gnb_is_ready()));
+            assert_eq!(core.sent(), []);
+            core.command(SmCause::RegularDeactivation);
+            let (answer, mut sent) = core.updated();
+            assert_eq!(answer, Ok(Updated::default()));
+            assert_eq!(sent.len(), 1);
+            let transfer = transfer_in(sent.remove(0));
+            release_command(transfer.operation.gnb.as_ref());
+            core.network.run(SECONDS * 3);
+            core.network.fate = Box::new(deliver);
+        } else {
+            core.command(SmCause::RegularDeactivation);
+            release_command(core.transfer().operation.gnb.as_ref());
+        }
+        let ignored = (Ok(Updated::default()), vec![]);
+        if gnb_answers == Some(false) {
+            assert_eq!(core.gnb_says(context, gnb_is_ready()), ignored);
+        }
+        assert_eq!(core.gnb_says(context, gnb_released()), ignored);
+        let (_, sent) = core.phone_says(context, None, ReleaseComplete { cause: None });
+        assert_ended(&sent, context, false);
+        assert_eq!(core.reported(), [released(1)]);
         core.assert_nothing_is_left();
     }
 }

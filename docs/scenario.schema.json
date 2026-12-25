@@ -34,6 +34,11 @@
           "type": "string"
         },
         {
+          "const": "network_close_session",
+          "description": "The network releases a data session (TS 24.501 §6.3.3).",
+          "type": "string"
+        },
+        {
           "const": "ping",
           "description": "The phone sends one ping to a host in the data network of a session.",
           "type": "string"
@@ -380,7 +385,7 @@
         },
         "session": {
           "default": 1,
-          "description": "Number of the data session that `open_session`, `close_session` or `ping` is about.\n1 if absent.",
+          "description": "Number of the data session that `open_session`, `close_session`,\n`network_close_session` or `ping` is about. 1 if absent.",
           "format": "uint8",
           "maximum": 15,
           "minimum": 1,

@@ -267,6 +267,28 @@ fn a_phone_can_leave_in_every_way() {
     }
 }
 
+#[test]
+fn the_network_can_end_a_data_session() {
+    let example = std::fs::read_to_string(PING).unwrap();
+    let release = "  - {at: 4500ms, phone: phone-1, do: network_close_session}\n\ncapture:";
+    let path = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("network-close.yaml");
+    std::fs::write(&path, example.replace("\ncapture:", release)).unwrap();
+
+    let output = run(&["sim", path.to_str().unwrap()]);
+
+    assert!(output.status.success());
+    let text = String::from_utf8(output.stdout).unwrap();
+    for line in [
+        "timeline  sends command to end session 1 of a phone: RegularDeactivation to smf\n",
+        "smf       ended session 1 of a phone\n",
+        "phone-1   has no data session 1 any more: the network released it (RegularDeactivation)\n",
+        ", 1 of 1 phones registered, 2 pings answered\n",
+    ] {
+        assert!(text.contains(line), "{line} is not in {text}");
+    }
+    assert!(!text.contains("999700000000001"), "{text}");
+}
+
 /// The run does what it should, so it is a success.
 #[test]
 fn tells_why_a_phone_is_refused() {
