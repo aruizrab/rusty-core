@@ -295,12 +295,19 @@ impl SecurityContext {
     /// authenticate the phone again, because new keys start to count at zero
     /// (TS 24.501 §4.4.3.5).
     ///
-    /// How close is our choice. What is left is enough for an authentication in which
-    /// messages are lost and repeated.
+    /// How close is our choice: 1024 counts are left then. An authentication in which
+    /// messages are lost and repeated needs far fewer. The sender has to keep other
+    /// messages from using them up, see [`sends_left`](Self::sends_left).
     #[must_use]
     pub fn needs_new_keys(&self) -> bool {
-        const LIMIT: u32 = (1 << 24) - 1024;
+        const LIMIT: u32 = Counter::END - 1024;
         self.next_sent.0 >= LIMIT || self.next_received.0 >= LIMIT
+    }
+
+    /// How many messages this side can still protect with these keys.
+    #[must_use]
+    pub const fn sends_left(&self) -> u32 {
+        Counter::END.saturating_sub(self.next_sent.0)
     }
 
     /// Encrypts or decrypts, which is one operation.
@@ -369,6 +376,9 @@ impl From<DeregistrationRequest> for InitialMessage {
 struct Counter(u32);
 
 impl Counter {
+    /// One past the largest count, which has 24 bits (TS 24.501 §4.4.3.1).
+    const END: u32 = 1 << 24;
+
     /// The count, or `None` if they are used up.
     fn current(self) -> Option<NasCount> {
         let [0, high, low, sequence_number] = self.0.to_be_bytes() else {
@@ -575,6 +585,23 @@ mod tests {
             }
             assert!(phone.needs_new_keys());
         }
+    }
+
+    #[test]
+    fn tells_how_many_messages_can_still_be_sent() {
+        let (mut phone, mut network) = pair(LAST - 1);
+        assert_eq!(phone.sends_left(), 2);
+        let message = RegistrationComplete.into();
+        for left in [1, 0] {
+            phone.protect(&message).unwrap();
+            assert_eq!(phone.sends_left(), left);
+        }
+        assert_eq!(phone.protect(&message), Err(ProtectError::CountsUsedUp));
+        // What arrives uses up none.
+        assert_eq!(network.sends_left(), 2);
+        phone = pair(LAST - 1).0;
+        network.open(&phone.protect(&message).unwrap()).unwrap();
+        assert_eq!(network.sends_left(), 2);
     }
 
     #[test]

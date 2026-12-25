@@ -321,15 +321,19 @@ impl Smf {
             return;
         };
         match (&session.stage, result) {
-            (Stage::Offering(offer), Err(namf::Error::RegistrationOngoing))
-                if offer.tries < MAX_TRIES =>
-            {
+            (
+                Stage::Offering(offer),
+                Err(namf::Error::RegistrationOngoing | namf::Error::InsufficientResources),
+            ) if offer.tries < MAX_TRIES => {
                 let offer = offer.clone();
                 self.enter(id, Stage::Postponed(offer), Some(RETRY_AFTER), ctx);
             }
             // A release is tried again anyway when the timer expires.
             (_, Ok(Transferred::Initiated))
-            | (Stage::Releasing(_), Err(namf::Error::RegistrationOngoing)) => {}
+            | (
+                Stage::Releasing(_),
+                Err(namf::Error::RegistrationOngoing | namf::Error::InsufficientResources),
+            ) => {}
             // Another SMF has a newer session with this number, so the AMF must not be told
             // (TS 29.518 §5.2.2.3.1.2).
             (Stage::Offering(_) | Stage::Releasing(_), Err(namf::Error::InvalidSmContext)) => {
