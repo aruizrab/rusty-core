@@ -17,7 +17,8 @@ import duckdb
 directory = sys.argv[1]
 # What docs/datasets.md says about the columns.
 columns = {
-    "id": "UBIGINT", "cause": "UBIGINT", "time_ns": "UBIGINT", "node": "VARCHAR",
+    "id": "UBIGINT", "cause": "UBIGINT", "label": "UBIGINT",
+    "time_ns": "UBIGINT", "node": "VARCHAR",
     "kind": "VARCHAR", "peer": "VARCHAR", "timer": "UBIGINT", "expires_ns": "UBIGINT",
     "interface": "VARCHAR", "name": "VARCHAR", "octets": "BLOB", "data": "JSON",
 }

@@ -30,6 +30,7 @@ use sha2::{Digest, Sha256};
 const REGISTRATION: &str = include_str!("../../../../scenarios/one-registration.yaml");
 const PING: &str = include_str!("../../../../scenarios/one-ping.yaml");
 const FAULTS: &str = include_str!("../../../../scenarios/faults.yaml");
+const MISBEHAVIOR: &str = include_str!("../../../../scenarios/misbehaving-phones.yaml");
 
 fn without_export() -> String {
     let changed = REGISTRATION.replace("export_keys: true", "export_keys: false");
@@ -306,7 +307,7 @@ fn the_manifest_describes_every_other_file() {
             "scenario.yaml"
         ]
     );
-    assert_eq!(manifest["tables"]["schema"], 1);
+    assert_eq!(manifest["tables"]["schema"], 2);
     // The file itself has the versions too.
     let reader = SerializedFileReader::new(Bytes::from(dataset.files["events.parquet"].clone()));
     let metadata = reader.unwrap().metadata().file_metadata().clone();
@@ -314,7 +315,7 @@ fn the_manifest_describes_every_other_file() {
     assert_eq!(metadata.created_by(), writer);
     let pairs = metadata.key_value_metadata().unwrap();
     let schema = pairs.iter().find(|pair| pair.key == "rusty_core.schema");
-    assert_eq!(schema.unwrap().value.as_deref(), Some("1"));
+    assert_eq!(schema.unwrap().value.as_deref(), Some("2"));
     assert_eq!(dataset.files.len(), names.len() + 1);
     for (name, entry) in listed {
         let file = &dataset.files[name.as_str()];
@@ -428,7 +429,7 @@ impl Observer<AnyNode> for Events {
 
 #[test]
 fn both_tables_have_every_event() {
-    for scenario in [PING, FAULTS] {
+    for scenario in [PING, FAULTS, MISBEHAVIOR] {
         let mut events = Events::default();
         let dataset = record(scenario, &mut events);
 
@@ -554,6 +555,78 @@ fn the_tables_say_what_a_fault_did_and_led_to() {
     ] {
         assert!(led_to.contains(&effect), "{effect:?} in {led_to:?}");
     }
+}
+
+/// Follows the causes of a complete table, while the recorder forgets what it needs no more.
+#[test]
+fn labels_follow_the_causes() {
+    // Also faults that strike the messages of phones that misbehave.
+    let faults = "faults:
+  double: {at: 5s, do: duplicate, by: 10ms, interface: radio, chance: \"20%\"}
+  late: {at: 5s, do: delay, by: 5ms, interface: n2, chance: \"20%\"}
+  crash: {at: 12s, do: restart, node: amf}
+
+capture:";
+    let both = MISBEHAVIOR.replace("capture:", faults);
+    for (scenario, has_labels) in [
+        (PING, false),
+        (FAULTS, true),
+        (MISBEHAVIOR, true),
+        (&both, true),
+    ] {
+        let rows = rows(&record(scenario, ()));
+        // The rows by number, each with its label.
+        let mut known: BTreeMap<u64, (&Value, Option<u64>)> = BTreeMap::new();
+        // For inputs that made a phone misbehave, the row that says so.
+        let mut misbehaves = BTreeMap::new();
+        for row in &rows {
+            let id = row["id"].as_u64().unwrap();
+            let expected = row["cause"].as_u64().and_then(|cause| {
+                let (origin, label) = known[&cause];
+                let injected = (origin["kind"] == "fault").then_some(cause);
+                injected.or(misbehaves.get(&cause).copied()).or(label)
+            });
+            assert_eq!(row["label"].as_u64(), expected, "{row}");
+            known.insert(id, (row, expected));
+            if row["name"] == "Misbehaves" {
+                misbehaves.insert(row["cause"].as_u64().unwrap(), id);
+            }
+        }
+        let labels = rows.iter().filter(|row| row.get("label").is_some()).count();
+        assert_eq!(labels > 0, has_labels);
+    }
+}
+
+#[test]
+fn labels_say_what_a_misbehaving_phone_led_to() {
+    let rows = rows(&record(MISBEHAVIOR, ()));
+    let by_id: BTreeMap<_, _> = rows.iter().map(|row| (row["id"].as_u64(), row)).collect();
+    let mut led_to = BTreeSet::new();
+    for row in rows.iter().filter(|row| row.get("label").is_some()) {
+        let label = by_id[&row["label"].as_u64()];
+        assert_eq!(label["name"], "Misbehaves");
+        // No honest phone does anything because of the others.
+        let is_phone = label["node"] == row["node"];
+        let is_network = [
+            "amf", "ausf", "udm", "smf", "upf", "gnb-1", "gnb-2", "internet",
+        ]
+        .contains(&row["node"].as_str().unwrap());
+        assert!(is_phone || is_network, "{row}");
+        led_to.insert((
+            label["data"].as_str().unwrap(),
+            row["node"].as_str().unwrap(),
+        ));
+    }
+    for how in ["Replay", "Flood", "Malformed", "WrongKeys"] {
+        assert!(led_to.contains(&(how, "amf")), "{led_to:?}");
+    }
+    // A phone that behaves again is like any other.
+    let behaves = |row: &&Value| row["name"] == "Register" && row["node"] == "timeline";
+    assert!(
+        rows.iter()
+            .filter(behaves)
+            .all(|row| row.get("label").is_none())
+    );
 }
 
 /// What arrives, expires or is cancelled is described where it was sent or set.
