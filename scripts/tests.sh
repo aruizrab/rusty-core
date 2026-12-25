@@ -49,6 +49,8 @@ expect "a guide with a command that fails is noticed" fail "$(follow $'~~~sh\nfa
 expect "a guide with a command that ends the shell fails" fail "$(follow $'~~~sh\nexit 0\n~~~')"
 expect "a guide with another kind of block fails" fail "$(follow "$print"$'~~~bash\ntrue\n~~~')"
 expect "a guide with an indented block fails" fail "$(follow "$print"$'  ~~~sh\ntrue\n  ~~~')"
+expect "a guide with a block in a quote fails" fail "$(follow "$print"$'> ~~~sh\n> true\n> ~~~')"
+expect "a guide cannot show a pattern of the shell" fail "$(follow $'~~~sh\necho a\n~~~\n~~~text\n@(a|b)\n~~~')"
 expect "a guide with a block that does not end fails" fail "$(follow "$print"$'~~~sh\nfalse')"
 expect "a guide without commands fails" fail "$(follow 'Text')"
 rm "$guide"

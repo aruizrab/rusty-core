@@ -23,7 +23,8 @@ cd "$work/reader"
 # The guide clones main and builds there, but the code to check is the one next to this script.
 git() {
   mkdir rusty-core
-  ln -s "$root/scenarios" rusty-core/scenarios
+  # Without the toolchain file, rustup would take the default toolchain.
+  ln -s "$root/scenarios" "$root/rust-toolchain.toml" rusty-core/
 }
 cargo() { # run, argument...
   command cargo "$1" --quiet --locked --manifest-path "$root/Cargo.toml" "${@:2}"
@@ -31,7 +32,7 @@ cargo() { # run, argument...
 
 compare() { # expected text
   local pattern
-  pattern=$(sed 's/[][*?\\]/\\&/g; s/\.\.\./*/g' <<<"$1")
+  pattern=$(sed 's/[^[:alnum:][:space:]]/\\&/g; s/\\\.\\\.\\\./*/g' <<<"$1")
   # shellcheck disable=SC2053 # It is a pattern.
   if [[ $(<"$work/printed") != $pattern ]]; then
     echo "The guide shows this (<), but the commands before it print that (>):" >&2
@@ -57,7 +58,7 @@ for i in "${!lines[@]}"; do
       *) false ;;
     esac
     kind=''
-  elif [[ -z $kind && $line =~ ^[[:space:]]*(\`\`\`|~~~) ]]; then
+  elif [[ -z $kind && $line =~ \`\`\`|~~~ ]]; then
     doing="read the block in line $((i + 1)) of $guide"
     false # Written in a way that the lines above do not know.
   else
