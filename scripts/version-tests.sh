@@ -11,7 +11,9 @@ rustc --edition 2024 -o "$work/build" crates/portable/dataset/build.rs
 export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_SYSTEM=/dev/null
 export GIT_AUTHOR_NAME=a GIT_AUTHOR_EMAIL=a@example.org
 export GIT_COMMITTER_NAME=a GIT_COMMITTER_EMAIL=a@example.org
-unset GIT_DIR GIT_WORK_TREE
+# In a hook, these are about the repository that the hook is for, which must not change.
+mapfile -t variables < <(git rev-parse --local-env-vars)
+unset "${variables[@]}"
 
 expect() { # name, expected version, directory
   local found
@@ -57,7 +59,9 @@ mkdir -p "$repo/copy/crates/portable/dataset"
 expect "a copy inside another repository does not name that one" 1.2.3 "$repo/copy"
 
 mkdir -p "$work/archive/crates/portable/dataset"
-GIT_DIR=$repo/.git expect "nor does a build inside a hook of another one" 1.2.3 "$work/archive"
+GIT_DIR=$repo/.git GIT_WORK_TREE=$work/archive \
+  expect "nor does a build inside a hook of another one" 1.2.3 "$work/archive"
+GIT_INDEX_FILE=$work/none expect "what a hook commits does not matter" "$version" "$repo"
 
 # Cargo has to notice when it needs to run the script again.
 project=$work/project
@@ -90,5 +94,11 @@ expect_built "a program names its commit" ""
 echo text >"$project/README.md"
 commit_all two
 expect_built "the next build names the next commit" ""
+git -C "$project" config core.logAllRefUpdates false
+rm -r "$project/.git/logs"
+expect_built "nor does it need the log of Git" ""
+git -C "$project" reset --quiet --soft HEAD~
+expect_built "the next build notices another commit for the same files" ""
+git -C "$project" reset --quiet --hard
 echo '// More.' >>"$package/src/main.rs"
 expect_built "the next build notices a change" .modified

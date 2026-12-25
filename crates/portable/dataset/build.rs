@@ -1,7 +1,8 @@
 //! Finds out which commit is built, for `src/version.rs`.
 //!
-//! Sets nothing if Git does not know, for example in an archive of the source. This program runs
-//! on the machine that builds, also if it builds for a browser.
+//! Sets nothing if Git does not know, for example in an archive of the source. If Git knows later,
+//! only a build after `cargo clean` finds out. This program runs on the machine that builds, also if
+//! it builds for a browser.
 
 #![expect(
     clippy::disallowed_types,
@@ -42,7 +43,9 @@ fn commit() -> Option<(String, bool)> {
     let status = [&status[..], &SOURCE].concat();
     let is_modified = !git(root, &status)?.is_empty();
     // A commit, a checkout and `git add` change one of these.
-    for name in ["HEAD", "index", "logs/HEAD"] {
+    let branch = git(root, &["symbolic-ref", "--quiet", "HEAD"]);
+    let names = ["HEAD", "index", "logs/HEAD"].into_iter();
+    for name in names.chain(branch.as_deref()) {
         watch(&root.join(git(root, &["rev-parse", "--git-path", name])?));
     }
     for name in SOURCE {
