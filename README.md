@@ -72,7 +72,8 @@ download, but does not show who made it.
 - **Code:** [`crates`](crates), sorted by
   [what each crate may do](CONTRIBUTING.md#where-code-goes).
 - **Questions and bugs:** [open an issue](https://github.com/aruizrab/rusty-core/issues/new/choose).
-- **Vulnerabilities:** [report them privately](SECURITY.md).
+- **Security:** [threat model](docs/threat-model.md), and how to
+  [report a vulnerability privately](SECURITY.md).
 - **Contributing:** [contribution guide](CONTRIBUTING.md) and
   [code of conduct](CODE_OF_CONDUCT.md).
 - **Decisions and roles:** [ADRs](docs/adr) and [governance](GOVERNANCE.md).

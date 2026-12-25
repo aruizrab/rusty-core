@@ -1,0 +1,153 @@
+# Threat model
+
+Who and what can influence Rusty Core, what an attacker could do with that, and what stands in the way.
+Assessed on 2026-12-25 on commit `3a32cc6`, by reading the design and the code and by trying some of the
+attacks. No outside expert has checked it. Report a weakness [in private](../SECURITY.md).
+
+**The result:** today the program only runs simulations from a file, so there is little to attack. The
+most likely serious problem is an attack on how it is built and published. **That changes
+when it opens its first network port** in v0.3.0. What most has to be there by then: keys and random numbers
+that do not follow from the seed ([#295](https://github.com/aruizrab/rusty-core/issues/295)), a decision about who may attach ([#296](https://github.com/aruizrab/rusty-core/issues/296)), a limit on what
+strangers make the core remember ([#297](https://github.com/aruizrab/rusty-core/issues/297)), and recordings that do not expose real people ([#298](https://github.com/aruizrab/rusty-core/issues/298)).
+
+**It is not made for a production network**, now or with these fixed.
+
+## What is worth protecting
+
+| What | Where it is | If it gets out or is changed |
+|---|---|---|
+| Subscriber keys (K, OPc) and the private key of the home network | The UDM and the simulated SIMs, and `keys.json` if a scenario asks for it | Today they are test keys that anyone with the scenario can compute. Configured keys would let someone be that subscriber or read their identity |
+| Keys that follow from them, from K_AUSF to K_gNB | AUSF, AMF, phone, gNB, messages under way and saved state | Someone can read and forge the messages of a phone |
+| Identities, places and traffic of subscribers | AMF, SMF, UDM, UPF and every recording | Harmless for simulated phones, personal data for real ones |
+| The truth of a recording | The run directory | Research and models rest on false data |
+| The computer or cluster that runs the core | | Someone else controls it or makes it useless |
+| The source, the releases and the maintainer's GitHub account | GitHub | Every user runs the attacker's code |
+
+## Who acts
+
+| Actor | Does | Trusted? |
+|---|---|---|
+| User | Writes or picks a scenario, runs it, shares the recording | Yes, with their own computer. Their files can come from others |
+| Phone | Registers, opens data sessions, sends packets | No, not even after it has proved who it is |
+| gNB | Attaches to the AMF, passes on messages, carries packets to the UPF | With the phones that it serves, and with nothing else |
+| Data network | Answers the packets of phones | No |
+| Core function | Serves the other functions | Yes in one process. Between processes only after it proved who it is (planned) |
+| Person or AI agent on the control API (planned) | Reads state, operates the core, changes the experiment | As far as their role goes |
+| Other websites in the user's browser (planned) | Try to reach a core on the same computer | No |
+| Maintainer | Directs, approves releases | Yes |
+| AI agent that develops | Writes, reviews and merges with the maintainer's access | Within [GOVERNANCE.md](../GOVERNANCE.md). It can be deceived |
+| Contributor, and anyone who writes on GitHub | Proposes code and text | No, until it is reviewed |
+| Dependencies, build tools and GitHub | Become part of what we ship, or make it | We have to trust them, and limit what each can reach |
+
+[architecture.md](architecture.md) shows how the parts work together.
+
+## Interfaces
+
+### Today
+
+| Interface | What goes in and out | Described in |
+|---|---|---|
+| Command line | `sim`, `validate`, `schema`; text and an exit code | [scenarios.md](scenarios.md#run) |
+| Scenario file | One YAML file, read whole and checked before anything runs | [scenarios.md](scenarios.md#format) |
+| Run directory | New files with the rights that the user's system gives by default. Nothing is overwritten | [datasets.md](datasets.md) |
+| N1, N2, N3, N4 and N6 | Real messages, but only between simulated nodes in one process. No socket is opened | [architecture.md](architecture.md#rules) |
+| Release files | Signed programs for Linux | [README.md](../README.md#download-and-verify) |
+
+### Planned
+
+| Interface | From | Who can send to it | Protection |
+|---|---|---|---|
+| N2 (SCTP 38412) and N3 (UDP 2152) | v0.3.0 | Whoever reaches the port | The network around it. Encryption is left to the operator, see [#296](https://github.com/aruizrab/rusty-core/issues/296) |
+| N6, to real networks | v0.3.0 | Phones, and hosts that answer them | Phones cannot reach the host or the cluster ([#29](https://github.com/aruizrab/rusty-core/issues/29)) |
+| Recordings opened in the console | v0.3.0 | Whoever made the recording | [#299](https://github.com/aruizrab/rusty-core/issues/299) |
+| Container image | v0.3.0 | | No special rights ([#181](https://github.com/aruizrab/rusty-core/issues/181)) |
+| Control API: gRPC and REST | v0.4.0 | Whoever reaches the port, and websites in the user's browser | Local machine only, a token, checks of `Host` and `Origin` ([#52](https://github.com/aruizrab/rusty-core/issues/52), [#61](https://github.com/aruizrab/rusty-core/issues/61)) |
+| Core on the landing page | v0.4.0 | The visitor, for themselves | The browser's sandbox |
+| MCP, for AI agents | v0.5.0 | Agents, and texts that they read | Roles, a policy and an audit log ([#194](https://github.com/aruizrab/rusty-core/issues/194), [#195](https://github.com/aruizrab/rusty-core/issues/195), [#196](https://github.com/aruizrab/rusty-core/issues/196)) |
+| Calls between functions (HTTP/2) and N4 (UDP 8805) | v0.7.0 | Whoever reaches the port | TLS and tokens for the calls ([#209](https://github.com/aruizrab/rusty-core/issues/209), [#114](https://github.com/aruizrab/rusty-core/issues/114)), the network for N4 ([#301](https://github.com/aruizrab/rusty-core/issues/301)) |
+
+## Threats
+
+*Likely* and *damage* are judgments, not measurements. A threat is **serious** if one of them is high and the
+other at least medium. The rating is for the version in which the interface arrives, without what is still
+missing.
+
+### Files from strangers
+
+| Threat | Likely | Damage | What stands in the way | Missing |
+|---|---|---|---|---|
+| A scenario crashes the program or takes over the computer | Low | High | No `unsafe` code of ours. The parser refuses unknown keys, tags and merged keys. Names cannot hold a path or control characters, and errors show control characters as text. Files with nested aliases, 2 million open brackets and 200 MB of comment were refused within a second | Fuzzing: [#83](https://github.com/aruizrab/rusty-core/issues/83) |
+| A valid scenario runs forever or fills the memory | High | Low today, **high** on the API | The user stops it | **[#300](https://github.com/aruizrab/rusty-core/issues/300)** |
+| A recording from a stranger runs a script in the console | Medium | **High** | | **[#299](https://github.com/aruizrab/rusty-core/issues/299)** |
+| A recording was changed to mislead | Low | Medium | `manifest.json` has a checksum of each file. That finds damage, not forgery, but anyone can repeat a simulation and compare | |
+| A recording harms Wireshark or another tool | Low | Medium | Not in our hands. Keep the tool up to date | |
+
+### Phones
+
+| Threat | Likely | Damage | What stands in the way | Missing |
+|---|---|---|---|---|
+| A malformed message stops the core | High | **High** | Decoders return errors, set limits before they reserve memory and are fuzzed on each pull request. Scenarios can send damaged and random messages | **[#302](https://github.com/aruizrab/rusty-core/issues/302)** |
+| A phone claims to be another one | Medium | **High** | 5G-AKA. A new connection replaces the old one only after the phone has proved who it is. Answers are compared in constant time | |
+| Someone changes or repeats the signaling of a phone | Medium | **High** | Integrity protection is always on (128-NIA2), a count is accepted once, and new keys come before the counts run out (TS 33.501 §6.4.3.1 and §6.4.5) | Other algorithms: [#41](https://github.com/aruizrab/rusty-core/issues/41) |
+| Someone follows a phone by its identity | Medium | Medium | SUCI with both profiles, on by default. Temporary identities are random and change with each registration (TS 33.501 §6.12.2 and §6.12.3) | Real randomness: [#295](https://github.com/aruizrab/rusty-core/issues/295) |
+| Phones flood the core with registrations | High | **High** | Every wait ends after a time, and up to 32 messages wait for a phone | **[#297](https://github.com/aruizrab/rusty-core/issues/297)**, **[#115](https://github.com/aruizrab/rusty-core/issues/115)** |
+| A phone sends packets with the address of another | Medium | Medium | The rules of the SMF accept only its own address from its tunnel | |
+| A phone reaches the host, the cluster or cloud metadata through N6 | High | **High** | There is only a simulated network today | **[#29](https://github.com/aruizrab/rusty-core/issues/29)** |
+
+### The network of the core
+
+| Threat | Likely | Damage | What stands in the way | Missing |
+|---|---|---|---|---|
+| Someone predicts keys, challenges or temporary identities from the seed | High | **High** | Harmless in `sim`, where it is intended | **[#295](https://github.com/aruizrab/rusty-core/issues/295)** |
+| A stranger attaches as a gNB and gets the K_gNB of phones | Medium | **High** | Numbers of another gNB's phones are refused. But any gNB with the right network is accepted | **[#296](https://github.com/aruizrab/rusty-core/issues/296)** |
+| Someone injects packets into tunnels, or closes them | Medium | **High** | Tunnel numbers are random, but the sender is not checked | **[#296](https://github.com/aruizrab/rusty-core/issues/296)** |
+| Someone reads N2, N3 or N4 | Medium | **High** | Nothing in the program. TS 33.501 §9.2, §9.3 and §9.9 ask for IPsec or a network that is physically secure | **[#296](https://github.com/aruizrab/rusty-core/issues/296)**, **[#301](https://github.com/aruizrab/rusty-core/issues/301)** |
+| A stranger controls the UPF over N4 | Medium | **High** | The UPF accepts only SMFs from its configuration, and each only for its own sessions. An address over UDP is easy to forge | **[#301](https://github.com/aruizrab/rusty-core/issues/301)** |
+| A stranger calls a function, for example to get authentication vectors | Medium | **High** | Functions are in one process. The AUSF and the UDM answer everyone in it | **[#209](https://github.com/aruizrab/rusty-core/issues/209)**, **[#114](https://github.com/aruizrab/rusty-core/issues/114)** |
+| SCTP is flooded or its packets forged | Medium | Medium | Not built yet | [#85](https://github.com/aruizrab/rusty-core/issues/85) |
+
+### The control API, browsers and agents
+
+| Threat | Likely | Damage | What stands in the way | Missing |
+|---|---|---|---|---|
+| A website drives the core on the user's computer | Medium | **High** | Not built yet | **[#61](https://github.com/aruizrab/rusty-core/issues/61)**, **[#52](https://github.com/aruizrab/rusty-core/issues/52)** |
+| Someone does more than their role allows | Medium | **High** | Not built yet | **[#195](https://github.com/aruizrab/rusty-core/issues/195)** |
+| Text from the network, such as the name of a node, gives orders to an AI agent | High | **High** | Not built yet | **[#194](https://github.com/aruizrab/rusty-core/issues/194)**, **[#195](https://github.com/aruizrab/rusty-core/issues/195)** |
+| Someone hides what they did | Low | Medium | Not built yet | [#196](https://github.com/aruizrab/rusty-core/issues/196) |
+| A snapshot from a stranger crashes the core | Low | Medium | Not built yet | [#51](https://github.com/aruizrab/rusty-core/issues/51) |
+
+### Keys and personal data
+
+| Threat | Likely | Damage | What stands in the way | Missing |
+|---|---|---|---|---|
+| Configured keys end up in output, a recording or the API | Medium | **High** | Key types cannot be written by accident: `Debug` hides them and they do not serialize without an explicit choice. Whoever watches a run gets messages without keys, and tests search recordings for them. Export is off by default and covers only generated keys | **[#295](https://github.com/aruizrab/rusty-core/issues/295)** for configured ones |
+| Keys stay in memory or in a crash dump | Low | Medium | Keys are erased when dropped. Copies on the stack can remain | |
+| Someone learns a key from how long an operation takes | Low | **High** | Comparisons in constant time, and AES and elliptic curves from the RustCrypto and dalek libraries. We did not measure it | |
+| A shared recording exposes real subscribers | Medium | **High** | There are only simulated phones today | **[#298](https://github.com/aruizrab/rusty-core/issues/298)** |
+
+### Source, build and releases
+
+| Threat | Likely | Damage | What stands in the way | Missing |
+|---|---|---|---|---|
+| A dependency or build tool turns hostile | Medium | **High** | Dependencies come only from crates.io, locked with checksums. Routine updates wait seven days. Known holes and withdrawn versions fail CI. Actions are pinned by commit. The job that builds can neither sign nor write | |
+| Text on GitHub deceives an AI agent, which has the maintainer's access | High | **High** | Agents treat text from others as information, not orders ([AGENTS.md](../AGENTS.md)). A review counts only from the maintainer's account, pull requests from forks wait for the maintainer, and only the maintainer publishes. GitHub cannot enforce the last three | |
+| An agent merges a mistake or a hidden weakness | Medium | **High** | An agent with another model and no part in the work [reviews each change](review.md). CI, CodeQL and fuzzing have to pass | |
+| Someone takes over the maintainer's account | Low | **High** | Nobody can push to `main` without a pull request and passing checks. Published releases cannot be changed. An owner of the account can still switch both off | |
+| A pull request steals a secret or poisons a release | Medium | **High** | The repository has no stored secrets. Forks get a token that can only read, and a release uses no cache | |
+| A download was replaced | Low | **High** | Each file has signed provenance, which [the readme](../README.md#download-and-verify) shows how to check. Nobody is forced to | Container image: [#181](https://github.com/aruizrab/rusty-core/issues/181) |
+
+## What remains
+
+These have no issue, because we accept them for now:
+
+- **One person and one account.** No second person approves anything, and agents share the account. The
+  account should have two-factor authentication with a passkey or hardware key.
+- **Reviewers of the same kind.** Agents can share a blind spot. No outside audit is planned.
+- **N2, N3 and N4 without encryption of our own.** 3GPP leaves the choice of protection to the operator.
+- **A hostile dependency could change a release while it is built.** The signature says where a file was built,
+  not that the code is good. We have not tried whether two builds give the same file, which would help to notice.
+
+## Keeping this current
+
+A pull request that adds an interface or an actor, or that moves a secret, updates this file. Before each
+release, someone reads it again and changes the date above.
