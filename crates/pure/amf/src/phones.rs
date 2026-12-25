@@ -18,6 +18,14 @@ use serde::{Deserialize, Serialize};
 
 use crate::sessions::{Delivery, radio::RadioSessions};
 
+/// How many messages can wait for one phone. Our choice: two for each of the 15 sessions
+/// that a phone can have (TS 24.007 §11.2.3.1b), and some more.
+const MAX_HELD: usize = 32;
+
+/// How many counts are kept for the messages that give a phone new keys. Our choice: half
+/// of what is left when that starts.
+const RESERVE: u32 = 512;
+
 /// Where a phone is connected.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct Connection {
@@ -701,10 +709,25 @@ impl Phones {
         }
     }
 
-    /// Keeps something for a phone until [`Self::take_held`].
-    pub(crate) fn hold(&mut self, id: AmfUeNgapId, held: Delivery) {
-        if let Some(phone) = self.by_id.get_mut(&id) {
-            phone.held.push(held);
+    /// Whether a phone is about to get new keys, and what is left of the counts of the old
+    /// ones is for the messages that do that (TS 24.501 §4.4.3.5).
+    pub(crate) fn saves_counts(&self, id: AmfUeNgapId) -> bool {
+        self.by_id.get(&id).is_some_and(|phone| {
+            let security = phone.security.as_ref();
+            !matches!(phone.step, Step::Registered { .. })
+                && security.is_some_and(|security| security.context.sends_left() <= RESERVE)
+        })
+    }
+
+    /// Keeps something for a phone until [`Self::take_held`]. Gives it back if too much
+    /// waits already.
+    pub(crate) fn hold(&mut self, id: AmfUeNgapId, held: Delivery) -> Option<Delivery> {
+        match self.by_id.get_mut(&id) {
+            Some(phone) if phone.held.len() < MAX_HELD => {
+                phone.held.push(held);
+                None
+            }
+            _ => Some(held),
         }
     }
 

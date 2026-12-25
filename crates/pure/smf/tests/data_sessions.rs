@@ -1212,9 +1212,20 @@ fn a_gnb_that_does_not_answer_leaves_nothing_behind() {
     finish_release(&mut core, context, &release, false);
 }
 
+/// Why the AMF may take a message for a phone only later.
+const BUSY: [namf::Error; 2] = [
+    namf::Error::RegistrationOngoing,
+    namf::Error::InsufficientResources,
+];
+
 #[test]
-fn a_phone_that_registers_gets_its_answer_later() {
-    let ongoing = Err(namf::Error::RegistrationOngoing);
+fn a_phone_that_is_busy_gets_its_answer_later() {
+    for error in BUSY {
+        gets_its_answer_later(Err(error));
+    }
+}
+
+fn gets_its_answer_later(ongoing: Result<Transferred, namf::Error>) {
     let mut core = Core::new();
     let (context, mut transfer) = core.offered(1);
     for _ in 0..4 {
@@ -1456,13 +1467,13 @@ fn a_release_is_asked_for_five_times() {
     let Updated { nas, gnb } = answer.unwrap();
     assert_eq!(core.gnb_says(context, gnb_released()).1, []);
     assert!(gnb.is_some());
-    for _ in 0..4 {
+    for error in BUSY.repeat(2) {
         core.network.run(SECONDS * 16);
         let again = core.transfer();
         assert_eq!(again.operation.nas, nas);
         // The gNB is done.
         assert_eq!(again.operation.gnb, None);
-        core.answer_transfer(&again, Err(namf::Error::RegistrationOngoing));
+        core.answer_transfer(&again, Err(error));
         assert_eq!(core.sent(), []);
     }
     core.network.run(SECONDS * 16);
