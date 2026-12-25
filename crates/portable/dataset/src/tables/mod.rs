@@ -18,7 +18,7 @@ use rusty_core_gnb::{Downlink, Uplink};
 use rusty_core_node::{EventId, EventKind, Input, NodeId, Observed, RunEvent};
 use rusty_core_setup::{Event, Message, Timer};
 use serde::{Serialize, Serializer};
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 
 use self::parquet::ParquetTable;
 use crate::node_name;
@@ -194,9 +194,10 @@ fn message_content(message: Message) -> io::Result<Content> {
         }) => {
             let name = gtpu::Packet::decode(&octets).map(|packet| packet.message.name());
             let mut content = on_wire("n3", name.ok(), octets);
-            if marking.is_some() || stands_for.is_some() {
-                content.data = Some(json!({ "marking": marking, "stands_for": stands_for }));
-            }
+            content.data = present([
+                ("marking", json!(marking)),
+                ("stands_for", json!(stands_for)),
+            ]);
             content
         }
         Message::N4(Datagram(octets)) => {
@@ -205,7 +206,7 @@ fn message_content(message: Message) -> io::Result<Content> {
         }
         Message::N6(IpPacket { octets, stands_for }) => {
             let mut content = on_wire("n6", None, octets);
-            content.data = stands_for.map(|amount| json!({ "stands_for": amount }));
+            content.data = present([("stands_for", json!(stands_for))]);
             content
         }
         Message::Namf(message) => in_words("namf", tagged(&message)?),
@@ -216,7 +217,7 @@ fn message_content(message: Message) -> io::Result<Content> {
         Message::Uplink(uplink) => match uplink {
             Uplink::Connect { cause, s_tmsi, nas } => {
                 let mut content = on_n1(nas.0);
-                content.data = Some(json!({ "cause": cause, "s_tmsi": s_tmsi }));
+                content.data = present([("cause", json!(cause)), ("s_tmsi", json!(s_tmsi))]);
                 content
             }
             Uplink::Nas(nas) => on_n1(nas.0),
@@ -226,8 +227,11 @@ fn message_content(message: Message) -> io::Result<Content> {
                 packet: IpPacket { octets, stands_for },
             } => {
                 let mut content = on_wire("radio", Some("Data"), octets);
-                content.data =
-                    Some(json!({ "session": session, "flow": flow, "stands_for": stands_for }));
+                content.data = present([
+                    ("session", json!(session)),
+                    ("flow", json!(flow)),
+                    ("stands_for", json!(stands_for)),
+                ]);
                 content
             }
             Uplink::Release => in_words("radio", tagged(&Uplink::Release)?),
@@ -239,7 +243,10 @@ fn message_content(message: Message) -> io::Result<Content> {
                 packet: IpPacket { octets, stands_for },
             } => {
                 let mut content = on_wire("radio", Some("Data"), octets);
-                content.data = Some(json!({ "session": session, "stands_for": stands_for }));
+                content.data = present([
+                    ("session", json!(session)),
+                    ("stands_for", json!(stands_for)),
+                ]);
                 content
             }
             downlink @ (Downlink::Reject | Downlink::Release) => {
@@ -247,6 +254,15 @@ fn message_content(message: Message) -> io::Result<Content> {
             }
         },
     })
+}
+
+/// The fields that have a value, or nothing if none has.
+fn present<const N: usize>(fields: [(&str, Value); N]) -> Option<Value> {
+    let fields = fields.into_iter().filter(|(_, value)| !value.is_null());
+    let fields: Map<_, _> = fields
+        .map(|(name, value)| (name.to_owned(), value))
+        .collect();
+    (!fields.is_empty()).then_some(Value::Object(fields))
 }
 
 /// A NAS message. Its name is unknown if it is encrypted, or marked as such.
@@ -344,6 +360,7 @@ fn hexadecimal<S: Serializer>(octets: &Option<Vec<u8>>, to: S) -> Result<S::Ok, 
 mod tests {
     use rusty_core_codec::{pfcp::Dscp, traffic::Amount};
     use rusty_core_node::Time;
+    use rusty_core_types::{PduSessionId, Qfi};
 
     use super::*;
 
@@ -438,6 +455,36 @@ mod tests {
             row["data"],
             json!({ "marking": 46, "stands_for": { "packets": 10, "octets": 840 } })
         );
+    }
+
+    #[test]
+    fn a_packet_that_stands_for_itself_does_not_say_so() {
+        let packet = || IpPacket {
+            octets: vec![0x45],
+            stands_for: None,
+        };
+        let session = PduSessionId::new(1).unwrap();
+        for (message, data) in [
+            (Message::N3(TunnelDatagram::new(vec![0xFF])), None),
+            (Message::N6(packet()), None),
+            (
+                Message::Uplink(Uplink::Data {
+                    session,
+                    flow: Qfi::new(1).unwrap(),
+                    packet: packet(),
+                }),
+                Some(json!({ "session": 1, "flow": 1 })),
+            ),
+            (
+                Message::Downlink(Downlink::Data {
+                    session,
+                    packet: packet(),
+                }),
+                Some(json!({ "session": 1 })),
+            ),
+        ] {
+            assert_eq!(sent(&message).get("data"), data.as_ref());
+        }
     }
 
     #[test]
