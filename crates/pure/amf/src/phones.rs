@@ -24,7 +24,7 @@ const MAX_HELD: usize = 32;
 
 /// How many counts are kept for the messages that give a phone new keys. Our choice: half
 /// of what is left when that starts.
-const RESERVE: u32 = 512;
+const RESERVE: u32 = SecurityContext::RENEW_AT / 2;
 
 /// Where a phone is connected.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

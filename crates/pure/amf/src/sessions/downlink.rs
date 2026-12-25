@@ -187,10 +187,11 @@ impl Amf {
         }
     }
 
-    /// Handles what waited for a phone that did not get new keys. If the old ones have too
-    /// few counts left, messages for the phone are refused. Waiting on would ask for new keys
-    /// again at once, for as long as the AUSF fails.
-    pub(crate) fn deliver_with_old_keys(
+    /// Handles what waited for a phone once the change of its keys has ended. With new keys,
+    /// all of it is sent. If the phone did not get any and the old ones have too few counts
+    /// left, messages for the phone are refused, or dropped if no SMF asked for the delivery.
+    /// Waiting on would ask for new keys again at once, for as long as the AUSF fails.
+    pub(crate) fn deliver_after_key_change(
         &mut self,
         id: AmfUeNgapId,
         held: Vec<Delivery>,
