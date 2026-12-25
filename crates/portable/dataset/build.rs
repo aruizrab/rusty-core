@@ -42,8 +42,9 @@ fn commit() -> Option<(String, bool)> {
     let status = ["status", "--porcelain", "--untracked-files=normal", "--"];
     let status = [&status[..], &SOURCE].concat();
     let is_modified = !git(root, &status)?.is_empty();
-    // A commit, a checkout and `git add` change one of these.
-    for name in ["HEAD", "index", "refs/heads"] {
+    // A commit, a checkout and `git add` change one of these. A repository keeps its branches either
+    // in `refs/heads` or in `reftable`, and in the second case `HEAD` never changes.
+    for name in ["HEAD", "index", "refs/heads", "reftable"] {
         watch(&root.join(git(root, &["rev-parse", "--git-path", name])?));
     }
     for name in SOURCE {
