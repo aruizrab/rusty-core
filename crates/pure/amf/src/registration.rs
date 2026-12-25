@@ -169,7 +169,9 @@ impl Amf {
             }
             return;
         }
+        let supi = self.phones.supi(id);
         self.phones.start_over(id);
+        self.give_up_sessions_if_unknown(id, supi, ctx);
         match self.phones.security(id).map(|security| security.key_set) {
             // The request was protected with them.
             Some(key_set) => self.continue_with_keys(id, request, key_set, ctx),
@@ -315,6 +317,13 @@ impl Amf {
                 self.enter(id, step, ctx);
                 ctx.emit(|| Event::Registered { phone: id, guti });
             }
+            (step, nas::Message::UlNasTransport(transport)) if step.registration().is_some() => {
+                let registration = step.registration().cloned();
+                self.phones.set_step(id, step);
+                if let Some(registration) = registration {
+                    self.receive_transport(id, &registration, transport, ctx);
+                }
+            }
             (step, _) => {
                 self.phones.set_step(id, step);
                 ctx.emit(|| Event::UnexpectedNas(id));
@@ -446,6 +455,9 @@ impl Amf {
             return;
         };
         self.enter(id, Step::UdmRegistration { request, k_gnb }, ctx);
+        // The phone has no session any more. The clause says so for an AMF from which the
+        // phone went to another one (step 14d).
+        self.give_up_sessions(id, supi, ctx);
         let operation = RegisterAmf {
             supi,
             guami: self.config.guami,
@@ -497,7 +509,8 @@ impl Amf {
             .unwrap_or_default();
         available.retain(|slice| self.config.slices.contains(slice));
         let allowed_slices = slices::allowed(&request.slices, &data.slices, &available);
-        if allowed_slices.is_empty() {
+        let default_slice = slices::for_sessions(&allowed_slices, &data.slices);
+        let Some(default_slice) = default_slice else {
             // Cause 62 is only for a phone that asked for slices (§A.1). For another,
             // we choose the cause that makes it look for a better area.
             let cause = if request.slices.is_empty() {
@@ -506,7 +519,7 @@ impl Amf {
                 GmmCause::NoNetworkSlicesAvailable
             };
             return self.reject(id, cause, ctx);
-        }
+        };
 
         // Nobody must be able to guess the number (TS 33.501 §6.12.3).
         let numbers = || {
@@ -522,6 +535,7 @@ impl Amf {
         let registration = Registration {
             guti,
             allowed_slices,
+            default_slice,
         };
         if self.phones.set_up_context(id) {
             let accept = accept_message(&registration, area);

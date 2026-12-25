@@ -7,7 +7,7 @@ use rusty_core_codec::ngap::{
     self, Cause, DecodeError, EncodeError, NasPdu, NodeName, RanUeNgapId, RrcEstablishmentCause,
 };
 use rusty_core_node::{HideKeys, NodeId};
-use rusty_core_types::STmsi;
+use rusty_core_types::{PduSessionId, STmsi};
 use serde::{Deserialize, Serialize};
 
 /// What a gNB receives and sends.
@@ -139,7 +139,30 @@ pub enum Event {
         /// The phone.
         phone: NodeId,
     },
-    /// A phone is no longer connected.
+    /// A phone can use a data session.
+    SessionSetUp {
+        /// The phone.
+        phone: NodeId,
+        /// The session.
+        session: PduSessionId,
+    },
+    /// The gNB cannot serve a data session of a phone, and told the SMF why.
+    SessionNotSetUp {
+        /// The phone.
+        phone: NodeId,
+        /// The session.
+        session: PduSessionId,
+        /// Why.
+        cause: Cause,
+    },
+    /// The core ended a data session.
+    SessionReleased {
+        /// The phone.
+        phone: NodeId,
+        /// The session.
+        session: PduSessionId,
+    },
+    /// A phone is no longer connected, and has no data session here any more.
     PhoneReleased {
         /// The phone.
         phone: NodeId,

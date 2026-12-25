@@ -10,14 +10,17 @@ use rusty_core_ausf as ausf;
 use rusty_core_codec::{
     nas::sm::PduAddress,
     ngap,
+    pfcp::{self, delivery::Datagram},
     sbi::{Response, namf, nausf, nsmf, nudm},
 };
 use rusty_core_crypto::NasAlgorithm;
 use rusty_core_gnb as gnb;
 use rusty_core_node::{EventKind, NodeId};
 use rusty_core_setup::{Event, Message, Timer};
+use rusty_core_smf as smf;
 use rusty_core_udm as udm;
 use rusty_core_ue as ue;
+use rusty_core_upf as upf;
 
 use crate::sim::name;
 
@@ -38,6 +41,8 @@ pub(crate) fn describe(
         EventKind::Reported(Event::Amf(event)) => amf_event(event, names),
         EventKind::Reported(Event::Ausf(event)) => ausf_event(event),
         EventKind::Reported(Event::Udm(event)) => udm_event(event),
+        EventKind::Reported(Event::Smf(event)) => smf_event(event),
+        EventKind::Reported(Event::Upf(event)) => upf_event(event),
         EventKind::Reported(Event::Gnb(event)) => gnb_event(event, names),
         EventKind::Reported(Event::Phone(event)) => phone_event(event, names),
         EventKind::Reported(Event::Misdirected { from }) => {
@@ -109,34 +114,16 @@ fn message_name(message: &Message) -> String {
             }
         }
         .to_owned(),
-        Message::Nudm(message) => match message {
-            nudm::Message::GenerateAuthData(_) => "authentication data request",
-            nudm::Message::GenerateAuthDataResponse(Response { result: Ok(_), .. }) => {
-                "authentication data"
-            }
-            nudm::Message::GenerateAuthDataResponse(Response { result: Err(_), .. }) => {
-                "authentication data error"
-            }
-            nudm::Message::ConfirmAuth(_) => "authentication report",
-            nudm::Message::ConfirmAuthResponse(_) => "authentication report response",
-            nudm::Message::RegisterAmf(_) => "AMF registration request",
-            nudm::Message::RegisterAmfResponse(_) => "AMF registration response",
-            nudm::Message::RegisterSmf(_) => "SMF registration request",
-            nudm::Message::RegisterSmfResponse(_) => "SMF registration response",
-            nudm::Message::DeregisterSmf(_) => "SMF deregistration request",
-            nudm::Message::DeregisterSmfResponse(_) => "SMF deregistration response",
-            nudm::Message::GetAccessData(_) => "access data request",
-            nudm::Message::GetAccessDataResponse(Response { result: Ok(_), .. }) => "access data",
-            nudm::Message::GetAccessDataResponse(Response { result: Err(_), .. }) => {
-                "access data error"
-            }
-            nudm::Message::GetSessionData(_) => "session data request",
-            nudm::Message::GetSessionDataResponse(Response { result: Ok(_), .. }) => "session data",
-            nudm::Message::GetSessionDataResponse(Response { result: Err(_), .. }) => {
-                "session data error"
-            }
+        Message::Nudm(message) => nudm_name(message).to_owned(),
+        Message::N4(Datagram(octets)) => {
+            let name = match pfcp::Message::decode(octets) {
+                Ok(received) => received.message.body.name(),
+                Err(_) => "unreadable PFCP",
+            };
+            format!("{name} ({} octets)", octets.len())
         }
-        .to_owned(),
+        Message::N3(datagram) => format!("GTP-U packet ({} octets)", datagram.octets.len()),
+        Message::N6(packet) => format!("IP packet ({} octets)", packet.octets.len()),
         Message::Uplink(gnb::Uplink::Connect { .. }) => "radio connection request".to_owned(),
         Message::Uplink(gnb::Uplink::Release) => "loss of the radio connection".to_owned(),
         Message::Uplink(gnb::Uplink::Nas(_)) | Message::Downlink(gnb::Downlink::Nas(_)) => {
@@ -145,6 +132,36 @@ fn message_name(message: &Message) -> String {
         Message::Downlink(gnb::Downlink::Reject) => "radio connection reject".to_owned(),
         Message::Downlink(gnb::Downlink::Release) => "radio connection release".to_owned(),
         Message::Command(command) => command_name(command),
+    }
+}
+
+const fn nudm_name(message: &nudm::Message) -> &'static str {
+    match message {
+        nudm::Message::GenerateAuthData(_) => "authentication data request",
+        nudm::Message::GenerateAuthDataResponse(Response { result: Ok(_), .. }) => {
+            "authentication data"
+        }
+        nudm::Message::GenerateAuthDataResponse(Response { result: Err(_), .. }) => {
+            "authentication data error"
+        }
+        nudm::Message::ConfirmAuth(_) => "authentication report",
+        nudm::Message::ConfirmAuthResponse(_) => "authentication report response",
+        nudm::Message::RegisterAmf(_) => "AMF registration request",
+        nudm::Message::RegisterAmfResponse(_) => "AMF registration response",
+        nudm::Message::RegisterSmf(_) => "SMF registration request",
+        nudm::Message::RegisterSmfResponse(_) => "SMF registration response",
+        nudm::Message::DeregisterSmf(_) => "SMF deregistration request",
+        nudm::Message::DeregisterSmfResponse(_) => "SMF deregistration response",
+        nudm::Message::GetAccessData(_) => "access data request",
+        nudm::Message::GetAccessDataResponse(Response { result: Ok(_), .. }) => "access data",
+        nudm::Message::GetAccessDataResponse(Response { result: Err(_), .. }) => {
+            "access data error"
+        }
+        nudm::Message::GetSessionData(_) => "session data request",
+        nudm::Message::GetSessionDataResponse(Response { result: Ok(_), .. }) => "session data",
+        nudm::Message::GetSessionDataResponse(Response { result: Err(_), .. }) => {
+            "session data error"
+        }
     }
 }
 
@@ -205,7 +222,14 @@ fn amf_event(event: &amf::Event, names: &BTreeMap<NodeId, String>) -> String {
         amf::Event::TransferRefused(error) => {
             format!("could not pass on a message of an SMF: {error:?}")
         }
-        // Leaves out which subscriber it is about.
+        amf::Event::NotForwarded { phone, session } => format!(
+            "returned a message about session {session} to phone {}, because no SMF has it",
+            phone.get()
+        ),
+        // These leave out which subscriber they are about.
+        amf::Event::SessionGivenUp { session, .. } => {
+            format!("ended session {session} of a phone")
+        }
         amf::Event::SessionReleased { session, .. } => {
             format!("learned that session {session} of a phone is gone")
         }
@@ -256,6 +280,28 @@ fn udm_event(event: &udm::Event) -> String {
     }
 }
 
+/// Leaves out which subscriber it is about.
+fn smf_event(event: &smf::Event) -> String {
+    match event {
+        smf::Event::DataSessionOpened {
+            session, address, ..
+        } => format!("opened session {session} of a phone with address {address}"),
+        smf::Event::DataSessionRefused { session, cause, .. } => {
+            format!("refused session {session} of a phone: {cause:?}")
+        }
+        smf::Event::DataSessionReleased { session, .. } => {
+            format!("ended session {session} of a phone")
+        }
+        // Events contain no keys, see `Node::Event`.
+        other => format!("{other:?}"),
+    }
+}
+
+fn upf_event(event: &upf::Event) -> String {
+    // Events contain no keys, see `Node::Event`.
+    format!("{event:?}")
+}
+
 fn gnb_event(event: &gnb::Event, names: &BTreeMap<NodeId, String>) -> String {
     let name = |id: &NodeId| name(names, *id);
     match event {
@@ -271,6 +317,20 @@ fn gnb_event(event: &gnb::Event, names: &BTreeMap<NodeId, String>) -> String {
         gnb::Event::PhoneRejected { phone } => format!("turned {} away", name(phone)),
         gnb::Event::PhoneContextSetUp { phone } => {
             format!("can serve {}", name(phone))
+        }
+        gnb::Event::SessionSetUp { phone, session } => {
+            format!("set up data session {session} of {}", name(phone))
+        }
+        gnb::Event::SessionNotSetUp {
+            phone,
+            session,
+            cause,
+        } => format!(
+            "could not set up data session {session} of {}: {cause:?}",
+            name(phone)
+        ),
+        gnb::Event::SessionReleased { phone, session } => {
+            format!("released data session {session} of {}", name(phone))
         }
         gnb::Event::PhoneReleased { phone, reason, .. } => {
             format!("released {}: {reason:?}", name(phone))
@@ -379,7 +439,7 @@ mod tests {
 
     use super::*;
 
-    /// No scenario leads to most of these yet, because the core does not answer.
+    /// No scenario leads to most of these yet, because none has an SMF.
     #[test]
     fn tells_what_happens_to_data_sessions() {
         let session = PduSessionId::new(1).unwrap();
@@ -445,5 +505,43 @@ mod tests {
         ] {
             assert_eq!(phone_event(&event, &BTreeMap::new()), text);
         }
+    }
+
+    /// The output of a run is not the place for the identities of subscribers.
+    #[test]
+    fn data_sessions_in_the_core_do_not_name_the_subscriber() {
+        let supi = "imsi-999700000000001".parse().unwrap();
+        let session = PduSessionId::new(1).unwrap();
+        let address = [10, 45, 0, 2].into();
+        let cause = SmCause::NetworkFailure;
+        for (event, text) in [
+            (
+                smf::Event::DataSessionOpened {
+                    supi,
+                    session,
+                    address,
+                },
+                "opened session 1 of a phone with address 10.45.0.2",
+            ),
+            (
+                smf::Event::DataSessionRefused {
+                    supi,
+                    session,
+                    cause,
+                },
+                "refused session 1 of a phone: NetworkFailure",
+            ),
+            (
+                smf::Event::DataSessionReleased { supi, session },
+                "ended session 1 of a phone",
+            ),
+        ] {
+            assert_eq!(smf_event(&event), text);
+        }
+        let given_up = amf::Event::SessionGivenUp { supi, session };
+        assert_eq!(
+            amf_event(&given_up, &BTreeMap::new()),
+            "ended session 1 of a phone"
+        );
     }
 }

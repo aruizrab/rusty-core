@@ -1,0 +1,340 @@
+//! The data sessions of the connected phones (TS 38.413 §8.2.1 and §8.2.2).
+
+use alloc::{
+    collections::{BTreeMap, BTreeSet},
+    vec::Vec,
+};
+
+use rusty_core_codec::{
+    ngap::{
+        Cause, CauseRadioNetwork, CauseTransport, CriticalityDiagnostics, ListedSession,
+        PduSessionResourceReleaseCommand, PduSessionResourceReleaseResponse,
+        PduSessionResourceSetupRequest, PduSessionResourceSetupResponse, QosFlow, RanUeNgapId,
+        ReleaseResponseTransfer, SessionItem, SessionToSetUp, SetupFailureTransfer,
+        SetupRequestTransfer, SetupResponseTransfer, Transfer, Tunnel, TunnelAddress,
+    },
+    session::{Ambr, SessionType},
+};
+use rusty_core_node::NodeId;
+use rusty_core_types::{PduSessionId, Qfi, Snssai, Teid};
+use serde::{Deserialize, Serialize};
+
+use crate::{Ctx, Downlink, Event, Gnb, Message};
+
+/// What a gNB knows about a data session of a connected phone.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DataSession {
+    /// The slice.
+    pub slice: Snssai,
+    /// What it carries.
+    pub session_type: SessionType,
+    /// The end of its tunnel in this gNB, for packets to the phone.
+    pub downlink: Teid,
+    /// The end in the UPF, for packets from the phone. Its address has an IPv4 part.
+    pub uplink: Tunnel,
+    /// The most that its flows may use together.
+    pub ambr: Option<Ambr>,
+    /// Its flows, at least one.
+    pub flows: Vec<QosFlow>,
+}
+
+/// The data sessions of all phones. No two have the same tunnel.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(from = "Saved", into = "Saved")]
+pub(crate) struct DataSessions {
+    last_tunnel: u32,
+    by_phone: BTreeMap<RanUeNgapId, BTreeMap<PduSessionId, DataSession>>,
+    tunnels: BTreeSet<Teid>,
+}
+
+impl DataSessions {
+    /// A tunnel that is not in use. They count up, so that late packets of an ended
+    /// session do not reach another one soon. Zero is not allowed (TS 29.281 §5.1).
+    fn new_tunnel(&mut self) -> Teid {
+        loop {
+            self.last_tunnel = self.last_tunnel.wrapping_add(1);
+            let tunnel = Teid(self.last_tunnel);
+            if tunnel != Teid(0) && self.tunnels.insert(tunnel) {
+                return tunnel;
+            }
+        }
+    }
+
+    pub(crate) fn of(
+        &self,
+        phone: RanUeNgapId,
+    ) -> impl Iterator<Item = (PduSessionId, &DataSession)> {
+        let sessions = self.by_phone.get(&phone).into_iter().flatten();
+        sessions.map(|(id, session)| (*id, session))
+    }
+
+    fn has(&self, phone: RanUeNgapId, id: PduSessionId) -> bool {
+        self.of(phone).any(|(other, _)| other == id)
+    }
+
+    fn insert(&mut self, phone: RanUeNgapId, id: PduSessionId, session: DataSession) {
+        self.tunnels.insert(session.downlink);
+        self.by_phone.entry(phone).or_default().insert(id, session);
+    }
+
+    /// Returns whether the phone had the session.
+    fn remove(&mut self, phone: RanUeNgapId, id: PduSessionId) -> bool {
+        let Some(sessions) = self.by_phone.get_mut(&phone) else {
+            return false;
+        };
+        let removed = sessions.remove(&id);
+        if sessions.is_empty() {
+            self.by_phone.remove(&phone);
+        }
+        if let Some(session) = &removed {
+            self.tunnels.remove(&session.downlink);
+        }
+        removed.is_some()
+    }
+
+    /// Removes all sessions of a phone, and returns which it had.
+    pub(crate) fn remove_all(&mut self, phone: RanUeNgapId) -> Vec<ListedSession> {
+        let sessions = self.by_phone.remove(&phone).unwrap_or_default();
+        for session in sessions.values() {
+            self.tunnels.remove(&session.downlink);
+        }
+        sessions.into_keys().map(ListedSession).collect()
+    }
+}
+
+/// What is saved of [`DataSessions`]. The rest follows from it.
+#[derive(Serialize, Deserialize)]
+struct Saved {
+    last_tunnel: u32,
+    sessions: Vec<(RanUeNgapId, PduSessionId, DataSession)>,
+}
+
+impl From<DataSessions> for Saved {
+    fn from(all: DataSessions) -> Self {
+        let sessions = all.by_phone.into_iter().flat_map(|(phone, sessions)| {
+            let named = move |(id, session)| (phone, id, session);
+            sessions.into_iter().map(named)
+        });
+        Self {
+            last_tunnel: all.last_tunnel,
+            sessions: sessions.collect(),
+        }
+    }
+}
+
+impl From<Saved> for DataSessions {
+    fn from(saved: Saved) -> Self {
+        let mut all = Self {
+            last_tunnel: saved.last_tunnel,
+            ..Self::default()
+        };
+        for (phone, id, session) in saved.sessions {
+            all.insert(phone, id, session);
+        }
+        all
+    }
+}
+
+/// A session that the gNB can serve.
+struct Accepted {
+    request: SetupRequestTransfer,
+    flows: Vec<QosFlow>,
+    failed_flows: Vec<(Qfi, Cause)>,
+}
+
+const fn failure(cause: CauseRadioNetwork) -> SetupFailureTransfer {
+    SetupFailureTransfer {
+        cause: Cause::RadioNetwork(cause),
+        diagnostics: None,
+    }
+}
+
+/// Checks whether the gNB can do what the SMF asks (§8.2.1.4). The clause leaves the
+/// causes to us.
+fn check(transfer: &Transfer) -> Result<Accepted, SetupFailureTransfer> {
+    let request = SetupRequestTransfer::decode(&transfer.0);
+    let request = request.map_err(|error| error.setup_failure())?;
+    if matches!(request.uplink.address, TunnelAddress::V6(_)) {
+        // This gNB only has an IPv4 address.
+        let cause = Cause::Transport(CauseTransport::TransportResourceUnavailable);
+        return Err(SetupFailureTransfer {
+            cause,
+            diagnostics: None,
+        });
+    }
+    let ids: BTreeSet<_> = request.flows.iter().map(|flow| flow.id).collect();
+    if ids.len() < request.flows.len() {
+        // Our choice. The specification does not say what happens then.
+        return Err(failure(CauseRadioNetwork::MultipleQosFlowIdInstances));
+    }
+    // A flow with a guaranteed rate that does not say which cannot be set up. The codec
+    // does not understand those that say it.
+    let (failed, flows): (Vec<_>, Vec<_>) = (request.flows.iter().copied())
+        .partition(|flow: &QosFlow| flow.five_qi.has_guaranteed_rate());
+    if flows.is_empty() || request.ambr.is_none() {
+        return Err(failure(CauseRadioNetwork::InvalidQosCombination));
+    }
+    let cause = Cause::RadioNetwork(CauseRadioNetwork::InvalidQosCombination);
+    Ok(Accepted {
+        request,
+        flows,
+        failed_flows: failed.iter().map(|flow| (flow.id, cause)).collect(),
+    })
+}
+
+/// Lists are absent when there is nothing in them.
+fn listed(items: Vec<SessionItem>) -> Option<Vec<SessionItem>> {
+    (!items.is_empty()).then_some(items)
+}
+
+impl Gnb {
+    /// Sets up sessions (§8.2.1.2). Each one succeeds or fails on its own.
+    pub(crate) fn set_up_sessions(
+        &mut self,
+        request: PduSessionResourceSetupRequest,
+        ignored: Option<CriticalityDiagnostics>,
+        ctx: &mut Ctx<'_>,
+    ) {
+        let (amf_ue_id, ran_ue_id) = (request.amf_ue_id, request.ran_ue_id);
+        let Some(connection) = self.identify(amf_ue_id, ran_ue_id, ctx) else {
+            return;
+        };
+        // The phone gets this one also if no session can be set up.
+        if let (Some(phone), Some(nas)) = (connection.phone, request.nas) {
+            ctx.send(phone, Message::Downlink(Downlink::Nas(nas)));
+        }
+        let mut times = BTreeMap::<PduSessionId, u32>::new();
+        for wanted in &request.sessions {
+            *times.entry(wanted.session).or_default() += 1;
+        }
+        let (mut set_up, mut failed) = (Vec::new(), Vec::new());
+        for wanted in request.sessions {
+            let session = wanted.session;
+            let is_single = times.get(&session) == Some(&1);
+            let outcome = match connection.phone {
+                // The AMF may not know yet that the phone is gone.
+                None => Err(failure(CauseRadioNetwork::RadioConnectionWithUeLost)),
+                Some(_) if !is_single || self.sessions.has(ran_ue_id, session) => {
+                    Err(failure(CauseRadioNetwork::MultiplePduSessionIdInstances))
+                }
+                Some(phone) => self.set_up_session(phone, ran_ue_id, wanted, ctx),
+            };
+            let (list, transfer) = match outcome {
+                Ok(response) => (&mut set_up, response.encode()),
+                Err(refusal) => {
+                    if let Some(phone) = connection.phone {
+                        let cause = refusal.cause;
+                        ctx.emit(|| Event::SessionNotSetUp {
+                            phone,
+                            session,
+                            cause,
+                        });
+                    }
+                    (&mut failed, refusal.encode())
+                }
+            };
+            match transfer {
+                Ok(transfer) => list.push(SessionItem { session, transfer }),
+                Err(error) => ctx.emit(|| Event::Unsendable(error)),
+            }
+        }
+        let response = PduSessionResourceSetupResponse {
+            amf_ue_id,
+            ran_ue_id,
+            set_up: listed(set_up),
+            failed: listed(failed),
+            diagnostics: ignored,
+        };
+        self.send_n2(response, ctx);
+    }
+
+    fn set_up_session(
+        &mut self,
+        phone: NodeId,
+        ran_ue_id: RanUeNgapId,
+        wanted: SessionToSetUp,
+        ctx: &mut Ctx<'_>,
+    ) -> Result<SetupResponseTransfer, SetupFailureTransfer> {
+        let Accepted {
+            request,
+            flows,
+            failed_flows,
+        } = check(&wanted.transfer)?;
+        let session = wanted.session;
+        let downlink = self.sessions.new_tunnel();
+        let response = SetupResponseTransfer {
+            downlink: Tunnel {
+                address: TunnelAddress::V4(self.config.n3_address),
+                teid: downlink,
+            },
+            flows: flows.iter().map(|flow| flow.id).collect(),
+            failed_flows,
+        };
+        let data = DataSession {
+            slice: wanted.slice,
+            session_type: request.session_type,
+            downlink,
+            uplink: request.uplink,
+            ambr: request.ambr,
+            flows,
+        };
+        self.sessions.insert(ran_ue_id, session, data);
+        ctx.emit(|| Event::SessionSetUp { phone, session });
+        if let Some(nas) = wanted.nas {
+            ctx.send(phone, Message::Downlink(Downlink::Nas(nas)));
+        }
+        Ok(response)
+    }
+
+    /// Releases sessions (§8.2.2.2). It confirms those that it does not have as well,
+    /// because the clause has no other answer and the outcome is the same.
+    pub(crate) fn release_sessions(
+        &mut self,
+        command: PduSessionResourceReleaseCommand,
+        ignored: Option<CriticalityDiagnostics>,
+        ctx: &mut Ctx<'_>,
+    ) {
+        let (amf_ue_id, ran_ue_id) = (command.amf_ue_id, command.ran_ue_id);
+        let Some(connection) = self.identify(amf_ue_id, ran_ue_id, ctx) else {
+            return;
+        };
+        if let (Some(phone), Some(nas)) = (connection.phone, command.nas) {
+            ctx.send(phone, Message::Downlink(Downlink::Nas(nas)));
+        }
+        // One that is named twice is released and confirmed once (§8.2.2.4).
+        let sessions: BTreeSet<_> = command.sessions.iter().map(|item| item.session).collect();
+        let mut released = Vec::new();
+        for session in sessions {
+            let was_there = self.sessions.remove(ran_ue_id, session);
+            if let (true, Some(phone)) = (was_there, connection.phone) {
+                ctx.emit(|| Event::SessionReleased { phone, session });
+            }
+            match ReleaseResponseTransfer.encode() {
+                Ok(transfer) => released.push(SessionItem { session, transfer }),
+                Err(error) => ctx.emit(|| Event::Unsendable(error)),
+            }
+        }
+        let response = PduSessionResourceReleaseResponse {
+            amf_ue_id,
+            ran_ue_id,
+            released: listed(released),
+            location: Some(self.config.location()),
+            diagnostics: ignored,
+        };
+        self.send_n2(response, ctx);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tunnels_wrap_around_and_skip_zero_and_those_in_use() {
+        let mut sessions = DataSessions::default();
+        assert_eq!(sessions.new_tunnel(), Teid(1));
+        sessions.last_tunnel = u32::MAX - 1;
+        assert_eq!(sessions.new_tunnel(), Teid(u32::MAX));
+        assert_eq!(sessions.new_tunnel(), Teid(2));
+    }
+}

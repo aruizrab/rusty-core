@@ -393,6 +393,7 @@ fn release_request() -> ngap::UeContextReleaseRequest {
     ngap::UeContextReleaseRequest {
         amf_ue_id: amf_id(7),
         ran_ue_id: RanUeNgapId(0),
+        sessions: None,
         cause: Some(Cause::RadioNetwork(cause)),
     }
 }

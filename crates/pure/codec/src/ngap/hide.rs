@@ -87,6 +87,7 @@ pub fn without_keys(octets: &[u8]) -> Vec<u8> {
         | Message::UeContextReleaseRequest(UeContextReleaseRequest {
             amf_ue_id: _,
             ran_ue_id: _,
+            sessions: _,
             cause: _,
         })
         | Message::UeContextReleaseCommand(UeContextReleaseCommand {

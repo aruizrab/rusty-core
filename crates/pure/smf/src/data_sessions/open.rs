@@ -330,6 +330,11 @@ impl Smf {
             // A release is tried again anyway when the timer expires.
             (_, Ok(Transferred::Initiated))
             | (Stage::Releasing(_), Err(namf::Error::RegistrationOngoing)) => {}
+            // Another SMF has a newer session with this number, so the AMF must not be told
+            // (TS 29.518 §5.2.2.3.1.2).
+            (Stage::Offering(_) | Stage::Releasing(_), Err(namf::Error::InvalidSmContext)) => {
+                self.close(id, End::ByAmf, ctx);
+            }
             // Neither the phone nor the gNB can be told. So the session is not set up, or
             // there is nothing left to release (TS 23.502 §4.3.4.2, step 3b).
             (Stage::Offering(_) | Stage::Releasing(_), _) => self.close(id, End::Released, ctx),

@@ -11,7 +11,7 @@ use rusty_core_types::{Guami, STmsi, Snssai};
 
 use super::{
     AmfUeNgapId, Cause, Criticality, CriticalityDiagnostics, DecodeError, EncodeError, Fault,
-    GlobalGnbId, KGnb, NasPdu, NodeName, PagingDrx, PlmnSupport, RanUeNgapId,
+    GlobalGnbId, KGnb, ListedSession, NasPdu, NodeName, PagingDrx, PlmnSupport, RanUeNgapId,
     RrcEstablishmentCause, ServedGuami, SessionItem, SessionToSetUp, SupportedTa, TimeToWait,
     TriggeringMessage, UeNgapIds, UeSecurityCapabilities, UserLocation,
     elements::Requested,
@@ -297,6 +297,8 @@ messages! {
         10 Reject Required amf_ue_id: AmfUeNgapId,
         /// The number that the gNB gave the phone.
         85 Reject Required ran_ue_id: RanUeNgapId,
+        /// The data sessions of the phone that are set up in the gNB, 1 to 256.
+        133 Reject Optional sessions: Vec<ListedSession>,
         /// Why.
         15 Ignore Expected cause: Cause,
     }

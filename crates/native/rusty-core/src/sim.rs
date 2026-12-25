@@ -66,7 +66,12 @@ pub(crate) fn run(
                 }
                 sessions.extend(phone.data_sessions().map(|(session, _)| (id, session)));
             }
-            AnyNode::Amf(_) | AnyNode::Ausf(_) | AnyNode::Udm(_) | AnyNode::Timeline(_) => {}
+            AnyNode::Amf(_)
+            | AnyNode::Ausf(_)
+            | AnyNode::Udm(_)
+            | AnyNode::Smf(_)
+            | AnyNode::Upf(_)
+            | AnyNode::Timeline(_) => {}
         }
     }
     failed.extend(wrong_sessions(sessions_at_end, &sessions, names));
@@ -199,22 +204,23 @@ mod tests {
         );
     }
 
-    /// The core does not answer such requests yet.
+    /// The core of a scenario has no SMF yet, so it returns the request.
     #[test]
     fn a_session_that_does_not_open_is_a_failure() {
         let open = "do: register\n  - {at: 1500ms, phone: phone-1, do: open_session}";
         let scenario = Scenario::parse(&EXAMPLE.replace("do: register", open));
         let mut simulation = Simulation::new(&scenario.unwrap()).unwrap();
-        let end = Time::from_nanos(90_000_000_000);
         let mut out = Vec::new();
 
-        let failed = run(&mut simulation, end, &mut out, ()).unwrap();
+        let failed = run(&mut simulation, END, &mut out, ()).unwrap();
 
         assert_eq!(failed, ["phone-1 does not have data session 1"]);
         let text = String::from_utf8(out).unwrap();
         for line in [
             "1.500000000  timeline  sends command to open data session 1 to phone-1\n",
-            "81.500000000  phone-1   could not open data session 1: the network did not answer\n",
+            "1.500000000  amf       returned a message about session 1 to phone 0, because no SMF has it\n",
+            "1.500000000  phone-1   could not open data session 1: the core could not pass the request \
+             on (PayloadWasNotForwarded)\n",
             "end: 1 of 1 gNBs connected, 1 of 1 phones registered\n",
         ] {
             assert!(text.contains(line), "{line} is not in {text}");

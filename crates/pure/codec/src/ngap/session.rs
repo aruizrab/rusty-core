@@ -116,9 +116,25 @@ impl Aper for SessionItem {
     }
 }
 
+/// A session in a list that says nothing else about it, such as that of §9.2.2.4.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct ListedSession(pub PduSessionId);
+
+impl Aper for ListedSession {
+    fn read(from: &mut Decoder<'_>) -> Read<Self> {
+        from.sequence(|from, []| Aper::read(from).map(Self))
+    }
+
+    fn write(&self, to: &mut Writer<'_>) -> Write {
+        begin_sequence(to, []);
+        self.0.write(to)
+    }
+}
+
 message_list! {
     SessionToSetUp, MAX_SESSIONS;
     SessionItem, MAX_SESSIONS;
+    ListedSession, MAX_SESSIONS;
     QosFlow, MAX_FLOWS;
 }
 
@@ -312,7 +328,7 @@ impl Aper for Tunnel {
 ///
 /// A 5QI that needs a guaranteed rate ([`FiveQi::has_guaranteed_rate`]) is not refused
 /// here. A gNB that gets one reports that it could not set up the flow (§8.2.1.4).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct QosFlow {
     /// The flow.
     pub id: Qfi,

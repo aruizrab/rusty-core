@@ -497,14 +497,18 @@ fn other_ngap_message() -> impl Strategy<Value = ngap::Message> {
                 .into()
             }
         ),
-        (ue_ids(), cause()).prop_map(|((amf_ue_id, ran_ue_id), cause)| {
-            ngap::UeContextReleaseRequest {
-                amf_ue_id,
-                ran_ue_id,
-                cause: Some(cause),
+        (ue_ids(), of(vec(session(), 1..=256)), cause()).prop_map(
+            |((amf_ue_id, ran_ue_id), sessions, cause)| {
+                let listed = |ids: Vec<_>| ids.into_iter().map(ngap::ListedSession).collect();
+                ngap::UeContextReleaseRequest {
+                    amf_ue_id,
+                    ran_ue_id,
+                    sessions: sessions.map(listed),
+                    cause: Some(cause),
+                }
+                .into()
             }
-            .into()
-        }),
+        ),
         (released, cause()).prop_map(|(ue_ids, cause)| {
             ngap::UeContextReleaseCommand {
                 ue_ids,

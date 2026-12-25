@@ -8,6 +8,7 @@
     reason = "clippy.toml allows it in tests, but not in what tests call"
 )]
 
+mod data_sessions;
 mod network;
 mod recovery;
 mod sessions;
@@ -121,6 +122,7 @@ fn registers_a_phone() {
         assert_eq!(log.reported, [Event::Registered { phone, guti }]);
         let registration = Registration {
             guti,
+            default_slice: allowed[0],
             allowed_slices: allowed,
         };
         assert_eq!(network.amf().registration(supi()), Some(&registration));

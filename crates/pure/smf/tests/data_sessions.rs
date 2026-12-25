@@ -1161,6 +1161,18 @@ fn a_phone_that_cannot_be_reached_has_no_session() {
     }
 }
 
+/// The phone has another session with this number at another SMF, so the AMF is not told
+/// that this one is gone (TS 29.518 §5.2.2.3.1.2).
+#[test]
+fn a_session_that_another_smf_replaced_ends_without_a_notice() {
+    let mut core = Core::new();
+    let (_, transfer) = core.offered(1);
+    core.answer_transfer(&transfer, Err(namf::Error::InvalidSmContext));
+    assert_eq!(core.sent(), []);
+    assert_eq!(core.reported(), [released(1)]);
+    core.assert_nothing_is_left();
+}
+
 /// TS 24.501 §6.4.3.3 and TS 23.502 §4.3.4.2.
 #[test]
 fn a_phone_releases_its_session() {
