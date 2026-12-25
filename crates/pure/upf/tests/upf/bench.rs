@@ -15,7 +15,7 @@ use rusty_core_codec::pfcp::{
 };
 use rusty_core_node::{Ctx, Effect, EventId, Input, Node, NodeId, Time};
 use rusty_core_types::Teid;
-use rusty_core_upf::{Config, Event, Message as Packet, Timer, Upf};
+use rusty_core_upf::{Config, Event, Gnbs, Message as Packet, Timer, Upf};
 
 pub(crate) const UPF: NodeId = NodeId::new(2, 0);
 pub(crate) const SMF: NodeId = NodeId::new(1, 0);
@@ -55,7 +55,7 @@ impl Bench {
             n4_address: Ipv4Addr::new(192, 0, 2, 4),
             n3_address: N3,
             smfs: [SMF, OTHER_SMF].into(),
-            gnbs: [(GNB_ADDRESS, GNB)].into(),
+            gnbs: Gnbs::Listed([(GNB_ADDRESS, GNB)].into()),
             data_networks: [(INTERNET, NetworkInstance(b"internet".into()))].into(),
             silence_after_start: SILENCE,
             epoch: Timestamp::from_unix(1_800_000_000),

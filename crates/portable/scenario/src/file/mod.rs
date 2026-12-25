@@ -7,7 +7,7 @@ use std::time::Duration;
 use rusty_core_types::{Dnn, GnbId, PduSessionId, Plmn, Snssai, Supi, Tac};
 use schemars::JsonSchema;
 use serde::de::value::Error as ValueError;
-use serde::de::{Error as _, IntoDeserializer as _};
+use serde::de::{DeserializeOwned, Error as _, IntoDeserializer as _};
 use serde::{Deserialize, Deserializer};
 use serde_saphyr::options::MergeKeyPolicy;
 use serde_saphyr::{Location, Spanned, UserMessageFormatter};
@@ -23,10 +23,10 @@ mod groups;
 use faults::FaultFile;
 use groups::GroupFile;
 
-const FORMAT: u32 = 1;
+pub(crate) const FORMAT: u32 = 1;
 /// The most slices that the subscription of one phone can have. This is our
 /// choice: TS 23.501 §5.15.3 only limits how many the UDM sends to an AMF.
-const MAX_SLICES: usize = 16;
+pub(crate) const MAX_SLICES: usize = 16;
 /// The data session that a step is about if it does not say which, and the one of the
 /// phones in a group.
 pub(crate) const DEFAULT_SESSION: PduSessionId = match PduSessionId::new(1) {
@@ -37,7 +37,7 @@ pub(crate) const DEFAULT_SESSION: PduSessionId = match PduSessionId::new(1) {
 /// The time between two messages of a phone that misbehaves.
 const DEFAULT_EVERY: Duration = Duration::from_millis(100);
 /// Our choice. There are more than ten measurements for each interval, also if nothing happens.
-const MIN_MEASURE_EVERY: Duration = Duration::from_millis(1);
+pub(crate) const MIN_MEASURE_EVERY: Duration = Duration::from_millis(1);
 
 /// A Rusty Core scenario: one complete experiment.
 #[derive(Deserialize, JsonSchema)]
@@ -261,7 +261,9 @@ struct DnnText(
 #[derive(Clone, Copy, Deserialize, JsonSchema)]
 #[serde(try_from = "String")]
 #[schemars(!try_from)]
-struct Time(#[schemars(with = "String", regex(pattern = r"^[0-9]+(ns|us|ms|s|min|h)$"))] Duration);
+pub(crate) struct Time(
+    #[schemars(with = "String", regex(pattern = r"^[0-9]+(ns|us|ms|s|min|h)$"))] pub(crate) Duration,
+);
 
 impl TryFrom<String> for Time {
     type Error = String;
@@ -321,7 +323,7 @@ impl TryFrom<String> for Percent {
 
 /// One of a fixed set of words. The YAML library would also read an enum from a
 /// map with one key, such as `{register: }`, which the schema does not allow.
-struct Word<T>(T);
+pub(crate) struct Word<T>(pub(crate) T);
 
 impl<'de, T: Deserialize<'de>> Deserialize<'de> for Word<T> {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
@@ -342,7 +344,7 @@ where
 
 /// Reads a key that may be absent. Without this, it could also be there without a value,
 /// which the schema does not allow.
-fn present<'de, T, D>(deserializer: D) -> Result<Option<T>, D::Error>
+pub(crate) fn present<'de, T, D>(deserializer: D) -> Result<Option<T>, D::Error>
 where
     T: Deserialize<'de>,
     D: Deserializer<'de>,
@@ -351,6 +353,12 @@ where
 }
 
 pub(crate) fn parse(yaml: &str) -> Result<Scenario, Vec<Problem>> {
+    read::<File>(yaml).map_err(|problem| vec![problem])?.check()
+}
+
+/// Reads a file without looking for contradictions. Fails at the first thing that it does not
+/// understand.
+pub(crate) fn read<T: DeserializeOwned>(yaml: &str) -> Result<T, Problem> {
     let options = serde_saphyr::options! {
         // YAML features that let a file mean something other than it seems to.
         merge_keys: MergeKeyPolicy::Error,
@@ -358,27 +366,36 @@ pub(crate) fn parse(yaml: &str) -> Result<Scenario, Vec<Problem>> {
         reject_unsupported_tags: true,
         with_snippet: false,
     };
-    let file: File = serde_saphyr::from_str_with_options(yaml, options).map_err(|error| {
+    serde_saphyr::from_str_with_options(yaml, options).map_err(|error| {
         let at = error.location().unwrap_or(Location::UNKNOWN);
         let (line, column) = (at.line().max(1), at.column().max(1));
         let text = error.render_with_formatter(&UserMessageFormatter);
         let suffix = format!(" at line {line}, column {column}");
         let message = text.strip_suffix(&suffix).unwrap_or(&text).to_owned();
-        vec![Problem {
+        Problem {
             line,
             column,
             message,
-        }]
-    })?;
-    file.check()
+        }
+    })
 }
 
 /// Contradictions found so far.
 #[derive(Default)]
-struct Problems(Vec<Problem>);
+pub(crate) struct Problems(Vec<Problem>);
 
 impl Problems {
-    fn add(&mut self, at: Location, message: String) {
+    /// Returns them in the order of the file, if there are any.
+    pub(crate) fn into_result(mut self) -> Result<(), Vec<Problem>> {
+        self.0.sort_by_key(|problem| (problem.line, problem.column));
+        if self.0.is_empty() {
+            Ok(())
+        } else {
+            Err(self.0)
+        }
+    }
+
+    pub(crate) fn add(&mut self, at: Location, message: String) {
         let (line, column) = (at.line(), at.column());
         self.0.push(Problem {
             line,
@@ -388,7 +405,7 @@ impl Problems {
     }
 
     /// Reports each value that repeats an earlier one in the file.
-    fn repeats<T: Ord>(
+    pub(crate) fn repeats<T: Ord>(
         &mut self,
         mut values: Vec<(Location, T)>,
         message: impl Fn(&T, u64) -> String,
@@ -405,7 +422,7 @@ impl Problems {
     }
 }
 
-fn foreign_supi(plmn: Plmn) -> String {
+pub(crate) fn foreign_supi(plmn: Plmn) -> String {
     format!("this SUPI does not belong to network {plmn}, and roaming is not supported")
 }
 
@@ -509,6 +526,28 @@ impl StepFile {
     }
 }
 
+/// Reports what is wrong with the slices of a network.
+pub(crate) fn check_slices(slices: &Spanned<Vec<Spanned<Snssai>>>, problems: &mut Problems) {
+    if slices.value.is_empty() {
+        problems.add(
+            slices.referenced,
+            "a network needs at least one slice".to_owned(),
+        );
+    }
+    if slices.value.len() > MAX_SLICES {
+        problems.add(
+            slices.referenced,
+            format!("a network has at most {MAX_SLICES} slices, because every phone may use all"),
+        );
+    }
+
+    let each = slices.value.iter();
+    problems.repeats(
+        each.map(|slice| (slice.referenced, &slice.value)).collect(),
+        |slice, line| format!("slice {slice} is already on line {line}"),
+    );
+}
+
 impl File {
     fn check(self) -> Result<Scenario, Vec<Problem>> {
         let mut problems = Problems::default();
@@ -520,28 +559,7 @@ impl File {
                 format!("format {found} is not supported, this version reads format {FORMAT}"),
             );
         }
-        if self.network.slices.value.is_empty() {
-            problems.add(
-                self.network.slices.referenced,
-                "a network needs at least one slice".to_owned(),
-            );
-        }
-        if self.network.slices.value.len() > MAX_SLICES {
-            problems.add(
-                self.network.slices.referenced,
-                format!(
-                    "a network has at most {MAX_SLICES} slices, because every phone may use all"
-                ),
-            );
-        }
-
-        let slices = self.network.slices.value.iter();
-        problems.repeats(
-            slices
-                .map(|slice| (slice.referenced, &slice.value))
-                .collect(),
-            |slice, line| format!("slice {slice} is already on line {line}"),
-        );
+        check_slices(&self.network.slices, &mut problems);
         let gnbs = self.gnbs.values();
         problems.repeats(
             gnbs.map(|gnb| (gnb.id.referenced, gnb.id.value)).collect(),
@@ -591,14 +609,8 @@ impl File {
         }
         self.check_faults(&mut problems);
 
-        problems
-            .0
-            .sort_by_key(|problem| (problem.line, problem.column));
-        if problems.0.is_empty() {
-            Ok(self.into_scenario())
-        } else {
-            Err(problems.0)
-        }
+        problems.into_result()?;
+        Ok(self.into_scenario())
     }
 
     fn check_timeline(&self, problems: &mut Problems) {

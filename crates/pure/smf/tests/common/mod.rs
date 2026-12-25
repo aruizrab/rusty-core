@@ -15,7 +15,7 @@ use rusty_core_codec::pfcp::{
 use rusty_core_node::{Ctx, Effect, EventId, Input, Node, NodeId, Time};
 use rusty_core_smf::{self as smf, NewSession, NotSent, Smf};
 use rusty_core_types::{Qfi, Teid};
-use rusty_core_upf::{self as upf, Upf};
+use rusty_core_upf::{self as upf, Gnbs, Upf};
 
 pub(crate) const SMF: NodeId = NodeId::new(1, 0);
 pub(crate) const UPF: NodeId = NodeId::new(2, 0);
@@ -86,7 +86,7 @@ fn upf_config() -> upf::Config {
         n4_address: Ipv4Addr::new(192, 0, 2, 4),
         n3_address: Ipv4Addr::new(192, 0, 2, 5),
         smfs: [SMF].into(),
-        gnbs: BTreeMap::from([(GNB_ADDRESS, GNB)]),
+        gnbs: Gnbs::Listed(BTreeMap::from([(GNB_ADDRESS, GNB)])),
         data_networks: BTreeMap::from([(INTERNET, NetworkInstance(b"internet".into()))]),
         silence_after_start: Duration::ZERO,
         epoch: EPOCH,

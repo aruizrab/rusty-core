@@ -29,7 +29,7 @@ use rusty_core_smf::{self as smf, AddressRange, Smf};
 use rusty_core_types::{Dnn, PduSessionId, Supi};
 use rusty_core_udm::Udm;
 use rusty_core_ue::{self as ue, Command};
-use rusty_core_upf::{self as upf, Upf};
+use rusty_core_upf::{self as upf, Gnbs, Upf};
 
 const ONE_REGISTRATION: &str = include_str!("../../../../scenarios/one-registration.yaml");
 const SMF: NodeId = NodeId::new(4, 0);
@@ -151,7 +151,7 @@ impl Network {
             n4_address: original.addresses[&UPF],
             n3_address: original.addresses[&UPF],
             smfs: [SMF].into(),
-            gnbs: [(original.addresses[&gnb], gnb)].into(),
+            gnbs: Gnbs::Listed([(original.addresses[&gnb], gnb)].into()),
             data_networks: BTreeMap::from([
                 (INTERNET, NetworkInstance(b"internet".into())),
                 (COMPANY, NetworkInstance(b"company".into())),

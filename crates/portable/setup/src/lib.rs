@@ -9,12 +9,17 @@
 //! [`subscribers`]. [`home_network_key`] does the same for the key that reveals concealed
 //! identities. [`nas_ciphering`] gives the encryption of signaling that the
 //! scenario asks for.
+//!
+//! [`LiveCore::new`] builds the same core for radios outside, from a configuration and a file
+//! with keys. Nothing in it follows from a seed.
 
 mod between;
 mod ciphering;
+mod core;
 mod faults;
 mod home_network;
 mod keys;
+mod live;
 mod measurements;
 mod nodes;
 mod simulation;
@@ -24,9 +29,11 @@ mod user_plane;
 
 pub use between::Between;
 pub use ciphering::nas_ciphering;
+pub use core::{AMF, UPF};
 use faults::Faults;
 pub use home_network::home_network_key;
 pub use keys::SimKeys;
+pub use live::LiveCore;
 pub use measurements::{Measured, Measurement, Part};
 pub use nodes::{AnyNode, Event, Message, Timer};
 pub use simulation::{SetupError, Simulation};

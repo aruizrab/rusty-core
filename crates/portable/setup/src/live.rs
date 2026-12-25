@@ -1,0 +1,143 @@
+use std::collections::BTreeMap;
+use std::net::Ipv4Addr;
+
+use rusty_core_codec::pfcp::Timestamp;
+use rusty_core_node::{NodeId, Time};
+use rusty_core_scenario::{Configuration, KeyFile};
+use rusty_core_sim::{Randomness, Sim};
+use rusty_core_types::Supi;
+use rusty_core_udm::{
+    Authentication, HomeNetworkKey, InvalidSlices, SequenceNumber, SubscribedSlices, Subscriber,
+};
+use rusty_core_upf::Gnbs;
+
+use crate::{
+    AnyNode, Between, SetupError, UPF,
+    ciphering::nas_algorithm,
+    core::{Core, SMF},
+    measurements::Measurements,
+    user_plane::{N4_ADDRESS_OF_SMF, data_networks},
+};
+
+/// The connections of gNBs outside to the AMF. A gNB that connects again is another node.
+const N2_GROUP: u32 = 10;
+/// The addresses of gNBs outside on N3. Nothing on N3 says which gNB it is, so they are nodes
+/// of their own.
+const N3_GROUP: u32 = 11;
+
+/// A core that is ready to start, for gNBs outside.
+///
+/// The messages of N2 and N3 for them leave through [`Sim::take_outbound`]. Those from them
+/// come in through [`Sim::send`], in the name of [`LiveCore::n2_peer`] to
+/// [`AMF`](crate::AMF), and of [`LiveCore::n3_peer`] to [`UPF`].
+pub struct LiveCore<R: Randomness> {
+    /// The functions, none of which has started.
+    pub sim: Sim<AnyNode, Between, R>,
+    /// What to call each function in front of people.
+    pub names: BTreeMap<NodeId, String>,
+    /// The addresses of the functions that have one on N3 or N4.
+    pub addresses: BTreeMap<NodeId, Ipv4Addr>,
+}
+
+impl<R: Randomness> LiveCore<R> {
+    /// Creates the functions. All start at time zero, which is this many seconds after the
+    /// start of 1970.
+    ///
+    /// All keys, challenges and temporary identities come from `randomness`, so it has to be
+    /// one that nobody can predict.
+    ///
+    /// # Errors
+    ///
+    /// None is possible for a configuration and keys that come unchanged from
+    /// [`Configuration::parse`] and [`KeyFile::parse`].
+    pub fn new(
+        configuration: &Configuration,
+        keys: &KeyFile,
+        randomness: R,
+        started_at: u64,
+    ) -> Result<Self, SetupError> {
+        let home_network_keys = keys.home_network.iter().map(|(&id, key)| {
+            let key = HomeNetworkKey {
+                profile: key.profile,
+                private_key: key.private_key.clone(),
+            };
+            (id, key)
+        });
+        let core = Core {
+            plmn: configuration.plmn,
+            slices: &configuration.slices,
+            ciphering: nas_algorithm(configuration.ciphering),
+            subscribers: subscribers(keys)?,
+            home_network_keys: home_network_keys.collect(),
+            gnbs: Gnbs::Anywhere { group: N3_GROUP },
+            upf_address: configuration.n3_address,
+            epoch: Timestamp::from_unix(started_at),
+        };
+        let between = Between {
+            measurements: Measurements::new(
+                &configuration.slices,
+                configuration.capture.measure_every,
+                None,
+            ),
+            ..Between::default()
+        };
+        let mut sim = Sim::with_randomness(randomness, between);
+        sim.open_group(N2_GROUP);
+        sim.open_group(N3_GROUP);
+        let mut names = BTreeMap::new();
+        for (id, name, node) in core.nodes()? {
+            sim.insert(id, node, Time::ZERO)?;
+            names.insert(id, name.to_owned());
+        }
+        Ok(Self {
+            sim,
+            names,
+            addresses: [(SMF, N4_ADDRESS_OF_SMF), (UPF, configuration.n3_address)].into(),
+        })
+    }
+
+    /// The node for a connection of a gNB to the AMF. Each connection needs another number.
+    #[must_use]
+    pub const fn n2_peer(connection: u32) -> NodeId {
+        NodeId::new(N2_GROUP, connection)
+    }
+
+    /// The node for whoever sends and receives packets on N3 at this address.
+    #[must_use]
+    pub const fn n3_peer(address: Ipv4Addr) -> NodeId {
+        NodeId::new(N3_GROUP, address.to_bits())
+    }
+
+    /// The reverse of [`Self::n2_peer`].
+    #[must_use]
+    pub fn n2_connection(node: NodeId) -> Option<u32> {
+        (node.group() == N2_GROUP).then_some(node.index())
+    }
+
+    /// The reverse of [`Self::n3_peer`].
+    #[must_use]
+    pub fn n3_address(node: NodeId) -> Option<Ipv4Addr> {
+        (node.group() == N3_GROUP).then(|| Ipv4Addr::from_bits(node.index()))
+    }
+}
+
+/// The subscribers of the key file. The first of their slices is the default.
+fn subscribers(keys: &KeyFile) -> Result<BTreeMap<Supi, Subscriber>, InvalidSlices> {
+    let subscribers = keys.subscribers.iter().map(|(&supi, subscriber)| {
+        let slices = &subscriber.slices;
+        let (default, other) = slices.split_at(slices.len().min(1));
+        let subscriber = Subscriber {
+            authentication: Authentication {
+                k: subscriber.k.clone(),
+                opc: subscriber.opc.clone(),
+                // A SIM that is further on says so, and the UDM follows it (TS 33.501
+                // §6.1.3.3.2).
+                sqn: SequenceNumber::default(),
+            },
+            slices: SubscribedSlices::new(default, other)?,
+            data_networks: data_networks(slices),
+        };
+        Ok((supi, subscriber))
+    });
+    subscribers.collect()
+}
