@@ -44,11 +44,11 @@ run has a table with this run and the last ones on `main`. The job fails
 
 Until 25 December 2026, a recorded phone also had the target of 600 microseconds as its limit. The
 event tables brought it close to that: the runners need 480 to 750, so the job passed or failed by
-chance. The target stays, and the job says when a run misses it. Valgrind counts the same
-instructions on every machine, 6.3 million for each of 1,000 phones, and the limit is 6.8 million.
+chance. The target stays, and the job says when a run misses it. Valgrind counts nearly the same
+instructions on every runner, 6.3 million for each of 1,000 phones, and the limit is 6.8 million.
 That finds code that does more, but not code that waits for memory or the disk, or that only many
-phones make slower. The last limit in the list is for those. It is wider, because times vary: the
-usual value is 2.2 to 2.3.
+phones make slower. The last limit in the list is for those. A recorded phone took 1.7 to 2.3 times
+as long so far, but equal runs differ by 20%, so chance alone can make that 3.4.
 
 ## Per phone
 

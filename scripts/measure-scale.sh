@@ -28,6 +28,7 @@ counted=1000
 valgrind --tool=callgrind --callgrind-out-file="$work/callgrind" --log-file="$work/valgrind" \
   "$measure" phones "$counted" "$work/counted" >/dev/null || { cat "$work/valgrind" >&2; exit 1; }
 instructions=$(sed -n 's/^totals: //p' "$work/callgrind")
+[[ $instructions =~ ^[1-9][0-9]*$ ]] || { echo "error: valgrind counted nothing" >&2; exit 1; }
 
 jq --null-input --compact-output \
   --arg commit "$(git rev-parse HEAD)" \
@@ -50,8 +51,8 @@ jq --raw-output 'select(.recorded.microseconds_per_phone > 600) |
 # For a run that is not recorded, the targets are the limits: 1 GiB is 10.48 KiB for each of
 # 100,000 phones. The instructions and the memory of a recorded run and the messages have limits
 # a little above what they were when we set them. Lower those when they improve. For what
-# instructions do not show, a recorded run is compared with the other one on the same machine: it
-# took 2.2 to 2.3 times as long.
+# instructions do not show, a recorded run is compared with the other one on the same machine. It
+# took 1.7 to 2.3 times as long, and since equal runs differ by 20%, chance can make that 3.4.
 jq --raw-output '
   [ (select(.phones.microseconds_per_phone > 600) |
       "a phone takes \(.phones.microseconds_per_phone) microseconds, more than 600"),
