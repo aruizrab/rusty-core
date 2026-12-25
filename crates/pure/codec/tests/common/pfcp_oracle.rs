@@ -35,6 +35,8 @@ pub(crate) fn check(octets: &[u8]) -> Option<Received> {
                 assert_eq!(elements(&again), elements(octets), "something is lost");
             }
         }
+        // A usage report for a reason that we do not have.
+        Err(EncodeError::Invalid("trigger")) => assert_ne!(received.ignored, []),
         // A receiver can do without these.
         Err(error) => assert!(
             matches!(
@@ -127,7 +129,7 @@ pub(crate) const GROUPS: &[u16] = &[
 ];
 
 /// Sets of flags, which say as much without a flag as if they were not there.
-const FLAGS: &[u16] = &[43, 49, 50, 89, 90, 100, 111, 162];
+const FLAGS: &[u16] = &[43, 49, 50, 89, 90, 111, 162];
 
 /// Every element of a message with the groups around it, sorted, because the order is
 /// free (TS 29.244 §8.1.2).
