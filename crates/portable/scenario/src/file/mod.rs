@@ -17,12 +17,17 @@ use crate::{
     Security, SessionType, Step, Stop, Subscription,
 };
 
+mod groups;
+
+use groups::GroupFile;
+
 const FORMAT: u32 = 1;
 /// The most slices that the subscription of one phone can have. This is our
 /// choice: TS 23.501 §5.15.3 only limits how many the UDM sends to an AMF.
 const MAX_SLICES: usize = 16;
-/// The data session that a step is about if it does not say which.
-const DEFAULT_SESSION: PduSessionId = match PduSessionId::new(1) {
+/// The data session that a step is about if it does not say which, and the one of the
+/// phones in a group.
+pub(crate) const DEFAULT_SESSION: PduSessionId = match PduSessionId::new(1) {
     Ok(session) => session,
     Err(_) => panic!("1 is a valid number"),
 };
@@ -44,8 +49,11 @@ pub(crate) struct File {
     gnbs: BTreeMap<Name, GnbFile>,
     /// Simulated phones by name.
     phones: BTreeMap<Name, PhoneFile>,
-    /// What happens, in order of time. Steps at the same time happen in the
-    /// order written.
+    /// Groups of simulated phones by name.
+    #[serde(default)]
+    groups: BTreeMap<Name, GroupFile>,
+    /// What happens to the phones in `phones`, in order of time. Steps at the same
+    /// time happen in the order written.
     timeline: Vec<StepFile>,
     /// What to record.
     capture: CaptureFile,
@@ -194,7 +202,7 @@ struct DnnText(
 );
 
 /// Virtual time: a whole number and one of the units ns, us, ms, s, min and h.
-#[derive(Deserialize, JsonSchema)]
+#[derive(Clone, Copy, Deserialize, JsonSchema)]
 #[serde(try_from = "String")]
 #[schemars(!try_from)]
 struct Time(#[schemars(with = "String", regex(pattern = r"^[0-9]+(ns|us|ms|s|min|h)$"))] Duration);
@@ -312,6 +320,14 @@ impl Problems {
             }
         }
     }
+}
+
+fn foreign_supi(plmn: Plmn) -> String {
+    format!("this SUPI does not belong to network {plmn}, and roaming is not supported")
+}
+
+fn no_gnb(name: &Name) -> String {
+    format!("there is no gNB named {name}")
 }
 
 fn no_registration(phone: &Name) -> String {
@@ -437,20 +453,13 @@ impl File {
         for phone in self.phones.values() {
             let supi = phone.supi.value;
             if !matches!(supi, Supi::Imsi(imsi) if imsi.msin(plmn).is_some()) {
-                problems.add(
-                    phone.supi.referenced,
-                    format!(
-                        "this SUPI does not belong to network {plmn}, and roaming is not supported"
-                    ),
-                );
+                problems.add(phone.supi.referenced, foreign_supi(plmn));
             }
             if !self.gnbs.contains_key(&phone.gnb.value) {
-                problems.add(
-                    phone.gnb.referenced,
-                    format!("there is no gNB named {}", phone.gnb.value),
-                );
+                problems.add(phone.gnb.referenced, no_gnb(&phone.gnb.value));
             }
         }
+        self.check_groups(&mut problems);
         self.check_timeline(&mut problems);
 
         problems
@@ -491,10 +500,14 @@ impl File {
 
             let phone = &step.phone.value;
             if !self.phones.contains_key(phone) {
-                problems.add(
-                    step.phone.referenced,
-                    format!("there is no phone named {phone}"),
-                );
+                let message = match self.group_of(phone) {
+                    Some(group) => format!(
+                        "{phone} is in the group {group}, and the timeline is only for phones \
+                         in `phones`"
+                    ),
+                    None => format!("there is no phone named {phone}"),
+                };
+                problems.add(step.phone.referenced, message);
                 continue;
             }
             step.check_keys(problems);
@@ -564,9 +577,12 @@ impl File {
                 supi: phone.supi.value,
                 gnb: phone.gnb.value,
                 subscription: phone.subscription,
+                slice: None,
             };
             (name, phone)
         });
+        let groups = self.groups.into_iter();
+        let groups = groups.map(|(name, group)| (name, group.into_group()));
         let timeline = self.timeline.into_iter().map(|step| Step {
             at: step.at.value.0,
             action: step.action(),
@@ -582,6 +598,7 @@ impl File {
             },
             gnbs: gnbs.collect(),
             phones: phones.collect(),
+            groups: groups.collect(),
             timeline: timeline.collect(),
             capture: Capture {
                 interfaces,

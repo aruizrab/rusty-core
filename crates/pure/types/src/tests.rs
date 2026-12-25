@@ -114,6 +114,17 @@ fn supi() {
 }
 
 #[test]
+fn counts_up_from_an_identity() {
+    let supi: Supi = parse("imsi-001010000000009");
+    assert_eq!(supi.plus(0), Some(supi));
+    assert_eq!(supi.plus(1), Some(parse("imsi-001010000000010")));
+    assert_eq!(supi.plus(u32::MAX), Some(parse("imsi-001014294967304")));
+    let last: Supi = parse("imsi-99998");
+    assert_eq!(last.plus(1), Some(parse("imsi-99999")));
+    assert_eq!(last.plus(2), None);
+}
+
+#[test]
 fn suci() {
     // The null scheme example of TS 23.003 §2.2B.
     let null: Suci = parse("suci-0-234-15-678-0-0-0999999999");

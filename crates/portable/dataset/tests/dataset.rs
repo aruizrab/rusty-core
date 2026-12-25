@@ -17,7 +17,7 @@ use rusty_core_crypto::{
 use rusty_core_dataset::{Dataset, Recorder};
 use rusty_core_node::{EventKind, NodeId, Observer, RunEvent, Time};
 use rusty_core_scenario::Scenario;
-use rusty_core_setup::{AnyNode, Event, Message, Simulation, Timer};
+use rusty_core_setup::{AnyNode, Event, Message, SimKeys, Simulation, Timer};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
@@ -277,6 +277,23 @@ fn the_same_scenario_and_seed_give_the_same_files() {
     let other = record(&REGISTRATION.replace("seed: 1", "seed: 2"), ());
     assert_ne!(first.checksum, other.checksum);
     assert_ne!(first.files["n2.pcapng"], other.files["n2.pcapng"]);
+}
+
+#[test]
+fn the_keys_of_phones_in_groups_are_exported() {
+    let groups = include_str!("../../../../scenarios/two-groups.yaml");
+    let keys = json(&record(groups, ()), "keys.json");
+    let phones = keys["phones"].as_object().unwrap();
+    assert_eq!(phones.len(), 50);
+    for (phone, supi) in [
+        ("people-1", "imsi-999700000000001"),
+        ("sensors-30", "imsi-999700000001030"),
+    ] {
+        let expected = SimKeys::derive(1, supi.parse().unwrap());
+        assert_eq!(phones[phone]["supi"], supi);
+        assert_eq!(&octets(&phones[phone]["k"]), expected.k.as_bytes());
+        assert_eq!(&octets(&phones[phone]["opc"]), expected.opc.as_bytes());
+    }
 }
 
 #[test]
