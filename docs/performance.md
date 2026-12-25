@@ -86,7 +86,7 @@ traffic for a minute, with faults and with phones that misbehave:
 | | Time | Per phone | Memory | Per phone |
 |---|---|---|---|---|
 | Nothing recorded | 0.34 to 0.43 s | 0.34 to 0.43 ms | 20 MiB | 20 KiB |
-| Everything recorded | 0.87 to 1.18 s | 0.87 to 1.18 ms | 38 MiB | 39 KiB, and 132 KB of files |
+| Everything recorded | 0.87 to 1.18 s | 0.87 to 1.18 ms | 38 MiB | 39 KiB, and 134 KB of files |
 
 This is the whole program, measured from outside in five runs of each kind,
 on 25 December 2026, on another machine than the numbers above. It includes what does not
