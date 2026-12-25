@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Record scenarios/first-dataset.yaml, with 1,000 phones, faults and phones that misbehave, and
-# check the whole dataset with tools of others. Needs tshark 4.2 or later, Python with the package
-# duckdb, and promtool. PYTHON and PROMTOOL name others than those in the path.
+# check the whole dataset with tools of others. Needs tshark 4.2 or later, jq, Python with the
+# package duckdb, and promtool. PYTHON and PROMTOOL name others than those in the path.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -131,7 +131,8 @@ def tshark(capture, *arguments):
 def compare(interface, capture):
     """Count the messages that differ between a capture and the table."""
     # Wireshark only has the octets of a message as one field if nothing reads them further.
-    payload = (["--disable-protocol", "ngap", "-e", "data.data"] if interface == "n2"
+    unread = {"n1": "nas-5gs", "n2": "ngap"}.get(interface)
+    payload = (["--disable-protocol", unread, "-e", "data.data"] if unread
                else ["-E", "occurrence=f", "-e", "udp.payload"])
     packets = tshark(capture, *payload)
     captured = {int(number): octets for number, octets in packets}
@@ -147,7 +148,7 @@ def compare(interface, capture):
 COMMENT = 0x100000 # The severity of a comment in the capture, which is no complaint.
 packets = 0
 complaints = []
-for interface in "n2", "n3", "n4":
+for interface in "n1", "n2", "n3", "n4":
     capture = f"{run}/{interface}.pcapng"
     count, different = compare(interface, capture)
     if different:
@@ -164,17 +165,28 @@ with open(f"{run}/n2.pcapng", "rb") as whole, open(f"{work}/damaged.pcapng", "wb
 if compare("n2", f"{work}/damaged.pcapng")[1] == 0:
     sys.exit("error: a changed message in the capture was not noticed")
 
-# What Wireshark finds wrong was broken on purpose, so it has the label of that. Only gNBs pass
-# such messages on. The core has the label too when it answers, but has to answer correctly.
-if not complaints:
-    sys.exit("error: Wireshark finds nothing wrong, although phones send malformed messages")
+# What Wireshark finds wrong was broken on purpose, so it has the label of that. On N1, the phone
+# that misbehaves sent it itself. On N2 and N3, a gNB passes on what a phone sent or what broke on
+# the radio, in a message that carries it. The core has the label too when it answers, but has to
+# answer correctly. So do gNBs in all other messages.
 db.sql("CREATE TABLE complaints (id UBIGINT, interface VARCHAR, message VARCHAR)")
 db.executemany("INSERT INTO complaints VALUES (?, ?, ?)", complaints)
+if missing := {"n1", "n2", "n3"} - {interface for _, interface, _ in complaints}:
+    sys.exit(f"error: Wireshark finds nothing wrong on {sorted(missing)}, "
+             "although messages there are broken")
 nothing("Wireshark finds something wrong that nobody broke", """
-    SELECT complaints.*, events.node, source.data FROM complaints JOIN events USING (id)
-    LEFT JOIN events AS source ON source.id = events.label
-    WHERE coalesce(source.data->>'fault', source.data->>'$', '')
-        NOT IN ('broken-radio', 'Malformed', 'WrongKeys') OR events.node NOT LIKE 'gnb-%'""")
+    SELECT complaints.*, events.node, events.name, source.data FROM complaints
+    LEFT JOIN events USING (id) LEFT JOIN events AS source ON source.id = events.label
+    WHERE NOT coalesce(CASE complaints.interface
+        WHEN 'n1' THEN source.data->>'$' IN ('Malformed', 'WrongKeys')
+            AND events.node = source.node
+        WHEN 'n2' THEN coalesce(source.data->>'fault', source.data->>'$')
+                IN ('broken-radio', 'Malformed', 'WrongKeys')
+            AND events.node LIKE 'gnb-%'
+            AND events.name IN ('InitialUeMessage', 'UplinkNasTransport')
+        WHEN 'n3' THEN source.data->>'fault' = 'broken-radio'
+            AND events.node LIKE 'gnb-%' AND events.name = 'Data'
+        END, false)""")
 
 labelled = one("SELECT count(label) FROM events")
 print(f"{phones} phones, of which {opened} opened a data session, and {labelled} events with labels")
