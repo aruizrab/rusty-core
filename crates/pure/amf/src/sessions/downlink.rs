@@ -274,8 +274,12 @@ impl Amf {
         }) = &delivery.gnb
         else {
             let nas = nas.ok_or(namf::Error::MandatoryIeMissing)?;
-            self.send_nas(id, nas, ctx);
-            return Ok(Transferred::Initiated);
+            // What can be protected also fits into NGAP, so this does not fail today.
+            return if self.send_nas(id, nas, ctx) {
+                Ok(Transferred::Initiated)
+            } else {
+                Err(namf::Error::SystemFailure)
+            };
         };
         let (amf_ue_id, ran_ue_id) = (id, connection.ran_id);
         let (task, message): (_, ngap::Message) = match command {
