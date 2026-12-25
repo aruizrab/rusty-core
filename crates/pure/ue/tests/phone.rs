@@ -925,6 +925,35 @@ fn tries_again_after_a_reject_that_anyone_can_send() {
     }
 }
 
+/// The phone tries again soon anyway, so the end of T3247 changes nothing.
+#[test]
+fn t3247_does_not_shorten_other_pauses() {
+    let cause = GmmCause::RedirectionToEpcRequired;
+    let mut bench = Bench::registering();
+    let mut passed = Duration::ZERO;
+    while passed < FOREVER * 3 / 2 {
+        let did = bench.plain(RegistrationReject { cause });
+        let after = doubts(&did, Failure::Rejected(cause));
+        assert_eq!(bench.wait(after.saturating_sub(MOMENT)), []);
+        assert_eq!(request_in(&bench.wait(MOMENT)), first_request());
+        passed += after;
+    }
+}
+
+#[test]
+fn starts_to_count_anew_after_t3247() {
+    let mut bench = Bench::registering();
+    for _ in 0..4 {
+        assert_eq!(bench.wait(TIMER), gives_up(Failure::NoAnswer));
+        bench.wait(SHORT_PAUSE);
+    }
+    let cause = GmmCause::NoNetworkSlicesAvailable;
+    let did = bench.plain(RegistrationReject { cause });
+    bench.wait(doubts(&did, Failure::Rejected(cause)));
+    // The fifth failure in a row would bring a long pause.
+    assert_eq!(bench.wait(TIMER), gives_up(Failure::NoAnswer));
+}
+
 #[test]
 fn t3247_is_different_each_time() {
     let mut bench = Bench::new();
@@ -1087,6 +1116,8 @@ fn t3247_stops_when_the_phone_is_switched_off() {
     bench.register();
     // It starts anew.
     assert!(doubts(&bench.plain(refusal), failure) >= FOREVER / 2);
+    // The old one does not end the new one.
+    assert_eq!(bench.wait((FOREVER / 2).saturating_sub(MOMENT)), []);
 }
 
 #[test]
