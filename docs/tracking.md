@@ -15,7 +15,7 @@ existing one first. An issue has:
 | Status | `status:triage` `status:ready` `status:in-progress` `status:blocked` `status:in-review` | exactly one while open, none when closed |
 | Priority | `priority:critical` `priority:high` `priority:medium` `priority:low` | exactly one after triage |
 | Area | `area:*` | one or more after triage |
-| Milestone | | set once the work is committed to, never on a goal |
+| Milestone | | set once the work is committed to, and always for missing 3GPP behavior; never on a goal |
 
 Dependencies between issues use GitHub's "blocked by" relation. Labels are defined in
 [`.github/labels.json`](../.github/labels.json); change them there.
