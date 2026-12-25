@@ -60,6 +60,7 @@ FROM 'runs/first/events.parquet' WHERE kind = 'reported' ORDER BY id;
 |---|---|---|
 | `id` | 64-bit number | The number of the event. It rises, and some numbers are missing |
 | `cause` | 64-bit number | The `id` of the event that led to this one |
+| `label` | 64-bit number | The `id` of the fault or misbehavior behind this event, see [Labels](#labels) |
 | `time_ns` | 64-bit number | Virtual time in nanoseconds since the start |
 | `node` | Text | The node that did it, or that it happened to |
 | `kind` | Text | What happened, see below |
@@ -119,6 +120,36 @@ identities (SUPI) of the simulated phones in the clear.
 change when a column does, or what it means. The values of `name` and the fields in `data`
 follow the program and can change with every version until 1.0. There are no
 measurements yet, so they have no rows.
+
+### Labels
+
+If a scenario has [faults](scenarios.md#faults) or
+[phones that misbehave](scenarios.md#misbehaving-phones), `label` says which events come from
+them. It leads to a row of one of two kinds:
+
+- a `fault` row, with the name of the fault in `data`
+- the row in which a phone reports that it `Misbehaves`, with how it does in `data`
+
+Labels come from causes alone. The label of a row is, in this order:
+
+1. its `cause`, if that is a `fault` row
+2. a `Misbehaves` row before it with the same `cause`, because a phone reports this first and then
+   does it, all while it handles one input
+3. the label of its `cause`
+
+So everything that follows from a fault or a misbehavior has its label, until another one comes
+in between. The row that a label leads to can have a label too, for example if a fault delays a
+message of a phone that misbehaves. Follow it to find all of them.
+
+A label also marks what would have followed without it, such as
+the answer to a message that was only late. It misses what has no such trail:
+
+- **What did not happen.** If a message is dropped, its receiver does nothing. The sender may try
+  again when a timer expires, but it was the sending that set this timer, and not the fault.
+- **What a node remembers.** After a restart, an AMF does not know a phone that sends it a
+  message. It refuses the phone because of that message.
+
+To find these too, compare with a run of the same scenario and seed without the fault.
 
 ## Capture
 

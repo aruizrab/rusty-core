@@ -2,6 +2,7 @@
 //!
 //! `docs/datasets.md` describes the columns. Both formats have the same rows.
 
+mod labels;
 pub(crate) mod parquet;
 
 use std::borrow::Cow;
@@ -23,12 +24,12 @@ use serde::{Serialize, Serializer};
 use serde_json::value::{RawValue, to_raw_value};
 use serde_json::{Map, Value, json};
 
-use self::parquet::ParquetTable;
+use self::{labels::Labels, parquet::ParquetTable};
 use crate::node_name;
 
 /// Version of the columns and of what they mean. What is in `name` and `data` follows
 /// the types of the program and is not covered.
-pub(crate) const SCHEMA: u32 = 1;
+pub(crate) const SCHEMA: u32 = 2;
 
 /// One event. A field that does not apply is absent.
 #[derive(Debug, Serialize)]
@@ -36,6 +37,8 @@ struct Row<'a> {
     id: u64,
     #[serde(skip_serializing_if = "Option::is_none")]
     cause: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    label: Option<u64>,
     time_ns: u64,
     node: Cow<'a, str>,
     kind: &'static str,
@@ -72,6 +75,7 @@ type Called = (Option<&'static str>, Option<Cow<'static, str>>);
 pub(crate) struct Tables<W: Write + Send> {
     /// The names of the faults of the scenario. Events have the place in this list.
     faults: Vec<String>,
+    labels: Labels,
     /// What messages under way are called, by the event of sending them. To find out again
     /// when they arrive takes longer than all the rest of that row.
     under_way: BTreeMap<EventId, Called>,
@@ -86,6 +90,7 @@ impl<W: Write + Send> Tables<W> {
         let parquet = ParquetTable::new(parquet)?;
         Ok(Self {
             faults,
+            labels: Labels::default(),
             under_way: BTreeMap::new(),
             line: Vec::new(),
             jsonl,
@@ -101,7 +106,8 @@ impl<W: Write + Send> Tables<W> {
         names: &BTreeMap<NodeId, String>,
     ) -> io::Result<()> {
         let known = self.called(event);
-        let row = Row::new(event, message, known, names, &self.faults)?;
+        let mut row = Row::new(event, message, known, names, &self.faults)?;
+        row.label = self.labels.next(event);
         if matches!(event.kind, EventKind::Sent { .. }) {
             let called = (row.content.interface, row.content.name.clone());
             self.under_way.insert(event.id, called);
@@ -156,6 +162,7 @@ impl<'a> Row<'a> {
         let mut row = Self {
             id: event.id.as_u64(),
             cause,
+            label: None,
             time_ns: event.time.as_nanos(),
             node: node_name(names, event.node),
             kind: "",

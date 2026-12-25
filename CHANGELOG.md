@@ -32,6 +32,8 @@ vulnerability name its CVE or advisory.
   what it did.
 - Phones that misbehave, with the steps `replay`, `flood`, `malformed` and `wrong_keys` of a
   scenario, while a run still checks that all honest phones are served.
+- Labels in the event tables: each event that follows from a fault or from a phone that misbehaves
+  names it.
 - A check that a ping through the core gives the same bytes in every native run and on wasm.
 - Milenage and the 5G-AKA key hierarchy down to the NAS and gNB keys.
 - Encryption and integrity of NAS signaling with AES (128-NEA2 and 128-NIA2).
