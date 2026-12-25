@@ -291,6 +291,8 @@ fn refuse(gnb: NodeId, message: &ngap::Message, ctx: &mut Ctx<'_, Amf>) {
             Some(command.amf_ue_id),
             Some(command.ran_ue_id),
         ),
+        // Answers to nothing that the AMF asked. The compiler cannot tell if a request is
+        // missing above, because other crates may not list all messages.
         _ => return,
     };
     let error = ErrorIndication {

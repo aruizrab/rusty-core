@@ -40,7 +40,11 @@ impl Gnb {
         };
         let answer = NgResetAcknowledge {
             connections,
-            diagnostics: ignored,
+            // The answer already says which procedure it is about (§9.3.1.3).
+            diagnostics: ignored.map(|ignored| CriticalityDiagnostics {
+                elements: ignored.elements,
+                ..CriticalityDiagnostics::default()
+            }),
         };
         self.send_n2(answer, ctx);
     }

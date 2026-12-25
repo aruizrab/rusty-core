@@ -53,7 +53,7 @@ pub enum Message {
     /// The octets of one NGAP message, between a gNB and the AMF.
     N2(Vec<u8>),
     /// To one end of N2, in the name of the other: the association between them is lost.
-    /// No node sends this. It is for whoever carries N2.
+    /// No node sends this. It is for whoever carries N2, who has to tell both ends.
     N2Lost,
     /// Between the AMF and an SMF that asks it.
     Namf(namf::Message),

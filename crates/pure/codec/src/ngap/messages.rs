@@ -396,7 +396,8 @@ messages! {
 
     /// The connections are forgotten, and their numbers are free (TS 38.413 §9.2.6.12).
     NgResetAcknowledge = 20 SuccessfulOutcome Reject {
-        /// The connections that the reset named, 1 to 65,536, in the same order. Those that
+        /// The connections that the reset named, in the same order, as many as fit (see
+        /// [`ResetType::Connections`]). Those that
         /// were unknown are there too. `None` if the reset was about all.
         111 Ignore Optional connections: Vec<ConnectionIds>,
         /// What was not understood in the reset.

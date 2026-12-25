@@ -310,7 +310,9 @@ impl Phones {
             return false;
         };
         let Connection { gnb, ran_id, .. } = phone.connection;
-        if let Some(there) = self.by_gnb.get_mut(&gnb) {
+        if let Some(there) = self.by_gnb.get_mut(&gnb)
+            && there.get(&ran_id) == Some(&id)
+        {
             there.remove(&ran_id);
             if there.is_empty() {
                 self.by_gnb.remove(&gnb);

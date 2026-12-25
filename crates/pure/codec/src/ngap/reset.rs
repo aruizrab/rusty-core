@@ -9,7 +9,9 @@ use super::{
     aper::{Aper, Decoder, Read, Write, begin_sequence, enumerated, write_long_list},
 };
 
-/// `maxnoofNGConnectionsToReset` (TS 38.413 §9.4.7).
+/// `maxnoofNGConnectionsToReset` (TS 38.413 §9.4.7). A message that names more than about
+/// 21,900 by both numbers, or 43,700 by one, is longer than
+/// [`MAX_MESSAGE_LEN`](crate::MAX_MESSAGE_LEN) and is neither sent nor read.
 const MAX_CONNECTIONS: usize = 65_536;
 
 /// What an NG Reset resets.
@@ -17,7 +19,8 @@ const MAX_CONNECTIONS: usize = 65_536;
 pub enum ResetType {
     /// The connections of all phones.
     All,
-    /// These connections, 1 to 65,536. A received list is empty if it only had items
+    /// These connections, 1 to 65,536 as far as they fit into
+    /// [`MAX_MESSAGE_LEN`](crate::MAX_MESSAGE_LEN), which is enough for 21,900. A received list is empty if it only had items
     /// without a number, which mean nothing (TS 38.413 §8.7.4.4).
     Connections(Vec<ConnectionIds>),
 }

@@ -9,9 +9,9 @@ use common::{
     setup_response,
 };
 use rusty_core_codec::ngap::{
-    self, Cause, CauseMisc, CauseProtocol, ConnectionIds, CriticalityDiagnostics, ErrorIndication,
-    NgReset, NgResetAcknowledge, NgSetupFailure, RanUeNgapId, ResetType, TimeToWait,
-    TriggeringMessage,
+    self, Cause, CauseMisc, CauseProtocol, ConnectionIds, Criticality, CriticalityDiagnostics,
+    ErrorIndication, IeDiagnostics, IeError, NgReset, NgResetAcknowledge, NgSetupFailure,
+    RanUeNgapId, ResetType, TimeToWait, TriggeringMessage,
 };
 use rusty_core_gnb::{Downlink, Event, Message, ReleaseReason, Uplink};
 use rusty_core_node::{NodeId, Time};
@@ -128,6 +128,9 @@ fn a_reset_also_ends_the_connection_of_a_lost_phone() {
     bench.phone(PHONE, Uplink::Release);
     let did = bench.amf(reset(ResetType::All));
     assert_eq!(did, [was_reset(), acknowledge(None)]);
+    // Nor does it ask for that again.
+    let did = bench.run_until(Time::ZERO.after(Duration::from_secs(60)));
+    assert_eq!(did, []);
     let did = bench.amf(downlink_nas(7, 0));
     assert!(matches!(
         did[..],
@@ -136,6 +139,31 @@ fn a_reset_also_ends_the_connection_of_a_lost_phone() {
             Did::Reported(Event::WrongPhone(_))
         ]
     ));
+}
+
+/// §9.3.1.3: the answer already says which procedure it is about.
+#[test]
+fn a_reset_can_have_elements_that_are_not_understood() {
+    let mut bench = Bench::ready();
+    let mut octets = ngap::Message::from(reset(ResetType::All)).encode().unwrap();
+    // The cause becomes an unknown element 999 that has to be reported.
+    let cause = [0x00, 15, 0x40];
+    let at = octets.windows(3).position(|part| part == cause).unwrap();
+    octets[at..at + 3].copy_from_slice(&[0x03, 0xE7, 0x80]);
+    let answer = NgResetAcknowledge {
+        connections: None,
+        diagnostics: Some(CriticalityDiagnostics {
+            elements: vec![IeDiagnostics {
+                criticality: Criticality::Notify,
+                id: 999,
+                error: IeError::NotUnderstood,
+            }],
+            ..CriticalityDiagnostics::default()
+        }),
+    };
+    let did = bench.send(AMF, Message::N2(octets));
+    let was_reset = Did::Reported(Event::Reset { cause: None });
+    assert_eq!(did, [was_reset, Did::ToAmf(answer.into())]);
 }
 
 /// §10.4.

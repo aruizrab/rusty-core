@@ -147,6 +147,22 @@ fn a_reset_can_have_elements_that_are_not_understood() {
     assert_eq!(log.n2, [expected.into()]);
 }
 
+/// It is not even read, so everything stays as it is, and the gNB learns that.
+#[test]
+fn a_reset_that_is_too_long_is_refused() {
+    let (mut network, _) = four_phones();
+    let octets = vec![0; rusty_core_codec::MAX_MESSAGE_LEN + 1];
+    let log = network.send(GNB, Sent::N2(octets));
+    let [ngap::Message::ErrorIndication(error)] = &log.n2[..] else {
+        panic!("unexpected {:?}", log.n2);
+    };
+    assert_eq!(
+        error.cause,
+        Some(Cause::Protocol(CauseProtocol::Unspecified))
+    );
+    assert_eq!(network.amf().connected_phones(), 4);
+}
+
 #[test]
 fn a_lost_gnb_has_to_set_up_again() {
     let (mut network, [first, second, third, _]) = four_phones();

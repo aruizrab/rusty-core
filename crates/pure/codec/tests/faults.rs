@@ -12,8 +12,9 @@ use rusty_core_codec::{
     MAX_MESSAGE_LEN,
     nas::{self, DecodeError, GmmCause, Side, sm},
     ngap::{
-        Cause, CauseProtocol, Criticality, CriticalityDiagnostics, Fault, IeDiagnostics, IeError,
-        KGnb, Message, SetupFailureTransfer, SetupRequestTransfer, SetupResponseTransfer, Transfer,
+        AmfUeNgapId, Cause, CauseMisc, CauseProtocol, ConnectionIds, Criticality,
+        CriticalityDiagnostics, EncodeError, Fault, IeDiagnostics, IeError, KGnb, Message, NgReset,
+        ResetType, SetupFailureTransfer, SetupRequestTransfer, SetupResponseTransfer, Transfer,
         TransferError, TriggeringMessage, without_keys,
     },
     session::{BitRate, FiveQi},
@@ -869,4 +870,23 @@ fn nothing_of_an_unreadable_message_is_left() {
         assert_eq!(without_keys(&octets), vec![0; octets.len()]);
     }
     assert_eq!(without_keys(&[]), []);
+}
+
+/// The length of a message is limited, so that not every list that TS 38.413 allows fits.
+#[test]
+fn a_reset_can_name_as_many_connections_as_fit() {
+    let reset = |count: u32| {
+        let ids = (0..count).map(|number| ConnectionIds::Pair {
+            amf: AmfUeNgapId::try_from(u64::from(number)).unwrap(),
+            ran: number.into(),
+        });
+        Message::from(NgReset {
+            cause: Some(Cause::Misc(CauseMisc::Unspecified)),
+            reset: ResetType::Connections(ids.collect()),
+        })
+    };
+    let largest = reset(21_900);
+    let octets = largest.encode().unwrap();
+    assert_eq!(Message::decode(&octets).unwrap().message, largest);
+    assert_eq!(reset(65_536).encode(), Err(EncodeError::TooLong));
 }

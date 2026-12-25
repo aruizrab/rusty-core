@@ -20,6 +20,7 @@ pub enum Message {
     /// The octets of one NGAP message, to or from the AMF.
     N2(Vec<u8>),
     /// From whoever carries N2, in the name of the AMF: the association with it is lost.
+    /// Tell both ends. An AMF that alone forgets the gNB refuses every phone from there.
     N2Lost,
     /// One GTP-U packet, to or from a UPF.
     N3(TunnelDatagram),
