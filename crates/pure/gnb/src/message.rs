@@ -141,6 +141,8 @@ impl HideKeys for Downlink {
 pub enum Timer {
     /// Ask the AMF again to accept this gNB.
     RetrySetup,
+    /// The AMF has not let go of a phone that is gone, which has this number.
+    Release(RanUeNgapId),
 }
 
 /// What a gNB reports about itself.
@@ -207,6 +209,12 @@ pub enum Event {
         ran_ue_id: RanUeNgapId,
         /// Why.
         reason: ReleaseReason,
+    },
+    /// The AMF did not answer when the gNB asked it several times to let a phone go. The gNB
+    /// has forgotten the phone, but the AMF may still take it for connected.
+    ReleaseNotAnswered {
+        /// The number that the gNB gave the phone.
+        ran_ue_id: RanUeNgapId,
     },
     /// A message was dropped, because its sender should not have sent it now.
     Unexpected {

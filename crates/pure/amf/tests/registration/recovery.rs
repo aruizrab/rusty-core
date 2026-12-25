@@ -10,7 +10,7 @@ use rusty_core_codec::{
         IdentityRequest, IdentityType, KeySet, MobileIdentity, RegistrationComplete,
         RegistrationReject, RegistrationRequest, SecurityContext, SecurityModeComplete,
     },
-    ngap::{Cause, CauseNas, CauseRadioNetwork, UeContextReleaseRequest},
+    ngap::{Cause, CauseNas, CauseRadioNetwork, ErrorIndication, UeContextReleaseRequest},
     sbi::{
         Resynchronization, SupiOrSuci,
         nausf::{self, Answer, Confirmation},
@@ -116,6 +116,60 @@ pub(crate) fn age(network: &mut Network, phone: &mut SecurityContext, count: u32
     let mut saved = serde_json::to_value(&*phone).unwrap();
     assert_eq!(change(&mut saved, count), 2);
     *phone = serde_json::from_value(saved).unwrap();
+}
+
+/// The command or the answer may be lost, so the AMF tells the gNB five times to let a phone
+/// go, and then forgets it.
+#[test]
+fn stops_to_wait_for_a_silent_gnb() {
+    let (mut network, _) = Network::registered();
+    let cause = Cause::RadioNetwork(CauseRadioNetwork::RadioConnectionWithUeLost);
+    let request = UeContextReleaseRequest {
+        amf_ue_id: network.id,
+        ran_ue_id: RAN_ID,
+        sessions: None,
+        cause: Some(cause),
+    };
+    let first = network.n2(request.clone());
+    assert_eq!(first.release_cause(), cause);
+    // The gNB asks again while the AMF waits for its answer.
+    network.n2(request).assert_silent();
+    for _ in 1..5 {
+        let almost = Duration::from_millis(4999);
+        network.wait(almost).assert_silent();
+        let log = network.wait(MOMENT);
+        assert_eq!(log.n2, first.n2);
+        assert_eq!(log.reported, []);
+        assert_eq!(network.amf().connected_phones(), 1);
+    }
+    let log = network.wait(Duration::from_secs(5));
+    log.assert_silent();
+    assert_eq!(log.reported, [Event::PhoneReleased(network.id)]);
+    assert_eq!(network.amf().connected_phones(), 0);
+    network.wait(FOREVER).assert_silent();
+}
+
+/// TS 38.413 §10.6. The gNB let the phone go, but its answer was lost.
+#[test]
+fn forgets_a_phone_that_the_gnb_has_forgotten() {
+    let (mut network, _) = Network::registered();
+    let unknown = CauseRadioNetwork::UnknownLocalUeNgapId;
+    network.n2(UeContextReleaseRequest {
+        amf_ue_id: network.id,
+        ran_ue_id: RAN_ID,
+        sessions: None,
+        cause: Some(GAVE_UP),
+    });
+    assert_eq!(network.wait(Duration::from_secs(5)).n2.len(), 1);
+    let log = network.n2(ErrorIndication {
+        amf_ue_id: Some(network.id),
+        ran_ue_id: Some(RAN_ID),
+        cause: Some(Cause::RadioNetwork(unknown)),
+        diagnostics: None,
+        s_tmsi: None,
+    });
+    assert_eq!(log.reported, [Event::PhoneReleased(network.id)]);
+    network.wait(FOREVER).assert_silent();
 }
 
 /// TS 24.501 §5.4.3.6 b.

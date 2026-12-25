@@ -449,6 +449,10 @@ fn gnb_event(event: &gnb::Event, names: &BTreeMap<NodeId, String>) -> String {
         gnb::Event::PhoneReleased { phone, reason, .. } => {
             format!("released {}: {reason:?}", name(phone))
         }
+        gnb::Event::ReleaseNotAnswered { ran_ue_id } => format!(
+            "got no answer from the AMF about a lost phone with number {} and forgot it",
+            ran_ue_id.0
+        ),
         gnb::Event::Unexpected { from } => {
             format!("dropped an unexpected message from {}", name(from))
         }
