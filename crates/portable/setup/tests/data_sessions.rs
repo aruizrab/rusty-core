@@ -227,6 +227,38 @@ impl Network {
         })
     }
 
+    /// The operator ends a session.
+    fn release(&self, number: u8) -> (NodeId, Message) {
+        let command = smf::Command::ReleaseSession {
+            supi: self.supi,
+            session: session(number),
+            cause: SmCause::RegularDeactivation,
+        };
+        (SMF, command.into())
+    }
+
+    /// The phone ends a session.
+    fn close(&self, number: u8) -> (NodeId, Message) {
+        let command = Command::CloseSession(session(number));
+        (self.phone, command.into())
+    }
+
+    /// Sends these at the same time, and returns what follows within a second.
+    fn send_all(&mut self, messages: Vec<(NodeId, Message)>) -> Log {
+        for (to, message) in messages {
+            self.sim.send(OUTSIDE, to, message, &mut ());
+        }
+        self.run(Duration::from_secs(1))
+    }
+
+    /// The state of every node, without what only counts up or is random.
+    fn state(&self) -> String {
+        let nodes = Vec::from_iter(self.sim.nodes());
+        let mut state = serde_json::to_string(&nodes).unwrap();
+        state.retain(|character| !character.is_ascii_hexdigit());
+        state
+    }
+
     fn sessions_of_gnb(&self) -> BTreeMap<PduSessionId, &gnb::DataSession> {
         let Some(AnyNode::Gnb(gnb)) = self.sim.node(self.gnb) else {
             panic!("no gNB");
@@ -413,4 +445,153 @@ fn sessions_end_when_the_phone_registers_again() {
     network.open(1, None);
     network.assert_sessions(&[1]);
     network.assert_carries_packets(1, INTERNET);
+}
+
+/// TS 23.502 §4.3.4.2, step 1e.
+#[test]
+fn the_network_ends_one_session_of_a_phone() {
+    let mut network = Network::new();
+    network.open(1, None);
+    network.open(2, Some("company"));
+
+    let release = network.release(1);
+    let log = network.send_all(vec![release]);
+
+    let closed = Event::Phone(ue::Event::SessionClosed {
+        session: session(1),
+        reason: ue::SessionEnd::Released(SmCause::RegularDeactivation),
+    });
+    assert!(log.reports.contains(&closed), "{:?}", log.reports);
+    network.assert_sessions(&[2]);
+    network.assert_carries_packets(2, COMPANY);
+    // The phone may open it again right away.
+    network.open(1, None);
+    network.assert_sessions(&[1, 2]);
+    network.assert_carries_packets(1, INTERNET);
+}
+
+/// There are eight addresses, so any that is lost is missed soon.
+#[test]
+fn opening_and_closing_over_and_over_leaves_nothing_behind() {
+    const ROUNDS: usize = 20;
+    type Close = fn(&Network) -> Vec<(NodeId, Message)>;
+    let ways: [Close; 6] = [
+        |network| vec![network.close(1), network.close(2)],
+        |network| vec![network.release(1), network.release(2)],
+        // Both at once (TS 24.501 §6.3.3.5 c).
+        |network| {
+            vec![
+                network.close(1),
+                network.release(1),
+                network.release(2),
+                network.close(2),
+            ]
+        },
+        |network| vec![network.release(1), network.release(1), network.close(2)],
+        // The phone starts from scratch, or leaves and comes back.
+        |network| vec![(network.phone, Command::Register.into())],
+        |network| {
+            let commands = [Command::Deregister, Command::Register];
+            commands
+                .map(|command| (network.phone, command.into()))
+                .into()
+        },
+    ];
+    let mut network = Network::new();
+    let mut states = ways.map(|_| Vec::new());
+    for _ in 0..ROUNDS {
+        for (way, states) in ways.iter().zip(&mut states) {
+            network.open(1, None);
+            network.open(2, Some("company"));
+            network.assert_sessions(&[1, 2]);
+            network.assert_carries_packets(1, INTERNET);
+            network.assert_carries_packets(2, COMPANY);
+
+            let messages = way(&network);
+            network.send_all(messages);
+
+            network.assert_sessions(&[]);
+            // Long enough for everything that is still remembered for a while.
+            network.run(Duration::from_secs(120));
+            states.push(network.state());
+        }
+    }
+    for (way, states) in states.iter_mut().enumerate() {
+        // In the first round, not everything has happened once.
+        states.remove(0);
+        states.dedup();
+        assert_eq!(states.len(), 1, "way {way}");
+    }
+}
+
+/// While the session is still being set up, or is ending already.
+#[test]
+fn a_session_can_end_at_any_moment() {
+    type Act = fn(&Network) -> Vec<(NodeId, Message)>;
+    /// Why the phone may have a session in the end.
+    type Excuse = fn(&Event) -> bool;
+    let release: Act = |network| vec![network.release(1)];
+    let close: Act = |network| vec![network.close(1)];
+    let open: Act = |network| {
+        let command = Command::OpenSession {
+            session: session(1),
+            session_type: SessionType::Ipv4,
+            dnn: None,
+        };
+        vec![(network.phone, command.into())]
+    };
+    let none: Excuse = |_| false;
+    let too_early: Excuse =
+        |event| matches!(event, Event::Smf(smf::Event::NothingToRelease { .. }));
+    let not_open_yet: Excuse =
+        |event| matches!(event, Event::Phone(ue::Event::SessionNotClosed { .. }));
+    let opened_again: Excuse =
+        |event| matches!(event, Event::Phone(ue::Event::SessionOpened { .. }));
+    for (is_open, first, second, excuse) in [
+        (false, open, release, too_early),
+        (false, open, close, not_open_yet),
+        (true, close, release, none),
+        (true, release, close, none),
+        (true, release, open, opened_again),
+        (true, release, release, none),
+    ] {
+        let mut network = Network::new();
+        if is_open {
+            network.open(1, None);
+        }
+        let start = network.sim.now();
+        for (to, message) in first(&network) {
+            network.sim.send(OUTSIDE, to, message, &mut ());
+        }
+        // One step of the simulation later each time, until nothing more happens then.
+        let before = network.sim.clone();
+        for wait in 0.. {
+            network.sim = before.clone();
+            for _ in 0..wait {
+                network.sim.step(&mut ());
+            }
+            let is_over = network.sim.now() > start;
+            let messages = second(&network);
+            let log = network.send_all(messages);
+            network.run(Duration::from_secs(120));
+
+            let sessions = network.sessions_of_phone();
+            let numbers = if sessions.is_empty() { &[][..] } else { &[1] };
+            network.assert_sessions(numbers);
+            assert!(
+                sessions.is_empty() || log.reports.iter().any(excuse),
+                "after {wait} steps"
+            );
+            // Whatever happened, the next one works.
+            if sessions.is_empty() {
+                network.open(1, None);
+            }
+            network.assert_sessions(&[1]);
+            network.assert_carries_packets(1, INTERNET);
+            if is_over {
+                assert!(wait > 1);
+                break;
+            }
+        }
+    }
 }

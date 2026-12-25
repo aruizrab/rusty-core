@@ -118,8 +118,8 @@ struct StepFile {
     #[serde(rename = "do")]
     #[schemars(with = "ActionWord")]
     action: Spanned<Word<ActionWord>>,
-    /// Number of the data session that `open_session`, `close_session` or `ping` is about.
-    /// 1 if absent.
+    /// Number of the data session that `open_session`, `close_session`,
+    /// `network_close_session` or `ping` is about. 1 if absent.
     #[serde(default, deserialize_with = "present")]
     #[schemars(with = "u8", range(min = 1, max = 15), extend("default" = DEFAULT_SESSION.get()))]
     session: Option<Spanned<PduSessionId>>,
@@ -157,6 +157,8 @@ enum ActionWord {
     OpenSession,
     /// The phone asks to release a data session (TS 24.501 §6.4.3).
     CloseSession,
+    /// The network releases a data session (TS 24.501 §6.3.3).
+    NetworkCloseSession,
     /// The phone sends one ping to a host in the data network of a session.
     Ping,
 }
@@ -334,6 +336,10 @@ fn no_registration(phone: &Name) -> String {
     format!("{phone} has no registration left that this step could end")
 }
 
+fn no_session(phone: &Name, session: PduSessionId) -> String {
+    format!("{phone} has no session {session} that this step could close")
+}
+
 impl StepFile {
     fn session(&self) -> PduSessionId {
         let written = self.session.as_ref().map(|session| session.value);
@@ -344,7 +350,10 @@ impl StepFile {
     fn check_keys(&self, problems: &mut Problems) {
         let action = self.action.value.0;
         let opens = action == ActionWord::OpenSession;
-        let uses = matches!(action, ActionWord::CloseSession | ActionWord::Ping);
+        let uses = matches!(
+            action,
+            ActionWord::CloseSession | ActionWord::NetworkCloseSession | ActionWord::Ping
+        );
         let session = self.session.as_ref().map(|session| session.referenced);
         let session_type = (self.session_type.as_ref()).map(|found| found.referenced);
         let dnn = self.dnn.as_ref().map(|dnn| dnn.referenced);
@@ -353,7 +362,7 @@ impl StepFile {
                 "session",
                 session,
                 opens || uses,
-                "`open_session`, `close_session` and `ping`",
+                "`open_session`, `close_session`, `network_close_session` and `ping`",
             ),
             ("session_type", session_type, opens, "`open_session`"),
             ("dnn", dnn, opens, "`open_session`"),
@@ -382,6 +391,7 @@ impl StepFile {
                 })
             }
             ActionWord::CloseSession => Action::CloseSession(self.session()),
+            ActionWord::NetworkCloseSession => Action::NetworkCloseSession(self.session()),
             ActionWord::Ping => Action::Ping(self.session()),
         }
     }
@@ -480,8 +490,9 @@ impl File {
         // simulating.
         let mut by_phone = BTreeSet::new();
         let mut by_network = BTreeSet::new();
-        // Data sessions that a phone can still close.
+        // The same for data sessions (TS 24.501 §6.3.3.5 c).
         let mut sessions = BTreeSet::new();
+        let mut sessions_by_network = BTreeSet::new();
         for step in &self.timeline {
             let at = step.at.value.0;
             if at < latest {
@@ -517,10 +528,12 @@ impl File {
                     by_phone.insert(phone);
                     by_network.insert(phone);
                     sessions.retain(|(other, _)| *other != phone);
+                    sessions_by_network.retain(|(other, _)| *other != phone);
                     None
                 }
                 ActionWord::Deregister | ActionWord::SwitchOff => {
                     sessions.retain(|(other, _)| *other != phone);
+                    sessions_by_network.retain(|(other, _)| *other != phone);
                     (!by_phone.remove(phone)).then(|| no_registration(phone))
                 }
                 ActionWord::NetworkDeregister => {
@@ -530,6 +543,7 @@ impl File {
                     // Also if it is open, because the network may have refused or closed it.
                     if by_phone.contains(phone) {
                         sessions.insert((phone, session));
+                        sessions_by_network.insert((phone, session));
                         None
                     } else {
                         Some(format!(
@@ -537,9 +551,11 @@ impl File {
                         ))
                     }
                 }
-                ActionWord::CloseSession => (!sessions.remove(&(phone, session))).then(|| {
-                    format!("{phone} has no session {session} that this step could close")
-                }),
+                ActionWord::CloseSession => {
+                    (!sessions.remove(&(phone, session))).then(|| no_session(phone, session))
+                }
+                ActionWord::NetworkCloseSession => (!sessions_by_network.remove(&(phone, session)))
+                    .then(|| no_session(phone, session)),
                 // Without a session, there is no answer, which is worth simulating.
                 ActionWord::Ping => None,
             };

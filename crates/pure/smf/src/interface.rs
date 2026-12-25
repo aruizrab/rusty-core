@@ -20,9 +20,27 @@ use rusty_core_node::{HideKeys, NodeId};
 use rusty_core_types::{PduSessionId, Supi};
 use serde::{Deserialize, Serialize};
 
+/// What an operator tells the SMF.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Command {
+    /// End a data session (TS 23.502 §4.3.4.2, step 1e). If it is still being set up, it is
+    /// refused.
+    ReleaseSession {
+        /// The phone.
+        supi: Supi,
+        /// The session, as the phone numbers it.
+        session: PduSessionId,
+        /// Why. It decides whether the phone may ask for another one. TS 24.501 §6.3.3.2
+        /// lists the usual causes.
+        cause: SmCause,
+    },
+}
+
 /// What the SMF and its peers send each other.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Message {
+    /// To the SMF, from whoever operates it.
+    Command(Command),
     /// One PFCP message, to or from a UPF.
     N4(Datagram),
     /// An AMF opens, changes or closes a data session, or the SMF says that one is gone.
@@ -36,11 +54,23 @@ pub enum Message {
 impl HideKeys for Message {
     fn without_keys(&self) -> Self {
         match self {
+            // Carries no key.
+            Self::Command(Command::ReleaseSession {
+                supi: _,
+                session: _,
+                cause: _,
+            }) => self.clone(),
             Self::N4(datagram) => Self::N4(datagram.without_keys()),
             Self::Nsmf(message) => Self::Nsmf(message.without_keys()),
             Self::Namf(message) => Self::Namf(message.without_keys()),
             Self::Nudm(message) => Self::Nudm(message.without_keys()),
         }
+    }
+}
+
+impl From<Command> for Message {
+    fn from(command: Command) -> Self {
+        Self::Command(command)
     }
 }
 
@@ -166,6 +196,13 @@ pub enum Event {
     },
     /// A data session is gone, or could not be set up and the phone cannot be told.
     DataSessionReleased {
+        /// The phone.
+        supi: Supi,
+        /// The session, as the phone numbers it.
+        session: PduSessionId,
+    },
+    /// The SMF should end a data session that it does not have.
+    NothingToRelease {
         /// The phone.
         supi: Supi,
         /// The session, as the phone numbers it.
