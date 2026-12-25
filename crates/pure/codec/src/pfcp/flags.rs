@@ -116,7 +116,8 @@ const fn any(flags: u64, _all: u64) -> bool {
 }
 
 /// For sets that need at least one flag, and still make sense to a receiver that does
-/// not have it.
+/// not have it. That includes spare bits, which a later release may use, but only those in
+/// the first eight octets.
 const fn any_sent(_flags: u64, all: u64) -> bool {
     all != 0
 }

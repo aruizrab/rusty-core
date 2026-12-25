@@ -129,7 +129,7 @@ pub(crate) const GROUPS: &[u16] = &[
 ];
 
 /// Sets of flags, which say as much without a flag as if they were not there.
-const FLAGS: &[u16] = &[43, 49, 50, 89, 90, 100, 111, 162];
+const FLAGS: &[u16] = &[43, 49, 50, 89, 90, 111, 162];
 
 /// Every element of a message with the groups around it, sorted, because the order is
 /// free (TS 29.244 §8.1.2).

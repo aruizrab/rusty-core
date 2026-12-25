@@ -201,6 +201,17 @@ fn elements_without_a_flag_are_refused() {
     assert_eq!(seen.len(), elements.len());
 }
 
+/// Messages that the fuzz target found.
+#[test]
+fn findings_are_refused() {
+    for [issue, message, element] in rows(include_str!("fixtures/pfcp-findings.tsv")) {
+        let error = Message::decode(&octets(message)).unwrap_err();
+        let (cause, element) = (Cause::MandatoryIeIncorrect, element.parse().unwrap());
+        let fault = DecodeFault::Element { cause, element };
+        assert_eq!(error.fault(), fault, "#{issue}");
+    }
+}
+
 /// A flag that we do not have is one too: RADI of Measurement Information and START of
 /// Usage Report Trigger (TS 29.244 §8.2.68 and §8.2.41).
 #[test]
