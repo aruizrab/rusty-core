@@ -65,7 +65,8 @@ const fn kind(failure: Failure) -> Option<Kind> {
 
 impl Refusals {
     /// The network refused the phone in a protected message. That counts until the phone is
-    /// registered again (§5.5.1.2.5, §5.5.2.3.2 and §5.4.1.3.5).
+    /// registered again (§5.5.1.2.5 and §5.4.1.3.5). To remove a phone that is registered does
+    /// not count (§5.5.2.3.2).
     pub(crate) const fn believe(&mut self, failure: Failure) {
         match kind(failure) {
             Some(Kind::Sim) => self.of_sim = MAX_DOUBTED,

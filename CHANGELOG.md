@@ -113,6 +113,9 @@ vulnerability name its CVE or advisory.
 
 ### Changed
 
+- A simulated phone that is refused in a message without protection tries again after 30 to 60
+  minutes, because anyone could have sent it. It stops for good after about ten such refusals.
+  That includes phones with a wrong key, so longer runs with them differ from before.
 - A run needs about half as much memory: 1 GiB is now enough for 100,000 phones with a data
   session each, if nothing is recorded.
 - `rusty-core` without arguments prints its usage. `rusty-core --version` prints

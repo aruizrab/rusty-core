@@ -14,11 +14,12 @@ use common::{
     config, guti, milenage, rand,
 };
 use rusty_core_codec::nas::{
-    Algorithm, AuthenticationFailure, AuthenticationReject, AuthenticationRequest,
+    AccessType, Algorithm, AuthenticationFailure, AuthenticationReject, AuthenticationRequest,
     AuthenticationResponse, DecodeError, GmmCause, GmmStatus, IdentityRequest, IdentityResponse,
-    IdentityType, KeySet, Message as Nas, MobileIdentity, NasContainer, RegistrationAccept,
-    RegistrationComplete, RegistrationKind, RegistrationReject, RegistrationRequest,
-    SecurityModeCommand, SecurityModeComplete, SecurityModeReject, UeSecurityCapability,
+    IdentityType, KeySet, Message as Nas, MobileIdentity, NasContainer,
+    NetworkDeregistrationRequest, RegistrationAccept, RegistrationComplete, RegistrationKind,
+    RegistrationReject, RegistrationRequest, SecurityModeCommand, SecurityModeComplete,
+    SecurityModeReject, UeSecurityCapability,
 };
 use rusty_core_codec::ngap::RrcEstablishmentCause;
 use rusty_core_crypto::{
@@ -1009,6 +1010,79 @@ fn believes_a_protected_refusal() {
         assert_eq!(bench.plain(refusal), expected);
         assert_eq!(bench.wait(FOREVER), []);
     }
+}
+
+/// TS 24.501 §5.4.1.3.5.
+#[test]
+fn an_authentication_reject_is_about_the_sim() {
+    let mut bench = Bench::registering();
+    for number in 1..=10 {
+        // The phone only expects a reject after a challenge.
+        bench.plain(challenge(number).0);
+        let did = bench.plain(AuthenticationReject);
+        let after = doubts(&did, Failure::AuthenticationRejected);
+        assert_eq!(request_in(&bench.wait(after)), first_request());
+    }
+    // It counts together with the causes that are about the SIM.
+    let cause = GmmCause::IllegalUe;
+    assert_eq!(refusals_until_it_stops(&mut bench, cause), 1);
+
+    // A protected one counts fully, also if the phone is registered or wants to leave.
+    let leave = |mut bench: Bench| {
+        bench.send(USER, Message::Command(Command::Deregister));
+        bench
+    };
+    for mut bench in [
+        Bench::secured(),
+        Bench::registered(),
+        leave(Bench::registered()),
+    ] {
+        bench.protected(AuthenticationReject);
+        bench.network = None;
+        bench.register();
+        assert_eq!(refusals_until_it_stops(&mut bench, cause), 1);
+    }
+    // One without protection counts once, also if the phone wants to leave.
+    let mut bench = leave(Bench::idle());
+    bench.network = None;
+    bench.plain(challenge(2).0);
+    let rejected = Event::Deregistered(Departure::AuthenticationRejected);
+    assert_eq!(bench.plain(AuthenticationReject), [Did::Reported(rejected)]);
+    bench.register();
+    assert_eq!(refusals_until_it_stops(&mut bench, cause), 10);
+}
+
+/// The network removed it, but did not refuse a registration (TS 24.501 §5.5.2.3.2).
+#[test]
+fn a_removed_phone_doubts_as_before() {
+    let cause = GmmCause::IllegalUe;
+    let mut bench = Bench::registered();
+    bench.protected(NetworkDeregistrationRequest {
+        register_again: false,
+        access: AccessType::ThreeGpp,
+        cause: Some(cause),
+    });
+    bench.network = None;
+    bench.radio(Downlink::Release);
+    bench.send(USER, Message::Command(Command::SwitchOff));
+    bench.register();
+    assert_eq!(refusals_until_it_stops(&mut bench, cause), 11);
+}
+
+/// TS 24.008 §11.2.
+#[test]
+fn t3247_stops_when_the_phone_is_switched_off() {
+    let refusal = RegistrationReject {
+        cause: GmmCause::IllegalUe,
+    };
+    let failure = Failure::Rejected(refusal.cause);
+    let mut bench = Bench::registering();
+    let after = doubts(&bench.plain(refusal), failure);
+    bench.wait(after.saturating_sub(MOMENT));
+    bench.send(USER, Message::Command(Command::SwitchOff));
+    bench.register();
+    // It starts anew.
+    assert!(doubts(&bench.plain(refusal), failure) >= FOREVER / 2);
 }
 
 #[test]

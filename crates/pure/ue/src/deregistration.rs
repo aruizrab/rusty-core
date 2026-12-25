@@ -302,9 +302,6 @@ impl Phone {
     /// this one stops.
     fn removed(&mut self, known: Known, cause: Option<GmmCause>, ctx: &mut Ctx<'_>) -> State {
         self.reset_attempts(ctx);
-        if let Some(cause) = cause {
-            self.refusals.believe(Failure::Rejected(cause));
-        }
         let departure = Departure::Removed(cause);
         match cause {
             // The phone could only ask for the slices again that it may not use.
