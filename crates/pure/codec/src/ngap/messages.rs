@@ -10,10 +10,10 @@ use alloc::vec::Vec;
 use rusty_core_types::{Guami, STmsi, Snssai};
 
 use super::{
-    AmfUeNgapId, Cause, Criticality, CriticalityDiagnostics, DecodeError, EncodeError, Fault,
-    GlobalGnbId, KGnb, ListedSession, NasPdu, NodeName, PagingDrx, PlmnSupport, RanUeNgapId,
-    RrcEstablishmentCause, ServedGuami, SessionItem, SessionToSetUp, SupportedTa, TimeToWait,
-    TriggeringMessage, UeNgapIds, UeSecurityCapabilities, UserLocation,
+    AmfUeNgapId, Cause, ConnectionIds, Criticality, CriticalityDiagnostics, DecodeError,
+    EncodeError, Fault, GlobalGnbId, KGnb, ListedSession, NasPdu, NodeName, PagingDrx, PlmnSupport,
+    RanUeNgapId, ResetType, RrcEstablishmentCause, ServedGuami, SessionItem, SessionToSetUp,
+    SupportedTa, TimeToWait, TriggeringMessage, UeNgapIds, UeSecurityCapabilities, UserLocation,
     elements::Requested,
     error::Header,
     ies::{self, Presence, Sending},
@@ -385,6 +385,25 @@ messages! {
         19 Ignore Optional diagnostics: CriticalityDiagnostics,
     }
 
+    /// One side lost what it knew about some or all phones, and the other has to forget
+    /// their connections too (TS 38.413 §9.2.6.11).
+    NgReset = 20 Initiating Reject {
+        /// Why.
+        15 Ignore Expected cause: Cause,
+        /// Which connections.
+        88 Reject Required reset: ResetType,
+    }
+
+    /// The connections are forgotten, and their numbers are free (TS 38.413 §9.2.6.12).
+    NgResetAcknowledge = 20 SuccessfulOutcome Reject {
+        /// The connections that the reset named, in the same order, as many as fit (see
+        /// [`ResetType::Connections`]). Those that
+        /// were unknown are there too. `None` if the reset was about all.
+        111 Ignore Optional connections: Vec<ConnectionIds>,
+        /// What was not understood in the reset.
+        19 Ignore Optional diagnostics: CriticalityDiagnostics,
+    }
+
     /// Reports a fault in a message that has no answer of its own
     /// (TS 38.413 §9.2.6.13). A sender sets the cause, the diagnostics or both
     /// (§8.7.5.2).
@@ -408,7 +427,11 @@ impl Message {
     #[must_use]
     pub const fn is_ue_associated(&self) -> bool {
         match self {
-            Self::NgSetupRequest(_) | Self::NgSetupResponse(_) | Self::NgSetupFailure(_) => false,
+            Self::NgSetupRequest(_)
+            | Self::NgSetupResponse(_)
+            | Self::NgSetupFailure(_)
+            | Self::NgReset(_)
+            | Self::NgResetAcknowledge(_) => false,
             Self::InitialUeMessage(_)
             | Self::DownlinkNasTransport(_)
             | Self::UplinkNasTransport(_)

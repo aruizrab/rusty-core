@@ -1,7 +1,7 @@
 //! The data sessions of a phone: how it opens and closes them, and what it does when the
 //! network closes one (TS 24.501 §6).
 
-use alloc::{boxed::Box, collections::BTreeMap, vec::Vec};
+use alloc::{boxed::Box, vec::Vec};
 use core::time::Duration;
 
 use rusty_core_codec::{
@@ -16,7 +16,7 @@ use rusty_core_codec::{
     session::{Ambr, SessionType, SscMode},
 };
 use rusty_core_node::TimerId;
-use rusty_core_types::{Dnn, PduSessionId, Snssai};
+use rusty_core_types::{Dnn, PduSessionId, SmallMap, Snssai};
 use serde::{Deserialize, Serialize};
 
 use crate::{Ctx, Event, Phone, Registered, SessionEnd, SessionFailure, Timer, session::Session};
@@ -54,11 +54,11 @@ pub struct DataSession {
 /// The data sessions of a registered phone. One that is not here is inactive.
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub(crate) struct DataSessions {
-    all: BTreeMap<PduSessionId, Entry>,
+    all: SmallMap<PduSessionId, Entry>,
     /// The transaction in which each session was last closed because the phone asked for
     /// it. If the network did not get the confirmation, it closes the session again in
     /// that transaction (§6.3.3.3).
-    closed: BTreeMap<PduSessionId, Transaction>,
+    closed: SmallMap<PduSessionId, Transaction>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -185,7 +185,8 @@ impl DataSessions {
     /// The registration ended, and the sessions with it. The specification says so of a
     /// phone that deregisters (TS 24.501 §5.5.2.2.3).
     pub(crate) fn end(mut self, ctx: &mut Ctx<'_>) {
-        while let Some(id) = self.all.keys().next().copied() {
+        let ids: Vec<_> = self.all.keys().copied().collect();
+        for id in ids {
             self.drop_session(id, SessionFailure::RegistrationEnded, ctx);
         }
     }

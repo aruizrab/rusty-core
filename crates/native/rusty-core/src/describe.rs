@@ -18,7 +18,7 @@ use rusty_core_codec::{
 use rusty_core_crypto::NasAlgorithm;
 use rusty_core_data_network as data_network;
 use rusty_core_gnb as gnb;
-use rusty_core_node::{EventKind, NodeId};
+use rusty_core_node::{EventKind, FaultEffect, NodeId};
 use rusty_core_setup::{Event, Message, Timer};
 use rusty_core_smf as smf;
 use rusty_core_types::Teid;
@@ -32,6 +32,7 @@ use crate::sim::name;
 pub(crate) fn describe(
     kind: &EventKind<'_, Message, Timer, Event>,
     names: &BTreeMap<NodeId, String>,
+    faults: &[String],
 ) -> Option<String> {
     Some(match kind {
         EventKind::Sent { to, message } => {
@@ -53,11 +54,40 @@ pub(crate) fn describe(
         EventKind::Reported(Event::Misdirected { from }) => {
             format!("cannot handle a message from {}", name(names, *from))
         }
+        EventKind::Fault { fault, effect } => {
+            let number = usize::try_from(*fault).ok();
+            let fault = number.and_then(|number| faults.get(number));
+            let fault = fault.map_or("without a name", String::as_str);
+            format!("fault {fault}: {}", fault_effect(effect, names))
+        }
         // The sender has already been shown sending it.
         EventKind::Input(_) | EventKind::TimerSet { .. } | EventKind::TimerCancelled { .. } => {
             return None;
         }
     })
+}
+
+/// Right after the message that it is about has been shown.
+fn fault_effect(effect: &FaultEffect<'_, Message>, names: &BTreeMap<NodeId, String>) -> String {
+    match effect {
+        FaultEffect::Dropped => "this message is lost".to_owned(),
+        FaultEffect::Delayed { by } => format!("this message is {by:?} late"),
+        FaultEffect::Changed(message) => {
+            let name = message_name(&message.without_keys());
+            format!("this message changes to {name}")
+        }
+        FaultEffect::Duplicated { after } => {
+            format!("also sends a copy, {after:?} later, which later faults do not touch")
+        }
+        FaultEffect::Restarted => "loses its state and starts again".to_owned(),
+        FaultEffect::Disconnected { from } => {
+            format!("loses its association with {}", name(names, *from))
+        }
+        FaultEffect::LostUnderWay { to, message, .. } => {
+            let message = message_name(&message.without_keys());
+            format!("{message} to {} is lost on the way", name(names, *to))
+        }
+    }
 }
 
 fn message_name(message: &Message) -> String {
@@ -69,6 +99,7 @@ fn message_name(message: &Message) -> String {
             };
             format!("{name} ({} octets)", octets.len())
         }
+        Message::N2Lost => "loss of the N2 association".to_owned(),
         Message::Namf(message) => match message {
             namf::Message::N1N2MessageTransfer(_) => "message transfer request",
             namf::Message::N1N2MessageTransferResponse(Response { result: Ok(_), .. }) => {
@@ -258,6 +289,17 @@ fn amf_event(event: &amf::Event, names: &BTreeMap<NodeId, String>) -> String {
         amf::Event::GnbRefused { gnb, cause } => {
             format!("refused gNB {} of network {}: {cause:?}", gnb.gnb, gnb.plmn)
         }
+        amf::Event::GnbLost(gnb) => format!("lost {}", name(names, *gnb)),
+        amf::Event::GnbReset { gnb, cause } => {
+            format!("was reset by {}: {}", name(names, *gnb), reason(*cause))
+        }
+        amf::Event::ReportedByGnb { gnb, cause } => {
+            format!(
+                "got an error from {}: {}",
+                name(names, *gnb),
+                reason(*cause)
+            )
+        }
         amf::Event::TransferRefused(error) => {
             format!("could not pass on a message of an SMF: {error:?}")
         }
@@ -427,6 +469,11 @@ fn gnb_event(event: &gnb::Event, names: &BTreeMap<NodeId, String>) -> String {
             };
             format!("was refused by the AMF ({}) and {retry}", reason(*cause))
         }
+        gnb::Event::AmfLost => "lost the AMF".to_owned(),
+        gnb::Event::Reset { cause } => format!("was reset by the AMF: {}", reason(*cause)),
+        gnb::Event::SetupNotAnswered => {
+            "was neither accepted nor refused by the AMF and asks again".to_owned()
+        }
         gnb::Event::PhoneConnected { phone, .. } => format!("connected {}", name(phone)),
         gnb::Event::PhoneRejected { phone } => format!("turned {} away", name(phone)),
         gnb::Event::PhoneContextSetUp { phone } => {
@@ -449,6 +496,10 @@ fn gnb_event(event: &gnb::Event, names: &BTreeMap<NodeId, String>) -> String {
         gnb::Event::PhoneReleased { phone, reason, .. } => {
             format!("released {}: {reason:?}", name(phone))
         }
+        gnb::Event::ReleaseNotAnswered { ran_ue_id } => format!(
+            "got no answer from the AMF about a lost phone with number {} and forgot it",
+            ran_ue_id.0
+        ),
         gnb::Event::Unexpected { from } => {
             format!("dropped an unexpected message from {}", name(from))
         }

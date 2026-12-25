@@ -66,9 +66,9 @@ fn rejects_what_it_does_not_understand() {
         ),
         (
             "stop:",
-            "faults: []\nstop:",
-            "faults:",
-            "unknown field `faults`",
+            "accidents: []\nstop:",
+            "accidents:",
+            "unknown field `accidents`",
         ),
         (
             "do: register",
@@ -497,6 +497,18 @@ fn rejects_a_map_in_place_of_a_word() {
              arrival: {start: 1ms, pattern: together}, open_session_after: 1ms, \
              traffic: {every: 1s, timing: WORD, uplink: {packets: 1, octets: 100}}}\ntimeline:",
             "steady",
+        ),
+        (
+            "/$defs/FaultFile/properties/do",
+            "timeline:",
+            "faults:\n  a: {at: 1s, do: WORD, interface: n2}\ntimeline:",
+            "drop",
+        ),
+        (
+            "/$defs/FaultFile/properties/interface",
+            "timeline:",
+            "faults:\n  a: {at: 1s, do: drop, interface: WORD}\ntimeline:",
+            "sbi",
         ),
     ];
     let schema = serde_json::from_str(&json_schema()).expect("a schema in JSON");

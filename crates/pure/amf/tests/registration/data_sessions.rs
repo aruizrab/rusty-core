@@ -186,7 +186,7 @@ fn items(numbers: &[u8]) -> Option<Vec<SessionItem>> {
 fn gnb_set_up(network: &mut Network, set_up: &[u8], failed: &[u8]) -> Log {
     network.n2(PduSessionResourceSetupResponse {
         amf_ue_id: network.id,
-        ran_ue_id: RAN_ID,
+        ran_ue_id: network.ran_id(),
         set_up: items(set_up),
         failed: items(failed),
         diagnostics: None,
@@ -196,7 +196,7 @@ fn gnb_set_up(network: &mut Network, set_up: &[u8], failed: &[u8]) -> Log {
 fn gnb_released(network: &mut Network, released: &[u8]) -> Log {
     network.n2(PduSessionResourceReleaseResponse {
         amf_ue_id: network.id,
-        ran_ue_id: RAN_ID,
+        ran_ue_id: network.ran_id(),
         released: items(released),
         location: None,
         diagnostics: None,
@@ -216,7 +216,7 @@ fn own_release(network: &Network, number: u8) -> ngap::Message {
     let cause = Cause::Nas(CauseNas::NormalRelease);
     let command = PduSessionResourceReleaseCommand {
         amf_ue_id: network.id,
-        ran_ue_id: RAN_ID,
+        ran_ue_id: network.ran_id(),
         nas: None,
         sessions: vec![SessionItem {
             session: session(number),
@@ -751,7 +751,7 @@ fn sessions_end_when_the_phone_registers_again() {
     let back = returning(&network);
     let log = network.n2(UeContextReleaseRequest {
         amf_ue_id: network.id,
-        ran_ue_id: RAN_ID,
+        ran_ue_id: network.ran_id(),
         sessions: None,
         cause: Some(Cause::Nas(CauseNas::Unspecified)),
     });
@@ -791,7 +791,7 @@ fn sessions_end_when_the_phone_cannot_come_back() {
     assert_eq!(log.smf, [], "the phone is still there");
     let log = network.n2(ngap::UeContextReleaseComplete {
         amf_ue_id: network.id,
-        ran_ue_id: RAN_ID,
+        ran_ue_id: network.ran_id(),
         location: None,
         diagnostics: None,
     });

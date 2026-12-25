@@ -222,6 +222,8 @@ pub enum Timer {
     PingAnswer(u16),
     /// Time for the next burst of traffic.
     Burst,
+    /// The phone was switched off, and the network did not end its connection.
+    PowerOff,
 }
 
 /// What a phone reports about itself.

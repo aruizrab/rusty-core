@@ -9,7 +9,7 @@
 //! request. So at any instant, what was requested first happens first, and
 //! messages from one node to another never overtake each other. A message is
 //! delivered at the instant at which it was sent, after everything already
-//! waiting for that instant.
+//! waiting for that instant, unless a [`Hook`] delays it. Later ones can then overtake it.
 //!
 //! # Events
 //!
@@ -25,32 +25,42 @@
 //! [`NodeId`] selects the stream, so the numbers a node draws depend on nothing
 //! else. They are predictable by design and protect no secret.
 //!
+//! # Interference
+//!
+//! A [`Hook`] can lose, delay, change or copy each message between sending and delivery, and
+//! restart nodes or cut their connections. Without one, nothing of that happens. Everything it
+//! does is an event ([`FaultEffect`]), and whatever follows from it names that event as its
+//! cause. A delayed message arrives in the order of its new time.
+//!
 //! # Saving a run
 //!
 //! [`Sim`] can be cloned and serialized between two steps, with everything in
-//! it. The copy continues exactly like the original. That includes the keys of
+//! it, the hook included. The copy continues exactly like the original. That includes the keys of
 //! nodes and of messages under way, so treat a saved run as a secret.
 
 #![no_std]
 
 extern crate alloc;
 
+mod hook;
 mod random;
 
 use alloc::{collections::BTreeMap, vec::Vec};
-use core::{fmt, mem};
+use core::{fmt, mem, time::Duration};
 
 use rusty_core_node::{
-    Ctx, Effect, EventId, EventKind, Input, Node, NodeId, Observed, Observer, RunEvent, Time,
+    Ctx, Effect, EventId, EventKind, FaultEffect, HideKeys, Input, Node, NodeId, Observed,
+    Observer, RunEvent, Time,
 };
 use serde::{Deserialize, Serialize};
 
-use random::RandomStream;
+pub use hook::{Action, Hook, Incident, Interference, Sending, Tampering};
+pub use random::RandomStream;
 
-/// A simulation of nodes of type `N`.
+/// A simulation of nodes of type `N`, with a hook of type `H` between them.
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(bound = "")]
-pub struct Sim<N: Node> {
+pub struct Sim<N: Node, H: Hook<N> = ()> {
     seed: u64,
     now: Time,
     next_id: EventId,
@@ -58,6 +68,7 @@ pub struct Sim<N: Node> {
     nodes: BTreeMap<NodeId, Slot<N>>,
     #[serde(with = "pairs")]
     queue: Queue<N>,
+    hook: H,
     /// Kept only to reuse its memory. Empty between steps.
     #[serde(skip)]
     effects: Vec<Effect<N::Message, N::Timer, N::Event>>,
@@ -71,6 +82,8 @@ type Queue<N> = BTreeMap<(Time, EventId), Pending<<N as Node>::Message, <N as No
 struct Slot<N: Node> {
     node: N,
     random: RandomStream,
+    /// Whether a fault restarted it, which then is the cause of its start.
+    restarted: bool,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -92,15 +105,24 @@ impl fmt::Display for DuplicateNode {
 impl core::error::Error for DuplicateNode {}
 
 impl<N: Node> Sim<N> {
-    /// An empty simulation at time zero.
+    /// An empty simulation at time zero, in which nothing interferes.
     #[must_use]
     pub fn new(seed: u64) -> Self {
+        Self::with_hook(seed, ())
+    }
+}
+
+impl<N: Node, H: Hook<N>> Sim<N, H> {
+    /// An empty simulation at time zero.
+    #[must_use]
+    pub fn with_hook(seed: u64, hook: H) -> Self {
         Self {
             seed,
             now: Time::ZERO,
             next_id: EventId::default(),
             nodes: BTreeMap::new(),
             queue: BTreeMap::new(),
+            hook,
             effects: Vec::new(),
         }
     }
@@ -111,10 +133,28 @@ impl<N: Node> Sim<N> {
         self.now
     }
 
-    /// When the next input is due, or `None` if nothing is left to do.
+    /// When the next input is due or the hook acts, or `None` if nothing is left to do.
     #[must_use]
     pub fn next_time(&self) -> Option<Time> {
+        let input = self.next_input();
+        // Never in the past, whatever the hook says.
+        let hook = self.hook.next_time().map(|time| time.max(self.now));
+        input.into_iter().chain(hook).min()
+    }
+
+    fn next_input(&self) -> Option<Time> {
         self.queue.first_key_value().map(|(&(time, _), _)| time)
+    }
+
+    /// The hook.
+    #[must_use]
+    pub fn hook(&self) -> &H {
+        &self.hook
+    }
+
+    /// The hook, to change what it does from now on.
+    pub fn hook_mut(&mut self) -> &mut H {
+        &mut self.hook
     }
 
     /// The state of a node.
@@ -143,6 +183,7 @@ impl<N: Node> Sim<N> {
             Slot {
                 node,
                 random: RandomStream::new(self.seed, id),
+                restarted: false,
             },
         );
         let key = (start.max(self.now), self.next_id.take_next());
@@ -169,16 +210,28 @@ impl<N: Node> Sim<N> {
         id
     }
 
-    /// Delivers the next input and advances the time to it. Returns `false` if
-    /// nothing is left to do.
+    /// Delivers the next input, or lets the hook act, and advances the time to that.
+    /// Returns `false` if nothing is left to do.
     pub fn step(&mut self, observer: &mut (impl Observer<N> + ?Sized)) -> bool {
+        if let Some(time) = self.hook.next_time()
+            && self.next_input().is_none_or(|input| time <= input)
+        {
+            self.now = self.now.max(time);
+            if let Some(action) = self.hook.act(self.now) {
+                self.strike(action, observer);
+            }
+            return true;
+        }
         let Some(((time, request), Pending { to, input })) = self.queue.pop_first() else {
             return false;
         };
         self.now = time;
         let id = self.next_id.take_next();
         let cause = match input {
-            Input::Start => None,
+            Input::Start => {
+                let restarted = self.nodes.get(&to).is_some_and(|slot| slot.restarted);
+                restarted.then_some(request)
+            }
             Input::Message { .. } | Input::Timer(_) => Some(request),
         };
         let event = |kind| RunEvent {
@@ -234,11 +287,7 @@ impl<N: Node> Sim<N> {
                     message: Observed::new(&message),
                 };
                 publish(observer, &event(id, message_sent));
-                let input = Input::Message {
-                    from: node,
-                    message,
-                };
-                self.queue.insert((time, id), Pending { to, input });
+                self.transmit(id, [node, to], message, observer);
             }
             Effect::SetTimer { id, timer } => {
                 let timer_set = EventKind::TimerSet {
@@ -269,6 +318,156 @@ impl<N: Node> Sim<N> {
         }
     }
 
+    /// Queues a message that was sent, after the hook had its way with it.
+    fn transmit(
+        &mut self,
+        sent: EventId,
+        [from, to]: [NodeId; 2],
+        mut message: N::Message,
+        observer: &mut (impl Observer<N> + ?Sized),
+    ) {
+        let now = self.now;
+        let interferences = self.hook.sending(&Sending {
+            now,
+            from,
+            to,
+            message: &message,
+        });
+        // The last thing that happened to the message, which causes its arrival.
+        let mut last = sent;
+        let mut delay = Duration::ZERO;
+        let mut is_dropped = false;
+        let mut copies = Vec::new();
+        for Interference { fault, tampering } in interferences {
+            if let Tampering::Duplicate(after) = tampering {
+                copies.push((fault, last, delay, after, message.clone()));
+                continue;
+            }
+            let id = self.next_id.take_next();
+            let effect = match &tampering {
+                Tampering::Drop => FaultEffect::Dropped,
+                Tampering::Delay(by) => FaultEffect::Delayed { by: *by },
+                Tampering::Replace(other) => FaultEffect::Changed(Observed::new(other)),
+                Tampering::Duplicate(after) => FaultEffect::Duplicated { after: *after },
+            };
+            let kind = EventKind::Fault { fault, effect };
+            publish(observer, &event(id, last, from, now, kind));
+            match tampering {
+                Tampering::Drop => {
+                    is_dropped = true;
+                    break;
+                }
+                Tampering::Delay(by) => delay = delay.saturating_add(by),
+                Tampering::Replace(other) => message = other,
+                // They are set apart above.
+                Tampering::Duplicate(_) => {}
+            }
+            last = id;
+        }
+        if !is_dropped {
+            self.deliver((now.after(delay), last), [from, to], message);
+        }
+        // What is due at the same time arrives in the order of the numbers. So the copies get
+        // theirs last, or they would overtake the original.
+        for (fault, cause, delay, after, copy) in copies {
+            let id = self.next_id.take_next();
+            let effect = FaultEffect::Duplicated { after };
+            let kind = EventKind::Fault { fault, effect };
+            publish(observer, &event(id, cause, from, now, kind));
+            let time = now.after(delay.saturating_add(after));
+            self.deliver((time, id), [from, to], copy);
+        }
+    }
+
+    fn deliver(&mut self, key: (Time, EventId), [from, to]: [NodeId; 2], message: N::Message) {
+        let input = Input::Message { from, message };
+        self.queue.insert(key, Pending { to, input });
+    }
+
+    /// Discards the messages between two nodes that are under way, because of a fault.
+    fn lose_messages_between(
+        &mut self,
+        ends: [NodeId; 2],
+        (fault, cause): (u32, EventId),
+        observer: &mut (impl Observer<N> + ?Sized),
+    ) {
+        let is_between = |pending: &Pending<N::Message, N::Timer>| {
+            let Input::Message { from, .. } = pending.input else {
+                return false;
+            };
+            let [one, other] = ends;
+            [from, pending.to] == [one, other] || [from, pending.to] == [other, one]
+        };
+        let lost = self.queue.extract_if(.., |_, pending| is_between(pending));
+        for ((_, request), Pending { to, input }) in lost {
+            let Input::Message { from, message } = input else {
+                continue;
+            };
+            let effect = FaultEffect::LostUnderWay {
+                to,
+                message: Observed::new(&message),
+                request,
+            };
+            let kind = EventKind::Fault { fault, effect };
+            let id = self.next_id.take_next();
+            publish(observer, &event(id, cause, from, self.now, kind));
+        }
+    }
+
+    /// Does what the hook wants with a node, and publishes it.
+    fn strike(
+        &mut self,
+        Action { fault, node, event }: Action<N>,
+        observer: &mut (impl Observer<N> + ?Sized),
+    ) {
+        let fault_id = self.next_id.take_next();
+        let mut happened = |effect| {
+            let event = RunEvent {
+                id: fault_id,
+                cause: None,
+                time: self.now,
+                node,
+                kind: EventKind::Fault { fault, effect },
+            };
+            publish(observer, &event);
+        };
+        match event {
+            Incident::Restart(state) => {
+                let Some(slot) = self.nodes.get_mut(&node) else {
+                    return;
+                };
+                happened(FaultEffect::Restarted);
+                slot.node = state;
+                slot.restarted = true;
+                self.queue.retain(|_, pending| {
+                    pending.to != node || matches!(pending.input, Input::Message { .. })
+                });
+                let input = Input::Start;
+                self.queue
+                    .insert((self.now, fault_id), Pending { to: node, input });
+            }
+            Incident::Disconnect { from, notice } => {
+                happened(FaultEffect::Disconnected { from });
+                self.lose_messages_between([from, node], (fault, fault_id), observer);
+                for [sender, to] in [[from, node], [node, from]] {
+                    let id = self.next_id.take_next();
+                    let event = RunEvent {
+                        id,
+                        cause: Some(fault_id),
+                        time: self.now,
+                        node: sender,
+                        kind: EventKind::Sent {
+                            to,
+                            message: Observed::new(&notice),
+                        },
+                    };
+                    publish(observer, &event);
+                    self.deliver((self.now, id), [sender, to], notice.clone());
+                }
+            }
+        }
+    }
+
     /// Delivers everything due up to and including `end`, then advances the time
     /// to `end`.
     ///
@@ -280,6 +479,23 @@ impl<N: Node> Sim<N> {
             self.step(observer);
         }
         self.now = self.now.max(end);
+    }
+}
+
+/// An event with a cause.
+const fn event<M: HideKeys, T, E>(
+    id: EventId,
+    cause: EventId,
+    node: NodeId,
+    time: Time,
+    kind: EventKind<'_, M, T, E>,
+) -> RunEvent<'_, M, T, E> {
+    RunEvent {
+        id,
+        cause: Some(cause),
+        time,
+        node,
+        kind,
     }
 }
 

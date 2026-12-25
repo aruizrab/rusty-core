@@ -5,14 +5,12 @@ use core::time::Duration;
 use rusty_core_codec::ngap::{
     AmfUeNgapId, Cause, CauseProtocol, CauseRadioNetwork, CriticalityDiagnostics,
     DownlinkNasTransport, ErrorIndication, InitialContextSetupFailure, InitialContextSetupRequest,
-    InitialContextSetupResponse, InitialUeMessage, Message as Ngap, NgSetupFailure,
+    InitialContextSetupResponse, InitialUeMessage, Message as Ngap, NgReset, NgSetupFailure,
     NgSetupResponse, RanUeNgapId, Received, TimeToWait, TriggeringMessage, UeContextReleaseCommand,
     UeContextReleaseComplete, UeContextReleaseRequest, UeNgapIds, UplinkNasTransport,
 };
 
-use crate::{
-    Ctx, Downlink, Event, Gnb, Message, ReleaseReason, Setup, Timer, connections::Connection,
-};
+use crate::{Ctx, Downlink, Event, Gnb, Message, ReleaseReason, Setup, connections::Connection};
 
 /// The numbers of a phone, as far as a message has them.
 type UeIds = (Option<AmfUeNgapId>, Option<RanUeNgapId>);
@@ -55,9 +53,13 @@ impl Gnb {
             Ngap::PduSessionResourceReleaseCommand(command) => {
                 self.release_sessions(command, ignored, ctx);
             }
+            Ngap::NgReset(reset) if self.setup == Setup::Complete => {
+                self.reset(reset, ignored, ctx);
+            }
             Ngap::ErrorIndication(error) => self.error_reported(&error, ctx),
 
-            // Requests that only a gNB sends (TS 38.413 §10.4).
+            // Requests that only a gNB sends, or that come before the setup (TS 38.413 §10.4).
+            Ngap::NgReset(_) => self.refuse(NgReset::PROCEDURE_CODE, (None, None), ctx),
             Ngap::NgSetupRequest(_) => {
                 let failure = NgSetupFailure {
                     cause: Some(WRONG_STATE),
@@ -134,16 +136,18 @@ impl Gnb {
 
     fn accepted(&mut self, response: NgSetupResponse, ctx: &mut Ctx<'_>) {
         self.setup = Setup::Complete;
+        self.stop_setup_timer(ctx);
         ctx.emit(|| Event::SetupComplete { amf: response.name });
     }
 
     /// Tries again only if the AMF says when (§8.7.1.3). Otherwise the
     /// configuration does not fit, and asking again would not change that.
     fn refused(&mut self, failure: &NgSetupFailure, ctx: &mut Ctx<'_>) {
-        self.setup = Setup::Refused;
+        self.setup = Setup::Down;
+        self.stop_setup_timer(ctx);
         let retry_after = failure.time_to_wait.and_then(duration);
         if let Some(delay) = retry_after {
-            ctx.set_timer(delay, Timer::RetrySetup);
+            self.retry_setup_after(delay, ctx);
         }
         ctx.emit(|| Event::SetupRefused {
             cause: failure.cause,
@@ -244,13 +248,29 @@ impl Gnb {
             ))
         );
         if !wrong_numbers {
+            self.first_message_failed(error, ctx);
             return;
         }
-        if let Some(id) = error.ran_ue_id {
-            self.release(id, ReleaseReason::Mismatch, ctx);
+        self.release_named(
+            (error.amf_ue_id, error.ran_ue_id),
+            ReleaseReason::Mismatch,
+            ctx,
+        );
+    }
+
+    /// Lets a phone go if the AMF reports a fault in its first message. The AMF does not
+    /// know it then, and will never answer. An error that names no number of the AMF, about
+    /// a phone for which the gNB has none either, can only be about that message.
+    fn first_message_failed(&mut self, error: &ErrorIndication, ctx: &mut Ctx<'_>) {
+        let went_on = Cause::Protocol(CauseProtocol::AbstractSyntaxErrorIgnoreAndNotify);
+        if error.cause == Some(went_on) || error.amf_ue_id.is_some() {
+            return;
         }
-        if let Some(id) = error.amf_ue_id {
-            self.release_amf_id(id, ctx);
+        let connection = error
+            .ran_ue_id
+            .and_then(|id| self.connections.of_ran_id(id));
+        if let Some(connection) = connection.filter(|connection| connection.amf_id.is_none()) {
+            self.release(connection.ran_id, ReleaseReason::NotAccepted, ctx);
         }
     }
 
@@ -268,20 +288,31 @@ impl Gnb {
             .ok()
     }
 
-    /// Reports numbers that do not fit, and ends the connection that the number of
-    /// the AMF belonged to, because that number is no longer reliable (§10.6).
+    /// Reports numbers that do not fit, and ends the connections that have one of them.
+    ///
+    /// §10.6 asks for both only in the first answer of the AMF about a phone, and later for
+    /// those with the wrong number. But the AMF cannot see in the report which one that was.
+    /// Ending both keeps the two sides in agreement.
     fn wrong_phone(&mut self, ids: UeIds, cause: CauseRadioNetwork, ctx: &mut Ctx<'_>) {
         let cause = Cause::RadioNetwork(cause);
         self.send_error(ids, cause, None, ctx);
         ctx.emit(|| Event::WrongPhone(cause));
-        if let (Some(amf_id), _) = ids {
-            self.release_amf_id(amf_id, ctx);
-        }
+        self.release_named(ids, ReleaseReason::Mismatch, ctx);
     }
 
-    fn release_amf_id(&mut self, id: AmfUeNgapId, ctx: &mut Ctx<'_>) {
-        if let Some(connection) = self.connections.of_amf_id(id) {
-            self.release(connection.ran_id, ReleaseReason::Mismatch, ctx);
+    /// Ends the connections that have one of these numbers. If the numbers do not belong
+    /// together, that can be two.
+    pub(crate) fn release_named(
+        &mut self,
+        (amf_id, ran_id): UeIds,
+        reason: ReleaseReason,
+        ctx: &mut Ctx<'_>,
+    ) {
+        if let Some(id) = ran_id {
+            self.release(id, reason, ctx);
+        }
+        if let Some(connection) = amf_id.and_then(|id| self.connections.of_amf_id(id)) {
+            self.release(connection.ran_id, reason, ctx);
         }
     }
 }

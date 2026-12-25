@@ -24,7 +24,7 @@ use rusty_core_ue::{self as ue, Command, ConcealmentKey, Phone, WrongNetwork};
 use rusty_core_upf::Upf;
 
 use crate::{
-    AnyNode, SimKeys, home_network_key, nas_ciphering, subscribers,
+    AnyNode, Faults, SimKeys, home_network_key, nas_ciphering, subscribers,
     timeline::{Step, Timeline},
     user_plane::{self, HOST, N4_ADDRESS_OF_SMF, UPF_ADDRESS},
 };
@@ -70,7 +70,7 @@ const FIRST_SESSION: PduSessionId = match PduSessionId::new(1) {
 /// A run that is ready to start.
 pub struct Simulation {
     /// The nodes, none of which has started.
-    pub sim: Sim<AnyNode>,
+    pub sim: Sim<AnyNode, Faults>,
     /// What to call each node in front of people.
     pub names: BTreeMap<NodeId, String>,
     /// The addresses of the nodes that have one on N3 or N4.
@@ -84,6 +84,8 @@ pub struct Simulation {
     /// How many pings of each phone should be answered: those over a data session that is
     /// open then. A phone without any is absent.
     pub answered_pings: BTreeMap<NodeId, u64>,
+    /// The names of the faults, each at the place of its number.
+    pub faults: Vec<String>,
 }
 
 impl Simulation {
@@ -101,12 +103,13 @@ impl Simulation {
         check_names(scenario, &phones)?;
         let network = &scenario.network;
         let mut simulation = Self {
-            sim: Sim::new(scenario.seed),
+            sim: Sim::with_hook(scenario.seed, Faults::default()),
             names: BTreeMap::new(),
             addresses: BTreeMap::from([(SMF, N4_ADDRESS_OF_SMF), (UPF, UPF_ADDRESS)]),
             registered_at_end: BTreeSet::new(),
             sessions_at_end: BTreeSet::new(),
             answered_pings: BTreeMap::new(),
+            faults: scenario.faults.keys().map(ToString::to_string).collect(),
         };
 
         let amf = Amf::new(amf::Config {
@@ -169,6 +172,14 @@ impl Simulation {
             simulation.add(phone_node(phone.supi), name.as_str(), node)?;
         }
         simulation.add_timeline(scenario.every_step(), &phones)?;
+        let faults = Faults::new(
+            &scenario.faults,
+            scenario.seed,
+            &simulation.sim,
+            &simulation.names,
+            AMF,
+        )?;
+        *simulation.sim.hook_mut() = faults;
         Ok(simulation)
     }
 
@@ -221,9 +232,11 @@ impl Simulation {
                 }
                 Action::OpenSession(open) => {
                     let session = (node, open.session);
-                    // A phone does not open a session again that it has, also if it loses it
-                    // at the same time.
+                    // A phone that only just started to register does not open a session yet.
+                    // Nor does it open one again that it has, also if it loses it at the same
+                    // time.
                     if self.registered_at_end.contains(&node)
+                        && last_registrations.get(&node) != Some(&step.at)
                         && last_closings.get(&session) != Some(&step.at)
                         && self.sessions_at_end.insert(session)
                     {

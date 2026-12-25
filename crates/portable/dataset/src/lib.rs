@@ -90,8 +90,9 @@ impl<'a, W: Write + Send, F: FnMut(&str) -> io::Result<W>> Recorder<'a, W, F> {
         addresses: &'a BTreeMap<NodeId, Ipv4Addr>,
         mut create: F,
     ) -> io::Result<Self> {
+        let faults = scenario.faults.keys().map(ToString::to_string).collect();
         let jsonl = Hashing::new(create(JSONL)?);
-        let tables = Tables::new(jsonl, Hashing::new(create(PARQUET)?))?;
+        let tables = Tables::new(faults, jsonl, Hashing::new(create(PARQUET)?))?;
         let mut recorder = Self {
             create,
             names,

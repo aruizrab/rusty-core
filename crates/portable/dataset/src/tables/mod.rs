@@ -6,6 +6,7 @@ pub(crate) mod parquet;
 
 use std::collections::BTreeMap;
 use std::io::{self, Write};
+use std::time::Duration;
 
 use rusty_core_codec::{
     gtpu,
@@ -15,7 +16,7 @@ use rusty_core_codec::{
     traffic::{IpPacket, TunnelDatagram},
 };
 use rusty_core_gnb::{Downlink, Uplink};
-use rusty_core_node::{EventId, EventKind, Input, NodeId, Observed, RunEvent};
+use rusty_core_node::{EventId, EventKind, FaultEffect, Input, NodeId, Observed, RunEvent};
 use rusty_core_setup::{Event, Message, Timer};
 use serde::{Serialize, Serializer};
 use serde_json::{Map, Value, json};
@@ -64,14 +65,20 @@ struct Content {
 
 /// Both files.
 pub(crate) struct Tables<W: Write + Send> {
+    /// The names of the faults of the scenario. Events have the place in this list.
+    faults: Vec<String>,
     jsonl: W,
     parquet: ParquetTable<W>,
 }
 
 impl<W: Write + Send> Tables<W> {
-    pub(crate) fn new(jsonl: W, parquet: W) -> io::Result<Self> {
+    pub(crate) fn new(faults: Vec<String>, jsonl: W, parquet: W) -> io::Result<Self> {
         let parquet = ParquetTable::new(parquet)?;
-        Ok(Self { jsonl, parquet })
+        Ok(Self {
+            faults,
+            jsonl,
+            parquet,
+        })
     }
 
     pub(crate) fn add(
@@ -79,7 +86,7 @@ impl<W: Write + Send> Tables<W> {
         event: &RunEvent<'_, Message, Timer, Event>,
         names: &BTreeMap<NodeId, String>,
     ) -> io::Result<()> {
-        let row = Row::new(event, names)?;
+        let row = Row::new(event, names, &self.faults)?;
         let mut line = serde_json::to_vec(&row)?;
         line.push(b'\n');
         self.jsonl.write_all(&line)?;
@@ -96,6 +103,7 @@ impl Row {
     fn new(
         event: &RunEvent<'_, Message, Timer, Event>,
         names: &BTreeMap<NodeId, String>,
+        faults: &[String],
     ) -> io::Result<Self> {
         let cause = event.cause.map(EventId::as_u64);
         let mut row = Self {
@@ -145,6 +153,12 @@ impl Row {
                 row.kind = "reported";
                 row.content = report_content(report)?;
             }
+            EventKind::Fault { fault, effect } => {
+                row.kind = "fault";
+                let number = usize::try_from(*fault).ok();
+                let fault = number.and_then(|number| faults.get(number));
+                row.fault(json!(fault), effect, names)?;
+            }
         }
         Ok(row)
     }
@@ -174,6 +188,56 @@ impl Row {
         Ok(())
     }
 
+    /// Says what a fault did. `fault` is its name in the scenario.
+    fn fault(
+        &mut self,
+        fault: Value,
+        effect: &FaultEffect<'_, Message>,
+        names: &BTreeMap<NodeId, String>,
+    ) -> io::Result<()> {
+        let mut more = ("", Value::Null);
+        let name = match effect {
+            FaultEffect::Dropped => "Dropped",
+            FaultEffect::Delayed { by } => {
+                more = ("by_ns", nanoseconds(*by));
+                "Delayed"
+            }
+            FaultEffect::Changed(message) => {
+                self.content = message_content(message.without_keys())?;
+                "Changed"
+            }
+            FaultEffect::Duplicated { after } => {
+                more = ("after_ns", nanoseconds(*after));
+                "Duplicated"
+            }
+            FaultEffect::Restarted => "Restarted",
+            FaultEffect::Disconnected { from } => {
+                self.peer = Some(node_name(names, *from));
+                "Disconnected"
+            }
+            // The message itself is in the row that `request` leads to.
+            FaultEffect::LostUnderWay {
+                to,
+                message: _,
+                request,
+            } => {
+                self.peer = Some(node_name(names, *to));
+                more = ("request", json!(request));
+                "LostUnderWay"
+            }
+        };
+        self.content.name = Some(name.to_owned());
+        let mut data = present([("fault", fault), more]);
+        // What a changed message has apart from its octets stays.
+        if let (Some(Value::Object(data)), Some(Value::Object(message))) =
+            (&mut data, self.content.data.take())
+        {
+            data.extend(message);
+        }
+        self.content.data = data;
+        Ok(())
+    }
+
     /// Roughly how much memory the parts of any length take.
     fn size(&self, data: Option<&String>) -> usize {
         self.content.octets.as_ref().map_or(0, Vec::len) + data.map_or(0, String::len)
@@ -187,6 +251,8 @@ fn message_content(message: Message) -> io::Result<Content> {
             let name = ngap::Message::decode(&octets).map(|received| received.message.name());
             on_wire("n2", name.ok(), octets)
         }
+        // There is no such message. It tells both ends that the association is lost.
+        Message::N2Lost => in_words("n2", tagged(&Message::N2Lost)?),
         Message::N3(TunnelDatagram {
             octets,
             marking,
@@ -256,6 +322,10 @@ fn message_content(message: Message) -> io::Result<Content> {
             }
         },
     })
+}
+
+fn nanoseconds(duration: Duration) -> Value {
+    json!(u64::try_from(duration.as_nanos()).unwrap_or(u64::MAX))
 }
 
 /// The fields that have a value, or nothing if none has.
@@ -381,7 +451,7 @@ mod tests {
             kind,
         };
         let names = BTreeMap::from([(NODE, "node".to_owned()), (PEER, "peer".to_owned())]);
-        serde_json::to_value(Row::new(&event, &names).unwrap()).unwrap()
+        serde_json::to_value(Row::new(&event, &names, &["cut".to_owned()]).unwrap()).unwrap()
     }
 
     fn sent(message: &Message) -> Value {
@@ -416,6 +486,75 @@ mod tests {
         );
 
         assert_eq!(row(EventKind::Lost(Input::Start)), common);
+    }
+
+    #[test]
+    fn a_fault_says_which_one_it_is_and_what_it_did() {
+        let fault = |effect: FaultEffect<'_, Message>| {
+            let row = row(EventKind::Fault { fault: 0, effect });
+            assert_eq!(row["kind"], "fault");
+            let mut row = row.as_object().unwrap().clone();
+            row.retain(|name, _| {
+                ["name", "peer", "interface", "octets", "data"].contains(&&**name)
+            });
+            Value::Object(row)
+        };
+        let by = Duration::from_millis(2);
+        let changed = |message: &Message| fault(FaultEffect::Changed(Observed::new(message)));
+        // Nobody can tell where a key is in such a message, so all of it is hidden.
+        let n2 = Message::N2(vec![0xFF; 3]);
+        let radio = Message::Downlink(Downlink::Data {
+            session: PduSessionId::new(1).unwrap(),
+            packet: IpPacket {
+                octets: vec![0x45],
+                stands_for: None,
+            },
+        });
+        let lost = FaultEffect::LostUnderWay {
+            to: PEER,
+            message: Observed::new(&n2),
+            request: EventId::default(),
+        };
+
+        for (row, expected) in [
+            (
+                fault(FaultEffect::Dropped),
+                json!({ "name": "Dropped", "data": { "fault": "cut" } }),
+            ),
+            (
+                fault(FaultEffect::Delayed { by }),
+                json!({ "name": "Delayed", "data": { "fault": "cut", "by_ns": 2_000_000 } }),
+            ),
+            (
+                fault(FaultEffect::Duplicated { after: by }),
+                json!({ "name": "Duplicated", "data": { "fault": "cut", "after_ns": 2_000_000 } }),
+            ),
+            (
+                changed(&n2),
+                json!({ "name": "Changed", "interface": "n2", "octets": "000000",
+                    "data": { "fault": "cut" } }),
+            ),
+            (
+                changed(&radio),
+                json!({ "name": "Changed", "interface": "radio", "octets": "45",
+                    "data": { "fault": "cut", "session": 1 } }),
+            ),
+            (
+                fault(FaultEffect::Restarted),
+                json!({ "name": "Restarted", "data": { "fault": "cut" } }),
+            ),
+            (
+                fault(FaultEffect::Disconnected { from: PEER }),
+                json!({ "name": "Disconnected", "peer": "peer", "data": { "fault": "cut" } }),
+            ),
+            (
+                fault(lost),
+                json!({ "name": "LostUnderWay", "peer": "peer",
+                    "data": { "fault": "cut", "request": 0 } }),
+            ),
+        ] {
+            assert_eq!(row, expected);
+        }
     }
 
     #[test]

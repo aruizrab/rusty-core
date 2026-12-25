@@ -6,7 +6,7 @@
 )]
 
 use std::cell::RefCell;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::{self, Write};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -29,6 +29,7 @@ use sha2::{Digest, Sha256};
 
 const REGISTRATION: &str = include_str!("../../../../scenarios/one-registration.yaml");
 const PING: &str = include_str!("../../../../scenarios/one-ping.yaml");
+const FAULTS: &str = include_str!("../../../../scenarios/faults.yaml");
 
 fn without_export() -> String {
     let changed = REGISTRATION.replace("export_keys: true", "export_keys: false");
@@ -417,6 +418,7 @@ impl Observer<AnyNode> for Events {
             EventKind::TimerSet { .. } => "timer_set",
             EventKind::TimerCancelled { .. } => "timer_cancelled",
             EventKind::Reported(_) => "reported",
+            EventKind::Fault { .. } => "fault",
         };
         let cause = event.cause.map(EventId::as_u64);
         let (id, time) = (event.id.as_u64(), event.time.as_nanos());
@@ -426,18 +428,20 @@ impl Observer<AnyNode> for Events {
 
 #[test]
 fn both_tables_have_every_event() {
-    let mut events = Events::default();
-    let dataset = record(PING, &mut events);
+    for scenario in [PING, FAULTS] {
+        let mut events = Events::default();
+        let dataset = record(scenario, &mut events);
 
-    let rows = rows(&dataset);
+        let rows = rows(&dataset);
 
-    assert_eq!(parquet_rows(&dataset), rows);
-    assert_eq!(rows.len(), events.0.len());
-    for (row, (id, cause, time, kind)) in rows.iter().zip(events.0) {
-        assert_eq!(row["id"], id);
-        assert_eq!(row["cause"].as_u64(), cause, "{row}");
-        assert_eq!(row["time_ns"], time, "{row}");
-        assert_eq!(row["kind"], kind, "{row}");
+        assert_eq!(parquet_rows(&dataset), rows);
+        assert_eq!(rows.len(), events.0.len());
+        for (row, (id, cause, time, kind)) in rows.iter().zip(events.0) {
+            assert_eq!(row["id"], id);
+            assert_eq!(row["cause"].as_u64(), cause, "{row}");
+            assert_eq!(row["time_ns"], time, "{row}");
+            assert_eq!(row["kind"], kind, "{row}");
+        }
     }
 }
 
@@ -505,6 +509,50 @@ capture:";
     for node in ["amf", "phone-1"] {
         let left = find(node, "reported", "Deregistered");
         assert!(left["data"].to_string().contains("Removed"), "{left}");
+    }
+}
+
+/// So whoever follows the causes finds the fault behind anything that it led to.
+#[test]
+fn the_tables_say_what_a_fault_did_and_led_to() {
+    let rows = rows(&record(FAULTS, ()));
+    let by_id: BTreeMap<_, _> = rows.iter().map(|row| (row["id"].as_u64(), row)).collect();
+    let mut seen = BTreeSet::new();
+    let mut led_to = BTreeSet::new();
+    for found in &rows {
+        if found["kind"] == "fault" {
+            let fault = found["data"]["fault"].as_str().unwrap();
+            seen.insert((fault, found["name"].as_str().unwrap()));
+        }
+        if let Some(cause) = by_id.get(&found["cause"].as_u64())
+            && cause["kind"] == "fault"
+        {
+            led_to.insert((
+                cause["name"].as_str().unwrap(),
+                found["kind"].as_str().unwrap(),
+            ));
+        }
+    }
+    for fault in [
+        ("broken-radio", "Changed"),
+        ("crash", "Disconnected"),
+        ("crash", "Restarted"),
+        ("cut", "Disconnected"),
+        ("double-n3", "Duplicated"),
+        ("lossy-n2", "Dropped"),
+        ("lost-setup", "Dropped"),
+        ("slow-n4", "Delayed"),
+    ] {
+        assert!(seen.contains(&fault), "{fault:?} in {seen:?}");
+    }
+    for effect in [
+        ("Changed", "received"),
+        ("Delayed", "received"),
+        ("Disconnected", "sent"),
+        ("Duplicated", "received"),
+        ("Restarted", "started"),
+    ] {
+        assert!(led_to.contains(&effect), "{effect:?} in {led_to:?}");
     }
 }
 

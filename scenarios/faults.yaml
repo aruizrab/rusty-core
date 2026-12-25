@@ -1,0 +1,58 @@
+# yaml-language-server: $schema=../docs/scenario.schema.json
+#
+# Things go wrong while phones register, open data sessions and send traffic: messages are
+# lost, late, changed or doubled, a function restarts and an association is lost.
+# The format is described in docs/scenarios.md.
+format: 1
+seed: 1
+
+network:
+  plmn: 999-70
+  slices: ["1"]
+
+gnbs:
+  gnb-1:
+    id: 000001/24
+    tracking_area: "000001"
+  gnb-2:
+    id: 000002/24
+    tracking_area: "000001"
+
+phones:
+  phone-1:
+    supi: imsi-999700000000001
+    gnb: gnb-1
+
+groups:
+  meters:
+    count: 20
+    first_supi: imsi-999700000001001
+    gnbs: [gnb-1, gnb-2]
+    arrival: {start: 1s, pattern: random, within: 20s}
+    open_session_after: 1s
+    traffic:
+      every: 5s
+      uplink: {packets: 2, octets: 200}
+      downlink: {packets: 1, octets: 60}
+
+timeline:
+  - {at: 1s, phone: phone-1, do: register}
+  - {at: 40s, phone: phone-1, do: register}
+  - {at: 42s, phone: phone-1, do: open_session}
+  - {at: 43s, phone: phone-1, do: ping}
+
+faults:
+  # The first answer of the AMF to gnb-1 is lost, so this gNB has to ask again.
+  lost-setup: {at: 0s, do: drop, interface: n2, from: amf, to: gnb-1, count: 1}
+  lossy-n2: {at: 5s, for: 10s, do: drop, interface: n2, chance: "10%"}
+  slow-n4: {at: 5s, for: 10s, do: delay, by: 50ms, interface: n4}
+  broken-radio: {at: 5s, for: 10s, do: change, interface: radio, chance: "10%"}
+  double-n3: {at: 5s, for: 10s, do: duplicate, by: 10ms, interface: n3, chance: "50%"}
+  cut: {at: 20s, do: disconnect, node: gnb-2}
+  crash: {at: 30s, do: restart, node: amf}
+
+capture:
+  interfaces: [n2, n3, n4]
+
+stop:
+  at: 60s

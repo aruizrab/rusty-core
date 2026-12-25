@@ -27,7 +27,8 @@ use rusty_core_gnb::{self as gnb, Downlink, Uplink};
 use rusty_core_node::{EventKind, HideKeys, Input, NodeId, Observer, RunEvent, Time};
 use rusty_core_scenario::Scenario;
 use rusty_core_setup::{
-    AnyNode, Event, Message, SetupError, SimKeys, Simulation, Timer, home_network_key, subscribers,
+    AnyNode, Event, Faults, Message, SetupError, SimKeys, Simulation, Timer, home_network_key,
+    subscribers,
 };
 use rusty_core_sim::Sim;
 use rusty_core_smf as smf;
@@ -71,7 +72,8 @@ impl Observer<AnyNode> for Log {
             EventKind::Reported(report) => Some(serde_json::to_string(report)),
             EventKind::Input(Input::Start)
             | EventKind::Lost(Input::Start)
-            | EventKind::TimerCancelled { .. } => None,
+            | EventKind::TimerCancelled { .. }
+            | EventKind::Fault { .. } => None,
         };
         if let Some(stored) = stored {
             self.all
@@ -96,22 +98,22 @@ fn node(simulation: &Simulation, name: &str) -> NodeId {
 
 /// Two seconds are enough for everything that a test starts. The SMF and the UPF check on
 /// each other forever, so nothing waits for the end.
-fn run(sim: &mut Sim<AnyNode>) -> Log {
+fn run(sim: &mut Sim<AnyNode, Faults>) -> Log {
     let mut log = Log::default();
     sim.run_until(sim.now().after(Duration::from_secs(2)), &mut log);
     log
 }
 
 /// Whether something is still to happen before this time.
-fn goes_on(sim: &Sim<AnyNode>, end: Time) -> bool {
+fn goes_on(sim: &Sim<AnyNode, Faults>, end: Time) -> bool {
     sim.next_time().is_some_and(|next| next < end)
 }
 
-fn is_ready(sim: &Sim<AnyNode>, id: NodeId) -> bool {
+fn is_ready(sim: &Sim<AnyNode, Faults>, id: NodeId) -> bool {
     matches!(sim.node(id), Some(AnyNode::Gnb(gnb)) if gnb.is_ready())
 }
 
-fn is_registered(sim: &Sim<AnyNode>, id: NodeId) -> bool {
+fn is_registered(sim: &Sim<AnyNode, Faults>, id: NodeId) -> bool {
     matches!(sim.node(id), Some(AnyNode::Phone(phone)) if phone.is_registered())
 }
 
@@ -156,7 +158,7 @@ fn a_gnb_of_another_network_is_refused_and_stays_down() {
         udm: node(&original, "udm"),
         smfs: [].into(),
     });
-    let mut sim = Sim::new(1);
+    let mut sim = Sim::with_hook(1, Faults::default());
     let gnb = original.sim.node(gnb_node).unwrap().clone();
     let amf = AnyNode::Amf(amf.unwrap());
     sim.insert(amf_node, amf, Time::ZERO).unwrap();
@@ -183,7 +185,7 @@ fn a_gnb_of_another_network_is_refused_and_stays_down() {
 fn a_gnb_that_was_told_to_wait_tries_again() {
     let original = simulation(ONE_GNB);
     let (amf, gnb) = (node(&original, "amf"), node(&original, "gnb-1"));
-    let mut sim = Sim::new(1);
+    let mut sim = Sim::with_hook(1, Faults::default());
     let alone = original.sim.node(gnb).unwrap().clone();
     sim.insert(gnb, alone, Time::ZERO).unwrap();
     sim.run_until(Time::ZERO, &mut ());
@@ -310,11 +312,13 @@ fn nodes_drop_what_is_not_for_them() {
 
 #[test]
 fn a_saved_run_continues_as_if_nothing_happened() {
-    let save = |sim: &Sim<AnyNode>| serde_json::to_string(sim).expect("the state can be saved");
+    let save =
+        |sim: &Sim<AnyNode, Faults>| serde_json::to_string(sim).expect("the state can be saved");
     for yaml in [&two_gnbs(), &pings()] {
         let mut original = simulation(yaml).sim;
         loop {
-            let mut restored: Sim<AnyNode> = serde_json::from_str(&save(&original)).unwrap();
+            let mut restored: Sim<AnyNode, Faults> =
+                serde_json::from_str(&save(&original)).unwrap();
             let mut copy = original.clone();
             assert_eq!(run(&mut restored).all, run(&mut copy).all);
             assert_eq!(save(&restored), save(&copy));
@@ -612,9 +616,9 @@ fn knows_which_data_sessions_should_be_open_at_the_end() {
   phone-2: {supi: imsi-999700000000002, gnb: gnb-1}";
     let steps = "timeline:
   - {at: 100ms, phone: phone-0, do: register}
-  - {at: 100ms, phone: phone-0, do: open_session, session: 15}
   - {at: 100ms, phone: phone-2, do: register}
-  - {at: 100ms, phone: phone-2, do: open_session}";
+  - {at: 200ms, phone: phone-0, do: open_session, session: 15}
+  - {at: 200ms, phone: phone-2, do: open_session}";
     let several = with_steps(&[
         open,
         "at: 1500ms, do: open_session, session: 15",
@@ -633,11 +637,16 @@ fn knows_which_data_sessions_should_be_open_at_the_end() {
     assert_eq!(simulation(&refused).sessions_at_end, [].into());
 }
 
-/// Every order of up to four steps, with and without a session before them. The run decides
-/// what is right.
+/// Every order of up to four steps of a registered phone, with and without a session
+/// before them. The run decides what is right.
 #[test]
 fn knows_what_steps_at_the_same_time_do_to_a_data_session() {
-    const STEPS: [&str; 3] = ["open_session", "close_session", "network_close_session"];
+    const STEPS: [&str; 4] = [
+        "register",
+        "open_session",
+        "close_session",
+        "network_close_session",
+    ];
     let mut orders = vec![vec![]];
     let mut start = 0;
     for _ in 0..4 {
@@ -670,6 +679,7 @@ fn knows_what_steps_at_the_same_time_do_to_a_data_session() {
                 .map(|(number, _)| (id, number))
                 .collect();
             assert_eq!(simulation.sessions_at_end, open, "{steps:?}");
+            assert!(phone.is_registered(), "{steps:?}");
             outcomes[open.len()] += 1;
         }
     }
@@ -839,7 +849,7 @@ fn a_phone_believes_the_core_only_if_both_have_the_same_key() {
         assert_eq!(simulation.registered_at_end.contains(&phone), is_valid);
 
         // The phone alone, so that the test can speak for the network.
-        let mut sim = Sim::new(1);
+        let mut sim = Sim::with_hook(1, Faults::default());
         let alone = simulation.sim.node(phone).unwrap().clone();
         sim.insert(phone, alone, Time::ZERO).unwrap();
         sim.send(PHONE, phone, Message::Command(Command::Register), &mut ());
@@ -1010,6 +1020,29 @@ fn the_phones_of_groups_register_and_open_sessions() {
     for (phone, expected) in &others.0 {
         assert_eq!(commands.0.get(phone), Some(expected));
     }
+}
+
+/// `validate` refuses a time of zero, which would be too early.
+#[test]
+fn a_group_can_open_its_sessions_right_after_it_registers() {
+    let yaml = TWO_GROUPS
+        .replace("open_session_after: 500ms", "open_session_after: 1ns")
+        .replace("open_session_after: 1s", "open_session_after: 1ns");
+    assert_eq!(yaml.matches("after: 1ns").count(), 2);
+    let mut simulation = simulation(&yaml);
+    assert_eq!(simulation.sessions_at_end.len(), 50);
+
+    let end = Time::from_nanos(10_000_000_000);
+    simulation.sim.run_until(end, &mut ());
+
+    let phones = simulation.sim.nodes().filter_map(|(id, node)| match node {
+        AnyNode::Phone(phone) => Some((id, phone)),
+        _ => None,
+    });
+    let open: BTreeSet<_> = phones
+        .flat_map(|(id, phone)| phone.data_sessions().map(move |(session, _)| (id, session)))
+        .collect();
+    assert_eq!(open, simulation.sessions_at_end);
 }
 
 #[test]

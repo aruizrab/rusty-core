@@ -19,6 +19,9 @@ use serde::{Deserialize, Serialize};
 pub enum Message {
     /// The octets of one NGAP message, to or from the AMF.
     N2(Vec<u8>),
+    /// From whoever carries N2, in the name of the AMF: the association with it is lost.
+    /// Tell both ends. An AMF that alone forgets the gNB refuses every phone from there.
+    N2Lost,
     /// One GTP-U packet, to or from a UPF.
     N3(TunnelDatagram),
     /// From a phone.
@@ -31,6 +34,7 @@ impl HideKeys for Message {
     fn without_keys(&self) -> Self {
         match self {
             Self::N2(octets) => Self::N2(ngap::without_keys(octets)),
+            Self::N2Lost => Self::N2Lost,
             Self::N3(datagram) => Self::N3(datagram.without_keys()),
             Self::Uplink(uplink) => Self::Uplink(uplink.without_keys()),
             Self::Downlink(downlink) => Self::Downlink(downlink.without_keys()),
@@ -43,6 +47,7 @@ impl fmt::Debug for Message {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::N2(octets) => write!(f, "N2({} octets)", octets.len()),
+            Self::N2Lost => f.write_str("N2Lost"),
             Self::N3(datagram) => datagram.fmt(f),
             Self::Uplink(uplink) => uplink.fmt(f),
             Self::Downlink(downlink) => downlink.fmt(f),
@@ -141,6 +146,8 @@ impl HideKeys for Downlink {
 pub enum Timer {
     /// Ask the AMF again to accept this gNB.
     RetrySetup,
+    /// The AMF has not let go of a phone that is gone, which has this number.
+    Release(RanUeNgapId),
 }
 
 /// What a gNB reports about itself.
@@ -158,6 +165,16 @@ pub enum Event {
         /// How long the gNB waits before it tries again. `None` if it gave up.
         retry_after: Option<Duration>,
     },
+    /// The association with the AMF is lost, and with it the connections of all phones. If
+    /// the gNB was not refused before, it soon sets up again.
+    AmfLost,
+    /// The AMF lost what it knew about some or all phones, and the gNB let them go.
+    Reset {
+        /// Why, if the AMF said so.
+        cause: Option<Cause>,
+    },
+    /// The AMF neither accepted nor refused the gNB in time. The gNB asks again.
+    SetupNotAnswered,
     /// A phone connected.
     PhoneConnected {
         /// The phone.
@@ -208,6 +225,12 @@ pub enum Event {
         /// Why.
         reason: ReleaseReason,
     },
+    /// The AMF did not answer when the gNB asked it several times to let a phone go. The gNB
+    /// has forgotten the phone, but the AMF may still take it for connected.
+    ReleaseNotAnswered {
+        /// The number that the gNB gave the phone.
+        ran_ue_id: RanUeNgapId,
+    },
     /// A message was dropped, because its sender should not have sent it now.
     Unexpected {
         /// The sender.
@@ -256,4 +279,10 @@ pub enum ReleaseReason {
     Reconnected,
     /// The gNB and the AMF do not agree on its numbers (TS 38.413 §10.6).
     Mismatch,
+    /// The AMF did not accept its first message, so it does not know the phone.
+    NotAccepted,
+    /// The AMF reset the connection.
+    Reset,
+    /// The association with the AMF is lost.
+    AmfLost,
 }

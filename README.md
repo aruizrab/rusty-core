@@ -74,6 +74,7 @@ download, but does not show who made it.
 - **Contributing:** [contribution guide](CONTRIBUTING.md) and
   [code of conduct](CODE_OF_CONDUCT.md).
 - **Decisions and roles:** [ADRs](docs/adr) and [governance](GOVERNANCE.md).
+- **Speed and memory:** [measured](docs/performance.md) with 100,000 phones.
 - **Releases:** [changelog](CHANGELOG.md) and [how they are made](docs/releasing.md).
 
 ## License

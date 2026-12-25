@@ -1,4 +1,4 @@
-//! Identifiers that several crates share.
+//! Identifiers that several crates share, and [`SmallMap`] for what each phone has few of.
 //!
 //! Each identifier has its own type, so the compiler rejects a mix-up, and a
 //! value that exists is valid. Text goes in through [`FromStr`] and comes out
@@ -56,6 +56,7 @@ mod network_name;
 mod plmn;
 mod session;
 mod slice;
+mod small_map;
 mod subscriber;
 #[cfg(test)]
 mod tests;
@@ -69,6 +70,7 @@ pub use network_name::ServingNetworkName;
 pub use plmn::{Mcc, Mnc, Plmn};
 pub use session::PduSessionId;
 pub use slice::{Sd, Snssai};
+pub use small_map::SmallMap;
 pub use subscriber::{
     ConcealedMsin, Imsi, Msin, ProtectionScheme, RoutingIndicator, SchemeOutput, Suci, Supi,
 };

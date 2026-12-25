@@ -50,7 +50,7 @@ fn with_length(content: &[u8]) -> Vec<u8> {
 fn memory_is_bounded() {
     // Messages that claim more than they have: 65,535 elements, 1024 slices in a
     // network, 256 tracking areas, NAS elements of 65,535 octets, 256 sessions, a rule
-    // of 65,535 octets with 15 filters, 64 flows.
+    // of 65,535 octets with 15 filters, 64 flows, 65,536 connections to reset.
     let claims = [
         "0015000400FFFF",
         "00150010000001 0066 00 09 00 000001 00 99F907 FFC0",
@@ -61,6 +61,7 @@ fn memory_is_bounded() {
         "001D000A000001 004A 00 03 FF 0005",
         "2E0501C2 11 0004 01 FFFF 3F 06 060001 060001",
         "000001 0088 00 02 FC00",
+        "00140009000001 0058 00 02 40 C4",
     ];
     for claim in claims {
         let octets = octets(claim);
@@ -114,7 +115,13 @@ fn memory_is_bounded() {
     // one for its component too. That is the most that any message takes.
     let most = peak(&filters);
     assert!(most < 64 * filters.len(), "{most}");
+    // The shortest connections to reset have the number 0 of the gNB.
+    let reset = ngap::Message::from(ngap::NgReset {
+        cause: Some(ngap::Cause::Misc(ngap::CauseMisc::Unspecified)),
+        reset: ngap::ResetType::Connections(vec![ngap::ConnectionIds::Ran(0.into()); 40_000]),
+    });
     let mut messages = vec![elements, slices, vec![0x7E; MAX_MESSAGE_LEN], flows, rules];
+    messages.push(reset.encode().unwrap());
     messages.extend(samples::ngap().iter().map(|m| m.encode().unwrap()));
     messages.extend(samples::nas().iter().map(|m| m.encode().unwrap()));
     messages.extend(samples::sm().iter().map(|m| m.encode().unwrap()));

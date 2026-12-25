@@ -27,6 +27,9 @@ vulnerability name its CVE or advisory.
 - Traffic of these phones: bursts of packets to the data network and back, by kind of device
   or in detail. A scenario can have only a share of the phones send every packet. For the
   others, one message stands for many packets, and the UPF counts them all the same.
+- Faults in a scenario: messages that are lost, late, changed or doubled on any interface, and
+  functions, gNBs and N2 associations that fail. Each one has a name, which the output shows with
+  what it did.
 - A check that a ping through the core gives the same bytes in every native run and on wasm.
 - Milenage and the 5G-AKA key hierarchy down to the NAS and gNB keys.
 - Encryption and integrity of NAS signaling with AES (128-NEA2 and 128-NIA2).
@@ -45,6 +48,12 @@ vulnerability name its CVE or advisory.
   learns that when a phone is rejected or cannot come back.
 - The network can release a data session, with the step `network_close_session` of a scenario
   or the command `ReleaseSession` of the SMF, also while the session is still being set up.
+- NG Reset and Error Indication between a gNB and the AMF: both end the connections that
+  the other side does not know any more, and answer messages that make no sense in their
+  state. If their association is lost, the AMF forgets the phones of that gNB, and the gNB
+  lets them go and sets up again. Registered phones can come back.
+- A gNB asks the AMF again to accept it if the AMF neither accepts nor refuses it within five
+  seconds.
 - The messages that control and carry user traffic (PFCP and GTP-U), decoded and encoded
   through types of our own.
 - An SMF and a UPF that control the user plane over PFCP: association, heartbeats, and
@@ -55,7 +64,9 @@ vulnerability name its CVE or advisory.
   could get the same address.
 - The AMF passes the messages about data sessions between phones, gNBs and SMFs. It picks
   the SMF by slice, returns to the phone what no SMF can get, and ends the sessions of a
-  phone that registers from the start.
+  phone that registers from the start. While a phone changes its keys, up to 32 of these
+  messages wait for it. The AMF drops those beyond that, and answers with an error if an SMF
+  asked for the delivery.
 - Simulated gNBs set up and release data sessions: they keep the tunnel to the UPF and the
   flows, give each session a tunnel of its own, and name the sessions of a phone whose
   connection is lost. They carry the packets of phones in tunnels to the UPF, and tell it
@@ -71,6 +82,9 @@ vulnerability name its CVE or advisory.
   can turn the encryption off.
 - The interface of state machines and a deterministic scheduler on virtual time,
   whose whole state can be saved and copied.
+- The gNB and the AMF repeat the messages that end a connection if there is no answer, and
+  stop after five tries. A phone that is switched off drops its connection after five seconds.
+  So neither side keeps a phone that is gone when a few messages are lost.
 - One stream of everything that happens in a run, in which each event has a
   number and names its cause. Messages in it come without their keys, unless a
   reader asks for them.
@@ -93,12 +107,16 @@ vulnerability name its CVE or advisory.
   message counters run out.
 - A simulated phone tries again by itself after a failed registration, and a scenario
   can make it `register` several times.
+- [Measurements](docs/performance.md) of time and memory with 100,000 phones, which CI
+  repeats.
 - Subscribers with test keys that come from the seed of the scenario.
 - An AMF that accepts a gNB with NG Setup, or refuses it if they serve no common
   network.
 
 ### Changed
 
+- A run needs about half as much memory: 1 GiB is now enough for 100,000 phones with a data
+  session each, if nothing is recorded.
 - `rusty-core` without arguments prints its usage. `rusty-core --version` prints
   the version.
 

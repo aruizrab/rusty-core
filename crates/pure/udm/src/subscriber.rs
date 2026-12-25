@@ -1,8 +1,6 @@
-use alloc::collections::BTreeMap;
-
 use rusty_core_codec::sbi::nudm::SessionData;
 use rusty_core_crypto::key::{K, Opc, exposed};
-use rusty_core_types::{Dnn, Snssai};
+use rusty_core_types::{Dnn, SmallMap, Snssai};
 use serde::{Deserialize, Serialize};
 
 use crate::{SequenceNumber, SubscribedSlices};
@@ -18,7 +16,7 @@ pub struct Subscriber {
     pub slices: SubscribedSlices,
     /// Data networks that the phone may use in each slice, and which sessions it may have
     /// there.
-    pub data_networks: BTreeMap<Snssai, BTreeMap<Dnn, SessionData>>,
+    pub data_networks: SmallMap<Snssai, SmallMap<Dnn, SessionData>>,
 }
 
 impl Subscriber {
@@ -56,7 +54,7 @@ mod tests {
                 sqn: SequenceNumber::default().next().unwrap(),
             },
             slices: SubscribedSlices::new(["1".parse().unwrap()], []).unwrap(),
-            data_networks: BTreeMap::new(),
+            data_networks: SmallMap::new(),
         }
     }
 

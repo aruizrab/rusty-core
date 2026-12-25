@@ -147,6 +147,35 @@ impl<'a> Decoder<'a> {
         Ok(items)
     }
 
+    /// Reads a list that can have 65,536 items or more, and hands each on to `item`. The
+    /// length of such a list counts from 0, and more than 16,383 items come in fragments
+    /// (X.691 §11.9.3.5 to §11.9.3.8).
+    pub(super) fn long_list(
+        &mut self,
+        max: usize,
+        mut item: impl FnMut(&mut Self) -> Read<()>,
+    ) -> Read<()> {
+        let mut total = 0;
+        let (mut count, mut more) = self.reader.length()?;
+        loop {
+            total += count;
+            if total > max {
+                return Err(Unreadable::Malformed);
+            }
+            for _ in 0..count {
+                item(self)?;
+            }
+            if !more {
+                break;
+            }
+            (count, more) = self.reader.length_after(count)?;
+        }
+        if total == 0 {
+            return Err(Unreadable::Malformed);
+        }
+        Ok(())
+    }
+
     pub(super) fn bits(&mut self, len: usize) -> Read<u64> {
         Ok(self.reader.bits_sized(len, len)?.value())
     }
@@ -172,6 +201,28 @@ pub(super) fn begin_sequence<const OPTIONAL: usize>(
 pub(super) fn write_list<T: Aper>(items: &[T], max: usize, to: &mut Writer<'_>) -> Write {
     to.size(items.len(), 1, max)?;
     items.iter().try_for_each(|item| item.write(to))
+}
+
+/// Writes a list as [`Decoder::long_list`] reads it.
+pub(super) fn write_long_list<T>(
+    items: &[T],
+    max: usize,
+    to: &mut Writer<'_>,
+    write: impl Fn(&T, &mut Writer<'_>) -> Write,
+) -> Write {
+    if items.is_empty() || items.len() > max {
+        return Err(Unwritable);
+    }
+    let mut left = items;
+    loop {
+        let (count, more) = to.length(left.len());
+        let (now, later) = left.split_at_checked(count).ok_or(Unwritable)?;
+        now.iter().try_for_each(|item| write(item, to))?;
+        if !more {
+            return Ok(());
+        }
+        left = later;
+    }
 }
 
 pub(super) fn write_bits(value: u64, len: usize, to: &mut Writer<'_>) -> Write {

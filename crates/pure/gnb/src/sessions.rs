@@ -7,7 +7,7 @@ use alloc::{
 
 use rusty_core_codec::{
     ngap::{
-        Cause, CauseRadioNetwork, CauseTransport, CriticalityDiagnostics, ListedSession,
+        Cause, CauseRadioNetwork, CauseTransport, CriticalityDiagnostics,
         PduSessionResourceReleaseCommand, PduSessionResourceReleaseResponse,
         PduSessionResourceSetupRequest, PduSessionResourceSetupResponse, QosFlow, RanUeNgapId,
         ReleaseResponseTransfer, SessionItem, SessionToSetUp, SetupFailureTransfer,
@@ -16,7 +16,7 @@ use rusty_core_codec::{
     session::{Ambr, SessionType},
 };
 use rusty_core_node::NodeId;
-use rusty_core_types::{PduSessionId, Qfi, Snssai, Teid};
+use rusty_core_types::{PduSessionId, Qfi, SmallMap, Snssai, Teid};
 use serde::{Deserialize, Serialize};
 
 use crate::{Ctx, Downlink, Event, Gnb, Message};
@@ -43,7 +43,7 @@ pub struct DataSession {
 #[serde(from = "Saved", into = "Saved")]
 pub(crate) struct DataSessions {
     last_tunnel: u32,
-    by_phone: BTreeMap<RanUeNgapId, BTreeMap<PduSessionId, DataSession>>,
+    by_phone: BTreeMap<RanUeNgapId, SmallMap<PduSessionId, DataSession>>,
     /// The session of each tunnel.
     tunnels: BTreeMap<Teid, (RanUeNgapId, PduSessionId)>,
 }
@@ -65,7 +65,8 @@ impl DataSessions {
         &self,
         phone: RanUeNgapId,
     ) -> impl Iterator<Item = (PduSessionId, &DataSession)> {
-        let sessions = self.by_phone.get(&phone).into_iter().flatten();
+        let sessions = self.by_phone.get(&phone).into_iter();
+        let sessions = sessions.flat_map(SmallMap::iter);
         sessions.map(|(id, session)| (*id, session))
     }
 
@@ -99,12 +100,12 @@ impl DataSessions {
     }
 
     /// Removes all sessions of a phone, and returns which it had.
-    pub(crate) fn remove_all(&mut self, phone: RanUeNgapId) -> Vec<ListedSession> {
+    pub(crate) fn remove_all(&mut self, phone: RanUeNgapId) -> Vec<PduSessionId> {
         let sessions = self.by_phone.remove(&phone).unwrap_or_default();
         for session in sessions.values() {
             self.tunnels.remove(&session.downlink);
         }
-        sessions.into_keys().map(ListedSession).collect()
+        sessions.keys().copied().collect()
     }
 }
 

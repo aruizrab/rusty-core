@@ -1,8 +1,8 @@
 //! What the gNB of a phone was told about its sessions.
 
-use alloc::collections::{BTreeMap, VecDeque};
+use alloc::collections::VecDeque;
 
-use rusty_core_types::PduSessionId;
+use rusty_core_types::{PduSessionId, SmallMap};
 use serde::{Deserialize, Serialize};
 
 use super::contexts::Owner;
@@ -51,13 +51,14 @@ impl RadioSession {
 /// The gNB names a session only by its number, which the phone may use again while an
 /// answer is under way. The order of the answers says which session each is about.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub(crate) struct RadioSessions(BTreeMap<PduSessionId, RadioSession>);
+pub(crate) struct RadioSessions(SmallMap<PduSessionId, RadioSession>);
 
 impl RadioSessions {
     /// Records that the gNB was told to do something.
     pub(crate) fn told(&mut self, session: PduSessionId, task: Task, client: Client) {
-        let radio = self.0.entry(session).or_default();
+        let mut radio = self.0.remove(&session).unwrap_or_default();
         radio.pending.push_back(Pending { task, client });
+        self.0.insert(session, radio);
     }
 
     pub(crate) fn is_set_up(&self, session: PduSessionId) -> bool {

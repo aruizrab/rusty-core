@@ -12,6 +12,7 @@ mod data_sessions;
 mod deregistration;
 mod network;
 mod recovery;
+mod reset;
 mod sessions;
 
 use rusty_core_amf::{Amf, Event, Failure, Message as Sent, Registration};
@@ -38,7 +39,7 @@ use rusty_core_crypto::{
     NasAlgorithm,
     key::{KAmf, KAusf, KGnb, KSeaf, ResStar},
 };
-use rusty_core_node::{HideKeys, NodeId};
+use rusty_core_node::HideKeys;
 use rusty_core_sim::Sim;
 
 use network::*;
@@ -480,7 +481,7 @@ fn a_phone_that_the_gnb_cannot_serve_is_released() {
     let cause = Some(Cause::RadioNetwork(CauseRadioNetwork::Unspecified));
     let log = network.n2(InitialContextSetupFailure {
         amf_ue_id: network.id,
-        ran_ue_id: RAN_ID,
+        ran_ue_id: network.ran_id(),
         cause,
         diagnostics: None,
     });
@@ -522,7 +523,12 @@ fn a_phone_that_registers_from_the_start_replaces_its_older_connection() {
         diagnostics: None,
         s_tmsi: None,
     });
-    assert_eq!(log.reported, [Event::PhoneReleased(old)]);
+    let cause = Cause::RadioNetwork(CauseRadioNetwork::InconsistentRemoteUeNgapId);
+    let event = Event::ReportedByGnb {
+        gnb: GNB,
+        cause: Some(cause),
+    };
+    assert_eq!(log.reported, [event, Event::PhoneReleased(old)]);
 
     let mut phone = phone(NasAlgorithm::Aes);
     let log = network.finish(&mut phone, SecurityModeComplete::default());
@@ -554,7 +560,11 @@ fn a_gnb_can_only_speak_for_its_own_phones() {
     assert_eq!((error.cause, error.ran_ue_id), (Some(cause), Some(RAN_ID)));
     // Nor can it make the AMF forget the phone.
     let log = network.n2_from(OTHER_GNB, error.clone());
-    assert_eq!(log.reported, [Event::Ignored]);
+    let event = Event::ReportedByGnb {
+        gnb: OTHER_GNB,
+        cause: Some(cause),
+    };
+    assert_eq!(log.reported, [event]);
     assert!(network.amf().registration(supi()).is_some());
 
     // The gNB of the phone itself mixes its numbers up.
@@ -604,14 +614,6 @@ fn a_gnb_that_sets_up_again_has_no_phones_left() {
         // An answer for a phone that is gone changes nothing.
         network.give_challenge(&asked).assert_silent();
     }
-}
-
-#[test]
-fn a_phone_cannot_connect_through_a_gnb_that_was_not_accepted() {
-    let mut network = Network::new();
-    let log = network.n2_from(NodeId::new(2, 2), first_message(1, encoded(request())));
-    log.assert_silent();
-    assert_eq!(log.reported, [Event::Ignored]);
 }
 
 #[test]

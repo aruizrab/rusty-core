@@ -32,6 +32,9 @@ pub enum Message {
     Command(Command),
     /// The octets of one NGAP message, to or from a gNB.
     N2(Vec<u8>),
+    /// From whoever carries N2, in the name of the gNB: the association with it is lost.
+    /// Tell both ends, because the gNB has to set up again.
+    N2Lost,
     /// To or from a function that asks the AMF, such as an SMF.
     Namf(namf::Message),
     /// To or from the AUSF.
@@ -45,7 +48,7 @@ pub enum Message {
 impl HideKeys for Message {
     fn without_keys(&self) -> Self {
         match self {
-            Self::Command(Command::Deregister { supi: _, cause: _ }) => self.clone(),
+            Self::Command(Command::Deregister { supi: _, cause: _ }) | Self::N2Lost => self.clone(),
             Self::N2(octets) => Self::N2(ngap::without_keys(octets)),
             Self::Namf(message) => Self::Namf(message.without_keys()),
             Self::Nausf(message) => Self::Nausf(message.without_keys()),
@@ -62,6 +65,7 @@ impl fmt::Debug for Message {
         match self {
             Self::Command(command) => command.fmt(f),
             Self::N2(octets) => write!(f, "N2({} octets)", octets.len()),
+            Self::N2Lost => f.write_str("N2Lost"),
             Self::Namf(message) => message.fmt(f),
             Self::Nausf(message) => message.fmt(f),
             Self::Nsmf(message) => message.fmt(f),
@@ -100,6 +104,17 @@ pub enum Event {
         gnb: GlobalGnbId,
         /// Why.
         cause: Cause,
+    },
+    /// The association with a gNB is lost, and with it the connections of its phones. It
+    /// has to set up again.
+    GnbLost(NodeId),
+    /// A gNB lost what it knew about some or all of its phones, and the AMF ended their
+    /// connections.
+    GnbReset {
+        /// The gNB.
+        gnb: NodeId,
+        /// Why, if it said so.
+        cause: Option<Cause>,
     },
     /// A phone connected.
     PhoneConnected {
@@ -162,8 +177,16 @@ pub enum Event {
         /// Why.
         error: ProtectError,
     },
-    /// A gNB named a phone in a way that does not fit what the AMF knows.
+    /// A gNB named a phone in a way that does not fit what the AMF knows. The phones at that
+    /// gNB with one of the numbers lose their connection.
     WrongPhone(Cause),
+    /// A gNB reports a fault in what the AMF sent.
+    ReportedByGnb {
+        /// The gNB.
+        gnb: NodeId,
+        /// What went wrong, if it said so.
+        cause: Option<Cause>,
+    },
     /// The AMF could not send what an SMF had for a phone or its gNB, and told the SMF.
     TransferRefused(namf::Error),
     /// A phone got a session message back, because no SMF could get it.
@@ -192,7 +215,8 @@ pub enum Event {
     /// specification asks for that.
     Unreadable(DecodeError),
     /// A message was dropped, because the AMF does not handle its kind or did not
-    /// ask for it.
+    /// ask for it, or because the gNB has not set up. It was answered if the specification
+    /// asks for that.
     Ignored,
     /// The AMF made a message that cannot be encoded, and did not send it.
     NotSent(EncodeError),

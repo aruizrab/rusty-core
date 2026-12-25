@@ -56,7 +56,7 @@ impl Observer<Gnb> for Recorder {
                     Did::ToUpf(datagram.clone())
                 }
                 Message::Downlink(downlink) => Did::ToPhone(to, downlink.clone()),
-                Message::Uplink(_) => panic!("a gNB sent {message:?}"),
+                Message::N2Lost | Message::Uplink(_) => panic!("a gNB sent {message:?}"),
             },
             EventKind::Reported(event) => Did::Reported(event.clone()),
             _ => return,
@@ -120,6 +120,12 @@ impl Bench {
         let mut recorder = Recorder::default();
         self.0.run_until(end, &mut recorder);
         recorder.0
+    }
+
+    /// Goes on from a saved copy.
+    pub(crate) fn save_and_load(&mut self) {
+        let saved = serde_json::to_string(&self.0).expect("can be saved");
+        self.0 = serde_json::from_str(&saved).expect("can be read");
     }
 
     pub(crate) fn send(&mut self, from: NodeId, message: Message) -> Vec<Did> {

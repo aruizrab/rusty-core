@@ -41,4 +41,27 @@ are costly to change.
 - Recording a run costs more than before, also when a scenario captures nothing.
 - In the browser build, `parquet` compiles in a random number for its hash tables. It does not
   reach the files, which CI compares between native and wasm.
-- That build uses a macro with a crate under CC0-1.0, for which `deny.toml` has an exception.
+- That build needs a crate under CC0-1.0, which the next section is about.
+
+## The license of tiny-keccak
+
+`parquet` needs `ahash`, which on wasm needs the macro `const-random`, which needs
+[`tiny-keccak`](https://crates.io/crates/tiny-keccak). We found no release of `parquet` from
+50.0.0 to 60.2.0 without it, except withdrawn ones. Its license, CC0-1.0, was not on our list.
+
+CC0 gives up the copyright, so anybody may use, change and pass on the code. But it
+[does not affect patents](https://wiki.creativecommons.org/CC0_FAQ): the author could hold one
+on what the code does. For that reason Fedora
+[stopped accepting it for code](https://www.bleepingcomputer.com/news/security/fedora-ditches-cc0-no-rights-reserved-software-over-patent-concerns/)
+in 2022, and the Open Source Initiative has not approved it.
+
+We consider the risk here close to zero:
+
+- The crate is a small implementation of a published hash function, and the macro uses it only
+  to draw a number while the browser build compiles.
+- Nothing of it is in what that build makes, and the native build does not use it at all.
+- MIT, which we accept, does not mention patents either.
+
+The maintainer allowed it on 2026-12-25, for this crate only. `deny.toml` names the crate, so
+any other one under CC0-1.0 still fails the check and needs a decision of its own. Decide again
+if something that we ship ever contains `tiny-keccak`.

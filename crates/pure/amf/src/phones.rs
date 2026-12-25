@@ -8,7 +8,7 @@ use alloc::{
 
 use rusty_core_codec::{
     nas::{GmmCause, SecurityContext, UeSecurityCapability},
-    ngap::{AmfUeNgapId, CauseRadioNetwork, RanUeNgapId},
+    ngap::{AmfUeNgapId, Cause, CauseRadioNetwork, RanUeNgapId},
     sbi::{RequestId, SupiOrSuci, nausf::Authentication},
 };
 use rusty_core_crypto::key::{KAmf, KGnb, exposed};
@@ -17,6 +17,14 @@ use rusty_core_types::{Guti, Snssai, Supi, Tai, Tmsi};
 use serde::{Deserialize, Serialize};
 
 use crate::sessions::{Delivery, radio::RadioSessions};
+
+/// How many messages can wait for one phone. Our choice: two for each of the 15 sessions
+/// that a phone can have (TS 24.007 §11.2.3.1b), and some more.
+const MAX_HELD: usize = 32;
+
+/// How many counts are kept for the messages that give a phone new keys. Our choice: half
+/// of what is left when that starts.
+const RESERVE: u32 = 512;
 
 /// Where a phone is connected.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -32,8 +40,8 @@ pub(crate) struct Connection {
 struct Phone {
     connection: Connection,
     step: Step,
-    /// Whether the gNB was told to let it go. Nothing else happens with it then.
-    released: bool,
+    /// Why the gNB was told to let it go, if it was. Nothing else happens with it then.
+    released: Option<Cause>,
     /// Whether the gNB got what it needs to serve the phone.
     has_context: bool,
     /// The question to another function that this phone waits for.
@@ -251,6 +259,8 @@ pub(crate) struct Phones {
     by_id: BTreeMap<AmfUeNgapId, Phone>,
     by_question: BTreeMap<RequestId, AmfUeNgapId>,
     by_supi: BTreeMap<Supi, AmfUeNgapId>,
+    /// The connected phones of each gNB, by the numbers that it gave them.
+    by_gnb: BTreeMap<NodeId, BTreeMap<RanUeNgapId, AmfUeNgapId>>,
     /// Who has each temporary number, connected or not.
     by_tmsi: BTreeMap<Tmsi, Supi>,
     /// Those without a connection. There is one entry at most for each subscriber.
@@ -263,7 +273,8 @@ impl Phones {
         self.by_id.len()
     }
 
-    /// Adds a phone and gives it a number.
+    /// Adds a phone and gives it a number. Its gNB must not have another phone with the
+    /// number in `connection`.
     ///
     /// Numbers count up, so that one is not used again soon after it became free
     /// (TS 38.413 §10.6).
@@ -281,7 +292,7 @@ impl Phones {
         let phone = Phone {
             connection,
             step,
-            released: false,
+            released: None,
             has_context: false,
             question: None,
             deadline: None,
@@ -293,6 +304,8 @@ impl Phones {
             radio: RadioSessions::default(),
         };
         self.by_id.insert(id, phone);
+        let there = self.by_gnb.entry(connection.gnb).or_default();
+        there.insert(connection.ran_id, id);
         id
     }
 
@@ -304,6 +317,15 @@ impl Phones {
         let Some(phone) = self.by_id.remove(&id) else {
             return false;
         };
+        let Connection { gnb, ran_id, .. } = phone.connection;
+        if let Some(there) = self.by_gnb.get_mut(&gnb)
+            && there.get(&ran_id) == Some(&id)
+        {
+            there.remove(&ran_id);
+            if there.is_empty() {
+                self.by_gnb.remove(&gnb);
+            }
+        }
         let numbers = phone.numbers;
         if let Some(supi) = phone.supi
             && self.by_supi.get(&supi) == Some(&id)
@@ -391,9 +413,25 @@ impl Phones {
 
     /// The phones that are connected to a gNB.
     pub(crate) fn at(&self, gnb: NodeId) -> Vec<AmfUeNgapId> {
-        let there =
-            |(id, phone): (&AmfUeNgapId, &Phone)| (phone.connection.gnb == gnb).then_some(*id);
-        self.by_id.iter().filter_map(there).collect()
+        let there = self.by_gnb.get(&gnb);
+        there.map_or_else(Vec::new, |there| there.values().copied().collect())
+    }
+
+    /// The phones at a gNB that have one of these numbers. If the numbers do not belong
+    /// together, that can be two.
+    pub(crate) fn named(
+        &self,
+        gnb: NodeId,
+        id: Option<AmfUeNgapId>,
+        ran_id: Option<RanUeNgapId>,
+    ) -> impl Iterator<Item = AmfUeNgapId> + use<> {
+        let is_there = |id: &AmfUeNgapId| self.connection(*id).is_some_and(|c| c.gnb == gnb);
+        let first = id.filter(is_there);
+        let there = self.by_gnb.get(&gnb);
+        let second = ran_id.and_then(|ran_id| there?.get(&ran_id).copied());
+        first
+            .into_iter()
+            .chain(second.filter(|id| first != Some(*id)))
     }
 
     pub(crate) fn connection(&self, id: AmfUeNgapId) -> Option<Connection> {
@@ -434,23 +472,32 @@ impl Phones {
     /// Puts a step in place, unless the phone was let go meanwhile.
     pub(crate) fn set_step(&mut self, id: AmfUeNgapId, step: Step) {
         if let Some(phone) = self.by_id.get_mut(&id)
-            && !phone.released
+            && phone.released.is_none()
         {
             phone.step = step;
         }
     }
 
     /// Marks that the gNB was told to let a phone go. Returns whether that is new.
-    pub(crate) fn let_go(&mut self, id: AmfUeNgapId) -> bool {
+    pub(crate) fn let_go(&mut self, id: AmfUeNgapId, cause: Cause) -> bool {
         let Some(phone) = self.by_id.get_mut(&id) else {
             return false;
         };
         phone.step = Step::Release;
-        !core::mem::replace(&mut phone.released, true)
+        let is_new = phone.released.is_none();
+        phone.released.get_or_insert(cause);
+        is_new
     }
 
     pub(crate) fn is_released(&self, id: AmfUeNgapId) -> bool {
-        self.by_id.get(&id).is_none_or(|phone| phone.released)
+        self.by_id
+            .get(&id)
+            .is_none_or(|phone| phone.released.is_some())
+    }
+
+    /// Why the gNB was told to let a phone go, if it was.
+    pub(crate) fn release_cause(&self, id: AmfUeNgapId) -> Option<Cause> {
+        self.by_id.get(&id)?.released
     }
 
     /// Replaces the timer of the current step. Returns the one before.
@@ -648,7 +695,7 @@ impl Phones {
         let Some((id, phone)) = id.and_then(|id| Some((*id, self.by_id.get(id)?))) else {
             return Reach::Unknown;
         };
-        if phone.released {
+        if phone.released.is_some() {
             // The same condition decides in `disconnect` whether the phone stays known.
             let stays_known = phone.security.is_some() && phone.numbers.all().next().is_some();
             return idle_if(stays_known && phone.is_registered);
@@ -662,10 +709,25 @@ impl Phones {
         }
     }
 
-    /// Keeps something for a phone until [`Self::take_held`].
-    pub(crate) fn hold(&mut self, id: AmfUeNgapId, held: Delivery) {
-        if let Some(phone) = self.by_id.get_mut(&id) {
-            phone.held.push(held);
+    /// Whether what is left of the counts of a phone's keys is for the messages that give it
+    /// new ones (TS 24.501 §4.4.3.5).
+    pub(crate) fn saves_counts(&self, id: AmfUeNgapId) -> bool {
+        let security = self
+            .by_id
+            .get(&id)
+            .and_then(|phone| phone.security.as_ref());
+        security.is_some_and(|security| security.context.sends_left() <= RESERVE)
+    }
+
+    /// Keeps something for a phone until [`Self::take_held`]. Gives it back if too much
+    /// waits already.
+    pub(crate) fn hold(&mut self, id: AmfUeNgapId, held: Delivery) -> Option<Delivery> {
+        match self.by_id.get_mut(&id) {
+            Some(phone) if phone.held.len() < MAX_HELD => {
+                phone.held.push(held);
+                None
+            }
+            _ => Some(held),
         }
     }
 

@@ -17,12 +17,12 @@ use crate::{Amf, Event, Failure, Timer, phones::Step};
 const PHONE_TIMEOUT: Duration = Duration::from_secs(6);
 /// At this expiry the AMF gives up, instead of sending its message again
 /// (TS 24.501 §5.4.1.3.7 b, §5.4.2.7 b, §5.4.3.6 b, §5.5.1.2.8 c and
-/// §5.5.2.3.5 a).
+/// §5.5.2.3.5 a). For what it tells a gNB, this is our choice.
 const LAST_EXPIRY: u8 = 5;
 /// How long the AUSF or the UDM may take. Our choice: longer than the AUSF waits for
 /// the UDM, and shorter than a phone waits for the AMF (T3510).
 const FUNCTION_TIMEOUT: Duration = Duration::from_secs(10);
-/// How long a gNB may take to let a phone go. Our choice.
+/// How long a gNB may take to let a phone go, before it is told again. Our choice.
 const RELEASE_TIMEOUT: Duration = Duration::from_secs(5);
 
 impl Timer {
@@ -63,10 +63,15 @@ impl Amf {
         if !self.phones.is_released(id) {
             self.start_timer(id, &step, ctx);
             let is_changing_keys = matches!(step, Step::SecurityMode { .. });
+            let is_registered = matches!(step, Step::Registered { .. });
             self.phones.set_step(id, step);
             if !is_changing_keys {
                 let held = self.phones.take_held(id);
-                self.deliver_held(held, ctx);
+                if is_registered {
+                    self.deliver_with_old_keys(id, held, ctx);
+                } else {
+                    self.deliver_held(held, ctx);
+                }
             }
         }
     }
@@ -116,8 +121,16 @@ impl Amf {
                     self.refuse(id, &step, cause, ctx);
                 }
             }
-            // The gNB does not answer, so there is no use in keeping the phone.
-            Timer::Release(_) => self.forget(id, ctx),
+            // The command or the answer may be lost. A gNB that has let the phone go already
+            // reports that it does not know it (TS 38.413 §10.6).
+            Timer::Release(_) => match self.phones.release_cause(id) {
+                Some(cause) if expiries < LAST_EXPIRY => {
+                    self.wait_again(id, timer, ctx);
+                    self.command_release(id, cause, ctx);
+                }
+                // There is no use in keeping the phone.
+                _ => self.forget(id, ctx),
+            },
         }
     }
 

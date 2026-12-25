@@ -1,12 +1,12 @@
 //! Why something was refused or released (TS 38.413 §9.3.1.2).
 
 use oxirush_aper::Writer;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use super::aper::{Aper, Decoder, Read, Unreadable, Write, enumerated};
 
 /// The reason for an event (TS 38.413 §9.3.1.2).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum Cause {
     /// Radio network layer.
     RadioNetwork(CauseRadioNetwork),
@@ -61,7 +61,7 @@ impl Aper for Cause {
 
 enumerated! {
     /// Causes in the radio network layer.
-    #[derive(Serialize)]
+    #[derive(Serialize, Deserialize)]
     pub CauseRadioNetwork {
         /// Unspecified.
         Unspecified,
@@ -183,7 +183,7 @@ enumerated! {
 
 enumerated! {
     /// Causes in the transport layer.
-    #[derive(Serialize)]
+    #[derive(Serialize, Deserialize)]
     pub CauseTransport {
         /// Transport resource unavailable.
         TransportResourceUnavailable,
@@ -195,7 +195,7 @@ enumerated! {
 
 enumerated! {
     /// Causes in the NAS layer.
-    #[derive(Serialize)]
+    #[derive(Serialize, Deserialize)]
     pub CauseNas {
         /// Normal release.
         NormalRelease,
@@ -213,7 +213,7 @@ enumerated! {
 
 enumerated! {
     /// Causes in the protocol itself.
-    #[derive(Serialize)]
+    #[derive(Serialize, Deserialize)]
     pub CauseProtocol {
         /// Transfer syntax error.
         TransferSyntaxError,
@@ -235,7 +235,7 @@ enumerated! {
 
 enumerated! {
     /// Causes that fit nowhere else.
-    #[derive(Serialize)]
+    #[derive(Serialize, Deserialize)]
     pub CauseMisc {
         /// Control processing overload.
         ControlProcessingOverload,
