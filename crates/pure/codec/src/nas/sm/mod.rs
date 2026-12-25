@@ -29,7 +29,7 @@ mod messages;
 mod qos;
 
 pub use elements::{IntegrityRate, IntegrityRates, PduAddress, SscModes, Transaction};
-pub use error::{DecodeError, Fault};
+pub use error::{DecodeError, Fault, Procedure};
 pub use messages::{
     Body, EstablishmentAccept, EstablishmentReject, EstablishmentRequest, Message, ReleaseCommand,
     ReleaseComplete, ReleaseReject, ReleaseRequest, Status,
