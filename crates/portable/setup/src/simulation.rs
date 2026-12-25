@@ -6,7 +6,7 @@ use std::num::NonZeroU8;
 use rusty_core_amf::{self as amf, Amf};
 use rusty_core_ausf::{self as ausf, Ausf};
 use rusty_core_codec::{
-    nas::GmmCause,
+    nas::{GmmCause, sm::SmCause},
     ngap::{EncodeError, InvalidElement, NodeName},
     session::SessionType,
 };
@@ -17,6 +17,7 @@ use rusty_core_scenario::{
     self as scenario, Action, Interface, Name, Phone as PhoneSection, Scenario, Subscription,
 };
 use rusty_core_sim::{DuplicateNode, Sim};
+use rusty_core_smf as smf;
 use rusty_core_types::{AmfId, GnbId, Guami, InvalidIdentifier, PduSessionId, Supi};
 use rusty_core_udm::{HomeNetworkKey, InvalidSlices, Udm};
 use rusty_core_ue::{self as ue, Command, ConcealmentKey, Phone, WrongNetwork};
@@ -49,6 +50,9 @@ const UPF_NAME: &str = "upf";
 /// Why the network removes a phone. The phone then stays away until it is told to register
 /// (TS 24.501 §5.5.2.3.2).
 const REMOVED: GmmCause = GmmCause::ServicesNotAllowed;
+
+/// Why the network releases a data session. The phone may open another one right away.
+const RELEASED: SmCause = SmCause::RegularDeactivation;
 
 /// gNB IDs of different sizes can have the same value, so each size, from 22 to
 /// 32 bits, is a group of its own.
@@ -176,6 +180,8 @@ impl Simulation {
     ) -> Result<(), SetupError> {
         let mut steps = Vec::new();
         let mut last_registrations = BTreeMap::new();
+        let mut last_openings = BTreeMap::new();
+        let mut last_closings = BTreeMap::new();
         for step in planned {
             let phone = phones.get(&step.phone);
             let phone = phone.ok_or(SetupError::UnknownName)?;
@@ -214,8 +220,14 @@ impl Simulation {
                     .into()
                 }
                 Action::OpenSession(open) => {
-                    if self.registered_at_end.contains(&node) {
-                        self.sessions_at_end.insert((node, open.session));
+                    let session = (node, open.session);
+                    // A phone does not open a session again that it has, also if it loses it
+                    // at the same time.
+                    if self.registered_at_end.contains(&node)
+                        && last_closings.get(&session) != Some(&step.at)
+                        && self.sessions_at_end.insert(session)
+                    {
+                        last_openings.insert(session, step.at);
                     }
                     let command = Command::OpenSession {
                         session: open.session,
@@ -225,8 +237,31 @@ impl Simulation {
                     command.into()
                 }
                 Action::CloseSession(session) => {
-                    self.sessions_at_end.remove(&(node, *session));
+                    // A phone does not close a session that it only just asked for.
+                    let key = (node, *session);
+                    if last_openings.get(&key) != Some(&step.at)
+                        && self.sessions_at_end.remove(&key)
+                    {
+                        last_closings.insert(key, step.at);
+                    }
                     Command::CloseSession(*session).into()
+                }
+                Action::NetworkCloseSession(session) => {
+                    // The SMF hears of the release before a request that a phone sends at the
+                    // same time.
+                    let key = (node, *session);
+                    if last_openings.get(&key) != Some(&step.at)
+                        && self.sessions_at_end.remove(&key)
+                    {
+                        last_closings.insert(key, step.at);
+                    }
+                    target = SMF;
+                    smf::Command::ReleaseSession {
+                        supi: phone.supi,
+                        session: *session,
+                        cause: RELEASED,
+                    }
+                    .into()
                 }
                 Action::Ping(session) => {
                     if self.sessions_at_end.contains(&(node, *session)) {

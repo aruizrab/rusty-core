@@ -106,8 +106,8 @@ A scenario must also make sense as a whole. For example, a phone must connect to
 a gNB that exists, and no step may come after the end of the run. After each
 `register`, the phone can leave once and the network can remove it once. Both may
 happen, so that they can collide. A phone can open a data session only while it is
-registered, and close only one that it opened. The schema cannot express these rules, so use
-`validate` to be sure.
+registered. After each `open_session`, the phone and the network can each close the session
+once. The schema cannot express these rules, so use `validate` to be sure.
 
 ## Steps
 
@@ -121,9 +121,10 @@ Each step of the `timeline` has a time (`at`), a `phone` and what it does (`do`)
 | `network_deregister` | is removed by the network, because it may not use it |
 | `open_session` | asks for a data session |
 | `close_session` | asks to release a data session |
+| `network_close_session` | loses a data session, because the network releases it |
 | `ping` | sends one ping to a host in the data network |
 
-The last three have more keys, all optional:
+The last four have more keys, all optional:
 
 | Key | Says | If absent |
 |---|---|---|
@@ -143,6 +144,15 @@ seconds for the answer. A step does not wait for the one before, so leave some t
 between `open_session` and `ping`, and between `ping` and a step that ends the session,
 because a phone drops the answer once it gives up the session. A phone may also `ping` without a data session, which
 then has to stay without an answer.
+
+Either side can release a session (`close_session`, `network_close_session`), or both at
+once. Afterwards its address is free, and the phone may open another one right away. A phone
+without a connection does not learn that the network released its session, because the core
+cannot call it yet.
+
+A step that ends a session does nothing if the phone only asks for the session at the same
+time, because there is none yet. And a phone that still has a session does not open it again
+at the moment when it ends. So leave some time between these steps too.
 
 A phone only does this while it is registered and connected. Otherwise it reports that
 it could not. The same happens if the session is in use already, or if the network told

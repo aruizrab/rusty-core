@@ -41,6 +41,8 @@ vulnerability name its CVE or advisory.
   `network_deregister` of a scenario. The core ends their data sessions, tells the gNB to
   let them go, and tells the UDM that the AMF does not serve them any more. The UDM also
   learns that when a phone is rejected or cannot come back.
+- The network can release a data session, with the step `network_close_session` of a scenario
+  or the command `ReleaseSession` of the SMF, also while the session is still being set up.
 - The messages that control and carry user traffic (PFCP and GTP-U), decoded and encoded
   through types of our own.
 - An SMF and a UPF that control the user plane over PFCP: association, heartbeats, and
