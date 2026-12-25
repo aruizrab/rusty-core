@@ -238,7 +238,8 @@ Sending every packet of many phones takes long. So `real_packets` can limit that
 the phones. For the others, one message stands for each burst, and everybody who counts
 traffic, such as the UPF, counts it as the whole burst. The counts are the same, but a capture
 has [fewer packets](datasets.md#capture). The seed decides which phones send every packet, and
-with a larger share, those phones still do.
+with a larger share, those phones still do. The share is the chance of each phone, so a small
+group can differ from it: with 20 phones and `"10%"`, about one seed in eight picks none.
 
 The traffic starts when the phone opens the data session, and ends one second before the run,
 so that everything arrives. A phone that cannot send a burst, for example because its

@@ -249,12 +249,12 @@
         },
         "open_session_after": {
           "$ref": "#/$defs/Time",
-          "description": "How long after its registration each phone opens an IPv4 data session, such as \"1s\".\nMore than zero, because the registration takes some time. If absent, it does not open\none."
+          "description": "How long after its registration each phone opens an IPv4 data session, such as \"1s\".\nMore than zero, because it has to be registered first. If absent, it does not open\none."
         },
         "real_packets": {
           "$ref": "#/$defs/Percent",
           "default": "100%",
-          "description": "Which share of the phones sends and gets every packet of its traffic, such as \"10%\".\nFor the others, one message stands for many packets, which is much faster. All of them\nif absent."
+          "description": "Which share of the phones sends and gets every packet of its traffic, such as \"10%\".\nFor the others, one message stands for many packets, which is much faster. It is the\nchance of each phone, so the share of a small group can differ. All of them if absent."
         },
         "slice": {
           "$ref": "#/$defs/SliceText",

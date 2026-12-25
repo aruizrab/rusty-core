@@ -46,7 +46,7 @@ pub(super) struct GroupFile {
     /// When the phones register.
     arrival: ArrivalFile,
     /// How long after its registration each phone opens an IPv4 data session, such as "1s".
-    /// More than zero, because the registration takes some time. If absent, it does not open
+    /// More than zero, because it has to be registered first. If absent, it does not open
     /// one.
     #[serde(default, deserialize_with = "present")]
     #[schemars(with = "Time", transform = without_default)]
@@ -61,8 +61,8 @@ pub(super) struct GroupFile {
     #[schemars(with = "TrafficFile", transform = without_default)]
     traffic: Option<Spanned<TrafficFile>>,
     /// Which share of the phones sends and gets every packet of its traffic, such as "10%".
-    /// For the others, one message stands for many packets, which is much faster. All of them
-    /// if absent.
+    /// For the others, one message stands for many packets, which is much faster. It is the
+    /// chance of each phone, so the share of a small group can differ. All of them if absent.
     #[serde(default, deserialize_with = "present")]
     #[schemars(with = "Percent", extend("default" = "100%"))]
     real_packets: Option<Spanned<Percent>>,
@@ -250,8 +250,8 @@ impl GroupFile {
     fn check_traffic(&self, problems: &mut Problems) {
         match &self.open_session_after {
             Some(wait) if wait.value.0.is_zero() => {
-                let message = "a phone cannot open a session at the moment that it registers, \
-                               because the registration takes some time"
+                let message = "a phone cannot open a session at the moment that it starts to \
+                               register, so this has to be more than zero"
                     .to_owned();
                 problems.add(wait.referenced, message);
             }

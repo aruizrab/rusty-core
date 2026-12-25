@@ -38,8 +38,8 @@ pub struct GroupTraffic {
     /// What it gets back for each burst.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub downlink: Option<Burst>,
-    /// How many percent of the phones send and get every packet. For the others, one message
-    /// stands for each burst.
+    /// The chance in percent of each phone to send and get every packet. For the others, one
+    /// message stands for each burst.
     pub real_percent: u8,
 }
 

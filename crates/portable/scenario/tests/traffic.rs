@@ -273,7 +273,7 @@ fn traffic_needs_a_data_session() {
     rejects(
         &without("    open_session_after: 0s\n"),
         "open_session_after: 0s",
-        "the registration takes some time",
+        "at the moment that it starts to register",
     );
     assert!(Scenario::parse(&without("    open_session_after: 1ns\n")).is_ok());
 }

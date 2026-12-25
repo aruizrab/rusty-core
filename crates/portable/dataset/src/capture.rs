@@ -104,7 +104,9 @@ impl<W: Write> UdpCapture<W> {
             }
         }
         let packet = udp::packet(ends, self.port, *marking, octets)?;
-        let comment = stands_for.map(|Amount { packets, octets }| {
+        // One that stands for a single packet is that packet.
+        let others = stands_for.filter(|amount| amount.packets != 1);
+        let comment = others.map(|Amount { packets, octets }| {
             format!("stands for {packets} packets with {octets} octets")
         });
         let comment = comment.as_deref();

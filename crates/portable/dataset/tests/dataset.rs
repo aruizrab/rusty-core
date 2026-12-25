@@ -241,6 +241,11 @@ fn a_packet_that_stands_for_many_says_so() {
     let examples = of_cameras("\"0%\"");
     assert_eq!(count(&examples, uplink), 4 * 26);
     assert_eq!(count(&examples, downlink), 4 * 26);
+    // A burst of one packet is that packet, so there is nothing to say.
+    let single = traffic.replace("packets: 2, octets: 200}", "packets: 1, octets: 200}");
+    let single = single.replace("    traffic:", "    real_packets: \"0%\"\n    traffic:");
+    let single = &record(&single, ()).files["n3.pcapng"];
+    assert_eq!(count(single, "stands for 1 packets with 200 octets"), 0);
     let real = of_cameras("\"100%\"");
     assert_eq!(count(&real, uplink) + count(&real, downlink), 0);
 }
