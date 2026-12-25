@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 
-use rusty_core_node::{EventId, EventKind, FaultEffect, RunEvent};
+use rusty_core_node::{EventId, EventKind, FaultEffect, NodeId, RunEvent};
 use rusty_core_setup::{Event, Message, Timer};
 use rusty_core_ue as ue;
 
@@ -17,7 +17,16 @@ pub(super) struct Labels {
     current: Option<(u64, Option<u64>)>,
     /// The labels of events that can still cause others. Those without a label are left out, so
     /// a run without faults needs no memory for this.
-    pending: BTreeMap<u64, u64>,
+    pending: BTreeMap<u64, Pending>,
+    /// Events that cause no more once the next input is handled. A copy of a message can still
+    /// name them until then, although a later fault struck the original.
+    ending: Vec<u64>,
+}
+
+struct Pending {
+    label: u64,
+    /// For a timer, whose it is.
+    timer_of: Option<NodeId>,
 }
 
 impl Labels {
@@ -28,24 +37,26 @@ impl Labels {
         let cause = event.cause.map(EventId::as_u64);
         let label = match self.current {
             Some((input, label)) if Some(input) == cause => label,
-            _ => cause.and_then(|cause| self.pending.get(&cause).copied()),
+            _ => cause.and_then(|cause| Some(self.pending.get(&cause)?.label)),
         };
         match &event.kind {
             EventKind::Input(_) => {
                 // Each message arrives once, and each timer expires once.
                 self.forget(cause);
+                for id in std::mem::take(&mut self.ending) {
+                    self.forget(Some(id));
+                }
                 self.current = Some((id, label));
             }
             EventKind::Lost(_) => self.forget(cause),
-            EventKind::Sent { .. } | EventKind::TimerSet { .. } => {
-                self.pending.extend(label.map(|label| (id, label)));
-            }
+            EventKind::Sent { .. } => self.remember(id, label, None),
+            EventKind::TimerSet { .. } => self.remember(id, label, Some(event.node)),
             EventKind::TimerCancelled { set } => self.forget(Some(set.as_u64())),
             EventKind::Reported(Event::Phone(ue::Event::Misbehaves(_))) => {
                 self.current = cause.map(|cause| (cause, Some(id)));
             }
             EventKind::Reported(_) => {}
-            EventKind::Fault { effect, .. } => self.injected(id, effect),
+            EventKind::Fault { effect, .. } => self.injected(id, cause, event.node, effect),
         }
         label
     }
@@ -57,18 +68,128 @@ impl Labels {
         }
     }
 
-    fn injected(&mut self, id: u64, effect: &FaultEffect<'_, Message>) {
+    fn remember(&mut self, id: u64, label: Option<u64>, timer_of: Option<NodeId>) {
+        if let Some(label) = label {
+            self.pending.insert(id, Pending { label, timer_of });
+        }
+    }
+
+    fn injected(
+        &mut self,
+        id: u64,
+        cause: Option<u64>,
+        node: NodeId,
+        effect: &FaultEffect<'_, Message>,
+    ) {
         match effect {
-            // Nothing follows from these.
-            FaultEffect::Dropped => {}
+            FaultEffect::Dropped => self.ending.extend(cause),
+            FaultEffect::Delayed { .. } | FaultEffect::Changed(_) => {
+                self.remember(id, Some(id), None);
+                self.ending.extend(cause);
+            }
+            // The original still arrives with the same cause.
+            FaultEffect::Duplicated { .. } => self.remember(id, Some(id), None),
             FaultEffect::LostUnderWay { request, .. } => self.forget(Some(request.as_u64())),
-            FaultEffect::Delayed { .. }
-            | FaultEffect::Changed(_)
-            | FaultEffect::Duplicated { .. }
-            | FaultEffect::Restarted
-            | FaultEffect::Disconnected { .. } => {
-                self.pending.insert(id, id);
+            FaultEffect::Disconnected { .. } => {
+                self.remember(id, Some(id), None);
+                self.ending.push(id);
+            }
+            FaultEffect::Restarted => {
+                // Its timers are gone without a word.
+                self.pending
+                    .retain(|_, pending| pending.timer_of != Some(node));
+                self.remember(id, Some(id), None);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeSet;
+
+    use rusty_core_node::{Observer, Time};
+    use rusty_core_scenario::Scenario;
+    use rusty_core_setup::{AnyNode, Simulation};
+
+    use super::*;
+
+    /// Follows a run, and knows which events nothing has followed yet.
+    #[derive(Default)]
+    struct Open {
+        labels: Labels,
+        /// What causes a message to arrive or a node to start.
+        inputs: BTreeSet<u64>,
+        timers: BTreeMap<u64, NodeId>,
+        most: usize,
+    }
+
+    impl Observer<AnyNode> for Open {
+        fn event(&mut self, event: &RunEvent<'_, Message, Timer, Event>) {
+            self.labels.next(event);
+            let id = event.id.as_u64();
+            let cause = event.cause.map(EventId::as_u64);
+            match &event.kind {
+                EventKind::Input(_) => {
+                    if let Some(cause) = cause {
+                        assert!(self.inputs.remove(&cause) || self.timers.remove(&cause).is_some());
+                    }
+                    let open = |id| self.inputs.contains(id) || self.timers.contains_key(id);
+                    let pending = self.labels.pending.keys();
+                    assert_eq!(pending.filter(|id| !open(id)).count(), 0);
+                    self.most = self.most.max(self.labels.pending.len());
+                }
+                EventKind::Sent { .. } => {
+                    self.inputs.insert(id);
+                }
+                EventKind::TimerSet { .. } => {
+                    self.timers.insert(id, event.node);
+                }
+                EventKind::TimerCancelled { set } => {
+                    self.timers.remove(&set.as_u64());
+                }
+                EventKind::Fault { effect, .. } => match effect {
+                    FaultEffect::Dropped => {
+                        self.inputs.remove(&cause.unwrap());
+                    }
+                    FaultEffect::Delayed { .. } | FaultEffect::Changed(_) => {
+                        self.inputs.remove(&cause.unwrap());
+                        self.inputs.insert(id);
+                    }
+                    FaultEffect::Duplicated { .. } => {
+                        self.inputs.insert(id);
+                    }
+                    FaultEffect::LostUnderWay { request, .. } => {
+                        self.inputs.remove(&request.as_u64());
+                    }
+                    FaultEffect::Restarted => {
+                        self.timers.retain(|_, node| *node != event.node);
+                        self.inputs.insert(id);
+                    }
+                    FaultEffect::Disconnected { .. } => {}
+                },
+                EventKind::Reported(_) | EventKind::Lost(_) => {}
+            }
+        }
+    }
+
+    #[test]
+    fn only_what_can_still_cause_something_is_remembered() {
+        let yaml = include_str!("../../../../../scenarios/misbehaving-phones.yaml");
+        let faults = "faults:
+  a-double: {at: 5s, do: duplicate, by: 10ms, interface: radio, chance: \"20%\"}
+  b-drop: {at: 5s, do: drop, interface: radio, chance: \"20%\"}
+  c-late: {at: 5s, do: delay, by: 5ms, interface: radio, chance: \"20%\"}
+  d-late: {at: 5s, do: delay, by: 5ms, interface: n2, chance: \"20%\"}
+  crash: {at: 12s, do: restart, node: amf}
+  cut: {at: 14s, do: disconnect, node: gnb-1}
+
+capture:";
+        let scenario = Scenario::parse(&yaml.replace("capture:", faults)).unwrap();
+        let mut simulation = Simulation::new(&scenario).unwrap();
+        let mut open = Open::default();
+        let end = Time::ZERO.after(scenario.stop.at);
+        simulation.sim.run_until(end, &mut open);
+        assert!(open.most > 10, "{}", open.most);
     }
 }

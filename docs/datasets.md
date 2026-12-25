@@ -130,12 +130,18 @@ them. It leads to a row of one of two kinds:
 - a `fault` row, with the name of the fault in `data`
 - the row in which a phone reports that it `Misbehaves`, with how it does in `data`
 
-Labels come from causes alone. An event has a label if following `cause` leads to such a row, or
-if a phone did it after it reported that it misbehaves, while it handled the same input. The label
-is the last such row before the event. That row can have a label too, for example if a fault
-delays a message of a phone that misbehaves. Follow it to find all of them.
+Labels come from causes alone. The label of a row is, in this order:
 
-So a label marks all that followed from a fault, also what would have followed without it, such as
+1. its `cause`, if that is a `fault` row
+2. a `Misbehaves` row before it with the same `cause`, because a phone reports this first and then
+   does it, all while it handles one input
+3. the label of its `cause`
+
+So everything that follows from a fault or a misbehavior has its label, until another one comes
+in between. The row that a label leads to can have a label too, for example if a fault delays a
+message of a phone that misbehaves. Follow it to find all of them.
+
+A label also marks what would have followed without it, such as
 the answer to a message that was only late. It misses what has no such trail:
 
 - **What did not happen.** If a message is dropped, its receiver does nothing. The sender may try

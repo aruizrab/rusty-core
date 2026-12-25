@@ -621,12 +621,13 @@ fn labels_say_what_a_misbehaving_phone_led_to() {
         assert!(led_to.contains(&(how, "amf")), "{led_to:?}");
     }
     // A phone that behaves again is like any other.
-    let behaves = |row: &&Value| row["name"] == "Register" && row["node"] == "timeline";
-    assert!(
-        rows.iter()
-            .filter(behaves)
-            .all(|row| row.get("label").is_none())
-    );
+    for phone in ["flooder", "broken"] {
+        let from = 40_000_000_000;
+        let later = |row: &&Value| row["node"] == phone && row["time_ns"].as_u64() >= Some(from);
+        let later: Vec<_> = rows.iter().filter(later).collect();
+        assert!(later.len() > 10, "{phone}");
+        assert!(later.iter().all(|row| row.get("label").is_none()));
+    }
 }
 
 /// What arrives, expires or is cancelled is described where it was sent or set.
