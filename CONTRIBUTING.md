@@ -87,11 +87,11 @@ The directory of a crate decides its rules, and CI enforces them.
 | `crates/native` | The binary, sockets | None beyond the workspace lints |
 
 A new crate copies the manifest of a neighbor. In a pure crate, use `alloc` for
-`Vec`, `String` and `BTreeMap`, and turn off the default features of
-dependencies that need `std`. Code must not vary by platform or build type. Unit
-tests may use the standard library after `#[cfg(test)] extern crate std;`. Pure crates depend only on
-`types`, `codec`, `crypto` and `node`, never on each other's functions or on a
-runtime.
+`Vec`, `String` and `BTreeMap`, `SmallMap` from `types` for the few things that each
+phone has, and turn off the default features of dependencies that need `std`. Code
+must not vary by platform or build type. Unit tests may use the standard library
+after `#[cfg(test)] extern crate std;`. Pure crates depend only on `types`, `codec`,
+`crypto` and `node`, never on each other's functions or on a runtime.
 
 Dependencies never point to a higher layer, not even those of tests.
 

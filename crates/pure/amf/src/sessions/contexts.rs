@@ -4,7 +4,7 @@ use alloc::{collections::BTreeMap, vec::Vec};
 
 use rusty_core_codec::sbi::{RequestId, namf, nsmf::SmContextRef};
 use rusty_core_node::NodeId;
-use rusty_core_types::{PduSessionId, Snssai, Supi};
+use rusty_core_types::{PduSessionId, SmallMap, Snssai, Supi};
 use serde::{Deserialize, Serialize};
 
 /// Names a session at the SMF that serves it. A phone can use a number again for another
@@ -58,7 +58,7 @@ pub(crate) struct Question {
 /// The sessions of all phones. They outlast the connection of their phone.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct Sessions {
-    routes: BTreeMap<Supi, BTreeMap<PduSessionId, Route>>,
+    routes: BTreeMap<Supi, SmallMap<PduSessionId, Route>>,
     questions: BTreeMap<RequestId, Question>,
 }
 

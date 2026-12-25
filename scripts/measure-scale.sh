@@ -28,18 +28,18 @@ jq --null-input --compact-output \
   '{$commit, $date, $processor, phones: $phones[0], recorded: $recorded[0],
     messages: $messages[0], scheduler: $scheduler[0]}' | tee "$work/results"
 
-# The time and the scheduler have their targets as limits. The others are a little above
-# what they were when we set them, because the memory misses its target and the messages have
-# none. Lower them when they improve.
+# Where there is a target, it is the limit: 1 GiB is 10.48 KiB for each of 100,000 phones. The
+# memory of a recorded run and the messages have limits a little above what they were when we
+# set them. Lower those when they improve.
 jq --raw-output '
   [ (select(.phones.microseconds_per_phone > 600) |
       "a phone takes \(.phones.microseconds_per_phone) microseconds, more than 600"),
-    (select(.phones.kibibytes_per_phone > 20) |
-      "a phone needs \(.phones.kibibytes_per_phone) KiB, more than 20"),
+    (select(.phones.kibibytes_per_phone > 10.48) |
+      "a phone needs \(.phones.kibibytes_per_phone) KiB, more than 10.48"),
     (select(.recorded.microseconds_per_phone > 600) |
       "a recorded phone takes \(.recorded.microseconds_per_phone) microseconds, more than 600"),
-    (select(.recorded.kibibytes_per_phone > 21) |
-      "a recorded phone needs \(.recorded.kibibytes_per_phone) KiB, more than 21"),
+    (select(.recorded.kibibytes_per_phone > 11.5) |
+      "a recorded phone needs \(.recorded.kibibytes_per_phone) KiB, more than 11.5"),
     (select(.messages.messages_per_phone > 48) |
       "a phone needs \(.messages.messages_per_phone) messages, more than 48"),
     (select(.scheduler.inputs_per_second < 2000000) |

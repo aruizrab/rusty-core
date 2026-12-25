@@ -108,6 +108,8 @@ vulnerability name its CVE or advisory.
 
 ### Changed
 
+- A run needs about half as much memory: 1 GiB is now enough for 100,000 phones with a data
+  session each, if nothing is recorded.
 - `rusty-core` without arguments prints its usage. `rusty-core --version` prints
   the version.
 

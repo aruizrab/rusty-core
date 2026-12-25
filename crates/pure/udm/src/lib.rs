@@ -35,7 +35,9 @@ use rusty_core_codec::sbi::{
     },
 };
 use rusty_core_node::{Ctx, Input, Node, NodeId};
-use rusty_core_types::{Dnn, Guami, PduSessionId, Plmn, ServingNetworkName, Snssai, Supi};
+use rusty_core_types::{
+    Dnn, Guami, PduSessionId, Plmn, ServingNetworkName, SmallMap, Snssai, Supi,
+};
 use serde::{Deserialize, Serialize};
 
 /// What the UDM and its peers send each other.
@@ -52,12 +54,12 @@ pub struct Udm {
     /// By identifier.
     home_network_keys: BTreeMap<NonZeroU8, HomeNetworkKey>,
     /// The latest authentication of each phone in each network.
-    auth_events: BTreeMap<Supi, BTreeMap<ServingNetworkName, AuthEvent>>,
+    auth_events: BTreeMap<Supi, SmallMap<ServingNetworkName, AuthEvent>>,
     /// The AMF that serves each phone.
     serving_amfs: BTreeMap<Supi, Guami>,
     /// The SMF that serves each data session of a phone. A phone without any has no
     /// entry.
-    serving_smfs: BTreeMap<Supi, BTreeMap<PduSessionId, ServingSmf>>,
+    serving_smfs: BTreeMap<Supi, SmallMap<PduSessionId, ServingSmf>>,
 }
 
 /// An SMF that serves a data session, and what it said about that.
