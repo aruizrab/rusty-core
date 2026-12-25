@@ -285,6 +285,17 @@ fn nas_faults() {
             E::Conditional,
             Some(GmmCause::ConditionalIeError),
         ),
+        // A phone that leaves access 0, which is reserved, and one that is told to.
+        (
+            "7E004508 000BF299F907010040FC982B93",
+            E::InvalidMandatory,
+            Some(GmmCause::InvalidMandatoryInformation),
+        ),
+        (
+            "7E004704",
+            E::InvalidMandatory,
+            Some(GmmCause::InvalidMandatoryInformation),
+        ),
         // A Security Mode Command with the reserved algorithm 8.
         (
             "7E005D820002F070",

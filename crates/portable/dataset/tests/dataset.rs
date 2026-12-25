@@ -23,7 +23,7 @@ use rusty_core_crypto::{
 use rusty_core_dataset::{Dataset, Recorder};
 use rusty_core_node::{EventId, EventKind, Input, NodeId, Observer, RunEvent, Time};
 use rusty_core_scenario::Scenario;
-use rusty_core_setup::{AnyNode, Event, Message, Simulation, Timer};
+use rusty_core_setup::{AnyNode, Event, Message, SimKeys, Simulation, Timer};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
@@ -304,6 +304,23 @@ fn the_same_scenario_and_seed_give_the_same_files() {
 }
 
 #[test]
+fn the_keys_of_phones_in_groups_are_exported() {
+    let groups = include_str!("../../../../scenarios/two-groups.yaml");
+    let keys = json(&record(groups, ()), "keys.json");
+    let phones = keys["phones"].as_object().unwrap();
+    assert_eq!(phones.len(), 50);
+    for (phone, supi) in [
+        ("people-1", "imsi-999700000000001"),
+        ("sensors-30", "imsi-999700000001030"),
+    ] {
+        let expected = SimKeys::derive(1, supi.parse().unwrap());
+        assert_eq!(phones[phone]["supi"], supi);
+        assert_eq!(&octets(&phones[phone]["k"]), expected.k.as_bytes());
+        assert_eq!(&octets(&phones[phone]["opc"]), expected.opc.as_bytes());
+    }
+}
+
+#[test]
 fn a_scenario_that_captures_nothing_still_has_its_events() {
     let yaml = without_export().replace("interfaces: [n2]", "interfaces: []");
     let dataset = record(&yaml, ());
@@ -431,6 +448,29 @@ fn the_tables_say_what_was_sent() {
         && row["kind"] == "reported"));
 }
 
+/// The network removes a phone, which is a command to the AMF and not to the phone.
+#[test]
+fn the_tables_say_why_a_phone_left() {
+    let step = "    do: register\n  - { at: 1500ms, phone: phone-1, do: network_deregister }\n";
+    let rows = rows(&record(
+        &REGISTRATION.replace("    do: register\n", step),
+        (),
+    ));
+    let find = |node: &str, kind: &str, name: &str| {
+        let wanted =
+            |row: &&Value| row["node"] == node && row["kind"] == kind && row["name"] == name;
+        rows.iter().find(wanted).expect("a row")
+    };
+
+    let command = find("timeline", "sent", "Deregister");
+    assert_eq!(command["interface"], "command");
+    assert_eq!(command["peer"], "amf");
+    for node in ["amf", "phone-1"] {
+        let left = find(node, "reported", "Deregistered");
+        assert!(left["data"].to_string().contains("Removed"), "{left}");
+    }
+}
+
 /// What arrives, expires or is cancelled is described where it was sent or set.
 #[test]
 fn rows_lead_to_the_one_with_the_content() {
@@ -459,11 +499,29 @@ fn rows_lead_to_the_one_with_the_content() {
             assert_eq!(origin["timer"], origin["id"]);
             assert_eq!(origin["node"], found["node"]);
         }
+        if number == 1 {
+            assert_eq!(origin["expires_ns"], found["time_ns"]);
+        }
         if number != 2 {
             assert_eq!(origin.get("name"), found.get("name"));
         }
     }
     assert!(seen.iter().all(|&number| number > 0), "{seen:?}");
+}
+
+/// Other rows call nodes by number, and only these say which is which.
+#[test]
+fn each_start_says_the_number_of_the_node() {
+    let rows = rows(&record(PING, ()));
+    let started = rows.iter().filter(|row| row["kind"] == "started");
+    let started: BTreeMap<_, _> = started
+        .map(|row| {
+            let node: NodeId = serde_json::from_value(row["data"]["number"].clone()).unwrap();
+            (node, row["node"].as_str().unwrap().to_owned())
+        })
+        .collect();
+    let simulation = Simulation::new(&Scenario::parse(PING).unwrap()).unwrap();
+    assert_eq!(started, simulation.names);
 }
 
 /// Takes the keys from a run that exports them, and looks for them in the same run

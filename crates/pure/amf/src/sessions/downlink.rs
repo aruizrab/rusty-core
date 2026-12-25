@@ -48,7 +48,7 @@ impl Amf {
         // the session up while the message waits, such as one that refuses the session.
         let owner = match self.phones.reach(supi) {
             Reach::Unknown => Err(namf::Error::ContextNotFound),
-            Reach::Registering => Err(namf::Error::RegistrationOngoing),
+            Reach::Registering(_) | Reach::Accepted(_) => Err(namf::Error::RegistrationOngoing),
             Reach::Idle | Reach::ChangingKeys(_) | Reach::Registered(_) => {
                 self.sessions.served_by(smf, supi, session)
             }
@@ -194,7 +194,7 @@ impl Amf {
         let result = match reach {
             Reach::ChangingKeys(id) => return self.phones.hold(id, delivery),
             Reach::Registered(id) => self.pass_on(id, &delivery, ctx),
-            Reach::Registering => Err(namf::Error::RegistrationOngoing),
+            Reach::Registering(_) | Reach::Accepted(_) => Err(namf::Error::RegistrationOngoing),
             Reach::Idle => without_connection(&delivery),
             Reach::Unknown => Err(namf::Error::ContextNotFound),
         };

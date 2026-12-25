@@ -1,7 +1,7 @@
 //! Prints one message of every kind as a line of hexadecimal digits, for
 //! `scripts/check-wireshark.sh`. NAS messages are inside an NGAP message, once in
-//! the open and once protected without encryption. The one that can start a connection
-//! is there a third time, protected for that. Session messages are inside a NAS
+//! the open and once protected without encryption. Those that can start a connection
+//! are there a third time, protected for that. Session messages are inside a NAS
 //! message.
 
 #[path = "../tests/common/samples.rs"]
@@ -34,8 +34,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let message = message?;
         nas.push(message.encode()?);
         nas.push(security.protect(&message)?);
-        if let Nas::RegistrationRequest(request) = message {
-            nas.push(security.protect_initial(&request)?);
+        match message {
+            Nas::RegistrationRequest(request) => nas.push(security.protect_initial(request)?),
+            Nas::DeregistrationRequest(request) => nas.push(security.protect_initial(request)?),
+            _ => {}
         }
     }
     let nas = nas.into_iter().map(|octets| {

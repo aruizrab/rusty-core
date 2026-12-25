@@ -57,6 +57,13 @@ impl Imsi {
         }
         Msin::from_digits(digits).ok()
     }
+
+    /// The identity that is this much higher, or `None` if that needs more digits.
+    /// Past the last subscription of a network, it belongs to another one.
+    #[must_use]
+    pub fn plus(self, number: u32) -> Option<Self> {
+        self.0.plus(number).map(Self)
+    }
 }
 
 /// Subscription permanent identifier (TS 23.003 §2.2A).
@@ -77,6 +84,14 @@ impl Supi {
     pub fn without_prefix(self) -> String {
         match self {
             Self::Imsi(imsi) => imsi.to_string(),
+        }
+    }
+
+    /// See [`Imsi::plus`].
+    #[must_use]
+    pub fn plus(self, number: u32) -> Option<Self> {
+        match self {
+            Self::Imsi(imsi) => imsi.plus(number).map(Self::Imsi),
         }
     }
 }

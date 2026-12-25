@@ -142,7 +142,8 @@ impl Network {
                 ]),
             )]),
             epoch: EPOCH,
-        });
+        })
+        .unwrap();
         let upf = Upf::new(upf::Config {
             name: pfcp::NodeId::Name("upf.example".into()),
             n4_address: original.addresses[&UPF],

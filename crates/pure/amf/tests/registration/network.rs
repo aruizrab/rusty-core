@@ -160,6 +160,7 @@ impl Observer<Amf> for Log {
                 Sent::N2(octets) => self.n2.push(ngap::Message::decode(octets).unwrap().message),
                 Sent::Nausf(message) => self.ausf.push(message.clone()),
                 Sent::Nudm(message) => self.udm.push(message.clone()),
+                Sent::Command(command) => panic!("the AMF sent {command:?}"),
                 message @ (Sent::Namf(_) | Sent::Nsmf(_)) => {
                     let log = match to {
                         SMF => &mut self.smf,
@@ -414,13 +415,17 @@ impl Network {
 
     /// The gNB says that the connection of the phone has ended.
     pub(crate) fn leave(&mut self) {
-        let log = self.n2(UeContextReleaseComplete {
+        let log = self.disconnect();
+        assert_eq!(log.reported, [Event::PhoneReleased(self.id)]);
+    }
+
+    pub(crate) fn disconnect(&mut self) -> Log {
+        self.n2(UeContextReleaseComplete {
             amf_ue_id: self.id,
             ran_ue_id: RAN_ID,
             location: None,
             diagnostics: None,
-        });
-        assert_eq!(log.reported, [Event::PhoneReleased(self.id)]);
+        })
     }
 }
 

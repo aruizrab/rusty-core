@@ -16,9 +16,10 @@ is 0 if the run did what it should, 2 if the command is wrong, and 1 otherwise.
 A run fails if, at the end:
 
 - a gNB is not connected to the core;
-- a phone is not registered, although the timeline makes it register and its
-  `subscription` is `valid`;
-- a phone is registered, although the core should not know it or has a wrong key;
+- a phone is not registered, although the timeline makes it register, does not make it
+  leave after that, and its `subscription` is `valid`;
+- a phone is registered, although the core should not know it or has a wrong key, or
+  although the timeline makes it leave;
 - a phone with a `valid` subscription does not have a data session that the timeline
   makes it open and does not close, or a phone has any other data session;
 - a phone with a `valid` subscription did not get an answer to each `ping` in a data
@@ -28,7 +29,6 @@ A run fails if, at the end:
 than leave it out:
 
 - phones, unless `concealment` in `network.security` is `none`;
-- the steps `deregister`, `switch_off` and `network_deregister`;
 - capturing `n1` by itself. Its messages are inside those of `n2`;
 - a gNB or phone named `amf`, `ausf`, `udm`, `smf`, `upf`, `internet` or `timeline`, or a
   gNB and a phone with the same name. The output could not tell them apart.
@@ -37,6 +37,14 @@ A phone can `register` several times. It then drops its connection, whatever it 
 doing, and starts again with the temporary identity and the keys that it has. If a
 registration fails, the phone tries again by itself like a real one, for example ten
 seconds after the core did not answer. For that, `stop` has to leave enough time.
+
+A phone can leave by itself (`deregister`, `switch_off`) or be removed
+(`network_deregister`), which also ends its data sessions. After that it stays away until
+it has to `register` again. A phone that left by itself then uses the keys that it has. One
+that was removed forgets them and is authenticated again (TS 24.501 §5.5.2.3.2), unless it
+had no connection when it was removed: the core cannot call it yet, so it does not learn
+of it. A `register` at the same time as a `network_deregister` wins, because the core hears
+of the removal first.
 
 Every slice leads to one data network, `internet`. **Only IPv4 data sessions with it
 work so far.** A phone that asks for `ipv4v6` gets an IPv4 session. The core refuses the
@@ -78,7 +86,8 @@ that support JSON Schema use it for completion when the file starts with:
 | `network` | Identity of the network, its slices and how it protects signaling |
 | `gnbs` | Simulated base stations, by name |
 | `phones` | Simulated phones, by name, and whether the core knows them |
-| `timeline` | What each phone does and when |
+| `groups` | [Groups](#groups) of phones that are alike. The only section that can be absent |
+| `timeline` | What each phone in `phones` does and when |
 | `capture` | Interfaces to record, and whether to export the test keys |
 | `stop` | When the run ends |
 
@@ -86,12 +95,12 @@ Quote identifiers that consist only of digits, such as `"1"` or `"000001"`.
 `validate` also reads them without quotes, but an editor takes them for numbers
 and marks them as wrong.
 
-Every section is required, and unknown keys are errors, so a file never relies
+Every section but `groups` is required, and unknown keys are errors, so a file never relies
 on something that this version ignores.
 
 Subscriber keys are not in the file. They are generated from the seed. Every
-phone may use all slices of the network, at most 16. The lowest one is its
-default, which it gets when it does not ask for a slice.
+phone may use all slices of the network, at most 16, unless its group has a `slice`. The
+lowest one is its default, which it gets when it does not ask for a slice.
 
 A scenario must also make sense as a whole. For example, a phone must connect to
 a gNB that exists, and no step may come after the end of the run. After each
@@ -109,7 +118,7 @@ Each step of the `timeline` has a time (`at`), a `phone` and what it does (`do`)
 | `register` | registers, as described under [Run](#run) |
 | `deregister` | leaves the network and stays on |
 | `switch_off` | leaves the network because it is switched off |
-| `network_deregister` | is removed by the network |
+| `network_deregister` | is removed by the network, because it may not use it |
 | `open_session` | asks for a data session |
 | `close_session` | asks to release a data session |
 | `ping` | sends one ping to a host in the data network |
@@ -131,7 +140,7 @@ timeline:
 
 A `ping` is a real packet, which goes through the gNB and the UPF. The phone waits ten
 seconds for the answer. A step does not wait for the one before, so leave some time
-between `open_session` and `ping`, and between `ping` and a `close_session` or `register`,
+between `open_session` and `ping`, and between `ping` and a step that ends the session,
 because a phone drops the answer once it gives up the session. A phone may also `ping` without a data session, which
 then has to stay without an answer.
 
@@ -139,6 +148,50 @@ A phone only does this while it is registered and connected. Otherwise it report
 it could not. The same happens if the session is in use already, or if the network told
 the phone to wait before it asks again. A phone that registers again starts without data
 sessions.
+
+## Groups
+
+A group stands for many phones, so that a file does not have to list each one. Try
+[`two-groups.yaml`](../scenarios/two-groups.yaml).
+
+```yaml
+groups:
+  sensors:
+    count: 200
+    first_supi: imsi-999700000001001
+    gnbs: [gnb-1, gnb-2]
+    slice: "3"
+    arrival: {start: 1s, pattern: random, within: 30s}
+    open_session_after: 1s
+```
+
+| Key | Says | If absent |
+|---|---|---|
+| `count` | How many phones it has. All groups together have at most 500,000 | Required |
+| `first_supi` | Permanent identity of the first phone. Each other one is one higher than the one before | Required |
+| `gnbs` | The gNBs that the phones connect to, in turn | Required |
+| `subscription` | What the core knows about the phones, as in `phones` | `valid` |
+| `slice` | The only slice in their subscription | All slices of the network |
+| `arrival` | When they register: from `start` on, in a `pattern` | Required |
+| `open_session_after` | Time from its registration until a phone opens data session 1, with IPv4 | No data session |
+
+| `pattern` | The phones register |
+|---|---|
+| `together` | all at `start` |
+| `steady` | one after the other, with the time `every` in between |
+| `random` | each at a random time of its own, before the time `within` has passed |
+
+The phones have the name of the group and a number: `sensors-1`, `sensors-2` and so on.
+The `timeline` cannot name them yet. They register once, and do nothing after opening
+the data session.
+
+Large groups need memory: a release build used about 9.5 GB for 500,000 phones with a data
+session each, and nothing recorded.
+
+What a phone is and when it does something depends only on the seed, its group and its own
+SUPI. So changing a group, or adding phones to it, leaves the other phones as they were.
+What the core gives a phone, such as its IP address, can still change, because all phones
+share the core.
 
 ## Protection of signaling
 

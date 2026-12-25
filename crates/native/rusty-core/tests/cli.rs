@@ -215,6 +215,60 @@ fn a_phone_without_a_data_session_gets_no_answer() {
 
 /// The run does what it should, so it is a success.
 #[test]
+fn a_phone_can_leave_in_every_way() {
+    let example = std::fs::read_to_string(PING).unwrap();
+    let directory = std::path::Path::new(env!("CARGO_TARGET_TMPDIR"));
+    for (step, lines) in [
+        (
+            "deregister",
+            [
+                "timeline  sends command to leave the network to phone-1\n",
+                "amf       let a phone leave\n",
+                "phone-1   is not registered any more: the phone wanted to leave\n",
+            ],
+        ),
+        (
+            "switch_off",
+            [
+                "timeline  sends command to switch off to phone-1\n",
+                "amf       learned that a phone is switched off\n",
+                "phone-1   is not registered any more: the phone is switched off\n",
+            ],
+        ),
+        (
+            "network_deregister",
+            [
+                "timeline  sends command to remove a phone from the network: ServicesNotAllowed \
+                 to amf\n",
+                "amf       removed a phone from the network: ServicesNotAllowed\n",
+                "phone-1   is not registered any more: the network made it leave \
+                 (ServicesNotAllowed)\n",
+            ],
+        ),
+    ] {
+        let leave = format!("  - {{at: 4500ms, phone: phone-1, do: {step}}}\n\ncapture:");
+        let path = directory.join(format!("{step}.yaml"));
+        std::fs::write(&path, example.replace("\ncapture:", &leave)).unwrap();
+
+        let output = run(&["sim", path.to_str().unwrap()]);
+
+        assert!(output.status.success(), "{step}");
+        let text = String::from_utf8(output.stdout).unwrap();
+        for line in lines.into_iter().chain([
+            "udm       recorded that no AMF serves a phone any more\n",
+            "smf       ended session 1 of a phone\n",
+            "phone-1   has no data session 1 any more: ",
+            "gnb-1     released phone-1: Command(Some(Nas(Deregister)))\n",
+            ", 0 of 1 phones registered, 2 pings answered\n",
+        ]) {
+            assert!(text.contains(line), "{line} is not in {text}");
+        }
+        assert!(!text.contains("999700000000001"), "{text}");
+    }
+}
+
+/// The run does what it should, so it is a success.
+#[test]
 fn tells_why_a_phone_is_refused() {
     let example = std::fs::read_to_string(REGISTRATION).unwrap();
     for (subscription, lines) in [

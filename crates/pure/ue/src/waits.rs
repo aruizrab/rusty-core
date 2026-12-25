@@ -62,6 +62,18 @@ impl Waits {
         })
     }
 
+    /// The phone is switched off. The times go on even then (TS 24.501
+    /// §6.4.1.4.2).
+    pub(crate) fn switched_off(&mut self) {
+        (self.0).retain(|(_, until)| matches!(until, Until::Time(_)));
+    }
+
+    /// The network wants the phone to register again (TS 24.501 §5.5.2.3.2). No time counts
+    /// any more.
+    pub(crate) fn registers_again(&mut self) {
+        (self.0).retain(|(_, until)| matches!(until, Until::Forever));
+    }
+
     /// The SMF refused a session (TS 24.501 §6.4.1.4.2 and §6.4.1.4.3).
     pub(crate) fn rejected(
         &mut self,

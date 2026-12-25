@@ -1,6 +1,7 @@
 //! Sessions in user plane functions (TS 29.244 §6.3).
 
 use alloc::{boxed::Box, vec::Vec};
+use core::time::Duration;
 
 use rusty_core_codec::pfcp::{
     Addresses, Body, Cause, EncodeError, FSeid, FailedRuleId, ReportResponseFlags, Seid,
@@ -12,8 +13,13 @@ use rusty_core_node::{Ctx, NodeId};
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    Association, Event, Loss, NewSession, NotSent, Operation, Purpose, Smf, data_sessions::Change,
+    Association, Event, Loss, NewSession, NotSent, Operation, Purpose, Smf, Timer,
+    data_sessions::Change,
 };
+
+/// How long to wait before the UPF is asked again to delete a session. Our choice: PFCP does
+/// not say what to do about a refusal, and a reason such as congestion goes away again.
+const DELETE_AGAIN_AFTER: Duration = Duration::from_secs(30);
 
 /// A session that the SMF has in a UPF.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -30,7 +36,7 @@ enum State {
     Ready(Seid),
     /// The UPF was asked to change it.
     Modifying { remote: Seid, then_delete: bool },
-    /// The UPF was asked to delete it.
+    /// The UPF was asked to delete it. If it refused, it is asked again later.
     Deleting(Seid),
 }
 
@@ -118,8 +124,12 @@ impl Smf {
     }
 
     /// Deletes a session, as soon as the UPF has answered what it was asked before.
-    /// [`Event::SessionDeleted`], [`Event::SessionRefused`] or [`Event::SessionLost`]
-    /// follows, and nothing about what was under way.
+    /// [`Event::SessionDeleted`] or [`Event::SessionLost`] follows, and nothing about what
+    /// was under way.
+    ///
+    /// If the UPF refuses, which [`Event::SessionRefused`] reports, the SMF asks again later
+    /// for as long as the association lasts. It does not give up the association, because
+    /// that would end the sessions of all other phones too.
     ///
     /// # Errors
     ///
@@ -162,6 +172,20 @@ impl Smf {
             .request(session.upf, Some(remote), request, purpose, ctx)?;
         session.state = State::Deleting(remote);
         Ok(())
+    }
+
+    /// Asks the UPF again to delete a session.
+    pub(crate) fn delete_again(&mut self, id: Seid, ctx: &mut Ctx<'_, Self>) {
+        let Some(session) = self.sessions.get(&id) else {
+            return;
+        };
+        // An association that is ending takes the session with it.
+        if let State::Deleting(remote) = session.state
+            && self.is_associated(session.upf)
+            && let Err(error) = self.send_deletion(id, remote, ctx)
+        {
+            ctx.emit(|| Event::NotSent(error));
+        }
     }
 
     pub(crate) fn establishment_answered(
@@ -263,14 +287,15 @@ impl Smf {
         let Some(session) = self.sessions.get_mut(&id) else {
             return;
         };
-        let State::Deleting(remote) = session.state else {
+        let State::Deleting(_) = session.state else {
             return;
         };
         // One that the UPF does not have is gone too.
         if cause.is_accepted() || cause == Cause::SessionContextNotFound {
             self.deleted(id, ctx);
         } else {
-            session.state = State::Ready(remote);
+            // Nobody cancels it: if the session is gone by then, it does nothing.
+            ctx.set_timer(DELETE_AGAIN_AFTER, Timer::DeleteAgain(id));
             self.refused(id, Operation::Delete, cause, None, ctx);
         }
         self.check_association(upf, cause, ctx);

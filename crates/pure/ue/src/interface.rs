@@ -34,6 +34,8 @@ impl HideKeys for Message {
         match self {
             Self::Command(
                 Command::Register
+                | Command::Deregister
+                | Command::SwitchOff
                 | Command::OpenSession {
                     session: _,
                     session_type: _,
@@ -78,6 +80,11 @@ pub enum Command {
     /// about to be, drops its connection and its data sessions and starts again, with the
     /// keys that it still has.
     Register,
+    /// Leave the network, and wait until it agrees (TS 24.501 §5.5.2.2).
+    Deregister,
+    /// Leave the network without waiting for an answer, because the phone is switched off. It
+    /// comes back when it is told to register.
+    SwitchOff,
     /// Ask for a data session (TS 24.501 §6.4.1).
     OpenSession {
         /// The number that the session gets.
@@ -152,6 +159,8 @@ pub enum Downlink {
 pub enum Timer {
     /// T3510: the network neither accepted nor rejected the registration.
     Registration,
+    /// T3521: the network did not let the phone go.
+    Deregistration,
     /// T3520: the network did not react after the phone refused its challenge.
     Challenge,
     /// T3511: time for the next attempt to register.
@@ -195,7 +204,10 @@ pub enum Event {
     /// The phone dropped its connection, and stays registered.
     Disconnected(Failure),
     /// The phone is not registered any more.
-    Deregistered(Failure),
+    Deregistered(Departure),
+    /// The phone was told to leave, but is not registered. It does not try to register by
+    /// itself any more.
+    NothingToLeave,
     /// A message was dropped, because the phone may not trust it.
     Untrusted,
     /// The core sent something that cannot be read.
@@ -380,6 +392,37 @@ impl fmt::Display for SessionFailure {
             Self::InUse => "the session is in use",
             Self::MustWait => "the phone has to wait before it asks again",
             Self::NotOpen => "the session is not open",
+        })
+    }
+}
+
+/// Why a phone is not registered any more.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+pub enum Departure {
+    /// It wanted to leave.
+    Wanted,
+    /// It is switched off.
+    SwitchedOff,
+    /// The network made it leave. It should say why.
+    Removed(Option<GmmCause>),
+    /// The network wants it to register again, which it does as soon as its connection has
+    /// ended.
+    ToRegisterAgain,
+    /// The network does not believe any more that it is genuine.
+    AuthenticationRejected,
+}
+
+impl fmt::Display for Departure {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Wanted => "the phone wanted to leave",
+            Self::SwitchedOff => "the phone is switched off",
+            Self::Removed(Some(cause)) => {
+                return write!(f, "the network made it leave ({cause:?})");
+            }
+            Self::Removed(None) => "the network made it leave",
+            Self::ToRegisterAgain => "the network wants it to register again",
+            Self::AuthenticationRejected => "the network rejected the authentication",
         })
     }
 }

@@ -84,8 +84,8 @@ sign and can need all 64 bits, also in `data`, so do not read them as floating p
 | `timer_expired` | A timer expired | Its `timer_set` row |
 | `reported` | The node says that its state changed, or that something went wrong | What the node was handling |
 
-`octets` and `data` are only where a message is sent, a timer is set or a node reports.
-Follow `cause` or `timer` to get them for the other rows.
+Apart from the number of a node that starts, `octets` and `data` are only where a message is
+sent, a timer is set or a node reports. Follow `cause` or `timer` to get them for the other rows.
 
 | `interface` | Between | Content |
 |---|---|---|
@@ -94,7 +94,7 @@ Follow `cause` or `timer` to get them for the other rows.
 | `n2`, `n3`, `n4` | As in the [captures](#capture) | The NGAP, GTP-U or PFCP message in `octets`. It has no `name` if it cannot be read |
 | `n6` | UPF and data network | The IP packet in `octets` |
 | `namf`, `nausf`, `nsmf`, `nudm` | Core functions, by the service that they use | The request or response in `data`, because it is not encoded. Octets in it are lists of numbers |
-| `command` | The timeline and a phone | What the [step](scenarios.md#steps) makes the phone do |
+| `command` | The timeline and a phone or the AMF | What the [step](scenarios.md#steps) makes it do |
 
 A packet with `stands_for` in `data` is an example for that many packets.
 

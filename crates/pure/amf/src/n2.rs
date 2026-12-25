@@ -101,7 +101,7 @@ impl Amf {
         ctx.emit(|| Event::PhoneConnected { phone: id, gnb });
         report_ignored(gnb, id, ran_id, ignored, ctx);
         let NasPdu(octets) = message.nas;
-        self.start_registration(id, &octets, ctx);
+        self.receive_first(id, &octets, ctx);
     }
 
     fn uplink_nas(
@@ -227,7 +227,7 @@ impl Amf {
             ctx.emit(|| Event::PhoneReleased(id));
         }
         self.deliver_held(held, ctx);
-        self.give_up_sessions_if_unknown(id, supi, ctx);
+        self.clean_up_if_unknown(supi, ctx);
     }
 }
 

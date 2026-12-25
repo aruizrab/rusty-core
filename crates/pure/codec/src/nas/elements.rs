@@ -92,7 +92,8 @@ pub enum RegistrationKind {
     DisasterRoamingInitial,
 }
 
-/// Which access a phone is registered on (TS 24.501 §9.11.3.6).
+/// Which access a phone is registered on (TS 24.501 §9.11.3.6), or leaves
+/// (§9.11.3.20).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum AccessType {
     /// 3GPP access, such as NR.

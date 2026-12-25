@@ -79,7 +79,7 @@ use serde::{Deserialize, Serialize};
 use association::Association;
 use data_sessions::DataSessions;
 pub use interface::{Event, Loss, Message, NewSession, NotSent, Operation, Timer};
-pub use policy::DataNetwork;
+pub use policy::{DataNetwork, SharedAddresses};
 pub use pool::{AddressRange, InvalidRange};
 use sessions::Session;
 
@@ -94,7 +94,8 @@ pub struct Config {
     pub upfs: BTreeSet<NodeId>,
     /// Knows what phones may do.
     pub udm: NodeId,
-    /// The data networks that phones can reach in each slice.
+    /// The data networks that phones can reach in each slice. The same name in two slices
+    /// means the same network, so the two need different addresses.
     pub networks: BTreeMap<Snssai, BTreeMap<Dnn, DataNetwork>>,
     /// The date at the start of the run. Peers notice a restart if it happens at least a
     /// second after the last start.
@@ -130,9 +131,13 @@ enum Purpose {
 
 impl Smf {
     /// Creates an SMF that sets up its associations when it starts.
-    #[must_use]
-    pub fn new(config: Config) -> Self {
-        Self {
+    ///
+    /// # Errors
+    ///
+    /// If phones in one data network could get the same address.
+    pub fn new(config: Config) -> Result<Self, SharedAddresses> {
+        policy::check_addresses(&config.networks)?;
+        Ok(Self {
             started: config.epoch,
             config,
             delivery: Delivery::default(),
@@ -140,7 +145,7 @@ impl Smf {
             sessions: BTreeMap::new(),
             next_session: 0,
             data_sessions: DataSessions::default(),
-        }
+        })
     }
 
     /// The sessions that the SMF has or is about to have in a UPF.
@@ -278,6 +283,7 @@ impl Node for Smf {
                 }
                 Timer::Heartbeat(upf) => self.heartbeat_is_due(upf, ctx),
                 Timer::Associate(upf) => self.associate(upf, ctx),
+                Timer::DeleteAgain(id) => self.delete_again(id, ctx),
                 Timer::DataSession(id) => self.data_session_expired(id, ctx),
             },
         }

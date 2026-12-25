@@ -1,5 +1,6 @@
 //! The real core, gNBs and phones in one simulation.
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::net::Ipv4Addr;
 use std::time::Duration;
 
@@ -32,6 +33,7 @@ use rusty_core_sim::Sim;
 use rusty_core_types::PduSessionId;
 use rusty_core_ue::{self as ue, Command};
 
+const TWO_GROUPS: &str = include_str!("../../../../scenarios/two-groups.yaml");
 const ONE_GNB: &str = include_str!("../../../../scenarios/one-gnb.yaml");
 const ONE_PHONE: &str = include_str!("../../../../scenarios/one-phone.yaml");
 const ONE_REGISTRATION: &str = include_str!("../../../../scenarios/one-registration.yaml");
@@ -257,6 +259,11 @@ fn nodes_drop_what_is_not_for_them() {
         result: Err(nausf::Error::ContextNotFound),
     }));
 
+    let removal = Message::from(amf::Command::Deregister {
+        supi: "imsi-999700000000001".parse().unwrap(),
+        cause: GmmCause::ServicesNotAllowed,
+    });
+
     for (name, message) in [
         ("amf", &radio),
         ("ausf", &radio),
@@ -266,6 +273,13 @@ fn nodes_drop_what_is_not_for_them() {
         ("internet", &radio),
         ("gnb-1", &from_ausf),
         ("phone-1", &from_ausf),
+        ("ausf", &removal),
+        ("udm", &removal),
+        ("smf", &removal),
+        ("upf", &removal),
+        ("internet", &removal),
+        ("gnb-1", &removal),
+        ("phone-1", &removal),
         ("amf", &command),
         ("ausf", &command),
         ("udm", &command),
@@ -300,14 +314,9 @@ fn a_saved_run_continues_as_if_nothing_happened() {
 
 #[test]
 fn refuses_what_it_would_have_to_leave_out() {
-    let leave = ONE_REGISTRATION.replace(
-        "\ncapture:",
-        "  - at: 1500ms\n    phone: phone-1\n    do: deregister\n\ncapture:",
-    );
     let radio = ONE_GNB.replace("interfaces: []", "interfaces: [n1, n2]");
     for (yaml, error) in [
-        (&leave[..], SetupError::NotSupported("timeline")),
-        (&radio, SetupError::CaptureN1),
+        (&radio[..], SetupError::CaptureN1),
         (ONE_PHONE, SetupError::Concealment),
     ] {
         let scenario = Scenario::parse(yaml).expect("a valid scenario");
@@ -564,8 +573,42 @@ fn a_phone_asks_for_data_sessions_when_the_timeline_says_so() {
 #[test]
 fn knows_which_data_sessions_should_be_open_at_the_end() {
     let open = "at: 1500ms, do: open_session";
-    let again = simulation(&with_steps(&[open, "at: 1600ms, do: register"]));
-    assert_eq!(again.sessions_at_end, [].into());
+    for step in ["register", "deregister", "switch_off", "network_deregister"] {
+        let ended = simulation(&with_steps(&[open, &format!("at: 1600ms, do: {step}")]));
+        assert_eq!(ended.sessions_at_end, [].into(), "{step}");
+        assert_eq!(
+            ended.registered_at_end.len(),
+            usize::from(step == "register")
+        );
+    }
+    // The phone may not have noticed yet, which `validate` accepts.
+    let late = with_steps(&[
+        "at: 1500ms, do: network_deregister",
+        "at: 1500ms, do: open_session",
+    ]);
+    assert_eq!(simulation(&late).sessions_at_end, [].into());
+    // The other phones keep theirs, whether they come before or after it.
+    let phones = "phones:
+  phone-0: {supi: imsi-999700000000000, gnb: gnb-1}
+  phone-2: {supi: imsi-999700000000002, gnb: gnb-1}";
+    let steps = "timeline:
+  - {at: 100ms, phone: phone-0, do: register}
+  - {at: 100ms, phone: phone-0, do: open_session, session: 15}
+  - {at: 100ms, phone: phone-2, do: register}
+  - {at: 100ms, phone: phone-2, do: open_session}";
+    let several = with_steps(&[
+        open,
+        "at: 1500ms, do: open_session, session: 15",
+        "at: 1600ms, do: register",
+    ]);
+    let several = simulation(
+        &several
+            .replace("phones:", phones)
+            .replace("timeline:", steps),
+    );
+    let expected = [("phone-0", 15), ("phone-2", 1)]
+        .map(|(phone, session)| (node(&several, phone), PduSessionId::new(session).unwrap()));
+    assert_eq!(several.sessions_at_end, expected.into());
     let yaml = with_steps(&[open]);
     let refused = yaml.replace("gnb: gnb-1", "gnb: gnb-1\n    subscription: wrong_key");
     assert_eq!(simulation(&refused).sessions_at_end, [].into());
@@ -795,4 +838,63 @@ fn every_phone_is_a_node_of_its_own() {
     assert_eq!(many.names.len(), CORE + 4);
     let zeros = phones(&["001010000000001", "00101000000001"], "001-01");
     assert_eq!(zeros.names.len(), CORE + 2);
+}
+
+/// The commands that phones get, by phone.
+#[derive(Default)]
+struct CommandsByPhone(BTreeMap<NodeId, Vec<(u64, Command)>>);
+
+impl Observer<AnyNode> for CommandsByPhone {
+    fn event(&mut self, event: &RunEvent<'_, Message, Timer, Event>) {
+        if let EventKind::Input(Input::Message { message, .. }) = event.kind
+            && let Message::Command(command) = message.with_keys()
+        {
+            let commands = self.0.entry(event.node).or_default();
+            commands.push((event.time.as_nanos(), command.clone()));
+        }
+    }
+}
+
+#[test]
+fn the_phones_of_groups_register_and_open_sessions() {
+    let mut original = simulation(TWO_GROUPS);
+    assert_eq!(original.registered_at_end.len(), 50);
+    assert_eq!(original.sessions_at_end.len(), 50);
+    let end = Time::from_nanos(10_000_000_000);
+    let mut commands = CommandsByPhone::default();
+
+    original.sim.run_until(end, &mut commands);
+
+    let phones = original.sim.nodes().filter_map(|(id, node)| match node {
+        AnyNode::Phone(phone) => Some((id, phone)),
+        _ => None,
+    });
+    let mut open = BTreeSet::new();
+    for (id, phone) in phones {
+        assert!(phone.is_registered());
+        open.extend(phone.data_sessions().map(|(session, _)| (id, session)));
+    }
+    assert_eq!(open, original.sessions_at_end);
+
+    // Phones of one group get the same commands, whatever the other one does.
+    let mut changed = simulation(&TWO_GROUPS.replace("count: 30", "count: 5"));
+    let mut others = CommandsByPhone::default();
+    changed.sim.run_until(end, &mut others);
+    assert_eq!(others.0.len(), 25);
+    for (phone, expected) in &others.0 {
+        assert_eq!(commands.0.get(phone), Some(expected));
+    }
+}
+
+#[test]
+fn checks_groups_like_phones() {
+    let error = |from, to| {
+        let yaml = TWO_GROUPS.replace(from, to);
+        let scenario = Scenario::parse(&yaml).expect("a valid scenario");
+        Simulation::new(&scenario).err()
+    };
+    let conceal = error("concealment: none", "concealment: profile_a");
+    assert_eq!(conceal, Some(SetupError::Concealment));
+    let taken = SetupError::NameInUse("people-1".parse().unwrap());
+    assert_eq!(error("gnb-1", "people-1"), Some(taken));
 }

@@ -18,8 +18,8 @@ use rusty_core_codec::{
             ReleaseSmContext, SmContextRef, ToGnb, UpdateError, UpdateSmContext, Updated,
         },
         nudm::{
-            self, Allowed, AuthData, DefaultQos, DeregisterSmf, GetSessionData, HomeVector,
-            RegisterSmf, SessionData,
+            self, Allowed, AuthData, DefaultQos, DeregisterAmf, DeregisterSmf, GetSessionData,
+            HomeVector, RegisterSmf, SessionData,
         },
     },
     session::{Ambr, Arp, ArpPriority, BitRate, FiveQi, SessionType, SscMode},
@@ -251,7 +251,14 @@ fn what_an_smf_starts_is_saved_and_has_no_keys() {
         id: ID,
         operation: DeregisterSmf { supi, session },
     };
+    let guami = "999-70-010041".parse().unwrap();
+    let leave = Request {
+        id: ID,
+        operation: DeregisterAmf { supi, guami },
+    };
     check_without_keys(vec![
+        nudm::Message::DeregisterAmfResponse(leave.respond(Err(nudm::Error::InvalidGuami))),
+        nudm::Message::DeregisterAmf(leave),
         nudm::Message::RegisterSmfResponse(register.respond(Ok(()))),
         nudm::Message::RegisterSmf(register),
         nudm::Message::DeregisterSmfResponse(deregister.respond(Err(nudm::Error::ContextNotFound))),

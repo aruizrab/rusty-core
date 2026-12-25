@@ -448,6 +448,20 @@ fn rejects_a_map_in_place_of_a_word() {
             "subscription: WORD\n    supi:",
             "unknown",
         ),
+        (
+            "/$defs/GroupFile/properties/subscription",
+            "timeline:",
+            "groups:\n  a: {subscription: WORD, count: 1, first_supi: imsi-999700000000002, \
+             gnbs: [gnb-1], arrival: {start: 1s, pattern: together}}\ntimeline:",
+            "wrong_key",
+        ),
+        (
+            "/$defs/ArrivalFile/properties/pattern",
+            "timeline:",
+            "groups:\n  a: {count: 1, first_supi: imsi-999700000000002, gnbs: [gnb-1], \
+             arrival: {start: 1s, pattern: WORD}}\ntimeline:",
+            "together",
+        ),
     ];
     let schema = serde_json::from_str(&json_schema()).expect("a schema in JSON");
     let tested = cases.map(|(place, ..)| place.to_owned());

@@ -5,7 +5,7 @@ use core::time::Duration;
 
 use rusty_core_codec::{
     nas::{
-        GmmCause, KeySet, Message as Nas, MobileIdentity, RegistrationAccept, RegistrationComplete,
+        GmmCause, KeySet, Message as Nas, RegistrationAccept, RegistrationComplete,
         RegistrationKind, RegistrationRequest,
     },
     ngap::RrcEstablishmentCause,
@@ -26,7 +26,7 @@ const ANSWER_TIMEOUT: Duration = Duration::from_secs(15);
 const SHORT_PAUSE: Duration = Duration::from_secs(10);
 /// T3502, the time after the last attempt until the phone starts from the beginning
 /// (TS 24.501 §10.2). The network could change it, but the simulated one does not.
-const LONG_PAUSE: Duration = Duration::from_mins(12);
+pub(crate) const LONG_PAUSE: Duration = Duration::from_mins(12);
 /// After so many attempts, the phone makes a [`LONG_PAUSE`] (TS 24.501 §5.5.1.2.7).
 const MAX_ATTEMPTS: u8 = 5;
 
@@ -54,12 +54,18 @@ impl Registration {
     }
 
     /// Ends the registration, and returns what the phone can use for the next one.
-    pub(crate) fn end(mut self, ctx: &mut Ctx<'_>) -> Known {
-        self.stop_waiting(ctx);
+    pub(crate) fn end(self, ctx: &mut Ctx<'_>) -> Known {
+        let (guti, session) = self.into_session(ctx);
         Known {
-            guti: self.guti,
-            security: self.session.end(ctx),
+            guti,
+            security: session.end(ctx),
         }
+    }
+
+    /// Ends the registration, but not what else goes on on its connection.
+    pub(crate) fn into_session(mut self, ctx: &mut Ctx<'_>) -> (Option<Guti>, Session) {
+        self.stop_waiting(ctx);
+        (self.guti, self.session)
     }
 }
 
@@ -119,10 +125,6 @@ impl Phone {
     /// and §5.5.1.2.2).
     pub(crate) fn register(&self, known: Known, ctx: &mut Ctx<'_>) -> Registration {
         let Known { guti, mut security } = known;
-        let identity = guti.map_or_else(
-            || MobileIdentity::Suci(self.suci.clone()),
-            MobileIdentity::Guti,
-        );
         if guti.is_none() {
             // The network finds the keys by the temporary identity.
             security = None;
@@ -131,7 +133,7 @@ impl Phone {
             kind: RegistrationKind::Initial,
             follow_on: false,
             key_set: (security.as_ref()).and_then(|keys| KeySet::native(keys.key_set)),
-            identity,
+            identity: self.identity(guti),
             security_capability: Some(CAPABILITY),
             requested_slices: None,
             container: None,
@@ -140,7 +142,7 @@ impl Phone {
             .encode()
             .expect("a request without lists always fits");
         let first = if let Some(security) = &mut security {
-            let Ok(protected) = security.context.protect_initial(&request) else {
+            let Ok(protected) = security.context.protect_initial(request) else {
                 // Every count is used up, so the keys are of no use any more (§4.4.3.5).
                 let security = None;
                 return self.register(Known { guti, security }, ctx);
@@ -220,6 +222,13 @@ impl Phone {
                 registration.stop_waiting(ctx);
                 self.accepted(&accept, registration, ctx)
             }
+            // The registration goes on, and shows the network that the phone is there
+            // (§5.5.1.2.7 g).
+            Nas::NetworkDeregistrationRequest(_) => {
+                let from = self.gnb;
+                ctx.emit(|| Event::Unexpected { from });
+                State::Registering(registration)
+            }
             other => {
                 let Registration { guti, session, .. } = &mut registration;
                 self.handle_any_time(&other, *guti, session, ctx);
@@ -287,17 +296,16 @@ impl Phone {
             ctx.emit(|| Event::WillRetry { after });
             Some(ctx.set_timer(after, timer))
         };
-        State::Deregistered(match consequence {
-            Consequence::StartOver => Deregistered::default(),
-            Consequence::Stop => Deregistered { known, retry: None },
-            Consequence::TryAgain => Deregistered {
-                known,
-                retry: pause(SHORT_PAUSE, Timer::ShortPause),
-            },
-            Consequence::Pause => Deregistered {
-                known: Known::default(),
-                retry: pause(LONG_PAUSE, Timer::LongPause),
-            },
+        let (known, retry) = match consequence {
+            Consequence::StartOver => (Known::default(), None),
+            Consequence::Stop => (known, None),
+            Consequence::TryAgain => (known, pause(SHORT_PAUSE, Timer::ShortPause)),
+            Consequence::Pause => (Known::default(), pause(LONG_PAUSE, Timer::LongPause)),
+        };
+        State::Deregistered(Deregistered {
+            known,
+            retry,
+            register_on_release: false,
         })
     }
 }

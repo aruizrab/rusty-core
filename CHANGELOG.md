@@ -22,6 +22,8 @@ vulnerability name its CVE or advisory.
 - The step `ping`: a phone sends a packet through the gNB and the UPF to a simulated data
   network, which answers. Every scenario now has an SMF, a UPF and the data network
   `internet`.
+- Groups of phones in a scenario, by number, gNBs, slice, subscription and arrival pattern,
+  without listing each phone.
 - A check that a ping through the core gives the same bytes in every native run and on wasm.
 - Milenage and the 5G-AKA key hierarchy down to the NAS and gNB keys.
 - Encryption and integrity of NAS signaling with AES (128-NEA2 and 128-NIA2).
@@ -34,13 +36,18 @@ vulnerability name its CVE or advisory.
 - Data sessions of simulated phones, with the steps `open_session` and `close_session`
   of a scenario. A phone uses the address that it gets, and reports why the network
   refused.
+- Phones that leave the network, with the steps `deregister`, `switch_off` and
+  `network_deregister` of a scenario. The core ends their data sessions, tells the gNB to
+  let them go, and tells the UDM that the AMF does not serve them any more. The UDM also
+  learns that when a phone is rejected or cannot come back.
 - The messages that control and carry user traffic (PFCP and GTP-U), decoded and encoded
   through types of our own.
 - An SMF and a UPF that control the user plane over PFCP: association, heartbeats, and
   sessions with their rules, also when messages get lost or one of the two restarts.
 - The SMF opens and closes IPv4 data sessions: it checks what a phone asks for against its
   subscription and the configuration, gives it an address of a pool, sets up the UPF, and
-  gives everything back if a step fails.
+  gives everything back if a step fails. It does not start if phones in one data network
+  could get the same address.
 - The AMF passes the messages about data sessions between phones, gNBs and SMFs. It picks
   the SMF by slice, returns to the phone what no SMF can get, and ends the sessions of a
   phone that registers from the start.

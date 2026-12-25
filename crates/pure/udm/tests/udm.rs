@@ -11,8 +11,8 @@ use rusty_core_codec::{
     sbi::{
         Request, RequestId, Response, Resynchronization, SupiOrSuci,
         nudm::{
-            AccessData, Allowed, AuthData, AuthEvent, DeregisterSmf, Error, GenerateAuthData,
-            GetAccessData, GetSessionData, RegisterAmf, RegisterSmf, SessionData,
+            AccessData, Allowed, AuthData, AuthEvent, DeregisterAmf, DeregisterSmf, Error,
+            GenerateAuthData, GetAccessData, GetSessionData, RegisterAmf, RegisterSmf, SessionData,
         },
     },
     session::{SessionType, SscMode},
@@ -295,6 +295,48 @@ fn tells_the_amf_what_a_phone_may_do_and_remembers_the_amf() {
             log.sent,
             [Message::GetAccessDataResponse(Response { id, result })]
         );
+    }
+}
+
+/// TS 29.503 §5.3.2.4.2. Only the pointer of the AMF may differ (§6.2.6.2.7).
+#[test]
+fn forgets_the_amf_only_for_that_amf() {
+    let mut network = Network::new(subscriber(0));
+    let stranger = "imsi-999700000000002".parse().unwrap();
+    let register = |supi| {
+        let guami = "999-70-010041".parse().unwrap();
+        let operation = RegisterAmf { supi, guami };
+        Message::RegisterAmf(Request { id: ID, operation })
+    };
+    let mut leave = |supi, guami: &str| {
+        network.send(register(self::supi()));
+        let guami = guami.parse().unwrap();
+        let operation = DeregisterAmf { supi, guami };
+        let request = Request { id: ID, operation };
+        let first = network.send(Message::DeregisterAmf(request.clone()));
+        let serves = network.udm().serving_amf(self::supi()).is_some();
+        let second = network.send(Message::DeregisterAmf(request));
+        [first, second].map(|log| (log.sent, log.reported, serves))
+    };
+    let answer = |result| [Message::DeregisterAmfResponse(Response { id: ID, result })];
+    let refused = |error| (answer(Err(error)).to_vec(), vec![Event::Refused(error)]);
+
+    for guami in ["999-70-010041", "999-70-010042"] {
+        let [first, second] = leave(supi(), guami);
+        let events = vec![Event::AmfDeregistered(supi())];
+        assert_eq!(first, (answer(Ok(())).to_vec(), events, false), "{guami}");
+        assert_eq!((second.0, second.1), refused(Error::ContextNotFound));
+    }
+    for (supi, guami, error) in [
+        (supi(), "999-71-010041", Error::InvalidGuami),
+        (supi(), "999-70-020041", Error::InvalidGuami),
+        (supi(), "999-70-010081", Error::InvalidGuami),
+        (stranger, "999-70-010041", Error::UserNotFound),
+    ] {
+        for (sent, reported, serves) in leave(supi, guami) {
+            assert_eq!((sent, reported), refused(error), "{guami}");
+            assert!(serves, "{guami}");
+        }
     }
 }
 

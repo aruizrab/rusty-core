@@ -178,7 +178,7 @@ fn sends_an_accept_four_more_times_and_then_takes_it_as_confirmed() {
         identity: MobileIdentity::Guti(guti),
         ..request()
     };
-    let log = network.connect_in(1, phone.protect_initial(&back).unwrap());
+    let log = network.connect_in(1, phone.protect_initial(back.clone()).unwrap());
     assert!(is_recognized(&log));
 }
 
@@ -446,7 +446,7 @@ fn an_unprotected_request_does_not_disturb_a_registered_phone() {
         identity: MobileIdentity::Guti(guti),
         ..request()
     };
-    let log = network.connect_in(1, phone.protect_initial(&back).unwrap());
+    let log = network.connect_in(1, phone.protect_initial(back.clone()).unwrap());
     assert!(is_recognized(&log));
 }
 
@@ -458,7 +458,7 @@ fn the_old_and_the_new_identity_work_after_a_lost_accept() {
         let old = network.amf().registration(supi()).unwrap().guti;
         let request = returning(&network);
         network.leave();
-        let asked = network.connect_in(1, phone.protect_initial(&request).unwrap());
+        let asked = network.connect_in(1, phone.protect_initial(request.clone()).unwrap());
         let asked = network.answer_registration(&asked, Ok(()));
         let log = network.answer_access_data(&asked);
         let new = open_accept(&mut phone, &log).guti.unwrap();
@@ -474,10 +474,10 @@ fn the_old_and_the_new_identity_work_after_a_lost_accept() {
             ..request.clone()
         };
         let (used, unused) = if knows_new { (new, old) } else { (old, new) };
-        let log = network.connect_in(1, phone.protect_initial(&back(used)).unwrap());
+        let log = network.connect_in(1, phone.protect_initial(back(used)).unwrap());
         assert!(is_recognized(&log));
         // Now it is clear which one the phone has.
-        let log = network.connect_in(1, phone.protect_initial(&back(unused)).unwrap());
+        let log = network.connect_in(1, phone.protect_initial(back(unused)).unwrap());
         assert!(!is_recognized(&log));
     }
 }
@@ -511,7 +511,7 @@ fn a_gnb_can_ask_to_let_a_phone_go() {
     let log = lose(&mut network, CauseRadioNetwork::UserInactivity);
     assert_eq!(log.reported, []);
     network.leave();
-    let log = network.connect_in(1, phone.protect_initial(&request).unwrap());
+    let log = network.connect_in(1, phone.protect_initial(request.clone()).unwrap());
     assert!(is_recognized(&log));
 }
 
@@ -591,7 +591,7 @@ fn a_returning_phone_gets_new_keys_before_its_counters_wrap_around() {
     let request = returning(&network);
     network.leave();
     age(&mut network, &mut old, (1 << 24) - 1000);
-    let asked = network.connect_in(1, old.protect_initial(&request).unwrap());
+    let asked = network.connect_in(1, old.protect_initial(request.clone()).unwrap());
     let (mut new, asked) = renew(&mut network, &mut old, &asked);
     assert!(matches!(asked.udm[..], [nudm::Message::RegisterAmf(_)]));
     let asked = network.answer_registration(&asked, Ok(()));
@@ -615,7 +615,7 @@ fn a_phone_without_counts_left_has_to_start_from_the_beginning() {
     network.assert_released();
     assert!(!has_keys(&network));
     let mut fresh = self::phone(NasAlgorithm::Aes);
-    let log = network.connect_in(1, fresh.protect_initial(&request).unwrap());
+    let log = network.connect_in(1, fresh.protect_initial(request.clone()).unwrap());
     assert!(!is_recognized(&log));
 }
 
@@ -635,7 +635,7 @@ fn a_phone_that_fails_to_get_new_keys_loses_its_old_ones() {
     network.assert_released();
     assert!(!has_keys(&network));
     // Its counters go on where they were, so only the missing keys can stop it.
-    let log = network.connect_in(1, phone.protect_initial(&request).unwrap());
+    let log = network.connect_in(1, phone.protect_initial(request.clone()).unwrap());
     assert!(!is_recognized(&log));
 }
 

@@ -5,6 +5,7 @@ use std::net::Ipv4Addr;
 use rusty_core_amf::{self as amf, Amf};
 use rusty_core_ausf::{self as ausf, Ausf};
 use rusty_core_codec::{
+    nas::GmmCause,
     ngap::{EncodeError, InvalidElement, NodeName},
     session::SessionType,
 };
@@ -16,7 +17,6 @@ use rusty_core_scenario::{
     Subscription,
 };
 use rusty_core_sim::{DuplicateNode, Sim};
-use rusty_core_smf::Smf;
 use rusty_core_types::{AmfId, GnbId, Guami, InvalidIdentifier, PduSessionId, Supi};
 use rusty_core_udm::{InvalidSlices, Udm};
 use rusty_core_ue::{self as ue, Command, Phone, WrongNetwork};
@@ -46,12 +46,22 @@ const UDM_NAME: &str = "udm";
 const SMF_NAME: &str = "smf";
 const UPF_NAME: &str = "upf";
 
+/// Why the network removes a phone. The phone then stays away until it is told to register
+/// (TS 24.501 §5.5.2.3.2).
+const REMOVED: GmmCause = GmmCause::ServicesNotAllowed;
+
 /// gNB IDs of different sizes can have the same value, so each size, from 22 to
 /// 32 bits, is a group of its own.
 const FIRST_GNB_GROUP: u32 = 100;
 
 /// Phones fill the groups from this one up to twice its number.
 const FIRST_PHONE_GROUP: u32 = 1 << 22;
+
+/// The lowest number of a data session.
+const FIRST_SESSION: PduSessionId = match PduSessionId::new(1) {
+    Ok(session) => session,
+    Err(_) => panic!("1 is a valid number"),
+};
 
 /// A run that is ready to start.
 pub struct Simulation {
@@ -83,7 +93,8 @@ impl Simulation {
     /// [`Scenario::parse`].
     pub fn new(scenario: &Scenario) -> Result<Self, SetupError> {
         check_support(scenario)?;
-        check_names(scenario)?;
+        let phones = scenario.every_phone();
+        check_names(scenario, &phones)?;
         let network = &scenario.network;
         let mut simulation = Self {
             sim: Sim::new(scenario.seed),
@@ -115,7 +126,7 @@ impl Simulation {
         let udm = Udm::new(subscribers(scenario)?);
         simulation.add(UDM, UDM_NAME, AnyNode::Udm(udm))?;
 
-        let smf = Smf::new(user_plane::smf(&network.slices, UPF, UDM));
+        let smf = user_plane::smf(&network.slices, UPF, UDM);
         simulation.add(SMF, SMF_NAME, AnyNode::Smf(Box::new(smf)))?;
         let gnbs = scenario.gnbs.values().zip(0..);
         let gnbs = gnbs.map(|(gnb, number)| (gnb_address(number), gnb_node(gnb.id)));
@@ -143,63 +154,86 @@ impl Simulation {
             simulation.add(id, name.as_str(), AnyNode::Gnb(node))?;
             simulation.addresses.insert(id, gnb_address(number));
         }
-        for (name, phone) in &scenario.phones {
+        for (name, phone) in &phones {
             let node = create_phone(scenario, phone)?;
             let node = AnyNode::Phone(Box::new(node));
             simulation.add(phone_node(phone.supi), name.as_str(), node)?;
         }
-        simulation.add_timeline(scenario)?;
+        simulation.add_timeline(scenario.every_step(), &phones)?;
         Ok(simulation)
     }
 
     /// Adds what makes the steps happen, unless there are none.
-    fn add_timeline(&mut self, scenario: &Scenario) -> Result<(), SetupError> {
+    fn add_timeline(
+        &mut self,
+        planned: Vec<scenario::Step>,
+        phones: &BTreeMap<Name, PhoneSection>,
+    ) -> Result<(), SetupError> {
         let mut steps = Vec::new();
-        for step in &scenario.timeline {
-            let phone = scenario.phones.get(&step.phone);
+        let mut last_registrations = BTreeMap::new();
+        for step in planned {
+            let phone = phones.get(&step.phone);
             let phone = phone.ok_or(SetupError::UnknownName)?;
             let node = phone_node(phone.supi);
             let is_valid = phone.subscription == Subscription::Valid;
+            let mut target = node;
             let command = match &step.action {
                 Action::Register => {
+                    // It starts without any session.
+                    self.expect_gone(node);
+                    last_registrations.insert(node, step.at);
                     if is_valid {
                         self.registered_at_end.insert(node);
                     }
-                    // It starts without any session.
-                    self.sessions_at_end.retain(|(phone, _)| *phone != node);
-                    Command::Register
+                    Command::Register.into()
+                }
+                Action::Deregister => {
+                    self.expect_gone(node);
+                    Command::Deregister.into()
+                }
+                Action::SwitchOff => {
+                    self.expect_gone(node);
+                    Command::SwitchOff.into()
+                }
+                Action::NetworkDeregister => {
+                    // The AMF hears of the removal before a registration that starts at the
+                    // same time, which then goes on (TS 24.501 §5.5.2.3.5 d).
+                    if last_registrations.get(&node) != Some(&step.at) {
+                        self.expect_gone(node);
+                    }
+                    target = AMF;
+                    amf::Command::Deregister {
+                        supi: phone.supi,
+                        cause: REMOVED,
+                    }
+                    .into()
                 }
                 Action::OpenSession(open) => {
-                    if is_valid {
+                    if self.registered_at_end.contains(&node) {
                         self.sessions_at_end.insert((node, open.session));
                     }
-                    Command::OpenSession {
+                    let command = Command::OpenSession {
                         session: open.session,
                         session_type: session_type(open.session_type),
                         dnn: open.dnn.clone(),
-                    }
+                    };
+                    command.into()
                 }
                 Action::CloseSession(session) => {
                     self.sessions_at_end.remove(&(node, *session));
-                    Command::CloseSession(*session)
+                    Command::CloseSession(*session).into()
                 }
                 Action::Ping(session) => {
                     if self.sessions_at_end.contains(&(node, *session)) {
                         *self.answered_pings.entry(node).or_default() += 1;
                     }
-                    Command::Ping {
-                        session: *session,
-                        to: HOST,
-                    }
-                }
-                // A phone cannot do this yet.
-                Action::Deregister | Action::SwitchOff | Action::NetworkDeregister => {
-                    return Err(SetupError::NotSupported("timeline"));
+                    let (session, to) = (*session, HOST);
+                    Command::Ping { session, to }.into()
                 }
             };
             steps.push(Step {
                 at: step.at,
-                phone: node,
+                node: target,
                 command,
             });
         }
@@ -209,6 +243,23 @@ impl Simulation {
         let timeline = AnyNode::Timeline(Timeline::new(steps));
         self.add(TIMELINE, TIMELINE_NAME, timeline)?;
         Ok(())
+    }
+
+    /// The phone is not registered after a step, and has no session.
+    fn expect_gone(&mut self, phone: NodeId) {
+        self.registered_at_end.remove(&phone);
+        self.expect_no_sessions(phone);
+    }
+
+    /// Forgets the data sessions of one phone. It does not look at those of the others,
+    /// because there can be hundreds of thousands.
+    fn expect_no_sessions(&mut self, phone: NodeId) {
+        let sessions = self.sessions_at_end.range((phone, FIRST_SESSION)..);
+        let own = sessions.take_while(|(other, _)| *other == phone);
+        let own: Vec<_> = own.copied().collect();
+        for session in own {
+            self.sessions_at_end.remove(&session);
+        }
     }
 
     fn add(&mut self, id: NodeId, name: &str, node: AnyNode) -> Result<(), DuplicateNode> {
@@ -274,7 +325,8 @@ fn phone_node(supi: Supi) -> NodeId {
 /// and is not.
 fn check_support(scenario: &Scenario) -> Result<(), SetupError> {
     let concealment = scenario.network.security.concealment;
-    if !scenario.phones.is_empty() && concealment != Concealment::None {
+    let has_phones = !scenario.phones.is_empty() || !scenario.groups.is_empty();
+    if has_phones && concealment != Concealment::None {
         return Err(SetupError::Concealment);
     }
     if scenario.capture.interfaces.contains(&Interface::N1) {
@@ -285,7 +337,10 @@ fn check_support(scenario: &Scenario) -> Result<(), SetupError> {
 
 /// People tell nodes apart by name in the output and in a capture, so no two may
 /// share one.
-fn check_names(scenario: &Scenario) -> Result<(), SetupError> {
+fn check_names(
+    scenario: &Scenario,
+    phones: &BTreeMap<Name, PhoneSection>,
+) -> Result<(), SetupError> {
     let core = [
         TIMELINE_NAME,
         AMF_NAME,
@@ -295,9 +350,9 @@ fn check_names(scenario: &Scenario) -> Result<(), SetupError> {
         UPF_NAME,
         user_plane::INTERNET,
     ];
-    let mut names = scenario.gnbs.keys().chain(scenario.phones.keys());
+    let mut names = scenario.gnbs.keys().chain(phones.keys());
     let taken = names.find(|name| {
-        let both = scenario.gnbs.contains_key(*name) && scenario.phones.contains_key(*name);
+        let both = scenario.gnbs.contains_key(*name) && phones.contains_key(*name);
         both || core.contains(&name.as_str())
     });
     taken.map_or(Ok(()), |name| Err(SetupError::NameInUse(name.clone())))
@@ -307,8 +362,6 @@ fn check_names(scenario: &Scenario) -> Result<(), SetupError> {
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum SetupError {
-    /// This section of the scenario has content that nothing implements yet.
-    NotSupported(&'static str),
     /// Phones have to conceal their identity, which is not implemented yet.
     Concealment,
     /// The messages of phones cannot be captured on the radio yet.
@@ -334,10 +387,6 @@ pub enum SetupError {
 impl fmt::Display for SetupError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::NotSupported(section) => write!(
-                f,
-                "this version cannot simulate what is in the section `{section}` yet"
-            ),
             Self::Concealment => f.write_str(
                 "phones cannot conceal their identity yet, so the scenario needs \
                  `concealment: none` in `network.security`",

@@ -12,8 +12,8 @@ use std::time::Duration;
 use common::{Bench, Did, GNB, USER, accept as registration_accept};
 use rusty_core_codec::{
     nas::{
-        AuthenticationReject, DlNasTransport, GmmCause, Message as Nas, NasContainer, RequestType,
-        Timer as BackOff, UlNasTransport,
+        AccessType, AuthenticationReject, DlNasTransport, GmmCause, Message as Nas, NasContainer,
+        NetworkDeregistrationRequest, RequestType, Timer as BackOff, UlNasTransport,
         sm::{
             self, Body, Direction, EstablishmentAccept, EstablishmentReject, EstablishmentRequest,
             Fault, FlowDescription, Matches, PacketFilter, PduAddress, QosRule, ReleaseCommand,
@@ -25,7 +25,7 @@ use rusty_core_codec::{
 use rusty_core_sim::Sim;
 use rusty_core_types::{Dnn, PduSessionId, Qfi};
 use rusty_core_ue::{
-    Command, DataSession, Downlink, Event, Failure, Message, Phone, SessionEnd, SessionFailure,
+    Command, DataSession, Departure, Downlink, Event, Message, Phone, SessionEnd, SessionFailure,
 };
 
 /// T3580 and T3582.
@@ -601,6 +601,45 @@ fn a_release_says_when_to_ask_again() {
     }
 }
 
+/// A time goes on although the phone is switched off (TS 24.501 §6.4.1.4.2), but not if the
+/// network wants it to register again (§5.5.2.3.2). For a wait without an end it is the
+/// other way around.
+#[test]
+fn a_wait_can_end_with_the_registration() {
+    let must_wait = |back_off, switch_off| {
+        let mut bench = Bench::registered();
+        bench.ask(1);
+        let refusal = EstablishmentReject {
+            back_off: Some(back_off),
+            ..reject(SmCause::InsufficientResources)
+        };
+        bench.smf(1, 1, refusal);
+        if switch_off {
+            bench.send(USER, Message::Command(Command::SwitchOff));
+            bench.register();
+        } else {
+            bench.protected(NetworkDeregistrationRequest {
+                register_again: true,
+                access: AccessType::ThreeGpp,
+                cause: None,
+            });
+            bench.radio(Downlink::Release);
+        }
+        bench.protected(registration_accept());
+        assert!(bench.phone().is_registered());
+        let did = bench.ask(1);
+        did == [not_opened(1, SessionFailure::MustWait)]
+    };
+    for (back_off, switch_off, expected) in [
+        (BackOff::Seconds(60), true, true),
+        (BackOff::Seconds(60), false, false),
+        (BackOff::Deactivated, true, false),
+        (BackOff::Deactivated, false, true),
+    ] {
+        assert_eq!(must_wait(back_off, switch_off), expected, "{back_off:?}");
+    }
+}
+
 #[test]
 fn a_release_can_end_a_wait() {
     let waiting = || {
@@ -972,7 +1011,7 @@ fn the_sessions_end_with_the_registration() {
 
     let mut bench = several();
     let did = bench.protected(AuthenticationReject);
-    let deregistered = Event::Deregistered(Failure::AuthenticationRejected);
+    let deregistered = Event::Deregistered(Departure::AuthenticationRejected);
     for expected in [
         dropped(1, ended),
         not_opened(2, ended),

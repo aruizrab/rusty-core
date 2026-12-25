@@ -131,7 +131,7 @@ impl Network {
         let config = smf_config();
         let mut network = Self {
             now: Time::ZERO,
-            smf: Smf::new(config),
+            smf: Smf::new(config).unwrap(),
             upf: Upf::new(upf_config()),
             smf_events: Vec::new(),
             upf_events: Vec::new(),
@@ -161,7 +161,7 @@ impl Network {
     /// The SMF stops and starts anew, with a configuration.
     pub(crate) fn restart_smf(&mut self, config: smf::Config, downtime: Duration) {
         self.stop(0, downtime);
-        self.smf = Smf::new(config);
+        self.smf = Smf::new(config).unwrap();
         self.smf_does(|smf, ctx| smf.handle(Input::Start, ctx));
     }
 
