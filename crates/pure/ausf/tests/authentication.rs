@@ -24,7 +24,7 @@ use rusty_core_crypto::{
 };
 use rusty_core_node::{Ctx, EventKind, Input, Node, NodeId, Observer, RunEvent, Time};
 use rusty_core_sim::Sim;
-use rusty_core_types::{Plmn, ServingNetworkName, Supi};
+use rusty_core_types::{Plmn, ServingNetworkName, SmallMap, Supi};
 use rusty_core_udm::{HomeNetworkKey, SequenceNumber, SubscribedSlices, Subscriber, Udm};
 use serde::{Deserialize, Serialize};
 
@@ -207,7 +207,7 @@ impl Core {
                 sqn: SequenceNumber::default(),
             },
             slices: SubscribedSlices::new(["1".parse().unwrap()], []).unwrap(),
-            data_networks: BTreeMap::new(),
+            data_networks: SmallMap::new(),
         };
         let key = HomeNetworkKey {
             profile: Profile::A,

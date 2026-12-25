@@ -13,7 +13,7 @@ use rusty_core_codec::pfcp::{
     QerId, RemoveFar, RemovePdr, RemoveQer, SourceInterface, Tunnel, UpdateFar, UpdatePdr,
     UpdateQer, UrrId,
 };
-use rusty_core_types::Teid;
+use rusty_core_types::{SmallMap, Teid};
 use serde::{Deserialize, Serialize};
 
 use crate::filter::Filter;
@@ -26,11 +26,11 @@ use crate::filter::Filter;
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Rules {
     /// Packet detection rules.
-    pub pdrs: BTreeMap<PdrId, CreatePdr>,
+    pub pdrs: SmallMap<PdrId, CreatePdr>,
     /// Forwarding action rules.
-    pub fars: BTreeMap<FarId, CreateFar>,
+    pub fars: SmallMap<FarId, CreateFar>,
     /// Rules for quality of service.
-    pub qers: BTreeMap<QerId, CreateQer>,
+    pub qers: SmallMap<QerId, CreateQer>,
 }
 
 impl Rules {

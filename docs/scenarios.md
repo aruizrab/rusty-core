@@ -202,7 +202,7 @@ The phones have the name of the group and a number: `sensors-1`, `sensors-2` and
 The `timeline` cannot name them yet. They register once, open the data session, and then
 only exchange traffic.
 
-Large groups need memory: a release build used about 9.5 GB for 500,000 phones with a data
+Large groups need memory: a release build used about 4.9 GB for 500,000 phones with a data
 session each, and nothing recorded. [Speed and memory](performance.md) has more numbers.
 
 What a phone is and when it does something depends only on the seed, its group and its own

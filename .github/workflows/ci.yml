@@ -135,6 +135,7 @@ jobs:
         with:
           name: scale-history
           path: history/scale.jsonl
+          overwrite: true # If someone runs the job again.
 
   unused:
     name: Unused dependencies and files

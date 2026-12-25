@@ -24,7 +24,8 @@ use rusty_core_crypto::{
 use rusty_core_node::{EventKind, NodeId, Observer, RunEvent, Time};
 use rusty_core_sim::Sim;
 use rusty_core_types::{
-    ConcealedMsin, Msin, Plmn, ProtectionScheme, SchemeOutput, ServingNetworkName, Suci, Supi,
+    ConcealedMsin, Msin, Plmn, ProtectionScheme, SchemeOutput, ServingNetworkName, SmallMap, Suci,
+    Supi,
 };
 use rusty_core_udm::{
     Authentication, Event, HomeNetworkKey, Message, SequenceNumber, ServingSmf, SubscribedSlices,
@@ -51,9 +52,9 @@ fn subscriber(sqn: u64) -> Subscriber {
             sqn: sqn.try_into().unwrap(),
         },
         slices: SubscribedSlices::new(["1".parse().unwrap()], []).unwrap(),
-        data_networks: BTreeMap::from([(
+        data_networks: SmallMap::from([(
             "1".parse().unwrap(),
-            BTreeMap::from([("internet".parse().unwrap(), session_data())]),
+            SmallMap::from([("internet".parse().unwrap(), session_data())]),
         )]),
     }
 }
