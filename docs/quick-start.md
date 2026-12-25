@@ -211,7 +211,8 @@ A run never overwrites another. To use a name again, delete its directory first.
 
 - [Scenarios](scenarios.md) describes the file format: many phones, traffic, faults and phones that
   misbehave. [`faults.yaml`](../scenarios/faults.yaml) and
-  [`traffic.yaml`](../scenarios/traffic.yaml) are larger examples.
+  [`traffic.yaml`](../scenarios/traffic.yaml) are larger examples, and
+  [`first-dataset.yaml`](../scenarios/first-dataset.yaml) has all of it with 1,000 phones.
 - [Datasets](datasets.md) describes the files and what each label means and misses.
 - [Speed and memory](performance.md) says how large a run can be. Build with `cargo run --release`
   for those.

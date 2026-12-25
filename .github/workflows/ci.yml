@@ -83,6 +83,7 @@ jobs:
           tar --extract --file "$RUNNER_TEMP/$file" --directory "$RUNNER_TEMP" --strip-components 1 \
             "${file%.tar.gz}/promtool"
       - run: PROMTOOL=$RUNNER_TEMP/promtool scripts/check-metrics.sh
+      - run: PROMTOOL=$RUNNER_TEMP/promtool scripts/check-dataset.sh
       - run: cargo install cargo-fuzz --version 0.13.2 --locked
       - run: scripts/fuzz.sh 30
 
