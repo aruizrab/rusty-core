@@ -10,6 +10,7 @@ trap 'rm -rf "$work"' EXIT
 # What Wireshark has to find in every packet of a file. Status 1 is a checksum that was
 # checked and is right. The IP header and the packet of a user inside both have some.
 declare -A good=(
+  [n1]='nas-5gs'
   [n2]='ngap && sctp.checksum.status == 1'
   [n3]='gtp && icmp && all ip.checksum.status == 1 && all udp.checksum.status == 1 && all icmp.checksum.status == 1'
   [n4]='pfcp && ip.checksum.status == 1 && udp.checksum.status == 1'
@@ -33,6 +34,7 @@ dissect() { # interface, file, expected number of messages, option for tshark...
 count() { # interface, directory
   local messages
   case $1 in
+    n1) messages='(gnb-1|phone-1) +sends (NAS message|radio connection request) to (gnb-1|phone-1)$' ;;
     n2) messages='(amf|gnb-1) +sends [A-Z].* octets\) to (amf|gnb-1)$' ;;
     n3) messages='(gnb-1|upf) +sends tunnel .* octets\) to (gnb-1|upf)$' ;;
     n4) messages='(smf|upf) +sends .* octets\) to (smf|upf)$' ;;
@@ -44,10 +46,11 @@ record() { # scenario, directory
   cargo run --quiet --locked -- sim "$1" "$2" >"$2.txt"
 }
 
-scenario=scenarios/one-ping.yaml
+sed 's/interfaces: \[/&n1, /' scenarios/one-ping.yaml >"$work/scenario.yaml"
+scenario=$work/scenario.yaml
 record "$scenario" "$work/encrypted"
 total=0
-for interface in n2 n3 n4; do
+for interface in n1 n2 n3 n4; do
   sent=$(count "$interface" "$work/encrypted")
   dissect "$interface" "$work/encrypted/$interface.pcapng" "$sent"
   total=$((total + sent))
@@ -57,17 +60,23 @@ done
 sed 's/^  security:$/&\n    ciphering: nea0/' "$scenario" >"$work/nea0.yaml"
 record "$work/nea0.yaml" "$work/readable"
 readable=(-o nas-5gs.null_decipher:TRUE)
-dissect n2 "$work/readable/n2.pcapng" "$(count n2 "$work/readable")" "${readable[@]}"
+for interface in n1 n2; do
+  dissect "$interface" "$work/readable/$interface.pcapng" "$(count "$interface" "$work/readable")" \
+    "${readable[@]}"
+done
 # Security Mode Complete, Registration Accept and Registration Complete
 # (TS 24.501 §9.7).
 for type in 0x5e 0x42 0x43; do
-  tshark -r "$work/readable/n2.pcapng" "${readable[@]}" \
-    -Y "nas-5gs.mm.message_type == $type" 2>/dev/null | grep . >/dev/null ||
-    { echo "error: no NAS message of type $type can be read" >&2; exit 1; }
+  for interface in n1 n2; do
+    tshark -r "$work/readable/$interface.pcapng" "${readable[@]}" \
+      -Y "nas-5gs.mm.message_type == $type" 2>/dev/null | grep . >/dev/null ||
+      { echo "error: no NAS message of type $type can be read on $interface" >&2; exit 1; }
+  done
 done
 
-# Make sure that this finds faults. Each of these is in a message, where a change makes a
-# checksum wrong: the name of the gNB, the data of a ping and the name of the data network.
+# Make sure that this finds faults. On N1, another protocol is one. The others are in a message,
+# where a change makes a checksum wrong: the name of the gNB, the data of a ping and the name of
+# the data network.
 while read -r interface from to; do
   LC_ALL=C sed "s/$from/$to/g" "$work/encrypted/$interface.pcapng" >"$work/damaged.pcapng"
   if cmp -s "$work/encrypted/$interface.pcapng" "$work/damaged.pcapng"; then
@@ -80,9 +89,10 @@ while read -r interface from to; do
     exit 1
   fi
 done <<'END'
+n1 nas-5gs nas-eps
 n2 gnb-1 gnb-2
 n3 \xA5\xA5 \xA5\xA6
 n4 internet Internet
 END
 
-echo "Wireshark understands all $total messages of a ping on N2, N3 and N4"
+echo "Wireshark understands all $total messages of a ping on N1, N2, N3 and N4"

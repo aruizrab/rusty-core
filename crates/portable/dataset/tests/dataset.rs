@@ -21,6 +21,7 @@ use rusty_core_crypto::{
     key::{KAmf, KGnb, KNasEnc, KNasInt},
 };
 use rusty_core_dataset::{Dataset, Recorder};
+use rusty_core_gnb::{Downlink, Uplink};
 use rusty_core_node::{EventId, EventKind, Input, NodeId, Observer, RunEvent, Time};
 use rusty_core_scenario::Scenario;
 use rusty_core_setup::{AnyNode, Event, Message, SimKeys, Simulation, Timer};
@@ -158,6 +159,51 @@ fn a_capture_has_every_message_without_the_key() {
     }
     assert_eq!(keys, 1);
     assert_eq!(captured, sent.0);
+}
+
+/// The NAS messages on the radio, with their time, their event and the nodes.
+#[derive(Default)]
+struct Radio(Vec<(u64, u64, [NodeId; 2], Vec<u8>)>);
+
+impl Observer<AnyNode> for Radio {
+    fn event(&mut self, event: &RunEvent<'_, Message, Timer, Event>) {
+        let EventKind::Sent { to, message } = event.kind else {
+            return;
+        };
+        let (Message::Uplink(Uplink::Connect { nas, .. } | Uplink::Nas(nas))
+        | Message::Downlink(Downlink::Nas(nas))) = message.without_keys()
+        else {
+            return;
+        };
+        let when = (event.time.as_nanos(), event.id.as_u64());
+        self.0.push((when.0, when.1, [event.node, to], nas.0));
+    }
+}
+
+/// `scripts/check-capture.sh` has Wireshark read them.
+#[test]
+fn a_capture_of_the_radio_has_every_message_of_a_phone() {
+    let yaml = PING.replace("[n2, n3, n4]", "[n1]");
+    let mut sent = Radio::default();
+    let dataset = record(&yaml, &mut sent);
+
+    let expected = sent.0.into_iter().map(|(time, event, [from, to], nas)| {
+        let address = |node: NodeId| (0x2001_0db8 << 96 | u128::from(node.as_u64())).to_be_bytes();
+        // The name of the dissector, both addresses and the end of the header.
+        let header = [
+            &[0, 12, 0, 8][..],
+            b"nas-5gs\0",
+            &[0, 22, 0, 16],
+            &address(from),
+            &[0, 23, 0, 16],
+            &address(to),
+            &[0; 4],
+        ];
+        (time, event, [&header.concat(), &nas[..]].concat())
+    });
+    let captured = captured(&dataset.files["n1.pcapng"]);
+    assert_eq!(captured, expected.collect::<Vec<_>>());
+    assert!(captured.len() > 8, "{}", captured.len());
 }
 
 /// Something that was sent over UDP.

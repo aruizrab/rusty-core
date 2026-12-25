@@ -13,7 +13,8 @@ The directory must not exist yet, so a run never overwrites another.
 | `scenario.yaml` | A copy of the scenario file | Always |
 | `events.jsonl`, `events.parquet` | [Everything that happened](#events), as a table in two formats | Always |
 | `metrics.txt` | The [measurements](#measurements) for Prometheus | Always |
-| `n2.pcapng` | The messages between gNBs and the AMF, with those of phones inside | If `interfaces` in `capture` has `n2` |
+| `n1.pcapng` | The messages between phones and the AMF (NAS) | If `interfaces` in `capture` has `n1` |
+| `n2.pcapng` | The messages between gNBs and the AMF, with those of phones inside | If `interfaces` has `n2` |
 | `n3.pcapng` | The packets of phones in tunnels (GTP-U) between gNBs and the UPF | If `interfaces` has `n3` |
 | `n4.pcapng` | The messages between SMF and UPF (PFCP) | If `interfaces` has `n4` |
 | `keys.json` | The test keys of the phones | If `export_keys` in `capture` is `true` |
@@ -244,14 +245,18 @@ Open a `.pcapng` file with Wireshark. We check it with version 4.2. A simulation
 so some of what it shows is made up:
 
 - **Time** is virtual and starts at 0, which Wireshark shows as 1 January 1970.
-- **Packets** have correct checksums, and there is one for each message. On N2 they are
+- **Packets** have correct checksums, and there is one for each message. On N1 there is no packet
+  around the message, only a header that tells Wireshark what it is. On N2 they are
   SCTP over IPv6, without a handshake or acknowledgements, as if the capture began
   later. On N3 and N4 they are UDP over IPv4.
-- **Addresses** on N2 come from the range for documentation. On N3 and N4 they are
+- **Addresses** on N1 and N2 come from the range for documentation. On N3 and N4 they are
   [those that the nodes use](scenarios.md#run). The file has the name of each.
 - **A comment** such as "stands for 100 packets with 135800 octets" marks a packet on N3 that is
   sent in place of others, see [`real_packets`](scenarios.md#traffic).
 - **The packet identifier** is the number of the event in which the message was sent.
+
+`n1.pcapng` has each message as it crosses the radio, between the phone and its gNB. The gNB passes it
+on inside a message on N2, so the same one is also in `n2.pcapng`.
 
 Every message is recorded once, when it is sent, even if nobody gets it. So
 [faults](scenarios.md#faults) do not show in a capture: a changed message is there as it was

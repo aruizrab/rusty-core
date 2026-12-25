@@ -16,8 +16,7 @@ use rusty_core_data_network::{self as data_network, DataNetwork};
 use rusty_core_gnb::{self as gnb, Gnb};
 use rusty_core_node::{NodeId, Time};
 use rusty_core_scenario::{
-    self as scenario, Action, Interface, MisbehaviorKind, Name, Phone as PhoneSection, Scenario,
-    Subscription,
+    self as scenario, Action, MisbehaviorKind, Name, Phone as PhoneSection, Scenario, Subscription,
 };
 use rusty_core_sim::{DuplicateNode, Sim};
 use rusty_core_smf as smf;
@@ -110,7 +109,6 @@ impl Simulation {
     /// error is impossible for a scenario that comes unchanged from
     /// [`Scenario::parse`].
     pub fn new(scenario: &Scenario) -> Result<Self, SetupError> {
-        check_support(scenario)?;
         let phones = scenario.every_phone();
         check_names(scenario, &phones)?;
         let network = &scenario.network;
@@ -513,15 +511,6 @@ fn phone_node(supi: Supi) -> NodeId {
     NodeId::new(group, u32::from_be_bytes(low))
 }
 
-/// Running a scenario without a part of it would give a result that looks right
-/// and is not.
-fn check_support(scenario: &Scenario) -> Result<(), SetupError> {
-    if scenario.capture.interfaces.contains(&Interface::N1) {
-        return Err(SetupError::CaptureN1);
-    }
-    Ok(())
-}
-
 /// People tell nodes apart by name in the output and in a capture, so no two may
 /// share one.
 fn check_names(
@@ -549,8 +538,6 @@ fn check_names(
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum SetupError {
-    /// The messages of phones cannot be captured on the radio yet.
-    CaptureN1,
     /// Something refers to a gNB or a phone that does not exist.
     UnknownName,
     /// A gNB or a phone has the name of another node.
@@ -572,10 +559,6 @@ pub enum SetupError {
 impl fmt::Display for SetupError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::CaptureN1 => f.write_str(
-                "`n1` cannot be captured by itself yet. Its messages are inside those of \
-                 `n2`, so `interfaces: [n2]` in `capture` records them",
-            ),
             Self::UnknownName => f.write_str("there is no gNB or phone with this name"),
             Self::NameInUse(name) => write!(
                 f,

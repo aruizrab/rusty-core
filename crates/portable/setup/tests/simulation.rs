@@ -37,7 +37,6 @@ use rusty_core_ue::{self as ue, Command};
 
 const TWO_GROUPS: &str = include_str!("../../../../scenarios/two-groups.yaml");
 const ONE_GNB: &str = include_str!("../../../../scenarios/one-gnb.yaml");
-const ONE_PHONE: &str = include_str!("../../../../scenarios/one-phone.yaml");
 const ONE_REGISTRATION: &str = include_str!("../../../../scenarios/one-registration.yaml");
 /// How many nodes a scenario always has.
 const CORE: usize = 7;
@@ -329,18 +328,6 @@ fn a_saved_run_continues_as_if_nothing_happened() {
             }
             original.step(&mut ());
         }
-    }
-}
-
-#[test]
-fn refuses_what_it_would_have_to_leave_out() {
-    let radio = ONE_GNB.replace("interfaces: []", "interfaces: [n1, n2]");
-    for yaml in [&radio, ONE_PHONE] {
-        let scenario = Scenario::parse(yaml).expect("a valid scenario");
-        assert_eq!(
-            Simulation::new(&scenario).err(),
-            Some(SetupError::CaptureN1)
-        );
     }
 }
 
@@ -1103,8 +1090,6 @@ fn checks_groups_like_phones() {
         let scenario = Scenario::parse(&yaml).expect("a valid scenario");
         Simulation::new(&scenario).err()
     };
-    let radio = error("interfaces: [n2, n3, n4]", "interfaces: [n1]");
-    assert_eq!(radio, Some(SetupError::CaptureN1));
     let taken = SetupError::NameInUse("people-1".parse().unwrap());
     assert_eq!(error("gnb-1", "people-1"), Some(taken));
 }
