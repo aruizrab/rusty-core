@@ -20,7 +20,7 @@ use rusty_core_crypto::{
     Direction, NasCount,
     key::{KAmf, KGnb, KNasEnc, KNasInt},
 };
-use rusty_core_dataset::{Dataset, Recorder};
+use rusty_core_dataset::{Dataset, Recorder, VERSION};
 use rusty_core_gnb::{Downlink, Uplink};
 use rusty_core_node::{EventId, EventKind, Input, NodeId, Observer, RunEvent, Time};
 use rusty_core_scenario::Scenario;
@@ -337,7 +337,16 @@ fn the_manifest_describes_every_other_file() {
 
     let manifest = json(&dataset, "manifest.json");
     assert_eq!(manifest["format"], 1);
-    assert_eq!(manifest["version"], env!("CARGO_PKG_VERSION"));
+    assert_eq!(manifest["version"], VERSION);
+    // `scripts/version-tests.sh` tests what comes after it.
+    assert!(VERSION.starts_with(env!("CARGO_PKG_VERSION")));
+    match VERSION.split_once('+') {
+        Some((_, build)) => {
+            let commit = manifest["commit"].as_str().unwrap();
+            assert_eq!(build.trim_end_matches(".modified"), &commit[..12]);
+        }
+        None => assert_eq!(manifest.get("commit"), None),
+    }
     assert_eq!(manifest["scenario"], scenario.hash());
     assert_eq!(manifest["seed"], 1);
 
@@ -366,6 +375,11 @@ fn the_manifest_describes_every_other_file() {
     let pairs = metadata.key_value_metadata().unwrap();
     let schema = pairs.iter().find(|pair| pair.key == "rusty_core.schema");
     assert_eq!(schema.unwrap().value.as_deref(), Some("2"));
+    let application = format!("rusty-core {VERSION}");
+    for name in names.iter().filter(|name| name.ends_with(".pcapng")) {
+        let mut start = dataset.files[*name].windows(application.len()).take(100);
+        assert!(start.any(|part| part == application.as_bytes()), "{name}");
+    }
     assert_eq!(dataset.files.len(), names.len() + 1);
     for (name, entry) in listed {
         let file = &dataset.files[name.as_str()];

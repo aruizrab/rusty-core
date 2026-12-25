@@ -9,6 +9,7 @@ use serde::Serialize;
 use sha2::{Digest, Sha256};
 
 use crate::tables::{self, parquet};
+use crate::version::{COMMIT, VERSION};
 
 /// Version of the layout of the directory and of the files that are JSON. It changes when a reader
 /// of the old layout would go wrong. A new file or a new key does not change it.
@@ -19,8 +20,11 @@ const FORMAT: u32 = 1;
 #[derive(Serialize)]
 pub(crate) struct Manifest {
     format: u32,
-    /// The version of Rusty Core.
+    /// [`VERSION`].
     version: &'static str,
+    /// [`COMMIT`].
+    #[serde(skip_serializing_if = "Option::is_none")]
+    commit: Option<&'static str>,
     /// [`Scenario::hash`].
     scenario: String,
     seed: u64,
@@ -48,7 +52,8 @@ impl Manifest {
     pub(crate) fn new(scenario: &Scenario) -> Self {
         Self {
             format: FORMAT,
-            version: env!("CARGO_PKG_VERSION"),
+            version: VERSION,
+            commit: COMMIT,
             scenario: scenario.hash(),
             seed: scenario.seed,
             tables: Tables {

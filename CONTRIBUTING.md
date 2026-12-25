@@ -65,6 +65,7 @@ scripts/check-layers.sh
 scripts/check-specs.sh        # After changing a reference to a specification.
 cargo shear --deny-warnings    # Needs cargo-shear.
 scripts/check-layers-tests.sh # After changing a rule.
+scripts/version-tests.sh      # After changing crates/portable/dataset/build.rs.
 scripts/check-repeatable.sh   # Needs Node.js and wasm-bindgen-cli.
 scripts/check-wireshark.sh    # After changing the codec. Needs tshark.
 scripts/check-capture.sh      # After changing what a run records. Needs tshark.

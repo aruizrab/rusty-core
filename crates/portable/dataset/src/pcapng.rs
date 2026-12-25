@@ -6,6 +6,8 @@ use std::net::IpAddr;
 
 use rusty_core_node::{EventId, Time};
 
+use crate::version::VERSION;
+
 /// What a packet in a capture starts with, by its number as a link type.
 #[derive(Clone, Copy)]
 pub(crate) enum LinkType {
@@ -37,7 +39,7 @@ impl<W: Write> PcapngWriter<W> {
         section.extend(1_u16.to_le_bytes());
         section.extend(0_u16.to_le_bytes());
         section.extend(u64::MAX.to_le_bytes()); // The length is not known yet.
-        let application = concat!("rusty-core ", env!("CARGO_PKG_VERSION"));
+        let application = format!("rusty-core {VERSION}");
         entries(&mut section, &[(4, application.as_bytes()), END]);
         writer.block(0x0A0D_0D0A, &section)?;
 

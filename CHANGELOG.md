@@ -40,6 +40,8 @@ vulnerability name its CVE or advisory.
   scenario, while a run still checks that all honest phones are served.
 - Labels in the event tables: each event that follows from a fault or from a phone that misbehaves
   names it.
+- `rusty-core --version` and the manifest of a run name the commit that was built, and say if its source
+  was changed.
 - A check that a ping through the core gives the same bytes in every native run and on wasm.
 - The scenario [`first-dataset.yaml`](scenarios/first-dataset.yaml): 1,000 phones with data
   sessions, traffic, faults and phones that misbehave. CI records it and checks the dataset
