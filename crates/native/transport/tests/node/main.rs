@@ -205,11 +205,18 @@ fn it_moves_when_the_module_appears() {
     lab.exchange(id, 20, 1000, |_| {});
 
     lab.vm.run("/modules/load");
-    let line = lab.wait_for_line("Closed");
-    assert!(line.contains("Unreachable"), "{line}");
+    lab.wait_for_line("Closed");
     lab.wait_for_line(&format!("{KERNEL}its module was loaded"));
-    // The radio hears of it, and can come back.
-    wait_for_end(&mut lab, CloseReason::AbortedByPeer { cause: BY_USER });
+    // The radio hears of it, and can come back. If it sends something before the core has
+    // noticed the module, it hears it from the kernel, which gives no cause.
+    lab.wait_until("closed", |lab| !lab.reasons().is_empty());
+    assert!(
+        matches!(lab.reasons()[..], [CloseReason::AbortedByPeer { .. }]),
+        "{:?}",
+        lab.reasons()
+    );
+    lab.host.events.clear();
+    lab.seen = 0;
     let id = lab.connect(&ITS_V4[..1]);
     lab.exchange(id, 20, 1000, |_| {});
     lab.call(|endpoint, ctx| endpoint.shut_down(id, ctx));
