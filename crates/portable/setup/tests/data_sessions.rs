@@ -22,7 +22,7 @@ use rusty_core_gnb as gnb;
 use rusty_core_node::{EventKind, NodeId, Observer, RunEvent, Time};
 use rusty_core_scenario::Scenario;
 use rusty_core_setup::{
-    AnyNode, Event, Faults, Message, Simulation, Timer, home_network_key, subscribers,
+    AnyNode, Between, Event, Message, Simulation, Timer, home_network_key, subscribers,
 };
 use rusty_core_sim::Sim;
 use rusty_core_smf::{self as smf, AddressRange, Smf};
@@ -104,7 +104,7 @@ fn subscription() -> SessionData {
 
 /// A network with one phone, which is registered.
 struct Network {
-    sim: Sim<AnyNode, Faults>,
+    sim: Sim<AnyNode, Between>,
     amf: NodeId,
     udm: NodeId,
     gnb: NodeId,
@@ -160,7 +160,7 @@ impl Network {
             epoch: EPOCH,
         });
 
-        let mut sim = Sim::with_hook(1, Faults::default());
+        let mut sim = Sim::with_hook(1, Between::default());
         let mut replaced = BTreeMap::from([
             (
                 udm,

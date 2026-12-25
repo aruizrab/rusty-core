@@ -303,6 +303,7 @@ fn the_manifest_describes_every_other_file() {
             "events.jsonl",
             "events.parquet",
             "keys.json",
+            "metrics.txt",
             "n2.pcapng",
             "scenario.yaml"
         ]
@@ -389,6 +390,7 @@ fn a_scenario_that_captures_nothing_still_has_its_events() {
             "events.jsonl",
             "events.parquet",
             "manifest.json",
+            "metrics.txt",
             "scenario.yaml"
         ]
     );
@@ -440,6 +442,7 @@ impl Observer<AnyNode> for Events {
             EventKind::Sent { .. } => "sent",
             EventKind::TimerSet { .. } => "timer_set",
             EventKind::TimerCancelled { .. } => "timer_cancelled",
+            EventKind::Reported(Event::Measured(_)) => "measured",
             EventKind::Reported(_) => "reported",
             EventKind::Fault { .. } => "fault",
         };
@@ -596,7 +599,9 @@ capture:";
         (MISBEHAVIOR, true),
         (&both, true),
     ] {
-        let rows = rows(&record(scenario, ()));
+        let mut rows = rows(&record(scenario, ()));
+        // They have none, because they are about more than their cause.
+        rows.retain(|row| row["kind"] != "measured" || row.get("label").is_some());
         // The rows by number, each with its label.
         let mut known: BTreeMap<u64, (&Value, Option<u64>)> = BTreeMap::new();
         // For inputs that made a phone misbehave, the row that says so.

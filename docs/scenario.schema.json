@@ -151,6 +151,11 @@
           },
           "type": "array",
           "uniqueItems": true
+        },
+        "measure_every": {
+          "$ref": "#/$defs/Time",
+          "default": "1s",
+          "description": "The length of the intervals for which measurements are computed, such as the number\nof registrations. At least `1ms`."
         }
       },
       "required": [

@@ -1,0 +1,329 @@
+//! Compares the measurements of whole runs with what happened in them.
+
+#![expect(
+    clippy::unwrap_used,
+    reason = "clippy.toml allows it in tests, but not in what tests call"
+)]
+
+use std::collections::BTreeMap;
+
+use rusty_core_dataset::Recorder;
+use rusty_core_node::Time;
+use rusty_core_scenario::Scenario;
+use rusty_core_setup::Simulation;
+use serde_json::{Value, json};
+
+const PING: &str = include_str!("../../../../scenarios/one-ping.yaml");
+const TRAFFIC: &str = include_str!("../../../../scenarios/traffic.yaml");
+const FAULTS: &str = include_str!("../../../../scenarios/faults.yaml");
+const SECOND: u64 = 1_000_000_000;
+
+struct Run {
+    /// What happened, without the measurements.
+    events: Vec<Value>,
+    measured: Vec<Value>,
+    metrics: String,
+}
+
+fn run(yaml: &str) -> Run {
+    let scenario = Scenario::parse(yaml).expect("a valid scenario");
+    let mut simulation = Simulation::new(&scenario).expect("a scenario that can run");
+    let (names, addresses) = (&simulation.names, &simulation.addresses);
+    let create = |_: &str| Ok(Vec::new());
+    let mut recorder = Recorder::new(&scenario, yaml, names, addresses, create).unwrap();
+    let end = Time::ZERO.after(scenario.stop.at);
+    simulation.sim.run_until(end, &mut recorder);
+    let mut files = recorder.finish().unwrap().files;
+    let jsonl = String::from_utf8(files.remove("events.jsonl").unwrap()).unwrap();
+    let rows = jsonl
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap());
+    let rows: Vec<Value> = rows.collect();
+    let times: Vec<_> = rows.iter().map(|row| row["time_ns"].as_u64()).collect();
+    assert!(times.is_sorted(), "the rows are not in the order of time");
+    let (measured, events) = (rows.into_iter()).partition(|row| row["kind"] == "measured");
+    Run {
+        events,
+        measured,
+        metrics: String::from_utf8(files.remove("metrics.txt").unwrap()).unwrap(),
+    }
+}
+
+fn changed(yaml: &str, from: &str, to: &str) -> String {
+    assert_eq!(yaml.matches(from).count(), 1, "{from}");
+    yaml.replace(from, to)
+}
+
+impl Run {
+    /// The values of a measurement, each with the end of its interval in seconds.
+    fn values(&self, name: &str) -> Vec<(u64, u64)> {
+        let rows = self.measured.iter().filter(|row| row["name"] == name);
+        rows.map(|row| {
+            let end = row["time_ns"].as_u64().unwrap();
+            assert_eq!(end % SECOND, 0);
+            (end / SECOND, row["data"]["value"].as_u64().unwrap())
+        })
+        .collect()
+    }
+
+    /// The event that a measurement names for the interval that ends at `end`, in seconds.
+    fn cause(&self, name: &str, end: u64) -> &Value {
+        let mut rows = self.measured.iter();
+        let row = rows.find(|row| row["name"] == name && row["time_ns"] == end * SECOND);
+        let cause = &row.unwrap()["cause"];
+        self.events.iter().find(|row| row["id"] == *cause).unwrap()
+    }
+}
+
+#[test]
+fn a_ping_is_measured() {
+    let run = run(PING);
+    let each = |values: [u64; 5]| -> Vec<_> { (1..).zip(values).collect() };
+    for (name, values) in [
+        // What happens at the end of an interval belongs to it, but was there for no time.
+        ("RM.RegisteredSubNbrMean", [0, 1, 1, 1, 1]),
+        ("RM.RegisteredSubNbrMax", [1, 1, 1, 1, 1]),
+        ("RM.RegInitReq", [1, 0, 0, 0, 0]),
+        ("RM.RegInitSucc", [1, 0, 0, 0, 0]),
+        ("SM.SessionNbrMean", [0, 0, 1, 1, 1]),
+        ("SM.SessionNbrMax", [0, 1, 1, 1, 1]),
+        ("SM.PduSessionCreationReq", [0, 1, 0, 0, 0]),
+        ("SM.PduSessionCreationSucc", [0, 1, 0, 0, 0]),
+        ("GTP.InDataPktN3UPF", [0, 0, 1, 1, 0]),
+        ("GTP.OutDataPktN3UPF", [0, 0, 1, 1, 0]),
+        // 84 octets of IP, and 16 for GTP-U.
+        ("GTP.InDataOctN3UPF", [0, 0, 100, 100, 0]),
+        ("GTP.OutDataOctN3UPF", [0, 0, 100, 100, 0]),
+    ] {
+        assert_eq!(run.values(name), each(values), "{name}");
+    }
+    // Nodes take no time, and there is no value when nothing was timed.
+    assert_eq!(run.values("RM.RegTimeMean.InitialReg"), [(1, 0)]);
+    assert_eq!(run.values("SM.PduSessionTimeMax"), [(2, 0)]);
+    assert_eq!(run.values("SM.PduSessionCreationFail"), []);
+
+    assert_eq!(
+        run.cause("RM.RegisteredSubNbrMean", 5)["name"],
+        "RegisteredPhones"
+    );
+    assert_eq!(
+        run.cause("RM.RegInitReq", 1)["name"],
+        "RegistrationRequested"
+    );
+    let sessions = run.cause("SM.PduSessionCreationReq", 2);
+    assert_eq!(sessions["kind"], "received");
+    assert_eq!(sessions["name"], "CreateSmContext");
+    let first = run.measured.iter().find(|row| row["node"] == "smf");
+    let first = first.unwrap();
+    assert_eq!(
+        *first,
+        json!({ "id": first["id"], "time_ns": SECOND, "node": "smf", "kind": "measured", "name": "SM.SessionNbrMean",
+            "data": { "value": 0, "interval_ns": SECOND, "slice": "1" } })
+    );
+}
+
+#[test]
+fn the_scenario_sets_the_interval() {
+    let run = run(&changed(PING, "capture:", "capture:\n  measure_every: 2s"));
+    let name = "GTP.InDataPktN3UPF";
+    assert_eq!(run.values(name), [(2, 0), (4, 2), (5, 0)]);
+    let rows = run.measured.iter().filter(|row| row["name"] == name);
+    let lengths: Vec<_> = rows.map(|row| &row["data"]["interval_ns"]).collect();
+    // What is left at the end of the run is shorter.
+    assert_eq!(lengths, [2 * SECOND, 2 * SECOND, SECOND]);
+}
+
+#[test]
+fn what_happens_when_the_run_stops_is_still_measured() {
+    let faults = "faults:\n  slow: {at: 0s, do: delay, by: 50ms, interface: n3}\n\ncapture:";
+    let yaml = changed(PING, "capture:", faults);
+    let run = run(&changed(
+        &changed(&yaml, "at: 4s", "at: 3950ms"),
+        "at: 5s",
+        "at: 4s",
+    ));
+    // The second ping reaches the UPF at 4 s.
+    let pings = run.values("GTP.InDataPktN3UPF");
+    assert_eq!(pings, [(1, 0), (2, 0), (3, 0), (4, 2)]);
+}
+
+#[test]
+fn slow_messages_take_time() {
+    let faults = "faults:\n  slow: {at: 0s, do: delay, by: 50ms, interface: n2}\n\ncapture:";
+    let run = run(&changed(PING, "capture:", faults));
+    // The AMF sends a challenge and the start of encryption, and gets an answer to both.
+    for name in ["RM.RegTimeMean.InitialReg", "RM.RegTimeMax.InitialReg"] {
+        assert_eq!(run.values(name), [(2, 200)]);
+    }
+    // The gNB gets a request, and answers it.
+    for name in ["SM.PduSessionTimeMean", "SM.PduSessionTimeMax"] {
+        assert_eq!(run.values(name), [(3, 100)]);
+    }
+}
+
+#[test]
+fn a_refused_session_says_why() {
+    let step = "at: 2s\n    phone: phone-1\n    do: open_session";
+    let twice = format!("{step}\n    dnn: nowhere\n  - {step}");
+    let run = run(&changed(PING, step, &twice));
+    let failures = run.values("SM.PduSessionCreationFail");
+    // There is no value before the first failure.
+    assert_eq!(failures, [(2, 1), (3, 0), (4, 0), (5, 0)]);
+    let row = (run.measured.iter()).find(|row| row["name"] == "SM.PduSessionCreationFail");
+    let row = row.unwrap();
+    assert_eq!(row["data"]["cause"], "DnnNotSupported");
+    let failure = "fivegs_smffunction_sm_pdusessioncreationfail_total\
+        {node=\"smf\",cause=\"DnnNotSupported\"}";
+    assert!(run.metrics.contains(&format!("{failure} 0 1.000000000\n")));
+    assert!(run.metrics.contains(&format!("{failure} 1 5.000000000\n")));
+}
+
+#[test]
+fn a_function_that_restarts_has_nothing_left() {
+    let run = run(FAULTS);
+    let registered = run.values("RM.RegisteredSubNbrMax");
+    // It restarts at 30 s, and had them until then.
+    let before = registered[29].1;
+    assert!(before > 10, "{before}");
+    let after = |values: Vec<(u64, u64)>| values[30..39].iter().all(|(_, value)| *value == 0);
+    assert!(after(registered));
+    assert!(after(run.values("RM.RegisteredSubNbrMean")));
+    let cause = run.cause("RM.RegisteredSubNbrMean", 31);
+    assert_eq!(cause["kind"], "fault");
+    assert_eq!(cause["name"], "Restarted");
+}
+
+/// The SMF gives up the first session when the second copy of the request arrives, and answers
+/// both. The first answer is lost here, so the AMF goes on with the session.
+#[test]
+fn a_request_that_arrives_twice_is_answered_twice() {
+    let faults = "faults:
+  double: {at: 0s, do: duplicate, interface: sbi, from: amf, to: smf, count: 1}
+  lost: {at: 2s, do: drop, interface: sbi, from: smf, to: amf, count: 1}
+
+capture:";
+    let run = run(&changed(PING, "capture:", faults));
+    let opened = run
+        .events
+        .iter()
+        .filter(|row| row["name"] == "DataSessionOpened");
+    assert_eq!(opened.count(), 1);
+    let second = |name| run.values(name).into_iter().find(|(end, _)| *end == 2);
+    assert_eq!(second("SM.PduSessionCreationReq"), Some((2, 2)));
+    assert_eq!(second("SM.PduSessionCreationSucc"), Some((2, 1)));
+    assert_eq!(second("SM.PduSessionCreationFail"), Some((2, 1)));
+    assert_eq!(second("SM.SessionNbrMax"), Some((2, 1)));
+    assert_eq!(
+        run.values("SM.SessionNbrMean")[2..],
+        [(3, 1), (4, 1), (5, 1)]
+    );
+}
+
+/// Counts everything again, from the rows of the events.
+#[test]
+fn measurements_agree_with_the_events() {
+    for yaml in [TRAFFIC, FAULTS] {
+        let run = run(yaml);
+        let mut expected: BTreeMap<(String, u64, String), u64> = BTreeMap::new();
+        let by_id: BTreeMap<_, _> = run
+            .events
+            .iter()
+            .map(|row| (row["id"].as_u64(), row))
+            .collect();
+        let last = run.measured.last().unwrap()["time_ns"].as_u64().unwrap();
+        for row in &run.events {
+            // The row that has the content of the message, if this one arrives.
+            let origin = || {
+                let mut origin = row;
+                while origin.get("octets").or(origin.get("data")).is_none()
+                    || origin["kind"] == "fault" && origin["name"] != "Changed"
+                {
+                    origin = by_id[&origin["cause"].as_u64()];
+                }
+                origin
+            };
+            let mut count = |name: &str, slice: &Value, number: u64| {
+                let end = row["time_ns"].as_u64().unwrap().div_ceil(SECOND).max(1) * SECOND;
+                let slice = slice.as_str().unwrap_or_default().to_owned();
+                *expected.entry((name.into(), end, slice)).or_default() += number;
+            };
+            let text = |key: &str| row[key].as_str().unwrap_or_default();
+            match (text("node"), text("kind"), text("name")) {
+                ("amf", "reported", "RegistrationRequested") => {
+                    count("RM.RegInitReq", &Value::Null, 1);
+                }
+                ("amf", "reported", "RegistrationAccepted") => {
+                    count("RM.RegInitSucc", &Value::Null, 1);
+                }
+                ("smf", "sent", "CreateSmContextResponse") => {
+                    let result = &row["data"]["result"];
+                    if result.get("Ok").is_some() {
+                        count("successes", &Value::Null, 1);
+                    } else {
+                        let cause = &result["Err"]["error"];
+                        assert!(cause.is_string(), "{row}");
+                        count("SM.PduSessionCreationFail", cause, 1);
+                    }
+                }
+                ("smf", "received", "CreateSmContext") => {
+                    let slice = &origin()["data"]["operation"]["slice"];
+                    count("SM.PduSessionCreationReq", slice, 1);
+                }
+                ("upf", kind @ ("received" | "sent"), "Data") if row["interface"] == "n3" => {
+                    let way = if kind == "sent" { "Out" } else { "In" };
+                    let origin = origin();
+                    let stands_for = &origin["data"]["stands_for"];
+                    let length = origin["octets"].as_str().unwrap().len() as u64 / 2;
+                    // A header with a container for the flow has 16 octets.
+                    let (packets, octets) = match stands_for["packets"].as_u64() {
+                        Some(packets) => {
+                            let octets = stands_for["octets"].as_u64().unwrap();
+                            (packets, octets + 16 * packets)
+                        }
+                        None => (1, length),
+                    };
+                    count(&format!("GTP.{way}DataPktN3UPF"), &Value::Null, packets);
+                    count(&format!("GTP.{way}DataOctN3UPF"), &Value::Null, octets);
+                }
+                _ => {}
+            }
+        }
+        let mut found: BTreeMap<(String, u64, String), u64> = BTreeMap::new();
+        for row in &run.measured {
+            let name = row["name"].as_str().unwrap();
+            let counted = ["GTP.", "RM.RegInit", "SM.PduSessionCreation"];
+            let value = row["data"]["value"].as_u64().unwrap();
+            if value == 0 || !counted.iter().any(|start| name.starts_with(start)) {
+                continue;
+            }
+            let part = row["data"].get("slice").or(row["data"].get("cause"));
+            let part = part.and_then(Value::as_str).unwrap_or_default();
+            // The answer to a request does not say which slice it is about.
+            let (name, part) = match name {
+                "SM.PduSessionCreationSucc" => ("successes", ""),
+                name => (name, part),
+            };
+            let key = (
+                name.to_owned(),
+                row["time_ns"].as_u64().unwrap(),
+                part.to_owned(),
+            );
+            *found.entry(key).or_default() += value;
+        }
+        assert_eq!(found, expected);
+        assert!(expected.len() > 50, "{}", expected.len());
+
+        // In the file for Prometheus, counters end with the sum of all intervals.
+        let sum = run
+            .values("GTP.InDataOctN3UPF")
+            .iter()
+            .map(|(_, value)| value)
+            .sum::<u64>();
+        let total = format!(
+            "fivegs_ep_n3_gtp_indataoctn3upf_total{{node=\"upf\"}} {sum} {}.000000000\n",
+            last / SECOND
+        );
+        assert!(run.metrics.contains(&total), "{total}");
+        assert!(run.metrics.ends_with("\n# EOF\n"));
+    }
+}

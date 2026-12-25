@@ -4,7 +4,7 @@ use alloc::vec::Vec;
 use core::fmt;
 
 use rusty_core_codec::{
-    nas::{GmmCause, OpenError, ProtectError},
+    nas::{GmmCause, OpenError, ProtectError, RegistrationKind},
     ngap::{self, AmfUeNgapId, Cause, DecodeError, EncodeError, GlobalGnbId},
     sbi::{namf, nausf, nsmf, nudm},
 };
@@ -128,6 +128,19 @@ pub enum Event {
     /// A phone came back with a temporary identity that this AMF gave it, and proved
     /// with the keys from then that it is the same one.
     Recognized(AmfUeNgapId),
+    /// A phone asked to be registered.
+    RegistrationRequested {
+        /// The phone.
+        phone: AmfUeNgapId,
+        /// What it registers for.
+        kind: RegistrationKind,
+        /// Whether it asks the same again before it is registered.
+        is_repeated: bool,
+    },
+    /// A phone was accepted, and counts as registered from now on.
+    RegistrationAccepted(AmfUeNgapId),
+    /// The number of registered phones changed to this, connected or not.
+    RegisteredPhones(usize),
     /// A phone completed its registration.
     Registered {
         /// The phone.

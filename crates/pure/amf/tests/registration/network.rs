@@ -152,6 +152,8 @@ pub(crate) struct Log {
     pub smf: Vec<Sent>,
     pub other_smf: Vec<Sent>,
     pub reported: Vec<Event>,
+    /// The reports that are only there to be counted.
+    pub counted: Vec<Event>,
 }
 
 impl Observer<Amf> for Log {
@@ -173,7 +175,12 @@ impl Observer<Amf> for Log {
                     log.push(message.clone());
                 }
             },
-            EventKind::Reported(report) => self.reported.push(report.clone()),
+            EventKind::Reported(report) => match report {
+                Event::RegistrationRequested { .. }
+                | Event::RegistrationAccepted(_)
+                | Event::RegisteredPhones(_) => self.counted.push(report.clone()),
+                _ => self.reported.push(report.clone()),
+            },
             _ => {}
         }
     }

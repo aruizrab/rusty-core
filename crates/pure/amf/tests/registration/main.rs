@@ -8,6 +8,7 @@
     reason = "clippy.toml allows it in tests, but not in what tests call"
 )]
 
+mod counted;
 mod data_sessions;
 mod deregistration;
 mod network;

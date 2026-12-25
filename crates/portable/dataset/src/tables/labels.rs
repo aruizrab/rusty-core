@@ -40,6 +40,8 @@ impl Labels {
             _ => cause.and_then(|cause| Some(self.pending.get(&cause)?.label)),
         };
         match &event.kind {
+            // It is about a whole interval, and not only about its cause.
+            EventKind::Reported(Event::Measured(_)) => return None,
             EventKind::Input(_) => {
                 // Each message arrives once, and each timer expires once.
                 self.forget(cause);

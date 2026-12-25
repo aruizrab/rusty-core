@@ -22,6 +22,9 @@ vulnerability name its CVE or advisory.
 - Every recorded run has all its events as a table, in JSONL and Parquet: each message,
   timer and report of a node, with the event that caused it and without keys.
   [Speed and memory](docs/performance.md) says what that costs.
+- Measurements in every recorded run, named after TS 28.552: registered phones, registrations, data
+  sessions and user traffic for each [interval](docs/datasets.md#measurements), as rows of the event
+  tables and as a file for Prometheus.
 - The step `ping`: a phone sends a packet through the gNB and the UPF to a simulated data
   network, which answers. Every scenario now has an SMF, a UPF and the data network
   `internet`.

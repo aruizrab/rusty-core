@@ -11,6 +11,7 @@
 mod capture;
 mod keys;
 mod manifest;
+mod openmetrics;
 mod pcapng;
 mod sctp;
 mod tables;
@@ -24,12 +25,13 @@ use std::net::Ipv4Addr;
 use rusty_core_codec::{pfcp::delivery::Datagram, traffic::TunnelDatagram};
 use rusty_core_node::{EventKind, NodeId, Observed, Observer, RunEvent};
 use rusty_core_scenario::{Interface, Scenario};
-use rusty_core_setup::{AnyNode, Event, Message, Timer};
+use rusty_core_setup::{AnyNode, Event, Measurement, Message, Timer};
 use serde::Serialize;
 
 use capture::{N2Capture, UdpCapture};
 use keys::KeyLog;
 use manifest::{Hashing, Manifest};
+use openmetrics::OpenMetrics;
 use tables::Tables;
 
 const SCENARIO: &str = "scenario.yaml";
@@ -39,6 +41,7 @@ const N4: &str = "n4.pcapng";
 const KEYS: &str = "keys.json";
 const JSONL: &str = "events.jsonl";
 const PARQUET: &str = "events.parquet";
+const METRICS: &str = "metrics.txt";
 const MANIFEST: &str = "manifest.json";
 
 /// Where a node receives GTP-U packets (TS 29.281 §4.4.2).
@@ -59,6 +62,7 @@ pub struct Recorder<'a, W: Write + Send, F> {
     files: BTreeMap<&'static str, W>,
     /// `None` only once the run has ended.
     tables: Option<Tables<Hashing<W>>>,
+    metrics: OpenMetrics,
     n2: Option<N2Capture<Hashing<W>>>,
     n3: Option<UdpCapture<Hashing<W>>>,
     n4: Option<UdpCapture<Hashing<W>>>,
@@ -101,6 +105,7 @@ impl<'a, W: Write + Send, F: FnMut(&str) -> io::Result<W>> Recorder<'a, W, F> {
             manifest: Manifest::new(scenario),
             files: BTreeMap::new(),
             tables: Some(tables),
+            metrics: OpenMetrics::default(),
             n2: None,
             n3: None,
             n4: None,
@@ -143,6 +148,10 @@ impl<'a, W: Write + Send, F: FnMut(&str) -> io::Result<W>> Recorder<'a, W, F> {
     /// If anything could not be written, now or during the run.
     pub fn finish(mut self) -> io::Result<Dataset<W>> {
         std::mem::replace(&mut self.result, Ok(()))?;
+        let mut metrics = Hashing::new((self.create)(METRICS)?);
+        let name = |what: Measurement| node_name(self.names, what.node()).into_owned();
+        self.metrics.finish(&mut metrics, name)?;
+        self.complete(METRICS, metrics)?;
         if let Some(tables) = self.tables.take() {
             let (jsonl, parquet) = tables.finish()?;
             self.complete(JSONL, jsonl)?;
@@ -191,6 +200,9 @@ impl<W: Write + Send, F> Recorder<'_, W, F> {
             let hidden = sent.without_keys();
             self.capture(event, to, sent, &hidden)?;
             message = Some(hidden);
+        }
+        if let EventKind::Reported(Event::Measured(measured)) = event.kind {
+            self.metrics.add(event.time.as_nanos(), measured);
         }
         if let Some(tables) = &mut self.tables {
             tables.add(event, message, self.names)?;

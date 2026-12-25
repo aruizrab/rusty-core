@@ -73,7 +73,7 @@ impl KeySet {
 }
 
 /// What a phone registers for (TS 24.501 §9.11.3.7).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize)]
 #[non_exhaustive]
 pub enum RegistrationKind {
     /// It was not registered.

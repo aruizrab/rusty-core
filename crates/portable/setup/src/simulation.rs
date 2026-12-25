@@ -27,7 +27,9 @@ use rusty_core_ue::{self as ue, Command, ConcealmentKey, Phone, WrongNetwork};
 use rusty_core_upf::Upf;
 
 use crate::{
-    AnyNode, Faults, SimKeys, home_network_key, nas_ciphering, subscribers,
+    AnyNode, Between, Faults, SimKeys, home_network_key,
+    measurements::Measurements,
+    nas_ciphering, subscribers,
     timeline::{Step, Timeline},
     user_plane::{self, HOST, N4_ADDRESS_OF_SMF, UPF_ADDRESS},
 };
@@ -37,11 +39,11 @@ const TIMELINE: NodeId = NodeId::new(0, 0);
 const TIMELINE_NAME: &str = "timeline";
 
 /// The core functions, one of each. A scenario says nothing about them.
-const AMF: NodeId = NodeId::new(1, 0);
+pub(crate) const AMF: NodeId = NodeId::new(1, 0);
 const AUSF: NodeId = NodeId::new(2, 0);
 const UDM: NodeId = NodeId::new(3, 0);
-const SMF: NodeId = NodeId::new(4, 0);
-const UPF: NodeId = NodeId::new(5, 0);
+pub(crate) const SMF: NodeId = NodeId::new(4, 0);
+pub(crate) const UPF: NodeId = NodeId::new(5, 0);
 /// The only data network. The scenario says nothing about it either.
 const INTERNET: NodeId = NodeId::new(6, 0);
 const AMF_NAME: &str = "amf";
@@ -73,7 +75,7 @@ const FIRST_SESSION: PduSessionId = match PduSessionId::new(1) {
 /// A run that is ready to start.
 pub struct Simulation {
     /// The nodes, none of which has started.
-    pub sim: Sim<AnyNode, Faults>,
+    pub sim: Sim<AnyNode, Between>,
     /// What to call each node in front of people.
     pub names: BTreeMap<NodeId, String>,
     /// The addresses of the nodes that have one on N3 or N4.
@@ -113,7 +115,7 @@ impl Simulation {
         check_names(scenario, &phones)?;
         let network = &scenario.network;
         let mut simulation = Self {
-            sim: Sim::with_hook(scenario.seed, Faults::default()),
+            sim: Sim::with_hook(scenario.seed, Between::default()),
             names: BTreeMap::new(),
             addresses: BTreeMap::from([(SMF, N4_ADDRESS_OF_SMF), (UPF, UPF_ADDRESS)]),
             registered_at_end: BTreeSet::new(),
@@ -197,7 +199,10 @@ impl Simulation {
             &simulation.names,
             AMF,
         )?;
-        *simulation.sim.hook_mut() = faults;
+        *simulation.sim.hook_mut() = Between {
+            faults,
+            measurements: Measurements::new(scenario),
+        };
         Ok(simulation)
     }
 

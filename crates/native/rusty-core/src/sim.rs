@@ -231,7 +231,7 @@ fn wrong_sessions(
 #[cfg(test)]
 mod tests {
     use rusty_core_scenario::Scenario;
-    use rusty_core_setup::Faults;
+    use rusty_core_setup::Between;
     use rusty_core_sim::Sim;
 
     use super::*;
@@ -248,7 +248,7 @@ mod tests {
     #[test]
     fn names_what_does_not_connect_or_register() {
         let mut simulation = example();
-        let mut without_amf = Sim::with_hook(1, Faults::default());
+        let mut without_amf = Sim::with_hook(1, Between::default());
         for (id, node) in simulation.sim.nodes() {
             if !matches!(node, AnyNode::Amf(_)) {
                 without_amf.insert(id, node.clone(), Time::ZERO).unwrap();
@@ -337,7 +337,7 @@ mod tests {
         assert!(text.contains(" packets of traffic sent and "), "{text}");
 
         let mut simulation = Simulation::new(&scenario).unwrap();
-        let mut without = Sim::with_hook(1, Faults::default());
+        let mut without = Sim::with_hook(1, Between::default());
         for (id, node) in simulation.sim.nodes() {
             if !matches!(node, AnyNode::DataNetwork(_)) {
                 without.insert(id, node.clone(), Time::ZERO).unwrap();

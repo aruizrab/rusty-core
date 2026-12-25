@@ -32,6 +32,11 @@
 //! does is an event ([`FaultEffect`]), and whatever follows from it names that event as its
 //! cause. A delayed message arrives in the order of its new time.
 //!
+//! # Measuring
+//!
+//! A [`Hook`] can also see all events, and report what it makes of them at certain moments. These
+//! reports are events too, with a number and a cause.
+//!
 //! # Saving a run
 //!
 //! [`Sim`] can be cloned and serialized between two steps, with everything in
@@ -54,7 +59,7 @@ use rusty_core_node::{
 };
 use serde::{Deserialize, Serialize};
 
-pub use hook::{Action, Hook, Incident, Interference, Sending, Tampering};
+pub use hook::{Action, Hook, Incident, Interference, Report, Sending, Tampering};
 pub use random::RandomStream;
 
 /// A simulation of nodes of type `N`, with a hook of type `H` between them.
@@ -213,6 +218,11 @@ impl<N: Node, H: Hook<N>> Sim<N, H> {
     /// Delivers the next input, or lets the hook act, and advances the time to that.
     /// Returns `false` if nothing is left to do.
     pub fn step(&mut self, observer: &mut (impl Observer<N> + ?Sized)) -> bool {
+        if let Some(next) = self.next_time() {
+            while let Some(time) = self.hook.next_report().filter(|time| *time < next) {
+                self.report(time, observer);
+            }
+        }
         if let Some(time) = self.hook.next_time()
             && self.next_input().is_none_or(|input| time <= input)
         {
@@ -242,11 +252,19 @@ impl<N: Node, H: Hook<N>> Sim<N, H> {
             kind,
         };
         let Some(slot) = self.nodes.get_mut(&to) else {
-            publish(observer, &event(EventKind::Lost(input.observed())));
+            publish(
+                &mut self.hook,
+                observer,
+                &event(EventKind::Lost(input.observed())),
+            );
             return true;
         };
 
-        publish(observer, &event(EventKind::Input(input.observed())));
+        publish(
+            &mut self.hook,
+            observer,
+            &event(EventKind::Input(input.observed())),
+        );
         let mut effects = mem::take(&mut self.effects);
         let mut ctx = Ctx::new(
             time,
@@ -254,7 +272,7 @@ impl<N: Node, H: Hook<N>> Sim<N, H> {
             slot.random.rng(),
             &mut self.next_id,
             &mut effects,
-            observer.wants_events(),
+            observer.wants_events() || self.hook.observes(),
         );
         slot.node.handle(input, &mut ctx);
         for effect in effects.drain(..) {
@@ -286,7 +304,7 @@ impl<N: Node, H: Hook<N>> Sim<N, H> {
                     to,
                     message: Observed::new(&message),
                 };
-                publish(observer, &event(id, message_sent));
+                publish(&mut self.hook, observer, &event(id, message_sent));
                 self.transmit(id, [node, to], message, observer);
             }
             Effect::SetTimer { id, timer } => {
@@ -294,7 +312,7 @@ impl<N: Node, H: Hook<N>> Sim<N, H> {
                     at: id.at(),
                     timer: &timer,
                 };
-                publish(observer, &event(id.event(), timer_set));
+                publish(&mut self.hook, observer, &event(id.event(), timer_set));
                 let input = Input::Timer(timer);
                 self.queue
                     .insert((id.at(), id.event()), Pending { to: node, input });
@@ -309,11 +327,19 @@ impl<N: Node, H: Hook<N>> Sim<N, H> {
                 if self.queue.get(&key).is_some_and(own) {
                     self.queue.remove(&key);
                     let set = timer.event();
-                    publish(observer, &event(id, EventKind::TimerCancelled { set }));
+                    publish(
+                        &mut self.hook,
+                        observer,
+                        &event(id, EventKind::TimerCancelled { set }),
+                    );
                 }
             }
             Effect::Emit { id, event: report } => {
-                publish(observer, &event(id, EventKind::Reported(&report)));
+                publish(
+                    &mut self.hook,
+                    observer,
+                    &event(id, EventKind::Reported(&report)),
+                );
             }
         }
     }
@@ -351,7 +377,7 @@ impl<N: Node, H: Hook<N>> Sim<N, H> {
                 Tampering::Duplicate(after) => FaultEffect::Duplicated { after: *after },
             };
             let kind = EventKind::Fault { fault, effect };
-            publish(observer, &event(id, last, from, now, kind));
+            publish(&mut self.hook, observer, &event(id, last, from, now, kind));
             match tampering {
                 Tampering::Drop => {
                     is_dropped = true;
@@ -373,7 +399,7 @@ impl<N: Node, H: Hook<N>> Sim<N, H> {
             let id = self.next_id.take_next();
             let effect = FaultEffect::Duplicated { after };
             let kind = EventKind::Fault { fault, effect };
-            publish(observer, &event(id, cause, from, now, kind));
+            publish(&mut self.hook, observer, &event(id, cause, from, now, kind));
             let time = now.after(delay.saturating_add(after));
             self.deliver((time, id), [from, to], copy);
         }
@@ -410,7 +436,11 @@ impl<N: Node, H: Hook<N>> Sim<N, H> {
             };
             let kind = EventKind::Fault { fault, effect };
             let id = self.next_id.take_next();
-            publish(observer, &event(id, cause, from, self.now, kind));
+            publish(
+                &mut self.hook,
+                observer,
+                &event(id, cause, from, self.now, kind),
+            );
         }
     }
 
@@ -429,7 +459,7 @@ impl<N: Node, H: Hook<N>> Sim<N, H> {
                 node,
                 kind: EventKind::Fault { fault, effect },
             };
-            publish(observer, &event);
+            publish(&mut self.hook, observer, &event);
         };
         match event {
             Incident::Restart(state) => {
@@ -466,7 +496,7 @@ impl<N: Node, H: Hook<N>> Sim<N, H> {
                             message: Observed::new(&notice),
                         },
                     };
-                    publish(observer, &event);
+                    publish(&mut self.hook, observer, &event);
                     self.deliver((self.now, id), [sender, to], notice.clone());
                 }
             }
@@ -483,7 +513,29 @@ impl<N: Node, H: Hook<N>> Sim<N, H> {
         while self.next_time().is_some_and(|time| time <= end) {
             self.step(observer);
         }
+        while let Some(time) = self.hook.next_report().filter(|time| *time <= end) {
+            self.report(time, observer);
+        }
         self.now = self.now.max(end);
+    }
+
+    /// Publishes what the hook reports about everything up to `time`.
+    fn report(&mut self, time: Time, observer: &mut (impl Observer<N> + ?Sized)) {
+        self.now = self.now.max(time);
+        for Report { node, cause, event } in self.hook.report() {
+            // It takes a number even if nobody watches.
+            let id = self.next_id.take_next();
+            let event = RunEvent {
+                id,
+                cause,
+                time: self.now,
+                node,
+                kind: EventKind::Reported(&event),
+            };
+            if observer.wants_events() {
+                observer.event(&event);
+            }
+        }
     }
 }
 
@@ -504,10 +556,15 @@ const fn event<M: HideKeys, T, E>(
     }
 }
 
+/// Tells the hook and whoever watches.
 fn publish<N: Node>(
+    hook: &mut impl Hook<N>,
     observer: &mut (impl Observer<N> + ?Sized),
     event: &RunEvent<'_, N::Message, N::Timer, N::Event>,
 ) {
+    if hook.observes() {
+        hook.observe(event);
+    }
     if observer.wants_events() {
         observer.event(event);
     }
@@ -515,19 +572,29 @@ fn publish<N: Node>(
 
 /// Saves a map as a list of pairs. Formats such as JSON only allow text as keys,
 /// and serde cannot always turn that back into a number.
-mod pairs {
+pub mod pairs {
     use alloc::{collections::BTreeMap, vec::Vec};
 
     use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
-    pub(crate) fn serialize<K: Serialize, V: Serialize, S: Serializer>(
+    /// Saves the pairs.
+    ///
+    /// # Errors
+    ///
+    /// If the format cannot save one.
+    pub fn serialize<K: Serialize, V: Serialize, S: Serializer>(
         map: &BTreeMap<K, V>,
         serializer: S,
     ) -> Result<S::Ok, S::Error> {
         serializer.collect_seq(map)
     }
 
-    pub(crate) fn deserialize<'de, K, V, D>(deserializer: D) -> Result<BTreeMap<K, V>, D::Error>
+    /// Reads what [`serialize`] saved.
+    ///
+    /// # Errors
+    ///
+    /// If there is something else.
+    pub fn deserialize<'de, K, V, D>(deserializer: D) -> Result<BTreeMap<K, V>, D::Error>
     where
         K: Deserialize<'de> + Ord,
         V: Deserialize<'de>,

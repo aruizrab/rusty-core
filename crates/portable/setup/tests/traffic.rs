@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use rusty_core_codec::traffic::Amount;
 use rusty_core_node::{EventKind, Observer, RunEvent, Time};
 use rusty_core_scenario::Scenario;
-use rusty_core_setup::{AnyNode, Event, Faults, Message, Simulation, Timer};
+use rusty_core_setup::{AnyNode, Between, Event, Message, Simulation, Timer};
 use rusty_core_sim::Sim;
 use rusty_core_ue::{self as ue, TrafficCounts};
 
@@ -183,7 +183,7 @@ fn a_saved_run_goes_on_with_its_traffic() {
     let mut sim = Simulation::new(&scenario).unwrap().sim;
     sim.run_until(Time::from_nanos(7_000_000_000), &mut ());
     let text = serde_json::to_string(&sim).unwrap();
-    let mut restored: Sim<AnyNode, Faults> = serde_json::from_str(&text).unwrap();
+    let mut restored: Sim<AnyNode, Between> = serde_json::from_str(&text).unwrap();
     let end = Time::from_nanos(15_000_000_000);
     sim.run_until(end, &mut ());
     restored.run_until(end, &mut ());

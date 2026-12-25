@@ -69,6 +69,7 @@ scripts/check-repeatable.sh   # Needs Node.js and wasm-bindgen-cli.
 scripts/check-wireshark.sh    # After changing the codec. Needs tshark.
 scripts/check-capture.sh      # After changing what a run records. Needs tshark.
 scripts/check-tables.sh       # The same. Needs Python with duckdb.
+scripts/check-metrics.sh      # The same. Needs promtool, which is part of Prometheus.
 scripts/check-quick-start.sh  # The same. Needs tshark and the client of DuckDB.
 scripts/fuzz.sh               # After changing the codec. Needs cargo-fuzz.
 scripts/measure-scale.sh      # After changing what a phone costs. Needs Linux, jq and valgrind.

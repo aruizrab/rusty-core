@@ -20,7 +20,7 @@ use rusty_core_codec::{
 };
 use rusty_core_gnb::{Downlink, Uplink};
 use rusty_core_node::{EventId, EventKind, FaultEffect, Input, NodeId, Observed, RunEvent};
-use rusty_core_setup::{Event, Message, Timer};
+use rusty_core_setup::{Event, Measured, Message, Part, Timer};
 use serde::Serialize;
 use serde_json::{Map, Value, json};
 
@@ -187,7 +187,10 @@ impl<'a> Row<'a> {
                 row.timer = Some(set.as_u64());
             }
             EventKind::Reported(report) => {
-                row.kind = "reported";
+                row.kind = match report {
+                    Event::Measured(_) => "measured",
+                    _ => "reported",
+                };
                 row.content = report_content(report)?;
             }
             EventKind::Fault { fault, effect } => {
@@ -445,7 +448,36 @@ fn report_content(report: &Event) -> io::Result<Content> {
         Event::Gnb(event) => tagged(event),
         Event::Phone(event) => tagged(event),
         Event::Misdirected { .. } => tagged(report),
+        Event::Measured(measured) => measured_content(measured),
     }
+}
+
+/// A measurement has the name that it has in TS 28.552.
+fn measured_content(
+    Measured {
+        what,
+        part,
+        value,
+        interval_ns,
+    }: &Measured,
+) -> io::Result<Content> {
+    let mut slice = Value::Null;
+    let mut cause = Value::Null;
+    match part {
+        Part::Whole => {}
+        Part::Slice(only) => slice = json!(only),
+        Part::Cause(only) => cause = json!(only),
+    }
+    Ok(Content {
+        name: Some(what.name().into()),
+        data: present([
+            ("value", json!(value)),
+            ("interval_ns", json!(interval_ns)),
+            ("slice", slice),
+            ("cause", cause),
+        ])?,
+        ..Content::default()
+    })
 }
 
 /// Takes the value of an enum apart into the name of its variant and what is in it. For other

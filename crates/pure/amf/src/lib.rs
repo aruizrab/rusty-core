@@ -238,6 +238,12 @@ impl Amf {
         self.phones.registration(supi)
     }
 
+    /// How many phones are registered, whether they are connected or not.
+    #[must_use]
+    pub fn registered_phones(&self) -> usize {
+        self.phones.registered()
+    }
+
     /// How many phones are connected, whether they are registered or not.
     #[must_use]
     pub fn connected_phones(&self) -> usize {
@@ -251,6 +257,7 @@ impl Node for Amf {
     type Event = Event;
 
     fn handle(&mut self, input: Input<Message, Timer>, ctx: &mut Ctx<'_, Self>) {
+        let registered = self.registered_phones();
         match input {
             // The gNB speaks first (TS 38.413 §8.7.1.1).
             Input::Start => {}
@@ -271,6 +278,10 @@ impl Node for Amf {
                 Message::Nausf(_) | Message::Nudm(_) => ctx.emit(|| Event::Ignored),
             },
             Input::Timer(timer) => self.expired(timer, ctx),
+        }
+        let now = self.registered_phones();
+        if now != registered {
+            ctx.emit(|| Event::RegisteredPhones(now));
         }
     }
 }
