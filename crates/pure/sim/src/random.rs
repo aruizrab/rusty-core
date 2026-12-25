@@ -1,7 +1,39 @@
 use rand_chacha::ChaCha8Rng;
-use rand_core::SeedableRng;
+use rand_core::{Rng, SeedableRng};
 use rusty_core_node::{NodeId, random_below};
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
+
+/// Where the nodes of a run get their random numbers from.
+///
+/// It is part of the type of a [`Sim`](crate::Sim), so a program that asks for another source
+/// than a [`Seed`] cannot end up with one that others can predict.
+pub trait Randomness: Clone + Serialize + DeserializeOwned {
+    /// What a node has of its own.
+    type Stream: Clone + Serialize + DeserializeOwned;
+
+    /// The stream of a new node.
+    fn stream(&self, node: NodeId) -> Self::Stream;
+
+    /// What the node draws from.
+    fn draw(stream: &mut Self::Stream) -> &mut dyn Rng;
+}
+
+/// A seed, from which all random numbers of a simulation follow.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct Seed(pub u64);
+
+impl Randomness for Seed {
+    type Stream = RandomStream;
+
+    fn stream(&self, node: NodeId) -> RandomStream {
+        RandomStream::new(self.0, node)
+    }
+
+    fn draw(stream: &mut RandomStream) -> &mut dyn Rng {
+        &mut stream.rng
+    }
+}
 
 /// A stream of random numbers: the one of a node, or one that a [`Hook`](crate::Hook) keeps.
 #[derive(Clone, Serialize, Deserialize)]
@@ -38,10 +70,6 @@ impl RandomStream {
     pub fn below(&mut self, bound: u64) -> u64 {
         random_below(&mut self.rng, bound)
     }
-
-    pub(crate) fn rng(&mut self) -> &mut ChaCha8Rng {
-        &mut self.rng
-    }
 }
 
 impl From<RandomStream> for Position {
@@ -69,8 +97,6 @@ impl From<Position> for RandomStream {
 mod tests {
     use alloc::vec::Vec;
 
-    use rand_core::Rng;
-
     use super::*;
 
     #[test]
@@ -79,15 +105,15 @@ mod tests {
         for words in 0..140 {
             let mut original = RandomStream::new(7, NodeId::new(2, 3));
             for _ in 0..words {
-                original.rng().next_u32();
+                original.rng.next_u32();
             }
             let saved = serde_json::to_string(&original).unwrap();
             let mut restored: RandomStream = serde_json::from_str(&saved).unwrap();
 
             let draw = |stream: &mut RandomStream| {
                 let mut bytes = [0; 5];
-                stream.rng().fill_bytes(&mut bytes);
-                let numbers: Vec<_> = (0..80).map(|_| stream.rng().next_u64()).collect();
+                stream.rng.fill_bytes(&mut bytes);
+                let numbers: Vec<_> = (0..80).map(|_| stream.rng.next_u64()).collect();
                 (bytes, numbers)
             };
             assert_eq!(

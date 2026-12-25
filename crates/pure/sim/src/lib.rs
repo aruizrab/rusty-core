@@ -1,5 +1,6 @@
-//! The runtime of `sim` mode: it runs state machines on virtual time, in one
-//! thread and in a defined order.
+//! The scheduler: it runs state machines in one thread and in a defined order. On virtual
+//! time it is the runtime of `sim` mode. A program that keeps its time at that of a clock, and
+//! connects it to the outside, has `run` mode (ADR 15).
 //!
 //! # Order
 //!
@@ -23,7 +24,15 @@
 //!
 //! Each node has its own `ChaCha8` stream. The seed of the run is the key and the
 //! [`NodeId`] selects the stream, so the numbers a node draws depend on nothing
-//! else. They are predictable by design and protect no secret.
+//! else. They are predictable by design and protect no secret. A program that needs others
+//! implements [`Randomness`].
+//!
+//! # The outside
+//!
+//! Nodes can be outside the program, behind a socket. Their groups are named with
+//! [`Sim::open_group`]. A message to such a node waits in [`Sim::take_outbound`] for the
+//! program to send it, and what the node sends comes in through [`Sim::send`]. Everything else
+//! is the same: observers see both messages, and hooks can interfere.
 //!
 //! # Interference
 //!
@@ -50,7 +59,10 @@ extern crate alloc;
 mod hook;
 mod random;
 
-use alloc::{collections::BTreeMap, vec::Vec};
+use alloc::{
+    collections::{BTreeMap, BTreeSet},
+    vec::Vec,
+};
 use core::{fmt, iter, mem, time::Duration};
 
 use rusty_core_node::{
@@ -60,19 +72,24 @@ use rusty_core_node::{
 use serde::{Deserialize, Serialize};
 
 pub use hook::{Action, Hook, Incident, Interference, Report, Sending, Tampering};
-pub use random::RandomStream;
+pub use random::{RandomStream, Randomness, Seed};
 
-/// A simulation of nodes of type `N`, with a hook of type `H` between them.
+/// A simulation of nodes of type `N`, with a hook of type `H` between them. `R` says where they
+/// get their random numbers from.
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(bound = "")]
-pub struct Sim<N: Node, H: Hook<N> = ()> {
-    seed: u64,
+pub struct Sim<N: Node, H: Hook<N> = (), R: Randomness = Seed> {
+    randomness: R,
     now: Time,
     next_id: EventId,
     #[serde(with = "pairs")]
-    nodes: BTreeMap<NodeId, Slot<N>>,
+    nodes: BTreeMap<NodeId, Slot<N, R>>,
     #[serde(with = "pairs")]
     queue: Queue<N>,
+    /// The groups whose nodes are outside.
+    outside: BTreeSet<u32>,
+    /// Messages for them, in order.
+    outbound: Vec<Outbound<N::Message>>,
     hook: H,
     /// Kept only to reuse its memory. Empty between steps.
     #[serde(skip)]
@@ -84,9 +101,9 @@ type Queue<N> = BTreeMap<(Time, EventId), Pending<<N as Node>::Message, <N as No
 
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(bound = "")]
-struct Slot<N: Node> {
+struct Slot<N: Node, R: Randomness> {
     node: N,
-    random: RandomStream,
+    random: R::Stream,
     /// Whether a fault restarted it, which then is the cause of its start.
     restarted: bool,
 }
@@ -95,6 +112,17 @@ struct Slot<N: Node> {
 struct Pending<M, T> {
     to: NodeId,
     input: Input<M, T>,
+}
+
+/// A message to a node outside.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Outbound<M> {
+    /// The node that sent it.
+    pub from: NodeId,
+    /// The node outside.
+    pub to: NodeId,
+    /// The message, with its keys.
+    pub message: M,
 }
 
 /// The simulation already has a node with this identifier.
@@ -121,12 +149,23 @@ impl<N: Node, H: Hook<N>> Sim<N, H> {
     /// An empty simulation at time zero.
     #[must_use]
     pub fn with_hook(seed: u64, hook: H) -> Self {
+        Self::with_randomness(Seed(seed), hook)
+    }
+}
+
+impl<N: Node, H: Hook<N>, R: Randomness> Sim<N, H, R> {
+    /// An empty simulation at time zero, whose nodes get their random numbers from
+    /// `randomness`.
+    #[must_use]
+    pub fn with_randomness(randomness: R, hook: H) -> Self {
         Self {
-            seed,
+            randomness,
             now: Time::ZERO,
             next_id: EventId::default(),
             nodes: BTreeMap::new(),
             queue: BTreeMap::new(),
+            outside: BTreeSet::new(),
+            outbound: Vec::new(),
             hook,
             effects: Vec::new(),
         }
@@ -187,7 +226,7 @@ impl<N: Node, H: Hook<N>> Sim<N, H> {
             id,
             Slot {
                 node,
-                random: RandomStream::new(self.seed, id),
+                random: self.randomness.stream(id),
                 restarted: false,
             },
         );
@@ -200,6 +239,21 @@ impl<N: Node, H: Hook<N>> Sim<N, H> {
             },
         );
         Ok(())
+    }
+
+    /// Says that the nodes of this group are outside, except for those that are inserted.
+    ///
+    /// There is no need to name them one by one, because a node can hear of one before the
+    /// program does.
+    pub fn open_group(&mut self, group: u32) {
+        self.outside.insert(group);
+    }
+
+    /// The messages that have arrived at nodes outside since the last call, in order. Whoever
+    /// opened a group has to call this again and again, because they are kept until then.
+    #[must_use]
+    pub fn take_outbound(&mut self) -> Vec<Outbound<N::Message>> {
+        mem::take(&mut self.outbound)
     }
 
     /// Sends a message from outside the simulation, in the name of `from`.
@@ -252,11 +306,17 @@ impl<N: Node, H: Hook<N>> Sim<N, H> {
             kind,
         };
         let Some(slot) = self.nodes.get_mut(&to) else {
-            publish(
-                &mut self.hook,
-                observer,
-                &event(EventKind::Lost(input.observed())),
-            );
+            let is_outside = self.outside.contains(&to.group());
+            let shown = input.observed();
+            let kind = if is_outside {
+                EventKind::Input(shown)
+            } else {
+                EventKind::Lost(shown)
+            };
+            publish(&mut self.hook, observer, &event(kind));
+            if is_outside && let Input::Message { from, message } = input {
+                self.outbound.push(Outbound { from, to, message });
+            }
             return true;
         };
 
@@ -269,7 +329,7 @@ impl<N: Node, H: Hook<N>> Sim<N, H> {
         let mut ctx = Ctx::new(
             time,
             to,
-            slot.random.rng(),
+            R::draw(&mut slot.random),
             &mut self.next_id,
             &mut effects,
             observer.wants_events() || self.hook.observes(),
