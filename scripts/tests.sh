@@ -35,6 +35,20 @@ rest='2026-12-25 | 300 µs | 380 µs | 18.5 KiB | 19.5 KiB | 46 | 4000000 | A |'
 expect "the newest measurement comes first" "| 2222222 | $rest
 | 1111111 | $rest" "$({ scale 11111111; scale 22222222; } | scripts/scale-table.sh | tail -n +3)"
 
+guide=$(mktemp)
+follow() { # guide, with ~~~ around its blocks
+  tr '~' '`' <<<"$1" >"$guide"
+  if scripts/check-quick-start.sh "$guide" >/dev/null 2>&1; then echo pass; else echo fail; fi
+}
+print=$'~~~sh\nx=1\n~~~\n~~~sh\nprintf "%s\\n" one "[t]*o $x" three\n~~~\n'
+expect "a guide that shows what its commands print passes" pass "$(follow "$print"$'~~~text\none\n[t]*o 1\nthree\n~~~')"
+expect "a guide may leave out lines" pass "$(follow "$print"$'~~~text\n...\nthree\n~~~')"
+expect "a guide that shows something else fails" fail "$(follow "$print"$'~~~text\none\nto 1\nthree\n~~~')"
+expect "a guide that leaves out lines without saying so fails" fail "$(follow "$print"$'~~~text\nthree\n~~~')"
+expect "a guide with a command that fails is noticed" fail "$(follow $'~~~sh\nfalse\necho\n~~~')"
+expect "a guide without commands fails" fail "$(follow 'Text')"
+rm "$guide"
+
 specs=$(mktemp -d)
 mkdir -p "$specs/docs/specs/clauses"
 printf '# comment\n24.501\t17.0.0\t-\n33.501\t17.0.0\t-\n' >"$specs/docs/specs/documents.tsv"

@@ -9,6 +9,8 @@ vulnerability name its CVE or advisory.
 
 ### Added
 
+- A [quick start](docs/quick-start.md) from the source code to a recorded run, open in Wireshark
+  and DuckDB. CI runs its commands.
 - Releases with static binaries for Linux on x86-64 and ARM64, and
   [a way to check](README.md#download-and-verify) that they were built from this repository.
 - `rusty-core sim`, which runs a scenario in which simulated gNBs connect to the
