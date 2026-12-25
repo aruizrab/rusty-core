@@ -121,28 +121,29 @@ impl Phone {
     }
 
     fn request_to_leave(
-        &self,
+        &mut self,
         guti: Option<Guti>,
         key_set: Option<u8>,
         switch_off: bool,
+        ctx: &mut Ctx<'_>,
     ) -> DeregistrationRequest {
         DeregistrationRequest {
             switch_off,
             access: AccessType::ThreeGpp,
             key_set: key_set.and_then(KeySet::native),
-            identity: self.identity(guti),
+            identity: self.identity(guti, ctx),
         }
     }
 
     /// Asks on a connection on which messages are protected.
     fn ask_to_leave(
-        &self,
+        &mut self,
         guti: Option<Guti>,
         mut session: Session,
         switch_off: bool,
         ctx: &mut Ctx<'_>,
     ) -> State {
-        let request = self.request_to_leave(guti, session.key_set(), switch_off);
+        let request = self.request_to_leave(guti, session.key_set(), switch_off, ctx);
         self.send(request, &mut session, ctx);
         if session.is_used_up() {
             self.drop_connection(ctx);
@@ -154,7 +155,7 @@ impl Phone {
     ///
     /// Without its keys, the phone could not prove who it is, and the network would have to
     /// authenticate it only to let it go. So this phone just counts itself as gone.
-    fn connect_to_leave(&self, known: Known, switch_off: bool, ctx: &mut Ctx<'_>) -> State {
+    fn connect_to_leave(&mut self, known: Known, switch_off: bool, ctx: &mut Ctx<'_>) -> State {
         let Known {
             guti,
             security: Some(mut security),
@@ -162,7 +163,7 @@ impl Phone {
         else {
             return gone(known, departure(switch_off), ctx);
         };
-        let request = self.request_to_leave(guti, Some(security.key_set), switch_off);
+        let request = self.request_to_leave(guti, Some(security.key_set), switch_off, ctx);
         let octets = match security.context.protect_initial(request) {
             // The network finds the keys by the temporary identity.
             Ok(octets) if guti.is_some() => octets,
@@ -181,14 +182,14 @@ impl Phone {
     }
 
     /// T3521 expired (§5.5.2.2.6 c).
-    pub(crate) fn ask_to_leave_again(&self, mut leaving: Leaving, ctx: &mut Ctx<'_>) -> State {
+    pub(crate) fn ask_to_leave_again(&mut self, mut leaving: Leaving, ctx: &mut Ctx<'_>) -> State {
         leaving.answer_due = None;
         leaving.expired += 1;
         if leaving.expired == LAST_EXPIRY {
             return self.stop_leaving(leaving, ctx);
         }
         let Leaving { guti, session, .. } = &mut leaving;
-        let request = self.request_to_leave(*guti, session.key_set(), false);
+        let request = self.request_to_leave(*guti, session.key_set(), false, ctx);
         self.send_or_start_with(request, session, ctx);
         if leaving.session.is_used_up() {
             return self.stop_leaving(leaving, ctx);
@@ -222,6 +223,7 @@ impl Phone {
             }
             Outcome::NotGenuine => return self.stop_leaving(leaving, ctx),
             Outcome::Other(Nas::DeregistrationAccept(_)) => {
+                self.identity.forget_suci(ctx);
                 return gone(leaving.end(ctx), Departure::Wanted, ctx);
             }
             // Both want the same. The phone need not register again, even if it should (d).
@@ -237,6 +239,7 @@ impl Phone {
                 return self.removed(known, request.cause, ctx);
             }
             Outcome::Other(Nas::AuthenticationReject(_)) => {
+                self.identity.forget_suci(ctx);
                 leaving.end(ctx);
                 return gone(Known::default(), Departure::AuthenticationRejected, ctx);
             }
@@ -286,7 +289,7 @@ impl Phone {
     /// The phone has one cell. So where a real one looks for another cell, area or network,
     /// this one stops.
     fn removed(&mut self, known: Known, cause: Option<GmmCause>, ctx: &mut Ctx<'_>) -> State {
-        self.attempts = 0;
+        self.reset_attempts(ctx);
         let departure = Departure::Removed(cause);
         match cause {
             // The phone could only ask for the slices again that it may not use.

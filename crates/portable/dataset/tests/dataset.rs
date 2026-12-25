@@ -323,6 +323,7 @@ fn no_file_has_a_key_unless_the_scenario_asks() {
         octets::<32>(&authentication["k_ausf"]).to_vec(),
         octets::<32>(&authentication["k_seaf"]).to_vec(),
         octets::<32>(&authentication["k_amf"]).to_vec(),
+        octets::<32>(&exported["home_network_key"]["private_key"]).to_vec(),
     ];
     // Also shows that the exported K_AMF is the one that the core uses.
     let k_amf = KAmf::from_bytes(octets(&authentication["k_amf"]));

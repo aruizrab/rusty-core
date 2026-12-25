@@ -17,18 +17,25 @@
 //! with 128-NEA2 and 128-NIA2, which use AES. The algorithms that use SNOW 3G
 //! (128-NEA1 and 128-NIA1) and ZUC (128-NEA3 and 128-NIA3) are not implemented.
 //!
-//! AES with its modes, SHA-256 and HMAC come from the `RustCrypto` crates.
+//! [`HomeNetworkPublicKey`] conceals the permanent identity of a phone, and
+//! [`HomeNetworkPrivateKey`](key::HomeNetworkPrivateKey) reveals it.
+//!
+//! AES with its modes, SHA-256, HMAC and the curve secp256r1 come from the `RustCrypto`
+//! crates, and Curve25519 from `x25519-dalek`.
 
 #![no_std]
 
+extern crate alloc;
 #[cfg(test)]
 extern crate std;
 
+mod concealment;
 mod kdf;
 pub mod key;
 mod milenage;
 mod nas;
 
+pub use concealment::{HomeNetworkPublicKey, InvalidPublicKey, NotRevealed, Profile};
 pub use kdf::{InputTooLong, NasAlgorithm};
 pub use milenage::Milenage;
 pub use nas::{Direction, NasCount};

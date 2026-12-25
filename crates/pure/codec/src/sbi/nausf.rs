@@ -162,8 +162,14 @@ pub enum Error {
     ServingNetworkNotAuthorized,
     /// `USER_NOT_FOUND`
     UserNotFound,
-    /// `UNSUPPORTED_PROTECTION_SCHEME`: the SUCI cannot be read.
+    /// `UNSUPPORTED_PROTECTION_SCHEME`: the home network does not know how the SUCI is
+    /// protected.
     UnsupportedProtectionScheme,
+    /// `INVALID_HN_PUBLIC_KEY_IDENTIFIER`: the home network has no such key for the scheme
+    /// of the SUCI.
+    InvalidPublicKeyId,
+    /// `INVALID_SCHEME_OUTPUT`: the SUCI cannot be decrypted, whatever the reason.
+    InvalidSchemeOutput,
     /// `AV_GENERATION_PROBLEM`: the UDM could not make a challenge.
     AvGenerationProblem,
     /// `UPSTREAM_SERVER_ERROR`: the UDM did not answer.

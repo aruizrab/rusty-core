@@ -75,5 +75,8 @@ challenge. Its `rand` is the RAND of an Authentication Request in the capture. A
 that request, `k_nas_enc` decrypts the messages of the phone with 128-NEA2 and
 `k_nas_int` checks them with 128-NIA2 (TS 33.501 Annex D). Values are hexadecimal.
 
+If the phones conceal their permanent identity, `home_network_key` has the private key that
+reveals it, and the `profile` of TS 33.501 §C.3.4 that it is for.
+
 These are test keys from the seed of the scenario. Who has `scenario.yaml` can
 compute them, with or without `keys.json`.
