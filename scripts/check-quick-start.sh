@@ -3,7 +3,8 @@
 # tshark 4.2 or later and the command line client of DuckDB. Another file can be named.
 #
 # Every sh block runs, in order and in the same shell. A text block has to be what the sh
-# block before it printed, where "..." stands for anything.
+# block before it printed, where "..." stands for anything. Other blocks are errors, so that
+# none is left out by mistake.
 set -euo pipefail
 root=$(cd "$(dirname "$0")/.." && pwd)
 guide=$(realpath "${1:-$root/docs/quick-start.md}")
@@ -11,7 +12,11 @@ guide=$(realpath "${1:-$root/docs/quick-start.md}")
 export LC_ALL=C.UTF-8 # The guide has arrows and tables.
 work=$(mktemp -d)
 doing="read $guide"
-trap 'status=$?; rm -rf "$work"; ((status == 0)) || echo "error: could not $doing" >&2' EXIT
+finish() {
+  rm -rf "$work"
+  [[ -z $doing ]] || { echo "error: could not $doing" >&2; exit 1; } # Also after an exit 0.
+}
+trap finish EXIT
 mkdir "$work/reader"
 cd "$work/reader"
 
@@ -49,8 +54,12 @@ for i in "${!lines[@]}"; do
         ran=$((ran + 1))
         ;;
       text) compare "${block%$'\n'}" ;;
+      *) false ;;
     esac
     kind=''
+  elif [[ -z $kind && $line =~ ^[[:space:]]*(\`\`\`|~~~) ]]; then
+    doing="read the block in line $((i + 1)) of $guide"
+    false # Written in a way that the lines above do not know.
   else
     block+=$line$'\n'
   fi
@@ -58,4 +67,7 @@ done
 
 doing="find commands in $guide"
 ((ran > 0))
+doing="find the end of the last block in $guide"
+[[ -z $kind ]]
+doing=''
 echo "All $ran blocks of commands in ${guide##*/} work and print what it says"

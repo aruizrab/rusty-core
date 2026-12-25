@@ -46,6 +46,10 @@ expect "a guide may leave out lines" pass "$(follow "$print"$'~~~text\n...\nthre
 expect "a guide that shows something else fails" fail "$(follow "$print"$'~~~text\none\nto 1\nthree\n~~~')"
 expect "a guide that leaves out lines without saying so fails" fail "$(follow "$print"$'~~~text\nthree\n~~~')"
 expect "a guide with a command that fails is noticed" fail "$(follow $'~~~sh\nfalse\necho\n~~~')"
+expect "a guide with a command that ends the shell fails" fail "$(follow $'~~~sh\nexit 0\n~~~')"
+expect "a guide with another kind of block fails" fail "$(follow "$print"$'~~~bash\ntrue\n~~~')"
+expect "a guide with an indented block fails" fail "$(follow "$print"$'  ~~~sh\ntrue\n  ~~~')"
+expect "a guide with a block that does not end fails" fail "$(follow "$print"$'~~~sh\nfalse')"
 expect "a guide without commands fails" fail "$(follow 'Text')"
 rm "$guide"
 

@@ -33,9 +33,9 @@ twice.
 cargo run -- sim scenarios/one-ping.yaml runs/first
 ```
 
-The first time, this also builds the program, which takes a minute or more and about 2 GB of disk
-space. The run itself takes less than a second, because its time is virtual. It prints
-one line for each thing that happens, and ends like this:
+The first time, this also builds the program, which takes a minute or more and about 3 GB of disk
+space with the Rust toolchain. The run itself takes less than a second, because its time is
+virtual. It prints one line for each thing that happens, and ends like this:
 
 ```text
 ...
@@ -128,8 +128,9 @@ cargo run -- sim runs/late.yaml runs/late
 ```
 
 In the table of this run, each event that follows from the fault has a `label`, which is the
-`id` of the row of the fault. So you know the cause of what you see, for example to train or
-judge a program that looks for faults:
+`id` of the row of the fault. That can help to train or judge a program that looks for faults. A
+label [misses some effects](datasets.md#labels), such as an answer that never comes because a
+message was dropped. This lists what the nodes reported, with the fault behind it:
 
 ```sh
 duckdb -box -c "
@@ -158,7 +159,7 @@ second later, has no label.
 
 ## 6. Repeat it
 
-The same scenario and version of Rusty Core give the same bytes. The manifest has the
+The same scenario and commit of Rusty Core give the same bytes. The manifest has the
 checksums of all other files except `host.json`, so it is enough to compare that:
 
 ```sh
