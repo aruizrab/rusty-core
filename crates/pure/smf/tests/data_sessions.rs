@@ -134,8 +134,12 @@ fn message(transaction: Option<Transaction>, body: impl Into<Body>) -> NasContai
 
 /// Reads what the SMF has for a phone.
 fn read(nas: Option<&NasContainer>) -> (Option<Transaction>, Body) {
-    let message = sm::Message::decode(&nas.unwrap().0).unwrap();
-    assert_eq!(message.session, Some(number()));
+    read_about(Some(number()), nas.unwrap())
+}
+
+fn read_about(session: Option<PduSessionId>, nas: &NasContainer) -> (Option<Transaction>, Body) {
+    let message = sm::Message::decode(&nas.0).unwrap();
+    assert_eq!(message.session, session);
     (message.transaction, message.body)
 }
 
@@ -938,6 +942,15 @@ fn phones_in_one_data_network_cannot_get_the_same_address() {
     );
 }
 
+/// An element that a receiver must understand, but does not (TS 24.007 §11.2.4).
+const UNKNOWN_ELEMENT: [u8; 3] = [0x0E, 1, 0];
+
+/// TS 24.501 §7.3.2 b.
+fn release_reject() -> (Option<Transaction>, Body) {
+    let cause = SmCause::InvalidSessionIdentity;
+    (OPENING, ReleaseReject { cause }.into())
+}
+
 #[test]
 fn a_message_that_does_not_ask_for_a_session_is_refused() {
     let status = |cause, transaction| Some((transaction, Status { cause }.into()));
@@ -948,7 +961,14 @@ fn a_message_that_does_not_ask_for_a_session_is_refused() {
     other_session.0[1] = 6;
     let mut unknown_type = message(OPENING, request);
     unknown_type.0[3] = 0xff;
-    // TS 24.501 §7.3.1 c and §7.4.
+    let mut no_session = message(OPENING, release);
+    no_session.0[1] = 0;
+    let mut nothing = no_session.clone();
+    nothing.0[2] = 0;
+    let complete = message(OPENING, ReleaseComplete { cause: None });
+    let mut faulty_complete = complete.clone();
+    faulty_complete.0.extend(UNKNOWN_ELEMENT);
+    // TS 24.501 §7.3 and §7.4.
     for (nas, answer) in [
         (
             message(None, request),
@@ -972,13 +992,20 @@ fn a_message_that_does_not_ask_for_a_session_is_refused() {
             status(SmCause::MessageTypeNotImplemented, OPENING),
         ),
         (other_session, None),
+        (no_session, Some(release_reject())),
+        (nothing, status(SmCause::InvalidPtiValue, None)),
+        (complete, status(SmCause::PtiMismatch, OPENING)),
+        (faulty_complete, status(SmCause::PtiMismatch, OPENING)),
         (NasContainer(vec![0x2e]), None),
     ] {
         let mut core = Core::new();
+        // The answer is about the session that the phone named.
+        let session = nas.0.get(1).and_then(|&id| PduSessionId::new(id).ok());
         core.create_from(AMF, 1, "1", "internet", nas);
         let refusal = core.created().unwrap_err();
         assert_eq!(refusal.error, nsmf::Error::N1SmError);
-        assert_eq!(refusal.nas.as_ref().map(|nas| read(Some(nas))), answer);
+        let refused = refusal.nas.map(|nas| read_about(session, &nas));
+        assert_eq!(refused, answer);
         core.assert_nothing_is_left();
     }
 }
@@ -1547,6 +1574,58 @@ fn a_message_that_does_not_fit_changes_nothing() {
         let expected = (transaction, Status { cause }.into());
         assert_eq!(read(answer.nas.as_ref()), expected);
         assert_eq!((answer.gnb, sent), (None, vec![]));
+    }
+}
+
+/// The numbers of a message come before its type and its content (TS 24.501 §7.1 and §7.3).
+#[test]
+fn a_faulty_message_is_first_checked_for_its_transaction() {
+    let complete = ReleaseComplete { cause: None };
+    let other = Transaction::new(7);
+    let nas = |transaction, code: u8, rest: &[u8]| {
+        let mut nas = message(transaction, complete);
+        nas.0[3] = code;
+        nas.0.extend(rest);
+        nas
+    };
+    let answer = |core: &mut Core, context, nas: NasContainer| {
+        let session = PduSessionId::new(nas.0[1]).ok();
+        core.update_from(AMF, context, Some(nas), None);
+        let (answer, sent) = core.updated();
+        assert_eq!(sent, []);
+        let nas = answer.unwrap_err().nas;
+        nas.map(|nas| read_about(session, &nas))
+    };
+    let status = |transaction, cause| Some((transaction, Status { cause }.into()));
+
+    // No release is under way, and never a change of a session.
+    let mut core = Core::new();
+    let context = core.opened(1);
+    for transaction in [None, OPENING, other] {
+        for (code, rest) in [(212, &UNKNOWN_ELEMENT[..]), (204, &[]), (205, &[])] {
+            let nas = nas(transaction, code, rest);
+            let expected = status(transaction, SmCause::PtiMismatch);
+            assert_eq!(answer(&mut core, context, nas), expected, "{code}");
+        }
+    }
+    // A request without a session gets the same answer whether its content is correct or not.
+    for rest in [&[][..], &UNKNOWN_ELEMENT] {
+        let mut nas = nas(OPENING, 209, rest);
+        nas.0[1] = 0;
+        assert_eq!(answer(&mut core, context, nas), Some(release_reject()));
+    }
+
+    // Now one is, and only its transaction gets as far as the content.
+    let request = ReleaseRequest { cause: None };
+    core.phone_says(context, other, request).0.unwrap();
+    for (transaction, cause) in [
+        (other, SmCause::InvalidMandatoryInformation),
+        (OPENING, SmCause::PtiMismatch),
+        (None, SmCause::PtiMismatch),
+    ] {
+        let nas = nas(transaction, 212, &UNKNOWN_ELEMENT);
+        let expected = status(transaction, cause);
+        assert_eq!(answer(&mut core, context, nas), expected);
     }
 }
 

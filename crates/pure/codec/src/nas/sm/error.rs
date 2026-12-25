@@ -53,6 +53,17 @@ pub(super) struct Header {
     pub(super) code: u8,
 }
 
+/// A procedure of a data session (TS 24.501 §6.3 and §6.4).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Procedure {
+    /// It sets a session up.
+    Establishment,
+    /// It changes a session. That is not implemented, so none is ever under way.
+    Modification,
+    /// It releases a session.
+    Release,
+}
+
 /// What the header of a message says about its fate, before anybody looks at the content.
 enum Verdict {
     /// Nobody gets an answer.
@@ -141,7 +152,8 @@ impl DecodeError {
     /// It can be about the header and not the [`fault`](Self::fault), because the checks have
     /// an order (§7.1): the transaction (§7.3.1), the session (§7.3.2), the type (§7.4) and
     /// then the content. Only what the message itself shows is checked. Whether its
-    /// transaction or session is in use is for the receiver to find out.
+    /// transaction or session is in use is for the receiver to find out. For the transaction,
+    /// [`ends`](Self::ends) says when that matters more than this cause.
     #[must_use]
     pub const fn cause(self, receiver: Side) -> Option<SmCause> {
         let Some(header) = self.header else {
@@ -164,6 +176,41 @@ impl DecodeError {
             Fault::PacketFilter => SmCause::SyntacticalPacketFilterError,
             Fault::TooLong | Fault::Malformed => SmCause::ProtocolErrorUnspecified,
         })
+    }
+
+    /// The procedure that the message ends, or `None` if it is a message that ends none for
+    /// this receiver.
+    ///
+    /// The transaction of such a message must be that of a procedure under way, and this is
+    /// checked before the content (§7.1). So if it is not, the receiver reports
+    /// [`SmCause::PtiMismatch`] and not the [`cause`](Self::cause) (§7.3.1, network, a, and
+    /// phone, a to c). An exception is a message that the phone ignores, which has no cause.
+    ///
+    /// Commands to release a session are not among them, because the phone has to look at
+    /// more than that: the network can repeat one that the phone has already followed.
+    #[must_use]
+    pub const fn ends(self, receiver: Side) -> Option<Procedure> {
+        let Some(header) = self.header else {
+            return None;
+        };
+        match (receiver, header.code) {
+            (Side::Phone, Message::ESTABLISHMENT_ACCEPT | Message::ESTABLISHMENT_REJECT) => {
+                Some(Procedure::Establishment)
+            }
+            (Side::Phone, Message::MODIFICATION_REJECT)
+            | (
+                Side::Network,
+                Message::MODIFICATION_COMPLETE | Message::MODIFICATION_COMMAND_REJECT,
+            ) => Some(Procedure::Modification),
+            // The network also starts this by itself, and then there is no transaction.
+            (Side::Phone, Message::MODIFICATION_COMMAND) if header.transaction.is_some() => {
+                Some(Procedure::Modification)
+            }
+            (Side::Phone, Message::RELEASE_REJECT) | (Side::Network, Message::RELEASE_COMPLETE) => {
+                Some(Procedure::Release)
+            }
+            _ => None,
+        }
     }
 
     /// The message to answer with, or `None` if nobody can be told. It reports the

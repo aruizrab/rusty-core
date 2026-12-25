@@ -10,8 +10,8 @@ use core::{net::Ipv4Addr, time::Duration};
 
 use rusty_core_codec::{
     nas::{
-        NasContainer,
-        sm::{self, EstablishmentReject, SmCause, Transaction},
+        NasContainer, Side,
+        sm::{self, EstablishmentReject, ReleaseReject, SmCause, Status, Transaction},
     },
     pfcp::{self, CreatedPdr, Seid},
     sbi::{
@@ -193,6 +193,46 @@ impl DataSession {
 
 fn encode(message: &sm::Message) -> Option<NasContainer> {
     message.encode().map(NasContainer).ok()
+}
+
+/// What to tell a phone about a message that cannot be read.
+fn answer_unreadable(
+    error: sm::DecodeError,
+    is_releasing: impl FnOnce(Option<Transaction>) -> bool,
+) -> Option<NasContainer> {
+    let mut answer = error.answer(Side::Network)?;
+    let fits = match error.ends(Side::Network) {
+        Some(sm::Procedure::Release) => is_releasing(answer.transaction),
+        // Nobody is told to change a session.
+        Some(sm::Procedure::Modification) => false,
+        Some(sm::Procedure::Establishment) | None => true,
+    };
+    if !fits {
+        // TS 24.501 §7.3.1 a, which comes before the type and the content (§7.1).
+        let cause = SmCause::PtiMismatch;
+        answer.body = Status { cause }.into();
+    }
+    encode(&answer)
+}
+
+/// What to tell a phone whose message is not about the session that the AMF names. They mean
+/// different sessions, so there is nobody to tell, except that a request to release a session
+/// without its number gets an answer (TS 24.501 §7.3.1 c and §7.3.2 b).
+fn answer_other_session(message: &sm::Message) -> Option<NasContainer> {
+    if message.session.is_some() || !matches!(message.body, sm::Body::ReleaseRequest(_)) {
+        return None;
+    }
+    let body = if message.transaction.is_none() {
+        let cause = SmCause::InvalidPtiValue;
+        Status { cause }.into()
+    } else {
+        let cause = SmCause::InvalidSessionIdentity;
+        ReleaseReject { cause }.into()
+    };
+    encode(&sm::Message {
+        body,
+        ..message.clone()
+    })
 }
 
 impl Smf {

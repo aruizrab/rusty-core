@@ -13,7 +13,7 @@ use rusty_core_codec::{
 };
 use rusty_core_node::{Ctx, NodeId};
 
-use super::{Asker, Stage, answer_update, encode, update_error};
+use super::{Asker, Stage, answer_other_session, answer_unreadable, answer_update, update_error};
 use crate::Smf;
 
 impl Smf {
@@ -69,11 +69,12 @@ impl Smf {
         };
         let message = match sm::Message::decode(&nas.0) {
             Ok(message) if message.session == Some(session.session) => message,
-            // The AMF and the phone mean different sessions, so there is nobody to tell.
-            Ok(_) => return answer_update(update, unreadable(None), ctx),
+            Ok(message) => {
+                let nas = answer_other_session(&message);
+                return answer_update(update, unreadable(nas), ctx);
+            }
             Err(error) => {
-                let answer = error.answer(Side::Network);
-                let nas = answer.as_ref().and_then(encode);
+                let nas = answer_unreadable(error, |of| self.is_releasing(id, of));
                 return answer_update(update, unreadable(nas), ctx);
             }
         };

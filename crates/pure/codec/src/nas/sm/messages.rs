@@ -134,7 +134,7 @@ impl Message {
     pub(super) const RELEASE_REQUEST: u8 = 209;
     pub(super) const RELEASE_REJECT: u8 = 210;
     pub(super) const RELEASE_COMMAND: u8 = 211;
-    const RELEASE_COMPLETE: u8 = 212;
+    pub(super) const RELEASE_COMPLETE: u8 = 212;
     const STATUS: u8 = 214;
     // These are not implemented, but the checks of the header know them.
     pub(super) const AUTHENTICATION_COMMAND: u8 = 197;
@@ -142,6 +142,9 @@ impl Message {
     pub(super) const AUTHENTICATION_RESULT: u8 = 199;
     pub(super) const MODIFICATION_REQUEST: u8 = 201;
     pub(super) const MODIFICATION_REJECT: u8 = 202;
+    pub(super) const MODIFICATION_COMMAND: u8 = 203;
+    pub(super) const MODIFICATION_COMPLETE: u8 = 204;
+    pub(super) const MODIFICATION_COMMAND_REJECT: u8 = 205;
 
     /// Decodes a message, which must take up all the octets.
     ///

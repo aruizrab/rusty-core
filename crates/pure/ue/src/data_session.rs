@@ -8,9 +8,9 @@ use rusty_core_codec::{
     nas::{
         DlNasTransport, NasContainer, RequestType, Side, UlNasTransport,
         sm::{
-            self, Body, EstablishmentAccept, EstablishmentRequest, Fault, FlowDescription,
-            PduAddress, QosRule, ReleaseCommand, ReleaseComplete, ReleaseRequest, SmCause, Status,
-            Transaction,
+            self, Body, DecodeError, EstablishmentAccept, EstablishmentRequest, Fault,
+            FlowDescription, PduAddress, QosRule, ReleaseCommand, ReleaseComplete, ReleaseRequest,
+            SmCause, Status, Transaction,
         },
     },
     session::{Ambr, SessionType, SscMode},
@@ -462,7 +462,7 @@ impl Phone {
                 let Some(answer) = error.answer(Side::Phone) else {
                     return;
                 };
-                (answer, error.cause(Side::Phone))
+                (answer, Some(error))
             }
         };
         // The number 0 in the message is ignored (§7.3.2), and so is another session than
@@ -479,7 +479,7 @@ impl Phone {
         }
         match fault {
             None => self.handle_session_message(registered, id, message, ctx),
-            Some(cause) => self.handle_faulty_message(registered, id, message, cause, ctx),
+            Some(error) => self.handle_faulty_message(registered, id, message, error, ctx),
         }
     }
 
@@ -570,18 +570,28 @@ impl Phone {
         registered: &mut Registered,
         id: PduSessionId,
         answer: sm::Message,
-        cause: SmCause,
+        error: DecodeError,
         ctx: &mut Ctx<'_>,
     ) {
+        let Some(cause) = error.cause(Side::Phone) else {
+            return;
+        };
         let transaction = answer.transaction;
+        let procedure = registered.sessions.procedure_of(id, transaction);
+        let fits = match error.ends(Side::Phone) {
+            Some(sm::Procedure::Establishment) => procedure == Procedures::Opening,
+            Some(sm::Procedure::Release) => procedure == Procedures::Closing,
+            // In a transaction that the phone knows, only the type is wrong.
+            Some(sm::Procedure::Modification) => procedure != Procedures::Unknown,
+            None => true,
+        };
+        if !fits {
+            self.refuse_answer(registered, id, transaction, procedure, ctx);
+            return;
+        }
         match answer.body {
             // An accept (§6.4.1.3 and §7.5.3).
             Body::ReleaseRequest(_) => {
-                let procedure = registered.sessions.procedure_of(id, transaction);
-                if procedure != Procedures::Opening {
-                    self.refuse_answer(registered, id, transaction, procedure, ctx);
-                    return;
-                }
                 let Some(Entry { dnn, .. }) = registered.sessions.take(id, ctx) else {
                     return;
                 };
