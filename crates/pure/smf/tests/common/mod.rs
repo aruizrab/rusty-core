@@ -5,15 +5,12 @@ use std::{collections::BTreeMap, net::Ipv4Addr, time::Duration};
 
 use rand_chacha::ChaCha8Rng;
 use rand_core::SeedableRng;
-use rusty_core_codec::{
-    pfcp::{
-        self, Addresses, ApplyAction, CreateFar, CreatePdr, CreateQer, DestinationInterface,
-        Direction, Family, FarId, ForwardingParameters, GateStatus, LocalTunnel, NetworkInstance,
-        OuterHeaderCreation, OuterHeaderRemoval, Pdi, PdnType, PdrId, PhoneAddress, PhoneTraffic,
-        QerId, Seid, SourceInterface, Timestamp, Tunnel, UpdateFar, UpdateForwardingParameters,
-        delivery::Datagram,
-    },
-    traffic::IpPacket,
+use rusty_core_codec::pfcp::{
+    self, Addresses, ApplyAction, CreateFar, CreatePdr, CreateQer, DestinationInterface, Direction,
+    Family, FarId, ForwardingParameters, GateStatus, LocalTunnel, NetworkInstance,
+    OuterHeaderCreation, OuterHeaderRemoval, Pdi, PdnType, PdrId, PhoneAddress, PhoneTraffic,
+    QerId, Seid, SourceInterface, Timestamp, Tunnel, UpdateFar, UpdateForwardingParameters,
+    delivery::Datagram,
 };
 use rusty_core_node::{Ctx, Effect, EventId, Input, Node, NodeId, Time};
 use rusty_core_smf::{self as smf, NewSession, NotSent, Smf};
@@ -22,10 +19,9 @@ use rusty_core_upf::{self as upf, Upf};
 
 pub(crate) const SMF: NodeId = NodeId::new(1, 0);
 pub(crate) const UPF: NodeId = NodeId::new(2, 0);
-pub(crate) const UDM: NodeId = NodeId::new(3, 0);
-// 4 is for the AMFs of the tests that have some.
-pub(crate) const GNB: NodeId = NodeId::new(5, 0);
-pub(crate) const INTERNET: NodeId = NodeId::new(6, 0);
+pub(crate) const GNB: NodeId = NodeId::new(3, 0);
+pub(crate) const INTERNET: NodeId = NodeId::new(4, 0);
+pub(crate) const UDM: NodeId = NodeId::new(5, 0);
 
 /// Types of PFCP messages, the second octet (TS 29.244 §7.3).
 pub(crate) const HEARTBEAT: u8 = 1;
@@ -84,8 +80,8 @@ pub(crate) fn smf_config() -> smf::Config {
     }
 }
 
-fn new_upf() -> Upf {
-    Upf::new(upf::Config {
+fn upf_config() -> upf::Config {
+    upf::Config {
         name: pfcp::NodeId::Name("upf.example".into()),
         n4_address: Ipv4Addr::new(192, 0, 2, 4),
         n3_address: Ipv4Addr::new(192, 0, 2, 5),
@@ -94,7 +90,14 @@ fn new_upf() -> Upf {
         data_networks: BTreeMap::from([(INTERNET, NetworkInstance(b"internet".into()))]),
         silence_after_start: Duration::ZERO,
         epoch: EPOCH,
-    })
+    }
+}
+
+/// The clock of the UPF is an hour behind.
+pub(crate) fn earlier_upf_config() -> upf::Config {
+    let mut config = upf_config();
+    config.epoch.0 -= 3600;
+    config
 }
 
 /// Arrives at once.
@@ -129,7 +132,7 @@ impl Network {
         let mut network = Self {
             now: Time::ZERO,
             smf: Smf::new(config),
-            upf: new_upf(),
+            upf: Upf::new(upf_config()),
             smf_events: Vec::new(),
             upf_events: Vec::new(),
             sent: Vec::new(),
@@ -163,8 +166,12 @@ impl Network {
     }
 
     pub(crate) fn restart_upf(&mut self, downtime: Duration) {
+        self.restart_upf_with(upf_config(), downtime);
+    }
+
+    pub(crate) fn restart_upf_with(&mut self, config: upf::Config, downtime: Duration) {
         self.stop(1, downtime);
-        self.upf = new_upf();
+        self.upf = Upf::new(config);
         self.upf_does(|upf, ctx| upf.handle(Input::Start, ctx));
     }
 
@@ -311,21 +318,6 @@ impl Network {
     pub(crate) fn sessions_of_smf(&self) -> Vec<Seid> {
         self.smf.sessions().collect()
     }
-}
-
-/// An ICMP echo request without content.
-pub(crate) fn ping(from: Ipv4Addr, to: Ipv4Addr) -> Vec<u8> {
-    let mut octets = vec![0x45, 0, 0, 28, 0, 0, 0, 0, 64, 1, 0, 0];
-    octets.extend(from.octets());
-    octets.extend(to.octets());
-    octets.extend([8, 0, 0xF7, 0xFF, 0, 0, 0, 0]);
-    octets
-}
-
-/// A packet between the UPF and a data network.
-pub(crate) fn on_n6(octets: Vec<u8>) -> upf::Message {
-    let stands_for = None;
-    upf::Message::N6(IpPacket { octets, stands_for })
 }
 
 /// An IPv4 session as an SMF would create it: from the phone to the data network, and

@@ -38,14 +38,16 @@
 //!   against TS 24.501 §4.4.4.2, because the codec reads both as an unspecified
 //!   error.
 //! - It does not send its 5GMM capability, nor ask for slices.
-//! - It does not send its IMEISV, although a Security Mode Command can ask for it
-//!   (TS 24.501 §5.4.2.3).
 //! - Without a connection, it cannot open or close a data session, because it does not
 //!   ask for a service. Requests that wait for an answer end with the connection.
 //! - It does not tell the network about sessions that it dropped, for which it would have to
 //!   update its registration (TS 24.501 §6.4.3.5).
 //! - It asks only for new sessions, not for changes. If the network refuses a type of
 //!   session or asks the phone to open one again, it waits for the next command.
+//! - It does not know the commands of the network to change or authenticate a session, and
+//!   answers with 5GSM STATUS, cause 97 (TS 24.501 §7.4).
+//! - It does not send its IMEISV, although a Security Mode Command can ask for it
+//!   (TS 24.501 §5.4.2.3).
 
 #![no_std]
 

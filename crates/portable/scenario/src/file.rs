@@ -113,17 +113,22 @@ struct StepFile {
     /// Number of the data session that `open_session` or `close_session` is about. 1 if
     /// absent.
     #[serde(default, deserialize_with = "present")]
-    #[schemars(with = "u8", range(min = 1, max = 15))]
+    #[schemars(with = "u8", range(min = 1, max = 15), extend("default" = DEFAULT_SESSION.get()))]
     session: Option<Spanned<PduSessionId>>,
     /// What the session of `open_session` should carry. `ipv4` if absent.
     #[serde(default, deserialize_with = "present")]
-    #[schemars(with = "SessionType")]
+    #[schemars(with = "SessionType", extend("default" = SessionType::default()))]
     session_type: Option<Spanned<Word<SessionType>>>,
     /// Name of the data network that `open_session` asks for, such as "internet". The
     /// core chooses if it is absent.
     #[serde(default, deserialize_with = "present")]
-    #[schemars(with = "DnnText")]
+    #[schemars(with = "DnnText", transform = without_default)]
     dnn: Option<Spanned<Dnn>>,
+}
+
+/// Takes out the default `null`, which the key does not accept.
+fn without_default(schema: &mut schemars::Schema) {
+    schema.remove("default");
 }
 
 /// Something that happens to a phone.
@@ -172,14 +177,15 @@ struct StopFile {
 #[expect(dead_code, reason = "only describes the text of a slice in the schema")]
 struct SliceText(#[schemars(regex(pattern = r"^[0-9]{1,3}(-[0-9A-Fa-f]{6})?$"))] String);
 
-/// Labels of letters, digits and hyphens with dots in between, at most 99 characters.
+/// Labels of letters, digits and hyphens with dots in between. A label has at most 63
+/// characters, and all of them 99.
 #[derive(JsonSchema)]
 #[expect(dead_code, reason = "only describes the text of a name in the schema")]
 struct DnnText(
     #[schemars(
         length(max = 99),
         regex(
-            pattern = r"^[0-9A-Za-z]([0-9A-Za-z-]*[0-9A-Za-z])?(\.[0-9A-Za-z]([0-9A-Za-z-]*[0-9A-Za-z])?)*$"
+            pattern = r"^[0-9A-Za-z]([0-9A-Za-z-]{0,61}[0-9A-Za-z])?(\.[0-9A-Za-z]([0-9A-Za-z-]{0,61}[0-9A-Za-z])?)*$"
         )
     )]
     String,

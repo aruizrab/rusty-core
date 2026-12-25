@@ -55,26 +55,21 @@ impl Rules {
             .collect()
     }
 
-    /// Whether a packet could ever match the detection rule. The UPF finds the session by
-    /// the tunnel or by the address of the phone, so one of its rules has to name that. A
-    /// packet from the data network is in no flow yet.
-    fn can_match(&self, detection: &Pdi) -> bool {
-        match detection.source {
-            SourceInterface::Access => !self.tunnels().is_empty(),
-            _ => detection.flows.is_empty() && !self.phones().is_empty(),
-        }
-    }
-
     /// Whether the detection rule and its forwarding rule fit together. A packet from the
-    /// phone cannot be forwarded with the tunnel header that it came with. One from the
-    /// data network cannot go back there, where it could run in circles.
+    /// phone cannot be forwarded with the tunnel header that it came with. No packet goes
+    /// back to where it came from. Among gNBs, only a handover with indirect forwarding
+    /// needs that (TS 29.244 §8.2.2), which the UPF does not support.
     fn fits(&self, pdr: &CreatePdr) -> bool {
         let far = pdr.far.and_then(|id| self.fars.get(&id));
         let forwards = far.filter(|far| far.action == ApplyAction::FORW);
         let destination = forwards.and_then(|far| far.forwarding.as_ref());
         let destination = destination.map(|forwarding| forwarding.destination);
         match pdr.detection.source {
-            SourceInterface::Access => destination.is_none() || pdr.outer_header_removal.is_some(),
+            SourceInterface::Access => {
+                destination.is_none()
+                    || destination == Some(DestinationInterface::Core)
+                        && pdr.outer_header_removal.is_some()
+            }
             _ => destination != Some(DestinationInterface::Core),
         }
     }
@@ -353,6 +348,16 @@ impl<F: FnMut() -> Teid> Change<F> {
     /// The changed rules. Fails if one refers to another that does not exist or does not
     /// fit, has a packet filter that the UPF cannot apply, or can never match.
     pub(crate) fn finish(self) -> Result<Changed, Refusal> {
+        // The UPF finds the session by the tunnel or by the address of the phone, so one of
+        // the rules has to name that. A packet from the data network is in no flow yet.
+        let (has_tunnel, has_phone) = (
+            !self.rules.tunnels().is_empty(),
+            !self.rules.phones().is_empty(),
+        );
+        let can_match = |detection: &Pdi| match detection.source {
+            SourceInterface::Access => has_tunnel,
+            _ => has_phone && detection.flows.is_empty(),
+        };
         let mut order = Vec::new();
         for pdr in self.rules.pdrs.values() {
             let rule = FailedRuleId::Pdr(pdr.id);
@@ -361,7 +366,7 @@ impl<F: FnMut() -> Teid> Change<F> {
             let exist = fars.all(|far| self.rules.fars.contains_key(far))
                 && qers.all(|qer| self.rules.qers.contains_key(qer));
             ensure(exist && self.rules.fits(pdr), rule)?;
-            ensure(self.rules.can_match(&pdr.detection), rule)?;
+            ensure(can_match(&pdr.detection), rule)?;
             let filters = pdr.detection.filters.iter().map(Filter::new);
             let filters: Option<Vec<_>> = filters.collect();
             order.push((pdr.precedence, pdr.id, filters.ok_or(failed(rule))?));
@@ -386,7 +391,8 @@ const fn can_remove_header(header: Option<OuterHeaderRemoval>) -> bool {
 }
 
 /// The UPF can drop packets, or forward them to phones in a tunnel over IPv4 and to data
-/// networks without one.
+/// networks without one. The marking goes into the header of the tunnel
+/// (TS 23.501 §5.8.2.7), so it needs one.
 fn can_apply(far: &CreateFar) -> bool {
     let forwarding = far.forwarding.as_ref();
     let is_known = |forwarding: &ForwardingParameters| {
@@ -398,6 +404,7 @@ fn can_apply(far: &CreateFar) -> bool {
     let is_complete = |forwarding: &ForwardingParameters| {
         let to_phone = forwarding.destination == DestinationInterface::Access;
         forwarding.outer_header.is_some() == to_phone
+            && (to_phone || forwarding.transport_level_marking.is_none())
     };
     let action = match far.action {
         ApplyAction::DROP => true,
