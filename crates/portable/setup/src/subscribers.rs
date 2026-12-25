@@ -1,4 +1,5 @@
 use std::collections::BTreeMap;
+use std::slice;
 
 use rusty_core_scenario::{Phone, Scenario, Subscription};
 use rusty_core_types::Supi;
@@ -11,8 +12,8 @@ use crate::{
 
 /// The subscribers that the core of this scenario knows.
 ///
-/// A phone may use all slices of the network. The first one in
-/// [`Network::slices`](rusty_core_scenario::Network::slices) is its default.
+/// A phone may use its only slice, or else all slices of the network. The first one in
+/// [`Network::slices`](rusty_core_scenario::Network::slices) is then its default.
 /// In each, it may open IPv4 sessions with the only data network.
 ///
 /// # Errors
@@ -20,24 +21,22 @@ use crate::{
 /// If the network's slices do not fit in a subscription. That cannot happen to a
 /// scenario that comes unchanged from [`Scenario::parse`].
 pub fn subscribers(scenario: &Scenario) -> Result<BTreeMap<Supi, Subscriber>, InvalidSlices> {
-    let slices = &scenario.network.slices;
-    let (default, other) = slices.split_at(slices.len().min(1));
-    let slices = SubscribedSlices::new(default, other)?;
-
-    let known = scenario.phones.values().filter_map(|phone| {
-        let authentication = authentication(scenario.seed, phone)?;
-        let slices = slices.clone();
-        let data_networks = data_networks(&scenario.network.slices);
-        Some((
-            phone.supi,
-            Subscriber {
-                authentication,
-                slices,
-                data_networks,
-            },
-        ))
-    });
-    Ok(known.collect())
+    let mut known = BTreeMap::new();
+    for phone in scenario.every_phone().into_values() {
+        let Some(authentication) = authentication(scenario.seed, &phone) else {
+            continue;
+        };
+        let only = phone.slice.as_ref().map(slice::from_ref);
+        let slices = only.unwrap_or(&scenario.network.slices);
+        let (default, other) = slices.split_at(slices.len().min(1));
+        let subscriber = Subscriber {
+            authentication,
+            slices: SubscribedSlices::new(default, other)?,
+            data_networks: data_networks(slices),
+        };
+        known.insert(phone.supi, subscriber);
+    }
+    Ok(known)
 }
 
 /// What the core has to authenticate the phone, or `None` if it does not know it.

@@ -71,10 +71,10 @@ struct Authentication {
 
 impl KeyLog {
     pub(crate) fn new(scenario: &Scenario) -> Self {
-        let phones = scenario.phones.iter().map(|(name, phone)| {
+        let phones = scenario.every_phone().into_iter().map(|(name, phone)| {
             let supi = phone.supi;
             let SimKeys { k, opc } = SimKeys::derive(scenario.seed, supi);
-            (name.clone(), PhoneKeys { supi, k, opc })
+            (name, PhoneKeys { supi, k, opc })
         });
         Self {
             export: KeyExport {

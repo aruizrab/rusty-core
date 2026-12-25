@@ -20,6 +20,8 @@ vulnerability name its CVE or advisory.
 - The step `ping`: a phone sends a packet through the gNB and the UPF to a simulated data
   network, which answers. Every scenario now has an SMF, a UPF and the data network
   `internet`.
+- Groups of phones in a scenario, by number, gNBs, slice, subscription and arrival pattern,
+  without listing each phone.
 - A check that a ping through the core gives the same bytes in every native run and on wasm.
 - Milenage and the 5G-AKA key hierarchy down to the NAS and gNB keys.
 - Encryption and integrity of NAS signaling with AES (128-NEA2 and 128-NIA2).

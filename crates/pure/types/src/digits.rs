@@ -25,6 +25,12 @@ impl Digits {
         Self::new(text.bytes().map(|b| b.wrapping_sub(b'0')))
     }
 
+    /// The number that is this much higher, with as many digits.
+    pub(crate) fn plus(self, number: u32) -> Option<Self> {
+        let value = self.value + u64::from(number);
+        (value < 10_u64.pow(u32::from(self.len))).then_some(Self { value, ..self })
+    }
+
     pub(crate) const fn len(self) -> usize {
         self.len as usize
     }
