@@ -212,8 +212,7 @@ impl ActionWord {
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct CaptureFile {
-    /// Interfaces to capture. `n2` has the messages of `n1` inside. `n1` by itself
-    /// cannot be captured yet.
+    /// Interfaces to capture. `n2` has the messages of `n1` inside.
     #[schemars(with = "Vec<Interface>", extend("uniqueItems" = true))]
     interfaces: Vec<Spanned<Word<Interface>>>,
     /// Write the generated test keys to the dataset, so that encrypted

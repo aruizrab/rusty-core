@@ -32,7 +32,6 @@ and its last line names what would be wrong without faults.
 **Not everything can be simulated so far.** `sim` refuses the following, rather
 than leave it out:
 
-- capturing `n1` by itself. Its messages are inside those of `n2`;
 - a gNB or phone named `amf`, `ausf`, `udm`, `smf`, `upf`, `internet` or `timeline`, or a
   gNB and a phone with the same name. The output could not tell them apart.
 

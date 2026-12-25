@@ -13,6 +13,8 @@ pub(crate) enum LinkType {
     Ipv4 = 228,
     /// An IPv6 header.
     Ipv6 = 229,
+    /// What Wireshark needs to know about a packet of a protocol that no other carries.
+    ExportedPdu = 252,
 }
 
 /// Ends a list of options, and with it a list of names.
