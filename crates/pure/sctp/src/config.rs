@@ -17,7 +17,8 @@ pub struct Config {
     /// The longest packet to send, without the header of IP. Cookies of a peer can make a
     /// packet longer.
     pub max_packet: u16,
-    /// The longest message to send or accept.
+    /// The longest message to send or accept. `send_buffer` has to hold one with its
+    /// chunks, and `receive_window` two, or else a long one would stop at every few chunks.
     pub max_message: usize,
     /// Octets of chunks, sent or not, that can wait for an acknowledgement.
     pub send_buffer: usize,
@@ -55,7 +56,7 @@ impl Default for Config {
             // Every link for IPv6 carries packets of 1,280 octets (RFC 8200 §5), and its
             // header takes 40.
             max_packet: 1240,
-            max_message: 256 * 1024,
+            max_message: 128 * 1024, // The limit that the codec has for NGAP.
             send_buffer: 1024 * 1024,
             receive_window: 256 * 1024,
             initial_timeout: Duration::from_secs(1),
@@ -85,7 +86,10 @@ pub enum InvalidConfig {
     MaxPacket,
     /// `max_message` is zero.
     MaxMessage,
-    /// `receive_window` is less than the 1,500 octets of RFC 9260 §3.3.2.
+    /// `send_buffer` has no room for a message of `max_message` octets.
+    SendBuffer,
+    /// `receive_window` is less than the 1,500 octets of RFC 9260 §3.3.2, or than twice
+    /// `max_message`.
     ReceiveWindow,
     /// A time to wait for an answer is zero, or they are not in order.
     Timeout,
@@ -103,7 +107,10 @@ impl fmt::Display for InvalidConfig {
             Self::Streams => "needs at least one stream",
             Self::MaxPacket => "packets need at least 512 octets",
             Self::MaxMessage => "messages need at least one octet",
-            Self::ReceiveWindow => "the receive window needs at least 1500 octets",
+            Self::SendBuffer => "the send buffer needs room for the longest message",
+            Self::ReceiveWindow => {
+                "the receive window needs at least 1500 octets, and twice the longest message"
+            }
             Self::Timeout => "the timeouts have to be above zero and in order",
             Self::MaxBurst => "needs at least one packet at once",
             Self::AcknowledgementDelay => "an acknowledgement can wait for at most 500 ms",
@@ -127,7 +134,11 @@ impl Config {
             InvalidConfig::MaxPacket
         } else if self.max_message == 0 {
             InvalidConfig::MaxMessage
-        } else if self.receive_window < crate::endpoint::MIN_WINDOW {
+        } else if self.buffer_for(self.max_message) > self.send_buffer {
+            InvalidConfig::SendBuffer
+        } else if self.receive_window < crate::endpoint::MIN_WINDOW
+            || self.receive_window as usize / 2 < self.max_message
+        {
             InvalidConfig::ReceiveWindow
         } else if !timeouts.is_sorted() {
             InvalidConfig::Timeout
@@ -145,6 +156,12 @@ impl Config {
     pub(crate) fn max_chunks(&self) -> usize {
         let room = usize::from(self.max_packet) - COMMON_HEADER_LEN;
         room - room % 4
+    }
+
+    /// Octets of the chunks that carry a message.
+    pub(crate) fn buffer_for(&self, message: usize) -> usize {
+        let headers = message.div_ceil(self.max_payload()) * Data::encoded_len(0);
+        message.saturating_add(headers)
     }
 
     /// The most octets of a message that one chunk carries.

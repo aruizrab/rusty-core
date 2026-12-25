@@ -447,7 +447,7 @@ impl Association {
                     Phase::ShutdownSent { .. } | Phase::ShutdownAckSent { .. }
                 ) {
                     let complete = Chunk::ShutdownComplete { reflected: false };
-                    self.send_chunk(&complete, path, local, ctx);
+                    self.send_chunk(&complete, self.answer_path(path), local, ctx);
                     return Break(CloseReason::Finished);
                 }
             }
@@ -477,6 +477,7 @@ impl Association {
                 let room = usize::from(local.config.max_packet) / 2;
                 let whole = whole.get(..room).unwrap_or(whole);
                 let causes = cause::one(Code::UnrecognizedChunk, whole);
+                let path = self.answer_path(path);
                 self.send_chunk(&Chunk::Error { causes: &causes }, path, local, ctx);
             }
             // INIT and COOKIE ECHO are up to the endpoint. SACK can come too late.
@@ -502,6 +503,7 @@ impl Association {
                 // RFC 9260 §6.5.
                 let [high, low] = data.stream.to_be_bytes();
                 let causes = cause::one(Code::InvalidStream, &[high, low, 0, 0]);
+                let path = self.answer_path(path);
                 self.send_chunk(&Chunk::Error { causes: &causes }, path, local, ctx);
             }
             Err(violation) => return self.break_off(violation, local, ctx),
@@ -721,7 +723,7 @@ impl Association {
 
     fn acknowledge_shutdown(&mut self, path: usize, local: &Local, ctx: &mut Ctx<'_>) {
         self.phase = Phase::ShutdownAckSent {
-            retry: Retry::new(path, ctx.now),
+            retry: Retry::new(self.answer_path(path), ctx.now),
         };
         self.send_step(local, ctx);
     }
@@ -788,6 +790,16 @@ impl Association {
         Continue(())
     }
 
+    /// Where to answer what came from a path. Nothing except heartbeats goes to an address
+    /// that may belong to someone else (RFC 9260 §5.4).
+    fn answer_path(&self, path: usize) -> usize {
+        if self.paths[path].confirmed {
+            path
+        } else {
+            self.paths.current()
+        }
+    }
+
     /// Sends whatever can go now, and takes the next step of closing.
     fn flush(&mut self, local: &Local, ctx: &mut Ctx<'_>) {
         if self.is_opening() {
@@ -796,13 +808,8 @@ impl Association {
         let config = &local.config;
         let envelope = self.envelope(local);
         let current = self.paths.current();
-        // The peer expects it where its data came from, but nothing except heartbeats goes to
-        // an address that may belong to someone else (RFC 9260 §6.4 and §5.4).
-        let sack_path = if self.paths[self.data_path].confirmed {
-            self.data_path
-        } else {
-            current
-        };
+        // The peer expects it where its data came from (RFC 9260 §6.4).
+        let sack_path = self.answer_path(self.data_path);
         let mut sack = self.inbound.sack(config);
         let had_sack = sack.is_some();
         if self.phase.may_transmit() {

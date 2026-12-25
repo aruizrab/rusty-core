@@ -145,8 +145,7 @@ impl Outbound {
 
     /// Whether another message of this length fits in the buffer.
     pub(crate) fn has_room(&self, payload: usize, config: &Config) -> bool {
-        let chunks = payload.div_ceil(config.max_payload());
-        self.buffered + payload + chunks * Data::encoded_len(0) <= config.send_buffer
+        self.buffered + config.buffer_for(payload) <= config.send_buffer
     }
 
     /// Takes a message to send (RFC 9260 §6.9).

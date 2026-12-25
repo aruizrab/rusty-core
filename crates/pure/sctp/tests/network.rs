@@ -89,6 +89,7 @@ fn exchange(net: &mut Net, count: usize, longest: u64) {
 fn everything_arrives_in_order_whatever_the_network_does() {
     let config = Config {
         send_buffer: 60_000,
+        max_message: 20_000,
         ..Config::default()
     };
     for seed in 0..30 {
@@ -98,6 +99,20 @@ fn everything_arrives_in_order_whatever_the_network_does() {
         net.jitter = millis(seed % 5 * 10);
         exchange(&mut net, 200, 20_000);
     }
+}
+
+#[test]
+fn the_longest_message_does_not_wait_for_room() {
+    let config = Config::default();
+    let mut net = Net::simple(1);
+    let (gnb, _) = net.open();
+    let start = net.now;
+    let longest = message(0, &vec![1; config.max_message]);
+    net.on_gnb(|endpoint, ctx| endpoint.send(gnb, longest, ctx))
+        .unwrap();
+    net.run_until(|net| net.amf.messages().len() == 1);
+    // The window doubles with each round trip of 20 ms.
+    assert!(net.now.since(start) < millis(200));
 }
 
 #[test]

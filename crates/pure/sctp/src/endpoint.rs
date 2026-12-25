@@ -1,6 +1,6 @@
 //! One port with its addresses, and what arrives there.
 
-use alloc::collections::BTreeMap;
+use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::vec::Vec;
 use core::fmt;
 use core::net::{IpAddr, SocketAddr};
@@ -31,8 +31,9 @@ pub struct Endpoint {
     local: Local,
     signer: Signer,
     associations: BTreeMap<AssociationId, Association>,
-    /// Finds an association by any address and port of its peer.
-    by_peer: BTreeMap<SocketAddr, AssociationId>,
+    /// Finds associations by any address and port of their peer. Several can name the same
+    /// one, because a peer can list addresses that are not its own.
+    by_peer: BTreeSet<(SocketAddr, AssociationId)>,
     next_id: AssociationId,
 }
 
@@ -128,7 +129,7 @@ impl Endpoint {
             },
             signer: Signer::new(rng),
             associations: BTreeMap::new(),
-            by_peer: BTreeMap::new(),
+            by_peer: BTreeSet::new(),
             next_id: AssociationId::default(),
         })
     }
@@ -164,7 +165,7 @@ impl Endpoint {
         if port == 0 {
             return Err(ConnectError::Port);
         }
-        if self.find(peers, port).is_some() {
+        if self.find_confirmed(peers, port).is_some() {
             return Err(ConnectError::Exists);
         }
         if self.associations.len() >= self.local.config.max_associations {
@@ -266,7 +267,7 @@ impl Endpoint {
             return;
         }
         let arrival = Arrival { from, to, packet };
-        let known = self.find(&[from], packet.source_port);
+        let mut known = self.find_for(from, &packet);
         match packet.chunks().next() {
             None => return,
             Some(Chunk::Init(init)) => {
@@ -278,7 +279,8 @@ impl Endpoint {
             }
             Some(_) if packet.verification_tag == 0 => return,
             Some(Chunk::CookieEcho(cookie)) => {
-                if self.receive_cookie(&arrival, cookie, ctx).is_none() {
+                known = self.receive_cookie(&arrival, cookie, ctx);
+                if known.is_none() {
                     return;
                 }
             }
@@ -292,7 +294,7 @@ impl Endpoint {
             Some(_) => {}
         }
 
-        let Some(id) = self.find(&[from], packet.source_port) else {
+        let Some(id) = known else {
             self.answer_stranger(&arrival, ctx);
             return;
         };
@@ -305,7 +307,7 @@ impl Endpoint {
         let flow = association.receive(from, to, &packet, &self.local, ctx);
         let has_more = association.addresses().any(|address| {
             let peer = SocketAddr::new(address, packet.source_port);
-            !self.by_peer.contains_key(&peer)
+            !self.by_peer.contains(&(peer, id))
         });
         if let ControlFlow::Break(reason) = flow {
             self.close(id, reason, ctx);
@@ -343,6 +345,9 @@ impl Endpoint {
             }
             // Nobody may join an association by claiming to be its peer.
             let known: Vec<_> = existing.addresses().collect();
+            if existing.is_waiting_for_cookie() && !known.contains(&arrival.from) {
+                return; // Only the user says who the peer is (RFC 9260 §5.2.1).
+            }
             let new = addresses.iter().filter(|address| !known.contains(address));
             let new: Vec<_> = new.copied().collect();
             if !new.is_empty() && !existing.is_waiting_for_cookie() {
@@ -417,10 +422,9 @@ impl Endpoint {
             local_port: self.local.port,
             tag: cookie.peer_tag,
         };
-        let existing = self.find(&[arrival.from], cookie.peer_port);
-        let existing = existing
-            .filter(|id| self.associations[id].is_confirmed(arrival.from))
-            .or_else(|| self.find_confirmed(&cookie.addresses, cookie.peer_port));
+        let existing = self.find_confirmed(&[arrival.from], cookie.peer_port);
+        let existing =
+            existing.or_else(|| self.find_confirmed(&cookie.addresses, cookie.peer_port));
         let association = existing.and_then(|id| self.associations.get_mut(&id));
 
         let matches = association.as_ref().map(|association| {
@@ -453,9 +457,6 @@ impl Endpoint {
                 streams: cookie.outbound_streams,
             });
             self.insert(association);
-            // The peer has proved to have this address. Another one can only have claimed it.
-            let proved = SocketAddr::new(cookie.addresses[0], cookie.peer_port);
-            self.by_peer.insert(proved, id);
             self.acknowledge_cookie(id, arrival, ctx);
             return Some(id);
         };
@@ -519,20 +520,32 @@ impl Endpoint {
         answer.send(&chunk, ctx);
     }
 
-    /// The association with a peer that has one of the addresses.
-    fn find(&self, addresses: &[IpAddr], port: u16) -> Option<AssociationId> {
-        addresses
-            .iter()
-            .find_map(|&address| self.by_peer.get(&SocketAddr::new(address, port)))
-            .copied()
+    /// The associations whose peer has this address, or claims to.
+    fn claimants(&self, address: IpAddr, port: u16) -> impl Iterator<Item = &Association> {
+        let peer = SocketAddr::new(address, port);
+        let all = (peer, AssociationId(0))..=(peer, AssociationId(u64::MAX));
+        self.by_peer
+            .range(all)
+            .map(|(_, id)| &self.associations[id])
     }
 
-    /// The same, but only if the address surely belongs to that peer. Otherwise a stranger
-    /// could keep a gNB away by listing its address as one of its own.
+    /// The association that a packet belongs to: the one that accepts it, or else one whose
+    /// peer surely has the address, and which will ignore it.
+    fn find_for(&self, from: IpAddr, packet: &Packet<'_>) -> Option<AssociationId> {
+        let mut claimants = self.claimants(from, packet.source_port);
+        let accepting = claimants.find(|association| association.accepts(packet));
+        accepting
+            .map(Association::id)
+            .or_else(|| self.find_confirmed(&[from], packet.source_port))
+    }
+
+    /// The association with a peer that surely has one of the addresses. If claiming one was
+    /// enough, a stranger could keep a gNB away by listing its address as one of its own.
     fn find_confirmed(&self, addresses: &[IpAddr], port: u16) -> Option<AssociationId> {
         addresses.iter().find_map(|&address| {
-            self.find(&[address], port)
-                .filter(|id| self.associations[id].is_confirmed(address))
+            let mut claimants = self.claimants(address, port);
+            let owner = claimants.find(|association| association.is_confirmed(address));
+            owner.map(Association::id)
         })
     }
 
@@ -550,12 +563,12 @@ impl Endpoint {
 
     /// Updates which addresses belong to an association.
     fn index(&mut self, id: AssociationId) {
-        self.by_peer.retain(|_, other| *other != id);
+        self.by_peer.retain(|(_, other)| *other != id);
         if let Some(association) = self.associations.get(&id) {
             let port = association.peer_port();
             for address in association.addresses() {
                 let peer = SocketAddr::new(address, port);
-                self.by_peer.entry(peer).or_insert(id);
+                self.by_peer.insert((peer, id));
             }
         }
     }

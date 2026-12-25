@@ -4,10 +4,15 @@ mod common;
 
 use std::time::Duration;
 
+use rand_chacha::ChaCha8Rng;
+use rand_core::SeedableRng;
+
 use common::{AMF_PORT, FIRST, GNB_PORT, Script, TAG, chunks, init, ip, message, millis, names};
 use rusty_core_sctp::packet::cause;
 use rusty_core_sctp::packet::{Builder, Chunk, Data, Init, Packet, Parameter, ParameterKind, Sack};
-use rusty_core_sctp::{CloseReason, Config, Datagram, Event};
+use rusty_core_sctp::{
+    CloseReason, Config, ConnectError, Datagram, Endpoint, Event, InvalidConfig,
+};
 
 /// A whole message.
 fn data(number: u32, sequence: u16, payload: &[u8]) -> Data<'_> {
@@ -409,6 +414,7 @@ fn a_message_that_is_too_long_ends_the_association() {
 fn a_peer_cannot_make_us_store_more_than_the_window() {
     let config = Config {
         receive_window: 10_000,
+        max_message: 5_000,
         ..Config::default()
     };
     let mut script = Script::open(config);
@@ -615,6 +621,70 @@ fn nobody_can_block_a_peer_by_claiming_its_address() {
     assert_eq!(association, new);
 }
 
+/// Two addresses of a peer, and a stranger that listed the second one before.
+#[test]
+fn a_claimed_address_still_works_for_its_owner() {
+    let mut script = Script::new(Config::default());
+    script.from = ip("203.0.113.66");
+    let cookie = script.cookie(&init(&addresses(&["198.51.100.1"])));
+    script.send(&[Chunk::CookieEcho(&cookie)]);
+
+    script.from = ip("192.0.2.1");
+    let cookie = script.cookie(&init(&addresses(&["198.51.100.1"])));
+    script.send(&[Chunk::CookieEcho(&cookie)]);
+    script.amf.events.clear();
+    script.from = ip("198.51.100.1");
+    script.send(&[Chunk::Data(data(FIRST, 0, b"mine"))]);
+    assert_eq!(script.amf.messages(), [message(0, b"mine")]);
+
+    // The claim does not keep us from calling the owner either.
+    let peer = [ip("203.0.113.66"), ip("198.51.100.1")];
+    let mut connect = |peer| {
+        script
+            .amf
+            .call(script.now, |amf, ctx| amf.connect(&[peer], GNB_PORT, ctx))
+            .0
+    };
+    assert_eq!(connect(peer[0]), Err(ConnectError::Exists));
+    assert!(connect(peer[1]).is_ok());
+}
+
+#[test]
+fn nobody_can_answer_in_place_of_the_peer_that_we_call() {
+    let mut script = Script::new(Config::default());
+    let peer = script.from;
+    let (call, _) = script
+        .amf
+        .call(script.now, |amf, ctx| amf.connect(&[peer], GNB_PORT, ctx));
+    call.unwrap();
+    script.from = ip("203.0.113.66");
+    let list = addresses(&["192.0.2.1"]);
+    let answer = script.send(&[Chunk::Init(init(&list))]);
+    assert_eq!(names(&answer), [""; 0]);
+    // The peer itself can call at the same time (RFC 9260 §5.2.1).
+    script.from = peer;
+    assert_eq!(names(&script.send(&[Chunk::Init(init(&[]))])), ["INIT ACK"]);
+}
+
+#[test]
+fn an_unproved_address_gets_no_answers_but_heartbeats() {
+    let mut script = Script::new(Config::default());
+    let first = script.from;
+    let cookie = script.cookie(&init(&addresses(&["198.51.100.1"])));
+    script.send(&[Chunk::CookieEcho(&cookie)]);
+    script.from = ip("198.51.100.1");
+    let wrong = Data {
+        stream: 99,
+        ..data(FIRST, 0, b"x")
+    };
+    let whole = &[0xFE, 0, 0, 4];
+    let mut answers = script.send(&[Chunk::Data(wrong), Chunk::Unknown { kind: 0xFE, whole }]);
+    let cumulative = script.amf_first.wrapping_sub(1);
+    answers.extend(script.send(&[Chunk::Shutdown { cumulative }]));
+    assert_eq!(names(&answers), ["ERROR", "ERROR", "SACK", "SHUTDOWN ACK"]);
+    assert!(answers.iter().all(|answer| answer.destination == first));
+}
+
 #[test]
 fn shutting_down_ends_even_if_the_peer_never_stops_sending() {
     let mut script = Script::open(Config::default());
@@ -744,4 +814,23 @@ fn our_own_numbers_can_pass_their_end() {
         assert_eq!((next.number, next.sequence), (number, sequence));
         script.send(&[sack(number, 100_000, &[])]);
     }
+}
+
+#[test]
+fn a_config_that_cannot_work_is_refused() {
+    let check = |change: fn(&mut Config)| {
+        let mut config = Config::default();
+        change(&mut config);
+        let mut rng = ChaCha8Rng::seed_from_u64(1);
+        Endpoint::new(vec![ip("192.0.2.2")], AMF_PORT, config, &mut rng).err()
+    };
+    assert_eq!(check(|_| {}), None);
+    let long = |config: &mut Config| config.max_message = 200_000;
+    assert_eq!(check(long), Some(InvalidConfig::ReceiveWindow));
+    let small = |config: &mut Config| config.send_buffer = 128 * 1024;
+    assert_eq!(check(small), Some(InvalidConfig::SendBuffer));
+    let slow = |config: &mut Config| config.acknowledgement_delay = millis(501);
+    assert_eq!(check(slow), Some(InvalidConfig::AcknowledgementDelay));
+    let backwards = |config: &mut Config| config.min_timeout = Duration::from_secs(2);
+    assert_eq!(check(backwards), Some(InvalidConfig::Timeout));
 }

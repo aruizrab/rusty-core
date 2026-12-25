@@ -303,7 +303,7 @@ fn listen(own: &[&str]) -> String {
 fn the_kernel_connects(name: &str, ours: &[&str], its: &[&str]) {
     let mut lab = Lab::new(name, ours, AMF_PORT);
     lab.echoes = true;
-    for (loss, messages) in [(0, "300 3000"), (10, "300 3000"), (3, "12 200000")] {
+    for (loss, messages) in [(0, "300 3000"), (10, "300 3000"), (3, "12 120000")] {
         lab.loss = loss;
         lab.vm
             .run(&connect(its, ours, &format!("{messages} close")));
@@ -328,7 +328,7 @@ fn we_connect(name: &str, ours: &[&str], its: &[&str]) {
     let mut lab = Lab::new(name, ours, GNB_PORT);
     lab.vm.run(&listen(its));
     lab.wait_for_line("listening");
-    for (loss, count, longest) in [(0, 300, 3000), (10, 300, 3000), (3, 12, 200_000)] {
+    for (loss, count, longest) in [(0, 300, 3000), (10, 300, 3000), (3, 12, 120_000)] {
         lab.loss = loss;
         let id = lab.connect(&its[..1]);
         lab.exchange(id, count, longest, |_| {});
