@@ -97,6 +97,10 @@ pub struct SecurityContext {
 }
 
 impl SecurityContext {
+    /// How many counts are left when [`needs_new_keys`](Self::needs_new_keys) begins to ask
+    /// for new keys. Our choice.
+    pub const RENEW_AT: u32 = 1024;
+
     /// Derives the keys and starts both counters at zero.
     ///
     /// Do this once for each `K_AMF`, right after the authentication that made it.
@@ -295,12 +299,12 @@ impl SecurityContext {
     /// authenticate the phone again, because new keys start to count at zero
     /// (TS 24.501 §4.4.3.5).
     ///
-    /// How close is our choice: 1024 counts are left then. An authentication in which
+    /// How close is our choice, see [`RENEW_AT`](Self::RENEW_AT). An authentication in which
     /// messages are lost and repeated needs far fewer. The sender has to keep other
     /// messages from using them up, see [`sends_left`](Self::sends_left).
     #[must_use]
     pub fn needs_new_keys(&self) -> bool {
-        const LIMIT: u32 = Counter::END - 1024;
+        const LIMIT: u32 = Counter::END - SecurityContext::RENEW_AT;
         self.next_sent.0 >= LIMIT || self.next_received.0 >= LIMIT
     }
 
