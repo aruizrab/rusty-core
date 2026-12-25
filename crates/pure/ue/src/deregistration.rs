@@ -14,8 +14,7 @@ use rusty_core_types::Guti;
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    Ctx, Departure, Deregistered, Event, Failure, Known, Message, Phone, Registered, State, Timer,
-    Uplink,
+    Ctx, Departure, Deregistered, Event, Failure, Known, Phone, Registered, State, Timer, Uplink,
     registration::LONG_PAUSE,
     session::{Outcome, Session},
 };
@@ -182,7 +181,7 @@ impl Phone {
             s_tmsi: guti.map(Guti::s_tmsi),
             nas: octets.into(),
         };
-        ctx.send(self.gnb, Message::Uplink(connect));
+        self.send_signaling(connect, ctx);
         wait_for_accept(guti, Session::new(Some(security)), switch_off, ctx)
     }
 

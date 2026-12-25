@@ -49,6 +49,11 @@ impl HideKeys for Message {
                     to: _,
                     traffic: _,
                     until: _,
+                }
+                | Command::Misbehave {
+                    how: _,
+                    count: _,
+                    every: _,
                 },
             )
             | Self::Uplink(
@@ -123,6 +128,35 @@ pub enum Command {
         /// From when on the phone sends nothing. It still takes what it asked for before.
         until: Time,
     },
+    /// Do what no honest phone does, in place of any earlier misbehavior. It ends early if
+    /// the phone is told to register, to leave or to switch off. If it sent something at
+    /// the moment when it has to register, it waits for 1 ns, so that no answer to that gets
+    /// in the way.
+    ///
+    /// Until the phone registers again, nobody can say in which state it is.
+    Misbehave {
+        /// What it does.
+        how: Misbehavior,
+        /// How many messages it sends.
+        count: u32,
+        /// The time between two of them. The first one goes out at once.
+        every: Duration,
+    },
+}
+
+/// What a phone does that no honest one does.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Misbehavior {
+    /// It sends again what it sent before, octet for octet. It needs to
+    /// [remember](crate::Phone::remember) that.
+    Replay,
+    /// It asks to be registered, each time on a new connection, and never answers.
+    Flood,
+    /// It sends messages with random damage or of random octets, also with valid
+    /// protection, and such packets if it has a data session.
+    Malformed,
+    /// It sends messages that it protects with keys that the network does not have.
+    WrongKeys,
 }
 
 /// The traffic of a phone: bursts of packets, and what comes back for each.
@@ -224,12 +258,14 @@ pub enum Timer {
     PingAnswer(u16),
     /// Time for the next burst of traffic.
     Burst,
+    /// Time for the next message of a phone that misbehaves, or to register after that.
+    Misbehave,
     /// The phone was switched off, and the network did not end its connection.
     PowerOff,
 }
 
 /// What a phone reports about itself.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub enum Event {
     /// The network proved that it is genuine, and the phone answered its challenge.
     NetworkAuthenticated,
@@ -361,6 +397,10 @@ pub enum Event {
         /// How much it was.
         amount: Amount,
     },
+    /// The phone misbehaves on purpose. What it sends next is a part of that.
+    Misbehaves(Misbehavior),
+    /// The phone was told to replay messages, but does not know any that it sent.
+    NothingToReplay,
     /// A packet was dropped, because it is not an answer that the phone waits for.
     PacketDropped {
         /// The session that it came in.
@@ -369,7 +409,7 @@ pub enum Event {
 }
 
 /// Why a phone could not send a ping or a burst of traffic.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 pub enum SendFailure {
     /// The phone has no connection as a registered phone.
     NotConnected,
@@ -394,7 +434,7 @@ impl fmt::Display for SendFailure {
 }
 
 /// Why a data session is gone.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 pub enum SessionEnd {
     /// The network released it, by itself or because the phone asked for it.
     Released(SmCause),
@@ -421,7 +461,7 @@ impl fmt::Display for SessionEnd {
 }
 
 /// Why something about a data session did not work.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 pub enum SessionFailure {
     /// The network refused the request.
     Rejected(SmCause),
@@ -472,7 +512,7 @@ impl fmt::Display for SessionFailure {
 }
 
 /// Why a phone is not registered any more.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 pub enum Departure {
     /// It wanted to leave.
     Wanted,
@@ -503,7 +543,7 @@ impl fmt::Display for Departure {
 }
 
 /// Why a registration or a connection ended.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 pub enum Failure {
     /// The network rejected the registration.
     Rejected(GmmCause),

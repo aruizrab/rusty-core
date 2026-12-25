@@ -37,6 +37,12 @@
 //! If the network did not get an answer, the phone answers the same message again. It
 //! takes new keys at any time.
 //!
+//! # When it misbehaves
+//!
+//! On [command](Command::Misbehave), a phone does what no honest one does, to see how the
+//! core copes. It has everything that an attacker with a real SIM has, also its keys. So it can
+//! protect nonsense in a valid way.
+//!
 //! # What it leaves out
 //!
 //! - It does not move or send periodic updates.
@@ -76,6 +82,7 @@ mod data_session;
 mod deregistration;
 mod identity;
 mod interface;
+mod misbehavior;
 mod ping;
 mod refusals;
 mod registration;
@@ -87,12 +94,12 @@ mod waits;
 pub use data_session::DataSession;
 pub use identity::{ConcealmentKey, ReservedKeyId};
 pub use interface::{
-    Command, Departure, Downlink, Event, Failure, Message, SendFailure, SessionEnd, SessionFailure,
-    Timer, Timing, Traffic, Uplink,
+    Command, Departure, Downlink, Event, Failure, Message, Misbehavior, SendFailure, SessionEnd,
+    SessionFailure, Timer, Timing, Traffic, Uplink,
 };
 pub use traffic::TrafficCounts;
 
-use alloc::vec::Vec;
+use alloc::{boxed::Box, vec::Vec};
 use core::fmt;
 
 use rusty_core_codec::{
@@ -109,6 +116,7 @@ use serde::{Deserialize, Serialize};
 use data_session::DataSessions;
 use deregistration::Leaving;
 use identity::Identity;
+use misbehavior::Misbehaving;
 use ping::Pings;
 use refusals::Refusals;
 use registration::Registration;
@@ -168,6 +176,8 @@ pub struct Phone {
     waits: Waits,
     pings: Pings,
     traffic: OwnTraffic,
+    /// Only for a phone that misbehaves, because an honest one needs nothing of it.
+    misbehaving: Option<Box<Misbehaving>>,
     state: State,
 }
 
@@ -256,6 +266,7 @@ impl Phone {
             waits: Waits::default(),
             pings: Pings::default(),
             traffic: OwnTraffic::default(),
+            misbehaving: None,
             state: State::Deregistered(Deregistered::default()),
         })
     }
@@ -296,40 +307,14 @@ impl Phone {
 
     fn handle_command(&mut self, command: Command, ctx: &mut Ctx<'_>) {
         match command {
-            Command::Register => self.advance(|phone, state| {
-                phone.reset_attempts(ctx);
-                let known = match state {
-                    State::Deregistered(mut deregistered) => {
-                        deregistered.stop_waiting(ctx);
-                        deregistered.disconnected(ctx);
-                        deregistered.known
-                    }
-                    State::Registering(registration) => {
-                        phone.drop_connection(ctx);
-                        registration.end(ctx)
-                    }
-                    State::Registered(registered) => {
-                        if registered.connected {
-                            phone.drop_connection(ctx);
-                        }
-                        registered.sessions.end(ctx);
-                        Known {
-                            guti: registered.guti,
-                            security: registered.session.end(ctx),
-                        }
-                    }
-                    State::Leaving(leaving) => {
-                        phone.drop_connection(ctx);
-                        leaving.end(ctx)
-                    }
-                };
-                State::Registering(phone.register(known, ctx))
-            }),
+            Command::Register => self.register_and_behave(ctx),
             Command::Deregister => {
+                self.behave(ctx);
                 self.traffic.stop(ctx);
                 self.advance(|phone, state| phone.leave_network(state, false, ctx));
             }
             Command::SwitchOff => {
+                self.behave(ctx);
                 self.traffic.stop(ctx);
                 self.advance(|phone, state| phone.leave_network(state, true, ctx));
             }
@@ -362,6 +347,47 @@ impl Phone {
                 traffic,
                 until,
             } => self.traffic.start(session, to, (traffic, until), ctx),
+            Command::Misbehave { how, count, every } => {
+                self.start_misbehaving(how, count, every, ctx);
+            }
+        }
+    }
+
+    fn register_anew(&mut self, ctx: &mut Ctx<'_>) {
+        self.advance(|phone, state| {
+            phone.reset_attempts(ctx);
+            let known = phone.stop_everything(state, ctx);
+            State::Registering(phone.register(known, ctx))
+        });
+    }
+
+    /// Ends whatever goes on, without a word to the network. Returns what the phone can use
+    /// for the next registration.
+    fn stop_everything(&self, state: State, ctx: &mut Ctx<'_>) -> Known {
+        match state {
+            State::Deregistered(mut deregistered) => {
+                deregistered.stop_waiting(ctx);
+                deregistered.disconnected(ctx);
+                deregistered.known
+            }
+            State::Registering(registration) => {
+                self.drop_connection(ctx);
+                registration.end(ctx)
+            }
+            State::Registered(registered) => {
+                if registered.connected {
+                    self.drop_connection(ctx);
+                }
+                registered.sessions.end(ctx);
+                Known {
+                    guti: registered.guti,
+                    security: registered.session.end(ctx),
+                }
+            }
+            State::Leaving(leaving) => {
+                self.drop_connection(ctx);
+                leaving.end(ctx)
+            }
         }
     }
 
@@ -425,6 +451,10 @@ impl Phone {
         }
         if timer == Timer::Burst {
             self.send_burst(ctx);
+            return;
+        }
+        if timer == Timer::Misbehave {
+            self.misbehave(ctx);
             return;
         }
         self.advance(|phone, state| match (state, timer) {
@@ -595,8 +625,16 @@ impl Phone {
         }
     }
 
-    fn send_nas(&self, octets: Vec<u8>, ctx: &mut Ctx<'_>) {
-        ctx.send(self.gnb, Message::Uplink(Uplink::Nas(NasPdu(octets))));
+    fn send_nas(&mut self, octets: Vec<u8>, ctx: &mut Ctx<'_>) {
+        self.send_signaling(Uplink::Nas(NasPdu(octets)), ctx);
+    }
+
+    /// Sends the first message of a connection, or a later one.
+    fn send_signaling(&mut self, uplink: Uplink, ctx: &mut Ctx<'_>) {
+        if let Some(misbehaving) = &mut self.misbehaving {
+            misbehaving.remember(&uplink);
+        }
+        ctx.send(self.gnb, Message::Uplink(uplink));
     }
 }
 

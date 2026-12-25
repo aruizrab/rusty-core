@@ -375,7 +375,13 @@ impl Phone {
 
     /// Sends the request of a session that is opening or closing, for the first time or
     /// again (TS 24.501 §5.4.5.2.2).
-    fn request(&self, id: PduSessionId, entry: &Entry, session: &mut Session, ctx: &mut Ctx<'_>) {
+    fn request(
+        &mut self,
+        id: PduSessionId,
+        entry: &Entry,
+        session: &mut Session,
+        ctx: &mut Ctx<'_>,
+    ) {
         let (procedure, request, dnn) = match &entry.state {
             State::Opening(procedure) => (procedure, Some(RequestType::Initial), entry.dnn.clone()),
             State::Closing(procedure, _) => (procedure, None, None),
@@ -393,7 +399,7 @@ impl Phone {
 
     /// Sends a message that needs no answer.
     fn tell(
-        &self,
+        &mut self,
         session: &mut Session,
         id: PduSessionId,
         transaction: Option<Transaction>,
@@ -417,7 +423,7 @@ impl Phone {
 
     /// T3580 or T3582 expired (TS 24.501 §6.4.1.6 and §6.4.3.5).
     pub(crate) fn repeat_session_request(
-        &self,
+        &mut self,
         registered: &mut Registered,
         id: PduSessionId,
         ctx: &mut Ctx<'_>,
@@ -539,7 +545,7 @@ impl Phone {
 
     /// Handles an answer of the network that fits no request (TS 24.501 §7.3.1 and §7.4).
     fn refuse_answer(
-        &self,
+        &mut self,
         registered: &mut Registered,
         id: PduSessionId,
         transaction: Option<Transaction>,
@@ -611,7 +617,7 @@ impl Phone {
 
     /// The session is there (TS 24.501 §6.4.1.3).
     fn accept(
-        &self,
+        &mut self,
         registered: &mut Registered,
         id: PduSessionId,
         transaction: Option<Transaction>,

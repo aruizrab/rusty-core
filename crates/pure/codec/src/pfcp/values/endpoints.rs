@@ -365,7 +365,7 @@ impl Value for OuterHeaderCreation {
 }
 
 /// A node at the other end of tunnels (TS 29.244 §8.2.70).
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize)]
 pub struct TunnelPeer {
     /// Its address.
     pub addresses: Addresses,

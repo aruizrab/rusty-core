@@ -2,6 +2,7 @@
 
 use std::{cmp::Reverse, collections::BTreeMap, time::Duration};
 
+use rusty_core_codec::damage::damage;
 use rusty_core_gnb::{Downlink, Uplink};
 use rusty_core_node::{NodeId, Time};
 use rusty_core_scenario::{Fault, FaultInterface, FaultKind, MessageEffect, MessageFault, Name};
@@ -213,7 +214,9 @@ impl OnMessages {
             Effect::Duplicate(after) => Tampering::Duplicate(after),
             Effect::Change => {
                 let mut changed = message.clone();
-                change(octets(&mut changed)?, &mut self.content);
+                damage(octets(&mut changed)?, &mut |bound| {
+                    self.content.below(bound)
+                });
                 Tampering::Replace(changed)
             }
         })
@@ -310,67 +313,5 @@ const fn octets(message: &mut Message) -> Option<&mut Vec<u8>> {
         | Message::Command(_)
         | Message::AmfCommand(_)
         | Message::SmfCommand(_) => None,
-    }
-}
-
-/// Makes one random change: another bit or octet, a few octets more, or an earlier end.
-fn change(octets: &mut Vec<u8>, random: &mut RandomStream) {
-    let place = |random: &mut RandomStream, bound: usize| {
-        let number = random.below(bound as u64);
-        usize::try_from(number).expect("it is below a number of this type")
-    };
-    let octet = |random: &mut RandomStream| {
-        let [.., octet] = random.below(256).to_be_bytes();
-        octet
-    };
-    let kind = if octets.is_empty() {
-        3
-    } else {
-        random.below(4)
-    };
-    match kind {
-        0 | 1 => {
-            let difference = if kind == 0 {
-                1 << random.below(8)
-            } else {
-                // Zero would change nothing.
-                octet(random).max(1)
-            };
-            let place = place(random, octets.len());
-            if let Some(octet) = octets.get_mut(place) {
-                *octet ^= difference;
-            }
-        }
-        2 => {
-            let end = place(random, octets.len());
-            octets.truncate(end);
-        }
-        _ => {
-            let place = place(random, octets.len() + 1);
-            for _ in 0..=random.below(4) {
-                octets.insert(place, octet(random));
-            }
-        }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn every_change_makes_a_difference() {
-        let mut random = RandomStream::new(1, NodeId::new(FIRST_GROUP, 0));
-        let mut lengths = std::collections::BTreeSet::new();
-        for length in [0, 1, 2, 40] {
-            let original = vec![0xAB; length];
-            for _ in 0..500 {
-                let mut changed = original.clone();
-                change(&mut changed, &mut random);
-                assert_ne!(changed, original);
-                lengths.insert(changed.len());
-            }
-        }
-        assert!(lengths.contains(&0) && lengths.contains(&44), "{lengths:?}");
     }
 }

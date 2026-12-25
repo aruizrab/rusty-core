@@ -49,6 +49,14 @@ macro_rules! messages {
         }
 
         impl Message {
+            /// The name of the message, such as `RegistrationRequest`.
+            #[must_use]
+            pub const fn name(&self) -> &'static str {
+                match self {
+                    $(Self::$name(_) => stringify!($name),)*
+                }
+            }
+
             fn from_wire(message: Wire, code: u8) -> Result<Self, DecodeError> {
                 match message {
                     $(Wire::$wire(message) => $name::from_wire(*message).map(Self::$name),)*

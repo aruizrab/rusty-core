@@ -17,6 +17,8 @@ vulnerability name its CVE or advisory.
 - `rusty-core sim <file> <directory>`, which also [records the run](docs/datasets.md):
   the messages on N2, N3 and N4 for Wireshark, a manifest with checksums, and the test
   keys if the scenario asks for them.
+- Every recorded run has all its events as a table, in JSONL and Parquet: each message,
+  timer and report of a node, with the event that caused it and without keys.
 - The step `ping`: a phone sends a packet through the gNB and the UPF to a simulated data
   network, which answers. Every scenario now has an SMF, a UPF and the data network
   `internet`.
@@ -28,6 +30,8 @@ vulnerability name its CVE or advisory.
 - Faults in a scenario: messages that are lost, late, changed or doubled on any interface, and
   functions, gNBs and N2 associations that fail. Each one has a name, which the output shows with
   what it did.
+- Phones that misbehave, with the steps `replay`, `flood`, `malformed` and `wrong_keys` of a
+  scenario, while a run still checks that all honest phones are served.
 - A check that a ping through the core gives the same bytes in every native run and on wasm.
 - Milenage and the 5G-AKA key hierarchy down to the NAS and gNB keys.
 - Encryption and integrity of NAS signaling with AES (128-NEA2 and 128-NIA2).

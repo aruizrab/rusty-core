@@ -103,7 +103,8 @@ impl HideKeys for Message {
                 | Command::OpenSession { .. }
                 | Command::CloseSession(_)
                 | Command::Ping { .. }
-                | Command::StartTraffic { .. },
+                | Command::StartTraffic { .. }
+                | Command::Misbehave { .. },
             )
             | Self::AmfCommand(amf::Command::Deregister { supi: _, cause: _ })
             | Self::SmfCommand(smf::Command::ReleaseSession {
@@ -158,7 +159,7 @@ pub enum Timer {
 }
 
 /// What a node reports about itself.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub enum Event {
     /// From the AMF.
     Amf(amf::Event),

@@ -204,6 +204,36 @@ pub enum Action {
     /// The phone exchanges traffic with a host in the data network from now on. Only phones
     /// in groups do this.
     StartTraffic(Traffic),
+    /// The phone does what no honest one does. Until it registers again, nobody can say in
+    /// which state it is.
+    Misbehave(Misbehavior),
+}
+
+/// What a phone does that no honest one does.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[non_exhaustive]
+pub struct Misbehavior {
+    /// What it does.
+    pub how: MisbehaviorKind,
+    /// How many messages it sends.
+    pub count: u32,
+    /// The time between two messages.
+    #[serde(serialize_with = "as_nanos")]
+    pub every: Duration,
+}
+
+/// The ways in which a phone can misbehave.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MisbehaviorKind {
+    /// It sends again what it sent before.
+    Replay,
+    /// It asks to be registered again and again, and never answers.
+    Flood,
+    /// It sends damaged and random messages.
+    Malformed,
+    /// It sends messages protected with keys that the core does not have.
+    WrongKeys,
 }
 
 /// The data session that a phone asks for.
