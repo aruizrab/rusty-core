@@ -59,6 +59,9 @@ vulnerability name its CVE or advisory.
   of the gNBs (GTP-U) and data networks. It answers echo requests and reports unknown
   tunnels. One message can stand for many packets, so that big runs do not need to send
   them all. Bit rates are not limited yet.
+- Phones encrypt their permanent identity with ECIES profile A or B, and the UDM decrypts it.
+  `concealment` in a scenario chooses the profile or turns it off. All example scenarios with
+  phones use it now, so their runs differ from before.
 - Protection of NAS messages against changes, replay and reading. A scenario
   can turn the encryption off.
 - The interface of state machines and a deterministic scheduler on virtual time,

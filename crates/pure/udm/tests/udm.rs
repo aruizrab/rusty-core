@@ -5,7 +5,7 @@
     reason = "clippy.toml allows it in tests, but not in what tests call"
 )]
 
-use std::{collections::BTreeMap, time::Duration};
+use std::{collections::BTreeMap, num::NonZeroU8, time::Duration};
 
 use rusty_core_codec::{
     sbi::{
@@ -18,15 +18,17 @@ use rusty_core_codec::{
     session::{SessionType, SscMode},
 };
 use rusty_core_crypto::{
-    Milenage,
-    key::{K, Opc},
+    Milenage, Profile,
+    key::{HomeNetworkPrivateKey, K, Opc},
 };
 use rusty_core_node::{EventKind, NodeId, Observer, RunEvent, Time};
 use rusty_core_sim::Sim;
-use rusty_core_types::{Plmn, ServingNetworkName, Supi};
+use rusty_core_types::{
+    ConcealedMsin, Msin, Plmn, ProtectionScheme, SchemeOutput, ServingNetworkName, Suci, Supi,
+};
 use rusty_core_udm::{
-    Authentication, Event, Message, SequenceNumber, ServingSmf, SubscribedSlices, Subscriber,
-    Timer, Udm,
+    Authentication, Event, HomeNetworkKey, Message, SequenceNumber, ServingSmf, SubscribedSlices,
+    Subscriber, Timer, Udm,
 };
 
 const UDM: NodeId = NodeId::new(1, 0);
@@ -54,6 +56,32 @@ fn subscriber(sqn: u64) -> Subscriber {
             BTreeMap::from([("internet".parse().unwrap(), session_data())]),
         )]),
     }
+}
+
+const KEY_A: NonZeroU8 = NonZeroU8::MIN;
+const KEY_B: NonZeroU8 = NonZeroU8::MAX;
+
+fn home_network_keys() -> BTreeMap<NonZeroU8, HomeNetworkKey> {
+    let key = |profile| HomeNetworkKey {
+        profile,
+        private_key: HomeNetworkPrivateKey::from_bytes([5; 32]),
+    };
+    BTreeMap::from([(KEY_A, key(Profile::A)), (KEY_B, key(Profile::B))])
+}
+
+/// What a phone of this home network makes of these octets.
+fn conceal(key_id: NonZeroU8, input: &[u8]) -> Vec<u8> {
+    let key = &home_network_keys()[&key_id];
+    let public_key = key.private_key.public_key(key.profile).unwrap();
+    public_key.conceal(input, |octets| octets.fill(6))
+}
+
+fn concealed(scheme: u8, key_id: NonZeroU8, output: Vec<u8>) -> SupiOrSuci {
+    let scheme = ProtectionScheme::new(scheme).unwrap();
+    let msin = ConcealedMsin::new(scheme, key_id, output).unwrap();
+    let output = SchemeOutput::Concealed(msin);
+    let plmn = "999-70".parse().unwrap();
+    SupiOrSuci::Suci(Suci::new(plmn, "0".parse().unwrap(), output).unwrap())
 }
 
 fn session_data() -> SessionData {
@@ -101,7 +129,7 @@ struct Network(Sim<Udm>);
 impl Network {
     fn new(subscriber: Subscriber) -> Self {
         let mut sim = Sim::new(1);
-        let udm = Udm::new(BTreeMap::from([(supi(), subscriber)]));
+        let udm = Udm::new(BTreeMap::from([(supi(), subscriber)]), home_network_keys());
         sim.insert(UDM, udm, Time::ZERO).unwrap();
         Self(sim)
     }
@@ -172,6 +200,78 @@ fn reads_the_identity_from_a_suci_with_the_null_scheme() {
 }
 
 #[test]
+fn reveals_a_concealed_identity() {
+    let msin = "0000000001".parse::<Msin>().unwrap().to_packed();
+    for (scheme, key_id) in [(1, KEY_A), (2, KEY_B)] {
+        let mut network = Network::new(subscriber(0));
+        let identity = concealed(scheme, key_id, conceal(key_id, &msin));
+        let (result, reported) = network.generate(identity);
+        assert_eq!(result.unwrap().supi, Some(supi()));
+        assert_eq!(reported, [Event::ChallengeMade(supi())]);
+    }
+}
+
+#[test]
+fn does_not_say_what_is_wrong_with_a_concealed_identity() {
+    let msin = "0000000001".parse::<Msin>().unwrap().to_packed();
+    let good = conceal(KEY_A, &msin);
+    let mut wrong_tag = good.clone();
+    *wrong_tag.last_mut().unwrap() ^= 1;
+    let mut wrong_key = good.clone();
+    wrong_key[0] ^= 1;
+    for output in [
+        vec![1],
+        good[..39].to_vec(),
+        [&good[..], &[0]].concat(),
+        wrong_tag,
+        wrong_key,
+        vec![0; 45],
+        conceal(KEY_B, &msin),
+        // Authentic, but no subscriber: nothing, a digit above 9, and too many digits
+        // for an MSIN and an IMSI.
+        conceal(KEY_A, &[]),
+        conceal(KEY_A, &[0x1A]),
+        conceal(KEY_A, &[0x11; 6]),
+        conceal(KEY_A, &[0x11; 1000]),
+    ] {
+        let mut network = Network::new(subscriber(0));
+        let (result, reported) = network.generate(concealed(1, KEY_A, output));
+        let error = Error::InvalidSchemeOutput;
+        assert_eq!(result, Err(error));
+        assert_eq!(reported, [Event::Refused(error)]);
+    }
+}
+
+#[test]
+fn needs_a_key_for_the_scheme() {
+    let other = NonZeroU8::new(2).unwrap();
+    for (scheme, key_id, error) in [
+        (1, other, Error::InvalidPublicKeyId),
+        (1, KEY_B, Error::InvalidPublicKeyId),
+        (2, KEY_A, Error::InvalidPublicKeyId),
+        (3, KEY_A, Error::UnsupportedProtectionScheme),
+        (15, other, Error::UnsupportedProtectionScheme),
+    ] {
+        let mut network = Network::new(subscriber(0));
+        let (result, _) = network.generate(concealed(scheme, key_id, vec![0; 45]));
+        assert_eq!(result, Err(error), "scheme {scheme}, key {key_id}");
+    }
+}
+
+#[test]
+fn a_home_network_key_is_saved_and_not_shown() {
+    let key = &home_network_keys()[&KEY_A];
+    let saved = serde_json::to_string(key).unwrap();
+    assert!(saved.contains("050505"), "{saved}");
+    let restored: HomeNetworkKey = serde_json::from_str(&saved).unwrap();
+    assert_eq!(&restored, key);
+    assert_eq!(
+        format!("{key:?}"),
+        "HomeNetworkKey { profile: A, private_key: HomeNetworkPrivateKey(..) }"
+    );
+}
+
+#[test]
 fn does_not_repeat_an_identity_that_the_request_had() {
     let mut network = Network::new(subscriber(0));
     let (result, _) = network.generate(SupiOrSuci::Supi(supi()));
@@ -206,8 +306,8 @@ fn refuses_what_it_cannot_authenticate() {
         ),
         (
             0,
-            suci("suci-0-999-70-0-1-1-00FF"),
-            Error::UnsupportedProtectionScheme,
+            concealed(1, KEY_A, conceal(KEY_A, &[0x21])),
+            Error::UserNotFound,
         ),
         (last_sqn, SupiOrSuci::Supi(supi()), Error::SystemFailure),
     ] {

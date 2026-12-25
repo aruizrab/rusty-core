@@ -21,7 +21,7 @@ use rusty_core_data_network::{self as data_network, DataNetwork};
 use rusty_core_gnb as gnb;
 use rusty_core_node::{EventKind, NodeId, Observer, RunEvent, Time};
 use rusty_core_scenario::Scenario;
-use rusty_core_setup::{AnyNode, Event, Message, Simulation, Timer, subscribers};
+use rusty_core_setup::{AnyNode, Event, Message, Simulation, Timer, home_network_key, subscribers};
 use rusty_core_sim::Sim;
 use rusty_core_smf::{self as smf, AddressRange, Smf};
 use rusty_core_types::{Dnn, PduSessionId, Supi};
@@ -160,7 +160,13 @@ impl Network {
 
         let mut sim = Sim::new(1);
         let mut replaced = BTreeMap::from([
-            (udm, AnyNode::Udm(Udm::new(known))),
+            (
+                udm,
+                AnyNode::Udm(Udm::new(
+                    known,
+                    home_network_key(&scenario).into_iter().collect(),
+                )),
+            ),
             (SMF, AnyNode::Smf(Box::new(smf))),
             (UPF, AnyNode::Upf(Box::new(upf))),
         ]);
