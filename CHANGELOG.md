@@ -17,7 +17,7 @@ vulnerability name its CVE or advisory.
   core and simulated phones register, open data sessions and send pings, and prints what
   happens.
 - `rusty-core sim <file> <directory>`, which also [records the run](docs/datasets.md):
-  the messages on N2, N3 and N4 for Wireshark, a manifest with checksums, and the test
+  the messages on N1, N2, N3 and N4 for Wireshark, a manifest with checksums, and the test
   keys if the scenario asks for them.
 - Every recorded run has all its events as a table, in JSONL and Parquet: each message,
   timer and report of a node, with the event that caused it and without keys.

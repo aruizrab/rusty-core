@@ -51,7 +51,7 @@ The ping takes no time because nothing in this network is slow, until you
 
 | File | Holds |
 |---|---|
-| `n2.pcapng`, `n3.pcapng`, `n4.pcapng` | Captures: the signaling between gNB and core (N2), the packets of phones (N3), and how the core controls its packet gateway, the UPF (N4) |
+| `n1.pcapng`, `n2.pcapng`, `n3.pcapng`, `n4.pcapng` | Captures: the signaling between phone and core (N1), and between gNB and core (N2), the packets of phones (N3), and how the core controls its packet gateway, the UPF (N4) |
 | `events.parquet`, `events.jsonl` | Everything that happened, as a table in two formats |
 | `metrics.txt` | What was measured every second, for Prometheus |
 | `scenario.yaml`, `manifest.json` | What ran, and a checksum of each file |

@@ -145,7 +145,7 @@
           "type": "boolean"
         },
         "interfaces": {
-          "description": "Interfaces to capture. `n2` has the messages of `n1` inside. `n1` by itself\ncannot be captured yet.",
+          "description": "Interfaces to capture. `n2` has the messages of `n1` inside.",
           "items": {
             "$ref": "#/$defs/Interface"
           },

@@ -50,7 +50,7 @@ worse.
 
 The runners differ and share their machines, so the same program can take 34 s on one of them and
 much longer on another. Instructions do not have that problem: Valgrind counts nearly the
-same on every runner, 5.6 million for each of 1,000 recorded phones, and the limit is 5.9 million.
+same on every runner, 5.7 million for each of 1,000 recorded phones, and the limit is 5.9 million.
 That finds code that does more. It does not find code that waits for memory or the disk, or that
 only many phones make slower. For those there is the time.
 
@@ -62,9 +62,9 @@ core and the radio.
 | | Time | Memory | 100,000 phones |
 |---|---|---|---|
 | Nothing recorded | 190 to 305 µs | 9.9 KiB | 19 to 31 s, 0.95 GiB |
-| Everything recorded | 425 to 635 µs | 10.1 KiB | 42 to 63 s, 0.96 GiB, and 3.5 GB of files |
+| Everything recorded | 425 to 635 µs | 10.1 KiB | 42 to 63 s, 0.96 GiB, and 3.6 GB of files |
 
-Everything means the event tables, N2, N3, N4 and the keys. The tables take most of the time that
+Everything means the event tables, N1, N2, N3, N4 and the keys. The tables take most of the time that
 recording adds, and nearly all of the space: 2.9 GB as JSONL and 0.2 GB as Parquet. Of the memory,
 4.2 KiB is there before the run starts.
 
