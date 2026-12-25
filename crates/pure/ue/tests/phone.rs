@@ -175,6 +175,7 @@ fn derives_the_same_keys_as_other_cores() {
             network: "208-93".parse().unwrap(),
             k: K::from_bytes(0x8baf_473f_2f8f_d094_87cc_cbd7_097c_6862_u128.to_be_bytes()),
             opc: Opc::from_bytes(0x8e27_b6af_0e69_2e75_0f32_667a_3b14_605d_u128.to_be_bytes()),
+            concealment_key: None,
         });
         bench.register();
 

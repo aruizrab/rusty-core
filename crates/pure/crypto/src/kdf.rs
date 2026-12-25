@@ -198,16 +198,21 @@ impl<'a> Input<'a> {
     }
 }
 
+/// HMAC-SHA-256 with a key of 32 octets.
+pub(crate) fn hmac_sha256(key: &[u8; 32]) -> Hmac<Sha256> {
+    // HMAC pads a short key with zeros to one block. Doing so here means that
+    // there is no key length to be wrong about.
+    let mut block = Zeroizing::new([0; 64]);
+    block[..32].copy_from_slice(key);
+    Hmac::new((&*block).into())
+}
+
 /// The key derivation function of TS 33.220 §B.2: HMAC-SHA-256 over the
 /// function code, then each input followed by its length.
 fn kdf(key: &[u8; 32], function_code: u8, inputs: &[Input<'_>]) -> Zeroizing<[u8; 32]> {
     use hmac::digest::FixedOutput as _;
 
-    // HMAC pads a short key with zeros to one block. Doing so here means that
-    // there is no key length to be wrong about.
-    let mut block = Zeroizing::new([0; 64]);
-    block[..32].copy_from_slice(key);
-    let mut mac = Hmac::<Sha256>::new((&*block).into());
+    let mut mac = hmac_sha256(key);
     mac.update(&[function_code]);
     for input in inputs {
         mac.update(input.bytes);

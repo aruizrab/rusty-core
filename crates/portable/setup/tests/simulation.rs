@@ -27,10 +27,10 @@ use rusty_core_gnb::{self as gnb, Downlink, Uplink};
 use rusty_core_node::{EventKind, HideKeys, Input, NodeId, Observer, RunEvent, Time};
 use rusty_core_scenario::Scenario;
 use rusty_core_setup::{
-    AnyNode, Event, Message, SetupError, SimKeys, Simulation, Timer, subscribers,
+    AnyNode, Event, Message, SetupError, SimKeys, Simulation, Timer, home_network_key, subscribers,
 };
 use rusty_core_sim::Sim;
-use rusty_core_types::PduSessionId;
+use rusty_core_types::{PduSessionId, Suci};
 use rusty_core_ue::{self as ue, Command};
 
 const TWO_GROUPS: &str = include_str!("../../../../scenarios/two-groups.yaml");
@@ -316,12 +316,12 @@ fn a_saved_run_continues_as_if_nothing_happened() {
 #[test]
 fn refuses_what_it_would_have_to_leave_out() {
     let radio = ONE_GNB.replace("interfaces: []", "interfaces: [n1, n2]");
-    for (yaml, error) in [
-        (&radio[..], SetupError::CaptureN1),
-        (ONE_PHONE, SetupError::Concealment),
-    ] {
+    for yaml in [&radio, ONE_PHONE] {
         let scenario = Scenario::parse(yaml).expect("a valid scenario");
-        assert_eq!(Simulation::new(&scenario).err(), Some(error));
+        assert_eq!(
+            Simulation::new(&scenario).err(),
+            Some(SetupError::CaptureN1)
+        );
     }
 }
 
@@ -454,6 +454,7 @@ fn no_key_is_shown_or_stored() {
     let k_amf = k_amf.expect("short inputs");
     let k_nas_int = KNasInt::derive(&k_amf, NasAlgorithm::Aes);
     let k_nas_enc = KNasEnc::derive(&k_amf, NasAlgorithm::Aes);
+    let (_, home_network_key) = home_network_key(&scenario).expect("phones conceal themselves");
 
     for (name, key) in [
         ("K", &k.as_bytes()[..]),
@@ -464,6 +465,10 @@ fn no_key_is_shown_or_stored() {
         ("K_NASint", k_nas_int.as_bytes()),
         ("K_NASenc", k_nas_enc.as_bytes()),
         ("K_gNB", &k_gnb),
+        (
+            "the key of the home network",
+            home_network_key.private_key.as_bytes(),
+        ),
     ] {
         let in_snapshot = snapshots.iter().any(|snapshot| contains(snapshot, key));
         assert!(in_snapshot, "no snapshot has {name}");
@@ -794,6 +799,70 @@ fn a_phone_believes_the_core_only_if_both_have_the_same_key() {
     }
 }
 
+/// The N2 messages of a run.
+#[derive(Default)]
+struct N2(Vec<Vec<u8>>);
+
+impl Observer<AnyNode> for N2 {
+    fn event(&mut self, event: &RunEvent<'_, Message, Timer, Event>) {
+        if let EventKind::Sent { message, .. } = event.kind
+            && let Message::N2(octets) = message.without_keys()
+        {
+            self.0.push(octets);
+        }
+    }
+}
+
+#[test]
+fn a_phone_hides_its_identity_if_the_scenario_wants_that() {
+    // The end of 0000000001, two digits in each octet.
+    let msin = [0, 0, 0, 0, 0x10];
+    for (concealment, scheme) in [("none", 0), ("profile_a", 1), ("profile_b", 2)] {
+        let word = format!("concealment: {concealment}");
+        let yaml = ONE_REGISTRATION.replace("concealment: profile_a", &word);
+        assert!(yaml.contains(&word));
+        let [first, again, other] =
+            [&yaml, &yaml, &yaml.replace("seed: 1", "seed: 2")].map(|yaml| {
+                let mut simulation = simulation(yaml);
+                let phone = node(&simulation, "phone-1");
+                let mut n2 = N2::default();
+                let end = Time::from_nanos(2_000_000_000);
+                simulation.sim.run_until(end, &mut n2);
+                assert!(is_registered(&simulation.sim, phone), "{concealment}");
+                n2.0
+            });
+
+        assert_eq!(first, again);
+        let sucis = [&first, &other].map(|n2| {
+            let mut found = n2.iter().filter_map(|octets| suci(octets));
+            found.next().expect("the phone sends a SUCI")
+        });
+        for suci in &sucis {
+            let text = format!("suci-0-999-70-0-{scheme}-");
+            assert!(suci.to_string().starts_with(&text), "{suci}");
+        }
+        let is_open = concealment == "none";
+        assert_eq!(sucis[0] == sucis[1], is_open);
+        let has_msin = |octets: &Vec<u8>| octets.windows(msin.len()).any(|part| part == msin);
+        assert_eq!(first.iter().any(has_msin), is_open, "{concealment}");
+    }
+}
+
+/// The SUCI in the first message of a phone.
+fn suci(n2: &[u8]) -> Option<Suci> {
+    let message = ngap::Message::decode(n2).expect("valid NGAP").message;
+    let ngap::Message::InitialUeMessage(message) = message else {
+        return None;
+    };
+    match nas::Message::decode(&message.nas.0) {
+        Ok(nas::Message::RegistrationRequest(request)) => match request.identity {
+            nas::MobileIdentity::Suci(suci) => Some(suci),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
 fn challenge(known: &rusty_core_udm::Authentication) -> nas::Message {
     let milenage = Milenage::new(&known.k, &known.opc);
     let (rand, sqn, amf) = ([3; 16], [0, 0, 0, 0, 0, 0x21], [0x80, 0]);
@@ -894,8 +963,8 @@ fn checks_groups_like_phones() {
         let scenario = Scenario::parse(&yaml).expect("a valid scenario");
         Simulation::new(&scenario).err()
     };
-    let conceal = error("concealment: none", "concealment: profile_a");
-    assert_eq!(conceal, Some(SetupError::Concealment));
+    let radio = error("interfaces: [n2, n3, n4]", "interfaces: [n1]");
+    assert_eq!(radio, Some(SetupError::CaptureN1));
     let taken = SetupError::NameInUse("people-1".parse().unwrap());
     assert_eq!(error("gnb-1", "people-1"), Some(taken));
 }

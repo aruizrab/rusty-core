@@ -20,6 +20,9 @@
 //! temporary identity and the keys stay for the next registration (TS 33.501 §6.8.1.1.1),
 //! unless the network made it leave for good.
 //!
+//! It conceals its permanent identity with the [key of its home network](ConcealmentKey).
+//! Without one, it sends the identity in the open.
+//!
 //! # When something goes wrong
 //!
 //! After most failures, the phone tries again by itself: up to five times with ten
@@ -42,7 +45,6 @@
 //! - It ignores a time that the network sets when it makes the phone leave (T3346).
 //! - What arrives over the radio does not say to which connection it belongs. If a phone
 //!   connects again, it takes a late message for the old connection as one for the new.
-//! - It sends its permanent identity without concealment.
 //! - It believes a Registration Reject without protection that has cause 81 or 82,
 //!   against TS 24.501 §4.4.4.2, because the codec reads both as an unspecified
 //!   error.
@@ -68,6 +70,7 @@ extern crate alloc;
 mod authentication;
 mod data_session;
 mod deregistration;
+mod identity;
 mod interface;
 mod ping;
 mod registration;
@@ -77,6 +80,7 @@ mod traffic;
 mod waits;
 
 pub use data_session::DataSession;
+pub use identity::{ConcealmentKey, ReservedKeyId};
 pub use interface::{
     Command, Departure, Downlink, Event, Failure, Message, SendFailure, SessionEnd, SessionFailure,
     Timer, Timing, Traffic, Uplink,
@@ -94,11 +98,12 @@ use rusty_core_codec::{
 };
 use rusty_core_crypto::key::{K, Opc};
 use rusty_core_node::{Input, Node, NodeId, TimerId};
-use rusty_core_types::{Guti, PduSessionId, Plmn, RoutingIndicator, SchemeOutput, Suci, Supi};
+use rusty_core_types::{Guti, PduSessionId, Plmn, Supi};
 use serde::{Deserialize, Serialize};
 
 use data_session::DataSessions;
 use deregistration::Leaving;
+use identity::Identity;
 use ping::Pings;
 use registration::Registration;
 use session::{Outcome, Security, Session};
@@ -121,6 +126,9 @@ pub struct Config {
     pub k: K,
     /// The operator's part of Milenage in its SIM.
     pub opc: Opc,
+    /// The key in its SIM that conceals its permanent identity. Without one, the phone sends
+    /// the identity in the open (TS 33.501 §6.12.2).
+    pub concealment_key: Option<ConcealmentKey>,
 }
 
 /// The permanent identity does not belong to the network of the phone.
@@ -142,8 +150,7 @@ impl core::error::Error for WrongNetwork {}
 pub struct Phone {
     gnb: NodeId,
     supi: Supi,
-    /// What it sends instead of the permanent identity.
-    suci: Suci,
+    identity: Identity,
     network: Plmn,
     sim: SimCard,
     /// How many registrations in a row failed, the registration attempt counter.
@@ -215,11 +222,12 @@ impl Phone {
             network,
             k,
             opc,
+            concealment_key,
         } = config;
         Ok(Self {
             gnb,
             supi,
-            suci: without_concealment(supi, network).ok_or(WrongNetwork)?,
+            identity: Identity::new(supi, network, concealment_key).ok_or(WrongNetwork)?,
             network,
             sim: SimCard::new(k, opc),
             attempts: 0,
@@ -268,7 +276,7 @@ impl Phone {
     fn handle_command(&mut self, command: Command, ctx: &mut Ctx<'_>) {
         match command {
             Command::Register => self.advance(|phone, state| {
-                phone.attempts = 0;
+                phone.reset_attempts(ctx);
                 let known = match state {
                     State::Deregistered(mut deregistered) => {
                         deregistered.stop_waiting(ctx);
@@ -385,9 +393,10 @@ impl Phone {
     }
 
     fn handle_timer(&mut self, timer: Timer, ctx: &mut Ctx<'_>) {
-        if let Timer::PingAnswer(number) = timer {
-            self.give_up_ping(number, ctx);
-            return;
+        match timer {
+            Timer::PingAnswer(number) => return self.give_up_ping(number, ctx),
+            Timer::SuciLifetime => return self.identity.forget_suci(ctx),
+            _ => {}
         }
         if timer == Timer::Burst {
             self.send_burst(ctx);
@@ -398,7 +407,7 @@ impl Phone {
                 State::Registering(phone.register(known, ctx))
             }
             (State::Deregistered(Deregistered { known, .. }), Timer::LongPause) => {
-                phone.attempts = 0;
+                phone.reset_attempts(ctx);
                 State::Registering(phone.register(known, ctx))
             }
             (State::Registering(registration), Timer::Registration) => {
@@ -447,6 +456,7 @@ impl Phone {
             Outcome::Other(nas::Message::AuthenticationReject(_)) => {
                 registered.session.end(ctx);
                 registered.sessions.end(ctx);
+                self.identity.forget_suci(ctx);
                 ctx.emit(|| Event::Deregistered(Departure::AuthenticationRejected));
                 return State::Deregistered(Deregistered::default());
             }
@@ -456,6 +466,7 @@ impl Phone {
                 ..
             })) => {
                 self.send(nas::RegistrationComplete, session, ctx);
+                self.identity.forget_suci(ctx);
                 if registered.guti.replace(guti) != Some(guti) {
                     ctx.emit(|| Event::Registered { guti: Some(guti) });
                 }
@@ -492,11 +503,18 @@ impl Phone {
     }
 
     /// Who the phone says it is.
-    fn identity(&self, guti: Option<Guti>) -> MobileIdentity {
+    fn identity(&mut self, guti: Option<Guti>, ctx: &mut Ctx<'_>) -> MobileIdentity {
         guti.map_or_else(
-            || MobileIdentity::Suci(self.suci.clone()),
+            || MobileIdentity::Suci(self.identity.suci(ctx)),
             MobileIdentity::Guti,
         )
+    }
+
+    /// Starts to count failed registrations from zero. That also ends the use of the last
+    /// SUCI (TS 24.501 §5.5.1.1).
+    fn reset_attempts(&mut self, ctx: &mut Ctx<'_>) {
+        self.attempts = 0;
+        self.identity.forget_suci(ctx);
     }
 
     fn drop_connection(&self, ctx: &mut Ctx<'_>) {
@@ -505,7 +523,7 @@ impl Phone {
 
     /// Handles a message that has no special meaning at the moment.
     fn handle_any_time(
-        &self,
+        &mut self,
         message: &nas::Message,
         guti: Option<Guti>,
         session: &mut Session,
@@ -515,7 +533,7 @@ impl Phone {
             // The phone must always be able to answer this (TS 24.501 §5.4.3.3).
             nas::Message::IdentityRequest(IdentityRequest { identity }) => {
                 let identity = match identity {
-                    IdentityType::Suci => Some(MobileIdentity::Suci(self.suci.clone())),
+                    IdentityType::Suci => Some(MobileIdentity::Suci(self.identity.suci(ctx))),
                     IdentityType::Guti => guti.map(MobileIdentity::Guti),
                     _ => None,
                 };
@@ -548,17 +566,6 @@ impl Registered {
             connected: false,
         }
     }
-}
-
-/// The identity under the null scheme, or `None` if it is of another network.
-///
-/// The routing indicator is 0, which means that none is configured
-/// (TS 23.003 §2.2B).
-fn without_concealment(supi: Supi, network: Plmn) -> Option<Suci> {
-    let Supi::Imsi(imsi) = supi else { return None };
-    let subscriber = SchemeOutput::Null(imsi.msin(network)?);
-    let routing_indicator = RoutingIndicator::from_digits([0]).ok()?;
-    Suci::new(network, routing_indicator, subscriber).ok()
 }
 
 impl Node for Phone {
