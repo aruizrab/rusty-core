@@ -15,7 +15,11 @@ libfuzzer-sys = "0.4.13"
 oxirush-gtp-u = { version = "=0.3.0", default-features = false }
 oxirush-pfcp = { version = "=0.1.0", default-features = false }
 peak_alloc = "0.3.0"
+rand_chacha = { version = "0.10.0", default-features = false }
+rand_core = { version = "0.10.1", default-features = false }
 rusty-core-codec = { path = "../crates/pure/codec" }
+rusty-core-node = { path = "../crates/pure/node" }
+rusty-core-sctp = { path = "../crates/pure/sctp" }
 rusty-core-types = { path = "../crates/pure/types" }
 
 [[bin]]
@@ -49,6 +53,20 @@ bench = false
 [[bin]]
 name = "gtpu"
 path = "fuzz_targets/gtpu.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "sctp"
+path = "fuzz_targets/sctp.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "sctp_association"
+path = "fuzz_targets/sctp_association.rs"
 test = false
 doc = false
 bench = false

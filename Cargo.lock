@@ -1014,6 +1014,7 @@ dependencies = [
  "rusty-core-gnb",
  "rusty-core-node",
  "rusty-core-scenario",
+ "rusty-core-sctp",
  "rusty-core-setup",
  "rusty-core-types",
  "rusty-core-ue",
@@ -1055,6 +1056,18 @@ dependencies = [
  "serde-saphyr",
  "serde_json",
  "sha2",
+]
+
+[[package]]
+name = "rusty-core-sctp"
+version = "0.2.0-dev"
+dependencies = [
+ "rand_chacha",
+ "rand_core",
+ "rusty-core-crypto",
+ "rusty-core-node",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

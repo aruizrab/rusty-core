@@ -88,6 +88,27 @@ jobs:
       - run: cargo install cargo-fuzz --version 0.13.2 --locked
       - run: scripts/fuzz.sh 30
 
+  sctp:
+    name: Our SCTP against that of the Linux kernel
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install # Reads rust-toolchain.toml.
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - run: |
+          sudo apt-get update
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+            busybox-static cpio qemu-system-x86 zstd
+      - run: sudo chmod a+rw /dev/kvm # Without it the virtual machines are slow.
+      - run: scripts/check-sctp.sh
+
   repeatable:
     name: Same bytes on every run
     runs-on: ubuntu-24.04
@@ -209,7 +230,7 @@ jobs:
   ci:
     name: ci
     if: always()
-    needs: [rust, codec, repeatable, scale, unused, dependencies, workflows]
+    needs: [rust, codec, sctp, repeatable, scale, unused, dependencies, workflows]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions: {}

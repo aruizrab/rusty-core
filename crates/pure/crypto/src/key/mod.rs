@@ -121,6 +121,8 @@ secrets! {
     /// The private key with which the home network reveals concealed identities. What
     /// it means depends on the [`Profile`](crate::Profile).
     HomeNetworkPrivateKey: 32;
+    /// The key with which an SCTP endpoint signs the cookies that it hands out.
+    SctpCookieKey: 32;
 }
 
 impl Ak {
