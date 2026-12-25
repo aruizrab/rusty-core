@@ -129,6 +129,10 @@ pub(crate) enum Violation {
     Protocol(&'static str),
 }
 
+/// How many chunks of one packet get an answer of their own. Without a limit, a packet full
+/// of tiny ones would cause thousands.
+const MAX_ANSWERS: usize = 4;
+
 impl Violation {
     fn causes(self) -> Vec<u8> {
         match self {
@@ -364,8 +368,10 @@ impl Association {
         self.paths[path].heard(to);
         let mut messages = Vec::new();
         let mut flow = Continue(());
+        let before = ctx.actions.len();
         for chunk in packet.chunks() {
-            flow = self.take(&chunk, path, &mut messages, local, ctx);
+            let answers = ctx.actions.len() < before + MAX_ANSWERS;
+            flow = self.take(&chunk, path, answers, &mut messages, local, ctx);
             let stops = matches!(chunk, Chunk::Unknown { kind, .. } if kind & 0x80 == 0);
             if flow.is_break() || stops {
                 break;
@@ -403,12 +409,13 @@ impl Association {
         &mut self,
         chunk: &Chunk<'_>,
         path: usize,
+        answers: bool,
         messages: &mut Vec<Message>,
         local: &Local,
         ctx: &mut Ctx<'_>,
     ) -> Flow {
         match chunk {
-            Chunk::Data(data) => return self.take_data(data, path, messages, local, ctx),
+            Chunk::Data(data) => return self.take_data(data, path, answers, messages, local, ctx),
             Chunk::InitAck(init) => return self.take_init_ack(init, path, local, ctx),
             Chunk::Sack(sack) if self.phase.may_transmit() => {
                 let now = ctx.now;
@@ -423,13 +430,13 @@ impl Association {
             }
             Chunk::Heartbeat(info) => {
                 // RFC 9260 §8.3.
-                let answers = !matches!(
+                let is_ready = !matches!(
                     self.phase,
                     Phase::CookieWait { .. }
                         | Phase::ShutdownSent { .. }
                         | Phase::ShutdownAckSent { .. }
                 );
-                if answers {
+                if answers && is_ready {
                     self.send_chunk(&Chunk::HeartbeatAck(info), path, local, ctx);
                 }
             }
@@ -472,7 +479,7 @@ impl Association {
                     self.open(ctx);
                 }
             }
-            Chunk::Unknown { kind, whole } if kind & 0x40 != 0 => {
+            Chunk::Unknown { kind, whole } if answers && kind & 0x40 != 0 => {
                 // RFC 9260 §3.2.
                 let room = usize::from(local.config.max_packet) / 2;
                 let whole = whole.get(..room).unwrap_or(whole);
@@ -490,6 +497,7 @@ impl Association {
         &mut self,
         data: &Data<'_>,
         path: usize,
+        answers: bool,
         messages: &mut Vec<Message>,
         local: &Local,
         ctx: &mut Ctx<'_>,
@@ -498,14 +506,14 @@ impl Association {
             return Continue(());
         }
         match self.inbound.receive(data, &local.config, messages) {
-            Ok(Taken::Normally) => {}
-            Ok(Taken::WrongStream) => {
+            Ok(Taken::WrongStream) if answers => {
                 // RFC 9260 §6.5.
                 let [high, low] = data.stream.to_be_bytes();
                 let causes = cause::one(Code::InvalidStream, &[high, low, 0, 0]);
                 let path = self.answer_path(path);
                 self.send_chunk(&Chunk::Error { causes: &causes }, path, local, ctx);
             }
+            Ok(Taken::Normally | Taken::WrongStream) => {}
             Err(violation) => return self.break_off(violation, local, ctx),
         }
         Continue(())

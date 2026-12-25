@@ -112,7 +112,7 @@ impl Run {
                     stream: two(2) & 3,
                     sequence: two(4) & 15,
                     protocol: 60,
-                    payload: &vec![1; usize::from(two(6)) % 1300],
+                    payload: &vec![1; usize::from(two(6)) % (MAX_MESSAGE + 2)],
                 };
                 self.receive(&Chunk::Data(data), from);
             }

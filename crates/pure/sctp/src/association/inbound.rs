@@ -120,6 +120,9 @@ impl Inbound {
         if data.payload.is_empty() {
             return Err(Violation::NoUserData(data.number));
         }
+        if data.payload.len() > config.max_message {
+            return Err(Violation::TooLong);
+        }
         self.require(if data.immediate {
             Urgency::AtOnce
         } else {

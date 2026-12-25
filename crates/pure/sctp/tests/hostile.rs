@@ -411,6 +411,39 @@ fn a_message_that_is_too_long_ends_the_association() {
 }
 
 #[test]
+fn a_single_chunk_can_be_too_long_as_well() {
+    let config = Config {
+        max_message: 100,
+        ..Config::default()
+    };
+    let mut script = Script::open(config);
+    let answer = script.send(&[
+        Chunk::Data(data(FIRST, 0, &[1; 100])),
+        Chunk::Data(data(FIRST + 1, 1, &[1; 101])),
+    ]);
+    assert_eq!(first_cause(&answer), Some(4));
+    assert_eq!(script.amf.messages().len(), 1);
+    assert_eq!(script.amf.closed(), Some(CloseReason::BrokenByPeer));
+}
+
+#[test]
+fn a_packet_full_of_questions_gets_few_answers() {
+    let mut script = Script::open(Config::default());
+    let whole = &[0xFE, 0, 0, 4];
+    let wrong = Data {
+        stream: 99,
+        ..data(FIRST, 0, b"x")
+    };
+    for chunk in [
+        Chunk::Heartbeat(&[]),
+        Chunk::Unknown { kind: 0xFE, whole },
+        Chunk::Data(wrong),
+    ] {
+        assert!(script.send(&vec![chunk; 1000]).len() <= 5);
+    }
+}
+
+#[test]
 fn a_peer_cannot_make_us_store_more_than_the_window() {
     let config = Config {
         receive_window: 10_000,
