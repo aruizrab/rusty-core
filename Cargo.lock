@@ -1058,6 +1058,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "rusty-core-sctp"
+version = "0.2.0-dev"
+dependencies = [
+ "rand_chacha",
+ "rand_core",
+ "rusty-core-crypto",
+ "rusty-core-node",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "rusty-core-setup"
 version = "0.2.0-dev"
 dependencies = [

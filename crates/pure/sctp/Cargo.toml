@@ -1,0 +1,22 @@
+[package]
+name = "rusty-core-sctp"
+description = "SCTP, the transport of N2, without sockets"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+rand_core.workspace = true
+rusty-core-crypto = { path = "../crypto" }
+rusty-core-node.workspace = true
+serde.workspace = true
+
+[dev-dependencies]
+rand_chacha.workspace = true
+serde_json.workspace = true
+
+[lints]
+workspace = true

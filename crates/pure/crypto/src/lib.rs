@@ -20,6 +20,9 @@
 //! [`HomeNetworkPublicKey`] conceals the permanent identity of a phone, and
 //! [`HomeNetworkPrivateKey`](key::HomeNetworkPrivateKey) reveals it.
 //!
+//! [`SctpCookieKey`](key::SctpCookieKey) signs what an SCTP endpoint gives a stranger to
+//! keep.
+//!
 //! AES with its modes, SHA-256, HMAC and the curve secp256r1 come from the `RustCrypto`
 //! crates, and Curve25519 from `x25519-dalek`.
 
@@ -30,6 +33,7 @@ extern crate alloc;
 extern crate std;
 
 mod concealment;
+mod cookie;
 mod kdf;
 pub mod key;
 mod milenage;
