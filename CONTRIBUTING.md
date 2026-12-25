@@ -104,8 +104,9 @@ does in what tests share, add `clippy::allow_attributes` to an `#[allow]`.
 Library code does not print, pure crates do not call `panic!`, and `pub` is only
 for what other crates can use.
 
-`unsafe` is forbidden in every crate. The first crate that must wrap the system
-needs an ADR, and adds an exception for its name to `scripts/check-layers.sh`.
+`unsafe` is forbidden in every crate. Only the maintainer can
+grant an exception. A crate that must wrap the system first needs an ADR showing
+that no well-tested library does the job, and then adds an exception for its name to `scripts/check-layers.sh`.
 
 ## Dependencies
 

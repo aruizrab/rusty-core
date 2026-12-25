@@ -4,6 +4,10 @@ Follow [CONTRIBUTING.md](CONTRIBUTING.md) and [docs/tracking.md](docs/tracking.m
 The repository, not your session, holds the state of the work: someone with no
 access to your conversation must be able to continue from the issue alone.
 
+- The maintainer's goals are in [docs/goals.md](docs/goals.md). Check your change
+  against them. Never narrow, reword, postpone or drop one: propose it
+  in an issue, which waits for the maintainer. Tick a requirement in the goal's
+  issue once it is met on `main`.
 - Before starting, read the issue and its comments, set `status:in-progress` and
   comment with your approach. If no issue exists, create one.
 - Comment when the plan changes, when you are blocked, and before you stop with
