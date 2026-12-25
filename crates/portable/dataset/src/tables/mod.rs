@@ -25,16 +25,20 @@ use serde::Serialize;
 use serde_json::{Map, Value, json};
 
 use self::{jsonl::Lines, labels::Labels, parquet::ParquetTable};
-use crate::node_name;
+use crate::{
+    measurements::{Measured, Part},
+    node_name,
+};
 
 /// Version of the columns and of what they mean. What is in `name` and `data` follows
 /// the types of the program and is not covered.
-pub(crate) const SCHEMA: u32 = 2;
+pub(crate) const SCHEMA: u32 = 3;
 
-/// One event. A field that does not apply is absent.
+/// One event, or one measurement. A field that does not apply is absent.
 #[derive(Debug)]
 struct Row<'a> {
-    id: u64,
+    /// A measurement has none, because nothing can follow from it.
+    id: Option<u64>,
     cause: Option<u64>,
     label: Option<u64>,
     time_ns: u64,
@@ -101,6 +105,38 @@ impl<W: Write + Send> Tables<W> {
         self.parquet.add(&row)
     }
 
+    /// Adds what was measured in an interval that is over.
+    pub(crate) fn add_measured(
+        &mut self,
+        measured: &Measured,
+        names: &BTreeMap<NodeId, String>,
+    ) -> io::Result<()> {
+        let mut data = json!({ "value": measured.value, "interval_ns": measured.length });
+        match &measured.part {
+            Part::Whole => {}
+            Part::Slice(slice) => data["slice"] = json!(slice),
+            Part::Cause(cause) => data["cause"] = json!(cause),
+        }
+        let row = Row {
+            id: None,
+            cause: measured.cause,
+            label: None,
+            time_ns: measured.end,
+            node: node_name(names, measured.what.node()),
+            kind: "measured",
+            peer: None,
+            timer: None,
+            expires_ns: None,
+            content: Content {
+                name: Some(measured.what.name().into()),
+                data: Some(serde_json::to_string(&data)?),
+                ..Content::default()
+            },
+        };
+        self.jsonl.add(&row)?;
+        self.parquet.add(&row)
+    }
+
     /// What the message is called that ends its way with this event.
     ///
     /// A message that a fault struck counts as unknown from then on, because it may have
@@ -142,7 +178,7 @@ impl<'a> Row<'a> {
     ) -> io::Result<Self> {
         let cause = event.cause.map(EventId::as_u64);
         let mut row = Self {
-            id: event.id.as_u64(),
+            id: Some(event.id.as_u64()),
             cause,
             label: None,
             time_ns: event.time.as_nanos(),
@@ -178,7 +214,7 @@ impl<'a> Row<'a> {
             }
             EventKind::TimerSet { at, timer } => {
                 row.kind = "timer_set";
-                row.timer = Some(row.id);
+                row.timer = row.id;
                 row.expires_ns = Some(at.as_nanos());
                 row.content = timer_content(timer)?;
             }

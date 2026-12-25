@@ -40,8 +40,8 @@ impl<W: Write> Lines<W> {
 /// Serde could do this too, but takes several times as long, and this is most of what a recorded
 /// run writes.
 fn write_row(line: &mut Vec<u8>, row: &Row<'_>) -> io::Result<()> {
-    line.extend(b"{\"id\":");
-    serde_json::to_writer(&mut *line, &row.id)?;
+    line.push(b'{');
+    number(line, "id", row.id)?;
     number(line, "cause", row.cause)?;
     number(line, "label", row.label)?;
     number(line, "time_ns", Some(row.time_ns))?;
@@ -90,7 +90,10 @@ fn text(line: &mut Vec<u8>, name: &str, value: Option<&str>) -> io::Result<()> {
 }
 
 fn key(line: &mut Vec<u8>, name: &str) {
-    line.extend(b",\"");
+    if line.last() != Some(&b'{') {
+        line.push(b',');
+    }
+    line.push(b'"');
     line.extend(name.as_bytes());
     line.extend(b"\":");
 }
@@ -115,7 +118,7 @@ mod tests {
     #[test]
     fn every_field_is_there_and_text_is_escaped() {
         let row = Row {
-            id: 7,
+            id: Some(7),
             cause: Some(6),
             label: Some(5),
             time_ns: u64::MAX,

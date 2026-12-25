@@ -1,6 +1,7 @@
 //! Tests of the scenario format against `scenarios/one-phone.yaml`.
 
 use std::collections::BTreeSet;
+use std::time::Duration;
 
 use regex_lite::Regex;
 use rusty_core_scenario::{
@@ -687,6 +688,24 @@ fn hash_is_stable() {
         Scenario::parse(EXAMPLE).unwrap().hash(),
         "440c3c6966319b9a772f675808a173b2f422aff57879fbae73dcf9a1e1a58c8a"
     );
+}
+
+#[test]
+fn measurements_have_an_interval() {
+    let parse = |every: &str| {
+        let yaml = edited("capture:", &format!("capture:\n  measure_every: {every}"));
+        Scenario::parse(&yaml)
+    };
+    let default = Scenario::parse(EXAMPLE).unwrap();
+    assert_eq!(default.capture.measure_every, Duration::from_secs(1));
+    // To write it down changes nothing.
+    assert_eq!(parse("1000ms").unwrap().hash(), default.hash());
+    let short = parse("1ms").unwrap();
+    assert_eq!(short.capture.measure_every, Duration::from_millis(1));
+    assert_ne!(short.hash(), default.hash());
+
+    let yaml = edited("capture:", "capture:\n  measure_every: 999us");
+    rejects(&yaml, &[("measure_every:", "has to be at least `1ms`")]);
 }
 
 #[test]

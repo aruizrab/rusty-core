@@ -268,6 +268,19 @@ fn amf_event(event: &amf::Event, names: &BTreeMap<NodeId, String>) -> String {
         amf::Event::Recognized(phone) => {
             format!("recognized phone {} by its keys", phone.get())
         }
+        amf::Event::RegistrationRequested {
+            phone,
+            kind,
+            is_repeated,
+        } => {
+            let again = if *is_repeated { " again" } else { "" };
+            format!(
+                "is asked{again} by phone {} for {kind:?} registration",
+                phone.get()
+            )
+        }
+        amf::Event::RegistrationAccepted(phone) => format!("accepted phone {}", phone.get()),
+        amf::Event::RegisteredPhones(number) => format!("has {number} registered phones"),
         amf::Event::Registered { phone, guti } => {
             format!("registered phone {} as {guti}", phone.get())
         }

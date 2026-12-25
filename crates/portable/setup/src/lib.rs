@@ -25,6 +25,6 @@ pub use faults::Faults;
 pub use home_network::home_network_key;
 pub use keys::SimKeys;
 pub use nodes::{AnyNode, Event, Message, Timer};
-pub use simulation::{SetupError, Simulation};
+pub use simulation::{AMF, SMF, SetupError, Simulation, UPF};
 pub use subscribers::subscribers;
 pub use timeline::{NoEvent, StepDue, Timeline};

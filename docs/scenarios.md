@@ -94,7 +94,7 @@ that support JSON Schema use it for completion when the file starts with:
 | `groups` | [Groups](#groups) of phones that are alike. Can be absent |
 | `timeline` | What each phone in `phones` does and when |
 | `faults` | What goes [wrong](#faults) on purpose, by name. Can be absent |
-| `capture` | Interfaces to record, and whether to export the test keys |
+| `capture` | Interfaces to record, whether to export the test keys, and how often to [measure](datasets.md#measurements) |
 | `stop` | When the run ends |
 
 Quote identifiers that consist only of digits, such as `"1"` or `"000001"`.

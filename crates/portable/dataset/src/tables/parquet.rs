@@ -18,7 +18,7 @@ pub(crate) const WRITER: &str = DEFAULT_CREATED_BY;
 /// The columns, in the order of [`Columns`].
 const COLUMNS: &str = "
     message event {
-        required int64 id (integer(64, false));
+        optional int64 id (integer(64, false));
         optional int64 cause (integer(64, false));
         optional int64 label (integer(64, false));
         required int64 time_ns (integer(64, false));
@@ -167,7 +167,7 @@ impl<W: Write + Send> ParquetTable<W> {
 impl Columns {
     fn add(&mut self, row: &Row<'_>) {
         self.content += row.size();
-        self.id.add(Some(row.id));
+        self.id.add(row.id);
         self.cause.add(row.cause);
         self.label.add(row.label);
         self.time_ns.add(Some(row.time_ns));
@@ -260,7 +260,7 @@ mod tests {
 
     fn row(id: u64, octets: usize) -> Row<'static> {
         Row {
-            id,
+            id: Some(id),
             cause: None,
             label: None,
             time_ns: u64::MAX,

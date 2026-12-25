@@ -11,6 +11,7 @@
 mod capture;
 mod keys;
 mod manifest;
+mod measurements;
 mod pcapng;
 mod sctp;
 mod tables;
@@ -30,6 +31,7 @@ use serde::Serialize;
 use capture::{N2Capture, UdpCapture};
 use keys::KeyLog;
 use manifest::{Hashing, Manifest};
+use measurements::{Measured, Measurements, OpenMetrics};
 use tables::Tables;
 
 const SCENARIO: &str = "scenario.yaml";
@@ -39,6 +41,7 @@ const N4: &str = "n4.pcapng";
 const KEYS: &str = "keys.json";
 const JSONL: &str = "events.jsonl";
 const PARQUET: &str = "events.parquet";
+const METRICS: &str = "metrics.txt";
 const MANIFEST: &str = "manifest.json";
 
 /// Where a node receives GTP-U packets (TS 29.281 §4.4.2).
@@ -59,6 +62,8 @@ pub struct Recorder<'a, W: Write + Send, F> {
     files: BTreeMap<&'static str, W>,
     /// `None` only once the run has ended.
     tables: Option<Tables<Hashing<W>>>,
+    measurements: Measurements,
+    metrics: OpenMetrics,
     n2: Option<N2Capture<Hashing<W>>>,
     n3: Option<UdpCapture<Hashing<W>>>,
     n4: Option<UdpCapture<Hashing<W>>>,
@@ -101,6 +106,8 @@ impl<'a, W: Write + Send, F: FnMut(&str) -> io::Result<W>> Recorder<'a, W, F> {
             manifest: Manifest::new(scenario),
             files: BTreeMap::new(),
             tables: Some(tables),
+            measurements: Measurements::new(scenario),
+            metrics: OpenMetrics::default(),
             n2: None,
             n3: None,
             n4: None,
@@ -143,6 +150,13 @@ impl<'a, W: Write + Send, F: FnMut(&str) -> io::Result<W>> Recorder<'a, W, F> {
     /// If anything could not be written, now or during the run.
     pub fn finish(mut self) -> io::Result<Dataset<W>> {
         std::mem::replace(&mut self.result, Ok(()))?;
+        while let Some(values) = self.measurements.rest() {
+            self.measured(&values)?;
+        }
+        let names = self.names;
+        let metrics = std::mem::take(&mut self.metrics);
+        let metrics = metrics.finish(|what| node_name(names, what.node()).into_owned())?;
+        self.write(METRICS, &metrics)?;
         if let Some(tables) = self.tables.take() {
             let (jsonl, parquet) = tables.finish()?;
             self.complete(JSONL, jsonl)?;
@@ -186,14 +200,29 @@ impl<'a, W: Write + Send, F: FnMut(&str) -> io::Result<W>> Recorder<'a, W, F> {
 
 impl<W: Write + Send, F> Recorder<'_, W, F> {
     fn record(&mut self, event: &RunEvent<'_, Message, Timer, Event>) -> io::Result<()> {
+        while let Some(values) = self.measurements.over_at(event.time.as_nanos()) {
+            self.measured(&values)?;
+        }
         let mut message = None;
         if let EventKind::Sent { to, message: sent } = event.kind {
             let hidden = sent.without_keys();
             self.capture(event, to, sent, &hidden)?;
             message = Some(hidden);
         }
+        self.measurements.add(event, message.as_ref());
         if let Some(tables) = &mut self.tables {
             tables.add(event, message, self.names)?;
+        }
+        Ok(())
+    }
+
+    /// Adds the measurements of an interval.
+    fn measured(&mut self, values: &[Measured]) -> io::Result<()> {
+        for measured in values {
+            if let Some(tables) = &mut self.tables {
+                tables.add_measured(measured, self.names)?;
+            }
+            self.metrics.add(measured);
         }
         Ok(())
     }

@@ -41,6 +41,12 @@ impl Amf {
     ) {
         match read_unverified(octets) {
             Ok((nas::Message::RegistrationRequest(request), was_protected)) => {
+                let kind = request.kind;
+                ctx.emit(|| Event::RegistrationRequested {
+                    phone: id,
+                    kind,
+                    is_repeated: false,
+                });
                 self.begin(id, octets, &request, was_protected, ctx);
             }
             Ok((nas::Message::DeregistrationRequest(request), _)) => {
@@ -161,7 +167,13 @@ impl Amf {
     ) {
         let is_finished = step.registration().is_some();
         let last = step.request().map(|last| &last.whole);
-        if !is_finished && last == Some(&octets_of(request)) {
+        let is_repeated = !is_finished && last == Some(&octets_of(request));
+        ctx.emit(|| Event::RegistrationRequested {
+            phone: id,
+            kind: request.kind,
+            is_repeated,
+        });
+        if is_repeated {
             let is_accepted = matches!(step, Step::Accepted { .. });
             self.phones.set_step(id, step);
             ctx.emit(|| Event::UnexpectedNas(id));
@@ -574,7 +586,8 @@ impl Amf {
         } else {
             self.send_accept(id, &registration, ctx);
         }
-        self.phones.registered(id);
+        self.phones.begin_registration(id);
+        ctx.emit(|| Event::RegistrationAccepted(id));
         let step = Step::Accepted {
             request,
             registration,

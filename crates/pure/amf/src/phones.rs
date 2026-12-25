@@ -2,7 +2,7 @@
 //! left.
 
 use alloc::{
-    collections::{BTreeMap, btree_map::Entry},
+    collections::{BTreeMap, BTreeSet, btree_map::Entry},
     vec::Vec,
 };
 
@@ -50,9 +50,6 @@ struct Phone {
     deadline: Option<Deadline>,
     /// Who it is, once it proved that.
     supi: Option<Supi>,
-    /// Whether it is registered. A phone that registers anew still counts as registered
-    /// until it is accepted or rejected.
-    is_registered: bool,
     numbers: Numbers,
     /// The keys that protect the connection, once the phone uses them.
     security: Option<Security>,
@@ -245,8 +242,6 @@ pub struct Registration {
 /// A phone without a connection that can come back with its temporary identity.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 struct Absent {
-    /// Whether it is still registered.
-    is_registered: bool,
     numbers: Numbers,
     security: Security,
 }
@@ -265,12 +260,20 @@ pub(crate) struct Phones {
     by_tmsi: BTreeMap<Tmsi, Supi>,
     /// Those without a connection. There is one entry at most for each subscriber.
     absent: BTreeMap<Supi, Absent>,
+    /// Those that are registered, connected or not. A phone that registers anew still counts as
+    /// registered until it is accepted or rejected.
+    registered: BTreeSet<Supi>,
 }
 
 impl Phones {
     /// How many are connected.
     pub(crate) fn connected(&self) -> usize {
         self.by_id.len()
+    }
+
+    /// How many are registered.
+    pub(crate) fn registered(&self) -> usize {
+        self.registered.len()
     }
 
     /// Adds a phone and gives it a number. Its gNB must not have another phone with the
@@ -297,7 +300,6 @@ impl Phones {
             question: None,
             deadline: None,
             supi: None,
-            is_registered: false,
             numbers: Numbers::default(),
             security: None,
             held: Vec::new(),
@@ -334,14 +336,10 @@ impl Phones {
             if let Some(security) = phone.security
                 && numbers.all().next().is_some()
             {
-                let absent = Absent {
-                    is_registered: phone.is_registered,
-                    numbers,
-                    security,
-                };
-                self.absent.insert(supi, absent);
+                self.absent.insert(supi, Absent { numbers, security });
                 return true;
             }
+            self.registered.remove(&supi);
         }
         self.free(numbers);
         true
@@ -354,25 +352,14 @@ impl Phones {
     }
 
     /// Records that a phone is registered.
-    pub(crate) fn registered(&mut self, id: AmfUeNgapId) {
-        if let Some(phone) = self.by_id.get_mut(&id) {
-            phone.is_registered = true;
-        }
+    pub(crate) fn begin_registration(&mut self, id: AmfUeNgapId) {
+        self.registered.extend(self.supi(id));
     }
 
     /// Records that a phone is not registered any more. Returns whether it was. Its keys and
     /// temporary numbers stay.
     pub(crate) fn end_registration(&mut self, supi: Supi) -> bool {
-        let is_registered = if let Some(absent) = self.absent.get_mut(&supi) {
-            &mut absent.is_registered
-        } else {
-            let id = self.by_supi.get(&supi);
-            let Some(phone) = id.and_then(|id| self.by_id.get_mut(id)) else {
-                return false;
-            };
-            &mut phone.is_registered
-        };
-        core::mem::take(is_registered)
+        self.registered.remove(&supi)
     }
 
     /// Forgets the keys and the temporary numbers of a phone that has to start from the
@@ -380,7 +367,12 @@ impl Phones {
     pub(crate) fn forget_keys(&mut self, id: AmfUeNgapId) {
         if let Some(phone) = self.by_id.get_mut(&id) {
             phone.security = None;
-            phone.is_registered = false;
+            // The phone may have a newer connection, which knows better.
+            if let Some(supi) = phone.supi
+                && self.by_supi.get(&supi) == Some(&id)
+            {
+                self.registered.remove(&supi);
+            }
             let numbers = core::mem::take(&mut phone.numbers);
             self.free(numbers);
         }
@@ -394,12 +386,16 @@ impl Phones {
             return;
         };
         if phone.security.is_none() {
-            if let Some(supi) = phone.supi.take()
+            let supi = phone.supi;
+            self.forget_keys(id);
+            if let Some(phone) = self.by_id.get_mut(&id) {
+                phone.supi = None;
+            }
+            if let Some(supi) = supi
                 && self.by_supi.get(&supi) == Some(&id)
             {
                 self.by_supi.remove(&supi);
             }
-            self.forget_keys(id);
         }
     }
 
@@ -593,14 +589,11 @@ impl Phones {
     /// keys. Returns the connection that it had before.
     pub(crate) fn resume(&mut self, id: AmfUeNgapId, tmsi: Tmsi) -> Option<AmfUeNgapId> {
         let supi = *self.by_tmsi.get(&tmsi)?;
-        let is_registered;
         let (security, numbers, old) = if let Some(absent) = self.absent.remove(&supi) {
-            is_registered = absent.is_registered;
             (Some(absent.security), absent.numbers, None)
         } else {
             let old = *self.by_supi.get(&supi)?;
             let phone = self.by_id.get_mut(&old)?;
-            is_registered = core::mem::take(&mut phone.is_registered);
             let numbers = core::mem::take(&mut phone.numbers);
             (phone.security.take(), numbers, Some(old))
         };
@@ -610,7 +603,6 @@ impl Phones {
         self.by_supi.insert(supi, id);
         let phone = self.by_id.get_mut(&id)?;
         phone.supi = Some(supi);
-        phone.is_registered = is_registered;
         phone.numbers.confirmed = Some(tmsi);
         phone.security = security;
         old
@@ -626,19 +618,15 @@ impl Phones {
         }
         let old = self.by_supi.insert(supi, id);
         let mut numbers = Numbers::default();
-        let mut is_registered = false;
         if let Some(absent) = self.absent.remove(&supi) {
-            is_registered = absent.is_registered;
             numbers = absent.numbers;
         }
         if let Some(phone) = old.and_then(|old| self.by_id.get_mut(&old)) {
-            is_registered = core::mem::take(&mut phone.is_registered);
             numbers = core::mem::take(&mut phone.numbers);
             phone.security = None;
         }
         let phone = self.by_id.get_mut(&id)?;
         phone.supi = Some(supi);
-        phone.is_registered = is_registered;
         phone.numbers = numbers;
         old
     }
@@ -681,15 +669,15 @@ impl Phones {
 
     /// Whether the phone of this subscriber can get a message.
     pub(crate) fn reach(&self, supi: Supi) -> Reach {
-        let idle_if = |is_registered| {
-            if is_registered {
+        let idle_if = |is_known| {
+            if is_known && self.registered.contains(&supi) {
                 Reach::Idle
             } else {
                 Reach::Unknown
             }
         };
-        if let Some(absent) = self.absent.get(&supi) {
-            return idle_if(absent.is_registered);
+        if self.absent.contains_key(&supi) {
+            return idle_if(true);
         }
         let id = self.by_supi.get(&supi);
         let Some((id, phone)) = id.and_then(|id| Some((*id, self.by_id.get(id)?))) else {
@@ -698,7 +686,7 @@ impl Phones {
         if phone.released.is_some() {
             // The same condition decides in `disconnect` whether the phone stays known.
             let stays_known = phone.security.is_some() && phone.numbers.all().next().is_some();
-            return idle_if(stays_known && phone.is_registered);
+            return idle_if(stays_known);
         }
         match phone.step {
             Step::Removal(_) => Reach::Unknown,

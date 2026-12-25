@@ -36,12 +36,15 @@ use crate::{
 const TIMELINE: NodeId = NodeId::new(0, 0);
 const TIMELINE_NAME: &str = "timeline";
 
-/// The core functions, one of each. A scenario says nothing about them.
-const AMF: NodeId = NodeId::new(1, 0);
+// The core functions, one of each. A scenario says nothing about them.
+/// The access and mobility management function of a run.
+pub const AMF: NodeId = NodeId::new(1, 0);
 const AUSF: NodeId = NodeId::new(2, 0);
 const UDM: NodeId = NodeId::new(3, 0);
-const SMF: NodeId = NodeId::new(4, 0);
-const UPF: NodeId = NodeId::new(5, 0);
+/// The session management function of a run.
+pub const SMF: NodeId = NodeId::new(4, 0);
+/// The user plane function of a run.
+pub const UPF: NodeId = NodeId::new(5, 0);
 /// The only data network. The scenario says nothing about it either.
 const INTERNET: NodeId = NodeId::new(6, 0);
 const AMF_NAME: &str = "amf";
