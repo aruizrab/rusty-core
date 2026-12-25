@@ -338,3 +338,120 @@ fn hexadecimal<S: Serializer>(octets: &Option<Vec<u8>>, to: S) -> Result<S::Ok, 
         .collect();
     to.serialize_str(&text)
 }
+
+/// Events that a run of the tests in `tests/dataset.rs` does not have.
+#[cfg(test)]
+mod tests {
+    use rusty_core_codec::{pfcp::Dscp, traffic::Amount};
+    use rusty_core_node::Time;
+
+    use super::*;
+
+    const NODE: NodeId = NodeId::new(0, 0);
+    const PEER: NodeId = NodeId::new(1, 0);
+
+    /// The row of an event with number 1 that event 0 led to, as JSON.
+    fn row(kind: EventKind<'_, Message, Timer, Event>) -> Value {
+        let mut next = EventId::default();
+        let cause = next.take_next();
+        let event = RunEvent {
+            id: next,
+            cause: Some(cause),
+            time: Time::ZERO,
+            node: NODE,
+            kind,
+        };
+        let names = BTreeMap::from([(NODE, "node".to_owned()), (PEER, "peer".to_owned())]);
+        serde_json::to_value(Row::new(&event, &names).unwrap()).unwrap()
+    }
+
+    fn sent(message: &Message) -> Value {
+        let message = Observed::new(message);
+        row(EventKind::Sent { to: PEER, message })
+    }
+
+    #[test]
+    fn a_lost_input_says_what_did_not_arrive() {
+        let common = json!({ "id": 1, "cause": 0, "time_ns": 0, "node": "node", "kind": "lost" });
+        let with = |more: Value| {
+            let mut row = common.clone();
+            let fields = more.as_object().unwrap().clone();
+            row.as_object_mut().unwrap().extend(fields);
+            row
+        };
+
+        let message = Message::Downlink(Downlink::Release);
+        let input = Input::Message {
+            from: PEER,
+            message: Observed::new(&message),
+        };
+        assert_eq!(
+            row(EventKind::Lost(input)),
+            with(json!({ "peer": "peer", "interface": "radio", "name": "Release" }))
+        );
+
+        let timer = Timer::Gnb(rusty_core_gnb::Timer::RetrySetup);
+        assert_eq!(
+            row(EventKind::Lost(Input::Timer(&timer))),
+            with(json!({ "timer": 0, "name": "RetrySetup" }))
+        );
+
+        assert_eq!(row(EventKind::Lost(Input::Start)), common);
+    }
+
+    #[test]
+    fn a_message_that_cannot_be_read_has_no_name() {
+        let octets = vec![0xFF; 3];
+        let nas = ngap::NasPdu(octets.clone());
+        let messages = [
+            ("n1", Message::Uplink(Uplink::Nas(nas))),
+            ("n2", Message::N2(octets.clone())),
+            ("n3", Message::N3(TunnelDatagram::new(octets.clone()))),
+            ("n4", Message::N4(Datagram(octets))),
+        ];
+        for (interface, message) in messages {
+            let row = sent(&message);
+            assert_eq!(row["interface"], interface);
+            assert_eq!(row.get("name"), None, "{interface}");
+            // Nobody knows where a key would be in N2, so all of it is hidden.
+            let shown = if interface == "n2" {
+                "000000"
+            } else {
+                "ffffff"
+            };
+            assert_eq!(row["octets"], shown, "{interface}");
+        }
+    }
+
+    #[test]
+    fn a_tunnel_datagram_says_how_it_is_marked_and_what_it_stands_for() {
+        let amount = Amount {
+            packets: 10,
+            octets: 840,
+        };
+        let row = sent(&Message::N3(TunnelDatagram {
+            octets: vec![0xFF],
+            marking: Some(Dscp(46)),
+            stands_for: Some(amount),
+        }));
+        assert_eq!(
+            row["data"],
+            json!({ "marking": 46, "stands_for": { "packets": 10, "octets": 840 } })
+        );
+    }
+
+    #[test]
+    fn a_radio_message_without_content_has_its_name() {
+        for (message, name) in [
+            (Message::Uplink(Uplink::Release), "Release"),
+            (Message::Downlink(Downlink::Reject), "Reject"),
+            (Message::Downlink(Downlink::Release), "Release"),
+        ] {
+            let row = sent(&message);
+            assert_eq!(row["interface"], "radio");
+            assert_eq!(row["name"], name);
+            assert_eq!(row.get("octets"), None);
+            assert_eq!(row.get("data"), None);
+        }
+    }
+}

@@ -10,7 +10,8 @@ use sha2::{Digest, Sha256};
 
 use crate::tables::{self, parquet};
 
-/// Version of the layout of the directory and of the files that are JSON.
+/// Version of the layout of the directory and of the files that are JSON. It changes when a reader
+/// of the old layout would go wrong. A new file or a new key does not change it.
 const FORMAT: u32 = 1;
 
 /// The content of `manifest.json`. Nothing in it may depend on where or when the

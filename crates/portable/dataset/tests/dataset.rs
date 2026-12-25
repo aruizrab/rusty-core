@@ -602,7 +602,7 @@ fn a_full_disk_never_leaves_a_dataset_that_looks_complete() {
     let before_manifest = needed - sizes["manifest.json"];
     let scenario = Scenario::parse(REGISTRATION).unwrap();
 
-    for space in (0..needed).step_by(997).chain([needed - 1, needed]) {
+    for space in (0..needed).step_by(97).chain([needed - 1, needed]) {
         let free = AtomicUsize::new(space);
         let created = RefCell::new(Vec::new());
         let mut simulation = Simulation::new(&scenario).unwrap();

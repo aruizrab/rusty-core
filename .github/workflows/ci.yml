@@ -64,7 +64,7 @@ jobs:
       - run: sudo apt-get update && sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends tshark
       - run: scripts/check-wireshark.sh
       - run: scripts/check-capture.sh
-      - run: pip3 install --break-system-packages --only-binary=duckdb duckdb==2.0.1
+      - run: pip3 install --break-system-packages --require-hashes --requirement .github/duckdb.txt
       - run: scripts/check-tables.sh
       - run: cargo install cargo-fuzz --version 0.13.2 --locked
       - run: scripts/fuzz.sh 30

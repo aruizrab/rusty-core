@@ -38,7 +38,7 @@ Parquet files also depend on the program that writes them, so its version is fix
 
 | Key in `manifest.json` | Says |
 |---|---|
-| `format` | Version of the layout of the directory and its JSON files, always 1 for now |
+| `format` | Version of the layout of the directory and its JSON files, always 1 for now. New files and new keys can come without a new version, so skip those you do not know |
 | `version` | Version of Rusty Core |
 | `scenario` | [Hash of the scenario](scenarios.md#hash), which a comment does not change |
 | `seed` | Start of all random streams |
