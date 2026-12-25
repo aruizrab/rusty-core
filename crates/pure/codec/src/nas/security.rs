@@ -127,8 +127,29 @@ impl SecurityContext {
     ///
     /// If the message cannot be sent. No count is used up then.
     pub fn protect(&mut self, message: &Message) -> Result<Vec<u8>, ProtectError> {
-        let header = required_header(message);
-        let mut payload = message.encode().map_err(ProtectError::Encode)?;
+        let payload = message.encode().map_err(ProtectError::Encode)?;
+        self.protect_encoded(required_header(message), payload)
+    }
+
+    /// Protects octets that need not be a message. A phone that misbehaves can do that,
+    /// because it has the keys, and the network has to cope with it.
+    ///
+    /// # Errors
+    ///
+    /// If every count is used up.
+    pub fn protect_anything(
+        &mut self,
+        header: SecurityHeader,
+        octets: Vec<u8>,
+    ) -> Result<Vec<u8>, ProtectError> {
+        self.protect_encoded(header, octets)
+    }
+
+    fn protect_encoded(
+        &mut self,
+        header: SecurityHeader,
+        mut payload: Vec<u8>,
+    ) -> Result<Vec<u8>, ProtectError> {
         let count = self.next_sent.current().ok_or(ProtectError::CountsUsedUp)?;
         if header.is_ciphered() {
             self.apply_cipher(count, self.side.sends(), &mut payload);

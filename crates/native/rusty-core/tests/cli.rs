@@ -193,6 +193,41 @@ fn sends_a_ping_through_the_core() {
     assert_eq!(run(&["sim", PING]).stdout, output.stdout);
 }
 
+/// Phones that misbehave may end in any state, but a run still fails if an honest one does not
+/// get what it asked for.
+#[test]
+fn only_honest_phones_have_to_succeed() {
+    let path = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../../scenarios/misbehaving-phones.yaml"
+    );
+    let example = std::fs::read_to_string(path).unwrap();
+    let directory = std::path::Path::new(env!("CARGO_TARGET_TMPDIR"));
+    // Stops before they register again.
+    let (start, _) = example.split_once("  # Whoever stops").unwrap();
+    let short = format!("{start}capture: {{interfaces: []}}\nstop: {{at: 24s}}\n");
+    // The core refuses this session.
+    let refused = "phone: honest, do: open_session, dnn: elsewhere";
+    let broken = short.replacen("phone: honest, do: open_session", refused, 1);
+    assert_ne!(broken, short);
+    for (name, yaml, success) in [("short", short, true), ("broken", broken, false)] {
+        let path = directory.join(format!("misbehaving-{name}.yaml"));
+        std::fs::write(&path, yaml).unwrap();
+        let output = run(&["sim", path.to_str().unwrap()]);
+        let errors = String::from_utf8(output.stderr).unwrap();
+        assert_eq!(output.status.success(), success, "{errors}");
+        let text = String::from_utf8(output.stdout).unwrap();
+        for line in [
+            "timeline   sends command to use wrong keys to impostor\n",
+            "flooder    starts to flood the core with registrations\n",
+            "replayer   starts to replay messages\n",
+            "broken     starts to send malformed messages\n",
+        ] {
+            assert!(text.contains(line), "{line} is not in {text}");
+        }
+    }
+}
+
 /// Nobody can say what should happen with faults, so the run is a success.
 #[test]
 fn faults_are_shown_by_name() {

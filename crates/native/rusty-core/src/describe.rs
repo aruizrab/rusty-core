@@ -242,6 +242,16 @@ fn command_name(command: &ue::Command) -> String {
         ue::Command::StartTraffic { session, to, .. } => {
             format!("command to exchange traffic with {to} in data session {session}")
         }
+        ue::Command::Misbehave { how, .. } => format!("command to {}", misbehavior(*how)),
+    }
+}
+
+const fn misbehavior(how: ue::Misbehavior) -> &'static str {
+    match how {
+        ue::Misbehavior::Replay => "replay messages",
+        ue::Misbehavior::Flood => "flood the core with registrations",
+        ue::Misbehavior::Malformed => "send malformed messages",
+        ue::Misbehavior::WrongKeys => "use wrong keys",
     }
 }
 
@@ -603,6 +613,8 @@ fn phone_event(event: &ue::Event, names: &BTreeMap<NodeId, String>) -> String {
         ue::Event::TrafficReceived { session, amount } => {
             format!("got {} of traffic in data session {session}", size(*amount))
         }
+        ue::Event::Misbehaves(how) => format!("starts to {}", misbehavior(*how)),
+        ue::Event::NothingToReplay => "has sent nothing that it could replay".to_owned(),
         ue::Event::PacketDropped { session } => {
             format!("dropped a packet that it did not expect in data session {session}")
         }

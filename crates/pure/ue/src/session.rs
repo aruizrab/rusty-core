@@ -121,6 +121,14 @@ impl Session {
         self.is_leaving = true;
     }
 
+    /// The keys that the phone has.
+    pub(crate) const fn keys(&mut self) -> Option<&mut Security> {
+        match &mut self.security {
+            Some(security) => Some(security),
+            None => self.old_security.as_mut(),
+        }
+    }
+
     pub(crate) const fn is_used_up(&self) -> bool {
         self.used_up
     }
@@ -248,7 +256,7 @@ impl Phone {
 
     /// Reads a message, if it can be read and the phone may act on it. Otherwise
     /// deals with that.
-    fn read(&self, session: &mut Session, octets: &[u8], ctx: &mut Ctx<'_>) -> Option<Nas> {
+    fn read(&mut self, session: &mut Session, octets: &[u8], ctx: &mut Ctx<'_>) -> Option<Nas> {
         let is_protected = matches!(Pdu::decode(octets), Ok(Pdu::Protected(_)));
         let opened = if let Some(security) = &mut session.security {
             security.context.open(octets)
@@ -336,7 +344,7 @@ impl Phone {
 
     /// Refuses a challenge (§5.4.1.3.7).
     fn refuse(
-        &self,
+        &mut self,
         session: &mut Session,
         failure: AuthenticationFailure,
         ctx: &mut Ctx<'_>,
@@ -356,7 +364,7 @@ impl Phone {
     /// Answers a message that only a Security Mode Command may look like. `command`
     /// is `None` if it cannot be read.
     fn start_security(
-        &self,
+        &mut self,
         session: &mut Session,
         request: Option<&[u8]>,
         command: Option<&Nas>,
@@ -401,7 +409,7 @@ impl Phone {
     /// Sends a request to leave again. If the network did not react to the first message of
     /// the connection, the request goes in the way of such a message.
     pub(crate) fn send_or_start_with(
-        &self,
+        &mut self,
         request: DeregistrationRequest,
         session: &mut Session,
         ctx: &mut Ctx<'_>,
@@ -425,7 +433,12 @@ impl Phone {
     ///
     /// If no count is left for that, the phone forgets the keys, and its connection has to
     /// end (§4.4.3.5).
-    pub(crate) fn send(&self, message: impl Into<Nas>, session: &mut Session, ctx: &mut Ctx<'_>) {
+    pub(crate) fn send(
+        &mut self,
+        message: impl Into<Nas>,
+        session: &mut Session,
+        ctx: &mut Ctx<'_>,
+    ) {
         let message = message.into();
         let octets = match &mut session.security {
             Some(security) => security.context.protect(&message),
