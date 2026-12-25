@@ -74,6 +74,8 @@ pub enum Message {
     Command(Command),
     /// What the operator of the AMF makes it do.
     AmfCommand(amf::Command),
+    /// What the operator of the SMF makes it do.
+    SmfCommand(smf::Command),
 }
 
 impl HideKeys for Message {
@@ -99,7 +101,12 @@ impl HideKeys for Message {
                 | Command::Ping { .. }
                 | Command::StartTraffic { .. },
             )
-            | Self::AmfCommand(amf::Command::Deregister { supi: _, cause: _ }) => self.clone(),
+            | Self::AmfCommand(amf::Command::Deregister { supi: _, cause: _ })
+            | Self::SmfCommand(smf::Command::ReleaseSession {
+                supi: _,
+                session: _,
+                cause: _,
+            }) => self.clone(),
         }
     }
 }
@@ -121,6 +128,7 @@ impl std::fmt::Debug for Message {
             Self::Downlink(downlink) => downlink.fmt(f),
             Self::Command(command) => command.fmt(f),
             Self::AmfCommand(command) => command.fmt(f),
+            Self::SmfCommand(command) => command.fmt(f),
         }
     }
 }
@@ -264,7 +272,8 @@ fn to_amf(message: Message) -> Option<amf::Message> {
         | Message::N6(_)
         | Message::Uplink(_)
         | Message::Downlink(_)
-        | Message::Command(_) => None,
+        | Message::Command(_)
+        | Message::SmfCommand(_) => None,
     }
 }
 
@@ -281,7 +290,8 @@ fn to_ausf(message: Message) -> Option<ausf::Message> {
         | Message::Uplink(_)
         | Message::Downlink(_)
         | Message::Command(_)
-        | Message::AmfCommand(_) => None,
+        | Message::AmfCommand(_)
+        | Message::SmfCommand(_) => None,
     }
 }
 
@@ -298,7 +308,8 @@ fn to_udm(message: Message) -> Option<udm::Message> {
         | Message::Uplink(_)
         | Message::Downlink(_)
         | Message::Command(_)
-        | Message::AmfCommand(_) => None,
+        | Message::AmfCommand(_)
+        | Message::SmfCommand(_) => None,
     }
 }
 
@@ -308,6 +319,7 @@ fn to_smf(message: Message) -> Option<smf::Message> {
         Message::Nsmf(message) => Some(smf::Message::Nsmf(message)),
         Message::Nudm(message) => Some(smf::Message::Nudm(message)),
         Message::N4(datagram) => Some(smf::Message::N4(datagram)),
+        Message::SmfCommand(command) => Some(smf::Message::Command(command)),
         Message::N2(_)
         | Message::Nausf(_)
         | Message::N3(_)
@@ -332,7 +344,8 @@ fn to_upf(message: Message) -> Option<upf::Message> {
         | Message::Uplink(_)
         | Message::Downlink(_)
         | Message::Command(_)
-        | Message::AmfCommand(_) => None,
+        | Message::AmfCommand(_)
+        | Message::SmfCommand(_) => None,
     }
 }
 
@@ -349,7 +362,8 @@ fn to_data_network(message: Message) -> Option<IpPacket> {
         | Message::Uplink(_)
         | Message::Downlink(_)
         | Message::Command(_)
-        | Message::AmfCommand(_) => None,
+        | Message::AmfCommand(_)
+        | Message::SmfCommand(_) => None,
     }
 }
 
@@ -366,7 +380,8 @@ fn to_gnb(message: Message) -> Option<gnb::Message> {
         | Message::N4(_)
         | Message::N6(_)
         | Message::Command(_)
-        | Message::AmfCommand(_) => None,
+        | Message::AmfCommand(_)
+        | Message::SmfCommand(_) => None,
     }
 }
 
@@ -383,7 +398,8 @@ fn to_phone(message: Message) -> Option<ue::Message> {
         | Message::N3(_)
         | Message::N6(_)
         | Message::Uplink(_)
-        | Message::AmfCommand(_) => None,
+        | Message::AmfCommand(_)
+        | Message::SmfCommand(_) => None,
     }
 }
 
@@ -510,6 +526,12 @@ impl From<amf::Command> for Message {
     }
 }
 
+impl From<smf::Command> for Message {
+    fn from(command: smf::Command) -> Self {
+        Self::SmfCommand(command)
+    }
+}
+
 impl From<Command> for Message {
     fn from(command: Command) -> Self {
         Self::Command(command)
@@ -534,6 +556,7 @@ impl From<udm::Message> for Message {
 impl From<smf::Message> for Message {
     fn from(message: smf::Message) -> Self {
         match message {
+            smf::Message::Command(command) => Self::SmfCommand(command),
             smf::Message::N4(datagram) => Self::N4(datagram),
             smf::Message::Nsmf(message) => Self::Nsmf(message),
             smf::Message::Namf(message) => Self::Namf(message),
