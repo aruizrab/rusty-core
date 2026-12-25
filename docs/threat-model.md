@@ -8,7 +8,8 @@ attacks. No outside expert has checked it. Report a weakness [in private](../SEC
 most likely serious problem is an attack on how it is built and published. **That changes
 when it opens its first network port** in v0.3.0. What most has to be there by then: keys and random numbers
 that do not follow from the seed ([#295](https://github.com/aruizrab/rusty-core/issues/295)), a decision about who may attach ([#296](https://github.com/aruizrab/rusty-core/issues/296)), a limit on what
-strangers make the core remember ([#297](https://github.com/aruizrab/rusty-core/issues/297)), and recordings that do not expose real people ([#298](https://github.com/aruizrab/rusty-core/issues/298)).
+strangers make the core remember ([#297](https://github.com/aruizrab/rusty-core/issues/297)), phones that cannot reach the host or the cluster ([#29](https://github.com/aruizrab/rusty-core/issues/29)), and
+recordings that do not expose real people ([#298](https://github.com/aruizrab/rusty-core/issues/298)).
 
 **It is not made for a production network**, now or with these fixed.
 
@@ -31,6 +32,7 @@ strangers make the core remember ([#297](https://github.com/aruizrab/rusty-core/
 | Phone | Registers, opens data sessions, sends packets | No, not even after it has proved who it is |
 | gNB | Attaches to the AMF, passes on messages, carries packets to the UPF | With the phones that it serves, and with nothing else |
 | Data network | Answers the packets of phones | No |
+| Another network (planned): another operator, 4G or voice | Serves our phones, or sends us theirs | No. It may act only for itself, after it proved who it is |
 | Core function | Serves the other functions | Yes in one process. Between processes only after it proved who it is (planned) |
 | Person or AI agent on the control API (planned) | Reads state, operates the core, changes the experiment | As far as their role goes |
 | Other websites in the user's browser (planned) | Try to reach a core on the same computer | No |
@@ -57,20 +59,25 @@ strangers make the core remember ([#297](https://github.com/aruizrab/rusty-core/
 
 | Interface | From | Who can send to it | Protection |
 |---|---|---|---|
-| Prometheus metrics | v0.2.0 | Whoever reaches the port, if they are served over the network | Local machine only, and no identities ([#49](https://github.com/aruizrab/rusty-core/issues/49)) |
+| Measurements for Prometheus | v0.3.0 | Whoever reaches the port | Local machine only unless configured otherwise, and no identities ([#310](https://github.com/aruizrab/rusty-core/issues/310)) |
 | N2 (SCTP 38412) and N3 (UDP 2152) | v0.3.0 | Whoever reaches the port | The network around it. Encryption is left to the operator, see [#296](https://github.com/aruizrab/rusty-core/issues/296) |
 | N6, to real networks | v0.3.0 | Phones, and hosts that answer them | Phones cannot reach the host or the cluster ([#29](https://github.com/aruizrab/rusty-core/issues/29)) |
 | Recordings opened in the console | v0.3.0 | Whoever made the recording | [#299](https://github.com/aruizrab/rusty-core/issues/299) |
 | Container image | v0.3.0 | | No special rights ([#181](https://github.com/aruizrab/rusty-core/issues/181)) |
 | Control API: gRPC and REST | v0.4.0 | Whoever reaches the port, and websites in the user's browser | Local machine only, a token for every caller, TLS beyond that machine, checks of `Host` and `Origin` ([#52](https://github.com/aruizrab/rusty-core/issues/52), [#61](https://github.com/aruizrab/rusty-core/issues/61)) |
+| Snapshot files | v0.4.0 | Whoever made the snapshot | Checked before use. They hold keys ([#51](https://github.com/aruizrab/rusty-core/issues/51)) |
 | Core on the landing page | v0.4.0 | The visitor, for themselves | The browser's sandbox |
 | MCP, for AI agents | v0.5.0 | Agents, and texts that they read | Roles, a policy and an audit log ([#194](https://github.com/aruizrab/rusty-core/issues/194), [#195](https://github.com/aruizrab/rusty-core/issues/195), [#196](https://github.com/aruizrab/rusty-core/issues/196)) |
 | Python package for reinforcement learning, and text exported for language models | v0.5.0 | The user. The text holds what came from phones and gNBs | The same limits as for a scenario ([#300](https://github.com/aruizrab/rusty-core/issues/300)), and no keys in the text ([#198](https://github.com/aruizrab/rusty-core/issues/198)) |
 | Calls between functions (HTTP/2) and N4 (UDP 8805) | v0.7.0 | Whoever reaches the port | TLS and tokens for the calls ([#209](https://github.com/aruizrab/rusty-core/issues/209), [#114](https://github.com/aruizrab/rusty-core/issues/114)), the network for N4 ([#301](https://github.com/aruizrab/rusty-core/issues/301)) |
+| Console and API of a cluster | v0.7.0 | Whoever reaches the gateway | Sign-in, and separate roles ([#72](https://github.com/aruizrab/rusty-core/issues/72)) |
 | Helm chart | v0.7.0 | Whoever installs it | Network policies ([#301](https://github.com/aruizrab/rusty-core/issues/301)), and a list of the cluster policies that it needs ([#210](https://github.com/aruizrab/rusty-core/issues/210)) |
 | N2 relay, SCTP on one side and TCP on the other | v0.7.0 | Radios, and whoever reaches the port | Encryption, and both ends prove who they are ([#189](https://github.com/aruizrab/rusty-core/issues/189)) |
 | Kubernetes operator | v0.8.0 | Whoever may change its resources in the cluster | No rights on the node, and the least that work in the cluster ([#188](https://github.com/aruizrab/rusty-core/issues/188)) |
 | NWDAF subscriptions | v0.8.0 | Core functions | As for the other calls between functions ([#187](https://github.com/aruizrab/rusty-core/issues/187), [#209](https://github.com/aruizrab/rusty-core/issues/209)) |
+| Roaming: calls (N32) and user packets (N9) between operators | v0.9.0 | Networks of other operators, and those between them | Both ends prove who they are, encryption, and filters at the edge ([#286](https://github.com/aruizrab/rusty-core/issues/286)) |
+| A 4G network, through N26 to its MME | v0.10.0 | The 4G network, and whoever reaches the port | Decided when it is built ([#288](https://github.com/aruizrab/rusty-core/issues/288)) |
+| Voice, if an existing IMS is attached | v0.11.0 | The IMS, and whoever reaches the port | Decided when it is built ([#287](https://github.com/aruizrab/rusty-core/issues/287)) |
 
 ## Threats
 
@@ -82,7 +89,7 @@ missing.
 
 | Threat | Likely | Damage | What stands in the way | Missing |
 |---|---|---|---|---|
-| A scenario crashes the program or takes over the computer | Low | High | No `unsafe` code of ours. The parser refuses unknown keys, tags and merged keys. Names cannot hold a path or control characters, and errors show control characters as text. Files with 2 million open brackets and 200 MB of comment were refused within a second | Fuzzing: [#83](https://github.com/aruizrab/rusty-core/issues/83) |
+| A scenario crashes the program or takes over the computer | Low | High | No `unsafe` code of ours. The parser refuses unknown keys, custom tags and merged keys. Names cannot hold a path or control characters, and errors show control characters as text. Files with 2 million open brackets and 200 MB of comment were refused within a second | Fuzzing: [#83](https://github.com/aruizrab/rusty-core/issues/83) |
 | A valid scenario runs forever or fills the memory | High | Low today, **high** on the API | The user stops it | **[#300](https://github.com/aruizrab/rusty-core/issues/300)** |
 | A recording from a stranger runs a script in the console | Medium | **High** | | **[#299](https://github.com/aruizrab/rusty-core/issues/299)** |
 | A recording was changed to mislead | Low | Medium | `manifest.json` has a checksum of each file. That finds damage, not forgery, but anyone can repeat a simulation and compare | |
@@ -110,6 +117,8 @@ missing.
 | Someone reads N2, N3 or N4 | Medium | **High** | Nothing in the program. TS 33.501 §9.2, §9.3 and §9.9 ask for IPsec, unless the place is physically secure | **[#296](https://github.com/aruizrab/rusty-core/issues/296)**, **[#301](https://github.com/aruizrab/rusty-core/issues/301)**, **[#311](https://github.com/aruizrab/rusty-core/issues/311)** |
 | A stranger controls the UPF over N4 | Medium | **High** | The UPF accepts only SMFs from its configuration, and each only for its own sessions. An address over UDP is easy to forge | **[#301](https://github.com/aruizrab/rusty-core/issues/301)** |
 | A stranger calls a function, for example to get authentication vectors | Medium | **High** | Functions are in one process. The AUSF and the UDM answer everyone in it | **[#209](https://github.com/aruizrab/rusty-core/issues/209)**, **[#114](https://github.com/aruizrab/rusty-core/issues/114)** |
+| Another operator's network asks for data of subscribers that are not there, or claims to be a third one | Medium | **High** | Not built yet. TS 33.501 §5.9.3.2 asks the edge to check who sends, and to limit how much | **[#286](https://github.com/aruizrab/rusty-core/issues/286)** |
+| Someone reads or forges what the core exchanges with a 4G network or an IMS | Medium | **High** | Not built yet. TS 33.501 §9.5 asks for protection, unless the place is physically secure | **[#288](https://github.com/aruizrab/rusty-core/issues/288)**, **[#287](https://github.com/aruizrab/rusty-core/issues/287)** |
 | SCTP is flooded or its packets forged | Medium | Medium | Not built yet | [#85](https://github.com/aruizrab/rusty-core/issues/85) |
 
 ### The control API, browsers and agents
