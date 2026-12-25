@@ -3,21 +3,19 @@
 This page compares a run with the scale target: 100,000 phones on 50 gNBs register and open
 a data session within 60 seconds, on one processor core and in 1 GiB of memory.
 
-**The speed targets hold with the default settings. The memory target does not: a run needs
-1.8 GiB.** About 56,000
-phones fit in 1 GiB.
+**All targets hold with the default settings and nothing recorded.** With everything
+recorded, a run needs 3% more than 1 GiB.
 
 | Target | Measured | Holds |
 |---|---|---|
-| At most 60 s for 100,000 phones | 29 to 34 s | Yes |
-| At most 1 GiB of memory | 1.78 GiB | **No** |
-| At least 50,000 messages per second | 138,000 to 165,000, or 72,000 to 86,000 without the calls between core functions | Yes |
+| At most 60 s for 100,000 phones | 26 to 34 s | Yes |
+| At most 1 GiB of memory | 0.92 GiB | Yes |
+| At least 50,000 messages per second | 138,000 to 177,000, or 72,000 to 92,000 without the calls between core functions | Yes |
 | At least 2 million scheduler events per second (inputs that reach a node) | 3.7 to 4.4 million | Yes, for the scheduler alone |
 
-Measured on 25 December 2026, between commits 698e43c and 365ffbf, on a shared cloud machine
-with an Intel Xeon at 2.3 GHz. Equal runs differed by 20%, so do not read more into the
-times. A run uses one thread. It ends as soon as it can and does not wait for the 60 seconds
-of virtual time.
+Measured on 25 December 2026 on a shared cloud machine with an Intel Xeon at 2.3 GHz. Equal
+runs differed by 20%, so do not read more into the times. A run uses one thread. It ends as
+soon as it can and does not wait for the 60 seconds of virtual time.
 
 ## Repeat it
 
@@ -30,10 +28,10 @@ target/release/examples/measure messages 100000
 target/release/examples/measure scheduler 100000
 ```
 
-This needs Linux. The second command also writes the scenario, which
+This needs Linux. The run that records everything also writes its scenario, which
 `rusty-core sim` can run. The phones arrive at random times over 57 seconds and open a data
-session half a second later. They send no traffic. `scripts/measure-scale.sh` runs all
-but the third.
+session half a second later. They send no traffic. `scripts/measure-scale.sh` runs all of
+these but `concealment`.
 
 CI does the same for every pull request and every commit on `main`. The summary of the CI
 run has a table with this run and the last ones on `main`. The job fails if a phone takes
@@ -47,10 +45,10 @@ core and the radio.
 
 | | Time | Memory | 100,000 phones |
 |---|---|---|---|
-| Nothing recorded | 290 to 345 µs | 18.6 KiB | 29 to 34 s, 1.78 GiB |
-| Everything recorded | 380 µs | 19.7 KiB | 38 s, 1.88 GiB, and 340 MB of files |
+| Nothing recorded | 260 to 345 µs | 9.7 KiB | 26 to 34 s, 0.92 GiB |
+| Everything recorded | 340 to 385 µs | 10.8 KiB | 34 to 38 s, 1.03 GiB, and 340 MB of files |
 
-Everything means N2, N3, N4 and the keys. Of the memory, 5.5 KiB is there before the run
+Everything means N2, N3, N4 and the keys. Of the memory, 4.2 KiB is there before the run
 starts.
 
 Two things change the time:
@@ -60,7 +58,7 @@ Two things change the time:
   (`none`), 100,000 phones take 13 s. With `profile_b`, they took 61 to 64 s in four runs,
   so they **just miss the target**.
 - **The build.** The static binaries of a release use another memory allocator (musl). With
-  it, one run took 39 s and 1.93 GiB.
+  it, two runs took 34 and 39 s, and the memory is 0.99 GiB.
 
 ## Messages
 
@@ -73,7 +71,7 @@ Two things change the time:
 | Core functions: UDM 12, AUSF 4, SMF 4, AMF 2 | 22 |
 | **All** | **46** |
 
-Setting up the gNBs is not in these numbers. A phone causes 51 inputs to nodes (messages,
+Setting up the gNBs adds less than 0.01 to these numbers. A phone causes 51 inputs to nodes (messages,
 timers and commands) and 156 events in all.
 
 The scheduler was measured with nodes that only ask each other, answer, and set and cancel a
@@ -82,11 +80,13 @@ timer. In a real run, the nodes need most of the time, so it delivers about 150,
 
 ## What would have to change
 
-**Memory:** 59% of it is in small maps that reserve room for eleven entries and hold one or
-two, such as the rules of a data session in the UPF. Storing only what is there would save
-about half of all memory. We estimate 0.9 GiB for a run, or about 1 GiB with everything
-recorded. That leaves little room, and nobody has tried it yet:
-[#262](https://github.com/aruizrab/rusty-core/issues/262) has the details.
+**Memory:** little room is left. A recorded run is 27 MiB over the target, and features that
+store more for each phone will add to that. The parts that are there before the run starts,
+4.2 KiB per phone, are the next candidates.
 
 **Time:** nothing for the default. For `profile_b`, the calculations on its curve would have to
 get a little faster.
+
+A `BTreeMap` reserves room for eleven entries as soon as it has one. For the few things that
+each phone has, use `SmallMap` from the crate `types` instead. That took a run from 1.78 GiB
+to 0.92 GiB.

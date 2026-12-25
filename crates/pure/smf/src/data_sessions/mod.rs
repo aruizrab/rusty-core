@@ -21,7 +21,7 @@ use rusty_core_codec::{
     },
 };
 use rusty_core_node::{Ctx, NodeId, TimerId};
-use rusty_core_types::{Dnn, PduSessionId, Plmn, Snssai, Supi};
+use rusty_core_types::{Dnn, PduSessionId, Plmn, SmallMap, Snssai, Supi};
 use serde::{Deserialize, Serialize};
 
 use crate::{
@@ -36,7 +36,7 @@ use release::Release;
 pub(crate) struct DataSessions {
     contexts: BTreeMap<SmContextRef, DataSession>,
     /// The latest context for each session of a phone. A phone without any has no entry.
-    by_phone: BTreeMap<Supi, BTreeMap<PduSessionId, SmContextRef>>,
+    by_phone: BTreeMap<Supi, SmallMap<PduSessionId, SmContextRef>>,
     user_planes: BTreeMap<Seid, UserPlane>,
     pools: BTreeMap<Snssai, BTreeMap<Dnn, Pool>>,
     /// Requests to other functions on whose answers a session depends.
