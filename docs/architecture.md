@@ -1,6 +1,6 @@
 # Architecture
 
-This is the intended design, and much of it is not built yet. The issues of the [goals](goals.md) say what is.
+This is the intended design, and much of it is not built yet. The issues of the [milestones](goals.md#milestones) say what is.
 The reasons behind the main choices are in the [decision records](adr/).
 [ADR 6](adr/0006-crate-layers.md) and [CONTRIBUTING.md](../CONTRIBUTING.md#where-code-goes) say which crate and layer code
 belongs in.
@@ -33,7 +33,7 @@ Nothing else reaches the outside world.
 | Clock | Virtual | Wall clock | Wall clock |
 | Processes | One | One | One per function |
 | Outside peers | None | Radio and phone simulators over N2 and N3 | The same |
-| Between functions | Direct calls, or HTTP/2 from v0.7.0 | The same | HTTP/2, PFCP |
+| Between functions | Direct calls, or HTTP/2 [later](#rules) | The same | HTTP/2, PFCP |
 | Same bytes every time | Yes | No | No |
 | Pause, step, snapshot, fork | Yes | No | No |
 | In a browser | Yes | No, browsers have no raw sockets | No |
@@ -46,13 +46,13 @@ cannot save or rewind.
 
 ## Functions
 
-| Function | From |
+| Function | State |
 |---|---|
-| AMF, AUSF, UDM/UDR, simulated gNB and phone | v0.1.0 |
-| SMF, UPF | v0.2.0 |
-| PCF, NSSF | v0.6.0; until then policy and slice selection come from the scenario |
-| NRF | v0.7.0, when functions first need to find each other |
-| NWDAF subset | v0.8.0, after all others |
+| AMF, AUSF, UDM/UDR, simulated gNB and phone | Built |
+| SMF, UPF | Built |
+| PCF, NSSF | Milestone "Slices and policies change during a run". Until then policy and slice selection come from the scenario |
+| NRF | Milestone "The core runs on a Kubernetes cluster", when functions first need to find each other |
+| NWDAF subset | Milestone "The core analyses its own data", after all others |
 
 TS 23.502 §4.3.2.2.1 (step 7a) lets the
 SMF apply local policy when there is no dynamic policy.
@@ -65,7 +65,8 @@ SMF apply local policy when there is no dynamic policy.
    [varying by platform](https://doc.rust-lang.org/nightly/std/primitive.f64.html). State machines use
    integers. The radio model uses one bundled math library on every platform.
 3. **Real bytes.** N1, N2, N3 and N4 messages are always encoded and decoded, never passed as structures.
-   Calls between functions are passed directly by default. From v0.7.0 a capture renders them as HTTP/2, a test
+   Calls between functions are passed directly by default. Once
+   `distributed` exists, a capture renders them as HTTP/2, a test
    keeps that rendering equal to what `distributed` mode sends, and a setting makes `sim` and `run` exchange real
    HTTP/2 instead.
 4. **State can be saved.** All state serializes, including random generators and pending timers.

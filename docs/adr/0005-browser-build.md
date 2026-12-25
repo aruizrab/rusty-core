@@ -12,7 +12,7 @@ with a service worker exist, but they are fragile.
 
 `sim` mode compiles to WebAssembly and runs on one thread inside a Web Worker. It is the same code as the
 native build, not a demonstration made for the page. CI builds it and compares its output with the native
-build from v0.1.0, long before the page exists.
+build from the first milestone on, long before the page exists.
 
 ## Consequences
 
