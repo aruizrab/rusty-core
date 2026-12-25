@@ -429,7 +429,13 @@ fn records_a_run_in_a_new_directory() {
     assert!(last.starts_with(&start), "{text}");
     let read = |name| std::fs::read(directory.join(name)).unwrap();
     let manifest = String::from_utf8(read("manifest.json")).unwrap();
-    for name in ["scenario.yaml", "n2.pcapng", "keys.json"] {
+    for name in [
+        "scenario.yaml",
+        "events.jsonl",
+        "events.parquet",
+        "n2.pcapng",
+        "keys.json",
+    ] {
         assert!(!read(name).is_empty(), "{name}");
         assert!(manifest.contains(name), "{manifest}");
     }

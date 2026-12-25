@@ -4,6 +4,7 @@ use alloc::vec::Vec;
 use core::{error::Error, fmt, net::IpAddr};
 
 use rusty_core_types::Teid;
+use serde::Serialize;
 
 use super::{
     Frame, PduSessionContainer,
@@ -61,6 +62,19 @@ pub enum Message<'a> {
 }
 
 impl Message<'_> {
+    /// The name of the message, such as `EchoRequest`.
+    #[must_use]
+    pub const fn name(&self) -> &'static str {
+        match self {
+            Self::EchoRequest => "EchoRequest",
+            Self::EchoResponse => "EchoResponse",
+            Self::ErrorIndication { .. } => "ErrorIndication",
+            Self::SupportedExtensionHeaders(_) => "SupportedExtensionHeaders",
+            Self::EndMarker => "EndMarker",
+            Self::Data(_) => "Data",
+        }
+    }
+
     /// Type of the message (TS 29.281 §6.1).
     const fn message_type(&self) -> u8 {
         match self {
@@ -269,7 +283,7 @@ impl<'a> Packet<'a> {
 }
 
 /// Why a packet is discarded. The protocol has no causes to tell the sender.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[non_exhaustive]
 pub enum DecodeError {
     /// It is shorter than its header.

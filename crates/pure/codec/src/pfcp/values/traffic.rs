@@ -185,7 +185,7 @@ impl Element for bool {
 }
 
 /// A time as a number of units (TS 29.244 §8.2.29 and §8.2.78).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize)]
 pub enum Timer {
     /// Up to 31 times 2 seconds.
     TwoSeconds(u8),
@@ -264,7 +264,7 @@ impl Value for Dscp {
 
 /// The first packet that arrived for a phone without a connection
 /// (TS 29.244 §8.2.27).
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize)]
 pub struct DownlinkDataServiceInformation {
     /// Code point for differentiated services in the packet, from 0 to 63. It can
     /// decide how to page for it.

@@ -159,7 +159,7 @@ pub enum Timer {
 }
 
 /// What a node reports about itself.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub enum Event {
     /// From the AMF.
     Amf(amf::Event),

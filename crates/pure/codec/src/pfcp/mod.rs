@@ -42,6 +42,7 @@ mod values;
 use alloc::vec::Vec;
 
 use oxirush_pfcp::{Error, framing};
+use serde::Serialize;
 
 use self::element::{Fault, Notes};
 pub use self::{
@@ -64,7 +65,7 @@ pub const PORT: u16 = 8805;
 pub const MAX_MESSAGE_LEN: usize = 16 * 1024;
 
 /// What a message starts with (TS 29.244 §7.2.2).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize)]
 pub struct Header {
     /// Number of the request, which its response repeats. It has 24 bits.
     pub sequence: u32,

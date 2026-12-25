@@ -69,16 +69,15 @@ impl Observer<AnyNode> for Log {
             EventKind::TimerSet { timer, .. }
             | EventKind::Input(Input::Timer(timer))
             | EventKind::Lost(Input::Timer(timer)) => Some(serde_json::to_string(timer)),
-            // Reports do not implement `Serialize`, and the others carry nothing.
+            EventKind::Reported(report) => Some(serde_json::to_string(report)),
             EventKind::Input(Input::Start)
             | EventKind::Lost(Input::Start)
             | EventKind::TimerCancelled { .. }
-            | EventKind::Fault { .. }
-            | EventKind::Reported(_) => None,
+            | EventKind::Fault { .. } => None,
         };
         if let Some(stored) = stored {
             self.all
-                .push(stored.expect("messages and timers can be saved"));
+                .push(stored.expect("messages, timers and reports can be saved"));
         }
         if let EventKind::Reported(report) = event.kind {
             self.reports.push(report.clone());
