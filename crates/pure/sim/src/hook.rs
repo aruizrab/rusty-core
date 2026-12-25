@@ -83,11 +83,14 @@ pub enum Incident<N: Node> {
     /// that are on their way to it still arrive. Its random numbers go on.
     Restart(N),
     /// Its connection to another node is lost, and with it all messages between the two that
-    /// are under way. Each of them gets a message that says so, in the name of the other.
+    /// are under way. The node gets a message that says so, in the name of the other.
     Disconnect {
         /// The other node.
         from: NodeId,
-        /// What both get.
+        /// Whether the other node gets one as well. It should not if it restarts at the same
+        /// time, because its new life knows nothing of the connection.
+        tells_other: bool,
+        /// The message.
         notice: N::Message,
     },
 }

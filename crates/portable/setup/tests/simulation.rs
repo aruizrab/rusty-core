@@ -637,6 +637,20 @@ fn knows_which_data_sessions_should_be_open_at_the_end() {
     assert_eq!(simulation(&refused).sessions_at_end, [].into());
 }
 
+/// Every order of up to `length` of these steps.
+fn orders<'a>(steps: &[&'a str], length: usize) -> Vec<Vec<&'a str>> {
+    let mut orders = vec![vec![]];
+    let mut start = 0;
+    for _ in 0..length {
+        let longest = orders[start..].to_vec();
+        start = orders.len();
+        for order in longest {
+            orders.extend(steps.iter().map(|step| [&order[..], &[*step]].concat()));
+        }
+    }
+    orders
+}
+
 /// Every order of up to four steps of a registered phone, with and without a session
 /// before them. The run decides what is right.
 #[test]
@@ -647,15 +661,7 @@ fn knows_what_steps_at_the_same_time_do_to_a_data_session() {
         "close_session",
         "network_close_session",
     ];
-    let mut orders = vec![vec![]];
-    let mut start = 0;
-    for _ in 0..4 {
-        let longest = orders[start..].to_vec();
-        start = orders.len();
-        for order in longest {
-            orders.extend(STEPS.map(|step| [&order[..], &[step]].concat()));
-        }
-    }
+    let orders = orders(&STEPS, 4);
     let mut outcomes = [0; 2];
     for before in [&[][..], &["at: 1500ms, do: open_session".to_owned()]] {
         for order in &orders {
@@ -753,6 +759,49 @@ fn a_phone_without_a_data_session_gets_no_answer() {
     let reason = ue::SendFailure::NotOpen;
     let first = Event::Phone(ue::Event::PingNotSent { session, reason });
     assert_eq!(not_sent, (Some(first), 2));
+}
+
+/// Every order of a ping and up to two other steps of a registered phone, with and without a
+/// session before them. The run decides what is right.
+#[test]
+fn knows_what_steps_at_the_same_time_do_to_a_ping() {
+    const STEPS: [&str; 8] = [
+        "ping",
+        "register",
+        "open_session",
+        "close_session",
+        "network_close_session",
+        "deregister",
+        "switch_off",
+        "network_deregister",
+    ];
+    let mut orders = orders(&STEPS, 3);
+    orders.retain(|order| order.contains(&"ping"));
+    let mut outcomes = [0; 4];
+    for before in [&[][..], &["at: 1500ms, do: open_session".to_owned()]] {
+        for order in &orders {
+            let steps = order.iter().map(|step| format!("at: 1600ms, do: {step}"));
+            let steps: Vec<_> = before.iter().cloned().chain(steps).collect();
+            let yaml = with_steps(&Vec::from_iter(steps.iter().map(String::as_str)));
+            // `validate` refuses to close what nobody opened.
+            if Scenario::parse(&yaml).is_err() {
+                continue;
+            }
+            let mut simulation = simulation(&yaml);
+            let id = node(&simulation, "phone-1");
+            let end = Time::from_nanos(1_700_000_000);
+            simulation.sim.run_until(end, &mut ());
+            let Some(AnyNode::Phone(phone)) = simulation.sim.node(id) else {
+                panic!("no phone");
+            };
+            let answers = phone.answered_pings();
+            let expected = simulation.answered_pings.get(&id).copied();
+            assert_eq!(expected.unwrap_or(0), answers, "{steps:?}");
+            assert_eq!(simulation.uncounted_pings, [].into(), "{steps:?}");
+            outcomes[usize::try_from(answers).unwrap()] += 1;
+        }
+    }
+    assert!(outcomes.iter().all(|count| *count > 0), "{outcomes:?}");
 }
 
 #[test]

@@ -176,6 +176,39 @@ fn a_phone_that_is_interrupted_is_served() {
     }
 }
 
+/// The answer to a ping can get lost if the phone misbehaves at the same moment, so nobody
+/// counts on it. A ping before that is counted.
+#[test]
+fn an_answer_that_misbehavior_can_lose_is_not_expected() {
+    let start = [(900, "register"), (2000, "open_session"), (3000, "ping")];
+    let mut lost = 0;
+    for misbehavior in ["replay", "flood", "malformed", "wrong_keys"] {
+        let misbehavior = format!("{misbehavior}, count: 5, every: 1ms");
+        for later in [false, true] {
+            let at = 5000 + u32::from(later);
+            let steps = [&start[..], &[(5000, "ping"), (at, &misbehavior)]].concat();
+            for seed in 0..10 {
+                let (simulation, _) = run(&scenario(seed, &steps));
+                let mut names = simulation.names.iter();
+                let (villain, _) = names.find(|(_, name)| *name == VILLAIN).unwrap();
+                let is_counted = !simulation.uncounted_pings.contains(villain);
+                assert_eq!(is_counted, later, "seed {seed}: {misbehavior}");
+                let (.., answers) = state(&simulation, VILLAIN);
+                if is_counted {
+                    assert_eq!(simulation.answered_pings[villain], 2);
+                    assert_eq!(answers, 2, "seed {seed}: {misbehavior}");
+                } else {
+                    lost += 2 - answers;
+                }
+                for phone in HONEST {
+                    assert_eq!(state(&simulation, phone), (true, 1, 2), "seed {seed}");
+                }
+            }
+        }
+    }
+    assert!(lost > 0);
+}
+
 /// None of these messages proves anything, so the AMF neither takes one for a phone that comes
 /// back nor lets a phone leave.
 #[test]
