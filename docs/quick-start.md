@@ -52,6 +52,7 @@ The ping takes no time because nothing in this network is slow, until you
 | File | Holds |
 |---|---|
 | `n1.pcapng`, `n2.pcapng`, `n3.pcapng`, `n4.pcapng` | Captures: the signaling between phone and core (N1), and between gNB and core (N2), the packets of phones (N3), and how the core controls its packet gateway, the UPF (N4) |
+| `n1-decrypted.pcapng` | A copy of N1 without encryption, because this scenario asks for it |
 | `events.parquet`, `events.jsonl` | Everything that happened, as a table in two formats |
 | `metrics.txt` | What was measured every second, for Prometheus |
 | `scenario.yaml`, `manifest.json` | What ran, and a checksum of each file |
@@ -64,7 +65,8 @@ The ping takes no time because nothing in this network is slow, until you
 
 Open `runs/first/n2.pcapng` in Wireshark to see the phone register: Registration
 request, Authentication request and so on. After that, most messages of the phone are encrypted, as
-in a real network. [Datasets](datasets.md#encrypted-messages) says how to read them.
+in a real network. Open `n1-decrypted.pcapng` to
+read them. [Datasets](datasets.md#encrypted-messages) says how it differs from what was sent.
 
 `n3.pcapng` has the two pings on their way between the gNB and the UPF. You can also list
 them in the terminal:

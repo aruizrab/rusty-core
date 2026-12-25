@@ -25,6 +25,7 @@ breaks messages.
 | `events.jsonl`, `events.parquet` | [Everything that happened](#events), as a table in two formats | Always |
 | `metrics.txt` | The [measurements](#measurements) for Prometheus | Always |
 | `n1.pcapng` | The messages between phones and the AMF (NAS) | If `interfaces` in `capture` has `n1` |
+| `n1-decrypted.pcapng` | The same, [without encryption](#encrypted-messages) | If `decrypted_n1` in `capture` is `true` |
 | `n2.pcapng` | The messages between gNBs and the AMF, with those of phones inside | If `interfaces` has `n2` |
 | `n3.pcapng` | The packets of phones in tunnels (GTP-U) between gNBs and the UPF | If `interfaces` has `n3` |
 | `n4.pcapng` | The messages between SMF and UPF (PFCP) | If `interfaces` has `n4` |
@@ -282,11 +283,18 @@ carry no keys.
 ## Encrypted messages
 
 With `ciphering: nea2`, the default, most messages of a phone are encrypted, and
-Wireshark cannot decrypt them, not even with keys. There are two ways to read them:
+Wireshark cannot decrypt them, not even with keys. There are three ways to read them:
 
+- Set `decrypted_n1: true`, and open `n1-decrypted.pcapng`. This needs no keys, and the file has none.
 - Run the scenario with `ciphering: nea0`, and turn on "Try to detect and decode
   5G-EA0 ciphered messages" in Wireshark.
 - Set `export_keys: true`, and decrypt them in a program of your own with `keys.json`.
+
+`n1-decrypted.pcapng` is not what was sent. It has each message of `n1.pcapng`, with the same time and
+the same packet identifier. One that was encrypted is there without encryption and without its security
+header, and a comment says so and has the type of the header and the sequence number. All others are the same
+octets. A message that no key of the phone fits, as phones that misbehave send them, stays as it was
+sent, and has a comment that says so. The concealed identity of a phone stays concealed.
 
 `keys.json` has K and OPc of each phone, and one entry in `authentications` for each
 challenge. Its `rand` is the RAND of an Authentication Request in the capture. After

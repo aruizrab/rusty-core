@@ -38,6 +38,7 @@ timeline:
 capture:
   interfaces: [n1, n2, n3, n4]
   export_keys: true
+  decrypted_n1: true
 
 stop:
   at: 5s

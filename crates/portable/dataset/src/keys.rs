@@ -36,6 +36,10 @@ pub(crate) struct KeyLog<W> {
     file: W,
     /// Whether no authentication is written yet.
     is_first: bool,
+}
+
+/// Follows the authentications of a run, which give phones their keys.
+pub(crate) struct Authentications {
     algorithm: NasAlgorithm,
     /// Requests to the UDM that have no answer yet, by who asked.
     asked: BTreeMap<(NodeId, RequestId), GenerateAuthData>,
@@ -64,13 +68,13 @@ struct PhoneKeys {
 
 /// The keys that follow from one challenge, if the phone accepts it.
 #[derive(Serialize)]
-struct Authentication {
+pub(crate) struct Authentication {
     /// The event in which the UDM sent the challenge.
     event: EventId,
     supi: Supi,
     /// Finds the Authentication Request in the capture that this belongs to.
     #[serde(serialize_with = "hexadecimal")]
-    rand: [u8; 16],
+    pub(crate) rand: [u8; 16],
     #[serde(with = "exposed")]
     k_ausf: KAusf,
     #[serde(with = "exposed")]
@@ -78,9 +82,9 @@ struct Authentication {
     #[serde(with = "exposed")]
     k_amf: KAmf,
     #[serde(with = "exposed")]
-    k_nas_enc: KNasEnc,
+    pub(crate) k_nas_enc: KNasEnc,
     #[serde(with = "exposed")]
-    k_nas_int: KNasInt,
+    pub(crate) k_nas_int: KNasInt,
 }
 
 impl<W: Write> KeyLog<W> {
@@ -111,35 +115,12 @@ impl<W: Write> KeyLog<W> {
         Ok(Self {
             file,
             is_first: true,
-            algorithm: nas_ciphering(scenario),
-            asked: BTreeMap::new(),
         })
     }
 
-    /// Looks at a message between the UDM and who asks it. It has its keys.
-    pub(crate) fn sent(
-        &mut self,
-        event: EventId,
-        [from, to]: [NodeId; 2],
-        message: &nudm::Message,
-    ) -> io::Result<()> {
-        match message {
-            nudm::Message::GenerateAuthData(request) => {
-                let asked = request.operation.clone();
-                self.asked.insert((from, request.id), asked);
-            }
-            nudm::Message::GenerateAuthDataResponse(response) => {
-                let asked = self.asked.remove(&(to, response.id));
-                if let (Some(asked), Ok(data)) = (asked, &response.result)
-                    && let Some(keys) = authentication(event, &asked, data, self.algorithm)
-                {
-                    separate(&mut self.file, &mut self.is_first)?;
-                    value(&mut self.file, 2, &keys)?;
-                }
-            }
-            _ => {}
-        }
-        Ok(())
+    pub(crate) fn add(&mut self, authentication: &Authentication) -> io::Result<()> {
+        separate(&mut self.file, &mut self.is_first)?;
+        value(&mut self.file, 2, authentication)
     }
 
     /// Completes the file.
@@ -151,6 +132,38 @@ impl<W: Write> KeyLog<W> {
         };
         self.file.write_all(end.as_bytes())?;
         Ok(self.file)
+    }
+}
+
+impl Authentications {
+    pub(crate) fn new(scenario: &Scenario) -> Self {
+        Self {
+            algorithm: nas_ciphering(scenario),
+            asked: BTreeMap::new(),
+        }
+    }
+
+    /// Looks at a message between the UDM and who asks it, with its keys. An answer to a request for
+    /// a challenge is an authentication.
+    pub(crate) fn sent(
+        &mut self,
+        event: EventId,
+        [from, to]: [NodeId; 2],
+        message: &nudm::Message,
+    ) -> Option<Authentication> {
+        match message {
+            nudm::Message::GenerateAuthData(request) => {
+                let asked = request.operation.clone();
+                self.asked.insert((from, request.id), asked);
+                None
+            }
+            nudm::Message::GenerateAuthDataResponse(response) => {
+                let asked = self.asked.remove(&(to, response.id))?;
+                let data = response.result.as_ref().ok()?;
+                authentication(event, &asked, data, self.algorithm)
+            }
+            _ => None,
+        }
     }
 }
 

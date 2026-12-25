@@ -73,6 +73,24 @@ for type in 0x5e 0x42 0x43; do
   done
 done
 
+# The decrypted copy needs neither keys nor an option. The severity of a comment is 0x100000. Every
+# message has a type there, and not in the capture of what was sent.
+open='nas-5gs.mm.message_type && !(_ws.expert.severity > 0x100000)'
+messages() { # file, filter
+  tshark -r "$1" -Y "$2" 2>/dev/null | wc -l
+}
+sent=$(count n1 "$work/encrypted")
+for file in n1 n1-decrypted; do
+  readable_now=$(messages "$work/encrypted/$file.pcapng" "$open")
+  if [[ $file == n1 ]] && ((readable_now >= sent)); then
+    echo "error: nothing on N1 is encrypted" >&2
+    exit 1
+  elif [[ $file == n1-decrypted ]] && ((readable_now != sent)); then
+    echo "error: Wireshark reads $readable_now of $sent messages in the decrypted copy" >&2
+    exit 1
+  fi
+done
+
 # Make sure that this finds faults. On N1, another protocol is one. The others are in a message,
 # where a change makes a checksum wrong: the name of the gNB, the data of a ping and the name of
 # the data network.

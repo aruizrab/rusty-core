@@ -128,6 +128,9 @@ pub struct Capture {
     pub interfaces: Vec<Interface>,
     /// Whether the dataset contains the generated test keys.
     pub export_keys: bool,
+    /// Whether the dataset contains a copy of N1 without encryption.
+    #[serde(skip_serializing_if = "is_off")]
+    pub decrypted_n1: bool,
     /// The length of the intervals for which measurements are computed.
     #[serde(
         serialize_with = "as_nanos",
@@ -140,6 +143,15 @@ pub struct Capture {
 const MEASURE_EVERY: Duration = Duration::from_secs(1);
 
 /// Leaves out what an older version of a scenario does not have, so that its hash stays.
+#[expect(
+    clippy::trivially_copy_pass_by_ref,
+    reason = "Serde passes a reference"
+)]
+fn is_off(switch: &bool) -> bool {
+    !switch
+}
+
+/// Like [`is_off`].
 fn is_measured_by_default(every: &Duration) -> bool {
     *every == MEASURE_EVERY
 }
