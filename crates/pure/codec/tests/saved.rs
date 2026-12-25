@@ -7,7 +7,7 @@ use rusty_core_codec::{
     nas::sm::{
         Direction, FlowDescription, Matches, PacketFilter, PduAddress, QosRule, Transaction,
     },
-    ngap::{AmfUeNgapId, NasPdu, NodeName, RanUeNgapId, RrcEstablishmentCause},
+    ngap::{AmfUeNgapId, Cause, CauseNas, NasPdu, NodeName, RanUeNgapId, RrcEstablishmentCause},
     session::FiveQi,
 };
 use rusty_core_types::Qfi;
@@ -32,6 +32,7 @@ fn values_survive() {
     );
     check(&NasPdu(vec![0x7E, 0]), "[126,0]");
     check(&RrcEstablishmentCause::MoSignalling, r#""MoSignalling""#);
+    check(&Cause::Nas(CauseNas::Deregister), r#"{"Nas":"Deregister"}"#);
     check(&Transaction::new(254).unwrap(), "254");
     check(
         &PduAddress::V4v6([10, 0, 0, 1].into(), [1; 8]),

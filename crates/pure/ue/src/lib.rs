@@ -40,7 +40,7 @@
 //!   is told to register. A real one also returns to a cell that it did not trust after
 //!   some minutes.
 //! - After a reject, or when it has left, it waits for the network to end the connection
-//!   without a time limit (T3540).
+//!   without a time limit (T3540). Only a phone that is switched off has one.
 //! - If the network wants it to register again, it does not open its data sessions again.
 //! - It ignores a time that the network sets when it makes the phone leave (T3346).
 //! - What arrives over the radio does not say to which connection it belongs. If a phone
@@ -181,6 +181,8 @@ struct Deregistered {
     retry: Option<TimerId>,
     /// Whether it registers by itself once the network has ended the connection.
     register_on_release: bool,
+    /// Runs while a phone that is switched off still has a radio connection.
+    power_off: Option<TimerId>,
 }
 
 impl Deregistered {
@@ -188,6 +190,13 @@ impl Deregistered {
     fn stop_waiting(&mut self, ctx: &mut Ctx<'_>) {
         self.register_on_release = false;
         if let Some(timer) = self.retry.take() {
+            ctx.cancel_timer(timer);
+        }
+    }
+
+    /// The radio connection has ended, or another one replaces it.
+    fn disconnected(&mut self, ctx: &mut Ctx<'_>) {
+        if let Some(timer) = self.power_off.take() {
             ctx.cancel_timer(timer);
         }
     }
@@ -280,6 +289,7 @@ impl Phone {
                 let known = match state {
                     State::Deregistered(mut deregistered) => {
                         deregistered.stop_waiting(ctx);
+                        deregistered.disconnected(ctx);
                         deregistered.known
                     }
                     State::Registering(registration) => {
@@ -383,7 +393,10 @@ impl Phone {
             ) => State::Registering(phone.register(known, ctx)),
             // The network ends the connection after it rejected the phone or let it go. Or the
             // gNB had no connection for a phone that is switched off.
-            (state @ State::Deregistered(_), Downlink::Release | Downlink::Reject) => state,
+            (State::Deregistered(mut deregistered), Downlink::Release | Downlink::Reject) => {
+                deregistered.disconnected(ctx);
+                State::Deregistered(deregistered)
+            }
             (state, Downlink::Nas(_) | Downlink::Reject | Downlink::Data { .. }) => {
                 let from = phone.gnb;
                 ctx.emit(|| Event::Unexpected { from });
@@ -409,6 +422,11 @@ impl Phone {
             (State::Deregistered(Deregistered { known, .. }), Timer::LongPause) => {
                 phone.reset_attempts(ctx);
                 State::Registering(phone.register(known, ctx))
+            }
+            (State::Deregistered(mut deregistered), Timer::PowerOff) => {
+                deregistered.power_off = None;
+                phone.drop_connection(ctx);
+                State::Deregistered(deregistered)
             }
             (State::Registering(registration), Timer::Registration) => {
                 phone.give_up(registration, Failure::NoAnswer, ctx)

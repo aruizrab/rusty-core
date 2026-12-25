@@ -309,6 +309,7 @@ impl Phone {
             known,
             retry,
             register_on_release: false,
+            power_off: None,
         })
     }
 }

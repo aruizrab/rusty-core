@@ -24,6 +24,9 @@ const ANSWER_TIMEOUT: Duration = Duration::from_secs(15);
 /// At this expiry of T3521 the phone gives up, instead of asking again
 /// (TS 24.501 §5.5.2.2.6 c).
 const LAST_EXPIRY: u8 = 5;
+/// How long a phone that is switched off has to get its request out (TS 24.501 §5.5.2.2.1).
+/// It uses all of this time, unless the network ends the connection first.
+const POWER_OFF: Duration = Duration::from_secs(5);
 
 /// A phone that has asked the network to let it go, and waits for the answer.
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -145,7 +148,7 @@ impl Phone {
     ) -> State {
         let request = self.request_to_leave(guti, session.key_set(), switch_off, ctx);
         self.send(request, &mut session, ctx);
-        if session.is_used_up() {
+        if session.is_used_up() && !switch_off {
             self.drop_connection(ctx);
         }
         wait_for_accept(guti, session, switch_off, ctx)
@@ -322,16 +325,29 @@ pub(crate) const fn concerns_this_access(request: NetworkDeregistrationRequest) 
     matches!(request.access, AccessType::ThreeGpp | AccessType::Both)
 }
 
-/// Waits for the answer, for which a phone that is switched off has no time.
+/// Waits for the answer. A phone that is switched off gets none, and only waits for the end
+/// of its connection. If its request is lost, the gNB notices when the phone is gone.
 fn wait_for_accept(
     guti: Option<Guti>,
     mut session: Session,
     switch_off: bool,
     ctx: &mut Ctx<'_>,
 ) -> State {
-    if switch_off || session.is_used_up() {
+    if switch_off {
+        let known = Known {
+            guti,
+            security: session.end(ctx),
+        };
+        ctx.emit(|| Event::Deregistered(Departure::SwitchedOff));
+        return State::Deregistered(Deregistered {
+            known,
+            power_off: Some(ctx.set_timer(POWER_OFF, Timer::PowerOff)),
+            ..Deregistered::default()
+        });
+    }
+    if session.is_used_up() {
         let security = session.end(ctx);
-        return gone(Known { guti, security }, departure(switch_off), ctx);
+        return gone(Known { guti, security }, Departure::Wanted, ctx);
     }
     session.expect_deregistration_accept();
     State::Leaving(Leaving {
