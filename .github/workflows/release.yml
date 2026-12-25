@@ -1,8 +1,8 @@
 name: Release
 
 # Builds and signs what a version tag names, and leaves it as a draft release. Only a
-# person publishes it: see docs/releasing.md. A pull request that changes how releases
-# are built tries the build, without signing or a draft.
+# person publishes it: see docs/releasing.md. A pull request that changes what is
+# in a release tries the build, without signing or a draft.
 on:
   push:
     tags: ["v[0-9]*"]
@@ -14,7 +14,10 @@ on:
       - scripts/package-release.sh
       - Cargo.lock
       - Cargo.toml
+      - LICENSE
+      - crates/**
       - rust-toolchain.toml
+      - scenarios/**
 
 permissions: {}
 

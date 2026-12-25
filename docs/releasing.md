@@ -50,7 +50,7 @@ published before.
 
 | File | What it is |
 |---|---|
-| `rusty-core-<tag>-<target>.tar.gz` | The static Linux binary, our license, those of what it contains, the changelog and scenarios |
+| `rusty-core-<tag>-<target>.tar.gz` | The static Linux binary, our license, those of the crates, Rust's standard library and musl in it, the changelog and scenarios |
 | `rusty-core-<tag>-<target>.cdx.json` | The SBOM of that binary, in CycloneDX |
 | `SHA256SUMS` | The checksums of these files |
 | `rusty-core-<tag>.sigstore.json` | The signed provenance of all of them, for tools that do not ask GitHub |
