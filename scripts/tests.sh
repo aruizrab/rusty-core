@@ -46,6 +46,7 @@ expect "milestones end at the next chapter" $'One: Text\nTwo: More' "$(milestone
 expect "a relative link in a milestone is refused" refused "$(milestones '\n### One\n\n[here](x.md)\n')"
 expect "a file without milestones is refused" refused "$(milestones 'Intro\n')"
 expect "the milestones in the goals can be copied" 15 "$(scripts/sync-milestones.sh --print | wc -l)"
+# shellcheck disable=SC2317,SC2329 # The script under test calls it.
 gh() { # stands in for GitHub, which has the first milestone and one that is not in the file
   if [[ $* == *per_page* ]]; then
     scripts/sync-milestones.sh --print | jq -s '[.[0] + {number: 7, state: "open"}, {title: "Old", number: 8, state: "open"}]'

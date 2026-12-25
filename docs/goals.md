@@ -12,7 +12,7 @@ does adding to the [deviations](#where-the-plan-deviates) below. Anyone can prop
 - **[Standing rules](#standing-rules)** are never finished. Every change keeps to them, and an issue that serves one
   belongs to the milestone that needs it.
 
-Each requirement names the issues that cover it, and is met once they are closed. Adding an issue to a requirement is
+Each requirement names the issues that cover it, and is met once it holds on `main`, not when an issue closes. Adding an issue to a requirement is
 routine. Changing a requirement is not.
 
 ## The whole
@@ -172,7 +172,7 @@ Release 17 is the baseline. Release 18 and Release 19 are profiles in the same c
 
 ### The core runs on a Kubernetes cluster
 
-**Achieved when:** One container per function, using the standard HTTP/2 interfaces, passes the same scenarios, installed by a Helm chart or an operator.
+**Achieved when:** One container per function, using the standard HTTP/2 interfaces, passes the same scenarios, installed by a Helm chart and by an operator.
 
 `distributed` runs one container per function, with SBI over HTTP/2 with 3GPP OpenAPI JSON, NRF discovery and PFCP over UDP 8805.
 
@@ -318,7 +318,7 @@ it.
 | About | Difference |
 |---|---|
 | Core functions | PCF and NSSF come with the milestone "Slices and policies change during a run". Until then policy and slices come from the scenario. The NRF comes with "The core runs on a Kubernetes cluster", when functions first have to find each other |
-| Core functions, Packaging | The NWDAF subset ([#187](https://github.com/aruizrab/rusty-core/issues/187)) and the Kubernetes operator ([#188](https://github.com/aruizrab/rusty-core/issues/188)) come after all other functions |
+| Core functions, Packaging | The NWDAF subset ([#187](https://github.com/aruizrab/rusty-core/issues/187)) and the Kubernetes operator ([#188](https://github.com/aruizrab/rusty-core/issues/188)) come after all other functions. The operator is the last part of the milestone "The core runs on a Kubernetes cluster", and the NWDAF subset has a milestone of its own |
 | Core functions | Roaming ([#286](https://github.com/aruizrab/rusty-core/issues/286)), 4G ([#288](https://github.com/aruizrab/rusty-core/issues/288)) and voice ([#287](https://github.com/aruizrab/rusty-core/issues/287)) come after that, each as a milestone of its own |
 | Outside simulators | Real radio hardware ([#289](https://github.com/aruizrab/rusty-core/issues/289)) has an open issue but no milestone, because it needs equipment and perhaps a license to transmit |
 | Real bytes, Datasets | The capture of calls between functions comes with the milestone "The core runs on a Kubernetes cluster" ([#185](https://github.com/aruizrab/rusty-core/issues/185)). Before that they are typed messages, recorded as events |

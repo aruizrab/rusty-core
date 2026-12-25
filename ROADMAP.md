@@ -57,7 +57,7 @@ minor one.
 So 1.0 is a promise about the formats, not the end of the list of features. It comes when the formats have settled and
 labs start to rely on them, and the maintainer decides when that is. It does not come before all milestones
 up to "The core analyses its own data" in the [list](docs/goals.md#milestones) are achieved, because they still
-change the formats.
+change the formats, nor before "Labs can rely on speed and formats", which makes the promise.
 
 What is achieved after that comes in a 1.x release, unless it breaks a format.
 There is no rush to 1.0, and work goes on until everything in the [goals](docs/goals.md) is there.
