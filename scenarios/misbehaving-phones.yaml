@@ -1,0 +1,74 @@
+# yaml-language-server: $schema=../docs/scenario.schema.json
+#
+# Four phones misbehave among honest ones: one replays its own messages, one floods the core
+# with registrations, one sends malformed messages, and one uses wrong keys. The run fails if
+# an honest phone does not get what it asks for.
+# The format is described in docs/scenarios.md.
+format: 1
+seed: 1
+
+network:
+  plmn: 999-70
+  slices: ["1"]
+
+gnbs:
+  gnb-1:
+    id: 000001/24
+    tracking_area: "000001"
+  gnb-2:
+    id: 000002/24
+    tracking_area: "000001"
+
+phones:
+  honest:
+    supi: imsi-999700000000001
+    gnb: gnb-1
+  replayer:
+    supi: imsi-999700000000002
+    gnb: gnb-1
+  flooder:
+    supi: imsi-999700000000003
+    gnb: gnb-1
+  broken:
+    supi: imsi-999700000000004
+    gnb: gnb-2
+  impostor:
+    supi: imsi-999700000000005
+    gnb: gnb-2
+
+groups:
+  meters:
+    count: 20
+    first_supi: imsi-999700000001001
+    gnbs: [gnb-1, gnb-2]
+    arrival: {start: 1s, pattern: random, within: 20s}
+    open_session_after: 1s
+    traffic:
+      every: 5s
+      uplink: {packets: 2, octets: 200}
+      downlink: {packets: 1, octets: 60}
+
+timeline:
+  - {at: 1s, phone: honest, do: register}
+  - {at: 1s, phone: replayer, do: register}
+  - {at: 1s, phone: broken, do: register}
+  - {at: 1s, phone: impostor, do: register}
+  - {at: 2s, phone: honest, do: open_session}
+  - {at: 2s, phone: replayer, do: open_session}
+  - {at: 2s, phone: broken, do: open_session}
+  - {at: 5s, phone: replayer, do: replay, count: 100, every: 100ms}
+  - {at: 5s, phone: flooder, do: flood, count: 2000, every: 5ms}
+  - {at: 5s, phone: broken, do: malformed, count: 500, every: 20ms}
+  - {at: 5s, phone: impostor, do: wrong_keys, count: 100, every: 100ms}
+  - {at: 10s, phone: honest, do: ping}
+  # Whoever stops misbehaving is served like anyone else.
+  - {at: 40s, phone: flooder, do: register}
+  - {at: 40s, phone: broken, do: register}
+  - {at: 42s, phone: broken, do: open_session}
+  - {at: 43s, phone: broken, do: ping}
+
+capture:
+  interfaces: [n2, n3, n4]
+
+stop:
+  at: 60s
