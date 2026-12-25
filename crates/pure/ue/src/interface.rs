@@ -130,7 +130,7 @@ pub enum Command {
     },
     /// Do what no honest phone does, in place of any earlier misbehavior. It ends early if
     /// the phone is told to register, to leave or to switch off. To register, it waits for
-    /// 10 ms, so that no answer to what it sent before gets in the way.
+    /// 1 ns, so that no answer to what it sent before gets in the way.
     ///
     /// Until the phone registers again, nobody can say in which state it is.
     Misbehave {

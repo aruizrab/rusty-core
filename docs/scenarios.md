@@ -190,10 +190,10 @@ timeline:
 ```
 
 A phone can misbehave at any time, also before it registers. It stops early when it has to
-`register`, `deregister` or `switch_off`, or misbehave in another way. It registers 10 ms after
-the `register`, so that no answer to its last message gets in the way. From then on until it
-has to `register` again, nobody can say in which state it is. So the run does not
-check that, nor the number of its answered pings if it sent any in this time. All other phones
+`register`, `deregister` or `switch_off`, or misbehave in another way. It registers 1 ns after
+the `register`, so that no answer to its last message gets in the way. While it
+misbehaves, and after that until it has to `register`, nobody can say in which state it is. So
+the run does not check that, nor the number of its answered pings if it sent any in this time. All other phones
 have to get what they ask for, or the run fails.
 
 ## Groups

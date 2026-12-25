@@ -101,7 +101,7 @@ fn state(simulation: &Simulation, name: &str) -> (bool, usize, u64) {
 fn does_no_harm(steps: &[(u32, &str)]) {
     let after = [
         (40_000, "register"),
-        (42_000, "open_session"),
+        (40_001, "open_session"),
         (43_000, "ping"),
     ];
     let steps = [steps, &after].concat();

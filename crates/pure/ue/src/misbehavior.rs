@@ -39,9 +39,10 @@ const SESSION: PduSessionId = match PduSessionId::new(15) {
     Err(_) => panic!("15 is a valid number"),
 };
 
-/// How long it is silent before it registers. By then every answer to what it sent before is
-/// there, unless a fault holds it up.
-const CALM: Duration = Duration::from_millis(10);
+/// How long it is silent before it registers. Messages take no time by themselves, so by then
+/// every answer to what it sent before is there, unless a fault holds it up. No longer, or it
+/// would not be registered yet at the next step of a timeline.
+const CALM: Duration = Duration::from_nanos(1);
 
 /// The kind of message that asks to leave the network.
 const GOODBYE: u64 = 3;
