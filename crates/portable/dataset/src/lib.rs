@@ -13,23 +13,33 @@ mod keys;
 mod manifest;
 mod pcapng;
 mod sctp;
+mod udp;
 
 use std::collections::BTreeMap;
 use std::io::{self, Write};
+use std::net::Ipv4Addr;
 
+use rusty_core_codec::pfcp::delivery::Datagram;
 use rusty_core_node::{EventKind, NodeId, Observer, RunEvent};
 use rusty_core_scenario::{Interface, Scenario};
 use rusty_core_setup::{AnyNode, Event, Message, Timer};
 use serde::Serialize;
 
-use capture::N2Capture;
+use capture::{N2Capture, UdpCapture};
 use keys::KeyLog;
 use manifest::{Hashing, Manifest};
 
 const SCENARIO: &str = "scenario.yaml";
 const N2: &str = "n2.pcapng";
+const N3: &str = "n3.pcapng";
+const N4: &str = "n4.pcapng";
 const KEYS: &str = "keys.json";
 const MANIFEST: &str = "manifest.json";
+
+/// Where a node receives GTP-U packets (TS 29.281 §4.4.2).
+const GTP_U_PORT: u16 = 2152;
+/// Where a node receives PFCP requests (TS 29.244 §4.2.2). They also come from it here.
+const PFCP_PORT: u16 = 8805;
 
 /// Writes what the scenario wants to have recorded.
 ///
@@ -39,9 +49,12 @@ const MANIFEST: &str = "manifest.json";
 pub struct Recorder<'a, W, F> {
     create: F,
     names: &'a BTreeMap<NodeId, String>,
+    addresses: &'a BTreeMap<NodeId, Ipv4Addr>,
     manifest: Manifest,
     files: BTreeMap<&'static str, W>,
     n2: Option<N2Capture<Hashing<W>>>,
+    n3: Option<UdpCapture<Hashing<W>>>,
+    n4: Option<UdpCapture<Hashing<W>>>,
     keys: Option<KeyLog>,
     /// The first error. Nothing is written after it.
     result: io::Result<()>,
@@ -59,7 +72,7 @@ pub struct Dataset<W> {
 
 impl<'a, W: Write, F: FnMut(&str) -> io::Result<W>> Recorder<'a, W, F> {
     /// Starts a dataset. `yaml` is the text that `scenario` was parsed from, and
-    /// `names` says what to call the nodes.
+    /// `names` says what to call the nodes. `addresses` has those on N3 and N4.
     ///
     /// # Errors
     ///
@@ -68,14 +81,18 @@ impl<'a, W: Write, F: FnMut(&str) -> io::Result<W>> Recorder<'a, W, F> {
         scenario: &Scenario,
         yaml: &str,
         names: &'a BTreeMap<NodeId, String>,
+        addresses: &'a BTreeMap<NodeId, Ipv4Addr>,
         create: F,
     ) -> io::Result<Self> {
         let mut recorder = Self {
             create,
             names,
+            addresses,
             manifest: Manifest::new(scenario),
             files: BTreeMap::new(),
             n2: None,
+            n3: None,
+            n4: None,
             keys: scenario.capture.export_keys.then(|| KeyLog::new(scenario)),
             result: Ok(()),
         };
@@ -85,6 +102,14 @@ impl<'a, W: Write, F: FnMut(&str) -> io::Result<W>> Recorder<'a, W, F> {
                 Interface::N2 => {
                     let file = Hashing::new((recorder.create)(N2)?);
                     recorder.n2 = Some(N2Capture::new(file)?);
+                }
+                Interface::N3 => {
+                    let file = Hashing::new((recorder.create)(N3)?);
+                    recorder.n3 = Some(UdpCapture::new(file, "n3", GTP_U_PORT)?);
+                }
+                Interface::N4 => {
+                    let file = Hashing::new((recorder.create)(N4)?);
+                    recorder.n4 = Some(UdpCapture::new(file, "n4", PFCP_PORT)?);
                 }
                 Interface::N1 => {
                     let error = "capturing N1 on the radio is not implemented";
@@ -105,6 +130,12 @@ impl<'a, W: Write, F: FnMut(&str) -> io::Result<W>> Recorder<'a, W, F> {
         std::mem::replace(&mut self.result, Ok(()))?;
         if let Some(n2) = self.n2.take() {
             self.complete(N2, n2.into_inner())?;
+        }
+        if let Some(n3) = self.n3.take() {
+            self.complete(N3, n3.into_inner())?;
+        }
+        if let Some(n4) = self.n4.take() {
+            self.complete(N4, n4.into_inner())?;
         }
         if let Some(keys) = self.keys.take() {
             self.write(KEYS, &json(&keys.into_export())?)?;
@@ -135,7 +166,8 @@ impl<'a, W: Write, F: FnMut(&str) -> io::Result<W>> Recorder<'a, W, F> {
 
 impl<W: Write, F> Observer<AnyNode> for Recorder<'_, W, F> {
     fn wants_events(&self) -> bool {
-        self.result.is_ok() && (self.n2.is_some() || self.keys.is_some())
+        let captures = self.n2.is_some() || self.n3.is_some() || self.n4.is_some();
+        self.result.is_ok() && (captures || self.keys.is_some())
     }
 
     fn event(&mut self, event: &RunEvent<'_, Message, Timer, Event>) {
@@ -153,11 +185,27 @@ impl<W: Write, F> Observer<AnyNode> for Recorder<'_, W, F> {
         {
             keys.sent(event.id, nodes, message);
         }
-        if let Some(n2) = &mut self.n2
-            && let Message::N2(octets) = message.without_keys()
-        {
-            let name = |id| self.names.get(&id).cloned().unwrap_or(id.to_string());
-            self.result = n2.sent((event.time, event.id), nodes, &octets, name);
+        let when = (event.time, event.id);
+        let name = |id| self.names.get(&id).cloned().unwrap_or(id.to_string());
+        match message.without_keys() {
+            Message::N2(octets) => {
+                if let Some(n2) = &mut self.n2 {
+                    self.result = n2.sent(when, nodes, &octets, name);
+                }
+            }
+            Message::N3(datagram) => {
+                if let Some(n3) = &mut self.n3 {
+                    let content = (datagram.marking, &datagram.octets[..]);
+                    self.result = n3.sent(when, nodes, content, self.addresses, name);
+                }
+            }
+            Message::N4(Datagram(octets)) => {
+                if let Some(n4) = &mut self.n4 {
+                    let content = (None, &octets[..]);
+                    self.result = n4.sent(when, nodes, content, self.addresses, name);
+                }
+            }
+            _ => {}
         }
     }
 }

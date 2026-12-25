@@ -12,8 +12,9 @@ use crate::describe::describe;
 /// Runs until `end` and writes what happens to `out`, while `observer` watches too.
 ///
 /// The list says what is not as it should be at the end: a gNB that is not
-/// connected to the core, or a phone or data session that is not registered or open and
-/// should be, or the other way around. If it is empty, the run was a success.
+/// connected to the core, a phone or data session that is not registered or open and
+/// should be, or the other way around, or a phone that got more or fewer answers to its
+/// pings than it should. If it is empty, the run was a success.
 ///
 /// # Errors
 ///
@@ -29,6 +30,8 @@ pub(crate) fn run(
         names,
         registered_at_end,
         sessions_at_end,
+        answered_pings: expected_answers,
+        ..
     } = simulation;
     let printer = Printer {
         names,
@@ -45,6 +48,7 @@ pub(crate) fn run(
 
     let (mut gnbs, mut connected, mut phones, mut registered) = (0, 0, 0, 0);
     let mut sessions = BTreeSet::new();
+    let mut all_answers = 0;
     let mut failed = Vec::new();
     for (id, node) in sim.nodes() {
         let name = || name(names, id);
@@ -65,12 +69,22 @@ pub(crate) fn run(
                     (true, true) | (false, false) => {}
                 }
                 sessions.extend(phone.data_sessions().map(|(session, _)| (id, session)));
+                let answers = phone.answered_pings();
+                all_answers += answers;
+                let expected = expected_answers.get(&id).copied().unwrap_or(0);
+                if answers != expected {
+                    let name = name();
+                    failed.push(format!(
+                        "{name} has {answers} of {expected} answers to its pings"
+                    ));
+                }
             }
             AnyNode::Amf(_)
             | AnyNode::Ausf(_)
             | AnyNode::Udm(_)
             | AnyNode::Smf(_)
             | AnyNode::Upf(_)
+            | AnyNode::DataNetwork(_)
             | AnyNode::Timeline(_) => {}
         }
     }
@@ -81,6 +95,9 @@ pub(crate) fn run(
     }
     if !sessions.is_empty() {
         write!(out, ", {} data sessions open", sessions.len())?;
+    }
+    if all_answers > 0 {
+        write!(out, ", {all_answers} pings answered")?;
     }
     writeln!(out)?;
     out.flush()?;
@@ -204,10 +221,27 @@ mod tests {
         );
     }
 
-    /// The core of a scenario has no SMF yet, so it returns the request.
+    #[test]
+    fn names_a_phone_with_too_few_or_too_many_answers() {
+        let mut simulation = example();
+        let phone = *simulation.registered_at_end.first().unwrap();
+        simulation.answered_pings.insert(phone, 2);
+        let failed = run(&mut simulation, END, Vec::new(), ()).unwrap();
+        assert_eq!(failed, ["phone-1 has 0 of 2 answers to its pings"]);
+
+        let ping = include_str!("../../../../scenarios/one-ping.yaml");
+        let mut simulation = Simulation::new(&Scenario::parse(ping).unwrap()).unwrap();
+        simulation.answered_pings.clear();
+        let end = Time::from_nanos(5_000_000_000);
+        let failed = run(&mut simulation, end, Vec::new(), ()).unwrap();
+        assert_eq!(failed, ["phone-1 has 2 of 0 answers to its pings"]);
+    }
+
+    /// The SMF only has IPv4.
     #[test]
     fn a_session_that_does_not_open_is_a_failure() {
-        let open = "do: register\n  - {at: 1500ms, phone: phone-1, do: open_session}";
+        let open =
+            "do: register\n  - {at: 1500ms, phone: phone-1, do: open_session, session_type: ipv6}";
         let scenario = Scenario::parse(&EXAMPLE.replace("do: register", open));
         let mut simulation = Simulation::new(&scenario.unwrap()).unwrap();
         let mut out = Vec::new();
@@ -218,9 +252,8 @@ mod tests {
         let text = String::from_utf8(out).unwrap();
         for line in [
             "1.500000000  timeline  sends command to open data session 1 to phone-1\n",
-            "1.500000000  amf       returned a message about session 1 to phone 0, because no SMF has it\n",
-            "1.500000000  phone-1   could not open data session 1: the core could not pass the request \
-             on (PayloadWasNotForwarded)\n",
+            "1.500000000  smf       refused session 1 of a phone: OnlyIpv4Allowed\n",
+            "1.500000000  phone-1   could not open data session 1: the network rejected it (OnlyIpv4Allowed)\n",
             "end: 1 of 1 gNBs connected, 1 of 1 phones registered\n",
         ] {
             assert!(text.contains(line), "{line} is not in {text}");

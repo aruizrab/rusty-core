@@ -3,11 +3,15 @@
 use alloc::vec::Vec;
 use core::{fmt, time::Duration};
 
-use rusty_core_codec::ngap::{
-    self, Cause, DecodeError, EncodeError, NasPdu, NodeName, RanUeNgapId, RrcEstablishmentCause,
+use rusty_core_codec::{
+    gtpu,
+    ngap::{
+        self, Cause, DecodeError, EncodeError, NasPdu, NodeName, RanUeNgapId, RrcEstablishmentCause,
+    },
+    traffic::{IpPacket, TunnelDatagram},
 };
 use rusty_core_node::{HideKeys, NodeId};
-use rusty_core_types::{PduSessionId, STmsi};
+use rusty_core_types::{PduSessionId, Qfi, STmsi, Teid};
 use serde::{Deserialize, Serialize};
 
 /// What a gNB receives and sends.
@@ -15,6 +19,8 @@ use serde::{Deserialize, Serialize};
 pub enum Message {
     /// The octets of one NGAP message, to or from the AMF.
     N2(Vec<u8>),
+    /// One GTP-U packet, to or from a UPF.
+    N3(TunnelDatagram),
     /// From a phone.
     Uplink(Uplink),
     /// To a phone.
@@ -25,6 +31,7 @@ impl HideKeys for Message {
     fn without_keys(&self) -> Self {
         match self {
             Self::N2(octets) => Self::N2(ngap::without_keys(octets)),
+            Self::N3(datagram) => Self::N3(datagram.without_keys()),
             Self::Uplink(uplink) => Self::Uplink(uplink.without_keys()),
             Self::Downlink(downlink) => Self::Downlink(downlink.without_keys()),
         }
@@ -36,6 +43,7 @@ impl fmt::Debug for Message {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::N2(octets) => write!(f, "N2({} octets)", octets.len()),
+            Self::N3(datagram) => datagram.fmt(f),
             Self::Uplink(uplink) => uplink.fmt(f),
             Self::Downlink(downlink) => downlink.fmt(f),
         }
@@ -44,8 +52,8 @@ impl fmt::Debug for Message {
 
 /// What a phone tells the gNB over the radio.
 ///
-/// This stands for the RRC messages of TS 38.331, which are not encoded. Only
-/// what they carry for the core matters here.
+/// This stands for the RRC messages of TS 38.331 and the packets on the radio, which are
+/// not encoded. Only what they carry for the core matters here.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Uplink {
     /// The phone connects. It drops any connection it had.
@@ -59,12 +67,21 @@ pub enum Uplink {
     },
     /// Another message to the core.
     Nas(NasPdu),
+    /// A packet for the data network of a session.
+    Data {
+        /// The session.
+        session: PduSessionId,
+        /// The flow that the phone put it in.
+        flow: Qfi,
+        /// The packet.
+        packet: IpPacket,
+    },
     /// The phone drops the connection. There is no such message in RRC. It stands for
     /// what a gNB does to find out that a phone is gone.
     Release,
 }
 
-/// NAS messages carry no keys, so this changes nothing.
+/// NAS messages and packets carry no keys, so this changes nothing.
 impl HideKeys for Uplink {
     fn without_keys(&self) -> Self {
         match self {
@@ -75,6 +92,15 @@ impl HideKeys for Uplink {
             }
             | Self::Nas(NasPdu(_))
             | Self::Release => self.clone(),
+            Self::Data {
+                session,
+                flow,
+                packet,
+            } => Self::Data {
+                session: *session,
+                flow: *flow,
+                packet: packet.without_keys(),
+            },
         }
     }
 }
@@ -86,15 +112,26 @@ pub enum Downlink {
     Reject,
     /// A message from the core.
     Nas(NasPdu),
+    /// A packet from the data network of a session.
+    Data {
+        /// The session.
+        session: PduSessionId,
+        /// The packet.
+        packet: IpPacket,
+    },
     /// The connection ends, or there was none.
     Release,
 }
 
-/// NAS messages carry no keys, so this changes nothing.
+/// NAS messages and packets carry no keys, so this changes nothing.
 impl HideKeys for Downlink {
     fn without_keys(&self) -> Self {
         match self {
             Self::Reject | Self::Nas(NasPdu(_)) | Self::Release => self.clone(),
+            Self::Data { session, packet } => Self::Data {
+                session: *session,
+                packet: packet.without_keys(),
+            },
         }
     }
 }
@@ -184,6 +221,28 @@ pub enum Event {
     ReportedByAmf(Option<Cause>),
     /// The gNB could not encode a message, because a phone sent too much.
     Unsendable(EncodeError),
+    /// A packet to or from a phone was dropped.
+    PacketDropped(DropReason),
+    /// A UPF sent a packet that cannot be read. It was answered if the specification asks
+    /// for that.
+    UnreadableTunnelPacket(gtpu::DecodeError),
+    /// The UPF does not know this tunnel, in which the gNB sent it a packet.
+    TunnelLost(Teid),
+}
+
+/// Why a packet was dropped.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DropReason {
+    /// The phone has no such data session.
+    UnknownSession,
+    /// It came in a tunnel that does not exist.
+    UnknownTunnel,
+    /// It is in no flow of its data session.
+    UnknownFlow,
+    /// Its tunnel leads to a UPF that the gNB does not know.
+    NoRoute,
+    /// It does not fit in a tunnel.
+    TooLong,
 }
 
 /// Why a phone is no longer connected.

@@ -1,40 +1,63 @@
 #!/usr/bin/env bash
-# Record a registration and have Wireshark read the capture. Needs tshark 4.2 or
-# later.
+# Record a ping through the core and have Wireshark read the captures. Needs tshark 4.2
+# or later.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 
+# What Wireshark has to find in every packet of a file. Status 1 is a checksum that was
+# checked and is right. The IP header and the packet of a user inside both have some.
+declare -A good=(
+  [n2]='ngap && sctp.checksum.status == 1'
+  [n3]='gtp && icmp && all ip.checksum.status == 1 && all udp.checksum.status == 1 && all icmp.checksum.status == 1'
+  [n4]='pfcp && ip.checksum.status == 1 && udp.checksum.status == 1'
+)
+
 # Fails, and says why, unless Wireshark finds this many messages and nothing wrong.
-dissect() { # file, expected number of messages, option for tshark...
-  local file=$1 expected=$2 good
-  shift 2
-  local read=(tshark -r "$file" -o sctp.checksum:crc-32c "$@")
-  # Status 1 is a checksum that was checked and is right.
-  good=$("${read[@]}" -Y 'ngap && sctp.checksum.status == 1 && !_ws.expert' 2>/dev/null | wc -l)
-  if ((expected == 0 || good != expected)); then
-    echo "error: Wireshark accepts $good of $expected messages in $file:" >&2
+dissect() { # interface, file, expected number of messages, option for tshark...
+  local filter=${good[$1]} file=$2 expected=$3 accepted
+  shift 3
+  local read=(tshark -r "$file" -o sctp.checksum:crc-32c -o ip.check_checksum:TRUE
+    -o udp.check_checksum:TRUE "$@")
+  accepted=$("${read[@]}" -Y "$filter && !_ws.expert" 2>/dev/null | wc -l)
+  if ((expected == 0 || accepted != expected)); then
+    echo "error: Wireshark accepts $accepted of $expected messages in $file:" >&2
     "${read[@]}" -T fields -e frame.number -e _ws.col.Info -e _ws.expert.message >&2 2>/dev/null
     return 1
   fi
 }
 
-# Records scenario $1 in directory $2 and prints how many messages crossed N2.
-record() {
-  cargo run --quiet --locked -- sim "$1" "$2" | grep -Ec 'sends .* octets\) to (amf|gnb-)'
+# How many messages crossed an interface, from what the run in $2 printed.
+count() { # interface, directory
+  local messages
+  case $1 in
+    n2) messages='(amf|gnb-1) +sends [A-Z].* octets\) to (amf|gnb-1)$' ;;
+    n3) messages='(gnb-1|upf) +sends tunnel .* octets\) to (gnb-1|upf)$' ;;
+    n4) messages='(smf|upf) +sends .* octets\) to (smf|upf)$' ;;
+  esac
+  grep -Ec "$messages" "$2.txt" || true # Zero is a number too, and an error later.
 }
 
-scenario=scenarios/one-registration.yaml
-sent=$(record "$scenario" "$work/encrypted")
-dissect "$work/encrypted/n2.pcapng" "$sent"
+record() { # scenario, directory
+  cargo run --quiet --locked -- sim "$1" "$2" >"$2.txt"
+}
+
+scenario=scenarios/one-ping.yaml
+record "$scenario" "$work/encrypted"
+total=0
+for interface in n2 n3 n4; do
+  sent=$(count "$interface" "$work/encrypted")
+  dissect "$interface" "$work/encrypted/$interface.pcapng" "$sent"
+  total=$((total + sent))
+done
 
 # Without encryption, Wireshark also sees what the phone and the core say.
 sed 's/^  security:$/&\n    ciphering: nea0/' "$scenario" >"$work/nea0.yaml"
-sent=$(record "$work/nea0.yaml" "$work/readable")
+record "$work/nea0.yaml" "$work/readable"
 readable=(-o nas-5gs.null_decipher:TRUE)
-dissect "$work/readable/n2.pcapng" "$sent" "${readable[@]}"
+dissect n2 "$work/readable/n2.pcapng" "$(count n2 "$work/readable")" "${readable[@]}"
 # Security Mode Complete, Registration Accept and Registration Complete
 # (TS 24.501 §9.7).
 for type in 0x5e 0x42 0x43; do
@@ -43,12 +66,23 @@ for type in 0x5e 0x42 0x43; do
     { echo "error: no NAS message of type $type can be read" >&2; exit 1; }
 done
 
-# Make sure that this finds faults. The gNB says its name in the first message, so
-# changing it makes a checksum wrong.
-LC_ALL=C sed 's/gnb-1/gnb-2/g' "$work/readable/n2.pcapng" >"$work/damaged.pcapng"
-if dissect "$work/damaged.pcapng" "$sent" "${readable[@]}" 2>/dev/null; then
-  echo 'error: Wireshark did not notice a changed message' >&2
-  exit 1
-fi
+# Make sure that this finds faults. Each of these is in a message, where a change makes a
+# checksum wrong: the name of the gNB, the data of a ping and the name of the data network.
+while read -r interface from to; do
+  LC_ALL=C sed "s/$from/$to/g" "$work/encrypted/$interface.pcapng" >"$work/damaged.pcapng"
+  if cmp -s "$work/encrypted/$interface.pcapng" "$work/damaged.pcapng"; then
+    echo "error: $interface.pcapng has no $from to change" >&2
+    exit 1
+  fi
+  sent=$(count "$interface" "$work/encrypted")
+  if dissect "$interface" "$work/damaged.pcapng" "$sent" 2>/dev/null; then
+    echo "error: Wireshark did not notice a changed message in $interface.pcapng" >&2
+    exit 1
+  fi
+done <<'END'
+n2 gnb-1 gnb-2
+n3 \xA5\xA5 \xA5\xA6
+n4 internet Internet
+END
 
-echo "Wireshark understands all $sent messages of a registration"
+echo "Wireshark understands all $total messages of a ping on N2, N3 and N4"

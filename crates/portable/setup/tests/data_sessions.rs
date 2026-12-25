@@ -1,6 +1,5 @@
-//! Data sessions between the real phone, gNB and core. No scenario has an SMF or a UPF
-//! yet, so the tests add them. They also play the data network, and send in the name of
-//! the gNB what it cannot send yet: the packets of the phone.
+//! Data sessions between the real phone, gNB and core. The network of a scenario has one
+//! data network, so the tests add a second one.
 
 #![expect(
     clippy::unwrap_used,
@@ -11,24 +10,21 @@ use std::collections::BTreeMap;
 use std::net::Ipv4Addr;
 use std::time::Duration;
 
-use rusty_core_amf::{self as amf, Amf, SmfChoice};
 use rusty_core_codec::{
-    gtpu::{self, PduSessionContainer, Uplink},
     nas::sm::{PduAddress, SmCause},
-    ngap::{self, Cause, CauseRadioNetwork, TunnelAddress},
+    ngap::{self, Cause, CauseRadioNetwork},
     pfcp::{self, NetworkInstance, Timestamp},
     sbi::nudm::{Allowed, DefaultQos, SessionData},
     session::{Ambr, Arp, ArpPriority, BitRate, FiveQi, SessionType, SscMode},
-    traffic::{IpPacket, TunnelDatagram},
 };
-use rusty_core_crypto::NasAlgorithm;
+use rusty_core_data_network::{self as data_network, DataNetwork};
 use rusty_core_gnb as gnb;
 use rusty_core_node::{EventKind, NodeId, Observer, RunEvent, Time};
 use rusty_core_scenario::Scenario;
 use rusty_core_setup::{AnyNode, Event, Message, Simulation, Timer, subscribers};
 use rusty_core_sim::Sim;
-use rusty_core_smf::{self as smf, AddressRange, DataNetwork, Smf};
-use rusty_core_types::{Dnn, PduSessionId, Qfi, Supi};
+use rusty_core_smf::{self as smf, AddressRange, Smf};
+use rusty_core_types::{Dnn, PduSessionId, Supi};
 use rusty_core_udm::Udm;
 use rusty_core_ue::{self as ue, Command};
 use rusty_core_upf::{self as upf, Upf};
@@ -40,10 +36,10 @@ const INTERNET: NodeId = NodeId::new(6, 0);
 const COMPANY: NodeId = NodeId::new(7, 0);
 /// Tells the phone what to do.
 const OUTSIDE: NodeId = NodeId::new(8, 0);
-/// The gNB of the scenario is the first.
-const GNB_ADDRESS: Ipv4Addr = Ipv4Addr::new(10, 128, 0, 1);
+/// The hosts that answer pings.
+const HOST_ON_INTERNET: Ipv4Addr = Ipv4Addr::new(198, 51, 100, 1);
+const HOST_OF_COMPANY: Ipv4Addr = Ipv4Addr::new(198, 51, 100, 2);
 const EPOCH: Timestamp = Timestamp::from_unix(1_800_000_000);
-const SERVER: Ipv4Addr = Ipv4Addr::new(198, 51, 100, 7);
 
 /// What nodes reported and sent.
 #[derive(Default)]
@@ -69,8 +65,8 @@ fn session(number: u8) -> PduSessionId {
     PduSessionId::new(number).unwrap()
 }
 
-fn data_network(first: [u8; 4], last: [u8; 4]) -> DataNetwork {
-    DataNetwork {
+fn addresses_in(first: [u8; 4], last: [u8; 4]) -> smf::DataNetwork {
+    smf::DataNetwork {
         upf: UPF,
         addresses: AddressRange::new(first.into(), last.into()).unwrap(),
         default_qos: DefaultQos {
@@ -104,15 +100,6 @@ fn subscription() -> SessionData {
     }
 }
 
-/// An ICMP echo request without content.
-fn ping(from: Ipv4Addr, to: Ipv4Addr) -> Vec<u8> {
-    let mut octets = vec![0x45, 0, 0, 28, 0, 0, 0, 0, 64, 1, 0, 0];
-    octets.extend(from.octets());
-    octets.extend(to.octets());
-    octets.extend([8, 0, 0xF7, 0xFF, 0, 0, 0, 0]);
-    octets
-}
-
 /// A network with one phone, which is registered.
 struct Network {
     sim: Sim<AnyNode>,
@@ -124,7 +111,8 @@ struct Network {
 }
 
 impl Network {
-    /// Takes the nodes of a scenario, with an AMF and a UDM that know the SMF.
+    /// Takes the nodes of a scenario. The SMF, the UPF and the UDM also know the second
+    /// data network.
     fn new() -> Self {
         let scenario = Scenario::parse(ONE_REGISTRATION).unwrap();
         let original = Simulation::new(&scenario).unwrap();
@@ -136,21 +124,6 @@ impl Network {
         let slice = scenario.network.slices[0];
         let [internet, company]: [Dnn; 2] = ["internet", "company"].map(|dnn| dnn.parse().unwrap());
 
-        let new_amf = Amf::new(amf::Config {
-            name: "amf".try_into().unwrap(),
-            guami: "999-70-010041".parse().unwrap(),
-            slices: scenario.network.slices.clone(),
-            ciphering: NasAlgorithm::Aes,
-            ausf: node("ausf"),
-            udm,
-            smfs: BTreeMap::from([(
-                slice,
-                SmfChoice {
-                    smf: SMF,
-                    default_dnn: internet.clone(),
-                },
-            )]),
-        });
         let mut known = subscribers(&scenario).unwrap();
         for subscriber in known.values_mut() {
             let networks = [&internet, &company].map(|dnn| (dnn.clone(), subscription()));
@@ -158,24 +131,24 @@ impl Network {
         }
         let smf = Smf::new(smf::Config {
             name: pfcp::NodeId::Name("smf.example".into()),
-            address: Ipv4Addr::new(192, 0, 2, 3),
+            address: original.addresses[&SMF],
             upfs: [UPF].into(),
             udm,
             networks: BTreeMap::from([(
                 slice,
                 BTreeMap::from([
-                    (internet, data_network([10, 45, 0, 2], [10, 45, 0, 9])),
-                    (company, data_network([10, 46, 0, 2], [10, 46, 0, 9])),
+                    (internet, addresses_in([10, 45, 0, 2], [10, 45, 0, 9])),
+                    (company, addresses_in([10, 46, 0, 2], [10, 46, 0, 9])),
                 ]),
             )]),
             epoch: EPOCH,
         });
         let upf = Upf::new(upf::Config {
             name: pfcp::NodeId::Name("upf.example".into()),
-            n4_address: Ipv4Addr::new(192, 0, 2, 4),
-            n3_address: Ipv4Addr::new(192, 0, 2, 5),
+            n4_address: original.addresses[&UPF],
+            n3_address: original.addresses[&UPF],
             smfs: [SMF].into(),
-            gnbs: [(GNB_ADDRESS, gnb)].into(),
+            gnbs: [(original.addresses[&gnb], gnb)].into(),
             data_networks: BTreeMap::from([
                 (INTERNET, NetworkInstance(b"internet".into())),
                 (COMPANY, NetworkInstance(b"company".into())),
@@ -186,19 +159,19 @@ impl Network {
 
         let mut sim = Sim::new(1);
         let mut replaced = BTreeMap::from([
-            (amf, AnyNode::Amf(new_amf.unwrap())),
             (udm, AnyNode::Udm(Udm::new(known))),
+            (SMF, AnyNode::Smf(Box::new(smf))),
+            (UPF, AnyNode::Upf(Box::new(upf))),
         ]);
         for (id, node) in original.sim.nodes() {
             let node = replaced.remove(&id).unwrap_or_else(|| node.clone());
             sim.insert(id, node, Time::ZERO).unwrap();
         }
-        for (id, node) in [
-            (SMF, AnyNode::Smf(Box::new(smf))),
-            (UPF, AnyNode::Upf(Box::new(upf))),
-        ] {
-            sim.insert(id, node, Time::ZERO).unwrap();
-        }
+        let company = AnyNode::DataNetwork(DataNetwork::new(data_network::Config {
+            upf: UPF,
+            host: HOST_OF_COMPANY,
+        }));
+        sim.insert(COMPANY, company, Time::ZERO).unwrap();
         let mut network = Self {
             sim,
             amf,
@@ -295,64 +268,34 @@ impl Network {
         }
     }
 
-    /// Checks that packets of a session go both ways, and only between the phone and the
-    /// data network. The UPF must use the tunnel of the gNB, and the gNB knows that of
-    /// the UPF.
+    /// Checks that a ping in this session reaches this data network with the address of the
+    /// phone, and that the phone gets the answer.
     fn assert_carries_packets(&mut self, number: u8, data_network: NodeId) {
-        let address = self.sessions_of_phone()[&session(number)];
-        let sessions = self.sessions_of_gnb();
-        let (uplink, downlink) = {
-            let session = sessions[&session(number)];
-            (session.uplink, session.downlink)
+        let from = self.sessions_of_phone()[&session(number)];
+        let to = match data_network {
+            INTERNET => HOST_ON_INTERNET,
+            _ => HOST_OF_COMPANY,
         };
-        assert_eq!(
-            uplink.address,
-            TunnelAddress::V4(Ipv4Addr::new(192, 0, 2, 5))
-        );
+        let session = session(number);
 
-        let to_phone = ping(SERVER, address);
-        let log = self.send(data_network, UPF, on_n6(&to_phone));
-        let tunnelled = log
-            .sent
-            .iter()
-            .filter_map(|(_, to, message)| match message {
-                Message::N3(datagram) => {
-                    Some((*to, gtpu::Packet::decode(&datagram.octets).unwrap()))
-                }
-                _ => None,
-            });
-        let tunnelled: Vec<_> = tunnelled.collect();
-        let [(to, packet)] = tunnelled[..] else {
-            panic!("{tunnelled:?}");
-        };
-        assert_eq!((to, packet.teid), (self.gnb, downlink));
-        assert_eq!(packet.message, gtpu::Message::Data(&to_phone));
+        let log = self.command(Command::Ping { session, to });
 
-        let from_phone = ping(address, SERVER);
-        let packet = gtpu::Packet {
-            teid: uplink.teid,
-            sequence: None,
-            container: Some(PduSessionContainer::Uplink(Uplink::new(
-                Qfi::new(1).unwrap(),
-            ))),
-            message: gtpu::Message::Data(&from_phone),
-        };
-        let packet = Message::N3(TunnelDatagram::new(packet.encode().unwrap()));
-        let log = self.send(self.gnb, UPF, packet);
-        let left = log
-            .sent
-            .iter()
-            .filter(|(_, _, message)| matches!(message, Message::N6(_)));
-        let left: Vec<_> = left.collect();
-        assert_eq!(left, [&(UPF, data_network, on_n6(&from_phone))]);
+        let mut packets = log.sent.iter().filter_map(|(from, to, message)| {
+            matches!(message, Message::N6(_)).then_some((*from, *to))
+        });
+        assert_eq!(packets.next(), Some((UPF, data_network)));
+        assert_eq!(packets.next(), Some((data_network, UPF)));
+        assert_eq!(packets.next(), None);
+        let answered = [
+            Event::DataNetwork(data_network::Event::PingAnswered { from }),
+            Event::Phone(ue::Event::PingAnswered {
+                session,
+                by: to,
+                after: Duration::ZERO,
+            }),
+        ];
+        assert_eq!(log.reports, answered);
     }
-}
-
-fn on_n6(packet: &[u8]) -> Message {
-    Message::N6(IpPacket {
-        octets: packet.into(),
-        stands_for: None,
-    })
 }
 
 #[test]

@@ -14,6 +14,7 @@ rusty-core-ausf = { path = "../../pure/ausf" }
 rusty-core-codec = { path = "../../pure/codec" }
 rusty-core-crypto = { path = "../../pure/crypto" }
 rusty-core-dataset = { path = "../../portable/dataset" }
+rusty-core-data-network = { path = "../../pure/data-network" }
 rusty-core-gnb = { path = "../../pure/gnb" }
 rusty-core-node.workspace = true
 rusty-core-scenario = { path = "../../portable/scenario" }

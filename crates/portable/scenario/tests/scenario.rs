@@ -313,6 +313,9 @@ fn rejects_wrong_details_of_a_data_session() {
         ("register, dnn: internet", "`dnn` only belongs to `open"),
         ("close_session, session_type: ipv4", "only belongs to"),
         ("close_session, dnn: internet", "only belongs to"),
+        ("ping, session: 0", "PDU"),
+        ("ping, session_type: ipv4", "only belongs to"),
+        ("ping, dnn: internet", "only belongs to"),
     ] {
         let yaml = timeline(&["register", "open_session", step]);
         rejects(&yaml, &[("- {at: 2s", message)]);
@@ -626,6 +629,23 @@ fn hash_changes_with_the_meaning() {
     }
 }
 
+/// Without one, the network does not answer, which a scenario may want to show.
+#[test]
+fn a_phone_can_ping_with_and_without_a_data_session() {
+    let yaml = timeline(&["ping", "register", "open_session", "ping, session: 15"]);
+    let scenario = Scenario::parse(&yaml).unwrap();
+    let ping = |number| Action::Ping(PduSessionId::new(number).unwrap());
+    assert_eq!(scenario.timeline[0].action, ping(1));
+    assert_eq!(scenario.timeline[3].action, ping(15));
+}
+
+#[test]
+fn captures_the_interfaces_of_the_upf() {
+    let yaml = edited("[n1, n2]", "[n4, n3]");
+    let interfaces = Scenario::parse(&yaml).unwrap().capture.interfaces;
+    assert_eq!(interfaces, [Interface::N3, Interface::N4]);
+}
+
 #[test]
 fn hash_covers_data_sessions() {
     let hash = |step: &str| {
@@ -639,11 +659,14 @@ fn hash_covers_data_sessions() {
         "open_session, dnn: internet",
         "open_session, dnn: ims",
         "close_session, session: 2",
+        "ping, session: 2",
+        "ping, session: 3",
     ];
     let hashes: BTreeSet<_> = steps.map(hash).into();
     assert_eq!(hashes.len(), steps.len());
     // Spelling out a default changes nothing.
     let spelled_out = "open_session, session: 1, session_type: ipv4";
+    assert_eq!(hash("ping"), hash("ping, session: 1"));
     assert_eq!(hash(spelled_out), hash(steps[0]));
 }
 

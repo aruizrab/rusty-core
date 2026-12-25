@@ -11,7 +11,7 @@
 //!
 //! Once registered, it [opens](Command::OpenSession) and
 //! [closes](Command::CloseSession) data sessions, and keeps what the network gives it for
-//! each ([`DataSession`]). It does not send user traffic yet.
+//! each ([`DataSession`]). In an open IPv4 session it can [ping](Command::Ping) a host.
 //!
 //! # When something goes wrong
 //!
@@ -44,6 +44,9 @@
 //!   update its registration (TS 24.501 §6.4.3.5).
 //! - It asks only for new sessions, not for changes. If the network refuses a type of
 //!   session or asks the phone to open one again, it waits for the next command.
+//! - Pings are its only traffic, and it answers none. It drops every packet that is not an
+//!   answer to one of its pings.
+//! - It cannot tell the flow of a packet if a rule of the network looks into packets.
 //! - It does not know the commands of the network to change or authenticate a session, and
 //!   answers with 5GSM STATUS, cause 97 (TS 24.501 §7.4).
 //! - It does not send its IMEISV, although a Security Mode Command can ask for it
@@ -56,6 +59,7 @@ extern crate alloc;
 mod authentication;
 mod data_session;
 mod interface;
+mod ping;
 mod registration;
 mod session;
 mod sim_card;
@@ -63,7 +67,8 @@ mod waits;
 
 pub use data_session::DataSession;
 pub use interface::{
-    Command, Downlink, Event, Failure, Message, SessionEnd, SessionFailure, Timer, Uplink,
+    Command, Downlink, Event, Failure, Message, PingFailure, SessionEnd, SessionFailure, Timer,
+    Uplink,
 };
 
 use alloc::vec::Vec;
@@ -81,6 +86,7 @@ use rusty_core_types::{Guti, PduSessionId, Plmn, RoutingIndicator, SchemeOutput,
 use serde::{Deserialize, Serialize};
 
 use data_session::DataSessions;
+use ping::Pings;
 use registration::Registration;
 use session::{Outcome, Security, Session};
 use sim_card::SimCard;
@@ -132,6 +138,7 @@ pub struct Phone {
     last_transaction: u8,
     /// Which data sessions it may not ask for at the moment.
     waits: Waits,
+    pings: Pings,
     state: State,
 }
 
@@ -189,6 +196,7 @@ impl Phone {
             attempts: 0,
             last_transaction: 0,
             waits: Waits::default(),
+            pings: Pings::default(),
             state: State::Deregistered(Deregistered::default()),
         })
     }
@@ -206,6 +214,12 @@ impl Phone {
             State::Deregistered(_) | State::Registering(_) => None,
         };
         sessions.into_iter().flat_map(DataSessions::open)
+    }
+
+    /// How many of its pings were answered.
+    #[must_use]
+    pub const fn answered_pings(&self) -> u64 {
+        self.pings.answered()
     }
 
     /// Takes the state out, handles an input and puts the next state in.
@@ -265,10 +279,15 @@ impl Phone {
                 phone.close_session(&mut registered, session, ctx);
                 phone.stay(registered, ctx)
             }),
+            Command::Ping { session, to } => self.ping(session, to, ctx),
         }
     }
 
     fn handle_downlink(&mut self, downlink: Downlink, ctx: &mut Ctx<'_>) {
+        if let Downlink::Data { session, packet } = downlink {
+            self.receive_packet(session, &packet, ctx);
+            return;
+        }
         self.advance(|phone, state| match (state, downlink) {
             (State::Registering(registration), Downlink::Nas(NasPdu(octets))) => {
                 phone.continue_registration(registration, &octets, ctx)
@@ -289,7 +308,7 @@ impl Phone {
             }
             // The network ends the connection after it rejected the phone.
             (state @ State::Deregistered(_), Downlink::Release) => state,
-            (state, Downlink::Nas(_) | Downlink::Reject) => {
+            (state, Downlink::Nas(_) | Downlink::Reject | Downlink::Data { .. }) => {
                 let from = phone.gnb;
                 ctx.emit(|| Event::Unexpected { from });
                 state
@@ -298,6 +317,10 @@ impl Phone {
     }
 
     fn handle_timer(&mut self, timer: Timer, ctx: &mut Ctx<'_>) {
+        if let Timer::PingAnswer(number) = timer {
+            self.give_up_ping(number, ctx);
+            return;
+        }
         self.advance(|phone, state| match (state, timer) {
             (State::Deregistered(Deregistered { known, .. }), Timer::ShortPause) => {
                 State::Registering(phone.register(known, ctx))

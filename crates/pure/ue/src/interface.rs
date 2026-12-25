@@ -1,6 +1,6 @@
 //! What a phone exchanges with others and reports about itself.
 
-use core::{fmt, time::Duration};
+use core::{fmt, net::Ipv4Addr, time::Duration};
 
 use rusty_core_codec::{
     nas::{
@@ -9,10 +9,11 @@ use rusty_core_codec::{
     },
     ngap::{NasPdu, RrcEstablishmentCause},
     session::SessionType,
+    traffic::IpPacket,
 };
 use rusty_core_crypto::NasAlgorithm;
 use rusty_core_node::{HideKeys, NodeId};
-use rusty_core_types::{Dnn, Guti, PduSessionId, STmsi};
+use rusty_core_types::{Dnn, Guti, PduSessionId, Qfi, STmsi};
 use serde::{Deserialize, Serialize};
 
 /// What a phone receives and sends.
@@ -26,8 +27,8 @@ pub enum Message {
     Downlink(Downlink),
 }
 
-/// NAS messages carry no keys, so this changes nothing. RES* in an Authentication
-/// Response stays, because it crosses the radio in the clear anyway.
+/// NAS messages and packets carry no keys, so this changes nothing. RES* in an
+/// Authentication Response stays, because it crosses the radio in the clear anyway.
 impl HideKeys for Message {
     fn without_keys(&self) -> Self {
         match self {
@@ -38,7 +39,8 @@ impl HideKeys for Message {
                     session_type: _,
                     dnn: _,
                 }
-                | Command::CloseSession(_),
+                | Command::CloseSession(_)
+                | Command::Ping { session: _, to: _ },
             )
             | Self::Uplink(
                 Uplink::Connect {
@@ -52,6 +54,19 @@ impl HideKeys for Message {
             | Self::Downlink(Downlink::Reject | Downlink::Nas(NasPdu(_)) | Downlink::Release) => {
                 self.clone()
             }
+            Self::Uplink(Uplink::Data {
+                session,
+                flow,
+                packet,
+            }) => Self::Uplink(Uplink::Data {
+                session: *session,
+                flow: *flow,
+                packet: packet.without_keys(),
+            }),
+            Self::Downlink(Downlink::Data { session, packet }) => Self::Downlink(Downlink::Data {
+                session: *session,
+                packet: packet.without_keys(),
+            }),
         }
     }
 }
@@ -74,12 +89,19 @@ pub enum Command {
     },
     /// Ask to release a data session (TS 24.501 §6.4.3).
     CloseSession(PduSessionId),
+    /// Send one ping, and wait for the answer.
+    Ping {
+        /// The data session to send it in.
+        session: PduSessionId,
+        /// The host to ask.
+        to: Ipv4Addr,
+    },
 }
 
 /// What a phone tells the gNB over the radio.
 ///
-/// This stands for the RRC messages of TS 38.331, as far as they matter to the
-/// core.
+/// This stands for the RRC messages of TS 38.331 and the packets on the radio, as far as
+/// they matter to the core.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Uplink {
     /// The phone connects.
@@ -93,6 +115,15 @@ pub enum Uplink {
     },
     /// Another message to the core.
     Nas(NasPdu),
+    /// A packet for the data network of a session.
+    Data {
+        /// The session.
+        session: PduSessionId,
+        /// The flow that the packet belongs to.
+        flow: Qfi,
+        /// The packet.
+        packet: IpPacket,
+    },
     /// The phone drops the connection. There is no such message in RRC. It stands for
     /// what a gNB does to find out that a phone is gone.
     Release,
@@ -105,6 +136,13 @@ pub enum Downlink {
     Reject,
     /// A message from the core.
     Nas(NasPdu),
+    /// A packet from the data network of a session.
+    Data {
+        /// The session.
+        session: PduSessionId,
+        /// The packet.
+        packet: IpPacket,
+    },
     /// The connection ends, or there was none.
     Release,
 }
@@ -124,6 +162,8 @@ pub enum Timer {
     AnswerLifetime,
     /// T3580 or T3582: the network did not answer a request about this data session.
     SessionAnswer(PduSessionId),
+    /// Nobody answered the ping with this number.
+    PingAnswer(u16),
 }
 
 /// What a phone reports about itself.
@@ -211,6 +251,59 @@ pub enum Event {
         /// What is wrong.
         cause: SmCause,
     },
+    /// A ping was answered.
+    PingAnswered {
+        /// The session that it was sent in.
+        session: PduSessionId,
+        /// The host.
+        by: Ipv4Addr,
+        /// How long that took.
+        after: Duration,
+    },
+    /// Nobody answered a ping in time.
+    PingNotAnswered {
+        /// The session that it was sent in.
+        session: PduSessionId,
+        /// The host that should have.
+        by: Ipv4Addr,
+    },
+    /// The phone was told to send a ping, and could not.
+    PingNotSent {
+        /// The session.
+        session: PduSessionId,
+        /// Why.
+        reason: PingFailure,
+    },
+    /// A packet was dropped, because it is not an answer that the phone waits for.
+    PacketDropped {
+        /// The session that it came in.
+        session: PduSessionId,
+    },
+}
+
+/// Why a phone could not send a ping.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PingFailure {
+    /// The phone has no connection as a registered phone.
+    NotConnected,
+    /// The data session is not open.
+    NotOpen,
+    /// The phone has no IPv4 address in the session.
+    NoIpv4Address,
+    /// The rules of the session do not say in which flow to send the ping, or not in a way
+    /// that the phone understands.
+    NoFlow,
+}
+
+impl fmt::Display for PingFailure {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::NotConnected => "the phone is not registered or has no connection",
+            Self::NotOpen => "the session is not open",
+            Self::NoIpv4Address => "the phone has no IPv4 address",
+            Self::NoFlow => "the phone does not know which flow to use",
+        })
+    }
 }
 
 /// Why a data session is gone.

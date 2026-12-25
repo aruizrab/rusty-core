@@ -4,12 +4,16 @@ use rusty_core_scenario::{Phone, Scenario, Subscription};
 use rusty_core_types::Supi;
 use rusty_core_udm::{Authentication, InvalidSlices, SequenceNumber, SubscribedSlices, Subscriber};
 
-use crate::keys::{SimKeys, wrong_k};
+use crate::{
+    keys::{SimKeys, wrong_k},
+    user_plane::data_networks,
+};
 
 /// The subscribers that the core of this scenario knows.
 ///
 /// A phone may use all slices of the network. The first one in
 /// [`Network::slices`](rusty_core_scenario::Network::slices) is its default.
+/// In each, it may open IPv4 sessions with the only data network.
 ///
 /// # Errors
 ///
@@ -23,13 +27,13 @@ pub fn subscribers(scenario: &Scenario) -> Result<BTreeMap<Supi, Subscriber>, In
     let known = scenario.phones.values().filter_map(|phone| {
         let authentication = authentication(scenario.seed, phone)?;
         let slices = slices.clone();
+        let data_networks = data_networks(&scenario.network.slices);
         Some((
             phone.supi,
             Subscriber {
                 authentication,
                 slices,
-                // No scenario can open a data session yet.
-                data_networks: BTreeMap::new(),
+                data_networks,
             },
         ))
     });

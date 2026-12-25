@@ -16,6 +16,7 @@ use rusty_core_codec::{
         SecurityContext, SecurityModeCommand, Side, UeSecurityCapability,
     },
     ngap::{NasPdu, RrcEstablishmentCause},
+    traffic::IpPacket,
 };
 use rusty_core_crypto::{
     Milenage, NasAlgorithm,
@@ -23,7 +24,7 @@ use rusty_core_crypto::{
 };
 use rusty_core_node::{EventKind, NodeId, Observer, RunEvent, Time};
 use rusty_core_sim::Sim;
-use rusty_core_types::{Guti, STmsi};
+use rusty_core_types::{Guti, PduSessionId, Qfi, STmsi};
 use rusty_core_ue::{Command, Config, Downlink, Event, Message, Phone, Timer, Uplink};
 
 pub(crate) const GNB: NodeId = NodeId::new(1, 0);
@@ -40,6 +41,8 @@ pub(crate) enum Did {
     Connected(RrcEstablishmentCause, Option<STmsi>, Vec<u8>),
     /// It sent this to the core, without protection or with the right one.
     Said(Nas),
+    /// It sent a packet in this flow of a data session.
+    Packet(PduSessionId, Qfi, IpPacket),
     /// It dropped its connection.
     Left,
     Reported(Event),
@@ -156,6 +159,11 @@ impl Bench {
             Raw::Sent(Uplink::Connect { cause, s_tmsi, nas }) => {
                 Did::Connected(cause, s_tmsi, nas.0)
             }
+            Raw::Sent(Uplink::Data {
+                session,
+                flow,
+                packet,
+            }) => Did::Packet(session, flow, packet),
             Raw::Sent(Uplink::Release) => Did::Left,
             Raw::Sent(Uplink::Nas(NasPdu(octets))) => Did::Said(match &mut self.network {
                 Some(network) => network.open(&octets).unwrap(),

@@ -7,99 +7,26 @@
 
 mod common;
 
-use common::{Bench, Did, OTHER_PHONE, PHONE, amf_id, connect, downlink_nas, nas};
+use common::{
+    Bench, Did, OTHER_PHONE, PHONE, amf_id, connect, downlink_nas, flow, good, item, nas, release,
+    session, set_up, uplink, wanted,
+};
 use rusty_core_codec::{
     ngap::{
         self, Cause, CauseNas, CauseProtocol, CauseRadioNetwork, CauseTransport, ListedSession,
-        PduSessionResourceReleaseCommand, PduSessionResourceReleaseResponse,
-        PduSessionResourceSetupRequest, PduSessionResourceSetupResponse, QosFlow, RanUeNgapId,
-        ReleaseCommandTransfer, ReleaseResponseTransfer, SessionItem, SessionToSetUp,
+        PduSessionResourceReleaseResponse, PduSessionResourceSetupRequest,
+        PduSessionResourceSetupResponse, RanUeNgapId, ReleaseResponseTransfer, SessionItem,
         SetupFailureTransfer, SetupRequestTransfer, SetupResponseTransfer, Transfer, Tunnel,
         TunnelAddress,
     },
-    session::{Ambr, Arp, ArpPriority, BitRate, FiveQi, SessionType},
+    session::SessionType,
 };
 use rusty_core_gnb::{DataSession, Downlink, Event, Gnb, ReleaseReason, Uplink};
 use rusty_core_node::NodeId;
-use rusty_core_types::{PduSessionId, Qfi, Teid};
+use rusty_core_types::{Qfi, Teid};
 
 const REPEATED: Cause = Cause::RadioNetwork(CauseRadioNetwork::MultiplePduSessionIdInstances);
 const INVALID_QOS: Cause = Cause::RadioNetwork(CauseRadioNetwork::InvalidQosCombination);
-
-fn session(number: u8) -> PduSessionId {
-    PduSessionId::new(number).unwrap()
-}
-
-fn flow(id: u8, five_qi: u8) -> QosFlow {
-    QosFlow {
-        id: Qfi::new(id).unwrap(),
-        five_qi: FiveQi::new(five_qi).unwrap(),
-        arp: Arp {
-            priority: ArpPriority::new(8).unwrap(),
-            may_preempt: false,
-            preemptable: true,
-        },
-    }
-}
-
-/// The tunnel end in the UPF.
-fn uplink() -> Tunnel {
-    Tunnel {
-        address: TunnelAddress::V4([192, 0, 2, 100].into()),
-        teid: Teid(500),
-    }
-}
-
-fn wanted() -> SetupRequestTransfer {
-    let rate = BitRate::new(1_000_000).unwrap();
-    SetupRequestTransfer {
-        ambr: Some(Ambr {
-            downlink: rate,
-            uplink: rate,
-        }),
-        uplink: uplink(),
-        session_type: SessionType::Ipv4,
-        flows: vec![flow(1, 9)],
-    }
-}
-
-fn item(number: u8, transfer: Transfer) -> SessionToSetUp {
-    SessionToSetUp {
-        session: session(number),
-        nas: Some(nas(number)),
-        slice: "1".parse().unwrap(),
-        transfer,
-    }
-}
-
-fn good(number: u8) -> SessionToSetUp {
-    item(number, wanted().encode().unwrap())
-}
-
-fn set_up(sessions: Vec<SessionToSetUp>) -> PduSessionResourceSetupRequest {
-    PduSessionResourceSetupRequest {
-        amf_ue_id: amf_id(7),
-        ran_ue_id: RanUeNgapId(0),
-        nas: None,
-        sessions,
-        ue_ambr: None,
-    }
-}
-
-fn release(numbers: &[u8]) -> PduSessionResourceReleaseCommand {
-    let cause = Cause::Nas(CauseNas::NormalRelease);
-    let transfer = ReleaseCommandTransfer { cause }.encode().unwrap();
-    let item = |number: &u8| SessionItem {
-        session: session(*number),
-        transfer: transfer.clone(),
-    };
-    PduSessionResourceReleaseCommand {
-        amf_ue_id: amf_id(7),
-        ran_ue_id: RanUeNgapId(0),
-        nas: Some(nas(0xD3)),
-        sessions: numbers.iter().map(item).collect(),
-    }
-}
 
 /// What the gNB answers about the sessions that work, by their tunnels, and about those
 /// that do not.

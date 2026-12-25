@@ -586,6 +586,7 @@ dependencies = [
  "rusty-core-ausf",
  "rusty-core-codec",
  "rusty-core-crypto",
+ "rusty-core-data-network",
  "rusty-core-dataset",
  "rusty-core-gnb",
  "rusty-core-node",
@@ -665,6 +666,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "rusty-core-data-network"
+version = "0.0.0"
+dependencies = [
+ "rusty-core-codec",
+ "rusty-core-node",
+ "rusty-core-sim",
+ "serde",
+]
+
+[[package]]
 name = "rusty-core-dataset"
 version = "0.0.0"
 dependencies = [
@@ -721,6 +732,7 @@ dependencies = [
  "rusty-core-ausf",
  "rusty-core-codec",
  "rusty-core-crypto",
+ "rusty-core-data-network",
  "rusty-core-gnb",
  "rusty-core-node",
  "rusty-core-scenario",

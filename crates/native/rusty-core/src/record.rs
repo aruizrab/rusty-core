@@ -4,6 +4,7 @@ use std::collections::BTreeMap;
 use std::env::consts;
 use std::fs::{self, File};
 use std::io::{self, BufWriter};
+use std::net::Ipv4Addr;
 use std::path::{Path, PathBuf};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
@@ -43,6 +44,7 @@ impl<'a> Recording<'a> {
         scenario: &Scenario,
         yaml: &str,
         names: &'a BTreeMap<NodeId, String>,
+        addresses: &'a BTreeMap<NodeId, Ipv4Addr>,
     ) -> io::Result<Self> {
         if let Some(parent) = directory.parent() {
             fs::create_dir_all(parent)?;
@@ -53,7 +55,7 @@ impl<'a> Recording<'a> {
         let create: Create =
             Box::new(move |name| File::create_new(files.join(name)).map(BufWriter::new));
         Ok(Self {
-            recorder: Recorder::new(scenario, yaml, names, create)?,
+            recorder: Recorder::new(scenario, yaml, names, addresses, create)?,
             directory,
             started_at: SystemTime::now(),
             started: Instant::now(),

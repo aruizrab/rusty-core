@@ -44,17 +44,18 @@ pub struct DataSession {
 pub(crate) struct DataSessions {
     last_tunnel: u32,
     by_phone: BTreeMap<RanUeNgapId, BTreeMap<PduSessionId, DataSession>>,
-    tunnels: BTreeSet<Teid>,
+    /// The session of each tunnel.
+    tunnels: BTreeMap<Teid, (RanUeNgapId, PduSessionId)>,
 }
 
 impl DataSessions {
-    /// A tunnel that is not in use. They count up, so that late packets of an ended
-    /// session do not reach another one soon. Zero is not allowed (TS 29.281 §5.1).
+    /// The number for a new tunnel, which no other one has. They count up, so that late packets
+    /// of an ended session do not reach another one soon. Zero is not allowed (TS 29.281 §5.1).
     fn new_tunnel(&mut self) -> Teid {
         loop {
             self.last_tunnel = self.last_tunnel.wrapping_add(1);
             let tunnel = Teid(self.last_tunnel);
-            if tunnel != Teid(0) && self.tunnels.insert(tunnel) {
+            if tunnel != Teid(0) && !self.tunnels.contains_key(&tunnel) {
                 return tunnel;
             }
         }
@@ -68,12 +69,17 @@ impl DataSessions {
         sessions.map(|(id, session)| (*id, session))
     }
 
+    /// The phone and the session that packets in this tunnel are for.
+    pub(crate) fn of_tunnel(&self, tunnel: Teid) -> Option<(RanUeNgapId, PduSessionId)> {
+        self.tunnels.get(&tunnel).copied()
+    }
+
     fn has(&self, phone: RanUeNgapId, id: PduSessionId) -> bool {
         self.of(phone).any(|(other, _)| other == id)
     }
 
     fn insert(&mut self, phone: RanUeNgapId, id: PduSessionId, session: DataSession) {
-        self.tunnels.insert(session.downlink);
+        self.tunnels.insert(session.downlink, (phone, id));
         self.by_phone.entry(phone).or_default().insert(id, session);
     }
 
@@ -333,6 +339,8 @@ mod tests {
     fn tunnels_wrap_around_and_skip_zero_and_those_in_use() {
         let mut sessions = DataSessions::default();
         assert_eq!(sessions.new_tunnel(), Teid(1));
+        let used = (RanUeNgapId(0), PduSessionId::new(1).unwrap());
+        sessions.tunnels.insert(Teid(1), used);
         sessions.last_tunnel = u32::MAX - 1;
         assert_eq!(sessions.new_tunnel(), Teid(u32::MAX));
         assert_eq!(sessions.new_tunnel(), Teid(2));

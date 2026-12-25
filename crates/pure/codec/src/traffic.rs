@@ -37,7 +37,8 @@ impl TunnelDatagram {
     }
 }
 
-/// An IP packet outside of tunnels, between the UPF and a data network (N6).
+/// An IP packet outside of tunnels: between the UPF and a data network (N6), or between a
+/// phone and its gNB.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct IpPacket {
     /// The packet, from its IP header on.
@@ -143,8 +144,25 @@ impl Ipv4Header {
     }
 }
 
+/// The checksum of IPv4, ICMP and UDP (IETF RFC 1071). It is 0 for octets that contain
+/// their right checksum.
+#[must_use]
+pub fn checksum(octets: &[u8]) -> u16 {
+    let (pairs, last) = octets.as_chunks::<2>();
+    let last = last.first().map(|&octet| [octet, 0]);
+    let words = pairs.iter().copied().chain(last);
+    let sum = words.fold(0_u16, |sum, word| {
+        let (sum, carry) = sum.overflowing_add(u16::from_be_bytes(word));
+        // This cannot overflow again.
+        sum + u16::from(carry)
+    });
+    !sum
+}
+
 #[cfg(test)]
 mod tests {
+    use alloc::vec;
+
     use super::*;
 
     /// A UDP packet of 28 octets with no data.
@@ -208,6 +226,14 @@ mod tests {
         for length in 0..UDP.len() {
             assert_eq!(Ipv4Header::decode(&UDP[..length]), None);
         }
+    }
+
+    /// The numbers of IETF RFC 1071 §3.
+    #[test]
+    fn the_checksum_matches_the_published_example() {
+        assert_eq!(checksum(&[0, 1, 0xF2, 3, 0xF4, 0xF5, 0xF6, 0xF7]), !0xDDF2);
+        assert_eq!(checksum(&[]), 0xFFFF);
+        assert_eq!(checksum(&vec![0xFF; 65_535]), 0x00FF);
     }
 
     #[test]

@@ -8,16 +8,19 @@ use std::net::Ipv6Addr;
 use rusty_core_amf as amf;
 use rusty_core_ausf as ausf;
 use rusty_core_codec::{
+    gtpu,
     nas::sm::PduAddress,
     ngap,
     pfcp::{self, delivery::Datagram},
     sbi::{Response, namf, nausf, nsmf, nudm},
 };
 use rusty_core_crypto::NasAlgorithm;
+use rusty_core_data_network as data_network;
 use rusty_core_gnb as gnb;
 use rusty_core_node::{EventKind, NodeId};
 use rusty_core_setup::{Event, Message, Timer};
 use rusty_core_smf as smf;
+use rusty_core_types::Teid;
 use rusty_core_udm as udm;
 use rusty_core_ue as ue;
 use rusty_core_upf as upf;
@@ -41,8 +44,9 @@ pub(crate) fn describe(
         EventKind::Reported(Event::Amf(event)) => amf_event(event, names),
         EventKind::Reported(Event::Ausf(event)) => ausf_event(event),
         EventKind::Reported(Event::Udm(event)) => udm_event(event),
-        EventKind::Reported(Event::Smf(event)) => smf_event(event),
-        EventKind::Reported(Event::Upf(event)) => upf_event(event),
+        EventKind::Reported(Event::Smf(event)) => smf_event(event, names),
+        EventKind::Reported(Event::Upf(event)) => upf_event(event, names),
+        EventKind::Reported(Event::DataNetwork(event)) => data_network_event(event, names),
         EventKind::Reported(Event::Gnb(event)) => gnb_event(event, names),
         EventKind::Reported(Event::Phone(event)) => phone_event(event, names),
         EventKind::Reported(Event::Misdirected { from }) => {
@@ -122,10 +126,14 @@ fn message_name(message: &Message) -> String {
             };
             format!("{name} ({} octets)", octets.len())
         }
-        Message::N3(datagram) => format!("GTP-U packet ({} octets)", datagram.octets.len()),
+        Message::N3(datagram) => tunnel_packet_name(&datagram.octets),
         Message::N6(packet) => format!("IP packet ({} octets)", packet.octets.len()),
         Message::Uplink(gnb::Uplink::Connect { .. }) => "radio connection request".to_owned(),
         Message::Uplink(gnb::Uplink::Release) => "loss of the radio connection".to_owned(),
+        Message::Uplink(gnb::Uplink::Data { packet, .. })
+        | Message::Downlink(gnb::Downlink::Data { packet, .. }) => {
+            format!("IP packet ({} octets)", packet.octets.len())
+        }
         Message::Uplink(gnb::Uplink::Nas(_)) | Message::Downlink(gnb::Downlink::Nas(_)) => {
             "NAS message".to_owned()
         }
@@ -133,6 +141,19 @@ fn message_name(message: &Message) -> String {
         Message::Downlink(gnb::Downlink::Release) => "radio connection release".to_owned(),
         Message::Command(command) => command_name(command),
     }
+}
+
+fn tunnel_packet_name(octets: &[u8]) -> String {
+    let name = match gtpu::Packet::decode(octets).map(|packet| packet.message) {
+        Ok(gtpu::Message::Data(_)) => "tunnel packet",
+        Ok(gtpu::Message::EchoRequest) => "tunnel echo request",
+        Ok(gtpu::Message::EchoResponse) => "tunnel echo response",
+        Ok(gtpu::Message::ErrorIndication { .. }) => "tunnel error",
+        Ok(gtpu::Message::SupportedExtensionHeaders(_)) => "list of tunnel extensions",
+        Ok(gtpu::Message::EndMarker) => "end of a tunnel",
+        Err(_) => "unreadable tunnel packet",
+    };
+    format!("{name} ({} octets)", octets.len())
 }
 
 const fn nudm_name(message: &nudm::Message) -> &'static str {
@@ -172,6 +193,9 @@ fn command_name(command: &ue::Command) -> String {
             format!("command to open data session {session}")
         }
         ue::Command::CloseSession(session) => format!("command to close data session {session}"),
+        ue::Command::Ping { session, to } => {
+            format!("command to ping {to} in data session {session}")
+        }
     }
 }
 
@@ -281,7 +305,7 @@ fn udm_event(event: &udm::Event) -> String {
 }
 
 /// Leaves out which subscriber it is about.
-fn smf_event(event: &smf::Event) -> String {
+fn smf_event(event: &smf::Event, names: &BTreeMap<NodeId, String>) -> String {
     match event {
         smf::Event::DataSessionOpened {
             session, address, ..
@@ -292,14 +316,59 @@ fn smf_event(event: &smf::Event) -> String {
         smf::Event::DataSessionReleased { session, .. } => {
             format!("ended session {session} of a phone")
         }
+        smf::Event::Associated(upf) => format!("can use {}", name(names, *upf)),
+        smf::Event::SessionEstablished { session, .. } => {
+            format!("has the tunnels of session {:#x} in the UPF", session.0)
+        }
+        smf::Event::SessionModified { session, .. } => {
+            format!("changed session {:#x} in the UPF", session.0)
+        }
+        smf::Event::SessionDeleted(session) => {
+            format!("deleted session {:#x} in the UPF", session.0)
+        }
         // Events contain no keys, see `Node::Event`.
         other => format!("{other:?}"),
     }
 }
 
-fn upf_event(event: &upf::Event) -> String {
-    // Events contain no keys, see `Node::Event`.
-    format!("{event:?}")
+fn upf_event(event: &upf::Event, names: &BTreeMap<NodeId, String>) -> String {
+    match event {
+        upf::Event::Associated(smf) => format!("works for {}", name(names, *smf)),
+        upf::Event::SessionEstablished(session) => format!("created session {:#x}", session.0),
+        upf::Event::SessionModified(session) => format!("changed session {:#x}", session.0),
+        upf::Event::SessionDeleted(session) => format!("deleted session {:#x}", session.0),
+        upf::Event::Dropped {
+            session, reason, ..
+        } => {
+            let session = session.map(|session| format!(" of session {:#x}", session.0));
+            format!(
+                "dropped a packet{}: {reason:?}",
+                session.unwrap_or_default()
+            )
+        }
+        upf::Event::UnreadableTunnelPacket(error) => {
+            format!("got a tunnel packet it cannot read: {error}")
+        }
+        upf::Event::TunnelLost { teid, address } => {
+            format!("learned that {address} does not know {}", tunnel(*teid))
+        }
+        // Events contain no keys, see `Node::Event`.
+        other => format!("{other:?}"),
+    }
+}
+
+fn data_network_event(event: &data_network::Event, names: &BTreeMap<NodeId, String>) -> String {
+    match event {
+        data_network::Event::PingAnswered { from } => format!("answered a ping from {from}"),
+        data_network::Event::Dropped => "dropped a packet that is not a ping to it".to_owned(),
+        data_network::Event::Unexpected { from } => {
+            format!("dropped an unexpected message from {}", name(names, *from))
+        }
+    }
+}
+
+fn tunnel(teid: Teid) -> String {
+    format!("tunnel {:#010x}", teid.0)
 }
 
 fn gnb_event(event: &gnb::Event, names: &BTreeMap<NodeId, String>) -> String {
@@ -346,6 +415,13 @@ fn gnb_event(event: &gnb::Event, names: &BTreeMap<NodeId, String>) -> String {
             format!("got an error from the AMF: {}", reason(*cause))
         }
         gnb::Event::Unsendable(error) => format!("could not send a message: {error}"),
+        gnb::Event::PacketDropped(reason) => format!("dropped a packet: {reason:?}"),
+        gnb::Event::UnreadableTunnelPacket(error) => {
+            format!("got a tunnel packet it cannot read: {error}")
+        }
+        gnb::Event::TunnelLost(teid) => {
+            format!("learned that the UPF does not know {}", tunnel(*teid))
+        }
     }
 }
 
@@ -407,6 +483,18 @@ fn phone_event(event: &ue::Event, names: &BTreeMap<NodeId, String>) -> String {
         ue::Event::ReportedBySmf { session, cause } => {
             format!("got an error from the core about data session {session}: {cause:?}")
         }
+        ue::Event::PingAnswered { session, by, after } => {
+            format!("got the answer of {by} to a ping in data session {session} after {after:?}")
+        }
+        ue::Event::PingNotAnswered { session, by } => {
+            format!("got no answer from {by} to a ping in data session {session}")
+        }
+        ue::Event::PingNotSent { session, reason } => {
+            format!("could not send a ping in data session {session}: {reason}")
+        }
+        ue::Event::PacketDropped { session } => {
+            format!("dropped a packet that it did not expect in data session {session}")
+        }
     }
 }
 
@@ -439,7 +527,7 @@ mod tests {
 
     use super::*;
 
-    /// No scenario leads to most of these yet, because none has an SMF.
+    /// No scenario leads to some of these.
     #[test]
     fn tells_what_happens_to_data_sessions() {
         let session = PduSessionId::new(1).unwrap();
@@ -536,7 +624,7 @@ mod tests {
                 "ended session 1 of a phone",
             ),
         ] {
-            assert_eq!(smf_event(&event), text);
+            assert_eq!(smf_event(&event, &BTreeMap::new()), text);
         }
         let given_up = amf::Event::SessionGivenUp { supi, session };
         assert_eq!(

@@ -13,6 +13,7 @@ use rusty_core_codec::{
     sbi::{namf, nausf, nsmf, nudm},
     traffic::{IpPacket, TunnelDatagram},
 };
+use rusty_core_data_network::{self as data_network, DataNetwork};
 use rusty_core_gnb::{self as gnb, Downlink, Gnb, Uplink};
 use rusty_core_node::{Ctx, HideKeys, Input, Node, NodeId};
 use rusty_core_smf::{self as smf, Smf};
@@ -32,10 +33,12 @@ pub enum AnyNode {
     Ausf(Ausf),
     /// The unified data management function.
     Udm(Udm),
-    /// A session management function. No scenario has one yet.
+    /// The session management function.
     Smf(Box<Smf>),
-    /// A user plane function. No scenario has one yet.
+    /// The user plane function.
     Upf(Box<Upf>),
+    /// What the phones reach through the UPF.
+    DataNetwork(DataNetwork),
     /// A simulated base station.
     Gnb(Gnb),
     /// A simulated phone.
@@ -86,7 +89,10 @@ impl HideKeys for Message {
             Self::Downlink(downlink) => Self::Downlink(downlink.without_keys()),
             // Carry no key.
             Self::Command(
-                Command::Register | Command::OpenSession { .. } | Command::CloseSession(_),
+                Command::Register
+                | Command::OpenSession { .. }
+                | Command::CloseSession(_)
+                | Command::Ping { .. },
             ) => self.clone(),
         }
     }
@@ -119,9 +125,9 @@ pub enum Timer {
     Amf(amf::Timer),
     /// A timer of the AUSF.
     Ausf(ausf::Timer),
-    /// A timer of an SMF.
+    /// A timer of the SMF.
     Smf(smf::Timer),
-    /// A timer of a UPF.
+    /// A timer of the UPF.
     Upf(upf::Timer),
     /// A timer of a gNB.
     Gnb(gnb::Timer),
@@ -140,10 +146,12 @@ pub enum Event {
     Ausf(ausf::Event),
     /// From the UDM.
     Udm(udm::Event),
-    /// From an SMF.
+    /// From the SMF.
     Smf(smf::Event),
-    /// From a UPF.
+    /// From the UPF.
     Upf(upf::Event),
+    /// From a data network.
+    DataNetwork(data_network::Event),
     /// From a gNB.
     Gnb(gnb::Event),
     /// From a phone.
@@ -185,6 +193,11 @@ impl Node for AnyNode {
             Self::Upf(upf) => {
                 if let Some(input) = accept(input, to_upf, upf_timer, ctx) {
                     ctx.delegate(|ctx| upf.handle(input, ctx));
+                }
+            }
+            Self::DataNetwork(network) => {
+                if let Some(input) = accept(input, to_data_network, |_| None, ctx) {
+                    ctx.delegate(|ctx| network.handle(input, ctx));
                 }
             }
             Self::Gnb(gnb) => {
@@ -311,10 +324,26 @@ fn to_upf(message: Message) -> Option<upf::Message> {
     }
 }
 
-/// A gNB cannot use what a UPF sends it yet.
+fn to_data_network(message: Message) -> Option<IpPacket> {
+    match message {
+        Message::N6(packet) => Some(packet),
+        Message::N2(_)
+        | Message::Namf(_)
+        | Message::Nausf(_)
+        | Message::Nsmf(_)
+        | Message::Nudm(_)
+        | Message::N4(_)
+        | Message::N3(_)
+        | Message::Uplink(_)
+        | Message::Downlink(_)
+        | Message::Command(_) => None,
+    }
+}
+
 fn to_gnb(message: Message) -> Option<gnb::Message> {
     match message {
         Message::N2(octets) => Some(gnb::Message::N2(octets)),
+        Message::N3(datagram) => Some(gnb::Message::N3(datagram)),
         Message::Uplink(uplink) => Some(gnb::Message::Uplink(uplink)),
         Message::Downlink(downlink) => Some(gnb::Message::Downlink(downlink)),
         Message::Namf(_)
@@ -322,7 +351,6 @@ fn to_gnb(message: Message) -> Option<gnb::Message> {
         | Message::Nsmf(_)
         | Message::Nudm(_)
         | Message::N4(_)
-        | Message::N3(_)
         | Message::N6(_)
         | Message::Command(_) => None,
     }
@@ -434,6 +462,7 @@ fn downlink_to_phone(downlink: Downlink) -> ue::Downlink {
     match downlink {
         Downlink::Reject => ue::Downlink::Reject,
         Downlink::Nas(nas) => ue::Downlink::Nas(nas),
+        Downlink::Data { session, packet } => ue::Downlink::Data { session, packet },
         Downlink::Release => ue::Downlink::Release,
     }
 }
@@ -442,6 +471,7 @@ fn downlink_from_phone(downlink: ue::Downlink) -> Downlink {
     match downlink {
         ue::Downlink::Reject => Downlink::Reject,
         ue::Downlink::Nas(nas) => Downlink::Nas(nas),
+        ue::Downlink::Data { session, packet } => Downlink::Data { session, packet },
         ue::Downlink::Release => Downlink::Release,
     }
 }
@@ -494,10 +524,17 @@ impl From<upf::Message> for Message {
     }
 }
 
+impl From<IpPacket> for Message {
+    fn from(packet: IpPacket) -> Self {
+        Self::N6(packet)
+    }
+}
+
 impl From<gnb::Message> for Message {
     fn from(message: gnb::Message) -> Self {
         match message {
             gnb::Message::N2(octets) => Self::N2(octets),
+            gnb::Message::N3(datagram) => Self::N3(datagram),
             gnb::Message::Uplink(uplink) => Self::Uplink(uplink),
             gnb::Message::Downlink(downlink) => Self::Downlink(downlink),
         }
@@ -513,6 +550,15 @@ impl From<ue::Message> for Message {
                     Uplink::Connect { cause, s_tmsi, nas }
                 }
                 ue::Uplink::Nas(nas) => Uplink::Nas(nas),
+                ue::Uplink::Data {
+                    session,
+                    flow,
+                    packet,
+                } => Uplink::Data {
+                    session,
+                    flow,
+                    packet,
+                },
                 ue::Uplink::Release => Uplink::Release,
             }),
             ue::Message::Downlink(downlink) => Self::Downlink(downlink_from_phone(downlink)),
@@ -547,6 +593,12 @@ impl From<smf::Timer> for Timer {
 impl From<upf::Timer> for Timer {
     fn from(timer: upf::Timer) -> Self {
         Self::Upf(timer)
+    }
+}
+
+impl From<data_network::Timer> for Timer {
+    fn from(timer: data_network::Timer) -> Self {
+        match timer {}
     }
 }
 
@@ -595,6 +647,12 @@ impl From<smf::Event> for Event {
 impl From<upf::Event> for Event {
     fn from(event: upf::Event) -> Self {
         Self::Upf(event)
+    }
+}
+
+impl From<data_network::Event> for Event {
+    fn from(event: data_network::Event) -> Self {
+        Self::DataNetwork(event)
     }
 }
 

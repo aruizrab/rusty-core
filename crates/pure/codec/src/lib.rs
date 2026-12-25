@@ -8,7 +8,7 @@
 //! - [`pfcp`]: what the SMF and the UPF say to each other (TS 29.244).
 //! - [`gtpu`]: what carries the packets of users between a gNB and the UPF
 //!   (TS 29.281 and TS 38.415).
-//! - [`traffic`]: the packets of users themselves.
+//! - [`traffic`]: the packets of users themselves, and [`icmp`] the pings among them.
 //! - [`session`]: values that several of them use to describe a data session.
 //!
 //! They cover an initial registration, setting up and releasing a data session, and
@@ -33,6 +33,7 @@
 extern crate alloc;
 
 pub mod gtpu;
+pub mod icmp;
 pub mod nas;
 pub mod ngap;
 pub mod pfcp;

@@ -15,6 +15,7 @@ mod nodes;
 mod simulation;
 mod subscribers;
 mod timeline;
+mod user_plane;
 
 pub use ciphering::nas_ciphering;
 pub use keys::SimKeys;
