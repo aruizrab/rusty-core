@@ -49,6 +49,8 @@ published before.
 Signing and drafting have never run, because they need a tag. Try them first with a
 release candidate, such as `v0.2.0-rc.1`: follow the steps up to the draft, verify a file,
 then delete the draft and the tag. The signatures stay in the public log of Sigstore.
+Afterwards a pull request moves the entries of the candidate back under `Unreleased` and
+sets the version to `0.2.0-dev`, so that `v0.2.0` gets the complete section.
 
 ## What a release has
 
