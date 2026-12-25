@@ -271,31 +271,12 @@ impl<W: Write + Send, F> Recorder<'_, W, F> {
                         Message::Uplink(_) => (event.node, Direction::Uplink),
                         _ => (to, Direction::Downlink),
                     };
-                    let (octets, comment) = match decrypter.open(phone, direction, &nas.0) {
-                        Copy::Same => (None, None),
-                        Copy::Opened {
-                            octets,
-                            was_ciphered,
-                            header,
-                            sequence_number,
-                        } => {
-                            let what = if was_ciphered {
-                                "decrypted"
-                            } else {
-                                "not encrypted, but its security header was wrong"
-                            };
-                            let comment = format!(
-                                "{what}, was sent with security header type {header} and sequence \
-                                 number {sequence_number}"
-                            );
-                            (Some(octets), Some(comment))
-                        }
-                        Copy::Unreadable => {
-                            let comment = "as it was sent, because no key of the phone fits";
-                            (None, Some(comment.to_owned()))
-                        }
+                    let opened = decrypter.open(phone, direction, &nas.0);
+                    let comment = opened.comment();
+                    let octets = match &opened {
+                        Copy::Opened { octets, .. } => octets,
+                        Copy::Same | Copy::Unreadable => &nas.0,
                     };
-                    let octets = octets.as_ref().unwrap_or(&nas.0);
                     copy.sent(when, nodes, octets, comment.as_deref(), name)?;
                 }
             }

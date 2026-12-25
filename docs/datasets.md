@@ -291,12 +291,18 @@ Wireshark cannot decrypt them, not even with keys. There are three ways to read 
 - Set `export_keys: true`, and decrypt them in a program of your own with `keys.json`.
 
 `n1-decrypted.pcapng` is not what was sent. It has each message of `n1.pcapng`, with the same time and
-the same packet identifier. One that was encrypted is there without encryption and without its security
-header, and a comment says so and has the type of the header and the sequence number. All others are the same
-octets. A message that no key of the phone fits stays as it was sent, and has a comment that says so.
-Misbehaving phones send such messages, and faults that change messages on N2 make them. The code in a
-message does not protect the type of its header. If only that was changed, the copy has the message without its
-security header and with a comment, also if it was not encrypted, although its receiver refuses it. The concealed identity of a phone stays concealed.
+the same packet identifier. If a message or a part of it was encrypted, the copy has it without encryption
+and without its security header, and a comment starts with "decrypted". The header is also left out if its
+type says that the message is encrypted but it is not, which is always so with `nea0`, or if the type does
+not fit a protected message at all. In each case, the comment has the type of the header and the sequence
+number. All other messages that can be read are the same octets, without a comment.
+
+A message that no key of the phone fits stays as it was sent, and has a comment that says so. Misbehaving
+phones send such messages, and faults that change messages on N2 make them. The code in a message does not
+protect the type of its header. If a fault changed only that, the copy shows the message anyway, although its
+receiver may refuse it.
+
+The concealed identity of a phone stays concealed.
 
 `keys.json` has K and OPc of each phone, and one entry in `authentications` for each
 challenge. Its `rand` is the RAND of an Authentication Request in the capture. After

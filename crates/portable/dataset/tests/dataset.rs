@@ -255,7 +255,7 @@ fn the_decrypted_copy_reads_like_a_run_without_encryption() {
         assert_eq!(sent.2 != copy.2, is_ciphered(&sent.2));
     }
     let comments = |file: &[u8]| {
-        let text = b"decrypted, was sent with";
+        let text = b"decrypted, without its security header";
         file.windows(text.len()).filter(|part| part == text).count()
     };
     assert_eq!(comments(&files["n1-decrypted.pcapng"]), encrypted);
