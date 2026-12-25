@@ -386,8 +386,8 @@ fn session_message_faults() {
     ] {
         let error = sm::Message::decode(&octets(message)).unwrap_err();
         assert_eq!(error.fault(), fault, "{message}");
-        assert_eq!(error.cause(), None, "{message}");
         for side in [Side::Phone, Side::Network] {
+            assert_eq!(error.cause(side), None, "{message}");
             assert_eq!(error.answer(side), None, "{message}");
         }
     }
@@ -596,13 +596,15 @@ fn session_message_faults() {
             transaction: sm::Transaction::new(1),
             body,
         };
-        // Whoever gets a message that only it can send has no procedure to end.
+        // For whoever gets a message that only it can send, the type does not exist
+        // (TS 24.501 §7.4).
         let (receiver, sender) = match octets(message)[3] {
             0xC1 | 0xD1 => (Side::Network, Side::Phone),
             _ => (Side::Phone, Side::Network),
         };
         assert_eq!(error.answer(receiver), Some(answer.clone()), "{message}");
-        let cause = error.cause().unwrap();
+        let cause = SmCause::MessageTypeNotImplemented;
+        assert_eq!(error.cause(sender), Some(cause), "{message}");
         let status = sm::Message {
             body: sm::Status { cause }.into(),
             ..answer.clone()
@@ -614,6 +616,90 @@ fn session_message_faults() {
     long.resize(65_536, 0x2F);
     let error = sm::Message::decode(&long).unwrap_err();
     assert_eq!(error.fault(), F::TooLong);
+}
+
+/// The transaction, the session and the type come before the content, in this order
+/// (TS 24.501 §7.1). The content of each message is faulty.
+#[test]
+fn the_header_of_a_session_message_comes_first() {
+    use sm::SmCause as Cause;
+    let status = |cause| Some(sm::Body::from(sm::Status { cause }));
+    let (transaction, unknown) = (Cause::InvalidPtiValue, Cause::MessageTypeNotImplemented);
+    let content = Cause::InvalidMandatoryInformation;
+    let reject = |cause| Some(sm::Body::from(sm::ReleaseReject { cause }));
+    // What the phone answers, and what the network does.
+    for (message, phone, network) in [
+        // Requests of the phone. Without a transaction (TS 24.501 §7.3.1, network, c).
+        ("2E0500C1", status(unknown), status(transaction)),
+        ("2E0500C9", status(unknown), status(transaction)),
+        ("2E0500D1 0E0100", status(unknown), status(transaction)),
+        // Without a session. Only some have a rule for it (TS 24.501 §7.3.2, network).
+        (
+            "2E0001C1",
+            None,
+            Some(sm::EstablishmentReject::new(content).into()),
+        ),
+        ("2E0001C9", None, status(unknown)),
+        (
+            "2E0001D1 0E0100",
+            None,
+            reject(Cause::InvalidSessionIdentity),
+        ),
+        // Without both.
+        ("2E0000D1 0E0100", None, status(transaction)),
+        // Answers of the network. Without a transaction (TS 24.501 §7.3.1, phone, e).
+        ("2E0500C2", None, status(unknown)),
+        ("2E0500C3", None, status(unknown)),
+        ("2E0500CA", None, status(unknown)),
+        ("2E0500D2", None, status(unknown)),
+        // Without a session (TS 24.501 §7.3.2, phone, a).
+        ("2E0001C2", None, status(unknown)),
+        ("2E0001D3", None, status(unknown)),
+        ("2E0001CB", None, status(unknown)),
+        ("2E0001D6", None, status(content)),
+        // The network starts these, so they can come without a transaction.
+        (
+            "2E0500D3",
+            Some(
+                sm::ReleaseComplete {
+                    cause: Some(content),
+                }
+                .into(),
+            ),
+            status(unknown),
+        ),
+        ("2E0500CB", status(unknown), status(unknown)),
+        ("2E0500D6", status(content), status(content)),
+        // An authentication has none (TS 24.501 §7.3.1, phone, d, and network, b).
+        ("2E0501C5", status(transaction), status(unknown)),
+        ("2E0501C6", status(unknown), status(transaction)),
+        ("2E0501C7", status(transaction), status(unknown)),
+        ("2E0500C5", status(unknown), status(unknown)),
+        ("2E0500C6", status(unknown), status(unknown)),
+        // A type for the other side (TS 24.501 §7.4).
+        (
+            "2E0501C1",
+            status(unknown),
+            Some(sm::EstablishmentReject::new(content).into()),
+        ),
+        ("2E0501C3", status(content), status(unknown)),
+    ] {
+        let octets = octets(message);
+        let error = sm::Message::decode(&octets).unwrap_err();
+        for (side, body) in [(Side::Phone, phone), (Side::Network, network)] {
+            assert_eq!(
+                error.cause(side).is_some(),
+                body.is_some(),
+                "{message}, {side:?}"
+            );
+            let answer = body.map(|body| sm::Message {
+                session: rusty_core_types::PduSessionId::new(octets[1]).ok(),
+                transaction: sm::Transaction::new(octets[2]),
+                body,
+            });
+            assert_eq!(error.answer(side), answer, "{message}, {side:?}");
+        }
+    }
 }
 
 /// What a phone and an SMF have to forgive.

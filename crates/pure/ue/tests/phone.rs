@@ -517,10 +517,15 @@ fn trusts_few_messages_without_protection() {
 
 #[test]
 fn a_protected_reject_ends_the_registration() {
-    let cause = GmmCause::PlmnNotAllowedAtLocation;
-    let did = Bench::secured().protected(RegistrationReject { cause });
-    let retry = will_retry(SHORT_PAUSE);
-    assert_eq!(did, [failed(Failure::Rejected(cause)), retry]);
+    // The second is an abnormal case for a phone that is no IAB-node (TS 24.501 §5.5.1.2.5).
+    for cause in [
+        GmmCause::PlmnNotAllowedAtLocation,
+        GmmCause::IabNodeNotAuthorized,
+    ] {
+        let did = Bench::secured().protected(RegistrationReject { cause });
+        let retry = will_retry(SHORT_PAUSE);
+        assert_eq!(did, [failed(Failure::Rejected(cause)), retry]);
+    }
     let did = Bench::secured().protected(AuthenticationReject);
     assert_eq!(did, [failed(Failure::AuthenticationRejected)]);
 }
