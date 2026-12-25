@@ -105,7 +105,7 @@ gnbs:
         names.push(format!("gnb-{number}"));
     }
     let (names, arrivals) = (names.join(", "), SECONDS - 3);
-    let interfaces = if capture { "n2, n3, n4" } else { "" };
+    let interfaces = if capture { "n1, n2, n3, n4" } else { "" };
     write!(
         yaml,
         "\

@@ -1,0 +1,110 @@
+# yaml-language-server: $schema=../docs/scenario.schema.json
+#
+# A population of 1,000 phones registers, opens data sessions and sends traffic through four
+# gNBs, while messages go wrong, a gNB loses its association, the AMF restarts and four phones
+# misbehave. One phone also pings, closes its sessions and leaves.
+# scripts/check-dataset.sh checks what this records with tools of others.
+# The format is described in docs/scenarios.md.
+format: 1
+seed: 1
+
+network:
+  plmn: 999-70 # Country code 999 is for internal use, so it matches no operator.
+  slices: ["1", "3"]
+  security:
+    ciphering: nea0 # So that Wireshark can read what phones and the core say.
+
+gnbs:
+  gnb-1:
+    id: 000001/24
+    tracking_area: "000001"
+  gnb-2:
+    id: 000002/24
+    tracking_area: "000001"
+  gnb-3:
+    id: 000003/24
+    tracking_area: "000001"
+  gnb-4:
+    id: 000004/24
+    tracking_area: "000001"
+
+phones:
+  visitor:
+    supi: imsi-999700000000005
+    gnb: gnb-1
+  replayer:
+    supi: imsi-999700000000001
+    gnb: gnb-1
+  flooder:
+    supi: imsi-999700000000002
+    gnb: gnb-2
+  broken:
+    supi: imsi-999700000000003
+    gnb: gnb-3
+  impostor:
+    supi: imsi-999700000000004
+    gnb: gnb-4
+
+groups:
+  people:
+    count: 300
+    first_supi: imsi-999700000001001
+    gnbs: [gnb-1, gnb-2, gnb-3, gnb-4]
+    slice: "1"
+    arrival: {start: 1s, pattern: random, within: 30s}
+    open_session_after: 500ms
+    device: smartphone
+    real_packets: "10%"
+  cameras:
+    count: 46
+    first_supi: imsi-999700000002001
+    gnbs: [gnb-1, gnb-2]
+    slice: "1"
+    arrival: {start: 2s, pattern: together}
+    open_session_after: 1s
+    device: camera
+    real_packets: "0%"
+  meters:
+    count: 649
+    first_supi: imsi-999700000003001
+    gnbs: [gnb-3, gnb-4]
+    slice: "3"
+    arrival: {start: 1s, pattern: steady, every: 50ms}
+    open_session_after: 1s
+    traffic:
+      every: 10s
+      uplink: {packets: 2, octets: 200}
+      downlink: {packets: 1, octets: 60}
+
+timeline:
+  - {at: 1s, phone: visitor, do: register}
+  - {at: 1s, phone: replayer, do: register}
+  - {at: 1s, phone: broken, do: register}
+  - {at: 1s, phone: impostor, do: register}
+  - {at: 2s, phone: visitor, do: open_session}
+  - {at: 2s, phone: replayer, do: open_session}
+  - {at: 2s, phone: broken, do: open_session}
+  - {at: 3s, phone: visitor, do: ping}
+  - {at: 4s, phone: visitor, do: close_session}
+  - {at: 5s, phone: visitor, do: open_session}
+  - {at: 5s, phone: replayer, do: replay, count: 50, every: 200ms}
+  - {at: 5s, phone: flooder, do: flood, count: 500, every: 20ms}
+  - {at: 5s, phone: broken, do: malformed, count: 100, every: 100ms}
+  - {at: 5s, phone: impostor, do: wrong_keys, count: 50, every: 200ms}
+  - {at: 6s, phone: visitor, do: network_close_session}
+  - {at: 7s, phone: visitor, do: deregister}
+
+faults:
+  lossy-n2: {at: 10s, for: 10s, do: drop, interface: n2, chance: "2%"}
+  slow-n4: {at: 15s, for: 10s, do: delay, by: 50ms, interface: n4}
+  broken-radio: {at: 20s, for: 10s, do: change, interface: radio, chance: "2%"}
+  double-n3: {at: 30s, for: 10s, do: duplicate, by: 10ms, interface: n3, chance: "20%"}
+  cut: {at: 45s, do: disconnect, node: gnb-2}
+  crash: {at: 55s, do: restart, node: amf}
+
+capture:
+  interfaces: [n2, n3, n4]
+  export_keys: true
+
+stop:
+  at: 60s

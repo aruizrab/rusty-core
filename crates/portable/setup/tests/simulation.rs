@@ -27,7 +27,7 @@ use rusty_core_gnb::{self as gnb, Downlink, Uplink};
 use rusty_core_node::{EventKind, HideKeys, Input, NodeId, Observer, RunEvent, Time};
 use rusty_core_scenario::Scenario;
 use rusty_core_setup::{
-    AnyNode, Event, Faults, Message, SetupError, SimKeys, Simulation, Timer, home_network_key,
+    AnyNode, Between, Event, Message, SetupError, SimKeys, Simulation, Timer, home_network_key,
     subscribers,
 };
 use rusty_core_sim::Sim;
@@ -37,13 +37,12 @@ use rusty_core_ue::{self as ue, Command};
 
 const TWO_GROUPS: &str = include_str!("../../../../scenarios/two-groups.yaml");
 const ONE_GNB: &str = include_str!("../../../../scenarios/one-gnb.yaml");
-const ONE_PHONE: &str = include_str!("../../../../scenarios/one-phone.yaml");
 const ONE_REGISTRATION: &str = include_str!("../../../../scenarios/one-registration.yaml");
 /// How many nodes a scenario always has.
 const CORE: usize = 7;
 const PHONE: NodeId = NodeId::new(1000, 1);
 
-/// What nodes reported, and everything as somebody would show and store it.
+/// What nodes reported apart from measurements, and everything as somebody would show and store it.
 #[derive(Default)]
 struct Log {
     reports: Vec<Event>,
@@ -79,7 +78,9 @@ impl Observer<AnyNode> for Log {
             self.all
                 .push(stored.expect("messages, timers and reports can be saved"));
         }
-        if let EventKind::Reported(report) = event.kind {
+        if let EventKind::Reported(report) = event.kind
+            && !matches!(report, Event::Measured(_))
+        {
             self.reports.push(report.clone());
         }
     }
@@ -98,22 +99,22 @@ fn node(simulation: &Simulation, name: &str) -> NodeId {
 
 /// Two seconds are enough for everything that a test starts. The SMF and the UPF check on
 /// each other forever, so nothing waits for the end.
-fn run(sim: &mut Sim<AnyNode, Faults>) -> Log {
+fn run(sim: &mut Sim<AnyNode, Between>) -> Log {
     let mut log = Log::default();
     sim.run_until(sim.now().after(Duration::from_secs(2)), &mut log);
     log
 }
 
 /// Whether something is still to happen before this time.
-fn goes_on(sim: &Sim<AnyNode, Faults>, end: Time) -> bool {
+fn goes_on(sim: &Sim<AnyNode, Between>, end: Time) -> bool {
     sim.next_time().is_some_and(|next| next < end)
 }
 
-fn is_ready(sim: &Sim<AnyNode, Faults>, id: NodeId) -> bool {
+fn is_ready(sim: &Sim<AnyNode, Between>, id: NodeId) -> bool {
     matches!(sim.node(id), Some(AnyNode::Gnb(gnb)) if gnb.is_ready())
 }
 
-fn is_registered(sim: &Sim<AnyNode, Faults>, id: NodeId) -> bool {
+fn is_registered(sim: &Sim<AnyNode, Between>, id: NodeId) -> bool {
     matches!(sim.node(id), Some(AnyNode::Phone(phone)) if phone.is_registered())
 }
 
@@ -158,7 +159,7 @@ fn a_gnb_of_another_network_is_refused_and_stays_down() {
         udm: node(&original, "udm"),
         smfs: [].into(),
     });
-    let mut sim = Sim::with_hook(1, Faults::default());
+    let mut sim = Sim::with_hook(1, Between::default());
     let gnb = original.sim.node(gnb_node).unwrap().clone();
     let amf = AnyNode::Amf(amf.unwrap());
     sim.insert(amf_node, amf, Time::ZERO).unwrap();
@@ -185,7 +186,7 @@ fn a_gnb_of_another_network_is_refused_and_stays_down() {
 fn a_gnb_that_was_told_to_wait_tries_again() {
     let original = simulation(ONE_GNB);
     let (amf, gnb) = (node(&original, "amf"), node(&original, "gnb-1"));
-    let mut sim = Sim::with_hook(1, Faults::default());
+    let mut sim = Sim::with_hook(1, Between::default());
     let alone = original.sim.node(gnb).unwrap().clone();
     sim.insert(gnb, alone, Time::ZERO).unwrap();
     sim.run_until(Time::ZERO, &mut ());
@@ -313,11 +314,11 @@ fn nodes_drop_what_is_not_for_them() {
 #[test]
 fn a_saved_run_continues_as_if_nothing_happened() {
     let save =
-        |sim: &Sim<AnyNode, Faults>| serde_json::to_string(sim).expect("the state can be saved");
+        |sim: &Sim<AnyNode, Between>| serde_json::to_string(sim).expect("the state can be saved");
     for yaml in [&two_gnbs(), &pings()] {
         let mut original = simulation(yaml).sim;
         loop {
-            let mut restored: Sim<AnyNode, Faults> =
+            let mut restored: Sim<AnyNode, Between> =
                 serde_json::from_str(&save(&original)).unwrap();
             let mut copy = original.clone();
             assert_eq!(run(&mut restored).all, run(&mut copy).all);
@@ -327,18 +328,6 @@ fn a_saved_run_continues_as_if_nothing_happened() {
             }
             original.step(&mut ());
         }
-    }
-}
-
-#[test]
-fn refuses_what_it_would_have_to_leave_out() {
-    let radio = ONE_GNB.replace("interfaces: []", "interfaces: [n1, n2]");
-    for yaml in [&radio, ONE_PHONE] {
-        let scenario = Scenario::parse(yaml).expect("a valid scenario");
-        assert_eq!(
-            Simulation::new(&scenario).err(),
-            Some(SetupError::CaptureN1)
-        );
     }
 }
 
@@ -692,6 +681,47 @@ fn knows_what_steps_at_the_same_time_do_to_a_data_session() {
     assert!(outcomes.iter().all(|count| *count > 10), "{outcomes:?}");
 }
 
+/// Such a phone registers a moment later than it is told to. The run decides what is right.
+#[test]
+fn knows_what_a_phone_that_misbehaved_at_the_same_time_does_with_a_data_session() {
+    const STEPS: [&str; 5] = [
+        "register",
+        "open_session",
+        "close_session",
+        "network_close_session",
+        "network_deregister",
+    ];
+    let mut outcomes = [0; 2];
+    for how in ["replay", "flood", "malformed", "wrong_keys"] {
+        for order in orders(&STEPS, 3) {
+            let first = ["at: 1500ms, do: open_session".to_owned()].into_iter();
+            let steps = [how, "register"].into_iter().chain(order);
+            let steps = first.chain(steps.map(|step| format!("at: 1600ms, do: {step}")));
+            let steps: Vec<_> = steps.collect();
+            let yaml = with_steps(&Vec::from_iter(steps.iter().map(String::as_str)));
+            // `validate` refuses to close what nobody opened.
+            if Scenario::parse(&yaml).is_err() {
+                continue;
+            }
+            let mut simulation = simulation(&yaml);
+            let id = node(&simulation, "phone-1");
+            let end = Time::from_nanos(2_000_000_000);
+            simulation.sim.run_until(end, &mut ());
+            let Some(AnyNode::Phone(phone)) = simulation.sim.node(id) else {
+                panic!("no phone");
+            };
+            let open: BTreeSet<_> = phone
+                .data_sessions()
+                .map(|(number, _)| (id, number))
+                .collect();
+            assert_eq!(simulation.sessions_at_end, open, "{steps:?}");
+            assert!(phone.is_registered(), "{steps:?}");
+            outcomes[open.len()] += 1;
+        }
+    }
+    assert!(outcomes.iter().all(|count| *count > 10), "{outcomes:?}");
+}
+
 /// `ONE_REGISTRATION` with a data session and two pings.
 fn pings() -> String {
     with_steps(&[
@@ -898,7 +928,7 @@ fn a_phone_believes_the_core_only_if_both_have_the_same_key() {
         assert_eq!(simulation.registered_at_end.contains(&phone), is_valid);
 
         // The phone alone, so that the test can speak for the network.
-        let mut sim = Sim::with_hook(1, Faults::default());
+        let mut sim = Sim::with_hook(1, Between::default());
         let alone = simulation.sim.node(phone).unwrap().clone();
         sim.insert(phone, alone, Time::ZERO).unwrap();
         sim.send(PHONE, phone, Message::Command(Command::Register), &mut ());
@@ -1101,8 +1131,6 @@ fn checks_groups_like_phones() {
         let scenario = Scenario::parse(&yaml).expect("a valid scenario");
         Simulation::new(&scenario).err()
     };
-    let radio = error("interfaces: [n2, n3, n4]", "interfaces: [n1]");
-    assert_eq!(radio, Some(SetupError::CaptureN1));
     let taken = SetupError::NameInUse("people-1".parse().unwrap());
     assert_eq!(error("gnb-1", "people-1"), Some(taken));
 }

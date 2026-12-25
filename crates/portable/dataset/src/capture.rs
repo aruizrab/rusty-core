@@ -14,6 +14,62 @@ use crate::pcapng::{LinkType, PcapngWriter};
 use crate::sctp::{Associations, Stream, address};
 use crate::udp;
 
+/// Writes every message between phones and the AMF once, when it crosses the radio.
+pub(crate) struct N1Capture<W> {
+    file: PcapngWriter<W>,
+    /// The nodes whose names are in the file.
+    named: BTreeSet<NodeId>,
+}
+
+impl<W: Write> N1Capture<W> {
+    pub(crate) fn new(out: W) -> io::Result<Self> {
+        Ok(Self {
+            file: PcapngWriter::new(out, "n1", LinkType::ExportedPdu)?,
+            named: BTreeSet::new(),
+        })
+    }
+
+    /// Adds a NAS message.
+    ///
+    /// Nothing that Wireshark knows carries such a message over a network, except for N2. So it
+    /// gets a header that tells Wireshark how to read it, with addresses to show, as in files that
+    /// Wireshark exports.
+    pub(crate) fn sent(
+        &mut self,
+        (time, event): (Time, EventId),
+        [from, to]: [NodeId; 2],
+        octets: &[u8],
+        name: impl Fn(NodeId) -> String,
+    ) -> io::Result<()> {
+        for node in [from, to] {
+            if self.named.insert(node) {
+                self.file.name(address(node).into(), &name(node))?;
+            }
+        }
+        let [from, to] = [from, to].map(|node| address(node).octets());
+        // The tags of wsutil/exported_pdu_tlvs.h in Wireshark: the dissector, both addresses and the
+        // end. The length of a value has to be a multiple of four, which it is for all of these.
+        let mut packet = Vec::new();
+        for (tag, value) in [
+            (12_u16, &b"nas-5gs\0"[..]),
+            (22, &from),
+            (23, &to),
+            (0, &[]),
+        ] {
+            let length = u16::try_from(value.len()).expect("only short values are written");
+            packet.extend(tag.to_be_bytes());
+            packet.extend(length.to_be_bytes());
+            packet.extend(value);
+        }
+        packet.extend(octets);
+        self.file.packet(time, Some(event), None, &packet)
+    }
+
+    pub(crate) fn into_inner(self) -> W {
+        self.file.into_inner()
+    }
+}
+
 /// Writes every NGAP message once, when it is sent.
 pub(crate) struct N2Capture<W> {
     file: PcapngWriter<W>,

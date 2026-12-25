@@ -17,11 +17,14 @@ vulnerability name its CVE or advisory.
   core and simulated phones register, open data sessions and send pings, and prints what
   happens.
 - `rusty-core sim <file> <directory>`, which also [records the run](docs/datasets.md):
-  the messages on N2, N3 and N4 for Wireshark, a manifest with checksums, and the test
+  the messages on N1, N2, N3 and N4 for Wireshark, a manifest with checksums, and the test
   keys if the scenario asks for them.
 - Every recorded run has all its events as a table, in JSONL and Parquet: each message,
   timer and report of a node, with the event that caused it and without keys.
   [Speed and memory](docs/performance.md) says what that costs.
+- Measurements in every recorded run, named after TS 28.552: registered phones, registrations, data
+  sessions and user traffic for each [interval](docs/datasets.md#measurements), as rows of the event
+  tables and as a file for Prometheus.
 - The step `ping`: a phone sends a packet through the gNB and the UPF to a simulated data
   network, which answers. Every scenario now has an SMF, a UPF and the data network
   `internet`.
@@ -37,7 +40,12 @@ vulnerability name its CVE or advisory.
   scenario, while a run still checks that all honest phones are served.
 - Labels in the event tables: each event that follows from a fault or from a phone that misbehaves
   names it.
+- `rusty-core --version` and the manifest of a run name the commit that was built, and say if its source
+  was changed.
 - A check that a ping through the core gives the same bytes in every native run and on wasm.
+- The scenario [`first-dataset.yaml`](scenarios/first-dataset.yaml): 1,000 phones with data
+  sessions, traffic, faults and phones that misbehave. CI records it and checks the dataset
+  with Wireshark, DuckDB and Prometheus.
 - Milenage and the 5G-AKA key hierarchy down to the NAS and gNB keys.
 - Encryption and integrity of NAS signaling with AES (128-NEA2 and 128-NIA2).
 - The NGAP and NAS messages of a registration, decoded and encoded through types
@@ -127,6 +135,10 @@ vulnerability name its CVE or advisory.
   minutes, because anyone could have sent it. It stops for good after about ten such refusals
   that are about its SIM or its use of 5G. That includes phones with a wrong key, so longer runs
   with them differ from before.
+- A phone that is told to open a data session while it is still registering, or before it tries
+  again, opens it once it is registered. Before, it never did. Without faults, this only changes
+  runs in which a phone has to `register` and `open_session` at the same moment, or in which the
+  network refuses or removes a phone that is told to open a session.
 - A run needs about half as much memory: 1 GiB is now enough for 100,000 phones with a data
   session each, if nothing is recorded.
 - `rusty-core` without arguments prints its usage. `rusty-core --version` prints

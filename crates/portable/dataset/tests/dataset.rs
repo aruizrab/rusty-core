@@ -20,7 +20,8 @@ use rusty_core_crypto::{
     Direction, NasCount,
     key::{KAmf, KGnb, KNasEnc, KNasInt},
 };
-use rusty_core_dataset::{Dataset, Recorder};
+use rusty_core_dataset::{Dataset, Recorder, VERSION};
+use rusty_core_gnb::{Downlink, Uplink};
 use rusty_core_node::{EventId, EventKind, Input, NodeId, Observer, RunEvent, Time};
 use rusty_core_scenario::Scenario;
 use rusty_core_setup::{AnyNode, Event, Message, SimKeys, Simulation, Timer};
@@ -160,6 +161,51 @@ fn a_capture_has_every_message_without_the_key() {
     assert_eq!(captured, sent.0);
 }
 
+/// The NAS messages on the radio, with their time, their event and the nodes.
+#[derive(Default)]
+struct Radio(Vec<(u64, u64, [NodeId; 2], Vec<u8>)>);
+
+impl Observer<AnyNode> for Radio {
+    fn event(&mut self, event: &RunEvent<'_, Message, Timer, Event>) {
+        let EventKind::Sent { to, message } = event.kind else {
+            return;
+        };
+        let (Message::Uplink(Uplink::Connect { nas, .. } | Uplink::Nas(nas))
+        | Message::Downlink(Downlink::Nas(nas))) = message.without_keys()
+        else {
+            return;
+        };
+        let when = (event.time.as_nanos(), event.id.as_u64());
+        self.0.push((when.0, when.1, [event.node, to], nas.0));
+    }
+}
+
+/// `scripts/check-capture.sh` has Wireshark read them.
+#[test]
+fn a_capture_of_the_radio_has_every_message_of_a_phone() {
+    let yaml = PING.replace("[n1, n2, n3, n4]", "[n1]");
+    let mut sent = Radio::default();
+    let dataset = record(&yaml, &mut sent);
+
+    let expected = sent.0.into_iter().map(|(time, event, [from, to], nas)| {
+        let address = |node: NodeId| (0x2001_0db8 << 96 | u128::from(node.as_u64())).to_be_bytes();
+        // The name of the dissector, both addresses and the end of the header.
+        let header = [
+            &[0, 12, 0, 8][..],
+            b"nas-5gs\0",
+            &[0, 22, 0, 16],
+            &address(from),
+            &[0, 23, 0, 16],
+            &address(to),
+            &[0; 4],
+        ];
+        (time, event, [&header.concat(), &nas[..]].concat())
+    });
+    let captured = captured(&dataset.files["n1.pcapng"]);
+    assert_eq!(captured, expected.collect::<Vec<_>>());
+    assert!(captured.len() > 8, "{}", captured.len());
+}
+
 /// Something that was sent over UDP.
 struct Datagram {
     nanoseconds: u64,
@@ -286,12 +332,21 @@ fn messages_about_phones_have_a_stream_of_their_own() {
 
 #[test]
 fn the_manifest_describes_every_other_file() {
-    let dataset = record(REGISTRATION, ());
-    let scenario = Scenario::parse(REGISTRATION).unwrap();
+    let dataset = record(PING, ());
+    let scenario = Scenario::parse(PING).unwrap();
 
     let manifest = json(&dataset, "manifest.json");
     assert_eq!(manifest["format"], 1);
-    assert_eq!(manifest["version"], env!("CARGO_PKG_VERSION"));
+    assert_eq!(manifest["version"], VERSION);
+    // `scripts/version-tests.sh` tests what comes after it.
+    assert!(VERSION.starts_with(env!("CARGO_PKG_VERSION")));
+    match VERSION.split_once('+') {
+        Some((_, build)) => {
+            let commit = manifest["commit"].as_str().unwrap();
+            assert_eq!(build.trim_end_matches(".modified"), &commit[..12]);
+        }
+        None => assert_eq!(manifest.get("commit"), None),
+    }
     assert_eq!(manifest["scenario"], scenario.hash());
     assert_eq!(manifest["seed"], 1);
 
@@ -303,7 +358,11 @@ fn the_manifest_describes_every_other_file() {
             "events.jsonl",
             "events.parquet",
             "keys.json",
+            "metrics.txt",
+            "n1.pcapng",
             "n2.pcapng",
+            "n3.pcapng",
+            "n4.pcapng",
             "scenario.yaml"
         ]
     );
@@ -316,6 +375,11 @@ fn the_manifest_describes_every_other_file() {
     let pairs = metadata.key_value_metadata().unwrap();
     let schema = pairs.iter().find(|pair| pair.key == "rusty_core.schema");
     assert_eq!(schema.unwrap().value.as_deref(), Some("2"));
+    let application = format!("rusty-core {VERSION}");
+    for name in names.iter().filter(|name| name.ends_with(".pcapng")) {
+        let mut start = dataset.files[*name].windows(application.len()).take(100);
+        assert!(start.any(|part| part == application.as_bytes()), "{name}");
+    }
     assert_eq!(dataset.files.len(), names.len() + 1);
     for (name, entry) in listed {
         let file = &dataset.files[name.as_str()];
@@ -324,17 +388,17 @@ fn the_manifest_describes_every_other_file() {
     }
     let checksum = Sha256::digest(&dataset.files["manifest.json"]);
     assert_eq!(dataset.checksum, hexadecimal(&checksum));
-    assert_eq!(dataset.files["scenario.yaml"], REGISTRATION.as_bytes());
+    assert_eq!(dataset.files["scenario.yaml"], PING.as_bytes());
 }
 
 #[test]
 fn the_same_scenario_and_seed_give_the_same_files() {
-    let first = record(REGISTRATION, ());
-    let again = record(REGISTRATION, ());
+    let first = record(PING, ());
+    let again = record(PING, ());
     assert_eq!(first.files, again.files);
     assert_eq!(first.checksum, again.checksum);
 
-    let other = record(&REGISTRATION.replace("seed: 1", "seed: 2"), ());
+    let other = record(&PING.replace("seed: 1", "seed: 2"), ());
     assert_ne!(first.checksum, other.checksum);
     assert_ne!(first.files["n2.pcapng"], other.files["n2.pcapng"]);
 }
@@ -389,6 +453,7 @@ fn a_scenario_that_captures_nothing_still_has_its_events() {
             "events.jsonl",
             "events.parquet",
             "manifest.json",
+            "metrics.txt",
             "scenario.yaml"
         ]
     );
@@ -440,6 +505,7 @@ impl Observer<AnyNode> for Events {
             EventKind::Sent { .. } => "sent",
             EventKind::TimerSet { .. } => "timer_set",
             EventKind::TimerCancelled { .. } => "timer_cancelled",
+            EventKind::Reported(Event::Measured(_)) => "measured",
             EventKind::Reported(_) => "reported",
             EventKind::Fault { .. } => "fault",
         };
@@ -596,7 +662,9 @@ capture:";
         (MISBEHAVIOR, true),
         (&both, true),
     ] {
-        let rows = rows(&record(scenario, ()));
+        let mut rows = rows(&record(scenario, ()));
+        // They have none, because they are about more than their cause.
+        rows.retain(|row| row["kind"] != "measured" || row.get("label").is_some());
         // The rows by number, each with its label.
         let mut known: BTreeMap<u64, (&Value, Option<u64>)> = BTreeMap::new();
         // For inputs that made a phone misbehave, the row that says so.

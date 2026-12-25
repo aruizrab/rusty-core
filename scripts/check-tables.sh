@@ -1,15 +1,17 @@
 #!/usr/bin/env bash
 # Record a ping through the core and have DuckDB read the event tables. Needs Python with
-# the package duckdb. PYTHON names another one than python3.
+# the package duckdb. PYTHON names another one than python3. The directory of a recorded run
+# can be named instead.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 
-cargo run --quiet --locked -- sim scenarios/one-ping.yaml "$work/run" >/dev/null
+run=${1:-$work/run}
+[[ -n ${1:-} ]] || cargo run --quiet --locked -- sim scenarios/one-ping.yaml "$run" >/dev/null
 
-"${PYTHON:-python3}" - "$work/run" <<'END'
+"${PYTHON:-python3}" - "$run" <<'END'
 import sys
 
 import duckdb
@@ -44,7 +46,8 @@ if rows := differing("jsonl"):
     sys.exit(f"error: the two files differ, first in {rows[0]}")
 
 # Make sure that this finds faults.
-db.sql("CREATE TABLE damaged AS SELECT * REPLACE (id + (id = 13)::UBIGINT AS id) FROM jsonl")
+db.sql("""CREATE TABLE damaged AS SELECT * REPLACE
+    (id + (id = (SELECT max(id) FROM jsonl))::UBIGINT AS id) FROM jsonl""")
 if len(differing("damaged")) != 2:
     sys.exit("error: a changed row was not noticed")
 

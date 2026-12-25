@@ -128,6 +128,20 @@ pub struct Capture {
     pub interfaces: Vec<Interface>,
     /// Whether the dataset contains the generated test keys.
     pub export_keys: bool,
+    /// The length of the intervals for which measurements are computed.
+    #[serde(
+        serialize_with = "as_nanos",
+        skip_serializing_if = "is_measured_by_default"
+    )]
+    pub measure_every: Duration,
+}
+
+/// How often measurements are computed if the scenario does not say it.
+const MEASURE_EVERY: Duration = Duration::from_secs(1);
+
+/// Leaves out what an older version of a scenario does not have, so that its hash stays.
+fn is_measured_by_default(every: &Duration) -> bool {
+    *every == MEASURE_EVERY
 }
 
 /// How signaling is protected. Integrity protection is always 128-NIA2.

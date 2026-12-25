@@ -36,6 +36,7 @@ jobs:
       - run: cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
       - run: scripts/check-layers.sh
       - run: scripts/check-layers-tests.sh
+      - run: scripts/version-tests.sh
       - run: cargo test --workspace --all-features --locked
       - run: cargo run --locked -- sim scenarios/one-gnb.yaml
       - run: cargo run --locked -- sim scenarios/one-registration.yaml
@@ -49,7 +50,7 @@ jobs:
           RUSTDOCFLAGS: -D warnings
 
   codec:
-    name: Wireshark, DuckDB and fuzzing
+    name: Wireshark, DuckDB, Prometheus and fuzzing
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     permissions:
@@ -71,6 +72,19 @@ jobs:
       - run: pip3 install --break-system-packages --require-hashes --requirement .github/duckdb.txt
       - run: scripts/check-tables.sh
       - run: scripts/check-quick-start.sh
+      - name: Install promtool
+        env:
+          VERSION: 3.10.0
+          SHA256: 41c50d97bb6a181623fc89d3fe61d0cc68ee69cc93da9091b8bba005f9690122
+        run: |
+          file=prometheus-$VERSION.linux-amd64.tar.gz
+          curl --fail --silent --show-error --location --retry 3 --output "$RUNNER_TEMP/$file" \
+            "https://github.com/prometheus/prometheus/releases/download/v$VERSION/$file"
+          echo "$SHA256  $RUNNER_TEMP/$file" | sha256sum --check
+          tar --extract --file "$RUNNER_TEMP/$file" --directory "$RUNNER_TEMP" --strip-components 1 \
+            "${file%.tar.gz}/promtool"
+      - run: PROMTOOL=$RUNNER_TEMP/promtool scripts/check-metrics.sh
+      - run: PROMTOOL=$RUNNER_TEMP/promtool scripts/check-dataset.sh
       - run: cargo install cargo-fuzz --version 0.13.2 --locked
       - run: scripts/fuzz.sh 30
 

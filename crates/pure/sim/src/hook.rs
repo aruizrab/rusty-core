@@ -4,11 +4,11 @@
 use alloc::vec::Vec;
 use core::time::Duration;
 
-use rusty_core_node::{Node, NodeId, Time};
+use rusty_core_node::{EventId, Node, NodeId, RunEvent, Time};
 use serde::{Serialize, de::DeserializeOwned};
 
 /// Sees every message between sending and delivery, and can change what becomes of it. It can
-/// also act on its own at certain times.
+/// also act on its own at certain times, and measure what happens.
 ///
 /// It is part of the run and saved with it. The same state and the same calls must always give
 /// the same results, so take random numbers from a [`RandomStream`](crate::RandomStream) that
@@ -26,6 +26,41 @@ pub trait Hook<N: Node>: Clone + Serialize + DeserializeOwned {
     /// It is time to act. [`Hook::next_time`] must move on with each call, or the run stands
     /// still.
     fn act(&mut self, now: Time) -> Option<Action<N>>;
+
+    /// Whether it wants to see every event. This answer must never change, because nodes only
+    /// report to somebody who listens.
+    fn observes(&self) -> bool {
+        false
+    }
+
+    /// Something happened. This includes what the hook did, but not its own reports.
+    fn observe(&mut self, _event: &RunEvent<'_, N::Message, N::Timer, N::Event>) {}
+
+    /// The next moment for [`Hook::report`].
+    fn next_report(&self) -> Option<Time> {
+        None
+    }
+
+    /// Everything up to and including the moment of [`Hook::next_report`] has happened. The
+    /// answer is what to report about it, which becomes an event for everybody who watches.
+    /// `next_report` must move on with each call, or the run stands still.
+    ///
+    /// Nobody is told before the run goes on past that moment, so a run in which nothing is left
+    /// to do makes no more reports.
+    fn report(&mut self) -> Vec<Report<N::Event>> {
+        Vec::new()
+    }
+}
+
+/// What a hook says about a node.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Report<E> {
+    /// The node.
+    pub node: NodeId,
+    /// The event that led to it, if there is one.
+    pub cause: Option<EventId>,
+    /// What there is to say.
+    pub event: E,
 }
 
 /// A message that a node sends.

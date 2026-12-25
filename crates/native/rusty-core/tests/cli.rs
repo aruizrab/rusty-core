@@ -36,7 +36,7 @@ fn prints_its_version() {
     assert!(output.status.success());
     assert_eq!(
         String::from_utf8(output.stdout).unwrap(),
-        format!("rusty-core {}\n", env!("CARGO_PKG_VERSION"))
+        format!("rusty-core {}\n", rusty_core_dataset::VERSION)
     );
 }
 
@@ -135,12 +135,19 @@ fn runs_a_scenario_and_tells_what_happens() {
 
 #[test]
 fn refuses_to_run_what_it_cannot_simulate() {
-    let output = run(&["sim", EXAMPLE]);
+    let yaml = std::fs::read_to_string(PING).unwrap();
+    let file = std::env::temp_dir().join(format!("same-name-{}.yaml", std::process::id()));
+    std::fs::write(&file, yaml.replace("gnb-1", "phone-1")).unwrap();
+    let output = run(&["sim", file.to_str().unwrap()]);
+    std::fs::remove_file(&file).unwrap();
 
     assert_eq!(output.status.code(), Some(1));
     assert_eq!(output.stdout, b"");
     let text = String::from_utf8(output.stderr).unwrap();
-    assert!(text.contains("`n1` cannot be captured"), "{text}");
+    assert!(
+        text.contains("two nodes would be called `phone-1`"),
+        "{text}"
+    );
 }
 
 #[test]

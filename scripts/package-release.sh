@@ -63,6 +63,7 @@ jq --rawfile crates "$work/crates" '
 mkdir "$work/try"
 tar --extract --gzip --file "$output/$name.tar.gz" --directory "$work/try"
 cd "$work/try/$name"
-[[ $(./rusty-core --version) == "rusty-core $version" ]] ||
-  { echo 'error: the binary reports another version' >&2; exit 1; }
+commit=$(git -C "$root" rev-parse HEAD)
+[[ $(./rusty-core --version) == "rusty-core $version+${commit:0:12}" ]] ||
+  { echo "error: the binary is not $version of $commit but $(./rusty-core --version)" >&2; exit 1; }
 ./rusty-core sim scenarios/one-ping.yaml | tail -n 1

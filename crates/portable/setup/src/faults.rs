@@ -10,7 +10,7 @@ use rusty_core_sim::{Action, Hook, Incident, Interference, RandomStream, Sending
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-use crate::{AnyNode, Message, SetupError};
+use crate::{AnyNode, Between, Message, SetupError};
 
 /// The random streams of faults are in the upper half of the groups, where no node is.
 const FIRST_GROUP: u32 = 1 << 31;
@@ -20,7 +20,7 @@ const FIRST_GROUP: u32 = 1 << 31;
 /// The number of a fault is its place among the names of all faults in alphabetical order. If
 /// several strike one message, they do so in this order.
 #[derive(Clone, Default, Serialize, Deserialize)]
-pub struct Faults {
+pub(crate) struct Faults {
     on_messages: Vec<OnMessages>,
     /// What happens to nodes, the next one last.
     on_nodes: Vec<OnNode>,
@@ -87,7 +87,7 @@ impl Faults {
     pub(crate) fn new(
         faults: &BTreeMap<Name, Fault>,
         seed: u64,
-        sim: &Sim<AnyNode, Self>,
+        sim: &Sim<AnyNode, Between>,
         names: &BTreeMap<NodeId, String>,
         amf: NodeId,
     ) -> Result<Self, SetupError> {

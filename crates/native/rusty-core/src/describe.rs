@@ -51,6 +51,8 @@ pub(crate) fn describe(
         EventKind::Reported(Event::DataNetwork(event)) => data_network_event(event, names),
         EventKind::Reported(Event::Gnb(event)) => gnb_event(event, names),
         EventKind::Reported(Event::Phone(event)) => phone_event(event, names),
+        // There are many, and nobody wants to read them one by one.
+        EventKind::Reported(Event::Measured(_)) => return None,
         EventKind::Reported(Event::Misdirected { from }) => {
             format!("cannot handle a message from {}", name(names, *from))
         }
@@ -268,6 +270,19 @@ fn amf_event(event: &amf::Event, names: &BTreeMap<NodeId, String>) -> String {
         amf::Event::Recognized(phone) => {
             format!("recognized phone {} by its keys", phone.get())
         }
+        amf::Event::RegistrationRequested {
+            phone,
+            kind,
+            is_repeated,
+        } => {
+            let again = if *is_repeated { " again" } else { "" };
+            format!(
+                "is asked{again} by phone {} for {kind:?} registration",
+                phone.get()
+            )
+        }
+        amf::Event::RegistrationAccepted(phone) => format!("accepted phone {}", phone.get()),
+        amf::Event::RegisteredPhones(number) => format!("has {number} registered phones"),
         amf::Event::Registered { phone, guti } => {
             format!("registered phone {} as {guti}", phone.get())
         }

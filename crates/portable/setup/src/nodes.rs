@@ -22,7 +22,10 @@ use rusty_core_ue::{self as ue, Command, Phone};
 use rusty_core_upf::{self as upf, Upf};
 use serde::{Deserialize, Serialize};
 
-use crate::timeline::{NoEvent, StepDue, Timeline};
+use crate::{
+    measurements::Measured,
+    timeline::{NoEvent, StepDue, Timeline},
+};
 
 /// Any node of a run.
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -158,7 +161,7 @@ pub enum Timer {
     Timeline(StepDue),
 }
 
-/// What a node reports about itself.
+/// What a node reports about itself, or what is measured of it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub enum Event {
     /// From the AMF.
@@ -182,6 +185,8 @@ pub enum Event {
         /// The node that sent it.
         from: NodeId,
     },
+    /// What was measured of the node in an interval that ends now.
+    Measured(Measured),
 }
 
 impl Node for AnyNode {

@@ -9,7 +9,7 @@ use rusty_core_amf as amf;
 use rusty_core_codec::nas::GmmCause;
 use rusty_core_node::{EventKind, NodeId, Observer, RunEvent, Time};
 use rusty_core_scenario::Scenario;
-use rusty_core_setup::{AnyNode, Event, Faults, Message, Simulation, Timer};
+use rusty_core_setup::{AnyNode, Between, Event, Message, Simulation, Timer};
 use rusty_core_sim::Sim;
 use rusty_core_types::Supi;
 use rusty_core_udm as udm;
@@ -18,13 +18,15 @@ use serde_json::Value;
 
 const ONE_REGISTRATION: &str = include_str!("../../../../scenarios/one-registration.yaml");
 
-/// What nodes reported.
+/// What the nodes reported. The measurements go on also if nothing happens.
 #[derive(Default)]
 struct Log(Vec<Event>);
 
 impl Observer<AnyNode> for Log {
     fn event(&mut self, event: &RunEvent<'_, Message, Timer, Event>) {
-        if let EventKind::Reported(report) = event.kind {
+        if let EventKind::Reported(report) = event.kind
+            && !matches!(report, Event::Measured(_))
+        {
             self.0.push(report.clone());
         }
     }
@@ -54,7 +56,7 @@ const fn second(number: u64) -> Time {
 
 /// A run in which the phone is told to register at these times, in milliseconds.
 struct Run {
-    sim: Sim<AnyNode, Faults>,
+    sim: Sim<AnyNode, Between>,
     amf: NodeId,
     phone: NodeId,
 }
@@ -228,7 +230,7 @@ fn a_phone_registers_once_the_core_answers_again() {
         .filter(|(id, _)| *id != ausf)
         .map(|(id, node)| (id, node.clone()))
         .collect();
-    let mut sim = Sim::with_hook(1, Faults::default());
+    let mut sim = Sim::with_hook(1, Between::default());
     for (id, node) in nodes {
         sim.insert(id, node, Time::ZERO).unwrap();
     }

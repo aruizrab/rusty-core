@@ -13,8 +13,8 @@ use serde_saphyr::options::MergeKeyPolicy;
 use serde_saphyr::{Location, Spanned, UserMessageFormatter};
 
 use crate::{
-    Action, Capture, Gnb, Interface, Misbehavior, MisbehaviorKind, Name, Network, OpenSession,
-    Phone, Problem, Scenario, Security, SessionType, Step, Stop, Subscription,
+    Action, Capture, Gnb, Interface, MEASURE_EVERY, Misbehavior, MisbehaviorKind, Name, Network,
+    OpenSession, Phone, Problem, Scenario, Security, SessionType, Step, Stop, Subscription,
 };
 
 mod faults;
@@ -36,6 +36,8 @@ pub(crate) const DEFAULT_SESSION: PduSessionId = match PduSessionId::new(1) {
 
 /// The time between two messages of a phone that misbehaves.
 const DEFAULT_EVERY: Duration = Duration::from_millis(100);
+/// Our choice. There are more than ten measurements for each interval, also if nothing happens.
+const MIN_MEASURE_EVERY: Duration = Duration::from_millis(1);
 
 /// A Rusty Core scenario: one complete experiment.
 #[derive(Deserialize, JsonSchema)]
@@ -210,14 +212,18 @@ impl ActionWord {
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct CaptureFile {
-    /// Interfaces to capture. `n2` has the messages of `n1` inside. `n1` by itself
-    /// cannot be captured yet.
+    /// Interfaces to capture. `n2` has the messages of `n1` inside.
     #[schemars(with = "Vec<Interface>", extend("uniqueItems" = true))]
     interfaces: Vec<Spanned<Word<Interface>>>,
     /// Write the generated test keys to the dataset, so that encrypted
     /// signaling can be read.
     #[serde(default)]
     export_keys: bool,
+    /// The length of the intervals for which measurements are computed, such as the number
+    /// of registrations. At least `1ms`.
+    #[serde(default, deserialize_with = "present")]
+    #[schemars(with = "Time", extend("default" = "1s"))]
+    measure_every: Option<Spanned<Time>>,
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -573,6 +579,12 @@ impl File {
         }
         self.check_groups(&mut problems);
         self.check_timeline(&mut problems);
+        if let Some(every) = &self.capture.measure_every
+            && every.value.0 < MIN_MEASURE_EVERY
+        {
+            let message = "`measure_every` has to be at least `1ms`".to_owned();
+            problems.add(every.referenced, message);
+        }
         self.check_faults(&mut problems);
 
         problems
@@ -731,6 +743,8 @@ impl File {
             capture: Capture {
                 interfaces,
                 export_keys: self.capture.export_keys,
+                measure_every: (self.capture.measure_every)
+                    .map_or(MEASURE_EVERY, |every| every.value.0),
             },
             stop: Stop { at: self.stop.at.0 },
         }

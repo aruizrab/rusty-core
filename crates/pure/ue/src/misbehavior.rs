@@ -84,6 +84,12 @@ impl Phone {
         self.misbehaving.get_or_insert_default();
     }
 
+    /// Whether it was told to register and only waits a moment, because it misbehaved.
+    pub(crate) fn is_coming_back(&self) -> bool {
+        let misbehaving = self.misbehaving.as_ref();
+        misbehaving.is_some_and(|misbehaving| misbehaving.comeback.is_some())
+    }
+
     /// Ends all misbehavior.
     pub(crate) fn behave(&mut self, ctx: &mut Ctx<'_>) {
         let Some(misbehaving) = &mut self.misbehaving else {

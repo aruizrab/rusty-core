@@ -51,8 +51,9 @@ The ping takes no time because nothing in this network is slow, until you
 
 | File | Holds |
 |---|---|
-| `n2.pcapng`, `n3.pcapng`, `n4.pcapng` | Captures: the signaling between gNB and core (N2), the packets of phones (N3), and how the core controls its packet gateway, the UPF (N4) |
+| `n1.pcapng`, `n2.pcapng`, `n3.pcapng`, `n4.pcapng` | Captures: the signaling between phone and core (N1), and between gNB and core (N2), the packets of phones (N3), and how the core controls its packet gateway, the UPF (N4) |
 | `events.parquet`, `events.jsonl` | Everything that happened, as a table in two formats |
+| `metrics.txt` | What was measured every second, for Prometheus |
 | `scenario.yaml`, `manifest.json` | What ran, and a checksum of each file |
 | `keys.json` | The test keys of the phone, because this scenario exports them |
 | `host.json` | When and on what kind of machine it ran |
@@ -111,6 +112,38 @@ duckdb -box -c "
 The timeline of the scenario tells the phone to ping. The packet then goes to the gNB, through a
 tunnel to the UPF, which makes it longer, and to a host in the data network `internet`. The
 answer comes back the same way.
+
+The table also has measurements for every second, with the names that 3GPP gives them for real
+networks. This shows the registered phones, the open data sessions and the octets that the UPF gets
+from the gNB:
+
+```sh
+duckdb -box -c "
+  PIVOT (
+    SELECT time_ns / 1e9 AS seconds, name, (data->>'value')::BIGINT AS value
+    FROM 'runs/first/events.parquet'
+    WHERE kind = 'measured'
+  )
+  ON name IN ('RM.RegisteredSubNbrMax', 'SM.SessionNbrMax', 'GTP.InDataOctN3UPF')
+  USING sum(value)
+  ORDER BY seconds"
+```
+
+```text
+┌─────────┬────────────────────────┬──────────────────┬────────────────────┐
+│ seconds │ RM.RegisteredSubNbrMax │ SM.SessionNbrMax │ GTP.InDataOctN3UPF │
+├─────────┼────────────────────────┼──────────────────┼────────────────────┤
+│ 1.0     │ 1                      │ 0                │ 0                  │
+│ 2.0     │ 1                      │ 1                │ 0                  │
+│ 3.0     │ 1                      │ 1                │ 100                │
+│ 4.0     │ 1                      │ 1                │ 100                │
+│ 5.0     │ 1                      │ 1                │ 0                  │
+└─────────┴────────────────────────┴──────────────────┴────────────────────┘
+```
+
+The phone registers after 1 second, opens its session after 2, and pings after 3 and 4. What happens
+at the end of a second still belongs to it.
+[Datasets](datasets.md#measurements) lists all measurements.
 
 ## 5. Make something go wrong
 
@@ -178,7 +211,8 @@ A run never overwrites another. To use a name again, delete its directory first.
 
 - [Scenarios](scenarios.md) describes the file format: many phones, traffic, faults and phones that
   misbehave. [`faults.yaml`](../scenarios/faults.yaml) and
-  [`traffic.yaml`](../scenarios/traffic.yaml) are larger examples.
+  [`traffic.yaml`](../scenarios/traffic.yaml) are larger examples, and
+  [`first-dataset.yaml`](../scenarios/first-dataset.yaml) has all of it with 1,000 phones.
 - [Datasets](datasets.md) describes the files and what each label means and misses.
 - [Speed and memory](performance.md) says how large a run can be. Build with `cargo run --release`
   for those.

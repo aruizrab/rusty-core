@@ -11,10 +11,12 @@
 mod capture;
 mod keys;
 mod manifest;
+mod openmetrics;
 mod pcapng;
 mod sctp;
 mod tables;
 mod udp;
+mod version;
 
 use std::borrow::Cow;
 use std::collections::BTreeMap;
@@ -22,23 +24,28 @@ use std::io::{self, Write};
 use std::net::Ipv4Addr;
 
 use rusty_core_codec::{pfcp::delivery::Datagram, traffic::TunnelDatagram};
+use rusty_core_gnb::{Downlink, Uplink};
 use rusty_core_node::{EventKind, NodeId, Observed, Observer, RunEvent};
 use rusty_core_scenario::{Interface, Scenario};
-use rusty_core_setup::{AnyNode, Event, Message, Timer};
+use rusty_core_setup::{AnyNode, Event, Measurement, Message, Timer};
 use serde::Serialize;
 
-use capture::{N2Capture, UdpCapture};
+use capture::{N1Capture, N2Capture, UdpCapture};
 use keys::KeyLog;
 use manifest::{Hashing, Manifest};
+use openmetrics::OpenMetrics;
 use tables::Tables;
+pub use version::VERSION;
 
 const SCENARIO: &str = "scenario.yaml";
+const N1: &str = "n1.pcapng";
 const N2: &str = "n2.pcapng";
 const N3: &str = "n3.pcapng";
 const N4: &str = "n4.pcapng";
 const KEYS: &str = "keys.json";
 const JSONL: &str = "events.jsonl";
 const PARQUET: &str = "events.parquet";
+const METRICS: &str = "metrics.txt";
 const MANIFEST: &str = "manifest.json";
 
 /// Where a node receives GTP-U packets (TS 29.281 §4.4.2).
@@ -59,6 +66,8 @@ pub struct Recorder<'a, W: Write + Send, F> {
     files: BTreeMap<&'static str, W>,
     /// `None` only once the run has ended.
     tables: Option<Tables<Hashing<W>>>,
+    metrics: OpenMetrics,
+    n1: Option<N1Capture<Hashing<W>>>,
     n2: Option<N2Capture<Hashing<W>>>,
     n3: Option<UdpCapture<Hashing<W>>>,
     n4: Option<UdpCapture<Hashing<W>>>,
@@ -101,6 +110,8 @@ impl<'a, W: Write + Send, F: FnMut(&str) -> io::Result<W>> Recorder<'a, W, F> {
             manifest: Manifest::new(scenario),
             files: BTreeMap::new(),
             tables: Some(tables),
+            metrics: OpenMetrics::default(),
+            n1: None,
             n2: None,
             n3: None,
             n4: None,
@@ -127,8 +138,8 @@ impl<'a, W: Write + Send, F: FnMut(&str) -> io::Result<W>> Recorder<'a, W, F> {
                     recorder.n4 = Some(UdpCapture::new(file, "n4", PFCP_PORT)?);
                 }
                 Interface::N1 => {
-                    let error = "capturing N1 on the radio is not implemented";
-                    return Err(io::Error::new(io::ErrorKind::Unsupported, error));
+                    let file = Hashing::new((recorder.create)(N1)?);
+                    recorder.n1 = Some(N1Capture::new(file)?);
                 }
             }
         }
@@ -143,10 +154,17 @@ impl<'a, W: Write + Send, F: FnMut(&str) -> io::Result<W>> Recorder<'a, W, F> {
     /// If anything could not be written, now or during the run.
     pub fn finish(mut self) -> io::Result<Dataset<W>> {
         std::mem::replace(&mut self.result, Ok(()))?;
+        let mut metrics = Hashing::new((self.create)(METRICS)?);
+        let name = |what: Measurement| node_name(self.names, what.node()).into_owned();
+        self.metrics.finish(&mut metrics, name)?;
+        self.complete(METRICS, metrics)?;
         if let Some(tables) = self.tables.take() {
             let (jsonl, parquet) = tables.finish()?;
             self.complete(JSONL, jsonl)?;
             self.complete(PARQUET, parquet)?;
+        }
+        if let Some(n1) = self.n1.take() {
+            self.complete(N1, n1.into_inner())?;
         }
         if let Some(n2) = self.n2.take() {
             self.complete(N2, n2.into_inner())?;
@@ -192,6 +210,9 @@ impl<W: Write + Send, F> Recorder<'_, W, F> {
             self.capture(event, to, sent, &hidden)?;
             message = Some(hidden);
         }
+        if let EventKind::Reported(Event::Measured(measured)) = event.kind {
+            self.metrics.add(event.time.as_nanos(), measured);
+        }
         if let Some(tables) = &mut self.tables {
             tables.add(event, message, self.names)?;
         }
@@ -215,6 +236,12 @@ impl<W: Write + Send, F> Recorder<'_, W, F> {
         let when = (event.time, event.id);
         let name = |id| node_name(self.names, id).into_owned();
         match hidden {
+            Message::Uplink(Uplink::Connect { nas, .. } | Uplink::Nas(nas))
+            | Message::Downlink(Downlink::Nas(nas)) => {
+                if let Some(n1) = &mut self.n1 {
+                    n1.sent(when, nodes, &nas.0, name)?;
+                }
+            }
             Message::N2(octets) => {
                 if let Some(n2) = &mut self.n2 {
                     n2.sent(when, nodes, octets, name)?;

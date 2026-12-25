@@ -8,11 +8,24 @@ cargo run -- sim scenarios/one-ping.yaml runs/first
 
 The directory must not exist yet, so a run never overwrites another.
 
+[`first-dataset.yaml`](../scenarios/first-dataset.yaml) is a complete example: 1,000 phones with data
+sessions and traffic, six faults and four phones that misbehave. Record it with
+`cargo run --release`, which writes about 130 MB. Eleven phones never open
+a session: nine that faults keep from registering before the run ends, and two that misbehave and are not told to
+open one.
+
+`scripts/check-dataset.sh` records this in CI and checks it only with programs of others. Among
+other things, each captured message has to have the same octets as its row in the table. Whatever
+Wireshark finds wrong has to come from a phone and have the label of a fault or misbehavior that
+breaks messages.
+
 | File | Holds | Written |
 |---|---|---|
 | `scenario.yaml` | A copy of the scenario file | Always |
 | `events.jsonl`, `events.parquet` | [Everything that happened](#events), as a table in two formats | Always |
-| `n2.pcapng` | The messages between gNBs and the AMF, with those of phones inside | If `interfaces` in `capture` has `n2` |
+| `metrics.txt` | The [measurements](#measurements) for Prometheus | Always |
+| `n1.pcapng` | The messages between phones and the AMF (NAS) | If `interfaces` in `capture` has `n1` |
+| `n2.pcapng` | The messages between gNBs and the AMF, with those of phones inside | If `interfaces` has `n2` |
 | `n3.pcapng` | The packets of phones in tunnels (GTP-U) between gNBs and the UPF | If `interfaces` has `n3` |
 | `n4.pcapng` | The messages between SMF and UPF (PFCP) | If `interfaces` has `n4` |
 | `keys.json` | The test keys of the phones | If `export_keys` in `capture` is `true` |
@@ -24,11 +37,11 @@ for example by a full disk.
 
 ## Repeat a run
 
-Run `scenario.yaml` with the version of Rusty Core that the manifest names. The
+Run `scenario.yaml` with the version of Rusty Core that the manifest names, built from its
+`commit`. The
 command prints the checksum of the manifest at the end. If it is the same as
 before, so is every file but `host.json`, which the manifest leaves out for this
-reason. Until the first release every build has the version 0.0.0, so also note the
-commit that you used.
+reason.
 
 CI runs a ping through the core twice as a native program and once as wasm, as a browser would,
 and compares every event and every file but `host.json`. If this check fails, it
@@ -39,7 +52,8 @@ Parquet files also depend on the program that writes them, so its version is fix
 | Key in `manifest.json` | Says |
 |---|---|
 | `format` | Version of the layout of the directory and its JSON files, always 1 for now. New files and new keys can come without a new version, so skip those you do not know |
-| `version` | Version of Rusty Core |
+| `version` | Version of Rusty Core, a `+` and the start of the commit. It ends with `.modified` if somebody changed the source after that commit, and then nobody else can repeat the run. `rusty-core --version` prints it too |
+| `commit` | The commit that was built. This key and the `+` are missing if the build could not ask Git, for example in a downloaded archive of the source |
 | `scenario` | [Hash of the scenario](scenarios.md#hash), which a comment does not change |
 | `seed` | Start of all random streams |
 | `tables` | Version of the columns of the [event tables](#events) (`schema`), and what wrote the Parquet file (`parquet_writer`) |
@@ -68,7 +82,7 @@ FROM 'runs/first/events.parquet' WHERE kind = 'reported' ORDER BY id;
 | `timer` | 64-bit number | For a timer, the `id` of the event that set it |
 | `expires_ns` | 64-bit number | When a timer that is set will expire, as `time_ns` |
 | `interface` | Text | Where a message was sent, see below |
-| `name` | Text | The name of the message, timer or report |
+| `name` | Text | The name of the message, timer, report or measurement |
 | `octets` | Octets, in JSONL as hexadecimal text | The message as it was sent |
 | `data` | JSON | What there is to know apart from `octets` |
 
@@ -85,10 +99,14 @@ sign and can need all 64 bits, also in `data`, so do not read them as floating p
 | `timer_expired` | A timer expired | Its `timer_set` row |
 | `reported` | The node says that its state changed, or that something went wrong | What the node was handling |
 | `fault` | A [fault](scenarios.md#faults) of the scenario struck a message of the node, or the node itself | The `sent` row of the message, or the `fault` that struck it before. None if it struck a node |
+| `measured` | An interval is over, and this is a [measurement](#measurements) of the node | The last event that changed the value. None if there was none |
 
 Apart from the number of a node that starts, `octets` and `data` are only where a message is
-sent or changed, a timer is set, a node reports or a fault strikes. Follow `cause` or `timer` to
-get them for the other rows.
+sent or changed, a timer is set, a node reports, a fault strikes or something is measured. Follow
+`cause` or `timer` to get them for the other rows.
+
+The reports of the AMF call a phone by a number that the AMF gave it. In reports of a gNB, `phone`
+is the number of the node, as in its `started` row.
 
 `data` of a fault has its name in the scenario as `fault`. `name` is what it did:
 
@@ -96,7 +114,7 @@ get them for the other rows.
 |---|---|
 | `Dropped` | The message never arrives |
 | `Delayed` | It arrives later, by `by_ns` in `data` |
-| `Changed` | It arrives as in `octets` of this row |
+| `Changed` | It arrives as in `octets` of this row. These are all zeros if it is an N2 message that cannot be read any more, because nobody can tell where a key is |
 | `Duplicated` | A copy arrives too, `after_ns` later. This row is the cause of the copy only |
 | `Restarted` | The node lost its state and starts again |
 | `Disconnected` | The node and `peer` lost their association. Both get an `N2Lost`, which is no real message, except an AMF that restarts at that moment |
@@ -118,8 +136,7 @@ identities (SUPI) of the simulated phones in the clear.
 
 `schema` in the manifest, and `rusty_core.schema` in the metadata of the Parquet file,
 change when a column does, or what it means. The values of `name` and the fields in `data`
-follow the program and can change with every version until 1.0. There are no
-measurements yet, so they have no rows.
+follow the program and can change with every version until 1.0.
 
 ### Labels
 
@@ -141,6 +158,9 @@ So everything that follows from a fault or a misbehavior has its label, until an
 in between. The row that a label leads to can have a label too, for example if a fault delays a
 message of a phone that misbehaves. Follow it to find all of them.
 
+A [measurement](#measurements) has no label, because it is about more than the event that is its
+cause.
+
 A label also marks what would have followed without it, such as
 the answer to a message that was only late. It misses what has no such trail:
 
@@ -151,20 +171,105 @@ the answer to a message that was only late. It misses what has no such trail:
 
 To find these too, compare with a run of the same scenario and seed without the fault.
 
+## Measurements
+
+The nodes are measured as 3GPP defines it for real networks, in TS 28.552. The run is cut into
+intervals of [`measure_every`](scenarios.md) in `capture`, 1 second if the scenario does not say it.
+At the end of each, the [table](#events) gets a row for each measurement:
+
+| Column | Holds |
+|---|---|
+| `kind` | `measured` |
+| `time_ns` | The end of the interval |
+| `node`, `name` | What is measured, see below |
+| `cause` | The last event that changed the value. For a maximum, the one that reached it |
+| `data` | `value`, the length of the interval as `interval_ns`, and for some `slice` or `cause` |
+
+The Parquet file is much faster to read for this than the JSONL file. This gives the registered phones
+over time:
+
+```sql
+SELECT time_ns / 1e9 AS seconds, (data->>'value')::UBIGINT AS phones
+FROM 'runs/first/events.parquet' WHERE name = 'RM.RegisteredSubNbrMean' ORDER BY time_ns;
+```
+
+| `name` | Clause | Counts |
+|---|---|---|
+| `RM.RegisteredSubNbrMean`, `RM.RegisteredSubNbrMax` | §5.2.1.1, §5.2.1.2 | Phones that are registered in the AMF, connected or not |
+| `RM.RegInitReq` | §5.2.2.1 | Requests for an initial registration that the AMF got |
+| `RM.RegInitSucc` | §5.2.2.2 | Those that it accepted |
+| `RM.RegTimeMean.InitialReg`, `RM.RegTimeMax.InitialReg` | §5.2.2.9, §5.2.2.10 | Milliseconds from the request to the acceptance |
+| `SM.SessionNbrMean`, `SM.SessionNbrMax` | §5.3.1.1, §5.3.1.2 | Data sessions that are open in the SMF, by `slice` |
+| `SM.PduSessionCreationReq` | §5.3.1.3 | Data sessions that the AMF asked the SMF for, by `slice` |
+| `SM.PduSessionCreationSucc` | §5.3.1.4 | Those that the SMF agreed to create, by `slice` |
+| `SM.PduSessionCreationFail` | §5.3.1.5 | Those that it refused to create, by `cause` |
+| `SM.PduSessionTimeMean`, `SM.PduSessionTimeMax` | §5.3.1.11, §5.3.1.12 | Milliseconds from the request of the AMF until the SMF hears that the gNB is ready, by `slice` |
+| `GTP.InDataPktN3UPF`, `GTP.InDataOctN3UPF` | §5.4.1.1, §5.4.1.3 | User packets that the UPF got from gNBs, and their octets with the GTP-U header |
+| `GTP.OutDataPktN3UPF`, `GTP.OutDataOctN3UPF` | §5.4.1.2, §5.4.1.4 | The same from the UPF to gNBs |
+
+What happens at the end of an interval still belongs to it, and not to the next one. What happens at
+the start of the run belongs to the first. The last interval ends with the run and can be shorter.
+
+A time has no row if nothing was timed in the interval, and a failure has none before the first with
+its cause. Everything else has a row for each interval, also if it is 0.
+
+What differs from TS 28.552, or is easy to misread:
+
+- **Means of numbers are exact.** The document takes samples. Here each number counts for as long
+  as it stood, and then the mean is rounded.
+- **Times are virtual.** Nodes and messages take no time unless a [fault](scenarios.md#faults)
+  delays them, so times are often 0.
+- **Not everything is split.** What the AMF and the UPF do is not split by slice, and requests for
+  sessions are not split by their type, because all of them are initial ones. A slice is in `data`
+  and not at the end of the name.
+- **A session can fail after it was created.** The SMF agrees before the UPF and the gNB are
+  ready. If they fail, no measurement counts that as a failure, but the session is never open.
+- **A request that arrives twice counts twice**, for example because of a fault.
+- **All user packets on N3 count**, also those that the UPF then drops. One that
+  [stands for many](scenarios.md#traffic) counts as all of them.
+- **A function that restarts** has nothing registered or open any more. What it counted in the
+  interval so far stays.
+
+### Prometheus
+
+`metrics.txt` has the same values in the [OpenMetrics](https://prometheus.io/docs/specs/om/open_metrics_spec/)
+format. The time is virtual and starts at 0, which Prometheus shows as 1 January 1970. This copies them
+into the database of a Prometheus and starts it:
+
+```sh
+promtool tsdb create-blocks-from openmetrics runs/first/metrics.txt runs/prometheus
+echo 'global: {}' >runs/prometheus.yml
+prometheus --config.file=runs/prometheus.yml --storage.tsdb.path=runs/prometheus
+```
+
+A name is made of `fivegs`, what is measured, and the name of the measurement in lower case, such as
+`fivegs_amffunction_rm_reginitreq_total`. [Open5GS](https://open5gs.org) does it the same way.
+A counter goes on over the whole run, so ask for the `rate` or `increase` of it. Labels are `node`, and
+`snssai` for the slice or `cause`.
+
+The format wants all values of a measurement together, so the program keeps them in memory until the
+run ends. That is nothing with an interval of 1 second. With one of 1 ms, it takes about 1 MiB for
+every 4 seconds of the run.
+
 ## Capture
 
 Open a `.pcapng` file with Wireshark. We check it with version 4.2. A simulation has no network,
 so some of what it shows is made up:
 
 - **Time** is virtual and starts at 0, which Wireshark shows as 1 January 1970.
-- **Packets** have correct checksums, and there is one for each message. On N2 they are
+- **Packets** have correct checksums, and there is one for each message. On N1 there is no packet
+  around the message, only a header that tells Wireshark what it is. On N2 they are
   SCTP over IPv6, without a handshake or acknowledgements, as if the capture began
   later. On N3 and N4 they are UDP over IPv4.
-- **Addresses** on N2 come from the range for documentation. On N3 and N4 they are
+- **Addresses** on N1 and N2 come from the range for documentation. On N3 and N4 they are
   [those that the nodes use](scenarios.md#run). The file has the name of each.
 - **A comment** such as "stands for 100 packets with 135800 octets" marks a packet on N3 that is
   sent in place of others, see [`real_packets`](scenarios.md#traffic).
 - **The packet identifier** is the number of the event in which the message was sent.
+
+`n1.pcapng` has each message as it is sent on the radio, between the phone and its gNB. The gNB passes
+it on inside a message on N2, so usually the same one is also in `n2.pcapng`. The two differ if a message
+gets lost or changed on the way.
 
 Every message is recorded once, when it is sent, even if nobody gets it. So
 [faults](scenarios.md#faults) do not show in a capture: a changed message is there as it was

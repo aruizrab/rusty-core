@@ -22,7 +22,8 @@ an approach in an issue before writing a large change.
 - **Tests.** New behavior and bug fixes come with automated tests. A change that
   adds major functionality without them is not accepted.
 - **Documentation**, updated in the same pull request. Changes that users notice
-  get a line in the [changelog](CHANGELOG.md).
+  get a line in the [changelog](CHANGELOG.md). A new interface or actor, or a secret in
+  a new place, goes into the [threat model](docs/threat-model.md).
 - **Spec references**, where code follows a 3GPP rule. [How to write
   them](#references-to-specifications).
 - **An ADR** in [`docs/adr`](docs/adr) for decisions that are costly to reverse.
@@ -64,10 +65,13 @@ scripts/check-layers.sh
 scripts/check-specs.sh        # After changing a reference to a specification.
 cargo shear --deny-warnings    # Needs cargo-shear.
 scripts/check-layers-tests.sh # After changing a rule.
+scripts/version-tests.sh      # After changing crates/portable/dataset/build.rs.
 scripts/check-repeatable.sh   # Needs Node.js and wasm-bindgen-cli.
 scripts/check-wireshark.sh    # After changing the codec. Needs tshark.
 scripts/check-capture.sh      # After changing what a run records. Needs tshark.
 scripts/check-tables.sh       # The same. Needs Python with duckdb.
+scripts/check-metrics.sh      # The same. Needs promtool, which is part of Prometheus.
+scripts/check-dataset.sh      # The same. Needs tshark, jq, promtool and Python with duckdb.
 scripts/check-quick-start.sh  # The same. Needs tshark and the client of DuckDB.
 scripts/fuzz.sh               # After changing the codec. Needs cargo-fuzz.
 scripts/measure-scale.sh      # After changing what a phone costs. Needs Linux, jq and valgrind.

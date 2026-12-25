@@ -33,7 +33,7 @@ const ALMOST: Duration = Duration::from_millis(5999);
 const MOMENT: Duration = Duration::from_millis(1);
 /// Longer than the AMF waits for anything.
 const FOREVER: Duration = Duration::from_secs(120);
-const OPERATOR: NodeId = NodeId::new(9, 0);
+pub(crate) const OPERATOR: NodeId = NodeId::new(9, 0);
 const CAUSE: GmmCause = GmmCause::ServicesNotAllowed;
 const LEFT: Cause = Cause::Nas(CauseNas::Deregister);
 const UNSPECIFIED: Cause = Cause::Nas(CauseNas::Unspecified);

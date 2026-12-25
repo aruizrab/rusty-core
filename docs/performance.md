@@ -9,7 +9,7 @@ run has little room: on a slow or busy machine it can miss 60 s, as in one of se
 | Target | Nothing recorded | Everything recorded |
 |---|---|---|
 | At most 60 s for 100,000 phones | 19 to 31 s | 42 to 48 s in five of seven runs, 56 and 63 s in the others |
-| At most 1 GiB of memory | 0.93 GiB | 0.95 GiB |
+| At most 1 GiB of memory | 0.95 GiB | 0.96 GiB |
 
 The other two targets are measured without recording:
 
@@ -45,9 +45,12 @@ run has a table with this run and the last ones on `main`. The job fails
 - if a run misses a target of time or memory, recorded or not;
 - if messages or the instructions of a recorded run grow by more than a few percent.
 
+The limits of time are for the runners of CI. A slower machine can miss them although nothing got
+worse.
+
 The runners differ and share their machines, so the same program can take 34 s on one of them and
 much longer on another. Instructions do not have that problem: Valgrind counts nearly the
-same on every runner, 5.5 million for each of 1,000 recorded phones, and the limit is 5.9 million.
+same on every runner, 5.7 million for each of 1,000 recorded phones, and the limit is 5.9 million.
 That finds code that does more. It does not find code that waits for memory or the disk, or that
 only many phones make slower. For those there is the time.
 
@@ -58,10 +61,10 @@ core and the radio.
 
 | | Time | Memory | 100,000 phones |
 |---|---|---|---|
-| Nothing recorded | 190 to 305 µs | 9.8 KiB | 19 to 31 s, 0.93 GiB |
-| Everything recorded | 425 to 635 µs | 10.0 KiB | 42 to 63 s, 0.95 GiB, and 3.5 GB of files |
+| Nothing recorded | 190 to 305 µs | 9.9 KiB | 19 to 31 s, 0.95 GiB |
+| Everything recorded | 425 to 635 µs | 10.1 KiB | 42 to 63 s, 0.96 GiB, and 3.6 GB of files |
 
-Everything means the event tables, N2, N3, N4 and the keys. The tables take most of the time that
+Everything means the event tables, N1, N2, N3, N4 and the keys. The tables take most of the time that
 recording adds, and nearly all of the space: 2.9 GB as JSONL and 0.2 GB as Parquet. Of the memory,
 4.2 KiB is there before the run starts.
 
@@ -73,6 +76,27 @@ Two things change the time:
 - **The build.** The static binaries of a release use another memory allocator (musl). With
   it, two runs took a third longer, and the memory was 0.99 GiB. That was before the changes
   below.
+
+## A run with everything
+
+The numbers above are for phones that send no traffic. In
+[`first-dataset.yaml`](../scenarios/first-dataset.yaml), 1,000 phones on 4 gNBs also send
+traffic for a minute, with faults and with phones that misbehave:
+
+| | Time | Per phone | Memory | Per phone |
+|---|---|---|---|---|
+| Nothing recorded | 0.34 to 0.43 s | 0.34 to 0.43 ms | 20 MiB | 20 KiB |
+| Everything recorded | 0.87 to 1.18 s | 0.87 to 1.18 ms | 38 MiB | 39 KiB, and 132 KB of files |
+
+This is the whole program, measured from outside in five runs of each kind,
+on 25 December 2026, on another machine than the numbers above. It includes what does not
+depend on the number of phones, which counts for more with only 1,000 of them. So do not
+multiply it. The run has 332,000 events, 332 for each phone. Repeat it with GNU time:
+
+```sh
+cargo build --release
+/usr/bin/time -v target/release/rusty-core sim scenarios/first-dataset.yaml runs/first-dataset >/dev/null
+```
 
 ## Messages
 

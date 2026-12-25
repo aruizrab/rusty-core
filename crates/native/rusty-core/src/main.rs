@@ -34,7 +34,7 @@ fn main() -> ExitCode {
         [Some("sim"), _, _] => simulate(Path::new(&args[1]), Some(Path::new(&args[2]))),
         [Some("validate"), _] => validate(Path::new(&args[1])),
         [Some("schema")] => print(format_args!("{}", json_schema())),
-        [Some("--version")] => print(format_args!("rusty-core {}\n", env!("CARGO_PKG_VERSION"))),
+        [Some("--version")] => print(format_args!("rusty-core {}\n", rusty_core_dataset::VERSION)),
         [Some("--help")] => print(format_args!("{USAGE}\n")),
         _ => {
             eprintln!("{USAGE}");

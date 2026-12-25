@@ -16,8 +16,7 @@ use rusty_core_data_network::{self as data_network, DataNetwork};
 use rusty_core_gnb::{self as gnb, Gnb};
 use rusty_core_node::{NodeId, Time};
 use rusty_core_scenario::{
-    self as scenario, Action, Interface, MisbehaviorKind, Name, Phone as PhoneSection, Scenario,
-    Subscription,
+    self as scenario, Action, MisbehaviorKind, Name, Phone as PhoneSection, Scenario, Subscription,
 };
 use rusty_core_sim::{DuplicateNode, Sim};
 use rusty_core_smf as smf;
@@ -27,7 +26,9 @@ use rusty_core_ue::{self as ue, Command, ConcealmentKey, Phone, WrongNetwork};
 use rusty_core_upf::Upf;
 
 use crate::{
-    AnyNode, Faults, SimKeys, home_network_key, nas_ciphering, subscribers,
+    AnyNode, Between, Faults, SimKeys, home_network_key,
+    measurements::Measurements,
+    nas_ciphering, subscribers,
     timeline::{Step, Timeline},
     user_plane::{self, HOST, N4_ADDRESS_OF_SMF, UPF_ADDRESS},
 };
@@ -37,11 +38,11 @@ const TIMELINE: NodeId = NodeId::new(0, 0);
 const TIMELINE_NAME: &str = "timeline";
 
 /// The core functions, one of each. A scenario says nothing about them.
-const AMF: NodeId = NodeId::new(1, 0);
+pub(crate) const AMF: NodeId = NodeId::new(1, 0);
 const AUSF: NodeId = NodeId::new(2, 0);
 const UDM: NodeId = NodeId::new(3, 0);
-const SMF: NodeId = NodeId::new(4, 0);
-const UPF: NodeId = NodeId::new(5, 0);
+pub(crate) const SMF: NodeId = NodeId::new(4, 0);
+pub(crate) const UPF: NodeId = NodeId::new(5, 0);
 /// The only data network. The scenario says nothing about it either.
 const INTERNET: NodeId = NodeId::new(6, 0);
 const AMF_NAME: &str = "amf";
@@ -73,7 +74,7 @@ const FIRST_SESSION: PduSessionId = match PduSessionId::new(1) {
 /// A run that is ready to start.
 pub struct Simulation {
     /// The nodes, none of which has started.
-    pub sim: Sim<AnyNode, Faults>,
+    pub sim: Sim<AnyNode, Between>,
     /// What to call each node in front of people.
     pub names: BTreeMap<NodeId, String>,
     /// The addresses of the nodes that have one on N3 or N4.
@@ -108,12 +109,11 @@ impl Simulation {
     /// error is impossible for a scenario that comes unchanged from
     /// [`Scenario::parse`].
     pub fn new(scenario: &Scenario) -> Result<Self, SetupError> {
-        check_support(scenario)?;
         let phones = scenario.every_phone();
         check_names(scenario, &phones)?;
         let network = &scenario.network;
         let mut simulation = Self {
-            sim: Sim::with_hook(scenario.seed, Faults::default()),
+            sim: Sim::with_hook(scenario.seed, Between::default()),
             names: BTreeMap::new(),
             addresses: BTreeMap::from([(SMF, N4_ADDRESS_OF_SMF), (UPF, UPF_ADDRESS)]),
             registered_at_end: BTreeSet::new(),
@@ -197,7 +197,10 @@ impl Simulation {
             &simulation.names,
             AMF,
         )?;
-        *simulation.sim.hook_mut() = faults;
+        *simulation.sim.hook_mut() = Between {
+            faults,
+            measurements: Measurements::new(scenario),
+        };
         Ok(simulation)
     }
 
@@ -219,6 +222,8 @@ impl Simulation {
             let phone = phone.ok_or(SetupError::UnknownName)?;
             let node = phone_node(phone.supi);
             let is_valid = phone.subscription == Subscription::Valid;
+            // It has lost its sessions, and does not ask for new ones before it is registered.
+            let is_registering = last.registrations.get(&node) == Some(&step.at);
             let mut target = node;
             let command = match &step.action {
                 Action::Register => {
@@ -242,7 +247,7 @@ impl Simulation {
                 Action::NetworkDeregister => {
                     // The AMF hears of the removal before a registration that starts at the
                     // same time, which then goes on (TS 24.501 §5.5.2.3.5 d).
-                    if last.registrations.get(&node) != Some(&step.at) {
+                    if !is_registering {
                         self.expect_gone(node);
                     }
                     target = AMF;
@@ -254,12 +259,10 @@ impl Simulation {
                 }
                 Action::OpenSession(open) => {
                     let session = (node, open.session);
-                    // A phone that only just started to register does not open a session yet.
-                    // Nor does it open one again that it has, also if it loses it at the same
-                    // time.
+                    // A phone does not open a session again that it has, also if it loses it at
+                    // the same time. If it only just started to register, it has none.
                     if self.registered_at_end.contains(&node)
-                        && last.registrations.get(&node) != Some(&step.at)
-                        && last.closings.get(&session) != Some(&step.at)
+                        && (is_registering || last.closings.get(&session) != Some(&step.at))
                         && self.sessions_at_end.insert(session)
                     {
                         last.openings.insert(session, step.at);
@@ -267,8 +270,13 @@ impl Simulation {
                     open_session(open).into()
                 }
                 Action::CloseSession(session) => {
-                    // A phone does not close a session that it only just asked for.
-                    self.expect_closed((node, *session), step.at, &mut last);
+                    if is_registering {
+                        // The phone has not asked for it yet, and does not any more.
+                        self.sessions_at_end.remove(&(node, *session));
+                    } else {
+                        // A phone does not close a session that it only just asked for.
+                        self.expect_closed((node, *session), step.at, &mut last);
+                    }
                     Command::CloseSession(*session).into()
                 }
                 Action::NetworkCloseSession(session) => {
@@ -508,15 +516,6 @@ fn phone_node(supi: Supi) -> NodeId {
     NodeId::new(group, u32::from_be_bytes(low))
 }
 
-/// Running a scenario without a part of it would give a result that looks right
-/// and is not.
-fn check_support(scenario: &Scenario) -> Result<(), SetupError> {
-    if scenario.capture.interfaces.contains(&Interface::N1) {
-        return Err(SetupError::CaptureN1);
-    }
-    Ok(())
-}
-
 /// People tell nodes apart by name in the output and in a capture, so no two may
 /// share one.
 fn check_names(
@@ -544,8 +543,6 @@ fn check_names(
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum SetupError {
-    /// The messages of phones cannot be captured on the radio yet.
-    CaptureN1,
     /// Something refers to a gNB or a phone that does not exist.
     UnknownName,
     /// A gNB or a phone has the name of another node.
@@ -567,10 +564,6 @@ pub enum SetupError {
 impl fmt::Display for SetupError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::CaptureN1 => f.write_str(
-                "`n1` cannot be captured by itself yet. Its messages are inside those of \
-                 `n2`, so `interfaces: [n2]` in `capture` records them",
-            ),
             Self::UnknownName => f.write_str("there is no gNB or phone with this name"),
             Self::NameInUse(name) => write!(
                 f,

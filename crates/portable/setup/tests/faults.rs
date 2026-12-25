@@ -16,7 +16,7 @@ use rusty_core_amf as amf;
 use rusty_core_codec::traffic::TunnelDatagram;
 use rusty_core_node::{EventId, EventKind, FaultEffect, Input, NodeId, Observer, RunEvent, Time};
 use rusty_core_scenario::Scenario;
-use rusty_core_setup::{AnyNode, Event, Faults, Message, Simulation, Timer};
+use rusty_core_setup::{AnyNode, Between, Event, Message, Simulation, Timer};
 use rusty_core_sim::{Hook, Interference, Sending, Sim, Tampering};
 
 const NODES: [&str; 6] = ["amf", "ausf", "udm", "smf", "upf", "gnb-1"];
@@ -241,6 +241,38 @@ fn faults_on_n6_pass() {
 #[test]
 fn faults_on_the_sbi_pass() {
     strikes("sbi");
+}
+
+/// The first try of every phone to register is lost, so they are told to open their data
+/// sessions long before they can.
+#[test]
+fn phones_of_a_group_open_their_sessions_after_a_late_registration() {
+    let yaml = "format: 1
+seed: 1
+network: {plmn: 999-70, slices: [\"1\"]}
+gnbs:
+  gnb-1: {id: 000001/24, tracking_area: \"000001\"}
+phones: {}
+groups:
+  meters:
+    count: 10
+    first_supi: imsi-999700000000001
+    gnbs: [gnb-1]
+    arrival: {start: 1s, pattern: together}
+    open_session_after: 1s
+timeline: []
+faults:
+  lost: {at: 1s, for: 1s, do: drop, interface: n2}
+capture: {interfaces: []}
+stop: {at: 60s}
+";
+    let (simulation, log) = run(&Scenario::parse(yaml).unwrap());
+    assert!(log.struck.len() >= 10, "{:?}", log.struck);
+    let phones = simulation.sim.nodes().filter_map(|(_, node)| match node {
+        AnyNode::Phone(phone) => Some(phone.data_sessions().count()),
+        _ => None,
+    });
+    assert_eq!(phones.collect::<Vec<_>>(), [1; 10]);
 }
 
 /// At rest, and in the middle of registrations, sessions, pings and phones that leave.
@@ -517,7 +549,7 @@ fn a_saved_run_goes_on_with_its_faults() {
     // While messages are late and before the restart.
     simulation.sim.run_until(millis(4040), &mut ());
     let saved = serde_json::to_string(&simulation.sim).unwrap();
-    let mut restored: Sim<AnyNode, Faults> = serde_json::from_str(&saved).unwrap();
+    let mut restored: Sim<AnyNode, Between> = serde_json::from_str(&saved).unwrap();
     let mut logs = [Log::default(), Log::default()];
     simulation.sim.run_until(millis(30_000), &mut logs[0]);
     restored.run_until(millis(30_000), &mut logs[1]);

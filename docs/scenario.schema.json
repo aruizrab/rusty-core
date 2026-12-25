@@ -145,12 +145,17 @@
           "type": "boolean"
         },
         "interfaces": {
-          "description": "Interfaces to capture. `n2` has the messages of `n1` inside. `n1` by itself\ncannot be captured yet.",
+          "description": "Interfaces to capture. `n2` has the messages of `n1` inside.",
           "items": {
             "$ref": "#/$defs/Interface"
           },
           "type": "array",
           "uniqueItems": true
+        },
+        "measure_every": {
+          "$ref": "#/$defs/Time",
+          "default": "1s",
+          "description": "The length of the intervals for which measurements are computed, such as the number\nof registrations. At least `1ms`."
         }
       },
       "required": [
@@ -398,7 +403,7 @@
         },
         "open_session_after": {
           "$ref": "#/$defs/Time",
-          "description": "How long after its registration each phone opens an IPv4 data session, such as \"1s\".\nMore than zero, because it has to be registered first. If absent, it does not open\none."
+          "description": "How long after it starts to register each phone opens an IPv4 data session, such as\n\"1s\". More than zero. If it is not registered by then, it opens the session as soon as\nit is. If absent, it does not open one."
         },
         "real_packets": {
           "$ref": "#/$defs/Percent",
