@@ -103,6 +103,11 @@ impl Connections {
         self.by_ran_id.get(ran_id).copied()
     }
 
+    /// The numbers of all connections, also of those whose phone is gone.
+    pub(crate) fn all(&self) -> Vec<RanUeNgapId> {
+        self.by_ran_id.keys().copied().collect()
+    }
+
     /// Marks that a phone is gone. Its numbers stay in use.
     pub(crate) fn lose_phone(&mut self, phone: NodeId) {
         let ran_id = self.by_phone.remove(&phone);

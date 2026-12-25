@@ -161,6 +161,14 @@ pub(crate) fn ngap() -> Vec<ngap::Message> {
     let ran_ue_id = ngap::RanUeNgapId(0x8000_0001);
     let nas = ngap::NasPdu(vec![0x7E, 0x00, 0x43]);
     let s_tmsi = STmsi::new(0x3FF, 1, Tmsi(0x0102_0304)).unwrap();
+    let connections = vec![
+        ngap::ConnectionIds::Pair {
+            amf: amf_ue_id,
+            ran: ran_ue_id,
+        },
+        ngap::ConnectionIds::Amf(amf_ue_id),
+        ngap::ConnectionIds::Ran(ran_ue_id),
+    ];
     vec![
         ngap::NgSetupRequest {
             gnb: ngap::GlobalGnbId {
@@ -320,6 +328,21 @@ pub(crate) fn ngap() -> Vec<ngap::Message> {
                 ngap::ReleaseResponseTransfer.encode().unwrap(),
             )]),
             location: Some(location()),
+            diagnostics: Some(diagnostics()),
+        }
+        .into(),
+        ngap::NgReset {
+            cause: Some(ngap::Cause::Misc(ngap::CauseMisc::HardwareFailure)),
+            reset: ngap::ResetType::All,
+        }
+        .into(),
+        ngap::NgReset {
+            cause: Some(ngap::Cause::Misc(ngap::CauseMisc::OmIntervention)),
+            reset: ngap::ResetType::Connections(connections.clone()),
+        }
+        .into(),
+        ngap::NgResetAcknowledge {
+            connections: Some(connections),
             diagnostics: Some(diagnostics()),
         }
         .into(),

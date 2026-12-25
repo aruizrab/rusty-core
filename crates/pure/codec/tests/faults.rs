@@ -137,6 +137,32 @@ fn missing_element_to_ignore() {
     assert!(Message::from(failure).encode().is_err());
 }
 
+/// An NG Reset has no message that refuses it, and names no phone outside its list.
+#[test]
+fn a_reset_that_is_not_understood() {
+    let cause = (15, 1, "0000");
+    for (reset, error) in [
+        ("80 0000 00 01 00", IeError::NotUnderstood), // Neither everything nor a list.
+        ("2000", IeError::NotUnderstood),             // More than everything.
+    ] {
+        let message = ngap([0, 20, 0], &[cause, (88, 0, reset)]);
+        let failure = Message::decode(&message).unwrap_err();
+        let expected = element(88, Criticality::Reject, error);
+        assert_eq!(failure.elements(), [expected], "{reset}");
+        let Some(Message::ErrorIndication(answer)) = failure.answer() else {
+            panic!("{failure:?}");
+        };
+        assert_eq!((answer.amf_ue_id, answer.ran_ue_id), (None, None));
+        assert_eq!(answer.cause, Some(REJECT));
+    }
+    // A list needs at least one item, and at most 65,536.
+    for reset in ["40 00", "40 C5"] {
+        let message = ngap([0, 20, 0], &[cause, (88, 0, reset)]);
+        let failure = Message::decode(&message).unwrap_err();
+        assert_eq!(failure.fault(), Fault::Malformed, "{reset}");
+    }
+}
+
 #[test]
 fn elements_out_of_order_or_repeated() {
     for elements in [[RAN_ID, AMF_ID, NAS, NAS], [AMF_ID, RAN_ID, NAS, NAS]] {

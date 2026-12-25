@@ -486,7 +486,7 @@ fn lose(network: &mut Network, cause: CauseRadioNetwork) -> Log {
     let cause = Cause::RadioNetwork(cause);
     let log = network.n2(UeContextReleaseRequest {
         amf_ue_id: network.id,
-        ran_ue_id: RAN_ID,
+        ran_ue_id: network.ran_id(),
         sessions: None,
         cause: Some(cause),
     });

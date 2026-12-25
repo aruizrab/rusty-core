@@ -5,7 +5,7 @@ use core::time::Duration;
 use rusty_core_codec::ngap::{
     AmfUeNgapId, Cause, CauseProtocol, CauseRadioNetwork, CriticalityDiagnostics,
     DownlinkNasTransport, ErrorIndication, InitialContextSetupFailure, InitialContextSetupRequest,
-    InitialContextSetupResponse, InitialUeMessage, Message as Ngap, NgSetupFailure,
+    InitialContextSetupResponse, InitialUeMessage, Message as Ngap, NgReset, NgSetupFailure,
     NgSetupResponse, RanUeNgapId, Received, TimeToWait, TriggeringMessage, UeContextReleaseCommand,
     UeContextReleaseComplete, UeContextReleaseRequest, UeNgapIds, UplinkNasTransport,
 };
@@ -55,9 +55,13 @@ impl Gnb {
             Ngap::PduSessionResourceReleaseCommand(command) => {
                 self.release_sessions(command, ignored, ctx);
             }
+            Ngap::NgReset(reset) if self.setup == Setup::Complete => {
+                self.reset(reset, ignored, ctx);
+            }
             Ngap::ErrorIndication(error) => self.error_reported(&error, ctx),
 
-            // Requests that only a gNB sends (TS 38.413 §10.4).
+            // Requests that only a gNB sends, or that come before the setup (TS 38.413 §10.4).
+            Ngap::NgReset(_) => self.refuse(NgReset::PROCEDURE_CODE, (None, None), ctx),
             Ngap::NgSetupRequest(_) => {
                 let failure = NgSetupFailure {
                     cause: Some(WRONG_STATE),
@@ -140,7 +144,7 @@ impl Gnb {
     /// Tries again only if the AMF says when (§8.7.1.3). Otherwise the
     /// configuration does not fit, and asking again would not change that.
     fn refused(&mut self, failure: &NgSetupFailure, ctx: &mut Ctx<'_>) {
-        self.setup = Setup::Refused;
+        self.setup = Setup::Down;
         let retry_after = failure.time_to_wait.and_then(duration);
         if let Some(delay) = retry_after {
             ctx.set_timer(delay, Timer::RetrySetup);
@@ -244,6 +248,7 @@ impl Gnb {
             ))
         );
         if !wrong_numbers {
+            self.first_message_failed(error, ctx);
             return;
         }
         if let Some(id) = error.ran_ue_id {
@@ -251,6 +256,22 @@ impl Gnb {
         }
         if let Some(id) = error.amf_ue_id {
             self.release_amf_id(id, ctx);
+        }
+    }
+
+    /// Lets a phone go if the AMF reports a fault in its first message. The AMF does not
+    /// know it then, and will never answer. An error that names no number of the AMF, about
+    /// a phone for which the gNB has none either, can only be about that message.
+    fn first_message_failed(&mut self, error: &ErrorIndication, ctx: &mut Ctx<'_>) {
+        let went_on = Cause::Protocol(CauseProtocol::AbstractSyntaxErrorIgnoreAndNotify);
+        if error.cause == Some(went_on) || error.amf_ue_id.is_some() {
+            return;
+        }
+        let connection = error
+            .ran_ue_id
+            .and_then(|id| self.connections.of_ran_id(id));
+        if let Some(connection) = connection.filter(|connection| connection.amf_id.is_none()) {
+            self.release(connection.ran_id, ReleaseReason::NotAccepted, ctx);
         }
     }
 

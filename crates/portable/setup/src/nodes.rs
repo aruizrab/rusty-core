@@ -52,6 +52,9 @@ pub enum AnyNode {
 pub enum Message {
     /// The octets of one NGAP message, between a gNB and the AMF.
     N2(Vec<u8>),
+    /// To one end of N2, in the name of the other: the association between them is lost.
+    /// No node sends this. It is for whoever carries N2.
+    N2Lost,
     /// Between the AMF and an SMF that asks it.
     Namf(namf::Message),
     /// Between the AMF and the AUSF.
@@ -92,7 +95,8 @@ impl HideKeys for Message {
             Self::Uplink(uplink) => Self::Uplink(uplink.without_keys()),
             Self::Downlink(downlink) => Self::Downlink(downlink.without_keys()),
             // Carry no key.
-            Self::Command(
+            Self::N2Lost
+            | Self::Command(
                 Command::Register
                 | Command::Deregister
                 | Command::SwitchOff
@@ -117,6 +121,7 @@ impl std::fmt::Debug for Message {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::N2(octets) => write!(f, "N2({} octets)", octets.len()),
+            Self::N2Lost => f.write_str("N2Lost"),
             Self::Namf(message) => message.fmt(f),
             Self::Nausf(message) => message.fmt(f),
             Self::Nsmf(message) => message.fmt(f),
@@ -262,6 +267,7 @@ fn accept<M, T>(
 fn to_amf(message: Message) -> Option<amf::Message> {
     match message {
         Message::N2(octets) => Some(amf::Message::N2(octets)),
+        Message::N2Lost => Some(amf::Message::N2Lost),
         Message::Namf(message) => Some(amf::Message::Namf(message)),
         Message::Nausf(message) => Some(amf::Message::Nausf(message)),
         Message::Nsmf(message) => Some(amf::Message::Nsmf(message)),
@@ -282,6 +288,7 @@ fn to_ausf(message: Message) -> Option<ausf::Message> {
         Message::Nausf(message) => Some(ausf::Message::Nausf(message)),
         Message::Nudm(message) => Some(ausf::Message::Nudm(message)),
         Message::N2(_)
+        | Message::N2Lost
         | Message::Namf(_)
         | Message::Nsmf(_)
         | Message::N4(_)
@@ -299,6 +306,7 @@ fn to_udm(message: Message) -> Option<udm::Message> {
     match message {
         Message::Nudm(message) => Some(message),
         Message::N2(_)
+        | Message::N2Lost
         | Message::Namf(_)
         | Message::Nausf(_)
         | Message::Nsmf(_)
@@ -321,6 +329,7 @@ fn to_smf(message: Message) -> Option<smf::Message> {
         Message::N4(datagram) => Some(smf::Message::N4(datagram)),
         Message::SmfCommand(command) => Some(smf::Message::Command(command)),
         Message::N2(_)
+        | Message::N2Lost
         | Message::Nausf(_)
         | Message::N3(_)
         | Message::N6(_)
@@ -337,6 +346,7 @@ fn to_upf(message: Message) -> Option<upf::Message> {
         Message::N3(datagram) => Some(upf::Message::N3(datagram)),
         Message::N6(packet) => Some(upf::Message::N6(packet)),
         Message::N2(_)
+        | Message::N2Lost
         | Message::Namf(_)
         | Message::Nausf(_)
         | Message::Nsmf(_)
@@ -353,6 +363,7 @@ fn to_data_network(message: Message) -> Option<IpPacket> {
     match message {
         Message::N6(packet) => Some(packet),
         Message::N2(_)
+        | Message::N2Lost
         | Message::Namf(_)
         | Message::Nausf(_)
         | Message::Nsmf(_)
@@ -370,6 +381,7 @@ fn to_data_network(message: Message) -> Option<IpPacket> {
 fn to_gnb(message: Message) -> Option<gnb::Message> {
     match message {
         Message::N2(octets) => Some(gnb::Message::N2(octets)),
+        Message::N2Lost => Some(gnb::Message::N2Lost),
         Message::N3(datagram) => Some(gnb::Message::N3(datagram)),
         Message::Uplink(uplink) => Some(gnb::Message::Uplink(uplink)),
         Message::Downlink(downlink) => Some(gnb::Message::Downlink(downlink)),
@@ -390,6 +402,7 @@ fn to_phone(message: Message) -> Option<ue::Message> {
         Message::Downlink(downlink) => Some(ue::Message::Downlink(downlink_to_phone(downlink))),
         Message::Command(command) => Some(ue::Message::Command(command)),
         Message::N2(_)
+        | Message::N2Lost
         | Message::Namf(_)
         | Message::Nausf(_)
         | Message::Nsmf(_)
@@ -512,6 +525,7 @@ impl From<amf::Message> for Message {
         match message {
             amf::Message::Command(command) => Self::AmfCommand(command),
             amf::Message::N2(octets) => Self::N2(octets),
+            amf::Message::N2Lost => Self::N2Lost,
             amf::Message::Namf(message) => Self::Namf(message),
             amf::Message::Nausf(message) => Self::Nausf(message),
             amf::Message::Nsmf(message) => Self::Nsmf(message),
@@ -585,6 +599,7 @@ impl From<gnb::Message> for Message {
     fn from(message: gnb::Message) -> Self {
         match message {
             gnb::Message::N2(octets) => Self::N2(octets),
+            gnb::Message::N2Lost => Self::N2Lost,
             gnb::Message::N3(datagram) => Self::N3(datagram),
             gnb::Message::Uplink(uplink) => Self::Uplink(uplink),
             gnb::Message::Downlink(downlink) => Self::Downlink(downlink),

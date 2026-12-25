@@ -69,6 +69,7 @@ fn message_name(message: &Message) -> String {
             };
             format!("{name} ({} octets)", octets.len())
         }
+        Message::N2Lost => "loss of the N2 association".to_owned(),
         Message::Namf(message) => match message {
             namf::Message::N1N2MessageTransfer(_) => "message transfer request",
             namf::Message::N1N2MessageTransferResponse(Response { result: Ok(_), .. }) => {
@@ -258,6 +259,17 @@ fn amf_event(event: &amf::Event, names: &BTreeMap<NodeId, String>) -> String {
         amf::Event::GnbRefused { gnb, cause } => {
             format!("refused gNB {} of network {}: {cause:?}", gnb.gnb, gnb.plmn)
         }
+        amf::Event::GnbLost(gnb) => format!("lost {}", name(names, *gnb)),
+        amf::Event::GnbReset { gnb, cause } => {
+            format!("was reset by {}: {}", name(names, *gnb), reason(*cause))
+        }
+        amf::Event::ReportedByGnb { gnb, cause } => {
+            format!(
+                "got an error from {}: {}",
+                name(names, *gnb),
+                reason(*cause)
+            )
+        }
         amf::Event::TransferRefused(error) => {
             format!("could not pass on a message of an SMF: {error:?}")
         }
@@ -427,6 +439,8 @@ fn gnb_event(event: &gnb::Event, names: &BTreeMap<NodeId, String>) -> String {
             };
             format!("was refused by the AMF ({}) and {retry}", reason(*cause))
         }
+        gnb::Event::AmfLost => "lost the AMF".to_owned(),
+        gnb::Event::Reset { cause } => format!("was reset by the AMF: {}", reason(*cause)),
         gnb::Event::PhoneConnected { phone, .. } => format!("connected {}", name(phone)),
         gnb::Event::PhoneRejected { phone } => format!("turned {} away", name(phone)),
         gnb::Event::PhoneContextSetUp { phone } => {

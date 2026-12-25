@@ -10,8 +10,15 @@
 //! answers with its end of a tunnel to the UPF (TS 38.413 §8.2.1). In the tunnels it
 //! carries the packets of phones as GTP-U in real octets, see [`Message::N3`].
 //!
+//! # When N2 fails
+//!
+//! If the AMF resets phones, the gNB lets them go (TS 38.413 §8.7.4). If the association with
+//! the AMF is lost, whoever runs the gNB says so with [`Message::N2Lost`]. The gNB then lets
+//! all phones go, and sets up again.
+//!
 //! # What it leaves out
 //!
+//! - It never loses a part of its own state, so it does not start an NG Reset.
 //! - The radio is not encrypted, so the gNB neither checks the algorithms in an
 //!   Initial Context Setup Request nor keeps the key.
 //! - It has one cell, one network and one AMF.
@@ -31,6 +38,7 @@ extern crate alloc;
 mod connections;
 mod message;
 mod n2;
+mod reset;
 mod sessions;
 mod user_plane;
 
@@ -117,7 +125,8 @@ impl Config {
 enum Setup {
     NotStarted,
     Requested,
-    Refused,
+    /// The AMF refused the gNB, or is lost. A timer runs if the gNB tries again.
+    Down,
     Complete,
 }
 
@@ -301,19 +310,24 @@ impl Node for Gnb {
         match input {
             Input::Start => self.request_setup(ctx),
             Input::Timer(Timer::RetrySetup) => {
-                if self.setup == Setup::Refused {
+                if self.setup == Setup::Down {
                     self.request_setup(ctx);
                 }
             }
             Input::Message { from, message } => match message {
                 Message::N2(octets) if from == self.config.amf => self.handle_n2(&octets, ctx),
+                Message::N2Lost if from == self.config.amf => self.amf_lost(ctx),
                 Message::N3(datagram) if self.config.upfs.values().any(|upf| *upf == from) => {
                     self.receive_from_upf(from, &datagram, ctx);
                 }
                 Message::Uplink(uplink) if from != self.config.amf && from != ctx.node() => {
                     self.handle_uplink(from, uplink, ctx);
                 }
-                Message::N2(_) | Message::N3(_) | Message::Uplink(_) | Message::Downlink(_) => {
+                Message::N2(_)
+                | Message::N2Lost
+                | Message::N3(_)
+                | Message::Uplink(_)
+                | Message::Downlink(_) => {
                     ctx.emit(|| Event::Unexpected { from });
                 }
             },

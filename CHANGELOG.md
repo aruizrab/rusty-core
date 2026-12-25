@@ -43,6 +43,10 @@ vulnerability name its CVE or advisory.
   learns that when a phone is rejected or cannot come back.
 - The network can release a data session, with the step `network_close_session` of a scenario
   or the command `ReleaseSession` of the SMF, also while the session is still being set up.
+- NG Reset and Error Indication between a gNB and the AMF: both end the connections that
+  the other side does not know any more, and answer messages that make no sense in their
+  state. If their association is lost, the AMF forgets the phones of that gNB, and the gNB
+  lets them go and sets up again. Registered phones can come back.
 - The messages that control and carry user traffic (PFCP and GTP-U), decoded and encoded
   through types of our own.
 - An SMF and a UPF that control the user plane over PFCP: association, heartbeats, and
