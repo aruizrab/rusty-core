@@ -46,8 +46,8 @@ pub(super) struct GroupFile {
     /// When the phones register.
     arrival: ArrivalFile,
     /// How long after it starts to register each phone opens an IPv4 data session, such as
-    /// "1s". More than zero, because it has to be registered first. If it is not by then, it
-    /// opens the session as soon as it is. If absent, it does not open one.
+    /// "1s". More than zero. If it is not registered by then, it opens the session as soon as
+    /// it is. If absent, it does not open one.
     #[serde(default, deserialize_with = "present")]
     #[schemars(with = "Time", transform = without_default)]
     open_session_after: Option<Spanned<Time>>,
@@ -223,7 +223,7 @@ impl GroupFile {
     fn check_traffic(&self, problems: &mut Problems) {
         match &self.open_session_after {
             Some(wait) if wait.value.0.is_zero() => {
-                let message = "a phone cannot open a session at the moment that it starts to \
+                let message = "a phone is not registered yet at the moment that it starts to \
                                register, so this has to be more than zero"
                     .to_owned();
                 problems.add(wait.referenced, message);
