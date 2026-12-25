@@ -6,10 +6,11 @@ attacks. No outside expert has checked it. Report a weakness [in private](../SEC
 
 **The result:** today the program only runs simulations from a file, so there is little to attack. The
 most likely serious problem is an attack on how it is built and published. **That changes
-when it opens its first network port** in v0.3.0. What most has to be there by then: keys and random numbers
+when it opens its first network port**, in the milestone "Outside simulators connect to the core". What most has to be there by then: keys and random numbers
 that do not follow from the seed ([#295](https://github.com/aruizrab/rusty-core/issues/295)), a decision about who may attach ([#296](https://github.com/aruizrab/rusty-core/issues/296)), a limit on what
 strangers make the core remember ([#297](https://github.com/aruizrab/rusty-core/issues/297)), phones that cannot reach the host or the cluster ([#29](https://github.com/aruizrab/rusty-core/issues/29)), and
-recordings that do not expose real people ([#298](https://github.com/aruizrab/rusty-core/issues/298)).
+recordings that do not expose real people ([#298](https://github.com/aruizrab/rusty-core/issues/298)). A release can contain parts of a milestone, so
+released programs leave out the command `run` until these are there ([#191](https://github.com/aruizrab/rusty-core/issues/191)).
 
 **It is not made for a production network**, now or with these fixed.
 
@@ -57,27 +58,27 @@ recordings that do not expose real people ([#298](https://github.com/aruizrab/ru
 
 ### Planned
 
-| Interface | From | Who can send to it | Protection |
+| Interface | Milestone | Who can send to it | Protection |
 |---|---|---|---|
-| Measurements for Prometheus | v0.3.0 | Whoever reaches the port | Local machine only unless configured otherwise, and no identities ([#310](https://github.com/aruizrab/rusty-core/issues/310)) |
-| N2 (SCTP 38412) and N3 (UDP 2152) | v0.3.0 | Whoever reaches the port | The network around it. Encryption is left to the operator, see [#296](https://github.com/aruizrab/rusty-core/issues/296) |
-| N6, to real networks | v0.3.0 | Phones, and hosts that answer them | Phones cannot reach the host or the cluster ([#29](https://github.com/aruizrab/rusty-core/issues/29)) |
-| Recordings opened in the console | v0.3.0 | Whoever made the recording | [#299](https://github.com/aruizrab/rusty-core/issues/299) |
-| Container image | v0.3.0 | | No special rights ([#181](https://github.com/aruizrab/rusty-core/issues/181)) |
-| Control API: gRPC and REST | v0.4.0 | Whoever reaches the port, and websites in the user's browser | Local machine only, a token for every caller, TLS beyond that machine, checks of `Host` and `Origin` ([#52](https://github.com/aruizrab/rusty-core/issues/52), [#61](https://github.com/aruizrab/rusty-core/issues/61)) |
-| Snapshot files | v0.4.0 | Whoever made the snapshot | Checked before use. They hold keys ([#51](https://github.com/aruizrab/rusty-core/issues/51)) |
-| Core on the landing page | v0.4.0 | The visitor, for themselves | The browser's sandbox |
-| MCP, for AI agents | v0.5.0 | Agents, and texts that they read | Roles, a policy and an audit log ([#194](https://github.com/aruizrab/rusty-core/issues/194), [#195](https://github.com/aruizrab/rusty-core/issues/195), [#196](https://github.com/aruizrab/rusty-core/issues/196)) |
-| Python package for reinforcement learning, and text exported for language models | v0.5.0 | The user. The text holds what came from phones and gNBs | The same limits as for a scenario ([#300](https://github.com/aruizrab/rusty-core/issues/300)), and no keys in the text ([#198](https://github.com/aruizrab/rusty-core/issues/198)) |
-| Calls between functions (HTTP/2) and N4 (UDP 8805) | v0.7.0 | Whoever reaches the port | TLS and tokens for the calls ([#209](https://github.com/aruizrab/rusty-core/issues/209), [#114](https://github.com/aruizrab/rusty-core/issues/114)), the network for N4 ([#301](https://github.com/aruizrab/rusty-core/issues/301)) |
-| Console and API of a cluster | v0.7.0 | Whoever reaches the gateway | Sign-in, and separate roles ([#72](https://github.com/aruizrab/rusty-core/issues/72)) |
-| Helm chart | v0.7.0 | Whoever installs it | Network policies ([#301](https://github.com/aruizrab/rusty-core/issues/301)), and a list of the cluster policies that it needs ([#210](https://github.com/aruizrab/rusty-core/issues/210)) |
-| N2 relay, SCTP on one side and TCP on the other | v0.7.0 | Radios, and whoever reaches the port | Encryption, and both ends prove who they are ([#189](https://github.com/aruizrab/rusty-core/issues/189)) |
-| Kubernetes operator | v0.8.0 | Whoever may change its resources in the cluster | No rights on the node, and the least that work in the cluster ([#188](https://github.com/aruizrab/rusty-core/issues/188)) |
-| NWDAF subscriptions | v0.8.0 | Core functions | As for the other calls between functions ([#187](https://github.com/aruizrab/rusty-core/issues/187), [#209](https://github.com/aruizrab/rusty-core/issues/209)) |
-| Roaming: calls (N32) and user packets (N9) between operators | v0.9.0 | Networks of other operators, and those between them | Both ends prove who they are, encryption, and filters at the edge ([#286](https://github.com/aruizrab/rusty-core/issues/286)) |
-| A 4G network, through N26 to its MME | v0.10.0 | The 4G network, and whoever reaches the port | Decided when it is built ([#288](https://github.com/aruizrab/rusty-core/issues/288)) |
-| Voice, if an existing IMS is attached | v0.11.0 | The IMS, and whoever reaches the port | Decided when it is built ([#287](https://github.com/aruizrab/rusty-core/issues/287)) |
+| Measurements for Prometheus | Outside simulators connect to the core | Whoever reaches the port | Local machine only unless configured otherwise, and no identities ([#310](https://github.com/aruizrab/rusty-core/issues/310)) |
+| N2 (SCTP 38412) and N3 (UDP 2152) | Outside simulators connect to the core | Whoever reaches the port | The network around it. Encryption is left to the operator, see [#296](https://github.com/aruizrab/rusty-core/issues/296) |
+| N6, to real networks | Outside simulators connect to the core | Phones, and hosts that answer them | Phones cannot reach the host or the cluster ([#29](https://github.com/aruizrab/rusty-core/issues/29)) |
+| Recordings opened in the console | A saved run opens in the browser | Whoever made the recording | [#299](https://github.com/aruizrab/rusty-core/issues/299) |
+| Container image | Outside simulators connect to the core | | No special rights ([#181](https://github.com/aruizrab/rusty-core/issues/181)) |
+| Control API: gRPC and REST | A live core runs in the browser | Whoever reaches the port, and websites in the user's browser | Local machine only, a token for every caller, TLS beyond that machine, checks of `Host` and `Origin` ([#52](https://github.com/aruizrab/rusty-core/issues/52), [#61](https://github.com/aruizrab/rusty-core/issues/61)) |
+| Snapshot files | A live core runs in the browser | Whoever made the snapshot | Checked before use. They hold keys ([#51](https://github.com/aruizrab/rusty-core/issues/51)) |
+| Core on the landing page | A live core runs in the browser | The visitor, for themselves | The browser's sandbox |
+| MCP, for AI agents | AI agents operate the core | Agents, and texts that they read | Roles, a policy and an audit log ([#194](https://github.com/aruizrab/rusty-core/issues/194), [#195](https://github.com/aruizrab/rusty-core/issues/195), [#196](https://github.com/aruizrab/rusty-core/issues/196)) |
+| Python package for reinforcement learning, and text exported for language models | AI agents operate the core | The user. The text holds what came from phones and gNBs | The same limits as for a scenario ([#300](https://github.com/aruizrab/rusty-core/issues/300)), and no keys in the text ([#198](https://github.com/aruizrab/rusty-core/issues/198)) |
+| Calls between functions (HTTP/2) and N4 (UDP 8805) | The core runs on a Kubernetes cluster | Whoever reaches the port | TLS and tokens for the calls ([#209](https://github.com/aruizrab/rusty-core/issues/209), [#114](https://github.com/aruizrab/rusty-core/issues/114)), the network for N4 ([#301](https://github.com/aruizrab/rusty-core/issues/301)) |
+| Console and API of a cluster | The core runs on a Kubernetes cluster | Whoever reaches the gateway | Sign-in, and separate roles ([#72](https://github.com/aruizrab/rusty-core/issues/72)) |
+| Helm chart | The core runs on a Kubernetes cluster | Whoever installs it | Network policies ([#301](https://github.com/aruizrab/rusty-core/issues/301)), and a list of the cluster policies that it needs ([#210](https://github.com/aruizrab/rusty-core/issues/210)) |
+| N2 relay, SCTP on one side and TCP on the other | The core runs on a Kubernetes cluster | Radios, and whoever reaches the port | Encryption, and both ends prove who they are ([#189](https://github.com/aruizrab/rusty-core/issues/189)) |
+| Kubernetes operator | The core runs on a Kubernetes cluster | Whoever may change its resources in the cluster | No rights on the node, and the least that work in the cluster ([#188](https://github.com/aruizrab/rusty-core/issues/188)) |
+| NWDAF subscriptions | The core analyses its own data | Core functions | As for the other calls between functions ([#187](https://github.com/aruizrab/rusty-core/issues/187), [#209](https://github.com/aruizrab/rusty-core/issues/209)) |
+| Roaming: calls (N32) and user packets (N9) between operators | Phones roam into other networks | Networks of other operators, and those between them | Both ends prove who they are, encryption, and filters at the edge ([#286](https://github.com/aruizrab/rusty-core/issues/286)) |
+| A 4G network, through N26 to its MME | Phones move between 5G and 4G | The 4G network, and whoever reaches the port | Decided when it is built ([#288](https://github.com/aruizrab/rusty-core/issues/288)) |
+| Voice, if an existing IMS is attached | Phones call each other | The IMS, and whoever reaches the port | Decided when it is built ([#287](https://github.com/aruizrab/rusty-core/issues/287)) |
 
 ## Threats
 
