@@ -1,0 +1,129 @@
+# Architecture
+
+This is the intended design, and much of it is not built yet. The issues of the [goals](goals.md) say what is.
+The reasons behind the main choices are in the [decision records](adr/).
+[ADR 6](adr/0006-crate-layers.md) and [CONTRIBUTING.md](../CONTRIBUTING.md#where-code-goes) say which crate and layer code
+belongs in.
+
+## Overview
+
+```mermaid
+flowchart TB
+  Scenario[Scenario: one YAML file and a seed] --> Runtime
+  Clients[Console, agents, scripts] --> API[Control API]
+  API -- "recorded actions" --> Runtime
+  subgraph Runtime [Runtime: scheduler, hooks and Ctx]
+    RAN[Simulated gNBs and phones]
+    NF[Core functions]
+    RAN <-- "N1, N2, N3" --> NF
+  end
+  Runtime -- "every event" --> Bus[Event bus]
+  Bus --> Data[Dataset: pcapng, JSONL, Parquet, KPIs, labels, manifest]
+  Bus -- "filtered stream" --> API
+```
+
+Every core function, gNB and phone is a state machine with one entry point,
+`handle(input, &mut Ctx)`. Time, timers, randomness, outgoing messages and events all go through `Ctx`.
+Nothing else reaches the outside world.
+
+## Modes
+
+| | `sim` | `run` | `distributed` |
+|---|---|---|---|
+| Clock | Virtual | Wall clock | Wall clock |
+| Processes | One | One | One per function |
+| Outside peers | None | Radio and phone simulators over N2 and N3 | The same |
+| Between functions | Direct calls, or HTTP/2 from v0.7.0 | The same | HTTP/2, PFCP |
+| Same bytes every time | Yes | No | No |
+| Pause, step, snapshot, fork | Yes | No | No |
+| In a browser | Yes | No, browsers have no raw sockets | No |
+
+`sim` can also play at the speed of the wall clock, so our own phones and gNBs can be watched in real time, then
+paused and stepped.
+
+Snapshots stop at `sim` because a peer outside the process keeps its own state and timers, which we
+cannot save or rewind.
+
+## Functions
+
+| Function | From |
+|---|---|
+| AMF, AUSF, UDM/UDR, simulated gNB and phone | v0.1.0 |
+| SMF, UPF | v0.2.0 |
+| PCF, NSSF | v0.6.0; until then policy and slice selection come from the scenario |
+| NRF | v0.7.0, when functions first need to find each other |
+| NWDAF subset | v0.8.0, after all others |
+
+TS 23.502 §4.3.2.2.1 (step 7a) lets the
+SMF apply local policy when there is no dynamic policy.
+
+## Rules
+
+1. **Pure function crates.** No I/O, async runtime, wall clock, global state or unordered map iteration
+   inside a function or simulated node. CI enforces it.
+2. **Reproducible arithmetic.** Rust documents the precision of functions such as `ln` and `powf` as
+   [varying by platform](https://doc.rust-lang.org/nightly/std/primitive.f64.html). State machines use
+   integers. The radio model uses one bundled math library on every platform.
+3. **Real bytes.** N1, N2, N3 and N4 messages are always encoded and decoded, never passed as structures.
+   Calls between functions are passed directly by default. From v0.7.0 a capture renders them as HTTP/2, a test
+   keeps that rendering equal to what `distributed` mode sends, and a setting makes `sim` and `run` exchange real
+   HTTP/2 instead.
+4. **State can be saved.** All state serializes, including random generators and pending timers.
+5. **No required kernel features.** See
+   [ADR 4](adr/0004-no-kernel-dependencies.md) and, for SCTP, [ADR 7](adr/0007-sctp-backends.md). Optional accelerators may exist, but every feature works
+   without them.
+6. **All input is hostile.** Decoders return errors, never panic, and never allocate from an unchecked
+   length. Each has a fuzz target. `unsafe` is forbidden in every crate. Only the maintainer can grant an
+   exception, case by case, after an ADR shows that no well-tested library does the job.
+7. **Secrets stay out of the data.** Keys are redacted from logs, events and API responses. Captures of
+   encrypted signaling need keys to be readable, so a scenario can explicitly export its keys, but only
+   those that the simulation generated itself. Configured keys are never exported.
+8. **Procedures cite their clause.**
+
+## Datasets
+
+[datasets.md](datasets.md) describes what a run records today. In the end, a run directory holds one pcapng file per interface, event tables in JSONL and Parquet, KPIs named after
+TS 28.552, ground-truth labels, and `manifest.json` with the scenario hash, seed, version, per-node 3GPP
+release and checksums.
+
+- Every event has an identifier, a virtual time and the identifier of the event that caused it.
+- Datasets store message bytes, not decoded fields. The same codec decodes them on demand, including in
+  the browser.
+- Hooks may observe, change, delay or drop a message. Whatever a hook does is itself an event, and is
+  where the labels come from.
+- The manifest checksum covers the content. Wall-clock times and host details stay outside it.
+- Parquet files are only identical with the same writer version, so that version is pinned and recorded.
+
+## Control API
+
+- One protobuf definition is the source for gRPC, REST and MCP. The browser build exposes the same calls
+  over messages to a Web Worker.
+- Only unary and server-streaming calls, because browsers cannot do bidirectional gRPC.
+- A first call returns the mode, role and capabilities, so clients hide what a core cannot do.
+- Streams are filtered on the server, resume from a cursor and report what they dropped.
+- Permissions separate reading, operator actions and scenario actions. Every action is written to a
+  hash-chained audit log.
+- Even a core on the user's own machine checks the `Host` and `Origin` headers and asks for a token.
+  Otherwise any website the user visits could try to drive it.
+- In `sim`, each action is recorded with its virtual time. Replaying the log reproduces the session.
+
+## 3GPP releases
+
+Release 17 is the baseline. Release 18 and 19 are profiles set per node. Codecs may understand newer
+information elements than a profile allows, so a check after encoding rejects anything the profile does
+not permit.
+
+## Testing
+
+| Level | What |
+|---|---|
+| Unit | State machines with controlled time, published cryptographic test vectors |
+| Reproducibility | Each reference scenario twice natively and once as wasm, comparing checksums |
+| Independent decoding | `tshark` reports no malformed packets; decode and re-encode gives equal bytes |
+| Fuzzing | Every decoder, briefly on each pull request and longer on a schedule |
+| Interoperability | [UERANSIM](https://github.com/aligungr/UERANSIM), [PacketRusher](https://github.com/HewlettPackard/PacketRusher) and [OCUDU](https://docs.ocudu.org/pdf/ocudu-tutorials.pdf), the successor of srsRAN, as separate unmodified programs |
+| Performance | A fixed scenario tracked over time |
+
+## Open questions
+
+- May 3GPP's OpenAPI files be redistributed here? Until confirmed, none are committed.
