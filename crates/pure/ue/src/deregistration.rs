@@ -14,7 +14,7 @@ use rusty_core_types::Guti;
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    Ctx, Departure, Deregistered, Event, Known, Phone, Registered, State, Timer, Uplink,
+    Ctx, Departure, Deregistered, Event, Failure, Known, Phone, Registered, State, Timer, Uplink,
     registration::LONG_PAUSE,
     session::{Outcome, Session},
 };
@@ -70,6 +70,7 @@ impl Phone {
     ) -> State {
         if switch_off {
             self.waits.switched_off();
+            self.refusals.switched_off(ctx);
         }
         let known = match state {
             State::Deregistered(mut deregistered) => {
@@ -242,6 +243,13 @@ impl Phone {
                 return self.removed(known, request.cause, ctx);
             }
             Outcome::Other(Nas::AuthenticationReject(_)) => {
+                // The phone wants to leave, so it does not matter when it could register again.
+                let failure = Failure::AuthenticationRejected;
+                if leaving.session.is_protected() {
+                    self.refusals.believe(failure);
+                } else {
+                    self.refusals.doubt(failure, ctx);
+                }
                 self.identity.forget_suci(ctx);
                 leaving.end(ctx);
                 return gone(Known::default(), Departure::AuthenticationRejected, ctx);

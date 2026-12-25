@@ -246,6 +246,8 @@ pub enum Timer {
     ShortPause,
     /// T3502: time to try again after many attempts.
     LongPause,
+    /// T3247: time to forget that somebody refused the phone without protection.
+    Refusal,
     /// T3516: the answer to a challenge is no longer of use.
     AnswerLifetime,
     /// T3519: time to conceal the permanent identity anew.
