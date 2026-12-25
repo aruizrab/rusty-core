@@ -53,6 +53,12 @@ const FIRST_GNB_GROUP: u32 = 100;
 /// Phones fill the groups from this one up to twice its number.
 const FIRST_PHONE_GROUP: u32 = 1 << 22;
 
+/// The lowest number of a data session.
+const FIRST_SESSION: PduSessionId = match PduSessionId::new(1) {
+    Ok(session) => session,
+    Err(_) => panic!("1 is a valid number"),
+};
+
 /// A run that is ready to start.
 pub struct Simulation {
     /// The nodes, none of which has started.
@@ -171,7 +177,7 @@ impl Simulation {
                         self.registered_at_end.insert(node);
                     }
                     // It starts without any session.
-                    self.sessions_at_end.retain(|(phone, _)| *phone != node);
+                    self.expect_no_sessions(node);
                     Command::Register
                 }
                 Action::OpenSession(open) => {
@@ -214,6 +220,17 @@ impl Simulation {
         let timeline = AnyNode::Timeline(Timeline::new(steps));
         self.add(TIMELINE, TIMELINE_NAME, timeline)?;
         Ok(())
+    }
+
+    /// Forgets the data sessions of one phone. It does not look at those of the others,
+    /// because there can be hundreds of thousands.
+    fn expect_no_sessions(&mut self, phone: NodeId) {
+        let sessions = self.sessions_at_end.range((phone, FIRST_SESSION)..);
+        let own = sessions.take_while(|(other, _)| *other == phone);
+        let own: Vec<_> = own.copied().collect();
+        for session in own {
+            self.sessions_at_end.remove(&session);
+        }
     }
 
     fn add(&mut self, id: NodeId, name: &str, node: AnyNode) -> Result<(), DuplicateNode> {

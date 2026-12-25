@@ -569,6 +569,28 @@ fn knows_which_data_sessions_should_be_open_at_the_end() {
     let open = "at: 1500ms, do: open_session";
     let again = simulation(&with_steps(&[open, "at: 1600ms, do: register"]));
     assert_eq!(again.sessions_at_end, [].into());
+    // The other phones keep theirs, whether they come before or after it.
+    let phones = "phones:
+  phone-0: {supi: imsi-999700000000000, gnb: gnb-1}
+  phone-2: {supi: imsi-999700000000002, gnb: gnb-1}";
+    let steps = "timeline:
+  - {at: 100ms, phone: phone-0, do: register}
+  - {at: 100ms, phone: phone-0, do: open_session, session: 15}
+  - {at: 100ms, phone: phone-2, do: register}
+  - {at: 100ms, phone: phone-2, do: open_session}";
+    let several = with_steps(&[
+        open,
+        "at: 1500ms, do: open_session, session: 15",
+        "at: 1600ms, do: register",
+    ]);
+    let several = simulation(
+        &several
+            .replace("phones:", phones)
+            .replace("timeline:", steps),
+    );
+    let expected = [("phone-0", 15), ("phone-2", 1)]
+        .map(|(phone, session)| (node(&several, phone), PduSessionId::new(session).unwrap()));
+    assert_eq!(several.sessions_at_end, expected.into());
     let yaml = with_steps(&[open]);
     let refused = yaml.replace("gnb: gnb-1", "gnb: gnb-1\n    subscription: wrong_key");
     assert_eq!(simulation(&refused).sessions_at_end, [].into());
