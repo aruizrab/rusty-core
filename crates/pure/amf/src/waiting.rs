@@ -63,10 +63,15 @@ impl Amf {
         if !self.phones.is_released(id) {
             self.start_timer(id, &step, ctx);
             let is_changing_keys = matches!(step, Step::SecurityMode { .. });
+            let is_registered = matches!(step, Step::Registered { .. });
             self.phones.set_step(id, step);
             if !is_changing_keys {
                 let held = self.phones.take_held(id);
-                self.deliver_held(held, ctx);
+                if is_registered {
+                    self.deliver_with_old_keys(id, held, ctx);
+                } else {
+                    self.deliver_held(held, ctx);
+                }
             }
         }
     }

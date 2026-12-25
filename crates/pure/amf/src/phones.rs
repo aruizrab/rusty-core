@@ -709,14 +709,14 @@ impl Phones {
         }
     }
 
-    /// Whether a phone is about to get new keys, and what is left of the counts of the old
-    /// ones is for the messages that do that (TS 24.501 §4.4.3.5).
+    /// Whether what is left of the counts of a phone's keys is for the messages that give it
+    /// new ones (TS 24.501 §4.4.3.5).
     pub(crate) fn saves_counts(&self, id: AmfUeNgapId) -> bool {
-        self.by_id.get(&id).is_some_and(|phone| {
-            let security = phone.security.as_ref();
-            !matches!(phone.step, Step::Registered { .. })
-                && security.is_some_and(|security| security.context.sends_left() <= RESERVE)
-        })
+        let security = self
+            .by_id
+            .get(&id)
+            .and_then(|phone| phone.security.as_ref());
+        security.is_some_and(|security| security.context.sends_left() <= RESERVE)
     }
 
     /// Keeps something for a phone until [`Self::take_held`]. Gives it back if too much

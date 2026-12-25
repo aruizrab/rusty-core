@@ -103,8 +103,8 @@ pub enum Error {
     UeNotReachable,
     /// `MANDATORY_IE_MISSING`: there is nothing to send.
     MandatoryIeMissing,
-    /// `INSUFFICIENT_RESOURCES`: too much waits for the phone already. The SMF may try
-    /// again later.
+    /// `INSUFFICIENT_RESOURCES`: too much waits for the phone already, or it needs new keys
+    /// and did not get them. The SMF may try again later.
     InsufficientResources,
     /// `SYSTEM_FAILURE`: for example, the message is too long.
     SystemFailure,
