@@ -187,10 +187,11 @@ impl Amf {
         }
     }
 
-    /// Handles what waited for a phone that did not get new keys. If the old ones have too
-    /// few counts left, messages for the phone are refused. Waiting on would ask for new keys
-    /// again at once, for as long as the AUSF fails.
-    pub(crate) fn deliver_with_old_keys(
+    /// Handles what waited for a phone once the change of its keys has ended. With new keys,
+    /// all of it is sent. If the phone did not get any and the old ones have too few counts
+    /// left, messages for the phone are refused, or dropped if no SMF asked for the delivery.
+    /// Waiting on would ask for new keys again at once, for as long as the AUSF fails.
+    pub(crate) fn deliver_after_key_change(
         &mut self,
         id: AmfUeNgapId,
         held: Vec<Delivery>,
@@ -274,8 +275,12 @@ impl Amf {
         }) = &delivery.gnb
         else {
             let nas = nas.ok_or(namf::Error::MandatoryIeMissing)?;
-            self.send_nas(id, nas, ctx);
-            return Ok(Transferred::Initiated);
+            // What can be protected also fits into NGAP, so this does not fail today.
+            return if self.send_nas(id, nas, ctx) {
+                Ok(Transferred::Initiated)
+            } else {
+                Err(namf::Error::SystemFailure)
+            };
         };
         let (amf_ue_id, ran_ue_id) = (id, connection.ran_id);
         let (task, message): (_, ngap::Message) = match command {

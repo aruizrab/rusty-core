@@ -69,8 +69,9 @@ vulnerability name its CVE or advisory.
 - The AMF passes the messages about data sessions between phones, gNBs and SMFs. It picks
   the SMF by slice, returns to the phone what no SMF can get, and ends the sessions of a
   phone that registers from the start. While a phone changes its keys, up to 32 of these
-  messages wait for it. The AMF drops those beyond that, and answers with an error if an SMF
-  asked for the delivery.
+  messages wait for it. The AMF drops those beyond that, and those for the phone itself if it
+  gets no new keys and the old ones are nearly used up. It answers with an error if an SMF asked for
+  the delivery.
 - Simulated gNBs set up and release data sessions: they keep the tunnel to the UPF and the
   flows, give each session a tunnel of its own, and name the sessions of a phone whose
   connection is lost. They carry the packets of phones in tunnels to the UPF, and tell it
@@ -119,6 +120,10 @@ vulnerability name its CVE or advisory.
 
 ### Changed
 
+- A simulated phone that is refused in a message without protection tries again after 30 to 60
+  minutes, because anyone could have sent it. It stops for good after about ten such refusals
+  that are about its SIM or its use of 5G. That includes phones with a wrong key, so longer runs
+  with them differ from before.
 - A run needs about half as much memory: 1 GiB is now enough for 100,000 phones with a data
   session each, if nothing is recorded.
 - `rusty-core` without arguments prints its usage. `rusty-core --version` prints
