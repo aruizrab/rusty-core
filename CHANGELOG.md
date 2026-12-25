@@ -47,6 +47,8 @@ vulnerability name its CVE or advisory.
   the other side does not know any more, and answer messages that make no sense in their
   state. If their association is lost, the AMF forgets the phones of that gNB, and the gNB
   lets them go and sets up again. Registered phones can come back.
+- A gNB asks the AMF again to accept it if the AMF neither accepts nor refuses it within five
+  seconds.
 - The messages that control and carry user traffic (PFCP and GTP-U), decoded and encoded
   through types of our own.
 - An SMF and a UPF that control the user plane over PFCP: association, heartbeats, and

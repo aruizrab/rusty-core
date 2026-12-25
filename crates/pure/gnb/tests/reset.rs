@@ -210,6 +210,8 @@ fn sets_up_again_after_it_lost_the_amf() {
     );
     bench.amf(setup_response());
     assert!(bench.gnb().is_ready());
+    let did = bench.run_until(Time::ZERO.after(Duration::from_secs(60)));
+    assert_eq!(did, [], "it asks once");
     bench.phone(PHONE, connect());
     assert!(is_connected(&mut bench, PHONE));
 }
@@ -241,7 +243,7 @@ fn a_refused_gnb_keeps_its_pause_when_the_amf_is_lost() {
             bench.run_until(Time::ZERO.after(Duration::from_secs(9))),
             []
         );
-        let did = bench.run_until(Time::ZERO.after(Duration::from_secs(60)));
+        let did = bench.run_until(Time::ZERO.after(Duration::from_secs(12)));
         assert_eq!(did.len(), usize::from(time_to_wait.is_some()));
     }
 }

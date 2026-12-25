@@ -4,7 +4,7 @@ use core::time::Duration;
 
 use rusty_core_codec::ngap::{CriticalityDiagnostics, NgReset, NgResetAcknowledge, ResetType};
 
-use crate::{Ctx, Event, Gnb, ReleaseReason, Setup, Timer};
+use crate::{Ctx, Event, Gnb, ReleaseReason, Setup};
 
 /// How long the gNB waits before it sets up again after it lost the AMF. Our choice.
 const RETRY_AFTER_LOSS: Duration = Duration::from_secs(1);
@@ -59,7 +59,7 @@ impl Gnb {
         self.release_all(ReleaseReason::AmfLost, ctx);
         if matches!(self.setup, Setup::Requested | Setup::Complete) {
             self.setup = Setup::Down;
-            ctx.set_timer(RETRY_AFTER_LOSS, Timer::RetrySetup);
+            self.retry_setup_after(RETRY_AFTER_LOSS, ctx);
         }
     }
 

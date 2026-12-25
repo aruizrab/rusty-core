@@ -173,6 +173,8 @@ pub enum Event {
         /// Why, if the AMF said so.
         cause: Option<Cause>,
     },
+    /// The AMF neither accepted nor refused the gNB in time. The gNB asks again.
+    SetupNotAnswered,
     /// A phone connected.
     PhoneConnected {
         /// The phone.
