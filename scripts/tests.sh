@@ -37,6 +37,17 @@ rest='18.5 KiB | 19.5 KiB | 46 | 4000000 | A |'
 expect "the newest measurement comes first" "| 2222222 | $times | 6300000 | $rest
 | 1111111 | $times |  | $rest" "$({ scale 11111111; scale 22222222 6300000; } | scripts/scale-table.sh | tail -n +3)"
 
+goals=$(mktemp)
+milestones() { # text below the heading
+  printf '# Goals\n\n## Milestones\n%b\n## Rules\n\n### No milestone\n' "$1" >"$goals"
+  scripts/sync-milestones.sh --print "$goals" 2>/dev/null | jq -r '"\(.title): \(.description | split("\n")[0])"' || echo refused
+}
+expect "milestones end at the next chapter" $'One: Text\nTwo: More' "$(milestones 'Intro\n\n### One\n\nText\n\n### Two\n\nMore\n')"
+expect "a relative link in a milestone is refused" refused "$(milestones '\n### One\n\n[here](x.md)\n')"
+expect "a file without milestones is refused" refused "$(milestones 'Intro\n')"
+expect "the milestones in the goals can be copied" 15 "$(scripts/sync-milestones.sh --print | wc -l)"
+rm "$goals"
+
 guide=$(mktemp)
 follow() { # guide, with ~~~ around its blocks
   tr '~' '`' <<<"$1" >"$guide"

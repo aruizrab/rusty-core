@@ -22,13 +22,13 @@ Dependencies between issues use GitHub's "blocked by" relation. Labels are defin
 
 ## Goals
 
-[goals.md](goals.md) holds what the maintainer wants, and below each goal its
-requirements with the issues that cover them. Goals have no issues of their own:
-[milestones](#milestones) are the steps to reach them, and the standing rules
-among them apply to every change.
+[goals.md](goals.md) holds what the maintainer wants. A goal that we can reach is a
+[milestone](#milestones), and the others are standing rules that apply to every
+change. Goals have no issues of their own.
 
-- When an issue covers a requirement that no listed issue covers, add it to
-  `goals.md` in the pull request that closes it, or in an earlier one.
+- Give every new feature, and every bug or test that serves a goal, its milestone.
+- When an issue covers a requirement that no listed issue covers, name it there in
+  `goals.md`, in the same or an earlier pull request.
 - The wording and the requirements belong to the maintainer. Adding an issue to a
   requirement is routine. Changing a requirement is not.
 
@@ -74,17 +74,18 @@ repeat a label change or say that work continues.
 A milestone is a set of issues that together achieve something you can see. Its
 name says what, and its description says when it is achieved. It is not a version
 and is never named after one: a release contains whatever is on `main` by then,
-often parts of several milestones. In documents, name a planned feature's
+often parts of several milestones. The text comes from `goals.md`, and the tracking
+workflow copies it to GitHub, so never edit a milestone there. In documents, name a planned feature's
 milestone, not a version.
 
-It closes when all its issues are closed. Move unfinished issues out
+It closes when all its requirements are met. Move unfinished issues out
 explicitly, with a comment, rather than letting a milestone linger.
 
 Milestones are not a queue. Work on several can go on at once, and a milestone
 never holds an issue back. Only an open issue in its "blocked by" list
 does. Add such a link only if the work really cannot start without the other.
-[ROADMAP.md](../ROADMAP.md#milestones) lists them in the order that we prefer, for
-when there is a choice.
+[goals.md](goals.md#milestones) lists them in the order that we prefer, for when
+there is a choice.
 
 There is no project board. It would be a second copy of the status that can
 drift from the labels. Filter issues by label or milestone instead.
