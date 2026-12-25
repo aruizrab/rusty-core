@@ -913,13 +913,15 @@ fn tries_again_after_a_reject_that_anyone_can_send() {
         let mut bench = Bench::registering();
         let did = bench.plain(RegistrationReject { cause });
         assert_eq!(did, gives_up(Failure::Rejected(cause))[1..]);
-        bench.wait(SHORT_PAUSE);
-        // The next refusal finds it running.
+        // A refusal just before it can end finds it running. If it started anew, it would
+        // hardly ever be over so soon.
+        bench.wait((FOREVER / 2).saturating_sub(MOMENT));
+        bench.register();
         let did = bench.plain(RegistrationReject {
             cause: GmmCause::IllegalUe,
         });
         let after = doubts(&did, Failure::Rejected(GmmCause::IllegalUe));
-        assert!(after <= FOREVER.saturating_sub(SHORT_PAUSE));
+        assert!(after <= FOREVER / 2 + MOMENT, "{cause:?}: {after:?}");
     }
 }
 
@@ -994,6 +996,8 @@ fn believes_a_refusal_that_comes_too_often() {
         let after = doubts(&did, Failure::Rejected(cause));
         assert_eq!(request_in(&bench.wait(after)), first_request());
     }
+    let cause = GmmCause::N1ModeNotAllowed;
+    assert_eq!(refusals_until_it_stops(&mut bench, cause), 10);
 }
 
 /// After that, a refusal without protection has its full effect too.
