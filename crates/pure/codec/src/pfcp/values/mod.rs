@@ -98,14 +98,6 @@ impl Timestamp {
         #[expect(clippy::cast_possible_truncation, reason = "eras are meant to be lost")]
         Self(self.0.wrapping_add(time.as_secs() as u32))
     }
-
-    /// Whether this moment is later than the other one, if less than 68 years lie
-    /// between them. So the start of a new era does not matter.
-    #[must_use]
-    pub const fn is_after(self, other: Self) -> bool {
-        let ahead = self.0.wrapping_sub(other.0);
-        ahead != 0 && ahead < 1 << 31
-    }
 }
 
 /// Text or octets that the two functions have agreed on.
@@ -278,7 +270,14 @@ impl Element for FailedRuleId {
             3 => Self::Urr(Element::read(id, notes)?),
             4 => Self::Bar(Element::read(id, notes)?),
             1 => Self::Far(Element::read(id, notes)?),
-            _ => return Err(Fault::Value),
+            // Rules for access through several networks (MAR) and for reports on a session
+            // (SRR), which we do not have.
+            5 | 6 => return Err(Fault::Value),
+            // A receiver reads the types for future use as type 1.
+            _ => {
+                notes.incomplete();
+                Self::Far(Element::read(id, notes)?)
+            }
         })
     }
 

@@ -769,6 +769,24 @@ fn releases_a_session_that_was_offered_with_a_fault() {
     assert_eq!(bench.sessions(), [1]);
 }
 
+/// Session 1 and a command of the network to change it, without what it should say.
+const MODIFICATION: [u8; 4] = [0x2E, 1, 0, 203];
+
+#[test]
+fn does_not_change_a_session() {
+    let mut bench = Bench::open();
+    let did = bench.session_octets(1, MODIFICATION.into());
+    let refused = [told(1, 0, SmCause::MessageTypeNotImplemented)];
+    assert_eq!(after_fault(&did, Fault::UnknownType(203)), refused);
+    assert_eq!(bench.sessions(), [1]);
+
+    // It ignores the command while it closes the session, and goes on.
+    let mut bench = Bench::closing();
+    let did = bench.session_octets(1, MODIFICATION.into());
+    assert_eq!(after_fault(&did, Fault::UnknownType(203)), [unexpected()]);
+    assert_eq!(bench.wait(TIMER), [asked_to_close(1, 2)]);
+}
+
 /// Session 1, transaction 0 or 2, and a message without its mandatory cause.
 const fn without_cause(transaction: u8, code: u8) -> [u8; 4] {
     [0x2E, 1, transaction, code]

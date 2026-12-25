@@ -36,7 +36,8 @@ pub enum Fault {
     Qos,
     /// The `QoS` rules do not go together, a semantic error (§6.4.1.3): there is not
     /// exactly one default rule, two have the same number or precedence, or a session
-    /// of unstructured data has more than the default one.
+    /// of unstructured data has more than the default one or describes another flow.
+    /// Also one that changes or deletes what a new session does not have.
     QosSemantics,
     /// A packet filter in a `QoS` rule is wrong (§6.4.1.3).
     PacketFilter,
@@ -98,9 +99,11 @@ impl DecodeError {
     /// it, because a phone has no message to end what only a phone starts.
     ///
     /// A phone that was offered a session with a fault in its `QoS` asks to release
-    /// it. §6.4.1.3 lets it keep the session if only a rule besides the default one is
-    /// at fault, and ask for a change or use the later of two rules with one number.
-    /// That is not implemented.
+    /// it. Often, §6.4.1.3 lets it keep the session and ask for a change, such as when
+    /// only a rule or flow besides the default one is at fault. That is not implemented.
+    ///
+    /// Whether the message has a transaction and a session comes first (§7.3), and is not
+    /// checked here. Without them, there is another answer or none.
     ///
     /// The answer has the transaction of the faulty message. For a request to
     /// release a session, which starts a transaction, the phone can take another.

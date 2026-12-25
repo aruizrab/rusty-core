@@ -19,7 +19,7 @@ use rusty_core_codec::{
         ReportType, Seid, SessionReportRequest, Timer, Timestamp,
         delivery::{ANSWER_LIFETIME, ANSWER_TIMEOUT, Datagram, Failure, RETRIES},
     },
-    traffic::TunnelDatagram,
+    traffic::{IpPacket, TunnelDatagram},
 };
 use rusty_core_node::NodeId;
 use rusty_core_smf::{self as smf, Loss, NotSent, Operation};
@@ -234,6 +234,28 @@ fn a_restart_right_after_the_setup_is_detected() {
     assert_eq!(smf[..2], [lost, smf::Event::SessionLost(session)]);
 }
 
+/// The other side then hears of a start that is earlier than the one it knows.
+#[test]
+fn a_restart_with_a_clock_that_went_back_is_detected() {
+    let (mut network, _) = with_session();
+    network.run(Duration::from_secs(10));
+    let mut config = smf_config();
+    config.epoch.0 -= 3600;
+    network.restart_smf(config, Duration::ZERO);
+    network.run(2 * MINUTE);
+    assert_eq!(network.sessions_of_upf(), []);
+    let session = network.establish(new_session()).unwrap();
+    network.settle();
+    assert_eq!(network.sessions_of_upf(), [session]);
+
+    network.restart_upf_with(earlier_upf_config(), Duration::ZERO);
+    let (smf, _) = network.after(2 * MINUTE);
+    let reason = Loss::Restarted;
+    let lost = smf::Event::AssociationLost { upf: UPF, reason };
+    let associated = smf::Event::Associated(UPF);
+    assert_eq!(smf, [lost, smf::Event::SessionLost(session), associated]);
+}
+
 /// An old heartbeat must not count as news after the restart.
 #[test]
 fn a_late_heartbeat_does_not_look_like_a_restart() {
@@ -287,7 +309,10 @@ fn a_restart_of_the_smf_removes_its_sessions() {
         reason,
         sessions: 1,
     };
-    assert_eq!(upf, [ended(End::Restarted), upf::Event::Associated(SMF)]);
+    // The setup came before the answer to the heartbeat that the UPF sent to be sure.
+    let associated = upf::Event::Associated(SMF);
+    let expected = [ended(End::Replaced), associated, upf::Event::Ignored];
+    assert_eq!(upf, expected);
     assert_eq!(network.sessions_of_upf(), []);
     assert_eq!(network.after(5 * MINUTE), (vec![], vec![]));
 
@@ -625,8 +650,10 @@ enum Step {
     Modify(prop::sample::Index, u32),
     Delete(prop::sample::Index),
     Wait(u64),
-    RestartSmf,
-    RestartUpf,
+    /// Whether its clock goes back.
+    RestartSmf(bool),
+    /// The same.
+    RestartUpf(bool),
 }
 
 fn step() -> impl Strategy<Value = Step> {
@@ -635,8 +662,8 @@ fn step() -> impl Strategy<Value = Step> {
         4 => (any::<prop::sample::Index>(), 1..u32::MAX).prop_map(|(i, t)| Step::Modify(i, t)),
         2 => any::<prop::sample::Index>().prop_map(Step::Delete),
         8 => (0..8_000_u64).prop_map(Step::Wait),
-        1 => Just(Step::RestartSmf),
-        1 => Just(Step::RestartUpf),
+        1 => any::<bool>().prop_map(Step::RestartSmf),
+        1 => any::<bool>().prop_map(Step::RestartUpf),
     ]
 }
 
@@ -690,8 +717,15 @@ proptest! {
                 Step::Wait(millis) => network.run(Duration::from_millis(millis)),
                 // A restart takes longer than any datagram is under way. Nothing in PFCP
                 // tells a UPF that a late request is from before a new association.
-                Step::RestartSmf => network.restart_smf(smf_config(), Duration::from_secs(6)),
-                Step::RestartUpf => network.restart_upf(Duration::from_secs(6)),
+                Step::RestartSmf(goes_back) => {
+                    let mut config = smf_config();
+                    config.epoch.0 -= if goes_back { 3600 } else { 0 };
+                    network.restart_smf(config, Duration::from_secs(6));
+                }
+                Step::RestartUpf(false) => network.restart_upf(Duration::from_secs(6)),
+                Step::RestartUpf(true) => {
+                    network.restart_upf_with(earlier_upf_config(), Duration::from_secs(6));
+                }
             }
         }
         network.fate = Box::new(deliver);
@@ -715,6 +749,14 @@ proptest! {
 #[test]
 fn the_rules_carry_traffic() {
     let (mut network, session) = with_session();
+    // ICMP echo requests without content, one from the phone and one for it.
+    let ping = |from: Ipv4Addr, to: Ipv4Addr| {
+        let mut octets = vec![0x45, 0, 0, 28, 0, 0, 0, 0, 64, 1, 0, 0];
+        octets.extend(from.octets());
+        octets.extend(to.octets());
+        octets.extend([8, 0, 0xF7, 0xFF, 0, 0, 0, 0]);
+        octets
+    };
     let server = Ipv4Addr::new(198, 51, 100, 7);
     let (request, answer) = (ping(PHONE, server), ping(server, PHONE));
 
@@ -731,6 +773,10 @@ fn the_rules_carry_traffic() {
     };
     let datagram = TunnelDatagram::new(in_tunnel.encode().unwrap());
     network.arrive_at_upf(GNB, upf::Message::N3(datagram));
+    let on_n6 = |octets| {
+        let stands_for = None;
+        upf::Message::N6(IpPacket { octets, stands_for })
+    };
     let sent = std::mem::take(&mut network.user_traffic);
     assert_eq!(sent, [(INTERNET, on_n6(request))]);
 

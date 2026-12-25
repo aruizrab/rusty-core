@@ -29,9 +29,12 @@ const FLOW: Qfi = match Qfi::new(1) {
     Err(_) => panic!("1 is a flow number"),
 };
 
-/// Of the only rule of its kind, so it only must not be 80, which is reserved in NAS
-/// (TS 24.501 §9.11.4.13).
-const PRECEDENCE: u8 = 255;
+/// Precedence of the rule for the phone. The default rule must have the highest value if it
+/// matches all packets (TS 24.501 §6.2.5.1.1.2).
+const RULE_PRECEDENCE: u8 = 255;
+/// Precedence of the detection rules in the UPF. Each direction has only one, so any value
+/// does.
+const PDR_PRECEDENCE: u32 = 255;
 
 /// Packets from the phone.
 const UPLINK: (PdrId, FarId) = (PdrId(1), FarId(1));
@@ -51,7 +54,7 @@ pub(crate) fn user_plane(address: Ipv4Addr, dnn: &Dnn, ambr: Ambr) -> NewSession
     };
     let pdr = |(id, far), detection, outer_header_removal| CreatePdr {
         id,
-        precedence: u32::from(PRECEDENCE),
+        precedence: PDR_PRECEDENCE,
         detection,
         outer_header_removal,
         far: Some(far),
@@ -192,7 +195,7 @@ pub(crate) fn accept(
                 direction: nas::Direction::Both,
                 matches: Matches::All,
             }],
-            precedence: PRECEDENCE,
+            precedence: RULE_PRECEDENCE,
             flow: FLOW,
         }],
         ambr: terms.ambr,

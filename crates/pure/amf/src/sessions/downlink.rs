@@ -337,8 +337,11 @@ fn answer_transfer(
 /// The AMF does not page it.
 fn without_connection(delivery: &Delivery) -> Result<Transferred, namf::Error> {
     match delivery.gnb.as_ref().map(|part| &part.command) {
-        // This holds even if the message for the phone can be skipped, because the clause
-        // demands it, and only recommends the answer about skipping.
+        // This holds even if the message for the phone can be skipped. The specifications
+        // disagree here: TS 23.502 §4.3.4.2 step 3b answers that the message was not
+        // transferred, with no exception for a request that also has a part for the gNB.
+        // TS 29.518 demands this error and only recommends that answer, and it defines the
+        // protocol, so it wins. An SMF that releases a session must expect the error.
         Some(ToGnb::Release(_)) => Err(namf::Error::UeInCmIdle),
         None if delivery.skip_if_idle => Ok(Transferred::Skipped),
         Some(ToGnb::SetUp(_)) | None => Err(namf::Error::UeNotReachable),

@@ -2,10 +2,11 @@
 
 use std::collections::BTreeSet;
 
+use regex_lite::Regex;
 use rusty_core_scenario::{
     Action, Interface, Name, Scenario, SessionType, Subscription, json_schema,
 };
-use rusty_core_types::PduSessionId;
+use rusty_core_types::{Dnn, PduSessionId};
 use serde_json::Value;
 
 const EXAMPLE: &str = include_str!("../../../../scenarios/one-phone.yaml");
@@ -294,6 +295,7 @@ fn reads_data_sessions() {
 #[test]
 fn rejects_wrong_details_of_a_data_session() {
     let long = format!("open_session, dnn: {}", ["a"; 51].join("."));
+    let long_label = format!("open_session, dnn: {}", "a".repeat(64));
     for (step, message) in [
         ("open_session, session: 0", "PDU"),
         ("open_session, session: 16", "PDU"),
@@ -305,6 +307,7 @@ fn rejects_wrong_details_of_a_data_session() {
         ("open_session, dnn: a..b", "DNN"),
         ("open_session, dnn:", "null is not allowed"),
         (&long, "DNN"),
+        (&long_label, "DNN"),
         ("register, session: 1", "`session` only belongs to"),
         ("register, session_type: ipv4", "only belongs to `open"),
         ("register, dnn: internet", "`dnn` only belongs to `open"),
@@ -410,16 +413,16 @@ fn places_of_words(schema: &Value, at: &str) -> BTreeSet<String> {
 fn rejects_a_map_in_place_of_a_word() {
     let cases = [
         (
-            "/$defs/StepFile/properties/do",
-            "do: register",
-            "do: WORD",
-            "register",
-        ),
-        (
             "/$defs/StepFile/properties/session_type",
             "do: deregister",
             "do: open_session\n    session_type: WORD",
             "ipv6",
+        ),
+        (
+            "/$defs/StepFile/properties/do",
+            "do: register",
+            "do: WORD",
+            "register",
         ),
         (
             "/$defs/CaptureFile/properties/interfaces/items",
@@ -682,6 +685,48 @@ fn broken_files_are_errors_and_not_crashes() {
         }
     }
     assert!(Scenario::parse(&"[".repeat(1_000_000)).is_err());
+}
+
+/// Editors use the schema, so it must not allow what the parser refuses.
+#[test]
+fn the_schema_and_the_parser_agree_on_names_of_data_networks() {
+    let schema: Value = serde_json::from_str(&json_schema()).unwrap();
+    let text = &schema["$defs"]["DnnText"];
+    let pattern = Regex::new(text["pattern"].as_str().unwrap()).unwrap();
+    let max = usize::try_from(text["maxLength"].as_u64().unwrap()).unwrap();
+    let label = |length| "a".repeat(length);
+    for (name, valid) in [
+        ("internet".to_owned(), true),
+        ("A-1.example".to_owned(), true),
+        (label(1), true),
+        (label(63), true),
+        (label(64), false),
+        (format!("{}.{}", label(35), label(63)), true),
+        (format!("{}.{}", label(36), label(63)), false),
+        (format!("a.{}", label(64)), false),
+        (String::new(), false),
+        ("a.".to_owned(), false),
+        ("a..b".to_owned(), false),
+        ("-a".to_owned(), false),
+        ("a-".to_owned(), false),
+        ("a_b".to_owned(), false),
+    ] {
+        assert_eq!(name.parse::<Dnn>().is_ok(), valid, "{name}");
+        let allowed = name.len() <= max && pattern.is_match(&name);
+        assert_eq!(allowed, valid, "{name}");
+    }
+}
+
+/// A tool may write the defaults of the schema into a file.
+#[test]
+fn the_defaults_of_a_step_in_the_schema_are_real() {
+    let schema: Value = serde_json::from_str(&json_schema()).unwrap();
+    let default = |key: &str| &schema["$defs"]["StepFile"]["properties"][key]["default"];
+    assert_eq!(default("session"), 1);
+    assert_eq!(default("session_type"), "ipv4");
+    assert_eq!(default("dnn"), &Value::Null);
+    let steps = actions(&["register", "open_session, session: 1, session_type: ipv4"]);
+    assert_eq!(steps, actions(&["register", "open_session"]));
 }
 
 /// To update the file: `cargo run -- schema > docs/scenario.schema.json`.

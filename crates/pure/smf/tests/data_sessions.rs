@@ -11,15 +11,14 @@ mod common;
 
 use std::{cell::RefCell, collections::BTreeMap, net::Ipv4Addr, rc::Rc, time::Duration};
 
-use common::{INTERNET, Network, UDM, UPF, deliver, on_n6, ping, smf_config};
+use common::{Network, UDM, UPF, deliver, smf_config};
 use rusty_core_codec::{
-    gtpu::{self, PduSessionContainer, Uplink},
     nas::{
         NasContainer,
         sm::{
-            self, Body, EstablishmentAccept, EstablishmentReject, EstablishmentRequest, PduAddress,
-            ReleaseCommand, ReleaseComplete, ReleaseReject, ReleaseRequest, SmCause, SscModes,
-            Status, Transaction,
+            self, Body, Direction, EstablishmentAccept, EstablishmentReject, EstablishmentRequest,
+            Matches, PacketFilter, PduAddress, QosRule, ReleaseCommand, ReleaseComplete,
+            ReleaseReject, ReleaseRequest, SmCause, SscModes, Status, Transaction,
         },
     },
     ngap::{
@@ -40,15 +39,13 @@ use rusty_core_codec::{
         nudm::{self, Allowed, DefaultQos, SessionData},
     },
     session::{Ambr, Arp, ArpPriority, BitRate, FiveQi, SessionType, SscMode},
-    traffic::TunnelDatagram,
 };
 use rusty_core_node::NodeId;
 use rusty_core_smf::{self as smf, AddressRange, DataNetwork, Event, Message};
 use rusty_core_types::{PduSessionId, Qfi, Supi, Teid};
-use rusty_core_upf as upf;
 
-const AMF: NodeId = NodeId::new(4, 0);
-const OTHER_AMF: NodeId = NodeId::new(4, 1);
+const AMF: NodeId = NodeId::new(6, 0);
+const OTHER_AMF: NodeId = NodeId::new(6, 1);
 
 const FIRST: Ipv4Addr = Ipv4Addr::new(10, 45, 0, 2);
 const SECOND: Ipv4Addr = Ipv4Addr::new(10, 45, 0, 3);
@@ -107,18 +104,6 @@ fn config() -> smf::Config {
         ]),
         ..smf_config()
     }
-}
-
-/// A packet of the phone as the gNB sends it on.
-fn on_n3(tunnel: Teid, packet: &[u8]) -> upf::Message {
-    let flow = Uplink::new(Qfi::new(1).unwrap());
-    let packet = gtpu::Packet {
-        teid: tunnel,
-        sequence: None,
-        container: Some(PduSessionContainer::Uplink(flow)),
-        message: gtpu::Message::Data(packet),
-    };
-    upf::Message::N3(TunnelDatagram::new(packet.encode().unwrap()))
 }
 
 /// A subscription that leaves everything to local policy.
@@ -570,9 +555,19 @@ fn a_phone_gets_an_ipv4_session_after_local_policy() {
     } = accept;
     assert_eq!(session_type, SessionType::Ipv4);
     assert_eq!(ssc_mode, SscMode::Mode1);
-    assert_eq!(qos_rules.len(), 1);
-    assert!(qos_rules[0].default);
-    assert_eq!(qos_rules[0].flow, one);
+    let rule = QosRule {
+        id: 1,
+        default: true,
+        filters: vec![PacketFilter {
+            id: 0,
+            direction: Direction::Both,
+            matches: Matches::All,
+        }],
+        // The highest, as TS 24.501 §6.2.5.1.1.2 demands.
+        precedence: 255,
+        flow: one,
+    };
+    assert_eq!(qos_rules, [rule]);
     assert_eq!((limit, cause), (ambr(100), None));
     assert_eq!(address, Some(PduAddress::V4(FIRST)));
     assert_eq!(slice, Some("1".parse().unwrap()));
@@ -958,16 +953,23 @@ fn a_upf_that_refuses_a_session_leaves_nothing_behind() {
 
 #[test]
 fn a_upf_that_refuses_the_tunnel_leaves_nothing_behind() {
-    let mut core = Core::new();
-    let (context, _) = core.offered(1);
-    let caught = core.catch(common::MODIFICATION);
-    core.update_from(AMF, context, None, Some(gnb_is_ready()));
-    core.upf_refuses(&caught, pfcp::Cause::RequestRejected);
-    let (answer, sent) = core.updated();
-    assert_eq!(answer.unwrap_err().error, nsmf::Error::UpfNotResponding);
-    assert_eq!(sent.len(), 1);
-    let release = transfer_in(sent[0].clone()).operation;
-    finish_release(&mut core, context, &release, false);
+    use pfcp::Cause::{RequestRejected, SessionContextNotFound};
+    for refusal in [RequestRejected, SessionContextNotFound] {
+        let mut core = Core::new();
+        let (context, _) = core.offered(1);
+        let caught = core.catch(common::MODIFICATION);
+        if refusal == SessionContextNotFound {
+            // The SMF does not know yet that the UPF lost the session.
+            core.network.restart_upf(SECONDS);
+        }
+        core.update_from(AMF, context, None, Some(gnb_is_ready()));
+        core.upf_refuses(&caught, refusal);
+        let (answer, sent) = core.updated();
+        assert_eq!(answer.unwrap_err().error, nsmf::Error::UpfNotResponding);
+        assert_eq!(sent.len(), 1);
+        let release = transfer_in(sent[0].clone()).operation;
+        finish_release(&mut core, context, &release, false);
+    }
 }
 
 /// TS 24.501 §6.4.1.7 e.
@@ -1320,52 +1322,6 @@ fn a_session_that_is_not_there_yet_cannot_be_released() {
     core.network.fate = Box::new(deliver);
     assert_eq!(core.reported(), [released(1)]);
     core.assert_nothing_is_left();
-}
-
-/// The real UPF does with packets what the SMF wants: both go by the same name of the
-/// data network, tunnels and flow, from what the gNB is told until the session ends.
-#[test]
-fn packets_pass_while_the_session_is_open() {
-    let mut core = Core::new();
-    let server = Ipv4Addr::new(198, 51, 100, 7);
-    let (request, answer) = (ping(FIRST, server), ping(server, FIRST));
-
-    let (context, transfer) = core.offered(1);
-    let Some(ToGnb::SetUp(setup)) = &transfer.operation.gnb else {
-        panic!("{:?}", transfer.operation.gnb);
-    };
-    let uplink = SetupRequestTransfer::decode(&setup.0).unwrap().uplink;
-    core.answer_transfer(&transfer, Ok(Transferred::Initiated));
-    assert_eq!(
-        core.gnb_says(context, gnb_is_ready()).0,
-        Ok(Updated::default())
-    );
-
-    let network = &mut core.network;
-    network.arrive_at_upf(common::GNB, on_n3(uplink.teid, &request));
-    let sent = std::mem::take(&mut network.user_traffic);
-    assert_eq!(sent, [(INTERNET, on_n6(request.clone()))]);
-    network.arrive_at_upf(INTERNET, on_n6(answer.clone()));
-    let sent = std::mem::take(&mut network.user_traffic);
-    let [(common::GNB, upf::Message::N3(datagram))] = &sent[..] else {
-        panic!("{sent:?}");
-    };
-    let packet = gtpu::Packet::decode(&datagram.octets).unwrap();
-    assert_eq!(packet.teid, Teid(77));
-    assert_eq!(packet.container.unwrap().qfi().get(), 1);
-    assert_eq!(packet.message, gtpu::Message::Data(&answer));
-
-    core.release(context);
-    core.sent();
-    let network = &mut core.network;
-    network.arrive_at_upf(common::GNB, on_n3(uplink.teid, &request));
-    network.arrive_at_upf(INTERNET, on_n6(answer));
-    let [(common::GNB, upf::Message::N3(datagram))] = &network.user_traffic[..] else {
-        panic!("{:?}", network.user_traffic);
-    };
-    let packet = gtpu::Packet::decode(&datagram.octets).unwrap();
-    let unknown = matches!(packet.message, gtpu::Message::ErrorIndication { .. });
-    assert!(unknown, "{packet:?}");
 }
 
 /// The AMF does not need to be told what it wanted itself (TS 29.502 §5.2.2.5).

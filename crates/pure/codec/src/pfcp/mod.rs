@@ -63,9 +63,6 @@ pub const PORT: u16 = 8805;
 /// than a hundred rules.
 pub const MAX_MESSAGE_LEN: usize = 16 * 1024;
 
-/// The most elements that [`Received::ignored`] lists.
-pub const MAX_IGNORED: usize = 32;
-
 /// What a message starts with (TS 29.244 §7.2.2).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct Header {
@@ -93,7 +90,8 @@ pub struct Message {
 pub struct Received {
     /// The message.
     pub message: Message,
-    /// The first [`MAX_IGNORED`] elements that are not in it, or only in part.
+    /// All elements that are not in it, or only in part. The same one several times in a
+    /// row is listed once.
     pub ignored: Vec<Ignored>,
 }
 

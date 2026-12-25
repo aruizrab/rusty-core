@@ -39,8 +39,9 @@ registration fails, the phone tries again by itself like a real one, for example
 seconds after the core did not answer. For that, `stop` has to leave enough time.
 
 Every slice leads to one data network, `internet`. **Only IPv4 data sessions with it
-work so far.** The core refuses any other, and then the run fails, unless the timeline
-closes the session again. A scenario cannot change what the core uses for them:
+work so far.** A phone that asks for `ipv4v6` gets an IPv4 session. The core refuses the
+other types and other data networks, and then the run fails, unless the timeline closes the
+session again. A scenario cannot change what the core uses:
 
 | What | Value |
 |---|---|
