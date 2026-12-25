@@ -40,6 +40,27 @@ Name a new directory, and the run is also
 cargo run -- sim scenarios/one-ping.yaml runs/first
 ```
 
+## Download and verify
+
+There is no release yet, so build from source. Each release will have
+static binaries for Linux on x86-64 and ARM64 under
+[Releases](https://github.com/aruizrab/rusty-core/releases). Before you run one, check
+that it was built from this repository. This needs the
+[GitHub CLI](https://cli.github.com), signed in to any account:
+
+```sh
+tag=v0.2.0 # The release that you downloaded.
+file=rusty-core-$tag-x86_64-unknown-linux-musl.tar.gz
+gh attestation verify "$file" --repo aruizrab/rusty-core \
+  --signer-workflow aruizrab/rusty-core/.github/workflows/release.yml \
+  --source-ref "refs/tags/$tag"
+```
+
+It fails if someone changed the file, or if anything but our release workflow made it for
+that tag. Add `--predicate-type https://cyclonedx.org/bom` to check the signed list of
+the crates in it (SBOM). `sha256sum --check --ignore-missing SHA256SUMS` finds a broken
+download, but does not show who made it.
+
 ## Where things are
 
 - **Progress:** [milestones](https://github.com/aruizrab/rusty-core/milestones)
@@ -53,7 +74,7 @@ cargo run -- sim scenarios/one-ping.yaml runs/first
 - **Contributing:** [contribution guide](CONTRIBUTING.md) and
   [code of conduct](CODE_OF_CONDUCT.md).
 - **Decisions and roles:** [ADRs](docs/adr) and [governance](GOVERNANCE.md).
-- **Releases:** [changelog](CHANGELOG.md).
+- **Releases:** [changelog](CHANGELOG.md) and [how they are made](docs/releasing.md).
 
 ## License
 

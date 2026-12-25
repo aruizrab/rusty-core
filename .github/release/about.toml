@@ -1,0 +1,14 @@
+# What cargo-about collects for the notices in a release. deny.toml decides which
+# licenses are allowed and why; this list must name the same ones.
+accepted = [
+  "Apache-2.0",
+  "Apache-2.0 WITH LLVM-exception",
+  "BSD-2-Clause",
+  "BSD-3-Clause",
+  "ISC",
+  "MIT",
+  "Unicode-3.0",
+  "Zlib",
+]
+ignore-dev-dependencies = true
+private = { ignore = true } # Our own crates: LICENSE covers them.
