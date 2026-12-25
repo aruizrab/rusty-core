@@ -86,8 +86,16 @@
 //! While a registered phone switches to new keys, it cannot read messages with the old ones.
 //! What an SMF has for it waits until that is over.
 //!
+//! # When a gNB fails
+//!
+//! A gNB that lost what it knew about its phones resets them, or sets up again (TS 38.413
+//! §8.7.4 and §8.7.1). If its association is lost, whoever runs the AMF says so with
+//! [`Message::N2Lost`]. In each case the connections of these phones end. Those that are
+//! registered stay so and can come back, through any gNB.
+//!
 //! # What it leaves out
 //!
+//! - It never loses a part of its own state, so it does not start an NG Reset.
 //! - There is no paging. A phone without a connection counts as not reachable.
 //! - It waits for an SMF without a time limit. A phone asks again if nothing happens.
 //! - Sessions for emergencies, over several accesses, or from another access or 4G.
@@ -128,6 +136,7 @@ mod ng_setup;
 mod phones;
 mod refusal;
 mod registration;
+mod reset;
 mod sessions;
 mod slices;
 mod waiting;
@@ -250,6 +259,7 @@ impl Node for Amf {
                     self.remove(supi, cause, ctx);
                 }
                 Message::N2(octets) => self.receive_ngap(from, &octets, ctx),
+                Message::N2Lost => self.gnb_lost(from, ctx),
                 Message::Namf(message) => self.receive_namf(from, message, ctx),
                 Message::Nsmf(message) => self.receive_nsmf(from, message, ctx),
                 Message::Nausf(message) if from == self.config.ausf => {

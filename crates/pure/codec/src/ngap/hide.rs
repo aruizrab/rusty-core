@@ -2,10 +2,11 @@ use alloc::{vec, vec::Vec};
 
 use super::{
     DownlinkNasTransport, ErrorIndication, InitialContextSetupFailure, InitialContextSetupRequest,
-    InitialContextSetupResponse, InitialUeMessage, KGnb, Message, NgSetupFailure, NgSetupRequest,
-    NgSetupResponse, PduSessionResourceReleaseCommand, PduSessionResourceReleaseResponse,
-    PduSessionResourceSetupRequest, PduSessionResourceSetupResponse, UeContextReleaseCommand,
-    UeContextReleaseComplete, UeContextReleaseRequest, UplinkNasTransport,
+    InitialContextSetupResponse, InitialUeMessage, KGnb, Message, NgReset, NgResetAcknowledge,
+    NgSetupFailure, NgSetupRequest, NgSetupResponse, PduSessionResourceReleaseCommand,
+    PduSessionResourceReleaseResponse, PduSessionResourceSetupRequest,
+    PduSessionResourceSetupResponse, UeContextReleaseCommand, UeContextReleaseComplete,
+    UeContextReleaseRequest, UplinkNasTransport,
 };
 
 /// A copy of an encoded message with zeros in place of `K_gNB`. Everything else
@@ -126,6 +127,11 @@ pub fn without_keys(octets: &[u8]) -> Vec<u8> {
             ran_ue_id: _,
             released: _,
             location: _,
+            diagnostics: _,
+        })
+        | Message::NgReset(NgReset { cause: _, reset: _ })
+        | Message::NgResetAcknowledge(NgResetAcknowledge {
+            connections: _,
             diagnostics: _,
         })
         | Message::ErrorIndication(ErrorIndication {

@@ -251,6 +251,8 @@ pub(crate) struct Phones {
     by_id: BTreeMap<AmfUeNgapId, Phone>,
     by_question: BTreeMap<RequestId, AmfUeNgapId>,
     by_supi: BTreeMap<Supi, AmfUeNgapId>,
+    /// The connected phones of each gNB, by the numbers that it gave them.
+    by_gnb: BTreeMap<NodeId, BTreeMap<RanUeNgapId, AmfUeNgapId>>,
     /// Who has each temporary number, connected or not.
     by_tmsi: BTreeMap<Tmsi, Supi>,
     /// Those without a connection. There is one entry at most for each subscriber.
@@ -263,7 +265,8 @@ impl Phones {
         self.by_id.len()
     }
 
-    /// Adds a phone and gives it a number.
+    /// Adds a phone and gives it a number. Its gNB must not have another phone with the
+    /// number in `connection`.
     ///
     /// Numbers count up, so that one is not used again soon after it became free
     /// (TS 38.413 §10.6).
@@ -293,6 +296,8 @@ impl Phones {
             radio: RadioSessions::default(),
         };
         self.by_id.insert(id, phone);
+        let there = self.by_gnb.entry(connection.gnb).or_default();
+        there.insert(connection.ran_id, id);
         id
     }
 
@@ -304,6 +309,15 @@ impl Phones {
         let Some(phone) = self.by_id.remove(&id) else {
             return false;
         };
+        let Connection { gnb, ran_id, .. } = phone.connection;
+        if let Some(there) = self.by_gnb.get_mut(&gnb)
+            && there.get(&ran_id) == Some(&id)
+        {
+            there.remove(&ran_id);
+            if there.is_empty() {
+                self.by_gnb.remove(&gnb);
+            }
+        }
         let numbers = phone.numbers;
         if let Some(supi) = phone.supi
             && self.by_supi.get(&supi) == Some(&id)
@@ -391,9 +405,25 @@ impl Phones {
 
     /// The phones that are connected to a gNB.
     pub(crate) fn at(&self, gnb: NodeId) -> Vec<AmfUeNgapId> {
-        let there =
-            |(id, phone): (&AmfUeNgapId, &Phone)| (phone.connection.gnb == gnb).then_some(*id);
-        self.by_id.iter().filter_map(there).collect()
+        let there = self.by_gnb.get(&gnb);
+        there.map_or_else(Vec::new, |there| there.values().copied().collect())
+    }
+
+    /// The phones at a gNB that have one of these numbers. If the numbers do not belong
+    /// together, that can be two.
+    pub(crate) fn named(
+        &self,
+        gnb: NodeId,
+        id: Option<AmfUeNgapId>,
+        ran_id: Option<RanUeNgapId>,
+    ) -> impl Iterator<Item = AmfUeNgapId> + use<> {
+        let is_there = |id: &AmfUeNgapId| self.connection(*id).is_some_and(|c| c.gnb == gnb);
+        let first = id.filter(is_there);
+        let there = self.by_gnb.get(&gnb);
+        let second = ran_id.and_then(|ran_id| there?.get(&ran_id).copied());
+        first
+            .into_iter()
+            .chain(second.filter(|id| first != Some(*id)))
     }
 
     pub(crate) fn connection(&self, id: AmfUeNgapId) -> Option<Connection> {

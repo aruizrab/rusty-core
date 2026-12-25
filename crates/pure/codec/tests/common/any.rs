@@ -348,7 +348,41 @@ fn session_message() -> impl Strategy<Value = ngap::Message> {
 }
 
 pub(crate) fn ngap_message() -> impl Strategy<Value = ngap::Message> {
-    prop_oneof![3 => other_ngap_message(), 1 => session_message()]
+    prop_oneof![6 => other_ngap_message(), 2 => session_message(), 1 => reset_message()]
+}
+
+fn reset_message() -> impl Strategy<Value = ngap::Message> {
+    let connection = ue_ids().prop_flat_map(|(amf, ran)| {
+        prop_oneof![
+            Just(ngap::ConnectionIds::Pair { amf, ran }),
+            Just(ngap::ConnectionIds::Amf(amf)),
+            Just(ngap::ConnectionIds::Ran(ran)),
+        ]
+    });
+    let connection = connection.boxed();
+    let connections = prop_oneof![
+        8 => vec(connection.clone(), 1..200),
+        // In several parts.
+        1 => vec(connection, 16_300..16_500),
+    ];
+    let connections = connections.boxed();
+    let reset = prop_oneof![
+        1 => Just(ngap::ResetType::All),
+        3 => connections.clone().prop_map(ngap::ResetType::Connections),
+    ];
+    prop_oneof![
+        (cause(), reset).prop_map(|(cause, reset)| {
+            let cause = Some(cause);
+            ngap::NgReset { cause, reset }.into()
+        }),
+        (of(connections), of(diagnostics())).prop_map(|(connections, diagnostics)| {
+            ngap::NgResetAcknowledge {
+                connections,
+                diagnostics,
+            }
+            .into()
+        }),
+    ]
 }
 
 #[expect(clippy::too_many_lines, reason = "a table with one entry per message")]

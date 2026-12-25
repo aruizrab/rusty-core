@@ -2,8 +2,9 @@
 
 use rusty_core_codec::ngap::{
     self, AmfUeNgapId, Cause, CauseNas, CauseProtocol, CauseRadioNetwork, CriticalityDiagnostics,
-    DownlinkNasTransport, ErrorIndication, InitialUeMessage, NasPdu, RanUeNgapId,
-    UeContextReleaseCommand, UeNgapIds, UplinkNasTransport,
+    DownlinkNasTransport, ErrorIndication, InitialContextSetupFailure, InitialUeMessage, NasPdu,
+    NgReset, PduSessionResourceReleaseCommand, PduSessionResourceSetupRequest, RanUeNgapId,
+    TriggeringMessage, UeContextReleaseCommand, UeNgapIds, UplinkNasTransport,
 };
 use rusty_core_node::{Ctx, NodeId};
 
@@ -11,6 +12,8 @@ use crate::{
     Amf, Event, Failure, Message,
     phones::{Connection, Step},
 };
+
+const WRONG_STATE: Cause = Cause::Protocol(CauseProtocol::MessageNotCompatibleWithReceiverState);
 
 impl Amf {
     pub(crate) fn receive_ngap(&mut self, from: NodeId, octets: &[u8], ctx: &mut Ctx<'_, Self>) {
@@ -32,6 +35,9 @@ impl Amf {
         match received.message {
             ngap::Message::NgSetupRequest(request) => {
                 self.set_up_gnb(from, &request, ignored, ctx);
+            }
+            ngap::Message::NgReset(reset) if self.gnbs.contains_key(&from) => {
+                self.reset(from, reset, ignored, ctx);
             }
             ngap::Message::InitialUeMessage(message) if self.gnbs.contains_key(&from) => {
                 self.phone_connected(from, message, ignored, ctx);
@@ -63,7 +69,10 @@ impl Amf {
                 let id = complete.amf_ue_id;
                 match self.phones.identify(from, id, complete.ran_ue_id) {
                     Ok(()) => self.forget(id, ctx),
-                    Err(_) => ctx.emit(|| Event::Ignored),
+                    Err(error) => {
+                        ctx.emit(|| Event::WrongPhone(Cause::RadioNetwork(error)));
+                        self.forget_named(from, Some(id), Some(complete.ran_ue_id), ctx);
+                    }
                 }
             }
             // What the gNB did not understand of the request changes nothing.
@@ -80,7 +89,10 @@ impl Amf {
                 }
             }
             ngap::Message::ErrorIndication(error) => self.error_reported(from, &error, ctx),
-            _ => ctx.emit(|| Event::Ignored),
+            message => {
+                refuse(from, &message, ctx);
+                ctx.emit(|| Event::Ignored);
+            }
         }
     }
 
@@ -92,6 +104,8 @@ impl Amf {
         ctx: &mut Ctx<'_, Self>,
     ) {
         let ran_id = message.ran_ue_id;
+        // The gNB gives a number again only if it has forgotten the phone that had it.
+        self.forget_named(gnb, None, Some(ran_id), ctx);
         let connection = Connection {
             gnb,
             ran_id,
@@ -120,7 +134,8 @@ impl Amf {
     }
 
     /// Returns whether a message is about a phone that is connected to this gNB. If it
-    /// is not, reports that, and the message has to be dropped.
+    /// is not, reports that, and the message has to be dropped. Phones with one of the
+    /// numbers lose their connection, because both sides do that (§10.6).
     fn identify(
         &mut self,
         gnb: NodeId,
@@ -134,29 +149,36 @@ impl Amf {
         let cause = Cause::RadioNetwork(error);
         send_error(gnb, id, ran_id, cause, None, ctx);
         ctx.emit(|| Event::WrongPhone(cause));
-        // The number of this phone is no longer reliable (§10.6).
-        if error == CauseRadioNetwork::InconsistentRemoteUeNgapId {
-            self.forget(id, ctx);
-        }
+        self.forget_named(gnb, Some(id), Some(ran_id), ctx);
         false
     }
 
     /// If the numbers of a phone were wrong, both sides forget it (§10.6).
     fn error_reported(&mut self, from: NodeId, error: &ErrorIndication, ctx: &mut Ctx<'_, Self>) {
+        let cause = error.cause;
+        ctx.emit(|| Event::ReportedByGnb { gnb: from, cause });
         let wrong_numbers = matches!(
-            error.cause,
+            cause,
             Some(Cause::RadioNetwork(
                 CauseRadioNetwork::UnknownLocalUeNgapId
                     | CauseRadioNetwork::InconsistentRemoteUeNgapId
             ))
         );
-        let phone = error.amf_ue_id.filter(|id| {
-            let connection = self.phones.connection(*id);
-            connection.is_some_and(|connection| connection.gnb == from)
-        });
-        match phone {
-            Some(id) if wrong_numbers => self.forget(id, ctx),
-            _ => ctx.emit(|| Event::Ignored),
+        if wrong_numbers {
+            self.forget_named(from, error.amf_ue_id, error.ran_ue_id, ctx);
+        }
+    }
+
+    /// Ends the connections of the phones at a gNB that have one of these numbers.
+    pub(crate) fn forget_named(
+        &mut self,
+        gnb: NodeId,
+        id: Option<AmfUeNgapId>,
+        ran_id: Option<RanUeNgapId>,
+        ctx: &mut Ctx<'_, Self>,
+    ) {
+        for id in self.phones.named(gnb, id, ran_id) {
+            self.forget(id, ctx);
         }
     }
 
@@ -210,16 +232,6 @@ impl Amf {
         send_ngap(connection.gnb, &command.into(), ctx);
     }
 
-    /// Erases an earlier setup of a gNB. A new one replaces what was agreed on, and
-    /// ends the connections of all phones there (§8.7.1.1). The gNB dropped them as
-    /// well, so it is not told to.
-    pub(crate) fn forget_gnb(&mut self, gnb: NodeId, ctx: &mut Ctx<'_, Self>) {
-        self.gnbs.remove(&gnb);
-        for id in self.phones.at(gnb) {
-            self.forget(id, ctx);
-        }
-    }
-
     /// Ends a connection. The keys and the sessions of a registered phone stay, so that it
     /// can come back.
     pub(crate) fn forget(&mut self, id: AmfUeNgapId, ctx: &mut Ctx<'_, Self>) {
@@ -235,6 +247,66 @@ impl Amf {
         self.deliver_held(held, ctx);
         self.clean_up_if_unknown(supi, ctx);
     }
+}
+
+/// Answers a message that makes no sense: one that only an AMF sends, or that the gNB sends
+/// before it has set up. Wrong answers get no answer (§10.4).
+fn refuse(gnb: NodeId, message: &ngap::Message, ctx: &mut Ctx<'_, Amf>) {
+    let (procedure_code, amf_ue_id, ran_ue_id) = match message {
+        ngap::Message::InitialContextSetupRequest(request) => {
+            let failure = InitialContextSetupFailure {
+                amf_ue_id: request.amf_ue_id,
+                ran_ue_id: request.ran_ue_id,
+                cause: Some(WRONG_STATE),
+                diagnostics: None,
+            };
+            send_ngap(gnb, &failure.into(), ctx);
+            return;
+        }
+        ngap::Message::NgReset(_) => (NgReset::PROCEDURE_CODE, None, None),
+        ngap::Message::InitialUeMessage(message) => (
+            InitialUeMessage::PROCEDURE_CODE,
+            None,
+            Some(message.ran_ue_id),
+        ),
+        ngap::Message::DownlinkNasTransport(message) => (
+            DownlinkNasTransport::PROCEDURE_CODE,
+            Some(message.amf_ue_id),
+            Some(message.ran_ue_id),
+        ),
+        ngap::Message::UeContextReleaseCommand(command) => {
+            let (amf, ran) = match command.ue_ids {
+                UeNgapIds::Pair { amf, ran } => (amf, Some(ran)),
+                UeNgapIds::Amf(amf) => (amf, None),
+            };
+            (UeContextReleaseCommand::PROCEDURE_CODE, Some(amf), ran)
+        }
+        ngap::Message::PduSessionResourceSetupRequest(request) => (
+            PduSessionResourceSetupRequest::PROCEDURE_CODE,
+            Some(request.amf_ue_id),
+            Some(request.ran_ue_id),
+        ),
+        ngap::Message::PduSessionResourceReleaseCommand(command) => (
+            PduSessionResourceReleaseCommand::PROCEDURE_CODE,
+            Some(command.amf_ue_id),
+            Some(command.ran_ue_id),
+        ),
+        // Answers to nothing that the AMF asked. The compiler cannot tell if a request is
+        // missing above, because other crates may not list all messages.
+        _ => return,
+    };
+    let error = ErrorIndication {
+        amf_ue_id,
+        ran_ue_id,
+        cause: Some(WRONG_STATE),
+        diagnostics: Some(CriticalityDiagnostics {
+            procedure_code: Some(procedure_code),
+            triggering_message: Some(TriggeringMessage::Initiating),
+            ..CriticalityDiagnostics::default()
+        }),
+        s_tmsi: None,
+    };
+    send_ngap(gnb, &error.into(), ctx);
 }
 
 /// Tells the gNB about elements that were ignored, if it wants to know. These messages
