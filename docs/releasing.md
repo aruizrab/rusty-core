@@ -63,9 +63,13 @@ or opens a new one.
 - **The code of a candidate has to change:** fix `main` and start the next one.
 - **The merge made no release:** open the CI run of the merged commit and re-run it. A later
   merge can cancel a waiting run.
-- **CI of the merged commit cannot pass:** the pull request with the fix also takes the
-  release back, with `git revert --no-commit` of its commit. Then the next release pull request
-  has the version and everything in it again.
+- **CI of the merged commit cannot pass, or its build or signing:** the release was never
+  published, so take it back. The maintainer deletes its draft under
+  [Releases](https://github.com/aruizrab/rusty-core/releases) and its tag under
+  [Tags](https://github.com/aruizrab/rusty-core/tags), if they exist. Then the pull request with the fix
+  also reverts the release commit, with `git revert --no-commit`. The next release pull
+  request has the version and everything in it again. If the tag stayed, the next version
+  would leave out what was in this one.
 - **It is already published:** never replace it. Merge the fix and make the next release. If the
   old one is harmful, say so at the top of its notes.
 

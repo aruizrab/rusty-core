@@ -162,7 +162,19 @@ expect "a release has only what is new" "### Breaking changes
 - mend c ([#12](https://github.com/aruizrab/rusty-core/pull/12))" "$(scripts/release-notes.sh 0.3.0 CHANGELOG.md)"
 git checkout -q -- .
 
-# A release whose CI fails is never tagged. The fix takes it back.
+# A release that is never published is taken back: first one that has a tag because only its
+# build fails, then one without because its CI fails.
+run update-release.sh >/dev/null
+git merge -q --squash origin/automation/release >/dev/null
+land 'chore: release 0.3.0 (#16)'
+run update-release.sh >/dev/null
+expect "a release whose build fails has a tag" "$(git rev-parse HEAD)" "$(git rev-parse 'v0.3.0^{commit}')"
+git push -q origin :refs/tags/v0.3.0
+git tag -d v0.3.0 >/dev/null
+git revert --no-commit HEAD
+land 'fix: mend i (#17)'
+expect "after its tag is deleted, the version comes again" "pr edit 7 --title chore: release 0.3.0" \
+  "$(run update-release.sh | tail -n 1)"
 run update-release.sh >/dev/null
 git merge -q --squash origin/automation/release >/dev/null
 land 'chore: release 0.3.0 (#13)'
@@ -174,8 +186,8 @@ expect "after it is taken back, the next one has everything" "pr edit 7 --title 
   "$(run update-release.sh | tail -n 1)"
 git fetch -q origin
 git show origin/automation/release:CHANGELOG.md >"$work/changelog"
-expect "with what was in it" "add d mend h mend g mend c" "$(scripts/release-notes.sh 0.3.0 "$work/changelog" |
-  sed -nE 's/^- ((add|mend) .) .*#(9|8|14|15)\].*/\1/p' | paste -sd ' ')"
+expect "with what was in it" "add d mend h mend g mend i mend c" "$(scripts/release-notes.sh 0.3.0 "$work/changelog" |
+  sed -nE 's/^- ((add|mend) .) .*#(9|8|14|15|17)\].*/\1/p' | paste -sd ' ')"
 git tag v1.0.0
 land 'feat!: change f (#11)'
 expect "a breaking change after 1.0 is a major version" 2.0.0 "$(scripts/next-version.sh)"
