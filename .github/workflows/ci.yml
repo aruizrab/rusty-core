@@ -90,6 +90,51 @@ jobs:
           cargo install wasm-bindgen-cli --version "$version" --locked
       - run: scripts/check-repeatable.sh
 
+  scale:
+    name: Speed and memory with 100,000 phones
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      actions: read # To get the results of earlier runs.
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install # Reads rust-toolchain.toml.
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      # Each run on main adds a line to what the one before it kept, so the file outlives
+      # the 90 days that GitHub keeps each copy.
+      - name: Get the results of earlier runs on main
+        id: earlier
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPOSITORY: ${{ github.repository }}
+        run: |
+          mkdir history
+          touch history/scale.jsonl
+          # Others can use this name too, but only on their own branches.
+          id=$(gh api "repos/$REPOSITORY/actions/artifacts?name=scale-history&per_page=100" --jq '
+            [.artifacts[] | select(.expired | not) | select(.workflow_run |
+              .head_branch == "main" and .head_repository_id == .repository_id)]
+            | max_by(.created_at).id // empty')
+          if [[ -n $id ]]; then
+            gh api "repos/$REPOSITORY/actions/artifacts/$id/zip" >history.zip
+            unzip -o -q history.zip scale.jsonl -d history
+          fi
+      - run: scripts/measure-scale.sh >>history/scale.jsonl
+      - name: Show the results
+        if: ${{ !cancelled() }}
+        run: tail -n 30 history/scale.jsonl | scripts/scale-table.sh >>"$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        # Also keeps a result that is too bad, but never replaces the history without having it.
+        if: ${{ !cancelled() && steps.earlier.outcome == 'success' && github.ref == 'refs/heads/main' }}
+        with:
+          name: scale-history
+          path: history/scale.jsonl
+
   unused:
     name: Unused dependencies and files
     runs-on: ubuntu-24.04
@@ -142,7 +187,7 @@ jobs:
   ci:
     name: ci
     if: always()
-    needs: [rust, codec, repeatable, unused, dependencies, workflows]
+    needs: [rust, codec, repeatable, scale, unused, dependencies, workflows]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions: {}
