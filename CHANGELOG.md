@@ -8,8 +8,6 @@ says how a new section is made.
 
 ## [Unreleased]
 
-## [0.2.0-rc.2] - 2026-12-25
-
 ### Added
 
 - A [quick start](docs/quick-start.md) from the source code to a recorded run, open in Wireshark
