@@ -11,6 +11,15 @@ use rusty_core_node::NodeId;
 
 use crate::keys::Authentication;
 
+/// What a message starts with that is not in a security envelope (TS 24.501 §9.1.1): the protocol,
+/// which is mobility management, and no security header.
+const PLAIN: [u8; 2] = [0x7E, 0];
+
+/// How many keys of a phone to remember that no message was protected with yet. A phone that floods
+/// the network gets new ones all the time and never uses them. One is enough unless messages
+/// overtake each other.
+const MAX_UNUSED: usize = 4;
+
 /// Follows the keys of every phone and opens its messages.
 ///
 /// It watches from outside and changes nothing. A message says neither its keys nor its whole
@@ -32,8 +41,8 @@ pub(crate) enum Copy {
     /// The message without its envelope and without encryption.
     Opened {
         octets: Vec<u8>,
-        /// How it was protected.
-        header: SecurityHeader,
+        /// The type of its security header, as it was sent. It can be wrong.
+        header: u8,
         /// The lowest eight bits of its count, which were in the envelope.
         sequence_number: u8,
     },
@@ -41,7 +50,12 @@ pub(crate) enum Copy {
     Unreadable,
 }
 
+#[derive(Clone)]
 struct Keys {
+    /// RAND.
+    challenge: [u8; 16],
+    /// Whether a message was protected with them.
+    are_used: bool,
     encryption: KNasEnc,
     integrity: KNasInt,
     /// How often the sequence number started again, as in the last message uplink and downlink.
@@ -60,6 +74,8 @@ impl Decrypter {
     /// Learns the keys that a phone will have if it accepts a challenge.
     pub(crate) fn authentication(&mut self, authentication: &Authentication) {
         let keys = Keys {
+            challenge: authentication.rand,
+            are_used: false,
             encryption: authentication.k_nas_enc.clone(),
             integrity: authentication.k_nas_int.clone(),
             overflows: [0; 2],
@@ -68,42 +84,77 @@ impl Decrypter {
     }
 
     /// Opens a message between a phone and the AMF. It has to get all of them, in order.
+    ///
+    /// The code covers neither of the first two octets (TS 24.501 §4.4.3.3), so a fault can change
+    /// the type of the header, and the code is still right. So this believes the code and what is
+    /// inside, and not the type.
     pub(crate) fn open(&mut self, phone: NodeId, direction: Direction, octets: &[u8]) -> Copy {
-        let message = match Pdu::decode(octets) {
-            Ok(Pdu::Protected(message)) => message,
-            Ok(Pdu::Plain(plain)) => {
-                self.challenge(phone, plain);
+        let sent = Pdu::decode(octets);
+        let mut ciphered = octets.to_vec();
+        if let Some(start) = ciphered.first_chunk_mut() {
+            *start = [PLAIN[0], SecurityHeader::IntegrityCiphered as u8];
+        }
+        if let Ok(Pdu::Protected(message)) = Pdu::decode(&ciphered)
+            && let Some((keys, count)) = self.keys(phone, direction, &message)
+        {
+            let decipher = |octets: &mut [u8]| match self.ciphering {
+                NasAlgorithm::Null => {}
+                NasAlgorithm::Aes => keys.encryption.apply_nea2(count, direction, octets),
+            };
+            let claimed = match sent {
+                Ok(Pdu::Protected(sent)) => Some(sent.header()),
+                Ok(Pdu::Plain(_)) | Err(_) => None,
+            };
+            let payload = message.payload().to_vec();
+            let mut deciphered = payload.clone();
+            decipher(&mut deciphered);
+            let says_ciphered = claimed.is_none_or(SecurityHeader::is_ciphered);
+            let was_ciphered = match [&payload, &deciphered].map(|it| it.starts_with(&PLAIN)) {
+                [true, false] => false,
+                [false, true] => true,
+                // Without encryption, both are the same. Else a phone protected something that is
+                // no message.
+                [true, true] | [false, false] => says_ciphered,
+            };
+            let mut inside = if was_ciphered { deciphered } else { payload };
+            let had_container = !was_ciphered && {
+                let container = container(&mut inside);
+                container.map(decipher).is_some()
+            };
+            // The network can also challenge a phone that has keys.
+            self.challenge(phone, &inside);
+            let is_right = claimed.is_some_and(|header| header.is_ciphered() == was_ciphered);
+            if is_right && !was_ciphered && !had_container {
                 return Copy::Same;
             }
-            Err(_) => return Copy::Same,
-        };
-        let keys = self.phones.get_mut(&phone).into_iter().flatten().rev();
-        let found = keys.into_iter().find_map(|keys| {
-            let count = keys.count(direction, &message)?;
-            Some((&*keys, count))
-        });
-        let Some((keys, count)) = found else {
-            return Copy::Unreadable;
-        };
-        let decipher = |octets: &mut [u8]| match self.ciphering {
-            NasAlgorithm::Null => {}
-            NasAlgorithm::Aes => keys.encryption.apply_nea2(count, direction, octets),
-        };
-        let mut payload = message.payload().to_vec();
-        if message.header().is_ciphered() {
-            decipher(&mut payload);
-            // The network can also challenge a phone that has keys.
-            self.challenge(phone, &payload);
-        } else if let Some(container) = container(&mut payload) {
-            decipher(container);
-        } else {
-            return Copy::Same;
+            return Copy::Opened {
+                octets: inside,
+                header: octets[1] & 0x0F,
+                sequence_number: message.sequence_number(),
+            };
         }
-        Copy::Opened {
-            octets: payload,
-            header: message.header(),
-            sequence_number: message.sequence_number(),
+        match sent {
+            Ok(Pdu::Protected(_)) => Copy::Unreadable,
+            Ok(Pdu::Plain(plain)) => {
+                self.challenge(phone, plain);
+                Copy::Same
+            }
+            Err(_) => Copy::Same,
         }
+    }
+
+    /// The keys and the count that a message was protected with, if the phone has them.
+    fn keys(
+        &mut self,
+        phone: NodeId,
+        direction: Direction,
+        message: &ProtectedMessage<'_>,
+    ) -> Option<(Keys, NasCount)> {
+        let mut keys = self.phones.get_mut(&phone)?.iter_mut().rev();
+        keys.find_map(|keys| {
+            let count = keys.count(direction, message)?;
+            Some((keys.clone(), count))
+        })
     }
 
     /// Gives a phone the keys of the challenge that it gets, if the message is one.
@@ -111,7 +162,11 @@ impl Decrypter {
         if let Ok(Message::AuthenticationRequest(request)) = Message::decode(message)
             && let Some(keys) = self.challenges.remove(&request.rand)
         {
-            self.phones.entry(phone).or_default().push(keys);
+            let all = self.phones.entry(phone).or_default();
+            all.push(keys);
+            let mut unused = all.iter().rev().filter(|keys| !keys.are_used);
+            let forgotten = unused.nth(MAX_UNUSED).map(|keys| keys.challenge);
+            all.retain(|keys| Some(keys.challenge) != forgotten);
         }
     }
 }
@@ -128,6 +183,7 @@ impl Keys {
             let code = self.integrity.nia2(count, direction, message.covered());
             (code == NasMac::from_bytes(message.code())).then(|| {
                 *last = overflow;
+                self.are_used = true;
                 count
             })
         })
@@ -150,8 +206,9 @@ fn container(message: &mut [u8]) -> Option<&mut [u8]> {
 mod tests {
     use super::*;
     use rusty_core_codec::nas::{
-        AuthenticationRequest, DeregistrationAccept, KeySet, MobileIdentity, RegistrationKind,
-        RegistrationRequest, SecurityContext, Side,
+        Algorithm, AuthenticationRequest, DeregistrationAccept, KeySet, MobileIdentity,
+        RegistrationKind, RegistrationRequest, SecurityContext, SecurityModeCommand, Side,
+        UeSecurityCapability,
     };
     use rusty_core_crypto::key::KAmf;
     use rusty_core_node::NodeId;
@@ -162,8 +219,10 @@ mod tests {
         NodeId::new(1, 0)
     }
 
-    fn keys(k_amf: &KAmf) -> Keys {
+    fn keys(challenge: [u8; 16], k_amf: &KAmf) -> Keys {
         Keys {
+            challenge,
+            are_used: false,
             encryption: KNasEnc::derive(k_amf, NasAlgorithm::Aes),
             integrity: KNasInt::derive(k_amf, NasAlgorithm::Aes),
             overflows: [0; 2],
@@ -184,7 +243,7 @@ mod tests {
     fn connected() -> (Decrypter, [SecurityContext; 2]) {
         let k_amf = KAmf::from_bytes([1; 32]);
         let mut decrypter = Decrypter::new(NasAlgorithm::Aes);
-        decrypter.challenges.insert(RAND, keys(&k_amf));
+        decrypter.challenges.insert(RAND, keys(RAND, &k_amf));
         let request = challenge(RAND).encode().unwrap();
         let copy = decrypter.open(phone(), Direction::Downlink, &request);
         assert_eq!(copy, Copy::Same);
@@ -212,7 +271,7 @@ mod tests {
             let copy = decrypter.open(phone(), Direction::Uplink, octets);
             let expected = Copy::Opened {
                 octets: plain.clone(),
-                header: SecurityHeader::IntegrityCiphered,
+                header: SecurityHeader::IntegrityCiphered as u8,
                 sequence_number: octets[6],
             };
             assert_eq!(copy, expected);
@@ -229,7 +288,7 @@ mod tests {
     fn new_keys_can_come_in_an_encrypted_message() {
         let (mut decrypter, [mut old, mut network]) = connected();
         let k_amf = KAmf::from_bytes([2; 32]);
-        decrypter.challenges.insert([8; 16], keys(&k_amf));
+        decrypter.challenges.insert([8; 16], keys([8; 16], &k_amf));
         let request = network.protect(&challenge([8; 16])).unwrap();
         decrypter.open(phone(), Direction::Downlink, &request);
 
@@ -240,6 +299,25 @@ mod tests {
             let copy = decrypter.open(phone(), Direction::Uplink, &sent);
             assert_eq!(octets(copy), message.encode().unwrap());
         }
+    }
+
+    #[test]
+    fn keys_that_no_message_uses_are_forgotten() {
+        let (mut decrypter, [mut old, _]) = connected();
+        let sent = old.protect(&DeregistrationAccept.into()).unwrap();
+        decrypter.open(phone(), Direction::Uplink, &sent);
+        for number in 10..20 {
+            let rand = [number; 16];
+            let k_amf = KAmf::from_bytes([number; 32]);
+            decrypter.challenges.insert(rand, keys(rand, &k_amf));
+            let request = challenge(rand).encode().unwrap();
+            decrypter.open(phone(), Direction::Downlink, &request);
+        }
+        let left: Vec<_> = decrypter.phones[&phone()]
+            .iter()
+            .map(|keys| keys.challenge[0])
+            .collect();
+        assert_eq!(left, [RAND[0], 16, 17, 18, 19]);
     }
 
     /// No phone sends such a request yet, because none asks for slices.
@@ -265,6 +343,68 @@ mod tests {
             ..request.cleartext()
         };
         assert_eq!(Message::decode(&copy).unwrap(), expected.into());
+    }
+
+    /// The code does not cover the type, so a fault can change it alone.
+    #[test]
+    fn a_wrong_header_type_deceives_nobody() {
+        let (mut decrypter, [mut sender, mut network]) = connected();
+        let request = RegistrationRequest {
+            kind: RegistrationKind::Initial,
+            follow_on: false,
+            key_set: KeySet::native(0),
+            identity: MobileIdentity::Guti("5g-guti-9997001004100000001".parse().unwrap()),
+            security_capability: None,
+            requested_slices: None,
+            container: None,
+        };
+        let command = SecurityModeCommand {
+            ciphering: NasAlgorithm::Aes.into(),
+            integrity: Algorithm::Aes,
+            key_set: KeySet::native(0).unwrap(),
+            replayed_capability: UeSecurityCapability::nr(0xA0, 0x20),
+            resend_request: false,
+        };
+        let messages = [
+            (
+                Direction::Uplink,
+                DeregistrationAccept.into(),
+                sender.protect(&DeregistrationAccept.into()),
+            ),
+            (
+                Direction::Uplink,
+                request.clone().into(),
+                sender.protect_initial(request),
+            ),
+            (
+                Direction::Downlink,
+                command.clone().into(),
+                network.protect(&command.into()),
+            ),
+        ];
+        for (direction, message, sent) in messages {
+            let sent = sent.unwrap();
+            for header in (0..16).filter(|header| *header != sent[1]) {
+                let mut changed = sent.clone();
+                changed[1] = header;
+                let copy = decrypter.open(phone(), direction, &changed);
+                let same_kind = |one: u8, other: u8| {
+                    let ciphered = |header| matches!(header, 2 | 4);
+                    ciphered(one) == ciphered(other) && (1..=4).contains(&one)
+                };
+                if copy == Copy::Same {
+                    // Wireshark reads it as well as the right one.
+                    assert!(same_kind(header, sent[1]) && !matches!(sent[1], 2 | 4));
+                } else {
+                    let expected = Copy::Opened {
+                        octets: Message::encode(&message).unwrap(),
+                        header,
+                        sequence_number: sent[6],
+                    };
+                    assert_eq!(copy, expected, "{header}");
+                }
+            }
+        }
     }
 
     #[test]

@@ -293,8 +293,10 @@ Wireshark cannot decrypt them, not even with keys. There are three ways to read 
 `n1-decrypted.pcapng` is not what was sent. It has each message of `n1.pcapng`, with the same time and
 the same packet identifier. One that was encrypted is there without encryption and without its security
 header, and a comment says so and has the type of the header and the sequence number. All others are the same
-octets. A message that no key of the phone fits, as phones that misbehave send them, stays as it was
-sent, and has a comment that says so. The concealed identity of a phone stays concealed.
+octets. A message that no key of the phone fits stays as it was sent, and has a comment that says so.
+Misbehaving phones send such messages, and faults that change messages on N2 make them. The code in a
+message does not protect the type of its header. If only that was changed, the copy has the message, although
+its receiver refuses it. The concealed identity of a phone stays concealed.
 
 `keys.json` has K and OPc of each phone, and one entry in `authentications` for each
 challenge. Its `rand` is the RAND of an Authentication Request in the capture. After

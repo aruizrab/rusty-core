@@ -272,18 +272,34 @@ fn the_decrypted_copy_reads_like_a_run_without_encryption() {
 /// gets new ones, and the AMF restarts.
 #[test]
 fn only_what_was_broken_on_purpose_cannot_be_decrypted() {
-    for yaml in [FAULTS, MISBEHAVIOR] {
+    let (start, end) = FAULTS.split_once("\nfaults:\n").unwrap();
+    let (_, end) = end.split_once("\ncapture:").unwrap();
+    let fault = "{at: 0s, do: change, interface: n2, from: amf, chance: \"60%\"}";
+    let changes = format!("{start}\nfaults:\n  broken-n2: {fault}\ncapture:{end}");
+
+    for yaml in [FAULTS, MISBEHAVIOR, &changes] {
         let yaml = yaml.replace("\ncapture:", "\ncapture:\n  decrypted_n1: true");
         let dataset = record(&yaml, ());
-        let rows = rows(&dataset);
-        let row = |id: u64| rows.iter().find(|row| row["id"] == id).unwrap();
-        let copy = captured(&dataset.files["n1-decrypted.pcapng"]);
-        assert!(copy.len() > 10);
-        for (_, id, packet) in copy {
-            if is_ciphered(&packet) {
-                let source = row(row(id)["label"].as_u64().expect("a label"));
-                assert_eq!(source["name"], "Misbehaves");
-                assert_eq!(source["node"], row(id)["node"]);
+        let rows = rows(&dataset).into_iter();
+        let rows: BTreeMap<_, _> = rows.map(|row| (row["id"].as_u64().unwrap(), row)).collect();
+        let copy = &dataset.files["n1-decrypted.pcapng"];
+        let text = b"as it was sent, because no key";
+        let comments = copy.windows(text.len()).filter(|part| part == text);
+        let comments = comments.count();
+        let encrypted: Vec<_> = captured(copy)
+            .into_iter()
+            .filter(|(_, _, packet)| is_ciphered(packet))
+            .collect();
+        assert!(
+            encrypted.len() <= comments,
+            "a message does not say that it is encrypted"
+        );
+        for (_, id, _) in encrypted {
+            let source = &rows[&rows[&id]["label"].as_u64().expect("a label")];
+            if source["name"] == "Misbehaves" {
+                assert_eq!(source["node"], rows[&id]["node"]);
+            } else {
+                assert_eq!(source["name"], "Changed");
             }
         }
     }

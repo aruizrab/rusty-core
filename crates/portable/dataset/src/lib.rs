@@ -280,9 +280,8 @@ impl<W: Write + Send, F> Recorder<'_, W, F> {
                             sequence_number,
                         } => {
                             let comment = format!(
-                                "decrypted, was sent with security header type {} and sequence \
-                                 number {sequence_number}",
-                                header as u8
+                                "decrypted, was sent with security header type {header} and sequence \
+                                 number {sequence_number}"
                             );
                             (Some(octets), Some(comment))
                         }
