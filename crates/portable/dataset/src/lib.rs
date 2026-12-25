@@ -11,7 +11,7 @@
 mod capture;
 mod keys;
 mod manifest;
-mod measurements;
+mod openmetrics;
 mod pcapng;
 mod sctp;
 mod tables;
@@ -25,13 +25,13 @@ use std::net::Ipv4Addr;
 use rusty_core_codec::{pfcp::delivery::Datagram, traffic::TunnelDatagram};
 use rusty_core_node::{EventKind, NodeId, Observed, Observer, RunEvent};
 use rusty_core_scenario::{Interface, Scenario};
-use rusty_core_setup::{AnyNode, Event, Message, Timer};
+use rusty_core_setup::{AnyNode, Event, Measurement, Message, Timer};
 use serde::Serialize;
 
 use capture::{N2Capture, UdpCapture};
 use keys::KeyLog;
 use manifest::{Hashing, Manifest};
-use measurements::{Measured, Measurements, OpenMetrics};
+use openmetrics::OpenMetrics;
 use tables::Tables;
 
 const SCENARIO: &str = "scenario.yaml";
@@ -62,7 +62,6 @@ pub struct Recorder<'a, W: Write + Send, F> {
     files: BTreeMap<&'static str, W>,
     /// `None` only once the run has ended.
     tables: Option<Tables<Hashing<W>>>,
-    measurements: Measurements,
     metrics: OpenMetrics,
     n2: Option<N2Capture<Hashing<W>>>,
     n3: Option<UdpCapture<Hashing<W>>>,
@@ -106,7 +105,6 @@ impl<'a, W: Write + Send, F: FnMut(&str) -> io::Result<W>> Recorder<'a, W, F> {
             manifest: Manifest::new(scenario),
             files: BTreeMap::new(),
             tables: Some(tables),
-            measurements: Measurements::new(scenario),
             metrics: OpenMetrics::default(),
             n2: None,
             n3: None,
@@ -150,13 +148,10 @@ impl<'a, W: Write + Send, F: FnMut(&str) -> io::Result<W>> Recorder<'a, W, F> {
     /// If anything could not be written, now or during the run.
     pub fn finish(mut self) -> io::Result<Dataset<W>> {
         std::mem::replace(&mut self.result, Ok(()))?;
-        while let Some(values) = self.measurements.rest() {
-            self.measured(&values)?;
-        }
-        let names = self.names;
-        let metrics = std::mem::take(&mut self.metrics);
-        let metrics = metrics.finish(|what| node_name(names, what.node()).into_owned())?;
-        self.write(METRICS, &metrics)?;
+        let mut metrics = Hashing::new((self.create)(METRICS)?);
+        let name = |what: Measurement| node_name(self.names, what.node()).into_owned();
+        self.metrics.finish(&mut metrics, name)?;
+        self.complete(METRICS, metrics)?;
         if let Some(tables) = self.tables.take() {
             let (jsonl, parquet) = tables.finish()?;
             self.complete(JSONL, jsonl)?;
@@ -200,29 +195,17 @@ impl<'a, W: Write + Send, F: FnMut(&str) -> io::Result<W>> Recorder<'a, W, F> {
 
 impl<W: Write + Send, F> Recorder<'_, W, F> {
     fn record(&mut self, event: &RunEvent<'_, Message, Timer, Event>) -> io::Result<()> {
-        while let Some(values) = self.measurements.over_at(event.time.as_nanos()) {
-            self.measured(&values)?;
-        }
         let mut message = None;
         if let EventKind::Sent { to, message: sent } = event.kind {
             let hidden = sent.without_keys();
             self.capture(event, to, sent, &hidden)?;
             message = Some(hidden);
         }
-        self.measurements.add(event, message.as_ref());
+        if let EventKind::Reported(Event::Measured(measured)) = event.kind {
+            self.metrics.add(event.time.as_nanos(), measured);
+        }
         if let Some(tables) = &mut self.tables {
             tables.add(event, message, self.names)?;
-        }
-        Ok(())
-    }
-
-    /// Adds the measurements of an interval.
-    fn measured(&mut self, values: &[Measured]) -> io::Result<()> {
-        for measured in values {
-            if let Some(tables) = &mut self.tables {
-                tables.add_measured(measured, self.names)?;
-            }
-            self.metrics.add(measured);
         }
         Ok(())
     }

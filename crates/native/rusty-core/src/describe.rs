@@ -51,6 +51,8 @@ pub(crate) fn describe(
         EventKind::Reported(Event::DataNetwork(event)) => data_network_event(event, names),
         EventKind::Reported(Event::Gnb(event)) => gnb_event(event, names),
         EventKind::Reported(Event::Phone(event)) => phone_event(event, names),
+        // There are many, and nobody wants to read them one by one.
+        EventKind::Reported(Event::Measured(_)) => return None,
         EventKind::Reported(Event::Misdirected { from }) => {
             format!("cannot handle a message from {}", name(names, *from))
         }

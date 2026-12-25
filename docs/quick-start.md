@@ -133,15 +133,16 @@ duckdb -box -c "
 ┌─────────┬────────────────────────┬──────────────────┬────────────────────┐
 │ seconds │ RM.RegisteredSubNbrMax │ SM.SessionNbrMax │ GTP.InDataOctN3UPF │
 ├─────────┼────────────────────────┼──────────────────┼────────────────────┤
-│ 1.0     │ 0                      │ 0                │ 0                  │
-│ 2.0     │ 1                      │ 0                │ 0                  │
-│ 3.0     │ 1                      │ 1                │ 0                  │
+│ 1.0     │ 1                      │ 0                │ 0                  │
+│ 2.0     │ 1                      │ 1                │ 0                  │
+│ 3.0     │ 1                      │ 1                │ 100                │
 │ 4.0     │ 1                      │ 1                │ 100                │
-│ 5.0     │ 1                      │ 1                │ 100                │
+│ 5.0     │ 1                      │ 1                │ 0                  │
 └─────────┴────────────────────────┴──────────────────┴────────────────────┘
 ```
 
-The phone registers after 1 second, opens its session after 2, and pings after 3 and 4.
+The phone registers after 1 second, opens its session after 2, and pings after 3 and 4. What happens
+at the end of a second still belongs to it.
 [Datasets](datasets.md#measurements) lists all measurements.
 
 ## 5. Make something go wrong

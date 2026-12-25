@@ -251,7 +251,7 @@ pub enum ToGnb {
 
 /// Why the SMF or, for [`NotifySmContextStatus`], the AMF refuses, from TS 29.502
 /// §6.1.7.3 and TS 29.500 §5.2.7.2.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub enum Error {
     /// `N1_SM_ERROR`: the message of the phone cannot be read.
     N1SmError,

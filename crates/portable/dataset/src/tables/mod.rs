@@ -20,25 +20,21 @@ use rusty_core_codec::{
 };
 use rusty_core_gnb::{Downlink, Uplink};
 use rusty_core_node::{EventId, EventKind, FaultEffect, Input, NodeId, Observed, RunEvent};
-use rusty_core_setup::{Event, Message, Timer};
+use rusty_core_setup::{Event, Measured, Message, Part, Timer};
 use serde::Serialize;
 use serde_json::{Map, Value, json};
 
 use self::{jsonl::Lines, labels::Labels, parquet::ParquetTable};
-use crate::{
-    measurements::{Measured, Part},
-    node_name,
-};
+use crate::node_name;
 
 /// Version of the columns and of what they mean. What is in `name` and `data` follows
 /// the types of the program and is not covered.
-pub(crate) const SCHEMA: u32 = 3;
+pub(crate) const SCHEMA: u32 = 2;
 
-/// One event, or one measurement. A field that does not apply is absent.
+/// One event. A field that does not apply is absent.
 #[derive(Debug)]
 struct Row<'a> {
-    /// A measurement has none, because nothing can follow from it.
-    id: Option<u64>,
+    id: u64,
     cause: Option<u64>,
     label: Option<u64>,
     time_ns: u64,
@@ -105,38 +101,6 @@ impl<W: Write + Send> Tables<W> {
         self.parquet.add(&row)
     }
 
-    /// Adds what was measured in an interval that is over.
-    pub(crate) fn add_measured(
-        &mut self,
-        measured: &Measured,
-        names: &BTreeMap<NodeId, String>,
-    ) -> io::Result<()> {
-        let mut data = json!({ "value": measured.value, "interval_ns": measured.length });
-        match &measured.part {
-            Part::Whole => {}
-            Part::Slice(slice) => data["slice"] = json!(slice),
-            Part::Cause(cause) => data["cause"] = json!(cause),
-        }
-        let row = Row {
-            id: None,
-            cause: measured.cause,
-            label: None,
-            time_ns: measured.end,
-            node: node_name(names, measured.what.node()),
-            kind: "measured",
-            peer: None,
-            timer: None,
-            expires_ns: None,
-            content: Content {
-                name: Some(measured.what.name().into()),
-                data: Some(serde_json::to_string(&data)?),
-                ..Content::default()
-            },
-        };
-        self.jsonl.add(&row)?;
-        self.parquet.add(&row)
-    }
-
     /// What the message is called that ends its way with this event.
     ///
     /// A message that a fault struck counts as unknown from then on, because it may have
@@ -178,7 +142,7 @@ impl<'a> Row<'a> {
     ) -> io::Result<Self> {
         let cause = event.cause.map(EventId::as_u64);
         let mut row = Self {
-            id: Some(event.id.as_u64()),
+            id: event.id.as_u64(),
             cause,
             label: None,
             time_ns: event.time.as_nanos(),
@@ -214,7 +178,7 @@ impl<'a> Row<'a> {
             }
             EventKind::TimerSet { at, timer } => {
                 row.kind = "timer_set";
-                row.timer = row.id;
+                row.timer = Some(row.id);
                 row.expires_ns = Some(at.as_nanos());
                 row.content = timer_content(timer)?;
             }
@@ -223,7 +187,10 @@ impl<'a> Row<'a> {
                 row.timer = Some(set.as_u64());
             }
             EventKind::Reported(report) => {
-                row.kind = "reported";
+                row.kind = match report {
+                    Event::Measured(_) => "measured",
+                    _ => "reported",
+                };
                 row.content = report_content(report)?;
             }
             EventKind::Fault { fault, effect } => {
@@ -481,7 +448,36 @@ fn report_content(report: &Event) -> io::Result<Content> {
         Event::Gnb(event) => tagged(event),
         Event::Phone(event) => tagged(event),
         Event::Misdirected { .. } => tagged(report),
+        Event::Measured(measured) => measured_content(measured),
     }
+}
+
+/// A measurement has the name that it has in TS 28.552.
+fn measured_content(
+    Measured {
+        what,
+        part,
+        value,
+        interval_ns,
+    }: &Measured,
+) -> io::Result<Content> {
+    let mut slice = Value::Null;
+    let mut cause = Value::Null;
+    match part {
+        Part::Whole => {}
+        Part::Slice(only) => slice = json!(only),
+        Part::Cause(only) => cause = json!(only),
+    }
+    Ok(Content {
+        name: Some(what.name().into()),
+        data: present([
+            ("value", json!(value)),
+            ("interval_ns", json!(interval_ns)),
+            ("slice", slice),
+            ("cause", cause),
+        ])?,
+        ..Content::default()
+    })
 }
 
 /// Takes the value of an enum apart into the name of its variant and what is in it. For other

@@ -4,9 +4,8 @@
 //! deviate.
 
 mod count;
-mod openmetrics;
 
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, mem, time::Duration};
 
 use rusty_core_amf as amf;
 use rusty_core_codec::{
@@ -19,81 +18,86 @@ use rusty_core_codec::{
     },
     traffic::{Amount, TunnelDatagram},
 };
-use rusty_core_node::{EventKind, FaultEffect, Input, NodeId, RunEvent};
+use rusty_core_node::{EventId, EventKind, FaultEffect, Input, NodeId, RunEvent, Time};
 use rusty_core_scenario::Scenario;
-use rusty_core_setup::{AMF, Event, Message, SMF, Timer, UPF};
+use rusty_core_sim::{Report, pairs};
 use rusty_core_smf as smf;
 use rusty_core_types::{PduSessionId, Snssai, Supi};
+use serde::{Deserialize, Serialize};
 
+use crate::{
+    Event, Message, Timer,
+    simulation::{AMF, SMF, UPF},
+};
 use count::{Counter, Gauge, Now, Times};
-pub(crate) use openmetrics::OpenMetrics;
 
-/// The value of one measurement for one interval.
-#[derive(Clone, Debug)]
-pub(crate) struct Measured {
-    pub(crate) what: Measurement,
+/// The value of one measurement for one interval. The time of the event is the end of the interval.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct Measured {
+    /// What was measured.
+    pub what: Measurement,
     /// Which part of it this is, if it is split.
-    pub(crate) part: Part,
-    pub(crate) value: u64,
-    /// The last event that changed the value, or the one that reached a maximum.
-    pub(crate) cause: Option<u64>,
-    /// The end of the interval in nanoseconds.
-    pub(crate) end: u64,
+    pub part: Part,
+    /// How many, or how many milliseconds.
+    pub value: u64,
     /// The length of the interval in nanoseconds.
-    pub(crate) length: u64,
+    pub interval_ns: u64,
 }
 
 /// What TS 28.552 calls a subcounter.
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
-pub(crate) enum Part {
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize)]
+pub enum Part {
+    /// It is not split.
     Whole,
+    /// Only what is in this slice.
     Slice(Snssai),
-    /// Why something failed.
-    Cause(String),
+    /// Only what failed for this reason.
+    Cause(nsmf::Error),
 }
 
 /// What is measured. The clauses are those of TS 28.552.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-pub(crate) enum Measurement {
-    /// TS 28.552 §5.2.1.1.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize)]
+pub enum Measurement {
+    /// The mean number of registered phones (TS 28.552 §5.2.1.1).
     RegisteredMean,
-    /// TS 28.552 §5.2.1.2.
+    /// The largest number of registered phones (TS 28.552 §5.2.1.2).
     RegisteredMax,
-    /// TS 28.552 §5.2.2.1.
+    /// Requests for an initial registration (TS 28.552 §5.2.2.1).
     RegistrationRequests,
-    /// TS 28.552 §5.2.2.2.
+    /// Initial registrations that the AMF accepted (TS 28.552 §5.2.2.2).
     Registrations,
-    /// TS 28.552 §5.2.2.9.
+    /// How long those took, as the mean (TS 28.552 §5.2.2.9).
     RegistrationTimeMean,
-    /// TS 28.552 §5.2.2.10.
+    /// How long the slowest of them took (TS 28.552 §5.2.2.10).
     RegistrationTimeMax,
-    /// TS 28.552 §5.3.1.1.
+    /// The mean number of open data sessions (TS 28.552 §5.3.1.1).
     SessionsMean,
-    /// TS 28.552 §5.3.1.2.
+    /// The largest number of open data sessions (TS 28.552 §5.3.1.2).
     SessionsMax,
-    /// TS 28.552 §5.3.1.3.
+    /// Requests to create a data session (TS 28.552 §5.3.1.3).
     SessionRequests,
-    /// TS 28.552 §5.3.1.4.
+    /// Data sessions that the SMF agreed to create (TS 28.552 §5.3.1.4).
     SessionCreations,
-    /// TS 28.552 §5.3.1.5.
+    /// Data sessions that the SMF refused to create (TS 28.552 §5.3.1.5).
     SessionFailures,
-    /// TS 28.552 §5.3.1.11.
+    /// How long it took to set up a data session, as the mean (TS 28.552 §5.3.1.11).
     SessionTimeMean,
-    /// TS 28.552 §5.3.1.12.
+    /// How long the slowest one took (TS 28.552 §5.3.1.12).
     SessionTimeMax,
-    /// TS 28.552 §5.4.1.1.
+    /// User packets that the UPF got on N3 (TS 28.552 §5.4.1.1).
     PacketsIn,
-    /// TS 28.552 §5.4.1.2.
+    /// User packets that the UPF sent on N3 (TS 28.552 §5.4.1.2).
     PacketsOut,
-    /// TS 28.552 §5.4.1.3.
+    /// Octets of the packets that it got (TS 28.552 §5.4.1.3).
     OctetsIn,
-    /// TS 28.552 §5.4.1.4.
+    /// Octets of the packets that it sent (TS 28.552 §5.4.1.4).
     OctetsOut,
 }
 
 impl Measurement {
     /// The name in TS 28.552, without the part for a slice or cause.
-    pub(crate) const fn name(self) -> &'static str {
+    #[must_use]
+    pub const fn name(self) -> &'static str {
         match self {
             Self::RegisteredMean => "RM.RegisteredSubNbrMean",
             Self::RegisteredMax => "RM.RegisteredSubNbrMax",
@@ -116,7 +120,8 @@ impl Measurement {
     }
 
     /// Whether it counts what happens. If not, the values of intervals cannot be added up.
-    const fn is_counter(self) -> bool {
+    #[must_use]
+    pub const fn is_counter(self) -> bool {
         match self {
             Self::RegistrationRequests
             | Self::Registrations
@@ -139,7 +144,8 @@ impl Measurement {
     }
 
     /// The node that is measured.
-    pub(crate) const fn node(self) -> NodeId {
+    #[must_use]
+    pub const fn node(self) -> NodeId {
         match self {
             Self::RegisteredMean
             | Self::RegisteredMax
@@ -159,7 +165,8 @@ impl Measurement {
     }
 }
 
-/// Follows a run and measures it.
+/// Follows a run and measures it. It is saved with the run.
+#[derive(Clone, Default, Serialize, Deserialize)]
 pub(crate) struct Measurements {
     clock: Clock,
     amf: Registrations,
@@ -168,100 +175,103 @@ pub(crate) struct Measurements {
 }
 
 /// The interval that is measured now, in nanoseconds.
+#[derive(Clone, Default, Serialize, Deserialize)]
 struct Clock {
+    /// Nothing is measured if this is 0.
     every: u64,
     start: u64,
-    /// The end of the run.
+    /// The planned end of the run. An interval ends there too.
     stop: u64,
 }
 
 impl Clock {
-    /// The last interval is shorter if the run is not a multiple of them.
-    fn end(&self) -> u64 {
-        self.start.saturating_add(self.every).min(self.stop)
+    fn end(&self) -> Option<u64> {
+        let end = self.start.checked_add(self.every)?;
+        let end = if self.start < self.stop {
+            end.min(self.stop)
+        } else {
+            end
+        };
+        (end > self.start).then_some(end)
     }
 }
 
 impl Measurements {
     pub(crate) fn new(scenario: &Scenario) -> Self {
-        let nanos =
-            |duration: std::time::Duration| u64::try_from(duration.as_nanos()).unwrap_or(u64::MAX);
+        let nanos = |duration: Duration| u64::try_from(duration.as_nanos()).unwrap_or(u64::MAX);
         // Slices that nobody asks for have values too, all of them 0.
         let slices = scenario.network.slices.iter();
         Self {
             clock: Clock {
-                every: nanos(scenario.capture.measure_every).max(1),
+                every: nanos(scenario.capture.measure_every),
                 start: 0,
                 stop: nanos(scenario.stop.at),
             },
-            amf: Registrations::default(),
             smf: Sessions {
                 slices: slices.map(|slice| (*slice, OfSlice::default())).collect(),
                 ..Sessions::default()
             },
-            upf: Traffic::default(),
+            ..Self::default()
         }
     }
 
-    /// The values of the next interval that is over when something happens at `time`. To be
-    /// called until there is none, before [`add`](Self::add).
-    pub(crate) fn over_at(&mut self, time: u64) -> Option<Vec<Measured>> {
-        let end = self.clock.end();
-        // What happens at the very end of the run belongs to the last interval.
-        (time >= end && end < self.clock.stop).then(|| self.close(end))
+    /// When the interval is over. What happens at that moment still belongs to it.
+    pub(crate) fn next_report(&self) -> Option<Time> {
+        self.clock.end().map(Time::from_nanos)
     }
 
-    /// The values of the next interval until the end of the run.
-    pub(crate) fn rest(&mut self) -> Option<Vec<Measured>> {
-        (self.clock.start < self.clock.stop).then(|| self.close(self.clock.end()))
-    }
-
-    fn close(&mut self, end: u64) -> Vec<Measured> {
-        let start = std::mem::replace(&mut self.clock.start, end);
-        let mut values = Vec::new();
-        let mut add = |what, part: &Part, (value, cause): (u64, Option<u64>)| {
-            values.push(Measured {
-                what,
-                part: part.clone(),
-                value,
+    /// Ends the interval and says what was measured.
+    pub(crate) fn report(&mut self) -> Vec<Report<Event>> {
+        let Some(end) = self.clock.end() else {
+            return Vec::new();
+        };
+        let start = mem::replace(&mut self.clock.start, end);
+        let mut reports = Vec::new();
+        let mut add = |what: Measurement, part: Part, (value, cause)| {
+            reports.push(Report {
+                node: what.node(),
                 cause,
-                end,
-                length: end - start,
+                event: Event::Measured(Measured {
+                    what,
+                    part,
+                    value,
+                    interval_ns: end - start,
+                }),
             });
         };
         self.amf.close(start, end, &mut add);
         self.smf.close(start, end, &mut add);
         self.upf.close(&mut add);
-        values
+        reports
     }
 
-    /// Takes note of an event. `sent` is what a node sent, without keys, if the event is that.
-    pub(crate) fn add(
-        &mut self,
-        event: &RunEvent<'_, Message, Timer, Event>,
-        sent: Option<&Message>,
-    ) {
+    /// Takes note of an event.
+    pub(crate) fn add(&mut self, event: &RunEvent<'_, Message, Timer, Event>) {
         let now = Now {
             time: event.time.as_nanos(),
-            event: event.id.as_u64(),
+            event: event.id,
         };
         match (&event.kind, event.node) {
             (EventKind::Reported(Event::Amf(report)), _) => self.amf.reported(report, now),
             (EventKind::Reported(Event::Smf(report)), _) => self.smf.reported(report, now),
-            (EventKind::Sent { .. }, AMF) => {
-                if let Some(Message::Nsmf(nsmf::Message::CreateSmContext(request))) = sent {
+            (EventKind::Sent { to: SMF, message }, AMF) => {
+                if let Message::Nsmf(nsmf::Message::CreateSmContext(request)) =
+                    message.without_keys()
+                {
                     self.smf.asked(request.id, &request.operation, now);
                 }
             }
-            (EventKind::Sent { .. }, SMF) => {
-                if let Some(Message::Nsmf(nsmf::Message::CreateSmContextResponse(answer))) = sent {
-                    let result = answer.result.as_ref().map_err(|refusal| refusal.error);
-                    self.smf.answered(answer.id, result.copied(), now);
+            (EventKind::Sent { to: AMF, message }, SMF) => {
+                if let Message::Nsmf(nsmf::Message::CreateSmContextResponse(answer)) =
+                    message.without_keys()
+                {
+                    let result = answer.result.map_err(|refusal| refusal.error);
+                    self.smf.answered(answer.id, result, now);
                 }
             }
-            (EventKind::Sent { .. }, UPF) => {
-                if let Some(Message::N3(datagram)) = sent {
-                    self.upf.packets[1].add(datagram, now);
+            (EventKind::Sent { message, .. }, UPF) => {
+                if let Message::N3(datagram) = message.without_keys() {
+                    self.upf.sent.add(&datagram, now);
                 }
             }
             (EventKind::Input(Input::Message { message, .. }), SMF) => {
@@ -271,7 +281,7 @@ impl Measurements {
             }
             (EventKind::Input(Input::Message { message, .. }), UPF) => {
                 if let Message::N3(datagram) = message.without_keys() {
-                    self.upf.packets[0].add(&datagram, now);
+                    self.upf.received.add(&datagram, now);
                 }
             }
             // What the node counted goes on in the measurements, but what it had is gone.
@@ -292,16 +302,17 @@ impl Measurements {
 }
 
 /// Takes the value of a measurement, and what caused it.
-type Add<'a> = &'a mut dyn FnMut(Measurement, &Part, (u64, Option<u64>));
+type Add<'a> = &'a mut dyn FnMut(Measurement, Part, (u64, Option<EventId>));
 
 /// What the AMF does.
-#[derive(Default)]
+#[derive(Clone, Default, Serialize, Deserialize)]
 struct Registrations {
     registered: Gauge,
     requests: Counter,
-    accepted: Counter,
+    successes: Counter,
     times: Times,
     /// When the AMF got the requests for an initial registration that it has not accepted yet.
+    #[serde(with = "pairs")]
     waiting: BTreeMap<AmfUeNgapId, u64>,
 }
 
@@ -323,9 +334,12 @@ impl Registrations {
             }
             amf::Event::RegistrationAccepted(phone) => {
                 if let Some(since) = self.waiting.remove(phone) {
-                    self.accepted.add(1, now);
+                    self.successes.add(1, now);
                     self.times.add(now.time - since, now);
                 }
+            }
+            amf::Event::NotRegistered { phone, .. } | amf::Event::PhoneReleased(phone) => {
+                self.waiting.remove(phone);
             }
             amf::Event::RegisteredPhones(number) => self.registered.set(*number as u64, now),
             _ => {}
@@ -339,36 +353,42 @@ impl Registrations {
 
     fn close(&mut self, start: u64, end: u64, add: Add<'_>) {
         let (mean, max) = self.registered.close(start, end);
-        add(Measurement::RegisteredMean, &Part::Whole, mean);
-        add(Measurement::RegisteredMax, &Part::Whole, max);
+        add(Measurement::RegisteredMean, Part::Whole, mean);
+        add(Measurement::RegisteredMax, Part::Whole, max);
         let requests = self.requests.close();
-        add(Measurement::RegistrationRequests, &Part::Whole, requests);
-        let accepted = self.accepted.close();
-        add(Measurement::Registrations, &Part::Whole, accepted);
+        add(Measurement::RegistrationRequests, Part::Whole, requests);
+        let successes = self.successes.close();
+        add(Measurement::Registrations, Part::Whole, successes);
         if let Some((mean, max)) = self.times.close() {
-            add(Measurement::RegistrationTimeMean, &Part::Whole, mean);
-            add(Measurement::RegistrationTimeMax, &Part::Whole, max);
+            add(Measurement::RegistrationTimeMean, Part::Whole, mean);
+            add(Measurement::RegistrationTimeMax, Part::Whole, max);
         }
     }
 }
 
 /// What the SMF does.
-#[derive(Default)]
+#[derive(Clone, Default, Serialize, Deserialize)]
 struct Sessions {
+    #[serde(with = "pairs")]
     slices: BTreeMap<Snssai, OfSlice>,
-    failures: BTreeMap<String, Counter>,
+    #[serde(with = "pairs")]
+    failures: BTreeMap<nsmf::Error, Counter>,
     /// Requests that the SMF has not answered yet.
-    asked: BTreeMap<RequestId, Session>,
+    #[serde(with = "pairs")]
+    asked: BTreeMap<RequestId, Asked>,
     /// Sessions that the SMF agreed to and that are not open yet.
+    #[serde(with = "pairs")]
     opening: BTreeMap<SmContextRef, Session>,
     /// The names of the contexts in `opening`.
+    #[serde(with = "pairs")]
     contexts: BTreeMap<(Supi, PduSessionId), SmContextRef>,
     /// Those that are open, and their slice.
+    #[serde(with = "pairs")]
     open: BTreeMap<(Supi, PduSessionId), Snssai>,
 }
 
 /// What the SMF does for one slice.
-#[derive(Default)]
+#[derive(Clone, Default, Serialize, Deserialize)]
 struct OfSlice {
     open: Gauge,
     requests: Counter,
@@ -376,8 +396,16 @@ struct OfSlice {
     times: Times,
 }
 
+/// A request to create a session.
+#[derive(Clone, Copy, Serialize, Deserialize)]
+struct Asked {
+    session: Session,
+    /// How many copies of it arrived that the SMF has not answered yet. It answers each one.
+    copies: u32,
+}
+
 /// A session that is being set up.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Serialize, Deserialize)]
 struct Session {
     key: (Supi, PduSessionId),
     slice: Snssai,
@@ -396,7 +424,7 @@ impl Sessions {
             asked: now.time,
             ready: None,
         };
-        self.asked.insert(id, session);
+        self.asked.insert(id, Asked { session, copies: 0 });
     }
 
     fn received(&mut self, message: &nsmf::Message, now: Now) {
@@ -404,9 +432,12 @@ impl Sessions {
             nsmf::Message::CreateSmContext(request) => {
                 let slice = self.slices.entry(request.operation.slice).or_default();
                 slice.requests.add(1, now);
-                // A second copy arrives after the answer to the first one.
+                // A copy can arrive after the answer to the first one.
                 if !self.asked.contains_key(&request.id) {
                     self.asked(request.id, &request.operation, now);
+                }
+                if let Some(asked) = self.asked.get_mut(&request.id) {
+                    asked.copies += 1;
                 }
             }
             nsmf::Message::UpdateSmContext(request)
@@ -422,9 +453,16 @@ impl Sessions {
 
     /// The SMF answered a request.
     fn answered(&mut self, id: RequestId, result: Result<SmContextRef, nsmf::Error>, now: Now) {
-        let asked = self.asked.remove(&id);
-        match (result, asked) {
-            (Ok(context), Some(session)) => {
+        let Some(asked) = self.asked.get_mut(&id) else {
+            return; // The SMF only answers what it was asked.
+        };
+        let session = asked.session;
+        asked.copies = asked.copies.saturating_sub(1);
+        if asked.copies == 0 {
+            self.asked.remove(&id);
+        }
+        match result {
+            Ok(context) => {
                 let slice = self.slices.entry(session.slice).or_default();
                 slice.creations.add(1, now);
                 self.opening.insert(context, session);
@@ -432,12 +470,7 @@ impl Sessions {
                     self.opening.remove(&old);
                 }
             }
-            (Err(error), _) => {
-                let failures = self.failures.entry(format!("{error:?}")).or_default();
-                failures.add(1, now);
-            }
-            // The SMF only answers what it was asked.
-            (Ok(_), None) => {}
+            Err(error) => self.failures.entry(error).or_default().add(1, now),
         }
     }
 
@@ -488,32 +521,32 @@ impl Sessions {
 
     fn close(&mut self, start: u64, end: u64, add: Add<'_>) {
         for (slice, of) in &mut self.slices {
-            let part = &Part::Slice(*slice);
+            let part = || Part::Slice(*slice);
             let (mean, max) = of.open.close(start, end);
-            add(Measurement::SessionsMean, part, mean);
-            add(Measurement::SessionsMax, part, max);
-            add(Measurement::SessionRequests, part, of.requests.close());
-            add(Measurement::SessionCreations, part, of.creations.close());
+            add(Measurement::SessionsMean, part(), mean);
+            add(Measurement::SessionsMax, part(), max);
+            add(Measurement::SessionRequests, part(), of.requests.close());
+            add(Measurement::SessionCreations, part(), of.creations.close());
             if let Some((mean, max)) = of.times.close() {
-                add(Measurement::SessionTimeMean, part, mean);
-                add(Measurement::SessionTimeMax, part, max);
+                add(Measurement::SessionTimeMean, part(), mean);
+                add(Measurement::SessionTimeMax, part(), max);
             }
         }
         for (cause, failures) in &mut self.failures {
-            let part = &Part::Cause(cause.clone());
+            let part = Part::Cause(*cause);
             add(Measurement::SessionFailures, part, failures.close());
         }
     }
 }
 
 /// What the UPF receives from and sends to gNBs.
-#[derive(Default)]
+#[derive(Clone, Default, Serialize, Deserialize)]
 struct Traffic {
-    /// Received, then sent.
-    packets: [Volume; 2],
+    received: Volume,
+    sent: Volume,
 }
 
-#[derive(Default)]
+#[derive(Clone, Default, Serialize, Deserialize)]
 struct Volume {
     packets: Counter,
     octets: Counter,
@@ -545,13 +578,13 @@ impl Volume {
 
 impl Traffic {
     fn close(&mut self, add: Add<'_>) {
-        let [received, sent] = &mut self.packets;
+        let Self { received, sent } = self;
         for (volume, packets, octets) in [
             (received, Measurement::PacketsIn, Measurement::OctetsIn),
             (sent, Measurement::PacketsOut, Measurement::OctetsOut),
         ] {
-            add(packets, &Part::Whole, volume.packets.close());
-            add(octets, &Part::Whole, volume.octets.close());
+            add(packets, Part::Whole, volume.packets.close());
+            add(octets, Part::Whole, volume.octets.close());
         }
     }
 }

@@ -48,17 +48,11 @@ db.sql("CREATE TABLE damaged AS SELECT * REPLACE (id + (id = 13)::UBIGINT AS id)
 if len(differing("damaged")) != 2:
     sys.exit("error: a changed row was not noticed")
 
-# A measurement has no number, but its time.
-lost = db.sql("""SELECT * FROM parquet AS later WHERE cause IS NOT NULL AND NOT EXISTS
-    (FROM parquet AS earlier WHERE earlier.id = later.cause AND earlier.time_ns <= later.time_ns
-        AND (earlier.id < later.id OR later.kind = 'measured'))""").fetchall()
+lost = db.sql("""SELECT id FROM parquet AS later WHERE cause IS NOT NULL AND NOT EXISTS
+    (FROM parquet AS earlier WHERE earlier.id = later.cause AND earlier.id < later.id)""").fetchall()
 if lost:
-    sys.exit(f"error: the causes of these rows are not in the table: {lost}")
-
-[(unnumbered,)] = db.sql("SELECT count(*) FROM parquet WHERE (id IS NULL) != (kind = 'measured')").fetchall()
-if unnumbered:
-    sys.exit(f"error: {unnumbered} rows have no number, or are measurements with one")
+    sys.exit(f"error: the causes of these events are not in the table: {lost}")
 
 [(rows,)] = db.sql("SELECT count(*) FROM parquet").fetchall()
-print(f"DuckDB reads the same {rows} rows in both tables")
+print(f"DuckDB reads the same {rows} events in both tables")
 END

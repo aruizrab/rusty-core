@@ -48,8 +48,8 @@ Parquet files also depend on the program that writes them, so its version is fix
 
 ## Events
 
-`events.jsonl` and `events.parquet` have the same rows, one for each event and for each
-[measurement](#measurements), in the order in which things happened. Any tool for tables reads them. With
+`events.jsonl` and `events.parquet` have the same rows, one for each event, in the order
+in which things happened. Any tool for tables reads them. With
 [DuckDB](https://duckdb.org), this shows what the nodes reported:
 
 ```sql
@@ -59,7 +59,7 @@ FROM 'runs/first/events.parquet' WHERE kind = 'reported' ORDER BY id;
 
 | Column | Type | Holds |
 |---|---|---|
-| `id` | 64-bit number | The number of the event. It rises, and some numbers are missing. A measurement has none |
+| `id` | 64-bit number | The number of the event. It rises, and some numbers are missing |
 | `cause` | 64-bit number | The `id` of the event that led to this one |
 | `label` | 64-bit number | The `id` of the fault or misbehavior behind this event, see [Labels](#labels) |
 | `time_ns` | 64-bit number | Virtual time in nanoseconds since the start |
@@ -89,8 +89,8 @@ sign and can need all 64 bits, also in `data`, so do not read them as floating p
 | `measured` | An interval is over, and this is a [measurement](#measurements) of the node | The last event that changed the value. None if there was none |
 
 Apart from the number of a node that starts, `octets` and `data` are only where a message is
-sent or changed, a timer is set, a node reports, a fault strikes or something is measured. Follow `cause` or `timer` to
-get them for the other rows.
+sent or changed, a timer is set, a node reports, a fault strikes or something is measured. Follow
+`cause` or `timer` to get them for the other rows.
 
 The reports of the AMF call a phone by a number that the AMF gave it. In reports of a gNB, `phone`
 is the number of the node, as in its `started` row.
@@ -145,6 +145,9 @@ So everything that follows from a fault or a misbehavior has its label, until an
 in between. The row that a label leads to can have a label too, for example if a fault delays a
 message of a phone that misbehaves. Follow it to find all of them.
 
+A [measurement](#measurements) has no label, because it is about more than the event that is its
+cause.
+
 A label also marks what would have followed without it, such as
 the answer to a message that was only late. It misses what has no such trail:
 
@@ -191,8 +194,8 @@ FROM 'runs/first/events.parquet' WHERE name = 'RM.RegisteredSubNbrMean' ORDER BY
 | `GTP.InDataPktN3UPF`, `GTP.InDataOctN3UPF` | §5.4.1.1, §5.4.1.3 | User packets that the UPF got from gNBs, and their octets with the GTP-U header |
 | `GTP.OutDataPktN3UPF`, `GTP.OutDataOctN3UPF` | §5.4.1.2, §5.4.1.4 | The same from the UPF to gNBs |
 
-An interval includes its start and not its end, except for the last one. That one ends with the
-run and can be shorter.
+What happens at the end of an interval still belongs to it, and not to the next one. What happens at
+the start of the run belongs to the first. The last interval ends with the run and can be shorter.
 
 A time has no row if nothing was timed in the interval, and a failure has none before the first with
 its cause. Everything else has a row for each interval, also if it is 0.
@@ -230,6 +233,10 @@ A name is made of `fivegs`, what is measured, and the name of the measurement in
 `fivegs_amffunction_rm_reginitreq_total`. [Open5GS](https://open5gs.org) does it the same way.
 A counter goes on over the whole run, so ask for the `rate` or `increase` of it. Labels are `node`, and
 `snssai` for the slice or `cause`.
+
+The format wants all values of a measurement together, so the program keeps them in memory until the
+run ends. That is nothing with an interval of 1 second. With one of 1 ms, it takes about 1 MiB for
+every 4 seconds of the run.
 
 ## Capture
 

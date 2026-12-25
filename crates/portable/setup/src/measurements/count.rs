@@ -2,20 +2,23 @@
 //!
 //! Closing an interval returns each value with the event that caused it.
 
+use rusty_core_node::EventId;
+use serde::{Deserialize, Serialize};
+
 /// The event that is counted now.
 #[derive(Clone, Copy)]
 pub(super) struct Now {
     pub(super) time: u64,
-    pub(super) event: u64,
+    pub(super) event: EventId,
 }
 
-type Value = (u64, Option<u64>);
+type Value = (u64, Option<EventId>);
 
 /// How often something happened, `CC` in TS 28.552 §3.
-#[derive(Default)]
+#[derive(Clone, Default, Serialize, Deserialize)]
 pub(super) struct Counter {
     count: u64,
-    last: Option<u64>,
+    last: Option<EventId>,
 }
 
 impl Counter {
@@ -31,16 +34,16 @@ impl Counter {
 }
 
 /// How many of something there are.
-#[derive(Default)]
+#[derive(Clone, Default, Serialize, Deserialize)]
 pub(super) struct Gauge {
     value: u64,
     /// When and why it got this value.
     since: u64,
-    last: Option<u64>,
+    last: Option<EventId>,
     /// The sum over the interval of each value times how long it stood.
     area: u128,
     max: u64,
-    reached: Option<u64>,
+    reached: Option<EventId>,
 }
 
 impl Gauge {
@@ -81,13 +84,13 @@ impl Gauge {
 }
 
 /// How long something took, in nanoseconds.
-#[derive(Default)]
+#[derive(Clone, Default, Serialize, Deserialize)]
 pub(super) struct Times {
     sum: u128,
     count: u128,
-    last: Option<u64>,
+    last: Option<EventId>,
     max: u64,
-    reached: Option<u64>,
+    reached: Option<EventId>,
 }
 
 impl Times {
@@ -122,7 +125,13 @@ fn rounded(value: u128, by: u128) -> u64 {
 mod tests {
     use super::*;
 
-    const fn at(time: u64, event: u64) -> Now {
+    /// The event with this number.
+    fn id(number: u64) -> EventId {
+        serde_json::from_value(number.into()).unwrap()
+    }
+
+    fn at(time: u64, event: u64) -> Now {
+        let event = id(event);
         Now { time, event }
     }
 
@@ -133,12 +142,12 @@ mod tests {
         gauge.set(4, at(12, 1));
         gauge.set(2, at(17, 2));
         // 2 with 0, 5 with 4 and 3 with 2 make 26 tenths.
-        assert_eq!(gauge.close(10, 20), ((3, Some(2)), (4, Some(1))));
+        assert_eq!(gauge.close(10, 20), ((3, Some(id(2))), (4, Some(id(1)))));
         // Nothing happens, so the value goes on, and so does its cause.
-        assert_eq!(gauge.close(20, 30), ((2, Some(2)), (2, Some(2))));
+        assert_eq!(gauge.close(20, 30), ((2, Some(id(2))), (2, Some(id(2)))));
         // What was there at the beginning can be the maximum.
         gauge.set(0, at(34, 3));
-        assert_eq!(gauge.close(30, 40), ((1, Some(3)), (2, Some(2))));
+        assert_eq!(gauge.close(30, 40), ((1, Some(id(3))), (2, Some(id(2)))));
     }
 
     #[test]
@@ -146,7 +155,7 @@ mod tests {
         let mut counter = Counter::default();
         counter.add(2, at(1, 5));
         counter.add(1, at(1, 6));
-        assert_eq!(counter.close(), (3, Some(6)));
+        assert_eq!(counter.close(), (3, Some(id(6))));
         assert_eq!(counter.close(), (0, None));
     }
 
@@ -157,9 +166,9 @@ mod tests {
         times.add(2_700_000, at(2, 2));
         times.add(2_000_000, at(3, 3));
         // The mean is 2.37.
-        assert_eq!(times.close(), Some(((2, Some(3)), (3, Some(2)))));
+        assert_eq!(times.close(), Some(((2, Some(id(3))), (3, Some(id(2))))));
         assert_eq!(times.close(), None);
         times.add(0, at(4, 4));
-        assert_eq!(times.close(), Some(((0, Some(4)), (0, Some(4)))));
+        assert_eq!(times.close(), Some(((0, Some(id(4))), (0, Some(id(4))))));
     }
 }

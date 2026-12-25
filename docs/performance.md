@@ -9,7 +9,7 @@ run has little room: on a slow or busy machine it can miss 60 s, as in one of se
 | Target | Nothing recorded | Everything recorded |
 |---|---|---|
 | At most 60 s for 100,000 phones | 19 to 31 s | 42 to 48 s in five of seven runs, 56 and 63 s in the others |
-| At most 1 GiB of memory | 0.93 GiB | 0.96 GiB |
+| At most 1 GiB of memory | 0.95 GiB | 0.96 GiB |
 
 The other two targets are measured without recording:
 
@@ -45,6 +45,9 @@ run has a table with this run and the last ones on `main`. The job fails
 - if a run misses a target of time or memory, recorded or not;
 - if messages or the instructions of a recorded run grow by more than a few percent.
 
+The limits of time are for the runners of CI. A slower machine can miss them although nothing got
+worse.
+
 The runners differ and share their machines, so the same program can take 34 s on one of them and
 much longer on another. Instructions do not have that problem: Valgrind counts nearly the
 same on every runner, 5.6 million for each of 1,000 recorded phones, and the limit is 5.9 million.
@@ -58,7 +61,7 @@ core and the radio.
 
 | | Time | Memory | 100,000 phones |
 |---|---|---|---|
-| Nothing recorded | 190 to 305 µs | 9.8 KiB | 19 to 31 s, 0.93 GiB |
+| Nothing recorded | 190 to 305 µs | 9.9 KiB | 19 to 31 s, 0.95 GiB |
 | Everything recorded | 425 to 635 µs | 10.1 KiB | 42 to 63 s, 0.96 GiB, and 3.5 GB of files |
 
 Everything means the event tables, N2, N3, N4 and the keys. The tables take most of the time that

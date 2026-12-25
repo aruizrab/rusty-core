@@ -308,7 +308,7 @@ fn the_manifest_describes_every_other_file() {
             "scenario.yaml"
         ]
     );
-    assert_eq!(manifest["tables"]["schema"], 3);
+    assert_eq!(manifest["tables"]["schema"], 2);
     // The file itself has the versions too.
     let reader = SerializedFileReader::new(Bytes::from(dataset.files["events.parquet"].clone()));
     let metadata = reader.unwrap().metadata().file_metadata().clone();
@@ -316,7 +316,7 @@ fn the_manifest_describes_every_other_file() {
     assert_eq!(metadata.created_by(), writer);
     let pairs = metadata.key_value_metadata().unwrap();
     let schema = pairs.iter().find(|pair| pair.key == "rusty_core.schema");
-    assert_eq!(schema.unwrap().value.as_deref(), Some("3"));
+    assert_eq!(schema.unwrap().value.as_deref(), Some("2"));
     assert_eq!(dataset.files.len(), names.len() + 1);
     for (name, entry) in listed {
         let file = &dataset.files[name.as_str()];
@@ -442,6 +442,7 @@ impl Observer<AnyNode> for Events {
             EventKind::Sent { .. } => "sent",
             EventKind::TimerSet { .. } => "timer_set",
             EventKind::TimerCancelled { .. } => "timer_cancelled",
+            EventKind::Reported(Event::Measured(_)) => "measured",
             EventKind::Reported(_) => "reported",
             EventKind::Fault { .. } => "fault",
         };
@@ -460,10 +461,6 @@ fn both_tables_have_every_event() {
         let rows = rows(&dataset);
 
         assert_eq!(parquet_rows(&dataset), rows);
-        // `tests/measurements.rs` is about the others.
-        let (measured, rows): (Vec<_>, Vec<_>) =
-            (rows.into_iter()).partition(|row| row["kind"] == "measured");
-        assert_ne!(measured.len(), 0);
         assert_eq!(rows.len(), events.0.len());
         for (row, (id, cause, time, kind)) in rows.iter().zip(events.0) {
             assert_eq!(row["id"], id);
@@ -603,7 +600,8 @@ capture:";
         (&both, true),
     ] {
         let mut rows = rows(&record(scenario, ()));
-        rows.retain(|row| row["kind"] != "measured");
+        // They have none, because they are about more than their cause.
+        rows.retain(|row| row["kind"] != "measured" || row.get("label").is_some());
         // The rows by number, each with its label.
         let mut known: BTreeMap<u64, (&Value, Option<u64>)> = BTreeMap::new();
         // For inputs that made a phone misbehave, the row that says so.

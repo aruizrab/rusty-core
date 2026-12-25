@@ -16,7 +16,7 @@ use rusty_core_amf as amf;
 use rusty_core_codec::traffic::TunnelDatagram;
 use rusty_core_node::{EventId, EventKind, FaultEffect, Input, NodeId, Observer, RunEvent, Time};
 use rusty_core_scenario::Scenario;
-use rusty_core_setup::{AnyNode, Event, Faults, Message, Simulation, Timer};
+use rusty_core_setup::{AnyNode, Between, Event, Message, Simulation, Timer};
 use rusty_core_sim::{Hook, Interference, Sending, Sim, Tampering};
 
 const NODES: [&str; 6] = ["amf", "ausf", "udm", "smf", "upf", "gnb-1"];
@@ -517,7 +517,7 @@ fn a_saved_run_goes_on_with_its_faults() {
     // While messages are late and before the restart.
     simulation.sim.run_until(millis(4040), &mut ());
     let saved = serde_json::to_string(&simulation.sim).unwrap();
-    let mut restored: Sim<AnyNode, Faults> = serde_json::from_str(&saved).unwrap();
+    let mut restored: Sim<AnyNode, Between> = serde_json::from_str(&saved).unwrap();
     let mut logs = [Log::default(), Log::default()];
     simulation.sim.run_until(millis(30_000), &mut logs[0]);
     restored.run_until(millis(30_000), &mut logs[1]);
