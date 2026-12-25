@@ -10,9 +10,7 @@ use rusty_core_codec::ngap::{
     UeContextReleaseComplete, UeContextReleaseRequest, UeNgapIds, UplinkNasTransport,
 };
 
-use crate::{
-    Ctx, Downlink, Event, Gnb, Message, ReleaseReason, Setup, Timer, connections::Connection,
-};
+use crate::{Ctx, Downlink, Event, Gnb, Message, ReleaseReason, Setup, connections::Connection};
 
 /// The numbers of a phone, as far as a message has them.
 type UeIds = (Option<AmfUeNgapId>, Option<RanUeNgapId>);
@@ -134,6 +132,7 @@ impl Gnb {
 
     fn accepted(&mut self, response: NgSetupResponse, ctx: &mut Ctx<'_>) {
         self.setup = Setup::Complete;
+        self.stop_setup_timer(ctx);
         ctx.emit(|| Event::SetupComplete { amf: response.name });
     }
 
@@ -141,9 +140,10 @@ impl Gnb {
     /// configuration does not fit, and asking again would not change that.
     fn refused(&mut self, failure: &NgSetupFailure, ctx: &mut Ctx<'_>) {
         self.setup = Setup::Refused;
+        self.stop_setup_timer(ctx);
         let retry_after = failure.time_to_wait.and_then(duration);
         if let Some(delay) = retry_after {
-            ctx.set_timer(delay, Timer::RetrySetup);
+            self.retry_setup_after(delay, ctx);
         }
         ctx.emit(|| Event::SetupRefused {
             cause: failure.cause,
