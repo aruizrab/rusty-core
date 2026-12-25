@@ -80,7 +80,7 @@ one exception is a new name: change the title on GitHub right before the merge,
 because the workflow finds milestones by their title. In documents, name a
 planned feature's milestone, not a version.
 
-It closes when all its requirements are met. Move unfinished issues out
+It closes when all its requirements are met and the maintainer agrees. Move unfinished issues out
 explicitly, with a comment, rather than letting a milestone linger.
 
 Milestones are not a queue. Work on several can go on at once, and a milestone

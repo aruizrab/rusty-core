@@ -1,7 +1,8 @@
 # Goals
 
 What the maintainer wants Rusty Core to be, close to their own words of 2026-12-23. This file exists so that
-nothing in them is lost or drifts.
+nothing in them is lost or drifts. "Achieved when", the requirements and notes on what comes in which milestone were
+worked out from those words.
 
 **Only the maintainer changes a goal.** Narrowing, postponing, rewording or dropping one waits for them, and so
 does adding to the [deviations](#where-the-plan-deviates) below. Anyone can propose it in an issue.
@@ -154,8 +155,6 @@ Lightweight gNB and UE state machines with UE profiles (device class, slice, mob
 
 **Achieved when:** An NSSF chooses slices and a PCF decides policy, and a change of policy reaches open sessions.
 
-NSSF and PCF are core network functions like the others, and decide during a run what the scenario fixes until then.
-
 - PCF: [#204](https://github.com/aruizrab/rusty-core/issues/204)
 - NSSF: [#205](https://github.com/aruizrab/rusty-core/issues/205)
 - Phones learn which slices were refused: [#121](https://github.com/aruizrab/rusty-core/issues/121)
@@ -193,15 +192,11 @@ A single binary (`sim`, `run`, `nf`, `serve`, `validate`), a multi-stage distrol
 
 **Achieved when:** The core offers a subset of the NWDAF, and its results are compared with the ground truth.
 
-The NWDAF is the core network function that offers analytics to the others. A subset of it comes once the others are there.
-
 - NWDAF subset: [#187](https://github.com/aruizrab/rusty-core/issues/187)
 
 ### Phones roam into other networks
 
 **Achieved when:** A phone of one simulated network registers and uses data in another.
-
-A phone uses a network that is not its own.
 
 - Roaming: [#286](https://github.com/aruizrab/rusty-core/issues/286)
 
@@ -209,15 +204,11 @@ A phone uses a network that is not its own.
 
 **Achieved when:** A phone moves between 5G and 4G and keeps its session.
 
-The core works together with a 4G network.
-
 - Working with 4G: [#288](https://github.com/aruizrab/rusty-core/issues/288)
 
 ### Phones call each other
 
 **Achieved when:** Two simulated phones call each other through the core.
-
-Voice calls go over the core, with the quality of service that voice needs.
 
 - Voice calls: [#287](https://github.com/aruizrab/rusty-core/issues/287)
 
