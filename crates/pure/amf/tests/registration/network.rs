@@ -38,6 +38,7 @@ pub(crate) const SMF: NodeId = NodeId::new(5, 0);
 /// Serves slice 3. Nobody serves slice 2.
 pub(crate) const OTHER_SMF: NodeId = NodeId::new(5, 1);
 
+/// The number that the gNB gives the first phone.
 pub(crate) const RAN_ID: RanUeNgapId = RanUeNgapId(5);
 pub(crate) const CHALLENGE: Challenge = Challenge {
     rand: [1; 16],
@@ -160,7 +161,9 @@ impl Observer<Amf> for Log {
                 Sent::N2(octets) => self.n2.push(ngap::Message::decode(octets).unwrap().message),
                 Sent::Nausf(message) => self.ausf.push(message.clone()),
                 Sent::Nudm(message) => self.udm.push(message.clone()),
-                Sent::Command(command) => panic!("the AMF sent {command:?}"),
+                message @ (Sent::Command(_) | Sent::N2Lost) => {
+                    panic!("the AMF sent {message:?}")
+                }
                 message @ (Sent::Namf(_) | Sent::Nsmf(_)) => {
                     let log = match to {
                         SMF => &mut self.smf,
@@ -220,6 +223,15 @@ impl Log {
 pub(crate) struct Network {
     pub sim: Sim<Amf>,
     pub id: AmfUeNgapId,
+    /// How often a phone connected.
+    pub connections: u64,
+}
+
+/// The number that the gNB gives a phone. Both sides count up, so the numbers of the AMF
+/// lead to those of the gNB.
+fn ran_id(id: AmfUeNgapId) -> RanUeNgapId {
+    let count = u32::try_from(id.get()).unwrap();
+    RanUeNgapId(RAN_ID.0 + count)
 }
 
 impl Network {
@@ -247,10 +259,16 @@ impl Network {
         let mut network = Self {
             sim,
             id: 0.try_into().unwrap(),
+            connections: 0,
         };
         network.n2_from(GNB, setup(1, "999-70"));
         network.n2_from(OTHER_GNB, setup(2, "999-70"));
         network
+    }
+
+    /// The number that the gNB gave the phone.
+    pub(crate) fn ran_id(&self) -> RanUeNgapId {
+        ran_id(self.id)
     }
 
     pub(crate) fn amf(&self) -> &Amf {
@@ -279,11 +297,17 @@ impl Network {
     }
 
     pub(crate) fn connect_in(&mut self, area: u32, nas: Vec<u8>) -> Log {
-        let log = self.n2(first_message(area, nas));
+        let expected = self.connections.try_into().unwrap();
+        let log = self.n2(InitialUeMessage {
+            ran_ue_id: ran_id(expected),
+            ..first_message(area, nas)
+        });
         let Some(Event::PhoneConnected { phone, gnb: GNB }) = log.reported.first() else {
             panic!("not connected: {:?}", log.reported);
         };
-        self.id = *phone;
+        assert_eq!(*phone, expected);
+        self.id = expected;
+        self.connections += 1;
         log
     }
 
@@ -294,7 +318,7 @@ impl Network {
     pub(crate) fn uplink(&mut self, nas: Vec<u8>) -> Log {
         self.n2(UplinkNasTransport {
             amf_ue_id: self.id,
-            ran_ue_id: RAN_ID,
+            ran_ue_id: self.ran_id(),
             nas: NasPdu(nas),
             location: Some(location(1)),
         })
@@ -422,7 +446,7 @@ impl Network {
     pub(crate) fn disconnect(&mut self) -> Log {
         self.n2(UeContextReleaseComplete {
             amf_ue_id: self.id,
-            ran_ue_id: RAN_ID,
+            ran_ue_id: self.ran_id(),
             location: None,
             diagnostics: None,
         })

@@ -56,7 +56,7 @@ impl Observer<Gnb> for Recorder {
                     Did::ToUpf(datagram.clone())
                 }
                 Message::Downlink(downlink) => Did::ToPhone(to, downlink.clone()),
-                Message::Uplink(_) => panic!("a gNB sent {message:?}"),
+                Message::N2Lost | Message::Uplink(_) => panic!("a gNB sent {message:?}"),
             },
             EventKind::Reported(event) => Did::Reported(event.clone()),
             _ => return,

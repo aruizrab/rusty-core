@@ -103,7 +103,7 @@ fn sets_up_a_session_at_the_gnb_and_the_phone() {
     assert_carries(&mut phone, nas.as_ref().unwrap());
     let expected = PduSessionResourceSetupRequest {
         amf_ue_id: network.id,
-        ran_ue_id: RAN_ID,
+        ran_ue_id: network.ran_id(),
         nas: None,
         sessions: vec![SessionToSetUp {
             session: session(),
@@ -129,7 +129,7 @@ fn releases_a_session_at_the_gnb_and_the_phone() {
     assert_carries(&mut phone, command.nas.as_ref().unwrap());
     let expected = PduSessionResourceReleaseCommand {
         amf_ue_id: network.id,
-        ran_ue_id: RAN_ID,
+        ran_ue_id: network.ran_id(),
         nas: command.nas.clone(),
         sessions: vec![SessionItem {
             session: session(),
@@ -204,7 +204,7 @@ fn says_why_a_phone_cannot_be_reached() {
     // The gNB loses the phone. It makes no difference whether it has let it go already.
     network.n2(UeContextReleaseRequest {
         amf_ue_id: network.id,
-        ran_ue_id: RAN_ID,
+        ran_ue_id: network.ran_id(),
         sessions: None,
         cause: Some(LOST),
     });
@@ -295,7 +295,7 @@ fn a_message_waits_while_the_phone_changes_its_keys() {
 fn a_message_that_waits_is_refused_if_the_phone_leaves() {
     let lost = |network: &Network| UeContextReleaseRequest {
         amf_ue_id: network.id,
-        ran_ue_id: RAN_ID,
+        ran_ue_id: network.ran_id(),
         sessions: None,
         cause: Some(LOST),
     };

@@ -347,7 +347,7 @@ fn a_phone_is_gone_although_its_connection_breaks_before_it_answers() {
     remove(&mut network);
     let log = network.n2(UeContextReleaseRequest {
         amf_ue_id: network.id,
-        ran_ue_id: RAN_ID,
+        ran_ue_id: network.ran_id(),
         sessions: None,
         cause: Some(Cause::RadioNetwork(
             CauseRadioNetwork::RadioConnectionWithUeLost,
@@ -441,7 +441,7 @@ fn a_phone_that_changes_its_keys_is_only_disconnected() {
     // While it is authenticated, the old keys are still good.
     let mut other = Network {
         sim: copy(&network.sim),
-        id: network.id,
+        ..network
     };
     let mut phone: SecurityContext =
         serde_json::from_value(serde_json::to_value(&old).unwrap()).unwrap();

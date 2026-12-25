@@ -12,8 +12,9 @@ use rusty_core_codec::{
     MAX_MESSAGE_LEN,
     nas::{self, DecodeError, GmmCause, Side, sm},
     ngap::{
-        Cause, CauseProtocol, Criticality, CriticalityDiagnostics, Fault, IeDiagnostics, IeError,
-        KGnb, Message, SetupFailureTransfer, SetupRequestTransfer, SetupResponseTransfer, Transfer,
+        AmfUeNgapId, Cause, CauseMisc, CauseProtocol, ConnectionIds, Criticality,
+        CriticalityDiagnostics, EncodeError, Fault, IeDiagnostics, IeError, KGnb, Message, NgReset,
+        ResetType, SetupFailureTransfer, SetupRequestTransfer, SetupResponseTransfer, Transfer,
         TransferError, TriggeringMessage, without_keys,
     },
     session::{BitRate, FiveQi},
@@ -135,6 +136,32 @@ fn missing_element_to_ignore() {
     };
     assert_eq!(failure.cause, None);
     assert!(Message::from(failure).encode().is_err());
+}
+
+/// An NG Reset has no message that refuses it, and names no phone outside its list.
+#[test]
+fn a_reset_that_is_not_understood() {
+    let cause = (15, 1, "0000");
+    for (reset, error) in [
+        ("80 0000 00 01 00", IeError::NotUnderstood), // Neither everything nor a list.
+        ("2000", IeError::NotUnderstood),             // More than everything.
+    ] {
+        let message = ngap([0, 20, 0], &[cause, (88, 0, reset)]);
+        let failure = Message::decode(&message).unwrap_err();
+        let expected = element(88, Criticality::Reject, error);
+        assert_eq!(failure.elements(), [expected], "{reset}");
+        let Some(Message::ErrorIndication(answer)) = failure.answer() else {
+            panic!("{failure:?}");
+        };
+        assert_eq!((answer.amf_ue_id, answer.ran_ue_id), (None, None));
+        assert_eq!(answer.cause, Some(REJECT));
+    }
+    // A list needs at least one item, and at most 65,536.
+    for reset in ["40 00", "40 C5"] {
+        let message = ngap([0, 20, 0], &[cause, (88, 0, reset)]);
+        let failure = Message::decode(&message).unwrap_err();
+        assert_eq!(failure.fault(), Fault::Malformed, "{reset}");
+    }
 }
 
 #[test]
@@ -843,4 +870,23 @@ fn nothing_of_an_unreadable_message_is_left() {
         assert_eq!(without_keys(&octets), vec![0; octets.len()]);
     }
     assert_eq!(without_keys(&[]), []);
+}
+
+/// The length of a message is limited, so that not every list that TS 38.413 allows fits.
+#[test]
+fn a_reset_can_name_as_many_connections_as_fit() {
+    let reset = |count: u32| {
+        let ids = (0..count).map(|number| ConnectionIds::Pair {
+            amf: AmfUeNgapId::try_from(u64::from(number)).unwrap(),
+            ran: number.into(),
+        });
+        Message::from(NgReset {
+            cause: Some(Cause::Misc(CauseMisc::Unspecified)),
+            reset: ResetType::Connections(ids.collect()),
+        })
+    };
+    let largest = reset(21_900);
+    let octets = largest.encode().unwrap();
+    assert_eq!(Message::decode(&octets).unwrap().message, largest);
+    assert_eq!(reset(65_536).encode(), Err(EncodeError::TooLong));
 }

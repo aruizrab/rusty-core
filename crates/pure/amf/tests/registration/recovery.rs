@@ -168,7 +168,11 @@ fn forgets_a_phone_that_the_gnb_has_forgotten() {
         diagnostics: None,
         s_tmsi: None,
     });
-    assert_eq!(log.reported, [Event::PhoneReleased(network.id)]);
+    let reported = Event::ReportedByGnb {
+        gnb: GNB,
+        cause: Some(Cause::RadioNetwork(unknown)),
+    };
+    assert_eq!(log.reported, [reported, Event::PhoneReleased(network.id)]);
     network.wait(FOREVER).assert_silent();
 }
 
@@ -540,7 +544,7 @@ fn lose(network: &mut Network, cause: CauseRadioNetwork) -> Log {
     let cause = Cause::RadioNetwork(cause);
     let log = network.n2(UeContextReleaseRequest {
         amf_ue_id: network.id,
-        ran_ue_id: RAN_ID,
+        ran_ue_id: network.ran_id(),
         sessions: None,
         cause: Some(cause),
     });
