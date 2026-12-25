@@ -30,7 +30,7 @@ use crate::{
 };
 
 pub(crate) const FIRST: SmContextRef = SmContextRef(1);
-const SECOND: SmContextRef = SmContextRef(2);
+pub(crate) const SECOND: SmContextRef = SmContextRef(2);
 
 pub(crate) fn session(number: u8) -> PduSessionId {
     PduSessionId::new(number).unwrap()
@@ -97,7 +97,7 @@ fn update(sent: &[Sent]) -> &Request<UpdateSmContext> {
 }
 
 /// The contexts that an SMF was asked to release, and what else it was sent.
-fn releases(sent: &[Sent]) -> (Vec<SmContextRef>, &[Sent]) {
+pub(crate) fn releases(sent: &[Sent]) -> (Vec<SmContextRef>, &[Sent]) {
     let context = |sent: &Sent| match sent {
         Sent::Nsmf(nsmf::Message::ReleaseSmContext(Request { operation, .. })) => {
             let ReleaseSmContext { context } = operation;
@@ -250,7 +250,7 @@ fn assert_sent_back(phone: &mut SecurityContext, log: &Log, message: &UlNasTrans
     ));
 }
 
-fn given_up(number: u8) -> Event {
+pub(crate) fn given_up(number: u8) -> Event {
     Event::SessionGivenUp {
         supi: supi(),
         session: session(number),
@@ -758,7 +758,7 @@ fn sessions_end_when_the_phone_registers_again() {
     assert_eq!(log.smf, []);
     network.leave();
 
-    let log = network.connect_in(1, phone.protect_initial(&back).unwrap());
+    let log = network.connect_in(1, phone.protect_initial(back.clone()).unwrap());
     assert!(is_recognized(&log));
     assert_eq!(releases(&log.smf), (vec![FIRST, SECOND], &[][..]));
     assert!(log.reported.ends_with(&[given_up(5), given_up(6)]));

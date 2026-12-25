@@ -3,10 +3,12 @@
 use std::time::Duration;
 
 use rusty_core_node::{Ctx, Input, Node, NodeId};
-use rusty_core_ue::{self as ue, Command};
 use serde::{Deserialize, Serialize};
 
-/// The user of all phones, who does what the timeline of the scenario says.
+use crate::Message;
+
+/// The user of all phones and the operator of the AMF, who do what the timeline of the
+/// scenario says.
 ///
 /// It is a node, so that a saved run contains the steps that are still to come.
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -18,8 +20,9 @@ pub struct Timeline {
 pub(crate) struct Step {
     /// Time since the start of the run.
     pub(crate) at: Duration,
-    pub(crate) phone: NodeId,
-    pub(crate) command: Command,
+    /// Who has to do something.
+    pub(crate) node: NodeId,
+    pub(crate) command: Message,
 }
 
 /// A step is due: the one with this number, from 0.
@@ -38,11 +41,11 @@ impl Timeline {
 }
 
 impl Node for Timeline {
-    type Message = ue::Message;
+    type Message = Message;
     type Timer = StepDue;
     type Event = NoEvent;
 
-    fn handle(&mut self, input: Input<ue::Message, StepDue>, ctx: &mut Ctx<'_, Self>) {
+    fn handle(&mut self, input: Input<Message, StepDue>, ctx: &mut Ctx<'_, Self>) {
         match input {
             // Timers for the same instant expire in the order in which they were
             // set, so steps at the same time keep their order.
@@ -53,7 +56,7 @@ impl Node for Timeline {
             }
             Input::Timer(StepDue(number)) => {
                 if let Some(step) = self.steps.get(number) {
-                    ctx.send(step.phone, ue::Message::Command(step.command.clone()));
+                    ctx.send(step.node, step.command.clone());
                 }
             }
             // Nobody has a reason to send it anything.

@@ -204,8 +204,8 @@ impl Amf {
         id
     }
 
-    /// Ends all sessions of a phone that starts anew or is gone, at their SMFs and at the
-    /// gNB where the phone is connected with the number `id`.
+    /// Ends all sessions of a phone that starts anew, at their SMFs and at the gNB where
+    /// the phone is connected with the number `id`.
     pub(crate) fn give_up_sessions(
         &mut self,
         id: AmfUeNgapId,
@@ -217,6 +217,14 @@ impl Amf {
         }
     }
 
+    /// Ends all sessions of a phone that is gone, at their SMFs. The gNB lets go of the
+    /// phone as a whole.
+    pub(crate) fn end_sessions(&mut self, supi: Supi, ctx: &mut Ctx<'_, Self>) {
+        for session in self.sessions.of(supi) {
+            self.end_session(supi, session, ctx);
+        }
+    }
+
     /// Ends a session without a word to the phone, if there is one with this number.
     fn give_up_session(
         &mut self,
@@ -225,6 +233,11 @@ impl Amf {
         session: PduSessionId,
         ctx: &mut Ctx<'_, Self>,
     ) {
+        self.end_session(supi, session, ctx);
+        self.release_at_gnb(id, session, ctx);
+    }
+
+    fn end_session(&mut self, supi: Supi, session: PduSessionId, ctx: &mut Ctx<'_, Self>) {
         if let Some(route) = self.sessions.remove(supi, session) {
             ctx.emit(|| Event::SessionGivenUp { supi, session });
             // An SMF that has not named its context yet is told once it does.
@@ -232,7 +245,6 @@ impl Amf {
                 self.release_context(owner, ctx);
             }
         }
-        self.release_at_gnb(id, session, ctx);
     }
 
     /// Asks an SMF to end a session (TS 29.502 §5.2.2.4). Nothing depends on its answer.

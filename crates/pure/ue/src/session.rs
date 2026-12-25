@@ -6,10 +6,10 @@ use alloc::vec::Vec;
 use core::time::Duration;
 
 use rusty_core_codec::nas::{
-    Algorithm, AuthenticationFailure, AuthenticationRequest, AuthenticationResponse, GmmCause,
-    IdentityRequest, IdentityType, Message as Nas, NasContainer, OpenError, Pdu, ProtectError,
-    SecurityContext, SecurityHeader, SecurityModeCommand, SecurityModeComplete, SecurityModeReject,
-    Side, UeSecurityCapability,
+    Algorithm, AuthenticationFailure, AuthenticationRequest, AuthenticationResponse,
+    DeregistrationRequest, GmmCause, IdentityRequest, IdentityType, Message as Nas, NasContainer,
+    OpenError, Pdu, ProtectError, SecurityContext, SecurityHeader, SecurityModeCommand,
+    SecurityModeComplete, SecurityModeReject, Side, UeSecurityCapability,
 };
 use rusty_core_crypto::{
     NasAlgorithm,
@@ -54,6 +54,8 @@ pub(crate) struct Session {
     /// Whether a message could not be sent because no count was left. The keys are gone
     /// then.
     used_up: bool,
+    /// Whether the phone waits for the network to let it go.
+    is_leaving: bool,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -108,6 +110,17 @@ impl Session {
         self.security.is_some()
     }
 
+    /// The number of the keys that the phone has.
+    pub(crate) fn key_set(&self) -> Option<u8> {
+        let security = self.security.as_ref().or(self.old_security.as_ref());
+        security.map(|security| security.key_set)
+    }
+
+    /// The phone asked the network to let it go.
+    pub(crate) const fn expect_deregistration_accept(&mut self) {
+        self.is_leaving = true;
+    }
+
     pub(crate) const fn is_used_up(&self) -> bool {
         self.used_up
     }
@@ -160,6 +173,8 @@ impl Session {
                 reject.cause,
                 GmmCause::NotAuthorizedForCag | GmmCause::PlmnNotAllowedAtLocation
             ),
+            // To a phone that is switched off, nobody sends it.
+            Nas::DeregistrationAccept(_) => self.is_leaving,
             _ => false,
         }
     }
@@ -380,6 +395,29 @@ impl Phone {
                 ctx.emit(|| Event::SecurityRefused(cause));
                 Outcome::Done
             }
+        }
+    }
+
+    /// Sends a request to leave again. If the network did not react to the first message of
+    /// the connection, the request goes in the way of such a message.
+    pub(crate) fn send_or_start_with(
+        &self,
+        request: DeregistrationRequest,
+        session: &mut Session,
+        ctx: &mut Ctx<'_>,
+    ) {
+        match &mut session.old_security {
+            Some(security) if session.security.is_none() => {
+                match security.context.protect_initial(request) {
+                    Ok(octets) => self.send_nas(octets, ctx),
+                    Err(error) => {
+                        session.old_security = None;
+                        session.used_up = true;
+                        ctx.emit(|| Event::NotSent(error));
+                    }
+                }
+            }
+            _ => self.send(request, session, ctx),
         }
     }
 

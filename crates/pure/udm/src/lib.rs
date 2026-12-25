@@ -24,8 +24,8 @@ use alloc::collections::BTreeMap;
 use rusty_core_codec::sbi::{
     SupiOrSuci,
     nudm::{
-        AccessData, AuthData, AuthEvent, DeregisterSmf, Error, GenerateAuthData, GetAccessData,
-        GetSessionData, RegisterAmf, RegisterSmf, SessionData,
+        AccessData, AuthData, AuthEvent, DeregisterAmf, DeregisterSmf, Error, GenerateAuthData,
+        GetAccessData, GetSessionData, RegisterAmf, RegisterSmf, SessionData,
     },
 };
 use rusty_core_node::{Ctx, Input, Node, NodeId};
@@ -85,6 +85,8 @@ pub enum Event {
         /// The AMF.
         guami: Guami,
     },
+    /// No AMF serves this phone any more.
+    AmfDeregistered(Supi),
     /// This SMF now serves a data session.
     SmfRegistered {
         /// The phone.
@@ -135,7 +137,7 @@ impl Udm {
         self.auth_events.get(&supi)?.get(&network)
     }
 
-    /// The AMF that serves a phone, if any did so far.
+    /// The AMF that serves a phone, if any does.
     #[must_use]
     pub fn serving_amf(&self, supi: Supi) -> Option<Guami> {
         self.serving_amfs.get(&supi).copied()
@@ -207,6 +209,28 @@ impl Udm {
         }
         self.serving_amfs.insert(supi, guami);
         ctx.emit(|| Event::AmfRegistered { supi, guami });
+        Ok(())
+    }
+
+    /// Forgets which AMF serves a phone (TS 29.503 §5.3.2.4.2). Only that AMF can ask for
+    /// this, so that a late request does not remove its successor. The pointer of an AMF
+    /// does not count there (§6.2.6.2.7).
+    fn deregister_amf(
+        &mut self,
+        request: &DeregisterAmf,
+        ctx: &mut Ctx<'_, Self>,
+    ) -> Result<(), Error> {
+        let DeregisterAmf { supi, guami } = *request;
+        if !self.subscribers.contains_key(&supi) {
+            return Err(Error::UserNotFound);
+        }
+        let known = self.serving_amfs.get(&supi).ok_or(Error::ContextNotFound)?;
+        let set = |guami: Guami| (guami.plmn, guami.amf.region(), guami.amf.set());
+        if set(*known) != set(guami) {
+            return Err(Error::InvalidGuami);
+        }
+        self.serving_amfs.remove(&supi);
+        ctx.emit(|| Event::AmfDeregistered(supi));
         Ok(())
     }
 
@@ -311,6 +335,12 @@ impl Node for Udm {
                 ctx.send(from, Message::RegisterAmfResponse(response));
                 result.err()
             }
+            Message::DeregisterAmf(request) => {
+                let result = self.deregister_amf(&request.operation, ctx);
+                let response = request.respond(result);
+                ctx.send(from, Message::DeregisterAmfResponse(response));
+                result.err()
+            }
             Message::RegisterSmf(request) => {
                 let result = self.register_smf(from, &request.operation, ctx);
                 let response = request.respond(result);
@@ -340,6 +370,7 @@ impl Node for Udm {
             Message::GenerateAuthDataResponse(_)
             | Message::ConfirmAuthResponse(_)
             | Message::RegisterAmfResponse(_)
+            | Message::DeregisterAmfResponse(_)
             | Message::RegisterSmfResponse(_)
             | Message::DeregisterSmfResponse(_)
             | Message::GetAccessDataResponse(_)

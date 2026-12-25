@@ -10,9 +10,10 @@ mod common;
 use common::{any, octets, samples};
 use proptest::{prelude::*, sample::select};
 use rusty_core_codec::nas::{
-    Algorithm, AuthenticationRequest, DecodeError, GmmCause, GmmStatus, Message, NasContainer,
-    NotImplemented, OpenError, Pdu, ProtectError, RegistrationComplete, RegistrationRequest,
-    SecurityContext, SecurityHeader, SecurityModeComplete, Side, protect,
+    AccessType, Algorithm, AuthenticationRequest, DecodeError, DeregistrationRequest, GmmCause,
+    GmmStatus, InitialMessage, KeySet, Message, NasContainer, NotImplemented, OpenError, Pdu,
+    ProtectError, RegistrationComplete, RegistrationRequest, SecurityContext, SecurityHeader,
+    SecurityModeComplete, Side, protect,
 };
 use rusty_core_crypto::{
     Direction, Milenage, NasAlgorithm, NasCount,
@@ -310,7 +311,7 @@ fn a_request_that_starts_a_connection_hides_only_what_it_must() {
     let last = phone.protect(&RegistrationComplete.into()).unwrap();
     network.open(&last).unwrap();
 
-    let sent = phone.protect_initial(&request).unwrap();
+    let sent = phone.protect_initial(request.clone()).unwrap();
 
     let Pdu::Protected(envelope) = Pdu::decode(&sent).unwrap() else {
         panic!("not protected");
@@ -334,7 +335,7 @@ fn a_request_that_starts_a_connection_hides_only_what_it_must() {
     k_nas_enc.apply_nea2(NasCount::new(0, 1), Direction::Uplink, &mut whole);
     assert_eq!(hidden, whole);
 
-    assert_eq!(network.open_initial(&sent), Ok(request));
+    assert_eq!(network.open_initial(&sent), Ok(request.into()));
     assert_eq!(network.last_received(), Some(NasCount::new(0, 1)));
     assert_eq!(network.open_initial(&sent), Err(OpenError::NotAuthentic));
 }
@@ -343,10 +344,31 @@ fn a_request_that_starts_a_connection_hides_only_what_it_must() {
 fn a_request_without_secrets_has_no_container() {
     let (mut phone, mut network) = pair(NasAlgorithm::Aes);
     let request = request().cleartext();
-    let sent = phone.protect_initial(&request).unwrap();
+    let sent = phone.protect_initial(request.clone()).unwrap();
     let plain = Message::from(request.clone()).encode().unwrap();
     assert_eq!(sent[7..], plain);
-    assert_eq!(network.open_initial(&sent), Ok(request));
+    assert_eq!(network.open_initial(&sent), Ok(request.into()));
+}
+
+/// A phone that leaves has nothing to hide (TS 24.501 §4.4.6).
+#[test]
+fn a_phone_can_start_a_connection_to_leave() {
+    let (mut phone, mut network) = pair(NasAlgorithm::Aes);
+    let request = DeregistrationRequest {
+        switch_off: false,
+        access: AccessType::ThreeGpp,
+        key_set: KeySet::native(0),
+        identity: request().identity,
+    };
+    let message = Message::from(request.clone());
+    let sent = phone.protect_initial(request.clone()).unwrap();
+    assert_eq!(sent[1], SecurityHeader::Integrity as u8);
+    assert_eq!(sent[7..], message.encode().unwrap());
+    assert_eq!(network.open_initial(&sent), Ok(request.into()));
+    // On a secured connection, it is ciphered like any other message.
+    let sent = phone.protect(&message).unwrap();
+    assert_eq!(sent[1], SecurityHeader::IntegrityCiphered as u8);
+    assert_eq!(network.open(&sent), Ok(message));
 }
 
 #[test]
@@ -360,14 +382,14 @@ fn a_request_on_a_secured_connection_is_ciphered_as_a_whole() {
     // Each way to protect a request is refused in the place of the other.
     let wrong = Err(OpenError::WrongProtection);
     assert_eq!(network.open_initial(&sent), wrong);
-    let sent = phone.protect_initial(&request()).unwrap();
+    let sent = phone.protect_initial(request()).unwrap();
     assert_eq!(network.open(&sent), Err(OpenError::WrongProtection));
 }
 
 #[test]
 fn a_changed_request_is_refused_but_can_still_be_read() {
     let (mut phone, mut network) = pair(NasAlgorithm::Aes);
-    let sent = phone.protect_initial(&request()).unwrap();
+    let sent = phone.protect_initial(request()).unwrap();
     let before = network.clone();
     for place in (0..sent.len()).filter(|place| *place != 1) {
         let mut changed = sent.clone();
@@ -378,7 +400,7 @@ fn a_changed_request_is_refused_but_can_still_be_read() {
 
     // Keys that the network does not have.
     let mut stranger = OPEN5GS.side(Side::Phone, NasAlgorithm::Aes);
-    let foreign = stranger.protect_initial(&request()).unwrap();
+    let foreign = stranger.protect_initial(request()).unwrap();
     assert_eq!(network.open_initial(&foreign), Err(OpenError::NotAuthentic));
     let Ok(Pdu::Protected(envelope)) = Pdu::decode(&foreign) else {
         panic!("not protected");
@@ -387,7 +409,7 @@ fn a_changed_request_is_refused_but_can_still_be_read() {
     assert!(
         matches!(read, Ok(Message::RegistrationRequest(read)) if read.identity == request().identity)
     );
-    assert_eq!(network.open_initial(&sent), Ok(request()));
+    assert_eq!(network.open_initial(&sent), Ok(request().into()));
 }
 
 /// A phone that has the keys can still put anything into the container.
@@ -421,7 +443,7 @@ fn a_message_that_cannot_be_sent_uses_up_no_count() {
         requested_slices: Some(Vec::new()),
         ..request()
     };
-    let error = phone.protect_initial(&faulty).unwrap_err();
+    let error = phone.protect_initial(faulty).unwrap_err();
     assert!(matches!(error, ProtectError::Encode(_)), "{error:?}");
     let container = Some(NasContainer(Vec::new()));
     let faulty = SecurityModeComplete { container }.into();
@@ -476,15 +498,17 @@ proptest! {
                 && !matches!(message, Message::SecurityModeCommand(_));
             prop_assert_eq!(sent[7..] != plain[..], secret);
             prop_assert_eq!(network.open(&sent), Ok(message.clone()));
-            if let Message::RegistrationRequest(request) = &message {
+            let initial = match message.clone() {
                 // A container inside another may not fit, and nobody sends one.
-                let request = RegistrationRequest {
+                Message::RegistrationRequest(request) => InitialMessage::from(RegistrationRequest {
                     container: None,
-                    ..request.clone()
-                };
-                let sent = phone.protect_initial(&request).unwrap();
-                prop_assert_eq!(network.open_initial(&sent), Ok(request));
-            }
+                    ..request
+                }),
+                Message::DeregistrationRequest(request) => request.into(),
+                _ => continue,
+            };
+            let sent = phone.protect_initial(initial.clone()).unwrap();
+            prop_assert_eq!(network.open_initial(&sent), Ok(initial));
         }
     }
 
@@ -512,12 +536,19 @@ proptest! {
         let initial = network.clone().open_initial(&sent);
         if let Ok(whole) = initial {
             prop_assert_eq!(header, SecurityHeader::Integrity);
-            let Ok(Message::RegistrationRequest(outside)) = Message::decode(&payload) else {
-                panic!("not a request");
+            let whole = match whole {
+                InitialMessage::Registration(request) => Message::from(request),
+                InitialMessage::Deregistration(request) => request.into(),
             };
-            let inside = outside.container.clone().map(|container| Message::decode(&container.0));
-            let without_container = RegistrationRequest { container: None, ..outside };
-            prop_assert_eq!(inside.unwrap_or(Ok(without_container.into())), Ok(whole.into()));
+            let outside = Message::decode(&payload);
+            let expected = match outside {
+                Ok(Message::RegistrationRequest(mut request)) => match request.container.take() {
+                    Some(container) => Message::decode(&container.0),
+                    None => Ok(request.into()),
+                },
+                outside => outside,
+            };
+            prop_assert_eq!(expected, Ok(whole));
         }
         match network.open(&sent) {
             Ok(message) => prop_assert_eq!(Message::decode(&payload), Ok(message)),

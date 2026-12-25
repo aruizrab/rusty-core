@@ -13,6 +13,12 @@
 //! [closes](Command::CloseSession) data sessions, and keeps what the network gives it for
 //! each ([`DataSession`]). In an open IPv4 session it can [ping](Command::Ping) a host.
 //!
+//! It leaves the network when it is told to [deregister](Command::Deregister) or is
+//! [switched off](Command::SwitchOff), or when the network says so. A phone without a
+//! connection makes one for that, if it still has keys. Its data sessions end at once. The
+//! temporary identity and the keys stay for the next registration (TS 33.501 §6.8.1.1.1),
+//! unless the network made it leave for good.
+//!
 //! # When something goes wrong
 //!
 //! After most failures, the phone tries again by itself: up to five times with ten
@@ -25,12 +31,14 @@
 //!
 //! # What it leaves out
 //!
-//! - It does not move, leave or send periodic updates.
+//! - It does not move or send periodic updates.
 //! - It has one cell. Where a real phone would look for another one, it stops until it
 //!   is told to register. A real one also returns to a cell that it did not trust after
 //!   some minutes.
-//! - After a reject, it waits for the network to end the connection without a time limit
-//!   (T3540).
+//! - After a reject, or when it has left, it waits for the network to end the connection
+//!   without a time limit (T3540).
+//! - If the network wants it to register again, it does not open its data sessions again.
+//! - It ignores a time that the network sets when it makes the phone leave (T3346).
 //! - What arrives over the radio does not say to which connection it belongs. If a phone
 //!   connects again, it takes a late message for the old connection as one for the new.
 //! - It sends its permanent identity without concealment.
@@ -58,6 +66,7 @@ extern crate alloc;
 
 mod authentication;
 mod data_session;
+mod deregistration;
 mod interface;
 mod ping;
 mod registration;
@@ -67,8 +76,8 @@ mod waits;
 
 pub use data_session::DataSession;
 pub use interface::{
-    Command, Downlink, Event, Failure, Message, PingFailure, SessionEnd, SessionFailure, Timer,
-    Uplink,
+    Command, Departure, Downlink, Event, Failure, Message, PingFailure, SessionEnd, SessionFailure,
+    Timer, Uplink,
 };
 
 use alloc::vec::Vec;
@@ -86,6 +95,7 @@ use rusty_core_types::{Guti, PduSessionId, Plmn, RoutingIndicator, SchemeOutput,
 use serde::{Deserialize, Serialize};
 
 use data_session::DataSessions;
+use deregistration::Leaving;
 use ping::Pings;
 use registration::Registration;
 use session::{Outcome, Security, Session};
@@ -148,6 +158,8 @@ enum State {
     Deregistered(Deregistered),
     Registering(Registration),
     Registered(Registered),
+    /// 5GMM-DEREGISTERED-INITIATED.
+    Leaving(Leaving),
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -155,6 +167,18 @@ struct Deregistered {
     known: Known,
     /// T3511 or T3502, after which the phone registers by itself.
     retry: Option<TimerId>,
+    /// Whether it registers by itself once the network has ended the connection.
+    register_on_release: bool,
+}
+
+impl Deregistered {
+    /// The phone does not register by itself any more.
+    fn stop_waiting(&mut self, ctx: &mut Ctx<'_>) {
+        self.register_on_release = false;
+        if let Some(timer) = self.retry.take() {
+            ctx.cancel_timer(timer);
+        }
+    }
 }
 
 /// What a phone has from an earlier registration.
@@ -211,7 +235,7 @@ impl Phone {
     pub fn data_sessions(&self) -> impl Iterator<Item = (PduSessionId, &DataSession)> {
         let sessions = match &self.state {
             State::Registered(registered) => Some(&registered.sessions),
-            State::Deregistered(_) | State::Registering(_) => None,
+            State::Deregistered(_) | State::Registering(_) | State::Leaving(_) => None,
         };
         sessions.into_iter().flat_map(DataSessions::open)
     }
@@ -234,11 +258,9 @@ impl Phone {
             Command::Register => self.advance(|phone, state| {
                 phone.attempts = 0;
                 let known = match state {
-                    State::Deregistered(Deregistered { known, retry }) => {
-                        if let Some(timer) = retry {
-                            ctx.cancel_timer(timer);
-                        }
-                        known
+                    State::Deregistered(mut deregistered) => {
+                        deregistered.stop_waiting(ctx);
+                        deregistered.known
                     }
                     State::Registering(registration) => {
                         phone.drop_connection(ctx);
@@ -254,9 +276,19 @@ impl Phone {
                             security: registered.session.end(ctx),
                         }
                     }
+                    State::Leaving(leaving) => {
+                        phone.drop_connection(ctx);
+                        leaving.end(ctx)
+                    }
                 };
                 State::Registering(phone.register(known, ctx))
             }),
+            Command::Deregister => {
+                self.advance(|phone, state| phone.leave_network(state, false, ctx));
+            }
+            Command::SwitchOff => {
+                self.advance(|phone, state| phone.leave_network(state, true, ctx));
+            }
             Command::OpenSession {
                 session,
                 session_type,
@@ -306,8 +338,24 @@ impl Phone {
             (State::Registered(registered), Downlink::Release) => {
                 State::Registered(registered.disconnected(ctx))
             }
-            // The network ends the connection after it rejected the phone.
-            (state @ State::Deregistered(_), Downlink::Release) => state,
+            (State::Leaving(leaving), Downlink::Nas(NasPdu(octets))) => {
+                phone.continue_leaving(leaving, &octets, ctx)
+            }
+            // The phone does not need the answer any more (TS 24.501 §5.5.2.2.6 a).
+            (State::Leaving(leaving), Downlink::Release | Downlink::Reject) => {
+                deregistration::gone(leaving.end(ctx), Departure::Wanted, ctx)
+            }
+            (
+                State::Deregistered(Deregistered {
+                    known,
+                    register_on_release: true,
+                    ..
+                }),
+                Downlink::Release,
+            ) => State::Registering(phone.register(known, ctx)),
+            // The network ends the connection after it rejected the phone or let it go. Or the
+            // gNB had no connection for a phone that is switched off.
+            (state @ State::Deregistered(_), Downlink::Release | Downlink::Reject) => state,
             (state, Downlink::Nas(_) | Downlink::Reject | Downlink::Data { .. }) => {
                 let from = phone.gnb;
                 ctx.emit(|| Event::Unexpected { from });
@@ -338,6 +386,14 @@ impl Phone {
             (State::Registered(registered), Timer::Challenge) => {
                 phone.leave(registered, Failure::NetworkNotGenuine, ctx)
             }
+            (State::Leaving(leaving), Timer::Deregistration) => {
+                phone.ask_to_leave_again(leaving, ctx)
+            }
+            (State::Leaving(leaving), Timer::Challenge) => phone.stop_leaving(leaving, ctx),
+            (State::Leaving(mut leaving), Timer::AnswerLifetime) => {
+                leaving.forget_answer(ctx);
+                State::Leaving(leaving)
+            }
             (State::Registering(mut registration), Timer::AnswerLifetime) => {
                 registration.forget_answer(ctx);
                 State::Registering(registration)
@@ -367,7 +423,7 @@ impl Phone {
             Outcome::Other(nas::Message::AuthenticationReject(_)) => {
                 registered.session.end(ctx);
                 registered.sessions.end(ctx);
-                ctx.emit(|| Event::Deregistered(Failure::AuthenticationRejected));
+                ctx.emit(|| Event::Deregistered(Departure::AuthenticationRejected));
                 return State::Deregistered(Deregistered::default());
             }
             // The network did not get the answer to the first one.
@@ -379,6 +435,11 @@ impl Phone {
                 if registered.guti.replace(guti) != Some(guti) {
                     ctx.emit(|| Event::Registered { guti: Some(guti) });
                 }
+            }
+            Outcome::Other(nas::Message::NetworkDeregistrationRequest(request))
+                if deregistration::concerns_this_access(request) =>
+            {
+                return self.told_to_leave(registered, request, ctx);
             }
             Outcome::Other(nas::Message::DlNasTransport(transport)) => {
                 self.handle_transport(&mut registered, &transport, ctx);
@@ -404,6 +465,14 @@ impl Phone {
         self.drop_connection(ctx);
         ctx.emit(|| Event::Disconnected(reason));
         State::Registered(registered.disconnected(ctx))
+    }
+
+    /// Who the phone says it is.
+    fn identity(&self, guti: Option<Guti>) -> MobileIdentity {
+        guti.map_or_else(
+            || MobileIdentity::Suci(self.suci.clone()),
+            MobileIdentity::Guti,
+        )
     }
 
     fn drop_connection(&self, ctx: &mut Ctx<'_>) {

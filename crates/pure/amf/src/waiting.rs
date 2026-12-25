@@ -13,10 +13,11 @@ use rusty_core_node::Ctx;
 
 use crate::{Amf, Event, Failure, Timer, phones::Step};
 
-/// T3550, T3560 and T3570 (TS 24.501 §10.2).
+/// T3522, T3550, T3560 and T3570 (TS 24.501 §10.2).
 const PHONE_TIMEOUT: Duration = Duration::from_secs(6);
 /// At this expiry the AMF gives up, instead of sending its message again
-/// (TS 24.501 §5.4.1.3.7 b, §5.4.2.7 b, §5.4.3.6 b and §5.5.1.2.8 c).
+/// (TS 24.501 §5.4.1.3.7 b, §5.4.2.7 b, §5.4.3.6 b, §5.5.1.2.8 c and
+/// §5.5.2.3.5 a).
 const LAST_EXPIRY: u8 = 5;
 /// How long the AUSF or the UDM may take. Our choice: longer than the AUSF waits for
 /// the UDM, and shorter than a phone waits for the AMF (T3510).
@@ -31,6 +32,7 @@ impl Timer {
             Step::Identity(_) => Self::Identity(id),
             Step::Answer { .. } | Step::SecurityMode { .. } => Self::Authentication(id),
             Step::Accepted { .. } => Self::Accept(id),
+            Step::Removal(_) => Self::Removal(id),
             Step::Challenge { .. }
             | Step::Confirmation(_)
             | Step::UdmRegistration { .. }
@@ -42,7 +44,9 @@ impl Timer {
 
     const fn duration(self) -> Duration {
         match self {
-            Self::Identity(_) | Self::Authentication(_) | Self::Accept(_) => PHONE_TIMEOUT,
+            Self::Identity(_) | Self::Authentication(_) | Self::Accept(_) | Self::Removal(_) => {
+                PHONE_TIMEOUT
+            }
             Self::Function(_) => FUNCTION_TIMEOUT,
             Self::Release(_) => RELEASE_TIMEOUT,
         }
@@ -86,6 +90,7 @@ impl Amf {
         let (Timer::Identity(id)
         | Timer::Authentication(id)
         | Timer::Accept(id)
+        | Timer::Removal(id)
         | Timer::Function(id)
         | Timer::Release(id)) = timer;
         // The timer of a phone that is gone was cancelled.
@@ -93,7 +98,10 @@ impl Amf {
             return;
         };
         match timer {
-            Timer::Identity(_) | Timer::Authentication(_) | Timer::Accept(_) => {
+            Timer::Identity(_)
+            | Timer::Authentication(_)
+            | Timer::Accept(_)
+            | Timer::Removal(_) => {
                 if expiries < LAST_EXPIRY {
                     self.wait_again(id, timer, ctx);
                     self.ask_again(id, ctx);
@@ -133,6 +141,7 @@ impl Amf {
                 self.send_security_mode(id, request, new, ctx);
             }
             Step::Accepted { registration, .. } => self.send_accept(id, registration, ctx),
+            Step::Removal(cause) => self.send_removal(id, *cause, ctx),
             // The phone was not asked for anything.
             Step::Challenge { .. }
             | Step::Confirmation(_)
@@ -148,7 +157,7 @@ impl Amf {
     ///
     /// One that was accepted counts as registered from then on (§5.5.1.2.8 c). That the
     /// AMF also ends its connection is our choice. The phone stays known, by its old and
-    /// its new temporary identity.
+    /// its new temporary identity. One that was told to leave is gone (§5.5.2.3.5 a).
     fn give_up(&mut self, id: AmfUeNgapId, ctx: &mut Ctx<'_, Self>) {
         self.abort(id, Failure::NoAnswer, ctx);
         ctx.emit(|| Event::PhoneSilent(id));
@@ -164,7 +173,10 @@ impl Amf {
         if let Step::Answer { authentication, .. } = &step {
             self.deny(id, authentication.context, ctx);
         }
-        let is_done = matches!(step, Step::Accepted { .. } | Step::Release);
+        let is_done = matches!(
+            step,
+            Step::Accepted { .. } | Step::Removal(_) | Step::Release
+        );
         if !is_done && step.registration().is_none() {
             ctx.emit(|| Event::NotRegistered { phone: id, reason });
         }

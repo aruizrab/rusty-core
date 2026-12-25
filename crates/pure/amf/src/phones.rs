@@ -7,7 +7,7 @@ use alloc::{
 };
 
 use rusty_core_codec::{
-    nas::{SecurityContext, UeSecurityCapability},
+    nas::{GmmCause, SecurityContext, UeSecurityCapability},
     ngap::{AmfUeNgapId, CauseRadioNetwork, RanUeNgapId},
     sbi::{RequestId, SupiOrSuci, nausf::Authentication},
 };
@@ -42,6 +42,9 @@ struct Phone {
     deadline: Option<Deadline>,
     /// Who it is, once it proved that.
     supi: Option<Supi>,
+    /// Whether it is registered. A phone that registers anew still counts as registered
+    /// until it is accepted or rejected.
+    is_registered: bool,
     numbers: Numbers,
     /// The keys that protect the connection, once the phone uses them.
     security: Option<Security>,
@@ -54,12 +57,14 @@ struct Phone {
 /// Whether a phone can get a message that it did not ask for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Reach {
-    /// The AMF does not know the phone.
+    /// The AMF does not know the phone, or only from an earlier registration.
     Unknown,
-    /// The phone is known, but not connected or about to be let go.
+    /// The phone is registered, but not connected or about to be let go.
     Idle,
     /// It is registering.
-    Registering,
+    Registering(AmfUeNgapId),
+    /// It was accepted, but has not confirmed that yet.
+    Accepted(AmfUeNgapId),
     /// It is registered, and was told to use new keys. It takes the old ones for wrong
     /// from then on, and the AMF cannot use the new ones before the phone confirms them.
     ChangingKeys(AmfUeNgapId),
@@ -136,6 +141,8 @@ pub(crate) enum Step {
         request: Request,
         registration: Registration,
     },
+    /// The phone is not registered any more, and was told to leave because of this.
+    Removal(GmmCause),
     /// The gNB was told to let the phone go.
     Release,
 }
@@ -152,7 +159,7 @@ impl Step {
             | Self::AccessData { request, .. }
             | Self::Accepted { request, .. }
             | Self::Registered { request, .. } => Some(request),
-            Self::Release => None,
+            Self::Removal(_) | Self::Release => None,
         }
     }
 
@@ -227,9 +234,11 @@ pub struct Registration {
     pub default_slice: Snssai,
 }
 
-/// A phone that left, and can come back with its temporary identity.
+/// A phone without a connection that can come back with its temporary identity.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 struct Absent {
+    /// Whether it is still registered.
+    is_registered: bool,
     numbers: Numbers,
     security: Security,
 }
@@ -277,6 +286,7 @@ impl Phones {
             question: None,
             deadline: None,
             supi: None,
+            is_registered: false,
             numbers: Numbers::default(),
             security: None,
             held: Vec::new(),
@@ -302,7 +312,12 @@ impl Phones {
             if let Some(security) = phone.security
                 && numbers.all().next().is_some()
             {
-                self.absent.insert(supi, Absent { numbers, security });
+                let absent = Absent {
+                    is_registered: phone.is_registered,
+                    numbers,
+                    security,
+                };
+                self.absent.insert(supi, absent);
                 return true;
             }
         }
@@ -316,11 +331,34 @@ impl Phones {
         }
     }
 
+    /// Records that a phone is registered.
+    pub(crate) fn registered(&mut self, id: AmfUeNgapId) {
+        if let Some(phone) = self.by_id.get_mut(&id) {
+            phone.is_registered = true;
+        }
+    }
+
+    /// Records that a phone is not registered any more. Returns whether it was. Its keys and
+    /// temporary numbers stay.
+    pub(crate) fn end_registration(&mut self, supi: Supi) -> bool {
+        let is_registered = if let Some(absent) = self.absent.get_mut(&supi) {
+            &mut absent.is_registered
+        } else {
+            let id = self.by_supi.get(&supi);
+            let Some(phone) = id.and_then(|id| self.by_id.get_mut(id)) else {
+                return false;
+            };
+            &mut phone.is_registered
+        };
+        core::mem::take(is_registered)
+    }
+
     /// Forgets the keys and the temporary numbers of a phone that has to start from the
     /// beginning.
     pub(crate) fn forget_keys(&mut self, id: AmfUeNgapId) {
         if let Some(phone) = self.by_id.get_mut(&id) {
             phone.security = None;
+            phone.is_registered = false;
             let numbers = core::mem::take(&mut phone.numbers);
             self.free(numbers);
         }
@@ -508,11 +546,14 @@ impl Phones {
     /// keys. Returns the connection that it had before.
     pub(crate) fn resume(&mut self, id: AmfUeNgapId, tmsi: Tmsi) -> Option<AmfUeNgapId> {
         let supi = *self.by_tmsi.get(&tmsi)?;
+        let is_registered;
         let (security, numbers, old) = if let Some(absent) = self.absent.remove(&supi) {
+            is_registered = absent.is_registered;
             (Some(absent.security), absent.numbers, None)
         } else {
             let old = *self.by_supi.get(&supi)?;
             let phone = self.by_id.get_mut(&old)?;
+            is_registered = core::mem::take(&mut phone.is_registered);
             let numbers = core::mem::take(&mut phone.numbers);
             (phone.security.take(), numbers, Some(old))
         };
@@ -522,6 +563,7 @@ impl Phones {
         self.by_supi.insert(supi, id);
         let phone = self.by_id.get_mut(&id)?;
         phone.supi = Some(supi);
+        phone.is_registered = is_registered;
         phone.numbers.confirmed = Some(tmsi);
         phone.security = security;
         old
@@ -537,15 +579,19 @@ impl Phones {
         }
         let old = self.by_supi.insert(supi, id);
         let mut numbers = Numbers::default();
+        let mut is_registered = false;
         if let Some(absent) = self.absent.remove(&supi) {
+            is_registered = absent.is_registered;
             numbers = absent.numbers;
         }
         if let Some(phone) = old.and_then(|old| self.by_id.get_mut(&old)) {
+            is_registered = core::mem::take(&mut phone.is_registered);
             numbers = core::mem::take(&mut phone.numbers);
             phone.security = None;
         }
         let phone = self.by_id.get_mut(&id)?;
         phone.supi = Some(supi);
+        phone.is_registered = is_registered;
         phone.numbers = numbers;
         old
     }
@@ -588,8 +634,15 @@ impl Phones {
 
     /// Whether the phone of this subscriber can get a message.
     pub(crate) fn reach(&self, supi: Supi) -> Reach {
-        if self.absent.contains_key(&supi) {
-            return Reach::Idle;
+        let idle_if = |is_registered| {
+            if is_registered {
+                Reach::Idle
+            } else {
+                Reach::Unknown
+            }
+        };
+        if let Some(absent) = self.absent.get(&supi) {
+            return idle_if(absent.is_registered);
         }
         let id = self.by_supi.get(&supi);
         let Some((id, phone)) = id.and_then(|id| Some((*id, self.by_id.get(id)?))) else {
@@ -598,16 +651,12 @@ impl Phones {
         if phone.released {
             // The same condition decides in `disconnect` whether the phone stays known.
             let stays_known = phone.security.is_some() && phone.numbers.all().next().is_some();
-            return if stays_known {
-                Reach::Idle
-            } else {
-                Reach::Unknown
-            };
-        }
-        if phone.step.registration().is_none() {
-            return Reach::Registering;
+            return idle_if(stays_known && phone.is_registered);
         }
         match phone.step {
+            Step::Removal(_) => Reach::Unknown,
+            Step::Accepted { .. } => Reach::Accepted(id),
+            _ if phone.step.registration().is_none() => Reach::Registering(id),
             Step::SecurityMode { .. } => Reach::ChangingKeys(id),
             _ => Reach::Registered(id),
         }

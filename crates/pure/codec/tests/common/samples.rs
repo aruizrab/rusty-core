@@ -512,6 +512,34 @@ pub(crate) fn nas() -> Vec<nas::Message> {
             cause: nas::GmmCause::PlmnNotAllowed,
         }
         .into(),
+        nas::DeregistrationRequest {
+            switch_off: true,
+            access: nas::AccessType::ThreeGpp,
+            key_set: Some(key_set),
+            identity: nas::MobileIdentity::Guti(guti),
+        }
+        .into(),
+        nas::DeregistrationRequest {
+            switch_off: false,
+            access: nas::AccessType::Both,
+            key_set: None,
+            identity: suci("suci-0-999-70-0-0-0-0000000001"),
+        }
+        .into(),
+        nas::DeregistrationAccept.into(),
+        nas::NetworkDeregistrationRequest {
+            register_again: true,
+            access: nas::AccessType::ThreeGpp,
+            cause: None,
+        }
+        .into(),
+        nas::NetworkDeregistrationRequest {
+            register_again: false,
+            access: nas::AccessType::NonThreeGpp,
+            cause: Some(nas::GmmCause::ServicesNotAllowed),
+        }
+        .into(),
+        nas::NetworkDeregistrationAccept.into(),
         nas::AuthenticationRequest {
             key_set,
             abba: vec![0, 0],

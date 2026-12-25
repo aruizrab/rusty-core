@@ -593,6 +593,7 @@ pub(crate) fn nas_message() -> impl Strategy<Value = nas::Message> {
         AccessType::NonThreeGpp,
         AccessType::Both,
     ]);
+    let left = access.clone();
     let identity_type = select(&[
         IdentityType::Suci,
         IdentityType::Guti,
@@ -648,6 +649,27 @@ pub(crate) fn nas_message() -> impl Strategy<Value = nas::Message> {
         ),
         Just(nas::RegistrationComplete.into()),
         gmm_cause().prop_map(|cause| nas::RegistrationReject { cause }.into()),
+        (any::<bool>(), left.clone(), of(key_set()), identity()).prop_map(
+            |(switch_off, access, key_set, identity)| {
+                nas::DeregistrationRequest {
+                    switch_off,
+                    access,
+                    key_set,
+                    identity,
+                }
+                .into()
+            }
+        ),
+        Just(nas::DeregistrationAccept.into()),
+        (any::<bool>(), left, of(gmm_cause())).prop_map(|(register_again, access, cause)| {
+            nas::NetworkDeregistrationRequest {
+                register_again,
+                access,
+                cause,
+            }
+            .into()
+        }),
+        Just(nas::NetworkDeregistrationAccept.into()),
         (key_set(), vec(any::<u8>(), 2..=255), any::<[[u8; 16]; 2]>()).prop_map(
             |(key_set, abba, [rand, autn])| {
                 nas::AuthenticationRequest {

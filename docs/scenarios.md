@@ -16,9 +16,10 @@ is 0 if the run did what it should, 2 if the command is wrong, and 1 otherwise.
 A run fails if, at the end:
 
 - a gNB is not connected to the core;
-- a phone is not registered, although the timeline makes it register and its
-  `subscription` is `valid`;
-- a phone is registered, although the core should not know it or has a wrong key;
+- a phone is not registered, although the timeline makes it register, does not make it
+  leave after that, and its `subscription` is `valid`;
+- a phone is registered, although the core should not know it or has a wrong key, or
+  although the timeline makes it leave;
 - a phone with a `valid` subscription does not have a data session that the timeline
   makes it open and does not close, or a phone has any other data session;
 - a phone with a `valid` subscription did not get an answer to each `ping` in a data
@@ -28,7 +29,6 @@ A run fails if, at the end:
 than leave it out:
 
 - phones, unless `concealment` in `network.security` is `none`;
-- the steps `deregister`, `switch_off` and `network_deregister`;
 - capturing `n1` by itself. Its messages are inside those of `n2`;
 - a gNB or phone named `amf`, `ausf`, `udm`, `smf`, `upf`, `internet` or `timeline`, or a
   gNB and a phone with the same name. The output could not tell them apart.
@@ -37,6 +37,14 @@ A phone can `register` several times. It then drops its connection, whatever it 
 doing, and starts again with the temporary identity and the keys that it has. If a
 registration fails, the phone tries again by itself like a real one, for example ten
 seconds after the core did not answer. For that, `stop` has to leave enough time.
+
+A phone can leave by itself (`deregister`, `switch_off`) or be removed
+(`network_deregister`), which also ends its data sessions. After that it stays away until
+it has to `register` again. A phone that left by itself then uses the keys that it has. One
+that was removed forgets them and is authenticated again (TS 24.501 §5.5.2.3.2), unless it
+had no connection when it was removed: the core cannot call it yet, so it does not learn
+of it. A `register` at the same time as a `network_deregister` wins, because the core hears
+of the removal first.
 
 Every slice leads to one data network, `internet`. **Only IPv4 data sessions with it
 work so far.** A phone that asks for `ipv4v6` gets an IPv4 session. The core refuses the
@@ -110,7 +118,7 @@ Each step of the `timeline` has a time (`at`), a `phone` and what it does (`do`)
 | `register` | registers, as described under [Run](#run) |
 | `deregister` | leaves the network and stays on |
 | `switch_off` | leaves the network because it is switched off |
-| `network_deregister` | is removed by the network |
+| `network_deregister` | is removed by the network, because it may not use it |
 | `open_session` | asks for a data session |
 | `close_session` | asks to release a data session |
 | `ping` | sends one ping to a host in the data network |
@@ -132,7 +140,7 @@ timeline:
 
 A `ping` is a real packet, which goes through the gNB and the UPF. The phone waits ten
 seconds for the answer. A step does not wait for the one before, so leave some time
-between `open_session` and `ping`, and between `ping` and a `close_session` or `register`,
+between `open_session` and `ping`, and between `ping` and a step that ends the session,
 because a phone drops the answer once it gives up the session. A phone may also `ping` without a data session, which
 then has to stay without an answer.
 

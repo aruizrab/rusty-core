@@ -43,7 +43,7 @@ pub enum AnyNode {
     Gnb(Gnb),
     /// A simulated phone.
     Phone(Box<Phone>),
-    /// What tells the phones what to do.
+    /// What tells the phones and the AMF what to do.
     Timeline(Timeline),
 }
 
@@ -72,6 +72,8 @@ pub enum Message {
     Downlink(Downlink),
     /// What the user of a phone makes it do.
     Command(Command),
+    /// What the operator of the AMF makes it do.
+    AmfCommand(amf::Command),
 }
 
 impl HideKeys for Message {
@@ -90,10 +92,13 @@ impl HideKeys for Message {
             // Carry no key.
             Self::Command(
                 Command::Register
+                | Command::Deregister
+                | Command::SwitchOff
                 | Command::OpenSession { .. }
                 | Command::CloseSession(_)
                 | Command::Ping { .. },
-            ) => self.clone(),
+            )
+            | Self::AmfCommand(amf::Command::Deregister { supi: _, cause: _ }) => self.clone(),
         }
     }
 }
@@ -114,6 +119,7 @@ impl std::fmt::Debug for Message {
             Self::Uplink(uplink) => uplink.fmt(f),
             Self::Downlink(downlink) => downlink.fmt(f),
             Self::Command(command) => command.fmt(f),
+            Self::AmfCommand(command) => command.fmt(f),
         }
     }
 }
@@ -251,6 +257,7 @@ fn to_amf(message: Message) -> Option<amf::Message> {
         Message::Nausf(message) => Some(amf::Message::Nausf(message)),
         Message::Nsmf(message) => Some(amf::Message::Nsmf(message)),
         Message::Nudm(message) => Some(amf::Message::Nudm(message)),
+        Message::AmfCommand(command) => Some(amf::Message::Command(command)),
         Message::N4(_)
         | Message::N3(_)
         | Message::N6(_)
@@ -272,7 +279,8 @@ fn to_ausf(message: Message) -> Option<ausf::Message> {
         | Message::N6(_)
         | Message::Uplink(_)
         | Message::Downlink(_)
-        | Message::Command(_) => None,
+        | Message::Command(_)
+        | Message::AmfCommand(_) => None,
     }
 }
 
@@ -288,7 +296,8 @@ fn to_udm(message: Message) -> Option<udm::Message> {
         | Message::N6(_)
         | Message::Uplink(_)
         | Message::Downlink(_)
-        | Message::Command(_) => None,
+        | Message::Command(_)
+        | Message::AmfCommand(_) => None,
     }
 }
 
@@ -304,7 +313,8 @@ fn to_smf(message: Message) -> Option<smf::Message> {
         | Message::N6(_)
         | Message::Uplink(_)
         | Message::Downlink(_)
-        | Message::Command(_) => None,
+        | Message::Command(_)
+        | Message::AmfCommand(_) => None,
     }
 }
 
@@ -320,7 +330,8 @@ fn to_upf(message: Message) -> Option<upf::Message> {
         | Message::Nudm(_)
         | Message::Uplink(_)
         | Message::Downlink(_)
-        | Message::Command(_) => None,
+        | Message::Command(_)
+        | Message::AmfCommand(_) => None,
     }
 }
 
@@ -336,7 +347,8 @@ fn to_data_network(message: Message) -> Option<IpPacket> {
         | Message::N3(_)
         | Message::Uplink(_)
         | Message::Downlink(_)
-        | Message::Command(_) => None,
+        | Message::Command(_)
+        | Message::AmfCommand(_) => None,
     }
 }
 
@@ -352,7 +364,8 @@ fn to_gnb(message: Message) -> Option<gnb::Message> {
         | Message::Nudm(_)
         | Message::N4(_)
         | Message::N6(_)
-        | Message::Command(_) => None,
+        | Message::Command(_)
+        | Message::AmfCommand(_) => None,
     }
 }
 
@@ -368,7 +381,8 @@ fn to_phone(message: Message) -> Option<ue::Message> {
         | Message::N4(_)
         | Message::N3(_)
         | Message::N6(_)
-        | Message::Uplink(_) => None,
+        | Message::Uplink(_)
+        | Message::AmfCommand(_) => None,
     }
 }
 
@@ -479,12 +493,25 @@ fn downlink_from_phone(downlink: ue::Downlink) -> Downlink {
 impl From<amf::Message> for Message {
     fn from(message: amf::Message) -> Self {
         match message {
+            amf::Message::Command(command) => Self::AmfCommand(command),
             amf::Message::N2(octets) => Self::N2(octets),
             amf::Message::Namf(message) => Self::Namf(message),
             amf::Message::Nausf(message) => Self::Nausf(message),
             amf::Message::Nsmf(message) => Self::Nsmf(message),
             amf::Message::Nudm(message) => Self::Nudm(message),
         }
+    }
+}
+
+impl From<amf::Command> for Message {
+    fn from(command: amf::Command) -> Self {
+        Self::AmfCommand(command)
+    }
+}
+
+impl From<Command> for Message {
+    fn from(command: Command) -> Self {
+        Self::Command(command)
     }
 }
 
