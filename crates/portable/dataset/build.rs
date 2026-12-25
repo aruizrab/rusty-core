@@ -37,7 +37,9 @@ fn commit() -> Option<(String, bool)> {
         return None;
     }
     let commit = git(root, &["rev-parse", "--verify", "HEAD"])?;
-    let status = [&["status", "--porcelain", "--"][..], &SOURCE].concat();
+    // The settings of a user could hide new files.
+    let status = ["status", "--porcelain", "--untracked-files=normal", "--"];
+    let status = [&status[..], &SOURCE].concat();
     let is_modified = !git(root, &status)?.is_empty();
     // A commit, a checkout and `git add` change one of these.
     for name in ["HEAD", "index", "logs/HEAD"] {
@@ -60,6 +62,10 @@ fn watch(path: &Path) {
 /// What Git answers, if it can.
 fn git(root: &Path, args: &[&str]) -> Option<String> {
     let mut command = Command::new("git");
+    // Git sets these for its hooks. They can be about another repository.
+    for name in ["GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE"] {
+        command.env_remove(name);
+    }
     // Without the option, `status` writes to the index, and this would never be up to date.
     let output = command.arg("--no-optional-locks").args(args);
     let output = output.current_dir(root).output().ok()?;

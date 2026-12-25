@@ -45,6 +45,8 @@ expect "a changed file is noticed" "$version.modified" "$repo"
 git -C "$repo" checkout --quiet crates/code.rs
 touch "$repo/crates/new.rs"
 expect "a new file is noticed" "$version.modified" "$repo"
+git -C "$repo" config status.showUntrackedFiles no
+expect "a new file is noticed also if the user hides them" "$version.modified" "$repo"
 rm "$repo/crates/new.rs"
 
 git -C "$repo" worktree add --quiet "$work/tree"
@@ -53,3 +55,40 @@ expect "a second working tree works too" "$version" "$work/tree"
 
 mkdir -p "$repo/copy/crates/portable/dataset"
 expect "a copy inside another repository does not name that one" 1.2.3 "$repo/copy"
+
+mkdir -p "$work/archive/crates/portable/dataset"
+GIT_DIR=$repo/.git expect "nor does a build inside a hook of another one" 1.2.3 "$work/archive"
+
+# Cargo has to notice when it needs to run the script again.
+project=$work/project
+package=$project/crates/portable/dataset
+mkdir -p "$package/src"
+cp crates/portable/dataset/build.rs "$package"
+echo 'fn main() { println!("{}", env!("RUSTY_CORE_VERSION")); }' >"$package/src/main.rs"
+printf '%s\n' '[package]' 'name = "try"' 'version = "1.2.3"' 'edition = "2024"' '[workspace]' \
+  >"$package/Cargo.toml"
+touch "$project/Cargo.toml"
+echo /crates/portable/dataset/Cargo.lock >"$project/.gitignore"
+
+commit_all() {
+  git -C "$project" add .
+  git -C "$project" commit --quiet --message "$1"
+}
+expect_built() { # name, end of the version
+  local found commit
+  found=$(cargo run --quiet --offline --manifest-path "$package/Cargo.toml" --target-dir "$work/target")
+  commit=$(git -C "$project" rev-parse HEAD)
+  if [[ $found != "1.2.3+${commit:0:12}$2" ]]; then
+    echo "FAIL $1: found '$found' for the commit $commit" >&2
+    exit 1
+  fi
+  echo "ok   $1"
+}
+git -C "$project" init --quiet
+commit_all one
+expect_built "a program names its commit" ""
+echo text >"$project/README.md"
+commit_all two
+expect_built "the next build names the next commit" ""
+echo '// More.' >>"$package/src/main.rs"
+expect_built "the next build notices a change" .modified
