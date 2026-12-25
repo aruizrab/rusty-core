@@ -67,6 +67,9 @@ vulnerability name its CVE or advisory.
   can turn the encryption off.
 - The interface of state machines and a deterministic scheduler on virtual time,
   whose whole state can be saved and copied.
+- The gNB and the AMF repeat the messages that end a connection if there is no answer, and
+  stop after five tries. A phone that is switched off drops its connection after five seconds.
+  So neither side keeps a phone that is gone when a few messages are lost.
 - One stream of everything that happens in a run, in which each event has a
   number and names its cause. Messages in it come without their keys, unless a
   reader asks for them.

@@ -153,6 +153,28 @@ fn a_phone_that_is_switched_off_does_not_wait() {
     assert!(has_keys(&mut bench));
 }
 
+/// TS 24.501 §5.5.2.2.1. The request may be lost, and then the network does not end the
+/// connection.
+#[test]
+fn a_phone_that_is_switched_off_drops_its_connection() {
+    for mut bench in [Bench::registered(), Bench::idle()] {
+        tell(&mut bench, Command::SwitchOff);
+        let nothing = [Did::Reported(Event::NothingToLeave)];
+        assert_eq!(tell(&mut bench, Command::SwitchOff), nothing);
+        assert_eq!(bench.wait(almost(Duration::from_secs(5))), []);
+        assert_eq!(bench.wait(MOMENT), [Did::Left]);
+        assert_eq!(bench.wait(FOREVER), []);
+    }
+
+    // It is switched on before that.
+    let mut bench = Bench::registered();
+    tell(&mut bench, Command::SwitchOff);
+    let did = bench.register();
+    let first = start(&mut bench, &did);
+    assert!(matches!(first, InitialMessage::Registration(_)));
+    assert!(!bench.wait(Duration::from_secs(5)).contains(&Did::Left));
+}
+
 /// It is the message that starts the connection, so it is not ciphered (TS 24.501 §4.4.6).
 #[test]
 fn a_phone_without_a_connection_makes_one_to_leave() {
@@ -322,7 +344,7 @@ fn a_leaving_phone_can_change_its_mind() {
     let did = tell(&mut bench, Command::SwitchOff);
     assert_eq!(did[0], Did::Left);
     assert_eq!(start(&mut bench, &did[1..]), request(true).into());
-    assert_eq!(bench.wait(FOREVER), []);
+    assert_eq!(bench.wait(FOREVER), [Did::Left]);
 }
 
 /// TS 24.501 §5.5.2.2.6 e.

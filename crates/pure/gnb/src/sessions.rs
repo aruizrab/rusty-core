@@ -7,7 +7,7 @@ use alloc::{
 
 use rusty_core_codec::{
     ngap::{
-        Cause, CauseRadioNetwork, CauseTransport, CriticalityDiagnostics, ListedSession,
+        Cause, CauseRadioNetwork, CauseTransport, CriticalityDiagnostics,
         PduSessionResourceReleaseCommand, PduSessionResourceReleaseResponse,
         PduSessionResourceSetupRequest, PduSessionResourceSetupResponse, QosFlow, RanUeNgapId,
         ReleaseResponseTransfer, SessionItem, SessionToSetUp, SetupFailureTransfer,
@@ -99,12 +99,12 @@ impl DataSessions {
     }
 
     /// Removes all sessions of a phone, and returns which it had.
-    pub(crate) fn remove_all(&mut self, phone: RanUeNgapId) -> Vec<ListedSession> {
+    pub(crate) fn remove_all(&mut self, phone: RanUeNgapId) -> Vec<PduSessionId> {
         let sessions = self.by_phone.remove(&phone).unwrap_or_default();
         for session in sessions.values() {
             self.tunnels.remove(&session.downlink);
         }
-        sessions.into_keys().map(ListedSession).collect()
+        sessions.into_keys().collect()
     }
 }
 
