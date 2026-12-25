@@ -39,7 +39,9 @@ than leave it out:
 A phone can `register` several times. It then drops its connection, whatever it is
 doing, and starts again with the temporary identity and the keys that it has. If a
 registration fails, the phone tries again by itself like a real one, for example ten
-seconds after the core did not answer. For that, `stop` has to leave enough time.
+seconds after the core did not answer. For that, `stop` has to leave enough time. A phone that
+is refused before its signaling is protected, such as one with a `wrong_key`, tries again after
+30 to 60 minutes, because anyone could have sent the refusal (TS 24.501 §5.3.20.2).
 
 A phone can leave by itself (`deregister`, `switch_off`) or be removed
 (`network_deregister`), which also ends its data sessions. After that it stays away until

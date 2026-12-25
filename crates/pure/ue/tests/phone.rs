@@ -10,7 +10,7 @@ mod common;
 use std::time::Duration;
 
 use common::{
-    Bench, CAPABILITY, Did, GNB, KEY_SET, PHONE, accept, challenge, challenge_with, command,
+    Bench, CAPABILITY, Did, GNB, KEY_SET, PHONE, USER, accept, challenge, challenge_with, command,
     config, guti, milenage, rand,
 };
 use rusty_core_codec::nas::{
@@ -26,7 +26,9 @@ use rusty_core_crypto::{
     key::{K, Opc},
 };
 use rusty_core_sim::Sim;
-use rusty_core_ue::{Config, Departure, Downlink, Event, Failure, Message, Phone, WrongNetwork};
+use rusty_core_ue::{
+    Command, Config, Departure, Downlink, Event, Failure, Message, Phone, WrongNetwork,
+};
 
 /// T3510 and T3520.
 const TIMER: Duration = Duration::from_secs(15);
@@ -54,6 +56,17 @@ fn failed(failure: Failure) -> Did {
 
 fn will_retry(after: Duration) -> Did {
     Did::Reported(Event::WillRetry { after })
+}
+
+/// The phone gives up, but doubts the reason. Returns how long T3247 still runs.
+#[track_caller]
+fn doubts(did: &[Did], failure: Failure) -> Duration {
+    let [first, Did::Reported(Event::WillRetry { after })] = did else {
+        panic!("{did:?}")
+    };
+    assert_eq!(*first, failed(failure));
+    assert!(*after <= FOREVER);
+    *after
 }
 
 /// The phone gives up for now, and will try again soon.
@@ -204,10 +217,9 @@ fn refuses_a_network_with_a_wrong_key() {
     assert_eq!(bench.plain(forged), refused(GmmCause::MacFailure));
 
     // The network gives up. This needs no protection while the phone waits.
-    let rejected = [failed(Failure::AuthenticationRejected)];
-    assert_eq!(bench.plain(AuthenticationReject), rejected);
+    let did = bench.plain(AuthenticationReject);
+    doubts(&did, Failure::AuthenticationRejected);
     assert!(!bench.phone().is_registered());
-    assert_eq!(bench.wait(FOREVER), []);
 }
 
 #[test]
@@ -493,11 +505,11 @@ fn trusts_few_messages_without_protection() {
     assert_eq!(Bench::registering().plain(suci_request), [response]);
 
     let cause = GmmCause::IllegalUe;
-    let rejected = [failed(Failure::Rejected(cause))];
-    assert_eq!(Bench::registering().plain(reject(cause)), rejected);
+    let did = Bench::registering().plain(reject(cause));
+    doubts(&did, Failure::Rejected(cause));
     let (mut challenged, _) = Bench::challenged();
-    let rejected = [failed(Failure::AuthenticationRejected)];
-    assert_eq!(challenged.plain(AuthenticationReject), rejected);
+    let did = challenged.plain(AuthenticationReject);
+    doubts(&did, Failure::AuthenticationRejected);
 
     // Not even those once the connection is protected.
     for message in [
@@ -865,6 +877,164 @@ fn what_follows_a_reject_depends_on_the_cause() {
     let (mut bench, did) = rejected(GmmCause::ProtocolErrorUnspecified);
     assert_eq!(did, [will_retry(LONG_PAUSE)]);
     assert_eq!(request_in(&bench.wait(LONG_PAUSE)), first_request());
+}
+
+/// The causes of TS 24.501 §5.3.20.2 that stop a phone. The first ones are about its SIM.
+const DOUBTED: [GmmCause; 10] = [
+    GmmCause::IllegalUe,
+    GmmCause::IllegalMe,
+    GmmCause::ServicesNotAllowed,
+    GmmCause::N1ModeNotAllowed,
+    GmmCause::PlmnNotAllowed,
+    GmmCause::TrackingAreaNotAllowed,
+    GmmCause::RoamingNotAllowed,
+    GmmCause::NoSuitableCells,
+    GmmCause::ServingNetworkNotAuthorized,
+    GmmCause::NoNetworkSlicesAvailable,
+];
+
+#[test]
+fn tries_again_after_a_reject_that_anyone_can_send() {
+    for cause in DOUBTED {
+        let mut bench = Bench::registering();
+        let did = bench.plain(RegistrationReject { cause });
+        let after = doubts(&did, Failure::Rejected(cause));
+        assert!(after >= FOREVER / 2, "{cause:?}: {after:?}");
+        assert_eq!(bench.wait(after.saturating_sub(MOMENT)), []);
+        assert_eq!(request_in(&bench.wait(MOMENT)), first_request());
+        assert_eq!(bench.wait(ALMOST), [], "only once");
+    }
+    // These do not stop it. T3247 runs, but the phone does not wait for it.
+    for cause in [
+        GmmCause::RedirectionToEpcRequired,
+        GmmCause::Non3gppAccessNotAllowed,
+    ] {
+        let mut bench = Bench::registering();
+        let did = bench.plain(RegistrationReject { cause });
+        assert_eq!(did, gives_up(Failure::Rejected(cause))[1..]);
+        bench.wait(SHORT_PAUSE);
+        // The next refusal finds it running.
+        let did = bench.plain(RegistrationReject {
+            cause: GmmCause::IllegalUe,
+        });
+        let after = doubts(&did, Failure::Rejected(GmmCause::IllegalUe));
+        assert!(after <= FOREVER.saturating_sub(SHORT_PAUSE));
+    }
+}
+
+#[test]
+fn t3247_is_different_each_time() {
+    let mut bench = Bench::new();
+    let cause = GmmCause::NoSuitableCells;
+    let mut all = Vec::new();
+    bench.register();
+    for _ in 0..30 {
+        let did = bench.plain(RegistrationReject { cause });
+        let after = doubts(&did, Failure::Rejected(cause));
+        all.push(after);
+        bench.wait(after);
+    }
+    let in_first_half = all.iter().filter(|after| **after < FOREVER * 3 / 4).count();
+    assert!((5..=25).contains(&in_first_half), "{all:?}");
+}
+
+/// How often the phone is refused without protection until it does not try again.
+fn refusals_until_it_stops(bench: &mut Bench, cause: GmmCause) -> u32 {
+    for number in 1..=20 {
+        let did = bench.plain(RegistrationReject { cause });
+        if did == [failed(Failure::Rejected(cause))] {
+            assert_eq!(bench.wait(FOREVER * 2), []);
+            return number;
+        }
+        let after = doubts(&did, Failure::Rejected(cause));
+        assert_eq!(request_in(&bench.wait(after)), first_request());
+    }
+    20
+}
+
+#[test]
+fn believes_a_refusal_that_comes_too_often() {
+    for (cause, expected) in [
+        (GmmCause::IllegalUe, 11),
+        (GmmCause::ServicesNotAllowed, 11),
+        (GmmCause::N1ModeNotAllowed, 10),
+        (GmmCause::NoSuitableCells, 20),
+    ] {
+        let mut bench = Bench::registering();
+        assert_eq!(refusals_until_it_stops(&mut bench, cause), expected);
+    }
+    // To be told to register does not reset the counters, nor does switching it off.
+    let cause = GmmCause::IllegalUe;
+    let mut bench = Bench::registering();
+    refusals_until_it_stops(&mut bench, cause);
+    bench.send(USER, Message::Command(Command::SwitchOff));
+    bench.register();
+    assert_eq!(refusals_until_it_stops(&mut bench, cause), 1);
+    // Both kinds have their own.
+    let cause = GmmCause::N1ModeNotAllowed;
+    bench.register();
+    assert_eq!(refusals_until_it_stops(&mut bench, cause), 10);
+
+    // A registration does.
+    bench.register();
+    let (challenge, expected) = challenge(1);
+    bench.plain(challenge);
+    bench.network = Some(expected.security(AES));
+    bench.protected(command(AES));
+    bench.protected(accept());
+    assert!(bench.phone().is_registered());
+    // It leaves without its keys, so that nothing is protected.
+    bench.network = None;
+    bench.radio(Downlink::Release);
+    bench.register();
+    for _ in 0..10 {
+        let cause = GmmCause::IllegalUe;
+        let did = bench.plain(RegistrationReject { cause });
+        let after = doubts(&did, Failure::Rejected(cause));
+        assert_eq!(request_in(&bench.wait(after)), first_request());
+    }
+}
+
+/// After that, a refusal without protection has its full effect too.
+#[test]
+fn believes_a_protected_refusal() {
+    for cause in [GmmCause::IllegalUe, GmmCause::N1ModeNotAllowed] {
+        let refusal = RegistrationReject { cause };
+        let mut bench = Bench::secured();
+        let expected = [failed(Failure::Rejected(cause))];
+        assert_eq!(bench.protected(refusal), expected);
+        assert_eq!(bench.wait(FOREVER), []);
+        bench.network = None;
+        bench.register();
+        assert_eq!(bench.plain(refusal), expected);
+        assert_eq!(bench.wait(FOREVER), []);
+    }
+}
+
+#[test]
+fn does_not_try_again_when_it_should_not() {
+    let refused = || {
+        let mut bench = Bench::registering();
+        let cause = GmmCause::IllegalUe;
+        bench.plain(RegistrationReject { cause });
+        bench
+    };
+    // Because it is told to leave.
+    for command in [Command::Deregister, Command::SwitchOff] {
+        let mut bench = refused();
+        bench.send(USER, Message::Command(command));
+        assert_eq!(bench.wait(FOREVER), []);
+    }
+    // Because it is registering.
+    let mut bench = refused();
+    assert_eq!(request_in(&bench.register()), first_request());
+    let (challenge, expected) = challenge(1);
+    bench.plain(challenge);
+    bench.network = Some(expected.security(AES));
+    bench.protected(command(AES));
+    bench.protected(accept());
+    assert_eq!(bench.wait(FOREVER), []);
+    assert!(bench.phone().is_registered());
 }
 
 #[test]
