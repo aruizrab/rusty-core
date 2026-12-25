@@ -2,6 +2,8 @@
 
 use alloc::{boxed::Box, vec::Vec};
 
+use serde::Serialize;
+
 use super::{
     AdditionalReports, AssociationUpdateFlags, Cause, CpFeatures, CreateBar, CreateFar, CreatePdr,
     CreateQer, CreateUrr, CreatedPdr, DownlinkDataReport, EncodeError, ErrorIndicationReport,
@@ -99,6 +101,7 @@ tables! {
     VersionNotSupportedResponse {}
 
     /// Reports something that is not about one session (TS 29.244 §7.4.5.1).
+    #[derive(Serialize)]
     NodeReportRequest {
         /// Name of the sender.
         60 Mandatory node: NodeId,
@@ -235,6 +238,7 @@ tables! {
     }
 
     /// Reports something about a session (TS 29.244 §7.5.8).
+    #[derive(Serialize)]
     SessionReportRequest {
         /// What the report is about.
         39 Mandatory kind: ReportType,

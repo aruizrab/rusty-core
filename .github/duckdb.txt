@@ -1,0 +1,2 @@
+# For scripts/check-tables.sh in CI: the wheel for Python 3.12 and later on x86-64 Linux.
+duckdb==2.0.1 --hash=sha256:39ffeb136abed770a496e5592a464f18a07b1543e7ddb1ff6453215e179f1647

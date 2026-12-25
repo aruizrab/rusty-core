@@ -16,7 +16,13 @@ allow = [
 unused-allowed-license = "allow"
 # libFuzzer itself, whose license is permissive too. Only fuzz/ uses it, and
 # nothing of that is shipped.
-exceptions = [{ crate = "libfuzzer-sys", allow = ["NCSA"] }]
+# tiny-keccak is part of a macro that draws a number while the browser build of the
+# `parquet` crate compiles. Nothing of it is in what that build makes. ADR 13 says why
+# the maintainer allowed it, for this crate only.
+exceptions = [
+  { crate = "libfuzzer-sys", allow = ["NCSA"] },
+  { crate = "tiny-keccak", allow = ["CC0-1.0"] },
+]
 
 [bans]
 multiple-versions = "warn"

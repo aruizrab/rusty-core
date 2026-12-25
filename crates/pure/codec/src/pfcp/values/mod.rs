@@ -244,7 +244,7 @@ choices! {
 }
 
 /// The rule that could not be stored or applied (TS 29.244 §8.2.80).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize)]
 pub enum FailedRuleId {
     /// A packet detection rule.
     Pdr(PdrId),

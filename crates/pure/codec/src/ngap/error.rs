@@ -3,6 +3,8 @@
 use alloc::vec::Vec;
 use core::fmt;
 
+use serde::Serialize;
+
 use super::{
     AmfUeNgapId, Cause, CauseProtocol, Criticality, CriticalityDiagnostics, ErrorIndication,
     IeDiagnostics, InitialContextSetupFailure, InitialContextSetupRequest, Message, NgSetupFailure,
@@ -10,7 +12,7 @@ use super::{
 };
 
 /// What is wrong with a received message.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize)]
 #[non_exhaustive]
 pub enum Fault {
     /// It is longer than [`MAX_MESSAGE_LEN`](crate::MAX_MESSAGE_LEN).
@@ -27,7 +29,7 @@ pub enum Fault {
 }
 
 /// The start of a message, which can be read even if the rest cannot.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 pub(super) struct Header {
     pub(super) procedure_code: u8,
     pub(super) triggering_message: TriggeringMessage,
@@ -35,14 +37,14 @@ pub(super) struct Header {
 }
 
 /// The numbers of a phone, as far as a message has them.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
 pub(super) struct UeIds {
     pub(super) amf: Option<AmfUeNgapId>,
     pub(super) ran: Option<RanUeNgapId>,
 }
 
 /// Why a message was not accepted.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct DecodeError {
     pub(super) fault: Fault,
     pub(super) header: Option<Header>,
@@ -192,7 +194,7 @@ impl fmt::Display for DecodeError {
 impl core::error::Error for DecodeError {}
 
 /// Why a message cannot be sent. The text is the name of the field.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[non_exhaustive]
 pub enum EncodeError {
     /// The field is mandatory for a sender.
