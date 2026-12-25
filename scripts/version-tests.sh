@@ -61,6 +61,7 @@ expect "a copy inside another repository does not name that one" 1.2.3 "$repo/co
 mkdir -p "$work/archive/crates/portable/dataset"
 GIT_DIR=$repo/.git GIT_WORK_TREE=$work/archive \
   expect "nor does a build inside a hook of another one" 1.2.3 "$work/archive"
+GIT_WORK_TREE=$work/archive expect "nor does the working tree of a hook" "$version" "$repo"
 GIT_INDEX_FILE=$work/none expect "what a hook commits does not matter" "$version" "$repo"
 
 # Cargo has to notice when it needs to run the script again.
@@ -96,9 +97,22 @@ commit_all two
 expect_built "the next build names the next commit" ""
 git -C "$project" config core.logAllRefUpdates false
 rm -r "$project/.git/logs"
+git -C "$project" pack-refs --all
 expect_built "nor does it need the log of Git" ""
 git -C "$project" reset --quiet --soft HEAD~
 expect_built "the next build notices another commit for the same files" ""
 git -C "$project" reset --quiet --hard
+expect_built "a build of the commit is clean again" ""
 echo '// More.' >>"$package/src/main.rs"
 expect_built "the next build notices a change" .modified
+git -C "$project" add .
+git -C "$project" restore --source HEAD --worktree .
+expect_built "a staged change counts too" .modified
+git -C "$project" restore --staged .
+expect_built "the next build notices that it is not staged any more" ""
+echo more >"$project/README.md"
+commit_all three
+git -C "$project" checkout --quiet --detach
+expect_built "a program names a commit without a branch" ""
+git -C "$project" reset --quiet --soft HEAD~
+expect_built "the next build notices another commit without a branch" ""

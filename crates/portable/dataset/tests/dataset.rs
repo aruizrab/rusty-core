@@ -375,6 +375,11 @@ fn the_manifest_describes_every_other_file() {
     let pairs = metadata.key_value_metadata().unwrap();
     let schema = pairs.iter().find(|pair| pair.key == "rusty_core.schema");
     assert_eq!(schema.unwrap().value.as_deref(), Some("2"));
+    let application = format!("rusty-core {VERSION}");
+    for name in names.iter().filter(|name| name.ends_with(".pcapng")) {
+        let mut start = dataset.files[*name].windows(application.len()).take(100);
+        assert!(start.any(|part| part == application.as_bytes()), "{name}");
+    }
     assert_eq!(dataset.files.len(), names.len() + 1);
     for (name, entry) in listed {
         let file = &dataset.files[name.as_str()];

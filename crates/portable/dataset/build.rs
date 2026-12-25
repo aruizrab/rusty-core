@@ -43,9 +43,7 @@ fn commit() -> Option<(String, bool)> {
     let status = [&status[..], &SOURCE].concat();
     let is_modified = !git(root, &status)?.is_empty();
     // A commit, a checkout and `git add` change one of these.
-    let branch = git(root, &["symbolic-ref", "--quiet", "HEAD"]);
-    let names = ["HEAD", "index", "logs/HEAD"].into_iter();
-    for name in names.chain(branch.as_deref()) {
+    for name in ["HEAD", "index", "refs/heads"] {
         watch(&root.join(git(root, &["rev-parse", "--git-path", name])?));
     }
     for name in SOURCE {
