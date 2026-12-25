@@ -9,6 +9,7 @@ use std::collections::BTreeMap;
 use std::net::Ipv6Addr;
 
 use rusty_core_node::NodeId;
+use rusty_core_sctp::packet::{Builder, COMMON_HEADER_LEN, Chunk, Data};
 
 /// The port on which an AMF listens (TS 38.412 §7). A gNB can send from any port, and
 /// here it uses the same.
@@ -17,12 +18,10 @@ const NGAP_PORT: u16 = 38412;
 const NGAP_PROTOCOL: u32 = 60;
 
 const IPV6_HEADER: usize = 40;
-const COMMON_HEADER: usize = 12;
-const DATA_HEADER: usize = 16;
 /// The most that fits in one packet. Only a longer message is split, so that nearly
 /// every packet is one message.
 const MAX_PART: usize = {
-    let part = u16::MAX as usize - COMMON_HEADER - DATA_HEADER;
+    let part = u16::MAX as usize - COMMON_HEADER_LEN - Data::HEADER_LEN;
     part - part % 4
 };
 
@@ -74,16 +73,19 @@ impl Associations {
         let parts = message.chunks(MAX_PART);
         let last = parts.len().saturating_sub(1);
         let packets = parts.enumerate().map(|(number, part)| {
-            let chunk = DataChunk {
-                is_first: number == 0,
-                is_last: number == last,
-                transmission_number: direction.transmission_number,
-                stream,
-                sequence_number: *sequence_number,
-                part,
+            let chunk = Data {
+                immediate: false,
+                unordered: false,
+                begins: number == 0,
+                ends: number == last,
+                number: direction.transmission_number,
+                stream: stream as u16,
+                sequence: *sequence_number,
+                protocol: NGAP_PROTOCOL,
+                payload: part,
             };
             direction.transmission_number = direction.transmission_number.wrapping_add(1);
-            packet(from, to, direction.verification_tag, &chunk)
+            packet(from, to, direction.verification_tag, chunk)
         });
         let packets = packets.collect();
         *sequence_number = sequence_number.wrapping_add(1);
@@ -98,83 +100,21 @@ pub(crate) fn address(node: NodeId) -> Ipv6Addr {
     Ipv6Addr::from_bits(PREFIX | u128::from(node.as_u64()))
 }
 
-/// A DATA chunk (RFC 9260 §3.3.1).
-struct DataChunk<'a> {
-    is_first: bool,
-    is_last: bool,
-    transmission_number: u32,
-    stream: Stream,
-    sequence_number: u16,
-    /// At most [`MAX_PART`] octets.
-    part: &'a [u8],
-}
-
-fn packet(from: NodeId, to: NodeId, verification_tag: u32, chunk: &DataChunk<'_>) -> Vec<u8> {
-    let padded = chunk.part.len().next_multiple_of(4);
-    let sctp_length = COMMON_HEADER + DATA_HEADER + padded;
-    let mut packet = Vec::with_capacity(IPV6_HEADER + sctp_length);
+fn packet(from: NodeId, to: NodeId, verification_tag: u32, chunk: Data<'_>) -> Vec<u8> {
+    let sctp = Builder::new(NGAP_PORT, NGAP_PORT, verification_tag).with(&Chunk::Data(chunk));
+    let sctp = sctp.finish();
+    let length = u16::try_from(sctp.len()).expect("a part is at most MAX_PART long");
+    let mut packet = Vec::with_capacity(IPV6_HEADER + sctp.len());
 
     // Version 6 without a traffic class or flow label (RFC 8200 §3).
     packet.extend(0x6000_0000_u32.to_be_bytes());
-    packet.extend(length(sctp_length));
+    packet.extend(length.to_be_bytes());
     packet.extend([132, 64]); // SCTP, and a usual hop limit.
     packet.extend(address(from).octets());
     packet.extend(address(to).octets());
-
-    packet.extend(NGAP_PORT.to_be_bytes());
-    packet.extend(NGAP_PORT.to_be_bytes());
-    packet.extend(verification_tag.to_be_bytes());
-    let checksum_at = packet.len();
-    packet.extend([0; 4]);
-
-    let flags = u8::from(chunk.is_first) << 1 | u8::from(chunk.is_last);
-    packet.extend([0, flags]);
-    packet.extend(length(DATA_HEADER + chunk.part.len()));
-    packet.extend(chunk.transmission_number.to_be_bytes());
-    packet.extend((chunk.stream as u16).to_be_bytes());
-    packet.extend(chunk.sequence_number.to_be_bytes());
-    packet.extend(NGAP_PROTOCOL.to_be_bytes());
-    packet.extend(chunk.part);
-    packet.resize(IPV6_HEADER + sctp_length, 0);
-
-    let checksum = crc32c(&packet[IPV6_HEADER..]).to_le_bytes();
-    packet[checksum_at..checksum_at + 4].copy_from_slice(&checksum);
+    packet.extend(sctp);
     packet
 }
-
-fn length(octets: usize) -> [u8; 2] {
-    u16::try_from(octets)
-        .expect("a part is at most MAX_PART long")
-        .to_be_bytes()
-}
-
-/// The checksum of SCTP (RFC 9260 Appendix A), sent with its lowest octet first.
-fn crc32c(octets: &[u8]) -> u32 {
-    let crc = octets.iter().fold(u32::MAX, |crc, &octet| {
-        let [low, ..] = crc.to_le_bytes();
-        CRC32C[usize::from(low ^ octet)] ^ (crc >> 8)
-    });
-    !crc
-}
-
-/// What each value of an octet does to the checksum.
-const CRC32C: [u32; 256] = {
-    let mut table = [0; 256];
-    let mut i = 0;
-    while i < table.len() {
-        #[expect(clippy::cast_possible_truncation, reason = "less than 256")]
-        let mut crc = i as u32;
-        let mut bit = 0;
-        while bit < 8 {
-            // The polynomial 0x1EDC6F41 with its bits reversed.
-            crc = (crc >> 1) ^ (0x82F6_3B78 * (crc & 1));
-            bit += 1;
-        }
-        table[i] = crc;
-        i += 1;
-    }
-    table
-};
 
 #[cfg(test)]
 mod tests {
@@ -182,14 +122,6 @@ mod tests {
 
     const A: NodeId = NodeId::new(1, 0);
     const B: NodeId = NodeId::new(124, 1);
-
-    /// Test data of RFC 3720 §B.4, and the usual check value of this CRC.
-    #[test]
-    fn the_checksum_matches_published_values() {
-        assert_eq!(crc32c(&[0; 32]), 0x8A91_36AA);
-        assert_eq!(crc32c(&[0xFF; 32]), 0x62A8_AB43);
-        assert_eq!(crc32c(b"123456789"), 0xE306_9283);
-    }
 
     #[test]
     fn a_packet_has_every_field_in_its_place() {

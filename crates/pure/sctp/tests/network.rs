@@ -179,6 +179,32 @@ fn fail_over(gnb: &[&str], amf: &[&str], down: &str) -> Net {
     net
 }
 
+/// The peer takes longer to acknowledge than we wait. So a chunk is repeated on the path
+/// that works and then on the one that failed, before its acknowledgement comes.
+#[test]
+fn a_late_acknowledgement_does_not_hide_that_a_path_failed() {
+    let config = Config {
+        initial_timeout: millis(100),
+        min_timeout: millis(100),
+        max_timeout: Duration::from_secs(6),
+        heartbeat_interval: Duration::from_secs(1), // Each one brings the timeout down again.
+        ..Config::default()
+    };
+    let gnb = ["192.0.2.1", "198.51.100.1"];
+    let amf = ["192.0.2.2", "198.51.100.2"];
+    let mut net = Net::new(&gnb, &amf, &config, 1);
+    let (id, _) = net.open();
+    net.run(millis(500));
+    net.down = vec![ip("192.0.2.2")];
+    for i in 0..100 {
+        net.on_gnb(|endpoint, ctx| endpoint.send(id, message(0, &[i]), ctx))
+            .unwrap();
+        net.run(millis(700));
+    }
+    assert_eq!(net.gnb.path_changes(), [(ip("192.0.2.2"), false)]);
+    assert_eq!(net.amf.messages().len(), 100);
+}
+
 #[test]
 fn an_association_survives_when_an_address_of_the_peer_fails() {
     let mut net = fail_over(&["192.0.2.1"], &["192.0.2.2", "198.51.100.2"], "192.0.2.2");

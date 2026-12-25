@@ -1014,6 +1014,7 @@ dependencies = [
  "rusty-core-gnb",
  "rusty-core-node",
  "rusty-core-scenario",
+ "rusty-core-sctp",
  "rusty-core-setup",
  "rusty-core-types",
  "rusty-core-ue",

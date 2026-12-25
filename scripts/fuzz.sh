@@ -18,6 +18,14 @@ seconds=${1:-60}
   echo 'session 0000040082000a0c3b9aca00303b9aca00008b000a01f07f000007000066a600860001000088000700010000091c40'
   echo 'session 0003e07f000001000000010001'
   cargo run --quiet --locked -p rusty-core-codec --example user_traffic_samples
+  # Chunks of SCTP: INIT with two addresses, DATA, SACK with a run and a duplicate, and
+  # ABORT with a cause.
+  echo 'sctp 010000240000000700004e20000400040000000100050008c00002020006001420010db8000000000000000000000002'
+  echo 'sctp 0003001400000001000000000000003c01020304'
+  echo 'sctp 0300001800000001000040000001000100020003 00000001'
+  echo 'sctp 06000008000c0004'
+  # Steps of a peer: messages out of order, an acknowledgement, a pause and a goodbye.
+  echo 'sctp_association 0060080001000000010010 6008000000000000 0010 0c0400000100 04040001ffff 0a020400 0600 0e00'
   grep -v '^#' crates/pure/codec/tests/fixtures/pfcp.tsv | cut -f2 | sed 's/^/pfcp /'
 } | while read -r target message; do
   seeds=fuzz/corpus/$target

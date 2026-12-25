@@ -78,6 +78,8 @@ struct Sent {
     misses: u8,
     /// Whether it was already repeated because of `misses`. That happens only once.
     repeated_fast: bool,
+    /// Whether it had to be repeated for any reason.
+    repeated: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -94,8 +96,10 @@ enum Fate {
 struct Gain {
     /// Octets on their way before it.
     before: usize,
-    /// Octets that arrived.
+    /// Octets of them that arrived.
     arrived: usize,
+    /// Whether that shows that the path works.
+    works: bool,
     /// Whether the earliest chunk that was on its way arrived.
     restart: bool,
     /// Whether a chunk there has to be repeated.
@@ -217,6 +221,7 @@ impl Outbound {
         if cumulative >= self.next {
             return Err(Violation::Protocol("acknowledged what was never sent"));
         }
+        let mut is_news = false;
         let mut gains: Vec<Gain> = paths
             .iter()
             .map(|path| Gain {
@@ -236,6 +241,7 @@ impl Outbound {
             if sent.fate == Fate::Arrived {
                 self.arrived -= 1;
             } else {
+                is_news = true;
                 self.arrive(
                     &sent,
                     earlier.plus(number + 1),
@@ -253,7 +259,8 @@ impl Outbound {
 
         if let Some(sack) = sack {
             if !sack.runs.is_empty() || self.arrived > 0 {
-                self.process_runs(&sack.runs, advanced, &mut gains, paths, config, now)?;
+                is_news |=
+                    self.process_runs(&sack.runs, advanced, &mut gains, paths, config, now)?;
             }
             self.peer_window = (sack.window as usize).saturating_sub(self.in_flight);
             if let Some(answered) = &mut self.probe {
@@ -266,11 +273,11 @@ impl Outbound {
 
         let recovering = self.recovers_at.is_some();
         for (path, gain) in paths.iter_mut().zip(&gains) {
-            if gain.arrived > 0 {
+            if gain.works {
                 path.succeeded();
-                if !recovering {
-                    path.window.grow(gain.arrived, gain.before, config);
-                }
+            }
+            if gain.arrived > 0 && !recovering {
+                path.window.grow(gain.arrived, gain.before, config);
             }
             if gain.lost {
                 if !recovering {
@@ -286,7 +293,7 @@ impl Outbound {
                 path.retransmit_at = Some(now.after(path.timeout()));
             }
         }
-        Ok(gains.iter().any(|gain| gain.arrived > 0))
+        Ok(is_news)
     }
 
     /// Notes that the peer has a chunk that it did not acknowledge before.
@@ -301,10 +308,12 @@ impl Outbound {
     ) {
         let len = sent.part.len();
         let path = &mut paths[sent.path];
-        gains[sent.path].arrived += len;
         if sent.fate == Fate::Lost {
             self.lost -= 1;
         } else {
+            gains[sent.path].arrived += len;
+            // Of a repeated chunk nobody knows on which path it arrived (RFC 9260 §8.2).
+            gains[sent.path].works |= !sent.repeated;
             path.window.remove(len);
             self.in_flight -= sent.part.payload.len();
         }
@@ -313,7 +322,8 @@ impl Outbound {
         }
     }
 
-    /// Compares `sent` with the runs of a SACK, which start after its first gap.
+    /// Compares `sent` with the runs of a SACK, which start after its first gap. Returns
+    /// whether anything new arrived.
     fn process_runs(
         &mut self,
         runs: &[(u16, u16)],
@@ -322,7 +332,7 @@ impl Outbound {
         paths: &mut Paths,
         config: &Config,
         now: Time,
-    ) -> Result<(), Violation> {
+    ) -> Result<bool, Violation> {
         // Runs in order also limit the work to the length of `sent`.
         let mut end = 0;
         for &(first, last) in runs {
@@ -392,12 +402,13 @@ impl Outbound {
             }
         }
         self.sent = sent;
-        Ok(())
+        Ok(newest > 0)
     }
 
     /// Notes that a chunk has to be repeated. The path must not count it any more.
     fn lose(&mut self, sent: &mut Sent) {
         sent.fate = Fate::Lost;
+        sent.repeated = true;
         sent.misses = 0;
         self.lost += 1;
         self.in_flight -= sent.part.payload.len();
@@ -542,6 +553,7 @@ impl Outbound {
                     fate: Fate::InFlight,
                     misses: 0,
                     repeated_fast: false,
+                    repeated: false,
                 });
                 let timeout = paths[path].timeout();
                 paths[path].window.wake(timeout, config, ctx.now);
