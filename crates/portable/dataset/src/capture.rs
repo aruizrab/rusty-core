@@ -6,6 +6,7 @@ use std::net::Ipv4Addr;
 
 use rusty_core_codec::{
     ngap,
+    pfcp::{Dscp, delivery::Datagram},
     traffic::{Amount, TunnelDatagram},
 };
 use rusty_core_node::{EventId, NodeId, Time};
@@ -131,6 +132,38 @@ impl<W: Write> N2Capture<W> {
     }
 }
 
+/// A message for a [`UdpCapture`].
+pub(crate) struct UdpMessage<'a> {
+    octets: &'a [u8],
+    /// The marking of its packet.
+    marking: Option<Dscp>,
+    comment: Option<String>,
+}
+
+impl<'a> From<&'a TunnelDatagram> for UdpMessage<'a> {
+    fn from(datagram: &'a TunnelDatagram) -> Self {
+        // One that stands for a single packet is that packet.
+        let others = datagram.stands_for.filter(|amount| amount.packets != 1);
+        Self {
+            octets: &datagram.octets,
+            marking: datagram.marking,
+            comment: others.map(|Amount { packets, octets }| {
+                format!("stands for {packets} packets with {octets} octets")
+            }),
+        }
+    }
+}
+
+impl<'a> From<&'a Datagram> for UdpMessage<'a> {
+    fn from(Datagram(octets): &'a Datagram) -> Self {
+        Self {
+            octets,
+            marking: None,
+            comment: None,
+        }
+    }
+}
+
 /// Writes every message of an interface over UDP once, when it is sent.
 pub(crate) struct UdpCapture<W> {
     file: PcapngWriter<W>,
@@ -154,11 +187,7 @@ impl<W: Write> UdpCapture<W> {
         &mut self,
         (time, event): (Time, EventId),
         [from, to]: [NodeId; 2],
-        TunnelDatagram {
-            octets,
-            marking,
-            stands_for,
-        }: &TunnelDatagram,
+        message: UdpMessage<'_>,
         addresses: &BTreeMap<NodeId, Ipv4Addr>,
         name: impl Fn(NodeId) -> String,
     ) -> io::Result<()> {
@@ -172,14 +201,14 @@ impl<W: Write> UdpCapture<W> {
                 self.file.name(address.into(), &name(node))?;
             }
         }
-        let packet = udp::packet(ends, self.port, *marking, octets)?;
-        // One that stands for a single packet is that packet.
-        let others = stands_for.filter(|amount| amount.packets != 1);
-        let comment = others.map(|Amount { packets, octets }| {
-            format!("stands for {packets} packets with {octets} octets")
-        });
-        let comment = comment.as_deref();
-        self.file.packet(time, Some(event), comment, &packet)
+        let UdpMessage {
+            octets,
+            marking,
+            comment,
+        } = message;
+        let packet = udp::packet(ends, self.port, marking, octets)?;
+        self.file
+            .packet(time, Some(event), comment.as_deref(), &packet)
     }
 
     pub(crate) fn into_inner(self) -> W {
