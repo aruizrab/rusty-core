@@ -35,6 +35,8 @@ pub(crate) fn check(octets: &[u8]) -> Option<Received> {
                 assert_eq!(elements(&again), elements(octets), "something is lost");
             }
         }
+        // A usage report for a reason that we do not have.
+        Err(EncodeError::Invalid("trigger")) => assert_ne!(received.ignored, []),
         // A receiver can do without these.
         Err(error) => assert!(
             matches!(
