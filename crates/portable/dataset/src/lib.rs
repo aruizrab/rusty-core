@@ -16,12 +16,13 @@ mod sctp;
 mod tables;
 mod udp;
 
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::io::{self, Write};
 use std::net::Ipv4Addr;
 
 use rusty_core_codec::{pfcp::delivery::Datagram, traffic::TunnelDatagram};
-use rusty_core_node::{EventKind, NodeId, Observer, RunEvent};
+use rusty_core_node::{EventKind, NodeId, Observed, Observer, RunEvent};
 use rusty_core_scenario::{Interface, Scenario};
 use rusty_core_setup::{AnyNode, Event, Message, Timer};
 use serde::Serialize;
@@ -181,17 +182,26 @@ impl<'a, W: Write + Send, F: FnMut(&str) -> io::Result<W>> Recorder<'a, W, F> {
 
 impl<W: Write + Send, F> Recorder<'_, W, F> {
     fn record(&mut self, event: &RunEvent<'_, Message, Timer, Event>) -> io::Result<()> {
-        if let Some(tables) = &mut self.tables {
-            tables.add(event, self.names)?;
+        let mut message = None;
+        if let EventKind::Sent { to, message: sent } = event.kind {
+            let hidden = sent.without_keys();
+            self.capture(event, to, sent, &hidden)?;
+            message = Some(hidden);
         }
-        self.capture(event)
+        if let Some(tables) = &mut self.tables {
+            tables.add(event, message, self.names)?;
+        }
+        Ok(())
     }
 
-    /// Adds a message to the capture of its interface.
-    fn capture(&mut self, event: &RunEvent<'_, Message, Timer, Event>) -> io::Result<()> {
-        let EventKind::Sent { to, message } = event.kind else {
-            return Ok(());
-        };
+    /// Adds a message to the capture of its interface. `hidden` is the same without keys.
+    fn capture(
+        &mut self,
+        event: &RunEvent<'_, Message, Timer, Event>,
+        to: NodeId,
+        message: Observed<'_, Message>,
+        hidden: &Message,
+    ) -> io::Result<()> {
         let nodes = [event.node, to];
         if let Some(keys) = &mut self.keys
             && let Message::Nudm(message) = message.with_keys()
@@ -199,22 +209,22 @@ impl<W: Write + Send, F> Recorder<'_, W, F> {
             keys.sent(event.id, nodes, message);
         }
         let when = (event.time, event.id);
-        let name = |id| node_name(self.names, id);
-        match message.without_keys() {
+        let name = |id| node_name(self.names, id).into_owned();
+        match hidden {
             Message::N2(octets) => {
                 if let Some(n2) = &mut self.n2 {
-                    n2.sent(when, nodes, &octets, name)?;
+                    n2.sent(when, nodes, octets, name)?;
                 }
             }
             Message::N3(datagram) => {
                 if let Some(n3) = &mut self.n3 {
-                    n3.sent(when, nodes, &datagram, self.addresses, name)?;
+                    n3.sent(when, nodes, datagram, self.addresses, name)?;
                 }
             }
             Message::N4(Datagram(octets)) => {
                 if let Some(n4) = &mut self.n4 {
                     let datagram = TunnelDatagram {
-                        octets,
+                        octets: octets.clone(),
                         marking: None,
                         stands_for: None,
                     };
@@ -242,8 +252,11 @@ impl<W: Write + Send, F> Observer<AnyNode> for Recorder<'_, W, F> {
 }
 
 /// The name of a node, or its number if it has none.
-fn node_name(names: &BTreeMap<NodeId, String>, id: NodeId) -> String {
-    names.get(&id).cloned().unwrap_or_else(|| id.to_string())
+fn node_name(names: &BTreeMap<NodeId, String>, id: NodeId) -> Cow<'_, str> {
+    match names.get(&id) {
+        Some(name) => name.into(),
+        None => id.to_string().into(),
+    }
 }
 
 /// JSON for people to read, with a line break at the end.

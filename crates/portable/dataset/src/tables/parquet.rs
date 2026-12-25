@@ -6,7 +6,7 @@ use std::sync::Arc;
 use parquet::basic::{Compression, Encoding};
 use parquet::data_type::{ByteArray, ByteArrayType, DataType, Int64Type};
 use parquet::file::metadata::KeyValue;
-use parquet::file::properties::{DEFAULT_CREATED_BY, WriterProperties};
+use parquet::file::properties::{DEFAULT_CREATED_BY, EnabledStatistics, WriterProperties};
 use parquet::file::writer::{SerializedFileWriter, SerializedRowGroupWriter};
 use parquet::schema::{parser::parse_message_type, types::ColumnPath};
 
@@ -35,7 +35,7 @@ const COLUMNS: &str = "
 
 /// A group of rows is written once it has this many, or this many octets of content.
 /// This limits the memory that a run needs.
-const MAX_ROWS: usize = 1 << 16;
+const MAX_ROWS: usize = 1 << 15;
 const MAX_CONTENT: usize = 1 << 24;
 
 pub(super) struct ParquetTable<W: Write + Send> {
@@ -46,25 +46,39 @@ pub(super) struct ParquetTable<W: Write + Send> {
 /// Rows that are not written yet, by column.
 #[derive(Default)]
 struct Columns {
-    id: Column<Int64Type>,
-    cause: Column<Int64Type>,
-    time_ns: Column<Int64Type>,
-    node: Column<ByteArrayType>,
-    kind: Column<ByteArrayType>,
-    peer: Column<ByteArrayType>,
-    timer: Column<Int64Type>,
-    expires_ns: Column<Int64Type>,
-    interface: Column<ByteArrayType>,
-    name: Column<ByteArrayType>,
-    octets: Column<ByteArrayType>,
-    data: Column<ByteArrayType>,
+    id: Numbers,
+    cause: Numbers,
+    time_ns: Numbers,
+    node: Texts,
+    kind: Texts,
+    peer: Texts,
+    timer: Numbers,
+    expires_ns: Numbers,
+    interface: Texts,
+    name: Texts,
+    octets: Texts,
+    data: Texts,
     /// Octets in the last two.
     content: usize,
 }
 
-struct Column<T: DataType> {
-    values: Vec<T::T>,
+/// A column of numbers.
+#[derive(Default)]
+struct Numbers {
+    values: Vec<i64>,
     /// For each row, 1 if it has a value and otherwise 0.
+    present: Vec<i16>,
+}
+
+/// A column of text or octets. Each value in memory of its own would take most of the time
+/// that a row takes.
+#[derive(Default)]
+struct Texts {
+    /// All values, one after the other.
+    octets: Vec<u8>,
+    /// Where each value ends.
+    ends: Vec<usize>,
+    /// As in [`Numbers`].
     present: Vec<i16>,
 }
 
@@ -83,7 +97,10 @@ impl<W: Write + Send> ParquetTable<W> {
                 .set_column_encoding(ColumnPath::from(name), Encoding::DELTA_BINARY_PACKED);
         }
         for name in ["octets", "data"] {
-            properties = properties.set_column_dictionary_enabled(ColumnPath::from(name), false);
+            // Nobody asks for the smallest and the largest of these.
+            properties = properties
+                .set_column_dictionary_enabled(ColumnPath::from(name), false)
+                .set_column_statistics_enabled(ColumnPath::from(name), EnabledStatistics::None);
         }
         Ok(Self {
             file: SerializedFileWriter::new(out, schema, Arc::new(properties.build()))?,
@@ -91,7 +108,7 @@ impl<W: Write + Send> ParquetTable<W> {
         })
     }
 
-    pub(super) fn add(&mut self, row: Row) -> io::Result<()> {
+    pub(super) fn add(&mut self, row: &Row<'_>) -> io::Result<()> {
         self.rows.add(row);
         if self.rows.id.present.len() >= MAX_ROWS || self.rows.content >= MAX_CONTENT {
             self.write_rows()?;
@@ -144,29 +161,32 @@ impl<W: Write + Send> ParquetTable<W> {
 }
 
 impl Columns {
-    fn add(&mut self, row: Row) {
-        let data = row.content.data.as_ref().map(ToString::to_string);
-        self.content += row.size(data.as_ref());
-        self.id.add(Some(row.id.cast_signed()));
-        self.cause.add(row.cause.map(u64::cast_signed));
-        self.time_ns.add(Some(row.time_ns.cast_signed()));
-        self.node.add(Some(row.node.into_bytes().into()));
-        self.kind.add(Some(row.kind.into()));
-        self.peer.add(row.peer.map(|name| name.into_bytes().into()));
-        self.timer.add(row.timer.map(u64::cast_signed));
-        self.expires_ns.add(row.expires_ns.map(u64::cast_signed));
-        self.interface.add(row.content.interface.map(Into::into));
-        let name = row.content.name;
-        self.name.add(name.map(|name| name.into_bytes().into()));
-        self.octets.add(row.content.octets.map(ByteArray::from));
-        self.data.add(data.map(|data| data.into_bytes().into()));
+    fn add(&mut self, row: &Row<'_>) {
+        self.content += row.size();
+        self.id.add(Some(row.id));
+        self.cause.add(row.cause);
+        self.time_ns.add(Some(row.time_ns));
+        self.node.add(Some(row.node.as_bytes()));
+        self.kind.add(Some(row.kind.as_bytes()));
+        self.peer.add(row.peer.as_ref().map(|name| name.as_bytes()));
+        self.timer.add(row.timer);
+        self.expires_ns.add(row.expires_ns);
+        let content = &row.content;
+        self.interface.add(content.interface.map(str::as_bytes));
+        self.name
+            .add(content.name.as_ref().map(|name| name.as_bytes()));
+        self.octets.add(content.octets.as_deref());
+        let data = content.data.as_ref();
+        self.data.add(data.map(|data| data.get().as_bytes()));
     }
 }
 
-impl<T: DataType> Column<T> {
-    fn add(&mut self, value: Option<T::T>) {
+impl Numbers {
+    /// Parquet has the numbers as they are in memory, and the schema says that they have no
+    /// sign.
+    fn add(&mut self, value: Option<u64>) {
         self.present.push(value.is_some().into());
-        self.values.extend(value);
+        self.values.extend(value.map(u64::cast_signed));
     }
 
     /// Writes the next column of the group, and forgets what it wrote.
@@ -174,24 +194,52 @@ impl<T: DataType> Column<T> {
         &mut self,
         group: &mut SerializedRowGroupWriter<'_, W>,
     ) -> io::Result<()> {
-        let next = group.next_column()?;
-        let mut column = next.ok_or_else(|| io::Error::other("the schema has too few columns"))?;
-        let writer = column.typed::<T>();
-        writer.write_batch(&self.values, Some(&self.present), None)?;
-        column.close()?;
+        write_column::<Int64Type, W>(group, &self.values, &self.present)?;
         self.values.clear();
         self.present.clear();
         Ok(())
     }
 }
 
-impl<T: DataType> Default for Column<T> {
-    fn default() -> Self {
-        Self {
-            values: Vec::new(),
-            present: Vec::new(),
+impl Texts {
+    fn add(&mut self, value: Option<&[u8]>) {
+        self.present.push(value.is_some().into());
+        if let Some(value) = value {
+            self.octets.extend(value);
+            self.ends.push(self.octets.len());
         }
     }
+
+    /// As [`Numbers::write`].
+    fn write<W: Write + Send>(
+        &mut self,
+        group: &mut SerializedRowGroupWriter<'_, W>,
+    ) -> io::Result<()> {
+        let all = ByteArray::from(std::mem::take(&mut self.octets));
+        let mut start = 0;
+        let values = self.ends.drain(..).map(|end| {
+            let value = all.slice(start, end - start);
+            start = end;
+            value
+        });
+        let values: Vec<_> = values.collect();
+        write_column::<ByteArrayType, W>(group, &values, &self.present)?;
+        self.present.clear();
+        Ok(())
+    }
+}
+
+fn write_column<T: DataType, W: Write + Send>(
+    group: &mut SerializedRowGroupWriter<'_, W>,
+    values: &[T::T],
+    present: &[i16],
+) -> io::Result<()> {
+    let next = group.next_column()?;
+    let mut column = next.ok_or_else(|| io::Error::other("the schema has too few columns"))?;
+    let writer = column.typed::<T>();
+    writer.write_batch(values, Some(present), None)?;
+    column.close()?;
+    Ok(())
 }
 
 #[cfg(test)]
@@ -205,12 +253,12 @@ mod tests {
     use super::*;
     use crate::tables::Content;
 
-    fn row(id: u64, octets: usize) -> Row {
+    fn row(id: u64, octets: usize) -> Row<'static> {
         Row {
             id,
             cause: None,
             time_ns: u64::MAX,
-            node: "node".to_owned(),
+            node: "node".into(),
             kind: "sent",
             peer: None,
             timer: None,
@@ -223,10 +271,10 @@ mod tests {
     }
 
     /// The numbers of rows in the groups of a file with these rows.
-    fn groups(rows: impl Iterator<Item = Row>) -> Vec<i64> {
+    fn groups(rows: impl Iterator<Item = Row<'static>>) -> Vec<i64> {
         let mut table = ParquetTable::new(Vec::new()).unwrap();
         for row in rows {
-            table.add(row).unwrap();
+            table.add(&row).unwrap();
             assert!(table.rows.id.values.len() < MAX_ROWS && table.rows.content < MAX_CONTENT);
         }
         let file = table.finish().unwrap();
@@ -251,7 +299,7 @@ mod tests {
     #[test]
     fn a_time_can_have_all_64_bits() {
         let mut table = ParquetTable::new(Vec::new()).unwrap();
-        table.add(row(1, 0)).unwrap();
+        table.add(&row(1, 0)).unwrap();
         let file = Bytes::from(table.finish().unwrap());
         let reader = SerializedFileReader::new(file).unwrap();
         let first = reader.get_row_iter(None).unwrap().next().unwrap().unwrap();

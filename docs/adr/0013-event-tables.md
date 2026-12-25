@@ -39,6 +39,8 @@ are costly to change.
 ## Consequences
 
 - Recording a run costs more than before, also when a scenario captures nothing.
+  [Speed and memory](../performance.md) has the numbers. JSONL takes 14 times the space of
+  Parquet.
 - In the browser build, `parquet` compiles in a random number for its hash tables. It does not
   reach the files, which CI compares between native and wasm.
 - That build needs a crate under CC0-1.0, which the next section is about.

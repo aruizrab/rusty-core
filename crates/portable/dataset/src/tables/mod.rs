@@ -4,6 +4,7 @@
 
 pub(crate) mod parquet;
 
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::io::{self, Write};
 use std::time::Duration;
@@ -19,6 +20,7 @@ use rusty_core_gnb::{Downlink, Uplink};
 use rusty_core_node::{EventId, EventKind, FaultEffect, Input, NodeId, Observed, RunEvent};
 use rusty_core_setup::{Event, Message, Timer};
 use serde::{Serialize, Serializer};
+use serde_json::value::{RawValue, to_raw_value};
 use serde_json::{Map, Value, json};
 
 use self::parquet::ParquetTable;
@@ -30,15 +32,15 @@ pub(crate) const SCHEMA: u32 = 1;
 
 /// One event. A field that does not apply is absent.
 #[derive(Debug, Serialize)]
-struct Row {
+struct Row<'a> {
     id: u64,
     #[serde(skip_serializing_if = "Option::is_none")]
     cause: Option<u64>,
     time_ns: u64,
-    node: String,
+    node: Cow<'a, str>,
     kind: &'static str,
     #[serde(skip_serializing_if = "Option::is_none")]
-    peer: Option<String>,
+    peer: Option<Cow<'a, str>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     timer: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -48,25 +50,33 @@ struct Row {
 }
 
 /// What was sent, set or reported.
-#[derive(Debug, Default, PartialEq, Serialize)]
+#[derive(Debug, Default, Serialize)]
 struct Content {
     #[serde(skip_serializing_if = "Option::is_none")]
     interface: Option<&'static str>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    name: Option<String>,
+    name: Option<Cow<'static, str>>,
     #[serde(
         serialize_with = "hexadecimal",
         skip_serializing_if = "Option::is_none"
     )]
     octets: Option<Vec<u8>>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    data: Option<Value>,
+    data: Option<Box<RawValue>>,
 }
+
+/// The interface and the name of a message.
+type Called = (Option<&'static str>, Option<Cow<'static, str>>);
 
 /// Both files.
 pub(crate) struct Tables<W: Write + Send> {
     /// The names of the faults of the scenario. Events have the place in this list.
     faults: Vec<String>,
+    /// What messages under way are called, by the event of sending them. To find out again
+    /// when they arrive takes longer than all the rest of that row.
+    under_way: BTreeMap<EventId, Called>,
+    /// The current line of `jsonl`. Its memory is used again.
+    line: Vec<u8>,
     jsonl: W,
     parquet: ParquetTable<W>,
 }
@@ -76,21 +86,56 @@ impl<W: Write + Send> Tables<W> {
         let parquet = ParquetTable::new(parquet)?;
         Ok(Self {
             faults,
+            under_way: BTreeMap::new(),
+            line: Vec::new(),
             jsonl,
             parquet,
         })
     }
 
+    /// `message` is what a node sent, without keys, if the event is that.
     pub(crate) fn add(
         &mut self,
         event: &RunEvent<'_, Message, Timer, Event>,
+        message: Option<Message>,
         names: &BTreeMap<NodeId, String>,
     ) -> io::Result<()> {
-        let row = Row::new(event, names, &self.faults)?;
-        let mut line = serde_json::to_vec(&row)?;
-        line.push(b'\n');
-        self.jsonl.write_all(&line)?;
-        self.parquet.add(row)
+        let known = self.called(event);
+        let row = Row::new(event, message, known, names, &self.faults)?;
+        if matches!(event.kind, EventKind::Sent { .. }) {
+            let called = (row.content.interface, row.content.name.clone());
+            self.under_way.insert(event.id, called);
+        }
+        self.line.clear();
+        serde_json::to_writer(&mut self.line, &row)?;
+        self.line.push(b'\n');
+        self.jsonl.write_all(&self.line)?;
+        self.parquet.add(&row)
+    }
+
+    /// What the message is called that ends its way with this event.
+    ///
+    /// A message that a fault struck counts as unknown from then on, because it may have
+    /// changed.
+    fn called(&mut self, event: &RunEvent<'_, Message, Timer, Event>) -> Option<Called> {
+        let sent = match &event.kind {
+            EventKind::Input(Input::Message { .. })
+            | EventKind::Lost(Input::Message { .. })
+            | EventKind::Fault {
+                effect:
+                    FaultEffect::Dropped
+                    | FaultEffect::Delayed { .. }
+                    | FaultEffect::Changed(_)
+                    | FaultEffect::Duplicated { .. },
+                ..
+            } => event.cause?,
+            EventKind::Fault {
+                effect: FaultEffect::LostUnderWay { request, .. },
+                ..
+            } => *request,
+            _ => return None,
+        };
+        self.under_way.remove(&sent)
     }
 
     /// Completes the files, and returns the one with JSONL first.
@@ -99,10 +144,12 @@ impl<W: Write + Send> Tables<W> {
     }
 }
 
-impl Row {
+impl<'a> Row<'a> {
     fn new(
         event: &RunEvent<'_, Message, Timer, Event>,
-        names: &BTreeMap<NodeId, String>,
+        sent: Option<Message>,
+        known: Option<Called>,
+        names: &'a BTreeMap<NodeId, String>,
         faults: &[String],
     ) -> io::Result<Self> {
         let cause = event.cause.map(EventId::as_u64);
@@ -124,20 +171,20 @@ impl Row {
                     Input::Message { .. } => "received",
                     Input::Timer(_) => "timer_expired",
                 };
-                row.input(input, names)?;
+                row.input(input, known, names)?;
                 if matches!(input, Input::Start) {
                     // `data` in other rows has numbers of nodes. This says whose they are.
-                    row.content.data = Some(json!({ "number": event.node }));
+                    row.content.data = Some(to_raw_value(&json!({ "number": event.node }))?);
                 }
             }
             EventKind::Lost(input) => {
                 row.kind = "lost";
-                row.input(input, names)?;
+                row.input(input, known, names)?;
             }
             EventKind::Sent { to, message } => {
                 row.kind = "sent";
                 row.peer = Some(node_name(names, *to));
-                row.content = message_content(message.without_keys())?;
+                row.content = message_content(sent.unwrap_or_else(|| message.without_keys()))?;
             }
             EventKind::TimerSet { at, timer } => {
                 row.kind = "timer_set";
@@ -167,13 +214,21 @@ impl Row {
     fn input(
         &mut self,
         input: &Input<Observed<'_, Message>, &Timer>,
-        names: &BTreeMap<NodeId, String>,
+        known: Option<Called>,
+        names: &'a BTreeMap<NodeId, String>,
     ) -> io::Result<()> {
         let content = match input {
             Input::Start => return Ok(()),
             Input::Message { from, message } => {
                 self.peer = Some(node_name(names, *from));
-                message_content(message.without_keys())?
+                match known {
+                    Some((interface, name)) => Content {
+                        interface,
+                        name,
+                        ..Content::default()
+                    },
+                    None => message_content(message.without_keys())?,
+                }
             }
             Input::Timer(timer) => {
                 self.timer = self.cause;
@@ -193,7 +248,7 @@ impl Row {
         &mut self,
         fault: Value,
         effect: &FaultEffect<'_, Message>,
-        names: &BTreeMap<NodeId, String>,
+        names: &'a BTreeMap<NodeId, String>,
     ) -> io::Result<()> {
         let mut more = ("", Value::Null);
         let name = match effect {
@@ -226,21 +281,26 @@ impl Row {
                 "LostUnderWay"
             }
         };
-        self.content.name = Some(name.to_owned());
-        let mut data = present([("fault", fault), more]);
+        self.content.name = Some(name.into());
         // What a changed message has apart from its octets stays.
-        if let (Some(Value::Object(data)), Some(Value::Object(message))) =
-            (&mut data, self.content.data.take())
-        {
-            data.extend(message);
+        let mut data: Map<String, Value> = match &self.content.data {
+            Some(message) => serde_json::from_str(message.get())?,
+            None => Map::new(),
+        };
+        let (name, value) = more;
+        for (name, value) in [("fault", fault), (name, value)] {
+            if !value.is_null() {
+                data.insert(name.to_owned(), value);
+            }
         }
-        self.content.data = data;
+        self.content.data = Some(to_raw_value(&data)?);
         Ok(())
     }
 
     /// Roughly how much memory the parts of any length take.
-    fn size(&self, data: Option<&String>) -> usize {
-        self.content.octets.as_ref().map_or(0, Vec::len) + data.map_or(0, String::len)
+    fn size(&self) -> usize {
+        let data = self.content.data.as_ref().map(|data| data.get().len());
+        self.content.octets.as_ref().map_or(0, Vec::len) + data.unwrap_or(0)
     }
 }
 
@@ -263,7 +323,7 @@ fn message_content(message: Message) -> io::Result<Content> {
             content.data = present([
                 ("marking", json!(marking)),
                 ("stands_for", json!(stands_for)),
-            ]);
+            ])?;
             content
         }
         Message::N4(Datagram(octets)) => {
@@ -272,7 +332,7 @@ fn message_content(message: Message) -> io::Result<Content> {
         }
         Message::N6(IpPacket { octets, stands_for }) => {
             let mut content = on_wire("n6", None, octets);
-            content.data = present([("stands_for", json!(stands_for))]);
+            content.data = present([("stands_for", json!(stands_for))])?;
             content
         }
         Message::Namf(message) => in_words("namf", tagged(&message)?),
@@ -285,7 +345,7 @@ fn message_content(message: Message) -> io::Result<Content> {
         Message::Uplink(uplink) => match uplink {
             Uplink::Connect { cause, s_tmsi, nas } => {
                 let mut content = on_n1(nas.0);
-                content.data = present([("cause", json!(cause)), ("s_tmsi", json!(s_tmsi))]);
+                content.data = present([("cause", json!(cause)), ("s_tmsi", json!(s_tmsi))])?;
                 content
             }
             Uplink::Nas(nas) => on_n1(nas.0),
@@ -299,7 +359,7 @@ fn message_content(message: Message) -> io::Result<Content> {
                     ("session", json!(session)),
                     ("flow", json!(flow)),
                     ("stands_for", json!(stands_for)),
-                ]);
+                ])?;
                 content
             }
             Uplink::Release => in_words("radio", tagged(&Uplink::Release)?),
@@ -314,7 +374,7 @@ fn message_content(message: Message) -> io::Result<Content> {
                 content.data = present([
                     ("session", json!(session)),
                     ("stands_for", json!(stands_for)),
-                ]);
+                ])?;
                 content
             }
             downlink @ (Downlink::Reject | Downlink::Release) => {
@@ -329,12 +389,15 @@ fn nanoseconds(duration: Duration) -> Value {
 }
 
 /// The fields that have a value, or nothing if none has.
-fn present<const N: usize>(fields: [(&str, Value); N]) -> Option<Value> {
+fn present<const N: usize>(fields: [(&str, Value); N]) -> io::Result<Option<Box<RawValue>>> {
     let fields = fields.into_iter().filter(|(_, value)| !value.is_null());
     let fields: Map<_, _> = fields
         .map(|(name, value)| (name.to_owned(), value))
         .collect();
-    (!fields.is_empty()).then_some(Value::Object(fields))
+    if fields.is_empty() {
+        return Ok(None);
+    }
+    Ok(Some(to_raw_value(&fields)?))
 }
 
 /// A NAS message. Its name is unknown if it is encrypted, or marked as such.
@@ -349,10 +412,10 @@ fn on_n1(octets: Vec<u8>) -> Content {
     on_wire("n1", name, octets)
 }
 
-fn on_wire(interface: &'static str, name: Option<&str>, octets: Vec<u8>) -> Content {
+fn on_wire(interface: &'static str, name: Option<&'static str>, octets: Vec<u8>) -> Content {
     Content {
         interface: Some(interface),
-        name: name.map(str::to_owned),
+        name: name.map(Cow::Borrowed),
         octets: Some(octets),
         data: None,
     }
@@ -374,8 +437,8 @@ fn timer_content(timer: &Timer) -> io::Result<Content> {
         Timer::Gnb(timer) => tagged(timer),
         Timer::Phone(timer) => tagged(timer),
         Timer::Timeline(step) => Ok(Content {
-            name: Some("StepDue".to_owned()),
-            data: Some(serde_json::to_value(step)?),
+            name: Some("StepDue".into()),
+            data: Some(to_raw_value(step)?),
             ..Content::default()
         }),
     }
@@ -397,33 +460,36 @@ fn report_content(report: &Event) -> io::Result<Content> {
 
 /// Takes the value of an enum apart into the name of its variant and what is in it.
 fn tagged(value: &impl Serialize) -> io::Result<Content> {
-    let (name, data) = match serde_json::to_value(value)? {
-        Value::String(name) => (name, Value::Null),
-        Value::Object(fields) if fields.len() == 1 => {
-            let mut fields = fields.into_iter();
-            fields.next().ok_or_else(|| not_an_enum(""))?
+    let text = serde_json::to_string(value)?;
+    let (name, data) = if text.starts_with('"') {
+        (serde_json::from_str::<String>(&text)?, None)
+    } else {
+        let not_an_enum = || io::Error::other(format!("{text} does not say what it is"));
+        let fields: BTreeMap<String, Box<RawValue>> =
+            serde_json::from_str(&text).map_err(|_| not_an_enum())?;
+        let mut fields = fields.into_iter();
+        match (fields.next(), fields.next()) {
+            (Some((name, data)), None) => (name, Some(data)),
+            _ => return Err(not_an_enum()),
         }
-        other => return Err(not_an_enum(&other.to_string())),
     };
     Ok(Content {
-        name: Some(name),
-        data: (!data.is_null()).then_some(data),
+        name: Some(name.into()),
+        data: data.filter(|data| data.get() != "null"),
         ..Content::default()
     })
-}
-
-fn not_an_enum(value: &str) -> io::Error {
-    io::Error::other(format!("{value} does not say what it is"))
 }
 
 #[expect(clippy::ref_option, reason = "serde asks for this type")]
 fn hexadecimal<S: Serializer>(octets: &Option<Vec<u8>>, to: S) -> Result<S::Ok, S::Error> {
     const DIGITS: &[u8; 16] = b"0123456789abcdef";
-    let octets = octets.iter().flatten();
-    let digits = octets.flat_map(|octet| [octet >> 4, octet & 0xF]);
-    let text: String = digits
-        .map(|digit| char::from(DIGITS[usize::from(digit)]))
-        .collect();
+    let octets = octets.as_deref().unwrap_or_default();
+    let mut text = String::with_capacity(2 * octets.len());
+    for octet in octets {
+        for digit in [octet >> 4, octet & 0xF] {
+            text.push(char::from(DIGITS[usize::from(digit)]));
+        }
+    }
     to.serialize_str(&text)
 }
 
@@ -451,7 +517,8 @@ mod tests {
             kind,
         };
         let names = BTreeMap::from([(NODE, "node".to_owned()), (PEER, "peer".to_owned())]);
-        serde_json::to_value(Row::new(&event, &names, &["cut".to_owned()]).unwrap()).unwrap()
+        serde_json::to_value(Row::new(&event, None, None, &names, &["cut".to_owned()]).unwrap())
+            .unwrap()
     }
 
     fn sent(message: &Message) -> Value {
