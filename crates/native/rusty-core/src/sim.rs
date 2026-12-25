@@ -1,11 +1,15 @@
 //! Runs a scenario on virtual time and tells what happens, one line per event.
 
-use std::collections::{BTreeMap, BTreeSet};
-use std::io::{self, Write};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fmt,
+    io::{self, Write},
+};
 
 use rusty_core_node::{NodeId, Observer, RunEvent, Time};
 use rusty_core_setup::{AnyNode, Event, Message, Simulation, Timer};
 use rusty_core_types::PduSessionId;
+use rusty_core_ue::TrafficCounts;
 
 use crate::describe::describe;
 
@@ -31,6 +35,8 @@ pub(crate) fn run(
         registered_at_end,
         sessions_at_end,
         answered_pings: expected_answers,
+        unpredictable,
+        uncounted_pings,
         faults,
         ..
     } = simulation;
@@ -48,43 +54,46 @@ pub(crate) fn run(
     } = observers.0;
     result?;
 
-    let (mut gnbs, mut connected, mut phones, mut registered) = (0, 0, 0, 0);
+    let mut totals = Totals::default();
     let mut sessions = BTreeSet::new();
-    let mut all_answers = 0;
-    let (mut sent, mut received, mut bursts_not_sent) = (0_u64, 0_u64, 0_u64);
     let mut failed = Vec::new();
     for (id, node) in sim.nodes() {
         let name = || name(names, id);
         match node {
             AnyNode::Gnb(gnb) => {
-                gnbs += 1;
-                connected += u32::from(gnb.is_ready());
+                totals.gnbs += 1;
+                totals.connected += u32::from(gnb.is_ready());
                 if !gnb.is_ready() {
                     failed.push(format!("{} is not connected to the core", name()));
                 }
             }
             AnyNode::Phone(phone) => {
-                phones += 1;
-                registered += u32::from(phone.is_registered());
+                totals.phones += 1;
+                totals.registered += u32::from(phone.is_registered());
+                let is_predictable = !unpredictable.contains(&id);
                 match (phone.is_registered(), registered_at_end.contains(&id)) {
+                    _ if !is_predictable => {}
                     (false, true) => failed.push(format!("{} is not registered", name())),
                     (true, false) => failed.push(format!("{} is registered", name())),
                     (true, true) | (false, false) => {}
                 }
-                sessions.extend(phone.data_sessions().map(|(session, _)| (id, session)));
+                let open = phone.data_sessions().map(|(session, _)| (id, session));
+                let open: Vec<_> = open.collect();
+                totals.sessions += open.len();
+                if is_predictable {
+                    sessions.extend(open);
+                }
                 let answers = phone.answered_pings();
-                all_answers += answers;
+                totals.answers += answers;
                 let expected = expected_answers.get(&id).copied().unwrap_or(0);
-                if answers != expected {
+                if answers != expected && !uncounted_pings.contains(&id) {
                     let name = name();
                     failed.push(format!(
                         "{name} has {answers} of {expected} answers to its pings"
                     ));
                 }
                 let traffic = phone.traffic();
-                sent = sent.saturating_add(traffic.sent.packets);
-                received = received.saturating_add(traffic.received.packets);
-                bursts_not_sent = bursts_not_sent.saturating_add(traffic.bursts_not_sent);
+                totals.add_traffic(&traffic);
                 if traffic.received != traffic.wanted {
                     let (name, got, all) = (name(), traffic.received, traffic.wanted);
                     failed.push(format!(
@@ -103,28 +112,68 @@ pub(crate) fn run(
         }
     }
     failed.extend(wrong_sessions(sessions_at_end, &sessions, names));
-    write!(out, "{end}  end: {connected} of {gnbs} gNBs connected")?;
-    if phones > 0 {
-        write!(out, ", {registered} of {phones} phones registered")?;
-    }
-    if !sessions.is_empty() {
-        write!(out, ", {} data sessions open", sessions.len())?;
-    }
-    if all_answers > 0 {
-        write!(out, ", {all_answers} pings answered")?;
-    }
-    if sent > 0 {
-        write!(
-            out,
-            ", {sent} packets of traffic sent and {received} received"
-        )?;
-    }
-    if bursts_not_sent > 0 {
-        write!(out, ", {bursts_not_sent} bursts not sent")?;
-    }
-    writeln!(out)?;
+    writeln!(out, "{end}  end: {totals}")?;
     out.flush()?;
     Ok(failed)
+}
+
+/// What there is at the end of a run.
+#[derive(Default)]
+struct Totals {
+    gnbs: u32,
+    connected: u32,
+    phones: u32,
+    registered: u32,
+    sessions: usize,
+    answers: u64,
+    /// Packets of traffic.
+    sent: u64,
+    received: u64,
+    bursts_not_sent: u64,
+}
+
+impl Totals {
+    const fn add_traffic(&mut self, traffic: &TrafficCounts) {
+        self.sent = self.sent.saturating_add(traffic.sent.packets);
+        self.received = self.received.saturating_add(traffic.received.packets);
+        self.bursts_not_sent = self.bursts_not_sent.saturating_add(traffic.bursts_not_sent);
+    }
+}
+
+impl fmt::Display for Totals {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let Self {
+            gnbs,
+            connected,
+            phones,
+            registered,
+            sessions,
+            answers,
+            sent,
+            received,
+            bursts_not_sent,
+        } = self;
+        write!(f, "{connected} of {gnbs} gNBs connected")?;
+        if *phones > 0 {
+            write!(f, ", {registered} of {phones} phones registered")?;
+        }
+        if *sessions > 0 {
+            write!(f, ", {sessions} data sessions open")?;
+        }
+        if *answers > 0 {
+            write!(f, ", {answers} pings answered")?;
+        }
+        if *sent > 0 {
+            write!(
+                f,
+                ", {sent} packets of traffic sent and {received} received"
+            )?;
+        }
+        if *bursts_not_sent > 0 {
+            write!(f, ", {bursts_not_sent} bursts not sent")?;
+        }
+        Ok(())
+    }
 }
 
 /// The name of a node, or its number if it has none.

@@ -13,8 +13,8 @@ use serde_saphyr::options::MergeKeyPolicy;
 use serde_saphyr::{Location, Spanned, UserMessageFormatter};
 
 use crate::{
-    Action, Capture, Gnb, Interface, Name, Network, OpenSession, Phone, Problem, Scenario,
-    Security, SessionType, Step, Stop, Subscription,
+    Action, Capture, Gnb, Interface, Misbehavior, MisbehaviorKind, Name, Network, OpenSession,
+    Phone, Problem, Scenario, Security, SessionType, Step, Stop, Subscription,
 };
 
 mod faults;
@@ -33,6 +33,9 @@ pub(crate) const DEFAULT_SESSION: PduSessionId = match PduSessionId::new(1) {
     Ok(session) => session,
     Err(_) => panic!("1 is a valid number"),
 };
+
+/// The time between two messages of a phone that misbehaves.
+const DEFAULT_EVERY: Duration = Duration::from_millis(100);
 
 /// A Rusty Core scenario: one complete experiment.
 #[derive(Deserialize, JsonSchema)]
@@ -137,6 +140,14 @@ struct StepFile {
     #[serde(default, deserialize_with = "present")]
     #[schemars(with = "DnnText", transform = without_default)]
     dnn: Option<Spanned<Dnn>>,
+    /// How many messages a phone sends that misbehaves. 1 if absent.
+    #[serde(default, deserialize_with = "present")]
+    #[schemars(with = "u32", range(min = 1), extend("default" = 1))]
+    count: Option<Spanned<u32>>,
+    /// The time between two messages of a phone that misbehaves. More than zero.
+    #[serde(default, deserialize_with = "present")]
+    #[schemars(with = "Time", extend("default" = "100ms"))]
+    every: Option<Spanned<Time>>,
 }
 
 /// Takes out the default `null`, which the key does not accept.
@@ -166,6 +177,34 @@ enum ActionWord {
     NetworkCloseSession,
     /// The phone sends one ping to a host in the data network of a session.
     Ping,
+    /// The phone misbehaves: it sends again what it sent before.
+    Replay,
+    /// The phone misbehaves: it asks to be registered again and again, each time on a new
+    /// connection, and never answers.
+    Flood,
+    /// The phone misbehaves: it sends damaged and random messages, also with valid protection.
+    Malformed,
+    /// The phone misbehaves: it protects messages with keys that the core does not have.
+    WrongKeys,
+}
+
+impl ActionWord {
+    const fn misbehavior(self) -> Option<MisbehaviorKind> {
+        Some(match self {
+            Self::Replay => MisbehaviorKind::Replay,
+            Self::Flood => MisbehaviorKind::Flood,
+            Self::Malformed => MisbehaviorKind::Malformed,
+            Self::WrongKeys => MisbehaviorKind::WrongKeys,
+            Self::Register
+            | Self::Deregister
+            | Self::SwitchOff
+            | Self::NetworkDeregister
+            | Self::OpenSession
+            | Self::CloseSession
+            | Self::NetworkCloseSession
+            | Self::Ping => return None,
+        })
+    }
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -389,6 +428,10 @@ impl StepFile {
         let session = self.session.as_ref().map(|session| session.referenced);
         let session_type = (self.session_type.as_ref()).map(|found| found.referenced);
         let dnn = self.dnn.as_ref().map(|dnn| dnn.referenced);
+        let misbehaves = action.misbehavior().is_some();
+        let misbehaviors = "`replay`, `flood`, `malformed` and `wrong_keys`";
+        let count = self.count.as_ref().map(|count| count.referenced);
+        let every = self.every.as_ref().map(|every| every.referenced);
         for (key, found, allowed, only) in [
             (
                 "session",
@@ -398,6 +441,8 @@ impl StepFile {
             ),
             ("session_type", session_type, opens, "`open_session`"),
             ("dnn", dnn, opens, "`open_session`"),
+            ("count", count, misbehaves, misbehaviors),
+            ("every", every, misbehaves, misbehaviors),
         ] {
             if let Some(at) = found
                 && !allowed
@@ -405,6 +450,27 @@ impl StepFile {
                 problems.add(at, format!("`{key}` only belongs to {only}"));
             }
         }
+        let no_count = self.count.as_ref().filter(|count| count.value == 0);
+        let no_time = (self.every.as_ref()).filter(|every| every.value.0.is_zero());
+        for (key, at) in [
+            ("count", no_count.map(|count| count.referenced)),
+            ("every", no_time.map(|every| every.referenced)),
+        ] {
+            if let Some(at) = at {
+                problems.add(at, format!("`{key}` has to be more than zero"));
+            }
+        }
+    }
+
+    fn misbehavior(&self, how: MisbehaviorKind) -> Action {
+        Action::Misbehave(Misbehavior {
+            how,
+            count: self.count.as_ref().map_or(1, |count| count.value),
+            every: self
+                .every
+                .as_ref()
+                .map_or(DEFAULT_EVERY, |every| every.value.0),
+        })
     }
 
     fn action(&self) -> Action {
@@ -425,6 +491,10 @@ impl StepFile {
             ActionWord::CloseSession => Action::CloseSession(self.session()),
             ActionWord::NetworkCloseSession => Action::NetworkCloseSession(self.session()),
             ActionWord::Ping => Action::Ping(self.session()),
+            ActionWord::Replay => self.misbehavior(MisbehaviorKind::Replay),
+            ActionWord::Flood => self.misbehavior(MisbehaviorKind::Flood),
+            ActionWord::Malformed => self.misbehavior(MisbehaviorKind::Malformed),
+            ActionWord::WrongKeys => self.misbehavior(MisbehaviorKind::WrongKeys),
         }
     }
 }
@@ -589,8 +659,13 @@ impl File {
                 }
                 ActionWord::NetworkCloseSession => (!sessions_by_network.remove(&(phone, session)))
                     .then(|| no_session(phone, session)),
-                // Without a session, there is no answer, which is worth simulating.
-                ActionWord::Ping => None,
+                // Without a session, there is no answer, which is worth simulating. And an
+                // attacker need not be registered.
+                ActionWord::Ping
+                | ActionWord::Replay
+                | ActionWord::Flood
+                | ActionWord::Malformed
+                | ActionWord::WrongKeys => None,
             };
             if let Some(problem) = problem {
                 problems.add(step.action.referenced, problem);

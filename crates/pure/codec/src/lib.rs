@@ -11,6 +11,7 @@
 //! - [`traffic`]: the packets of users themselves, with the pings ([`icmp`]) and
 //!   the test traffic ([`load`]) among them.
 //! - [`session`]: values that several of them use to describe a data session.
+//! - [`damage`]: random damage to any of them, for tests.
 //!
 //! They cover an initial registration, setting up and releasing a data session, and
 //! carrying its traffic, as Release 17 defines them. Those of [`sbi`] have no encoding
@@ -33,6 +34,7 @@
 
 extern crate alloc;
 
+pub mod damage;
 pub mod gtpu;
 pub mod icmp;
 pub mod load;
