@@ -216,6 +216,40 @@ fn captures_have_everything_between_gnb_upf_and_smf() {
     }
 }
 
+/// The comment of a packet is option 1, before its identifier.
+#[test]
+fn a_packet_that_stands_for_many_says_so() {
+    let traffic = include_str!("../../../../scenarios/traffic.yaml");
+    let of_cameras = |share: &str| {
+        let (start, rest) = traffic.split_once("  people:").expect("people");
+        let (_, rest) = rest.split_once("  cameras:").expect("cameras");
+        let yaml = format!("{start}  cameras:{rest}").replace("\"0%\"", share);
+        let mut dataset = record(&yaml, ());
+        dataset.files.remove("n3.pcapng").expect("a capture of N3")
+    };
+    let count = |file: &[u8], text: &str| {
+        let length = u16::try_from(text.len()).unwrap().to_le_bytes();
+        let option = [&[1, 0], &length, text.as_bytes()].concat();
+        let parts = file.windows(option.len());
+        parts.filter(|part| *part == option).count()
+    };
+    // Four cameras, from 3 s to 28 s.
+    let (uplink, downlink) = (
+        "stands for 100 packets with 135800 octets",
+        "stands for 5 packets with 300 octets",
+    );
+    let examples = of_cameras("\"0%\"");
+    assert_eq!(count(&examples, uplink), 4 * 26);
+    assert_eq!(count(&examples, downlink), 4 * 26);
+    // A burst of one packet is that packet, so there is nothing to say.
+    let single = traffic.replace("packets: 2, octets: 200}", "packets: 1, octets: 200}");
+    let single = single.replace("    traffic:", "    real_packets: \"0%\"\n    traffic:");
+    let single = &record(&single, ()).files["n3.pcapng"];
+    assert_eq!(count(single, "stands for 1 packets with 200 octets"), 0);
+    let real = of_cameras("\"100%\"");
+    assert_eq!(count(&real, uplink) + count(&real, downlink), 0);
+}
+
 #[test]
 fn a_capture_names_the_nodes() {
     let dataset = record(PING, ());

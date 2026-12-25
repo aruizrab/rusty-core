@@ -5,6 +5,7 @@
 use libfuzzer_sys::fuzz_target;
 use rusty_core_codec::{
     icmp::{Echo, EchoKind},
+    load::LoadPacket,
     traffic::Ipv4Header,
 };
 
@@ -16,6 +17,7 @@ fuzz_target!(|octets: &[u8]| {
     gtpu_oracle::check(octets);
     let _ = Ipv4Header::decode(octets);
     let _ = Echo::decode(octets);
+    let _ = LoadPacket::decode(octets);
     check_ping(octets);
 });
 

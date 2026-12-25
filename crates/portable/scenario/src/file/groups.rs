@@ -3,13 +3,17 @@
 use std::collections::BTreeMap;
 use std::time::Duration;
 
+use rusty_core_codec::load::{Burst, InvalidBurst};
 use rusty_core_types::{Snssai, Supi};
 use schemars::JsonSchema;
 use serde::Deserialize;
 use serde_saphyr::{Location, Spanned};
 
 use super::{File, Problems, SliceText, Time, Word, present, without_default, word};
-use crate::{Arrival, ArrivalPattern, Group, Name, Subscription};
+use crate::{
+    Arrival, ArrivalPattern, Device, Group, GroupTraffic, Name, Subscription, Timing,
+    groups::LAST_ANSWERS,
+};
 
 /// The most phones that all groups can have together. This is our choice: so many can have
 /// a data session at once, whatever slices they use.
@@ -42,10 +46,92 @@ pub(super) struct GroupFile {
     /// When the phones register.
     arrival: ArrivalFile,
     /// How long after its registration each phone opens an IPv4 data session, such as "1s".
-    /// If absent, it does not open one.
+    /// More than zero, because it has to be registered first. If absent, it does not open
+    /// one.
     #[serde(default, deserialize_with = "present")]
     #[schemars(with = "Time", transform = without_default)]
     open_session_after: Option<Spanned<Time>>,
+    /// What kind of device the phones are, which decides their traffic unless `traffic` does.
+    #[serde(default, deserialize_with = "present")]
+    #[schemars(with = "Device", transform = without_default)]
+    device: Option<Spanned<Word<Device>>>,
+    /// What each phone sends from when it opens its data session until one second before the
+    /// end of the run. If this and `device` are absent, nothing.
+    #[serde(default, deserialize_with = "present")]
+    #[schemars(with = "TrafficFile", transform = without_default)]
+    traffic: Option<Spanned<TrafficFile>>,
+    /// Which share of the phones sends and gets every packet of its traffic, such as "10%".
+    /// For the others, one message stands for many packets, which is much faster. It is the
+    /// chance of each phone, so the share of a small group can differ. All of them if absent.
+    #[serde(default, deserialize_with = "present")]
+    #[schemars(with = "Percent", extend("default" = "100%"))]
+    real_packets: Option<Spanned<Percent>>,
+}
+
+/// Bursts of packets that a phone sends to a host in the data network, and what it gets
+/// back.
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct TrafficFile {
+    /// Time from one burst of a phone to its next, and before its first. An average if
+    /// `timing` is `random`.
+    #[schemars(with = "Time")]
+    every: Spanned<Time>,
+    /// How regular the bursts are.
+    #[serde(default, deserialize_with = "word")]
+    timing: Timing,
+    /// What the phone sends in each burst.
+    #[schemars(with = "BurstFile")]
+    uplink: Spanned<BurstFile>,
+    /// What the host sends back for each burst. If absent, nothing.
+    #[serde(default, deserialize_with = "present")]
+    #[schemars(with = "BurstFile", transform = without_default)]
+    downlink: Option<Spanned<BurstFile>>,
+}
+
+/// Packets that are sent at once.
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct BurstFile {
+    /// How many packets.
+    #[schemars(range(min = 1, max = Burst::MAX_PACKETS))]
+    packets: u16,
+    /// Length of each IP packet.
+    #[schemars(range(min = Burst::MIN_OCTETS, max = Burst::MAX_OCTETS))]
+    octets: u16,
+}
+
+impl BurstFile {
+    fn burst(&self) -> Result<Burst, InvalidBurst> {
+        Burst::new(self.packets, self.octets)
+    }
+}
+
+/// A share: a whole number from 0 to 100 and a percent sign.
+#[derive(Clone, Copy, Deserialize, JsonSchema)]
+#[serde(try_from = "String")]
+#[schemars(!try_from)]
+struct Percent(#[schemars(with = "String", regex(pattern = r"^(100|[1-9]?[0-9])%$"))] u8);
+
+impl TryFrom<String> for Percent {
+    type Error = String;
+
+    fn try_from(text: String) -> Result<Self, String> {
+        let number = text.strip_suffix('%').filter(|digits| {
+            let is_plain = digits.bytes().all(|digit| digit.is_ascii_digit());
+            is_plain && (*digits == "0" || !digits.starts_with('0'))
+        });
+        number
+            .and_then(|digits| digits.parse().ok())
+            .filter(|&number| number <= 100)
+            .map(Self)
+            .ok_or_else(|| {
+                format!(
+                    "invalid share {text:?}, expected a whole number from 0 to 100 and a \
+                     percent sign, such as 10%"
+                )
+            })
+    }
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -137,7 +223,77 @@ impl GroupFile {
         self.first_supi.value.plus(last)
     }
 
+    /// What the phones send. Nothing if the file says something impossible.
+    fn traffic(&self) -> Option<GroupTraffic> {
+        let of_device = || self.device.as_ref().map(|device| device.value.0.traffic());
+        let traffic = match &self.traffic {
+            None => of_device()?,
+            Some(Spanned { value: written, .. }) => GroupTraffic {
+                every: written.every.value.0,
+                timing: written.timing,
+                uplink: written.uplink.value.burst().ok()?,
+                downlink: match &written.downlink {
+                    Some(downlink) => Some(downlink.value.burst().ok()?),
+                    None => None,
+                },
+                real_percent: 100,
+            },
+        };
+        let share = self.real_packets.as_ref();
+        Some(GroupTraffic {
+            real_percent: share.map_or(100, |share| share.value.0),
+            ..traffic
+        })
+    }
+
+    /// Reports what cannot be about data sessions and traffic.
+    fn check_traffic(&self, problems: &mut Problems) {
+        match &self.open_session_after {
+            Some(wait) if wait.value.0.is_zero() => {
+                let message = "a phone cannot open a session at the moment that it starts to \
+                               register, so this has to be more than zero"
+                    .to_owned();
+                problems.add(wait.referenced, message);
+            }
+            Some(_) => {}
+            None => {
+                let device = self.device.as_ref().map(|device| device.referenced);
+                let traffic = self.traffic.as_ref().map(|traffic| traffic.referenced);
+                for (key, at) in [("device", device), ("traffic", traffic)] {
+                    if let Some(at) = at {
+                        let message = format!("`{key}` needs the key `open_session_after`");
+                        problems.add(at, message);
+                    }
+                }
+            }
+        }
+        if let Some(share) = &self.real_packets
+            && self.device.is_none()
+            && self.traffic.is_none()
+        {
+            let message = "`real_packets` needs the key `device` or `traffic`".to_owned();
+            problems.add(share.referenced, message);
+        }
+        let Some(traffic) = &self.traffic else { return };
+        let TrafficFile {
+            every,
+            uplink,
+            downlink,
+            ..
+        } = &traffic.value;
+        if every.value.0.is_zero() {
+            let message = "the time between bursts has to be more than zero".to_owned();
+            problems.add(every.referenced, message);
+        }
+        for burst in std::iter::once(uplink).chain(downlink) {
+            if let Err(error) = burst.value.burst() {
+                problems.add(burst.referenced, error.to_string());
+            }
+        }
+    }
+
     pub(super) fn into_group(self) -> Group {
+        let traffic = self.traffic();
         Group {
             count: self.count.value,
             first_supi: self.first_supi.value,
@@ -149,6 +305,8 @@ impl GroupFile {
                 pattern: self.arrival.pattern(),
             },
             open_session_after: self.open_session_after.map(|wait| wait.value.0),
+            device: self.device.map(|device| device.value.0),
+            traffic,
         }
     }
 }
@@ -244,8 +402,15 @@ impl File {
         }
 
         group.arrival.check_keys(problems);
+        group.check_traffic(problems);
+        let sends = group.device.is_some() || group.traffic.is_some();
         if !group.ends_before(self.stop.at.0) {
             let message = "the run stops before all of these phones are done".to_owned();
+            problems.add(group.arrival.start.referenced, message);
+        } else if sends && !group.ends_before(self.stop.at.0.saturating_sub(LAST_ANSWERS)) {
+            let message = "not all of these phones can send traffic, because that ends one \
+                           second before the run"
+                .to_owned();
             problems.add(group.arrival.start.referenced, message);
         }
     }

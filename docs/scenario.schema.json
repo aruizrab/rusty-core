@@ -91,6 +91,31 @@
         }
       ]
     },
+    "BurstFile": {
+      "additionalProperties": false,
+      "description": "Packets that are sent at once.",
+      "properties": {
+        "octets": {
+          "description": "Length of each IP packet.",
+          "format": "uint16",
+          "maximum": 1358,
+          "minimum": 32,
+          "type": "integer"
+        },
+        "packets": {
+          "description": "How many packets.",
+          "format": "uint16",
+          "maximum": 10000,
+          "minimum": 1,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "packets",
+        "octets"
+      ],
+      "type": "object"
+    },
     "CaptureFile": {
       "additionalProperties": false,
       "properties": {
@@ -148,6 +173,26 @@
         }
       ]
     },
+    "Device": {
+      "description": "A kind of device. Each has traffic of its own.",
+      "oneOf": [
+        {
+          "const": "smartphone",
+          "description": "Mostly receives: about every 20 seconds, at random times, it sends 20 packets of 100\noctets and gets 100 of 1358.",
+          "type": "string"
+        },
+        {
+          "const": "sensor",
+          "description": "Rarely sends, and little: about once a minute, at random times, one packet of 100\noctets, and gets one of 60.",
+          "type": "string"
+        },
+        {
+          "const": "camera",
+          "description": "Sends video all the time: every second, it sends 100 packets of 1358 octets and gets 5\nof 60.",
+          "type": "string"
+        }
+      ]
+    },
     "DnnText": {
       "description": "Labels of letters, digits and hyphens with dots in between. A label has at most 63\ncharacters, and all of them 99.",
       "maxLength": 99,
@@ -189,6 +234,10 @@
           "minimum": 1,
           "type": "integer"
         },
+        "device": {
+          "$ref": "#/$defs/Device",
+          "description": "What kind of device the phones are, which decides their traffic unless `traffic` does."
+        },
         "first_supi": {
           "description": "Permanent identity of the first phone: \"imsi-\" and up to 15 digits that start with\nthe PLMN of the network. Each other phone is one higher than the one before.",
           "pattern": "^imsi-[0-9]{5,15}$",
@@ -205,7 +254,12 @@
         },
         "open_session_after": {
           "$ref": "#/$defs/Time",
-          "description": "How long after its registration each phone opens an IPv4 data session, such as \"1s\".\nIf absent, it does not open one."
+          "description": "How long after its registration each phone opens an IPv4 data session, such as \"1s\".\nMore than zero, because it has to be registered first. If absent, it does not open\none."
+        },
+        "real_packets": {
+          "$ref": "#/$defs/Percent",
+          "default": "100%",
+          "description": "Which share of the phones sends and gets every packet of its traffic, such as \"10%\".\nFor the others, one message stands for many packets, which is much faster. It is the\nchance of each phone, so the share of a small group can differ. All of them if absent."
         },
         "slice": {
           "$ref": "#/$defs/SliceText",
@@ -215,6 +269,10 @@
           "$ref": "#/$defs/Subscription",
           "default": "valid",
           "description": "What the core knows about these phones."
+        },
+        "traffic": {
+          "$ref": "#/$defs/TrafficFile",
+          "description": "What each phone sends from when it opens its data session until one second before the\nend of the run. If this and `device` are absent, nothing."
         }
       },
       "required": [
@@ -287,6 +345,11 @@
         "slices"
       ],
       "type": "object"
+    },
+    "Percent": {
+      "description": "A share: a whole number from 0 to 100 and a percent sign.",
+      "pattern": "^(100|[1-9]?[0-9])%$",
+      "type": "string"
     },
     "PhoneFile": {
       "additionalProperties": false,
@@ -441,6 +504,49 @@
       "description": "Virtual time: a whole number and one of the units ns, us, ms, s, min and h.",
       "pattern": "^[0-9]+(ns|us|ms|s|min|h)$",
       "type": "string"
+    },
+    "Timing": {
+      "description": "How regular the bursts of a phone are.",
+      "oneOf": [
+        {
+          "const": "random",
+          "description": "Each one after a random time, from zero up to twice `every`.",
+          "type": "string"
+        },
+        {
+          "const": "steady",
+          "description": "Always the time `every` apart.",
+          "type": "string"
+        }
+      ]
+    },
+    "TrafficFile": {
+      "additionalProperties": false,
+      "description": "Bursts of packets that a phone sends to a host in the data network, and what it gets\nback.",
+      "properties": {
+        "downlink": {
+          "$ref": "#/$defs/BurstFile",
+          "description": "What the host sends back for each burst. If absent, nothing."
+        },
+        "every": {
+          "$ref": "#/$defs/Time",
+          "description": "Time from one burst of a phone to its next, and before its first. An average if\n`timing` is `random`."
+        },
+        "timing": {
+          "$ref": "#/$defs/Timing",
+          "default": "random",
+          "description": "How regular the bursts are."
+        },
+        "uplink": {
+          "$ref": "#/$defs/BurstFile",
+          "description": "What the phone sends in each burst."
+        }
+      },
+      "required": [
+        "every",
+        "uplink"
+      ],
+      "type": "object"
     }
   },
   "$schema": "https://json-schema.org/draft/2020-12/schema",

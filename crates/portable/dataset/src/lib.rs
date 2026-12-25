@@ -19,7 +19,7 @@ use std::collections::BTreeMap;
 use std::io::{self, Write};
 use std::net::Ipv4Addr;
 
-use rusty_core_codec::pfcp::delivery::Datagram;
+use rusty_core_codec::{pfcp::delivery::Datagram, traffic::TunnelDatagram};
 use rusty_core_node::{EventKind, NodeId, Observer, RunEvent};
 use rusty_core_scenario::{Interface, Scenario};
 use rusty_core_setup::{AnyNode, Event, Message, Timer};
@@ -195,14 +195,17 @@ impl<W: Write, F> Observer<AnyNode> for Recorder<'_, W, F> {
             }
             Message::N3(datagram) => {
                 if let Some(n3) = &mut self.n3 {
-                    let content = (datagram.marking, &datagram.octets[..]);
-                    self.result = n3.sent(when, nodes, content, self.addresses, name);
+                    self.result = n3.sent(when, nodes, &datagram, self.addresses, name);
                 }
             }
             Message::N4(Datagram(octets)) => {
                 if let Some(n4) = &mut self.n4 {
-                    let content = (None, &octets[..]);
-                    self.result = n4.sent(when, nodes, content, self.addresses, name);
+                    let datagram = TunnelDatagram {
+                        octets,
+                        marking: None,
+                        stands_for: None,
+                    };
+                    self.result = n4.sent(when, nodes, &datagram, self.addresses, name);
                 }
             }
             _ => {}

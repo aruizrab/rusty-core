@@ -16,8 +16,10 @@ use sha2::{Digest, Sha256};
 
 mod file;
 mod groups;
+mod traffic;
 
 pub use groups::{Arrival, ArrivalPattern, Group};
+pub use traffic::{Device, GroupTraffic, Timing, Traffic};
 
 /// A validated experiment. Together with the version of the program, it
 /// determines every byte of a simulated run.
@@ -194,6 +196,9 @@ pub enum Action {
     NetworkCloseSession(PduSessionId),
     /// The phone sends one ping in this data session.
     Ping(PduSessionId),
+    /// The phone exchanges traffic with a host in the data network from now on. Only phones
+    /// in groups do this.
+    StartTraffic(Traffic),
 }
 
 /// The data session that a phone asks for.
