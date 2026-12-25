@@ -258,6 +258,11 @@ fn nodes_drop_what_is_not_for_them() {
         result: Err(nausf::Error::ContextNotFound),
     }));
 
+    let removal = Message::from(amf::Command::Deregister {
+        supi: "imsi-999700000000001".parse().unwrap(),
+        cause: GmmCause::ServicesNotAllowed,
+    });
+
     for (name, message) in [
         ("amf", &radio),
         ("ausf", &radio),
@@ -267,6 +272,13 @@ fn nodes_drop_what_is_not_for_them() {
         ("internet", &radio),
         ("gnb-1", &from_ausf),
         ("phone-1", &from_ausf),
+        ("ausf", &removal),
+        ("udm", &removal),
+        ("smf", &removal),
+        ("upf", &removal),
+        ("internet", &removal),
+        ("gnb-1", &removal),
+        ("phone-1", &removal),
         ("amf", &command),
         ("ausf", &command),
         ("udm", &command),
@@ -301,14 +313,9 @@ fn a_saved_run_continues_as_if_nothing_happened() {
 
 #[test]
 fn refuses_what_it_would_have_to_leave_out() {
-    let leave = ONE_REGISTRATION.replace(
-        "\ncapture:",
-        "  - at: 1500ms\n    phone: phone-1\n    do: deregister\n\ncapture:",
-    );
     let radio = ONE_GNB.replace("interfaces: []", "interfaces: [n1, n2]");
     for (yaml, error) in [
-        (&leave[..], SetupError::NotSupported("timeline")),
-        (&radio, SetupError::CaptureN1),
+        (&radio[..], SetupError::CaptureN1),
         (ONE_PHONE, SetupError::Concealment),
     ] {
         let scenario = Scenario::parse(yaml).expect("a valid scenario");
@@ -565,8 +572,20 @@ fn a_phone_asks_for_data_sessions_when_the_timeline_says_so() {
 #[test]
 fn knows_which_data_sessions_should_be_open_at_the_end() {
     let open = "at: 1500ms, do: open_session";
-    let again = simulation(&with_steps(&[open, "at: 1600ms, do: register"]));
-    assert_eq!(again.sessions_at_end, [].into());
+    for step in ["register", "deregister", "switch_off", "network_deregister"] {
+        let ended = simulation(&with_steps(&[open, &format!("at: 1600ms, do: {step}")]));
+        assert_eq!(ended.sessions_at_end, [].into(), "{step}");
+        assert_eq!(
+            ended.registered_at_end.len(),
+            usize::from(step == "register")
+        );
+    }
+    // The phone may not have noticed yet, which `validate` accepts.
+    let late = with_steps(&[
+        "at: 1500ms, do: network_deregister",
+        "at: 1500ms, do: open_session",
+    ]);
+    assert_eq!(simulation(&late).sessions_at_end, [].into());
     let yaml = with_steps(&[open]);
     let refused = yaml.replace("gnb: gnb-1", "gnb: gnb-1\n    subscription: wrong_key");
     assert_eq!(simulation(&refused).sessions_at_end, [].into());

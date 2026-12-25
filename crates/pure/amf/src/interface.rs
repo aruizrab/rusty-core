@@ -12,9 +12,24 @@ use rusty_core_node::{HideKeys, NodeId};
 use rusty_core_types::{Guti, PduSessionId, Supi};
 use serde::{Deserialize, Serialize};
 
+/// What an operator tells the AMF.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Command {
+    /// Make a phone leave the network (TS 24.501 §5.5.2.3). If it is registering, it is
+    /// rejected.
+    Deregister {
+        /// The phone.
+        supi: Supi,
+        /// Why. It decides what the phone does next (TS 24.501 §5.5.2.3.2).
+        cause: GmmCause,
+    },
+}
+
 /// What the AMF and its peers send each other.
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Message {
+    /// To the AMF, from whoever operates it.
+    Command(Command),
     /// The octets of one NGAP message, to or from a gNB.
     N2(Vec<u8>),
     /// To or from a function that asks the AMF, such as an SMF.
@@ -30,6 +45,7 @@ pub enum Message {
 impl HideKeys for Message {
     fn without_keys(&self) -> Self {
         match self {
+            Self::Command(Command::Deregister { supi: _, cause: _ }) => self.clone(),
             Self::N2(octets) => Self::N2(ngap::without_keys(octets)),
             Self::Namf(message) => Self::Namf(message.without_keys()),
             Self::Nausf(message) => Self::Nausf(message.without_keys()),
@@ -44,6 +60,7 @@ impl HideKeys for Message {
 impl fmt::Debug for Message {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::Command(command) => command.fmt(f),
             Self::N2(octets) => write!(f, "N2({} octets)", octets.len()),
             Self::Namf(message) => message.fmt(f),
             Self::Nausf(message) => message.fmt(f),
@@ -62,6 +79,8 @@ pub enum Timer {
     Authentication(AmfUeNgapId),
     /// T3550: the phone has to confirm a Registration Accept.
     Accept(AmfUeNgapId),
+    /// T3522: the phone has to confirm that it leaves.
+    Removal(AmfUeNgapId),
     /// The AUSF or the UDM has to answer.
     Function(AmfUeNgapId),
     /// The gNB has to let the phone go.
@@ -108,11 +127,23 @@ pub enum Event {
         /// Why.
         reason: Failure,
     },
+    /// A phone is not registered any more. If it is connected, the gNB is told to let it go,
+    /// after the phone was told to leave where that is needed.
+    ///
+    /// A phone that is rejected has [`Event::NotRegistered`] instead.
+    Deregistered {
+        /// The phone, which need not be connected.
+        supi: Supi,
+        /// What made it leave.
+        departure: Departure,
+    },
+    /// The AMF should make a phone leave that is not registered.
+    NothingToDeregister(Supi),
     /// A phone did not answer, although it was asked several times. The AMF ends its
-    /// connection. If it was registered or accepted, it stays known.
+    /// connection. If it is registered or accepted, it stays known.
     PhoneSilent(AmfUeNgapId),
-    /// The connection of a phone ended. The AMF only remembers the temporary identity
-    /// and the keys of a phone that was registered.
+    /// The connection of a phone ended. The AMF remembers the temporary identity and the
+    /// keys of a phone that was registered, unless it had to leave.
     PhoneReleased(AmfUeNgapId),
     /// A message of a phone was not accepted.
     UnreadableNas {
@@ -167,6 +198,17 @@ pub enum Event {
     NotSent(EncodeError),
 }
 
+/// What ended the registration of a phone.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Departure {
+    /// The phone wanted to leave.
+    Wanted,
+    /// The phone is switched off.
+    SwitchedOff,
+    /// The [operator](Command::Deregister) wanted it to leave, for this reason.
+    Removed(GmmCause),
+}
+
 /// Why a phone was not registered.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Failure {
@@ -178,6 +220,8 @@ pub enum Failure {
     SecurityModeRefused(GmmCause),
     /// The gNB could not serve it. It should say why.
     ContextNotSetUp(Option<Cause>),
+    /// It wanted to leave before it was accepted.
+    Left,
     /// It did not answer.
     NoAnswer,
     /// The gNB lost it or gave it up. It should say why.

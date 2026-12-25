@@ -202,6 +202,11 @@ same!(AccessType, wire::RegistrationResultValue, access_to_wire, access_from_wir
     NonThreeGpp = Non3GppAccess,
     Both = ThreeGppAccessAndNon3GppAccess);
 
+same!(AccessType, wire::DeregistrationAccessType, left_access_to_wire, left_access_from_wire:
+    ThreeGpp = ThreeGppAccess,
+    NonThreeGpp = Non3GppAccess,
+    Both = ThreeGppAccessAndNon3GppAccess);
+
 pub(super) fn cause_from_wire(cause: wire::GmmCause) -> GmmCause {
     GmmCause::from_code(cause.value)
 }

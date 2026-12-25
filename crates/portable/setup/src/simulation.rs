@@ -5,6 +5,7 @@ use std::net::Ipv4Addr;
 use rusty_core_amf::{self as amf, Amf};
 use rusty_core_ausf::{self as ausf, Ausf};
 use rusty_core_codec::{
+    nas::GmmCause,
     ngap::{EncodeError, InvalidElement, NodeName},
     session::SessionType,
 };
@@ -45,6 +46,10 @@ const AUSF_NAME: &str = "ausf";
 const UDM_NAME: &str = "udm";
 const SMF_NAME: &str = "smf";
 const UPF_NAME: &str = "upf";
+
+/// Why the network removes a phone. The phone then stays away until it is told to register
+/// (TS 24.501 §5.5.2.3.2).
+const REMOVED: GmmCause = GmmCause::ServicesNotAllowed;
 
 /// gNB IDs of different sizes can have the same value, so each size, from 22 to
 /// 32 bits, is a group of its own.
@@ -160,46 +165,59 @@ impl Simulation {
             let phone = phone.ok_or(SetupError::UnknownName)?;
             let node = phone_node(phone.supi);
             let is_valid = phone.subscription == Subscription::Valid;
+            let mut target = node;
             let command = match &step.action {
                 Action::Register => {
+                    // It starts without any session.
+                    self.expect_gone(node);
                     if is_valid {
                         self.registered_at_end.insert(node);
                     }
-                    // It starts without any session.
-                    self.sessions_at_end.retain(|(phone, _)| *phone != node);
-                    Command::Register
+                    Command::Register.into()
+                }
+                Action::Deregister => {
+                    self.expect_gone(node);
+                    Command::Deregister.into()
+                }
+                Action::SwitchOff => {
+                    self.expect_gone(node);
+                    Command::SwitchOff.into()
+                }
+                Action::NetworkDeregister => {
+                    self.expect_gone(node);
+                    target = AMF;
+                    amf::Command::Deregister {
+                        supi: phone.supi,
+                        cause: REMOVED,
+                    }
+                    .into()
                 }
                 Action::OpenSession(open) => {
-                    if is_valid {
+                    if self.registered_at_end.contains(&node) {
                         self.sessions_at_end.insert((node, open.session));
                     }
-                    Command::OpenSession {
+                    let command = Command::OpenSession {
                         session: open.session,
                         session_type: session_type(open.session_type),
                         dnn: open.dnn.clone(),
-                    }
+                    };
+                    command.into()
                 }
                 Action::CloseSession(session) => {
                     self.sessions_at_end.remove(&(node, *session));
-                    Command::CloseSession(*session)
+                    Command::CloseSession(*session).into()
                 }
                 Action::Ping(session) => {
                     if self.sessions_at_end.contains(&(node, *session)) {
                         *self.answered_pings.entry(node).or_default() += 1;
                     }
-                    Command::Ping {
-                        session: *session,
-                        to: HOST,
-                    }
-                }
-                // A phone cannot do this yet.
-                Action::Deregister | Action::SwitchOff | Action::NetworkDeregister => {
-                    return Err(SetupError::NotSupported("timeline"));
+                    let (session, to) = (*session, HOST);
+                    Command::Ping { session, to }.into()
                 }
             };
             steps.push(Step {
                 at: step.at,
-                phone: node,
+                node: target,
                 command,
             });
         }
@@ -209,6 +227,12 @@ impl Simulation {
         let timeline = AnyNode::Timeline(Timeline::new(steps));
         self.add(TIMELINE, TIMELINE_NAME, timeline)?;
         Ok(())
+    }
+
+    /// The phone is not registered after a step, and has no session.
+    fn expect_gone(&mut self, node: NodeId) {
+        self.registered_at_end.remove(&node);
+        self.sessions_at_end.retain(|(phone, _)| *phone != node);
     }
 
     fn add(&mut self, id: NodeId, name: &str, node: AnyNode) -> Result<(), DuplicateNode> {
@@ -307,8 +331,6 @@ fn check_names(scenario: &Scenario) -> Result<(), SetupError> {
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum SetupError {
-    /// This section of the scenario has content that nothing implements yet.
-    NotSupported(&'static str),
     /// Phones have to conceal their identity, which is not implemented yet.
     Concealment,
     /// The messages of phones cannot be captured on the radio yet.
@@ -334,10 +356,6 @@ pub enum SetupError {
 impl fmt::Display for SetupError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::NotSupported(section) => write!(
-                f,
-                "this version cannot simulate what is in the section `{section}` yet"
-            ),
             Self::Concealment => f.write_str(
                 "phones cannot conceal their identity yet, so the scenario needs \
                  `concealment: none` in `network.security`",

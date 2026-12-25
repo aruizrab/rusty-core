@@ -30,6 +30,10 @@ vulnerability name its CVE or advisory.
 - Data sessions of simulated phones, with the steps `open_session` and `close_session`
   of a scenario. A phone uses the address that it gets, and reports why the network
   refused.
+- Phones that leave the network, with the steps `deregister`, `switch_off` and
+  `network_deregister` of a scenario. The core ends their data sessions, tells the gNB to
+  let them go, and tells the UDM that the AMF does not serve them any more. The UDM also
+  learns that when a phone is rejected or cannot come back.
 - The messages that control and carry user traffic (PFCP and GTP-U), decoded and encoded
   through types of our own.
 - An SMF and a UPF that control the user plane over PFCP: association, heartbeats, and

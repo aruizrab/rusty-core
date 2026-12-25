@@ -85,6 +85,7 @@ impl Refusal {
             // Not answers to this question, or not the fault of the phone.
             nudm::Error::DnnNotAllowed
             | nudm::Error::ContextNotFound
+            | nudm::Error::InvalidGuami
             | nudm::Error::UnsupportedProtectionScheme
             | nudm::Error::SystemFailure => {
                 Self::new(nsmf::Error::SystemFailure, SmCause::NetworkFailure)

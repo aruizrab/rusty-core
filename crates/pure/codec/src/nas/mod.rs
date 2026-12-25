@@ -46,8 +46,11 @@ pub use envelope::{Pdu, ProtectedMessage, SecurityHeader, protect};
 pub use error::{DecodeError, EncodeError};
 pub use messages::{
     AuthenticationFailure, AuthenticationReject, AuthenticationRequest, AuthenticationResponse,
-    DlNasTransport, GmmStatus, IdentityRequest, IdentityResponse, Message, RegistrationAccept,
-    RegistrationComplete, RegistrationReject, RegistrationRequest, SecurityModeCommand,
-    SecurityModeComplete, SecurityModeReject, UlNasTransport,
+    DeregistrationAccept, DeregistrationRequest, DlNasTransport, GmmStatus, IdentityRequest,
+    IdentityResponse, Message, NetworkDeregistrationAccept, NetworkDeregistrationRequest,
+    RegistrationAccept, RegistrationComplete, RegistrationReject, RegistrationRequest,
+    SecurityModeCommand, SecurityModeComplete, SecurityModeReject, UlNasTransport,
 };
-pub use security::{NotImplemented, OpenError, ProtectError, SecurityContext, Side};
+pub use security::{
+    InitialMessage, NotImplemented, OpenError, ProtectError, SecurityContext, Side,
+};

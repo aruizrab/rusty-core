@@ -11,7 +11,6 @@ mod uplink;
 
 use rusty_core_codec::{
     nas::{GmmCause, NasContainer},
-    ngap::AmfUeNgapId,
     sbi::{
         RequestId, namf,
         nsmf::{self, ToGnb},
@@ -21,7 +20,7 @@ use rusty_core_node::{Ctx, NodeId};
 use rusty_core_types::{PduSessionId, Snssai, Supi};
 use serde::{Deserialize, Serialize};
 
-use crate::{Amf, Event, phones::Reach};
+use crate::{Amf, Event};
 use contexts::Owner;
 
 /// Something about a session for a phone, for its gNB or for both.
@@ -87,20 +86,6 @@ impl Amf {
             | nsmf::Message::UpdateSmContext(_)
             | nsmf::Message::ReleaseSmContext(_)
             | nsmf::Message::NotifySmContextStatusResponse(_) => ctx.emit(|| Event::Ignored),
-        }
-    }
-
-    /// Ends the sessions of a phone that cannot come back.
-    pub(crate) fn give_up_sessions_if_unknown(
-        &mut self,
-        id: AmfUeNgapId,
-        supi: Option<Supi>,
-        ctx: &mut Ctx<'_, Self>,
-    ) {
-        if let Some(supi) = supi
-            && self.phones.reach(supi) == Reach::Unknown
-        {
-            self.give_up_sessions(id, supi, ctx);
         }
     }
 }

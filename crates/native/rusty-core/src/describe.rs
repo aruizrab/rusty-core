@@ -140,6 +140,10 @@ fn message_name(message: &Message) -> String {
         Message::Downlink(gnb::Downlink::Reject) => "radio connection reject".to_owned(),
         Message::Downlink(gnb::Downlink::Release) => "radio connection release".to_owned(),
         Message::Command(command) => command_name(command),
+        // Leaves out which phone it is.
+        Message::AmfCommand(amf::Command::Deregister { cause, .. }) => {
+            format!("command to remove a phone from the network: {cause:?}")
+        }
     }
 }
 
@@ -169,6 +173,8 @@ const fn nudm_name(message: &nudm::Message) -> &'static str {
         nudm::Message::ConfirmAuthResponse(_) => "authentication report response",
         nudm::Message::RegisterAmf(_) => "AMF registration request",
         nudm::Message::RegisterAmfResponse(_) => "AMF registration response",
+        nudm::Message::DeregisterAmf(_) => "AMF deregistration request",
+        nudm::Message::DeregisterAmfResponse(_) => "AMF deregistration response",
         nudm::Message::RegisterSmf(_) => "SMF registration request",
         nudm::Message::RegisterSmfResponse(_) => "SMF registration response",
         nudm::Message::DeregisterSmf(_) => "SMF deregistration request",
@@ -189,6 +195,8 @@ const fn nudm_name(message: &nudm::Message) -> &'static str {
 fn command_name(command: &ue::Command) -> String {
     match command {
         ue::Command::Register => "command to register".to_owned(),
+        ue::Command::Deregister => "command to leave the network".to_owned(),
+        ue::Command::SwitchOff => "command to switch off".to_owned(),
         ue::Command::OpenSession { session, .. } => {
             format!("command to open data session {session}")
         }
@@ -251,6 +259,16 @@ fn amf_event(event: &amf::Event, names: &BTreeMap<NodeId, String>) -> String {
             phone.get()
         ),
         // These leave out which subscriber they are about.
+        amf::Event::Deregistered { departure, .. } => match departure {
+            amf::Departure::Wanted => "let a phone leave".to_owned(),
+            amf::Departure::SwitchedOff => "learned that a phone is switched off".to_owned(),
+            amf::Departure::Removed(cause) => {
+                format!("removed a phone from the network: {cause:?}")
+            }
+        },
+        amf::Event::NothingToDeregister(_) => {
+            "could not remove a phone, because it is not registered".to_owned()
+        }
         amf::Event::SessionGivenUp { session, .. } => {
             format!("ended session {session} of a phone")
         }
@@ -291,6 +309,7 @@ fn udm_event(event: &udm::Event) -> String {
         udm::Event::AmfRegistered { guami, .. } => {
             format!("recorded that AMF {guami} serves a phone")
         }
+        udm::Event::AmfDeregistered(_) => "recorded that no AMF serves a phone any more".to_owned(),
         udm::Event::SmfRegistered { session, .. } => {
             format!("recorded which SMF serves session {session} of a phone")
         }
@@ -446,7 +465,10 @@ fn phone_event(event: &ue::Event, names: &BTreeMap<NodeId, String>) -> String {
         ue::Event::RegistrationFailed(failure) => format!("could not register: {failure}"),
         ue::Event::WillRetry { after } => format!("will try to register again in {after:?}"),
         ue::Event::Disconnected(failure) => format!("dropped its connection: {failure}"),
-        ue::Event::Deregistered(failure) => format!("is not registered any more: {failure}"),
+        ue::Event::Deregistered(departure) => format!("is not registered any more: {departure}"),
+        ue::Event::NothingToLeave => {
+            "does not have to leave, because it is not registered".to_owned()
+        }
         ue::Event::Untrusted => "dropped a message that it cannot trust".to_owned(),
         ue::Event::Undecodable(error) => format!("got a message it cannot read: {error}"),
         ue::Event::Unexpected { from } => {
@@ -630,6 +652,11 @@ mod tests {
         assert_eq!(
             amf_event(&given_up, &BTreeMap::new()),
             "ended session 1 of a phone"
+        );
+        let nothing = amf::Event::NothingToDeregister(supi);
+        assert_eq!(
+            amf_event(&nothing, &BTreeMap::new()),
+            "could not remove a phone, because it is not registered"
         );
     }
 }
