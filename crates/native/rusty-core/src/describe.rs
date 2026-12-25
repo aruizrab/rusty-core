@@ -427,6 +427,9 @@ fn gnb_event(event: &gnb::Event, names: &BTreeMap<NodeId, String>) -> String {
             };
             format!("was refused by the AMF ({}) and {retry}", reason(*cause))
         }
+        gnb::Event::SetupNotAnswered => {
+            "was neither accepted nor refused by the AMF and asks again".to_owned()
+        }
         gnb::Event::PhoneConnected { phone, .. } => format!("connected {}", name(phone)),
         gnb::Event::PhoneRejected { phone } => format!("turned {} away", name(phone)),
         gnb::Event::PhoneContextSetUp { phone } => {
