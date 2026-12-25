@@ -5,7 +5,10 @@ A 5G Core network written in Rust, built against the 3GPP specifications.
 **Status: pre-alpha.** It runs a [scenario](docs/scenarios.md) in which simulated
 gNBs connect to the core, and simulated phones register, open a data session and get
 answers to their pings from a simulated data network. The messages are real: NAS, NGAP,
-PFCP and GTP-U.
+PFCP and GTP-U. It is not a production core.
+
+**New here?** The [quick start](docs/quick-start.md) records a run, opens it in Wireshark and
+queries it as a table.
 
 ## Build and run
 

@@ -70,6 +70,7 @@ jobs:
       - run: scripts/check-capture.sh
       - run: pip3 install --break-system-packages --require-hashes --requirement .github/duckdb.txt
       - run: scripts/check-tables.sh
+      - run: scripts/check-quick-start.sh
       - run: cargo install cargo-fuzz --version 0.13.2 --locked
       - run: scripts/fuzz.sh 30
 
