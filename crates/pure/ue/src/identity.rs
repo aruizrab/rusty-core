@@ -14,11 +14,27 @@ use crate::{Ctx, Timer};
 /// How long T3519 runs (TS 24.501 §10.2).
 const LIFETIME: Duration = Duration::from_mins(1);
 
-/// What the SIM has to conceal the identity of the phone.
+/// What the SIM has to conceal the identity of the phone: the public key of its home
+/// network.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct HomeNetworkKey {
+#[serde(try_from = "Unchecked")]
+pub struct ConcealmentKey {
     id: NonZeroU8,
     key: HomeNetworkPublicKey,
+}
+
+#[derive(Deserialize)]
+struct Unchecked {
+    id: NonZeroU8,
+    key: HomeNetworkPublicKey,
+}
+
+impl TryFrom<Unchecked> for ConcealmentKey {
+    type Error = ReservedKeyId;
+
+    fn try_from(Unchecked { id, key }: Unchecked) -> Result<Self, Self::Error> {
+        Self::new(id, key)
+    }
 }
 
 /// The number 255 cannot stand for a key of the home network.
@@ -33,7 +49,7 @@ impl fmt::Display for ReservedKeyId {
 
 impl core::error::Error for ReservedKeyId {}
 
-impl HomeNetworkKey {
+impl ConcealmentKey {
     /// `id` tells the home network which of its keys this is.
     ///
     /// # Errors
@@ -53,7 +69,7 @@ pub(crate) struct Identity {
     network: Plmn,
     msin: Msin,
     /// Without one, the phone uses the null scheme.
-    key: Option<HomeNetworkKey>,
+    key: Option<ConcealmentKey>,
     /// The last concealed identity, while T3519 runs.
     stored: Option<Stored>,
 }
@@ -66,7 +82,7 @@ struct Stored {
 
 impl Identity {
     /// `None` if the identity is of another network.
-    pub(crate) fn new(supi: Supi, network: Plmn, key: Option<HomeNetworkKey>) -> Option<Self> {
+    pub(crate) fn new(supi: Supi, network: Plmn, key: Option<ConcealmentKey>) -> Option<Self> {
         let Supi::Imsi(imsi) = supi else { return None };
         Some(Self {
             network,
@@ -82,7 +98,7 @@ impl Identity {
     ///
     /// Under the null scheme all are the same (TS 33.501 §C.2), so there is no timer.
     pub(crate) fn suci(&mut self, ctx: &mut Ctx<'_>) -> Suci {
-        let Some(HomeNetworkKey { id, key }) = &self.key else {
+        let Some(ConcealmentKey { id, key }) = &self.key else {
             return self.suci_with(SchemeOutput::Null(self.msin));
         };
         if let Some(stored) = &self.stored {

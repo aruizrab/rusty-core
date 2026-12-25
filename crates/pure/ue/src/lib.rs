@@ -19,7 +19,7 @@
 //! temporary identity and the keys stay for the next registration (TS 33.501 §6.8.1.1.1),
 //! unless the network made it leave for good.
 //!
-//! It conceals its permanent identity with the [key of its home network](HomeNetworkKey).
+//! It conceals its permanent identity with the [key of its home network](ConcealmentKey).
 //! Without one, it sends the identity in the open.
 //!
 //! # When something goes wrong
@@ -78,7 +78,7 @@ mod sim_card;
 mod waits;
 
 pub use data_session::DataSession;
-pub use identity::{HomeNetworkKey, ReservedKeyId};
+pub use identity::{ConcealmentKey, ReservedKeyId};
 pub use interface::{
     Command, Departure, Downlink, Event, Failure, Message, PingFailure, SessionEnd, SessionFailure,
     Timer, Uplink,
@@ -124,7 +124,7 @@ pub struct Config {
     pub opc: Opc,
     /// The key in its SIM that conceals its permanent identity. Without one, the phone sends
     /// the identity in the open (TS 33.501 §6.12.2).
-    pub home_network_key: Option<HomeNetworkKey>,
+    pub concealment_key: Option<ConcealmentKey>,
 }
 
 /// The permanent identity does not belong to the network of the phone.
@@ -217,12 +217,12 @@ impl Phone {
             network,
             k,
             opc,
-            home_network_key,
+            concealment_key,
         } = config;
         Ok(Self {
             gnb,
             supi,
-            identity: Identity::new(supi, network, home_network_key).ok_or(WrongNetwork)?,
+            identity: Identity::new(supi, network, concealment_key).ok_or(WrongNetwork)?,
             network,
             sim: SimCard::new(k, opc),
             attempts: 0,

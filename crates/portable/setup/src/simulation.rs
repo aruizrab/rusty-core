@@ -18,8 +18,8 @@ use rusty_core_scenario::{
 };
 use rusty_core_sim::{DuplicateNode, Sim};
 use rusty_core_types::{AmfId, GnbId, Guami, InvalidIdentifier, PduSessionId, Supi};
-use rusty_core_udm::{self as udm, InvalidSlices, Udm};
-use rusty_core_ue::{self as ue, Command, HomeNetworkKey, Phone, WrongNetwork};
+use rusty_core_udm::{HomeNetworkKey, InvalidSlices, Udm};
+use rusty_core_ue::{self as ue, Command, ConcealmentKey, Phone, WrongNetwork};
 use rusty_core_upf::Upf;
 
 use crate::{
@@ -124,7 +124,7 @@ impl Simulation {
         });
         simulation.add(AUSF, AUSF_NAME, AnyNode::Ausf(ausf))?;
         let home_network_key = home_network_key(scenario);
-        let for_phones = home_network_key.as_ref().map(for_phones);
+        let concealment_key = home_network_key.as_ref().map(concealment_key);
         let udm = Udm::new(
             subscribers(scenario)?,
             home_network_key.into_iter().collect(),
@@ -160,7 +160,7 @@ impl Simulation {
             simulation.addresses.insert(id, gnb_address(number));
         }
         for (name, phone) in &phones {
-            let node = create_phone(scenario, phone, for_phones.clone())?;
+            let node = create_phone(scenario, phone, concealment_key.clone())?;
             let node = AnyNode::Phone(Box::new(node));
             simulation.add(phone_node(phone.supi), name.as_str(), node)?;
         }
@@ -296,10 +296,10 @@ fn gnb_node(id: GnbId) -> NodeId {
 }
 
 /// The part of the key of the home network that is in every SIM.
-fn for_phones((id, key): &(NonZeroU8, udm::HomeNetworkKey)) -> HomeNetworkKey {
+fn concealment_key((id, key): &(NonZeroU8, HomeNetworkKey)) -> ConcealmentKey {
     let public_key = key.private_key.public_key(key.profile);
     let public_key = public_key.expect("the key was made for its profile");
-    HomeNetworkKey::new(*id, public_key).expect("the number is not reserved")
+    ConcealmentKey::new(*id, public_key).expect("the number is not reserved")
 }
 
 /// The phone always has the right key. If the scenario wants a wrong one, the core
@@ -307,7 +307,7 @@ fn for_phones((id, key): &(NonZeroU8, udm::HomeNetworkKey)) -> HomeNetworkKey {
 fn create_phone(
     scenario: &Scenario,
     phone: &PhoneSection,
-    home_network_key: Option<HomeNetworkKey>,
+    concealment_key: Option<ConcealmentKey>,
 ) -> Result<Phone, SetupError> {
     let gnb = scenario
         .gnbs
@@ -320,7 +320,7 @@ fn create_phone(
         network: scenario.network.plmn,
         k,
         opc,
-        home_network_key,
+        concealment_key,
     })?)
 }
 

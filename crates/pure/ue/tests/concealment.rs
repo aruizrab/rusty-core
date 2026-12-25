@@ -16,7 +16,7 @@ use rusty_core_codec::nas::{
 };
 use rusty_core_crypto::{HomeNetworkPublicKey, NasAlgorithm, Profile, key::HomeNetworkPrivateKey};
 use rusty_core_types::{Msin, SchemeOutput, Suci};
-use rusty_core_ue::{Command, Config, HomeNetworkKey, Message, ReservedKeyId};
+use rusty_core_ue::{Command, ConcealmentKey, Config, Message, ReservedKeyId};
 
 /// The highest one.
 const KEY_ID: NonZeroU8 = NonZeroU8::new(254).unwrap();
@@ -36,7 +36,7 @@ fn public_key(profile: Profile) -> HomeNetworkPublicKey {
 /// A phone with a key for this profile, and the SUCI with which it asks to register.
 fn registering(profile: Profile) -> (Bench, Suci) {
     let mut bench = Bench::with(Config {
-        home_network_key: Some(HomeNetworkKey::new(KEY_ID, public_key(profile)).unwrap()),
+        concealment_key: Some(ConcealmentKey::new(KEY_ID, public_key(profile)).unwrap()),
         ..config()
     });
     let did = bench.register();
@@ -98,8 +98,14 @@ fn the_home_network_can_reveal_the_identity() {
 
 #[test]
 fn a_reserved_number_cannot_stand_for_a_key() {
-    let result = HomeNetworkKey::new(NonZeroU8::MAX, public_key(Profile::A));
+    let result = ConcealmentKey::new(NonZeroU8::MAX, public_key(Profile::A));
     assert_eq!(result, Err(ReservedKeyId));
+
+    let key = ConcealmentKey::new(KEY_ID, public_key(Profile::A)).unwrap();
+    let mut saved = serde_json::to_value(&key).unwrap();
+    assert_eq!(serde_json::from_value(saved.clone()).ok(), Some(key));
+    saved["id"] = 255.into();
+    assert!(serde_json::from_value::<ConcealmentKey>(saved).is_err());
 }
 
 /// T3519 runs for a minute, over several attempts.

@@ -82,7 +82,7 @@ pub(crate) fn config() -> Config {
         network: "999-70".parse().unwrap(),
         k: K::from_bytes([1; 16]),
         opc: Opc::from_bytes([2; 16]),
-        home_network_key: None,
+        concealment_key: None,
     }
 }
 
