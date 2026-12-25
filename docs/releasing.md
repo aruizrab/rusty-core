@@ -46,6 +46,10 @@ Under [Settings](https://github.com/aruizrab/rusty-core/settings), in the sectio
 files and the tag of a published release. It does not apply to releases that were
 published before.
 
+Signing and drafting have never run, because they need a tag. Try them first with a
+release candidate, such as `v0.2.0-rc.1`: follow the steps up to the draft, verify a file,
+then delete the draft and the tag. The signatures stay in the public log of Sigstore.
+
 ## What a release has
 
 | File | What it is |
