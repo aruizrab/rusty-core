@@ -276,11 +276,17 @@ impl<W: Write + Send, F> Recorder<'_, W, F> {
                         Copy::Same => (None, None),
                         Copy::Opened {
                             octets,
+                            was_ciphered,
                             header,
                             sequence_number,
                         } => {
+                            let what = if was_ciphered {
+                                "decrypted"
+                            } else {
+                                "not encrypted, but its security header was wrong"
+                            };
                             let comment = format!(
-                                "decrypted, was sent with security header type {header} and sequence \
+                                "{what}, was sent with security header type {header} and sequence \
                                  number {sequence_number}"
                             );
                             (Some(octets), Some(comment))

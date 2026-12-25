@@ -41,6 +41,9 @@ pub(crate) enum Copy {
     /// The message without its envelope and without encryption.
     Opened {
         octets: Vec<u8>,
+        /// Whether something in it was encrypted. If not, only the type of its security header is
+        /// wrong.
+        was_ciphered: bool,
         /// The type of its security header, as it was sent. It can be wrong.
         header: u8,
         /// The lowest eight bits of its count, which were in the envelope.
@@ -129,6 +132,7 @@ impl Decrypter {
             }
             return Copy::Opened {
                 octets: inside,
+                was_ciphered: was_ciphered || had_container,
                 header: octets[1] & 0x0F,
                 sequence_number: message.sequence_number(),
             };
@@ -271,6 +275,7 @@ mod tests {
             let copy = decrypter.open(phone(), Direction::Uplink, octets);
             let expected = Copy::Opened {
                 octets: plain.clone(),
+                was_ciphered: true,
                 header: SecurityHeader::IntegrityCiphered as u8,
                 sequence_number: octets[6],
             };
@@ -398,6 +403,7 @@ mod tests {
                 } else {
                     let expected = Copy::Opened {
                         octets: Message::encode(&message).unwrap(),
+                        was_ciphered: matches!(sent[1], 2 | 4),
                         header,
                         sequence_number: sent[6],
                     };

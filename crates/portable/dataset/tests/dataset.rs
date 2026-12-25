@@ -96,8 +96,17 @@ fn packets(file: &[u8]) -> Vec<Packet> {
     packets.collect()
 }
 
-/// The time, the identifier and the octets of every packet in a capture. Leaves out comments.
-fn captured(mut file: &[u8]) -> Vec<(u64, u64, Vec<u8>)> {
+/// The time, the identifier and the octets of a packet in a capture.
+type Captured = (u64, u64, Vec<u8>);
+
+/// Every packet in a capture.
+fn captured(file: &[u8]) -> Vec<Captured> {
+    let packets = captured_with_comments(file).into_iter();
+    packets.map(|(packet, _)| packet).collect()
+}
+
+/// Like [`captured`], with the comment of each packet. It is empty if there is none.
+fn captured_with_comments(mut file: &[u8]) -> Vec<(Captured, String)> {
     fn four(from: &[u8], at: usize) -> u32 {
         u32::from_le_bytes(from[at..at + 4].try_into().unwrap())
     }
@@ -110,16 +119,19 @@ fn captured(mut file: &[u8]) -> Vec<(u64, u64, Vec<u8>)> {
         }
         let packet = &block[28..28 + four(block, 20) as usize];
         let mut options = &block[28 + packet.len().next_multiple_of(4)..];
+        let mut comment = String::new();
         if options[..2] == [1, 0] {
             let length = usize::from(u16::from_le_bytes([options[2], options[3]]));
+            comment = String::from_utf8(options[4..4 + length].to_vec()).unwrap();
             options = &options[4 + length.next_multiple_of(4)..];
         }
         assert_eq!(options[..4], [5, 0, 8, 0]);
-        packets.push((
+        let packet = (
             u64::from(four(block, 12)) << 32 | u64::from(four(block, 16)),
             u64::from_le_bytes(options[4..12].try_into().unwrap()),
             packet.to_vec(),
-        ));
+        );
+        packets.push((packet, comment));
     }
     packets
 }
@@ -283,18 +295,14 @@ fn only_what_was_broken_on_purpose_cannot_be_decrypted() {
         let rows = rows(&dataset).into_iter();
         let rows: BTreeMap<_, _> = rows.map(|row| (row["id"].as_u64().unwrap(), row)).collect();
         let copy = &dataset.files["n1-decrypted.pcapng"];
-        let text = b"as it was sent, because no key";
-        let comments = copy.windows(text.len()).filter(|part| part == text);
-        let comments = comments.count();
-        let encrypted: Vec<_> = captured(copy)
-            .into_iter()
-            .filter(|(_, _, packet)| is_ciphered(packet))
-            .collect();
-        assert!(
-            encrypted.len() <= comments,
-            "a message does not say that it is encrypted"
-        );
-        for (_, id, _) in encrypted {
+        for ((_, id, packet), comment) in captured_with_comments(copy) {
+            if !is_ciphered(&packet) {
+                continue;
+            }
+            assert!(
+                comment.starts_with("as it was sent, because"),
+                "{id}: {comment}"
+            );
             let source = &rows[&rows[&id]["label"].as_u64().expect("a label")];
             if source["name"] == "Misbehaves" {
                 assert_eq!(source["node"], rows[&id]["node"]);
