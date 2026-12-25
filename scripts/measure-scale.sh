@@ -14,28 +14,9 @@ trap 'rm -rf "$work"' EXIT
 cargo build --release --locked --example measure >&2
 measure=target/release/examples/measure
 
-# A run on a shared machine can take half as long again as an equal one before it, but never less
-# time than the work needs. So one that misses the target of 600 microseconds gets two more tries,
-# and the fastest counts.
-#
-#   run_phones <result> [directory]
-run_phones() {
-  local result=$1
-  shift
-  for _ in 1 2 3; do
-    rm -rf "$@"
-    "$measure" phones "$phones" "$@" >"$work/try"
-    cat "$work/try" >&2
-    cat "$work/try" >>"$work/tries"
-    jq --exit-status '.microseconds_per_phone <= 600' "$work/try" >/dev/null && break
-  done
-  jq --slurp 'min_by(.microseconds_per_phone)' "$work/tries" >"$result"
-  rm "$work/tries"
-}
-
 # One after the other, so that they do not slow each other down.
-run_phones "$work/phones"
-run_phones "$work/recorded" "$work/dataset"
+"$measure" phones "$phones" >"$work/phones"
+"$measure" phones "$phones" "$work/dataset" >"$work/recorded"
 "$measure" messages "$phones" >"$work/messages"
 "$measure" scheduler "$phones" >"$work/scheduler"
 

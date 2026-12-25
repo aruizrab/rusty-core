@@ -448,7 +448,8 @@ fn report_content(report: &Event) -> io::Result<Content> {
     }
 }
 
-/// Takes the value of an enum apart into the name of its variant and what is in it.
+/// Takes the value of an enum apart into the name of its variant and what is in it. For other
+/// values, the result makes no sense, and debug builds panic.
 fn tagged(value: &impl Serialize) -> io::Result<Content> {
     let mut text = serde_json::to_string(value)?;
     let (name, data) = if let Some(name) = text.strip_prefix('"') {

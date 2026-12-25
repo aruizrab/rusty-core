@@ -4,7 +4,7 @@ This page compares a run with the scale target: 100,000 phones on 50 gNBs regist
 a data session within 60 seconds, on one processor core and in 1 GiB of memory.
 
 **All targets hold with the default settings, also with everything recorded.** But a recorded
-run leaves little room for a slower machine.
+run has little room: on a slow or busy machine it can miss 60 s, as in one of seven runs here.
 
 | Target | Nothing recorded | Everything recorded |
 |---|---|---|
@@ -45,8 +45,8 @@ run has a table with this run and the last ones on `main`. The job fails
 - if a run misses a target of time or memory, recorded or not;
 - if messages or the instructions of a recorded run grow by more than a few percent.
 
-A run that misses 60 s is measured up to three times, and the fastest counts, because the runners
-differ and share their machines. Instructions do not have that problem: Valgrind counts nearly the
+The runners differ and share their machines, so the same program can take 34 s on one of them and
+much longer on another. Instructions do not have that problem: Valgrind counts nearly the
 same on every runner, 5.5 million for each of 1,000 recorded phones, and the limit is 5.9 million.
 That finds code that does more. It does not find code that waits for memory or the disk, or that
 only many phones make slower. For those there is the time.
@@ -94,7 +94,7 @@ timer. In a real run, the nodes need most of the time, so it delivers about 150,
 
 ## What would have to change
 
-**Memory:** little room is left, 7% when recording. Features that store more for each phone will
+**Memory:** little room is left, 5% when recording. Features that store more for each phone will
 need it. The parts that are there before the run starts, 4.2 KiB per phone, are the next
 candidates.
 

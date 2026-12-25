@@ -19,7 +19,7 @@ vulnerability name its CVE or advisory.
   keys if the scenario asks for them.
 - Every recorded run has all its events as a table, in JSONL and Parquet: each message,
   timer and report of a node, with the event that caused it and without keys.
-  100,000 phones [fit](docs/performance.md) into a minute and 1 GiB with all of this.
+  [Speed and memory](docs/performance.md) says what that costs.
 - The step `ping`: a phone sends a packet through the gNB and the UPF to a simulated data
   network, which answers. Every scenario now has an SMF, a UPF and the data network
   `internet`.
