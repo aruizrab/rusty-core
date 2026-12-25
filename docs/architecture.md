@@ -33,10 +33,13 @@ Nothing else reaches the outside world.
 | Clock | Virtual | Wall clock | Wall clock |
 | Processes | One | One | One per function |
 | Outside peers | None | Radio and phone simulators over N2 and N3 | The same |
-| Between functions | Direct calls | Direct calls | HTTP/2, PFCP |
+| Between functions | Direct calls, or HTTP/2 from v0.7.0 | The same | HTTP/2, PFCP |
 | Same bytes every time | Yes | No | No |
 | Pause, step, snapshot, fork | Yes | No | No |
 | In a browser | Yes | No, browsers have no raw sockets | No |
+
+`sim` can also play at the speed of the wall clock, so our own phones and gNBs can be watched in real time, then
+paused and stepped.
 
 Snapshots stop at `sim` because a peer outside the process keeps its own state and timers, which we
 cannot save or rewind.
@@ -49,7 +52,7 @@ cannot save or rewind.
 | SMF, UPF | v0.2.0 |
 | PCF, NSSF | v0.6.0; until then policy and slice selection come from the scenario |
 | NRF | v0.7.0, when functions first need to find each other |
-| NWDAF subset | After 1.0 |
+| NWDAF subset | v0.8.0, after all others |
 
 TS 23.502 §4.3.2.2.1 (step 7a) lets the
 SMF apply local policy when there is no dynamic policy.
@@ -62,17 +65,19 @@ SMF apply local policy when there is no dynamic policy.
    [varying by platform](https://doc.rust-lang.org/nightly/std/primitive.f64.html). State machines use
    integers. The radio model uses one bundled math library on every platform.
 3. **Real bytes.** N1, N2, N3 and N4 messages are always encoded and decoded, never passed as structures.
-   Calls between functions are passed directly. From v0.7.0 a capture renders them as HTTP/2, and a test keeps
-   that rendering equal to what `distributed` mode sends.
+   Calls between functions are passed directly by default. From v0.7.0 a capture renders them as HTTP/2, a test
+   keeps that rendering equal to what `distributed` mode sends, and a setting makes `sim` and `run` exchange real
+   HTTP/2 instead.
 4. **State can be saved.** All state serializes, including random generators and pending timers.
 5. **No required kernel features.** See
    [ADR 4](adr/0004-no-kernel-dependencies.md) and, for SCTP, [ADR 7](adr/0007-sctp-backends.md). Optional accelerators may exist, but every feature works
    without them.
 6. **All input is hostile.** Decoders return errors, never panic, and never allocate from an unchecked
-   length. Each has a fuzz target. `unsafe` is forbidden in every crate. A crate that has to wrap the system needs an ADR.
+   length. Each has a fuzz target. `unsafe` is forbidden in every crate. Only the maintainer can grant an
+   exception, case by case, after an ADR shows that no well-tested library does the job.
 7. **Secrets stay out of the data.** Keys are redacted from logs, events and API responses. Captures of
-   encrypted signaling need keys to be readable, so a scenario can explicitly export its keys, which are
-   always generated test keys.
+   encrypted signaling need keys to be readable, so a scenario can explicitly export its keys, but only
+   those that the simulation generated itself. Configured keys are never exported.
 8. **Procedures cite their clause.**
 
 ## Datasets
@@ -122,4 +127,3 @@ not permit.
 ## Open questions
 
 - May 3GPP's OpenAPI files be redistributed here? Until confirmed, none are committed.
-- How many messages does one phone really need, and what does capture cost?

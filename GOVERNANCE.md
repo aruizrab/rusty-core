@@ -40,6 +40,7 @@ These wait for the maintainer, who decides on the issue or pull request:
   [goals](docs/goals.md) and to where the plan deviates from them;
 - the roadmap;
 - the license;
+- an exception to the ban on `unsafe` code;
 - promises made in the maintainer's name, such as response times and support
   periods.
 

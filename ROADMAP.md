@@ -41,7 +41,11 @@ is finished early waits for its release, not for its work.
 | **v0.5.0: Agents operate the core** | An LLM agent diagnoses and repairs an injected fault through MCP, and every action it took is in the audit log |
 | **v0.6.0: Mobility, radio and 3GPP releases** | Phones move between cells under a radio model, slices and policy are dynamic, and one scenario mixes releases |
 | **v0.7.0: Distributed on Kubernetes** | One container per function, using the standard HTTP/2 interfaces, passes the same scenarios |
-| **v1.0.0: Measured scale and stable formats** | Scale results are published, and the scenario, dataset and API formats have compatibility guarantees |
+| **v0.8.0: Analytics and automated clusters** | The core offers a subset of the NWDAF, and a Kubernetes operator installs and updates it |
+| **v0.9.0: Roaming** | A phone of one simulated network registers and uses data in another |
+| **v0.10.0: Working with 4G** | A phone moves between 5G and 4G and keeps its session |
+| **v0.11.0: Voice calls** | Two simulated phones call each other through the core |
+| **v1.0.0: Measured scale and stable formats** | Scale results are published, and the scenario, dataset and API formats have compatibility guarantees. See [below](#when-10-comes) |
 
 **v0.1.0 is the minimum core that runs**, and nothing more: one gNB, one phone, one successful
 registration, and proof that it repeats. It is built and on `main`.
@@ -55,7 +59,21 @@ they can all misread the specification in the same way and still agree with each
 that messages are well formed, not that the behavior is right. Datasets from a core that has never
 talked to anyone else would be hard to trust.
 
-**Later than 1.0:** the NWDAF subset, a Kubernetes operator, 4G, roaming, voice and real radio hardware.
+**Without a release:** [real radio hardware and phones](https://github.com/aruizrab/rusty-core/issues/289). It needs
+equipment and perhaps a license to transmit, so no release waits for it.
+
+## When 1.0 comes
+
+Versions follow [Semantic Versioning](https://semver.org/). Before 1.0 anything may change. From 1.0 on, a change
+that breaks the scenario, dataset or API formats needs a new major version, and a feature that breaks nothing is a
+minor one.
+
+So 1.0 is a promise about the formats, not the end of the list of features. It comes when the formats have settled and
+labs start to rely on them. After each release from v0.8.0 on, the maintainer decides whether that is so. It does not come
+earlier, because handover, separate processes and analytics still change the formats.
+
+Features keep their order whatever the number: if 1.0 comes before roaming, roaming is released as 1.1 instead of 0.9.
+There is no rush to 1.0, and work goes on release after release until everything in the [goals](docs/goals.md) is there.
 
 ## What is hard
 
@@ -64,13 +82,9 @@ talked to anyone else would be hard to trust.
   is reproducible only by replaying its recorded actions, since an LLM does not repeat itself.
 - **The scale target leaves very little room.** 100,000 phones registering and opening a session within
   60 seconds on one CPU core is 600 microseconds per phone, for the phone, the radio and the core
-  together. Concealing and revealing identities alone takes about three elliptic curve operations per
-  phone, or roughly 150 microseconds at the 19,773 per second that OpenSSL reached on one 2.1 GHz test
-  machine. One GiB of memory is about 10 KB per phone. This might be possible with capture turned off.
-  With every message captured, it probably is not. Both cases will be measured and published.
-- **The message rate and the registration target may disagree.** 50,000 messages per second gives 30
-  messages per phone in 60 seconds. If calls between core functions count, one phone probably needs more
-  than that. The budget is settled by measuring in v0.2.0.
+  together. One GiB of memory is about 10 KB per phone. Both hold today when nothing is recorded, and both are
+  missed when everything is. [performance.md](docs/performance.md) has the numbers. Every new feature uses more
+  of both, so CI measures them.
 - **Breadth.** The specifications are huge, and this plan adds a simulator, a data pipeline, an agent
   interface and a web console to a core. For a small project this is the largest risk. Every milestone
   has to be useful if the next one never comes.

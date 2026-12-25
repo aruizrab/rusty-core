@@ -3,7 +3,7 @@
 What the maintainer wants Rusty Core to be, close to their own words of 2026-12-23. This file exists so that
 nothing in them is lost or drifts.
 
-**Only the maintainer changes a goal.** Narrowing, postponing past 1.0, rewording or dropping one waits for them, and so
+**Only the maintainer changes a goal.** Narrowing, postponing, rewording or dropping one waits for them, and so
 does adding to the [deviations](#where-the-plan-deviates) below. Anyone can propose it in an issue.
 
 Each goal is also a GitHub issue. It lists the requirements of the goal, which issues implement each one, and
@@ -39,7 +39,7 @@ UE means a phone or other device, RAN the radio network, and NF or function one 
 
 ### core-functions
 
-**Run the core network functions of a 5G system** ([#217](https://github.com/aruizrab/rusty-core/issues/217)). The core network functions of a 5G system run alongside a simulated RAN: AMF, SMF, UPF, AUSF, UDM/UDR, NRF, PCF and NSSF, with an NWDAF subset later.
+**Run the core network functions of a 5G system** ([#217](https://github.com/aruizrab/rusty-core/issues/217)). The core network functions of a 5G system run alongside a simulated RAN: AMF, SMF, UPF, AUSF, UDM/UDR, NRF, PCF and NSSF, with an NWDAF subset once those are there.
 
 ### sans-io
 
@@ -63,7 +63,7 @@ UE means a phone or other device, RAN the radio network, and NF or function one 
 
 ### pause-and-fork
 
-**Pause, step, snapshot and fork a core** ([#223](https://github.com/aruizrab/rusty-core/issues/223)). Procedures, mobility and faults are exercised on a core you can pause, step, snapshot and fork.
+**Pause, step, snapshot and fork a core** ([#223](https://github.com/aruizrab/rusty-core/issues/223)). Procedures, mobility and faults are exercised on a core you can pause, step, snapshot and fork. Our own phones and gNBs can also play in real time, as in Cisco Packet Tracer: watch everything run, then pause and step message by message.
 
 ### control-plane
 
@@ -91,11 +91,11 @@ UE means a phone or other device, RAN the radio network, and NF or function one 
 
 ### packaging
 
-**Ship one binary, a small image and a chart** ([#230](https://github.com/aruizrab/rusty-core/issues/230)). A single binary (`sim`, `run`, `nf`, `serve`, `validate`), a multi-stage distroless Docker image of at most 60 MB, Compose profiles and a Helm chart, with a Kubernetes operator planned.
+**Ship one binary, a small image and a chart** ([#230](https://github.com/aruizrab/rusty-core/issues/230)). A single binary (`sim`, `run`, `nf`, `serve`, `validate`), a multi-stage distroless Docker image of at most 60 MB, Compose profiles and a Helm chart, and a Kubernetes operator after them.
 
 ### interop
 
-**Let external RAN simulators attach** ([#231](https://github.com/aruizrab/rusty-core/issues/231)). A real-time mode with real N2 and N3 lets UERANSIM, PacketRusher and srsRAN attach.
+**Let external RAN simulators attach** ([#231](https://github.com/aruizrab/rusty-core/issues/231)). A real-time mode with real N2 and N3 lets UERANSIM, PacketRusher and srsRAN attach. One day, real radio hardware and phones do too.
 
 ### kernel-independence
 
@@ -111,8 +111,8 @@ UE means a phone or other device, RAN the radio network, and NF or function one 
 
 ## Where the plan deviates
 
-The plan does not deliver every goal as written. These are all the differences known today. "Accepted" means
-that the maintainer agreed to that point by itself. The others are proposals until the maintainer merges this file.
+The plan does not deliver every goal as written. These are all the differences known today. The maintainer went
+through them one by one and accepted them on 2026-12-25 (still open: `host.json`, bytes per version, and `scale`). A new one is only a proposal until the maintainer accepts it.
 
 ### Narrower than the goal
 
@@ -120,24 +120,26 @@ that the maintainer agreed to that point by itself. The others are proposals unt
 |---|---|---|
 | `dataset`, `modes` | The same bytes every time only in `sim` | Outside programs and networks decide the timing in the other modes |
 | `dataset` | A run that a person or agent steers repeats only by replaying the recorded actions | People and language models do not repeat themselves |
-| `pause-and-fork`, `control-plane` | Pause, step, snapshot and fork only in `sim` | A peer outside the process keeps its own state, which cannot be saved or rewound |
-| `kernel-independence` | No module of ours is ever needed. But where a node's kernel has no SCTP **and** the cluster forbids `NET_RAW`, outside radios cannot attach. Accepted for now on 2026-12-24 ([ADR 7](adr/0007-sctp-backends.md)) | SCTP needs the kernel or a raw socket. A relay is planned in [#189](https://github.com/aruizrab/rusty-core/issues/189) |
+| `pause-and-fork`, `control-plane`, `console` | Pause, step, snapshot and fork only in `sim`, for now. `sim` can also play in real time ([#51](https://github.com/aruizrab/rusty-core/issues/51), [#64](https://github.com/aruizrab/rusty-core/issues/64)) | A peer outside the process keeps its own state, which cannot be saved or rewound |
+| `kernel-independence` | No module of ours is ever needed. But where a node's kernel has no SCTP **and** the cluster forbids `NET_RAW`, outside radios cannot attach ([ADR 7](adr/0007-sctp-backends.md)) | SCTP needs the kernel or a raw socket. A relay is planned in [#189](https://github.com/aruizrab/rusty-core/issues/189) |
 | `kernel-independence` | On nodes where the kernel's own SCTP module is loaded, that module has to be used | It aborts every association that is not its own |
-| `real-bytes`, `dataset` | Calls between functions (SBI) are real bytes only in `distributed`. In `sim` and `run`, functions pass each other typed messages, and only the capture renders them as HTTP/2 | Sending and parsing them inside one process would cost time in every run. A test compares the rendering with what `distributed` sends ([#185](https://github.com/aruizrab/rusty-core/issues/185)) |
+| `real-bytes`, `dataset` | By default, calls between functions (SBI) are real bytes only in `distributed`. In `sim` and `run`, functions pass each other typed messages, and the capture renders them as HTTP/2. A setting chooses real HTTP/2 there too ([#285](https://github.com/aruizrab/rusty-core/issues/285)), but the TCP and TLS connection exists only in `distributed` | Writing and parsing them inside one process costs time in every run. A test compares the rendering with what `distributed` sends ([#185](https://github.com/aruizrab/rusty-core/issues/185)) |
 | `browser` | One thread, `sim` only, small scenarios | GitHub Pages cannot enable threads, browsers have no raw sockets, and memory is limited ([ADR 5](adr/0005-browser-build.md)) |
-| `console` | Pause, step and fork are missing with a core in real time or on a cluster | They exist only in `sim` |
 | `dataset` | `host.json`, with the time and machine of a run, is not part of the same bytes | It is there to differ. The manifest leaves it out |
-| `hardened` | `unsafe` is forbidden in every crate today, but an ADR could allow it for one that has to wrap the system | Raw sockets may need it. None does so far |
-| `hardened` | A scenario can export its keys into the dataset | Encrypted signaling cannot be read without them. They are always generated test keys |
-| `core-functions` | Not every procedure and option of the 3GPP specifications will be there by 1.0. Roaming, voice and 4G come after 1.0. Every other gap gets an issue with a milestone when it is found, and only the maintainer can move one past 1.0 | The specifications are too large for this project. The goals do not name a set of procedures |
-| `hardened`, `real-bytes` | Security algorithms based on SNOW 3G and ZUC are missing | SNOW 3G has license terms that the maintainer has to decide on ([#41](https://github.com/aruizrab/rusty-core/issues/41)). No issue plans ZUC |
+| `dataset` | A new version can change the bytes, so the promise is per version | The goal says "same scenario, seed and version" |
+| `hardened` | A scenario can export keys into the dataset, but only keys that the simulation generated itself, never configured ones | Encrypted signaling cannot be read without them. [#290](https://github.com/aruizrab/rusty-core/issues/290) adds a decrypted copy that needs no keys |
+| `core-functions` | Not every procedure and option of the 3GPP specifications will be there. Every gap gets an issue with a milestone when it is found | The specifications are too large for this project |
+| `hardened`, `real-bytes` | Security algorithms based on SNOW 3G and ZUC are missing, and the documentation says so | Both need a signed undertaking and a fee, and ZUC a patent license too. [#41](https://github.com/aruizrab/rusty-core/issues/41) stays open for when that changes |
+| `scale` | With everything recorded, a run misses the targets for time and memory. With `profile_b` concealment, it just misses the time | [performance.md](performance.md) has the numbers. The targets stay as they are |
+
+`unsafe` is not a deviation: it is forbidden in every crate, and only the maintainer can grant an exception.
 
 ### Changed
 
 | Goal | Difference | Reason |
 |---|---|---|
 | `interop` | OCUDU instead of srsRAN | It is the successor of srsRAN. [#192](https://github.com/aruizrab/rusty-core/issues/192) also writes down whether srsRAN works |
-| `control-plane` | The MCP server comes with v0.5.0, not in milestone M3 as the maintainer's original text planned | The milestones were made anew |
+| `control-plane` | The MCP server comes with v0.5.0, not in milestone M3 as the maintainer's original text planned | An agent first needs a live core that it can pause and change |
 | `real-bytes` | Independent oracles are weaker for NAS and PFCP today: captured messages and vectors, no second encoder | None was at hand. [#186](https://github.com/aruizrab/rusty-core/issues/186) adds one |
 
 ### Later than the rest
@@ -145,12 +147,8 @@ that the maintainer agreed to that point by itself. The others are proposals unt
 | Goal | Difference |
 |---|---|
 | `core-functions` | PCF and NSSF come with v0.6.0. Until then policy and slices come from the scenario. The NRF comes with v0.7.0, when functions first have to find each other |
-| `core-functions`, `packaging` | The NWDAF subset ([#187](https://github.com/aruizrab/rusty-core/issues/187)) and the Kubernetes operator ([#188](https://github.com/aruizrab/rusty-core/issues/188)) come after 1.0, as "later" and "planned" allow |
+| `core-functions`, `packaging` | The NWDAF subset ([#187](https://github.com/aruizrab/rusty-core/issues/187)) and the Kubernetes operator ([#188](https://github.com/aruizrab/rusty-core/issues/188)) come with v0.8.0, after all other functions |
+| `core-functions` | Roaming ([#286](https://github.com/aruizrab/rusty-core/issues/286)), 4G ([#288](https://github.com/aruizrab/rusty-core/issues/288)) and voice ([#287](https://github.com/aruizrab/rusty-core/issues/287)) come after v0.8.0, one release each |
+| `interop` | Real radio hardware ([#289](https://github.com/aruizrab/rusty-core/issues/289)) has an open issue but no release, because it needs equipment and perhaps a license to transmit |
 | `real-bytes`, `dataset` | The capture of calls between functions comes with v0.7.0 ([#185](https://github.com/aruizrab/rusty-core/issues/185)). Before that they are typed messages, recorded as events |
 | `releases` | Everything follows Release 17 until v0.6.0 |
-
-### At risk
-
-- **`scale`:** the targets leave 600 microseconds and about 10 KB per UE. They may hold with capture turned off, and
-  probably not with every message captured. [ROADMAP.md](../ROADMAP.md#what-is-hard) has the numbers, and [#34](https://github.com/aruizrab/rusty-core/issues/34) measures them.
-- **`dataset`:** a new version can change the bytes, so the promise is per version.
