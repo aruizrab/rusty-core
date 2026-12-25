@@ -20,7 +20,7 @@ rusty-core-setup = { path = "../setup" }
 rusty-core-types = { path = "../../pure/types" }
 rusty-core-ue = { path = "../../pure/ue" }
 serde.workspace = true
-serde_json = { workspace = true, features = ["raw_value"] }
+serde_json = { workspace = true }
 sha2 = "0.11"
 
 [dev-dependencies]

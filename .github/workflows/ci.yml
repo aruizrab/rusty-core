@@ -70,6 +70,7 @@ jobs:
       - run: scripts/check-capture.sh
       - run: pip3 install --break-system-packages --require-hashes --requirement .github/duckdb.txt
       - run: scripts/check-tables.sh
+      - run: scripts/check-quick-start.sh
       - run: cargo install cargo-fuzz --version 0.13.2 --locked
       - run: scripts/fuzz.sh 30
 
@@ -128,6 +129,7 @@ jobs:
             gh api "repos/$REPOSITORY/actions/artifacts/$id/zip" >history.zip
             unzip -o -q history.zip scale.jsonl -d history
           fi
+      - run: sudo apt-get update && sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends valgrind
       - run: scripts/measure-scale.sh >>history/scale.jsonl
       - name: Show the results
         if: ${{ !cancelled() }}

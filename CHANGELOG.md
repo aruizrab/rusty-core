@@ -9,6 +9,8 @@ vulnerability name its CVE or advisory.
 
 ### Added
 
+- A [quick start](docs/quick-start.md) from the source code to a recorded run, open in Wireshark
+  and DuckDB. CI runs its commands.
 - Releases with static binaries for Linux on x86-64 and ARM64, and
   [a way to check](README.md#download-and-verify) that they were built from this repository.
 - `rusty-core sim`, which runs a scenario in which simulated gNBs connect to the
@@ -19,6 +21,7 @@ vulnerability name its CVE or advisory.
   keys if the scenario asks for them.
 - Every recorded run has all its events as a table, in JSONL and Parquet: each message,
   timer and report of a node, with the event that caused it and without keys.
+  [Speed and memory](docs/performance.md) says what that costs.
 - The step `ping`: a phone sends a packet through the gNB and the UPF to a simulated data
   network, which answers. Every scenario now has an SMF, a UPF and the data network
   `internet`.

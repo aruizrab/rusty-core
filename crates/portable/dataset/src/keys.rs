@@ -2,7 +2,9 @@
 //!
 //! This is the only place that writes a key to a file.
 
-use std::{collections::BTreeMap, num::NonZeroU8};
+use std::collections::BTreeMap;
+use std::io::{self, Write};
+use std::num::NonZeroU8;
 
 use rusty_core_codec::sbi::{
     RequestId, SupiOrSuci,
@@ -13,7 +15,7 @@ use rusty_core_crypto::{
     key::{HomeNetworkPrivateKey, K, KAmf, KAusf, KNasEnc, KNasInt, KSeaf, Opc, exposed},
 };
 use rusty_core_node::{EventId, NodeId};
-use rusty_core_scenario::{Ciphering, Name, Scenario};
+use rusty_core_scenario::Scenario;
 use rusty_core_setup::{SimKeys, home_network_key, nas_ciphering};
 use rusty_core_types::Supi;
 use serde::Serialize;
@@ -21,27 +23,26 @@ use serde::Serialize;
 /// What the network sends in every challenge so far (TS 33.501 §A.7.1).
 const ABBA: [u8; 2] = [0; 2];
 
-/// Collects the keys of a run.
-pub(crate) struct KeyLog {
-    export: KeyExport,
+/// Writes the keys of a run as soon as they are known. To keep them until the end would take
+/// more memory than anything else in a recording.
+///
+/// The file is an object with these fields, laid out for people to read:
+///
+/// - `phones`: [`PhoneKeys`] by name;
+/// - `ciphering`: how NAS messages are encrypted;
+/// - `home_network_key`: a [`HomeNetworkKey`], if phones conceal their identities;
+/// - `authentications`: a list of [`Authentication`].
+pub(crate) struct KeyLog<W> {
+    file: W,
+    /// Whether no authentication is written yet.
+    is_first: bool,
     algorithm: NasAlgorithm,
     /// Requests to the UDM that have no answer yet, by who asked.
     asked: BTreeMap<(NodeId, RequestId), GenerateAuthData>,
 }
 
-/// The content of `keys.json`.
-#[derive(Serialize)]
-pub(crate) struct KeyExport {
-    phones: BTreeMap<Name, PhoneKeys>,
-    /// How NAS messages are encrypted.
-    ciphering: Ciphering,
-    /// What reveals the identities of phones, if they conceal them.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    home_network_key: Option<HomeNetworkKey>,
-    authentications: Vec<Authentication>,
-}
-
-/// The key pair of the home network (TS 33.501 Annex C). The public key follows from this.
+/// What reveals the identities of phones: the key pair of the home network (TS 33.501
+/// Annex C). The public key follows from this.
 #[derive(Serialize)]
 struct HomeNetworkKey {
     /// What phones call it.
@@ -82,27 +83,37 @@ struct Authentication {
     k_nas_int: KNasInt,
 }
 
-impl KeyLog {
-    pub(crate) fn new(scenario: &Scenario) -> Self {
-        let phones = scenario.every_phone().into_iter().map(|(name, phone)| {
+impl<W: Write> KeyLog<W> {
+    pub(crate) fn new(scenario: &Scenario, mut file: W) -> io::Result<Self> {
+        file.write_all(b"{\n  \"phones\": {")?;
+        let mut is_first = true;
+        for (name, phone) in scenario.every_phone() {
             let supi = phone.supi;
             let SimKeys { k, opc } = SimKeys::derive(scenario.seed, supi);
-            (name, PhoneKeys { supi, k, opc })
-        });
-        Self {
-            export: KeyExport {
-                phones: phones.collect(),
-                ciphering: scenario.network.security.ciphering,
-                home_network_key: home_network_key(scenario).map(|(id, key)| HomeNetworkKey {
-                    id,
-                    profile: key.profile,
-                    private_key: key.private_key,
-                }),
-                authentications: Vec::new(),
-            },
+            separate(&mut file, &mut is_first)?;
+            serde_json::to_writer(&mut file, &name)?;
+            file.write_all(b": ")?;
+            value(&mut file, 2, &PhoneKeys { supi, k, opc })?;
+        }
+        file.write_all(if is_first { b"}" } else { b"\n  }" })?;
+        file.write_all(b",\n  \"ciphering\": ")?;
+        value(&mut file, 1, &scenario.network.security.ciphering)?;
+        if let Some((id, key)) = home_network_key(scenario) {
+            let key = HomeNetworkKey {
+                id,
+                profile: key.profile,
+                private_key: key.private_key,
+            };
+            file.write_all(b",\n  \"home_network_key\": ")?;
+            value(&mut file, 1, &key)?;
+        }
+        file.write_all(b",\n  \"authentications\": [")?;
+        Ok(Self {
+            file,
+            is_first: true,
             algorithm: nas_ciphering(scenario),
             asked: BTreeMap::new(),
-        }
+        })
     }
 
     /// Looks at a message between the UDM and who asks it. It has its keys.
@@ -111,7 +122,7 @@ impl KeyLog {
         event: EventId,
         [from, to]: [NodeId; 2],
         message: &nudm::Message,
-    ) {
+    ) -> io::Result<()> {
         match message {
             nudm::Message::GenerateAuthData(request) => {
                 let asked = request.operation.clone();
@@ -119,22 +130,43 @@ impl KeyLog {
             }
             nudm::Message::GenerateAuthDataResponse(response) => {
                 let asked = self.asked.remove(&(to, response.id));
-                if let (Some(asked), Ok(data)) = (asked, &response.result) {
-                    self.export.authentications.extend(authentication(
-                        event,
-                        &asked,
-                        data,
-                        self.algorithm,
-                    ));
+                if let (Some(asked), Ok(data)) = (asked, &response.result)
+                    && let Some(keys) = authentication(event, &asked, data, self.algorithm)
+                {
+                    separate(&mut self.file, &mut self.is_first)?;
+                    value(&mut self.file, 2, &keys)?;
                 }
             }
             _ => {}
         }
+        Ok(())
     }
 
-    pub(crate) fn into_export(self) -> KeyExport {
-        self.export
+    /// Completes the file.
+    pub(crate) fn finish(mut self) -> io::Result<W> {
+        let end = if self.is_first {
+            "]\n}\n"
+        } else {
+            "\n  ]\n}\n"
+        };
+        self.file.write_all(end.as_bytes())?;
+        Ok(self.file)
     }
+}
+
+/// Begins the next entry of an object or a list that is a field of the file.
+fn separate(file: &mut impl Write, is_first: &mut bool) -> io::Result<()> {
+    let is_first = std::mem::replace(is_first, false);
+    file.write_all(if is_first { b"\n    " } else { b",\n    " })
+}
+
+/// Writes JSON for people to read, inside of as many objects and lists as `depth` says.
+fn value(file: &mut impl Write, depth: usize, value: &impl Serialize) -> io::Result<()> {
+    let text = serde_json::to_string_pretty(value)?;
+    // A line break in a text would be escaped, so each one here begins a line.
+    let mut lines = text.split('\n');
+    file.write_all(lines.next().unwrap_or_default().as_bytes())?;
+    lines.try_for_each(|line| write!(file, "\n{:1$}{line}", "", 2 * depth))
 }
 
 /// `None` if nobody said which phone it is, which the UDM must do.

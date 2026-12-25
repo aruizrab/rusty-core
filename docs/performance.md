@@ -3,18 +3,24 @@
 This page compares a run with the scale target: 100,000 phones on 50 gNBs register and open
 a data session within 60 seconds, on one processor core and in 1 GiB of memory.
 
-**All targets hold with the default settings and nothing recorded.** With everything
-recorded, a run needs 5% more than 1 GiB, and took 65 s instead of 60 on this machine.
+**All targets hold with the default settings, also with everything recorded.** But a recorded
+run has little room: on a slow or busy machine it can miss 60 s, as in one of seven runs here.
 
-| Target | Measured | Holds |
+| Target | Nothing recorded | Everything recorded |
 |---|---|---|
-| At most 60 s for 100,000 phones | 26 to 34 s | Yes |
-| At most 1 GiB of memory | 0.92 GiB | Yes |
-| At least 50,000 messages per second | 138,000 to 177,000, or 72,000 to 92,000 without the calls between core functions | Yes |
-| At least 2 million scheduler events per second (inputs that reach a node) | 3.7 to 4.4 million | Yes, for the scheduler alone |
+| At most 60 s for 100,000 phones | 19 to 31 s | 42 to 48 s in five of seven runs, 56 and 63 s in the others |
+| At most 1 GiB of memory | 0.93 GiB | 0.95 GiB |
 
-Measured on 25 December 2026 on a shared cloud machine with an Intel Xeon at 2.3 GHz. Equal
-runs differed by 20%, so do not read more into the times. A run uses one thread. It ends as
+The other two targets are measured without recording:
+
+| Target | Measured |
+|---|---|
+| At least 50,000 messages per second | 150,000 to 250,000, or 80,000 to 130,000 without the calls between core functions |
+| At least 2 million scheduler events per second (inputs that reach a node) | 4.7 to 5.0 million, for the scheduler alone |
+
+Measured on 25 December 2026 on a shared cloud machine with an Intel Xeon at 2.3 GHz. What else
+runs there can make a run half as long again, so the short times are those that say what the
+program needs, and a slower or busy machine can miss 60 s. A run uses one thread. It ends as
 soon as it can and does not wait for the 60 seconds of virtual time.
 
 ## Repeat it
@@ -31,12 +37,19 @@ target/release/examples/measure scheduler 100000
 This needs Linux. The run that records everything also writes its scenario, which
 `rusty-core sim` can run. The phones arrive at random times over 57 seconds and open a data
 session half a second later. They send no traffic. `scripts/measure-scale.sh` runs all of
-these but `concealment`.
+these but `concealment`, and counts instructions, for which it needs `valgrind`.
 
 CI does the same for every pull request and every commit on `main`. The summary of the CI
-run has a table with this run and the last ones on `main`. The job fails if a phone takes
-more than 600 microseconds, recorded or not, if the scheduler misses its target, or if
-memory or messages grow by more than a few percent.
+run has a table with this run and the last ones on `main`. The job fails
+
+- if a run misses a target of time or memory, recorded or not;
+- if messages or the instructions of a recorded run grow by more than a few percent.
+
+The runners differ and share their machines, so the same program can take 34 s on one of them and
+much longer on another. Instructions do not have that problem: Valgrind counts nearly the
+same on every runner, 5.5 million for each of 1,000 recorded phones, and the limit is 5.9 million.
+That finds code that does more. It does not find code that waits for memory or the disk, or that
+only many phones make slower. For those there is the time.
 
 ## Per phone
 
@@ -45,21 +58,21 @@ core and the radio.
 
 | | Time | Memory | 100,000 phones |
 |---|---|---|---|
-| Nothing recorded | 260 to 345 µs | 9.7 KiB | 26 to 34 s, 0.92 GiB |
-| Everything recorded | 550 to 650 µs | 11.0 KiB | 65 s, 1.05 GiB, and 3.5 GB of files |
+| Nothing recorded | 190 to 305 µs | 9.8 KiB | 19 to 31 s, 0.93 GiB |
+| Everything recorded | 425 to 635 µs | 10.0 KiB | 42 to 63 s, 0.95 GiB, and 3.5 GB of files |
 
-Everything means the event tables, N2, N3, N4 and the keys. The tables take about 200 µs of
-that and nearly all of the space: 2.9 GB as JSONL and 0.2 GB as Parquet. Of the memory, 4.2 KiB is there before the run
-starts.
+Everything means the event tables, N2, N3, N4 and the keys. The tables take most of the time that
+recording adds, and nearly all of the space: 2.9 GB as JSONL and 0.2 GB as Parquet. Of the memory,
+4.2 KiB is there before the run starts.
 
 Two things change the time:
 
-- **How phones hide their identity.** This is more than half of the work. With `profile_a`,
-  the default, a profiler counts two thirds of all instructions in Curve25519. Without it
-  (`none`), 100,000 phones take 13 s. With `profile_b`, they took 61 to 64 s in four runs,
-  so they **just miss the target**.
+- **How phones hide their identity.** This is about half of the work. With `profile_a`,
+  the default, 100,000 phones take 19 s. Without it (`none`), they take 10 s, and with
+  `profile_b` 47 s.
 - **The build.** The static binaries of a release use another memory allocator (musl). With
-  it, two runs took 34 and 39 s, and the memory is 0.99 GiB.
+  it, two runs took a third longer, and the memory was 0.99 GiB. That was before the changes
+  below.
 
 ## Messages
 
@@ -81,12 +94,23 @@ timer. In a real run, the nodes need most of the time, so it delivers about 150,
 
 ## What would have to change
 
-**Memory:** little room is left. A recorded run is about 50 MiB over the target, and features that
-store more for each phone will add to that. The parts that are there before the run starts,
-4.2 KiB per phone, are the next candidates.
+**Memory:** little room is left, 5% when recording. Features that store more for each phone will
+need it. The parts that are there before the run starts, 4.2 KiB per phone, are the next
+candidates.
 
-**Time:** nothing for the default. For `profile_b`, the calculations on its curve would have to
-get a little faster.
+**Time:** nothing for the default on the machines that we saw. When a run is recorded, most of the
+rest goes to checksums, to the operating system, and to the Parquet file.
+
+## What helped
+
+Until 25 December 2026, a recorded run took 64 s and 1.05 GiB on this machine, for the same files:
+
+- The compiler optimizes the whole program at once (`lto` in `Cargo.toml`). This takes a tenth off
+  every run.
+- Curve25519 uses tables that are computed in advance. This takes another tenth off a run without
+  recording.
+- The program writes the lines of `events.jsonl` itself instead of through Serde.
+- It writes `keys.json` during the run instead of keeping all keys until the end.
 
 A `BTreeMap` reserves room for eleven entries as soon as it has one. For the few things that
 each phone has, use `SmallMap` from the crate `types` instead. That took a run from 1.78 GiB
