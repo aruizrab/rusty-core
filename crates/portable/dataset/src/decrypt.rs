@@ -41,6 +41,8 @@ pub(crate) enum Copy {
     /// The message without its envelope and without encryption.
     Opened {
         octets: Vec<u8>,
+        /// Whether something in it was encrypted. Never with the null algorithm.
+        was_encrypted: bool,
         /// The type of its security header, as it was sent. It can be wrong.
         header: u8,
         /// The lowest eight bits of its count, which were in the envelope.
@@ -60,6 +62,28 @@ struct Keys {
     integrity: KNasInt,
     /// How often the sequence number started again, as in the last message uplink and downlink.
     overflows: [u16; 2],
+}
+
+impl Copy {
+    /// What somebody who reads the copy has to know about the message.
+    pub(crate) fn comment(&self) -> Option<String> {
+        match self {
+            Self::Same => None,
+            Self::Opened {
+                octets: _,
+                was_encrypted,
+                header,
+                sequence_number,
+            } => {
+                let what = if *was_encrypted { "decrypted, " } else { "" };
+                Some(format!(
+                    "{what}without its security header, which had type {header} and sequence \
+                     number {sequence_number}"
+                ))
+            }
+            Self::Unreadable => Some("as it was sent, because no key of the phone fits".to_owned()),
+        }
+    }
 }
 
 impl Decrypter {
@@ -129,6 +153,8 @@ impl Decrypter {
             }
             return Copy::Opened {
                 octets: inside,
+                was_encrypted: self.ciphering != NasAlgorithm::Null
+                    && (was_ciphered || had_container),
                 header: octets[1] & 0x0F,
                 sequence_number: message.sequence_number(),
             };
@@ -241,14 +267,18 @@ mod tests {
 
     /// A phone that got its first keys, and what both sides protect their messages with.
     fn connected() -> (Decrypter, [SecurityContext; 2]) {
+        connected_with(NasAlgorithm::Aes)
+    }
+
+    fn connected_with(ciphering: NasAlgorithm) -> (Decrypter, [SecurityContext; 2]) {
         let k_amf = KAmf::from_bytes([1; 32]);
-        let mut decrypter = Decrypter::new(NasAlgorithm::Aes);
+        let mut decrypter = Decrypter::new(ciphering);
         decrypter.challenges.insert(RAND, keys(RAND, &k_amf));
         let request = challenge(RAND).encode().unwrap();
         let copy = decrypter.open(phone(), Direction::Downlink, &request);
         assert_eq!(copy, Copy::Same);
         let sides = [Side::Phone, Side::Network];
-        let sides = sides.map(|side| SecurityContext::new(side, &k_amf, NasAlgorithm::Aes));
+        let sides = sides.map(|side| SecurityContext::new(side, &k_amf, ciphering));
         (decrypter, sides)
     }
 
@@ -271,6 +301,7 @@ mod tests {
             let copy = decrypter.open(phone(), Direction::Uplink, octets);
             let expected = Copy::Opened {
                 octets: plain.clone(),
+                was_encrypted: true,
                 header: SecurityHeader::IntegrityCiphered as u8,
                 sequence_number: octets[6],
             };
@@ -348,7 +379,12 @@ mod tests {
     /// The code does not cover the type, so a fault can change it alone.
     #[test]
     fn a_wrong_header_type_deceives_nobody() {
-        let (mut decrypter, [mut sender, mut network]) = connected();
+        deceive(NasAlgorithm::Aes);
+        deceive(NasAlgorithm::Null);
+    }
+
+    fn deceive(ciphering: NasAlgorithm) {
+        let (mut decrypter, [mut sender, mut network]) = connected_with(ciphering);
         let request = RegistrationRequest {
             kind: RegistrationKind::Initial,
             follow_on: false,
@@ -359,7 +395,7 @@ mod tests {
             container: None,
         };
         let command = SecurityModeCommand {
-            ciphering: NasAlgorithm::Aes.into(),
+            ciphering: ciphering.into(),
             integrity: Algorithm::Aes,
             key_set: KeySet::native(0).unwrap(),
             replayed_capability: UeSecurityCapability::nr(0xA0, 0x20),
@@ -384,24 +420,26 @@ mod tests {
         ];
         for (direction, message, sent) in messages {
             let sent = sent.unwrap();
+            let was_encrypted = ciphering == NasAlgorithm::Aes && matches!(sent[1], 2 | 4);
             for header in (0..16).filter(|header| *header != sent[1]) {
                 let mut changed = sent.clone();
                 changed[1] = header;
                 let copy = decrypter.open(phone(), direction, &changed);
-                let same_kind = |one: u8, other: u8| {
-                    let ciphered = |header| matches!(header, 2 | 4);
-                    ciphered(one) == ciphered(other) && (1..=4).contains(&one)
-                };
                 if copy == Copy::Same {
                     // Wireshark reads it as well as the right one.
-                    assert!(same_kind(header, sent[1]) && !matches!(sent[1], 2 | 4));
+                    assert!(matches!(header, 1 | 3) && !was_encrypted, "{header}");
                 } else {
                     let expected = Copy::Opened {
                         octets: Message::encode(&message).unwrap(),
+                        was_encrypted,
                         header,
                         sequence_number: sent[6],
                     };
                     assert_eq!(copy, expected, "{header}");
+                    let comment = copy.comment().unwrap();
+                    assert_eq!(comment.contains("decrypted"), was_encrypted, "{comment}");
+                    let ending = format!("which had type {header} and sequence number {}", sent[6]);
+                    assert!(comment.ends_with(&ending), "{comment}");
                 }
             }
         }
