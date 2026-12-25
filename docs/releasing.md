@@ -36,11 +36,10 @@ It holds the next version and its changelog.
 
 CI then runs once more on `main`, and the release is published about half an hour after
 the merge. The pull request is not reviewed: the check `pr-policy` makes its commit
-again with the scripts of `main`, and fails if there is any difference. Someone with write access
-could avoid that only by changing the workflow of the check in the same pull request. So look at
-**Files changed** before you merge: there are always four, `CHANGELOG.md`, `Cargo.toml`,
-`Cargo.lock` and `fuzz/Cargo.lock`. Do not edit the pull request. The next merge to `main`
-replaces it.
+again with the scripts of `main`, and fails if there is any difference. If anyone but the
+workflow pushes to its branch, another workflow, which the pull request cannot change, closes
+it. So do not edit it, and do not tap **Update branch**. The next merge to `main` updates it
+or opens a new one.
 
 ## Version and changelog
 

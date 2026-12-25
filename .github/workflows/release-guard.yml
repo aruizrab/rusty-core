@@ -1,0 +1,28 @@
+name: Release guard
+
+# Closes the release pull request if anyone but our workflow pushes to it, because nobody
+# reviews it and it brings the definition of its other checks with it. This event always runs
+# the file on main. It starts for a push of a person or an agent, not for one with
+# the token of a workflow. New commits need their checks first, so closing comes in time.
+on:
+  pull_request_target: # zizmor: ignore[dangerous-triggers] It runs and reads nothing of the pull request.
+    types: [opened, synchronize, reopened]
+
+permissions: {}
+
+jobs:
+  close:
+    name: Close a changed release
+    if: >-
+      github.event.pull_request.head.ref == 'automation/release' &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      github.event.sender.login != 'github-actions[bot]'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      pull-requests: write
+    steps:
+      - run: gh pr close "$NUMBER" --repo "$GITHUB_REPOSITORY" --comment "Only our workflow may write the release. After the next merge to main, it opens a new pull request."
+        env:
+          GH_TOKEN: ${{ github.token }}
+          NUMBER: ${{ github.event.pull_request.number }}
