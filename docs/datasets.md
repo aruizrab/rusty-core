@@ -117,6 +117,8 @@ so some of what it shows is made up:
   later. On N3 and N4 they are UDP over IPv4.
 - **Addresses** on N2 come from the range for documentation. On N3 and N4 they are
   [those that the nodes use](scenarios.md#run). The file has the name of each.
+- **A comment** such as "stands for 100 packets with 135800 octets" marks a packet on N3 that is
+  sent in place of others, see [`real_packets`](scenarios.md#traffic).
 - **The packet identifier** is the number of the event in which the message was sent.
 
 Every message is recorded once, when it is sent, even if nobody gets it.
@@ -138,6 +140,9 @@ Wireshark cannot decrypt them, not even with keys. There are two ways to read th
 challenge. Its `rand` is the RAND of an Authentication Request in the capture. After
 that request, `k_nas_enc` decrypts the messages of the phone with 128-NEA2 and
 `k_nas_int` checks them with 128-NIA2 (TS 33.501 Annex D). Values are hexadecimal.
+
+If the phones conceal their permanent identity, `home_network_key` has the private key that
+reveals it, and the `profile` of TS 33.501 §C.3.4 that it is for.
 
 These are test keys from the seed of the scenario. Who has `scenario.yaml` can
 compute them, with or without `keys.json`.

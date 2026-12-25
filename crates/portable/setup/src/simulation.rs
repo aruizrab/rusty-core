@@ -1,6 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::net::Ipv4Addr;
+use std::num::NonZeroU8;
 
 use rusty_core_amf::{self as amf, Amf};
 use rusty_core_ausf::{self as ausf, Ausf};
@@ -13,17 +14,16 @@ use rusty_core_data_network::{self as data_network, DataNetwork};
 use rusty_core_gnb::{self as gnb, Gnb};
 use rusty_core_node::{NodeId, Time};
 use rusty_core_scenario::{
-    self as scenario, Action, Concealment, Interface, Name, Phone as PhoneSection, Scenario,
-    Subscription,
+    self as scenario, Action, Interface, Name, Phone as PhoneSection, Scenario, Subscription,
 };
 use rusty_core_sim::{DuplicateNode, Sim};
 use rusty_core_types::{AmfId, GnbId, Guami, InvalidIdentifier, PduSessionId, Supi};
-use rusty_core_udm::{InvalidSlices, Udm};
-use rusty_core_ue::{self as ue, Command, Phone, WrongNetwork};
+use rusty_core_udm::{HomeNetworkKey, InvalidSlices, Udm};
+use rusty_core_ue::{self as ue, Command, ConcealmentKey, Phone, WrongNetwork};
 use rusty_core_upf::Upf;
 
 use crate::{
-    AnyNode, SimKeys, nas_ciphering, subscribers,
+    AnyNode, SimKeys, home_network_key, nas_ciphering, subscribers,
     timeline::{Step, Timeline},
     user_plane::{self, HOST, N4_ADDRESS_OF_SMF, UPF_ADDRESS},
 };
@@ -123,7 +123,12 @@ impl Simulation {
             serving_networks: BTreeSet::from([network.plmn.into()]),
         });
         simulation.add(AUSF, AUSF_NAME, AnyNode::Ausf(ausf))?;
-        let udm = Udm::new(subscribers(scenario)?);
+        let home_network_key = home_network_key(scenario);
+        let concealment_key = home_network_key.as_ref().map(concealment_key);
+        let udm = Udm::new(
+            subscribers(scenario)?,
+            home_network_key.into_iter().collect(),
+        );
         simulation.add(UDM, UDM_NAME, AnyNode::Udm(udm))?;
 
         let smf = user_plane::smf(&network.slices, UPF, UDM);
@@ -155,7 +160,7 @@ impl Simulation {
             simulation.addresses.insert(id, gnb_address(number));
         }
         for (name, phone) in &phones {
-            let node = create_phone(scenario, phone)?;
+            let node = create_phone(scenario, phone, concealment_key.clone())?;
             let node = AnyNode::Phone(Box::new(node));
             simulation.add(phone_node(phone.supi), name.as_str(), node)?;
         }
@@ -230,6 +235,7 @@ impl Simulation {
                     let (session, to) = (*session, HOST);
                     Command::Ping { session, to }.into()
                 }
+                Action::StartTraffic(traffic) => start_traffic(traffic).into(),
             };
             steps.push(Step {
                 at: step.at,
@@ -269,6 +275,24 @@ impl Simulation {
     }
 }
 
+fn start_traffic(traffic: &scenario::Traffic) -> Command {
+    Command::StartTraffic {
+        session: traffic.session,
+        to: HOST,
+        traffic: ue::Traffic {
+            every: traffic.every,
+            timing: match traffic.timing {
+                scenario::Timing::Random => ue::Timing::Random,
+                scenario::Timing::Steady => ue::Timing::Steady,
+            },
+            uplink: traffic.uplink,
+            downlink: traffic.downlink,
+            real: traffic.real,
+        },
+        until: Time::ZERO.after(traffic.until),
+    }
+}
+
 const fn session_type(session_type: scenario::SessionType) -> SessionType {
     match session_type {
         scenario::SessionType::Ipv4 => SessionType::Ipv4,
@@ -290,9 +314,20 @@ fn gnb_node(id: GnbId) -> NodeId {
     NodeId::new(FIRST_GNB_GROUP + u32::from(id.bits()), id.value())
 }
 
+/// The part of the key of the home network that is in every SIM.
+fn concealment_key((id, key): &(NonZeroU8, HomeNetworkKey)) -> ConcealmentKey {
+    let public_key = key.private_key.public_key(key.profile);
+    let public_key = public_key.expect("the key was made for its profile");
+    ConcealmentKey::new(*id, public_key).expect("the number is not reserved")
+}
+
 /// The phone always has the right key. If the scenario wants a wrong one, the core
 /// has it.
-fn create_phone(scenario: &Scenario, phone: &PhoneSection) -> Result<Phone, SetupError> {
+fn create_phone(
+    scenario: &Scenario,
+    phone: &PhoneSection,
+    concealment_key: Option<ConcealmentKey>,
+) -> Result<Phone, SetupError> {
     let gnb = scenario
         .gnbs
         .get(&phone.gnb)
@@ -304,6 +339,7 @@ fn create_phone(scenario: &Scenario, phone: &PhoneSection) -> Result<Phone, Setu
         network: scenario.network.plmn,
         k,
         opc,
+        concealment_key,
     })?)
 }
 
@@ -324,11 +360,6 @@ fn phone_node(supi: Supi) -> NodeId {
 /// Running a scenario without a part of it would give a result that looks right
 /// and is not.
 fn check_support(scenario: &Scenario) -> Result<(), SetupError> {
-    let concealment = scenario.network.security.concealment;
-    let has_phones = !scenario.phones.is_empty() || !scenario.groups.is_empty();
-    if has_phones && concealment != Concealment::None {
-        return Err(SetupError::Concealment);
-    }
     if scenario.capture.interfaces.contains(&Interface::N1) {
         return Err(SetupError::CaptureN1);
     }
@@ -362,8 +393,6 @@ fn check_names(
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum SetupError {
-    /// Phones have to conceal their identity, which is not implemented yet.
-    Concealment,
     /// The messages of phones cannot be captured on the radio yet.
     CaptureN1,
     /// Something refers to a gNB or a phone that does not exist.
@@ -387,10 +416,6 @@ pub enum SetupError {
 impl fmt::Display for SetupError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Concealment => f.write_str(
-                "phones cannot conceal their identity yet, so the scenario needs \
-                 `concealment: none` in `network.security`",
-            ),
             Self::CaptureN1 => f.write_str(
                 "`n1` cannot be captured by itself yet. Its messages are inside those of \
                  `n2`, so `interfaces: [n2]` in `capture` records them",

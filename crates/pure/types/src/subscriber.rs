@@ -37,6 +37,32 @@ digit_string!(
 debug_redacted!(Imsi, Msin);
 debug_as_text!(RoutingIndicator);
 
+impl Msin {
+    /// The digits in packed BCD, the input of a [`ProtectionScheme`] (TS 33.501
+    /// §C.3.1): two in each octet, the first in the low half (TS 24.501 §9.11.3.4). If
+    /// one is missing at the end, 1111 takes its place.
+    #[must_use]
+    pub fn to_packed(self) -> Vec<u8> {
+        let mut digits = self.digits();
+        let mut octets = Vec::new();
+        while let Some(low) = digits.next() {
+            octets.push(digits.next().unwrap_or(0xF) << 4 | low);
+        }
+        octets
+    }
+
+    /// Reads what [`Msin::to_packed`] wrote.
+    ///
+    /// # Errors
+    ///
+    /// If there are too few or too many digits, or one is above 9.
+    pub fn from_packed(octets: &[u8]) -> Result<Self, InvalidIdentifier> {
+        let halves = octets.iter().flat_map(|octet| [octet & 0xF, octet >> 4]);
+        let is_odd = octets.last().is_some_and(|last| last >> 4 == 0xF);
+        Self::from_digits(halves.take(octets.len() * 2 - usize::from(is_odd)))
+    }
+}
+
 impl Imsi {
     /// Joins a network and a subscription within it.
     ///

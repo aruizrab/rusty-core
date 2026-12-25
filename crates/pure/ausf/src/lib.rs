@@ -329,6 +329,8 @@ fn refusal(error: nudm::Error) -> nausf::Error {
     match error {
         nudm::Error::UserNotFound => nausf::Error::UserNotFound,
         nudm::Error::UnsupportedProtectionScheme => nausf::Error::UnsupportedProtectionScheme,
+        nudm::Error::InvalidPublicKeyId => nausf::Error::InvalidPublicKeyId,
+        nudm::Error::InvalidSchemeOutput => nausf::Error::InvalidSchemeOutput,
         nudm::Error::DataNotFound
         | nudm::Error::DnnNotAllowed
         | nudm::Error::ContextNotFound

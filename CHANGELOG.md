@@ -24,6 +24,9 @@ vulnerability name its CVE or advisory.
   `internet`.
 - Groups of phones in a scenario, by number, gNBs, slice, subscription and arrival pattern,
   without listing each phone.
+- Traffic of these phones: bursts of packets to the data network and back, by kind of device
+  or in detail. A scenario can have only a share of the phones send every packet. For the
+  others, one message stands for many packets, and the UPF counts them all the same.
 - A check that a ping through the core gives the same bytes in every native run and on wasm.
 - Milenage and the 5G-AKA key hierarchy down to the NAS and gNB keys.
 - Encryption and integrity of NAS signaling with AES (128-NEA2 and 128-NIA2).
@@ -59,6 +62,9 @@ vulnerability name its CVE or advisory.
   of the gNBs (GTP-U) and data networks. It answers echo requests and reports unknown
   tunnels. One message can stand for many packets, so that big runs do not need to send
   them all. Bit rates are not limited yet.
+- Phones encrypt their permanent identity with ECIES profile A or B, and the UDM decrypts it.
+  `concealment` in a scenario chooses the profile or turns it off. All example scenarios with
+  phones use it now, so their runs differ from before.
 - Protection of NAS messages against changes, replay and reading. A scenario
   can turn the encryption off.
 - The interface of state machines and a deterministic scheduler on virtual time,

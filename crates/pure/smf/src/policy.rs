@@ -140,6 +140,8 @@ impl Refusal {
             | nudm::Error::ContextNotFound
             | nudm::Error::InvalidGuami
             | nudm::Error::UnsupportedProtectionScheme
+            | nudm::Error::InvalidPublicKeyId
+            | nudm::Error::InvalidSchemeOutput
             | nudm::Error::SystemFailure => {
                 Self::new(nsmf::Error::SystemFailure, SmCause::NetworkFailure)
             }

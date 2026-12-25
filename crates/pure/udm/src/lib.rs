@@ -6,8 +6,12 @@
 //! remembers which AMF serves it, and which SMF each of its data sessions (§5.3).
 //! It tells an SMF which data sessions a phone may have (§5.2).
 //!
+//! A phone can conceal its identity in a SUCI. The UDM reveals it with a
+//! [`HomeNetworkKey`], the function that TS 33.501 §6.12.5 calls SIDF. It also takes an
+//! identity that is not concealed, even if it has such keys.
+//!
 //! All of its state serializes, keys included, so that a snapshot is complete. Never put a
-//! [`Subscriber`] in an event or an API response.
+//! [`Subscriber`] or a [`HomeNetworkKey`] in an event or an API response.
 
 #![no_std]
 
@@ -15,11 +19,13 @@ extern crate alloc;
 #[cfg(test)]
 extern crate std;
 
+mod concealment;
 mod sequence;
 mod subscriber;
 mod vector;
 
 use alloc::collections::BTreeMap;
+use core::num::NonZeroU8;
 
 use rusty_core_codec::sbi::{
     SupiOrSuci,
@@ -33,6 +39,7 @@ use rusty_core_types::{Dnn, Guami, PduSessionId, Plmn, ServingNetworkName, Snssa
 use serde::{Deserialize, Serialize};
 
 /// What the UDM and its peers send each other.
+pub use concealment::HomeNetworkKey;
 pub use rusty_core_codec::sbi::nudm::Message;
 pub use rusty_core_codec::sbi::nudm::{InvalidSlices, SubscribedSlices};
 pub use sequence::{InvalidSequenceNumber, SequenceNumber};
@@ -42,6 +49,8 @@ pub use subscriber::{Authentication, Subscriber};
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Udm {
     subscribers: BTreeMap<Supi, Subscriber>,
+    /// By identifier.
+    home_network_keys: BTreeMap<NonZeroU8, HomeNetworkKey>,
     /// The latest authentication of each phone in each network.
     auth_events: BTreeMap<Supi, BTreeMap<ServingNetworkName, AuthEvent>>,
     /// The AMF that serves each phone.
@@ -111,10 +120,17 @@ pub enum Event {
 
 impl Udm {
     /// Creates a UDM that serves these subscribers.
+    ///
+    /// The keys reveal concealed identities. Each has the identifier that phones send with
+    /// an identity that they concealed for it.
     #[must_use]
-    pub fn new(subscribers: BTreeMap<Supi, Subscriber>) -> Self {
+    pub fn new(
+        subscribers: BTreeMap<Supi, Subscriber>,
+        home_network_keys: BTreeMap<NonZeroU8, HomeNetworkKey>,
+    ) -> Self {
         Self {
             subscribers,
+            home_network_keys,
             auth_events: BTreeMap::new(),
             serving_amfs: BTreeMap::new(),
             serving_smfs: BTreeMap::new(),
@@ -157,9 +173,7 @@ impl Udm {
     ) -> Result<AuthData, Error> {
         let (supi, was_hidden) = match &request.identity {
             SupiOrSuci::Supi(supi) => (*supi, false),
-            SupiOrSuci::Suci(suci) => {
-                (suci.supi().ok_or(Error::UnsupportedProtectionScheme)?, true)
-            }
+            SupiOrSuci::Suci(suci) => (concealment::reveal(suci, &self.home_network_keys)?, true),
         };
         let subscriber = self.subscribers.get_mut(&supi);
         let authentication = &mut subscriber.ok_or(Error::UserNotFound)?.authentication;

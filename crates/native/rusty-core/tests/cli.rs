@@ -140,7 +140,7 @@ fn refuses_to_run_what_it_cannot_simulate() {
     assert_eq!(output.status.code(), Some(1));
     assert_eq!(output.stdout, b"");
     let text = String::from_utf8(output.stderr).unwrap();
-    assert!(text.contains("needs `concealment: none`"), "{text}");
+    assert!(text.contains("`n1` cannot be captured"), "{text}");
 }
 
 #[test]

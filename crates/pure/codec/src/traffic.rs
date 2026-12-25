@@ -47,6 +47,17 @@ pub struct IpPacket {
     pub stands_for: Option<Amount>,
 }
 
+impl IpPacket {
+    /// How much traffic it is.
+    #[must_use]
+    pub fn amount(&self) -> Amount {
+        self.stands_for.unwrap_or(Amount {
+            packets: 1,
+            octets: self.octets.len() as u64,
+        })
+    }
+}
+
 /// User packets hold no key of this core.
 impl HideKeys for TunnelDatagram {
     fn without_keys(&self) -> Self {

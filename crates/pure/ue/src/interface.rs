@@ -3,16 +3,17 @@
 use core::{fmt, net::Ipv4Addr, time::Duration};
 
 use rusty_core_codec::{
+    load::Burst,
     nas::{
         DecodeError, GmmCause, ProtectError,
         sm::{self, PduAddress, SmCause},
     },
     ngap::{NasPdu, RrcEstablishmentCause},
     session::SessionType,
-    traffic::IpPacket,
+    traffic::{Amount, IpPacket},
 };
 use rusty_core_crypto::NasAlgorithm;
-use rusty_core_node::{HideKeys, NodeId};
+use rusty_core_node::{HideKeys, NodeId, Time};
 use rusty_core_types::{Dnn, Guti, PduSessionId, Qfi, STmsi};
 use serde::{Deserialize, Serialize};
 
@@ -42,7 +43,13 @@ impl HideKeys for Message {
                     dnn: _,
                 }
                 | Command::CloseSession(_)
-                | Command::Ping { session: _, to: _ },
+                | Command::Ping { session: _, to: _ }
+                | Command::StartTraffic {
+                    session: _,
+                    to: _,
+                    traffic: _,
+                    until: _,
+                },
             )
             | Self::Uplink(
                 Uplink::Connect {
@@ -103,6 +110,44 @@ pub enum Command {
         /// The host to ask.
         to: Ipv4Addr,
     },
+    /// Exchange test traffic with a host from now on, in place of any earlier traffic. It
+    /// goes on until the phone is told to leave the network or is switched off, or until the
+    /// time given here.
+    StartTraffic {
+        /// The data session to use.
+        session: PduSessionId,
+        /// The host, which has to understand [test traffic](rusty_core_codec::load).
+        to: Ipv4Addr,
+        /// What to send and when.
+        traffic: Traffic,
+        /// From when on the phone sends nothing. It still takes what it asked for before.
+        until: Time,
+    },
+}
+
+/// The traffic of a phone: bursts of packets, and what comes back for each.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Traffic {
+    /// Time from one burst to the next, and before the first one. With [`Timing::Random`],
+    /// it is the average.
+    pub every: Duration,
+    /// How regular the bursts are.
+    pub timing: Timing,
+    /// What the phone sends.
+    pub uplink: Burst,
+    /// What the phone asks the host to send back for each of its bursts, if anything.
+    pub downlink: Option<Burst>,
+    /// Whether every packet is sent. Otherwise one message stands for each burst.
+    pub real: bool,
+}
+
+/// How regular the bursts of a phone are.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Timing {
+    /// Always the same time apart.
+    Steady,
+    /// After a random time, from zero up to twice the average.
+    Random,
 }
 
 /// What a phone tells the gNB over the radio.
@@ -169,10 +214,14 @@ pub enum Timer {
     LongPause,
     /// T3516: the answer to a challenge is no longer of use.
     AnswerLifetime,
+    /// T3519: time to conceal the permanent identity anew.
+    SuciLifetime,
     /// T3580 or T3582: the network did not answer a request about this data session.
     SessionAnswer(PduSessionId),
     /// Nobody answered the ping with this number.
     PingAnswer(u16),
+    /// Time for the next burst of traffic.
+    Burst,
 }
 
 /// What a phone reports about itself.
@@ -284,7 +333,29 @@ pub enum Event {
         /// The session.
         session: PduSessionId,
         /// Why.
-        reason: PingFailure,
+        reason: SendFailure,
+    },
+    /// The phone sent a burst of its traffic.
+    BurstSent {
+        /// The session that it was sent in.
+        session: PduSessionId,
+        /// How much it was, whether as real packets or as an example.
+        amount: Amount,
+    },
+    /// It was time for a burst, and the phone could not send it. It tries again when the
+    /// next one is due.
+    BurstNotSent {
+        /// The session.
+        session: PduSessionId,
+        /// Why.
+        reason: SendFailure,
+    },
+    /// Traffic arrived that the phone had asked for.
+    TrafficReceived {
+        /// The session that it came in.
+        session: PduSessionId,
+        /// How much it was.
+        amount: Amount,
     },
     /// A packet was dropped, because it is not an answer that the phone waits for.
     PacketDropped {
@@ -293,21 +364,21 @@ pub enum Event {
     },
 }
 
-/// Why a phone could not send a ping.
+/// Why a phone could not send a ping or a burst of traffic.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
-pub enum PingFailure {
+pub enum SendFailure {
     /// The phone has no connection as a registered phone.
     NotConnected,
     /// The data session is not open.
     NotOpen,
     /// The phone has no IPv4 address in the session.
     NoIpv4Address,
-    /// The rules of the session do not say in which flow to send the ping, or not in a way
+    /// The rules of the session do not say in which flow to send it, or not in a way
     /// that the phone understands.
     NoFlow,
 }
 
-impl fmt::Display for PingFailure {
+impl fmt::Display for SendFailure {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
             Self::NotConnected => "the phone is not registered or has no connection",
