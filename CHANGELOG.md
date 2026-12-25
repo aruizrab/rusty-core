@@ -9,6 +9,8 @@ vulnerability name its CVE or advisory.
 
 ### Added
 
+- Releases with static binaries for Linux on x86-64 and ARM64, and
+  [a way to check](README.md#download-and-verify) that they were built from this repository.
 - `rusty-core sim`, which runs a scenario in which simulated gNBs connect to the
   core and simulated phones register, open data sessions and send pings, and prints what
   happens.
