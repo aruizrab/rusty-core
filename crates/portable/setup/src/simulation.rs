@@ -14,7 +14,8 @@ use rusty_core_data_network::{self as data_network, DataNetwork};
 use rusty_core_gnb::{self as gnb, Gnb};
 use rusty_core_node::{NodeId, Time};
 use rusty_core_scenario::{
-    self as scenario, Action, Interface, Name, Phone as PhoneSection, Scenario, Subscription,
+    self as scenario, Action, Interface, MisbehaviorKind, Name, Phone as PhoneSection, Scenario,
+    Subscription,
 };
 use rusty_core_sim::{DuplicateNode, Sim};
 use rusty_core_smf as smf;
@@ -84,6 +85,12 @@ pub struct Simulation {
     /// How many pings of each phone should be answered: those over a data session that is
     /// open then. A phone without any is absent.
     pub answered_pings: BTreeMap<NodeId, u64>,
+    /// The phones of which nobody can say in which state they are at the end, because they
+    /// misbehaved after they last registered.
+    pub unpredictable: BTreeSet<NodeId>,
+    /// The phones of which nobody can say how many pings are answered, because they sent some
+    /// in such a state.
+    pub uncounted_pings: BTreeSet<NodeId>,
     /// The names of the faults, each at the place of its number.
     pub faults: Vec<String>,
 }
@@ -109,6 +116,8 @@ impl Simulation {
             registered_at_end: BTreeSet::new(),
             sessions_at_end: BTreeSet::new(),
             answered_pings: BTreeMap::new(),
+            unpredictable: BTreeSet::new(),
+            uncounted_pings: BTreeSet::new(),
             faults: scenario.faults.keys().map(ToString::to_string).collect(),
         };
 
@@ -166,8 +175,14 @@ impl Simulation {
             simulation.add(id, name.as_str(), AnyNode::Gnb(node))?;
             simulation.addresses.insert(id, gnb_address(number));
         }
+        let steps = scenario.timeline.iter();
+        let misbehaving = steps.filter(|step| matches!(step.action, Action::Misbehave(_)));
+        let misbehaving: BTreeSet<_> = misbehaving.map(|step| &step.phone).collect();
         for (name, phone) in &phones {
-            let node = create_phone(scenario, phone, concealment_key.clone())?;
+            let mut node = create_phone(scenario, phone, concealment_key.clone())?;
+            if misbehaving.contains(name) {
+                node.remember();
+            }
             let node = AnyNode::Phone(Box::new(node));
             simulation.add(phone_node(phone.supi), name.as_str(), node)?;
         }
@@ -201,6 +216,7 @@ impl Simulation {
             let mut target = node;
             let command = match &step.action {
                 Action::Register => {
+                    self.unpredictable.remove(&node);
                     // It starts without any session.
                     self.expect_gone(node);
                     last_registrations.insert(node, step.at);
@@ -240,12 +256,7 @@ impl Simulation {
                     {
                         last_openings.insert(session, step.at);
                     }
-                    let command = Command::OpenSession {
-                        session: open.session,
-                        session_type: session_type(open.session_type),
-                        dnn: open.dnn.clone(),
-                    };
-                    command.into()
+                    open_session(open).into()
                 }
                 Action::CloseSession(session) => {
                     // A phone does not close a session that it only just asked for.
@@ -275,13 +286,15 @@ impl Simulation {
                     .into()
                 }
                 Action::Ping(session) => {
-                    if self.sessions_at_end.contains(&(node, *session)) {
-                        *self.answered_pings.entry(node).or_default() += 1;
-                    }
+                    self.expect_answer(node, *session);
                     let (session, to) = (*session, HOST);
                     Command::Ping { session, to }.into()
                 }
                 Action::StartTraffic(traffic) => start_traffic(traffic).into(),
+                Action::Misbehave(misbehavior) => {
+                    self.expect_anything(node);
+                    misbehave(*misbehavior).into()
+                }
             };
             steps.push(Step {
                 at: step.at,
@@ -295,6 +308,21 @@ impl Simulation {
         let timeline = AnyNode::Timeline(Timeline::new(steps));
         self.add(TIMELINE, TIMELINE_NAME, timeline)?;
         Ok(())
+    }
+
+    /// The phone sends a ping. It gets an answer if the data session is open.
+    fn expect_answer(&mut self, phone: NodeId, session: PduSessionId) {
+        if self.unpredictable.contains(&phone) {
+            self.uncounted_pings.insert(phone);
+        } else if self.sessions_at_end.contains(&(phone, session)) {
+            *self.answered_pings.entry(phone).or_default() += 1;
+        }
+    }
+
+    /// The phone misbehaves, so nothing is certain until it registers again.
+    fn expect_anything(&mut self, phone: NodeId) {
+        self.expect_gone(phone);
+        self.unpredictable.insert(phone);
     }
 
     /// The phone is not registered after a step, and has no session.
@@ -321,6 +349,14 @@ impl Simulation {
     }
 }
 
+fn open_session(open: &scenario::OpenSession) -> Command {
+    Command::OpenSession {
+        session: open.session,
+        session_type: session_type(open.session_type),
+        dnn: open.dnn.clone(),
+    }
+}
+
 fn start_traffic(traffic: &scenario::Traffic) -> Command {
     Command::StartTraffic {
         session: traffic.session,
@@ -336,6 +372,19 @@ fn start_traffic(traffic: &scenario::Traffic) -> Command {
             real: traffic.real,
         },
         until: Time::ZERO.after(traffic.until),
+    }
+}
+
+const fn misbehave(misbehavior: scenario::Misbehavior) -> Command {
+    Command::Misbehave {
+        how: match misbehavior.how {
+            MisbehaviorKind::Replay => ue::Misbehavior::Replay,
+            MisbehaviorKind::Flood => ue::Misbehavior::Flood,
+            MisbehaviorKind::Malformed => ue::Misbehavior::Malformed,
+            MisbehaviorKind::WrongKeys => ue::Misbehavior::WrongKeys,
+        },
+        count: misbehavior.count,
+        every: misbehavior.every,
     }
 }
 

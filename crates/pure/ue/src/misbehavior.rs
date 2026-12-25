@@ -1,0 +1,340 @@
+//! Phones that do what no honest one does: they replay, flood, talk nonsense, or use keys
+//! that nobody knows.
+//!
+//! The rest of the phone does not know about it, and goes on as if nothing happened.
+
+use alloc::{collections::VecDeque, vec, vec::Vec};
+use core::time::Duration;
+
+use rusty_core_codec::{
+    damage::damage,
+    nas::{
+        AccessType, DeregistrationRequest, IdentityResponse, KeySet, Message as Nas, NasContainer,
+        RegistrationKind, RegistrationRequest, RequestType, SecurityContext, SecurityHeader, Side,
+        UlNasTransport,
+        sm::{self, EstablishmentRequest, Transaction},
+    },
+    ngap::{NasPdu, RrcEstablishmentCause},
+    session::SessionType,
+    traffic::IpPacket,
+};
+use rusty_core_crypto::{NasAlgorithm, key::KAmf};
+use rusty_core_node::TimerId;
+use rusty_core_types::{Guti, PduSessionId};
+use serde::{Deserialize, Serialize};
+
+use crate::{
+    Ctx, Deregistered, Event, Message, Misbehavior, Phone, State, Timer, Uplink,
+    session::{CAPABILITY, Security},
+};
+
+/// How many of its last messages a phone remembers.
+const REMEMBERED: usize = 32;
+/// The longest message or packet of random octets.
+const MAX_NONSENSE: u64 = 100;
+
+/// The data session that a request in some message asks for. Honest use begins at 1.
+const SESSION: PduSessionId = match PduSessionId::new(15) {
+    Ok(id) => id,
+    Err(_) => panic!("15 is a valid number"),
+};
+
+/// What a phone needs to misbehave.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub(crate) struct Misbehaving {
+    /// The last signaling messages that it sent, the oldest first.
+    sent: VecDeque<Uplink>,
+    plan: Option<Plan>,
+}
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+struct Plan {
+    how: Misbehavior,
+    /// How many messages are left.
+    left: u32,
+    every: Duration,
+    next: Option<TimerId>,
+}
+
+impl Misbehaving {
+    pub(crate) fn remember(&mut self, uplink: &Uplink) {
+        if self.sent.len() == REMEMBERED {
+            self.sent.pop_front();
+        }
+        self.sent.push_back(uplink.clone());
+    }
+}
+
+impl Phone {
+    /// Makes the phone keep a copy of the last messages that it sent, so that it can
+    /// [replay](Misbehavior::Replay) them. Only do this for phones that will.
+    pub fn remember(&mut self) {
+        self.misbehaving.get_or_insert_default();
+    }
+
+    /// Ends all misbehavior.
+    pub(crate) fn behave(&mut self, ctx: &mut Ctx<'_>) {
+        let plan = (self.misbehaving.as_mut()).and_then(|misbehaving| misbehaving.plan.take());
+        if let Some(next) = plan.and_then(|plan| plan.next) {
+            ctx.cancel_timer(next);
+        }
+    }
+
+    pub(crate) fn start_misbehaving(
+        &mut self,
+        how: Misbehavior,
+        count: u32,
+        every: Duration,
+        ctx: &mut Ctx<'_>,
+    ) {
+        self.behave(ctx);
+        ctx.emit(|| Event::Misbehaves(how));
+        if how == Misbehavior::Flood {
+            // It leaves its connection for new ones, and does not care for the answers.
+            self.advance(|phone, state| {
+                let known = phone.stop_everything(state, ctx);
+                State::Deregistered(Deregistered {
+                    known,
+                    ..Deregistered::default()
+                })
+            });
+        }
+        self.misbehaving.get_or_insert_default().plan = Some(Plan {
+            how,
+            left: count,
+            // Without any wait, time could stand still.
+            every: every.max(Duration::from_nanos(1)),
+            next: None,
+        });
+        self.misbehave(ctx);
+    }
+
+    /// Sends the next message, and plans the one after it.
+    pub(crate) fn misbehave(&mut self, ctx: &mut Ctx<'_>) {
+        let plan = (self.misbehaving.as_mut()).and_then(|misbehaving| misbehaving.plan.as_mut());
+        let Some(plan) = plan else {
+            return;
+        };
+        plan.next = None;
+        let Some(left) = plan.left.checked_sub(1) else {
+            return;
+        };
+        plan.left = left;
+        let how = plan.how;
+        if left > 0 {
+            plan.next = Some(ctx.set_timer(plan.every, Timer::Misbehave));
+        }
+        match how {
+            Misbehavior::Replay => self.replay(ctx),
+            Misbehavior::Flood => {
+                let request = self.registration_request(ctx).encode();
+                let request = request.expect("a request without lists always fits");
+                self.connect_with(request, ctx);
+                if left == 0 {
+                    self.drop_connection(ctx);
+                }
+            }
+            Misbehavior::Malformed => self.send_malformed(ctx),
+            Misbehavior::WrongKeys => self.send_with_wrong_keys(ctx),
+        }
+    }
+
+    fn replay(&mut self, ctx: &mut Ctx<'_>) {
+        let sent = self
+            .misbehaving
+            .as_ref()
+            .map(|misbehaving| &misbehaving.sent);
+        let old = sent.and_then(|sent| sent.get(random_index(sent.len(), ctx)));
+        match old.cloned() {
+            // Not remembered again, or old messages would soon be all that there is.
+            Some(uplink) => ctx.send(self.gnb, Message::Uplink(uplink)),
+            None => ctx.emit(|| Event::NothingToReplay),
+        }
+    }
+
+    fn send_malformed(&mut self, ctx: &mut Ctx<'_>) {
+        let session = match &self.state {
+            State::Registered(registered) => registered.sessions.open().next().map(|(id, _)| id),
+            State::Deregistered(_) | State::Registering(_) | State::Leaving(_) => None,
+        };
+        // Most of what a core reads is signaling.
+        if let Some(session) = session
+            && let Ok((_, flow)) = self.way_out(session)
+            && ctx.random_below(4) == 0
+        {
+            let packet = IpPacket {
+                octets: nonsense(ctx),
+                stands_for: None,
+            };
+            let uplink = Uplink::Data {
+                session,
+                flow,
+                packet,
+            };
+            ctx.send(self.gnb, Message::Uplink(uplink));
+            return;
+        }
+        let mut octets = if ctx.random_below(4) == 0 {
+            nonsense(ctx)
+        } else {
+            let message = self.some_message(ctx).encode();
+            let mut octets = message.expect("short messages always fit");
+            for _ in 0..=ctx.random_below(3) {
+                damage(&mut octets, &mut |bound| ctx.random_below(bound));
+            }
+            octets
+        };
+        let is_protected = ctx.random_below(4) > 0;
+        // Like the messages of an honest phone, or the core would not look further.
+        let header = if self.is_connected() {
+            SecurityHeader::IntegrityCiphered
+        } else {
+            SecurityHeader::Integrity
+        };
+        if let Some(security) = self.security().filter(|_| is_protected) {
+            // It stops once every count is used up, like an honest phone.
+            let Ok(protected) = security.context.protect_anything(header, octets) else {
+                return;
+            };
+            octets = protected;
+            if ctx.random_below(8) == 0 {
+                damage(&mut octets, &mut |bound| ctx.random_below(bound));
+            }
+        }
+        self.send_somehow(octets, ctx);
+    }
+
+    fn send_with_wrong_keys(&mut self, ctx: &mut Ctx<'_>) {
+        let mut key = [0; 32];
+        ctx.fill_random(&mut key);
+        let key = KAmf::from_bytes(key);
+        let mut context = SecurityContext::new(Side::Phone, &key, NasAlgorithm::Aes);
+        let message = self.some_message(ctx);
+        let protected = if self.is_connected() {
+            context.protect(&message)
+        } else {
+            // The network can only look for the keys if it can read who it is.
+            match message {
+                Nas::RegistrationRequest(request) => context.protect_initial(request),
+                Nas::DeregistrationRequest(request) => context.protect_initial(request),
+                message => context.protect(&message),
+            }
+        };
+        self.send_somehow(protected.expect("short messages always fit"), ctx);
+    }
+
+    /// The keys that the phone uses for its messages.
+    const fn security(&mut self) -> Option<&mut Security> {
+        match &mut self.state {
+            State::Registered(registered) => registered.session.keys(),
+            State::Registering(_) | State::Leaving(_) => None,
+            State::Deregistered(deregistered) => deregistered.known.security.as_mut(),
+        }
+    }
+
+    const fn is_connected(&self) -> bool {
+        match &self.state {
+            State::Registered(registered) => registered.connected,
+            State::Registering(_) | State::Leaving(_) => true,
+            State::Deregistered(_) => false,
+        }
+    }
+
+    const fn guti(&self) -> Option<Guti> {
+        match &self.state {
+            State::Registered(registered) => registered.guti,
+            State::Registering(_) | State::Leaving(_) => None,
+            State::Deregistered(deregistered) => deregistered.known.guti,
+        }
+    }
+
+    /// Sends it on the connection that the phone has, or else on a new one.
+    fn send_somehow(&self, octets: Vec<u8>, ctx: &mut Ctx<'_>) {
+        if self.is_connected() {
+            ctx.send(self.gnb, Message::Uplink(Uplink::Nas(NasPdu(octets))));
+        } else {
+            self.connect_with(octets, ctx);
+        }
+    }
+
+    fn connect_with(&self, octets: Vec<u8>, ctx: &mut Ctx<'_>) {
+        let connect = Uplink::Connect {
+            cause: RrcEstablishmentCause::MoSignalling,
+            s_tmsi: self.guti().map(Guti::s_tmsi),
+            nas: octets.into(),
+        };
+        ctx.send(self.gnb, Message::Uplink(connect));
+    }
+
+    fn registration_request(&mut self, ctx: &mut Ctx<'_>) -> Nas {
+        let key_set = self.key_set();
+        let request = RegistrationRequest {
+            kind: RegistrationKind::Initial,
+            follow_on: false,
+            key_set,
+            identity: self.identity(self.guti(), ctx),
+            security_capability: Some(CAPABILITY),
+            requested_slices: None,
+            container: None,
+        };
+        request.into()
+    }
+
+    fn key_set(&mut self) -> Option<KeySet> {
+        self.security()
+            .and_then(|keys| KeySet::native(keys.key_set))
+    }
+
+    /// One of the messages that an honest phone could send. If the core took it for a real one,
+    /// it would do something.
+    fn some_message(&mut self, ctx: &mut Ctx<'_>) -> Nas {
+        match ctx.random_below(4) {
+            0 => self.registration_request(ctx),
+            1 => {
+                let request = DeregistrationRequest {
+                    switch_off: ctx.random_below(2) == 0,
+                    access: AccessType::ThreeGpp,
+                    key_set: self.key_set(),
+                    identity: self.identity(self.guti(), ctx),
+                };
+                request.into()
+            }
+            2 => {
+                let identity = Some(self.identity(None, ctx));
+                IdentityResponse { identity }.into()
+            }
+            _ => {
+                let request = EstablishmentRequest {
+                    session_type: Some(SessionType::Ipv4),
+                    ..EstablishmentRequest::default()
+                };
+                let message = sm::Message {
+                    session: Some(SESSION),
+                    transaction: Transaction::new(1),
+                    body: request.into(),
+                };
+                let transport = UlNasTransport {
+                    session: SESSION,
+                    payload: NasContainer(message.encode().expect("requests are short")),
+                    request: Some(RequestType::Initial),
+                    slice: None,
+                    dnn: None,
+                };
+                transport.into()
+            }
+        }
+    }
+}
+
+fn random_index(length: usize, ctx: &mut Ctx<'_>) -> usize {
+    let index = ctx.random_below(length as u64);
+    usize::try_from(index).expect("it is below a number of this type")
+}
+
+/// Up to [`MAX_NONSENSE`] random octets.
+fn nonsense(ctx: &mut Ctx<'_>) -> Vec<u8> {
+    let length = ctx.random_below(MAX_NONSENSE + 1);
+    let mut octets = vec![0; usize::try_from(length).expect("it is small")];
+    ctx.fill_random(&mut octets);
+    octets
+}

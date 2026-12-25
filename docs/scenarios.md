@@ -127,8 +127,9 @@ Each step of the `timeline` has a time (`at`), a `phone` and what it does (`do`)
 | `close_session` | asks to release a data session |
 | `network_close_session` | loses a data session, because the network releases it |
 | `ping` | sends one ping to a host in the data network |
+| `replay`, `flood`, `malformed`, `wrong_keys` | [misbehaves](#misbehaving-phones) |
 
-The last four have more keys, all optional:
+Those about a data session have more keys, all optional:
 
 | Key | Says | If absent |
 |---|---|---|
@@ -162,6 +163,36 @@ A phone only does this while it is registered and connected. Otherwise it report
 it could not. The same happens if the session is in use already, or if the network told
 the phone to wait before it asks again. A phone that registers again starts without data
 sessions.
+
+### Misbehaving phones
+
+A phone can also do what no honest one does. Try
+[`misbehaving-phones.yaml`](../scenarios/misbehaving-phones.yaml).
+
+| `do` | The phone sends |
+|---|---|
+| `replay` | messages that it sent before, octet for octet, picked at random from its last 32 |
+| `flood` | requests to be registered, each on a new connection, without ever answering |
+| `malformed` | messages with random damage or of random octets, most of them with valid protection, and such packets if it has a data session |
+| `wrong_keys` | messages that make sense, but are protected with keys that the core does not have |
+
+| Key | Says | If absent |
+|---|---|---|
+| `count` | How many messages it sends | 1 |
+| `every` | The time between two of them. More than zero | `100ms` |
+
+```yaml
+timeline:
+  - {at: 1s, phone: phone-1, do: register}
+  - {at: 5s, phone: phone-1, do: malformed, count: 500, every: 20ms}
+  - {at: 20s, phone: phone-1, do: register}
+```
+
+A phone can misbehave at any time, also before it registers. It stops early when it has to
+`register`, `deregister` or `switch_off`, or misbehave in another way. From then on until it
+has to `register` again, nobody can say in which state it is. So the run does not
+check that, nor the number of its answered pings if it sent any in this time. All other phones
+have to get what they ask for, or the run fails.
 
 ## Groups
 

@@ -103,7 +103,8 @@ impl HideKeys for Message {
                 | Command::OpenSession { .. }
                 | Command::CloseSession(_)
                 | Command::Ping { .. }
-                | Command::StartTraffic { .. },
+                | Command::StartTraffic { .. }
+                | Command::Misbehave { .. },
             )
             | Self::AmfCommand(amf::Command::Deregister { supi: _, cause: _ })
             | Self::SmfCommand(smf::Command::ReleaseSession {

@@ -28,6 +28,8 @@ vulnerability name its CVE or advisory.
 - Faults in a scenario: messages that are lost, late, changed or doubled on any interface, and
   functions, gNBs and N2 associations that fail. Each one has a name, which the output shows with
   what it did.
+- Phones that misbehave, with the steps `replay`, `flood`, `malformed` and `wrong_keys` of a
+  scenario, while a run still checks that all honest phones are served.
 - A check that a ping through the core gives the same bytes in every native run and on wasm.
 - Milenage and the 5G-AKA key hierarchy down to the NAS and gNB keys.
 - Encryption and integrity of NAS signaling with AES (128-NEA2 and 128-NIA2).
