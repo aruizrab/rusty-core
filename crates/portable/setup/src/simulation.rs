@@ -160,6 +160,7 @@ impl Simulation {
     /// Adds what makes the steps happen, unless there are none.
     fn add_timeline(&mut self, scenario: &Scenario) -> Result<(), SetupError> {
         let mut steps = Vec::new();
+        let mut last_registrations = BTreeMap::new();
         for step in &scenario.timeline {
             let phone = scenario.phones.get(&step.phone);
             let phone = phone.ok_or(SetupError::UnknownName)?;
@@ -170,6 +171,7 @@ impl Simulation {
                 Action::Register => {
                     // It starts without any session.
                     self.expect_gone(node);
+                    last_registrations.insert(node, step.at);
                     if is_valid {
                         self.registered_at_end.insert(node);
                     }
@@ -184,7 +186,11 @@ impl Simulation {
                     Command::SwitchOff.into()
                 }
                 Action::NetworkDeregister => {
-                    self.expect_gone(node);
+                    // The AMF hears of the removal before a registration that starts at the
+                    // same time, which then goes on (TS 24.501 §5.5.2.3.5 d).
+                    if last_registrations.get(&node) != Some(&step.at) {
+                        self.expect_gone(node);
+                    }
                     target = AMF;
                     amf::Command::Deregister {
                         supi: phone.supi,

@@ -43,8 +43,8 @@ A phone can leave by itself (`deregister`, `switch_off`) or be removed
 it has to `register` again. A phone that left by itself then uses the keys that it has. One
 that was removed forgets them and is authenticated again (TS 24.501 §5.5.2.3.2), unless it
 had no connection when it was removed: the core cannot call it yet, so it does not learn
-of it. As with other steps, leave some time after `register`, because the core cannot
-remove a phone that it does not know yet.
+of it. A `register` at the same time as a `network_deregister` wins, because the core hears
+of the removal first.
 
 Every slice leads to one data network, `internet`. **Only IPv4 data sessions with it
 work so far.** A phone that asks for `ipv4v6` gets an IPv4 session. The core refuses the

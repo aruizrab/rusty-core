@@ -84,6 +84,18 @@ impl Network {
         reports.0
     }
 
+    /// The phone loses its connection, which the gNB tells it.
+    fn disconnect(&mut self) {
+        let [phone, gnb] = ["phone-1", "gnb-1"].map(|name| self.node(name));
+        let release = Message::Downlink(Downlink::Release);
+        let mut reports = Reports::default();
+        let sim = &mut self.simulation.sim;
+        sim.send(gnb, phone, release, &mut reports);
+        sim.run_until(sim.now(), &mut reports);
+        let dropped = |event: &Event| matches!(event, Event::Phone(ue::Event::Unexpected { .. }));
+        assert!(!reports.0.iter().any(dropped), "{:?}", reports.0);
+    }
+
     /// How many data sessions the phone, the SMF and the UPF have, if the phone and the core
     /// agree on whether it is registered.
     fn sessions(&self, is_registered: bool) -> [usize; 3] {
@@ -123,6 +135,12 @@ impl Network {
         state.retain(|character| !character.is_ascii_hexdigit());
         state
     }
+}
+
+/// Whether the AMF got a phone on a new connection.
+fn has_connected(reports: &[Event]) -> bool {
+    let connected = |event: &Event| matches!(event, Event::Amf(amf::Event::PhoneConnected { .. }));
+    reports.iter().any(connected)
 }
 
 fn departures(reports: &[Event]) -> Vec<String> {
@@ -197,17 +215,17 @@ fn a_phone_without_a_connection_can_leave() {
     for command in [Command::Deregister, Command::SwitchOff] {
         let mut network = Network::new(&[(1000, "register"), (2000, "open_session")]);
         network.run_until(3000);
-        let phone = network.node("phone-1");
-        let release = Message::Downlink(Downlink::Release);
-        network.send([(phone, release)]);
+        network.disconnect();
         // The core has not noticed anything.
+        let phone = network.node("phone-1");
         let reports = network.send([(phone, command.into())]);
+        assert!(has_connected(&reports), "{reports:?}");
         assert_eq!(departures(&reports).len(), 2, "{reports:?}");
         assert_eq!(network.sessions(false), [0, 0, 0]);
     }
 }
 
-/// The phone notices it when it comes back.
+/// The phone does not learn it, but can register again.
 #[test]
 fn a_phone_without_a_connection_can_be_removed() {
     let mut network = Network::new(&[(1000, "register"), (2000, "open_session")]);
@@ -215,16 +233,17 @@ fn a_phone_without_a_connection_can_be_removed() {
     let [phone, gnb, amf] = ["phone-1", "gnb-1", "amf"].map(|name| network.node(name));
     let sim = &mut network.simulation.sim;
     sim.send(phone, gnb, Message::Uplink(Uplink::Release), &mut ());
-    let release = Message::Downlink(Downlink::Release);
-    network.send([(phone, release)]);
+    network.disconnect();
     let removal = amf::Command::Deregister {
         supi: network.supi,
         cause: GmmCause::ServicesNotAllowed,
     };
     let reports = network.send([(amf, removal.into())]);
     assert_eq!(departures(&reports), ["Removed(ServicesNotAllowed)"]);
+    assert!(network.phone_is_registered(), "it does not know yet");
 
-    network.send([(phone, Command::Register.into())]);
+    let reports = network.send([(phone, Command::Register.into())]);
+    assert!(has_connected(&reports), "{reports:?}");
     assert_eq!(network.sessions(true), [0, 0, 0]);
     let session = PduSessionId::new(1).unwrap();
     assert_eq!(
@@ -250,6 +269,29 @@ fn the_phone_and_the_network_can_end_the_registration_at_once() {
             assert_eq!(departures(&reports).len(), 2, "{reports:?}");
             assert_eq!(network.sessions(false), [0, 0, 0]);
             network.run_until(101_000);
+            assert_eq!(network.sessions(true), [0, 0, 0]);
+        }
+    }
+}
+
+/// The AMF hears of the removal first, so the phone registers after it (TS 24.501
+/// §5.5.2.3.5 d).
+#[test]
+fn a_registration_wins_over_a_removal_at_the_same_time() {
+    for start in [&[][..], &[(1000, "register"), (1500, "open_session")]] {
+        for ways in [
+            ["register", "network_deregister"],
+            ["network_deregister", "register"],
+        ] {
+            if start.is_empty() && ways[0] == "network_deregister" {
+                continue; // `validate` refuses it.
+            }
+            let mut steps = start.to_vec();
+            steps.extend(ways.map(|way| (2000, way)));
+            let mut network = Network::new(&steps);
+            network.run_until(60_000);
+            assert!(!network.simulation.registered_at_end.is_empty());
+            assert_eq!(network.simulation.sessions_at_end, [].into());
             assert_eq!(network.sessions(true), [0, 0, 0]);
         }
     }

@@ -103,8 +103,10 @@
 //! - It does not subscribe to changes in the UDM (step 14c).
 //! - It keeps the temporary identity and the keys of a phone without a connection, also if
 //!   the phone left by itself (TS 33.501 §6.8.1.1.1). They go when the phone is
-//!   authenticated again, rejected or removed, or when its message counters are used up,
-//!   however long that takes. That is one entry at most for each subscriber.
+//!   authenticated again or rejected, when it confirms that it was removed, or when its
+//!   message counters are used up, however long that takes. A phone that was removed and
+//!   did not confirm it may still have its keys, and can register with them. That is one
+//!   entry at most for each subscriber.
 //! - It never tells a phone to leave and register again.
 //! - It does not authenticate a phone that connects only to leave, and whose request it
 //!   cannot check. It drops the request.

@@ -298,7 +298,7 @@ fn tells_the_amf_what_a_phone_may_do_and_remembers_the_amf() {
     }
 }
 
-/// TS 29.503 §5.3.2.4.2. Only the pointer of the AMF may differ (§6.2.3.2.3.2).
+/// TS 29.503 §5.3.2.4.2. Only the pointer of the AMF may differ (§6.2.6.2.7).
 #[test]
 fn forgets_the_amf_only_for_that_amf() {
     let mut network = Network::new(subscriber(0));

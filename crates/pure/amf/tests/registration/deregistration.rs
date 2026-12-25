@@ -322,6 +322,7 @@ fn makes_a_phone_leave() {
 #[test]
 fn tells_a_silent_phone_four_more_times_to_leave() {
     let (mut network, mut phone) = Network::registered();
+    let back = returning(&network);
     remove(&mut network);
     for _ in 0..4 {
         network.wait(ALMOST).assert_silent();
@@ -335,6 +336,8 @@ fn tells_a_silent_phone_four_more_times_to_leave() {
     assert_eq!(log.release_cause(), UNSPECIFIED);
     network.assert_released();
     network.wait(FOREVER).assert_silent();
+    // It may have heard nothing, and still have its keys.
+    assert!(can_come_back(&mut network, &mut phone, &back));
 }
 
 /// TS 24.501 §5.5.2.3.5 b.

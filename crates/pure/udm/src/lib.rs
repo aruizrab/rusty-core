@@ -214,7 +214,7 @@ impl Udm {
 
     /// Forgets which AMF serves a phone (TS 29.503 §5.3.2.4.2). Only that AMF can ask for
     /// this, so that a late request does not remove its successor. The pointer of an AMF
-    /// does not count there (§6.2.3.2.3.2).
+    /// does not count there (§6.2.6.2.7).
     fn deregister_amf(
         &mut self,
         request: &DeregisterAmf,
