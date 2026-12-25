@@ -16,7 +16,7 @@ pub(super) struct Labels {
     /// The input that a node handles now, and the label of what the node does next.
     current: Option<(u64, Option<u64>)>,
     /// The labels of events that can still cause others. Those without a label are left out, so
-    /// a run without faults needs no memory for this.
+    /// a run without faults and misbehavior needs no memory for this.
     pending: BTreeMap<u64, Pending>,
     /// Events that cause no more once the next input is handled. A copy of a message can still
     /// name them until then, although a later fault struck the original.
@@ -25,8 +25,8 @@ pub(super) struct Labels {
 
 struct Pending {
     label: u64,
-    /// For a timer, whose it is.
-    timer_of: Option<NodeId>,
+    /// For a timer and the start of a node, whose it is. It is gone if that node restarts.
+    only_for: Option<NodeId>,
 }
 
 impl Labels {
@@ -68,9 +68,9 @@ impl Labels {
         }
     }
 
-    fn remember(&mut self, id: u64, label: Option<u64>, timer_of: Option<NodeId>) {
+    fn remember(&mut self, id: u64, label: Option<u64>, only_for: Option<NodeId>) {
         if let Some(label) = label {
-            self.pending.insert(id, Pending { label, timer_of });
+            self.pending.insert(id, Pending { label, only_for });
         }
     }
 
@@ -95,10 +95,10 @@ impl Labels {
                 self.ending.push(id);
             }
             FaultEffect::Restarted => {
-                // Its timers are gone without a word.
+                // Its timers are gone without a word, and a start that is still to come.
                 self.pending
-                    .retain(|_, pending| pending.timer_of != Some(node));
-                self.remember(id, Some(id), None);
+                    .retain(|_, pending| pending.only_for != Some(node));
+                self.remember(id, Some(id), Some(node));
             }
         }
     }
@@ -118,8 +118,9 @@ mod tests {
     #[derive(Default)]
     struct Open {
         labels: Labels,
-        /// What causes a message to arrive or a node to start.
+        /// What causes a message to arrive.
         inputs: BTreeSet<u64>,
+        /// Also starts, which are gone too if the node restarts.
         timers: BTreeMap<u64, NodeId>,
         most: usize,
     }
@@ -164,7 +165,7 @@ mod tests {
                     }
                     FaultEffect::Restarted => {
                         self.timers.retain(|_, node| *node != event.node);
-                        self.inputs.insert(id);
+                        self.timers.insert(id, event.node);
                     }
                     FaultEffect::Disconnected { .. } => {}
                 },
@@ -182,6 +183,7 @@ mod tests {
   c-late: {at: 5s, do: delay, by: 5ms, interface: radio, chance: \"20%\"}
   d-late: {at: 5s, do: delay, by: 5ms, interface: n2, chance: \"20%\"}
   crash: {at: 12s, do: restart, node: amf}
+  crash-again: {at: 12s, do: restart, node: amf}
   cut: {at: 14s, do: disconnect, node: gnb-1}
 
 capture:";
