@@ -13,7 +13,7 @@ use rusty_core_codec::{
 };
 use rusty_core_node::NodeId;
 use rusty_core_smf::{self as smf, AddressRange, DataNetwork, Smf};
-use rusty_core_types::{Dnn, Snssai};
+use rusty_core_types::{Dnn, SmallMap, Snssai};
 use rusty_core_upf as upf;
 
 /// The name of the data network, for people and in signaling.
@@ -46,7 +46,7 @@ pub(crate) fn smf_choices(slices: &[Snssai], smf: NodeId) -> BTreeMap<Snssai, Sm
 
 /// What a subscriber may do in every slice: open IPv4 sessions with the data network, on
 /// the terms of the operator.
-pub(crate) fn data_networks(slices: &[Snssai]) -> BTreeMap<Snssai, BTreeMap<Dnn, SessionData>> {
+pub(crate) fn data_networks(slices: &[Snssai]) -> SmallMap<Snssai, SmallMap<Dnn, SessionData>> {
     let data = SessionData {
         types: Allowed {
             default: SessionType::Ipv4,
@@ -59,7 +59,7 @@ pub(crate) fn data_networks(slices: &[Snssai]) -> BTreeMap<Snssai, BTreeMap<Dnn,
         default_qos: None,
         ambr: None,
     };
-    let networks = BTreeMap::from([(internet(), data)]);
+    let networks = SmallMap::from([(internet(), data)]);
     let slices = slices.iter().copied();
     slices.map(|slice| (slice, networks.clone())).collect()
 }
