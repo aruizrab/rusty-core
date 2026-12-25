@@ -22,7 +22,8 @@ an approach in an issue before writing a large change.
 - **Tests.** New behavior and bug fixes come with automated tests. A change that
   adds major functionality without them is not accepted.
 - **Documentation**, updated in the same pull request. Changes that users notice
-  get a line in the [changelog](CHANGELOG.md).
+  get a line in the [changelog](CHANGELOG.md). A new interface or actor, or a secret in
+  a new place, goes into the [threat model](docs/threat-model.md).
 - **Spec references**, where code follows a 3GPP rule. [How to write
   them](#references-to-specifications).
 - **An ADR** in [`docs/adr`](docs/adr) for decisions that are costly to reverse.

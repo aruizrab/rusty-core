@@ -1,6 +1,7 @@
 # Security policy
 
-**Rusty Core is pre-alpha. Do not run it in a production network.**
+**Rusty Core is pre-alpha. Do not run it in a production network.** The
+[threat model](docs/threat-model.md) says what it protects against and what is missing.
 
 ## Report a vulnerability
 
