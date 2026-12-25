@@ -211,7 +211,8 @@ struct Deregistered {
 }
 
 impl Deregistered {
-    /// Whether the phone registers by itself, without being told to.
+    /// Whether the phone registers by itself, without being told to. One that misbehaved can
+    /// also be [coming back](Phone::is_coming_back).
     const fn will_register(&self) -> bool {
         self.retry.is_some() || self.register_after_refusal || self.register_on_release
     }
@@ -247,17 +248,6 @@ struct Registered {
     sessions: DataSessions,
     /// Whether there is a radio connection.
     connected: bool,
-}
-
-impl State {
-    /// Whether the phone is registering, or does so later by itself.
-    const fn will_register(&self) -> bool {
-        match self {
-            Self::Registering(_) => true,
-            Self::Deregistered(deregistered) => deregistered.will_register(),
-            Self::Registered(_) | Self::Leaving(_) => false,
-        }
-    }
 }
 
 impl Phone {
@@ -320,6 +310,17 @@ impl Phone {
         self.traffic.counts()
     }
 
+    /// Whether the phone, in this state, is registering or does so later by itself.
+    fn will_register(&self, state: &State) -> bool {
+        match state {
+            State::Registering(_) => true,
+            State::Deregistered(deregistered) => {
+                deregistered.will_register() || self.is_coming_back()
+            }
+            State::Registered(_) | State::Leaving(_) => false,
+        }
+    }
+
     /// Takes the state out, handles an input and puts the next state in.
     fn advance(&mut self, next: impl FnOnce(&mut Self, State) -> State) {
         let nothing = State::Deregistered(Deregistered::default());
@@ -354,7 +355,7 @@ impl Phone {
                         session_type,
                         dnn,
                     };
-                    phone.open_later(wanted, state.will_register(), ctx);
+                    phone.open_later(wanted, phone.will_register(&state), ctx);
                     return state;
                 };
                 phone.open_session(&mut registered, session, session_type, dnn, ctx);

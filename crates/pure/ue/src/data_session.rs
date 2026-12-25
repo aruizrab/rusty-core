@@ -309,7 +309,7 @@ impl Phone {
                 phone.stay(registered, ctx)
             }
             state => {
-                if !state.will_register() {
+                if !phone.will_register(&state) {
                     phone.forget_wanted(ctx);
                 }
                 state
