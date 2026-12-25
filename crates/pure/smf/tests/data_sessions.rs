@@ -41,8 +41,8 @@ use rusty_core_codec::{
     session::{Ambr, Arp, ArpPriority, BitRate, FiveQi, SessionType, SscMode},
 };
 use rusty_core_node::NodeId;
-use rusty_core_smf::{self as smf, AddressRange, DataNetwork, Event, Message};
-use rusty_core_types::{PduSessionId, Qfi, Supi, Teid};
+use rusty_core_smf::{self as smf, AddressRange, DataNetwork, Event, Message, Smf};
+use rusty_core_types::{Dnn, PduSessionId, Qfi, Supi, Teid};
 
 const AMF: NodeId = NodeId::new(6, 0);
 const OTHER_AMF: NodeId = NodeId::new(6, 1);
@@ -461,6 +461,15 @@ impl Core {
                 };
                 (self.network.sessions_of_smf()[0], response.into())
             }
+            pfcp::Body::SessionDeletionRequest(_) => {
+                let response = pfcp::SessionDeletionResponse {
+                    cause,
+                    offending_element: None,
+                    usage: vec![],
+                    more_reports: None,
+                };
+                (self.network.sessions_of_smf()[0], response.into())
+            }
             other => panic!("{other:?}"),
         };
         let header = pfcp::Header {
@@ -839,6 +848,82 @@ fn an_address_stays_reserved_until_the_upf_lets_it_go() {
         assert_eq!(response.result.is_ok(), is_free);
         core.network.run(SECONDS);
     }
+}
+
+#[test]
+fn the_upf_is_asked_to_delete_a_session_until_it_does() {
+    use pfcp::Cause::{PfcpEntityInCongestion, SystemFailure};
+    let mut core = Core::new();
+    let first = core.opened(1);
+    let second = core.opened(2);
+    let mut caught = core.catch(common::DELETION);
+    core.release(first);
+    core.sent();
+    for cause in [PfcpEntityInCongestion, SystemFailure] {
+        core.upf_refuses(&caught, cause);
+        // Both addresses are still in use, and nothing is sent right away.
+        core.create(3);
+        core.answer_question(Ok(subscription()));
+        assert_eq!(
+            core.created().unwrap_err().error,
+            nsmf::Error::InsufficientResources
+        );
+        caught = core.catch(common::DELETION);
+        core.network.run(SECONDS * 29);
+        assert!(caught.borrow().is_empty());
+        core.network.run(SECONDS);
+        assert!(!caught.borrow().is_empty());
+    }
+    // Now it gets the request.
+    core.network.fate = Box::new(deliver);
+    core.network.run(SECONDS * 5);
+    core.offered(3);
+    // The session of the other phone went on all the time.
+    assert_eq!(core.network.sessions_of_upf().len(), 2);
+    core.release(second);
+    core.sent();
+    assert_eq!(core.network.sessions_of_upf().len(), 1);
+}
+
+/// The association takes the session with it, so nothing is left to delete.
+#[test]
+fn a_refused_deletion_is_not_tried_again_while_the_association_ends() {
+    let mut core = Core::new();
+    let context = core.opened(1);
+    let caught = core.catch(common::DELETION);
+    core.release(context);
+    core.sent();
+    core.upf_refuses(&caught, pfcp::Cause::SystemFailure);
+    core.network.run(SECONDS * 28);
+    core.network.sent.clear();
+    // The answer to the release comes after the next try would be due.
+    core.network.fate = Box::new(|from, _| vec![SECONDS * u32::from(from == UPF) * 5 / 2]);
+    core.network.smf_does(|smf, ctx| {
+        smf.release(UPF, ctx);
+        smf.associate(UPF, ctx);
+    });
+    core.network.run(SECONDS * 5);
+    core.network.fate = Box::new(deliver);
+    assert!(!core.network.sent.contains(&common::DELETION));
+    core.assert_nothing_is_left();
+}
+
+#[test]
+fn phones_in_one_data_network_cannot_get_the_same_address() {
+    let mut config = config();
+    assert!(Smf::new(config.clone()).is_ok(), "the names differ");
+    let slices = ["1", "2"].map(|slice| slice.parse().unwrap());
+    let dnn: Dnn = "Internet".parse().unwrap();
+    let mut network = internet();
+    network.upf = NodeId::new(2, 1);
+    let of_second = config.networks.get_mut(&slices[1]).unwrap();
+    of_second.insert(dnn.clone(), network);
+    let error = Smf::new(config).unwrap_err();
+    assert_eq!(error, smf::SharedAddresses { dnn, slices });
+    assert_eq!(
+        error.to_string(),
+        "the slices 1 and 2 have the same addresses in the data network `Internet`"
+    );
 }
 
 #[test]

@@ -40,7 +40,8 @@ vulnerability name its CVE or advisory.
   sessions with their rules, also when messages get lost or one of the two restarts.
 - The SMF opens and closes IPv4 data sessions: it checks what a phone asks for against its
   subscription and the configuration, gives it an address of a pool, sets up the UPF, and
-  gives everything back if a step fails.
+  gives everything back if a step fails. It does not start if phones in one data network
+  could get the same address.
 - The AMF passes the messages about data sessions between phones, gNBs and SMFs. It picks
   the SMF by slice, returns to the phone what no SMF can get, and ends the sessions of a
   phone that registers from the start.
