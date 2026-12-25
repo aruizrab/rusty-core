@@ -21,7 +21,8 @@ measure=target/release/examples/measure
 "$measure" scheduler "$phones" >"$work/scheduler"
 
 # Times depend on the machine and on what else it does. How many instructions a run takes does
-# not, so this finds what makes recording slower. Valgrind needs 50 times as long, so there are
+# not, so this finds more work for each phone. It does not see waiting for memory or the disk, or
+# what only many phones make slower. Valgrind needs 50 times as long, so there are
 # fewer phones. The limit below is for this number of them.
 counted=1000
 valgrind --tool=callgrind --callgrind-out-file="$work/callgrind" --log-file="$work/valgrind" \
@@ -48,9 +49,9 @@ jq --raw-output 'select(.recorded.microseconds_per_phone > 600) |
 
 # For a run that is not recorded, the targets are the limits: 1 GiB is 10.48 KiB for each of
 # 100,000 phones. The instructions and the memory of a recorded run and the messages have limits
-# a little above what they were when we set them. Lower those when they improve. The time of a
-# recorded run only has a limit far above what it was, for what instructions do not show, such as
-# waiting for the disk.
+# a little above what they were when we set them. Lower those when they improve. For what
+# instructions do not show, a recorded run is compared with the other one on the same machine: it
+# took 2.2 to 2.3 times as long.
 jq --raw-output '
   [ (select(.phones.microseconds_per_phone > 600) |
       "a phone takes \(.phones.microseconds_per_phone) microseconds, more than 600"),
@@ -58,8 +59,8 @@ jq --raw-output '
       "a phone needs \(.phones.kibibytes_per_phone) KiB, more than 10.48"),
     (select(.recorded.instructions_per_phone > 6800000) |
       "a recorded phone takes \(.recorded.instructions_per_phone) instructions, more than 6800000"),
-    (select(.recorded.microseconds_per_phone > 1200) |
-      "a recorded phone takes \(.recorded.microseconds_per_phone) microseconds, more than 1200"),
+    (select(.recorded.microseconds_per_phone > 3.5 * .phones.microseconds_per_phone) |
+      "a recorded phone takes \(.recorded.microseconds_per_phone) microseconds, more than 3.5 times the \(.phones.microseconds_per_phone) of one that is not recorded"),
     (select(.recorded.kibibytes_per_phone > 11.5) |
       "a recorded phone needs \(.recorded.kibibytes_per_phone) KiB, more than 11.5"),
     (select(.messages.messages_per_phone > 48) |

@@ -5,7 +5,7 @@ a data session within 60 seconds, on one processor core and in 1 GiB of memory.
 
 **All targets hold with the default settings and nothing recorded.** With everything
 recorded, a run **misses two of them**: it needs 5% more than 1 GiB, and took 65 s instead of 60
-on this machine. On the runners of CI it took 66 to 75 s.
+on this machine. On the runners of CI it took 48 to 75 s, depending on the runner.
 
 | Target | Measured | Holds |
 |---|---|---|
@@ -40,13 +40,15 @@ run has a table with this run and the last ones on `main`. The job fails
 - if a run that is not recorded misses a target;
 - if messages, the memory of a recorded run or the instructions that it takes grow by more than a
   few percent;
-- if a recorded phone takes more than 1,200 microseconds.
+- if a recorded phone takes more than 3.5 times as long as one that is not recorded.
 
 Until 25 December 2026, a recorded phone also had the target of 600 microseconds as its limit. The
-event tables made it miss that: the runners need 664 to 751. The target stays, and the job says
-when a run misses it, but a job that fails for every change finds no mistakes. Valgrind counts the
-same instructions on every run, 6.3 million for each of 1,000 phones, so a limit of 6.8 million
-finds slower code on any machine.
+event tables brought it close to that: the runners need 480 to 750, so the job passed or failed by
+chance. The target stays, and the job says when a run misses it. Valgrind counts the same
+instructions on every machine, 6.3 million for each of 1,000 phones, and the limit is 6.8 million.
+That finds code that does more, but not code that waits for memory or the disk, or that only many
+phones make slower. The last limit in the list is for those. It is wider, because times vary: the
+usual value is 2.2 to 2.3.
 
 ## Per phone
 
