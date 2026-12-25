@@ -16,7 +16,6 @@ use rusty_core_scenario::{
     Subscription,
 };
 use rusty_core_sim::{DuplicateNode, Sim};
-use rusty_core_smf::Smf;
 use rusty_core_types::{AmfId, GnbId, Guami, InvalidIdentifier, PduSessionId, Supi};
 use rusty_core_udm::{InvalidSlices, Udm};
 use rusty_core_ue::{self as ue, Command, Phone, WrongNetwork};
@@ -122,7 +121,7 @@ impl Simulation {
         let udm = Udm::new(subscribers(scenario)?);
         simulation.add(UDM, UDM_NAME, AnyNode::Udm(udm))?;
 
-        let smf = Smf::new(user_plane::smf(&network.slices, UPF, UDM));
+        let smf = user_plane::smf(&network.slices, UPF, UDM);
         simulation.add(SMF, SMF_NAME, AnyNode::Smf(Box::new(smf)))?;
         let gnbs = scenario.gnbs.values().zip(0..);
         let gnbs = gnbs.map(|(gnb, number)| (gnb_address(number), gnb_node(gnb.id)));

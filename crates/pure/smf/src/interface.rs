@@ -77,6 +77,8 @@ pub enum Timer {
     Heartbeat(NodeId),
     /// It is time to try again to set up the association with this UPF.
     Associate(NodeId),
+    /// It is time to ask the UPF again to delete this session.
+    DeleteAgain(Seid),
     /// Something about this data session takes too long, or has to be tried again.
     DataSession(SmContextRef),
 }
@@ -212,7 +214,7 @@ pub enum Event {
     /// A session is gone, as the SMF wanted.
     SessionDeleted(Seid),
     /// A UPF refused to do something. A session that it refused to create does not
-    /// exist, any other stays as it was.
+    /// exist, any other stays as it was. The SMF asks again later to delete one.
     SessionRefused {
         /// The session.
         session: Seid,
