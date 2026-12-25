@@ -46,7 +46,7 @@ mod hook;
 mod random;
 
 use alloc::{collections::BTreeMap, vec::Vec};
-use core::{fmt, mem, time::Duration};
+use core::{fmt, iter, mem, time::Duration};
 
 use rusty_core_node::{
     Ctx, Effect, EventId, EventKind, FaultEffect, HideKeys, Input, Node, NodeId, Observed,
@@ -446,10 +446,15 @@ impl<N: Node, H: Hook<N>> Sim<N, H> {
                 self.queue
                     .insert((self.now, fault_id), Pending { to: node, input });
             }
-            Incident::Disconnect { from, notice } => {
+            Incident::Disconnect {
+                from,
+                tells_other,
+                notice,
+            } => {
                 happened(FaultEffect::Disconnected { from });
                 self.lose_messages_between([from, node], (fault, fault_id), observer);
-                for [sender, to] in [[from, node], [node, from]] {
+                let other = tells_other.then_some([node, from]);
+                for [sender, to] in iter::once([from, node]).chain(other) {
                     let id = self.next_id.take_next();
                     let event = RunEvent {
                         id,

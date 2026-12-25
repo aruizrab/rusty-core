@@ -12,8 +12,9 @@ use std::{
     time::Duration,
 };
 
+use rusty_core_amf as amf;
 use rusty_core_codec::traffic::TunnelDatagram;
-use rusty_core_node::{EventId, EventKind, FaultEffect, NodeId, Observer, RunEvent, Time};
+use rusty_core_node::{EventId, EventKind, FaultEffect, Input, NodeId, Observer, RunEvent, Time};
 use rusty_core_scenario::Scenario;
 use rusty_core_setup::{AnyNode, Event, Faults, Message, Simulation, Timer};
 use rusty_core_sim::{Hook, Interference, Sending, Sim, Tampering};
@@ -253,6 +254,65 @@ fn restarts_pass() {
             let struck = log.struck.last().expect("the restart");
             assert_eq!(struck.effect, "restart");
             assert_eq!(struck.time, Time::ZERO.after(Duration::from_millis(at)));
+        }
+    }
+}
+
+/// What the AMF and the gNBs hear of lost associations: when, and which gNB it concerns.
+#[derive(Default)]
+struct Notices {
+    amf: Vec<(Time, NodeId)>,
+    gnbs: Vec<(Time, NodeId)>,
+    /// How often the AMF got something that it does not handle.
+    ignored: u32,
+}
+
+impl Observer<AnyNode> for Notices {
+    fn event(&mut self, event: &RunEvent<'_, Message, Timer, Event>) {
+        match &event.kind {
+            EventKind::Input(Input::Message { from, message })
+                if matches!(message.without_keys(), Message::N2Lost) =>
+            {
+                // The core functions have the lowest numbers.
+                if event.node < *from {
+                    self.amf.push((event.time, *from));
+                } else {
+                    self.gnbs.push((event.time, event.node));
+                }
+            }
+            EventKind::Reported(Event::Amf(amf::Event::Ignored)) => self.ignored += 1,
+            _ => {}
+        }
+    }
+}
+
+/// Its associations ended with its old life. The gNBs still learn that they are lost.
+#[test]
+fn a_restarted_amf_hears_nothing_of_its_old_associations() {
+    let crash = "  crash: {at: 5s, do: restart, node: amf}\n";
+    let cut = |name, at| format!("  {name}: {{at: {at}s, do: disconnect, node: gnb-2}}\n");
+    // Also if another fault cuts one at the same time, before or after the restart. Cuts at
+    // other times concern the AMF.
+    for (faults, told) in [
+        (String::new(), None),
+        (cut("a", 5), None),
+        (cut("z", 5), None),
+        (cut("a", 4), Some(4)),
+        (cut("z", 7), Some(7)),
+    ] {
+        let faults = format!("{crash}{faults}");
+        let mut simulation = Simulation::new(&scenario(1, &faults)).unwrap();
+        let mut notices = Notices::default();
+        simulation.sim.run_until(millis(10_000), &mut notices);
+        let gnbs = ["gnb-1", "gnb-2"].map(|name| id(&simulation, name));
+        let expected: Vec<_> = told
+            .map(|at| (millis(at * 1000), gnbs[1]))
+            .into_iter()
+            .collect();
+        assert_eq!(notices.amf, expected, "{faults}");
+        assert_eq!(notices.ignored, 0, "{faults}");
+        for gnb in gnbs {
+            assert!(notices.gnbs.contains(&(millis(5000), gnb)), "{faults}");
         }
     }
 }
