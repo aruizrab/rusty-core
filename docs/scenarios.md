@@ -199,7 +199,7 @@ The `timeline` cannot name them yet. They register once, open the data session, 
 only exchange traffic.
 
 Large groups need memory: a release build used about 9.5 GB for 500,000 phones with a data
-session each, and nothing recorded.
+session each, and nothing recorded. [Speed and memory](performance.md) has more numbers.
 
 What a phone is and when it does something depends only on the seed, its group and its own
 SUPI. So changing a group, or adding phones to it, leaves the other phones as they were.

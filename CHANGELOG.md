@@ -98,6 +98,8 @@ vulnerability name its CVE or advisory.
   message counters run out.
 - A simulated phone tries again by itself after a failed registration, and a scenario
   can make it `register` several times.
+- [Measurements](docs/performance.md) of time and memory with 100,000 phones, which CI
+  repeats.
 - Subscribers with test keys that come from the seed of the scenario.
 - An AMF that accepts a gNB with NG Setup, or refuses it if they serve no common
   network.
