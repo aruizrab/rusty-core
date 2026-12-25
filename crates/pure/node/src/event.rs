@@ -31,8 +31,7 @@ pub struct RunEvent<'a, M: HideKeys, T, E> {
 pub enum EventKind<'a, M: HideKeys, T, E> {
     /// The node was started, got a message, or one of its timers expired.
     Input(Input<Observed<'a, M>, &'a T>),
-    /// An input was discarded because its receiver does not exist, or lost its connection to
-    /// the sender while the message was under way.
+    /// An input was discarded because its receiver does not exist.
     Lost(Input<Observed<'a, M>, &'a T>),
     /// The node sent a message.
     Sent {
@@ -88,10 +87,20 @@ pub enum FaultEffect<'a, M: HideKeys> {
     /// The node lost its state and starts again.
     Restarted,
     /// The node lost its connection to another one. What tells both ends of it has this
-    /// event as its cause.
+    /// event as its cause, and so has the loss of each message under way between them.
     Disconnected {
         /// The other end.
         from: NodeId,
+    },
+    /// A message that the node sent was under way when the connection was lost.
+    LostUnderWay {
+        /// Where it was going.
+        to: NodeId,
+        /// The message as it would have arrived.
+        message: Observed<'a, M>,
+        /// The event that would have caused its arrival, because the cause of this one is the
+        /// lost connection.
+        request: EventId,
     },
 }
 

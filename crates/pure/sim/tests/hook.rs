@@ -120,12 +120,18 @@ impl Observer<Memory> for Log {
                 FaultEffect::Duplicated { after } => format!("{fault} duplicated after {after:?}"),
                 FaultEffect::Restarted => format!("{fault} restarted"),
                 FaultEffect::Disconnected { from } => format!("{fault} disconnected from {from}"),
+                FaultEffect::LostUnderWay {
+                    to,
+                    message,
+                    request,
+                } => {
+                    let request = self.0.iter().find(|event| event.0 == *request).unwrap();
+                    let message = message.with_keys().0;
+                    format!("{fault} lost {message} to {to} after {}", request.3)
+                }
             },
             EventKind::Input(Input::Message { message, .. }) => {
                 format!("got {}", message.with_keys().0)
-            }
-            EventKind::Lost(Input::Message { message, .. }) => {
-                format!("lost {}", message.with_keys().0)
             }
             EventKind::Sent { message, .. } => format!("sent {}", message.with_keys().0),
             EventKind::Input(Input::Start) => "started".to_owned(),
@@ -238,8 +244,9 @@ fn messages_on_a_lost_connection_are_lost() {
     sim.run_until(milli(100), &mut log);
     let got = &sim.node(B).unwrap().got;
     assert_eq!(*got, [(milli(1), 1), (milli(3), 3), (milli(5), 7)]);
-    let chain = ["sent 2", "0 delayed by 9ms", "lost 2"];
-    assert_eq!(log.chain("lost 2"), chain);
+    let lost = format!("200 lost 2 to {B} after 0 delayed by 9ms");
+    let cut = format!("200 disconnected from {A}");
+    assert_eq!(log.chain(&lost), [&cut, &lost]);
 }
 
 #[test]

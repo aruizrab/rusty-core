@@ -384,10 +384,11 @@ impl<N: Node, H: Hook<N>> Sim<N, H> {
         self.queue.insert(key, Pending { to, input });
     }
 
-    /// Discards the messages between two nodes that are under way.
+    /// Discards the messages between two nodes that are under way, because of a fault.
     fn lose_messages_between(
         &mut self,
         ends: [NodeId; 2],
+        (fault, cause): (u32, EventId),
         observer: &mut (impl Observer<N> + ?Sized),
     ) {
         let is_between = |pending: &Pending<N::Message, N::Timer>| {
@@ -397,17 +398,19 @@ impl<N: Node, H: Hook<N>> Sim<N, H> {
             let [one, other] = ends;
             [from, pending.to] == [one, other] || [from, pending.to] == [other, one]
         };
-        for ((_, request), Pending { to, input }) in
-            self.queue.extract_if(.., |_, pending| is_between(pending))
-        {
-            let event = RunEvent {
-                id: self.next_id.take_next(),
-                cause: Some(request),
-                time: self.now,
-                node: to,
-                kind: EventKind::Lost(input.observed()),
+        let lost = self.queue.extract_if(.., |_, pending| is_between(pending));
+        for ((_, request), Pending { to, input }) in lost {
+            let Input::Message { from, message } = input else {
+                continue;
             };
-            publish(observer, &event);
+            let effect = FaultEffect::LostUnderWay {
+                to,
+                message: Observed::new(&message),
+                request,
+            };
+            let kind = EventKind::Fault { fault, effect };
+            let id = self.next_id.take_next();
+            publish(observer, &event(id, cause, from, self.now, kind));
         }
     }
 
@@ -445,7 +448,7 @@ impl<N: Node, H: Hook<N>> Sim<N, H> {
             }
             Incident::Disconnect { from, notice } => {
                 happened(FaultEffect::Disconnected { from });
-                self.lose_messages_between([from, node], observer);
+                self.lose_messages_between([from, node], (fault, fault_id), observer);
                 for [sender, to] in [[from, node], [node, from]] {
                     let id = self.next_id.take_next();
                     let event = RunEvent {

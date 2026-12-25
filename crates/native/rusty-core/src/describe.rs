@@ -77,11 +77,15 @@ fn fault_effect(effect: &FaultEffect<'_, Message>, names: &BTreeMap<NodeId, Stri
             format!("this message changes to {name}")
         }
         FaultEffect::Duplicated { after } => {
-            format!("this message arrives again, {after:?} after the original")
+            format!("also sends a copy, {after:?} later, which later faults do not touch")
         }
         FaultEffect::Restarted => "loses its state and starts again".to_owned(),
         FaultEffect::Disconnected { from } => {
             format!("loses its association with {}", name(names, *from))
+        }
+        FaultEffect::LostUnderWay { to, message, .. } => {
+            let message = message_name(&message.without_keys());
+            format!("{message} to {} is lost on the way", name(names, *to))
         }
     }
 }

@@ -137,6 +137,8 @@ impl Observer<AnyNode> for Log {
                     FaultEffect::Duplicated { .. } => "duplicate",
                     FaultEffect::Restarted => "restart",
                     FaultEffect::Disconnected { .. } => "disconnect",
+                    // Part of that.
+                    FaultEffect::LostUnderWay { .. } => return,
                 };
                 let (fault, time) = (*fault, event.time);
                 self.struck.push(Struck {

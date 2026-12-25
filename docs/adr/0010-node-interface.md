@@ -39,7 +39,7 @@ costly to change later.
   because its state must be in snapshots.
 - **What a hook does is an event.** It names as its cause the sending of the message, or the
   hook's event before it, and what arrives in the end names it. So the consequences of a
-  fault can be found by following causes.
+  fault can be found by following causes. A message lost with its connection names that loss.
 - **Node identifiers come from the scenario**, not from the order of creation,
   and select a `ChaCha8` stream under the seed of the run. A new node leaves the
   random numbers of the others unchanged.
