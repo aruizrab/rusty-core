@@ -139,6 +139,11 @@
     "CaptureFile": {
       "additionalProperties": false,
       "properties": {
+        "decrypted_n1": {
+          "default": false,
+          "description": "Write a copy of the messages of `n1` that is not encrypted, next to the captures of what\nwas sent. It needs no keys to be read, and has none.",
+          "type": "boolean"
+        },
         "export_keys": {
           "default": false,
           "description": "Write the generated test keys to the dataset, so that encrypted\nsignaling can be read.",

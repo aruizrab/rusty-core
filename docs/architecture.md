@@ -78,7 +78,8 @@ SMF apply local policy when there is no dynamic policy.
    exception, case by case, after an ADR shows that no well-tested library does the job.
 7. **Secrets stay out of the data.** Keys are redacted from logs, events and API responses. Captures of
    encrypted signaling need keys to be readable, so a scenario can explicitly export its keys, but only
-   those that the simulation generated itself. Configured keys are never exported.
+   those that the simulation generated itself. Configured keys are never exported. A decrypted copy of N1
+   can be read without any.
 8. **Procedures cite their clause.**
 
 ## Datasets

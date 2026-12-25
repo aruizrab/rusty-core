@@ -20,7 +20,7 @@ released programs leave out the command `run` until these are there ([#191](http
 |---|---|---|
 | Subscriber keys (K, OPc) and the private key of the home network | The UDM and the simulated SIMs, and `keys.json` if a scenario asks for it | Today they are test keys that anyone with the scenario can compute. Configured keys would let someone be that subscriber or read their identity |
 | Keys that follow from them, from K_AUSF to K_gNB | AUSF, AMF, phone, gNB, messages under way and saved state | Someone can read and forge the messages of a phone |
-| Identities, places and traffic of subscribers | AMF, SMF, UDM, UPF and every recording | Harmless for simulated phones, personal data for real ones |
+| Identities, places and traffic of subscribers | AMF, SMF, UDM, UPF and every recording, most openly the event tables and `n1-decrypted.pcapng` | Harmless for simulated phones, personal data for real ones |
 | The truth of a recording | The run directory | Research and models rest on false data |
 | The computer or cluster that runs the core | | Someone else controls it or makes it useless |
 | The source, the releases and the maintainer's GitHub account | GitHub | Every user runs the attacker's code |

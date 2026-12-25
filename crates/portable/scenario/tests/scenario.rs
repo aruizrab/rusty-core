@@ -709,6 +709,17 @@ fn measurements_have_an_interval() {
 }
 
 #[test]
+fn a_decrypted_copy_is_not_made_by_default() {
+    let default = Scenario::parse(EXAMPLE).unwrap();
+    assert!(!default.capture.decrypted_n1);
+    let parse = |value| edited("capture:", &format!("capture:\n  decrypted_n1: {value}"));
+    let off = Scenario::parse(&parse(false)).unwrap();
+    assert_eq!(off.hash(), default.hash());
+    let on = Scenario::parse(&parse(true)).unwrap();
+    assert!(on.capture.decrypted_n1);
+}
+
+#[test]
 fn hash_ignores_how_the_file_is_written() {
     let phone = "phone-2: {gnb: gnb-1, supi: imsi-999700000000002}\n  ";
     let hash = |yaml: &str| Scenario::parse(yaml).unwrap().hash();
@@ -755,6 +766,7 @@ fn hash_changes_with_the_meaning() {
         ("do: deregister", "do: switch_off"),
         ("[n1, n2]", "[n2]"),
         ("export_keys: true", "export_keys: false"),
+        ("capture:", "capture:\n  decrypted_n1: true"),
         ("at: 10s", "at: 11s"),
     ] {
         let changed = Scenario::parse(&edited(from, to)).unwrap().hash();

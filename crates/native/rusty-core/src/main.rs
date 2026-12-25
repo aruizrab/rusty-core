@@ -56,7 +56,8 @@ fn simulate(path: &Path, directory: Option<&Path>) -> Result<(), String> {
     let new = Simulation::new(&scenario);
     let mut simulation = new.map_err(|error| format!("{}: {error}", path.display()))?;
     let Some(directory) = directory else {
-        if scenario.capture.export_keys || !scenario.capture.interfaces.is_empty() {
+        let capture = &scenario.capture;
+        if capture.export_keys || capture.decrypted_n1 || !capture.interfaces.is_empty() {
             let note = "note: nothing is recorded, because no directory was given";
             #[expect(
                 clippy::let_underscore_must_use,

@@ -219,6 +219,10 @@ struct CaptureFile {
     /// signaling can be read.
     #[serde(default)]
     export_keys: bool,
+    /// Write a copy of the messages of `n1` that is not encrypted, next to the captures of what
+    /// was sent. It needs no keys to be read, and has none.
+    #[serde(default)]
+    decrypted_n1: bool,
     /// The length of the intervals for which measurements are computed, such as the number
     /// of registrations. At least `1ms`.
     #[serde(default, deserialize_with = "present")]
@@ -743,6 +747,7 @@ impl File {
             capture: Capture {
                 interfaces,
                 export_keys: self.capture.export_keys,
+                decrypted_n1: self.capture.decrypted_n1,
                 measure_every: (self.capture.measure_every)
                     .map_or(MEASURE_EVERY, |every| every.value.0),
             },
