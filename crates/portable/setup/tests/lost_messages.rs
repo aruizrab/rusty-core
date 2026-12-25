@@ -218,6 +218,9 @@ fn a_gnb_connects_although_its_setup_is_lost() {
         run.tell_phone(Command::Register);
         run.sim.run_until(DEPARTURE, &mut ());
         assert_eq!(run.connections(), [1, 1], "{losses:?}");
+        let phone = &run.sim.node(run.phone).unwrap().node;
+        let is_registered = matches!(phone, AnyNode::Phone(phone) if phone.is_registered());
+        assert!(is_registered, "{losses:?}");
     }
 }
 

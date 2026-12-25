@@ -181,6 +181,20 @@ fn asks_again_while_the_amf_is_silent() {
     assert_eq!(bench.0.next_time(), None);
 }
 
+/// Such as when a fault on the way made the request unreadable.
+#[test]
+fn asks_again_after_an_error_that_decides_nothing() {
+    let mut bench = Bench::new();
+    let request = bench.run_until(Time::ZERO);
+    let cause = Cause::Protocol(CauseProtocol::TransferSyntaxError);
+    let did = bench.amf(error(None, None, cause));
+    assert_eq!(did, [Did::Reported(Event::ReportedByAmf(Some(cause)))]);
+
+    let did = bench.run_until(Time::ZERO.after(Duration::from_secs(5)));
+    assert_eq!(did[..1], [Did::Reported(Event::SetupNotAnswered)]);
+    assert_eq!(did[1..], request);
+}
+
 #[test]
 fn waits_as_long_as_the_amf_says_after_an_unanswered_request() {
     let mut bench = Bench::new();

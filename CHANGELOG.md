@@ -43,7 +43,8 @@ vulnerability name its CVE or advisory.
   learns that when a phone is rejected or cannot come back.
 - The network can release a data session, with the step `network_close_session` of a scenario
   or the command `ReleaseSession` of the SMF, also while the session is still being set up.
-- A gNB asks the AMF again to accept it if no answer comes within five seconds.
+- A gNB asks the AMF again to accept it if the AMF neither accepts nor refuses it within five
+  seconds.
 - The messages that control and carry user traffic (PFCP and GTP-U), decoded and encoded
   through types of our own.
 - An SMF and a UPF that control the user plane over PFCP: association, heartbeats, and

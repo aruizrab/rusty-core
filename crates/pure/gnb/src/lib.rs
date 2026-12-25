@@ -53,9 +53,10 @@ use sessions::DataSessions;
 /// The number of the only cell of a gNB.
 const CELL: u16 = 1;
 
-/// How long the AMF may take to answer the setup of the gNB. TS 38.413 §8.7.1 sets no limit
-/// and does not say what to do then. Our gNB asks again, because either message may be lost,
-/// for as long as the AMF is silent: without it, a gNB is of no use.
+/// How long the AMF may take to accept or refuse the gNB. TS 38.413 §8.7.1 sets no limit and
+/// does not say what to do then. Our gNB asks again, because either message may be lost, and
+/// never gives up: without an AMF, it is of no use. An Error Indication decides nothing, so
+/// the gNB asks again after one too.
 const SETUP_TIMEOUT: Duration = Duration::from_secs(5);
 
 type Ctx<'a> = rusty_core_node::Ctx<'a, Gnb>;
