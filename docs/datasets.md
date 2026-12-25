@@ -8,6 +8,13 @@ cargo run -- sim scenarios/one-ping.yaml runs/first
 
 The directory must not exist yet, so a run never overwrites another.
 
+[`first-dataset.yaml`](../scenarios/first-dataset.yaml) is a complete example: 1,000 phones with data
+sessions and traffic, five faults and four phones that misbehave. Record it with
+`cargo run --release`, which writes about 130 MB. `scripts/check-dataset.sh` does this in CI
+and checks the result only with programs of others. Among other things, each captured message has to have
+the same octets as its row in the table, and whatever Wireshark finds wrong has to have the
+label of a fault or misbehavior that broke it.
+
 | File | Holds | Written |
 |---|---|---|
 | `scenario.yaml` | A copy of the scenario file | Always |

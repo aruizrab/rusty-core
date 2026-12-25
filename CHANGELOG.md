@@ -41,6 +41,9 @@ vulnerability name its CVE or advisory.
 - Labels in the event tables: each event that follows from a fault or from a phone that misbehaves
   names it.
 - A check that a ping through the core gives the same bytes in every native run and on wasm.
+- The scenario [`first-dataset.yaml`](scenarios/first-dataset.yaml): 1,000 phones with data
+  sessions, traffic, faults and phones that misbehave. CI records it and checks the dataset
+  with Wireshark, DuckDB and Prometheus.
 - Milenage and the 5G-AKA key hierarchy down to the NAS and gNB keys.
 - Encryption and integrity of NAS signaling with AES (128-NEA2 and 128-NIA2).
 - The NGAP and NAS messages of a registration, decoded and encoded through types

@@ -77,6 +77,27 @@ Two things change the time:
   it, two runs took a third longer, and the memory was 0.99 GiB. That was before the changes
   below.
 
+## A run with everything
+
+The numbers above are for phones that send no traffic. In
+[`first-dataset.yaml`](../scenarios/first-dataset.yaml), 1,000 phones on 4 gNBs also send
+traffic for a minute, with faults and with phones that misbehave:
+
+| | Time | Per phone | Memory | Per phone |
+|---|---|---|---|---|
+| Nothing recorded | 0.33 s | 0.33 ms | 19 MiB | 19 KiB |
+| Everything recorded | 0.84 to 0.91 s | 0.84 to 0.91 ms | 39 MiB | 40 KiB, and 130 KB of files |
+
+This is the whole program, measured from outside in five runs without recording and eight with it,
+on 25 December 2026, on another machine than the numbers above. It includes what does not
+depend on the number of phones, which counts for more with only 1,000 of them. So do not
+multiply it. The run has 330,000 events, 330 for each phone. Repeat it with GNU time:
+
+```sh
+cargo build --release
+/usr/bin/time -v target/release/rusty-core sim scenarios/first-dataset.yaml runs/first-dataset >/dev/null
+```
+
 ## Messages
 
 | Between | Messages per phone |
