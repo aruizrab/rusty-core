@@ -26,6 +26,9 @@ A run fails if, at the end:
   session that the timeline keeps open at that time, or a phone got any other answer;
 - a phone in a group did not get all the [traffic](#traffic) that it asked for.
 
+With [faults](#faults), nobody can say what should happen. So the run succeeds even then,
+and its last line names what would be wrong without faults.
+
 **Not everything can be simulated so far.** `sim` refuses the following, rather
 than leave it out:
 
@@ -86,8 +89,9 @@ that support JSON Schema use it for completion when the file starts with:
 | `network` | Identity of the network, its slices and how it protects signaling |
 | `gnbs` | Simulated base stations, by name |
 | `phones` | Simulated phones, by name, and whether the core knows them |
-| `groups` | [Groups](#groups) of phones that are alike. The only section that can be absent |
+| `groups` | [Groups](#groups) of phones that are alike. Can be absent |
 | `timeline` | What each phone in `phones` does and when |
+| `faults` | What goes [wrong](#faults) on purpose, by name. Can be absent |
 | `capture` | Interfaces to record, and whether to export the test keys |
 | `stop` | When the run ends |
 
@@ -95,7 +99,7 @@ Quote identifiers that consist only of digits, such as `"1"` or `"000001"`.
 `validate` also reads them without quotes, but an editor takes them for numbers
 and marks them as wrong.
 
-Every section but `groups` is required, and unknown keys are errors, so a file never relies
+Every section but `groups` and `faults` is required, and unknown keys are errors, so a file never relies
 on something that this version ignores.
 
 Subscriber keys are not in the file. They are generated from the seed. Every
@@ -254,6 +258,62 @@ The traffic starts when the phone opens the data session, and ends one second be
 so that everything arrives. A phone that cannot send a burst, for example because its
 session is not open yet, reports that and drops it. That is not a failure of the run, but
 its last line says how many there were.
+
+## Faults
+
+A fault makes something go wrong on purpose, for example to see how the core copes. Try
+[`faults.yaml`](../scenarios/faults.yaml).
+
+```yaml
+faults:
+  lossy-n2: {at: 5s, for: 10s, do: drop, interface: n2, chance: "10%"}
+  slow-n4: {at: 5s, do: delay, by: 50ms, interface: n4, to: upf}
+  crash: {at: 30s, do: restart, node: amf}
+```
+
+Each one has a name of your choice, which the output shows with everything that it does. It
+has a time (`at`) and says what goes wrong (`do`):
+
+| `do` | What happens |
+|---|---|
+| `drop` | Messages do not arrive |
+| `delay` | Messages arrive later. Those sent after them can overtake them |
+| `change` | One random part of each message is different: a bit, an octet, a few octets more, or an earlier end |
+| `duplicate` | Messages arrive twice |
+| `restart` | A core function or gNB loses its state and starts again at once |
+| `disconnect` | The N2 association of a gNB is lost with the messages under way, and both ends learn of it |
+
+`restart` and `disconnect` only need a `node`: `amf`, `ausf`, `udm`, `smf`, `upf` or a gNB for
+`restart`, and a gNB for `disconnect`. If the AMF restarts, all its N2 associations are lost
+too. The other four have these keys:
+
+| Key | Says | If absent |
+|---|---|---|
+| `interface` | Which messages it strikes: those on the `radio`, `n2`, `n3`, `n4` or `n6`, or between the core functions (`sbi`) | Required |
+| `from` | Only messages from this node: a gNB, a phone, also one of a group, a core function or `internet` | Any node |
+| `to` | Only messages to this node | Any node |
+| `for` | How long it strikes messages | Until the end |
+| `chance` | The chance of each message, in whole percent | `"100%"` |
+| `count` | The most messages that it strikes | All |
+| `by` | How much later the message of `delay` arrives, or the copy of `duplicate` | Required for `delay`. The copy arrives right after the original |
+
+A few things to know:
+
+- `change` does not work on `sbi`, because these messages have no octets yet.
+- A changed message is what the receiver would get if checksums of the network missed the
+  change. It can have lasting effects, as on a real network. For example, the AMF can accept a gNB
+  under a wrong identity, or refuse it for good.
+- `drop` on `n2` also drops what SCTP would send again, so it stands for a worse failure
+  than a lost packet.
+- If several faults strike one message, they do so in alphabetical order of their names. What
+  strikes it after `duplicate` does not strike the copy, so a later `delay` can put the original
+  behind its copy.
+- Which messages a fault strikes depends on the seed and its name. Adding or removing other faults
+  does not change that, unless they change which messages there are. A message that another
+  fault dropped counts, but nothing more happens to it.
+- A restarted function has the configuration and subscribers that it started with. Messages that
+  were on their way still reach it, except on an association that is lost. A phone only learns
+  that its gNB restarted when it uses its connection the next time.
 
 ## Protection of signaling
 

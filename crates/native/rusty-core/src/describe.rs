@@ -18,7 +18,7 @@ use rusty_core_codec::{
 use rusty_core_crypto::NasAlgorithm;
 use rusty_core_data_network as data_network;
 use rusty_core_gnb as gnb;
-use rusty_core_node::{EventKind, NodeId};
+use rusty_core_node::{EventKind, FaultEffect, NodeId};
 use rusty_core_setup::{Event, Message, Timer};
 use rusty_core_smf as smf;
 use rusty_core_types::Teid;
@@ -32,6 +32,7 @@ use crate::sim::name;
 pub(crate) fn describe(
     kind: &EventKind<'_, Message, Timer, Event>,
     names: &BTreeMap<NodeId, String>,
+    faults: &[String],
 ) -> Option<String> {
     Some(match kind {
         EventKind::Sent { to, message } => {
@@ -53,11 +54,40 @@ pub(crate) fn describe(
         EventKind::Reported(Event::Misdirected { from }) => {
             format!("cannot handle a message from {}", name(names, *from))
         }
+        EventKind::Fault { fault, effect } => {
+            let number = usize::try_from(*fault).ok();
+            let fault = number.and_then(|number| faults.get(number));
+            let fault = fault.map_or("without a name", String::as_str);
+            format!("fault {fault}: {}", fault_effect(effect, names))
+        }
         // The sender has already been shown sending it.
         EventKind::Input(_) | EventKind::TimerSet { .. } | EventKind::TimerCancelled { .. } => {
             return None;
         }
     })
+}
+
+/// Right after the message that it is about has been shown.
+fn fault_effect(effect: &FaultEffect<'_, Message>, names: &BTreeMap<NodeId, String>) -> String {
+    match effect {
+        FaultEffect::Dropped => "this message is lost".to_owned(),
+        FaultEffect::Delayed { by } => format!("this message is {by:?} late"),
+        FaultEffect::Changed(message) => {
+            let name = message_name(&message.without_keys());
+            format!("this message changes to {name}")
+        }
+        FaultEffect::Duplicated { after } => {
+            format!("also sends a copy, {after:?} later, which later faults do not touch")
+        }
+        FaultEffect::Restarted => "loses its state and starts again".to_owned(),
+        FaultEffect::Disconnected { from } => {
+            format!("loses its association with {}", name(names, *from))
+        }
+        FaultEffect::LostUnderWay { to, message, .. } => {
+            let message = message_name(&message.without_keys());
+            format!("{message} to {} is lost on the way", name(names, *to))
+        }
+    }
 }
 
 fn message_name(message: &Message) -> String {

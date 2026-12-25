@@ -23,7 +23,9 @@ use rusty_core_crypto::{
 use rusty_core_gnb::{Downlink, Uplink};
 use rusty_core_node::{EventKind, NodeId, Observer, RunEvent};
 use rusty_core_scenario::Scenario;
-use rusty_core_setup::{AnyNode, Event, Message, SimKeys, Simulation, Timer, nas_ciphering};
+use rusty_core_setup::{
+    AnyNode, Event, Faults, Message, SimKeys, Simulation, Timer, nas_ciphering,
+};
 use rusty_core_sim::Sim;
 use rusty_core_types::Supi;
 use rusty_core_udm::Udm;
@@ -88,7 +90,7 @@ impl Log {
 
 /// The core, and what the scenario says about the phone.
 struct Core {
-    sim: Sim<AnyNode>,
+    sim: Sim<AnyNode, Faults>,
     amf: NodeId,
     udm: NodeId,
     gnb: NodeId,

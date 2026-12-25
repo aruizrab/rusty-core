@@ -17,8 +17,10 @@ use crate::{
     Security, SessionType, Step, Stop, Subscription,
 };
 
+mod faults;
 mod groups;
 
+use faults::FaultFile;
 use groups::GroupFile;
 
 const FORMAT: u32 = 1;
@@ -55,6 +57,9 @@ pub(crate) struct File {
     /// What happens to the phones in `phones`, in order of time. Steps at the same
     /// time happen in the order written.
     timeline: Vec<StepFile>,
+    /// What goes wrong on purpose, by name. The name tells apart what each fault did.
+    #[serde(default)]
+    faults: BTreeMap<Name, FaultFile>,
     /// What to record.
     capture: CaptureFile,
     /// When the run ends.
@@ -235,6 +240,33 @@ impl TryFrom<String> for Time {
             .and_then(|number| number.checked_mul(nanos))
             .map(|nanos| Self(Duration::from_nanos(nanos)))
             .ok_or_else(|| format!("time {text:?} is too long, the limit is about 584 years"))
+    }
+}
+
+/// A share: a whole number from 0 to 100 and a percent sign.
+#[derive(Clone, Copy, Deserialize, JsonSchema)]
+#[serde(try_from = "String")]
+#[schemars(!try_from)]
+struct Percent(#[schemars(with = "String", regex(pattern = r"^(100|[1-9]?[0-9])%$"))] u8);
+
+impl TryFrom<String> for Percent {
+    type Error = String;
+
+    fn try_from(text: String) -> Result<Self, String> {
+        let number = text.strip_suffix('%').filter(|digits| {
+            let is_plain = digits.bytes().all(|digit| digit.is_ascii_digit());
+            is_plain && (*digits == "0" || !digits.starts_with('0'))
+        });
+        number
+            .and_then(|digits| digits.parse().ok())
+            .filter(|&number| number <= 100)
+            .map(Self)
+            .ok_or_else(|| {
+                format!(
+                    "invalid share {text:?}, expected a whole number from 0 to 100 and a \
+                     percent sign, such as 10%"
+                )
+            })
     }
 }
 
@@ -471,6 +503,7 @@ impl File {
         }
         self.check_groups(&mut problems);
         self.check_timeline(&mut problems);
+        self.check_faults(&mut problems);
 
         problems
             .0
@@ -604,6 +637,9 @@ impl File {
             action: step.action(),
             phone: step.phone.value,
         });
+        let stop = self.stop.at.0;
+        let faults = self.faults.into_iter();
+        let faults = faults.filter_map(|(name, fault)| Some((name, fault.into_fault(stop)?)));
         Scenario {
             format: self.format.value,
             seed: self.seed,
@@ -616,6 +652,7 @@ impl File {
             phones: phones.collect(),
             groups: groups.collect(),
             timeline: timeline.collect(),
+            faults: faults.collect(),
             capture: Capture {
                 interfaces,
                 export_keys: self.capture.export_keys,

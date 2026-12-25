@@ -15,7 +15,7 @@
 use std::fmt::Write as _;
 
 use rusty_core_dataset::Recorder;
-use rusty_core_node::{EventKind, Input, Observed, Observer, RunEvent, Time};
+use rusty_core_node::{EventKind, FaultEffect, Input, Observed, Observer, RunEvent, Time};
 use rusty_core_scenario::Scenario;
 use rusty_core_setup::{AnyNode, Event, Message, Simulation, Timer};
 use sha2::{Digest, Sha256};
@@ -36,6 +36,10 @@ impl Observer<AnyNode> for Log {
             EventKind::TimerSet { at, timer } => format!("set a timer for {at}: {timer:?}"),
             EventKind::TimerCancelled { set } => format!("cancelled timer {}", set.as_u64()),
             EventKind::Reported(report) => format!("reported {report:?}"),
+            EventKind::Fault { fault, effect } => match effect {
+                FaultEffect::Changed(message) => format!("fault {fault}: {}", content(*message)),
+                effect => format!("fault {fault}: {effect:?}"),
+            },
         };
         let cause = event
             .cause
