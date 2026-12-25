@@ -128,6 +128,7 @@ jobs:
             gh api "repos/$REPOSITORY/actions/artifacts/$id/zip" >history.zip
             unzip -o -q history.zip scale.jsonl -d history
           fi
+      - run: sudo apt-get update && sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends valgrind
       - run: scripts/measure-scale.sh >>history/scale.jsonl
       - name: Show the results
         if: ${{ !cancelled() }}

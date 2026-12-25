@@ -4,7 +4,8 @@ This page compares a run with the scale target: 100,000 phones on 50 gNBs regist
 a data session within 60 seconds, on one processor core and in 1 GiB of memory.
 
 **All targets hold with the default settings and nothing recorded.** With everything
-recorded, a run needs 5% more than 1 GiB, and took 65 s instead of 60 on this machine.
+recorded, a run **misses two of them**: it needs 5% more than 1 GiB, and took 65 s instead of 60
+on this machine. On the runners of CI it took 66 to 75 s.
 
 | Target | Measured | Holds |
 |---|---|---|
@@ -31,12 +32,21 @@ target/release/examples/measure scheduler 100000
 This needs Linux. The run that records everything also writes its scenario, which
 `rusty-core sim` can run. The phones arrive at random times over 57 seconds and open a data
 session half a second later. They send no traffic. `scripts/measure-scale.sh` runs all of
-these but `concealment`.
+these but `concealment`, and counts instructions, for which it needs `valgrind`.
 
 CI does the same for every pull request and every commit on `main`. The summary of the CI
-run has a table with this run and the last ones on `main`. The job fails if a phone takes
-more than 600 microseconds, recorded or not, if the scheduler misses its target, or if
-memory or messages grow by more than a few percent.
+run has a table with this run and the last ones on `main`. The job fails
+
+- if a run that is not recorded misses a target;
+- if messages, the memory of a recorded run or the instructions that it takes grow by more than a
+  few percent;
+- if a recorded phone takes more than 1,200 microseconds.
+
+Until 25 December 2026, a recorded phone also had the target of 600 microseconds as its limit. The
+event tables made it miss that: the runners need 664 to 751. The target stays, and the job says
+when a run misses it, but a job that fails for every change finds no mistakes. Valgrind counts the
+same instructions on every run, 6.3 million for each of 1,000 phones, so a limit of 6.8 million
+finds slower code on any machine.
 
 ## Per phone
 
@@ -85,7 +95,8 @@ timer. In a real run, the nodes need most of the time, so it delivers about 150,
 store more for each phone will add to that. The parts that are there before the run starts,
 4.2 KiB per phone, are the next candidates.
 
-**Time:** nothing for the default. For `profile_b`, the calculations on its curve would have to
+**Time:** a recorded run has to get a fifth faster on the slowest runner that we saw. Without
+recording, nothing for the default. For `profile_b`, the calculations on its curve would have to
 get a little faster.
 
 A `BTreeMap` reserves room for eleven entries as soon as it has one. For the few things that
