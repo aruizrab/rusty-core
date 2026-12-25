@@ -232,8 +232,12 @@ impl Simulation {
                     command.into()
                 }
                 Action::CloseSession(session) => {
-                    if self.sessions_at_end.remove(&(node, *session)) {
-                        last_closings.insert((node, *session), step.at);
+                    // A phone does not close a session that it only just asked for.
+                    let key = (node, *session);
+                    if last_openings.get(&key) != Some(&step.at)
+                        && self.sessions_at_end.remove(&key)
+                    {
+                        last_closings.insert(key, step.at);
                     }
                     Command::CloseSession(*session).into()
                 }

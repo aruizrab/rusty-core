@@ -148,9 +148,11 @@ then has to stay without an answer.
 Either side can release a session (`close_session`, `network_close_session`), or both at
 once. Afterwards its address is free, and the phone may open another one right away. A phone
 without a connection does not learn that the network released its session, because the core
-cannot call it yet. An `open_session` at the same time as a `network_close_session` wins,
-because the core hears of the release first. But a phone that still has the session does not
-open it again at the moment when it ends, whoever ends it.
+cannot call it yet.
+
+A step that ends a session does nothing if the phone only asks for the session at the same
+time, because there is none yet. And a phone that still has a session does not open it again
+at the moment when it ends. So leave some time between these steps too.
 
 A phone only does this while it is registered and connected. Otherwise it reports that
 it could not. The same happens if the session is in use already, or if the network told

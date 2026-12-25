@@ -596,58 +596,6 @@ fn knows_which_data_sessions_should_be_open_at_the_end() {
             usize::from(step == "register")
         );
     }
-    let release = "do: network_close_session";
-    let phone = |simulation: &Simulation| node(simulation, "phone-1");
-    let first = PduSessionId::new(1).unwrap();
-    // The core hears of the release first if both happen at once, but a phone does not ask
-    // for a session that it has.
-    for (steps, stays) in [
-        (&[open, &format!("at: 1600ms, {release}")][..], false),
-        (&[open, &format!("at: 1500ms, {release}")], true),
-        (
-            &[
-                open,
-                "at: 1600ms, do: open_session",
-                &format!("at: 1600ms, {release}"),
-            ],
-            false,
-        ),
-        (
-            &[
-                open,
-                &format!("at: 1600ms, {release}"),
-                "at: 1600ms, do: open_session",
-            ],
-            false,
-        ),
-        (
-            &[
-                open,
-                "at: 1600ms, do: close_session",
-                "at: 1600ms, do: open_session",
-            ],
-            false,
-        ),
-        // Later, it can.
-        (
-            &[
-                open,
-                &format!("at: 1600ms, {release}"),
-                "at: 1700ms, do: open_session",
-            ],
-            true,
-        ),
-    ] {
-        let mut simulation = simulation(&with_steps(steps));
-        let expected = stays.then_some((phone(&simulation), first));
-        assert_eq!(simulation.sessions_at_end, expected.into_iter().collect());
-        let end = Time::from_nanos(2_000_000_000);
-        simulation.sim.run_until(end, &mut ());
-        let Some(AnyNode::Phone(phone)) = simulation.sim.node(phone(&simulation)) else {
-            panic!("no phone");
-        };
-        assert_eq!(phone.data_sessions().count(), usize::from(stays));
-    }
     // The phone may not have noticed yet, which `validate` accepts.
     let late = with_steps(&[
         "at: 1500ms, do: network_deregister",
@@ -679,6 +627,49 @@ fn knows_which_data_sessions_should_be_open_at_the_end() {
     let yaml = with_steps(&[open]);
     let refused = yaml.replace("gnb: gnb-1", "gnb: gnb-1\n    subscription: wrong_key");
     assert_eq!(simulation(&refused).sessions_at_end, [].into());
+}
+
+/// Every order of up to four steps, with and without a session before them. The run decides
+/// what is right.
+#[test]
+fn knows_what_steps_at_the_same_time_do_to_a_data_session() {
+    const STEPS: [&str; 3] = ["open_session", "close_session", "network_close_session"];
+    let mut orders = vec![vec![]];
+    let mut start = 0;
+    for _ in 0..4 {
+        let longest = orders[start..].to_vec();
+        start = orders.len();
+        for order in longest {
+            orders.extend(STEPS.map(|step| [&order[..], &[step]].concat()));
+        }
+    }
+    let mut outcomes = [0; 2];
+    for before in [&[][..], &["at: 1500ms, do: open_session".to_owned()]] {
+        for order in &orders {
+            let steps = order.iter().map(|step| format!("at: 1600ms, do: {step}"));
+            let steps: Vec<_> = before.iter().cloned().chain(steps).collect();
+            let yaml = with_steps(&Vec::from_iter(steps.iter().map(String::as_str)));
+            // `validate` refuses to close what nobody opened.
+            if Scenario::parse(&yaml).is_err() {
+                continue;
+            }
+            let mut simulation = simulation(&yaml);
+            let id = node(&simulation, "phone-1");
+            simulation
+                .sim
+                .run_until(Time::from_nanos(2_000_000_000), &mut ());
+            let Some(AnyNode::Phone(phone)) = simulation.sim.node(id) else {
+                panic!("no phone");
+            };
+            let open: BTreeSet<_> = phone
+                .data_sessions()
+                .map(|(number, _)| (id, number))
+                .collect();
+            assert_eq!(simulation.sessions_at_end, open, "{steps:?}");
+            outcomes[open.len()] += 1;
+        }
+    }
+    assert!(outcomes.iter().all(|count| *count > 10), "{outcomes:?}");
 }
 
 /// `ONE_REGISTRATION` with a data session and two pings.
