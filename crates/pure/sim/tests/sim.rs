@@ -195,6 +195,7 @@ impl Observer<TestNode> for Log {
                 self.events.push((time, node, report.clone()));
                 format!("reported {report:?}")
             }
+            EventKind::Fault { .. } => panic!("a run without a hook has no faults"),
         };
         self.all.push((origin, text));
     }

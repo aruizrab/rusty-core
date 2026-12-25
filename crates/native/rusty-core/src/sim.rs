@@ -31,10 +31,12 @@ pub(crate) fn run(
         registered_at_end,
         sessions_at_end,
         answered_pings: expected_answers,
+        faults,
         ..
     } = simulation;
     let printer = Printer {
         names,
+        faults,
         width: names.values().map(String::len).max().unwrap_or(0),
         out,
         result: Ok(()),
@@ -132,6 +134,8 @@ pub(crate) fn name(names: &BTreeMap<NodeId, String>, id: NodeId) -> String {
 
 struct Printer<'a, W> {
     names: &'a BTreeMap<NodeId, String>,
+    /// The names of the faults.
+    faults: &'a [String],
     /// Length of the longest name.
     width: usize,
     out: W,
@@ -150,7 +154,7 @@ impl<W: Write> Observer<AnyNode> for Printer<'_, W> {
         if self.result.is_err() {
             return;
         }
-        if let Some(text) = describe(&event.kind, self.names) {
+        if let Some(text) = describe(&event.kind, self.names, self.faults) {
             let (time, name) = (event.time, name(self.names, event.node));
             let width = self.width;
             self.result = writeln!(self.out, "{time}  {name:width$}  {text}");
@@ -178,6 +182,7 @@ fn wrong_sessions(
 #[cfg(test)]
 mod tests {
     use rusty_core_scenario::Scenario;
+    use rusty_core_setup::Faults;
     use rusty_core_sim::Sim;
 
     use super::*;
@@ -194,7 +199,7 @@ mod tests {
     #[test]
     fn names_what_does_not_connect_or_register() {
         let mut simulation = example();
-        let mut without_amf = Sim::new(1);
+        let mut without_amf = Sim::with_hook(1, Faults::default());
         for (id, node) in simulation.sim.nodes() {
             if !matches!(node, AnyNode::Amf(_)) {
                 without_amf.insert(id, node.clone(), Time::ZERO).unwrap();
@@ -283,7 +288,7 @@ mod tests {
         assert!(text.contains(" packets of traffic sent and "), "{text}");
 
         let mut simulation = Simulation::new(&scenario).unwrap();
-        let mut without = Sim::new(1);
+        let mut without = Sim::with_hook(1, Faults::default());
         for (id, node) in simulation.sim.nodes() {
             if !matches!(node, AnyNode::DataNetwork(_)) {
                 without.insert(id, node.clone(), Time::ZERO).unwrap();

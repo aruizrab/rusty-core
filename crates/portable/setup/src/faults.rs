@@ -1,0 +1,369 @@
+//! Injects the faults of a scenario.
+
+use std::{cmp::Reverse, collections::BTreeMap, time::Duration};
+
+use rusty_core_gnb::{Downlink, Uplink};
+use rusty_core_node::{NodeId, Time};
+use rusty_core_scenario::{Fault, FaultInterface, FaultKind, MessageEffect, MessageFault, Name};
+use rusty_core_sim::{Action, Hook, Incident, Interference, RandomStream, Sending, Sim, Tampering};
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+
+use crate::{AnyNode, Message, SetupError};
+
+/// The random streams of faults are in the upper half of the groups, where no node is.
+const FIRST_GROUP: u32 = 1 << 31;
+
+/// Makes the faults of a scenario happen. It is saved with the run.
+///
+/// The number of a fault is its place among the names of all faults in alphabetical order. If
+/// several strike one message, they do so in this order.
+#[derive(Clone, Default, Serialize, Deserialize)]
+pub struct Faults {
+    on_messages: Vec<OnMessages>,
+    /// What happens to nodes, the next one last.
+    on_nodes: Vec<OnNode>,
+}
+
+/// A fault that strikes messages.
+#[derive(Clone, Serialize, Deserialize)]
+struct OnMessages {
+    number: u32,
+    interface: FaultInterface,
+    from: Option<NodeId>,
+    to: Option<NodeId>,
+    start: Time,
+    /// From this moment on, nothing happens any more.
+    end: Time,
+    /// In percent.
+    chance: u8,
+    /// How many messages it can still strike. Any number if absent.
+    left: Option<u32>,
+    effect: Effect,
+    random: RandomStream,
+}
+
+#[derive(Clone, Copy, Serialize, Deserialize)]
+enum Effect {
+    Drop,
+    Delay(Duration),
+    Change,
+    Duplicate(Duration),
+}
+
+/// Something that happens to a node once.
+#[derive(Clone, Serialize, Deserialize)]
+struct OnNode {
+    number: u32,
+    at: Time,
+    node: NodeId,
+    event: NodeEvent,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+enum NodeEvent {
+    /// It starts again from this state.
+    Restart(Box<AnyNode>),
+    /// The association between this gNB and the AMF, given here, is lost.
+    Disconnect(NodeId),
+}
+
+impl Faults {
+    /// Prepares the faults for a run in which every node is as it starts.
+    ///
+    /// # Errors
+    ///
+    /// If a name belongs to no node.
+    pub(crate) fn new(
+        faults: &BTreeMap<Name, Fault>,
+        seed: u64,
+        sim: &Sim<AnyNode, Self>,
+        names: &BTreeMap<NodeId, String>,
+        amf: NodeId,
+    ) -> Result<Self, SetupError> {
+        let nodes: BTreeMap<&str, NodeId> = if faults.is_empty() {
+            BTreeMap::new()
+        } else {
+            names
+                .iter()
+                .map(|(id, name)| (name.as_str(), *id))
+                .collect()
+        };
+        let find = |name: &Name| {
+            let node = nodes.get(name.as_str());
+            node.copied().ok_or(SetupError::UnknownName)
+        };
+        let mut all = Self::default();
+        for ((name, fault), number) in faults.iter().zip(0..) {
+            let at = Time::ZERO.after(fault.at);
+            match &fault.kind {
+                FaultKind::Messages(fault) => {
+                    let ends = [&fault.from, &fault.to];
+                    let [from, to] = ends.map(|end| end.as_ref().map(find).transpose());
+                    let random = random_stream(seed, name);
+                    let ends = [from?, to?];
+                    let fault = OnMessages::new(fault, number, at, ends, random);
+                    all.on_messages.push(fault);
+                }
+                FaultKind::Restart(node) => {
+                    let node = find(node)?;
+                    let state = sim.node(node).ok_or(SetupError::UnknownName)?.clone();
+                    if node == amf {
+                        // Nothing is left of its associations.
+                        for (gnb, _) in sim.nodes().filter(|(_, node)| is_gnb(node)) {
+                            all.on_nodes.push(OnNode {
+                                number,
+                                at,
+                                node: gnb,
+                                event: NodeEvent::Disconnect(amf),
+                            });
+                        }
+                    }
+                    let event = NodeEvent::Restart(Box::new(state));
+                    all.on_nodes.push(OnNode {
+                        number,
+                        at,
+                        node,
+                        event,
+                    });
+                }
+                FaultKind::Disconnect(gnb) => all.on_nodes.push(OnNode {
+                    number,
+                    at,
+                    node: find(gnb)?,
+                    event: NodeEvent::Disconnect(amf),
+                }),
+            }
+        }
+        // Those at the same time keep their order.
+        all.on_nodes.reverse();
+        all.on_nodes.sort_by_key(|event| Reverse(event.at));
+        Ok(all)
+    }
+}
+
+const fn is_gnb(node: &AnyNode) -> bool {
+    matches!(node, AnyNode::Gnb(_))
+}
+
+/// Depends only on the seed and the name, so that a fault does the same whatever others
+/// there are.
+fn random_stream(seed: u64, name: &Name) -> RandomStream {
+    let hash = Sha256::digest(name.as_str());
+    let number = |at| u32::from_be_bytes(std::array::from_fn(|i| hash[at + i]));
+    RandomStream::new(seed, NodeId::new(number(0) | FIRST_GROUP, number(4)))
+}
+
+impl OnMessages {
+    fn new(
+        fault: &MessageFault,
+        number: u32,
+        start: Time,
+        [from, to]: [Option<NodeId>; 2],
+        random: RandomStream,
+    ) -> Self {
+        Self {
+            number,
+            interface: fault.interface,
+            from,
+            to,
+            start,
+            end: Time::ZERO.after(fault.until),
+            chance: fault.chance,
+            left: fault.count,
+            effect: match fault.effect {
+                MessageEffect::Drop => Effect::Drop,
+                MessageEffect::Delay(by) => Effect::Delay(by),
+                MessageEffect::Change => Effect::Change,
+                MessageEffect::Duplicate(by) => Effect::Duplicate(by),
+            },
+            random,
+        }
+    }
+
+    /// Whether it strikes this message. That uses up a random number for each message that
+    /// it could strike.
+    fn strikes(&mut self, sending: &Sending<'_, Message>) -> bool {
+        let is = |wanted: Option<NodeId>, node| wanted.is_none_or(|wanted| wanted == node);
+        (self.start..self.end).contains(&sending.now)
+            && self.left != Some(0)
+            && is(self.from, sending.from)
+            && is(self.to, sending.to)
+            && interface(sending.message) == Some(self.interface)
+            && self.random.below(100) < u64::from(self.chance)
+    }
+
+    /// `None` if there is nothing in the message that it could change.
+    fn tamper(&mut self, message: &Message) -> Option<Tampering<Message>> {
+        Some(match self.effect {
+            Effect::Drop => Tampering::Drop,
+            Effect::Delay(by) => Tampering::Delay(by),
+            Effect::Duplicate(after) => Tampering::Duplicate(after),
+            Effect::Change => {
+                let mut changed = message.clone();
+                change(octets(&mut changed)?, &mut self.random);
+                Tampering::Replace(changed)
+            }
+        })
+    }
+}
+
+impl Hook<AnyNode> for Faults {
+    fn sending(&mut self, sending: &Sending<'_, Message>) -> Vec<Interference<Message>> {
+        let mut interferences = Vec::new();
+        // Set once a fault has changed the message, for those after it.
+        let mut changed = None;
+        for fault in &mut self.on_messages {
+            if !fault.strikes(sending) {
+                continue;
+            }
+            let message = changed.as_ref().unwrap_or(sending.message);
+            let Some(tampering) = fault.tamper(message) else {
+                continue;
+            };
+            if let Some(left) = &mut fault.left {
+                *left -= 1;
+            }
+            if let Tampering::Replace(message) = &tampering {
+                changed = Some(message.clone());
+            }
+            let is_dropped = tampering == Tampering::Drop;
+            let fault = fault.number;
+            interferences.push(Interference { fault, tampering });
+            if is_dropped {
+                break;
+            }
+        }
+        interferences
+    }
+
+    fn next_time(&self) -> Option<Time> {
+        self.on_nodes.last().map(|event| event.at)
+    }
+
+    fn act(&mut self, _: Time) -> Option<Action<AnyNode>> {
+        let OnNode {
+            number,
+            node,
+            event,
+            ..
+        } = self.on_nodes.pop()?;
+        let event = match event {
+            NodeEvent::Restart(state) => Incident::Restart(*state),
+            NodeEvent::Disconnect(from) => Incident::Disconnect {
+                from,
+                notice: Message::N2Lost,
+            },
+        };
+        Some(Action {
+            fault: number,
+            node,
+            event,
+        })
+    }
+}
+
+/// Where a message is. `None` for commands and for what tells a node about a lost association,
+/// because no network carries them.
+const fn interface(message: &Message) -> Option<FaultInterface> {
+    Some(match message {
+        Message::Uplink(_) | Message::Downlink(_) => FaultInterface::Radio,
+        Message::N2(_) => FaultInterface::N2,
+        Message::N3(_) => FaultInterface::N3,
+        Message::N4(_) => FaultInterface::N4,
+        Message::N6(_) => FaultInterface::N6,
+        Message::Namf(_) | Message::Nausf(_) | Message::Nsmf(_) | Message::Nudm(_) => {
+            FaultInterface::Sbi
+        }
+        Message::N2Lost | Message::Command(_) | Message::AmfCommand(_) | Message::SmfCommand(_) => {
+            return None;
+        }
+    })
+}
+
+/// The octets of a message that a fault can change. What stands for RRC has none, but the NAS
+/// message or packet inside does.
+const fn octets(message: &mut Message) -> Option<&mut Vec<u8>> {
+    match message {
+        Message::N2(octets) => Some(octets),
+        Message::N3(datagram) => Some(&mut datagram.octets),
+        Message::N4(datagram) => Some(&mut datagram.0),
+        Message::N6(packet)
+        | Message::Uplink(Uplink::Data { packet, .. })
+        | Message::Downlink(Downlink::Data { packet, .. }) => Some(&mut packet.octets),
+        Message::Uplink(Uplink::Connect { nas, .. } | Uplink::Nas(nas))
+        | Message::Downlink(Downlink::Nas(nas)) => Some(&mut nas.0),
+        Message::Uplink(Uplink::Release)
+        | Message::Downlink(Downlink::Reject | Downlink::Release)
+        | Message::N2Lost
+        | Message::Namf(_)
+        | Message::Nausf(_)
+        | Message::Nsmf(_)
+        | Message::Nudm(_)
+        | Message::Command(_)
+        | Message::AmfCommand(_)
+        | Message::SmfCommand(_) => None,
+    }
+}
+
+/// Makes one random change: another bit or octet, a few octets more, or an earlier end.
+fn change(octets: &mut Vec<u8>, random: &mut RandomStream) {
+    let place = |random: &mut RandomStream, bound: usize| {
+        let number = random.below(bound as u64);
+        usize::try_from(number).expect("it is below a number of this type")
+    };
+    let octet = |random: &mut RandomStream| {
+        let [.., octet] = random.below(256).to_be_bytes();
+        octet
+    };
+    let kind = if octets.is_empty() {
+        3
+    } else {
+        random.below(4)
+    };
+    match kind {
+        0 | 1 => {
+            let difference = if kind == 0 {
+                1 << random.below(8)
+            } else {
+                // Zero would change nothing.
+                octet(random).max(1)
+            };
+            let place = place(random, octets.len());
+            if let Some(octet) = octets.get_mut(place) {
+                *octet ^= difference;
+            }
+        }
+        2 => {
+            let end = place(random, octets.len());
+            octets.truncate(end);
+        }
+        _ => {
+            let place = place(random, octets.len() + 1);
+            for _ in 0..=random.below(4) {
+                octets.insert(place, octet(random));
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_change_makes_a_difference() {
+        let mut random = RandomStream::new(1, NodeId::new(FIRST_GROUP, 0));
+        let mut lengths = std::collections::BTreeSet::new();
+        for length in [0, 1, 2, 40] {
+            let original = vec![0xAB; length];
+            for _ in 0..500 {
+                let mut changed = original.clone();
+                change(&mut changed, &mut random);
+                assert_ne!(changed, original);
+                lengths.insert(changed.len());
+            }
+        }
+        assert!(lengths.contains(&0) && lengths.contains(&44), "{lengths:?}");
+    }
+}

@@ -199,6 +199,130 @@
       "pattern": "^[0-9A-Za-z]([0-9A-Za-z-]{0,61}[0-9A-Za-z])?(\\.[0-9A-Za-z]([0-9A-Za-z-]{0,61}[0-9A-Za-z])?)*$",
       "type": "string"
     },
+    "Fault": {
+      "description": "What a fault does.",
+      "oneOf": [
+        {
+          "const": "drop",
+          "description": "Messages do not arrive.",
+          "type": "string"
+        },
+        {
+          "const": "delay",
+          "description": "Messages arrive later. Others can overtake them.",
+          "type": "string"
+        },
+        {
+          "const": "change",
+          "description": "A random part of each message is different when it arrives.",
+          "type": "string"
+        },
+        {
+          "const": "duplicate",
+          "description": "Messages arrive twice.",
+          "type": "string"
+        },
+        {
+          "const": "restart",
+          "description": "A core function or gNB loses its state and starts again at once.",
+          "type": "string"
+        },
+        {
+          "const": "disconnect",
+          "description": "The N2 association of a gNB is lost.",
+          "type": "string"
+        }
+      ]
+    },
+    "FaultFile": {
+      "additionalProperties": false,
+      "description": "Something that goes wrong on purpose.",
+      "properties": {
+        "at": {
+          "$ref": "#/$defs/Time",
+          "description": "Virtual time at which it happens, or from which on it strikes messages."
+        },
+        "by": {
+          "$ref": "#/$defs/Time",
+          "description": "How much later the message of `delay` or the copy of `duplicate` arrives. `delay` needs\nit. Without it, the copy arrives right after the original."
+        },
+        "chance": {
+          "$ref": "#/$defs/Percent",
+          "default": "100%",
+          "description": "The chance of each message, such as \"10%\". More than zero."
+        },
+        "count": {
+          "description": "The most messages that it strikes. All if absent.",
+          "format": "uint32",
+          "minimum": 1,
+          "type": "integer"
+        },
+        "do": {
+          "$ref": "#/$defs/Fault",
+          "description": "What goes wrong."
+        },
+        "for": {
+          "$ref": "#/$defs/Time",
+          "description": "How long it strikes messages. Until the end of the run if absent."
+        },
+        "from": {
+          "$ref": "#/$defs/Name",
+          "description": "Only messages that this node sends: a gNB, a phone, `amf`, `ausf`, `udm`, `smf`, `upf`\nor `internet`. Any if absent."
+        },
+        "interface": {
+          "$ref": "#/$defs/FaultInterface",
+          "description": "The interface whose messages it strikes. Every fault in messages needs it."
+        },
+        "node": {
+          "$ref": "#/$defs/Name",
+          "description": "The node of `restart`: `amf`, `ausf`, `udm`, `smf`, `upf` or a gNB. The gNB of\n`disconnect`."
+        },
+        "to": {
+          "$ref": "#/$defs/Name",
+          "description": "Only messages to this node. Any if absent."
+        }
+      },
+      "required": [
+        "at",
+        "do"
+      ],
+      "type": "object"
+    },
+    "FaultInterface": {
+      "description": "Where a fault strikes messages.",
+      "oneOf": [
+        {
+          "const": "radio",
+          "description": "Between a phone and its gNB: signaling, packets, and the connection itself.",
+          "type": "string"
+        },
+        {
+          "const": "n2",
+          "description": "Between a gNB and the AMF.",
+          "type": "string"
+        },
+        {
+          "const": "n3",
+          "description": "Between a gNB and the UPF.",
+          "type": "string"
+        },
+        {
+          "const": "n4",
+          "description": "Between the SMF and the UPF.",
+          "type": "string"
+        },
+        {
+          "const": "n6",
+          "description": "Between the UPF and the data network.",
+          "type": "string"
+        },
+        {
+          "const": "sbi",
+          "description": "Between the AMF, AUSF, UDM and SMF.",
+          "type": "string"
+        }
+      ]
+    },
     "GnbFile": {
       "additionalProperties": false,
       "properties": {
@@ -556,6 +680,16 @@
     "capture": {
       "$ref": "#/$defs/CaptureFile",
       "description": "What to record."
+    },
+    "faults": {
+      "additionalProperties": false,
+      "description": "What goes wrong on purpose, by name. The name tells apart what each fault did.",
+      "patternProperties": {
+        "^[a-z0-9-]{1,63}$": {
+          "$ref": "#/$defs/FaultFile"
+        }
+      },
+      "type": "object"
     },
     "format": {
       "const": 1,

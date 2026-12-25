@@ -1,0 +1,106 @@
+//! What can interfere between nodes: faults on purpose, and later whatever else a message
+//! meets on its way.
+
+use alloc::vec::Vec;
+use core::time::Duration;
+
+use rusty_core_node::{Node, NodeId, Time};
+use serde::{Serialize, de::DeserializeOwned};
+
+/// Sees every message between sending and delivery, and can change what becomes of it. It can
+/// also act on its own at certain times.
+///
+/// It is part of the run and saved with it. The same state and the same calls must always give
+/// the same results, so take random numbers from a [`RandomStream`](crate::RandomStream) that
+/// it keeps.
+///
+/// `()` does nothing.
+pub trait Hook<N: Node>: Clone + Serialize + DeserializeOwned {
+    /// A node sends a message. The answer says what happens to it, in this order. The usual
+    /// answer is nothing.
+    fn sending(&mut self, sending: &Sending<'_, N::Message>) -> Vec<Interference<N::Message>>;
+
+    /// When it wants to act next. That comes before every input at the same time.
+    fn next_time(&self) -> Option<Time>;
+
+    /// It is time to act. [`Hook::next_time`] must move on with each call, or the run stands
+    /// still.
+    fn act(&mut self, now: Time) -> Option<Action<N>>;
+}
+
+/// A message that a node sends.
+#[derive(Debug)]
+pub struct Sending<'a, M> {
+    /// The time.
+    pub now: Time,
+    /// The sender.
+    pub from: NodeId,
+    /// The receiver.
+    pub to: NodeId,
+    /// The message, with its keys.
+    pub message: &'a M,
+}
+
+/// Something that happens to a message on its way.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Interference<M> {
+    /// The number of the fault, for whoever watches.
+    pub fault: u32,
+    /// What it does.
+    pub tampering: Tampering<M>,
+}
+
+/// What a fault does to a message.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Tampering<M> {
+    /// Loses it. What follows in the list does not happen.
+    Drop,
+    /// Delivers it later. Several delays add up.
+    Delay(Duration),
+    /// Puts another one in its place.
+    Replace(M),
+    /// Also delivers a copy, this long after the original. What follows in the list does not
+    /// happen to the copy.
+    Duplicate(Duration),
+}
+
+/// Something that happens to a node, and not to a message.
+#[derive(Clone)]
+pub struct Action<N: Node> {
+    /// The number of the fault, for whoever watches.
+    pub fault: u32,
+    /// The node.
+    pub node: NodeId,
+    /// What happens to it.
+    pub event: Incident<N>,
+}
+
+/// What a fault does to a node.
+#[derive(Clone)]
+pub enum Incident<N: Node> {
+    /// It loses its state and its timers, and starts again from the state given here. Messages
+    /// that are on their way to it still arrive. Its random numbers go on.
+    Restart(N),
+    /// Its connection to another node is lost. Each of the two gets a message that says so, in
+    /// the name of the other.
+    Disconnect {
+        /// The other node.
+        from: NodeId,
+        /// What both get.
+        notice: N::Message,
+    },
+}
+
+impl<N: Node> Hook<N> for () {
+    fn sending(&mut self, _: &Sending<'_, N::Message>) -> Vec<Interference<N::Message>> {
+        Vec::new()
+    }
+
+    fn next_time(&self) -> Option<Time> {
+        None
+    }
+
+    fn act(&mut self, _: Time) -> Option<Action<N>> {
+        None
+    }
+}

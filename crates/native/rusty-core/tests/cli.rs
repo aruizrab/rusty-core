@@ -193,6 +193,39 @@ fn sends_a_ping_through_the_core() {
     assert_eq!(run(&["sim", PING]).stdout, output.stdout);
 }
 
+/// Nobody can say what should happen with faults, so the run is a success.
+#[test]
+fn faults_are_shown_by_name() {
+    let example = std::fs::read_to_string(PING).unwrap();
+    let faults = "\nfaults:
+  copy: {at: 1s, do: duplicate, by: 20ms, interface: n4, from: smf, count: 1}
+  crash: {at: 3500ms, do: restart, node: smf}
+  cut: {at: 3600ms, do: disconnect, node: gnb-1}
+  late: {at: 2s, do: delay, by: 10ms, interface: n4, from: upf, count: 1}
+  lost: {at: 3s, do: drop, interface: n6, to: internet}
+  noise: {at: 2s, do: change, interface: n3}
+
+capture:";
+    let path = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("faults.yaml");
+    std::fs::write(&path, example.replace("\ncapture:", faults)).unwrap();
+
+    let output = run(&["sim", path.to_str().unwrap()]);
+
+    assert!(output.status.success());
+    let text = String::from_utf8(output.stdout).unwrap();
+    for line in [
+        "smf       fault copy: this message arrives again, 20ms after the original\n",
+        "smf       fault crash: loses its state and starts again\n",
+        "gnb-1     fault cut: loses its association with amf\n",
+        "upf       fault late: this message is 10ms late\n",
+        "upf       fault lost: this message is lost\n",
+        "gnb-1     fault noise: this message changes to ",
+        "without faults, this would be wrong: phone-1 has 0 of 2 answers to its pings",
+    ] {
+        assert!(text.contains(line), "{line} is not in {text}");
+    }
+}
+
 /// The run does what it should, so it is a success.
 #[test]
 fn a_phone_without_a_data_session_gets_no_answer() {
