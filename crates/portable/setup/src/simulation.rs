@@ -1,7 +1,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
+use std::mem;
 use std::net::Ipv4Addr;
 use std::num::NonZeroU8;
+use std::time::Duration;
 
 use rusty_core_amf::{self as amf, Amf};
 use rusty_core_ausf::{self as ausf, Ausf};
@@ -83,13 +85,14 @@ pub struct Simulation {
     /// other one should be.
     pub sessions_at_end: BTreeSet<(NodeId, PduSessionId)>,
     /// How many pings of each phone should be answered: those over a data session that is
-    /// open then. A phone without any is absent.
+    /// open then, and that the phone does not lose at the same moment. A phone without any is
+    /// absent.
     pub answered_pings: BTreeMap<NodeId, u64>,
     /// The phones of which nobody can say in which state they are at the end, because they
     /// misbehaved after they last registered.
     pub unpredictable: BTreeSet<NodeId>,
     /// The phones of which nobody can say how many pings are answered, because they sent some
-    /// in such a state.
+    /// in such a state, or at the very moment when they started to misbehave.
     pub uncounted_pings: BTreeSet<NodeId>,
     /// The names of the faults, each at the place of its number.
     pub faults: Vec<String>,
@@ -205,10 +208,13 @@ impl Simulation {
         phones: &BTreeMap<Name, PhoneSection>,
     ) -> Result<(), SetupError> {
         let mut steps = Vec::new();
-        let mut last_registrations = BTreeMap::new();
-        let mut last_openings = BTreeMap::new();
-        let mut last_closings = BTreeMap::new();
+        let mut last = LastSteps::default();
+        let mut now = Duration::ZERO;
         for step in planned {
+            if step.at != now {
+                self.expect_answers(mem::take(&mut last.pings));
+                now = step.at;
+            }
             let phone = phones.get(&step.phone);
             let phone = phone.ok_or(SetupError::UnknownName)?;
             let node = phone_node(phone.supi);
@@ -219,7 +225,7 @@ impl Simulation {
                     self.unpredictable.remove(&node);
                     // It starts without any session.
                     self.expect_gone(node);
-                    last_registrations.insert(node, step.at);
+                    last.registrations.insert(node, step.at);
                     if is_valid {
                         self.registered_at_end.insert(node);
                     }
@@ -236,7 +242,7 @@ impl Simulation {
                 Action::NetworkDeregister => {
                     // The AMF hears of the removal before a registration that starts at the
                     // same time, which then goes on (TS 24.501 §5.5.2.3.5 d).
-                    if last_registrations.get(&node) != Some(&step.at) {
+                    if last.registrations.get(&node) != Some(&step.at) {
                         self.expect_gone(node);
                     }
                     target = AMF;
@@ -252,33 +258,23 @@ impl Simulation {
                     // Nor does it open one again that it has, also if it loses it at the same
                     // time.
                     if self.registered_at_end.contains(&node)
-                        && last_registrations.get(&node) != Some(&step.at)
-                        && last_closings.get(&session) != Some(&step.at)
+                        && last.registrations.get(&node) != Some(&step.at)
+                        && last.closings.get(&session) != Some(&step.at)
                         && self.sessions_at_end.insert(session)
                     {
-                        last_openings.insert(session, step.at);
+                        last.openings.insert(session, step.at);
                     }
                     open_session(open).into()
                 }
                 Action::CloseSession(session) => {
                     // A phone does not close a session that it only just asked for.
-                    let key = (node, *session);
-                    if last_openings.get(&key) != Some(&step.at)
-                        && self.sessions_at_end.remove(&key)
-                    {
-                        last_closings.insert(key, step.at);
-                    }
+                    self.expect_closed((node, *session), step.at, &mut last);
                     Command::CloseSession(*session).into()
                 }
                 Action::NetworkCloseSession(session) => {
                     // The SMF hears of the release before a request that a phone sends at the
                     // same time.
-                    let key = (node, *session);
-                    if last_openings.get(&key) != Some(&step.at)
-                        && self.sessions_at_end.remove(&key)
-                    {
-                        last_closings.insert(key, step.at);
-                    }
+                    self.expect_closed((node, *session), step.at, &mut last);
                     target = SMF;
                     smf::Command::ReleaseSession {
                         supi: phone.supi,
@@ -288,7 +284,12 @@ impl Simulation {
                     .into()
                 }
                 Action::Ping(session) => {
-                    self.expect_answer(node, *session);
+                    let key = (node, *session);
+                    // A session that the phone only just asked for is not open yet.
+                    let is_new = last.openings.get(&key) == Some(&step.at);
+                    if self.expect_answer(key) && !is_new {
+                        *last.pings.entry(key).or_default() += 1;
+                    }
                     let (session, to) = (*session, HOST);
                     Command::Ping { session, to }.into()
                 }
@@ -298,12 +299,14 @@ impl Simulation {
                     misbehave(*misbehavior).into()
                 }
             };
+            self.expect_lost_answers(node, &mut last.pings);
             steps.push(Step {
                 at: step.at,
                 node: target,
                 command,
             });
         }
+        self.expect_answers(last.pings);
         if steps.is_empty() {
             return Ok(());
         }
@@ -312,12 +315,52 @@ impl Simulation {
         Ok(())
     }
 
-    /// The phone sends a ping. It gets an answer if the data session is open.
-    fn expect_answer(&mut self, phone: NodeId, session: PduSessionId) {
+    /// The phone or the network closes a data session, unless it is only just being opened.
+    fn expect_closed(
+        &mut self,
+        session: (NodeId, PduSessionId),
+        at: Duration,
+        last: &mut LastSteps,
+    ) {
+        let is_new = last.openings.get(&session) == Some(&at);
+        if !is_new && self.sessions_at_end.remove(&session) {
+            last.closings.insert(session, at);
+        }
+    }
+
+    /// The phone sends a ping. Returns whether it has the data session, so that an answer comes
+    /// if nothing gets in the way.
+    fn expect_answer(&mut self, (phone, session): (NodeId, PduSessionId)) -> bool {
         if self.unpredictable.contains(&phone) {
             self.uncounted_pings.insert(phone);
-        } else if self.sessions_at_end.contains(&(phone, session)) {
-            *self.answered_pings.entry(phone).or_default() += 1;
+        }
+        self.sessions_at_end.contains(&(phone, session))
+    }
+
+    /// Nothing got in the way of these pings at the moment when they were sent.
+    fn expect_answers(&mut self, pings: BTreeMap<(NodeId, PduSessionId), u64>) {
+        for ((phone, _), count) in pings {
+            *self.answered_pings.entry(phone).or_default() += count;
+        }
+    }
+
+    /// Forgets the pings of this moment whose data session the last step of the phone ended.
+    /// The phone does everything that it is told at one moment before any answer arrives.
+    fn expect_lost_answers(
+        &mut self,
+        phone: NodeId,
+        pings: &mut BTreeMap<(NodeId, PduSessionId), u64>,
+    ) {
+        let own = pings.range((phone, FIRST_SESSION)..);
+        let own = own.take_while(|((other, _), _)| *other == phone);
+        let lost = own.filter(|(session, _)| !self.sessions_at_end.contains(session));
+        let lost: Vec<_> = lost.map(|(session, _)| *session).collect();
+        for session in lost {
+            pings.remove(&session);
+            // Only some misbehavior makes the phone lose the answer.
+            if self.unpredictable.contains(&phone) {
+                self.uncounted_pings.insert(phone);
+            }
         }
     }
 
@@ -349,6 +392,17 @@ impl Simulation {
         self.names.insert(id, name.to_owned());
         Ok(())
     }
+}
+
+/// When the last steps of a kind were, because some have another effect if they come at the same
+/// time.
+#[derive(Default)]
+struct LastSteps {
+    registrations: BTreeMap<NodeId, Duration>,
+    openings: BTreeMap<(NodeId, PduSessionId), Duration>,
+    closings: BTreeMap<(NodeId, PduSessionId), Duration>,
+    /// How many pings of this moment should be answered.
+    pings: BTreeMap<(NodeId, PduSessionId), u64>,
 }
 
 fn open_session(open: &scenario::OpenSession) -> Command {

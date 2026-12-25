@@ -23,4 +23,11 @@ Tell us as well if this implementation is affected.
 
 ## Supported versions
 
-There are no releases yet. Only the latest commit on `main` gets fixes.
+A major version gets security fixes until the next major version is released, and all of
+`0.x` until `1.0`. After that it gets none.
+
+Fixes come only as a new release, never as a patch to an older one. While 1.x is
+supported and 1.4 is its newest release, a fix for 1.2 is in the release after 1.4, so
+update to that one. Before 1.0, that update can contain breaking changes.
+
+There are no releases yet, so for now fixes are on `main`.

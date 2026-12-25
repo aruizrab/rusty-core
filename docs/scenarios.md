@@ -23,7 +23,7 @@ A run fails if, at the end:
 - a phone with a `valid` subscription does not have a data session that the timeline
   makes it open and does not close, or a phone has any other data session;
 - a phone with a `valid` subscription did not get an answer to each `ping` in a data
-  session that the timeline keeps open at that time, or a phone got any other answer;
+  session that is open before that moment and that no step ends at that moment, or a phone got any other answer;
 - a phone in a group did not get all the [traffic](#traffic) that it asked for.
 
 With [faults](#faults), nobody can say what should happen. So the run succeeds even then,
@@ -149,8 +149,9 @@ timeline:
 A `ping` is a real packet, which goes through the gNB and the UPF. The phone waits ten
 seconds for the answer. A step does not wait for the one before, so leave some time
 between `open_session` and `ping`, and between `ping` and a step that ends the session,
-because a phone drops the answer once it gives up the session. A phone may also `ping` without a data session, which
-then has to stay without an answer.
+because a phone drops the answer once it gives up the session. If such steps come at the same
+moment, the ping has to stay without an answer. So does one without a data session, which a phone
+may also send.
 
 Either side can release a session (`close_session`, `network_close_session`), or both at
 once. Afterwards its address is free, and the phone may open another one right away. A phone
@@ -198,7 +199,8 @@ last message gets in the way.
 
 While it misbehaves, and after that until it has to `register`, nobody can say in which state it
 is. So the run does not check that, nor the number of its answered pings if it sent any in this
-time. All other phones have to get what they ask for, or the run fails.
+time, or at the moment when it started to misbehave. All other phones have to get what they ask
+for, or the run fails.
 
 ## Groups
 
@@ -322,7 +324,7 @@ has a time (`at`) and says what goes wrong (`do`):
 
 `restart` and `disconnect` only need a `node`: `amf`, `ausf`, `udm`, `smf`, `upf` or a gNB for
 `restart`, and a gNB for `disconnect`. If the AMF restarts, all its N2 associations are lost
-too. The other four have these keys:
+too, which only the gNBs learn. The other four have these keys:
 
 | Key | Says | If absent |
 |---|---|---|

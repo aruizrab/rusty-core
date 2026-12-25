@@ -19,6 +19,10 @@ are costly to change.
   new report or message needs no change here, but renaming a type changes the dataset.
 - **Content is stored once**, where a message is sent or a timer is set. Every arrival would
   otherwise double the size.
+- **Labels come from causes** ([#47](https://github.com/aruizrab/rusty-core/issues/47)). A row names
+  the last fault or misbehavior behind it, and this one can name another. Nothing is guessed from
+  how an event looks, so what has no trail of causes has no label. One number for each row is
+  enough for that, and the recorder only remembers events that can still cause others.
 - **Every recorded run has the tables.** A run without them has no complete record of its
   events, and later features build on them.
 - **The [`parquet`](https://crates.io/crates/parquet) crate writes the file**, without its

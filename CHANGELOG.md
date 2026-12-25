@@ -32,6 +32,8 @@ vulnerability name its CVE or advisory.
   what it did.
 - Phones that misbehave, with the steps `replay`, `flood`, `malformed` and `wrong_keys` of a
   scenario, while a run still checks that all honest phones are served.
+- Labels in the event tables: each event that follows from a fault or from a phone that misbehaves
+  names it.
 - A check that a ping through the core gives the same bytes in every native run and on wasm.
 - Milenage and the 5G-AKA key hierarchy down to the NAS and gNB keys.
 - Encryption and integrity of NAS signaling with AES (128-NEA2 and 128-NIA2).
@@ -67,8 +69,9 @@ vulnerability name its CVE or advisory.
 - The AMF passes the messages about data sessions between phones, gNBs and SMFs. It picks
   the SMF by slice, returns to the phone what no SMF can get, and ends the sessions of a
   phone that registers from the start. While a phone changes its keys, up to 32 of these
-  messages wait for it. The AMF drops those beyond that, and answers with an error if an SMF
-  asked for the delivery.
+  messages wait for it. The AMF drops those beyond that, and those for the phone itself if it
+  gets no new keys and the old ones are nearly used up. It answers with an error if an SMF asked for
+  the delivery.
 - Simulated gNBs set up and release data sessions: they keep the tunnel to the UPF and the
   flows, give each session a tunnel of its own, and name the sessions of a phone whose
   connection is lost. They carry the packets of phones in tunnels to the UPF, and tell it

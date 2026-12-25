@@ -20,6 +20,7 @@ const COLUMNS: &str = "
     message event {
         required int64 id (integer(64, false));
         optional int64 cause (integer(64, false));
+        optional int64 label (integer(64, false));
         required int64 time_ns (integer(64, false));
         required binary node (string);
         required binary kind (string);
@@ -48,6 +49,7 @@ pub(super) struct ParquetTable<W: Write + Send> {
 struct Columns {
     id: Numbers,
     cause: Numbers,
+    label: Numbers,
     time_ns: Numbers,
     node: Texts,
     kind: Texts,
@@ -91,7 +93,7 @@ impl<W: Write + Send> ParquetTable<W> {
             .set_key_value_metadata(Some(vec![version]));
         // Numbers that mostly rise are small as differences. Other columns repeat their
         // values, except for the last two, where looking for repetition is wasted.
-        for name in ["id", "cause", "time_ns", "timer", "expires_ns"] {
+        for name in ["id", "cause", "label", "time_ns", "timer", "expires_ns"] {
             properties = properties
                 .set_column_dictionary_enabled(ColumnPath::from(name), false)
                 .set_column_encoding(ColumnPath::from(name), Encoding::DELTA_BINARY_PACKED);
@@ -129,6 +131,7 @@ impl<W: Write + Send> ParquetTable<W> {
         let Columns {
             id,
             cause,
+            label,
             time_ns,
             node,
             kind,
@@ -144,6 +147,7 @@ impl<W: Write + Send> ParquetTable<W> {
         let mut group = self.file.next_row_group()?;
         id.write(&mut group)?;
         cause.write(&mut group)?;
+        label.write(&mut group)?;
         time_ns.write(&mut group)?;
         node.write(&mut group)?;
         kind.write(&mut group)?;
@@ -165,6 +169,7 @@ impl Columns {
         self.content += row.size();
         self.id.add(Some(row.id));
         self.cause.add(row.cause);
+        self.label.add(row.label);
         self.time_ns.add(Some(row.time_ns));
         self.node.add(Some(row.node.as_bytes()));
         self.kind.add(Some(row.kind.as_bytes()));
@@ -257,6 +262,7 @@ mod tests {
         Row {
             id,
             cause: None,
+            label: None,
             time_ns: u64::MAX,
             node: "node".into(),
             kind: "sent",
