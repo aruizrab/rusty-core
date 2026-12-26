@@ -454,6 +454,12 @@ impl Smf {
         if let Some(session) = self.data_sessions.contexts.get_mut(&id) {
             // The UPF sends to the gNB what waited.
             session.data_waits &= stage != Stage::Active;
+            // A late answer to a call must not count for the next time that the phone sleeps.
+            if stage != Stage::Suspended
+                && let Some(call) = session.call.take()
+            {
+                self.data_sessions.calls.remove(&call);
+            }
             session.stage = stage;
             let timer = time.map(|time| ctx.set_timer(time, Timer::DataSession(id)));
             if let Some(old) = core::mem::replace(&mut session.timer, timer) {

@@ -2376,6 +2376,29 @@ fn a_gnb_can_answer_before_the_amf() {
     assert_tunnel(&core, GNB);
 }
 
+/// The phone is back and gone again before the AMF has answered the call.
+#[test]
+fn a_late_answer_to_a_call_does_not_count_for_the_next_one() {
+    for gnb_answers in [true, false] {
+        let (mut core, context, _) = suspended();
+        data_arrives(&mut core);
+        let first = core.transfer();
+        if gnb_answers {
+            assert_eq!(core.gnb_says(context, gnb_is_ready()), (DONE, vec![]));
+        } else {
+            core.activate(context);
+            assert!(core.updated().0.is_ok());
+            assert_eq!(core.gnb_says(context, gnb_is_ready()), (DONE, vec![]));
+        }
+        core.suspend(context);
+        assert_eq!(core.updated(), (DONE, vec![]));
+        core.answer_transfer(&first, Ok(Transferred::Initiated));
+        assert_suspended(&core);
+        data_arrives(&mut core);
+        core.transfer();
+    }
+}
+
 /// Otherwise the gNB would be asked again and again.
 #[test]
 fn packets_are_lost_if_the_gnb_does_not_take_the_session() {
