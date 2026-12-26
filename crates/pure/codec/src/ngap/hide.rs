@@ -185,6 +185,7 @@ fn parts(message: &Message) -> Parts<'_> {
             amf_ue_id: _,
             ran_ue_id: _,
             location: _,
+            sessions: _,
             diagnostics: _,
         })
         | Message::PduSessionResourceSetupResponse(PduSessionResourceSetupResponse {

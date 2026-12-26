@@ -114,9 +114,11 @@
 //! - There is no paging. A phone without a connection counts as not reachable.
 //! - It waits for an SMF without a time limit. A phone asks again if nothing happens.
 //! - Sessions for emergencies, over several accesses, or from another access or 4G.
-//! - A service request does not bring the user plane of a session back (issue #173).
-//! - It does not tell the SMF that the gNB let a phone go, so the UPF goes on sending
-//!   packets to the old tunnel (TS 23.502 §4.2.6, steps 5 to 7, issue #173).
+//! - It has the SMFs take the user plane down before it lets the gNB release a phone, but
+//!   does not wait for their answers, so that a slow SMF does not hold the radio. TS 23.502
+//!   §4.2.6, step 5, puts the answers first if the gNB listed the sessions. Nor does it
+//!   give them the cause and the location of the phone (issue #381).
+//! - A service request does not bring the user plane of a session back (issue #379).
 //! - A registered phone can only register from the start again. There are no periodic
 //!   registrations, so the AMF does not notice that a phone is gone unless the gNB says
 //!   so. Nor can a phone say that it dropped a session, until it asks for a service
