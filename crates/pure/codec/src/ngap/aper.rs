@@ -10,13 +10,13 @@ use oxirush_aper::{Bits, Reader, Writer};
 use super::{Criticality, IeDiagnostics, IeError};
 
 /// The most faults that one message can report (TS 38.413 §9.3.1.3).
-pub(super) const MAX_REPORTED: usize = 256;
+pub(crate) const MAX_REPORTED: usize = 256;
 /// `maxProtocolIEs` and `maxProtocolExtensions` (TS 38.413 §9.4.7).
 const MAX_FIELDS: usize = 65_535;
 
 /// Why a value cannot be read.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum Unreadable {
+pub(crate) enum Unreadable {
     /// The octets are not an encoding of the type.
     Malformed,
     /// The octets are valid, but mean something that is not implemented here or
@@ -32,7 +32,7 @@ impl From<oxirush_aper::Error> for Unreadable {
 
 /// The value does not fit the constraints of its type.
 #[derive(Debug)]
-pub(super) struct Unwritable;
+pub(crate) struct Unwritable;
 
 impl From<oxirush_aper::Error> for Unwritable {
     fn from(_: oxirush_aper::Error) -> Self {
@@ -40,23 +40,23 @@ impl From<oxirush_aper::Error> for Unwritable {
     }
 }
 
-pub(super) type Read<T> = Result<T, Unreadable>;
-pub(super) type Write = Result<(), Unwritable>;
+pub(crate) type Read<T> = Result<T, Unreadable>;
+pub(crate) type Write = Result<(), Unwritable>;
 
 /// A value that NGAP can carry.
-pub(super) trait Aper: Sized {
+pub(crate) trait Aper: Sized {
     fn read(from: &mut Decoder<'_>) -> Read<Self>;
     fn write(&self, to: &mut Writer<'_>) -> Write;
 }
 
 /// Reads values, and notes the extensions in them that are not understood.
-pub(super) struct Decoder<'a> {
-    pub(super) reader: Reader<'a>,
-    pub(super) not_understood: Vec<IeDiagnostics>,
+pub(crate) struct Decoder<'a> {
+    pub(crate) reader: Reader<'a>,
+    pub(crate) not_understood: Vec<IeDiagnostics>,
 }
 
 impl<'a> Decoder<'a> {
-    pub(super) fn new(octets: &'a [u8]) -> Self {
+    pub(crate) fn new(octets: &'a [u8]) -> Self {
         Self {
             reader: Reader::new(octets),
             not_understood: Vec::new(),
@@ -64,7 +64,7 @@ impl<'a> Decoder<'a> {
     }
 
     /// Reads one value that takes up all the octets.
-    pub(super) fn whole<T: Aper>(octets: &'a [u8]) -> Read<(T, Vec<IeDiagnostics>)> {
+    pub(crate) fn whole<T: Aper>(octets: &'a [u8]) -> Read<(T, Vec<IeDiagnostics>)> {
         let mut decoder = Self::new(octets);
         let value = T::read(&mut decoder)?;
         decoder.reader.finish()?;
@@ -76,7 +76,7 @@ impl<'a> Decoder<'a> {
     /// field is `iE-Extensions`.
     ///
     /// `fields` gets the bits of the other `OPTIONAL` optional fields, in order.
-    pub(super) fn sequence<const OPTIONAL: usize, T>(
+    pub(crate) fn sequence<const OPTIONAL: usize, T>(
         &mut self,
         fields: impl FnOnce(&mut Self, [bool; OPTIONAL]) -> Read<T>,
     ) -> Read<T> {
@@ -114,7 +114,7 @@ impl<'a> Decoder<'a> {
 
     /// Reads the alternative of a CHOICE whose last alternative, number `known`,
     /// is `choice-Extensions`. None of those is implemented here.
-    pub(super) fn choice(&mut self, known: u64) -> Read<u64> {
+    pub(crate) fn choice(&mut self, known: u64) -> Read<u64> {
         let index = self.reader.index(known + 1, 0, false)?;
         if index == known {
             RawField::read(self)?;
@@ -125,7 +125,7 @@ impl<'a> Decoder<'a> {
 
     /// Reads the index of an extensible ENUMERATED that has `root` values and
     /// `additions` later ones. A value after those belongs to a later release.
-    pub(super) fn enumerated(&mut self, root: u64, additions: u64) -> Read<u64> {
+    pub(crate) fn enumerated(&mut self, root: u64, additions: u64) -> Read<u64> {
         if self.reader.bit()? {
             let index = self.reader.small()?;
             return if index < additions {
@@ -137,7 +137,7 @@ impl<'a> Decoder<'a> {
         Ok(self.reader.index(root, 0, false)?)
     }
 
-    pub(super) fn list<T: Aper>(&mut self, max: usize) -> Read<Vec<T>> {
+    pub(crate) fn list<T: Aper>(&mut self, max: usize) -> Read<Vec<T>> {
         let count = self.reader.size(1, max)?;
         // Grows with what is really there: every item takes up some octets.
         let mut items = Vec::new();
@@ -150,7 +150,7 @@ impl<'a> Decoder<'a> {
     /// Reads a list that can have 65,536 items or more, and hands each on to `item`. The
     /// length of such a list counts from 0, and more than 16,383 items come in fragments
     /// (X.691 §11.9.3.5 to §11.9.3.8).
-    pub(super) fn long_list(
+    pub(crate) fn long_list(
         &mut self,
         max: usize,
         mut item: impl FnMut(&mut Self) -> Read<()>,
@@ -176,18 +176,18 @@ impl<'a> Decoder<'a> {
         Ok(())
     }
 
-    pub(super) fn bits(&mut self, len: usize) -> Read<u64> {
+    pub(crate) fn bits(&mut self, len: usize) -> Read<u64> {
         Ok(self.reader.bits_sized(len, len)?.value())
     }
 
-    pub(super) fn optional<T: Aper>(&mut self, present: bool) -> Read<Option<T>> {
+    pub(crate) fn optional<T: Aper>(&mut self, present: bool) -> Read<Option<T>> {
         present.then(|| T::read(self)).transpose()
     }
 }
 
 /// Starts a SEQUENCE without additions or extensions. `present` says which of its
 /// other optional fields follow.
-pub(super) fn begin_sequence<const OPTIONAL: usize>(
+pub(crate) fn begin_sequence<const OPTIONAL: usize>(
     to: &mut Writer<'_>,
     present: [bool; OPTIONAL],
 ) {
@@ -198,13 +198,13 @@ pub(super) fn begin_sequence<const OPTIONAL: usize>(
     to.bit(false);
 }
 
-pub(super) fn write_list<T: Aper>(items: &[T], max: usize, to: &mut Writer<'_>) -> Write {
+pub(crate) fn write_list<T: Aper>(items: &[T], max: usize, to: &mut Writer<'_>) -> Write {
     to.size(items.len(), 1, max)?;
     items.iter().try_for_each(|item| item.write(to))
 }
 
 /// Writes a list as [`Decoder::long_list`] reads it.
-pub(super) fn write_long_list<T>(
+pub(crate) fn write_long_list<T>(
     items: &[T],
     max: usize,
     to: &mut Writer<'_>,
@@ -225,20 +225,20 @@ pub(super) fn write_long_list<T>(
     }
 }
 
-pub(super) fn write_bits(value: u64, len: usize, to: &mut Writer<'_>) -> Write {
+pub(crate) fn write_bits(value: u64, len: usize, to: &mut Writer<'_>) -> Write {
     Ok(to.bits_sized(Bits::new(value, len)?, len, len)?)
 }
 
 /// An information element or extension whose value was not read yet.
 #[derive(Clone)]
-pub(super) struct RawField<'a> {
-    pub(super) id: u16,
-    pub(super) criticality: Criticality,
-    pub(super) value: oxirush_aper::Octets<'a>,
+pub(crate) struct RawField<'a> {
+    pub(crate) id: u16,
+    pub(crate) criticality: Criticality,
+    pub(crate) value: oxirush_aper::Octets<'a>,
 }
 
 impl<'a> RawField<'a> {
-    pub(super) fn read(from: &mut Decoder<'a>) -> Read<Self> {
+    pub(crate) fn read(from: &mut Decoder<'a>) -> Read<Self> {
         Ok(Self {
             id: read_id(&mut from.reader)?,
             criticality: Criticality::read(from)?,
@@ -248,7 +248,7 @@ impl<'a> RawField<'a> {
 
     /// Reads the fields of a message, which is a SEQUENCE of them and nothing
     /// else.
-    pub(super) fn read_all(octets: &'a [u8]) -> Read<Vec<Self>> {
+    pub(crate) fn read_all(octets: &'a [u8]) -> Read<Vec<Self>> {
         let mut decoder = Decoder::new(octets);
         let extended = decoder.reader.bit()?;
         let count = decoder.reader.size(0, MAX_FIELDS)?;
@@ -264,7 +264,7 @@ impl<'a> RawField<'a> {
     }
 }
 
-pub(super) fn read_id(from: &mut Reader<'_>) -> Read<u16> {
+pub(crate) fn read_id(from: &mut Reader<'_>) -> Read<u16> {
     let id = from.unsigned(0, u16::MAX.into(), false)?;
     u16::try_from(id).map_err(|_| Unreadable::Malformed)
 }
@@ -309,4 +309,4 @@ macro_rules! enumerated {
         }
     };
 }
-pub(super) use enumerated;
+pub(crate) use enumerated;

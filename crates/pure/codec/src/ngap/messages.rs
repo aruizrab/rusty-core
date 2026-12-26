@@ -17,8 +17,9 @@ use super::{
     SessionToTakeOver, SupportedTa, TimeToWait, Transfer, TriggeringMessage, UeNgapIds,
     UeSecurityCapabilities, UserLocation,
     elements::Requested,
-    error::Header,
+    error::{Flaw, Header},
     ies::{self, Presence, Sending},
+    table::messages,
 };
 use crate::session::Ambr;
 
@@ -31,145 +32,6 @@ pub struct Received {
     /// that. The receiver reports them in its answer, or in an
     /// [`ErrorIndication`] if there is none (TS 38.413 §10.3.4.2).
     pub ignored: Option<CriticalityDiagnostics>,
-}
-
-macro_rules! field_type {
-    (Required $type:ty) => { $type };
-    (Flag $type:ty) => { bool };
-    ($presence:ident $type:ty) => { Option<$type> };
-}
-
-macro_rules! received_field {
-    (Required $value:ident, $ies:ident) => {
-        // Never missing here, because `finish` fails if one was.
-        $value.ok_or_else(|| $ies.error(Fault::Elements))?
-    };
-    (Flag $value:ident, $ies:ident) => {
-        $value.is_some()
-    };
-    ($presence:ident $value:ident, $ies:ident) => {
-        $value
-    };
-}
-
-macro_rules! sent_field {
-    (Required $value:expr) => {
-        Some(&$value)
-    };
-    (Flag $value:expr) => {
-        $value.then_some(&Requested::Requested)
-    };
-    ($presence:ident $value:expr) => {
-        $value.as_ref()
-    };
-}
-
-macro_rules! messages {
-    ($(
-        $(#[$doc:meta])*
-        $name:ident = $code:literal $part:ident $procedure_criticality:ident {$(
-            $(#[$field_doc:meta])*
-            $id:literal $criticality:ident $presence:ident $field:ident: $type:ty,
-        )*}
-    )*) => {
-        /// Every message that is implemented.
-        #[derive(Clone, Debug, PartialEq, Eq)]
-        #[non_exhaustive]
-        pub enum Message {
-            $(
-                #[doc = concat!("See [`", stringify!($name), "`].")]
-                $name($name),
-            )*
-        }
-
-        impl Message {
-            /// Decodes a message, which must take up all the octets.
-            ///
-            /// # Errors
-            ///
-            /// If the message cannot be accepted. [`DecodeError::answer`] gives the
-            /// message to answer with.
-            pub fn decode(octets: &[u8]) -> Result<Received, DecodeError> {
-                if octets.len() > crate::MAX_MESSAGE_LEN {
-                    return Err(DecodeError::early(Fault::TooLong));
-                }
-                let (header, elements) = ies::read_envelope(octets)?;
-                match (header.procedure_code, header.triggering_message) {
-                    $(($code, TriggeringMessage::$part) => {
-                        $name::read(ies::Received::read(header, &elements)?)
-                    })*
-                    _ => Err(DecodeError::after(header, Fault::UnknownProcedure)),
-                }
-            }
-
-            /// The name of the message, such as `NgSetupRequest`.
-            #[must_use]
-            pub const fn name(&self) -> &'static str {
-                match self {
-                    $(Self::$name(_) => stringify!($name),)*
-                }
-            }
-
-            /// Encodes the message. The same message always gives the same octets.
-            ///
-            /// # Errors
-            ///
-            /// If a mandatory field is `None`, or a list is empty or too long.
-            pub fn encode(&self) -> Result<Vec<u8>, EncodeError> {
-                match self {
-                    $(Self::$name(message) => message.write(),)*
-                }
-            }
-        }
-
-        $(
-            $(#[$doc])*
-            #[derive(Clone, Debug, PartialEq, Eq)]
-            pub struct $name {
-                $($(#[$field_doc])* pub $field: field_type!($presence $type),)*
-            }
-
-            impl $name {
-                /// Number of the procedure that the message belongs to
-                /// (TS 38.413 §9.4.7).
-                pub const PROCEDURE_CODE: u8 = $code;
-
-                fn read(mut ies: ies::Received<'_>) -> Result<Received, DecodeError> {
-                    $(let $field = ies.value::<$type>(
-                        $id,
-                        Criticality::$criticality,
-                        Presence::$presence,
-                    )?;)*
-                    let ignored = ies.finish(&[$($id),*])?;
-                    let message = Message::$name(Self {
-                        $($field: received_field!($presence $field, ies),)*
-                    });
-                    Ok(Received { message, ignored })
-                }
-
-                fn write(&self) -> Result<Vec<u8>, EncodeError> {
-                    let mut ies = Sending::default();
-                    $(ies.value::<$type>(
-                        (stringify!($field), $id),
-                        Criticality::$criticality,
-                        Presence::$presence,
-                        sent_field!($presence self.$field),
-                    )?;)*
-                    ies.finish(Header {
-                        procedure_code: $code,
-                        triggering_message: TriggeringMessage::$part,
-                        criticality: Criticality::$procedure_criticality,
-                    })
-                }
-            }
-
-            impl From<$name> for Message {
-                fn from(message: $name) -> Self {
-                    Self::$name(message)
-                }
-            }
-        )*
-    };
 }
 
 messages! {

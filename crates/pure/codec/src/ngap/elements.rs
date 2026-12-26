@@ -33,7 +33,7 @@ const MAX_SERVED_GUAMIS: usize = 256;
 /// The value does not fit the information element.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct InvalidElement {
-    pub(super) expected: &'static str,
+    pub(crate) expected: &'static str,
 }
 
 impl fmt::Display for InvalidElement {
@@ -374,10 +374,10 @@ pub struct GlobalGnbId {
     pub gnb: GnbId,
 }
 
-/// Encoded as `GlobalRANNodeID`, of which only the gNB is implemented.
-impl Aper for GlobalGnbId {
-    fn read(from: &mut Decoder<'_>) -> Read<Self> {
-        if from.choice(3)? != 0 {
+impl GlobalGnbId {
+    /// Reads a `GlobalgNB-ID`, which is the first of so many kinds of node.
+    pub(crate) fn read_among(from: &mut Decoder<'_>, kinds: u64) -> Read<Self> {
+        if from.choice(kinds)? != 0 {
             return Err(Unreadable::NotUnderstood);
         }
         from.sequence(|from, []| {
@@ -392,13 +392,24 @@ impl Aper for GlobalGnbId {
         })
     }
 
-    fn write(&self, to: &mut Writer<'_>) -> Write {
-        to.index(0, 4, false);
+    pub(crate) fn write_among(&self, to: &mut Writer<'_>, kinds: u64) -> Write {
+        to.index(0, kinds + 1, false);
         begin_sequence(to, []);
         self.plmn.write(to)?;
         to.index(0, 2, false);
         let bits = oxirush_aper::Bits::new(self.gnb.value().into(), self.gnb.bits().into())?;
         Ok(to.bits_sized(bits, 22, 32)?)
+    }
+}
+
+/// Encoded as `GlobalRANNodeID`, of which only the gNB is implemented.
+impl Aper for GlobalGnbId {
+    fn read(from: &mut Decoder<'_>) -> Read<Self> {
+        Self::read_among(from, 3)
+    }
+
+    fn write(&self, to: &mut Writer<'_>) -> Write {
+        self.write_among(to, 3)
     }
 }
 
@@ -521,7 +532,7 @@ macro_rules! message_list {
         }
     )*};
 }
-pub(super) use message_list;
+pub(crate) use message_list;
 
 message_list! {
     SupportedTa, MAX_TRACKING_AREAS;
@@ -1049,7 +1060,7 @@ impl Aper for CriticalityDiagnostics {
 }
 
 /// Encodes one value on its own, as an open type holds it.
-pub(super) fn encode<T: Aper>(value: &T) -> Result<Vec<u8>, Unwritable> {
+pub(crate) fn encode<T: Aper>(value: &T) -> Result<Vec<u8>, Unwritable> {
     let mut octets = Vec::new();
     value.write(&mut Writer::new(&mut octets))?;
     if octets.is_empty() {

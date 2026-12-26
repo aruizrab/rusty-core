@@ -6,21 +6,16 @@ use alloc::vec::Vec;
 use oxirush_aper::Writer;
 
 use super::{
-    Criticality, CriticalityDiagnostics, DecodeError, EncodeError, Fault, IeDiagnostics, IeError,
-    TriggeringMessage, UeNgapIds,
+    Criticality, CriticalityDiagnostics, EncodeError, Fault, IeDiagnostics, IeError,
+    TriggeringMessage,
     aper::{Aper, Decoder, MAX_REPORTED, RawField, Read, Unreadable},
     elements::encode,
-    error::{Header, UeIds},
+    error::{Flaw, Header},
 };
-
-/// Identifiers that every message uses alike (TS 38.413 §9.4.7).
-const ID_AMF_UE_NGAP_ID: u16 = 10;
-const ID_RAN_UE_NGAP_ID: u16 = 85;
-const ID_UE_NGAP_IDS: u16 = 114;
 
 /// Whether a message has an element.
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum Presence {
+pub(crate) enum Presence {
     /// Mandatory, and a receiver cannot do without it. That is either because its
     /// criticality is "reject" or because it says which phone is meant.
     Required,
@@ -33,7 +28,7 @@ pub(super) enum Presence {
 }
 
 /// The elements of a received message.
-pub(super) struct Received<'a> {
+pub(crate) struct Received<'a> {
     header: Header,
     fields: Vec<RawField<'a>>,
     /// Elements that make the message fail.
@@ -43,7 +38,7 @@ pub(super) struct Received<'a> {
 }
 
 impl<'a> Received<'a> {
-    pub(super) fn read(header: Header, octets: &'a [u8]) -> Result<Self, DecodeError> {
+    pub(crate) fn read(header: Header, octets: &'a [u8]) -> Result<Self, Flaw> {
         match RawField::read_all(octets) {
             Ok(fields) => Ok(Self {
                 header,
@@ -51,17 +46,17 @@ impl<'a> Received<'a> {
                 fatal: Vec::new(),
                 notify: Vec::new(),
             }),
-            Err(_) => Err(DecodeError::after(header, Fault::Malformed)),
+            Err(_) => Err(Flaw::after(header, Fault::Malformed)),
         }
     }
 
     /// Reads the value of an element. Without one, notes what that means.
-    pub(super) fn value<T: Aper>(
+    pub(crate) fn value<T: Aper>(
         &mut self,
         id: u16,
         criticality: Criticality,
         presence: Presence,
-    ) -> Result<Option<T>, DecodeError> {
+    ) -> Result<Option<T>, Flaw> {
         let error = match self.find::<T>(id) {
             Some(Ok((value, not_understood))) => {
                 for element in not_understood {
@@ -102,10 +97,7 @@ impl<'a> Received<'a> {
 
     /// Checks what is left after the values were read. `known` are the identifiers
     /// of the message in their order.
-    pub(super) fn finish(
-        &mut self,
-        known: &[u16],
-    ) -> Result<Option<CriticalityDiagnostics>, DecodeError> {
+    pub(crate) fn finish(&mut self, known: &[u16]) -> Result<Option<CriticalityDiagnostics>, Flaw> {
         // The order counts only among the elements that the receiver knows.
         let mut next = 0;
         for index in 0..self.fields.len() {
@@ -135,26 +127,21 @@ impl<'a> Received<'a> {
         Ok((!notify.is_empty()).then(|| self.header.diagnostics(notify)))
     }
 
-    pub(super) fn error(&self, fault: Fault) -> DecodeError {
-        let pair = match self.first(ID_UE_NGAP_IDS) {
-            Some(UeNgapIds::Pair { amf, ran }) => (Some(amf), Some(ran)),
-            Some(UeNgapIds::Amf(amf)) => (Some(amf), None),
-            None => (None, None),
-        };
-        DecodeError {
+    pub(crate) fn error(&self, fault: Fault) -> Flaw {
+        Flaw {
             fault,
             header: Some(self.header),
-            ue_ids: UeIds {
-                amf: self.first(ID_AMF_UE_NGAP_ID).or(pair.0),
-                ran: self.first(ID_RAN_UE_NGAP_ID).or(pair.1),
-            },
             elements: self.fatal.clone(),
         }
     }
+}
 
-    fn first<T: Aper>(&self, id: u16) -> Option<T> {
-        Some(self.find(id)?.ok()?.0)
-    }
+/// The first element with this number among those of a message, if it can be read. For a message
+/// that has a flaw, but may still say which phone it is about.
+pub(crate) fn first<T: Aper>(elements: &[u8], id: u16) -> Option<T> {
+    let fields = RawField::read_all(elements).ok()?;
+    let field = fields.iter().find(|field| field.id == id)?;
+    Some(Decoder::whole(&field.value).ok()?.0)
 }
 
 /// Adds an element unless the list is as long as a report can be.
@@ -166,12 +153,12 @@ fn push(list: &mut Vec<IeDiagnostics>, element: IeDiagnostics) {
 
 /// The elements of a message to send.
 #[derive(Default)]
-pub(super) struct Sending {
+pub(crate) struct Sending {
     fields: Vec<(u16, Criticality, Vec<u8>)>,
 }
 
 impl Sending {
-    pub(super) fn value<T: Aper>(
+    pub(crate) fn value<T: Aper>(
         &mut self,
         (name, id): (&'static str, u16),
         criticality: Criticality,
@@ -191,7 +178,7 @@ impl Sending {
     }
 
     /// Encodes the elements, which are all that some parts of a message consist of.
-    pub(super) fn elements(self) -> Result<Vec<u8>, EncodeError> {
+    pub(crate) fn elements(self) -> Result<Vec<u8>, EncodeError> {
         let too_long = |_| EncodeError::TooLong;
         let mut message = Vec::new();
         let mut to = Writer::new(&mut message);
@@ -210,7 +197,7 @@ impl Sending {
     }
 
     /// Encodes the message around the elements.
-    pub(super) fn finish(self, header: Header) -> Result<Vec<u8>, EncodeError> {
+    pub(crate) fn finish(self, header: Header) -> Result<Vec<u8>, EncodeError> {
         let message = self.elements()?;
         let mut octets = Vec::new();
         let mut to = Writer::new(&mut octets);
@@ -232,7 +219,7 @@ impl Sending {
 /// A copy of an encoded message with another value of one element, which has to be as long as the
 /// old one. All else stays as it is, also what this crate does not know. There is no copy if
 /// anything is encoded in a longer way than necessary.
-pub(super) fn with_value<T: Aper>(octets: &[u8], id: u16, value: &T) -> Option<Vec<u8>> {
+pub(crate) fn with_value<T: Aper>(octets: &[u8], id: u16, value: &T) -> Option<Vec<u8>> {
     let (header, message) = read_envelope(octets).ok()?;
     let mut fields = Vec::new();
     for field in RawField::read_all(&message).ok()? {
@@ -253,15 +240,13 @@ pub(super) fn with_value<T: Aper>(octets: &[u8], id: u16, value: &T) -> Option<V
 
 /// Reads the envelope around a message (TS 38.413 §9.4.3), and gives the elements
 /// that are inside.
-pub(super) fn read_envelope(
-    octets: &[u8],
-) -> Result<(Header, oxirush_aper::Octets<'_>), DecodeError> {
+pub(crate) fn read_envelope(octets: &[u8]) -> Result<(Header, oxirush_aper::Octets<'_>), Flaw> {
     let mut decoder = Decoder::new(octets);
-    let header = read_header(&mut decoder).map_err(|_| DecodeError::early(Fault::Malformed))?;
+    let header = read_header(&mut decoder).map_err(|_| Flaw::early(Fault::Malformed))?;
     let message = decoder.reader.open_type();
     match (message, decoder.reader.finish()) {
         (Ok(message), Ok(())) => Ok((header, message)),
-        _ => Err(DecodeError::after(header, Fault::Malformed)),
+        _ => Err(Flaw::after(header, Fault::Malformed)),
     }
 }
 

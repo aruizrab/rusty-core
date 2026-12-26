@@ -9,8 +9,13 @@ use super::{
     AmfUeNgapId, Cause, CauseProtocol, Criticality, CriticalityDiagnostics, ErrorIndication,
     HandoverFailure, HandoverPreparationFailure, HandoverRequest, HandoverRequired, IeDiagnostics,
     InitialContextSetupFailure, InitialContextSetupRequest, Message, NgSetupFailure,
-    NgSetupRequest, RanUeNgapId, TriggeringMessage,
+    NgSetupRequest, RanUeNgapId, TriggeringMessage, UeNgapIds, ies::first,
 };
+
+/// Identifiers that every message uses alike (§9.4.7).
+const ID_AMF_UE_NGAP_ID: u16 = 10;
+const ID_RAN_UE_NGAP_ID: u16 = 85;
+const ID_UE_NGAP_IDS: u16 = 114;
 
 /// What is wrong with a received message.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize)]
@@ -29,48 +34,141 @@ pub enum Fault {
     FalselyConstructed,
 }
 
+impl Fault {
+    /// The cause to report, or `None` if the sender does not want to know.
+    pub(crate) fn cause(self, header: Option<Header>) -> Option<CauseProtocol> {
+        Some(match self {
+            Self::TooLong => CauseProtocol::Unspecified,
+            Self::Malformed => CauseProtocol::TransferSyntaxError,
+            Self::Elements => CauseProtocol::AbstractSyntaxErrorReject,
+            Self::FalselyConstructed => CauseProtocol::AbstractSyntaxErrorFalselyConstructedMessage,
+            Self::UnknownProcedure => match header?.criticality {
+                Criticality::Reject => CauseProtocol::AbstractSyntaxErrorReject,
+                Criticality::Notify => CauseProtocol::AbstractSyntaxErrorIgnoreAndNotify,
+                Criticality::Ignore => return None,
+            },
+        })
+    }
+
+    /// Whether it was found after the message could be told apart.
+    pub(crate) const fn is_understood(self) -> bool {
+        matches!(self, Self::Elements | Self::FalselyConstructed)
+    }
+
+    /// Whether the sender gets an answer, given the procedure code of the Error Indication. See
+    /// [`DecodeError::answer`] for when it does not.
+    pub(crate) fn is_answered(self, header: Option<Header>, error_indication: u8) -> bool {
+        header.is_none_or(|header| {
+            let starts = header.triggering_message == TriggeringMessage::Initiating;
+            header.procedure_code != error_indication && (starts || !self.is_understood())
+        })
+    }
+
+    /// Says what is wrong with a message of this protocol.
+    pub(crate) fn describe(
+        self,
+        protocol: &str,
+        header: Option<Header>,
+        elements: &[IeDiagnostics],
+        f: &mut fmt::Formatter<'_>,
+    ) -> fmt::Result {
+        f.write_str(protocol)?;
+        f.write_str(match self {
+            Self::TooLong => " message is too long",
+            Self::Malformed => " message is malformed",
+            Self::UnknownProcedure => " procedure is not implemented",
+            Self::Elements => " message misses elements, or has some that are not understood",
+            Self::FalselyConstructed => " message has elements out of order or repeated",
+        })?;
+        if let Some(header) = header {
+            write!(f, " (procedure {}", header.procedure_code)?;
+            for element in elements {
+                write!(f, ", element {} {:?}", element.id, element.error)?;
+            }
+            f.write_str(")")?;
+        }
+        Ok(())
+    }
+}
+
 /// The start of a message, which can be read even if the rest cannot.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
-pub(super) struct Header {
-    pub(super) procedure_code: u8,
-    pub(super) triggering_message: TriggeringMessage,
-    pub(super) criticality: Criticality,
+pub(crate) struct Header {
+    pub(crate) procedure_code: u8,
+    pub(crate) triggering_message: TriggeringMessage,
+    pub(crate) criticality: Criticality,
 }
 
 /// The numbers of a phone, as far as a message has them.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
-pub(super) struct UeIds {
-    pub(super) amf: Option<AmfUeNgapId>,
-    pub(super) ran: Option<RanUeNgapId>,
+struct UeIds {
+    amf: Option<AmfUeNgapId>,
+    ran: Option<RanUeNgapId>,
 }
 
-/// Why a message was not accepted.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
-pub struct DecodeError {
-    pub(super) fault: Fault,
-    pub(super) header: Option<Header>,
-    pub(super) ue_ids: UeIds,
-    pub(super) elements: Vec<IeDiagnostics>,
+/// What is wrong with a message, or with a part of it that has elements like a message.
+#[derive(Debug)]
+pub(crate) struct Flaw {
+    pub(crate) fault: Fault,
+    pub(crate) header: Option<Header>,
+    pub(crate) elements: Vec<IeDiagnostics>,
 }
 
-impl DecodeError {
-    pub(super) const fn early(fault: Fault) -> Self {
+impl Flaw {
+    pub(crate) const fn early(fault: Fault) -> Self {
         Self {
             fault,
             header: None,
-            ue_ids: UeIds {
-                amf: None,
-                ran: None,
-            },
             elements: Vec::new(),
         }
     }
 
     /// A fault that was found when only the start of the message was read.
-    pub(super) const fn after(header: Header, fault: Fault) -> Self {
-        let mut error = Self::early(fault);
-        error.header = Some(header);
-        error
+    pub(crate) const fn after(header: Header, fault: Fault) -> Self {
+        Self {
+            fault,
+            header: Some(header),
+            elements: Vec::new(),
+        }
+    }
+}
+
+/// Why a message was not accepted.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct DecodeError {
+    fault: Fault,
+    header: Option<Header>,
+    ue_ids: UeIds,
+    elements: Vec<IeDiagnostics>,
+}
+
+impl From<Flaw> for DecodeError {
+    fn from(flaw: Flaw) -> Self {
+        Self {
+            fault: flaw.fault,
+            header: flaw.header,
+            ue_ids: UeIds::default(),
+            elements: flaw.elements,
+        }
+    }
+}
+
+impl DecodeError {
+    /// `elements` are those of the message, which may say which phone it is about.
+    pub(super) fn about(flaw: Flaw, elements: &[u8]) -> Self {
+        let pair = match first(elements, ID_UE_NGAP_IDS) {
+            Some(UeNgapIds::Pair { amf, ran }) => (Some(amf), Some(ran)),
+            Some(UeNgapIds::Amf(amf)) => (Some(amf), None),
+            None => (None, None),
+        };
+        let ue_ids = UeIds {
+            amf: first(elements, ID_AMF_UE_NGAP_ID).or(pair.0),
+            ran: first(elements, ID_RAN_UE_NGAP_ID).or(pair.1),
+        };
+        Self {
+            ue_ids,
+            ..Self::from(flaw)
+        }
     }
 
     /// What is wrong with the message.
@@ -88,20 +186,7 @@ impl DecodeError {
     /// The cause to report, or `None` if the sender does not want to know.
     #[must_use]
     pub fn cause(&self) -> Option<Cause> {
-        let cause = match self.fault {
-            Fault::TooLong => CauseProtocol::Unspecified,
-            Fault::Malformed => CauseProtocol::TransferSyntaxError,
-            Fault::Elements => CauseProtocol::AbstractSyntaxErrorReject,
-            Fault::FalselyConstructed => {
-                CauseProtocol::AbstractSyntaxErrorFalselyConstructedMessage
-            }
-            Fault::UnknownProcedure => match self.header?.criticality {
-                Criticality::Reject => CauseProtocol::AbstractSyntaxErrorReject,
-                Criticality::Notify => CauseProtocol::AbstractSyntaxErrorIgnoreAndNotify,
-                Criticality::Ignore => return None,
-            },
-        };
-        Some(Cause::Protocol(cause))
+        self.fault.cause(self.header).map(Cause::Protocol)
     }
 
     /// The message to answer with, or `None` if the receiver has to deal with the
@@ -118,20 +203,20 @@ impl DecodeError {
     #[must_use]
     pub fn answer(&self) -> Option<Message> {
         let cause = self.cause()?;
-        // Faults that were found after the message could be told apart.
-        let understood = matches!(self.fault, Fault::Elements | Fault::FalselyConstructed);
+        if !self
+            .fault
+            .is_answered(self.header, ErrorIndication::PROCEDURE_CODE)
+        {
+            return None;
+        }
         if let Some(header) = self.header {
             let code = header.procedure_code;
-            let starts = header.triggering_message == TriggeringMessage::Initiating;
-            if code == ErrorIndication::PROCEDURE_CODE || (understood && !starts) {
-                return None;
-            }
             // The answer itself says which procedure it is about (§9.3.1.3).
             let diagnostics = (!self.elements.is_empty()).then(|| CriticalityDiagnostics {
                 elements: self.elements.clone(),
                 ..CriticalityDiagnostics::default()
             });
-            let failure = understood
+            let failure = (self.fault.is_understood())
                 .then(|| self.failure(code, cause, diagnostics))
                 .flatten();
             if failure.is_some() {
@@ -191,7 +276,7 @@ impl DecodeError {
 }
 
 impl Header {
-    pub(super) fn diagnostics(self, elements: Vec<IeDiagnostics>) -> CriticalityDiagnostics {
+    pub(crate) fn diagnostics(self, elements: Vec<IeDiagnostics>) -> CriticalityDiagnostics {
         CriticalityDiagnostics {
             procedure_code: Some(self.procedure_code),
             triggering_message: Some(self.triggering_message),
@@ -203,21 +288,7 @@ impl Header {
 
 impl fmt::Display for DecodeError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(match self.fault {
-            Fault::TooLong => "NGAP message is too long",
-            Fault::Malformed => "NGAP message is malformed",
-            Fault::UnknownProcedure => "NGAP procedure is not implemented",
-            Fault::Elements => "NGAP message misses elements, or has some that are not understood",
-            Fault::FalselyConstructed => "NGAP message has elements out of order or repeated",
-        })?;
-        if let Some(header) = self.header {
-            write!(f, " (procedure {}", header.procedure_code)?;
-            for element in &self.elements {
-                write!(f, ", element {} {:?}", element.id, element.error)?;
-            }
-            f.write_str(")")?;
-        }
-        Ok(())
+        self.fault.describe("NGAP", self.header, &self.elements, f)
     }
 }
 
@@ -238,9 +309,9 @@ pub enum EncodeError {
 impl fmt::Display for EncodeError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Missing(field) => write!(f, "NGAP message lacks its mandatory field {field}"),
-            Self::Invalid(field) => write!(f, "NGAP message has an invalid {field}"),
-            Self::TooLong => f.write_str("NGAP message is too long"),
+            Self::Missing(field) => write!(f, "message lacks its mandatory field {field}"),
+            Self::Invalid(field) => write!(f, "message has an invalid {field}"),
+            Self::TooLong => f.write_str("message is too long"),
         }
     }
 }
