@@ -29,6 +29,7 @@ fn config() -> Config {
         guami: "999-70-010041".parse().unwrap(),
         slices: slices(),
         gnbs: None,
+        limits: None,
         ciphering: NasAlgorithm::Aes,
         ausf: NodeId::new(3, 0),
         udm: NodeId::new(4, 0),

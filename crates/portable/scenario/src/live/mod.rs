@@ -7,7 +7,8 @@ use std::net::{IpAddr, Ipv4Addr};
 use std::time::Duration;
 
 use rusty_core_types::{GnbId, Plmn, Snssai};
-use serde::Deserialize;
+use serde::de::Error as _;
+use serde::{Deserialize, Deserializer};
 use serde_saphyr::Spanned;
 
 use crate::file::{
@@ -52,6 +53,43 @@ pub struct N2 {
     pub addresses: Vec<IpAddr>,
     /// Which SCTP to use.
     pub sctp: SctpChoice,
+    /// How much strangers can use up.
+    pub limits: Limits,
+}
+
+/// How much strangers can make the AMF remember.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+#[non_exhaustive]
+pub struct Limits {
+    /// How many gNBs can be connected.
+    #[serde(deserialize_with = "at_least_one")]
+    pub gnbs: usize,
+    /// How many connected phones can be there that never proved who they are.
+    #[serde(deserialize_with = "at_least_one")]
+    pub new_phones: usize,
+    /// The same at each gNB, so that one cannot use up all.
+    #[serde(deserialize_with = "at_least_one")]
+    pub new_phones_at_gnb: usize,
+}
+
+impl Default for Limits {
+    fn default() -> Self {
+        Self {
+            gnbs: 256,
+            new_phones: 10_000,
+            new_phones_at_gnb: 1000,
+        }
+    }
+}
+
+fn at_least_one<'de, D: Deserializer<'de>>(deserializer: D) -> Result<usize, D::Error> {
+    // More makes no sense with one process, and could not be there on every machine.
+    u32::deserialize(deserializer)
+        .ok()
+        .filter(|&limit| limit > 0)
+        .and_then(|limit| usize::try_from(limit).ok())
+        .ok_or_else(|| D::Error::custom("a limit has to be a number from 1 to 4294967295"))
 }
 
 /// Which SCTP carries N2 (ADR 7).
@@ -108,6 +146,8 @@ struct N2File {
     addresses: Option<Spanned<Vec<Spanned<IpAddr>>>>,
     #[serde(default, deserialize_with = "word")]
     sctp: SctpChoice,
+    #[serde(default)]
+    limits: Limits,
 }
 
 #[derive(Default, Deserialize)]
@@ -281,6 +321,7 @@ impl File {
             n2: N2 {
                 addresses: addresses.unwrap_or_else(|| vec![LOCAL.into()]),
                 sctp: self.n2.sctp,
+                limits: self.n2.limits,
             },
             n3_address: self.n3.address.map_or(LOCAL, |address| address.value),
             gnbs,

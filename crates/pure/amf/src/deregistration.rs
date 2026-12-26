@@ -190,6 +190,6 @@ impl Amf {
 
 /// Whether the phone leaves the access that the AMF serves. The other one is not
 /// implemented, so no phone is registered there.
-fn leaves_this_access(request: &DeregistrationRequest) -> bool {
+pub(crate) fn leaves_this_access(request: &DeregistrationRequest) -> bool {
     matches!(request.access, AccessType::ThreeGpp | AccessType::Both)
 }
