@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 
 use super::{
     Algorithm, DecodeError, DeregistrationRequest, EncodeError, Message, NasContainer, Pdu,
-    ProtectedMessage, RegistrationRequest, SecurityHeader, envelope,
+    ProtectedMessage, RegistrationRequest, SecurityHeader, ServiceRequest, envelope,
 };
 
 /// Which end of the connection a [`SecurityContext`] belongs to.
@@ -190,6 +190,16 @@ impl SecurityContext {
             }
             // Everything in it may be said in the clear (§4.4.6).
             InitialMessage::Deregistration(request) => request.into(),
+            InitialMessage::Service(request) => {
+                let mut readable = request.cleartext();
+                if readable != request {
+                    let whole = Message::from(request).encode();
+                    let mut whole = whole.map_err(ProtectError::Encode)?;
+                    self.apply_cipher(count, self.side.sends(), &mut whole);
+                    readable.container = Some(NasContainer(whole));
+                }
+                readable.into()
+            }
         };
         let payload = readable.encode().map_err(ProtectError::Encode)?;
         Ok(self.seal(SecurityHeader::Integrity, count, &payload))
@@ -262,6 +272,16 @@ impl SecurityContext {
                 }
             }
             Message::DeregistrationRequest(request) => Ok(request.into()),
+            Message::ServiceRequest(mut request) => {
+                let Some(NasContainer(mut whole)) = request.container.take() else {
+                    return Ok(request.into());
+                };
+                self.apply_cipher(count, self.side.receives(), &mut whole);
+                match Message::decode(&whole).map_err(OpenError::Decode)? {
+                    Message::ServiceRequest(request) => Ok(request.into()),
+                    _ => Err(OpenError::WrongProtection),
+                }
+            }
             _ => Err(OpenError::WrongProtection),
         }
     }
@@ -346,20 +366,31 @@ const fn required_header(message: &Message) -> SecurityHeader {
         | Message::IdentityRequest(_)
         | Message::IdentityResponse(_)
         | Message::SecurityModeReject(_)
+        | Message::ServiceRequest(_)
+        | Message::ServiceAccept(_)
+        | Message::ServiceReject(_)
         | Message::GmmStatus(_)
         | Message::UlNasTransport(_)
         | Message::DlNasTransport(_) => SecurityHeader::IntegrityCiphered,
     }
 }
 
-/// A message with which a phone can start a connection (TS 24.501 §4.4.6). The service
-/// requests are not implemented.
+/// A message with which a phone can start a connection (TS 24.501 §4.4.6). The control
+/// plane service request is not implemented.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum InitialMessage {
     /// It wants to register.
     Registration(RegistrationRequest),
     /// It wants to leave.
     Deregistration(DeregistrationRequest),
+    /// It is registered, and wants to use the network again.
+    Service(ServiceRequest),
+}
+
+impl From<ServiceRequest> for InitialMessage {
+    fn from(request: ServiceRequest) -> Self {
+        Self::Service(request)
+    }
 }
 
 impl From<RegistrationRequest> for InitialMessage {

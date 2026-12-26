@@ -611,6 +611,35 @@ pub(crate) fn nas() -> Vec<nas::Message> {
             cause: nas::GmmCause::UeSecurityCapabilitiesMismatch,
         }
         .into(),
+        nas::ServiceRequest {
+            key_set: Some(key_set),
+            kind: nas::ServiceType::Data,
+            identity: guti.s_tmsi(),
+            uplink_data: Some([5].map(session).into()),
+            sessions: Some([5, 15].map(session).into()),
+            container: Some(nas::NasContainer(vec![0x7E, 0x00, 0x4C])),
+        }
+        .into(),
+        nas::ServiceRequest {
+            key_set: None,
+            kind: nas::ServiceType::Signalling,
+            identity: guti.s_tmsi(),
+            uplink_data: None,
+            sessions: None,
+            container: None,
+        }
+        .into(),
+        nas::ServiceAccept {
+            sessions: Some([1, 7, 8].map(session).into()),
+            not_reactivated: Some([8].map(session).into()),
+        }
+        .into(),
+        nas::ServiceAccept::default().into(),
+        nas::ServiceReject {
+            cause: nas::GmmCause::ImplicitlyDeregistered,
+            sessions: Some([].into()),
+        }
+        .into(),
         nas::GmmStatus {
             cause: nas::GmmCause::MessageNotCompatible,
         }

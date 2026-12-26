@@ -20,12 +20,12 @@ use rusty_core_codec::{
 };
 use rusty_core_crypto::key::KGnb;
 use rusty_core_node::Ctx;
-use rusty_core_types::{Guti, Tai};
+use rusty_core_types::{Guti, Snssai, Tai, Tmsi};
 
 use crate::{
     Amf, Event, Failure, Message, Timer,
     n2::send_ngap,
-    nas_transport::{self, read_unverified, uses_new_keys},
+    nas_transport::{FirstRequest, first_request, read_unverified, uses_new_keys},
     phones::{Registration, Repaired, Request, Step},
     refusal::{refusal_by_ausf, refusal_by_udm},
     slices,
@@ -52,6 +52,9 @@ impl Amf {
             Ok((nas::Message::DeregistrationRequest(request), _)) => {
                 self.leave_from_idle(id, octets, &request, ctx);
             }
+            Ok((nas::Message::ServiceRequest(request), _)) => {
+                self.begin_service(id, octets, &request, ctx);
+            }
             Ok(_) => {
                 ctx.emit(|| Event::UnexpectedNas(id));
                 let cause = GmmCause::MessageTypeNotCompatible;
@@ -71,9 +74,13 @@ impl Amf {
         was_protected: bool,
         ctx: &mut Ctx<'_, Self>,
     ) {
-        if let Some((InitialMessage::Registration(request), key_set)) =
-            self.recognize(id, octets, &request.identity, request.key_set, ctx)
-        {
+        if let Some((InitialMessage::Registration(request), key_set)) = self.recognize(
+            id,
+            octets,
+            self.tmsi_in(&request.identity),
+            request.key_set,
+            ctx,
+        ) {
             return self.continue_with_keys(id, &request, key_set, ctx);
         }
         // A phone only protects its request if it has keys. The AMF does not have them,
@@ -93,7 +100,15 @@ impl Amf {
         }
     }
 
-    /// Finds the phone that has the temporary identity in a first message, and checks with
+    /// The temporary number in an identity that this AMF gave to a phone.
+    pub(crate) fn tmsi_in(&self, identity: &MobileIdentity) -> Option<Tmsi> {
+        let MobileIdentity::Guti(Guti { guami, tmsi }) = *identity else {
+            return None;
+        };
+        (guami == self.config.guami).then_some(tmsi)
+    }
+
+    /// Finds the phone that has the temporary number in a first message, and checks with
     /// its keys that the message is its own (§4.4.2.5, §4.4.6). Returns the whole message and
     /// the number of the keys, which protect the connection from then on.
     ///
@@ -103,17 +118,12 @@ impl Amf {
         &mut self,
         id: AmfUeNgapId,
         octets: &[u8],
-        identity: &MobileIdentity,
+        tmsi: Option<Tmsi>,
         key_set: Option<KeySet>,
         ctx: &mut Ctx<'_, Self>,
     ) -> Option<(InitialMessage, u8)> {
-        let MobileIdentity::Guti(Guti { guami, tmsi }) = *identity else {
-            return None;
-        };
+        let tmsi = tmsi?;
         let key_set = key_set.filter(|key_set| !key_set.is_mapped())?.id();
-        if guami != self.config.guami {
-            return None;
-        }
         let security = self.phones.security_of(tmsi, key_set)?;
         let message = match security.context.open_initial(octets) {
             Ok(message) => message,
@@ -242,10 +252,11 @@ impl Amf {
             phone: id,
             error: error_event,
         });
-        let is_registration = nas_transport::is_registration_request(octets);
-        match error.cause() {
-            Some(cause) if is_registration => self.reject(id, cause, ctx),
-            _ => {
+        match error.cause().zip(first_request(octets)) {
+            Some((cause, FirstRequest::Registration)) => self.reject(id, cause, ctx),
+            // §5.6.1.8 b.
+            Some((cause, FirstRequest::Service)) => self.refuse_service(id, cause, None, ctx),
+            None => {
                 if let Some(answer) = error.answer() {
                     self.send(id, answer, ctx);
                 }
@@ -271,6 +282,9 @@ impl Amf {
                 }
                 Some((nas::Message::DeregistrationRequest(request), _)) => {
                     self.receive_deregistration(id, step, &request, ctx);
+                }
+                Some((nas::Message::ServiceRequest(request), _)) => {
+                    self.serve_again(id, step, &request, ctx);
                 }
                 Some((message, _)) => self.receive_expected(id, step, message, ctx),
                 None => self.phones.set_step(id, step),
@@ -570,19 +584,8 @@ impl Amf {
         };
         if self.phones.set_up_context(id) {
             let accept = accept_message(&registration, area);
-            let Some(nas) = self.protect(id, accept, ctx) else {
-                return;
-            };
-            let setup = InitialContextSetupRequest {
-                amf_ue_id: id,
-                ran_ue_id: connection.ran_id,
-                guami,
-                allowed_slices: registration.allowed_slices.clone(),
-                security_capabilities: (&request.capability).into(),
-                key: ngap::KGnb::from_bytes(*k_gnb.as_bytes()),
-                nas: Some(nas),
-            };
-            send_ngap(connection.gnb, &setup.into(), ctx);
+            let slices = &registration.allowed_slices;
+            self.send_with_context(id, accept.into(), &request.capability, slices, k_gnb, ctx);
         } else {
             self.send_accept(id, &registration, ctx);
         }
@@ -593,6 +596,33 @@ impl Amf {
             registration,
         };
         self.enter(id, step, ctx);
+    }
+
+    /// Sends a message to a phone together with what its gNB needs to serve it
+    /// (TS 38.413 §8.3.1.2).
+    pub(crate) fn send_with_context(
+        &mut self,
+        id: AmfUeNgapId,
+        message: nas::Message,
+        capability: &UeSecurityCapability,
+        allowed_slices: &[Snssai],
+        k_gnb: &KGnb,
+        ctx: &mut Ctx<'_, Self>,
+    ) {
+        let nas = self.protect(id, message, ctx);
+        let (Some(connection), Some(nas)) = (self.phones.connection(id), nas) else {
+            return;
+        };
+        let setup = InitialContextSetupRequest {
+            amf_ue_id: id,
+            ran_ue_id: connection.ran_id,
+            guami: self.config.guami,
+            allowed_slices: allowed_slices.to_vec(),
+            security_capabilities: capability.into(),
+            key: ngap::KGnb::from_bytes(*k_gnb.as_bytes()),
+            nas: Some(nas),
+        };
+        send_ngap(connection.gnb, &setup.into(), ctx);
     }
 
     /// Sends a Registration Accept to a phone that the gNB can already serve.

@@ -4,7 +4,7 @@ use alloc::vec::Vec;
 use core::fmt;
 
 use rusty_core_codec::{
-    nas::{GmmCause, OpenError, ProtectError, RegistrationKind},
+    nas::{GmmCause, OpenError, ProtectError, RegistrationKind, ServiceType},
     ngap::{self, AmfUeNgapId, Cause, DecodeError, EncodeError, GlobalGnbId},
     sbi::{namf, nausf, nsmf, nudm},
 };
@@ -139,6 +139,23 @@ pub enum Event {
     },
     /// A phone was accepted, and counts as registered from now on.
     RegistrationAccepted(AmfUeNgapId),
+    /// A registered phone wants to use the network again.
+    ServiceRequested {
+        /// The phone.
+        phone: AmfUeNgapId,
+        /// What for.
+        kind: ServiceType,
+    },
+    /// The AMF serves a registered phone again.
+    ServiceAccepted(AmfUeNgapId),
+    /// The AMF does not serve a phone that says it is registered. The phone has to register
+    /// from the start if the cause says so.
+    ServiceRefused {
+        /// The phone.
+        phone: AmfUeNgapId,
+        /// Why.
+        cause: GmmCause,
+    },
     /// The number of registered phones changed to this, connected or not.
     RegisteredPhones(usize),
     /// A phone completed its registration.

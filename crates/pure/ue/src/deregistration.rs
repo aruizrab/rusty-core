@@ -92,20 +92,17 @@ impl Phone {
                     security: session.end(ctx),
                 }
             }
-            State::Registered(Registered {
-                guti,
-                session,
-                sessions,
-                connected,
-            }) => {
-                sessions.end(ctx);
-                if connected {
+            State::Registered(mut registered) => {
+                if registered.connected {
+                    let session = core::mem::take(&mut registered.session);
+                    let guti = registered.end(ctx).guti;
                     return self.ask_to_leave(guti, session, switch_off, ctx);
                 }
-                Known {
-                    guti,
-                    security: session.end(ctx),
+                // The network may not have read the service request.
+                if registered.is_asking() {
+                    self.drop_connection(ctx);
                 }
+                registered.end(ctx)
             }
             State::Leaving(mut leaving) if switch_off => {
                 leaving.stop_waiting(ctx);
@@ -277,11 +274,7 @@ impl Phone {
         ctx: &mut Ctx<'_>,
     ) -> State {
         self.send(NetworkDeregistrationAccept, &mut registered.session, ctx);
-        registered.sessions.end(ctx);
-        let known = Known {
-            guti: registered.guti,
-            security: registered.session.end(ctx),
-        };
+        let known = registered.end(ctx);
         if request.register_again {
             // The cause does not count then.
             self.waits.registers_again();

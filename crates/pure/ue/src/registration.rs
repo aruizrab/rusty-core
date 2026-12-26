@@ -263,6 +263,7 @@ impl Phone {
             session,
             sessions: DataSessions::default(),
             connected: true,
+            service: None,
         })
     }
 

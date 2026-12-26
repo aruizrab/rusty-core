@@ -67,6 +67,20 @@
 //! The AMF also tells the UDM about a phone that it rejects after `RegisterAmf`, or that
 //! cannot come back.
 //!
+//! # When a phone comes back
+//!
+//! ```text
+//! phone                         AMF                       SMF
+//!  │── Service Request ────────>│                          │
+//!  │                            │── ReleaseSmContext ─────>│ for each session that the
+//!  │                            │                          │ phone does not have any more
+//!  │<─ Service Accept ──────────│ with the new keys of the gNB
+//! ```
+//!
+//! A registered phone that lost its connection asks for a service (TS 24.501 §5.6.1). Both
+//! sides say which sessions they have, so that they agree afterwards. If the AMF cannot check
+//! the request, the phone has to register from the start.
+//!
 //! # When something goes wrong
 //!
 //! The AMF sends a message again if the phone does not answer, and gives up after a
@@ -99,11 +113,13 @@
 //! - There is no paging. A phone without a connection counts as not reachable.
 //! - It waits for an SMF without a time limit. A phone asks again if nothing happens.
 //! - Sessions for emergencies, over several accesses, or from another access or 4G.
+//! - A service request does not bring the user plane of a session back (issue #173).
 //! - It does not tell the SMF that the gNB let a phone go, so the UPF goes on sending
 //!   packets to the old tunnel (TS 23.502 §4.2.6, steps 5 to 7, issue #173).
 //! - A registered phone can only register from the start again. There are no periodic
 //!   registrations, so the AMF does not notice that a phone is gone unless the gNB says
-//!   so.
+//!   so. Nor can a phone say that it dropped a session, until it asks for a service
+//!   (issue #374).
 //! - When a connected phone gets new keys, the gNB does not get a new one for the radio
 //!   (TS 33.501 §6.9.4.4, issue #141).
 //! - There is no PCF, so the steps with it are skipped (TS 23.502 §4.2.2.2.2, steps
@@ -137,6 +153,7 @@ mod phones;
 mod refusal;
 mod registration;
 mod reset;
+mod service;
 mod sessions;
 mod slices;
 mod waiting;

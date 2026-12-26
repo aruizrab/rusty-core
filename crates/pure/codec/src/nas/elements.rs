@@ -92,6 +92,26 @@ pub enum RegistrationKind {
     DisasterRoamingInitial,
 }
 
+/// What a phone without a connection wants from the network (TS 24.501 §9.11.3.50).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize)]
+#[non_exhaustive]
+pub enum ServiceType {
+    /// It has a message to send.
+    Signalling,
+    /// It has user data to send.
+    Data,
+    /// The network called it.
+    MobileTerminated,
+    /// It needs emergency services.
+    Emergency,
+    /// It needs emergency services that only another kind of network has.
+    EmergencyFallback,
+    /// It has priority over others.
+    HighPriority,
+    /// It has a message to send that it may send where others may not.
+    ElevatedSignalling,
+}
+
 /// Which access a phone is registered on (TS 24.501 §9.11.3.6), or leaves
 /// (§9.11.3.20).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]

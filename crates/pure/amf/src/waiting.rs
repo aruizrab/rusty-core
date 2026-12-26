@@ -180,7 +180,7 @@ impl Amf {
     /// Reports that an unfinished registration ended, and tells the AUSF if it waits for
     /// an answer of the phone. The phone has to be released next.
     pub(crate) fn abort(&mut self, id: AmfUeNgapId, reason: Failure, ctx: &mut Ctx<'_, Self>) {
-        let Some(step) = self.phones.take_step(id) else {
+        let Some(step) = self.phones.end_step(id) else {
             return;
         };
         if let Step::Answer { authentication, .. } = &step {

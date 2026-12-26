@@ -14,6 +14,7 @@ mod deregistration;
 mod network;
 mod recovery;
 mod reset;
+mod service;
 mod sessions;
 
 use rusty_core_amf::{Amf, Event, Failure, Message as Sent, Registration};

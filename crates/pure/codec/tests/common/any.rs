@@ -606,6 +606,10 @@ fn timer() -> impl Strategy<Value = nas::Timer> {
     ]
 }
 
+fn session_set() -> impl Strategy<Value = BTreeSet<PduSessionId>> {
+    vec(session(), 0..=4).prop_map(|sessions| sessions.into_iter().collect())
+}
+
 #[expect(clippy::too_many_lines, reason = "a table with one entry per message")]
 pub(crate) fn nas_message() -> impl Strategy<Value = nas::Message> {
     use nas::{AccessType, Algorithm, IdentityType, RegistrationKind};
@@ -644,6 +648,15 @@ pub(crate) fn nas_message() -> impl Strategy<Value = nas::Message> {
         nas::RequestType::ExistingEmergency,
         nas::RequestType::Modification,
         nas::RequestType::MultiAccess,
+    ]);
+    let service = select(&[
+        nas::ServiceType::Signalling,
+        nas::ServiceType::Data,
+        nas::ServiceType::MobileTerminated,
+        nas::ServiceType::Emergency,
+        nas::ServiceType::EmergencyFallback,
+        nas::ServiceType::HighPriority,
+        nas::ServiceType::ElevatedSignalling,
     ]);
     prop_oneof![
         (
@@ -744,6 +757,37 @@ pub(crate) fn nas_message() -> impl Strategy<Value = nas::Message> {
             ),
         container().prop_map(|container| nas::SecurityModeComplete { container }.into()),
         gmm_cause().prop_map(|cause| nas::SecurityModeReject { cause }.into()),
+        (
+            of(key_set()),
+            service,
+            guti(),
+            of(session_set()),
+            of(session_set()),
+            container()
+        )
+            .prop_map(|(key_set, kind, guti, uplink_data, sessions, container)| {
+                nas::ServiceRequest {
+                    key_set,
+                    kind,
+                    identity: guti.s_tmsi(),
+                    uplink_data,
+                    sessions,
+                    container,
+                }
+                .into()
+            }),
+        (of(session_set()), of(session_set())).prop_map(|(sessions, not_reactivated)| {
+            nas::ServiceAccept {
+                sessions,
+                not_reactivated,
+            }
+            .into()
+        }),
+        (gmm_cause(), of(session_set())).prop_map(|(cause, sessions)| nas::ServiceReject {
+            cause,
+            sessions
+        }
+        .into()),
         gmm_cause().prop_map(|cause| nas::GmmStatus { cause }.into()),
         (session(), nas_octets(), of(request), of(slice()), of(dnn())).prop_map(
             |(session, payload, request, slice, dnn)| {
