@@ -1154,6 +1154,23 @@ fn a_session_that_waits_can_be_closed() {
 }
 
 #[test]
+fn to_close_a_session_that_waits_leaves_the_others_waiting() {
+    let mut bench = Bench::secured();
+    for session in [1, 2, 3] {
+        assert_eq!(bench.ask(session), NOTHING);
+    }
+    let withdrawn = not_opened(2, SessionFailure::Withdrawn);
+    assert_eq!(bench.close(2), [withdrawn]);
+
+    let did = bench.protected(registration_accept());
+    let asks: Vec<_> = did
+        .iter()
+        .skip_while(|did| **did != asked(1, 1, None))
+        .collect();
+    assert_eq!(asks, [&asked(1, 1, None), &asked(3, 2, None)]);
+}
+
+#[test]
 fn stops_waiting_if_the_phone_will_not_register() {
     let ended = [not_opened(1, SessionFailure::RegistrationEnded)];
     let waiting = || {

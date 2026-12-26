@@ -45,7 +45,8 @@ is refused before its signaling is protected, such as one with a `wrong_key`, tr
 A phone can only open a data session once it is registered (TS 24.501 §6.1.1). If it is told to
 before, for example because a fault delays its registration, it does so as soon as it is
 registered. That holds only while it is registering or going to try again by itself, and until it
-has to `register` anew or to leave.
+has to `register` anew or to leave. A `close_session` in the meantime ends the wait for the session
+that it names, and the phone does not open it.
 
 A phone can leave by itself (`deregister`, `switch_off`) or be removed
 (`network_deregister`), which also ends its data sessions. After that it stays away until
@@ -162,10 +163,10 @@ once. Afterwards its address is free, and the phone may open another one right a
 without a connection does not learn that the network released its session, because the core
 cannot call it yet.
 
-A step that ends a session does nothing if the phone only asks for the session at the same
-time, because there is none yet. And a phone that still has a session does not open it again
-at the moment when it ends. Nor does a phone open a session at the moment when it starts to
-register, because it is not registered yet. So leave some time between these steps too.
+`network_close_session` does nothing if the phone only asks for the session at the same time, because
+there is none yet. Nor does `close_session`, unless the phone still waits to be registered. A phone that
+still has a session does not open it again at the moment when it ends. And an `open_session` right before
+a `register` of the same moment is lost. So leave some time between these steps too.
 
 A phone only does this while it is registered and connected. Otherwise it reports that
 it could not. The same happens if the session is in use already, or if the network told
