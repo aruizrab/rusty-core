@@ -39,10 +39,15 @@ impl Phone {
             since,
         };
         let lacks_user_plane = self.way_out(session) == Err(SendFailure::NoUserPlane);
-        if !lacks_user_plane || self.unsent.len() >= MAX_WAITING {
+        if !lacks_user_plane {
             return self.send_or_fail(unsent, ctx);
         }
-        self.unsent.push(unsent);
+        // The phone asks for the user plane in any case, for what comes later.
+        if self.unsent.len() < MAX_WAITING {
+            self.unsent.push(unsent);
+        } else {
+            self.send_or_fail(unsent, ctx);
+        }
         self.advance(|phone, state| match state {
             State::Registered(mut registered) => {
                 registered.needs_user_plane(session);

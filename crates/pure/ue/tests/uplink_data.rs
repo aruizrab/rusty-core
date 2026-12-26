@@ -196,11 +196,21 @@ fn says_what_it_could_not_send() {
     assert_eq!(bench.radio(Downlink::Release), [no_user_plane()]);
 
     let mut bench = asking();
-    let did = bench.protected(ServiceReject {
-        cause: GmmCause::Congestion,
-        sessions: None,
-    });
-    assert_eq!(did.last(), Some(&no_user_plane()));
+    assert_eq!(bench.radio(Downlink::Reject), [no_user_plane()]);
+
+    // The phone may ask again after the first, but not after the second.
+    for (cause, asks_again) in [
+        (GmmCause::Congestion, true),
+        (GmmCause::NoSuitableCells, false),
+    ] {
+        let mut bench = asking();
+        let sessions = None;
+        let did = bench.protected(ServiceReject { cause, sessions });
+        assert_eq!(did.last(), Some(&no_user_plane()));
+        let did = bench.ping(1);
+        assert_eq!(matches!(did[..], [Did::Connected(..)]), asks_again);
+        assert_eq!(did == [no_user_plane()], !asks_again);
+    }
 
     let mut bench = asking();
     let did = bench.protected(ServiceReject {
@@ -273,6 +283,11 @@ fn traffic_goes_on_where_it_stopped() {
     };
     assert_eq!(bench.wait(SECOND / 4), [Did::Reported(failed)]);
     assert_eq!(bench.phone().traffic().bursts_not_sent, 1);
+
+    // Nothing more can wait, but the phone will need the other session too.
+    assert_eq!(bench.ping(2), [not_sent(2, SendFailure::NoUserPlane)]);
+    let did = bench.accept(Some(&[1, 2]), &[1]);
+    assert!(did.contains(&later_request(&[2])), "{did:?}");
 }
 
 /// Other traffic replaces it, also in another session or to another host.
