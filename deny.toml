@@ -19,8 +19,10 @@ unused-allowed-license = "allow"
 # tiny-keccak is part of a macro that draws a number while the browser build of the
 # `parquet` crate compiles. Nothing of it is in what that build makes. ADR 13 says why
 # the maintainer allowed it, for this crate only.
+# smoltcp is the TCP for phones (ADR 16). The maintainer allowed it for this crate only.
 exceptions = [
   { crate = "libfuzzer-sys", allow = ["NCSA"] },
+  { crate = "smoltcp", allow = ["0BSD"] },
   { crate = "tiny-keccak", allow = ["CC0-1.0"] },
 ]
 

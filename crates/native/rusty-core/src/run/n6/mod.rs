@@ -16,6 +16,7 @@ use super::n3;
 
 mod closed;
 mod sockets;
+mod tcp;
 mod tun;
 
 use closed::Doorkeeper;
@@ -157,8 +158,9 @@ mod tests {
         }
         assert_eq!(send(open, 80, udp::UDP), Ok(()));
         assert_eq!(send(open, n3::PORT, udp::UDP), Err(Refusal::Tunnel(open)));
-        // The same port of TCP is something else, although it does not work yet.
-        assert_eq!(send(open, n3::PORT, TCP), Err(Refusal::Unsupported));
+        // The same port of TCP is something else.
+        assert_eq!(send(open, n3::PORT, TCP), Ok(()));
+        assert_eq!(send(open, 80, 132), Err(Refusal::Unsupported));
         let nothing = gateway.send(b"", Duration::ZERO);
         assert_eq!(nothing, Err(Refusal::Unsupported));
     }

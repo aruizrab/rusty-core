@@ -1,22 +1,24 @@
-//! Carries pings and UDP of phones to real networks, through ordinary sockets (ADR 16).
+//! Carries pings, UDP and TCP of phones to real networks, through ordinary sockets (ADR 16).
 //!
 //! Each conversation of a phone has a socket of its own, which only ever hears of the host that
 //! the phone wrote to.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::io;
 use std::net::{Ipv4Addr, SocketAddrV4, UdpSocket};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread;
 use std::time::Duration;
 
-use rustix::event::epoll;
+use rustix::event::{EventfdFlags, Timespec, epoll, eventfd};
+use rustix::fd::OwnedFd;
 use rustix::net::{AddressFamily, SocketFlags, SocketType, ipproto, socket_with};
 use rusty_core_codec::icmp::{Echo, EchoKind};
 use rusty_core_codec::udp::Datagram;
 use rusty_core_types::{PduSessionId, Supi};
 
 use super::super::inbox::Inbox;
+use super::tcp::{Connection, Segment};
 use super::{LONGEST, PATIENCE, Unsupported};
 
 /// How many conversations there can be. A program can often have only 1024 files and sockets.
@@ -24,18 +26,28 @@ const MOST: usize = 512;
 /// The same for each phone, so that one cannot use up all.
 const MOST_OF_PHONE: usize = 64;
 /// How long a conversation stays when the phone says nothing. It has to be at least two minutes
-/// (IETF RFC 4787 §4.3), and for pings one (IETF RFC 5508 §3.2).
+/// (IETF RFC 4787 §4.3), for pings one (IETF RFC 5508 §3.2), and for TCP two hours and four
+/// minutes (IETF RFC 5382 §5).
 const SILENCE: Duration = Duration::from_mins(5);
+const SILENCE_OF_TCP: Duration = Duration::from_mins(124);
 const SILENCE_OF_PING: Duration = Duration::from_mins(1);
 /// How often to look for conversations that are over.
 const TIDY_EVERY: Duration = Duration::from_secs(1);
 const ECHO_HEADER: usize = 8;
+/// How many packets of TCP can wait. More are lost, and the phones send them again.
+const MOST_WAITING: usize = 1024;
+/// Not the number of a conversation, but says that packets of TCP wait.
+const WAITING: u64 = u64::MAX;
 
 /// The way from phones to real networks.
 pub(super) struct Sockets {
     /// Reports which sockets have something to read, by the number of the conversation.
-    poll: rustix::fd::OwnedFd,
+    poll: OwnedFd,
     conversations: Mutex<Conversations>,
+    /// Packets of TCP for the thread that reads. It does all the work for them.
+    waiting: Mutex<VecDeque<Vec<u8>>>,
+    /// Wakes that thread.
+    alarm: OwnedFd,
 }
 
 #[derive(Default)]
@@ -53,9 +65,15 @@ struct Conversations {
 struct Conversation {
     owner: Supi,
     parties: Parties,
-    socket: Arc<UdpSocket>,
+    way: Way,
     /// When the phone last said something.
     heard: Duration,
+}
+
+#[derive(Clone)]
+enum Way {
+    Datagrams(Arc<UdpSocket>),
+    Tcp(Arc<Mutex<Connection>>),
 }
 
 /// Who talks to whom. For pings, the port of the phone is their identifier, and that of the host
@@ -68,16 +86,23 @@ struct Parties {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-enum Kind {
+pub(super) enum Kind {
     Ping,
     Udp,
+    Tcp,
 }
 
 impl Sockets {
     pub(super) fn open() -> io::Result<Self> {
+        let poll = epoll::create(epoll::CreateFlags::CLOEXEC)?;
+        let alarm = eventfd(0, EventfdFlags::CLOEXEC | EventfdFlags::NONBLOCK)?;
+        let data = epoll::EventData::new_u64(WAITING);
+        epoll::add(&poll, &alarm, data, epoll::EventFlags::IN)?;
         Ok(Self {
-            poll: epoll::create(epoll::CreateFlags::CLOEXEC)?,
+            poll,
             conversations: Mutex::default(),
+            waiting: Mutex::default(),
+            alarm,
         })
     }
 
@@ -103,7 +128,7 @@ impl Sockets {
     /// Sends a packet of a phone. The network may lose any packet, so nobody hears of errors. A
     /// packet gets lost too if it comes from an address that no phone has.
     ///
-    /// It has to be a whole ping or datagram of UDP.
+    /// It has to be a whole ping, datagram of UDP or segment of TCP.
     pub(super) fn send(&self, packet: &[u8], now: Duration) -> Result<(), Unsupported> {
         let ping = Echo::decode(packet).filter(|ping| ping.kind == EchoKind::Request);
         let (parties, data) = if let Some(ping) = ping {
@@ -122,6 +147,9 @@ impl Sockets {
                 host: datagram.destination,
             };
             (parties, Some(datagram.data))
+        } else if Segment::decode(packet).is_some() {
+            self.hand_over(packet);
+            return Ok(());
         } else {
             return Err(Unsupported);
         };
@@ -133,6 +161,18 @@ impl Sockets {
         Ok(())
     }
 
+    /// Leaves a packet of TCP for the thread that reads.
+    fn hand_over(&self, packet: &[u8]) {
+        let mut waiting = self.waiting.lock().unwrap_or_else(PoisonError::into_inner);
+        if waiting.is_empty() {
+            // It only fails if the thread is awake anyway.
+            rustix::io::write(&self.alarm, &1_u64.to_ne_bytes()).unwrap_or(0);
+        }
+        if waiting.len() < MOST_WAITING {
+            waiting.push_back(packet.to_vec());
+        }
+    }
+
     /// The socket of a conversation, which may begin only now.
     fn socket(&self, parties: Parties, now: Duration) -> io::Result<Arc<UdpSocket>> {
         let mut conversations = self.lock();
@@ -140,33 +180,89 @@ impl Sockets {
             && let Some(known) = conversations.by_number.get_mut(&number)
         {
             known.heard = now;
-            return Ok(Arc::clone(&known.socket));
+            return match &known.way {
+                Way::Datagrams(socket) => Ok(Arc::clone(socket)),
+                Way::Tcp(_) => Err(io::ErrorKind::Unsupported.into()),
+            };
         }
         let owner = conversations.owners.get(parties.phone.ip()).copied();
         let (owner, _) = owner.ok_or(io::ErrorKind::NotFound)?;
         conversations.make_room(owner);
-        let socket = parties.kind.socket()?;
+        let socket = UdpSocket::from(parties.kind.socket()?);
         // From now on it only hears of this host.
         socket.connect(parties.host)?;
         let number = conversations.next;
-        conversations.next += 1;
-        let events = epoll::EventFlags::IN;
-        epoll::add(
-            &self.poll,
-            &socket,
-            epoll::EventData::new_u64(number),
-            events,
-        )?;
+        let data = epoll::EventData::new_u64(number);
+        epoll::add(&self.poll, &socket, data, epoll::EventFlags::IN)?;
         let socket = Arc::new(socket);
-        let conversation = Conversation {
-            owner,
-            parties,
-            socket: Arc::clone(&socket),
-            heard: now,
-        };
-        conversations.numbers.insert(parties, number);
-        conversations.by_number.insert(number, conversation);
+        let way = Way::Datagrams(Arc::clone(&socket));
+        conversations.add(owner, parties, way, now);
         Ok(socket)
+    }
+
+    /// Hands a packet to its connection, which may begin only now. Returns the number of the
+    /// connection, if there is one. What the phone hears at once goes into `inbox`.
+    fn take_segment(&self, packet: Vec<u8>, now: Duration, inbox: &Inbox) -> Option<u64> {
+        let segment = Segment::decode(&packet)?;
+        let parties = Parties {
+            kind: Kind::Tcp,
+            phone: segment.phone,
+            host: segment.host,
+        };
+        let mut conversations = self.lock();
+        if let Some(number) = conversations.numbers.get(&parties).copied()
+            && let Some(known) = conversations.by_number.get_mut(&number)
+            && let Way::Tcp(connection) = &known.way
+        {
+            let mut connection = locked(connection);
+            if !(segment.is_first && connection.has_ended(now)) {
+                connection.receive(packet);
+                known.heard = now;
+                return Some(number);
+            }
+            drop(connection);
+            conversations.end(number); // The phone uses the port again.
+        }
+        let (owner, _) = conversations.owners.get(segment.phone.ip()).copied()?;
+        let connection = match Connection::begin(&segment, packet, now) {
+            Ok(connection) => connection,
+            Err(answers) => {
+                for answer in answers {
+                    inbox.add_n6(answer);
+                }
+                return None;
+            }
+        };
+        conversations.make_room(owner);
+        let number = conversations.next;
+        // It hears of each change once, because it does not always want to read and write.
+        let events = epoll::EventFlags::IN | epoll::EventFlags::OUT | epoll::EventFlags::ET;
+        let data = epoll::EventData::new_u64(number);
+        epoll::add(&self.poll, connection.socket(), data, events).ok()?;
+        let way = Way::Tcp(Arc::new(Mutex::new(connection)));
+        conversations.add(owner, parties, way, now);
+        Some(number)
+    }
+
+    /// The connection with this number, unless it has just ended.
+    fn connection(&self, number: u64) -> Option<Arc<Mutex<Connection>>> {
+        match &self.lock().by_number.get(&number)?.way {
+            Way::Tcp(connection) => Some(Arc::clone(connection)),
+            Way::Datagrams(_) => None,
+        }
+    }
+
+    /// Lets a connection do what it can now. Returns when it wants to go on by itself.
+    fn work(&self, number: u64, now: Duration, inbox: &Inbox) -> Option<Duration> {
+        let connection = self.connection(number)?;
+        let mut connection = locked(&connection);
+        let next = connection.work(now, |packet| inbox.add_n6(packet));
+        let is_over = connection.is_over();
+        drop(connection);
+        if is_over {
+            self.lock().end(number);
+        }
+        next
     }
 
     /// Ends the conversations in which the phone has been silent for too long.
@@ -179,6 +275,8 @@ impl Sockets {
     /// `clock` tells the same time as in [`Sockets::send`].
     pub(super) fn read(&self, inbox: &Inbox, clock: impl Fn() -> Duration) {
         let mut tidied = clock();
+        // When which connection wants to go on.
+        let mut plans = BTreeMap::<u64, Duration>::new();
         let mut buffer = vec![0; usize::from(u16::MAX)];
         let mut ready = Vec::with_capacity(64);
         while inbox.is_open() {
@@ -188,21 +286,39 @@ impl Sockets {
                 tidied = now;
             }
             ready.clear();
+            let next = plans.values().min().map(|plan| plan.saturating_sub(now));
+            let next = next.and_then(|next| Timespec::try_from(next).ok());
             let waited = epoll::wait(
                 &self.poll,
                 rustix::buffer::spare_capacity(&mut ready),
-                Some(&PATIENCE),
+                Some(&next.map_or(PATIENCE, |next| next.min(PATIENCE))),
             );
             if waited.is_err() {
                 thread::sleep(Duration::from_millis(100)); // It may be over soon.
             }
+            let now = clock();
+            let due = plans.extract_if(.., |_, plan| *plan <= now);
+            let mut busy: BTreeSet<_> = due.map(|(number, _)| number).collect();
             for event in &ready {
+                let number = event.data.u64();
+                if number == WAITING {
+                    rustix::io::read(&self.alarm, &mut [0; 8]).unwrap_or(0);
+                    continue;
+                }
                 let conversations = self.lock();
-                let Some(conversation) = conversations.by_number.get(&event.data.u64()) else {
+                let Some(conversation) = conversations.by_number.get(&number) else {
                     continue; // It has just ended.
                 };
-                let (parties, socket) = (conversation.parties, Arc::clone(&conversation.socket));
+                let (parties, way) = (conversation.parties, conversation.way.clone());
                 drop(conversations);
+                let socket = match way {
+                    Way::Datagrams(socket) => socket,
+                    Way::Tcp(connection) => {
+                        locked(&connection).socket_changed();
+                        busy.insert(number);
+                        continue;
+                    }
+                };
                 // An error is about an earlier packet, such as that nobody listens there. The
                 // kernel hands over answers to pings whoever sent them.
                 if let Ok((length, from)) = socket.recv_from(&mut buffer)
@@ -211,6 +327,16 @@ impl Sockets {
                 {
                     inbox.add_n6(packet);
                 }
+            }
+            let waiting = self.waiting.lock();
+            let waiting = std::mem::take(&mut *waiting.unwrap_or_else(PoisonError::into_inner));
+            let numbers = waiting.into_iter();
+            busy.extend(numbers.filter_map(|packet| self.take_segment(packet, now, inbox)));
+            for number in busy {
+                match self.work(number, now, inbox) {
+                    Some(plan) => plans.insert(number, plan),
+                    None => plans.remove(&number),
+                };
             }
         }
     }
@@ -221,7 +347,24 @@ impl Sockets {
     }
 }
 
+fn locked(connection: &Mutex<Connection>) -> MutexGuard<'_, Connection> {
+    connection.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
 impl Conversations {
+    /// Its number is [`next`](Self::next).
+    fn add(&mut self, owner: Supi, parties: Parties, way: Way, now: Duration) {
+        let conversation = Conversation {
+            owner,
+            parties,
+            way,
+            heard: now,
+        };
+        self.numbers.insert(parties, self.next);
+        self.by_number.insert(self.next, conversation);
+        self.next += 1;
+    }
+
     /// Ends an old conversation if there is no room for one more of this phone.
     ///
     /// If all phones together have too many, one of those with the most has to give one up. So
@@ -271,27 +414,24 @@ impl Conversations {
 
 impl Kind {
     /// Reading and sending never wait.
-    fn socket(self) -> io::Result<UdpSocket> {
-        let protocol = match self {
+    pub(super) fn socket(self) -> io::Result<OwnedFd> {
+        let (kind, protocol) = match self {
             // Linux lets normal users do this if their group is in
             // net.ipv4.ping_group_range.
-            Self::Ping => ipproto::ICMP,
-            Self::Udp => ipproto::UDP,
+            Self::Ping => (SocketType::DGRAM, ipproto::ICMP),
+            Self::Udp => (SocketType::DGRAM, ipproto::UDP),
+            Self::Tcp => (SocketType::STREAM, ipproto::TCP),
         };
         let flags = SocketFlags::CLOEXEC | SocketFlags::NONBLOCK;
-        let socket = socket_with(
-            AddressFamily::INET,
-            SocketType::DGRAM,
-            flags,
-            Some(protocol),
-        )?;
-        Ok(socket.into())
+        let socket = socket_with(AddressFamily::INET, kind, flags, Some(protocol))?;
+        Ok(socket)
     }
 
     const fn patience(self) -> Duration {
         match self {
             Self::Ping => SILENCE_OF_PING,
             Self::Udp => SILENCE,
+            Self::Tcp => SILENCE_OF_TCP,
         }
     }
 }
@@ -325,6 +465,7 @@ impl Parties {
                 };
                 echo.encode()
             }
+            Kind::Tcp => return None, // It has a `Connection` for that.
         };
         packet.filter(|packet| packet.len() <= LONGEST)
     }
@@ -448,13 +589,24 @@ mod tests {
             sequence: 1,
             data: b"",
         };
-        let mut tcp = packet(PHONE, address(&host), b"");
-        tcp[9] = 6;
+        let mut other = packet(PHONE, address(&host), b"");
+        other[9] = 132; // SCTP.
         let answer = ping.reply().encode().unwrap();
-        for packet in [tcp, answer] {
+        for packet in [other, answer] {
             assert_eq!(sockets.send(&packet, Duration::ZERO), Err(Unsupported));
         }
         assert_eq!(sockets.lock().by_number.len(), 0);
+    }
+
+    #[test]
+    fn only_so_many_packets_of_tcp_wait() {
+        let (sockets, [host]) = sockets();
+        let mut tcp = packet(PHONE, address(&host), &[0; 12]);
+        tcp[9] = 6;
+        for _ in 0..=MOST_WAITING {
+            assert_eq!(sockets.send(&tcp, Duration::ZERO), Ok(()));
+        }
+        assert_eq!(sockets.waiting.lock().unwrap().len(), MOST_WAITING);
     }
 
     fn count(sockets: &Sockets) -> usize {
@@ -596,7 +748,7 @@ mod tests {
         let conversation = Conversation {
             owner: supi(1),
             parties,
-            socket: Arc::new(socket),
+            way: Way::Datagrams(Arc::new(socket)),
             heard: Duration::ZERO,
         };
         sockets.lock().by_number.insert(7, conversation);
@@ -627,7 +779,7 @@ mod tests {
         let ping = Conversation {
             owner: supi(1),
             parties: ping,
-            socket,
+            way: Way::Datagrams(socket),
             heard: Duration::ZERO,
         };
         conversations.by_number.insert(99, ping);
