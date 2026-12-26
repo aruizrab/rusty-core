@@ -7,7 +7,9 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use zeroize::Zeroizing;
 
-use crate::key::{Ck, HresStar, Ik, KAmf, KAusf, KGnb, KNasEnc, KNasInt, KSeaf, Res, ResStar};
+use crate::key::{
+    Ck, HresStar, Ik, KAmf, KAusf, KGnb, KNasEnc, KNasInt, KSeaf, NextHop, Res, ResStar,
+};
 
 /// An input of a key derivation is longer than the 65,535 octets that its
 /// length field can express, TS 33.220 §B.2.0.
@@ -35,6 +37,45 @@ pub enum NasAlgorithm {
     /// 128-NEA2 or 128-NIA2.
     Aes = 2,
 }
+
+/// The cell that a phone moves to, as far as its new key depends on it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TargetCell {
+    pci: u16,
+    arfcn: u32,
+}
+
+impl TargetCell {
+    /// The largest physical cell identity, TS 38.331 §6.3.2.
+    pub const MAX_PCI: u16 = 1007;
+    /// The largest channel number, TS 38.331 §6.4.
+    pub const MAX_ARFCN: u32 = 3_279_165;
+
+    /// `pci` is the physical cell identity, and `arfcn` the channel number of the
+    /// cell's synchronization signal.
+    ///
+    /// # Errors
+    ///
+    /// If either is larger than a cell can have.
+    pub fn new(pci: u16, arfcn: u32) -> Result<Self, InvalidCell> {
+        if pci > Self::MAX_PCI || arfcn > Self::MAX_ARFCN {
+            return Err(InvalidCell);
+        }
+        Ok(Self { pci, arfcn })
+    }
+}
+
+/// No cell has this physical cell identity or this channel number.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct InvalidCell;
+
+impl fmt::Display for InvalidCell {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("physical cell identity or channel number is out of range")
+    }
+}
+
+impl core::error::Error for InvalidCell {}
 
 impl KAusf {
     /// Annex A.2, for 5G-AKA.
@@ -125,6 +166,25 @@ impl KAmf {
         let out = kdf(k_seaf.as_bytes(), 0x6d, &inputs);
         Ok(Self::from_bytes(*out))
     }
+
+    /// Annex A.13 for a handover: the key that replaces this one.
+    #[must_use]
+    pub fn for_handover(&self, downlink_nas_count: u32) -> Self {
+        self.for_mobility(0x01, downlink_nas_count)
+    }
+
+    /// Annex A.13 for a mobility registration update: the key that replaces this
+    /// one. The count is that of the Registration Request.
+    #[must_use]
+    pub fn for_registration_update(&self, uplink_nas_count: u32) -> Self {
+        self.for_mobility(0x00, uplink_nas_count)
+    }
+
+    fn for_mobility(&self, direction: u8, count: u32) -> Self {
+        let (direction, count) = ([direction], count.to_be_bytes());
+        let inputs = [Input::fixed(&direction), Input::fixed(&count)];
+        Self::from_bytes(*kdf(self.as_bytes(), 0x72, &inputs))
+    }
 }
 
 impl KNasEnc {
@@ -151,6 +211,46 @@ impl KGnb {
         let inputs = [Input::fixed(&count), Input::fixed(&[0x01])];
         Self::from_bytes(*kdf(k_amf.as_bytes(), 0x6e, &inputs))
     }
+
+    /// Annex A.11 with the current key as input, for a gNB that has no unused
+    /// [`NextHop`]. The result is the key of the target gNB (§6.9.2.3.2).
+    #[must_use]
+    pub fn for_target(&self, cell: TargetCell) -> Self {
+        target_key(self.as_bytes(), cell)
+    }
+}
+
+impl NextHop {
+    /// Annex A.10 for the first NH after a new `K_gNB`. Its counter NCC is 1
+    /// (§6.9.2.1.1).
+    #[must_use]
+    pub fn first(k_amf: &KAmf, k_gnb: &KGnb) -> Self {
+        Self::derive(k_amf, k_gnb.as_bytes())
+    }
+
+    /// Annex A.10 for the NH after this one. Its counter NCC is one higher.
+    #[must_use]
+    pub fn next(&self, k_amf: &KAmf) -> Self {
+        Self::derive(k_amf, self.as_bytes())
+    }
+
+    /// Annex A.11 with NH as input. The result is the key of the target gNB
+    /// (§6.9.2.3.2 and §6.9.2.3.3).
+    #[must_use]
+    pub fn for_target(&self, cell: TargetCell) -> KGnb {
+        target_key(self.as_bytes(), cell)
+    }
+
+    fn derive(k_amf: &KAmf, sync_input: &[u8; 32]) -> Self {
+        Self::from_bytes(*kdf(k_amf.as_bytes(), 0x6f, &[Input::fixed(sync_input)]))
+    }
+}
+
+/// Annex A.11. The channel number takes three octets.
+fn target_key(key: &[u8; 32], cell: TargetCell) -> KGnb {
+    let pci = cell.pci.to_be_bytes();
+    let [_, arfcn @ ..] = cell.arfcn.to_be_bytes();
+    KGnb::from_bytes(*kdf(key, 0x70, &[Input::fixed(&pci), Input::fixed(&arfcn)]))
 }
 
 /// Annex A.8. A key of 128 bits is the second half of the output.

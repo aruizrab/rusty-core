@@ -8,9 +8,9 @@
 
 use hex_literal::hex;
 use rusty_core_crypto::key::{
-    HresStar, K, KAmf, KAusf, KGnb, KNasEnc, KNasInt, KSeaf, Opc, ResStar,
+    HresStar, K, KAmf, KAusf, KGnb, KNasEnc, KNasInt, KSeaf, NextHop, Opc, ResStar,
 };
-use rusty_core_crypto::{InputTooLong, Milenage, NasAlgorithm};
+use rusty_core_crypto::{InputTooLong, InvalidCell, Milenage, NasAlgorithm, TargetCell};
 
 struct Chain<'a> {
     k: [u8; 16],
@@ -115,4 +115,98 @@ fn derives_the_keys_with_other_input_lengths() -> Result<(), InputTooLong> {
         k_nas_int_aes: hex!("2f55f0bdb1ecf8b0ed75646d3c3ca158"),
         k_gnb: hex!("03f31bad52421c0d5c6b8646a3e44921bac4b24d5e6cef2f64b577dbacb269b6"),
     })
+}
+
+struct Move {
+    k_amf: [u8; 32],
+    k_gnb: [u8; 32],
+    pci: u16,
+    arfcn: u32,
+    next_hops: [[u8; 32]; 2],
+    /// From `K_gNB`, and from the first NH.
+    targets: [[u8; 32]; 2],
+    /// Both with the count 0x04050607.
+    k_amf_after_handover: [u8; 32],
+    k_amf_after_update: [u8; 32],
+}
+
+fn check_move(expected: &Move) -> Result<(), InvalidCell> {
+    let k_amf = KAmf::from_bytes(expected.k_amf);
+    let k_gnb = KGnb::from_bytes(expected.k_gnb);
+    let first = NextHop::first(&k_amf, &k_gnb);
+    let second = first.next(&k_amf);
+    assert_eq!([*first.as_bytes(), *second.as_bytes()], expected.next_hops);
+
+    let cell = TargetCell::new(expected.pci, expected.arfcn)?;
+    let targets = [k_gnb.for_target(cell), first.for_target(cell)];
+    assert_eq!(targets.map(|key| *key.as_bytes()), expected.targets);
+
+    let count = 0x0405_0607;
+    assert_eq!(
+        k_amf.for_handover(count).as_bytes(),
+        &expected.k_amf_after_handover
+    );
+    assert_eq!(
+        k_amf.for_registration_update(count).as_bytes(),
+        &expected.k_amf_after_update
+    );
+    Ok(())
+}
+
+/// Continues the first chain above.
+#[test]
+fn derives_the_keys_of_a_phone_that_moves() -> Result<(), InvalidCell> {
+    check_move(&Move {
+        k_amf: hex!("9d63b519775a92ca861ca6a50d848fa8ebf160ea7b73735a85b33737e73c55b4"),
+        k_gnb: hex!("c18166e13cfde1dea842c708f6e0b3372b6896664df4e865c0c78bd270852005"),
+        pci: 500,
+        arfcn: 632_628,
+        next_hops: [
+            hex!("383c6b76bf2a99aa2ca4c5136d4122a2b942301f0b9e07439786939cd30c4a4b"),
+            hex!("ab2e99ac759e44b2f31665b1593ac74dcf175b095956668d00a838a3f6505fb8"),
+        ],
+        targets: [
+            hex!("1ed181651938e7c2ee634c282cf4f130bc0599c3c180fca9b111f48f67ff2d03"),
+            hex!("161088e5c9ae2b1a4295ff72a2e5fb23e631160955238fe738bd23529ed0d86c"),
+        ],
+        k_amf_after_handover: hex!(
+            "727da82dd66a653b9dfdbe5920176fd22097f0ab14db668759ebbdf056830a7e"
+        ),
+        k_amf_after_update: hex!(
+            "be461c39a4a82043195acd2f4c48d7bd09ba88304618bbbc214c6811f58d876b"
+        ),
+    })
+}
+
+/// Continues the second chain, with a cell whose numbers show the order of
+/// their octets.
+#[test]
+fn derives_the_keys_for_a_cell_with_other_octets() -> Result<(), InvalidCell> {
+    check_move(&Move {
+        k_amf: hex!("d583757723a737367b085dddf9b53241c935dcd211912a11507fd92c06d7fe46"),
+        k_gnb: hex!("03f31bad52421c0d5c6b8646a3e44921bac4b24d5e6cef2f64b577dbacb269b6"),
+        pci: 0x0102,
+        arfcn: 0x0003_0405,
+        next_hops: [
+            hex!("8e4f2f60d65739794da3ce4ece1a659356d899f4efd08af034c15e8047db8805"),
+            hex!("66dfe0609e10079776b91c1c9921bb214c931b67c3df1b50a0a0b99726ff6549"),
+        ],
+        targets: [
+            hex!("4b18fe89dff580a033a9f2e44c59b755b074fcfc88c157244648732f385428d8"),
+            hex!("ffc56eb626500f4ddf8242640c08a92ce3ca9c0314f6a6d93a54b46fb7365063"),
+        ],
+        k_amf_after_handover: hex!(
+            "fc296ead5f0eea36a07f9323f8880024576b7ed830f1aacc787925bdf5bb5657"
+        ),
+        k_amf_after_update: hex!(
+            "bc05aaee41bd40ada367231d49a339252bc206f59768c363bc3e24cb9e4046d8"
+        ),
+    })
+}
+
+#[test]
+fn a_cell_has_numbers_that_exist() {
+    assert!(TargetCell::new(1007, 3_279_165).is_ok());
+    assert_eq!(TargetCell::new(1008, 0), Err(InvalidCell));
+    assert_eq!(TargetCell::new(0, 3_279_166), Err(InvalidCell));
 }

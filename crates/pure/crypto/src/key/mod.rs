@@ -118,6 +118,8 @@ secrets! {
     NasMac: 4;
     /// `K_gNB`, which the AMF hands to the gNB.
     KGnb: 32;
+    /// NH, from which the key of the next gNB follows when a phone moves.
+    NextHop: 32;
     /// The private key with which the home network reveals concealed identities. What
     /// it means depends on the [`Profile`](crate::Profile).
     HomeNetworkPrivateKey: 32;
