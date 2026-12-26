@@ -294,7 +294,7 @@ impl Upf {
         let (to, message) =
             if let Some(OuterHeaderCreation(tunnel)) = orders.forwarding.outer_header {
                 let gnb = tunnel.addresses.v4();
-                let gnb = gnb.and_then(|address| self.config.gnbs.get(&address));
+                let gnb = gnb.and_then(|address| self.config.gnbs.at(address));
                 let in_tunnel = Packet {
                     teid: tunnel.teid,
                     sequence: None,
@@ -313,16 +313,16 @@ impl Upf {
                 let network = self.data_network(orders.forwarding.network.as_ref());
                 (network, Message::N6(IpPacket { octets, stands_for }))
             };
-        ctx.send(*to.ok_or(DropReason::NoRoute)?, message);
+        ctx.send(to.ok_or(DropReason::NoRoute)?, message);
         Ok(())
     }
 
     /// The data network with this name, or the only one.
-    fn data_network(&self, name: Option<&NetworkInstance>) -> Option<&NodeId> {
+    fn data_network(&self, name: Option<&NetworkInstance>) -> Option<NodeId> {
         let mut networks = self.config.data_networks.iter();
         let (node, _) = networks.find(|(_, network)| name.is_none_or(|name| *network == name))?;
         let is_clear = name.is_some() || networks.next().is_none();
-        is_clear.then_some(node)
+        is_clear.then_some(*node)
     }
 
     fn drop(

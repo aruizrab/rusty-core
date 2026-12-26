@@ -1088,6 +1088,7 @@ version = "0.2.0"
 dependencies = [
  "regex-lite",
  "rusty-core-codec",
+ "rusty-core-crypto",
  "rusty-core-types",
  "schemars",
  "serde",
