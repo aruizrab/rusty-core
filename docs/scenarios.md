@@ -160,16 +160,18 @@ may also send.
 
 Either side can release a session (`close_session`, `network_close_session`), or both at
 once. Afterwards its address is free, and the phone may open another one right away. A phone
-without a connection does not learn that the network released its session, because the core
-cannot call it yet.
+without a connection does not learn that the network released its session until it connects
+again, because the core cannot call it yet.
 
 `network_close_session` does nothing if the phone only asks for the session at the same time, because
 there is none yet. Nor does `close_session`, unless the phone still waits to be registered. A phone that
 still has a session does not open it again at the moment when it ends. And an `open_session` right before
 a `register` of the same moment is lost. So leave some time between these steps too.
 
-A phone only does this while it is registered and connected. Otherwise it reports that
-it could not. The same happens if the session is in use already, or if the network told
+A phone only does this while it is registered. If it has lost its connection, it first asks the
+core for a new one to open or close a session. It cannot send a `ping` or traffic in a session
+that it had before, until it opens that session again. If a step is not possible, the phone
+reports that it could not. The same happens if the session is in use already, or if the network told
 the phone to wait before it asks again. A phone that registers again starts without data
 sessions.
 
