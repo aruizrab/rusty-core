@@ -151,6 +151,10 @@ impl Amf {
             FromGnb::SetUp(_) => (Task::SetUp, true),
             FromGnb::NotSetUp(_) => (Task::SetUp, false),
             FromGnb::Released(_) => (Task::Release, true),
+            // They do not answer a task.
+            FromGnb::HandoverRequired(_)
+            | FromGnb::HandoverAccepted(_)
+            | FromGnb::HandoverRefused(_) => return,
         };
         let radio = self.phones.radio(id);
         let client = radio.and_then(|radio| radio.answered(session, task, succeeded));
@@ -180,6 +184,7 @@ impl Amf {
             nas,
             gnb,
             user_plane: None,
+            handover: None,
         };
         self.send_update(owner.smf, supi, session, operation, ctx);
     }
@@ -222,6 +227,7 @@ impl Amf {
             nas: None,
             gnb: None,
             user_plane: Some(to),
+            handover: None,
         };
         Some(self.send_update(smf, supi, session, operation, ctx))
     }

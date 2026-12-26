@@ -67,6 +67,7 @@ impl HideKeys for Message {
                         nas: _,
                         gnb: _,
                         user_plane: _,
+                        handover: _,
                     },
             })
             | Self::UpdateSmContextResponse(Response {
@@ -159,6 +160,8 @@ pub struct UpdateSmContext {
     pub gnb: Option<FromGnb>,
     /// What has to become of the tunnel to the gNB, `upCnxState`.
     pub user_plane: Option<UserPlaneState>,
+    /// How far a handover over N2 is, `hoState`.
+    pub handover: Option<HandoverState>,
 }
 
 /// The state of the tunnel between the gNB and the UPF, `UpCnxState` (TS 29.502
@@ -171,6 +174,22 @@ pub enum UserPlaneState {
     /// The phone is back and wants to use the session (TS 29.502 §5.2.2.3.2.2). The answer
     /// has what the gNB needs for it.
     Activating,
+}
+
+/// How far the handover of a session over N2 is, `HoState` (TS 29.502 §6.1.6.3.4). The answer
+/// does not repeat it, because it would always be the state that was asked for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum HandoverState {
+    /// The phone wants to move. The answer has what the new gNB needs for the session. Nothing says
+    /// which gNB that is (`targetId`), because the SMF does not choose a UPF by it.
+    Preparing,
+    /// The new gNB has said whether it takes the session. If it does, the answer has what the
+    /// old one needs to know.
+    Prepared,
+    /// The phone is at the new gNB.
+    Completed,
+    /// The phone stays at the old gNB.
+    Cancelled,
 }
 
 impl Operation for UpdateSmContext {
@@ -250,6 +269,15 @@ pub enum FromGnb {
     /// `PDU_RES_REL_RSP`, a
     /// [`ReleaseResponseTransfer`](crate::ngap::ReleaseResponseTransfer).
     Released(Transfer),
+    /// `HANDOVER_REQUIRED`, a
+    /// [`HandoverRequiredTransfer`](crate::ngap::HandoverRequiredTransfer) of the old gNB.
+    HandoverRequired(Transfer),
+    /// `HANDOVER_REQ_ACK`, a
+    /// [`HandoverAcceptedTransfer`](crate::ngap::HandoverAcceptedTransfer) of the new gNB.
+    HandoverAccepted(Transfer),
+    /// `HANDOVER_RES_ALLOC_FAIL`, a
+    /// [`SetupFailureTransfer`](crate::ngap::SetupFailureTransfer) of the new gNB.
+    HandoverRefused(Transfer),
 }
 
 /// What a gNB has to do for a session, after `N2SmInfoType`
@@ -262,6 +290,12 @@ pub enum ToGnb {
     /// `PDU_RES_REL_CMD`, a
     /// [`ReleaseCommandTransfer`](crate::ngap::ReleaseCommandTransfer).
     Release(Transfer),
+    /// `HANDOVER_CMD`, a
+    /// [`HandoverCommandTransfer`](crate::ngap::HandoverCommandTransfer) for the old gNB.
+    HandOver(Transfer),
+    /// `HANDOVER_PREP_FAIL`, a
+    /// [`HandoverRefusedTransfer`](crate::ngap::HandoverRefusedTransfer) for the old gNB.
+    DoNotHandOver(Transfer),
 }
 
 /// Why the SMF or, for [`NotifySmContextStatus`], the AMF refuses, from TS 29.502
@@ -292,6 +326,8 @@ pub enum Error {
     ContextNotFound,
     /// `INSUFFICIENT_RESOURCES_SLICE_DNN`: for example, no address is free.
     InsufficientResources,
+    /// `HANDOVER_RESOURCE_ALLOCATION_FAILURE`: the new gNB does not take the session.
+    HandoverRefused,
     /// `UPF_NOT_RESPONDING`
     UpfNotResponding,
     /// `PEER_NOT_RESPONDING`: another function that the SMF needs, such as the UDM.

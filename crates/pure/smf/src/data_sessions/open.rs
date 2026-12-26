@@ -8,7 +8,7 @@ use rusty_core_codec::{
         sm::{self, EstablishmentReject, SmCause, Status, Transaction},
     },
     ngap::SetupResponseTransfer,
-    pfcp::CreatedPdr,
+    pfcp::{CreatedPdr, Seid, Tunnel},
     sbi::{
         Request,
         namf::{self, N1N2MessageTransfer, Transferred},
@@ -102,6 +102,7 @@ impl Smf {
             user_plane: None,
             for_gnb: None,
             is_registered: false,
+            handover: None,
         };
         self.data_sessions.contexts.insert(id, data);
         let of_phone = self.data_sessions.by_phone.entry(supi).or_default();
@@ -368,19 +369,31 @@ impl Smf {
                     answer_update(update, Err(update_error(error)), ctx);
                     return self.release_from_network(id, SmCause::NetworkFailure, ctx);
                 };
-                let stage = Stage::Connecting {
-                    update,
-                    then_suspend: None,
-                    then_activate: None,
-                };
-                self.enter(id, stage, None, ctx);
-                if self.modify(seid, rules::towards(tunnel), ctx).is_err() {
-                    self.user_plane_failed(id, SmCause::NetworkFailure, ctx);
-                }
+                self.connect(id, seid, tunnel, update, ctx);
             }
             // It crossed a release, which the gNB answers too.
             Some((Stage::Releasing(_), _)) => answer_update(update, Ok(Updated::default()), ctx),
             _ => answer_update(update, Err(update_error(nsmf::Error::SystemFailure)), ctx),
+        }
+    }
+
+    /// Step 16a: has the UPF send packets for the phone through this tunnel.
+    pub(super) fn connect(
+        &mut self,
+        id: SmContextRef,
+        seid: Seid,
+        tunnel: Tunnel,
+        update: Asker,
+        ctx: &mut Ctx<'_, Self>,
+    ) {
+        let stage = Stage::Connecting {
+            update,
+            then_suspend: None,
+            then_activate: None,
+        };
+        self.enter(id, stage, None, ctx);
+        if self.modify(seid, rules::towards(tunnel), ctx).is_err() {
+            self.user_plane_failed(id, SmCause::NetworkFailure, ctx);
         }
     }
 

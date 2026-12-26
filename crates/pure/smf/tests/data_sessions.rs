@@ -23,8 +23,10 @@ use rusty_core_codec::{
         },
     },
     ngap::{
-        self, Cause, CauseNas, CauseRadioNetwork, ReleaseCommandTransfer, SetupRequestTransfer,
-        SetupResponseTransfer, Transfer, TunnelAddress,
+        self, Cause, CauseNas, CauseRadioNetwork, FlowToMove, HandoverAcceptedTransfer,
+        HandoverCommandTransfer, HandoverRefusedTransfer, HandoverRequiredTransfer,
+        ReleaseCommandTransfer, SetupRequestTransfer, SetupResponseTransfer, Transfer,
+        TunnelAddress,
     },
     pfcp::{
         self, Addresses, ApplyAction, BitRates, FarId, NetworkInstance, OuterHeaderCreation, PdrId,
@@ -34,8 +36,9 @@ use rusty_core_codec::{
         Request, RequestId, Response,
         namf::{self, N1N2MessageTransfer, NotifyTransferFailure, Transferred},
         nsmf::{
-            self, CreateError, CreateSmContext, FromGnb, NotifySmContextStatus, ReleaseSmContext,
-            SmContextRef, ToGnb, UpdateError, UpdateSmContext, Updated, UserPlaneState,
+            self, CreateError, CreateSmContext, FromGnb, HandoverState, NotifySmContextStatus,
+            ReleaseSmContext, SmContextRef, ToGnb, UpdateError, UpdateSmContext, Updated,
+            UserPlaneState,
         },
         nudm::{self, Allowed, DefaultQos, SessionData},
     },
@@ -54,6 +57,7 @@ const OPERATOR: NodeId = NodeId::new(9, 0);
 const FIRST: Ipv4Addr = Ipv4Addr::new(10, 45, 0, 2);
 const SECOND: Ipv4Addr = Ipv4Addr::new(10, 45, 0, 3);
 const GNB: Ipv4Addr = Ipv4Addr::new(192, 0, 2, 1);
+const NEW_GNB: Ipv4Addr = Ipv4Addr::new(192, 0, 2, 2);
 
 /// Of the first request of a phone and of the one to release its session.
 const OPENING: Option<Transaction> = Transaction::new(1);
@@ -333,6 +337,7 @@ impl Core {
             nas,
             gnb,
             user_plane: None,
+            handover: None,
         };
         self.send_update(amf, operation);
     }
@@ -353,8 +358,27 @@ impl Core {
             nas: None,
             gnb: None,
             user_plane: Some(to),
+            handover: None,
         };
         self.send_update(AMF, operation);
+    }
+
+    /// A handover got this far.
+    fn hand_over(
+        &mut self,
+        context: SmContextRef,
+        to: HandoverState,
+        gnb: Option<FromGnb>,
+    ) -> Result<Updated, UpdateError> {
+        let operation = UpdateSmContext {
+            context,
+            nas: None,
+            gnb,
+            user_plane: None,
+            handover: Some(to),
+        };
+        self.send_update(AMF, operation);
+        self.updated().0
     }
 
     /// The answers to all updates since the last look, in order. Nothing else was sent.
@@ -2439,4 +2463,152 @@ fn the_answer_of_the_udm_is_not_forgotten() {
     // The phone has to release it, and no gNB has it.
     let N1N2MessageTransfer { nas, gnb, .. } = core.transfer().operation;
     assert_eq!((nas.is_some(), gnb), (true, None));
+}
+
+/// What the old gNB says about a session that has to move.
+fn wants_to_move() -> FromGnb {
+    let transfer = HandoverRequiredTransfer::default().encode().unwrap();
+    FromGnb::HandoverRequired(transfer)
+}
+
+/// The new gNB takes the session, and has a tunnel for this flow.
+fn takes_over(flow: u8) -> FromGnb {
+    let accepted = HandoverAcceptedTransfer {
+        downlink: ngap::Tunnel {
+            address: TunnelAddress::V4(NEW_GNB),
+            teid: Teid(78),
+        },
+        forwarding: None,
+        flows: vec![FlowToMove {
+            id: Qfi::new(flow).unwrap(),
+            is_forwarded: false,
+        }],
+        failed_flows: vec![],
+    };
+    FromGnb::HandoverAccepted(accepted.encode().unwrap())
+}
+
+/// Where the UPF sends packets for the phone.
+fn gnb_of_upf(core: &Core) -> Option<Ipv4Addr> {
+    let far = &core.rules().fars[&FarId(2)];
+    let tunnel = far.forwarding.as_ref()?.outer_header.as_ref()?.0;
+    assert_eq!(far.action, ApplyAction::FORW);
+    tunnel.addresses.v4()
+}
+
+/// The session cannot move, and the old gNB is told so.
+#[track_caller]
+fn assert_not_moved(answer: Result<Updated, UpdateError>, why: nsmf::Error) {
+    let UpdateError { error, nas, gnb } = answer.unwrap_err();
+    assert_eq!((error, nas), (why, None));
+    let Some(ToGnb::DoNotHandOver(transfer)) = gnb else {
+        panic!("{gnb:?}");
+    };
+    HandoverRefusedTransfer::decode(&transfer.0).unwrap();
+}
+
+/// TS 23.502 §4.9.1.3.
+#[test]
+fn the_tunnel_moves_when_the_phone_is_at_the_new_gnb() {
+    let mut core = Core::new();
+    let (context, transfer) = core.offered(1);
+    core.answer_transfer(&transfer, Ok(Transferred::Initiated));
+    core.gnb_says(context, gnb_is_ready()).0.unwrap();
+
+    let answer = core.hand_over(context, HandoverState::Preparing, Some(wants_to_move()));
+    assert_eq!(answer, Ok(again(&transfer)));
+    let answer = core.hand_over(context, HandoverState::Prepared, Some(takes_over(1)));
+    let Ok(Updated {
+        nas: None,
+        gnb: Some(ToGnb::HandOver(command)),
+    }) = answer
+    else {
+        panic!("{answer:?}");
+    };
+    let command = HandoverCommandTransfer::decode(&command.0).unwrap();
+    assert_eq!(command, HandoverCommandTransfer::default());
+    assert_eq!(gnb_of_upf(&core), Some(GNB));
+
+    let answer = core.hand_over(context, HandoverState::Completed, None);
+    assert_eq!(answer, DONE);
+    assert_eq!(gnb_of_upf(&core), Some(NEW_GNB));
+
+    // It is over, so it cannot be completed again.
+    let answer = core.hand_over(context, HandoverState::Completed, None);
+    assert_eq!(answer.unwrap_err().error, nsmf::Error::SystemFailure);
+    assert_eq!(gnb_of_upf(&core), Some(NEW_GNB));
+}
+
+/// TS 29.502 §5.2.2.3.4.2, step 4b, and §5.2.2.3.4.4. The session stays where it is, and can move
+/// later.
+#[test]
+fn a_handover_that_ends_early_changes_nothing() {
+    let mut core = Core::new();
+    let context = core.opened(1);
+    let refused = || Some(FromGnb::HandoverRefused(Transfer(vec![])));
+    let garbage = || Some(FromGnb::HandoverAccepted(Transfer(vec![])));
+    for (answer, why) in [
+        (refused(), nsmf::Error::HandoverRefused),
+        (garbage(), nsmf::Error::N2SmError),
+        // The session has another flow.
+        (Some(takes_over(2)), nsmf::Error::N2SmError),
+    ] {
+        core.hand_over(context, HandoverState::Preparing, Some(wants_to_move()))
+            .unwrap();
+        let answer = core.hand_over(context, HandoverState::Prepared, answer);
+        assert_not_moved(answer, why);
+        let answer = core.hand_over(context, HandoverState::Completed, None);
+        assert_eq!(answer.unwrap_err().error, nsmf::Error::SystemFailure);
+    }
+    core.hand_over(context, HandoverState::Preparing, Some(wants_to_move()))
+        .unwrap();
+    core.hand_over(context, HandoverState::Prepared, Some(takes_over(1)))
+        .unwrap();
+    let answer = core.hand_over(context, HandoverState::Cancelled, None);
+    assert_eq!(answer, DONE);
+    core.hand_over(context, HandoverState::Completed, None)
+        .unwrap_err();
+    assert_eq!(gnb_of_upf(&core), Some(GNB));
+}
+
+/// Only a session with a tunnel can move, and what comes out of order is refused.
+#[test]
+fn a_session_without_a_tunnel_does_not_move() {
+    let (mut core, context, _) = suspended();
+    let answer = core.hand_over(context, HandoverState::Preparing, Some(wants_to_move()));
+    assert_not_moved(answer, nsmf::Error::SystemFailure);
+    let answer = core.hand_over(context, HandoverState::Prepared, Some(takes_over(1)));
+    assert_not_moved(answer, nsmf::Error::SystemFailure);
+    let garbage = Some(FromGnb::HandoverRequired(Transfer(vec![])));
+    let answer = core.hand_over(context, HandoverState::Preparing, garbage);
+    assert_not_moved(answer, nsmf::Error::N2SmError);
+    // Without a state, or with one that does not fit.
+    let (answer, _) = core.gnb_says(context, wants_to_move());
+    assert_eq!(answer.unwrap_err().error, nsmf::Error::SystemFailure);
+    let answer = core.hand_over(context, HandoverState::Completed, Some(takes_over(1)));
+    assert_eq!(answer.unwrap_err().error, nsmf::Error::N2SmError);
+    assert_suspended(&core);
+}
+
+/// The phone loses its connection in the middle of it. A tunnel that was prepared does not count
+/// for the next connection.
+#[test]
+fn a_lost_connection_ends_a_handover() {
+    let mut core = Core::new();
+    let (context, transfer) = core.offered(1);
+    core.answer_transfer(&transfer, Ok(Transferred::Initiated));
+    core.gnb_says(context, gnb_is_ready()).0.unwrap();
+    core.hand_over(context, HandoverState::Preparing, Some(wants_to_move()))
+        .unwrap();
+    core.hand_over(context, HandoverState::Prepared, Some(takes_over(1)))
+        .unwrap();
+    core.suspend(context);
+    assert_eq!(core.updated().0, DONE);
+    assert_suspended(&core);
+    core.activate(context);
+    assert_eq!(core.updated().0, Ok(again(&transfer)));
+    core.gnb_says(context, gnb_is_ready()).0.unwrap();
+    core.hand_over(context, HandoverState::Completed, None)
+        .unwrap_err();
+    assert_eq!(gnb_of_upf(&core), Some(GNB));
 }
