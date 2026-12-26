@@ -3,7 +3,7 @@
 `sim` runs a whole network by itself. `run` runs only the core, in real time and with real sockets, for radios and phones
 outside, such as [UERANSIM](https://github.com/aligungr/UERANSIM).
 
-**It is not in released programs yet** ([#369](https://github.com/aruizrab/rusty-core/issues/369)), because its protection is not complete:
+**It is not in released programs yet** ([#369](https://github.com/aruizrab/rusty-core/issues/369)), because it is not complete:
 phones cannot use TCP yet, and no outside simulator was tried. Until then, build it yourself,
 on Linux, and keep it on your own machine or in a network that only you use:
 
@@ -91,7 +91,7 @@ What works and what does not:
 | Traffic | |
 |---|---|
 | Ping | Yes, if Linux lets the program send them. If not, the program says so at the start |
-| UDP, for example DNS | Yes, but hosts cannot write first |
+| UDP, for example DNS | Yes, but hosts cannot write first, and answers of more than 65,463 octets get lost |
 | TCP | Not yet ([#29](https://github.com/aruizrab/rusty-core/issues/29)) |
 | Everything else, packets in fragments, IPv6 | No |
 
