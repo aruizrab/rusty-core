@@ -267,6 +267,277 @@ fn connections() -> UEAssociatedLogicalNGConnectionList {
     ])
 }
 
+fn moved_cell() -> NGRANCGI {
+    NGRANCGI::nR_CGI(nr_cgi(plmns()[0], 0x12_3456, 24, 0x789).unwrap())
+}
+
+fn encoded<T: oxirush_ngap::aper::Encode>(value: &T) -> Vec<u8> {
+    oxirush_ngap::encode(value).unwrap()
+}
+
+/// The part of [`samples::handover_accepted_transfer`].
+fn handover_accepted_transfer() -> Vec<u8> {
+    let flow = |id, forwarded: bool| QosFlowItemWithDataForwarding {
+        qos_flow_identifier: QosFlowIdentifier(id),
+        data_forwarding_accepted: forwarded
+            .then_some(DataForwardingAccepted::data_forwarding_accepted),
+        ie_extensions: None,
+    };
+    let failed = QosFlowWithCauseItem {
+        qos_flow_identifier: QosFlowIdentifier(63),
+        cause: Cause::radioNetwork(CauseRadioNetwork::not_supported_5QI_value),
+        ie_extensions: None,
+    };
+    encoded(&HandoverRequestAcknowledgeTransfer {
+        dl_ngu_up_tnl_information: tunnel(&[192, 0, 2, 2], [0xFF; 4]),
+        dl_forwarding_up_tnl_information: Some(both_addresses()),
+        security_result: None,
+        qos_flow_setup_response_list: QosFlowListWithDataForwarding(vec![
+            flow(1, true),
+            flow(2, false),
+        ]),
+        qos_flow_failed_to_setup_list: Some(QosFlowListWithCause(vec![failed])),
+        data_forwarding_response_drb_list: None,
+        ie_extensions: None,
+    })
+}
+
+fn both_addresses() -> UPTransportLayerInformation<'static> {
+    let v4 = [192, 0, 2, 1];
+    let v6 = [0x20, 1, 0x0D, 0xB8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1];
+    tunnel(&[&v4[..], &v6].concat(), [1, 2, 3, 4])
+}
+
+fn handover_command_transfer() -> Vec<u8> {
+    let flow = |id| QosFlowToBeForwardedItem {
+        qos_flow_identifier: QosFlowIdentifier(id),
+        ie_extensions: None,
+    };
+    encoded(&HandoverCommandTransfer {
+        dl_forwarding_up_tnl_information: Some(both_addresses()),
+        qos_flow_to_be_forwarded_list: Some(QosFlowToBeForwardedList(vec![flow(1), flow(63)])),
+        data_forwarding_response_drb_list: None,
+        ie_extensions: None,
+    })
+}
+
+/// The part of [`samples::source_container`], on request with everything set that is dropped.
+fn source_container(dropped: bool) -> Vec<u8> {
+    let flow = |id, forwarded: bool| QosFlowInformationItem {
+        qos_flow_identifier: QosFlowIdentifier(id),
+        dl_forwarding: forwarded.then_some(DLForwarding::dl_forwarding_proposed),
+        ie_extensions: None,
+    };
+    let session = |id, flows| PDUSessionResourceInformationItem {
+        pdu_session_id: PDUSessionID(id),
+        qos_flow_information_list: QosFlowInformationList(flows),
+        drbs_to_qos_flows_mapping_list: None,
+        ie_extensions: None,
+    };
+    let visited = |cell_size, seconds| LastVisitedCellItem {
+        last_visited_cell_information: LastVisitedCellInformation::nGRANCell(
+            LastVisitedNGRANCellInformation {
+                global_cell_id: moved_cell(),
+                cell_type: CellType {
+                    cell_size,
+                    ie_extensions: None,
+                },
+                time_ue_stayed_in_cell: TimeUEStayedInCell(seconds),
+                time_ue_stayed_in_cell_enhanced_granularity: dropped
+                    .then_some(TimeUEStayedInCellEnhancedGranularity(40_950)),
+                ho_cause_value: dropped.then_some(Cause::misc(CauseMisc::om_intervention)),
+                ie_extensions: None,
+            },
+        ),
+        ie_extensions: None,
+    };
+    encoded(&SourceNGRANNodeToTargetNGRANNodeTransparentContainer {
+        rrc_container: RRCContainer(vec![0, 0].into()),
+        pdu_session_resource_information_list: Some(PDUSessionResourceInformationList(vec![
+            session(5, vec![flow(1, true), flow(2, false)]),
+            session(15, vec![flow(63, false)]),
+        ])),
+        e_rab_information_list: None,
+        target_cell_id: moved_cell(),
+        index_to_rfsp: dropped.then_some(IndexToRFSP(256)),
+        ue_history_information: UEHistoryInformation(vec![
+            visited(CellSize::large, 4095),
+            visited(CellSize::verysmall, 0),
+        ]),
+        ie_extensions: None,
+    })
+}
+
+fn target_container() -> Vec<u8> {
+    encoded(&TargetNGRANNodeToSourceNGRANNodeTransparentContainer {
+        rrc_container: RRCContainer(vec![0, 144, 25, 0, 80, 64, 128, 36, 105, 64, 192].into()),
+        ie_extensions: None,
+    })
+}
+
+/// The messages about a handover, for [`theirs`].
+#[expect(clippy::too_many_lines, reason = "a table with one entry per message")]
+fn handover() -> Vec<NGAPPDU<'static>> {
+    let [home, other] = plmns();
+    let [downlink, uplink] = rates();
+    let [_, second] = slices().try_into().unwrap();
+    let unspecified = || Cause::radioNetwork(CauseRadioNetwork::unspecified);
+    let desirable = || Cause::radioNetwork(CauseRadioNetwork::handover_desirable_for_radio_reason);
+    let messages = [
+        build_ngap!(
+            HandoverRequired,
+            AMF_UE_NGAP_ID(AMF_UE_ID),
+            RAN_UE_NGAP_ID(RAN_UE_ID),
+            HandoverType(HandoverType::intra5gs),
+            Cause(desirable()),
+            TargetID(TargetID::targetRANNodeID(TargetRANNodeID {
+                global_ran_node_id: GlobalRANNodeID::globalGNB_ID(
+                    global_gnb_id(home, 0x2A_BCDE, 22).unwrap()
+                ),
+                selected_tai: tai(other, [1, 2, 3]),
+                ie_extensions: None,
+            })),
+            DirectForwardingPathAvailability(
+                DirectForwardingPathAvailability::direct_path_available
+            ),
+            PDUSessionResourceListHORqd(PDUSessionResourceListHORqd(vec![
+                PDUSessionResourceItemHORqd {
+                    pdu_session_id: PDUSessionID(5),
+                    handover_required_transfer: encoded(&HandoverRequiredTransfer {
+                        direct_forwarding_path_availability: Some(
+                            DirectForwardingPathAvailability::direct_path_available
+                        ),
+                        ie_extensions: None,
+                    })
+                    .into(),
+                    ie_extensions: None,
+                }
+            ])),
+            SourceToTarget_TransparentContainer(source_container(false)),
+        ),
+        build_ngap!(
+            HandoverCommand,
+            AMF_UE_NGAP_ID(AMF_UE_ID),
+            RAN_UE_NGAP_ID(RAN_UE_ID),
+            HandoverType(HandoverType::intra5gs),
+            PDUSessionResourceHandoverList(PDUSessionResourceHandoverList(vec![
+                PDUSessionResourceHandoverItem {
+                    pdu_session_id: PDUSessionID(5),
+                    handover_command_transfer: handover_command_transfer().into(),
+                    ie_extensions: None,
+                }
+            ])),
+            PDUSessionResourceToReleaseListHOCmd(PDUSessionResourceToReleaseListHOCmd(vec![
+                PDUSessionResourceToReleaseItemHOCmd {
+                    pdu_session_id: PDUSessionID(15),
+                    handover_preparation_unsuccessful_transfer: encoded(
+                        &HandoverPreparationUnsuccessfulTransfer {
+                            cause: unspecified(),
+                            ie_extensions: None,
+                        }
+                    )
+                    .into(),
+                    ie_extensions: None,
+                }
+            ])),
+            TargetToSource_TransparentContainer(target_container()),
+            CriticalityDiagnostics(diagnostics()),
+        ),
+        build_ngap!(
+            HandoverPreparationFailure,
+            AMF_UE_NGAP_ID(AMF_UE_ID),
+            RAN_UE_NGAP_ID(RAN_UE_ID),
+            Cause(unspecified()),
+            CriticalityDiagnostics(diagnostics()),
+        ),
+        build_ngap!(
+            HandoverRequest,
+            AMF_UE_NGAP_ID(AMF_UE_ID),
+            HandoverType(HandoverType::intra5gs),
+            Cause(desirable()),
+            UEAggregateMaximumBitRate(UEAggregateMaximumBitRate {
+                ue_aggregate_maximum_bit_rate_dl: downlink,
+                ue_aggregate_maximum_bit_rate_ul: uplink,
+                ie_extensions: None,
+            }),
+            UESecurityCapabilities(capabilities()),
+            SecurityContext(SecurityContext {
+                next_hop_chaining_count: NextHopChainingCount(5),
+                next_hop_nh: SecurityKey(oxirush_ngap::aper::BitString::from_octets(
+                    samples::KEY.to_vec()
+                )),
+                ie_extensions: None,
+            }),
+            NewSecurityContextInd(NewSecurityContextInd::R_true),
+            NASC(NASPDU(vec![1, 2, 3, 4, 5, 6, 7].into())),
+            PDUSessionResourceSetupListHOReq(PDUSessionResourceSetupListHOReq(vec![
+                PDUSessionResourceSetupItemHOReq {
+                    pdu_session_id: PDUSessionID(5),
+                    s_nssai: second,
+                    handover_request_transfer: setup_request_transfer(false).into(),
+                    ie_extensions: None,
+                }
+            ])),
+            AllowedNSSAI(allowed()),
+            SourceToTarget_TransparentContainer(source_container(false)),
+            GUAMI(guami(home, 1, 1, 1).unwrap()),
+        ),
+        build_ngap!(
+            HandoverRequestAcknowledge,
+            AMF_UE_NGAP_ID(AMF_UE_ID),
+            RAN_UE_NGAP_ID(RAN_UE_ID),
+            PDUSessionResourceAdmittedList(PDUSessionResourceAdmittedList(vec![
+                PDUSessionResourceAdmittedItem {
+                    pdu_session_id: PDUSessionID(5),
+                    handover_request_acknowledge_transfer: handover_accepted_transfer().into(),
+                    ie_extensions: None,
+                }
+            ])),
+            PDUSessionResourceFailedToSetupListHOAck(PDUSessionResourceFailedToSetupListHOAck(
+                vec![PDUSessionResourceFailedToSetupItemHOAck {
+                    pdu_session_id: PDUSessionID(15),
+                    handover_resource_allocation_unsuccessful_transfer: encoded(
+                        &HandoverResourceAllocationUnsuccessfulTransfer {
+                            cause: Cause::transport(CauseTransport::transport_resource_unavailable),
+                            criticality_diagnostics: Some(diagnostics()),
+                            ie_extensions: None,
+                        }
+                    )
+                    .into(),
+                    ie_extensions: None,
+                }]
+            )),
+            TargetToSource_TransparentContainer(target_container()),
+            CriticalityDiagnostics(diagnostics()),
+        ),
+        build_ngap!(
+            HandoverFailure,
+            AMF_UE_NGAP_ID(AMF_UE_ID),
+            Cause(unspecified()),
+            CriticalityDiagnostics(diagnostics()),
+        ),
+        build_ngap!(
+            HandoverNotify,
+            AMF_UE_NGAP_ID(AMF_UE_ID),
+            RAN_UE_NGAP_ID(RAN_UE_ID),
+            UserLocationInformation(location()),
+        ),
+        build_ngap!(
+            HandoverCancel,
+            AMF_UE_NGAP_ID(AMF_UE_ID),
+            RAN_UE_NGAP_ID(RAN_UE_ID),
+            Cause(unspecified()),
+        ),
+        build_ngap!(
+            HandoverCancelAcknowledge,
+            AMF_UE_NGAP_ID(AMF_UE_ID),
+            RAN_UE_NGAP_ID(RAN_UE_ID),
+            CriticalityDiagnostics(diagnostics()),
+        ),
+    ];
+    messages.map(Result::unwrap).into()
+}
+
 /// The messages of [`samples::ngap`], built by hand with the other implementation.
 /// It sets the criticalities on its own.
 #[expect(clippy::too_many_lines, reason = "a table with one entry per message")]
@@ -507,7 +778,11 @@ fn theirs() -> Vec<NGAPPDU<'static>> {
             FiveG_S_TMSI(s_tmsi()),
         ),
     ];
-    messages.map(Result::unwrap).into()
+    let mut messages: Vec<_> = messages.map(Result::unwrap).into();
+    let last = messages.pop();
+    messages.extend(handover());
+    messages.extend(last);
+    messages
 }
 
 #[test]
@@ -679,6 +954,11 @@ fn dropped_parts_of_flows_change_nothing() {
     assert_ne!(octets, setup_response_transfer(false));
     let response = ours::SetupResponseTransfer::decode(&octets).unwrap();
     assert_eq!(response, samples::setup_response_transfer());
+
+    let octets = source_container(true);
+    assert_ne!(octets, source_container(false));
+    let container = ours::SourceContainer::decode(&octets).unwrap();
+    assert_eq!(container, samples::source_container());
 }
 
 proptest! {
@@ -698,6 +978,8 @@ proptest! {
         request in common::any::setup_request_transfer(),
         response in common::any::setup_response_transfer(),
         failure in common::any::setup_failure_transfer(),
+        accepted in common::any::handover_accepted_transfer(),
+        container in common::any::source_container(),
         cause in common::any::cause(),
     ) {
         macro_rules! check {
@@ -714,6 +996,8 @@ proptest! {
         check!(request, PDUSessionResourceSetupRequestTransfer);
         check!(response, PDUSessionResourceSetupResponseTransfer);
         check!(failure, PDUSessionResourceSetupUnsuccessfulTransfer);
+        check!(accepted, HandoverRequestAcknowledgeTransfer);
+        check!(container, SourceNGRANNodeToTargetNGRANNodeTransparentContainer);
         let command = ours::ReleaseCommandTransfer { cause };
         check!(command, PDUSessionResourceReleaseCommandTransfer);
     }

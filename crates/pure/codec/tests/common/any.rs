@@ -268,6 +268,192 @@ pub(crate) fn setup_failure_transfer() -> impl Strategy<Value = ngap::SetupFailu
         .prop_map(|(cause, diagnostics)| ngap::SetupFailureTransfer { cause, diagnostics })
 }
 
+fn moved_flows() -> impl Strategy<Value = Vec<ngap::FlowToMove>> {
+    let flow = (flow(0), any::<bool>());
+    vec(
+        flow.prop_map(|(id, is_forwarded)| ngap::FlowToMove { id, is_forwarded }),
+        1..=64,
+    )
+}
+
+pub(crate) fn handover_accepted_transfer() -> impl Strategy<Value = ngap::HandoverAcceptedTransfer>
+{
+    let failed = vec((flow(0), cause()), 0..=64);
+    (tunnel(), of(tunnel()), moved_flows(), failed).prop_map(
+        |(downlink, forwarding, flows, failed_flows)| ngap::HandoverAcceptedTransfer {
+            downlink,
+            forwarding,
+            flows,
+            failed_flows,
+        },
+    )
+}
+
+pub(crate) fn source_container() -> impl Strategy<Value = ngap::SourceContainer> {
+    let cell = || {
+        location().prop_map(|there| ngap::GlobalCell {
+            plmn: there.cell_plmn,
+            cell: there.cell,
+        })
+    };
+    let to_move = (session(), moved_flows())
+        .prop_map(|(session, flows)| ngap::SessionToMove { session, flows });
+    let visited =
+        (cell(), select(ngap::CellSize::ALL), 0..=4095_u16).prop_map(|(cell, size, seconds)| {
+            ngap::VisitedCell {
+                cell,
+                size,
+                seconds,
+            }
+        });
+    (
+        vec(any::<u8>(), 0..200),
+        vec(to_move, 0..=16),
+        cell(),
+        vec(visited, 1..=16),
+    )
+        .prop_map(|(rrc, sessions, target, history)| ngap::SourceContainer {
+            rrc: rrc.into(),
+            sessions,
+            target,
+            history,
+        })
+}
+
+#[expect(clippy::too_many_lines, reason = "a table with one entry per message")]
+fn handover_message() -> impl Strategy<Value = ngap::Message> {
+    let kind = || select(ngap::HandoverType::ALL);
+    let container = || vec(any::<u8>(), 0..200).prop_map(ngap::Transfer);
+    let gnb = (plmn(), gnb_id()).prop_map(|(plmn, gnb)| ngap::GlobalGnbId { plmn, gnb });
+    let target = (gnb, tai()).prop_map(|(gnb, tai)| ngap::HandoverTarget { gnb, tai });
+    let taken = (session(), slice(), container()).prop_map(|(session, slice, transfer)| {
+        ngap::SessionToTakeOver {
+            session,
+            slice,
+            transfer,
+        }
+    });
+    let security = (0..8_u8, any::<[u8; 32]>()).prop_map(|(count, key)| ngap::SecurityContext {
+        chaining_count: count.try_into().unwrap(),
+        next_hop: ngap::KGnb::from_bytes(key),
+    });
+    let nas = of(nas_octets().prop_map(ngap::NasPdu));
+    prop_oneof![
+        (
+            (ue_ids(), kind(), cause(), target),
+            any::<bool>(),
+            session_items(),
+            container()
+        )
+            .prop_map(
+                |(
+                    ((amf_ue_id, ran_ue_id), handover_type, cause, target),
+                    direct,
+                    sessions,
+                    container,
+                )| {
+                    ngap::HandoverRequired {
+                        amf_ue_id,
+                        ran_ue_id,
+                        handover_type,
+                        cause: Some(cause),
+                        target,
+                        has_direct_path: direct,
+                        sessions,
+                        container,
+                    }
+                    .into()
+                }
+            ),
+        (
+            (ue_ids(), kind()),
+            of(session_items()),
+            of(session_items()),
+            container(),
+            of(diagnostics())
+        )
+            .prop_map(
+                |(
+                    ((amf_ue_id, ran_ue_id), handover_type),
+                    moving,
+                    released,
+                    container,
+                    diagnostics,
+                )| {
+                    ngap::HandoverCommand {
+                        amf_ue_id,
+                        ran_ue_id,
+                        handover_type,
+                        moving,
+                        released,
+                        container,
+                        diagnostics,
+                    }
+                    .into()
+                }
+            ),
+        (
+            (ue_ids(), kind(), cause(), ngap_ambr(), any::<[u16; 4]>()),
+            (security, any::<bool>(), nas),
+            vec(taken, 1..=16),
+            slices(8),
+            container(),
+            guami()
+        )
+            .prop_map(
+                |(
+                    ((amf_ue_id, _), handover_type, cause, ue_ambr, [a, b, c, d]),
+                    (security_context, has_new_key, nas),
+                    sessions,
+                    allowed_slices,
+                    container,
+                    guami,
+                )| {
+                    ngap::HandoverRequest {
+                        amf_ue_id,
+                        handover_type,
+                        cause: Some(cause),
+                        ue_ambr,
+                        security_capabilities: ngap::UeSecurityCapabilities {
+                            nr_encryption: a,
+                            nr_integrity: b,
+                            eutra_encryption: c,
+                            eutra_integrity: d,
+                        },
+                        security_context,
+                        has_new_key,
+                        nas,
+                        sessions,
+                        allowed_slices,
+                        container,
+                        guami,
+                    }
+                    .into()
+                }
+            ),
+        (
+            ue_ids(),
+            session_items(),
+            of(session_items()),
+            container(),
+            of(diagnostics())
+        )
+            .prop_map(
+                |((amf_ue_id, ran_ue_id), admitted, failed, container, diagnostics)| {
+                    ngap::HandoverRequestAcknowledge {
+                        amf_ue_id,
+                        ran_ue_id,
+                        admitted: Some(admitted),
+                        failed,
+                        container,
+                        diagnostics,
+                    }
+                    .into()
+                }
+            ),
+    ]
+}
+
 /// Any octets, because the AMF does not read them.
 fn session_items() -> impl Strategy<Value = Vec<ngap::SessionItem>> {
     let item =
@@ -348,7 +534,12 @@ fn session_message() -> impl Strategy<Value = ngap::Message> {
 }
 
 pub(crate) fn ngap_message() -> impl Strategy<Value = ngap::Message> {
-    prop_oneof![6 => other_ngap_message(), 2 => session_message(), 1 => reset_message()]
+    prop_oneof![
+        6 => other_ngap_message(),
+        2 => session_message(),
+        2 => handover_message(),
+        1 => reset_message(),
+    ]
 }
 
 fn reset_message() -> impl Strategy<Value = ngap::Message> {

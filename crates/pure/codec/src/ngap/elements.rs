@@ -33,7 +33,7 @@ const MAX_SERVED_GUAMIS: usize = 256;
 /// The value does not fit the information element.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct InvalidElement {
-    expected: &'static str,
+    pub(super) expected: &'static str,
 }
 
 impl fmt::Display for InvalidElement {
@@ -684,7 +684,8 @@ enumerated! {
 
 /// Identity of a cell within its network, of 36 bits. It starts with the
 /// identity of the gNB (TS 38.413 §9.3.1.7).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(try_from = "u64", into = "u64")]
 pub struct CellIdentity(u64);
 
 impl CellIdentity {
@@ -712,6 +713,36 @@ impl CellIdentity {
     }
 }
 
+impl TryFrom<u64> for CellIdentity {
+    type Error = InvalidElement;
+
+    fn try_from(identity: u64) -> Result<Self, Self::Error> {
+        if identity >> Self::BITS == 0 {
+            Ok(Self(identity))
+        } else {
+            Err(InvalidElement {
+                expected: "a cell identity of 36 bits",
+            })
+        }
+    }
+}
+
+impl From<CellIdentity> for u64 {
+    fn from(identity: CellIdentity) -> Self {
+        identity.0
+    }
+}
+
+impl Aper for CellIdentity {
+    fn read(from: &mut Decoder<'_>) -> Read<Self> {
+        from.bits(Self::BITS.into()).map(Self)
+    }
+
+    fn write(&self, to: &mut Writer<'_>) -> Write {
+        write_bits(self.0, Self::BITS.into(), to)
+    }
+}
+
 /// Where a phone is (TS 38.413 §9.3.1.16).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct UserLocation {
@@ -732,12 +763,8 @@ impl Aper for UserLocation {
             return Err(Unreadable::NotUnderstood);
         }
         from.sequence(|from, [has_time]| {
-            let (cell_plmn, cell) = from.sequence(|from, []| {
-                Ok((
-                    Aper::read(from)?,
-                    CellIdentity(from.bits(CellIdentity::BITS.into())?),
-                ))
-            })?;
+            let (cell_plmn, cell) =
+                from.sequence(|from, []| Ok((Aper::read(from)?, Aper::read(from)?)))?;
             let tai = Aper::read(from)?;
             let time_stamp = if has_time {
                 Some(u32::from_be_bytes(from.reader.octet_array()?))

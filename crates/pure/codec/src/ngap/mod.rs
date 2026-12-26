@@ -32,11 +32,14 @@
 //! AMF does not read it (§8.2.1.2). It is a [`Transfer`] here, whose octets have
 //! types of their own, such as [`SetupRequestTransfer`]. A fault in one of them
 //! concerns that session only, so it does not make [`Message::decode`] fail.
+//!
+//! The same goes for what one gNB tells another during a handover (§9.3.1.20 and §9.3.1.21).
 
 mod aper;
 mod cause;
 mod elements;
 mod error;
+mod handover;
 mod hide;
 mod ies;
 mod messages;
@@ -51,14 +54,22 @@ pub use elements::{
     TriggeringMessage, UeNgapIds, UeSecurityCapabilities, UserLocation,
 };
 pub use error::{DecodeError, EncodeError, Fault};
+pub use handover::{
+    CellSize, ChainingCount, FlowToMove, GlobalCell, HandoverAcceptedTransfer,
+    HandoverCommandTransfer, HandoverRefusedTransfer, HandoverRequiredTransfer, HandoverTarget,
+    HandoverType, SecurityContext, SessionToMove, SessionToTakeOver, SourceContainer,
+    TargetContainer, VisitedCell,
+};
 pub use hide::{with_other_identities, without_keys};
 pub use messages::{
-    DownlinkNasTransport, ErrorIndication, InitialContextSetupFailure, InitialContextSetupRequest,
-    InitialContextSetupResponse, InitialUeMessage, Message, NgReset, NgResetAcknowledge,
-    NgSetupFailure, NgSetupRequest, NgSetupResponse, Paging, PduSessionResourceReleaseCommand,
-    PduSessionResourceReleaseResponse, PduSessionResourceSetupRequest,
-    PduSessionResourceSetupResponse, Received, UeContextReleaseCommand, UeContextReleaseComplete,
-    UeContextReleaseRequest, UplinkNasTransport,
+    DownlinkNasTransport, ErrorIndication, HandoverCancel, HandoverCancelAcknowledge,
+    HandoverCommand, HandoverFailure, HandoverNotify, HandoverPreparationFailure, HandoverRequest,
+    HandoverRequestAcknowledge, HandoverRequired, InitialContextSetupFailure,
+    InitialContextSetupRequest, InitialContextSetupResponse, InitialUeMessage, Message, NgReset,
+    NgResetAcknowledge, NgSetupFailure, NgSetupRequest, NgSetupResponse, Paging,
+    PduSessionResourceReleaseCommand, PduSessionResourceReleaseResponse,
+    PduSessionResourceSetupRequest, PduSessionResourceSetupResponse, Received,
+    UeContextReleaseCommand, UeContextReleaseComplete, UeContextReleaseRequest, UplinkNasTransport,
 };
 pub use reset::{ConnectionIds, ResetType};
 pub use session::{

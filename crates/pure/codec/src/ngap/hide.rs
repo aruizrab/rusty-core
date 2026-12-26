@@ -3,16 +3,19 @@ use alloc::{vec, vec::Vec};
 use rusty_core_types::{Msin, Plmn};
 
 use super::{
-    DownlinkNasTransport, ErrorIndication, InitialContextSetupFailure, InitialContextSetupRequest,
-    InitialContextSetupResponse, InitialUeMessage, KGnb, Message, NasPdu, NgReset,
-    NgResetAcknowledge, NgSetupFailure, NgSetupRequest, NgSetupResponse, Paging,
+    DownlinkNasTransport, ErrorIndication, HandoverCancel, HandoverCancelAcknowledge,
+    HandoverCommand, HandoverFailure, HandoverNotify, HandoverPreparationFailure, HandoverRequest,
+    HandoverRequestAcknowledge, HandoverRequired, InitialContextSetupFailure,
+    InitialContextSetupRequest, InitialContextSetupResponse, InitialUeMessage, KGnb, Message,
+    NasPdu, NgReset, NgResetAcknowledge, NgSetupFailure, NgSetupRequest, NgSetupResponse, Paging,
     PduSessionResourceReleaseCommand, PduSessionResourceReleaseResponse,
-    PduSessionResourceSetupRequest, PduSessionResourceSetupResponse, UeContextReleaseCommand,
-    UeContextReleaseComplete, UeContextReleaseRequest, UplinkNasTransport, session::SessionToSetUp,
+    PduSessionResourceSetupRequest, PduSessionResourceSetupResponse, SecurityContext,
+    SourceContainer, Transfer, UeContextReleaseCommand, UeContextReleaseComplete,
+    UeContextReleaseRequest, UplinkNasTransport, session::SessionToSetUp,
 };
 use crate::nas;
 
-/// A copy of an encoded message with zeros in place of `K_gNB`. Everything else
+/// A copy of an encoded message with zeros in place of `K_gNB` or NH. Everything else
 /// stays as it was, so the copy has the same length and still decodes.
 ///
 /// Of a message that [`Message::decode`] refuses, nobody can say where it holds a
@@ -26,8 +29,42 @@ pub fn without_keys(octets: &[u8]) -> Vec<u8> {
         return vec![0; octets.len()];
     };
     let mut copy = octets.to_vec();
-    if let Some(key) = parts(&received.message).key {
+    let Parts { key, container, .. } = parts(&received.message);
+    if let Some(key) = key {
         replace(octets, &mut copy, key.as_bytes(), &[0; 32]);
+    }
+    if let Some(Transfer(container)) = container
+        && !container.is_empty()
+        && replace(
+            octets,
+            &mut copy,
+            container,
+            &without_radio_message(container),
+        ) == 0
+    {
+        return vec![0; octets.len()];
+    }
+    copy
+}
+
+/// A copy of an encoded [`SourceContainer`] with zeros in place of the radio message. That can
+/// have keys for other cells (`key-gNodeB-Star`, TS 38.331 §11.2.2), and this crate does not
+/// read it. If the container cannot be read, everything becomes zero.
+fn without_radio_message(container: &[u8]) -> Vec<u8> {
+    let hidden = vec![0; container.len()];
+    let Ok(SourceContainer {
+        rrc: NasPdu(rrc), ..
+    }) = SourceContainer::decode(container)
+    else {
+        return hidden;
+    };
+    // It is the first part, so nothing before it can look the same.
+    let place = container.windows(rrc.len().max(1)).position(|it| it == rrc);
+    let mut copy = container.to_vec();
+    match place.and_then(|place| copy.get_mut(place..place + rrc.len())) {
+        Some(there) => there.fill(0),
+        None if rrc.is_empty() => {}
+        None => return hidden,
     }
     copy
 }
@@ -61,6 +98,8 @@ pub fn with_other_identities(octets: &[u8], rename: &mut dyn FnMut(Plmn, Msin) -
 #[derive(Default)]
 struct Parts<'a> {
     key: Option<&'a KGnb>,
+    /// An encoded [`SourceContainer`].
+    container: Option<&'a Transfer>,
     /// What it carries to or from a phone.
     nas: Vec<&'a NasPdu>,
 }
@@ -68,8 +107,8 @@ struct Parts<'a> {
 impl<'a> Parts<'a> {
     fn nas(message: &'a NasPdu) -> Self {
         Self {
-            key: None,
             nas: vec![message],
+            ..Self::default()
         }
     }
 }
@@ -89,6 +128,43 @@ fn parts(message: &Message) -> Parts<'_> {
         }) => Parts {
             key: Some(key),
             nas: nas.iter().collect(),
+            ..Parts::default()
+        },
+        Message::HandoverRequest(HandoverRequest {
+            amf_ue_id: _,
+            handover_type: _,
+            cause: _,
+            ue_ambr: _,
+            security_capabilities: _,
+            security_context:
+                SecurityContext {
+                    chaining_count: _,
+                    next_hop,
+                },
+            has_new_key: _,
+            // Not a message, but parameters without a permanent identity (TS 24.501 §9.11.2.6).
+            nas: _,
+            sessions: _,
+            allowed_slices: _,
+            container,
+            guami: _,
+        }) => Parts {
+            key: Some(next_hop),
+            container: Some(container),
+            nas: Vec::new(),
+        },
+        Message::HandoverRequired(HandoverRequired {
+            amf_ue_id: _,
+            ran_ue_id: _,
+            handover_type: _,
+            cause: _,
+            target: _,
+            has_direct_path: _,
+            sessions: _,
+            container,
+        }) => Parts {
+            container: Some(container),
+            ..Parts::default()
         },
         Message::InitialUeMessage(InitialUeMessage {
             ran_ue_id: _,
@@ -138,8 +214,8 @@ fn parts(message: &Message) -> Parts<'_> {
             nas,
             sessions: _,
         }) => Parts {
-            key: None,
             nas: nas.iter().collect(),
+            ..Parts::default()
         },
         // None of these has either.
         Message::NgSetupRequest(NgSetupRequest {
@@ -211,6 +287,49 @@ fn parts(message: &Message) -> Parts<'_> {
             identity: _,
             drx: _,
             tracking_areas: _,
+        })
+        | Message::HandoverCommand(HandoverCommand {
+            amf_ue_id: _,
+            ran_ue_id: _,
+            handover_type: _,
+            moving: _,
+            released: _,
+            container: _,
+            diagnostics: _,
+        })
+        | Message::HandoverPreparationFailure(HandoverPreparationFailure {
+            amf_ue_id: _,
+            ran_ue_id: _,
+            cause: _,
+            diagnostics: _,
+        })
+        | Message::HandoverRequestAcknowledge(HandoverRequestAcknowledge {
+            amf_ue_id: _,
+            ran_ue_id: _,
+            admitted: _,
+            failed: _,
+            container: _,
+            diagnostics: _,
+        })
+        | Message::HandoverFailure(HandoverFailure {
+            amf_ue_id: _,
+            cause: _,
+            diagnostics: _,
+        })
+        | Message::HandoverNotify(HandoverNotify {
+            amf_ue_id: _,
+            ran_ue_id: _,
+            location: _,
+        })
+        | Message::HandoverCancel(HandoverCancel {
+            amf_ue_id: _,
+            ran_ue_id: _,
+            cause: _,
+        })
+        | Message::HandoverCancelAcknowledge(HandoverCancelAcknowledge {
+            amf_ue_id: _,
+            ran_ue_id: _,
+            diagnostics: _,
         })
         | Message::ErrorIndication(ErrorIndication {
             amf_ue_id: _,

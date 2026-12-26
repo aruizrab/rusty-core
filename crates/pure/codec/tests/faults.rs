@@ -13,9 +13,9 @@ use rusty_core_codec::{
     nas::{self, DecodeError, GmmCause, Side, sm},
     ngap::{
         AmfUeNgapId, Cause, CauseMisc, CauseProtocol, ConnectionIds, Criticality,
-        CriticalityDiagnostics, EncodeError, Fault, IeDiagnostics, IeError, KGnb, Message, NgReset,
-        ResetType, SetupFailureTransfer, SetupRequestTransfer, SetupResponseTransfer, Transfer,
-        TransferError, TriggeringMessage, without_keys,
+        CriticalityDiagnostics, EncodeError, Fault, IeDiagnostics, IeError, KGnb, Message, NasPdu,
+        NgReset, ResetType, SetupFailureTransfer, SetupRequestTransfer, SetupResponseTransfer,
+        Transfer, TransferError, TriggeringMessage, without_keys,
     },
     session::{BitRate, FiveQi},
 };
@@ -935,17 +935,46 @@ fn debug_hides_secrets() {
 /// The rest has to stay as it is, because a capture is made of these octets.
 #[test]
 fn an_encoded_message_without_keys_differs_only_in_the_key() {
+    // The radio message can have keys too, and nothing here can read it.
+    let mut hidden = samples::source_container();
+    hidden.rrc = NasPdu(vec![0; hidden.rrc.0.len()]);
+    let hidden = hidden.encode().unwrap();
     let mut with_key = 0;
     for message in samples::ngap() {
         let octets = message.encode().unwrap();
         let mut expected = message;
-        if let Message::InitialContextSetupRequest(request) = &mut expected {
-            request.key = KGnb::from_bytes([0; 32]);
-            with_key += 1;
+        match &mut expected {
+            Message::InitialContextSetupRequest(request) => {
+                request.key = KGnb::from_bytes([0; 32]);
+                with_key += 1;
+            }
+            Message::HandoverRequest(request) => {
+                request.security_context.next_hop = KGnb::from_bytes([0; 32]);
+                request.container = hidden.clone();
+                with_key += 1;
+            }
+            Message::HandoverRequired(request) => request.container = hidden.clone(),
+            _ => {}
         }
         assert_eq!(without_keys(&octets), expected.encode().unwrap());
     }
-    assert_eq!(with_key, 1);
+    assert_eq!(with_key, 2);
+}
+
+/// Nobody can say where the keys are in a container that cannot be read.
+#[test]
+fn nothing_of_an_unreadable_container_is_left() {
+    let is_required = |message: &Message| matches!(message, Message::HandoverRequired(_));
+    let mut message = samples::ngap().into_iter().find(is_required).unwrap();
+    let container = vec![0xAB; 50];
+    if let Message::HandoverRequired(request) = &mut message {
+        request.container = container.clone().into();
+    }
+    let octets = message.encode().unwrap();
+    let copy = without_keys(&octets);
+    let is_there = |octets: &[u8]| octets.windows(50).any(|it| it == container);
+    assert!(is_there(&octets) && !is_there(&copy));
+    assert!(Message::decode(&copy).is_ok());
 }
 
 #[test]

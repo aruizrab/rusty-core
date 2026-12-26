@@ -13,7 +13,9 @@ use serde::{Deserialize, Serialize};
 
 use super::{
     Cause, CauseProtocol, Criticality, CriticalityDiagnostics, DecodeError, EncodeError, Fault,
-    IeDiagnostics, NasPdu, TriggeringMessage,
+    HandoverAcceptedTransfer, HandoverCommandTransfer, HandoverRefusedTransfer,
+    HandoverRequiredTransfer, IeDiagnostics, NasPdu, SourceContainer, TargetContainer,
+    TriggeringMessage,
     aper::{Aper, Decoder, Read, Unreadable, Unwritable, Write, begin_sequence, write_list},
     elements::{encode, message_list},
     error::Header,
@@ -22,12 +24,12 @@ use super::{
 use crate::session::{Ambr, Arp, ArpPriority, BitRate, FiveQi, SessionType};
 
 /// `maxnoofPDUSessions` (TS 38.413 §9.4.7).
-const MAX_SESSIONS: usize = 256;
+pub(super) const MAX_SESSIONS: usize = 256;
 /// `maxnoofQosFlows`.
-const MAX_FLOWS: usize = 64;
+pub(super) const MAX_FLOWS: usize = 64;
 
-/// The octets of a part that only the SMF and the gNB read, such as an encoded
-/// [`SetupRequestTransfer`].
+/// The octets of a part that the AMF passes on unread, such as an encoded
+/// [`SetupRequestTransfer`] for a gNB or a [`SourceContainer`] of one gNB for another.
 ///
 /// `Debug` shows only the length, because nothing here knows what the octets hold.
 #[derive(Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -91,7 +93,7 @@ impl Aper for SessionToSetUp {
 }
 
 /// A session, and what the SMF or the gNB says about it.
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct SessionItem {
     /// The session.
     pub session: PduSessionId,
@@ -610,7 +612,7 @@ macro_rules! sequence_transfers {
                 decode(octets)
             }
 
-            /// Encodes it for a [`SessionItem`].
+            /// Encodes it for the message that carries it.
             ///
             /// # Errors
             ///
@@ -629,6 +631,12 @@ sequence_transfers! {
     SetupFailureTransfer, "If there are more than 256 elements in the diagnostics.";
     ReleaseCommandTransfer, "Never, but the other parts have errors.";
     ReleaseResponseTransfer, "Never, but the other parts have errors.";
+    HandoverRequiredTransfer, "Never, but the other parts have errors.";
+    HandoverAcceptedTransfer, "If there is no flow, or more than 64 in one list.";
+    HandoverCommandTransfer, "If there are more than 64 flows.";
+    HandoverRefusedTransfer, "Never, but the other parts have errors.";
+    SourceContainer, "If there are more than 256 sessions, a session has no flow or more than 64, or the number of cells is not from 1 to 16.";
+    TargetContainer, "Never, but the other parts have errors.";
 }
 
 /// The gNB set a session up (TS 38.413 §9.3.4.2).
@@ -681,6 +689,28 @@ impl Aper for Failed {
     }
 }
 
+/// Reads a `QosFlowListWithCause` if it is there.
+pub(super) fn read_failed_flows(
+    from: &mut Decoder<'_>,
+    is_present: bool,
+) -> Read<Vec<(Qfi, Cause)>> {
+    if !is_present {
+        return Ok(Vec::new());
+    }
+    let failed = from.list::<Failed>(MAX_FLOWS)?.into_iter();
+    Ok(failed.map(|Failed(flow, cause)| (flow, cause)).collect())
+}
+
+/// Writes a `QosFlowListWithCause` unless it is empty.
+pub(super) fn write_failed_flows(flows: &[(Qfi, Cause)], to: &mut Writer<'_>) -> Write {
+    if flows.is_empty() {
+        return Ok(());
+    }
+    let failed = flows.iter();
+    let failed: Vec<_> = failed.map(|(flow, cause)| Failed(*flow, *cause)).collect();
+    write_list(&failed, MAX_FLOWS, to)
+}
+
 impl Aper for SetupResponseTransfer {
     fn read(from: &mut Decoder<'_>) -> Read<Self> {
         from.sequence(|from, [more_tunnels, security, has_failed]| {
@@ -691,17 +721,10 @@ impl Aper for SetupResponseTransfer {
             if more_tunnels || security {
                 return Err(Unreadable::NotUnderstood);
             }
-            let failed = if has_failed {
-                from.list::<Failed>(MAX_FLOWS)?
-            } else {
-                Vec::new()
-            };
             Ok(Self {
                 downlink,
                 flows: flows.into_iter().map(|UsedBy(flow)| flow).collect(),
-                failed_flows: (failed.into_iter())
-                    .map(|Failed(flow, cause)| (flow, cause))
-                    .collect(),
+                failed_flows: read_failed_flows(from, has_failed)?,
             })
         })
     }
@@ -712,12 +735,7 @@ impl Aper for SetupResponseTransfer {
         self.downlink.write(to)?;
         let flows: Vec<_> = self.flows.iter().copied().map(UsedBy).collect();
         write_list(&flows, MAX_FLOWS, to)?;
-        if self.failed_flows.is_empty() {
-            return Ok(());
-        }
-        let failed = self.failed_flows.iter();
-        let failed: Vec<_> = failed.map(|(flow, cause)| Failed(*flow, *cause)).collect();
-        write_list(&failed, MAX_FLOWS, to)
+        write_failed_flows(&self.failed_flows, to)
     }
 }
 

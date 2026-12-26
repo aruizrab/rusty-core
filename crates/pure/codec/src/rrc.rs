@@ -1,0 +1,117 @@
+//! The little of RRC that gNBs tell each other when a phone moves (TS 38.331 §11.2.2).
+//!
+//! The radio itself is simulated without RRC. But the messages about a handover carry RRC from
+//! one gNB to the other, so what is in there is encoded too. It holds only what the simulated
+//! radio needs. Everything else that a real gNB would set up is absent, which is valid.
+
+use crate::ngap::ChainingCount;
+
+/// A `HandoverPreparationInformation` that says nothing about the phone. The old gNB sends it.
+pub const HANDOVER_PREPARATION: [u8; 2] = [0, 0];
+
+/// `HandoverCommand`, with which the new gNB sends a phone into its cell. The old gNB passes it
+/// on. The message inside, an `RRCReconfiguration` (§6.2.2), is for the phone.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct HandoverCommand {
+    /// How the new gNB recognizes the phone, `newUE-Identity`.
+    pub identity: u16,
+    /// From which key the phone has to make the one for the new gNB, `nextHopChainingCount`.
+    pub chaining_count: ChainingCount,
+}
+
+impl HandoverCommand {
+    /// The length of the encoded message.
+    pub const LEN: usize = 11;
+
+    /// Encodes it (PER, unaligned, TS 38.331 §8.1).
+    #[must_use]
+    pub fn encode(&self) -> [u8; Self::LEN] {
+        let identity = self.identity.into();
+        let count = self.chaining_count.get().into();
+        // The value of each field and its size in bits.
+        let fields: [(u128, u32); 25] = [
+            // HandoverCommand: `c1`, `handoverCommand`, no extension, and 9 octets.
+            (0, 1),
+            (0, 2),
+            (0, 1),
+            (9, 8),
+            // RRCReconfiguration: transaction 0, `rrcReconfiguration`. Only its fifth part,
+            // the extension, is there.
+            (0, 2),
+            (0, 1),
+            (0b00001, 5),
+            // Of that, the first part, `masterCellGroup` with 5 octets, and the fourth.
+            (0b1001_0000, 8),
+            (5, 8),
+            // CellGroupConfig: no extension, only the fifth part `spCellConfig`, and group 0.
+            (0, 1),
+            (0b000_0100, 7),
+            (0, 2),
+            // SpCellConfig: no extension, and only the second part `reconfigurationWithSync`.
+            (0, 1),
+            (0b01000, 5),
+            // ReconfigurationWithSync: no extension, no optional part. The phone has 1 second
+            // (`t304`), which is the sixth value.
+            (0, 1),
+            (0b00, 2),
+            (identity, 16),
+            (5, 3),
+            // Fills the last of the 5 octets.
+            (0, 2),
+            // `masterKeyUpdate`: no extension, no message for NAS, no new key from the AMF.
+            (0, 1),
+            (0, 1),
+            (0, 1),
+            (count, 3),
+            // Fill the last of the 9 octets, and that of the whole message.
+            (0, 2),
+            (0, 4),
+        ];
+        let bits = fields
+            .iter()
+            .fold(0, |bits, (value, size)| (bits << size) | value);
+        let [_, _, _, _, _, octets @ ..] = bits.to_be_bytes();
+        octets
+    }
+
+    /// Reads what [`Self::encode`] wrote. `None` for anything else, because nobody else writes
+    /// this message here.
+    #[must_use]
+    pub fn decode(octets: &[u8]) -> Option<Self> {
+        let octets: [u8; Self::LEN] = octets.try_into().ok()?;
+        let bits = octets
+            .iter()
+            .fold(0_u128, |bits, octet| (bits << 8) | u128::from(*octet));
+        let field = |size: u32, after: u32| (bits >> after) & ((1 << size) - 1);
+        let command = Self {
+            identity: u16::try_from(field(16, 17)).ok()?,
+            chaining_count: u8::try_from(field(3, 6)).ok()?.try_into().ok()?,
+        };
+        (command.encode() == octets).then_some(command)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Wireshark reads the same values in it.
+    #[test]
+    fn a_command_has_the_right_octets() {
+        let command = HandoverCommand {
+            identity: 0x1234,
+            chaining_count: ChainingCount::try_from(3).unwrap(),
+        };
+        let octets = command.encode();
+        assert_eq!(HandoverCommand::decode(&octets), Some(command));
+        for end in 0..octets.len() {
+            assert_eq!(HandoverCommand::decode(&octets[..end]), None);
+        }
+        for bit in 0..HandoverCommand::LEN * 8 {
+            let mut other = octets;
+            other[bit / 8] ^= 0x80 >> (bit % 8);
+            assert_ne!(HandoverCommand::decode(&other), Some(command));
+        }
+        assert_eq!(octets, [0, 144, 25, 0, 80, 64, 128, 36, 105, 64, 192]);
+    }
+}
