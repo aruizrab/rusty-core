@@ -118,7 +118,7 @@ impl Amf {
                 }
             }
         }
-        // The AMF cannot bring a user plane back (issue #173).
+        // The AMF cannot bring a user plane back (issue #379).
         let radio = self.phones.radio(id);
         let is_missing = |session: &PduSessionId| {
             !(radio.as_ref()).is_some_and(|radio| radio.is_set_up(*session))

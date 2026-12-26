@@ -502,6 +502,7 @@ fn release_complete() -> ngap::UeContextReleaseComplete {
         amf_ue_id: amf_id(7),
         ran_ue_id: RanUeNgapId(0),
         location: Some(location()),
+        sessions: None,
         diagnostics: None,
     }
 }

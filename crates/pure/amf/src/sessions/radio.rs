@@ -1,6 +1,6 @@
 //! What the gNB of a phone was told about its sessions.
 
-use alloc::collections::VecDeque;
+use alloc::{collections::VecDeque, vec::Vec};
 
 use rusty_core_types::{PduSessionId, SmallMap};
 use serde::{Deserialize, Serialize};
@@ -59,6 +59,13 @@ impl RadioSessions {
         let mut radio = self.0.remove(&session).unwrap_or_default();
         radio.pending.push_back(Pending { task, client });
         self.0.insert(session, radio);
+    }
+
+    /// Forgets the sessions, because the connection ends. Returns them, also those that the
+    /// gNB has not answered for.
+    pub(crate) fn take(&mut self) -> Vec<PduSessionId> {
+        let all = core::mem::take(&mut self.0);
+        all.keys().copied().collect()
     }
 
     pub(crate) fn is_set_up(&self, session: PduSessionId) -> bool {

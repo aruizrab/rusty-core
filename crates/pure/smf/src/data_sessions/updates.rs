@@ -8,7 +8,9 @@ use rusty_core_codec::{
     ngap::SetupResponseTransfer,
     sbi::{
         Request,
-        nsmf::{self, FromGnb, SmContextRef, UpdateError, UpdateSmContext, Updated},
+        nsmf::{
+            self, FromGnb, SmContextRef, UpdateError, UpdateSmContext, Updated, UserPlaneState,
+        },
     },
 };
 use rusty_core_node::{Ctx, NodeId};
@@ -27,10 +29,18 @@ impl Smf {
             node: amf,
             request: request.id,
         };
-        let UpdateSmContext { context, nas, gnb } = request.operation;
+        let UpdateSmContext {
+            context,
+            nas,
+            gnb,
+            user_plane,
+        } = request.operation;
         if !self.is_known_to(amf, context) {
             let error = nsmf::Error::ContextNotFound;
             return answer_update(update, Err(update_error(error)), ctx);
+        }
+        if let Some(UserPlaneState::Deactivated) = user_plane {
+            return self.suspend(context, update, ctx);
         }
         match (nas, gnb) {
             (None, None) => answer_update(update, Ok(Updated::default()), ctx),
@@ -81,7 +91,7 @@ impl Smf {
         let transaction = message.transaction;
         let cause = match message.body {
             sm::Body::ReleaseRequest(_) => match (transaction, &session.stage) {
-                (Some(_), Stage::Offering(_) | Stage::Connecting { .. } | Stage::Active) => {
+                (Some(_), stage) if stage.is_offered() => {
                     return self.release_requested(id, update, transaction, ctx);
                 }
                 // The phone gets its answer from the release that is under way
@@ -140,8 +150,10 @@ impl Smf {
         let has_no_session = cause == SmCause::InvalidSessionIdentity;
         match session.stage {
             // The phone did not accept the session, or does not know it.
-            Stage::Offering(_) | Stage::Connecting { .. } | Stage::Active
-                if has_no_session || ends_procedure && transaction == Some(session.transaction) =>
+            ref stage
+                if stage.is_offered()
+                    && (has_no_session
+                        || ends_procedure && transaction == Some(session.transaction)) =>
             {
                 self.release_at_gnb(id, update, ctx);
             }

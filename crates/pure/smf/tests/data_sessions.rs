@@ -34,7 +34,7 @@ use rusty_core_codec::{
         namf::{self, N1N2MessageTransfer, Transferred},
         nsmf::{
             self, CreateError, CreateSmContext, FromGnb, NotifySmContextStatus, ReleaseSmContext,
-            SmContextRef, ToGnb, UpdateError, UpdateSmContext, Updated,
+            SmContextRef, ToGnb, UpdateError, UpdateSmContext, Updated, UserPlaneState,
         },
         nudm::{self, Allowed, DefaultQos, SessionData},
     },
@@ -325,7 +325,27 @@ impl Core {
         nas: Option<NasContainer>,
         gnb: Option<FromGnb>,
     ) {
-        let operation = UpdateSmContext { context, nas, gnb };
+        let operation = UpdateSmContext {
+            context,
+            nas,
+            gnb,
+            user_plane: None,
+        };
+        self.send_update(amf, operation);
+    }
+
+    /// The connection of the phone ended, so no gNB has the session any more.
+    fn suspend(&mut self, context: SmContextRef) {
+        let operation = UpdateSmContext {
+            context,
+            nas: None,
+            gnb: None,
+            user_plane: Some(UserPlaneState::Deactivated),
+        };
+        self.send_update(AMF, operation);
+    }
+
+    fn send_update(&mut self, amf: NodeId, operation: UpdateSmContext) {
         let id = self.next();
         let request = nsmf::Message::UpdateSmContext(Request { id, operation });
         self.network.arrive_at_smf(amf, request);
@@ -1772,4 +1792,156 @@ fn a_restart_forgets_all_sessions() {
     assert_ne!(old, new);
     let (answer, _) = core.gnb_says(old, gnb_is_ready());
     assert_eq!(answer.unwrap_err().error, nsmf::Error::ContextNotFound);
+}
+
+/// Packets for the phone have nowhere to go, and those from it can still come.
+fn assert_suspended(core: &Core) {
+    assert_eq!(core.rules().fars[&FarId(2)].action, ApplyAction::DROP);
+    assert_eq!(core.rules().fars[&FarId(1)].action, ApplyAction::FORW);
+}
+
+const DONE: Result<Updated, UpdateError> = Ok(Updated {
+    nas: None,
+    gnb: None,
+});
+
+/// TS 23.502 §4.2.6, steps 5 to 7. The session and its address stay.
+#[test]
+fn a_session_outlasts_the_connection_of_the_phone() {
+    let mut core = Core::new();
+    let context = core.opened(1);
+    assert_eq!(core.rules().fars[&FarId(2)].action, ApplyAction::FORW);
+    // Also if the AMF says it twice.
+    for _ in 0..2 {
+        core.suspend(context);
+        assert_eq!(core.updated(), (DONE, vec![]));
+        assert_suspended(&core);
+    }
+    core.network.run(SECONDS * 300);
+    assert_eq!(core.sent(), []);
+    assert_eq!(core.reported(), []);
+    let (_, transfer) = core.offered(2);
+    let Body::EstablishmentAccept(accept) = read(transfer.operation.nas.as_ref()).1 else {
+        panic!("no second session");
+    };
+    assert_eq!(accept.address, Some(PduAddress::V4(SECOND)));
+}
+
+/// The gNB does not have the session any more, so only the phone is told.
+#[test]
+fn a_session_without_a_connection_can_end() {
+    let mut core = Core::new();
+    let context = core.opened(1);
+    core.suspend(context);
+    assert_eq!(core.updated().0, DONE);
+    let request = ReleaseRequest { cause: None };
+    let (answer, sent) = core.phone_says(context, CLOSING, request);
+    let answer = answer.unwrap();
+    assert!(answer.nas.is_some());
+    assert_eq!((answer.gnb, sent), (None, vec![]));
+    assert_eq!(core.network.sessions_of_upf(), []);
+    let complete = ReleaseComplete { cause: None };
+    let (answer, sent) = core.phone_says(context, CLOSING, complete);
+    assert_eq!(answer, DONE);
+    assert_ended(&sent, context, true);
+    core.assert_nothing_is_left();
+
+    // The operator ends it, and the phone finds out later.
+    let mut core = Core::new();
+    let context = core.opened(1);
+    core.suspend(context);
+    assert_eq!(core.updated().0, DONE);
+    core.command(SmCause::RegularDeactivation);
+    let transfer = core.transfer();
+    assert_eq!(transfer.operation.gnb, None);
+    core.answer_transfer(&transfer, Ok(Transferred::Skipped));
+    let sent = Vec::from_iter(core.sent().into_iter().map(|(_, message)| message));
+    assert_ended(&sent, context, true);
+    core.assert_nothing_is_left();
+}
+
+/// The connection ends while the UPF still learns of the tunnel.
+#[test]
+fn a_tunnel_can_go_as_soon_as_it_comes() {
+    let mut core = Core::new();
+    let (context, transfer) = core.offered(1);
+    core.answer_transfer(&transfer, Ok(Transferred::Initiated));
+    core.update_from(AMF, context, None, Some(gnb_is_ready()));
+    core.suspend(context);
+    core.suspend(context);
+    let sent = core.sent();
+    let answers = sent.iter().filter(|(_, message)| {
+        matches!(message, Message::Nsmf(nsmf::Message::UpdateSmContextResponse(answer))
+            if answer.result == DONE)
+    });
+    assert_eq!(answers.count(), 3);
+    // The UDM learns of the session nevertheless.
+    assert_eq!(sent.len(), 4);
+    assert_suspended(&core);
+    assert!(matches!(
+        core.reported()[..],
+        [Event::DataSessionOpened { .. }]
+    ));
+}
+
+/// The phone may not have the session, so nobody keeps it.
+#[test]
+fn a_session_that_the_gnb_did_not_confirm_ends_with_the_connection() {
+    let mut core = Core::new();
+    let (context, transfer) = core.offered(1);
+    core.answer_transfer(&transfer, Ok(Transferred::Initiated));
+    core.suspend(context);
+    let (answer, sent) = core.updated();
+    assert_eq!(answer, DONE);
+    let [sent] = <[Message; 1]>::try_from(sent).unwrap();
+    let release = transfer_in(sent);
+    assert_eq!(release.operation.gnb, None);
+    core.answer_transfer(&release, Ok(Transferred::Skipped));
+    let sent = Vec::from_iter(core.sent().into_iter().map(|(_, message)| message));
+    assert_ended(&sent, context, false);
+    core.assert_nothing_is_left();
+}
+
+/// The gNB cannot answer any more, and does not have to.
+#[test]
+fn a_release_does_not_wait_for_a_gnb_without_the_phone() {
+    let mut core = Core::new();
+    let context = core.opened(1);
+    let request = ReleaseRequest { cause: None };
+    assert!(core.phone_says(context, CLOSING, request).0.is_ok());
+    let complete = ReleaseComplete { cause: None };
+    let (_, sent) = core.phone_says(context, CLOSING, complete);
+    assert_eq!(sent, []);
+    core.suspend(context);
+    let (answer, sent) = core.updated();
+    assert_eq!(answer, DONE);
+    assert_ended(&sent, context, true);
+    core.assert_nothing_is_left();
+}
+
+#[test]
+fn a_upf_that_keeps_the_tunnel_loses_the_session() {
+    let mut core = Core::new();
+    let context = core.opened(1);
+    core.network.fate = common::lose_first(common::MODIFICATION, usize::MAX);
+    core.suspend(context);
+    core.network.run(SECONDS * 15);
+    let (answer, sent) = core.updated();
+    assert_eq!(answer.unwrap_err().error, nsmf::Error::UpfNotResponding);
+    let release = transfer_in(sent.into_iter().next().unwrap());
+    assert_eq!(release.operation.gnb, None);
+}
+
+/// TS 24.501 §7.3.2 b. Nobody else has to confirm it.
+#[test]
+fn a_session_without_a_connection_ends_if_the_phone_does_not_know_it() {
+    let mut core = Core::new();
+    let context = core.opened(1);
+    core.suspend(context);
+    assert_eq!(core.updated().0, DONE);
+    let cause = SmCause::InvalidSessionIdentity;
+    let (answer, sent) = core.phone_says(context, None, Status { cause });
+    assert_eq!(answer, DONE);
+    assert_ended(&sent, context, true);
+    core.assert_nothing_is_left();
 }

@@ -17,7 +17,7 @@ use rusty_core_codec::{
         namf::{self, N1N2MessageTransfer, Transferred},
         nsmf::{
             self, CreateError, CreateSmContext, FromGnb, NotifySmContextStatus, ReleaseSmContext,
-            SmContextRef, ToGnb, UpdateError, UpdateSmContext, Updated,
+            SmContextRef, ToGnb, UpdateError, UpdateSmContext, Updated, UserPlaneState,
         },
     },
 };
@@ -25,8 +25,10 @@ use rusty_core_node::NodeId;
 use rusty_core_types::PduSessionId;
 
 use crate::{
+    deregistration::OPERATOR,
     network::*,
     recovery::{age, offer_new_keys, protected},
+    service,
 };
 
 pub(crate) const FIRST: SmContextRef = SmContextRef(1);
@@ -208,6 +210,7 @@ fn from_gnb(context: SmContextRef, gnb: FromGnb) -> UpdateSmContext {
         context,
         nas: None,
         gnb: Some(gnb),
+        user_plane: None,
     }
 }
 
@@ -288,6 +291,7 @@ fn passes_messages_between_phone_gnb_and_smf() {
         context: FIRST,
         nas: Some(container(0xD1)),
         gnb: None,
+        user_plane: None,
     };
     assert_eq!(update(&log.smf).operation, expected);
     let updated = Updated {
@@ -755,7 +759,7 @@ fn sessions_end_when_the_phone_registers_again() {
         sessions: None,
         cause: Some(Cause::Nas(CauseNas::Unspecified)),
     });
-    assert_eq!(log.smf, []);
+    assert_eq!(suspended(&log.smf), [FIRST]);
     network.leave();
 
     let log = network.connect_in(1, phone.protect_initial(back.clone()).unwrap());
@@ -793,6 +797,7 @@ fn sessions_end_when_the_phone_cannot_come_back() {
         amf_ue_id: network.id,
         ran_ue_id: network.ran_id(),
         location: None,
+        sessions: None,
         diagnostics: None,
     });
     assert_eq!(releases(&log.smf), (vec![FIRST], &[][..]));
@@ -847,4 +852,96 @@ fn an_answer_waits_while_the_phone_changes_its_keys() {
     assert_eq!(nas.payload, container(0xD3));
     let refused = Err(namf::Error::ContextNotFound);
     assert_eq!(log.smf, transferred(refused));
+}
+
+/// The context of each session whose user plane an SMF has to take down.
+fn suspended(sent: &[Sent]) -> Vec<SmContextRef> {
+    let context = |sent: &Sent| match sent {
+        Sent::Nsmf(nsmf::Message::UpdateSmContext(request)) => {
+            let expected = UpdateSmContext {
+                context: request.operation.context,
+                nas: None,
+                gnb: None,
+                user_plane: Some(UserPlaneState::Deactivated),
+            };
+            assert_eq!(request.operation, expected);
+            expected.context
+        }
+        other => panic!("unexpected {other:?}"),
+    };
+    sent.iter().map(context).collect()
+}
+
+/// A phone with a session that its gNB has set up, one that the gNB has not confirmed, and
+/// one that it does not know.
+fn with_sessions() -> (Network, SecurityContext) {
+    let (mut network, mut phone) = registered();
+    for (number, context) in [(5, FIRST), (6, SECOND), (7, SmContextRef(3))] {
+        open(&mut network, &mut phone, number, context);
+    }
+    offer(&mut network, 5);
+    offer(&mut network, 6);
+    gnb_set_up(&mut network, &[5], &[]);
+    (network, phone)
+}
+
+/// TS 23.502 §4.2.6, step 5. The gNB need not say which sessions the phone had.
+#[test]
+fn a_lost_connection_takes_the_user_plane_down() {
+    type End = fn(&mut Network) -> Log;
+    let gnb_asks: End = |network| {
+        network.n2(UeContextReleaseRequest {
+            amf_ue_id: network.id,
+            ran_ue_id: network.ran_id(),
+            sessions: None,
+            cause: Some(Cause::Nas(CauseNas::Unspecified)),
+        })
+    };
+    let gnb_is_gone: End = |network| network.send(GNB, Sent::N2Lost);
+    let gnb_forgot: End = Network::disconnect;
+    for end in [gnb_asks, gnb_is_gone, gnb_forgot] {
+        let (mut network, mut phone) = with_sessions();
+        let request = service::wish(&network, None);
+        let log = end(&mut network);
+        assert_eq!(suspended(&log.smf), [FIRST, SECOND]);
+        // Only once.
+        if network.amf().connected_phones() > 0 {
+            assert_eq!(network.disconnect().smf, []);
+        }
+        if network.amf().gnb(GNB).is_none() {
+            network.n2(setup(1, "999-70"));
+        }
+        // They are still there when the phone comes back, and need nothing when it goes.
+        let log = network.connect_in(1, phone.protect_initial(request).unwrap());
+        service::open_accept(&mut phone, &log);
+        let log = say(&mut network, &mut phone, later(5, 0xD1));
+        assert_eq!(update(&log.smf).operation.context, FIRST);
+        assert_eq!(network.disconnect().smf, []);
+    }
+}
+
+/// The new connection must not lose what the old one had.
+#[test]
+fn a_newer_connection_takes_the_old_user_plane_down_first() {
+    let (mut network, mut phone) = with_sessions();
+    let request = service::wish(&network, None);
+    let old = network.id;
+    let log = network.connect_in(1, phone.protect_initial(request).unwrap());
+    assert_eq!(suspended(&log.smf), [FIRST, SECOND]);
+    offer(&mut network, 5);
+    network.id = old;
+    assert_eq!(network.disconnect().smf, []);
+}
+
+#[test]
+fn a_phone_that_leaves_has_no_user_plane_to_take_down() {
+    let (mut network, _) = with_sessions();
+    let command = rusty_core_amf::Command::Deregister {
+        supi: supi(),
+        cause: GmmCause::ServicesNotAllowed,
+    };
+    let log = network.send(OPERATOR, Sent::Command(command));
+    let (ended, others) = releases(&log.smf);
+    assert_eq!((ended.len(), others), (3, &[][..]));
+    assert_eq!(network.disconnect().smf, []);
 }
