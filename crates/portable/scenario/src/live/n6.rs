@@ -7,7 +7,7 @@ use std::str::FromStr;
 use serde::{Deserialize, Deserializer, de::Error as _};
 use serde_saphyr::Spanned;
 
-use crate::file::{Problems, word};
+use crate::file::{Problems, Word, present};
 
 /// What phones reach through the UPF.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -20,14 +20,24 @@ pub struct N6 {
 }
 
 /// How packets of phones leave the UPF.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
-#[serde(rename_all = "snake_case")]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub enum Access {
     /// They do not. A simulated host answers them.
     #[default]
     Simulated,
     /// Through ordinary sockets of this program, which need no privileges.
     Sockets,
+    /// Through the TUN device with this name, which somebody made for this program.
+    Tun(String),
+}
+
+#[derive(Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum AccessWord {
+    #[default]
+    Simulated,
+    Sockets,
+    Tun,
 }
 
 /// A range of addresses, such as `192.168.1.0/24`.
@@ -122,28 +132,66 @@ impl<'de> Deserialize<'de> for Block {
 #[derive(Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct N6File {
-    #[serde(default, deserialize_with = "word")]
-    access: Access,
+    #[serde(default, deserialize_with = "present")]
+    access: Option<Spanned<Word<AccessWord>>>,
+    #[serde(default, deserialize_with = "present")]
+    device: Option<Spanned<String>>,
     #[serde(default)]
     allow: Vec<Spanned<Block>>,
 }
 
 impl N6File {
+    fn access(&self) -> AccessWord {
+        let access = self.access.as_ref();
+        access.map_or_else(AccessWord::default, |word| word.value.0)
+    }
+
     pub(super) fn check(&self, problems: &mut Problems) {
-        if self.access == Access::Simulated
+        match (&self.device, self.access()) {
+            (Some(name), AccessWord::Tun) if !is_device_name(&name.value) => {
+                let message = "a device has a name of 1 to 15 visible ASCII characters, without \
+                               a slash or colon";
+                problems.add(name.referenced, message.to_owned());
+            }
+            (Some(name), AccessWord::Simulated | AccessWord::Sockets) => {
+                let message = "only a TUN device has a name. Set `access` to `tun` too";
+                problems.add(name.referenced, message.to_owned());
+            }
+            _ => {}
+        }
+        if self.device.is_none()
+            && let Some(access) = &self.access
+            && access.value.0 == AccessWord::Tun
+        {
+            let message = "set `device` to the name of the TUN device too";
+            problems.add(access.referenced, message.to_owned());
+        }
+        if self.access() == AccessWord::Simulated
             && let Some(first) = self.allow.first()
         {
-            let message = "phones reach only a simulated host. Set `access` to `sockets` too";
+            let message =
+                "phones reach only a simulated host. Set `access` to `sockets` or `tun` too";
             problems.add(first.referenced, message.to_owned());
         }
     }
 }
 
 impl From<N6File> for N6 {
-    fn from(N6File { access, allow }: N6File) -> Self {
-        let allow = allow.into_iter().map(|block| block.value).collect();
+    fn from(file: N6File) -> Self {
+        let access = match file.access() {
+            AccessWord::Simulated => Access::Simulated,
+            AccessWord::Sockets => Access::Sockets,
+            AccessWord::Tun => Access::Tun(file.device.map_or_default(|name| name.value)),
+        };
+        let allow = file.allow.into_iter().map(|block| block.value).collect();
         Self { access, allow }
     }
+}
+
+/// Whether Linux could have a device with this name. It is part of a path in /sys.
+fn is_device_name(name: &str) -> bool {
+    let is_allowed = |it: u8| it.is_ascii_graphic() && !b"/:%".contains(&it);
+    (1..=15).contains(&name.len()) && name.bytes().all(is_allowed) && name != "." && name != ".."
 }
 
 #[cfg(test)]

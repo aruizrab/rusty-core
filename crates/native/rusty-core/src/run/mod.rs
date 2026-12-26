@@ -256,6 +256,9 @@ fn serve(
             for (interface, text) in complaints.report(started.elapsed()) {
                 observers.printer.note(interface, &text, sim.now());
             }
+            for text in content.notes_on_n6 {
+                observers.printer.note("n6", &text, sim.now());
+            }
             for report in content.n2 {
                 let news = match report {
                     Report::Status(status) => vec![News::Note(status.to_string())],
@@ -294,6 +297,7 @@ fn serve(
                         let now = started.elapsed();
                         match gateway.map(|gateway| gateway.send(&packet.octets, now)) {
                             Some(Err(Refusal::Closed(to))) => complaints.closed.add(to.into()),
+                            Some(Err(Refusal::Tunnel(to))) => complaints.tunnels.add(to.into()),
                             Some(Err(Refusal::Unsupported)) => complaints.unsupported += 1,
                             Some(Ok(())) | None => {}
                         }
@@ -364,24 +368,26 @@ fn open_n2(configuration: &Configuration) -> Result<Transport, String> {
 
 /// The way to real networks, if phones may go there.
 fn open_n6(configuration: &Configuration) -> Result<Option<Gateway>, String> {
-    if configuration.n6.access == Access::Simulated {
-        return Ok(None);
-    }
-    if !Gateway::can_ping() {
-        warn(format_args!(
-            "pings of phones will not be answered, because the kernel does not let this program \
-             send any. To solve it, see docs/run.md"
-        ));
-    }
     let gnbs = configuration.gnbs.iter().flat_map(BTreeMap::values);
     let gnbs = gnbs.flatten().filter_map(|gnb| match gnb.to_canonical() {
         IpAddr::V4(address) => Some(address),
         IpAddr::V6(_) => None, // Phones have no IPv6.
     });
-    let gateway = Gateway::open(configuration.n6.allow.clone(), gnbs.collect());
-    gateway
-        .map(Some)
-        .map_err(|error| format!("cannot open the way to real networks: {error}"))
+    let gnbs = gnbs.collect();
+    let allow = configuration.n6.allow.clone();
+    let gateway = match &configuration.n6.access {
+        Access::Simulated => return Ok(None),
+        Access::Sockets => Gateway::sockets(allow, gnbs)
+            .map_err(|error| format!("cannot open the way to real networks: {error}"))?,
+        Access::Tun(device) => Gateway::tun(device, allow, gnbs)?,
+    };
+    if !gateway.can_ping() {
+        warn(format_args!(
+            "pings of phones will not be answered, because the kernel does not let this program \
+             send any. To solve it, see docs/run.md"
+        ));
+    }
+    Ok(Some(gateway))
 }
 
 /// Notices after one to two minutes that a gNB is gone without a word. Until then, it cannot

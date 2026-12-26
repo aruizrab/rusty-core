@@ -34,6 +34,8 @@ pub(super) struct Content {
     /// Packets for phones on N6, and how many more found no room.
     pub(super) n6: VecDeque<Vec<u8>>,
     pub(super) lost_on_n6: u64,
+    /// What the user should know about N6.
+    pub(super) notes_on_n6: Vec<String>,
     /// Who else sent packets on N3.
     pub(super) strangers: Strangers,
     /// What waits, in octets.
@@ -80,6 +82,11 @@ impl Inbox {
         } else {
             content.lost_on_n6 += 1;
         }
+    }
+
+    /// Tells the user something about N6. It has to be rare.
+    pub(super) fn note_n6(&self, text: String) {
+        self.lock().notes_on_n6.push(text);
     }
 
     /// Counts a packet of someone who is not on the list of gNBs.
