@@ -1097,6 +1097,42 @@ fn a_connection_can_end_while_its_user_planes_come_back() {
     assert_eq!(answer(&mut phone, &log), accept(&[9]));
 }
 
+/// The SMF takes the tunnel down that it answers with, so the new gNB must not get it.
+#[test]
+fn an_answer_for_the_connection_before_does_not_reach_the_new_gnb() {
+    for wants_it_again in [false, true] {
+        let (mut network, mut phone, old) = waiting();
+        let wish = wants_to_send(&network);
+        let request = if wants_it_again {
+            wish.clone()
+        } else {
+            service::wish(&network, Some(&[5, 6, 7]))
+        };
+        network.disconnect();
+        let log = network.connect_in(1, phone.protect_initial(request).unwrap());
+        let mut new = activations(&log.smf);
+        for (old, number) in old.iter().zip([5, 6]) {
+            let log = answer_update(&mut network, old, Ok(activated(number)));
+            assert_eq!((log.n2, log.smf), (vec![], vec![]));
+        }
+        if !wants_it_again {
+            assert_eq!(new, []);
+            service::open_accept(&mut phone, &log);
+            new = activations(&say_to_amf(&mut network, &mut phone, wish).smf);
+        }
+        // Each session is set up once.
+        assert_eq!(new.len(), 2);
+        let log = answer_update(&mut network, &new[0], Ok(activated(5)));
+        let [message] = &log.n2[..] else {
+            panic!("unexpected {:?}", log.n2);
+        };
+        assert_set_up_again(message, 5);
+        let log = answer_update(&mut network, &new[1], Ok(activated(6)));
+        assert_eq!(log.n2.len(), 2);
+        assert_eq!(answer(&mut phone, &log), accept(&[9]));
+    }
+}
+
 /// A connected phone can miss a user plane too, and does not lose the one that it has.
 #[test]
 fn a_connected_phone_gets_only_what_it_misses() {

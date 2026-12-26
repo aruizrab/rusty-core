@@ -127,9 +127,16 @@ impl Amf {
             return ctx.emit(|| Event::Ignored);
         };
         let owner = Owner { smf, context };
+        let mut result = response.result;
+        // The SMF was told since that the connection ended for which this gNB information was.
+        if let Ok(Updated { gnb, .. }) = &mut result
+            && !self.is_activating(supi, response.id)
+        {
+            gnb.take_if(|command| matches!(command, ToGnb::SetUp(_)));
+        }
         // The session can be gone since.
         if self.sessions.is_current(supi, session, owner) {
-            self.apply_update(owner, supi, session, response.result, ctx);
+            self.apply_update(owner, supi, session, result, ctx);
         }
         self.activation_answered(supi, response.id, ctx);
     }

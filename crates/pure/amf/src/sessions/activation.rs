@@ -68,6 +68,13 @@ impl Amf {
         None
     }
 
+    /// Whether the phone waits for the answer to this question on its present connection.
+    pub(super) fn is_activating(&mut self, supi: Supi, question: RequestId) -> bool {
+        let id = self.phones.id_of(supi);
+        let activation = id.and_then(|id| self.phones.activation(id)?.as_ref());
+        activation.is_some_and(|it| it.questions.iter().any(|(other, _)| *other == question))
+    }
+
     /// An SMF has answered. If it was the last one, the phone gets its answer.
     pub(super) fn activation_answered(
         &mut self,
