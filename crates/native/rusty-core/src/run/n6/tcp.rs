@@ -29,7 +29,7 @@ const LONGEST_FOR_PHONE: usize = 1358;
 const ROOM: usize = 128 * 1024;
 /// How long a phone can say nothing at all while something waits for it. It has to be at least
 /// 100 seconds (IETF RFC 9293 §3.8.3).
-const SILENCE: smoltcp::time::Duration = smoltcp::time::Duration::from_secs(300);
+const SILENCE: Duration = Duration::from_mins(5);
 
 /// What to know about a packet to find its connection.
 pub(super) struct Segment {
@@ -46,7 +46,11 @@ pub(super) struct Connection {
     host: TcpStream,
     is_connected: bool,
     kernel: Kernel,
-    /// Who will say nothing more.
+    /// The last that the phone said, once it says nothing more. The host does not have it yet.
+    rest: Option<VecDeque<u8>>,
+    /// Since when something waits for an answer of the phone, and it is silent.
+    waits_since: Option<Duration>,
+    /// Who will say nothing more, and the other one knows it.
     phone_ended: bool,
     host_ended: bool,
 }
@@ -104,7 +108,6 @@ impl Connection {
         let buffer = || SocketBuffer::new(vec![0; ROOM]);
         let mut phone = Socket::new(buffer(), buffer());
         phone.pause_synack(true);
-        phone.set_timeout(Some(SILENCE));
         phone.set_congestion_control(CongestionControl::Cubic);
         // The host has already decided how to cut what it says.
         phone.set_nagle_enabled(false);
@@ -130,6 +133,8 @@ impl Connection {
             host,
             is_connected: false,
             kernel: Kernel::CHANGED,
+            rest: None,
+            waits_since: None,
             phone_ended: false,
             host_ended: false,
         })
@@ -147,6 +152,7 @@ impl Connection {
 
     /// Takes a packet of the phone for the next [`work`](Self::work).
     pub(super) fn receive(&mut self, packet: Vec<u8>) {
+        self.waits_since = None;
         self.stack.wire.received.push_back(packet);
     }
 
@@ -154,12 +160,13 @@ impl Connection {
     /// ended one stays for a while, because packets can get lost.
     pub(super) fn has_ended(&mut self, now: Duration) -> bool {
         self.stack.poll(now);
-        matches!(self.state(), State::TimeWait | State::Closed)
+        self.is_over() || self.state() == State::TimeWait && self.rest.is_none()
     }
 
     /// Whether nothing more will happen.
     pub(super) fn is_over(&self) -> bool {
-        self.state() == State::Closed
+        // It listens again if the phone breaks off before it is connected.
+        matches!(self.state(), State::Closed | State::Listen) && self.rest.is_none()
     }
 
     fn state(&self) -> State {
@@ -170,21 +177,33 @@ impl Connection {
     /// when to do it again, if nothing arrives until then.
     pub(super) fn work(&mut self, now: Duration, send: impl FnMut(Vec<u8>)) -> Option<Duration> {
         self.stack.poll(now);
-        if self.pass_on().is_err() {
+        let is_lost = |since| now.saturating_sub(since) >= SILENCE;
+        if self.waits_since.is_some_and(is_lost) || self.pass_on().is_err() {
             // Whatever happened to one connection happens to the other one.
-            let phone = self.stack.sockets.get_mut::<Socket<'_>>(self.phone);
-            phone.abort();
+            self.rest = None;
+            self.phone().abort();
         }
         self.stack.poll(now);
         self.stack.wire.sent.drain(..).for_each(send);
-        if !self.is_connected {
-            return None; // The kernel will tell.
+        if !self.is_connected || self.is_over() {
+            return None; // The kernel will tell, or nobody.
         }
+        let waits = match self.state() {
+            State::SynReceived | State::FinWait1 | State::Closing | State::LastAck => true,
+            _ => self.phone().send_queue() > 0,
+        };
+        self.waits_since = waits.then(|| self.waits_since.unwrap_or(now));
         let pause = self
             .stack
             .interface
-            .poll_delay(instant(now), &self.stack.sockets)?;
-        Some(now + Duration::from(pause).max(Duration::from_millis(1)))
+            .poll_delay(instant(now), &self.stack.sockets);
+        let next = pause.map(|pause| now + Duration::from(pause).max(Duration::from_millis(1)));
+        let end = self.waits_since.map(|since| since + SILENCE);
+        next.into_iter().chain(end).min()
+    }
+
+    fn phone(&mut self) -> &mut Socket<'static> {
+        self.stack.sockets.get_mut(self.phone)
     }
 
     /// Passes on what each side has said, as far as the other one has room. An error means that
@@ -212,9 +231,31 @@ impl Connection {
             phone.state(),
             State::CloseWait | State::LastAck | State::Closing | State::TimeWait
         );
-        if has_ended && !self.phone_ended && !phone.can_recv() {
-            self.phone_ended = true;
-            self.host.shutdown(Shutdown::Write)?;
+        if has_ended && !self.phone_ended && self.rest.is_none() {
+            // The phone knows that all of this arrived, and may not wait for the host.
+            let mut rest = VecDeque::new();
+            while let Ok(1..) = phone.recv(|data| {
+                rest.extend(&*data);
+                (data.len(), data.len())
+            }) {}
+            self.rest = Some(rest);
+        }
+        if let Some(rest) = &mut self.rest {
+            while self.kernel.can_write && !rest.is_empty() {
+                let written = self.host.write(rest.as_slices().0);
+                rest.drain(..*written.as_ref().unwrap_or(&0));
+                self.kernel.can_write = go_on(written.map(drop))?;
+            }
+            if rest.is_empty() {
+                self.rest = None;
+                self.phone_ended = true;
+                self.host.shutdown(Shutdown::Write)?;
+            }
+        }
+        if self.host_ended
+            && let Some(error) = self.host.take_error()?
+        {
+            return Err(error); // Nothing is read any more that would tell it.
         }
         while self.kernel.can_read && phone.can_send() {
             let read = phone.send(|room| match self.host.read(room) {
@@ -354,6 +395,7 @@ mod tests {
 
     use rand_chacha::ChaCha8Rng;
     use rand_core::SeedableRng;
+    use rustix::net::sockopt::{set_socket_recv_buffer_size, set_socket_send_buffer_size};
     use rusty_core_codec::traffic::checksum;
     use rusty_core_types::{PduSessionId, Supi};
     use smoltcp::wire::TcpPacket;
@@ -591,24 +633,154 @@ mod tests {
         });
     }
 
-    #[test]
-    fn a_phone_that_vanished_does_not_keep_its_connection() {
-        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
-        let first = segment(address(&listener), [7, 0], 0b10, 1000, &[], &[]);
+    /// A connection on which nothing was said yet, its host, and the numbers of the next packet of
+    /// the phone.
+    fn established(listener: &TcpListener) -> (Connection, TcpStream, [u32; 2]) {
+        let first = segment(address(listener), [7, 0], 0b10, 1000, &[], &[]);
         let known = Segment::decode(&first).unwrap();
         let mut connection = Connection::begin(&known, first, Duration::ZERO).unwrap();
         let host = listener.accept().unwrap().0;
-        let mut now = Duration::ZERO;
-        while let Some(next) = connection.work(now, |_| {}) {
+        let mut numbers = [0; 2];
+        connection.work(Duration::ZERO, |packet| {
+            numbers = numbers_after(&packet).unwrap();
+        });
+        let answer = segment(address(listener), numbers, 0b1_0000, 1000, &[], &[]);
+        connection.receive(answer);
+        connection.work(Duration::ZERO, |_| {});
+        assert_eq!(connection.state(), State::Established);
+        (connection, host, numbers)
+    }
+
+    /// Lets time pass until nothing more would happen, or until this time.
+    fn pass(connection: &mut Connection, mut now: Duration, end: Duration) -> Duration {
+        while let Some(next) = connection.work(now, |_| {})
+            && next < end
+        {
+            assert!(next > now);
             now = next;
-            assert!(now < Duration::from_mins(6));
         }
-        assert!(
-            connection.is_over() && now >= Duration::from_mins(5),
-            "{now:?}"
-        );
+        now
+    }
+
+    #[test]
+    fn a_connection_can_be_silent_but_not_wait_for_ever() {
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let (mut connection, mut host, numbers) = established(&listener);
+        let hour = Duration::from_hours(1);
+        pass(&mut connection, Duration::ZERO, hour);
+        assert_eq!(connection.state(), State::Established);
+
+        // Now something is there for the phone. It takes nothing for a while, and then vanishes.
+        host.write_all(b"hello?").unwrap();
+        connection.socket_changed();
+        let mut now = hour;
+        for _ in 0..3 {
+            pass(&mut connection, now, now + SILENCE / 2);
+            now += SILENCE / 2;
+            let full = segment(address(&listener), numbers, 0b1_0000, 0, &[], &[]);
+            connection.receive(full);
+        }
+        let end = pass(&mut connection, now, 2 * hour);
+        assert!(connection.is_over());
+        assert_eq!(end, now + SILENCE);
         drop(connection);
         assert!(is_broken_off(&host));
+    }
+
+    #[test]
+    fn a_phone_has_to_answer_the_beginning_and_the_end() {
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let first = segment(address(&listener), [7, 0], 0b10, 1000, &[], &[]);
+        let known = Segment::decode(&first).unwrap();
+        let unanswered = Connection::begin(&known, first, Duration::ZERO).unwrap();
+        listener.accept().unwrap();
+        let (mut ended, host, _) = established(&listener);
+        host.shutdown(Shutdown::Write).unwrap();
+        ended.socket_changed();
+        for mut connection in [unanswered, ended] {
+            let end = pass(&mut connection, Duration::ZERO, 2 * SILENCE);
+            assert!(connection.is_over());
+            assert_eq!(end, SILENCE);
+        }
+    }
+
+    #[test]
+    fn a_phone_can_give_up_before_it_is_connected() {
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let to = address(&listener);
+        let first = segment(to, [7, 0], 0b10, 1000, &[], &[]);
+        let known = Segment::decode(&first).unwrap();
+        for has_heard in [false, true] {
+            let mut connection = Connection::begin(&known, first.clone(), Duration::ZERO).unwrap();
+            if has_heard {
+                connection.work(Duration::ZERO, |_| {});
+            }
+            assert!(!connection.is_over());
+            connection.receive(segment(to, [8, 0], 0b100, 0, &[], &[]));
+            connection.work(Duration::ZERO, |_| {});
+            assert!(connection.is_over());
+        }
+    }
+
+    /// The host is slow to read, and the phone is gone long before.
+    #[test]
+    fn what_the_phone_said_last_arrives() {
+        for host_ends_first in [true, false] {
+            let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+            let to = address(&listener);
+            let (mut connection, mut host, mut numbers) = established(&listener);
+            // Otherwise the kernel makes more room when it likes.
+            set_socket_send_buffer_size(connection.socket(), 100_000).unwrap();
+            set_socket_recv_buffer_size(&host, 50_000).unwrap();
+            let now = Duration::ZERO;
+            let mut said = Vec::<u8>::new();
+            let mut say = |connection: &mut Connection, flags, data: &[u8]| {
+                connection.receive(segment(to, numbers, flags, 1000, &[], data));
+                // Not each packet gets an answer.
+                numbers[0] += u32::try_from(data.len()).unwrap() + u32::from(flags & 1);
+                connection.work(now, |packet| {
+                    numbers[1] = numbers_after(&packet).unwrap()[1];
+                });
+                said.extend(data);
+            };
+            // At the end, much waits in the core, because the kernel has no room for it.
+            for _ in 0..2 {
+                while connection.phone().recv_queue() < ROOM / 2 {
+                    connection.socket_changed();
+                    say(&mut connection, 0b1_0000, &octets(1000));
+                }
+                thread::sleep(Duration::from_millis(100)); // It may still move something.
+            }
+            if host_ends_first {
+                host.shutdown(Shutdown::Write).unwrap();
+                connection.socket_changed();
+                say(&mut connection, 0b1_0000, &[]);
+            }
+            say(&mut connection, 0b1_0001, &[]);
+            if !host_ends_first {
+                host.shutdown(Shutdown::Write).unwrap();
+                connection.socket_changed();
+                say(&mut connection, 0b1_0000, &[]);
+            }
+            say(&mut connection, 0b1_0000, &[]);
+            pass(&mut connection, now, Duration::from_mins(1));
+            assert_eq!(connection.state(), State::Closed);
+            assert!(!connection.is_over());
+            assert!(!connection.has_ended(now));
+
+            let mut heard = Vec::new();
+            host.set_nonblocking(true).unwrap();
+            while !connection.is_over() {
+                let read = host.read_to_end(&mut heard);
+                assert_eq!(read.unwrap_err().kind(), ErrorKind::WouldBlock);
+                connection.socket_changed();
+                connection.work(Duration::from_mins(1), |_| {});
+            }
+            drop(connection);
+            host.set_nonblocking(false).unwrap();
+            host.read_to_end(&mut heard).unwrap();
+            assert!(heard == said, "{} of {}", heard.len(), said.len());
+        }
     }
 
     #[test]
@@ -654,6 +826,14 @@ mod tests {
             rustix::net::sockopt::set_socket_linger(&host, now).unwrap();
             drop(host);
             phone.until_state(State::Closed);
+
+            // Also after the host has said everything.
+            let host = connected(phone, listener);
+            host.shutdown(Shutdown::Write).unwrap();
+            phone.until_state(State::CloseWait);
+            rustix::net::sockopt::set_socket_linger(&host, now).unwrap();
+            drop(host);
+            phone.until_state(State::Closed);
         });
     }
 
@@ -669,10 +849,11 @@ mod tests {
             while quiet < 20 {
                 let before = (to_phone, to_host);
                 to_phone += (&host).write(&data[to_phone..]).unwrap_or(0);
-                let mut is_first = true;
+                let mut rounds = 0;
                 phone.until(|socket| {
                     to_host += socket.send_slice(&data[to_host..]).unwrap();
-                    !std::mem::take(&mut is_first)
+                    rounds += 1;
+                    rounds > 4 // It got packets in between.
                 });
                 quiet = if before == (to_phone, to_host) {
                     quiet + 1
@@ -680,7 +861,9 @@ mod tests {
                     0
                 };
             }
-            assert!(to_phone < data.len() && to_host < data.len());
+            let through = ROOM + 1..data.len(); // More than what waits here, and not all.
+            assert!(through.contains(&to_phone), "{to_phone}");
+            assert!(through.contains(&to_host), "{to_host}");
 
             host.set_nonblocking(false).unwrap();
             let mut heard = vec![0; to_host];
