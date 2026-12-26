@@ -5,11 +5,12 @@
 //! core run the same derivations:
 //!
 //! ```text
-//! K, OPc ── CK, IK ── KAusf ── KSeaf ── KAmf ─┬─ KNasEnc
-//!              └───── ResStar ── HresStar     ├─ KNasInt
-//!                                             └─ KGnb ── NextHop
+//! K, OPc ── CK, IK ── KAusf ── KSeaf ── KAmf ─┬─ KNasEnc, KNasInt
+//!              └───── ResStar ── HresStar     ├─ KGnb ─── KRrcEnc, KRrcInt, KUpEnc, KUpInt
+//!                                             └─ NextHop
 //! ```
 //!
+//! The first `NextHop` also depends on the `KGnb`, and each later one on the one before.
 //! When a phone moves, the key of the next gNB follows from
 //! [`NextHop`](key::NextHop) or from the current [`KGnb`](key::KGnb), and
 //! a new [`KAmf`](key::KAmf) can follow from the old one. The keys for the radio
