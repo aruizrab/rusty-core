@@ -177,13 +177,13 @@ pub(crate) fn towards(gnb: Tunnel) -> SessionModificationRequest {
     }
 }
 
-/// Has the UPF drop packets for the phone, because no gNB takes them (TS 23.502 §4.2.6,
-/// step 6a).
+/// Has the UPF keep packets for the phone and report them, because no gNB takes them (TS 23.502
+/// §4.2.6, step 6a).
 pub(crate) fn towards_nobody() -> SessionModificationRequest {
     SessionModificationRequest {
         update_fars: vec![UpdateFar {
             id: DOWNLINK.1,
-            action: Some(ApplyAction::DROP),
+            action: Some(ApplyAction::BUFF | ApplyAction::NOCP),
             forwarding: None,
             bar: None,
         }],

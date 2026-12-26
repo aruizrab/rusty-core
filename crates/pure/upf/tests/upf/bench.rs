@@ -40,6 +40,8 @@ pub(crate) struct Bench {
     next_id: EventId,
     sequence: u32,
     pub(crate) events: Vec<Event>,
+    /// The timers that it set with the last input.
+    pub(crate) timers: Vec<Timer>,
 }
 
 impl Bench {
@@ -69,6 +71,7 @@ impl Bench {
             next_id: EventId::default(),
             sequence: 0,
             events: Vec::new(),
+            timers: Vec::new(),
         };
         assert_eq!(bench.input(Input::Start), []);
         bench
@@ -114,12 +117,14 @@ impl Bench {
         let saved = serde_json::to_string(&self.upf).unwrap();
         assert_eq!(serde_json::from_str::<Upf>(&saved).unwrap(), self.upf);
         self.events.clear();
+        self.timers.clear();
         let mut sent = Vec::new();
         for effect in effects {
             match effect {
                 Effect::Send { to, message, .. } => sent.push((to, message)),
                 Effect::Emit { event, .. } => self.events.push(event),
-                Effect::SetTimer { .. } | Effect::CancelTimer { .. } => {}
+                Effect::SetTimer { timer, .. } => self.timers.push(timer),
+                Effect::CancelTimer { .. } => {}
             }
         }
         sent

@@ -661,18 +661,28 @@ fn a_session_goes_on_after_the_connection_ended() {
     assert_eq!(network.sessions_of_gnb().len(), 0);
     network.assert_sessions_of_core(&[1]);
     assert_eq!(network.sessions_of_phone(), address);
-    let log = network.send(INTERNET, UPF, packet);
-    let is_tunneled = |(from, _, message): &(NodeId, NodeId, Message)| {
-        *from == UPF && matches!(message, Message::N3(_))
+    let to_gnb = |log: &Log| {
+        let is_tunneled =
+            |(from, _, message): &&_| *from == UPF && matches!(message, Message::N3(_));
+        log.sent.iter().filter(is_tunneled).count()
     };
-    assert!(!log.sent.iter().any(is_tunneled), "{:?}", log.sent);
+    let is_report = |event: &&Event| matches!(event, Event::Smf(smf::Event::SessionReport { .. }));
+    let log = network.send(INTERNET, UPF, packet.clone());
+    assert_eq!(to_gnb(&log), 0, "{:?}", log.sent);
+    assert_eq!(log.reports.iter().filter(is_report).count(), 1);
+    let log = network.send(INTERNET, UPF, packet);
+    assert_eq!(to_gnb(&log), 0, "{:?}", log.sent);
+    assert_eq!(log.reports.iter().filter(is_report).count(), 0);
 
-    // The phone asks for a tunnel again when it has something to send.
+    // The phone asks for a tunnel again when it has something to send. Both packets waited for
+    // that.
     let answered = |log: &Log| {
         let is_answer = |event: &Event| matches!(event, Event::Phone(ue::Event::PingAnswered { session: open, .. }) if *open == session(1));
         log.reports.iter().any(is_answer)
     };
-    assert!(answered(&network.command(ping.clone())));
+    let log = network.command(ping.clone());
+    assert!(answered(&log));
+    assert_eq!(to_gnb(&log), 3, "{:?}", log.sent);
     network.assert_sessions(&[1]);
     assert!(answered(&network.command(ping)));
 
