@@ -180,7 +180,11 @@ fn record(
         fs::create_dir_all(parent)?;
     }
     fs::create_dir(directory)?;
-    let create = |name: &str| File::create_new(directory.join(name)).map(BufWriter::new);
+    // As in `src/record.rs`.
+    let create = |name: &str| {
+        let file = File::create_new(directory.join(name))?;
+        Ok(BufWriter::with_capacity(1 << 16, file))
+    };
     let Simulation {
         sim,
         names,

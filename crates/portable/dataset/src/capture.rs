@@ -64,7 +64,7 @@ impl<W: Write> N1Capture<W> {
         let [from, to] = [from, to].map(|node| address(node).octets());
         // The tags of wsutil/exported_pdu_tlvs.h in Wireshark: the dissector, both addresses and the
         // end. The length of a value has to be a multiple of four, which it is for all of these.
-        let mut packet = Vec::new();
+        let mut packet = Vec::with_capacity(56 + octets.len());
         for (tag, value) in [
             (12_u16, &b"nas-5gs\0"[..]),
             (22, &from),
@@ -102,12 +102,13 @@ impl<W: Write> N2Capture<W> {
         })
     }
 
-    /// Adds a message. `octets` must hold no keys.
+    /// Adds a message. `octets` must hold no keys. With them comes what they say, if they can be
+    /// read.
     pub(crate) fn sent(
         &mut self,
         (time, event): (Time, EventId),
         [from, to]: [NodeId; 2],
-        octets: &[u8],
+        (octets, message): (&[u8], Option<&ngap::Message>),
         name: impl Fn(NodeId) -> String,
     ) -> io::Result<()> {
         for node in [from, to] {
@@ -115,9 +116,10 @@ impl<W: Write> N2Capture<W> {
                 self.file.name(address(node).into(), &name(node))?;
             }
         }
-        let stream = match ngap::Message::decode(octets) {
-            Ok(received) if received.message.is_ue_associated() => Stream::Phones,
-            Ok(_) | Err(_) => Stream::Common,
+        let stream = if message.is_some_and(ngap::Message::is_ue_associated) {
+            Stream::Phones
+        } else {
+            Stream::Common
         };
         let packets = self.associations.packets(from, to, stream, octets);
         // A message in several packets has its number at the first.
@@ -232,7 +234,7 @@ mod tests {
 
         let when = (Time::ZERO, event);
         capture
-            .sent(when, nodes, &octets, |_| "node".to_owned())
+            .sent(when, nodes, (&octets, None), |_| "node".to_owned())
             .unwrap();
 
         // The option epb_packetid: its code, its length and the number.

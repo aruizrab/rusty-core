@@ -30,7 +30,8 @@ pub(crate) fn packet(
 
     // The six bits of the marking come first in their octet (IETF RFC 2474 §3).
     let traffic_class = marking.map_or(0, |marking| marking.0 << 2);
-    let mut header = vec![0x45, traffic_class];
+    let mut header = Vec::with_capacity(usize::from(length));
+    header.extend([0x45, traffic_class]);
     header.extend(length.to_be_bytes());
     // Not a fragment, and nobody may make it one, so it needs no number
     // (IETF RFC 6864 §4.1).
@@ -49,7 +50,9 @@ pub(crate) fn packet(
     datagram.extend(message);
 
     // The checksum also covers some fields of the IP header (IETF RFC 768).
-    let mut covered = [from.octets(), to.octets()].concat();
+    let mut covered = Vec::with_capacity(12 + datagram.len());
+    covered.extend(from.octets());
+    covered.extend(to.octets());
     covered.extend([0, UDP]);
     covered.extend(udp_length.to_be_bytes());
     covered.extend(&datagram);

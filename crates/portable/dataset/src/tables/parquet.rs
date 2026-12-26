@@ -3,6 +3,7 @@
 use std::io::{self, Write};
 use std::sync::Arc;
 
+use bytes::Bytes;
 use parquet::basic::{Compression, Encoding};
 use parquet::data_type::{ByteArray, ByteArrayType, DataType, Int64Type};
 use parquet::file::metadata::KeyValue;
@@ -42,6 +43,8 @@ const MAX_CONTENT: usize = 1 << 24;
 pub(super) struct ParquetTable<W: Write + Send> {
     file: SerializedFileWriter<W>,
     rows: Columns,
+    /// Memory for the values of the column that is written now. Each column needs a lot of it.
+    values: Vec<ByteArray>,
 }
 
 /// Rows that are not written yet, by column.
@@ -52,11 +55,11 @@ struct Columns {
     label: Numbers,
     time_ns: Numbers,
     node: Texts,
-    kind: Texts,
+    kind: Words,
     peer: Texts,
     timer: Numbers,
     expires_ns: Numbers,
-    interface: Texts,
+    interface: Words,
     name: Texts,
     octets: Texts,
     data: Texts,
@@ -84,6 +87,14 @@ struct Texts {
     present: Vec<i16>,
 }
 
+/// A column of words that the program has anyway.
+#[derive(Default)]
+struct Words {
+    values: Vec<&'static str>,
+    /// As in [`Numbers`].
+    present: Vec<i16>,
+}
+
 impl<W: Write + Send> ParquetTable<W> {
     pub(super) fn new(out: W) -> io::Result<Self> {
         let schema = Arc::new(parse_message_type(COLUMNS)?);
@@ -107,6 +118,7 @@ impl<W: Write + Send> ParquetTable<W> {
         Ok(Self {
             file: SerializedFileWriter::new(out, schema, Arc::new(properties.build()))?,
             rows: Columns::default(),
+            values: Vec::new(),
         })
     }
 
@@ -144,20 +156,21 @@ impl<W: Write + Send> ParquetTable<W> {
             data,
             content,
         } = &mut self.rows;
+        let values = &mut self.values;
         let mut group = self.file.next_row_group()?;
         id.write(&mut group)?;
         cause.write(&mut group)?;
         label.write(&mut group)?;
         time_ns.write(&mut group)?;
-        node.write(&mut group)?;
-        kind.write(&mut group)?;
-        peer.write(&mut group)?;
+        node.write(&mut group, values)?;
+        kind.write(&mut group, values)?;
+        peer.write(&mut group, values)?;
         timer.write(&mut group)?;
         expires_ns.write(&mut group)?;
-        interface.write(&mut group)?;
-        name.write(&mut group)?;
-        octets.write(&mut group)?;
-        data.write(&mut group)?;
+        interface.write(&mut group, values)?;
+        name.write(&mut group, values)?;
+        octets.write(&mut group, values)?;
+        data.write(&mut group, values)?;
         group.close()?;
         *content = 0;
         Ok(())
@@ -172,12 +185,12 @@ impl Columns {
         self.label.add(row.label);
         self.time_ns.add(Some(row.time_ns));
         self.node.add(Some(row.node.as_bytes()));
-        self.kind.add(Some(row.kind.as_bytes()));
+        self.kind.add(Some(row.kind));
         self.peer.add(row.peer.as_ref().map(|name| name.as_bytes()));
         self.timer.add(row.timer);
         self.expires_ns.add(row.expires_ns);
         let content = &row.content;
-        self.interface.add(content.interface.map(str::as_bytes));
+        self.interface.add(content.interface);
         self.name
             .add(content.name.as_ref().map(|name| name.as_bytes()));
         self.octets.add(content.octets.as_deref());
@@ -219,16 +232,41 @@ impl Texts {
     fn write<W: Write + Send>(
         &mut self,
         group: &mut SerializedRowGroupWriter<'_, W>,
+        values: &mut Vec<ByteArray>,
     ) -> io::Result<()> {
-        let all = ByteArray::from(std::mem::take(&mut self.octets));
+        let all = Bytes::from(std::mem::take(&mut self.octets));
         let mut start = 0;
-        let values = self.ends.drain(..).map(|end| {
-            let value = all.slice(start, end - start);
+        values.extend(self.ends.drain(..).map(|end| {
+            let value = all.slice(start..end);
             start = end;
-            value
-        });
-        let values: Vec<_> = values.collect();
-        write_column::<ByteArrayType, W>(group, &values, &self.present)?;
+            ByteArray::from(value)
+        }));
+        write_column::<ByteArrayType, W>(group, values, &self.present)?;
+        values.clear();
+        // Nothing else refers to this memory any more, so the next group gets it.
+        self.octets = all.into();
+        self.octets.clear();
+        self.present.clear();
+        Ok(())
+    }
+}
+
+impl Words {
+    fn add(&mut self, value: Option<&'static str>) {
+        self.present.push(value.is_some().into());
+        self.values.extend(value);
+    }
+
+    /// As [`Numbers::write`].
+    fn write<W: Write + Send>(
+        &mut self,
+        group: &mut SerializedRowGroupWriter<'_, W>,
+        values: &mut Vec<ByteArray>,
+    ) -> io::Result<()> {
+        let words = self.values.drain(..);
+        values.extend(words.map(|word| ByteArray::from(Bytes::from_static(word.as_bytes()))));
+        write_column::<ByteArrayType, W>(group, values, &self.present)?;
+        values.clear();
         self.present.clear();
         Ok(())
     }
@@ -249,7 +287,6 @@ fn write_column<T: DataType, W: Write + Send>(
 
 #[cfg(test)]
 mod tests {
-    use bytes::Bytes;
     use parquet::file::{
         metadata::RowGroupMetaData,
         reader::{FileReader, SerializedFileReader},
