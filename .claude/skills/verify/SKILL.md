@@ -88,3 +88,6 @@ git worktree remove --force "$out/before"
 ```
 
 The two files hold every event and message. Captures and the manifest always differ, because they name the version.
+
+Code that only `run` uses is not reached this way. Start the old and the new program as
+[verify-run](../verify-run/SKILL.md) says, and compare what they do.
