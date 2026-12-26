@@ -95,7 +95,8 @@ messages! {
 
     /// A gNB introduces itself to another (TS 38.423 §9.1.3.1).
     ///
-    /// The list of its cells is optional, and not implemented.
+    /// The list of its cells is optional, and not implemented. Its criticality is "reject", so a
+    /// request that has one is refused with an [`XnSetupFailure`].
     XnSetupRequest = 17 Initiating Reject {
         /// The gNB.
         14 Reject Required gnb: Sender,
