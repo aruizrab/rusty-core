@@ -107,15 +107,14 @@ impl Phone {
         ctx.emit(|| Event::BurstNotSent { session, reason });
     }
 
-    /// Sends a burst of the current traffic, unless that belongs to another session by now.
+    /// Sends a burst of the current traffic, to which every burst that waits belongs.
     pub(crate) fn send_burst(
         &mut self,
         session: PduSessionId,
         (from, flow): (Ipv4Addr, Qfi),
         ctx: &mut Ctx<'_>,
     ) {
-        let plan = self.traffic.plan.filter(|plan| plan.session == session);
-        let Some(Plan { host, traffic, .. }) = plan else {
+        let Some(Plan { host, traffic, .. }) = self.traffic.plan else {
             return;
         };
         let first = LoadPacket {

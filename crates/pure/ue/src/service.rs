@@ -208,7 +208,7 @@ impl Registered {
 
 impl Phone {
     /// Asks for a connection or a user plane if the phone needs one and may ask (§5.6.1.1,
-    /// cases c and d, and §5.6.1.2.1).
+    /// cases c to e, and §5.6.1.2.1).
     pub(crate) fn connect_if_needed(
         &mut self,
         mut registered: Registered,
@@ -333,7 +333,7 @@ impl Phone {
         }
         // It wanted to send something else in the meantime.
         for session in service.uplink_data {
-            if !registered.sessions.has_user_plane(session) {
+            if registered.sessions.lacks_user_plane(session) {
                 registered.needs_user_plane(session);
             }
         }

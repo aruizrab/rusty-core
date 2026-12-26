@@ -392,7 +392,10 @@ impl Phone {
                 to,
                 traffic,
                 until,
-            } => self.traffic.start(session, to, (traffic, until), ctx),
+            } => {
+                self.give_up_bursts(ctx);
+                self.traffic.start(session, to, (traffic, until), ctx);
+            }
             Command::Misbehave { how, count, every } => {
                 self.start_misbehaving(how, count, every, ctx);
             }

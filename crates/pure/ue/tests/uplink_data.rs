@@ -1,5 +1,5 @@
 //! What a phone sends in a session that lost its user plane: it asks the network to bring that
-//! back (TS 24.501 §5.6.1.1, cases c and d).
+//! back (TS 24.501 §5.6.1.1, cases d and e).
 
 #![expect(
     clippy::unwrap_used,
@@ -18,7 +18,8 @@ use rusty_core_codec::{
     icmp::Echo,
     load::{Burst, LoadPacket},
     nas::{
-        GmmCause, InitialMessage, KeySet, ServiceAccept, ServiceReject, ServiceRequest, ServiceType,
+        GmmCause, InitialMessage, KeySet, Message as Nas, ServiceAccept, ServiceReject,
+        ServiceRequest, ServiceType,
     },
     ngap::RrcEstablishmentCause,
 };
@@ -151,7 +152,7 @@ fn asks_again_for_a_session_that_the_first_request_did_not_name() {
     assert_eq!(bench.accept(None, &[]), [SERVED]);
 }
 
-/// The phone may be connected for another reason (§5.6.1.1, case d).
+/// The phone may be connected for another reason (§5.6.1.1, case e).
 #[test]
 fn a_connected_phone_asks_too() {
     let connected = || {
@@ -272,6 +273,54 @@ fn traffic_goes_on_where_it_stopped() {
     };
     assert_eq!(bench.wait(SECOND / 4), [Did::Reported(failed)]);
     assert_eq!(bench.phone().traffic().bursts_not_sent, 1);
+}
+
+/// Other traffic replaces it, also in another session or to another host.
+#[test]
+fn bursts_that_are_replaced_are_reported() {
+    let start = |session, bytes| Command::StartTraffic {
+        session: id(session),
+        to: HOST,
+        traffic: Traffic {
+            uplink: Burst::new(1, bytes).unwrap(),
+            downlink: None,
+            every: SECOND,
+            timing: Timing::Steady,
+            real: false,
+        },
+        until: Time::MAX,
+    };
+    for session in [1, 2] {
+        let mut bench = Bench::cut_off();
+        bench.tell(start(1, 100));
+        let did = bench.wait(SECOND * 2);
+        bench.request(&did[0]);
+        bench.ping(1);
+        let failed = || {
+            Did::Reported(Event::BurstNotSent {
+                session: id(1),
+                reason: SendFailure::NoUserPlane,
+            })
+        };
+        assert_eq!(bench.tell(start(session, 200)), [failed(), failed()]);
+        assert_eq!(bench.phone().traffic().bursts_not_sent, 2);
+        // The ping still waits.
+        assert_eq!(pings(&bench.ready(1)), [id(1)]);
+    }
+}
+
+/// Nothing is left to send in the second session.
+#[test]
+fn does_not_ask_for_a_session_that_it_closes() {
+    let mut bench = Bench::cut_off();
+    let did = bench.ping(1);
+    bench.request(&did[0]);
+    bench.ping(2);
+    bench.tell(Command::CloseSession(id(2)));
+    let did = bench.accept(Some(&[1, 2]), &[]);
+    let asks = |did: &Did| matches!(did, Did::Said(Nas::ServiceRequest(_)));
+    assert!(!did.iter().any(asks), "{did:?}");
+    assert!(did.contains(&not_sent(2, SendFailure::NotOpen)), "{did:?}");
 }
 
 #[test]

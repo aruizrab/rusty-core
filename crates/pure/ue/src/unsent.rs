@@ -52,6 +52,18 @@ impl Phone {
         });
     }
 
+    /// Gives up the bursts that wait, because other traffic replaces them.
+    pub(crate) fn give_up_bursts(&mut self, ctx: &mut Ctx<'_>) {
+        for unsent in core::mem::take(&mut self.unsent) {
+            match unsent.what {
+                What::Ping(_) => self.unsent.push(unsent),
+                What::Burst => {
+                    self.burst_not_sent(unsent.session, SendFailure::NoUserPlane, ctx);
+                }
+            }
+        }
+    }
+
     /// Sends what can be sent by now, and gives up what cannot be any more.
     pub(crate) fn send_waiting(&mut self, ctx: &mut Ctx<'_>) {
         if self.unsent.is_empty() {

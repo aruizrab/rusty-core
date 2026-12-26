@@ -133,6 +133,12 @@ impl DataSessions {
             })
     }
 
+    /// Whether a session is open, but cannot carry packets.
+    pub(crate) fn lacks_user_plane(&self, id: PduSessionId) -> bool {
+        let entry = self.all.get(&id);
+        entry.is_some_and(|it| matches!(it.state, State::Open(_)) && !it.has_user_plane)
+    }
+
     /// Whether an open session can carry packets.
     pub(crate) fn has_user_plane(&self, id: PduSessionId) -> bool {
         self.all.get(&id).is_some_and(|entry| entry.has_user_plane)

@@ -11,6 +11,7 @@ use std::net::Ipv4Addr;
 use std::time::Duration;
 
 use rusty_core_codec::{
+    load::Burst,
     nas::sm::{PduAddress, SmCause},
     ngap::{self, Cause, CauseRadioNetwork},
     pfcp::{self, NetworkInstance, Timestamp},
@@ -28,7 +29,7 @@ use rusty_core_sim::Sim;
 use rusty_core_smf::{self as smf, AddressRange, Smf};
 use rusty_core_types::{Dnn, PduSessionId, Supi};
 use rusty_core_udm::Udm;
-use rusty_core_ue::{self as ue, Command};
+use rusty_core_ue::{self as ue, Command, Timing, Traffic};
 use rusty_core_upf::{self as upf, Gnbs, Upf};
 
 const ONE_REGISTRATION: &str = include_str!("../../../../scenarios/one-registration.yaml");
@@ -220,6 +221,14 @@ impl Network {
 
     fn command(&mut self, command: Command) -> Log {
         self.send(OUTSIDE, self.phone, Message::Command(command))
+    }
+
+    /// Both ends of the radio connection notice that it is gone.
+    fn lose_connection(&mut self) {
+        let (gnb, phone) = (self.gnb, self.phone);
+        let lost = Message::Downlink(gnb::Downlink::Release);
+        self.sim.send(gnb, phone, lost, &mut ());
+        self.send(phone, gnb, Message::Uplink(gnb::Uplink::Release));
     }
 
     fn open(&mut self, number: u8, dnn: Option<&str>) -> Log {
@@ -599,6 +608,38 @@ fn a_session_can_end_at_any_moment() {
     }
 }
 
+/// Bursts that fall into the time without a connection are only late.
+#[test]
+fn traffic_goes_on_after_the_connection_ended() {
+    let mut network = Network::new();
+    network.open(1, None);
+    let burst = Burst::new(2, 100).unwrap();
+    let until = network.sim.now().after(Duration::from_secs(6));
+    network.command(Command::StartTraffic {
+        session: session(1),
+        to: HOST_ON_INTERNET,
+        traffic: Traffic {
+            every: Duration::from_secs(1),
+            timing: Timing::Steady,
+            uplink: burst,
+            downlink: Some(burst),
+            real: true,
+        },
+        until,
+    });
+    network.run(Duration::from_millis(2500));
+    network.lose_connection();
+    let log = network.run(Duration::from_secs(5));
+    let opened = |event: &Event| matches!(event, Event::Phone(ue::Event::SessionOpened { .. }));
+    assert!(!log.reports.iter().any(opened));
+    let Some(AnyNode::Phone(phone)) = network.sim.node(network.phone) else {
+        panic!("no phone");
+    };
+    let counts = phone.traffic();
+    assert_eq!((counts.sent.packets, counts.bursts_not_sent), (10, 0));
+    assert_eq!(counts.received, counts.sent);
+}
+
 /// TS 23.502 §4.2.6: the session stays, but no packet goes into the old tunnel. A service
 /// request (§4.2.3.2) brings up a new one.
 #[test]
@@ -616,12 +657,7 @@ fn a_session_goes_on_after_the_connection_ended() {
     let packet = log.sent.iter().find_map(answer).unwrap();
     let address = network.sessions_of_phone();
 
-    // Both ends of the radio connection notice it.
-    let (gnb, phone) = (network.gnb, network.phone);
-    let lost = Message::Downlink(gnb::Downlink::Release);
-    network.sim.send(gnb, phone, lost, &mut ());
-    network.send(phone, gnb, Message::Uplink(gnb::Uplink::Release));
-
+    network.lose_connection();
     assert_eq!(network.sessions_of_gnb().len(), 0);
     network.assert_sessions_of_core(&[1]);
     assert_eq!(network.sessions_of_phone(), address);
