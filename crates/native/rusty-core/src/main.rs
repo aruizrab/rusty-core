@@ -8,23 +8,53 @@ use std::io::{self, Write as _};
 use std::path::Path;
 use std::process::ExitCode;
 
+use rusty_core_dataset::Recorder;
 use rusty_core_node::{Observer, Time};
 use rusty_core_scenario::{Scenario, json_schema};
 use rusty_core_setup::{AnyNode, Simulation};
 
 mod describe;
 mod record;
+#[cfg(all(feature = "run", target_os = "linux"))]
+mod run;
 mod sim;
 
 use record::Recording;
 
-const USAGE: &str = "\
+#[cfg(all(feature = "run", target_os = "linux"))]
+macro_rules! usage_of_run {
+    () => {
+        "\
+  rusty-core run <configuration> <keys> [<directory>]
+                                       Run a core for radios outside until it is
+                                       interrupted, and record it in a new directory
+"
+    };
+}
+#[cfg(not(all(feature = "run", target_os = "linux")))]
+macro_rules! usage_of_run {
+    () => {
+        ""
+    };
+}
+
+const USAGE: &str = concat!(
+    "\
 Usage:
   rusty-core sim <file> [<directory>]  Run a scenario on virtual time, and record
                                        it in a new directory
+",
+    usage_of_run!(),
+    "\
   rusty-core validate <file>           Check a scenario without running it
   rusty-core schema                    Print the JSON Schema of scenario files
-  rusty-core --version                 Print the version";
+  rusty-core --version                 Print the version"
+);
+
+#[cfg(not(all(feature = "run", target_os = "linux")))]
+const NO_RUN: &str = "\
+this program cannot run a core for radios outside. That is not complete enough to be released, \
+see https://github.com/aruizrab/rusty-core/blob/main/docs/run.md";
 
 fn main() -> ExitCode {
     let args: Vec<OsString> = env::args_os().skip(1).collect();
@@ -32,6 +62,15 @@ fn main() -> ExitCode {
     let result = match words[..] {
         [Some("sim"), _] => simulate(Path::new(&args[1]), None),
         [Some("sim"), _, _] => simulate(Path::new(&args[1]), Some(Path::new(&args[2]))),
+        #[cfg(all(feature = "run", target_os = "linux"))]
+        [Some("run"), _, _] => run::run(Path::new(&args[1]), Path::new(&args[2]), None),
+        #[cfg(all(feature = "run", target_os = "linux"))]
+        [Some("run"), _, _, _] => {
+            let directory = Some(Path::new(&args[3]));
+            run::run(Path::new(&args[1]), Path::new(&args[2]), directory)
+        }
+        #[cfg(not(all(feature = "run", target_os = "linux")))]
+        [Some("run"), ..] => Err(NO_RUN.to_owned()),
         [Some("validate"), _] => validate(Path::new(&args[1])),
         [Some("schema")] => print(format_args!("{}", json_schema())),
         [Some("--version")] => print(format_args!("rusty-core {}\n", rusty_core_dataset::VERSION)),
@@ -70,8 +109,8 @@ fn simulate(path: &Path, directory: Option<&Path>) -> Result<(), String> {
 
     let cannot_record = |error| format!("cannot record in {}: {error}", directory.display());
     let (names, addresses) = (simulation.names.clone(), simulation.addresses.clone());
-    let mut recording =
-        Recording::start(directory, &scenario, &yaml, &names, &addresses).map_err(cannot_record)?;
+    let new = |create| Recorder::new(&scenario, &yaml, &names, &addresses, create);
+    let mut recording = Recording::start(directory, new).map_err(cannot_record)?;
     let result = print_run(path, &scenario, &mut simulation, recording.observer());
     // A run that did not end as it should is worth keeping too.
     let checksum = recording.finish().map_err(cannot_record)?;

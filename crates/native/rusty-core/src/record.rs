@@ -1,16 +1,13 @@
 //! Records a run in a directory.
 
-use std::collections::BTreeMap;
 use std::env::consts;
 use std::fs::{self, File};
 use std::io::{self, BufWriter};
-use std::net::Ipv4Addr;
 use std::path::{Path, PathBuf};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use rusty_core_dataset::Recorder;
-use rusty_core_node::{NodeId, Observer};
-use rusty_core_scenario::Scenario;
+use rusty_core_node::Observer;
 use rusty_core_setup::AnyNode;
 use serde::Serialize;
 
@@ -34,17 +31,16 @@ struct Host {
 }
 
 /// Creates a file of a dataset.
-type Create = Box<dyn FnMut(&str) -> io::Result<BufWriter<File>>>;
+pub(crate) type Create = Box<dyn FnMut(&str) -> io::Result<BufWriter<File>>>;
 
 impl<'a> Recording<'a> {
     /// Creates the directory, which must not exist yet, so that no run is ever
     /// overwritten or mixed with another.
+    ///
+    /// `new` starts the recorder, which creates its files through what it is given.
     pub(crate) fn start(
         directory: &Path,
-        scenario: &Scenario,
-        yaml: &str,
-        names: &'a BTreeMap<NodeId, String>,
-        addresses: &'a BTreeMap<NodeId, Ipv4Addr>,
+        new: impl FnOnce(Create) -> io::Result<Recorder<'a, BufWriter<File>, Create>>,
     ) -> io::Result<Self> {
         if let Some(parent) = directory.parent() {
             fs::create_dir_all(parent)?;
@@ -55,7 +51,7 @@ impl<'a> Recording<'a> {
         let create: Create =
             Box::new(move |name| File::create_new(files.join(name)).map(BufWriter::new));
         Ok(Self {
-            recorder: Recorder::new(scenario, yaml, names, addresses, create)?,
+            recorder: new(create)?,
             directory,
             started_at: SystemTime::now(),
             started: Instant::now(),
@@ -65,6 +61,12 @@ impl<'a> Recording<'a> {
     /// What has to watch the run.
     pub(crate) fn observer(&mut self) -> impl Observer<AnyNode> {
         &mut self.recorder
+    }
+
+    /// What went wrong, if anything did. Nothing is recorded after that.
+    #[cfg(all(feature = "run", target_os = "linux"))]
+    pub(crate) fn problem(&self) -> Option<&io::Error> {
+        self.recorder.problem()
     }
 
     /// Completes the directory and returns the checksum of the dataset.

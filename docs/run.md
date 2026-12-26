@@ -1,9 +1,27 @@
 # A core for radios outside
 
-`sim` runs a whole network by itself. For radios and phones outside, such as
-[UERANSIM](https://github.com/aligungr/UERANSIM), the core has to run in real time and listen on the network. The
-command for that is not there yet ([#191](https://github.com/aruizrab/rusty-core/issues/191)). This page describes
-the two files that it will read.
+`sim` runs a whole network by itself. `run` runs only the core, in real time and with real sockets, for radios and phones
+outside, such as [UERANSIM](https://github.com/aligungr/UERANSIM).
+
+**It is not in released programs yet** ([#369](https://github.com/aruizrab/rusty-core/issues/369)), because its protection is not complete:
+anyone who reaches its ports is a gNB, and its recordings hold the identities of phones. Until then, build it yourself,
+on Linux, and keep it on your own machine or in a network that only you use:
+
+```sh
+cargo build --release --features run
+sudo setcap cap_net_raw+p target/release/rusty-core    # Not needed as root, or if the kernel has SCTP.
+target/release/rusty-core run core.yaml keys.yaml runs/first
+```
+
+It reads a [configuration](#configuration) and a file with [keys](#keys), prints what happens as `sim` does, and goes on
+until it is interrupted with Ctrl+C or gets the signal TERM. With a directory at the end, it also
+[records the run](datasets.md) there. A second Ctrl+C ends it at once, and then the recording is not complete.
+
+- A line that begins with `n2` or `n3` is about the connections themselves, for example which [SCTP](sctp.md) it uses.
+- Each connection of a gNB has a name of its own, such as `connection-2`. A gNB that comes back gets another one.
+- Senders of packets of phones are shown by their address, because nothing in such a packet says which gNB it is.
+- Phones reach only a simulated host, `198.51.100.1`, which answers pings. Real networks come with
+  [#29](https://github.com/aruizrab/rusty-core/issues/29).
 
 ## Configuration
 

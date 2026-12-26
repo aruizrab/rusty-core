@@ -79,7 +79,13 @@ impl Core<'_> {
             serving_networks: BTreeSet::from([plmn.into()]),
         });
         let udm = Udm::new(subscribers, home_network_keys);
-        let smf = user_plane::smf(slices, UPF, UDM, epoch);
+        let smf = user_plane::smf(
+            slices,
+            user_plane::n4_address_of_smf(upf_address),
+            UPF,
+            UDM,
+            epoch,
+        );
         let upf = Upf::new(user_plane::upf(gnbs, upf_address, SMF, INTERNET, epoch));
         let internet = DataNetwork::new(data_network::Config {
             upf: UPF,

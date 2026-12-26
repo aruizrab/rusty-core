@@ -10,6 +10,7 @@ use rusty_core_codec::{
     traffic::{Amount, TunnelDatagram},
 };
 use rusty_core_node::{EventId, NodeId, Time};
+use rusty_core_setup::outside_address;
 
 use crate::pcapng::{LinkType, PcapngWriter};
 use crate::sctp::{Associations, Stream, address};
@@ -193,7 +194,8 @@ impl<W: Write> UdpCapture<W> {
     ) -> io::Result<()> {
         let address = |node| {
             let error = || io::Error::other(format!("{} has no address", name(node)));
-            addresses.get(&node).copied().ok_or_else(error)
+            let known = addresses.get(&node).copied();
+            known.or_else(|| outside_address(node)).ok_or_else(error)
         };
         let ends = [address(from)?, address(to)?];
         for (node, address) in [from, to].into_iter().zip(ends) {

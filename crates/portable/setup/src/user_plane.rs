@@ -21,7 +21,17 @@ pub(crate) const INTERNET: &str = "internet";
 /// The host in it that answers pings, from a range for documentation (IETF RFC 5737).
 pub(crate) const HOST: Ipv4Addr = Ipv4Addr::new(198, 51, 100, 1);
 /// Private, and apart from the addresses of gNBs and phones, which are in 10.0.0.0/8.
-pub(crate) const N4_ADDRESS_OF_SMF: Ipv4Addr = Ipv4Addr::new(172, 16, 0, 1);
+const N4_ADDRESS_OF_SMF: Ipv4Addr = Ipv4Addr::new(172, 16, 0, 1);
+
+/// The address of the SMF for a UPF at this one. N4 stays inside the process, so it only has to
+/// be another.
+pub(crate) fn n4_address_of_smf(upf: Ipv4Addr) -> Ipv4Addr {
+    if upf == N4_ADDRESS_OF_SMF {
+        Ipv4Addr::new(172, 16, 0, 2)
+    } else {
+        N4_ADDRESS_OF_SMF
+    }
+}
 /// The address of the UPF in a simulation, on N3 and N4.
 pub(crate) const UPF_ADDRESS: Ipv4Addr = Ipv4Addr::new(172, 16, 0, 2);
 
@@ -64,7 +74,14 @@ pub(crate) fn data_networks(slices: &[Snssai]) -> SmallMap<Snssai, SmallMap<Dnn,
     slices.map(|slice| (slice, networks.clone())).collect()
 }
 
-pub(crate) fn smf(slices: &[Snssai], upf: NodeId, udm: NodeId, epoch: Timestamp) -> Smf {
+/// `address` is the one on N4.
+pub(crate) fn smf(
+    slices: &[Snssai],
+    address: Ipv4Addr,
+    upf: NodeId,
+    udm: NodeId,
+    epoch: Timestamp,
+) -> Smf {
     let networks = slices.iter().zip(0..).map(|(slice, number)| {
         let network = DataNetwork {
             upf,
@@ -86,8 +103,8 @@ pub(crate) fn smf(slices: &[Snssai], upf: NodeId, udm: NodeId, epoch: Timestamp)
         (*slice, BTreeMap::from([(internet(), network)]))
     });
     Smf::new(smf::Config {
-        name: pfcp::NodeId::Ipv4(N4_ADDRESS_OF_SMF),
-        address: N4_ADDRESS_OF_SMF,
+        name: pfcp::NodeId::Ipv4(address),
+        address,
         upfs: [upf].into(),
         udm,
         networks: networks.collect(),

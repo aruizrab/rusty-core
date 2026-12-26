@@ -48,6 +48,11 @@ cargo cyclonedx --manifest-path "$crate" --format json --spec-version 1.5 --targ
 # and fail if a crate that is in the binary is not listed.
 cargo tree --locked --package rusty-core --target "$target" --edges normal --prefix none --no-dedupe |
   sed -E 's/^([^ ]+) v([^ ]+).*/\1 \2/' | sort -u >"$work/crates"
+# Until https://github.com/aruizrab/rusty-core/issues/369 is done.
+if grep --quiet '^rusty-core-transport ' "$work/crates"; then
+  echo "error: released programs must leave out the command run" >&2
+  exit 1
+fi
 # With SOURCE_DATE_EPOCH, cargo-cyclonedx writes no serial number, but actions/attest refuses
 # an SBOM without one. So make a UUID (version 8) from the archive, the same in each build.
 hash=$(sha256sum <"$output/$name.tar.gz")

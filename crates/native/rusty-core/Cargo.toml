@@ -8,6 +8,11 @@ license.workspace = true
 repository.workspace = true
 publish.workspace = true
 
+[features]
+# The command `run`. It is not a default, because released programs leave it out until its
+# security is complete (https://github.com/aruizrab/rusty-core/issues/369).
+run = ["dep:getrandom", "dep:rand_core", "dep:rusty-core-sctp", "dep:rusty-core-transport", "dep:signal-hook", "dep:rustix"]
+
 [dependencies]
 rusty-core-amf = { path = "../../pure/amf" }
 rusty-core-ausf = { path = "../../pure/ausf" }
@@ -27,6 +32,17 @@ rusty-core-ue = { path = "../../pure/ue" }
 rusty-core-upf = { path = "../../pure/upf" }
 serde.workspace = true
 serde_json.workspace = true
+
+[target.'cfg(target_os = "linux")'.dependencies]
+getrandom = { version = "0.4.4", features = ["sys_rng"], optional = true }
+rand_core = { workspace = true, optional = true }
+rustix = { version = "1.1.5", features = ["net"], optional = true }
+rusty-core-sctp = { path = "../../pure/sctp", optional = true }
+rusty-core-transport = { path = "../transport", optional = true }
+signal-hook = { version = "0.4", default-features = false, optional = true }
+
+[dev-dependencies]
+rand_chacha.workspace = true
 
 [lints]
 workspace = true

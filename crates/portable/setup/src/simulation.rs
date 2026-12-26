@@ -30,7 +30,7 @@ use crate::{
     measurements::Measurements,
     nas_ciphering, subscribers,
     timeline::{Step, Timeline},
-    user_plane::{self, EPOCH, HOST, N4_ADDRESS_OF_SMF, UPF_ADDRESS},
+    user_plane::{self, EPOCH, HOST, UPF_ADDRESS, n4_address_of_smf},
 };
 
 /// What makes the steps of the scenario happen.
@@ -101,7 +101,7 @@ impl Simulation {
         let mut simulation = Self {
             sim: Sim::with_hook(scenario.seed, Between::default()),
             names: BTreeMap::new(),
-            addresses: BTreeMap::from([(SMF, N4_ADDRESS_OF_SMF), (UPF, UPF_ADDRESS)]),
+            addresses: BTreeMap::from([(SMF, n4_address_of_smf(UPF_ADDRESS)), (UPF, UPF_ADDRESS)]),
             registered_at_end: BTreeSet::new(),
             sessions_at_end: BTreeSet::new(),
             answered_pings: BTreeMap::new(),

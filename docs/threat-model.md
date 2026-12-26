@@ -4,13 +4,13 @@ Who and what can influence Rusty Core, what an attacker could do with that, and 
 Assessed on 2026-12-25 on commit `3a32cc6`, by reading the design and the code and by trying some of the
 attacks. No outside expert has checked it. Report a weakness [in private](../SECURITY.md).
 
-**The result:** today the program only runs simulations from a file, so there is little to attack. The
+**The result:** released programs only run simulations from a file, so there is little to attack. The
 most likely serious problem is an attack on how it is built and published. **That changes
-when it opens its first network port**, in the milestone "Outside simulators connect to the core". What most has to be there by then: keys and random numbers
-that do not follow from the seed ([#295](https://github.com/aruizrab/rusty-core/issues/295)), a decision about who may attach ([#296](https://github.com/aruizrab/rusty-core/issues/296)), a limit on what
+when a release opens its first network port**, with the command [`run`](run.md). Its keys and random numbers do not follow from a seed, but these are
+still missing: a decision about who may attach ([#296](https://github.com/aruizrab/rusty-core/issues/296)), a limit on what
 strangers make the core remember ([#297](https://github.com/aruizrab/rusty-core/issues/297)), phones that cannot reach the host or the cluster ([#29](https://github.com/aruizrab/rusty-core/issues/29)), and
 recordings that do not expose real people ([#298](https://github.com/aruizrab/rusty-core/issues/298)). A release can contain parts of a milestone, so
-released programs leave out the command `run` until these are there ([#191](https://github.com/aruizrab/rusty-core/issues/191)).
+released programs leave out the command `run` until these are there ([#369](https://github.com/aruizrab/rusty-core/issues/369)). Whoever builds it reads that first.
 
 **It is not made for a production network**, now or with these fixed.
 
@@ -18,7 +18,7 @@ released programs leave out the command `run` until these are there ([#191](http
 
 | What | Where it is | If it gets out or is changed |
 |---|---|---|
-| Subscriber keys (K, OPc) and the private key of the home network | The UDM and the simulated SIMs, `keys.json` if a scenario asks for it, and the [key file](run.md#keys) of a core in real time (planned) | Today they are test keys that anyone with the scenario can compute. Configured keys would let someone be that subscriber or read their identity |
+| Subscriber keys (K, OPc) and the private key of the home network | The UDM and the simulated SIMs, `keys.json` if a scenario asks for it, and the [key file](run.md#keys) of a core in real time | Today they are test keys that anyone with the scenario can compute. Configured keys would let someone be that subscriber or read their identity |
 | Keys that follow from them, from K_AUSF to K_gNB | AUSF, AMF, phone, gNB, messages under way and saved state | Someone can read and forge the messages of a phone |
 | Identities, places and traffic of subscribers | AMF, SMF, UDM, UPF and every recording, most openly the event tables and `n1-decrypted.pcapng` | Harmless for simulated phones, personal data for real ones |
 | The truth of a recording | The run directory | Research and models rest on false data |
@@ -53,7 +53,9 @@ released programs leave out the command `run` until these are there ([#191](http
 | Command line | `sim`, `validate`, `schema`; text and an exit code | [scenarios.md](scenarios.md#run) |
 | Scenario file | One YAML file, read whole and checked before anything runs | [scenarios.md](scenarios.md#format) |
 | Run directory | New files with the rights that the user's system gives by default. Nothing is overwritten | [datasets.md](datasets.md) |
-| N1, N2, N3, N4 and N6 | Real messages, but only between simulated nodes in one process. No socket is opened | [architecture.md](architecture.md#rules) |
+| N1, N2, N3, N4 and N6 of `sim` | Real messages, but only between simulated nodes in one process. No socket is opened | [architecture.md](architecture.md#rules) |
+| N2 (SCTP 38412) and N3 (UDP 2152) | Only in programs that were built with `run`. Whoever reaches the ports can send to them. Without a configured address, that is only the same machine | [run.md](run.md) |
+| Configuration and keys of `run` | Two YAML files, read whole and checked before a socket opens. It warns if others can read the keys | [run.md](run.md#configuration) |
 | Release files | Signed programs for Linux, published since v0.2.0 | [README.md](../README.md#download-and-verify) |
 
 ### Planned
@@ -61,7 +63,7 @@ released programs leave out the command `run` until these are there ([#191](http
 | Interface | Milestone | Who can send to it | Protection |
 |---|---|---|---|
 | Measurements for Prometheus | Outside simulators connect to the core | Whoever reaches the port | Local machine only unless configured otherwise, and no identities ([#310](https://github.com/aruizrab/rusty-core/issues/310)) |
-| N2 (SCTP 38412) and N3 (UDP 2152) | Outside simulators connect to the core | Whoever reaches the port | The network around it. Encryption is left to the operator, see [#296](https://github.com/aruizrab/rusty-core/issues/296) |
+| N2 (SCTP 38412) and N3 (UDP 2152) in released programs | Outside simulators connect to the core | Whoever reaches the port | The network around it. Encryption is left to the operator, see [#296](https://github.com/aruizrab/rusty-core/issues/296) |
 | N6, to real networks | Outside simulators connect to the core | Phones, and hosts that answer them | Phones cannot reach the host or the cluster ([#29](https://github.com/aruizrab/rusty-core/issues/29)) |
 | Recordings opened in the console | A saved run opens in the browser | Whoever made the recording | [#299](https://github.com/aruizrab/rusty-core/issues/299) |
 | Container image | Outside simulators connect to the core | | No special rights ([#181](https://github.com/aruizrab/rusty-core/issues/181)) |
@@ -103,7 +105,7 @@ missing.
 | A malformed message stops the core | High | **High** | Decoders return errors, set limits before they reserve memory and are fuzzed on each pull request. Scenarios can send damaged and random messages | **[#302](https://github.com/aruizrab/rusty-core/issues/302)** |
 | A phone claims to be another one | Medium | **High** | 5G-AKA. A new connection replaces the old one only after the phone has proved who it is. Answers are compared in constant time | |
 | Someone changes or repeats the signaling of a phone | Medium | **High** | Integrity protection is always on (128-NIA2), a count is accepted once, and new keys come before the counts run out (TS 33.501 §6.4.3.2, TS 24.501 §4.4.3.5) | Other algorithms: [#41](https://github.com/aruizrab/rusty-core/issues/41) |
-| Someone follows a phone by its identity | Medium | Medium | SUCI with both profiles, on by default. Temporary identities are random and change with each registration (TS 33.501 §6.12.2 and §6.12.3) | Real randomness: [#295](https://github.com/aruizrab/rusty-core/issues/295) |
+| Someone follows a phone by its identity | Medium | Medium | SUCI with both profiles, on by default. Temporary identities are random and change with each registration (TS 33.501 §6.12.2 and §6.12.3) | In `run`, they come from the operating system |
 | Phones flood the core with registrations | High | **High** | Every wait ends after a time, and up to 32 messages wait for a phone | **[#297](https://github.com/aruizrab/rusty-core/issues/297)**, **[#115](https://github.com/aruizrab/rusty-core/issues/115)** |
 | A phone sends packets with the address of another | Medium | Medium | The rules of the SMF accept only its own address from its tunnel | |
 | A phone reaches the host, the cluster or cloud metadata through N6 | High | **High** | There is only a simulated network today | **[#29](https://github.com/aruizrab/rusty-core/issues/29)** |
@@ -112,7 +114,7 @@ missing.
 
 | Threat | Likely | Damage | What stands in the way | Missing |
 |---|---|---|---|---|
-| Someone predicts keys, challenges or temporary identities from the seed | High | **High** | Harmless in `sim`, where it is intended | **[#295](https://github.com/aruizrab/rusty-core/issues/295)** |
+| Someone predicts keys, challenges or temporary identities from the seed | High | **High** | Harmless in `sim`, where it is intended. `run` takes random numbers from the operating system and keys from a file, and has no seed. The type of its scheduler does not allow another source | |
 | A stranger attaches as a gNB and gets the K_gNB of phones | Medium | **High** | Numbers of another gNB's phones are refused. But any gNB with the right network is accepted | **[#296](https://github.com/aruizrab/rusty-core/issues/296)** |
 | Someone injects packets into tunnels, or closes them | Medium | **High** | Tunnel numbers are random, but the sender is not checked | **[#296](https://github.com/aruizrab/rusty-core/issues/296)** |
 | Someone reads N2, N3 or N4 | Medium | **High** | Nothing in the program. TS 33.501 §9.2, §9.3 and §9.9 ask for IPsec, unless the place is physically secure | **[#296](https://github.com/aruizrab/rusty-core/issues/296)**, **[#301](https://github.com/aruizrab/rusty-core/issues/301)**, **[#311](https://github.com/aruizrab/rusty-core/issues/311)** |
@@ -137,7 +139,7 @@ missing.
 
 | Threat | Likely | Damage | What stands in the way | Missing |
 |---|---|---|---|---|
-| Configured keys end up in output, a recording or the API | Medium | **High** | They are in a [file of their own](run.md#keys), whose errors never repeat what it says. Key types cannot be written by accident: `Debug` hides them and they do not serialize without an explicit choice. Whoever watches a run gets messages without keys, and tests search recordings for them. Export is off by default and covers only generated keys | **[#295](https://github.com/aruizrab/rusty-core/issues/295)** for configured ones |
+| Configured keys end up in output, a recording or the API | Medium | **High** | They are in a [file of their own](run.md#keys), whose errors never repeat what it says. Key types cannot be written by accident: `Debug` hides them and they do not serialize without an explicit choice. Whoever watches a run gets messages without keys, and tests search recordings for them. Export is off by default and covers only generated keys. `run` cannot export any | |
 | Keys stay in memory or in a crash dump | Low | Medium | Keys are erased when dropped. Copies on the stack can remain, and of the text of a file with keys also on the heap | |
 | Someone learns a key from how long an operation takes | Low | **High** | Comparisons in constant time, and AES and elliptic curves from the RustCrypto and dalek libraries. We did not measure it | |
 | A shared recording exposes real subscribers | Medium | **High** | There are only simulated phones today | **[#298](https://github.com/aruizrab/rusty-core/issues/298)** |

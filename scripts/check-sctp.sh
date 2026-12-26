@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Compare our SCTP with that of the Linux kernel, in both roles, and check which of them the
-# core uses where. The kernel runs in a virtual machine, because where it has SCTP it answers
+# core uses where, and connect a radio and a phone to `rusty-core run`. The kernel runs in a virtual machine, because where it has SCTP it answers
 # our packets too.
 # Usage: scripts/check-sctp.sh [name of a test]
 #
@@ -44,9 +44,13 @@ install -m 755 "$sources/load.sh" "$root/modules/load"
 # The machine has no libraries.
 target=$(rustc -vV | sed -n 's/^host: //p')
 RUSTFLAGS='-C target-feature=+crt-static' \
-  cargo build --locked -p rusty-core-transport --example echo --target "$target"
-cp "target/$target/debug/examples/echo" "$root/bin/echo-n2"
+  cargo build --locked -p rusty-core-transport -p rusty-core --features rusty-core/run \
+  --example echo --bin rusty-core --target "$target"
+# The machine has little memory, and that is where its files are.
+strip -o "$root/bin/echo-n2" "target/$target/debug/examples/echo"
+strip -o "$root/bin/rusty-core" "target/$target/debug/rusty-core"
 (cd "$root" && find . | cpio --quiet -o -H newc | gzip -1) >"$SCTP_VM/files"
 
-cargo test --locked -p rusty-core-sctp -p rusty-core-transport --test kernel --test node -- \
+cargo test --locked -p rusty-core-sctp -p rusty-core-transport -p rusty-core \
+  --features rusty-core/run --test kernel --test node --test run -- \
   --ignored "$@"

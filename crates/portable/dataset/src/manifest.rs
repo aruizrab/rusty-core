@@ -25,9 +25,14 @@ pub(crate) struct Manifest {
     /// [`COMMIT`].
     #[serde(skip_serializing_if = "Option::is_none")]
     commit: Option<&'static str>,
-    /// [`Scenario::hash`].
-    scenario: String,
-    seed: u64,
+    /// [`Scenario::hash`]. Only a simulation has a scenario and a seed.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    scenario: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    seed: Option<u64>,
+    /// Says so if the same version cannot make the same dataset again.
+    #[serde(skip_serializing_if = "Clone::clone")]
+    repeatable: bool,
     tables: Tables,
     /// Every other file of the dataset, by name.
     files: BTreeMap<&'static str, FileEntry>,
@@ -51,11 +56,22 @@ pub(crate) struct FileEntry {
 impl Manifest {
     pub(crate) fn new(scenario: &Scenario) -> Self {
         Self {
+            scenario: Some(scenario.hash()),
+            seed: Some(scenario.seed),
+            repeatable: true,
+            ..Self::live()
+        }
+    }
+
+    /// For a run with radios outside, which nobody can repeat.
+    pub(crate) fn live() -> Self {
+        Self {
             format: FORMAT,
             version: VERSION,
             commit: COMMIT,
-            scenario: scenario.hash(),
-            seed: scenario.seed,
+            scenario: None,
+            seed: None,
+            repeatable: false,
             tables: Tables {
                 schema: tables::SCHEMA,
                 parquet_writer: parquet::WRITER,
