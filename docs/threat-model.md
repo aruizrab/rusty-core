@@ -18,7 +18,7 @@ released programs leave out the command `run` until these are there ([#191](http
 
 | What | Where it is | If it gets out or is changed |
 |---|---|---|
-| Subscriber keys (K, OPc) and the private key of the home network | The UDM and the simulated SIMs, and `keys.json` if a scenario asks for it | Today they are test keys that anyone with the scenario can compute. Configured keys would let someone be that subscriber or read their identity |
+| Subscriber keys (K, OPc) and the private key of the home network | The UDM and the simulated SIMs, `keys.json` if a scenario asks for it, and the [key file](run.md#keys) of a core in real time (planned) | Today they are test keys that anyone with the scenario can compute. Configured keys would let someone be that subscriber or read their identity |
 | Keys that follow from them, from K_AUSF to K_gNB | AUSF, AMF, phone, gNB, messages under way and saved state | Someone can read and forge the messages of a phone |
 | Identities, places and traffic of subscribers | AMF, SMF, UDM, UPF and every recording, most openly the event tables and `n1-decrypted.pcapng` | Harmless for simulated phones, personal data for real ones |
 | The truth of a recording | The run directory | Research and models rest on false data |
@@ -137,8 +137,8 @@ missing.
 
 | Threat | Likely | Damage | What stands in the way | Missing |
 |---|---|---|---|---|
-| Configured keys end up in output, a recording or the API | Medium | **High** | Key types cannot be written by accident: `Debug` hides them and they do not serialize without an explicit choice. Whoever watches a run gets messages without keys, and tests search recordings for them. Export is off by default and covers only generated keys | **[#295](https://github.com/aruizrab/rusty-core/issues/295)** for configured ones |
-| Keys stay in memory or in a crash dump | Low | Medium | Keys are erased when dropped. Copies on the stack can remain | |
+| Configured keys end up in output, a recording or the API | Medium | **High** | They are in a [file of their own](run.md#keys), whose errors never repeat what it says. Key types cannot be written by accident: `Debug` hides them and they do not serialize without an explicit choice. Whoever watches a run gets messages without keys, and tests search recordings for them. Export is off by default and covers only generated keys | **[#295](https://github.com/aruizrab/rusty-core/issues/295)** for configured ones |
+| Keys stay in memory or in a crash dump | Low | Medium | Keys are erased when dropped. Copies on the stack can remain, and of the text of a file with keys also on the heap | |
 | Someone learns a key from how long an operation takes | Low | **High** | Comparisons in constant time, and AES and elliptic curves from the RustCrypto and dalek libraries. We did not measure it | |
 | A shared recording exposes real subscribers | Medium | **High** | There are only simulated phones today | **[#298](https://github.com/aruizrab/rusty-core/issues/298)** |
 

@@ -1,0 +1,282 @@
+//! The configuration of a core in real time, and its keys.
+
+use std::net::Ipv4Addr;
+use std::time::Duration;
+
+use rusty_core_crypto::Profile;
+use rusty_core_scenario::{Ciphering, Configuration, Interface, KeyFile, Problem, SctpChoice};
+
+const SMALL: &str = "
+format: 1
+network:
+  plmn: 999-70
+  slices: [2-0000FF, 1]
+";
+
+const K: &str = "00112233445566778899001122334455";
+const OPC: &str = "63bfa50ee6523365ff14c1f45f88737d";
+/// Of the test data in TS 33.501 §C.4.3.1.
+const PRIVATE: &str = "c53c22208b61860b06c62e5406a7b330c2b577aa5558981510d128247d38bd1d";
+
+fn configuration() -> Configuration {
+    Configuration::parse(SMALL).expect("it is valid")
+}
+
+fn keys(home_network: &str, subscribers: &str) -> String {
+    format!("format: 1\nhome_network:{home_network}\nsubscribers:{subscribers}\n")
+}
+
+fn good_keys() -> String {
+    keys(
+        &format!("\n  - {{id: 1, profile: a, private_key: {PRIVATE}}}"),
+        &format!("\n  - {{supi: imsi-999700000000001, k: {K}, opc: {OPC}}}"),
+    )
+}
+
+fn problems<T: std::fmt::Debug>(result: Result<T, Vec<Problem>>) -> Vec<String> {
+    let problems = result.expect_err("something is wrong");
+    problems.iter().map(ToString::to_string).collect()
+}
+
+#[test]
+fn a_small_configuration_serves_only_this_machine() {
+    let found = configuration();
+    let slices: Vec<_> = found.slices.iter().map(ToString::to_string).collect();
+    assert_eq!(slices, ["1", "2-0000FF"]);
+    assert_eq!(found.ciphering, Ciphering::Nea2);
+    let local = Ipv4Addr::new(127, 0, 0, 5);
+    assert_eq!(found.n2.addresses, [local]);
+    assert_eq!(found.n2.sctp, SctpChoice::Auto);
+    assert_eq!(found.n3_address, local);
+    assert_eq!(found.capture.interfaces, []);
+    assert_eq!(found.capture.measure_every, Duration::from_secs(1));
+}
+
+#[test]
+fn everything_can_be_configured() {
+    let yaml = "
+format: 1
+network: {plmn: 001-01, slices: [1], ciphering: nea0}
+n2: {addresses: [192.0.2.1, \"2001:db8::1\"], sctp: user_space}
+n3: {address: 192.0.2.2}
+capture: {interfaces: [n4, n2, n3], measure_every: 10s}
+";
+    let found = Configuration::parse(yaml).unwrap();
+    assert_eq!(found.ciphering, Ciphering::Nea0);
+    let addresses: Vec<_> = found.n2.addresses.iter().map(ToString::to_string).collect();
+    assert_eq!(addresses, ["192.0.2.1", "2001:db8::1"]);
+    assert_eq!(found.n2.sctp, SctpChoice::UserSpace);
+    assert_eq!(found.n3_address, Ipv4Addr::new(192, 0, 2, 2));
+    assert_eq!(
+        found.capture.interfaces,
+        [Interface::N2, Interface::N3, Interface::N4]
+    );
+    assert_eq!(found.capture.measure_every, Duration::from_secs(10));
+}
+
+#[test]
+fn contradictions_are_reported_together() {
+    let yaml = "
+format: 2
+network: {plmn: 001-01, slices: [1, 1]}
+n2: {addresses: [0.0.0.0, 192.0.2.1, 192.0.2.1]}
+n3: {address: 224.0.0.1}
+capture: {interfaces: [n1, n2, n2], measure_every: 1us}
+";
+    let expected = [
+        "2:9: format 2 is not supported, this version reads format 1",
+        "3:37: slice 1 is already on line 3",
+        "4:18: gNBs are told this address, so \"any\" is not possible here. Name those of this machine",
+        "4:38: the address 192.0.2.1 is already on line 4",
+        "5:15: 224.0.0.1 is not the address of one machine",
+        "6:24: phones outside send N1 inside N2, so capture `n2`",
+        "6:32: this interface is already on line 6",
+        "6:52: `measure_every` has to be at least `1ms`",
+    ];
+    assert_eq!(problems(Configuration::parse(yaml)), expected);
+    let written_as_ipv6 = "n2: {addresses: [\"::ffff:0.0.0.0\", \"::ffff:224.0.0.1\"]}\n";
+    let written_as_ipv6 = SMALL.to_owned() + written_as_ipv6;
+    assert_eq!(problems(Configuration::parse(&written_as_ipv6)).len(), 2);
+    let none = SMALL.to_owned() + "n2: {addresses: []}\n";
+    let expected = ["6:17: N2 needs at least one address"];
+    assert_eq!(problems(Configuration::parse(&none)), expected);
+}
+
+/// It would say that the core can protect itself in a way that it cannot, or that keys may be
+/// in this file.
+#[test]
+fn unknown_words_are_refused() {
+    for line in [
+        "seed: 1",
+        "subscribers: []",
+        "n2: {port: 1}",
+        "n2: {sctp: tcp}",
+        "capture: {export_keys: true}",
+    ] {
+        let yaml = format!("{SMALL}{line}\n");
+        assert_eq!(problems(Configuration::parse(&yaml)).len(), 1, "{line}");
+    }
+}
+
+#[test]
+fn keys_are_read() {
+    let found = KeyFile::parse(&good_keys(), &configuration()).unwrap();
+    let [(id, key)] = found.home_network.iter().collect::<Vec<_>>()[..] else {
+        panic!("{found:?}");
+    };
+    assert_eq!((id.get(), key.profile), (1, Profile::A));
+    assert_eq!(key.private_key.as_bytes()[..2], [0xc5, 0x3c]);
+    let [(supi, subscriber)] = found.subscribers.iter().collect::<Vec<_>>()[..] else {
+        panic!("{found:?}");
+    };
+    assert_eq!(supi.to_string(), "imsi-999700000000001");
+    assert_eq!(subscriber.k.as_bytes()[..3], [0x00, 0x11, 0x22]);
+    assert_eq!(subscriber.opc.as_bytes()[14..], [0x73, 0x7d]);
+    assert_eq!(subscriber.slices, configuration().slices);
+}
+
+/// Digits only, and what looks like a number in scientific notation, are text all the same.
+/// As many as our goals name (docs/goals.md).
+#[test]
+fn many_subscribers_fit() {
+    let entry =
+        |number| format!("\n  - {{supi: imsi-999700{number:09}, k: {K}, opc: {OPC}, slices: [1]}}");
+    let subscribers: String = (1..=100_000).map(entry).collect();
+    let keys = KeyFile::parse(&keys(" []", &subscribers), &configuration()).unwrap();
+    assert_eq!(keys.subscribers.len(), 100_000);
+}
+
+#[test]
+fn keys_that_look_like_numbers_are_read() {
+    for k in [
+        "0".repeat(32),
+        "12345678901234567890123456789012".to_owned(),
+        "1234567890123456789012345678e012".to_owned(),
+        "0123456789ABCDEF0123456789abcdef".to_owned(),
+    ] {
+        let yaml = good_keys().replace(K, &k);
+        let found = KeyFile::parse(&yaml, &configuration()).unwrap();
+        let subscriber = found.subscribers.values().next().unwrap();
+        let octets = subscriber.k.as_bytes();
+        let hex = octets.map(|octet| format!("{octet:02x}")).concat();
+        assert_eq!(hex, k.to_lowercase());
+    }
+}
+
+#[test]
+fn a_subscriber_can_have_some_slices() {
+    let yaml = good_keys().replace("opc:", "slices: [1], opc:");
+    let found = KeyFile::parse(&yaml, &configuration()).unwrap();
+    let subscriber = found.subscribers.values().next().unwrap();
+    assert_eq!(subscriber.slices, ["1".parse().unwrap()]);
+}
+
+#[test]
+fn mistakes_in_the_keys_are_reported_together() {
+    let home_network = format!(
+        "
+  - {{id: 0, profile: c, private_key: 12}}
+  - {{id: 1, profile: b, private_key: {}}}
+  - {{id: 2, profile: a, private_key: {PRIVATE}}}
+  - {{id: 2, profile: a, private_key: {PRIVATE}}}",
+        "0".repeat(64)
+    );
+    let subscribers = format!(
+        "
+  - {{supi: 1, k: 1, opc: {OPC}0}}
+  - {{supi: imsi-999700000000001, k: {K}, opc: {OPC}, slices: [1, 3, 1]}}
+  - {{supi: imsi-999700000000001, k: {K}, opc: {OPC}, slices: []}}
+  - {{supi: imsi-001010000000001, k: {K}, opc: {OPC}}}"
+    );
+    let found = problems(KeyFile::parse(
+        &keys(&home_network, &subscribers),
+        &configuration(),
+    ));
+    let without_columns = |line: &String| {
+        let mut parts = line.splitn(3, ':');
+        let line = parts.next().unwrap().to_owned();
+        line + parts.nth(1).unwrap()
+    };
+    let found: Vec<_> = found.iter().map(without_columns).collect();
+    let expected = [
+        "3 this has to be a number from 1 to 255",
+        "3 this has to be `a` or `b`",
+        "3 this has to be a private key of 64 hexadecimal digits",
+        "4 this is not a key for this profile",
+        "6 there is already a key 2 on line 5",
+        "8 this has to be `imsi-` and 6 to 15 digits",
+        "8 this has to be a key of 32 hexadecimal digits",
+        "8 this has to be a key of 32 hexadecimal digits",
+        "9 this has to be a slice of the network",
+        "9 slice 1 is already on line 9",
+        "10 this subscriber is already on line 9",
+        "10 a subscriber needs at least one slice. Without `slices`, it may use all",
+        "11 this SUPI does not belong to network 999-70, and roaming is not supported",
+    ];
+    assert_eq!(found, expected);
+}
+
+/// Damages the file in every place, so that a key ends up where something else belongs.
+#[test]
+fn no_error_and_no_debug_output_shows_a_key() {
+    let configuration = configuration();
+    let whole = good_keys();
+    let mut damaged = vec![
+        whole.replace("k: ", "k:"),
+        whole.replace("k: ", ""),
+        whole.replace("supi: ", "{} "),
+        whole.replace("id: 1", &format!("id: {K}")),
+        whole.replace("id: 1", &format!("{K}: 1")),
+        whole.replace("imsi-999700000000001", OPC),
+        whole.replace("profile: a", &format!("profile: {PRIVATE}")),
+        whole.replace("format: 1", &format!("format: {K}")),
+        whole.replace("subscribers:", &format!("subscribers: &{K}")),
+        whole.replace("opc:", &format!("slices: [{K}], opc:")),
+        whole.replace("opc:", &format!("slices: {K}, opc:")),
+    ];
+    for (at, _) in whole.char_indices() {
+        for new in ["", "\"", "{", "]", ": ", "\n", "0", "*", "!"] {
+            damaged.push(format!("{}{new}{}", &whole[..at], &whole[at + 1..]));
+        }
+    }
+    let secret: Vec<_> = [K, OPC, PRIVATE]
+        .iter()
+        .flat_map(|key| (0..key.len() - 5).map(|at| &key[at..at + 6]))
+        .collect();
+    let mut errors = 0;
+    for yaml in damaged {
+        let text = match KeyFile::parse(&yaml, &configuration) {
+            Ok(keys) => format!("{keys:?}"),
+            Err(problems) => {
+                errors += 1;
+                format!("{problems:?}")
+            }
+        };
+        let text = text.replace("imsi-999700000000001", "").to_lowercase();
+        let shown = secret.iter().find(|part| text.contains(**part));
+        assert_eq!(shown, None, "{text}\n{yaml}");
+    }
+    assert!(errors > 1000, "{errors}");
+}
+
+/// The examples in the documentation are right.
+#[test]
+fn the_documented_files_are_valid() {
+    let text = include_str!("../../../../docs/run.md");
+    let blocks: Vec<_> = text.split("```yaml\n").skip(1).collect();
+    let blocks = blocks
+        .iter()
+        .map(|block| block.split("```").next().unwrap());
+    let [small, whole, keys] = blocks.collect::<Vec<_>>()[..] else {
+        panic!("there are other examples now");
+    };
+    let small = Configuration::parse(small).unwrap();
+    let mut whole = Configuration::parse(whole).unwrap();
+    let keys = keys.replacen("...", PRIVATE, 1).replacen("...", K, 1);
+    let keys = keys.replacen("...", OPC, 1);
+    assert_eq!(KeyFile::parse(&keys, &whole).unwrap().subscribers.len(), 1);
+    // What the longer one spells out are the defaults.
+    whole.slices.pop();
+    whole.capture.interfaces.clear();
+    assert_eq!(whole, small);
+}

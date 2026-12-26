@@ -1,0 +1,101 @@
+//! The functions of the core, one of each, for a simulation and for a core in real time.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::net::Ipv4Addr;
+use std::num::NonZeroU8;
+
+use rusty_core_amf::{self as amf, Amf};
+use rusty_core_ausf::{self as ausf, Ausf};
+use rusty_core_codec::pfcp::Timestamp;
+use rusty_core_crypto::NasAlgorithm;
+use rusty_core_data_network::{self as data_network, DataNetwork};
+use rusty_core_node::NodeId;
+use rusty_core_types::{AmfId, Guami, Plmn, Snssai, Supi};
+use rusty_core_udm::{HomeNetworkKey, Subscriber, Udm};
+use rusty_core_upf::{Gnbs, Upf};
+
+use crate::{
+    AnyNode, SetupError,
+    user_plane::{self, HOST},
+};
+
+/// Where gNBs outside send their messages for N2.
+pub const AMF: NodeId = NodeId::new(1, 0);
+pub(crate) const AUSF: NodeId = NodeId::new(2, 0);
+pub(crate) const UDM: NodeId = NodeId::new(3, 0);
+pub(crate) const SMF: NodeId = NodeId::new(4, 0);
+/// Where gNBs outside send their packets on N3.
+pub const UPF: NodeId = NodeId::new(5, 0);
+/// The only data network. Nobody configures it.
+const INTERNET: NodeId = NodeId::new(6, 0);
+
+pub(crate) const AMF_NAME: &str = "amf";
+pub(crate) const AUSF_NAME: &str = "ausf";
+pub(crate) const UDM_NAME: &str = "udm";
+pub(crate) const SMF_NAME: &str = "smf";
+pub(crate) const UPF_NAME: &str = "upf";
+
+/// What differs between the cores of two runs.
+pub(crate) struct Core<'a> {
+    pub(crate) plmn: Plmn,
+    pub(crate) slices: &'a [Snssai],
+    pub(crate) ciphering: NasAlgorithm,
+    pub(crate) subscribers: BTreeMap<Supi, Subscriber>,
+    pub(crate) home_network_keys: BTreeMap<NonZeroU8, HomeNetworkKey>,
+    pub(crate) gnbs: Gnbs,
+    /// On N3 and N4.
+    pub(crate) upf_address: Ipv4Addr,
+    /// The date at time zero.
+    pub(crate) epoch: Timestamp,
+}
+
+impl Core<'_> {
+    /// The functions with their names, in the order in which they start.
+    pub(crate) fn nodes(self) -> Result<[(NodeId, &'static str, AnyNode); 6], SetupError> {
+        let Self {
+            plmn,
+            slices,
+            ciphering,
+            subscribers,
+            home_network_keys,
+            gnbs,
+            upf_address,
+            epoch,
+        } = self;
+        let amf = Amf::new(amf::Config {
+            name: AMF_NAME.try_into()?,
+            guami: Guami {
+                plmn,
+                amf: AmfId::new(1, 1, 1)?,
+            },
+            slices: slices.to_vec(),
+            ciphering,
+            ausf: AUSF,
+            udm: UDM,
+            smfs: user_plane::smf_choices(slices, SMF),
+        })?;
+        let ausf = Ausf::new(ausf::Config {
+            udm: UDM,
+            serving_networks: BTreeSet::from([plmn.into()]),
+        });
+        let udm = Udm::new(subscribers, home_network_keys);
+        let smf = user_plane::smf(slices, UPF, UDM, epoch);
+        let upf = Upf::new(user_plane::upf(gnbs, upf_address, SMF, INTERNET, epoch));
+        let internet = DataNetwork::new(data_network::Config {
+            upf: UPF,
+            host: HOST,
+        });
+        Ok([
+            (AMF, AMF_NAME, AnyNode::Amf(amf)),
+            (AUSF, AUSF_NAME, AnyNode::Ausf(ausf)),
+            (UDM, UDM_NAME, AnyNode::Udm(udm)),
+            (SMF, SMF_NAME, AnyNode::Smf(Box::new(smf))),
+            (UPF, UPF_NAME, AnyNode::Upf(Box::new(upf))),
+            (
+                INTERNET,
+                user_plane::INTERNET,
+                AnyNode::DataNetwork(internet),
+            ),
+        ])
+    }
+}

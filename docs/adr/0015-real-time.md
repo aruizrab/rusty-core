@@ -25,8 +25,8 @@ build a server.
 - A fault found with an outside radio happens in the same code as in a simulation, and a recording of it has the
   same files.
 - `run` cannot use more than one core of the processor for the functions. A simulation of 100,000 phones is
-  faster than real time that way ([performance](../performance.md)). User traffic is the first thing that could
-  need more.
+  faster than real time that way, but recording everything can take that lead away
+  ([performance](../performance.md)). User traffic is the first thing that could need more.
 - An input that takes long to handle delays all others. No function waits for anything while it handles one.
 - The clock only decides when something is handled. A timer keeps the time for which it was set, also if the
   program gets to it a little later.
