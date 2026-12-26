@@ -126,6 +126,7 @@ mod tests {
                 complaints.lost += 1;
                 complaints.lost_on_n6 += 2;
                 complaints.closed.add([10, 0, 0, 1].into());
+                complaints.tunnels.add([192, 0, 2, 9].into());
                 complaints.unsupported += 3;
                 for last in 1..=2 {
                     let mut strangers = Strangers::default();
@@ -137,7 +138,7 @@ mod tests {
             }
             complaints.report(Duration::from_millis(millis))
         };
-        assert_eq!(report(true, 0).len(), 6);
+        assert_eq!(report(true, 0).len(), 7);
         assert_eq!(report(true, 1), []);
         assert_eq!(report(true, 999), []);
         let refused = |what| {
@@ -158,6 +159,12 @@ mod tests {
             (
                 "n6",
                 "refused packets to addresses that are not open to phones: 2, the last to 10.0.0.1"
+                    .to_owned(),
+            ),
+            (
+                "n6",
+                "refused packets to UDP port 2152, which is closed to phones at every address: 2, \
+                 the last to 192.0.2.9"
                     .to_owned(),
             ),
             (

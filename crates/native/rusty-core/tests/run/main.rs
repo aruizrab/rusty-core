@@ -123,6 +123,14 @@ subscribers: [{{supi: {SUPI}, k: {K}, opc: {OPC}}}]
         self.repeat_until(command, |run| is_done(radio::phone(&run.radio)));
     }
 
+    /// Waits until the core prints this after a time and an interface.
+    fn wait_for_note(&mut self, text: &str) {
+        self.lab.wait_until(text, |lab| {
+            let mut lines = lab.lines.iter();
+            lines.any(|line| line.contains(text))
+        });
+    }
+
     fn repeat_until(&mut self, command: &Command, is_done: impl Fn(&Self) -> bool) {
         let start = Instant::now();
         let mut told = 0;
@@ -315,13 +323,22 @@ fn over_our_own_sctp_to_a_real_network() {
 #[ignore = "needs a virtual machine"]
 fn over_our_own_sctp_through_a_tun_device() {
     let configuration = with_real_network("access: tun, device: rusty0");
+    let make = "user tun rusty0; ip link set rusty0 up; ip route add 10.0.0.0/9 dev rusty0";
     let commands = [
         "chmod 666 /dev/net/tun",
-        "user tun rusty0; ip link set rusty0 up; ip route add 10.0.0.0/9 dev rusty0",
+        make,
         "echo 1 >/proc/sys/net/ipv4/ip_forward",
     ];
     let mut run = Run::prepared("run-tun", false, &configuration, &commands);
     only_one_address_answers(&mut run, "10.0.0.1");
+
+    // It notices when somebody deletes the device and makes it again.
+    run.lab.vm.run("ip link delete rusty0");
+    run.wait_for_note("the TUN device rusty0 does not work any more");
+    run.lab.vm.run(make);
+    run.wait_for_note("the TUN device rusty0 works again");
+    let before = radio::phone(&run.radio).answered_pings();
+    run.repeat(&ping(), |phone| phone.answered_pings() > before);
 
     // Without the device, it does not start.
     let vm = &mut run.lab.vm;

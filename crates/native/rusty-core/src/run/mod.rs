@@ -256,6 +256,9 @@ fn serve(
             for (interface, text) in complaints.report(started.elapsed()) {
                 observers.printer.note(interface, &text, sim.now());
             }
+            for text in content.notes_on_n6 {
+                observers.printer.note("n6", &text, sim.now());
+            }
             for report in content.n2 {
                 let news = match report {
                     Report::Status(status) => vec![News::Note(status.to_string())],

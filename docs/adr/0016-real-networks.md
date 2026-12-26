@@ -22,7 +22,7 @@ network around it, and the addresses at which clouds tell their machines secrets
   special range only if it lies inside it, so `0.0.0.0/0` does not open the network of the user or the secrets of a cloud.
 - **The port of GTP-U is closed everywhere.** Packets of phones come from the address of the core, so a gNB would take
   a forged one for a packet of the UPF. Not every gNB is on a list.
-- **The number of conversations is limited**, for each phone and in total. If there are too many, one of the
+- **With sockets, the number of conversations is limited**, for each phone and in total. If there are too many, one of the
   phones with the most gives up the one in which it was silent for longest.
 - **A TUN device is an option**, for those who may configure the machine. Somebody else makes it, and the program only opens
   it, so it still needs no rights. It checks each packet as with sockets, so nobody depends on a firewall for that.

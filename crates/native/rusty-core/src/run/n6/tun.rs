@@ -5,6 +5,7 @@
 
 use std::fs;
 use std::io;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread;
 use std::time::Duration;
 
@@ -23,10 +24,21 @@ const PAUSE: Duration = Duration::from_millis(100);
 const UP: u32 = 1;
 
 /// A TUN device that somebody made for this program.
-pub(super) struct Device(SyncDevice);
+pub(super) struct Device {
+    name: String,
+    /// Another one if somebody deletes the device and makes it again.
+    current: Mutex<Arc<SyncDevice>>,
+}
 
 impl Device {
     pub(super) fn open(name: &str) -> Result<Self, String> {
+        Ok(Self {
+            name: name.to_owned(),
+            current: Mutex::new(Self::connect(name)?),
+        })
+    }
+
+    fn connect(name: &str) -> Result<Arc<SyncDevice>, String> {
         // A program with enough rights would make a new one, and no packet would find it.
         let flags = |file: &str| {
             let text = fs::read_to_string(format!("/sys/class/net/{name}/{file}")).ok()?;
@@ -45,25 +57,29 @@ impl Device {
             .build_sync()
             .and_then(|device| device.set_nonblocking(true).map(|()| device));
         device
-            .map(Self)
+            .map(Arc::new)
             .map_err(|error| format!("cannot use the TUN device {name}: {error}. {help}"))
     }
 
     /// The packet has to be one of IPv4.
     pub(super) fn send(&self, packet: &[u8]) -> Result<(), Unsupported> {
-        // With options, a sender could choose a way through hosts that are closed.
-        if packet.first() != Some(&PLAIN) {
-            return Err(Unsupported);
-        }
-        drop(self.0.send(packet));
+        let packet = without_options(packet)?;
+        let device = Arc::clone(&self.current());
+        drop(device.send(packet));
         Ok(())
+    }
+
+    fn current(&self) -> MutexGuard<'_, Arc<SyncDevice>> {
+        self.current.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     /// Reads packets for phones into `inbox` until the core ends.
     pub(super) fn read(&self, inbox: &Inbox) {
         let mut buffer = vec![0; usize::from(u16::MAX)];
+        let mut device = Arc::clone(&self.current());
+        let mut is_gone = false;
         while inbox.is_open() {
-            match self.0.recv(&mut buffer) {
+            match device.recv(&mut buffer) {
                 Ok(length) => {
                     let packet = &buffer[..length];
                     if is_for_phone(packet) {
@@ -71,15 +87,40 @@ impl Device {
                     }
                 }
                 Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
-                    let mut waiting = [PollFd::new(&self.0, PollFlags::IN)];
+                    let mut waiting = [PollFd::new(&*device, PollFlags::IN)];
                     if poll(&mut waiting, Some(&PATIENCE)).is_err() {
                         thread::sleep(PAUSE);
                     }
                 }
-                // Somebody may have taken it down, and may bring it back.
-                Err(_) => thread::sleep(PAUSE),
+                Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+                Err(error) => {
+                    let name = &self.name;
+                    if !is_gone {
+                        is_gone = true;
+                        inbox.note_n6(format!(
+                            "the TUN device {name} does not work any more: {error}. Make it again, \
+                             see docs/run.md"
+                        ));
+                    }
+                    thread::sleep(PAUSE);
+                    if let Ok(new) = Self::connect(name) {
+                        is_gone = false;
+                        device = Arc::clone(&new);
+                        *self.current() = new;
+                        inbox.note_n6(format!("the TUN device {name} works again"));
+                    }
+                }
             }
         }
+    }
+}
+
+/// With options, a sender could choose a way through hosts that are closed.
+fn without_options(packet: &[u8]) -> Result<&[u8], Unsupported> {
+    if packet.first() == Some(&PLAIN) {
+        Ok(packet)
+    } else {
+        Err(Unsupported)
     }
 }
 
@@ -102,6 +143,15 @@ mod tests {
         // This one is no TUN device.
         let other = Device::open("lo").err().unwrap();
         assert!(other.starts_with("there is no TUN device lo"));
+    }
+
+    #[test]
+    fn packets_with_options_do_not_leave() {
+        let plain = [0x45; 24];
+        assert_eq!(without_options(&plain), Ok(&plain[..]));
+        // Its header is one word longer.
+        assert_eq!(without_options(&[0x46; 24]), Err(Unsupported));
+        assert_eq!(without_options(&[]), Err(Unsupported));
     }
 
     #[test]
