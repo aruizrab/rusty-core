@@ -6,7 +6,7 @@ use core::time::Duration;
 
 use rusty_core_codec::{
     nas::{
-        DlNasTransport, NasContainer, RequestType, Side, UlNasTransport,
+        DlNasTransport, GmmCause, NasContainer, RequestType, Side, UlNasTransport,
         sm::{
             self, Body, DecodeError, EstablishmentAccept, EstablishmentRequest, Fault,
             FlowDescription, PduAddress, QosRule, ReleaseCommand, ReleaseComplete, ReleaseRequest,
@@ -914,6 +914,10 @@ impl Phone {
                 self.drop_message(ctx);
                 return;
             }
+        }
+        if cause == GmmCause::RestrictedServiceArea {
+            // §5.5.1.3.2 t.
+            registered.needs_update();
         }
         (registered.sessions).drop_session(id, SessionFailure::NotForwarded(cause), ctx);
     }

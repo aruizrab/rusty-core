@@ -98,7 +98,7 @@ impl Phone {
         ctx: &mut Ctx<'_>,
     ) -> State {
         let is_needed = matches!(registered.update.as_deref(), Some(Update::Needed));
-        if !is_needed || registered.is_asking() {
+        if !is_needed || registered.is_asking() || registered.may_not_update() {
             return State::Registered(registered);
         }
         let (Some(guti), Some(key_set)) = (

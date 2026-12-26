@@ -934,6 +934,17 @@ fn a_message_that_comes_back_was_not_forwarded() {
     }
 }
 
+/// TS 24.501 §5.5.1.3.2 t.
+#[test]
+fn updates_its_registration_if_a_message_came_from_a_restricted_area() {
+    let mut bench = Bench::registered();
+    let request = bench.ask(1);
+    let cause = GmmCause::RestrictedServiceArea;
+    let failed = not_opened(1, SessionFailure::NotForwarded(cause));
+    let expected = [failed, updates(&[])];
+    assert_eq!(bench.returns(&request, cause, None), expected);
+}
+
 #[test]
 fn waits_after_a_message_came_back() {
     let internet = || Some(dnn("internet"));

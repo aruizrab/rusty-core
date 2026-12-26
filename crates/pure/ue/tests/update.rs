@@ -236,6 +236,13 @@ fn does_what_the_cause_of_a_reject_says() {
         [Did::Reported(Event::PingNotSent { .. })]
     ));
 
+    // Not even about another session that ends with the connection.
+    let mut bench = Bench::updating();
+    bench.tell(Command::CloseSession(id(1)));
+    bench.answer(RegistrationReject { cause });
+    assert_eq!(bench.radio(Downlink::Release), NOTHING);
+    assert_eq!(bench.wait(T3502), NOTHING);
+
     // Others, also the one after which a service request is followed by an update.
     for cause in [
         GmmCause::RestrictedServiceArea,
@@ -251,6 +258,24 @@ fn does_what_the_cause_of_a_reject_says() {
         let did = bench.wait(*after);
         bench.assert_update(&did, &[1]);
     }
+}
+
+/// §5.5.1.3.2 m and §5.6.1.5: an update that failed before is not tried again.
+#[test]
+fn a_phone_that_is_refused_everywhere_does_not_update() {
+    let mut bench = Bench::updating_anew();
+    bench.radio(Downlink::Release);
+    let session = id(1);
+    let did = bench.tell(Command::Ping { session, to: HOST });
+    let [Did::Connected(_, _, octets)] = &did[..] else {
+        panic!("unexpected {did:?}");
+    };
+    let network = bench.network.as_mut().unwrap();
+    network.open_initial(octets).unwrap();
+    let (cause, sessions) = (GmmCause::NoSuitableCells, None);
+    bench.answer(ServiceReject { cause, sessions });
+    assert_eq!(bench.radio(Downlink::Release), NOTHING);
+    assert_eq!(bench.wait(T3502), NOTHING);
 }
 
 /// §5.5.1.3.2 t. The phone may ask for a service again once the network accepted the update.

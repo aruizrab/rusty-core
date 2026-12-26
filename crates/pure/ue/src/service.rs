@@ -123,6 +123,14 @@ impl Registered {
         self.connected || self.is_asking() || self.is_updating()
     }
 
+    /// Whether the network serves the phone nowhere, so that it cannot tell it anything. After
+    /// cause 28 it has to update its registration (§5.5.1.3.2 t).
+    pub(crate) fn may_not_update(&self) -> bool {
+        self.service.as_ref().is_some_and(|it| {
+            matches!(it.step, Step::Barred { cause, .. } if cause != GmmCause::RestrictedServiceArea)
+        })
+    }
+
     /// Remembers what the phone needs a connection for. [`Phone::stay`] asks for one.
     pub(crate) fn needs_connection(&mut self, errand: Errand, ctx: &mut Ctx<'_>) {
         let service = self.service.get_or_insert_default();
