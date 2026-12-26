@@ -10,11 +10,11 @@ use core::time::Duration;
 
 use rusty_core_codec::{
     ngap::{
-        self, AmfUeNgapId, Cause, CauseRadioNetwork, CriticalityDiagnostics,
-        HandoverCancelAcknowledge, HandoverCommand, HandoverFailure, HandoverNotify,
-        HandoverPreparationFailure, HandoverRefusedTransfer, HandoverRequest,
-        HandoverRequestAcknowledge, HandoverRequired, HandoverTarget, HandoverType,
-        SecurityContext, SessionItem, SessionToTakeOver, SetupFailureTransfer, Transfer,
+        AmfUeNgapId, Cause, CauseRadioNetwork, CriticalityDiagnostics, HandoverCancelAcknowledge,
+        HandoverCommand, HandoverFailure, HandoverNotify, HandoverPreparationFailure,
+        HandoverRefusedTransfer, HandoverRequest, HandoverRequestAcknowledge, HandoverRequired,
+        HandoverTarget, HandoverType, SessionItem, SessionToTakeOver, SetupFailureTransfer,
+        Transfer,
     },
     sbi::{
         RequestId,
@@ -32,11 +32,15 @@ use crate::{
     phones::{Connection, Step},
 };
 
-/// How long the new gNB and the SMFs may take, and then the phone. Our choice: longer than a gNB
-/// should wait, so that this only matters if its messages are lost.
+/// How long the SMFs may take each time, before the phone moves without the sessions of those that
+/// did not answer (TS 23.502 §4.9.1.3.2, step 8). Our choice: short, because a gNB does not wait
+/// long.
+const SMF_TIMEOUT: Duration = Duration::from_secs(1);
+/// How long the new gNB may take, and then the phone. Our choice: longer than a gNB should wait,
+/// so that this only matters if its messages are lost.
 pub(crate) const TIMEOUT: Duration = Duration::from_secs(10);
 
-const FAILED: Cause =
+pub(crate) const FAILED: Cause =
     Cause::RadioNetwork(CauseRadioNetwork::HoFailureInTarget5gcNgranNodeOrTargetSystem);
 
 const UNSPECIFIED: Cause = Cause::RadioNetwork(CauseRadioNetwork::Unspecified);
@@ -92,6 +96,24 @@ impl Handover {
     /// Whether it waits for this answer of an SMF.
     pub(crate) fn waits_for(&self, question: RequestId) -> bool {
         self.questions.contains(&question)
+    }
+
+    /// Whether this gNB was or will be asked to take the phone, and has not answered.
+    pub(crate) fn waits_for_gnb(&self, gnb: NodeId) -> bool {
+        self.gnb == gnb && matches!(self.stage, Stage::Preparing { .. } | Stage::Requested)
+    }
+
+    /// Whether the SMF of a session has not answered yet.
+    fn waits_for_smf(&self, session: PduSessionId) -> bool {
+        match &self.stage {
+            Stage::Preparing { sessions, .. } => {
+                !sessions.iter().any(|item| item.session == session)
+            }
+            Stage::Accepted { sessions, .. } => {
+                !sessions.iter().any(|item| item.session == session)
+            }
+            Stage::Requested | Stage::Commanded => false,
+        }
     }
 
     /// The SMF does not move a session.
@@ -150,7 +172,7 @@ impl Amf {
             new_id: self.phones.new_id(),
             gnb,
             tracking_area: request.target.tai,
-            timer: ctx.set_timer(TIMEOUT, Timer::Handover(id)),
+            timer: ctx.set_timer(SMF_TIMEOUT, Timer::Handover(id)),
             stage: Stage::Preparing {
                 // The new gNB has to get one, also if the old one gave none that is understood.
                 cause: request.cause.unwrap_or(UNSPECIFIED),
@@ -163,6 +185,11 @@ impl Amf {
             staying: Vec::new(),
         };
         for SessionItem { session, transfer } in request.sessions {
+            // The gNB should not name one twice.
+            let is_same = |item: &SessionItem| item.session == session;
+            if handover.moving.contains(&session) || handover.staying.iter().any(is_same) {
+                continue;
+            }
             let said = Some(FromGnb::HandoverRequired(transfer));
             let state = HandoverState::Preparing;
             if let Some(question) = self.report_handover(supi, session, state, said, ctx) {
@@ -247,8 +274,18 @@ impl Amf {
             }
             Stage::Requested | Stage::Commanded => return,
         };
-        if !is_sent {
+        if is_sent {
+            self.wait_for_handover(id, TIMEOUT, ctx);
+        } else {
             self.cancel_handover(id, FAILED, ctx);
+        }
+    }
+
+    /// The next step of a handover may take this long from now on.
+    fn wait_for_handover(&mut self, id: AmfUeNgapId, time: Duration, ctx: &mut Ctx<'_, Self>) {
+        if let Some(handover) = self.phones.handover(id) {
+            let timer = ctx.set_timer(time, Timer::Handover(id));
+            ctx.cancel_timer(core::mem::replace(&mut handover.timer, timer));
         }
     }
 
@@ -261,13 +298,12 @@ impl Amf {
         sessions: Vec<SessionToTakeOver>,
         ctx: &mut Ctx<'_, Self>,
     ) -> bool {
-        // TS 33.501 §6.9.2.3.3.
-        let security_context = self.phones.next_hop(id);
+        let key = self.phones.key_for_handover(id);
         let handover = self.phones.handover(id);
         let target = handover.map(|handover| (handover.gnb, handover.new_id));
         let profile = self.phones.profile(id);
-        let (Some((chaining_count, next_hop)), Some((gnb, new_id)), Some(profile)) =
-            (security_context, target, profile)
+        let (Some((security_context, has_new_key)), Some((gnb, new_id)), Some(profile)) =
+            (key, target, profile)
         else {
             return false;
         };
@@ -280,12 +316,8 @@ impl Amf {
                 uplink: NO_LIMIT,
             },
             security_capabilities: (&profile.capability).into(),
-            security_context: SecurityContext {
-                chaining_count,
-                next_hop: ngap::KGnb::from_bytes(*next_hop.as_bytes()),
-            },
-            // The keys of the AMF stay the same.
-            has_new_key: false,
+            security_context,
+            has_new_key,
             nas: None,
             sessions,
             allowed_slices: profile.registration.allowed_slices,
@@ -354,6 +386,7 @@ impl Amf {
         if let Some(handover) = self.phones.handover(id) {
             handover.questions = questions;
         }
+        self.wait_for_handover(id, SMF_TIMEOUT, ctx);
         self.go_on(id, ctx);
     }
 
@@ -388,12 +421,10 @@ impl Amf {
         moving: Vec<SessionItem>,
         ctx: &mut Ctx<'_, Self>,
     ) -> bool {
-        let timer = ctx.set_timer(TIMEOUT, Timer::Handover(id));
         let connection = self.phones.connection(id);
         let (Some(connection), Some(handover)) = (connection, self.phones.handover(id)) else {
             return false;
         };
-        ctx.cancel_timer(core::mem::replace(&mut handover.timer, timer));
         let staying = core::mem::take(&mut handover.staying);
         let diagnostics = handover.ignored.take();
         let command = HandoverCommand {
@@ -472,9 +503,27 @@ impl Amf {
         }
     }
 
-    /// Nobody answered in time.
+    /// Somebody did not answer in time. Without an answer of an SMF, the phone moves without the
+    /// session (TS 23.502 §4.9.1.3.2, steps 8 and 12).
     pub(crate) fn handover_expired(&mut self, id: AmfUeNgapId, ctx: &mut Ctx<'_, Self>) {
-        self.cancel_handover(id, FAILED, ctx);
+        let supi = self.phones.supi(id);
+        let handover = self.phones.handover(id);
+        let (Some(supi), Some(handover)) = (supi, handover) else {
+            return;
+        };
+        if handover.questions.is_empty() {
+            return self.cancel_handover(id, FAILED, ctx);
+        }
+        handover.questions.clear();
+        let mut late = handover.moving.clone();
+        late.retain(|session| handover.waits_for_smf(*session));
+        for session in &late {
+            handover.stays(*session, None);
+        }
+        for session in late {
+            self.report_handover(supi, session, HandoverState::Cancelled, None, ctx);
+        }
+        self.go_on(id, ctx);
     }
 
     /// One of the two connections ends, and with it the handover.
@@ -562,11 +611,14 @@ impl Amf {
         self.renew_keys_if_needed(id, ctx);
     }
 
-    /// A registered phone starts something else, so it does not move.
+    /// A registered phone starts something else, so it does not move. What waited for the end of
+    /// the handover is sent before.
     pub(crate) fn stop_moving(&mut self, id: AmfUeNgapId, step: &Step, ctx: &mut Ctx<'_, Self>) {
         if !matches!(step, Step::Registered { .. }) && self.phones.handover(id).is_some() {
             let cause = Cause::RadioNetwork(CauseRadioNetwork::HoTargetNotAllowed);
             self.stop_handover(id, cause, ctx);
+            let held = self.phones.take_held(id);
+            self.deliver_now(id, held, ctx);
         }
     }
 }

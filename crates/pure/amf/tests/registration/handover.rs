@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use rusty_core_amf::{Event, Message as Sent};
 use rusty_core_codec::{
-    nas::SecurityContext,
+    nas::{RegistrationComplete, SecurityContext, SecurityModeComplete},
     ngap::{
         self, AmfUeNgapId, Cause, CauseRadioNetwork, CriticalityDiagnostics, ErrorIndication,
         GlobalGnbId, HandoverCancel, HandoverFailure, HandoverNotify, HandoverRefusedTransfer,
@@ -29,6 +29,8 @@ use crate::{
         transfer, transferred, update,
     },
     network::*,
+    recovery::{age, offer_new_keys, protected},
+    update::changed,
 };
 
 /// What the new gNB calls the phone.
@@ -236,10 +238,13 @@ fn a_phone_moves_with_its_sessions() {
     assert_eq!(request.cause, Some(BETTER_CELL));
     assert_eq!(request.container, Transfer(vec![1, 1]));
     assert_eq!(request.allowed_slices, slices(&["1"]));
-    // TS 33.501 §6.9.2.3.3. The first key was made with the count of the first message.
-    let next_hop = NextHop::first(&k_amf(), &KGnb::derive(&k_amf(), 0));
+    // TS 33.501 §6.9.2.3.3. The first key was made with the count of the first message. The next
+    // one, with the count 1, is never used.
+    let unused = NextHop::first(&k_amf(), &KGnb::derive(&k_amf(), 0));
+    let next_hop = unused.next(&k_amf());
     let security = &request.security_context;
-    assert_eq!(security.chaining_count.get(), 1);
+    assert!(!request.has_new_key);
+    assert_eq!(security.chaining_count.get(), 2);
     assert_eq!(security.next_hop.as_bytes(), next_hop.as_bytes());
 
     let asked = network.n2_from(OTHER_GNB, accepted(new, &[5, 6], &[]));
@@ -260,6 +265,7 @@ fn a_phone_moves_with_its_sessions() {
         (&items(&[5, 6]), &None)
     );
     assert_eq!(command.container, Transfer(vec![2, 2]));
+    assert_eq!(network.amf().connected_phones(), 1);
 
     // It belongs to the new gNB from now on.
     let log = network.n2_from(OTHER_GNB, arrived(new));
@@ -298,7 +304,7 @@ fn a_phone_moves_with_its_sessions() {
         panic!("unexpected {:?}", log.n2);
     };
     let security = &request.security_context;
-    assert_eq!(security.chaining_count.get(), 2);
+    assert_eq!(security.chaining_count.get(), 3);
     let next_hop = next_hop.next(&k_amf());
     assert_eq!(security.next_hop.as_bytes(), next_hop.as_bytes());
 }
@@ -362,12 +368,14 @@ fn a_phone_stays_if_it_cannot_move() {
         assert_eq!((&log.smf[..], &log.reported[..]), (&[][..], &[][..]));
     }
 
-    // The SMF says no to one session after the other, and the AMF does not know the third.
+    // The SMF says no to one session after the other, the AMF does not know the third, and one
+    // is there twice.
     let wanted = HandoverRequired {
-        sessions: items(&[5, 6, 7]).unwrap(),
+        sessions: items(&[5, 6, 7, 5]).unwrap(),
         ..required(&network)
     };
     let asked = network.n2(wanted);
+    assert_eq!(told(&asked.smf).len(), 2);
     let log = answer_all(&mut network, &asked, [stays(), stays()]);
     assert_refused(&log, &network, FAILED);
     assert_eq!(log.smf, []);
@@ -530,6 +538,108 @@ fn a_handover_does_not_wait_forever() {
     assert_works(&mut network, &mut phone);
 }
 
+/// TS 23.502 §4.9.1.3.2, steps 8 and 12: the phone moves without the session of an SMF that does
+/// not answer.
+#[test]
+fn a_slow_smf_does_not_stop_a_handover() {
+    let time = Duration::from_secs(1);
+    let (mut network, _) = with_sessions();
+    let asked = network.n2(required(&network));
+    let ready = |octet| for_gnb(ToGnb::SetUp(Transfer(vec![octet])));
+    answer_all(&mut network, &asked, [ready(1)]).assert_silent();
+    let log = network.wait(time);
+    let [ngap::Message::HandoverRequest(request)] = &log.n2[..] else {
+        panic!("unexpected {:?}", log.n2);
+    };
+    assert_eq!(request.sessions.len(), 1);
+    assert_eq!(told(&log.smf), [(2, HandoverState::Cancelled, None)]);
+    // Now it answers.
+    let log = answer_update(&mut network, &updates(&asked.smf)[1], ready(2));
+    assert_eq!((log.n2, log.smf), (vec![], vec![]));
+    let asked = network.n2_from(OTHER_GNB, accepted(request.amf_ue_id, &[5], &[]));
+    let log = answer_all(
+        &mut network,
+        &asked,
+        [for_gnb(ToGnb::HandOver(Transfer(vec![5])))],
+    );
+    let [ngap::Message::HandoverCommand(command)] = &log.n2[..] else {
+        panic!("unexpected {:?}", log.n2);
+    };
+    assert_eq!(command.moving, items(&[5]));
+    assert_eq!(command.released.as_ref().map(Vec::len), Some(1));
+
+    // The same once the new gNB is ready. Without any session, the phone stays.
+    let (mut network, mut phone) = with_sessions();
+    let id = prepare(&mut network).amf_ue_id;
+    network.n2_from(OTHER_GNB, accepted(id, &[5, 6], &[]));
+    let log = network.wait(time);
+    assert_refused(&log, &network, FAILED);
+    assert_taken_back(&log);
+    assert_target_released(&log, id);
+    assert_works(&mut network, &mut phone);
+}
+
+/// TS 33.501 §6.9.2.3.3: the old gNB has a key from old keys, so the phone has to start anew with
+/// its new ones.
+#[test]
+fn a_phone_with_new_keys_moves_with_a_key_from_them() {
+    let (mut network, mut old) = with_sessions();
+    age(&mut network, &mut old, (1 << 24) - 1000);
+    let asked = network.uplink(protected(&mut old, RegistrationComplete));
+    let mut new = offer_new_keys(&mut network, &mut old, &asked);
+    network.uplink(protected(&mut new, SecurityModeComplete::default()));
+
+    let k_gnb = KGnb::derive(&k_amf(), 0);
+    // While the phone stays, its gNB still has the old key.
+    for _ in 0..2 {
+        let request = prepare(&mut network);
+        assert!(request.has_new_key);
+        let security = &request.security_context;
+        assert_eq!(security.chaining_count.get(), 0);
+        assert_eq!(security.next_hop.as_bytes(), k_gnb.as_bytes());
+        network.wait(Duration::from_secs(10));
+    }
+    let id = commanded(&mut network);
+    network.n2_from(OTHER_GNB, arrived(id));
+    let back = HandoverRequired {
+        amf_ue_id: id,
+        ran_ue_id: NEW_RAN_ID,
+        target: target(1, 1),
+        ..required(&network)
+    };
+    let asked = network.n2_from(OTHER_GNB, back);
+    let answers = [1, 2].map(|octet| for_gnb(ToGnb::SetUp(Transfer(vec![octet]))));
+    let log = answer_all(&mut network, &asked, answers);
+    let [ngap::Message::HandoverRequest(request)] = &log.n2[..] else {
+        panic!("unexpected {:?}", log.n2);
+    };
+    assert!(!request.has_new_key);
+    let next_hop = NextHop::first(&k_amf(), &k_gnb).next(&k_amf());
+    let security = &request.security_context;
+    assert_eq!(security.chaining_count.get(), 2);
+    assert_eq!(security.next_hop.as_bytes(), next_hop.as_bytes());
+}
+
+/// What waited is sent before the phone does something else.
+#[test]
+fn a_registration_update_ends_a_handover() {
+    let (mut network, mut phone) = with_sessions();
+    prepare(&mut network);
+    let release = ToGnb::Release(Transfer(vec![3]));
+    transfer(&mut network, SMF, 5, release).assert_silent();
+    let update = changed(&network, None);
+    let log = network.uplink(protected(&mut phone, update));
+    let is_release = |message: &ngap::Message| {
+        matches!(message, ngap::Message::PduSessionResourceReleaseCommand(_))
+    };
+    assert!(log.n2.iter().any(is_release));
+    let answers = log.smf.iter().filter(|sent| matches!(sent, Sent::Namf(_)));
+    assert!(answers.eq(&transferred(Ok(Transferred::Initiated))));
+    let is_failure =
+        |message: &ngap::Message| matches!(message, ngap::Message::HandoverPreparationFailure(_));
+    assert!(log.n2.iter().any(is_failure));
+}
+
 /// Each gNB can lose the phone, or be lost itself.
 #[test]
 fn a_handover_ends_with_either_connection() {
@@ -558,6 +668,14 @@ fn a_handover_ends_with_either_connection() {
     assert_works(&mut network, &mut phone);
 
     let lose = |network: &mut Network, gnb: NodeId| network.send(gnb, Sent::N2Lost);
+    // The new one, before it has answered.
+    let (mut network, mut phone) = with_sessions();
+    prepare(&mut network);
+    let log = lose(&mut network, OTHER_GNB);
+    assert_refused(&log, &network, FAILED);
+    assert_taken_back(&log);
+    network.n2_from(OTHER_GNB, setup(2, "999-70"));
+    assert_works(&mut network, &mut phone);
     let (mut network, mut phone) = with_sessions();
     let id = commanded(&mut network);
     let log = lose(&mut network, OTHER_GNB);

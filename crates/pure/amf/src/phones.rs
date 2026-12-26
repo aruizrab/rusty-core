@@ -9,7 +9,7 @@ use alloc::{
 
 use rusty_core_codec::{
     nas::{GmmCause, KeySet, SecurityContext, UeSecurityCapability},
-    ngap::{AmfUeNgapId, Cause, CauseRadioNetwork, ChainingCount, RanUeNgapId},
+    ngap::{self, AmfUeNgapId, Cause, CauseRadioNetwork, ChainingCount, RanUeNgapId},
     sbi::{RequestId, SupiOrSuci, nausf::Authentication},
 };
 use rusty_core_crypto::key::{KAmf, KGnb, NextHop, exposed};
@@ -82,6 +82,9 @@ enum KeyChain {
     Start(#[serde(with = "exposed")] KGnb),
     /// The last key that a gNB got after that, and its count.
     Link(ChainingCount, #[serde(with = "exposed")] NextHop),
+    /// The phone has a new `K_AMF`, but its gNB still has a key from the old one (issue #141).
+    /// This one is from the new one, and starts a chain once a gNB uses it.
+    Changed(#[serde(with = "exposed")] KGnb),
 }
 
 impl Phone {
@@ -335,9 +338,10 @@ pub(crate) struct Phones {
 }
 
 impl Phones {
-    /// How many are connected.
+    /// How many are connected. One that is about to move counts once.
     pub(crate) fn connected(&self) -> usize {
-        self.by_id.len()
+        let new = self.moving.keys();
+        self.by_id.len() - new.filter(|id| self.by_id.contains_key(id)).count()
     }
 
     /// How many are registered.
@@ -742,6 +746,15 @@ impl Phones {
         self.moving.get(&new_id).copied()
     }
 
+    /// The phones that are about to move to a gNB, if it did not answer yet.
+    pub(crate) fn asked_of(&self, gnb: NodeId) -> Vec<AmfUeNgapId> {
+        let is_there = |id: &AmfUeNgapId| {
+            let handover = self.by_id.get(id).and_then(|phone| phone.handover.as_ref());
+            handover.is_some_and(|handover| handover.waits_for_gnb(gnb))
+        };
+        self.moving.values().copied().filter(is_there).collect()
+    }
+
     /// The new gNB does not wait for the phone any more.
     pub(crate) fn forget_target(&mut self, new_id: AmfUeNgapId) {
         self.moving.remove(&new_id);
@@ -787,7 +800,10 @@ impl Phones {
             new.security = old.security.take();
             new.held = core::mem::take(&mut old.held);
             new.activation = old.activation.take();
-            new.keys = old.keys.take();
+            new.keys = old.keys.take().map(|keys| match keys {
+                KeyChain::Changed(key) => KeyChain::Start(key),
+                keys => keys,
+            });
             new.profile = old.profile.take();
             new.has_context = true;
             if let Some(supi) = new.supi {
@@ -805,18 +821,47 @@ impl Phones {
         }
     }
 
-    /// Makes the next key for a gNB and its count (TS 33.501 §6.9.2.3.3). No two gNBs get the
+    /// The phone has new keys, from which this one is made. Its gNB does not get it.
+    pub(crate) fn change_key(&mut self, id: AmfUeNgapId, key: KGnb) {
+        let phone = self.by_id.get_mut(&id);
+        if let Some(keys) = phone.and_then(|phone| phone.keys.as_mut()) {
+            *keys = KeyChain::Changed(key);
+        }
+    }
+
+    /// What the new gNB of a phone makes its key from (TS 33.501 §6.9.2.3.3), and whether the
+    /// phone has to start with a new key of the AMF for that. Otherwise, no two gNBs get the
     /// same, even if one of them does not get the phone.
-    pub(crate) fn next_hop(&mut self, id: AmfUeNgapId) -> Option<(ChainingCount, NextHop)> {
+    pub(crate) fn key_for_handover(
+        &mut self,
+        id: AmfUeNgapId,
+    ) -> Option<(ngap::SecurityContext, bool)> {
         let phone = self.by_id.get_mut(&id)?;
         let k_amf = &phone.security.as_ref()?.k_amf;
         let (count, key) = match phone.keys.as_ref()? {
-            KeyChain::Start(k_gnb) => (ChainingCount::default(), NextHop::first(k_amf, k_gnb)),
+            // The key with the count 1 is never used (TS 33.501 §6.9.2.1.1,
+            // note 3).
+            KeyChain::Start(k_gnb) => {
+                let first = NextHop::first(k_amf, k_gnb);
+                (ChainingCount::default().next(), first.next(k_amf))
+            }
             KeyChain::Link(count, next_hop) => (*count, next_hop.next(k_amf)),
+            KeyChain::Changed(k_gnb) => {
+                let context = ngap::SecurityContext {
+                    chaining_count: ChainingCount::default(),
+                    next_hop: ngap::KGnb::from_bytes(*k_gnb.as_bytes()),
+                };
+                return Some((context, true));
+            }
         };
-        let count = count.next();
-        phone.keys = Some(KeyChain::Link(count, key.clone()));
-        Some((count, key))
+        let chaining_count = count.next();
+        let next_hop = ngap::KGnb::from_bytes(*key.as_bytes());
+        phone.keys = Some(KeyChain::Link(chaining_count, key));
+        let context = ngap::SecurityContext {
+            chaining_count,
+            next_hop,
+        };
+        Some((context, false))
     }
 
     /// What a registered phone may have.

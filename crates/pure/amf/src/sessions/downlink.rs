@@ -224,6 +224,20 @@ impl Amf {
         }
     }
 
+    /// Sends what waited for a phone that is about to do something else, which would have others
+    /// wait or be refused.
+    pub(crate) fn deliver_now(
+        &mut self,
+        id: AmfUeNgapId,
+        held: Vec<Delivery>,
+        ctx: &mut Ctx<'_, Self>,
+    ) {
+        for delivery in held {
+            let result = self.pass_on(id, &delivery, ctx);
+            report_delivery(&delivery, result, ctx);
+        }
+    }
+
     /// Handles what waited for a phone once the change of its keys has ended. With new keys,
     /// all of it is sent. If the phone did not get any and the old ones have too few counts
     /// left, messages for the phone are refused, or dropped if no SMF asked for the delivery.

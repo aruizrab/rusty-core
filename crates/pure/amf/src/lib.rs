@@ -154,10 +154,12 @@
 //! - It never loses a part of its own state, so it does not start an NG Reset.
 //! - It calls a phone only for packets, not for a message of the SMF or to tell it to leave
 //!   (issue #415). Nothing is more urgent than something else, so a second SMF has to ask again.
-//! - It waits for an SMF without a time limit. A phone asks again if nothing happens.
+//! - It waits for an SMF without a time limit, except in a handover. A phone asks again if nothing
+//!   happens.
 //! - A phone without any session cannot be handed over, because the messages for it name at
 //!   least one (TS 38.413 §9.2.3.4). Nothing forwards the packets that the old gNB
-//!   still has (issue #433).
+//!   still has (issue #433). If the new gNB takes a session and its SMF then does
+//!   not, the gNB is not told (issue #438).
 //! - Sessions for emergencies, over several accesses, or from another access or 4G.
 //! - It has the SMFs take the user plane down before it lets the gNB release a phone, but
 //!   does not wait for their answers, so that a slow SMF does not hold the radio. TS 23.502
@@ -169,7 +171,7 @@
 //!   the phone wants with it. The phone has to ask for a service. Nor does it ask the UDM for
 //!   other slices than the phone got at first. Both are issue #401.
 //! - When a connected phone gets new keys, the gNB does not get a new one for the radio
-//!   (TS 33.501 §6.9.4.4, issue #141).
+//!   (TS 33.501 §6.9.4.4, issue #141). The next gNB gets one if the phone is handed over.
 //! - There is no PCF, so the steps with it are skipped (TS 23.502 §4.2.2.2.2, steps
 //!   15, 16 and 21b).
 //! - It does not subscribe to changes in the UDM (step 14c).

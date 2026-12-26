@@ -266,6 +266,7 @@ impl Amf {
         };
         let k_gnb = new.k_gnb();
         self.phones.use_keys(id, new);
+        self.phones.change_key(id, k_gnb.clone());
         if let Some(registration) = request.registered.take() {
             let step = Step::Registered {
                 request,
