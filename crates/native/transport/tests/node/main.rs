@@ -38,6 +38,12 @@ fn start(name: &str, ours: &[&str], has_module: bool) -> Lab {
     lab
 }
 
+/// Ends the core without a warning, and waits until it is gone. Its port is taken until then.
+fn kill(lab: &mut Lab) {
+    let wait = "while pidof echo >/dev/null; do usleep 10000; done";
+    lab.vm.run(&format!("killall -9 echo; {wait}"));
+}
+
 /// Waits until our side says that its only association is over, and why.
 fn wait_for_end(lab: &mut Lab, reason: CloseReason) {
     lab.wait_until("closed", |lab| !lab.reasons().is_empty());
@@ -68,9 +74,10 @@ fn peers_come_and_go(name: &str, ours: &[&str], its: &[&str], has_module: bool, 
     // One that breaks off. If the core sends a heartbeat over the other link at this moment, the
     // answer is also an ABORT, but without a cause, and can overtake the first one. So there is
     // only one link here.
+    let other_link = [ip(ours[1]), ip(its[1])];
     let id = lab.connect(&its[..1]);
     lab.exchange(id, 10, 100, |_| {});
-    lab.down.extend([ip(ours[1]), ip(its[1])]);
+    lab.down.extend(other_link);
     lab.call(|endpoint, ctx| endpoint.abort(id, ctx));
     let line = lab.wait_for_line("Closed");
     assert!(line.contains("AbortedByPeer { cause: Some(12) }"), "{line}");
@@ -79,9 +86,12 @@ fn peers_come_and_go(name: &str, ours: &[&str], its: &[&str], has_module: bool, 
     // One that forgets everything and comes back, and then loses an address.
     let id = lab.connect(&its[..1]);
     lab.exchange(id, 10, 100, |_| {});
+    // Until it is back, it would answer a heartbeat over the other link in the same way.
     lab.host = Host::new(ours, GNB_PORT, config(), 2);
     lab.seen = 0;
+    lab.deaf_to.push(ip(its[1]));
     let id = lab.connect(&its[..1]);
+    lab.deaf_to.clear();
     lab.wait_for_line("Restarted");
     lab.exchange(id, 10, 100, |_| {});
     lab.down.push(ip(ours[0]));
@@ -240,7 +250,7 @@ fn a_normal_user_needs_the_capability_or_the_module() {
         lab.exchange(id, 20, 1000, |_| {});
         lab.call(|endpoint, ctx| endpoint.shut_down(id, ctx));
         wait_for_end(lab, CloseReason::Finished);
-        lab.vm.run("killall echo");
+        kill(lab);
     };
 
     // The file does not have the capability.
@@ -272,6 +282,28 @@ fn a_normal_user_needs_the_capability_or_the_module() {
     exchange(&mut lab);
 }
 
+/// The kernel still says goodbye to the radios of the old core, and one of them is out of reach.
+#[test]
+#[ignore = "needs a virtual machine"]
+fn a_core_can_start_right_after_another() {
+    let mut lab = start("again", &OUR_V4, true);
+    lab.vm.run(&format!("{} &", echo("auto", &ITS_V4)));
+    lab.wait_for_line(KERNEL);
+    let id = lab.connect(&ITS_V4[..1]);
+    lab.exchange(id, 10, 100, |_| {});
+    lab.down.extend(OUR_V4.map(ip));
+    kill(&mut lab);
+    lab.vm.run(&format!("{} &", echo("auto", &ITS_V4)));
+    lab.wait_for_line(KERNEL);
+
+    // From the same port, a radio first gets the rest of that goodbye, and has to try twice.
+    lab.down.clear();
+    lab.host = Host::new(&OUR_V4, GNB_PORT + 1, config(), 2);
+    lab.seen = 0;
+    let id = lab.connect(&ITS_V4[..1]);
+    lab.exchange(id, 10, 100, |_| {});
+}
+
 #[test]
 #[ignore = "needs a virtual machine"]
 fn the_choice_can_be_forced() {
@@ -292,8 +324,8 @@ fn the_choice_can_be_forced() {
     assert!(line.contains("choose another port"), "{line}");
 
     // Less room than a message needs.
-    lab.vm
-        .run("killall echo; echo 16384 >/proc/sys/net/core/wmem_max");
+    kill(&mut lab);
+    lab.vm.run("echo 16384 >/proc/sys/net/core/wmem_max");
     lab.vm.run(&format!("{} &", echo("auto", &ITS_V4)));
     lab.wait_for_line(KERNEL);
     let id = lab.connect(&ITS_V4[..1]);
