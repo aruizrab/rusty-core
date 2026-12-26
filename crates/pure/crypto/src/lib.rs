@@ -5,10 +5,17 @@
 //! core run the same derivations:
 //!
 //! ```text
-//! K, OPc ── CK, IK ── KAusf ── KSeaf ── KAmf ─┬─ KNasEnc
-//!              └───── ResStar ── HresStar     ├─ KNasInt
-//!                                             └─ KGnb
+//! K, OPc ── CK, IK ── KAusf ── KSeaf ── KAmf ─┬─ KNasEnc, KNasInt
+//!              └───── ResStar ── HresStar     ├─ KGnb ─── KRrcEnc, KRrcInt, KUpEnc, KUpInt
+//!                                             └─ NextHop
 //! ```
+//!
+//! The first `NextHop` also depends on the `KGnb`, and each later one on the one before.
+//! When a phone moves, the key of the next gNB follows from
+//! [`NextHop`](key::NextHop) or from the current [`KGnb`](key::KGnb), and
+//! a new [`KAmf`](key::KAmf) can follow from the old one. The keys for the radio
+//! itself, such as [`KRrcEnc`](key::KRrcEnc), follow from the `KGnb`. Nothing uses
+//! those yet, because the simulated radio carries no protected octets.
 //!
 //! Every secret has its own type, so one cannot be passed where another
 //! belongs. See [`key`] for what those types guarantee.
@@ -40,6 +47,6 @@ mod milenage;
 mod nas;
 
 pub use concealment::{HomeNetworkPublicKey, InvalidPublicKey, NotRevealed, Profile};
-pub use kdf::{InputTooLong, NasAlgorithm};
+pub use kdf::{InputTooLong, InvalidCell, NasAlgorithm, TargetCell};
 pub use milenage::Milenage;
 pub use nas::{Direction, NasCount};
