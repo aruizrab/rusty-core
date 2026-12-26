@@ -26,6 +26,8 @@ const MAX_TRACKING_AREAS: usize = 256;
 const MAX_PLMNS: usize = 12;
 /// `maxnoofSliceItems`.
 const MAX_SLICES: usize = 1024;
+/// `maxnoofDRBs`.
+const MAX_BEARERS: usize = 32;
 /// `maxnoofAMFRegions`.
 const MAX_AMF_REGIONS: usize = 16;
 
@@ -280,9 +282,9 @@ impl Aper for UeContext {
 
 /// A session that the new gNB has to set up (TS 38.423 §9.2.1.1).
 ///
-/// Rules for the protection of its traffic and the offer to forward packets are not implemented and
-/// count as not understood. These are dropped, because the gNB may do without them: the tunnel to
-/// the old gNB and the part of the network that the UPF is in.
+/// Rules for the protection of its traffic are not implemented and count as not understood. These
+/// are dropped, because the gNB may do without them: the tunnel to the old gNB, the part of the
+/// network that the UPF is in, and the offer to forward packets (§8.2.1.2).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SessionToSetUp {
     /// The session.
@@ -312,6 +314,46 @@ impl Aper for Flow {
     }
 }
 
+/// Reads past `DataforwardingandOffloadingInfofromSource` (TS 38.423 §9.2.1.17).
+fn skip_forwarding_offer(from: &mut Decoder<'_>) -> Read<()> {
+    from.sequence(|from, [has_mapping]| {
+        for _ in 0..from.reader.size(1, MAX_FLOWS)? {
+            from.sequence(|from, []| {
+                Qfi::read(from)?;
+                // What goes to the phone and what comes from it, which can only be "proposed".
+                from.enumerated(1, 0)?;
+                from.enumerated(1, 0)
+            })?;
+        }
+        if has_mapping {
+            for _ in 0..from.reader.size(1, MAX_BEARERS)? {
+                skip_bearer(from)?;
+            }
+        }
+        Ok(())
+    })
+}
+
+/// Reads past `DRBToQoSFlowMapping-Item`: a bearer, its flows, and how it works.
+fn skip_bearer(from: &mut Decoder<'_>) -> Read<()> {
+    from.sequence(|from, [has_mode]| {
+        from.reader.unsigned(1, 32, true)?;
+        for _ in 0..from.reader.size(1, MAX_FLOWS)? {
+            from.sequence(|from, [has_direction]| {
+                Qfi::read(from)?;
+                if has_direction {
+                    from.enumerated(2, 0)?;
+                }
+                Ok(())
+            })?;
+        }
+        if has_mode {
+            from.enumerated(4, 0)?;
+        }
+        Ok(())
+    })
+}
+
 impl Aper for SessionToSetUp {
     fn read(from: &mut Decoder<'_>) -> Read<Self> {
         from.sequence(
@@ -337,7 +379,7 @@ impl Aper for SessionToSetUp {
                 }
                 let flows = from.list(MAX_FLOWS)?.into_iter();
                 if has_forwarding {
-                    return Err(Unreadable::NotUnderstood);
+                    skip_forwarding_offer(from)?;
                 }
                 Ok(Self {
                     session,

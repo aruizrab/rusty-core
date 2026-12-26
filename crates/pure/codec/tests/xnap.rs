@@ -150,6 +150,25 @@ fn algorithms_are_one_bit_further_than_in_ngap() {
     assert!(found);
 }
 
+/// The old gNB may offer its tunnel, to forward packets, and what it knows about the bearers. The
+/// new one does not have to accept (§8.2.1.2). Wireshark reads these octets without a note.
+#[test]
+fn an_offer_to_forward_packets_is_dropped() {
+    let octets = octets(
+        "00000080DA000006004900020001000700020040004E00090099F9071234567890000F00070099F9 \
+     07010041005300808E000207C0C00002030E00030002000080003333333333333333333333333333 \
+     333333333333333333333333333333333333A1803B9ACA002007A120002C0F00213EC00002012001 \
+     0DB80000000000000000000000010102030409F0C000020120010DB8000000000000000000000001 \
+     0102030420FF04010000091E21F80000FE028800080400080AC004100010000058401C100C0099F9 \
+     071234567891800FFF000C0099F9071234567890000000",
+    );
+    let mut expected = handover_request();
+    expected.context.sessions.remove(0);
+    let received = Message::decode(&octets).unwrap();
+    assert_eq!(received.message, expected.into());
+    assert_eq!(received.ignored, None);
+}
+
 /// The priority of a flow counts from 0, and can be extended (§9.2.3.7).
 #[test]
 fn a_flow_with_an_unknown_priority_is_not_understood() {
