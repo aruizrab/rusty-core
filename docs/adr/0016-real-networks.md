@@ -20,7 +20,7 @@ network around it, and the addresses at which clouds tell their machines secrets
   The phone is connected only once the host is, and what happens to one connection happens to the other.
   [smoltcp](https://github.com/smoltcp-rs/smoltcp) does it. It is maintained, needs no `unsafe` of ours, and has a switch to
   wait with the answer to the phone. Each connection has an instance of its own, so that a full or broken one cannot
-  hold up others. The maintainer accepted its license, 0BSD, for this library alone ([#29](https://github.com/aruizrab/rusty-core/issues/29)).
+  hold up others. The maintainer accepted its license, 0BSD, for it and for `managed`, on which it is built, and for nothing else ([#29](https://github.com/aruizrab/rusty-core/issues/29)).
 - **Only public addresses are open.** Closed are the special ranges of IETF RFC 6890, multicast, the address where Azure
   answers its machines, each address of the machine itself, and those of the listed gNBs. The configuration can open more. An entry opens a
   special range only if it lies inside it, so `0.0.0.0/0` does not open the network of the user or the secrets of a cloud.
