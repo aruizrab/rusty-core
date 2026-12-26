@@ -7,7 +7,7 @@ use std::time::Duration;
 /// The shortest time between two reports.
 const PAUSE: Duration = Duration::from_secs(1);
 
-/// Who is not on the list of gNBs, and tried all the same.
+/// Addresses with which something was refused.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub(super) struct Strangers {
     count: u64,
@@ -32,6 +32,12 @@ impl Strangers {
 pub(super) struct Complaints {
     /// How many packets on N3 found no room.
     pub(super) lost: u64,
+    /// The same on N6.
+    pub(super) lost_on_n6: u64,
+    /// Where phones wanted to go and are not let.
+    pub(super) closed: Strangers,
+    /// How many packets of phones were of a kind that cannot leave.
+    pub(super) unsupported: u64,
     /// Those who tried to connect.
     pub(super) on_n2: Strangers,
     /// Those who sent packets of phones.
@@ -48,11 +54,31 @@ impl Complaints {
             return texts;
         }
         let Self {
-            lost, on_n2, on_n3, ..
+            lost,
+            lost_on_n6,
+            closed,
+            unsupported,
+            on_n2,
+            on_n3,
+            next: _,
         } = self;
-        if *lost > 0 {
-            let text = format!("lost {lost} packets, because the core is too slow");
-            texts.push(("n3", text));
+        for (interface, lost) in [("n3", lost), ("n6", lost_on_n6)] {
+            if *lost > 0 {
+                let text = format!("lost {lost} packets, because the core is too slow");
+                texts.push((interface, text));
+            }
+        }
+        if let Some(last) = closed.last {
+            let count = closed.count;
+            let text = format!(
+                "refused packets to addresses that are not open to phones: {count}, the last to \
+                 {last}"
+            );
+            texts.push(("n6", text));
+        }
+        if *unsupported > 0 {
+            let text = format!("dropped {unsupported} packets that are neither pings nor UDP");
+            texts.push(("n6", text));
         }
         for (interface, what, strangers) in [("n2", "connections", on_n2), ("n3", "packets", on_n3)]
         {
@@ -85,6 +111,9 @@ mod tests {
         let mut report = |is_flood: bool, millis| {
             if is_flood {
                 complaints.lost += 1;
+                complaints.lost_on_n6 += 2;
+                complaints.closed.add([10, 0, 0, 1].into());
+                complaints.unsupported += 3;
                 for last in 1..=2 {
                     let mut strangers = Strangers::default();
                     strangers.add([192, 0, 2, last].into());
@@ -95,7 +124,7 @@ mod tests {
             }
             complaints.report(Duration::from_millis(millis))
         };
-        assert_eq!(report(true, 0).len(), 3);
+        assert_eq!(report(true, 0).len(), 6);
         assert_eq!(report(true, 1), []);
         assert_eq!(report(true, 999), []);
         let refused = |what| {
@@ -108,6 +137,19 @@ mod tests {
             (
                 "n3",
                 "lost 2 packets, because the core is too slow".to_owned(),
+            ),
+            (
+                "n6",
+                "lost 4 packets, because the core is too slow".to_owned(),
+            ),
+            (
+                "n6",
+                "refused packets to addresses that are not open to phones: 2, the last to 10.0.0.1"
+                    .to_owned(),
+            ),
+            (
+                "n6",
+                "dropped 6 packets that are neither pings nor UDP".to_owned(),
             ),
             ("n2", refused("connections")),
             ("n3", refused("packets")),

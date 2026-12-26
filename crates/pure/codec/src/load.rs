@@ -10,15 +10,13 @@ use core::{fmt, net::Ipv4Addr};
 
 use serde::{Deserialize, Serialize};
 
-use crate::traffic::{Amount, IpPacket, Ipv4Header, checksum};
+use crate::traffic::{Amount, IpPacket, checksum};
+use crate::udp::{Datagram, UDP, sent_sum, udp_sum};
 
 /// Where the host waits for test traffic, one of the ports that nobody can reserve
 /// (IETF RFC 6335 §6). The phones use it too.
 const PORT: u16 = 50_000;
-/// The number of UDP in an IPv4 header.
-const UDP: u8 = 17;
 const IPV4_HEADER: usize = 20;
-const UDP_HEADER: usize = 8;
 
 /// Packets of the same length that are sent at once.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -111,17 +109,12 @@ impl LoadPacket {
     /// Reads a packet. `None` if it is anything else, damaged, or only a fragment.
     #[must_use]
     pub fn decode(packet: &[u8]) -> Option<Self> {
-        let header = Ipv4Header::decode(packet)?;
-        let words = packet.first()? & 0x0F;
-        let (ip, udp) = packet.split_at_checked(4 * usize::from(words))?;
-        // More fragments follow, or the offset of this one.
-        let fragment = u16::from_be_bytes([*ip.get(6)?, *ip.get(7)?]) & 0x3FFF;
-        let ([_, _, _, _, l1, l2, _, _], data) = udp.split_first_chunk::<UDP_HEADER>()?;
-        let is_whole = fragment == 0
-            && usize::from(u16::from_be_bytes([*l1, *l2])) == udp.len()
-            && checksum(ip) == 0
-            && udp_checksum(header.source, header.destination, udp) == 0;
-        if header.protocol != UDP || header.ports != Some((PORT, PORT)) || !is_whole {
+        let Datagram {
+            source,
+            destination,
+            data,
+        } = Datagram::decode(packet)?;
+        if [source.port(), destination.port()] != [PORT; 2] {
             return None;
         }
         let ([p1, p2, o1, o2], _) = data.split_first_chunk::<4>()?;
@@ -133,8 +126,8 @@ impl LoadPacket {
             (packets, octets) => Some(Burst::new(packets, octets).ok()?),
         };
         Some(Self {
-            source: header.source,
-            destination: header.destination,
+            source: *source.ip(),
+            destination: *destination.ip(),
             wanted,
         })
     }
@@ -160,16 +153,13 @@ impl LoadPacket {
         let ([n1, n2], [o1, o2]) = (packets.to_be_bytes(), size.to_be_bytes());
         let start = |[c1, c2]: [u8; 2]| [p1, p2, p1, p2, u1, u2, c1, c2, n1, n2, o1, o2];
         // The zeros that follow do not change a checksum, which is computed with zeros in
-        // its own place. The checksum 0 would mean that there is none.
-        let sum = match udp_sum(
+        // its own place.
+        let sum = sent_sum(udp_sum(
             self.source,
             self.destination,
             length - header,
             &start([0; 2]),
-        ) {
-            0 => u16::MAX,
-            sum => sum,
-        };
+        ));
         let mut packet = Vec::with_capacity(length.into());
         packet.extend(ip(checksum(&ip([0; 2])).to_be_bytes()));
         packet.extend(start(sum.to_be_bytes()));
@@ -178,25 +168,10 @@ impl LoadPacket {
     }
 }
 
-/// The checksum of a whole UDP packet, which is 0 if it contains the right one.
-fn udp_checksum(source: Ipv4Addr, destination: Ipv4Addr, udp: &[u8]) -> u16 {
-    let length = u16::try_from(udp.len()).unwrap_or_default();
-    udp_sum(source, destination, length, udp)
-}
-
-/// It covers the addresses, the protocol and the length too (IETF RFC 768).
-fn udp_sum(source: Ipv4Addr, destination: Ipv4Addr, length: u16, udp: &[u8]) -> u16 {
-    let mut covered = Vec::with_capacity(12 + udp.len());
-    covered.extend(source.octets());
-    covered.extend(destination.octets());
-    covered.extend([0, UDP]);
-    covered.extend(length.to_be_bytes());
-    covered.extend(udp);
-    checksum(&covered)
-}
-
 #[cfg(test)]
 mod tests {
+    use crate::udp::whole_sum;
+
     use super::*;
 
     const PHONE: Ipv4Addr = Ipv4Addr::new(10, 0, 0, 1);
@@ -290,7 +265,7 @@ mod tests {
             }
             let sum = checksum(&packet[..20]).to_be_bytes();
             packet[10..12].copy_from_slice(&sum);
-            let sum = udp_checksum(PHONE, HOST, &packet[20..]).to_be_bytes();
+            let sum = whole_sum(PHONE, HOST, &packet[20..]).to_be_bytes();
             packet[26..28].copy_from_slice(&sum);
             packet
         };

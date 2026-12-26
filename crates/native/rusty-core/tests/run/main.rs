@@ -9,7 +9,7 @@
 use std::net::Ipv4Addr;
 use std::time::Instant;
 
-use rusty_core_codec::traffic::TunnelDatagram;
+use rusty_core_codec::traffic::{TunnelDatagram, checksum};
 use rusty_core_codec::{gtpu, ngap};
 use rusty_core_node::Time;
 use rusty_core_scenario::{Configuration, KeyFile};
@@ -31,7 +31,7 @@ mod vm;
 use common::GNB_PORT;
 use lab::{ITS_V4, Lab, OUR_V4};
 use radio::{GNB, open_session, ping};
-use vm::{IpPacket, UDP};
+use vm::{ICMP, IpPacket, UDP};
 
 const CONFIGURATION: &str = "\
 format: 1
@@ -57,6 +57,8 @@ struct Run {
     started: Instant,
     /// How many messages of the AMF the radio has.
     taken: usize,
+    /// The answers to pings that phones sent to a real network.
+    pings: Vec<IpPacket>,
 }
 
 impl Run {
@@ -69,6 +71,9 @@ subscribers: [{{supi: {SUPI}, k: {K}, opc: {OPC}}}]
 "
         );
         let mut lab = Lab::new(name, &OUR_V4, GNB_PORT, has_module);
+        // Linux lets nobody send pings by default. This is the group of the core.
+        lab.vm
+            .run("echo 1000 1000 >/proc/sys/net/ipv4/ping_group_range");
         lab.vm.run("mkdir /run; mount -t tmpfs tmpfs /run");
         lab.vm
             .run("cp /bin/rusty-core /run; user mark /run/rusty-core");
@@ -100,15 +105,20 @@ subscribers: [{{supi: {SUPI}, k: {K}, opc: {OPC}}}]
             radio: radio::radio(&configuration, &keys, SUPI, address),
             started: Instant::now(),
             taken: 0,
+            pings: Vec::new(),
         }
     }
 
     /// Tells the phone to do something, each second again, until that is done. The gNB may not
     /// be ready yet, and the UPF loses answers until it knows the tunnel to the gNB.
     fn repeat(&mut self, command: &Command, is_done: impl Fn(&Phone) -> bool) {
+        self.repeat_until(command, |run| is_done(radio::phone(&run.radio)));
+    }
+
+    fn repeat_until(&mut self, command: &Command, is_done: impl Fn(&Self) -> bool) {
         let start = Instant::now();
         let mut told = 0;
-        while !is_done(radio::phone(&self.radio)) {
+        while !is_done(self) {
             let seconds = start.elapsed().as_secs();
             assert!(
                 seconds < 20,
@@ -162,6 +172,17 @@ subscribers: [{{supi: {SUPI}, k: {K}, opc: {OPC}}}]
         self.lab.other.clear();
     }
 
+    /// Answers a ping that came out of the machine.
+    fn answer(&mut self, mut ping: IpPacket) {
+        ping.octets[0] = 0;
+        ping.octets[2..4].fill(0);
+        let sum = checksum(&ping.octets).to_be_bytes();
+        ping.octets[2..4].copy_from_slice(&sum);
+        std::mem::swap(&mut ping.from, &mut ping.to);
+        self.lab.vm.send(&ping);
+        self.pings.push(ping);
+    }
+
     fn step(&mut self) {
         self.lab.step();
         let messages = self.lab.host.messages();
@@ -174,7 +195,11 @@ subscribers: [{{supi: {SUPI}, k: {K}, opc: {OPC}}}]
             self.radio.send(AMF, GNB, message, &mut ());
         }
         self.taken = messages.len();
-        for packet in self.lab.other.drain(..) {
+        for packet in std::mem::take(&mut self.lab.other) {
+            if packet.protocol == ICMP {
+                self.answer(packet);
+                continue;
+            }
             assert_eq!(packet.octets[2..4], GTP_U.to_be_bytes());
             let datagram = TunnelDatagram::new(packet.octets[8..].to_vec());
             self.radio.send(UPF, GNB, Message::N3(datagram), &mut ());
@@ -259,6 +284,51 @@ fn over_our_own_sctp() {
 #[ignore = "needs a virtual machine"]
 fn over_the_sctp_of_the_kernel() {
     a_phone_outside_reaches_the_data_network("run-kernel", true);
+}
+
+/// Only one of its addresses is open, and the phone tries others first.
+#[test]
+#[ignore = "needs a virtual machine"]
+fn over_our_own_sctp_to_a_real_network() {
+    let open = "n6: {access: sockets, allow: [198.51.100.1, 192.0.2.0/24]}\n";
+    let configuration = format!("{CONFIGURATION}{open}");
+    let mut run = Run::new("run-network", false, &configuration);
+    run.repeat(&Command::Register, Phone::is_registered);
+    run.repeat(&open_session(), |phone| phone.data_sessions().count() == 1);
+
+    let to = |to: [u8; 4]| match ping() {
+        Command::Ping { session, .. } => Command::Ping {
+            session,
+            to: to.into(),
+        },
+        other => other,
+    };
+    // Where a cloud has secrets, a neighbor of the host outside, and the machine itself, although
+    // its network is open.
+    let closed = [[169, 254, 169, 254], [198, 51, 100, 7], [192, 0, 2, 2]];
+    for address in closed {
+        let last = format!("the last to {}", Ipv4Addr::from(address));
+        let is_refusal =
+            |line: &String| line.contains("not open to phones") && line.ends_with(&last);
+        run.repeat_until(&to(address), |run| run.lab.lines.iter().any(is_refusal));
+    }
+    assert!(run.pings.is_empty());
+    assert_eq!(radio::phone(&run.radio).answered_pings(), 0);
+
+    run.repeat(&ping(), |phone| phone.answered_pings() >= 3);
+    assert!(run.pings.len() >= 3);
+    for answer in &run.pings {
+        assert_eq!(answer.from, common::ip("198.51.100.1"));
+        assert_eq!(answer.to, common::ip("198.51.100.2"));
+    }
+
+    // Without that right, it says so.
+    let vm = &mut run.lab.vm;
+    vm.run("killall -TERM rusty-core; while pidof rusty-core; do sleep 0.1; done");
+    vm.run("echo 1 0 >/proc/sys/net/ipv4/ping_group_range");
+    vm.run("user with /run/rusty-core run core.yaml keys.yaml 2>&1 | grep pings");
+    run.lab
+        .wait_for_line("warning: pings of phones will not be answered");
 }
 
 fn a_gnb_that_is_not_on_the_list_is_disconnected(name: &str, has_module: bool) {

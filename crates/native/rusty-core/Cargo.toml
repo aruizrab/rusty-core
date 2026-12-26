@@ -36,7 +36,7 @@ serde_json.workspace = true
 [target.'cfg(target_os = "linux")'.dependencies]
 getrandom = { version = "0.4.4", features = ["sys_rng"], optional = true }
 rand_core = { workspace = true, optional = true }
-rustix = { version = "1.1.5", features = ["net"], optional = true }
+rustix = { version = "1.1.5", features = ["event", "net"], optional = true }
 rusty-core-sctp = { path = "../../pure/sctp", optional = true }
 rusty-core-transport = { path = "../transport", optional = true }
 signal-hook = { version = "0.4", default-features = false, optional = true }

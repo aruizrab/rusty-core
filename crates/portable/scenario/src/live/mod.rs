@@ -17,8 +17,10 @@ use crate::file::{
 use crate::{Ciphering, Interface, MEASURE_EVERY, Problem};
 
 mod keys;
+mod n6;
 
 pub use keys::{HomeNetworkKeySection, KeyFile, SubscriberSection};
+pub use n6::{Access, Block, InvalidBlock, N6};
 
 /// Only this machine reaches it. It is not `127.0.0.1`, so that a simulator on the same machine
 /// can have that address, with the same port.
@@ -38,6 +40,8 @@ pub struct Configuration {
     pub n2: N2,
     /// The address at which the UPF gets the packets of gNBs.
     pub n3_address: Ipv4Addr,
+    /// What phones reach.
+    pub n6: N6,
     /// The gNBs that may attach, with the addresses that they have on N2 and N3. Without a
     /// list, every gNB may.
     pub gnbs: Option<BTreeMap<GnbId, BTreeSet<IpAddr>>>,
@@ -128,6 +132,8 @@ struct File {
     n2: N2File,
     #[serde(default)]
     n3: N3File,
+    #[serde(default)]
+    n6: n6::N6File,
     #[serde(default, deserialize_with = "present")]
     gnbs: Option<Spanned<Vec<GnbFile>>>,
     #[serde(default)]
@@ -210,6 +216,7 @@ impl Configuration {
         if let Some(address) = &file.n3.address {
             check_address(address.referenced, address.value.into(), &mut problems);
         }
+        file.n6.check(&mut problems);
         if let Some(gnbs) = &file.gnbs {
             let core = file.n3.address.as_ref();
             check_gnbs(gnbs, core.map_or(LOCAL, |it| it.value), &mut problems);
@@ -332,6 +339,7 @@ impl File {
                 limits: self.n2.limits,
             },
             n3_address: self.n3.address.map_or(LOCAL, |address| address.value),
+            n6: self.n6.into(),
             gnbs,
             capture: LiveCapture {
                 interfaces,

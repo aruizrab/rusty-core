@@ -4,7 +4,9 @@ use std::net::Ipv4Addr;
 use std::time::Duration;
 
 use rusty_core_crypto::Profile;
-use rusty_core_scenario::{Ciphering, Configuration, Interface, KeyFile, Problem, SctpChoice};
+use rusty_core_scenario::{
+    Access, Ciphering, Configuration, Interface, KeyFile, N6, Problem, SctpChoice,
+};
 
 const SMALL: &str = "
 format: 1
@@ -48,6 +50,8 @@ fn a_small_configuration_serves_only_this_machine() {
     assert_eq!(found.n2.addresses, [local]);
     assert_eq!(found.n2.sctp, SctpChoice::Auto);
     assert_eq!(found.n3_address, local);
+    assert_eq!(found.n6, N6::default());
+    assert_eq!(found.n6.access, Access::Simulated);
     assert_eq!(found.gnbs, None);
     assert_eq!(found.capture.interfaces, []);
     assert_eq!(found.capture.measure_every, Duration::from_secs(1));
@@ -62,6 +66,7 @@ format: 1
 network: {plmn: 001-01, slices: [1], ciphering: nea0}
 n2: {addresses: [192.0.2.1, \"2001:db8::1\"], sctp: user_space, limits: {gnbs: 2, new_phones: 30}}
 n3: {address: 192.0.2.2}
+n6: {access: sockets, allow: [192.168.1.0/24, 10.0.0.1]}
 gnbs:
   - {id: 000001/24, addresses: [192.0.2.10, '2001:db8::10', '::ffff:192.0.2.11']}
   - {id: 000001/22, addresses: [192.0.2.10]}
@@ -76,6 +81,9 @@ capture: {interfaces: [n4, n2, n3], measure_every: 10s, real_identities: true}
     assert_eq!((limits.gnbs, limits.new_phones), (2, 30));
     assert_eq!(limits.new_phones_at_gnb, 1000);
     assert_eq!(found.n3_address, Ipv4Addr::new(192, 0, 2, 2));
+    assert_eq!(found.n6.access, Access::Sockets);
+    let allow: Vec<_> = found.n6.allow.iter().map(ToString::to_string).collect();
+    assert_eq!(allow, ["192.168.1.0/24", "10.0.0.1/32"]);
     assert_eq!(
         found.capture.interfaces,
         [Interface::N2, Interface::N3, Interface::N4]
@@ -122,6 +130,7 @@ format: 2
 network: {plmn: 001-01, slices: [1, 1]}
 n2: {addresses: [0.0.0.0, 192.0.2.1, '::ffff:192.0.2.1']}
 n3: {address: 224.0.0.1}
+n6: {allow: [10.0.0.0/8]}
 capture: {interfaces: [n1, n2, n2], measure_every: 1us}
 ";
     let expected = [
@@ -130,9 +139,10 @@ capture: {interfaces: [n1, n2, n2], measure_every: 1us}
         "4:18: gNBs are told this address, so \"any\" is not possible here. Name those of this machine",
         "4:38: the address 192.0.2.1 is already on line 4",
         "5:15: 224.0.0.1 is not the address of one machine",
-        "6:24: phones outside send N1 inside N2, so capture `n2`",
-        "6:32: this interface is already on line 6",
-        "6:52: `measure_every` has to be at least `1ms`",
+        "6:14: phones reach only a simulated host. Set `access` to `sockets` too",
+        "7:24: phones outside send N1 inside N2, so capture `n2`",
+        "7:32: this interface is already on line 7",
+        "7:52: `measure_every` has to be at least `1ms`",
     ];
     assert_eq!(problems(Configuration::parse(yaml)), expected);
     let written_as_ipv6 = "n2: {addresses: [\"::ffff:0.0.0.0\", \"::ffff:224.0.0.1\"]}\n";
@@ -322,6 +332,9 @@ fn the_documented_files_are_valid() {
     // What the longer one spells out are the defaults.
     whole.slices.pop();
     whole.capture.interfaces.clear();
+    assert_eq!(whole.n6.access, Access::Sockets);
+    assert_eq!(whole.n6.allow.len(), 1);
+    whole.n6 = N6::default();
     assert_eq!(whole.gnbs.take().map(|gnbs| gnbs.len()), Some(1));
     assert_eq!(whole, small);
 }

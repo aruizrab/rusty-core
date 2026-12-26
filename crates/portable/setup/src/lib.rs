@@ -29,7 +29,7 @@ mod user_plane;
 
 pub use between::Between;
 pub use ciphering::nas_ciphering;
-pub use core::{AMF, UPF};
+pub use core::{AMF, INTERNET, UPF};
 use faults::Faults;
 pub use home_network::home_network_key;
 pub use keys::SimKeys;
