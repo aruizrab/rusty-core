@@ -101,6 +101,15 @@ impl Smf {
         }
     }
 
+    /// The gNB says what became of a session. If the AMF has not answered yet that it asked the
+    /// gNB, that answer is late or lost.
+    pub(super) fn gnb_was_asked(&mut self, id: SmContextRef, ctx: &mut Ctx<'_, Self>) {
+        let session = self.data_sessions.contexts.get(&id);
+        if session.is_some_and(|it| it.stage == Stage::Suspended && it.call.is_some()) {
+            self.enter(id, Stage::Activating, None, ctx);
+        }
+    }
+
     /// Step 5: the UPF drops what waits. The next packet makes the AMF call the phone again.
     pub(super) fn phone_not_reached(&mut self, id: SmContextRef, ctx: &mut Ctx<'_, Self>) {
         let session = self.data_sessions.contexts.get_mut(&id);

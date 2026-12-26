@@ -2362,6 +2362,40 @@ fn the_amf_is_asked_again_when_it_does_not_answer() {
     core.transfer();
 }
 
+/// Step 4a, but the gNB is quicker than the answer of the AMF, or the answer is lost.
+#[test]
+fn a_gnb_can_answer_before_the_amf() {
+    let (mut core, context, _) = suspended();
+    data_arrives(&mut core);
+    let call = core.transfer();
+    assert_eq!(core.gnb_says(context, gnb_is_ready()), (DONE, vec![]));
+    core.answer_transfer(&call, Ok(Transferred::Initiated));
+    core.network.run(SECONDS * 60);
+    assert_eq!(core.sent(), []);
+    assert_eq!(dropped(&core.network.settle().1), 0);
+    assert_tunnel(&core, GNB);
+}
+
+/// Otherwise the gNB would be asked again and again.
+#[test]
+fn packets_are_lost_if_the_gnb_does_not_take_the_session() {
+    for is_answered in [true, false] {
+        let (mut core, context, _) = suspended();
+        for _ in 0..2 {
+            assert_eq!(dropped(&data_arrives(&mut core)), 0);
+            let call = core.transfer();
+            if is_answered {
+                core.answer_transfer(&call, Ok(Transferred::Initiated));
+            }
+            assert_eq!(core.gnb_says(context, gnb_failed()), (DONE, vec![]));
+            assert_eq!(dropped(&core.network.settle().1), 1);
+            assert_suspended(&core);
+            core.network.run(SECONDS * 60);
+            assert_eq!(core.sent(), []);
+        }
+    }
+}
+
 /// The UDM is asked at the same time whether the session can stay, and its answer counts too.
 #[test]
 fn the_answer_of_the_udm_is_not_forgotten() {

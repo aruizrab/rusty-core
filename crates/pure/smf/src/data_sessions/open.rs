@@ -359,6 +359,7 @@ impl Smf {
         response: Option<&SetupResponseTransfer>,
         ctx: &mut Ctx<'_, Self>,
     ) {
+        self.gnb_was_asked(id, ctx);
         let session = self.data_sessions.contexts.get(&id);
         match session.map(|session| (&session.stage, session.user_plane)) {
             Some((Stage::Offering(_) | Stage::Activating, Some(seid))) => {
@@ -386,7 +387,8 @@ impl Smf {
     /// Steps 14 and 18: the gNB has not set the session up. The phone did not get the message
     /// that accepts a new one (TS 24.501 §6.4.1.7 e).
     pub(super) fn not_set_up(&mut self, id: SmContextRef, update: Asker, ctx: &mut Ctx<'_, Self>) {
-        let Some(session) = self.data_sessions.contexts.get(&id) else {
+        self.gnb_was_asked(id, ctx);
+        let Some(session) = self.data_sessions.contexts.get_mut(&id) else {
             return;
         };
         match session.stage {
@@ -396,8 +398,12 @@ impl Smf {
                 answer_update(update, Ok(Updated { nas, gnb: None }), ctx);
                 self.close(id, End::Refused(cause), ctx);
             }
-            // TS 29.502 §5.2.2.3.2.2, step 3. The session stays without a tunnel.
-            Stage::Activating => self.drop_tunnel(id, Some(update), None, ctx),
+            // TS 29.502 §5.2.2.3.2.2, step 3. The session stays without a tunnel, and what waits
+            // for the phone is lost. Another try at once would most likely end the same.
+            Stage::Activating => {
+                session.data_waits = false;
+                self.take_down(id, (Some(update), None), rules::give_up_waiting(), ctx);
+            }
             Stage::Releasing(_) => self.gnb_released(id, update, ctx),
             _ => answer_update(update, Err(update_error(nsmf::Error::SystemFailure)), ctx),
         }
