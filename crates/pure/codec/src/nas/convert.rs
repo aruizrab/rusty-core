@@ -4,7 +4,7 @@
 //! check the same things.
 
 use alloc::{collections::BTreeSet, string::String, vec::Vec};
-use core::{fmt::Write as _, num::NonZeroU8};
+use core::num::NonZeroU8;
 
 use oxirush_nas::{identity as wire_id, nas_5gs as wire};
 use rusty_core_types::{
@@ -22,16 +22,9 @@ const MAX_SLICES: usize = 8;
 /// Tracking areas that one list can hold (TS 24.501 §9.11.3.9).
 const MAX_TRACKING_AREAS: usize = 16;
 
+/// Text of digits, each from 0 to 9.
 fn text(digits: impl Iterator<Item = u8>) -> String {
-    let mut text = String::new();
-    for digit in digits {
-        #[expect(
-            clippy::let_underscore_must_use,
-            reason = "writing to a string cannot fail"
-        )]
-        let _ = write!(text, "{digit}");
-    }
-    text
+    digits.map(|digit| char::from(b'0' + digit)).collect()
 }
 
 fn plmn_from_wire(plmn: wire_id::Plmn) -> Option<Plmn> {

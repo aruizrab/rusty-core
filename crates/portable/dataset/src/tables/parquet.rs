@@ -43,6 +43,8 @@ const MAX_CONTENT: usize = 1 << 24;
 pub(super) struct ParquetTable<W: Write + Send> {
     file: SerializedFileWriter<W>,
     rows: Columns,
+    /// Memory for the values of the column that is written now. Each column needs a lot of it.
+    values: Vec<ByteArray>,
 }
 
 /// Rows that are not written yet, by column.
@@ -116,6 +118,7 @@ impl<W: Write + Send> ParquetTable<W> {
         Ok(Self {
             file: SerializedFileWriter::new(out, schema, Arc::new(properties.build()))?,
             rows: Columns::default(),
+            values: Vec::new(),
         })
     }
 
@@ -153,20 +156,21 @@ impl<W: Write + Send> ParquetTable<W> {
             data,
             content,
         } = &mut self.rows;
+        let values = &mut self.values;
         let mut group = self.file.next_row_group()?;
         id.write(&mut group)?;
         cause.write(&mut group)?;
         label.write(&mut group)?;
         time_ns.write(&mut group)?;
-        node.write(&mut group)?;
-        kind.write(&mut group)?;
-        peer.write(&mut group)?;
+        node.write(&mut group, values)?;
+        kind.write(&mut group, values)?;
+        peer.write(&mut group, values)?;
         timer.write(&mut group)?;
         expires_ns.write(&mut group)?;
-        interface.write(&mut group)?;
-        name.write(&mut group)?;
-        octets.write(&mut group)?;
-        data.write(&mut group)?;
+        interface.write(&mut group, values)?;
+        name.write(&mut group, values)?;
+        octets.write(&mut group, values)?;
+        data.write(&mut group, values)?;
         group.close()?;
         *content = 0;
         Ok(())
@@ -228,18 +232,19 @@ impl Texts {
     fn write<W: Write + Send>(
         &mut self,
         group: &mut SerializedRowGroupWriter<'_, W>,
+        values: &mut Vec<ByteArray>,
     ) -> io::Result<()> {
         // The next group is about as long.
         let next = Vec::with_capacity(self.octets.capacity());
         let all = ByteArray::from(std::mem::replace(&mut self.octets, next));
         let mut start = 0;
-        let values = self.ends.drain(..).map(|end| {
+        values.extend(self.ends.drain(..).map(|end| {
             let value = all.slice(start, end - start);
             start = end;
             value
-        });
-        let values: Vec<_> = values.collect();
-        write_column::<ByteArrayType, W>(group, &values, &self.present)?;
+        }));
+        write_column::<ByteArrayType, W>(group, values, &self.present)?;
+        values.clear();
         self.present.clear();
         Ok(())
     }
@@ -255,12 +260,12 @@ impl Words {
     fn write<W: Write + Send>(
         &mut self,
         group: &mut SerializedRowGroupWriter<'_, W>,
+        values: &mut Vec<ByteArray>,
     ) -> io::Result<()> {
-        let values = self.values.drain(..);
-        let values: Vec<_> = values
-            .map(|word| ByteArray::from(Bytes::from_static(word.as_bytes())))
-            .collect();
-        write_column::<ByteArrayType, W>(group, &values, &self.present)?;
+        let words = self.values.drain(..);
+        values.extend(words.map(|word| ByteArray::from(Bytes::from_static(word.as_bytes()))));
+        write_column::<ByteArrayType, W>(group, values, &self.present)?;
+        values.clear();
         self.present.clear();
         Ok(())
     }
