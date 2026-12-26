@@ -171,9 +171,9 @@ still has a session does not open it again at the moment when it ends. And an `o
 a `register` of the same moment is lost. So leave some time between these steps too.
 
 A phone only does this while it is registered. If it has lost its connection, it first asks the
-core for a new one to open or close a session. It cannot send a `ping` or traffic in a session
-that it had before. For that, it has to close the session and open it again. If a step is not possible, the phone
-reports that it could not. The same happens if the session is in use already, or if the network told
+core for a new one, also to send a `ping` or traffic in a session that it has. What it wants to send
+waits until the core has connected the session again. If a step is not possible, the phone reports
+that it could not. The same happens if the session is in use already, or if the network told
 the phone to wait before it asks again. A phone that registers again starts without data
 sessions.
 

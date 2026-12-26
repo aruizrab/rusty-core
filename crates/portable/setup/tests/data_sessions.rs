@@ -599,9 +599,10 @@ fn a_session_can_end_at_any_moment() {
     }
 }
 
-/// TS 23.502 §4.2.6: the session stays, but no packet goes into the old tunnel.
+/// TS 23.502 §4.2.6: the session stays, but no packet goes into the old tunnel. A service
+/// request (§4.2.3.2) brings up a new one.
 #[test]
-fn a_session_stays_without_a_tunnel_when_the_connection_ends() {
+fn a_session_goes_on_after_the_connection_ended() {
     let mut network = Network::new();
     network.open(1, None);
     let ping = Command::Ping {
@@ -630,7 +631,16 @@ fn a_session_stays_without_a_tunnel_when_the_connection_ends() {
     };
     assert!(!log.sent.iter().any(is_tunneled), "{:?}", log.sent);
 
-    // The phone opens another one, closes the first, and gets its number again.
+    // The phone asks for a tunnel again when it has something to send.
+    let answered = |log: &Log| {
+        let is_answer = |event: &Event| matches!(event, Event::Phone(ue::Event::PingAnswered { session: open, .. }) if *open == session(1));
+        log.reports.iter().any(is_answer)
+    };
+    assert!(answered(&network.command(ping.clone())));
+    network.assert_sessions(&[1]);
+    assert!(answered(&network.command(ping)));
+
+    // It opens another one, closes the first, and gets its number again.
     network.open(2, None);
     network.assert_carries_packets(2, INTERNET);
     network.command(Command::CloseSession(session(1)));

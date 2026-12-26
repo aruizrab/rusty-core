@@ -1,0 +1,284 @@
+//! What a phone sends in a session that lost its user plane: it asks the network to bring that
+//! back (TS 24.501 §5.6.1.1, cases c and d).
+
+#![expect(
+    clippy::unwrap_used,
+    clippy::panic,
+    reason = "clippy.toml allows it in tests, but not in what tests call"
+)]
+
+mod common;
+mod online;
+
+use std::{collections::BTreeSet, time::Duration};
+
+use common::{Bench, Did, KEY_SET, guti};
+use online::{HOST, accept, id};
+use rusty_core_codec::{
+    icmp::Echo,
+    load::{Burst, LoadPacket},
+    nas::{
+        GmmCause, InitialMessage, KeySet, ServiceAccept, ServiceReject, ServiceRequest, ServiceType,
+    },
+    ngap::RrcEstablishmentCause,
+};
+use rusty_core_node::Time;
+use rusty_core_types::PduSessionId;
+use rusty_core_ue::{Command, Downlink, Event, Failure, SendFailure, Timing, Traffic};
+
+const SERVED: Did = Did::Reported(Event::ServiceAccepted);
+const NOTHING: [Did; 0] = [];
+const SECOND: Duration = Duration::from_secs(1);
+const T3517: Duration = Duration::from_secs(15);
+
+fn set(numbers: &[u8]) -> BTreeSet<PduSessionId> {
+    numbers.iter().copied().map(id).collect()
+}
+
+impl Bench {
+    /// A phone with the sessions 1 and 2, which lost its connection.
+    fn cut_off() -> Self {
+        let mut bench = Self::online();
+        bench.open(2, 2, accept());
+        assert_eq!(bench.radio(Downlink::Release), NOTHING);
+        bench
+    }
+
+    fn ping(&mut self, session: u8) -> Vec<Did> {
+        let session = id(session);
+        self.tell(Command::Ping { session, to: HOST })
+    }
+
+    fn ready(&mut self, session: u8) -> Vec<Did> {
+        self.radio(Downlink::SessionReady {
+            session: id(session),
+        })
+    }
+
+    /// Reads the request of a phone without a connection.
+    fn request(&mut self, did: &Did) -> ServiceRequest {
+        let Did::Connected(RrcEstablishmentCause::MoData, _, octets) = did else {
+            panic!("no request: {did:?}");
+        };
+        match self.network.as_mut().unwrap().open_initial(octets) {
+            Ok(InitialMessage::Service(request)) => request,
+            other => panic!("unexpected {other:?}"),
+        }
+    }
+
+    /// Leaves out that the connection is protected from now on.
+    fn accept(&mut self, sessions: Option<&[u8]>, not_reactivated: &[u8]) -> Vec<Did> {
+        let mut did = self.protected(ServiceAccept {
+            sessions: sessions.map(set),
+            not_reactivated: Some(set(not_reactivated)),
+        });
+        did.retain(|did| !matches!(did, Did::Reported(Event::Secured { .. })));
+        did
+    }
+}
+
+/// The request of a phone with a connection does not say which sessions it has.
+fn later_request(sessions: &[u8]) -> Did {
+    let request = ServiceRequest {
+        key_set: KeySet::native(KEY_SET),
+        kind: ServiceType::Data,
+        identity: guti().s_tmsi(),
+        uplink_data: Some(set(sessions)),
+        sessions: None,
+        container: None,
+    };
+    Did::Said(request.into())
+}
+
+/// The sessions of the pings that the phone sent.
+fn pings(did: &[Did]) -> Vec<PduSessionId> {
+    let ping = |did: &Did| match did {
+        Did::Packet(session, _, packet) => Echo::decode(&packet.octets).map(|_| *session),
+        _ => None,
+    };
+    did.iter().filter_map(ping).collect()
+}
+
+fn not_sent(session: u8, reason: SendFailure) -> Did {
+    let session = id(session);
+    Did::Reported(Event::PingNotSent { session, reason })
+}
+
+#[test]
+fn asks_for_the_user_plane_and_then_sends() {
+    let mut bench = Bench::cut_off();
+    let did = bench.ping(1);
+    let [did] = &did[..] else {
+        panic!("unexpected {did:?}");
+    };
+    let request = bench.request(did);
+    assert_eq!(request.kind, ServiceType::Data);
+    assert_eq!(request.uplink_data, Some(set(&[1])));
+    assert_eq!(request.sessions, Some(set(&[1, 2])));
+    // More of the same needs no other request.
+    assert_eq!(bench.wait(SECOND), NOTHING);
+    assert_eq!(bench.ping(1), NOTHING);
+
+    let did = bench.ready(1);
+    assert_eq!(pings(&did), [id(1), id(1)]);
+    assert_eq!(bench.accept(Some(&[1, 2]), &[]), [SERVED]);
+    // The answer counts from when the user wanted to send it.
+    let Did::Packet(.., packet) = &did[0] else {
+        panic!("unexpected {did:?}");
+    };
+    let answer = Echo::decode(&packet.octets).unwrap().reply();
+    let answered = Event::PingAnswered {
+        session: id(1),
+        by: HOST,
+        after: SECOND,
+    };
+    let did = bench.packet(1, answer.encode().unwrap());
+    assert_eq!(did, [Did::Reported(answered)]);
+    assert_eq!(pings(&bench.ping(1)), [id(1)]);
+}
+
+/// The other session needs a request of its own, on the connection that there is by then.
+#[test]
+fn asks_again_for_a_session_that_the_first_request_did_not_name() {
+    let mut bench = Bench::cut_off();
+    let did = bench.ping(1);
+    bench.request(&did[0]);
+    assert_eq!(bench.ping(2), NOTHING);
+    assert_eq!(pings(&bench.ready(1)), [id(1)]);
+    let did = bench.accept(Some(&[1, 2]), &[]);
+    assert_eq!(did, [SERVED, later_request(&[2])]);
+    assert_eq!(pings(&bench.ready(2)), [id(2)]);
+    assert_eq!(bench.accept(None, &[]), [SERVED]);
+}
+
+/// The phone may be connected for another reason (§5.6.1.1, case d).
+#[test]
+fn a_connected_phone_asks_too() {
+    let connected = || {
+        let mut bench = Bench::cut_off();
+        bench.tell(Command::CloseSession(id(2)));
+        bench.protected(ServiceAccept::default());
+        assert_eq!(bench.ping(1), [later_request(&[1])]);
+        bench
+    };
+    let mut bench = connected();
+    assert_eq!(
+        bench.accept(None, &[1]),
+        [SERVED, not_sent(1, SendFailure::NoUserPlane)]
+    );
+    // It can try again.
+    assert_eq!(bench.ping(1), [later_request(&[1])]);
+    assert_eq!(pings(&bench.ready(1)), [id(1)]);
+
+    // §5.6.1.7 a: without an answer, the connection stays.
+    let mut bench = connected();
+    let failed = not_sent(1, SendFailure::NoUserPlane);
+    assert_eq!(bench.wait(T3517), [failed]);
+    assert_eq!(bench.ping(1), [later_request(&[1])]);
+}
+
+#[test]
+fn says_what_it_could_not_send() {
+    let asking = || {
+        let mut bench = Bench::cut_off();
+        let did = bench.ping(1);
+        bench.request(&did[0]);
+        bench
+    };
+    let no_user_plane = || not_sent(1, SendFailure::NoUserPlane);
+
+    let mut bench = asking();
+    let did = bench.accept(Some(&[1, 2]), &[1]);
+    assert_eq!(did, [SERVED, no_user_plane()]);
+
+    let mut bench = asking();
+    assert_eq!(bench.radio(Downlink::Release), [no_user_plane()]);
+
+    let mut bench = asking();
+    let did = bench.protected(ServiceReject {
+        cause: GmmCause::Congestion,
+        sessions: None,
+    });
+    assert_eq!(did.last(), Some(&no_user_plane()));
+
+    let mut bench = asking();
+    let did = bench.protected(ServiceReject {
+        cause: GmmCause::ImplicitlyDeregistered,
+        sessions: None,
+    });
+    let not_registered = not_sent(1, SendFailure::NotRegistered);
+    assert_eq!(did.last(), Some(&not_registered));
+
+    // The network lost the session.
+    let mut bench = asking();
+    let did = bench.accept(Some(&[2]), &[1]);
+    assert_eq!(did.last(), Some(&not_sent(1, SendFailure::NotOpen)));
+}
+
+/// §5.6.1.7 a. Each attempt asks for the same.
+#[test]
+fn keeps_what_it_wants_to_send_until_it_has_asked_too_often() {
+    let mut bench = Bench::cut_off();
+    let mut did = bench.ping(1);
+    for _ in 1..5 {
+        let request = bench.request(did.last().unwrap());
+        assert_eq!(request.uplink_data, Some(set(&[1])));
+        did = bench.wait(T3517);
+        assert_eq!(
+            did[1],
+            Did::Reported(Event::Disconnected(Failure::NoAnswer))
+        );
+    }
+    bench.request(did.last().unwrap());
+    let failed = || not_sent(1, SendFailure::NoUserPlane);
+    assert_eq!(bench.wait(T3517).last(), Some(&failed()));
+    // T3525 runs.
+    assert_eq!(bench.ping(1), [failed()]);
+}
+
+/// Bursts wait as well, but not too many of them.
+#[test]
+fn traffic_goes_on_where_it_stopped() {
+    let mut bench = Bench::cut_off();
+    let traffic = Traffic {
+        uplink: Burst::new(1, 100).unwrap(),
+        downlink: None,
+        every: SECOND / 4,
+        timing: Timing::Steady,
+        real: false,
+    };
+    bench.tell(Command::StartTraffic {
+        session: id(1),
+        to: HOST,
+        traffic,
+        until: Time::MAX,
+    });
+    let did = bench.wait(SECOND / 4);
+    bench.request(&did[0]);
+    assert_eq!(bench.wait(SECOND / 2), NOTHING);
+    let did = bench.ready(1);
+    let sent = |did: &Did| matches!(did, Did::Packet(_, _, packet) if LoadPacket::decode(&packet.octets).is_some());
+    assert_eq!(did.iter().filter(|did| sent(did)).count(), 3);
+    assert_eq!(bench.phone().traffic().bursts_not_sent, 0);
+
+    bench.radio(Downlink::Release);
+    let did = bench.wait(SECOND / 4);
+    bench.request(&did[0]);
+    assert_eq!(bench.wait(SECOND * 31 / 4), NOTHING);
+    let reason = SendFailure::NoUserPlane;
+    let failed = Event::BurstNotSent {
+        session: id(1),
+        reason,
+    };
+    assert_eq!(bench.wait(SECOND / 4), [Did::Reported(failed)]);
+    assert_eq!(bench.phone().traffic().bursts_not_sent, 1);
+}
+
+#[test]
+fn a_saved_phone_still_sends_what_waits() {
+    let mut bench = Bench::cut_off();
+    bench.ping(1);
+    let saved = serde_json::to_string(&bench.sim).unwrap();
+    bench.sim = serde_json::from_str(&saved).unwrap();
+    assert_eq!(pings(&bench.ready(1)), [id(1)]);
+}

@@ -429,12 +429,12 @@ pub enum Event {
 /// Why a phone could not send a ping or a burst of traffic.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 pub enum SendFailure {
-    /// The phone has no connection as a registered phone.
-    NotConnected,
+    /// The phone is not registered.
+    NotRegistered,
     /// The data session is not open.
     NotOpen,
-    /// The data session was opened on an earlier connection, and cannot carry packets on this
-    /// one.
+    /// The session lost its user plane with an earlier connection, and the network did not
+    /// bring it back, or too much waits for that.
     NoUserPlane,
     /// The phone has no IPv4 address in the session.
     NoIpv4Address,
@@ -446,9 +446,9 @@ pub enum SendFailure {
 impl fmt::Display for SendFailure {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
-            Self::NotConnected => "the phone is not registered or has no connection",
+            Self::NotRegistered => "the phone is not registered",
             Self::NotOpen => "the session is not open",
-            Self::NoUserPlane => "the session has no user plane on this connection",
+            Self::NoUserPlane => "the session has no user plane",
             Self::NoIpv4Address => "the phone has no IPv4 address",
             Self::NoFlow => "the phone does not know which flow to use",
         })
