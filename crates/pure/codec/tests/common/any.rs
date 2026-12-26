@@ -16,6 +16,7 @@ use rusty_core_codec::{
     nas::{self, sm},
     ngap,
     session::{Ambr, Arp, ArpPriority, BitRate, FiveQi, SessionType, SscMode},
+    xnap,
 };
 use rusty_core_types::{
     AmfId, ConcealedMsin, Dnn, GnbId, Guami, Guti, Mcc, Mnc, Msin, PduSessionId, Plmn,
@@ -1211,4 +1212,191 @@ pub(crate) fn sm_message() -> impl Strategy<Value = sm::Message> {
         transaction: sm::Transaction::new(transaction),
         body,
     })
+}
+
+fn xnap_cause() -> impl Strategy<Value = xnap::Cause> {
+    use xnap::Cause;
+    prop_oneof![
+        4 => select(xnap::CauseRadioNetwork::ALL).prop_map(Cause::RadioNetwork),
+        1 => select(xnap::CauseTransport::ALL).prop_map(Cause::Transport),
+        1 => select(xnap::CauseProtocol::ALL).prop_map(Cause::Protocol),
+        1 => select(xnap::CauseMisc::ALL).prop_map(Cause::Misc),
+    ]
+}
+
+fn xnap_id() -> impl Strategy<Value = xnap::UeXnapId> {
+    (any::<u32>(), 0..32_u32).prop_map(|(id, shift)| xnap::UeXnapId(id >> shift))
+}
+
+fn xnap_context() -> impl Strategy<Value = xnap::UeContext> {
+    let session =
+        (session(), slice(), setup_request_transfer()).prop_map(|(session, slice, transfer)| {
+            xnap::SessionToSetUp {
+                session,
+                slice,
+                ambr: transfer.ambr,
+                uplink: transfer.uplink,
+                session_type: transfer.session_type,
+                flows: transfer.flows,
+            }
+        });
+    let algorithms = any::<[u16; 4]>().prop_map(
+        |[
+            nr_encryption,
+            nr_integrity,
+            eutra_encryption,
+            eutra_integrity,
+        ]| {
+            ngap::UeSecurityCapabilities {
+                nr_encryption,
+                nr_integrity,
+                eutra_encryption,
+                eutra_integrity,
+            }
+        },
+    );
+    let key = (any::<[u8; 32]>(), 0..8_u8);
+    let phone = (ue_ids(), tunnel(), algorithms, key, ngap_ambr());
+    (phone, vec(session, 1..8), nas_octets()).prop_map(
+        |(((amf_ue_id, _), amf, security_capabilities, (key, count), ambr), sessions, rrc)| {
+            xnap::UeContext {
+                amf_ue_id,
+                amf_address: amf.address,
+                security_capabilities,
+                key: ngap::KGnb::from_bytes(key),
+                chaining_count: count.try_into().unwrap(),
+                ambr,
+                sessions,
+                rrc: rrc.into(),
+            }
+        },
+    )
+}
+
+fn xnap_handover() -> impl Strategy<Value = xnap::Message> {
+    let request = (
+        xnap_id(),
+        xnap_cause(),
+        guami(),
+        xnap_context(),
+        source_container(),
+    )
+        .prop_map(|(source_id, cause, guami, context, container)| {
+            xnap::HandoverRequest {
+                source_id,
+                cause,
+                target: container.target,
+                guami,
+                context,
+                history: Some(xnap::History(container.history)),
+            }
+            .into()
+        });
+    let admitted = (
+        session(),
+        vec(flow(0), 1..=64),
+        vec((flow(0), of(xnap_cause())), 0..=64),
+    )
+        .prop_map(|(session, flows, failed_flows)| xnap::AdmittedSession {
+            session,
+            flows,
+            failed_flows,
+        });
+    let refused = (session(), of(xnap_cause()))
+        .prop_map(|(session, cause)| xnap::RefusedSession { session, cause });
+    let acknowledge = (
+        (xnap_id(), xnap_id()),
+        vec(admitted, 1..8),
+        of(vec(refused, 1..=256)),
+        nas_octets(),
+        of(diagnostics()),
+    )
+        .prop_map(
+            |((source_id, target_id), admitted, not_admitted, container, diagnostics)| {
+                xnap::HandoverRequestAcknowledge {
+                    source_id,
+                    target_id,
+                    admitted: Some(admitted),
+                    not_admitted,
+                    container: Some(container.into()),
+                    diagnostics,
+                }
+                .into()
+            },
+        );
+    prop_oneof![request, acknowledge]
+}
+
+fn xnap_setup() -> impl Strategy<Value = xnap::Message> {
+    let gnb =
+        (plmn(), gnb_id()).prop_map(|(plmn, gnb)| xnap::Sender(ngap::GlobalGnbId { plmn, gnb }));
+    let areas = vec(supported_ta(), 1..8).prop_map(xnap::TrackingAreas);
+    let region = (plmn(), any::<u8>()).prop_map(|(plmn, region)| xnap::AmfRegion { plmn, region });
+    let parts = (gnb, areas, vec(region, 1..=16), of(diagnostics()));
+    (parts, any::<bool>()).prop_map(
+        |((gnb, tracking_areas, amf_regions, diagnostics), is_request)| {
+            if is_request {
+                xnap::XnSetupRequest {
+                    gnb,
+                    tracking_areas,
+                    amf_regions,
+                }
+                .into()
+            } else {
+                xnap::XnSetupResponse {
+                    gnb,
+                    tracking_areas,
+                    diagnostics,
+                    amf_regions: Some(amf_regions),
+                }
+                .into()
+            }
+        },
+    )
+}
+
+fn xnap_refusal() -> impl Strategy<Value = xnap::Message> {
+    let causes = (xnap_cause(), of(diagnostics()));
+    let wait = of(select(ngap::TimeToWait::ALL));
+    (causes, wait, (xnap_id(), of(xnap_id())), 0..5_u8).prop_map(
+        |((cause, diagnostics), time_to_wait, (source_id, target_id), kind)| {
+            let cause = Some(cause);
+            match kind {
+                0 => xnap::XnSetupFailure {
+                    cause,
+                    time_to_wait,
+                    diagnostics,
+                }
+                .into(),
+                1 => xnap::HandoverPreparationFailure {
+                    source_id,
+                    cause,
+                    diagnostics,
+                }
+                .into(),
+                2 => xnap::HandoverCancel {
+                    source_id,
+                    target_id,
+                    cause,
+                }
+                .into(),
+                3 => xnap::UeContextRelease {
+                    source_id,
+                    target_id: target_id.unwrap_or_default(),
+                }
+                .into(),
+                _ => xnap::ErrorIndication {
+                    source_id: Some(source_id),
+                    target_id,
+                    cause,
+                    diagnostics,
+                }
+                .into(),
+            }
+        },
+    )
+}
+
+pub(crate) fn xnap_message() -> impl Strategy<Value = xnap::Message> {
+    prop_oneof![xnap_handover(), xnap_setup(), xnap_refusal()]
 }

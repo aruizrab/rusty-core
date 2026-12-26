@@ -9,13 +9,16 @@ work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 
 # Fails, and says why, if anything is wrong with the messages on standard input, one
-# per line in hexadecimal digits. The argument is the protocol: ngap, pfcp or gtp.
+# per line in hexadecimal digits. The argument is the protocol: ngap, xnap, pfcp or
+# gtp.
 dissect() {
   local protocol=$1 transport sent understood
   local fault='_ws.expert'
   case $protocol in
     # The payload protocol identifier 60 is that of NGAP (TS 38.412 §7).
     ngap) transport=(-S '38412,38412,60') ;;
+    # That of XnAP, and its port (TS 38.422 §7).
+    xnap) transport=(-S '38422,38422,61') ;;
     # Wireshark 4.2 reads two octets of the CP Function Features and has a note on the
     # third, which TS 29.244 §8.2.58 has. Below is a check that no other octet has it.
     pfcp)
@@ -73,7 +76,7 @@ done
 # The same for a heartbeat whose time is an octet short, one with an element of number
 # 666, a PFCP message of type 63, a container that is longer than the packet, and an
 # address of 5 octets. Two more have an extra octet after the time, one of them next to
-# CP Function Features.
+# CP Function Features. Between gNBs: an element of number 999, and one that is cut off.
 while read -r protocol bad; do
   if dissect "$protocol" <<<"$bad" 2>/dev/null; then
     echo "error: Wireshark found nothing wrong with $bad" >&2
@@ -86,14 +89,18 @@ pfcp 20 63 00 04 00 00 01 00
 pfcp 20 01 00 0d 00 00 01 00 00 60 00 05 ee f4 50 80 00
 pfcp 20 05 00 1c 00 00 01 00 00 3c 00 05 00 c0 00 02 01 00 60 00 05 ee f4 50 80 00 00 59 00 02 01 01
 gtp 34 ff 00 08 01 02 03 04 00 00 00 85 03 10 09 00
+xnap 00 06 00 14 00 00 03 00 49 00 02 00 01 00 4f 00 02 00 02 03 e7 40 01 00
+xnap 00 06 00 0f 00 00 02 00 49 00 02 00 01 00 4f 00 05 00 02
 gtp 32 1a 00 11 00 00 00 00 00 01 00 00 10 00 00 00 09 85 00 05 c0 00 02 01 00
 BAD
 
-cargo run --quiet --locked -p rusty-core-codec --example samples >"$work/ngap"
+cargo run --quiet --locked -p rusty-core-codec --example samples >"$work/signaling"
 cargo run --quiet --locked -p rusty-core-codec --example user_traffic_samples >"$work/both"
+sed -n 's/^ngap //p' "$work/signaling" >"$work/ngap"
+sed -n 's/^xnap //p' "$work/signaling" >"$work/xnap"
 sed -n 's/^pfcp //p' "$work/both" >"$work/pfcp"
 sed -n 's/^gtpu //p' "$work/both" >"$work/gtp"
-for protocol in ngap pfcp gtp; do
+for protocol in ngap xnap pfcp gtp; do
   dissect "$protocol" <"$work/$protocol"
   echo "Wireshark understands all $(wc -l <"$work/$protocol") messages of $protocol"
 done

@@ -14,7 +14,7 @@ use peak_alloc::PeakAlloc;
 use rusty_core_codec::{
     MAX_MESSAGE_LEN,
     nas::{self, sm},
-    ngap,
+    ngap, xnap,
 };
 
 #[global_allocator]
@@ -29,6 +29,7 @@ fn peak(octets: &[u8]) -> usize {
     MEMORY.reset_peak_usage();
     let before = MEMORY.current_usage();
     let _ = ngap::Message::decode(octets);
+    let _ = xnap::Message::decode(octets);
     let _ = nas::Message::decode(octets);
     let _ = sm::Message::decode(octets);
     let _ = ngap::SetupRequestTransfer::decode(octets);
@@ -53,7 +54,8 @@ fn with_length(content: &[u8]) -> Vec<u8> {
 fn memory_is_bounded() {
     // Messages that claim more than they have: 65,535 elements, 1024 slices in a
     // network, 256 tracking areas, NAS elements of 65,535 octets, 256 sessions, a rule
-    // of 65,535 octets with 15 filters, 64 flows, 65,536 connections to reset.
+    // of 65,535 octets with 15 filters, 64 flows, 65,536 connections to reset. Between
+    // gNBs: 256 tracking areas, 256 sessions.
     let claims = [
         "0015000400FFFF",
         "00150010000001 0066 00 09 00 000001 00 99F907 FFC0",
@@ -64,6 +66,8 @@ fn memory_is_bounded() {
         "001D000A000001 004A 00 03 FF 0005",
         "2E0501C2 11 0004 01 FFFF 3F 06 060001 060001",
         "000001 0088 00 02 FC00",
+        "00110009000001 004B 00 02 FFFF",
+        "2000000B000001 002A 40 04 FF 000A 80",
         "00140009000001 0058 00 02 40 C4",
     ];
     for claim in claims {
@@ -126,6 +130,7 @@ fn memory_is_bounded() {
     let mut messages = vec![elements, slices, vec![0x7E; MAX_MESSAGE_LEN], flows, rules];
     messages.push(reset.encode().unwrap());
     messages.extend(samples::ngap().iter().map(|m| m.encode().unwrap()));
+    messages.extend(samples::xnap().iter().map(|m| m.encode().unwrap()));
     messages.extend(samples::nas().iter().map(|m| m.encode().unwrap()));
     messages.extend(samples::sm().iter().map(|m| m.encode().unwrap()));
     for message in messages {

@@ -213,6 +213,15 @@ fn unknown_procedure() {
     assert_eq!(cause(0), Some(REJECT));
     assert_eq!(cause(1), None);
     assert_eq!(cause(2), Some(Cause::Protocol(notify)));
+
+    // The answer names the phone if the message does (§8.7.5.2).
+    let message = ngap([0, 200, 0], &[AMF_ID, RAN_ID]);
+    let error = Message::decode(&message).unwrap_err();
+    let Some(Message::ErrorIndication(answer)) = error.answer() else {
+        panic!("{error:?}");
+    };
+    assert_eq!(answer.amf_ue_id.unwrap().get(), 2);
+    assert_eq!(answer.ran_ue_id.unwrap().0, 1);
 }
 
 #[test]

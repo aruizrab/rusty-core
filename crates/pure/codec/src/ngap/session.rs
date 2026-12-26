@@ -12,21 +12,21 @@ use rusty_core_types::{PduSessionId, Qfi, Snssai, Teid};
 use serde::{Deserialize, Serialize};
 
 use super::{
-    Cause, CauseProtocol, Criticality, CriticalityDiagnostics, DecodeError, EncodeError, Fault,
+    Cause, CauseProtocol, Criticality, CriticalityDiagnostics, EncodeError, Fault,
     HandoverAcceptedTransfer, HandoverCommandTransfer, HandoverRefusedTransfer,
     HandoverRequiredTransfer, IeDiagnostics, NasPdu, PathNotSwitchedTransfer, PathSwitchTransfer,
     PathSwitchedTransfer, SourceContainer, TargetContainer, TriggeringMessage,
     aper::{Aper, Decoder, Read, Unreadable, Unwritable, Write, begin_sequence, write_list},
     elements::{encode, message_list},
-    error::Header,
+    error::{Flaw, Header},
     ies::{self, Presence, Sending},
 };
 use crate::session::{Ambr, Arp, ArpPriority, BitRate, FiveQi, SessionType};
 
 /// `maxnoofPDUSessions` (TS 38.413 §9.4.7).
-pub(super) const MAX_SESSIONS: usize = 256;
+pub(crate) const MAX_SESSIONS: usize = 256;
 /// `maxnoofQosFlows`.
-pub(super) const MAX_FLOWS: usize = 64;
+pub(crate) const MAX_FLOWS: usize = 64;
 
 /// The octets of a part that the AMF passes on unread, such as an encoded
 /// [`SetupRequestTransfer`] for a gNB or a [`SourceContainer`] of one gNB for another.
@@ -227,25 +227,39 @@ fn read_yes(from: &mut Decoder<'_>) -> Read<bool> {
     Ok(from.enumerated(2, 0)? == 1)
 }
 
-impl Aper for Arp {
-    fn read(from: &mut Decoder<'_>) -> Read<Self> {
-        from.sequence(|from, []| {
-            let priority = u8::try_from(from.reader.unsigned(1, 15, false)?).ok();
-            Ok(Self {
-                priority: (priority.and_then(ArpPriority::new)).ok_or(Unreadable::Malformed)?,
-                may_preempt: read_yes(from)?,
-                preemptable: read_yes(from)?,
-            })
-        })
-    }
+/// How a protocol numbers the priorities 1 to 15 of flows, which is all that NGAP and `XnAP` differ
+/// in when they describe a flow.
+#[derive(Clone, Copy)]
+pub(crate) struct PriorityRange {
+    pub(crate) lowest: u64,
+    pub(crate) is_extensible: bool,
+}
 
-    fn write(&self, to: &mut Writer<'_>) -> Write {
-        begin_sequence(to, []);
-        to.unsigned(self.priority.get().into(), 1, 15, false)?;
-        to.index(self.may_preempt.into(), 2, true);
-        to.index(self.preemptable.into(), 2, true);
-        Ok(())
-    }
+/// `PriorityLevelARP` (TS 38.413 §9.3.1.19).
+const PRIORITIES: PriorityRange = PriorityRange {
+    lowest: 1,
+    is_extensible: false,
+};
+
+fn read_arp(from: &mut Decoder<'_>, range: PriorityRange) -> Read<Arp> {
+    from.sequence(|from, []| {
+        let priority = (from.reader).unsigned(range.lowest, 15, range.is_extensible)?;
+        let priority = u8::try_from(priority).ok().and_then(ArpPriority::new);
+        Ok(Arp {
+            priority: priority.ok_or(Unreadable::NotUnderstood)?,
+            may_preempt: read_yes(from)?,
+            preemptable: read_yes(from)?,
+        })
+    })
+}
+
+fn write_arp(arp: Arp, range: PriorityRange, to: &mut Writer<'_>) -> Write {
+    begin_sequence(to, []);
+    let priority = arp.priority.get().into();
+    to.unsigned(priority, range.lowest, 15, range.is_extensible)?;
+    to.index(arp.may_preempt.into(), 2, true);
+    to.index(arp.preemptable.into(), 2, true);
+    Ok(())
 }
 
 /// Where user traffic is sent: an IP address of the receiver and the number of the
@@ -359,13 +373,13 @@ fn read_five_qi(from: &mut Decoder<'_>) -> Read<FiveQi> {
     })
 }
 
-impl Aper for QosFlow {
-    fn read(from: &mut Decoder<'_>) -> Read<Self> {
+impl QosFlow {
+    pub(crate) fn read_with(from: &mut Decoder<'_>, priorities: PriorityRange) -> Read<Self> {
         from.sequence(|from, [has_bearer]| {
             let id = Aper::read(from)?;
             let (five_qi, arp) = from.sequence(|from, [has_rates, reflective, more_likely]| {
                 let five_qi = read_five_qi(from)?;
-                let arp = Aper::read(from)?;
+                let arp = read_arp(from, priorities)?;
                 if has_rates {
                     return Err(Unreadable::NotUnderstood);
                 }
@@ -383,14 +397,24 @@ impl Aper for QosFlow {
         })
     }
 
-    fn write(&self, to: &mut Writer<'_>) -> Write {
+    pub(crate) fn write_with(self, priorities: PriorityRange, to: &mut Writer<'_>) -> Write {
         begin_sequence(to, [false]);
         self.id.write(to)?;
         begin_sequence(to, [false; 3]);
         to.index(0, 3, false);
         begin_sequence(to, [false; 3]);
         to.unsigned(self.five_qi.get().into(), 0, 255, true)?;
-        self.arp.write(to)
+        write_arp(self.arp, priorities, to)
+    }
+}
+
+impl Aper for QosFlow {
+    fn read(from: &mut Decoder<'_>) -> Read<Self> {
+        Self::read_with(from, PRIORITIES)
+    }
+
+    fn write(&self, to: &mut Writer<'_>) -> Write {
+        self.write_with(PRIORITIES, to)
     }
 }
 
@@ -442,8 +466,8 @@ impl TransferError {
     }
 }
 
-impl From<DecodeError> for TransferError {
-    fn from(error: DecodeError) -> Self {
+impl From<Flaw> for TransferError {
+    fn from(error: Flaw) -> Self {
         Self {
             fault: error.fault,
             elements: error.elements,
@@ -518,10 +542,7 @@ impl SetupRequestTransfer {
     ///
     /// If they cannot be accepted. [`TransferError::setup_failure`] gives the answer.
     pub fn decode(octets: &[u8]) -> Result<Self, TransferError> {
-        fn required<T: Aper>(
-            ies: &mut ies::Received<'_>,
-            id: u16,
-        ) -> Result<Option<T>, DecodeError> {
+        fn required<T: Aper>(ies: &mut ies::Received<'_>, id: u16) -> Result<Option<T>, Flaw> {
             ies.value(id, Criticality::Reject, Presence::Required)
         }
 
@@ -580,7 +601,7 @@ impl SetupRequestTransfer {
 /// Longer ones than a message can be are refused unread, like messages.
 fn check_length(octets: &[u8]) -> Result<(), TransferError> {
     if octets.len() > crate::MAX_MESSAGE_LEN {
-        return Err(DecodeError::early(Fault::TooLong).into());
+        return Err(Flaw::early(Fault::TooLong).into());
     }
     Ok(())
 }
