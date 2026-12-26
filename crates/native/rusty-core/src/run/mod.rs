@@ -6,7 +6,7 @@ use std::collections::BTreeSet;
 use std::fmt;
 use std::fs;
 use std::io::{self, Write};
-use std::net::{IpAddr, Ipv4Addr};
+use std::net::IpAddr;
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::Path;
 use std::sync::Arc;
@@ -30,11 +30,16 @@ use crate::record::Recording;
 use crate::sim::Printer;
 use randomness::System;
 
+mod complaints;
 mod inbox;
 mod n2;
 mod n3;
+#[cfg(test)]
+#[path = "../../../../pure/sctp/tests/common/mod.rs"]
+mod network;
 mod randomness;
 
+use complaints::Complaints;
 use inbox::Inbox;
 use n2::{Connections, News};
 use n3::Tunnels;
@@ -204,12 +209,15 @@ fn serve(
             } else {
                 PAUSE
             };
-            let content = inbox.take(due.min(most));
+            let mut content = inbox.take(due.min(most));
 
             // First what was due before all this arrived.
             sim.run_until(Time::ZERO.after(started.elapsed()), observers);
-            for text in complaints.add(&content, started.elapsed()) {
-                observers.printer.note("n3", &text, sim.now());
+            complaints.lost += content.lost;
+            complaints.on_n3.take(&mut content.strangers);
+            complaints.on_n2.take(&mut connections.strangers);
+            for (interface, text) in complaints.report(started.elapsed()) {
+                observers.printer.note(interface, &text, sim.now());
             }
             for report in content.n2 {
                 let news = match report {
@@ -271,47 +279,6 @@ fn tell(
     }
 }
 
-/// Counts the packets on N3 that the core did not get, to report them at most once a second.
-#[derive(Default)]
-struct Complaints {
-    lost: u64,
-    refused: u64,
-    stranger: Option<Ipv4Addr>,
-    /// When there can be a report again.
-    next: Duration,
-}
-
-impl Complaints {
-    /// Adds those of `content`, and returns what to report.
-    fn add(&mut self, content: &inbox::Content, now: Duration) -> Vec<String> {
-        self.lost += content.lost;
-        self.refused += content.refused;
-        self.stranger = content.stranger.or(self.stranger);
-        let mut texts = Vec::new();
-        if now < self.next {
-            return texts;
-        }
-        if self.lost > 0 {
-            let lost = self.lost;
-            texts.push(format!("lost {lost} packets, because the core is too slow"));
-        }
-        if let Some(stranger) = self.stranger {
-            let refused = self.refused;
-            texts.push(format!(
-                "refused {refused} packets of senders that are not on the list of gNBs, such as \
-                 {stranger}"
-            ));
-        }
-        if !texts.is_empty() {
-            *self = Self {
-                next: now + Duration::from_secs(1),
-                ..Self::default()
-            };
-        }
-        texts
-    }
-}
-
 /// Ends the threads when it is dropped.
 struct EndsInbox<'a>(&'a Inbox);
 
@@ -338,15 +305,20 @@ fn open_n2(configuration: &Configuration) -> Result<Transport, String> {
         },
         addresses: configuration.n2.addresses.clone(),
         port: n2::PORT,
-        config: Config {
-            // A gNB that is gone without a word is noticed after about a minute, not ten. Until
-            // then, it cannot come back.
-            heartbeat_interval: Duration::from_secs(5),
-            max_failures: 5,
-            ..Config::default()
-        },
+        config: sctp_config(),
     };
     Transport::open(settings).map_err(|error| format!("cannot listen for gNBs: {error}"))
+}
+
+/// Notices after one to two minutes that a gNB is gone without a word. Until then, it cannot
+/// come back. The defaults would need more than 15 minutes.
+fn sctp_config() -> Config {
+    Config {
+        heartbeat_interval: Duration::from_secs(5),
+        max_timeout: Duration::from_secs(5),
+        max_failures: 5,
+        ..Config::default()
+    }
 }
 
 fn read(path: &Path) -> Result<String, String> {
@@ -382,21 +354,20 @@ fn warn(text: fmt::Arguments<'_>) {
 mod tests {
     use super::*;
 
+    /// Which would have its identity until then.
     #[test]
-    fn a_flood_of_packets_is_reported_once_a_second() {
-        let mut content = inbox::Content::default();
-        (content.lost, content.refused) = (1, 2);
-        content.stranger = Some(Ipv4Addr::LOCALHOST);
-        let mut complaints = Complaints::default();
-        let nothing = inbox::Content::default();
-        let mut add = |content, millis| complaints.add(content, Duration::from_millis(millis));
-        assert_eq!(add(&content, 0).len(), 2);
-        assert_eq!(add(&content, 1).len(), 0);
-        assert_eq!(add(&content, 999).len(), 0);
-        let texts = add(&nothing, 1000);
-        assert!(texts[0].starts_with("lost 2 packets"), "{texts:?}");
-        assert!(texts[1].starts_with("refused 4 packets"), "{texts:?}");
-        assert_eq!(add(&nothing, 3000).len(), 0);
+    fn a_gnb_that_is_gone_is_noticed() {
+        for seed in 0..10 {
+            let (gnb, amf) = ("192.0.2.1", "192.0.2.2");
+            let mut net = network::Net::new(&[gnb], &[amf], &sctp_config(), seed);
+            net.open();
+            net.run(Duration::from_mins(1));
+            net.down.push(network::ip(gnb));
+            let gone = net.now;
+            net.run_until(|net| net.amf.closed().is_some());
+            let after = net.now.since(gone).as_secs();
+            assert!((60..120).contains(&after), "{after} s");
+        }
     }
 
     #[test]

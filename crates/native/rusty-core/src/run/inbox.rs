@@ -8,6 +8,8 @@ use std::time::Duration;
 use rusty_core_sctp::Event;
 use rusty_core_transport::Report;
 
+use super::complaints::Strangers;
+
 /// How many octets can wait, for each of the two interfaces.
 const ROOM: usize = 4 * 1024 * 1024;
 /// What a message or packet counts in addition to its octets.
@@ -29,9 +31,8 @@ pub(super) struct Content {
     pub(super) n3: VecDeque<(SocketAddrV4, Vec<u8>)>,
     /// How many packets on N3 found no room.
     pub(super) lost: u64,
-    /// How many came from addresses that are not on the list of gNBs, and the last of these.
-    pub(super) refused: u64,
-    pub(super) stranger: Option<Ipv4Addr>,
+    /// Who else sent packets on N3.
+    pub(super) strangers: Strangers,
     /// What waits, in octets.
     n2_size: usize,
     n3_size: usize,
@@ -67,9 +68,7 @@ impl Inbox {
 
     /// Counts a packet of someone who is not on the list of gNBs.
     pub(super) fn refuse_n3(&self, from: Ipv4Addr) {
-        let mut content = self.lock();
-        content.refused += 1;
-        content.stranger = Some(from);
+        self.lock().strangers.add(from.into());
     }
 
     /// Whether the core still runs.

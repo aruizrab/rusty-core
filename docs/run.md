@@ -76,7 +76,7 @@ What the core does about it:
   which gNB on the list has which address.
 - An identity belongs to the first connection that uses it, so that nobody can take the phones of a gNB away. A second
   one is refused and told to try again after 10 seconds. If a gNB loses its connection without a word, for example with
-  its power, the core notices after about a minute, and lets it in again then.
+  its power, the core notices after one to two minutes, and lets it in again then.
 - Packets of a phone count only if they come from the address of its gNB. The first packets of a new data session can
   get lost, because the core learns that address a moment later.
 
@@ -89,6 +89,9 @@ tunnel, for example with [WireGuard](https://www.wireguard.com/quickstart/). On 
 Address = 192.168.99.1/24
 ListenPort = 51820
 PrivateKey = <the private key of the core's machine>
+# Whatever is for the address of the tunnel has to come out of it.
+PostUp = iptables -I INPUT ! -i %i -d 192.168.99.1 -j DROP
+PostDown = iptables -D INPUT ! -i %i -d 192.168.99.1 -j DROP
 
 [Peer]
 PublicKey = <the public key of the gNB's machine>
@@ -97,7 +100,9 @@ AllowedIPs = 192.168.99.2/32
 
 The machine of the gNB has the same the other way round, and an `Endpoint` with the usual address of the core's machine.
 Make the keys with `wg genkey`, start both with `wg-quick up wg0`, and use only the addresses of the tunnel: `192.168.99.1`
-for `n2` and `n3`, and `192.168.99.2` in the list of gNBs. WireGuard takes packets with that address from no other machine.
+for `n2` and `n3`, and `192.168.99.2` in the list of gNBs. WireGuard lets that address out of the tunnel only for the
+machine with this key, and the firewall rule drops packets that claim it outside of the tunnel. Without the rule, a
+machine in the same network could still send them.
 
 ## Keys
 

@@ -7,6 +7,8 @@ use rusty_core_codec::ngap;
 use rusty_core_sctp::{AssociationId, Event, Message, SendError};
 use rusty_core_transport::Transport;
 
+use super::complaints::Strangers;
+
 /// The port on which an AMF listens (TS 38.412 §7).
 pub(super) const PORT: u16 = 38412;
 /// The payload protocol identifier of NGAP (TS 38.412 §7).
@@ -43,6 +45,8 @@ pub(super) struct Connections<C> {
     next: u32,
     /// The addresses from which gNBs may connect, or all.
     allowed: Option<BTreeSet<IpAddr>>,
+    /// Who else tried.
+    pub(super) strangers: Strangers,
 }
 
 struct Connection {
@@ -65,13 +69,14 @@ pub(super) enum News {
 }
 
 impl<C: Carrier> Connections<C> {
-    pub(super) const fn new(carrier: C, allowed: Option<BTreeSet<IpAddr>>) -> Self {
+    pub(super) fn new(carrier: C, allowed: Option<BTreeSet<IpAddr>>) -> Self {
         Self {
             carrier,
             numbers: BTreeMap::new(),
             open: BTreeMap::new(),
             next: 1,
             allowed,
+            strangers: Strangers::default(),
         }
     }
 
@@ -81,9 +86,8 @@ impl<C: Carrier> Connections<C> {
                 association, peer, ..
             } if !self.is_allowed(peer) => {
                 self.carrier.abort(association);
-                vec![News::Note(format!(
-                    "refused {peer}, which is not on the list of gNBs"
-                ))]
+                self.strangers.add(peer);
+                Vec::new()
             }
             Event::Opened {
                 association,
@@ -322,7 +326,10 @@ mod tests {
 
         let mut connections = Connections::new(&carrier, allowed("192.0.2.2"));
         let news = connections.handle(opened());
-        assert!(matches!(&news[..], [News::Note(text)] if text.starts_with("refused 192.0.2.1")));
+        assert_eq!(news, []);
+        let mut expected = Strangers::default();
+        expected.add("192.0.2.1".parse().unwrap());
+        assert_eq!(connections.strangers, expected);
         assert_eq!(*carrier.aborted.borrow(), [GNB]);
         let message = Message {
             stream: 0,

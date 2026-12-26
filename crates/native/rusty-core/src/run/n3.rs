@@ -106,6 +106,8 @@ fn echo(octets: &[u8], message: &Message<'_>) -> Option<u16> {
 mod tests {
     use rusty_core_types::Teid;
 
+    use crate::run::complaints::Strangers;
+
     use super::*;
 
     fn packet(message: Message<'_>, number: u16) -> Vec<u8> {
@@ -136,7 +138,9 @@ mod tests {
             inbox.end();
             let read: Vec<_> = content.n3.iter().map(|(_, octets)| &octets[..]).collect();
             assert_eq!(read, [[2]]);
-            assert_eq!((content.refused, content.stranger), (1, Some(stranger)));
+            let mut expected = Strangers::default();
+            expected.add(stranger.into());
+            assert_eq!(content.strangers, expected);
         });
     }
 

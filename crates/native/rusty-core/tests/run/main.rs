@@ -148,7 +148,7 @@ subscribers: [{{supi: {SUPI}, k: {K}, opc: {OPC}}}]
         self.lab
             .wait_until("an answer", |lab| !lab.other.is_empty());
         self.lab.wait_until("a refusal", |lab| {
-            let refusal = "refused 1 packets of senders that are not on the list of gNBs";
+            let refusal = "packets from addresses that are not on the list of gNBs: 1, the last from 192.0.2.77";
             lab.lines.iter().any(|line| line.contains(refusal))
         });
         let [answer] = &self.lab.other[..] else {
@@ -258,7 +258,7 @@ fn a_gnb_that_is_not_on_the_list_is_disconnected(name: &str, has_module: bool) {
     let lab = &mut run.lab;
     lab.wait_until("a refusal", |lab| {
         let mut lines = lab.lines.iter();
-        lines.any(|line| line.contains("refused 192.0.2.1, which is not on the list"))
+        lines.any(|line| line.contains("are not on the list of gNBs: 1, the last from 192.0.2.1"))
     });
     let connection = run.connection;
     lab.wait_until("the end", |lab| {
