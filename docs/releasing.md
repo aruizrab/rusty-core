@@ -38,8 +38,8 @@ It holds the next version and its changelog.
 
 CI then runs once more on `main`, and the release is published about a quarter of an hour after
 the merge. The pull request is not reviewed: the check `pr-policy` makes its commit
-again with the scripts of `main`, and fails if there is any difference. If anyone but the
-workflow pushes to its branch, another workflow, which the pull request cannot change, closes
+again with the scripts of `main`, and fails if there is any difference. If a person or
+an agent pushes to its branch, another workflow, which the pull request cannot change, closes
 it. So do not edit it, and do not tap **Update branch**. The next merge to `main` updates it
 or opens a new one.
 
