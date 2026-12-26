@@ -38,11 +38,11 @@ struct Run {
     /// The tag and the first number of the endpoint.
     own: Option<(u32, u32)>,
     cookie: Vec<u8>,
-    /// Which addresses the peer listed.
+    /// Which addresses the peer listed, in any of its associations.
     listed: BTreeSet<IpAddr>,
     /// Where each HEARTBEAT went, by the number in it.
     tests: BTreeMap<Vec<u8>, IpAddr>,
-    /// Which addresses surely belong to the peer.
+    /// Which addresses surely belong to the peer, because they answered in any association.
     confirmed: BTreeSet<IpAddr>,
 }
 
