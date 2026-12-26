@@ -30,8 +30,6 @@ impl Smf {
                     answer_update(earlier, Ok(Updated::default()), ctx);
                 }
             }
-            // If the gNB was only about to get it, packets may have come since the UPF told of the
-            // first ones. It has to tell again.
             Stage::Active | Stage::Activating => self.drop_tunnel(id, Some(update), None, ctx),
             Stage::Suspending { then_activate, .. } => {
                 if let Some(outdated) = then_activate.take() {
@@ -145,6 +143,8 @@ impl Smf {
                 if let Some(update) = then_activate {
                     self.activate(id, update, ctx);
                 }
+                // Packets may have come in the meantime, or still wait from before.
+                self.wake_phone(id, ctx);
             }
             _ => {}
         }

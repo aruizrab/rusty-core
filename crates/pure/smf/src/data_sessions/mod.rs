@@ -44,6 +44,8 @@ pub(crate) struct DataSessions {
     pools: BTreeMap<Snssai, BTreeMap<Dnn, Pool>>,
     /// Requests to other functions on whose answers a session depends.
     questions: BTreeMap<RequestId, Question>,
+    /// Requests to AMFs to call phones for which packets wait.
+    calls: BTreeMap<RequestId, SmContextRef>,
     /// Names the next context or request.
     next_id: u64,
 }
@@ -66,6 +68,10 @@ struct DataSession {
     timer: Option<TimerId>,
     /// The last question about it. Answers to earlier ones do not matter any more.
     question: Option<RequestId>,
+    /// Whether packets for the phone wait in the UPF, as far as the SMF knows.
+    data_waits: bool,
+    /// The last request to call the phone for them that has no answer yet.
+    call: Option<RequestId>,
     user_plane: Option<Seid>,
     /// What a gNB needs to set the session up, once the UPF has its end of the tunnel.
     for_gnb: Option<Transfer>,
@@ -340,7 +346,9 @@ impl Smf {
     ) {
         match message {
             namf::Message::N1N2MessageTransferResponse(Response { id, result }) => {
-                if let Some(context) = self.answer_to(from, *id) {
+                if let Some(context) = self.call_answered(from, *id) {
+                    self.wake_answered(context, *result, ctx);
+                } else if let Some(context) = self.answer_to(from, *id) {
                     self.transfer_answered(context, *result, ctx);
                 }
             }
@@ -444,6 +452,8 @@ impl Smf {
         ctx: &mut Ctx<'_, Self>,
     ) {
         if let Some(session) = self.data_sessions.contexts.get_mut(&id) {
+            // The UPF sends to the gNB what waited.
+            session.data_waits &= stage != Stage::Active;
             session.stage = stage;
             let timer = time.map(|time| ctx.set_timer(time, Timer::DataSession(id)));
             if let Some(old) = core::mem::replace(&mut session.timer, timer) {
@@ -573,6 +583,9 @@ impl Smf {
         }
         if let Some(question) = data.question {
             self.data_sessions.questions.remove(&question);
+        }
+        if let Some(call) = data.call {
+            self.data_sessions.calls.remove(&call);
         }
         if let Some(timer) = data.timer {
             ctx.cancel_timer(timer);

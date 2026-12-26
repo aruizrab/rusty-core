@@ -407,7 +407,6 @@ fn answers_when_the_network_calls() {
     assert_eq!(bench.listens, Some(identity));
 }
 
-/// It says in the same request that it wants to send something (§5.6.1.2.1).
 /// The request of a phone that was called, and nothing else.
 fn answer_to_page(bench: &mut Bench) -> ServiceRequest {
     let did = bench.radio(Downlink::Page(guti().s_tmsi()));

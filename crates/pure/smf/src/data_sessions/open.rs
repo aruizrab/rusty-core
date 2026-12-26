@@ -97,6 +97,8 @@ impl Smf {
             stage: Stage::Checking { create, wish },
             timer: Some(ctx.set_timer(UDM_TIMEOUT, Timer::DataSession(id))),
             question: None,
+            data_waits: false,
+            call: None,
             user_plane: None,
             for_gnb: None,
             is_registered: false,
@@ -331,7 +333,6 @@ impl Smf {
                 let offer = offer.clone();
                 self.enter(id, Stage::Postponed(offer), Some(RETRY_AFTER), ctx);
             }
-            (Stage::Suspended, result) => self.wake_answered(id, result, ctx),
             // A release is tried again anyway when the timer expires.
             (_, Ok(Transferred::Initiated))
             | (

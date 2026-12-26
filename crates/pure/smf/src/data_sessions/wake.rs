@@ -1,23 +1,35 @@
 //! Has the AMF call a phone for which packets wait in the UPF (TS 23.502 §4.2.3.3).
 
+use core::time::Duration;
+
 use rusty_core_codec::{
     pfcp::Seid,
     sbi::{
-        Request,
+        Request, RequestId,
         namf::{self, N1N2MessageTransfer, Transferred},
         nsmf::{SmContextRef, ToGnb},
     },
 };
-use rusty_core_node::Ctx;
+use rusty_core_node::{Ctx, NodeId};
 
 use super::{Stage, open::RETRY_AFTER};
 use crate::{Smf, rules};
 
+/// After how long without a word of the AMF, or of the phone, the SMF asks again. Our choice. By
+/// then the AMF has given up, and a message was lost.
+const CALL_TIMEOUT: Duration = Duration::from_secs(30);
+
 impl Smf {
-    /// Step 2a: the UPF has the first packets for a phone that has no user plane.
+    /// Step 2a: the UPF has the first packets for a phone that has no user plane. It does not
+    /// repeat that, so the SMF remembers it until the packets are gone.
     pub(crate) fn downlink_data_waits(&mut self, seid: Seid, ctx: &mut Ctx<'_, Self>) {
         let plane = self.data_sessions.user_planes.get(&seid);
-        if let Some(id) = plane.and_then(|plane| plane.context) {
+        let Some(id) = plane.and_then(|plane| plane.context) else {
+            return;
+        };
+        let session = self.data_sessions.contexts.get_mut(&id);
+        if let Some(session) = session.filter(|session| session.stage != Stage::Active) {
+            session.data_waits = true;
             self.wake_phone(id, ctx);
         }
     }
@@ -26,21 +38,13 @@ impl Smf {
     /// session ends.
     pub(super) fn wake_phone(&mut self, id: SmContextRef, ctx: &mut Ctx<'_, Self>) {
         let session = self.data_sessions.contexts.get(&id);
-        let Some(session) = session.filter(|session| session.stage == Stage::Suspended) else {
+        let Some(session) = session.filter(|session| {
+            // While the timer runs, the AMF is on it. One request is enough for all flows,
+            // because all count the same.
+            session.stage == Stage::Suspended && session.data_waits && session.timer.is_none()
+        }) else {
             return;
         };
-        let amf = session.amf;
-        let asked = session
-            .question
-            .and_then(|id| self.data_sessions.questions.get(&id));
-        match asked.map(|question| question.to) {
-            // One request is enough for all flows, because all count the same.
-            Some(to) if to == amf => return,
-            None if session.timer.is_some() => return,
-            None => {}
-            // The UDM has not said yet whether the session can stay.
-            Some(_) => return self.enter(id, Stage::Suspended, Some(RETRY_AFTER), ctx),
-        }
         let operation = N1N2MessageTransfer {
             supi: session.supi,
             session: session.session,
@@ -51,16 +55,37 @@ impl Smf {
             notify: Some(id),
         };
         let request = |id| namf::Message::N1N2MessageTransfer(Request { id, operation }).into();
-        self.ask(id, amf, request, ctx);
+        let call = self.tell(session.amf, request, ctx);
+        self.data_sessions.calls.insert(call, id);
+        let session = self.data_sessions.contexts.get_mut(&id);
+        if let Some(old) = session.and_then(|session| session.call.replace(call)) {
+            self.data_sessions.calls.remove(&old);
+        }
+        self.enter(id, Stage::Suspended, Some(CALL_TIMEOUT), ctx);
     }
 
-    /// Steps 3b and 3c, while the session is still suspended.
+    /// The session about which an AMF gives this answer, if it is one to [`Self::wake_phone`].
+    pub(super) fn call_answered(&mut self, from: NodeId, call: RequestId) -> Option<SmContextRef> {
+        let id = *self.data_sessions.calls.get(&call)?;
+        if !self.is_known_to(from, id) {
+            return None;
+        }
+        self.data_sessions.calls.remove(&call);
+        self.data_sessions.contexts.get_mut(&id)?.call = None;
+        Some(id)
+    }
+
+    /// Steps 3b and 3c.
     pub(super) fn wake_answered(
         &mut self,
         id: SmContextRef,
         result: Result<Transferred, namf::Error>,
         ctx: &mut Ctx<'_, Self>,
     ) {
+        let session = self.data_sessions.contexts.get(&id);
+        if session.is_none_or(|session| session.stage != Stage::Suspended) {
+            return;
+        }
         match result {
             // The phone was connected, so the gNB has to set the session up (step 4a).
             Ok(Transferred::Initiated) => self.enter(id, Stage::Activating, None, ctx),
@@ -78,8 +103,9 @@ impl Smf {
 
     /// Step 5: the UPF drops what waits. The next packet makes the AMF call the phone again.
     pub(super) fn phone_not_reached(&mut self, id: SmContextRef, ctx: &mut Ctx<'_, Self>) {
-        let session = self.data_sessions.contexts.get(&id);
-        if session.is_some_and(|session| session.stage == Stage::Suspended) {
+        let session = self.data_sessions.contexts.get_mut(&id);
+        if let Some(session) = session.filter(|session| session.stage == Stage::Suspended) {
+            session.data_waits = false;
             self.take_down(id, (None, None), rules::give_up_waiting(), ctx);
         }
     }
