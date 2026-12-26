@@ -1,5 +1,5 @@
 //! Prints one message of every kind as a line of hexadecimal digits, for
-//! `scripts/check-wireshark.sh`. NAS messages are inside an NGAP message, once in
+//! `scripts/check-wireshark.sh`, after the name of its protocol. NAS messages are inside an NGAP message, once in
 //! the open and once protected without encryption. Those that can start a connection
 //! are there a third time, protected for that. Session messages are inside a NAS
 //! message.
@@ -51,10 +51,18 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         Ok::<_, Box<dyn std::error::Error>>(Message::from(message))
     });
     for message in samples::ngap().into_iter().map(Ok).chain(nas) {
-        for octet in message?.encode()? {
-            print!("{octet:02x} ");
-        }
-        println!();
+        print("ngap", &message?.encode()?);
+    }
+    for message in samples::xnap() {
+        print("xnap", &message.encode()?);
     }
     Ok(())
+}
+
+fn print(protocol: &str, octets: &[u8]) {
+    print!("{protocol}");
+    for octet in octets {
+        print!(" {octet:02x}");
+    }
+    println!();
 }

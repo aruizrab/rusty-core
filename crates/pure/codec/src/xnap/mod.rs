@@ -1,0 +1,43 @@
+//! `XnAP`, the protocol between two gNBs (TS 38.423, Release 17), as far as a phone that moves from one
+//! to the other needs it.
+//!
+//! ```
+//! use rusty_core_codec::xnap::{Message, UeContextRelease, UeXnapId};
+//!
+//! let release = Message::from(UeContextRelease {
+//!     source_id: UeXnapId(1),
+//!     target_id: UeXnapId(2),
+//! });
+//! let octets = release.encode()?;
+//! assert_eq!(Message::decode(&octets)?.message, release);
+//! # Ok::<(), Box<dyn std::error::Error>>(())
+//! ```
+//!
+//! `XnAP` is built like NGAP, and TS 38.423 §10 applies the same rules to errors. So what
+//! [`ngap`](crate::ngap) says about mandatory elements that are an `Option` and about elements that
+//! these types do not have is true here too, and many elements are types of that module. Some of
+//! those are encoded in another way here, such as the algorithms that a phone supports.
+//!
+//! Not implemented are the packets that the old gNB still has, which it could number and forward
+//! (SN Status Transfer), and lists of the cells that a gNB serves.
+
+mod cause;
+mod elements;
+mod error;
+mod messages;
+
+pub use cause::{Cause, CauseMisc, CauseRadioNetwork};
+pub use elements::{
+    AdmittedSession, AmfRegion, History, RefusedSession, Sender, SessionToSetUp, TrackingAreas,
+    UeContext, UeXnapId,
+};
+pub use error::DecodeError;
+pub use messages::{
+    ErrorIndication, HandoverCancel, HandoverPreparationFailure, HandoverRequest,
+    HandoverRequestAcknowledge, Message, Received, UeContextRelease, XnSetupFailure,
+    XnSetupRequest, XnSetupResponse,
+};
+
+pub use crate::ngap::{
+    CauseProtocol, CauseTransport, Criticality, CriticalityDiagnostics, EncodeError, Fault,
+};

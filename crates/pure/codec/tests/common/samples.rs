@@ -4,6 +4,7 @@ use rusty_core_codec::{
     nas::{self, sm},
     ngap, rrc,
     session::{Ambr, Arp, ArpPriority, BitRate, FiveQi, SessionType, SscMode},
+    xnap,
 };
 use rusty_core_types::{
     GnbId, Guami, Guti, PduSessionId, Qfi, STmsi, Snssai, Tac, Tai, Teid, Tmsi,
@@ -922,4 +923,168 @@ pub(crate) fn nas() -> Vec<nas::Message> {
         }
         .into(),
     ]
+}
+
+fn xnap_handover_request() -> xnap::HandoverRequest {
+    let ngap::SourceContainer {
+        rrc,
+        target,
+        history,
+        ..
+    } = source_container();
+    let ngap::SetupRequestTransfer {
+        ambr: session_ambr,
+        uplink,
+        session_type,
+        flows,
+    } = setup_request_transfer();
+    let first = xnap::SessionToSetUp {
+        session: session(5),
+        slice: slices()[1],
+        ambr: session_ambr,
+        uplink,
+        session_type,
+        flows,
+    };
+    let second = xnap::SessionToSetUp {
+        session: session(15),
+        slice: slices()[0],
+        ambr: None,
+        ..first.clone()
+    };
+    xnap::HandoverRequest {
+        source_id: xnap::UeXnapId(1),
+        cause: xnap::Cause::RadioNetwork(xnap::CauseRadioNetwork::HandoverDesirableForRadioReasons),
+        target,
+        guami: guami(),
+        context: xnap::UeContext {
+            amf_ue_id: 2.try_into().unwrap(),
+            amf_address: ngap::TunnelAddress::V4("192.0.2.3".parse().unwrap()),
+            security_capabilities: capabilities(),
+            key: ngap::KGnb::from_bytes(KEY),
+            chaining_count: 5.try_into().unwrap(),
+            ambr: ambr(),
+            sessions: vec![first, second],
+            rrc: rrc.0.into(),
+        },
+        history: Some(xnap::History(history)),
+    }
+}
+
+/// The messages about one phone, and the error.
+fn xnap_about_a_phone() -> Vec<xnap::Message> {
+    use xnap::{Cause, CauseMisc, CauseProtocol, CauseRadioNetwork, CauseTransport, UeXnapId};
+    let source_id = UeXnapId(1);
+    let target_id = UeXnapId(u32::MAX);
+    let command = rrc::HandoverCommand {
+        identity: 0x1234,
+        chaining_count: 5.try_into().unwrap(),
+        has_new_key: false,
+    };
+    let refused = |number, cause| xnap::RefusedSession {
+        session: session(number),
+        cause,
+    };
+    vec![
+        xnap_handover_request().into(),
+        xnap::HandoverRequestAcknowledge {
+            source_id,
+            target_id,
+            admitted: Some(vec![xnap::AdmittedSession {
+                session: session(5),
+                flows: vec![flow(1), flow(2)],
+                failed_flows: vec![
+                    (flow(3), None),
+                    (
+                        flow(63),
+                        Some(Cause::Transport(CauseTransport::Unspecified)),
+                    ),
+                ],
+            }]),
+            not_admitted: Some(vec![
+                refused(1, None),
+                refused(
+                    15,
+                    Some(Cause::Misc(
+                        CauseMisc::NotEnoughUserPlaneProcessingResources,
+                    )),
+                ),
+            ]),
+            container: Some(command.encode().to_vec().into()),
+            diagnostics: Some(diagnostics()),
+        }
+        .into(),
+        xnap::HandoverPreparationFailure {
+            source_id,
+            cause: Some(Cause::Protocol(CauseProtocol::SemanticError)),
+            diagnostics: Some(diagnostics()),
+        }
+        .into(),
+        xnap::HandoverCancel {
+            source_id,
+            target_id: Some(target_id),
+            // The last cause, which comes after the extension marker.
+            cause: Some(Cause::RadioNetwork(
+                CauseRadioNetwork::ScgDeactivationFailureDueToDataTransmission,
+            )),
+        }
+        .into(),
+        xnap::UeContextRelease {
+            source_id,
+            target_id,
+        }
+        .into(),
+        xnap::ErrorIndication {
+            source_id: Some(source_id),
+            target_id: Some(target_id),
+            cause: Some(Cause::RadioNetwork(CauseRadioNetwork::UnknownLocalUeId)),
+            diagnostics: Some(diagnostics()),
+        }
+        .into(),
+    ]
+}
+
+/// One message of every kind between gNBs, with every field set.
+pub(crate) fn xnap() -> Vec<xnap::Message> {
+    let sender = |number| {
+        xnap::Sender(ngap::GlobalGnbId {
+            plmn: "999-70".parse().unwrap(),
+            gnb: GnbId::new(number, 24).unwrap(),
+        })
+    };
+    let areas = || {
+        let area = |code| ngap::SupportedTa {
+            tac: Tac::new(code).unwrap(),
+            plmns: plmns(),
+        };
+        xnap::TrackingAreas(vec![area(1), area(0x01_0203)])
+    };
+    let region = |plmn: &str, region| xnap::AmfRegion {
+        plmn: plmn.parse().unwrap(),
+        region,
+    };
+    let regions = || vec![region("999-70", 1), region("001-001", 255)];
+    let mut messages = vec![
+        xnap::XnSetupRequest {
+            gnb: sender(1),
+            tracking_areas: areas(),
+            amf_regions: regions(),
+        }
+        .into(),
+        xnap::XnSetupResponse {
+            gnb: sender(2),
+            tracking_areas: areas(),
+            diagnostics: Some(diagnostics()),
+            amf_regions: Some(regions()),
+        }
+        .into(),
+        xnap::XnSetupFailure {
+            cause: Some(xnap::Cause::Misc(xnap::CauseMisc::OmIntervention)),
+            time_to_wait: Some(ngap::TimeToWait::Seconds10),
+            diagnostics: Some(diagnostics()),
+        }
+        .into(),
+    ];
+    messages.extend(xnap_about_a_phone());
+    messages
 }
