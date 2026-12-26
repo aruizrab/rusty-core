@@ -12,6 +12,11 @@ documentation, tests, CI or the inside of the code. If the inside changed and th
 If a change cannot be reached from the program yet, say so in the pull request, and name the issue that will make it
 reachable. It is tried there.
 
+**Never run a pull request from a fork or from Dependabot**, neither as a tester nor to compare it, because that would
+run a stranger's code with your access. These need no report. The author of a fork says in the pull request what they
+tried, and the maintainer, for whom it [waits](../GOVERNANCE.md#merging) anyway, decides whether that is enough. For
+Dependabot, the checks and the review have to do.
+
 ## How
 
 1. **The author tries it first**, with the skill that fits, and fixes what comes up:
@@ -41,10 +46,6 @@ Start a new general-purpose agent in the checkout of the change, not a fork of y
 Add nothing. What you explain, a user would not know either. If it is missing, it belongs in the issue or the
 documentation. With Claude Code this is the Agent tool with `subagent_type: general-purpose`, and this file is the
 instruction to use it.
-
-Never do this for a pull request from a fork, because the tester would run a stranger's code with your access. Such a
-pull request needs no report. Its author says in it what they tried, and the maintainer, for whom it
-[waits](../GOVERNANCE.md#merging) anyway, decides whether that is enough.
 
 ## What the tester does
 

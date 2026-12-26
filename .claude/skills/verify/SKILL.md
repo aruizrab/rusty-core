@@ -77,9 +77,14 @@ takes some minutes:
 git fetch origin main
 git worktree add --detach "$out/before" "$(git merge-base HEAD origin/main)"
 (cd "$out/before" && cargo build --release)
-"$out/before/target/release/rusty-core" sim scenarios/one-ping.yaml "$out/ping-before" | tail -n 1
-for file in events.jsonl metrics.txt; do cmp "$out/ping-before/$file" "$out/ping/$file" && echo "same $file"; done
+for scenario in scenarios/*.yaml; do                                     # Add your own, if none of these uses the change.
+  name=$(basename "$scenario" .yaml)
+  "$out/before/target/release/rusty-core" sim "$scenario" "$out/old/$name" >"$out/old.log" 2>&1; echo "exit $?" >>"$out/old.log"
+  "$core" sim "$scenario" "$out/new/$name" >"$out/new.log" 2>&1; echo "exit $?" >>"$out/new.log"
+  diff <(grep -v '^recorded in' "$out/old.log") <(grep -v '^recorded in' "$out/new.log") | head -n 5
+  for file in events.jsonl metrics.txt; do cmp "$out/old/$name/$file" "$out/new/$name/$file"; done
+done                                                                     # Prints nothing if all is the same.
 git worktree remove --force "$out/before"
 ```
 
-These two files hold every event and message. Captures and the manifest always differ, because they name the version.
+The two files hold every event and message. Captures and the manifest always differ, because they name the version.
