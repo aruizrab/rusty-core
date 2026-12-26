@@ -11,15 +11,21 @@ use super::{
     PduSessionResourceReleaseCommand, PduSessionResourceReleaseResponse,
     PduSessionResourceSetupRequest, PduSessionResourceSetupResponse, SecurityContext,
     SourceContainer, Transfer, UeContextReleaseCommand, UeContextReleaseComplete,
-    UeContextReleaseRequest, UplinkNasTransport, session::SessionToSetUp,
+    UeContextReleaseRequest, UplinkNasTransport, ies::with_value, session::SessionToSetUp,
 };
 use crate::nas;
 
-/// A copy of an encoded message with zeros in place of `K_gNB` or NH. Everything else
-/// stays as it was, so the copy has the same length and still decodes.
+/// The identifier of the element with the container of the old gNB,
+/// `id-SourceToTarget-TransparentContainer` (TS 38.413 §9.4.7).
+const SOURCE_CONTAINER: u16 = 101;
+
+/// A copy of an encoded message with zeros in place of `K_gNB` or NH, and of the radio message
+/// that an old gNB sends to a new one, which can have keys too. Everything else stays as it was,
+/// so the copy has the same length and still decodes.
 ///
-/// Of a message that [`Message::decode`] refuses, nobody can say where it holds a
-/// key. All its octets become zero.
+/// All octets become zero if nobody can say where the message holds a key: if
+/// [`Message::decode`] refuses it, or if it is encoded in such a way that the key is not in one
+/// piece.
 ///
 /// An element that decoding skips, because this crate does not implement it, stays
 /// in the copy. If a future one holds a key, it has to be added here.
@@ -28,19 +34,19 @@ pub fn without_keys(octets: &[u8]) -> Vec<u8> {
     let Ok(received) = Message::decode(octets) else {
         return vec![0; octets.len()];
     };
-    let mut copy = octets.to_vec();
     let Parts { key, container, .. } = parts(&received.message);
-    if let Some(key) = key {
-        replace(octets, &mut copy, key.as_bytes(), &[0; 32]);
-    }
-    if let Some(Transfer(container)) = container
-        && !container.is_empty()
-        && replace(
-            octets,
-            &mut copy,
-            container,
-            &without_radio_message(container),
-        ) == 0
+    let copy = match container {
+        Some(Transfer(container)) => {
+            let hidden = Transfer(without_radio_message(container));
+            with_value(octets, SOURCE_CONTAINER, &hidden)
+        }
+        None => Some(octets.to_vec()),
+    };
+    let Some(mut copy) = copy else {
+        return vec![0; octets.len()];
+    };
+    if let Some(key) = key
+        && replace(&copy.clone(), &mut copy, key.as_bytes(), &[0; 32]) == 0
     {
         return vec![0; octets.len()];
     }
@@ -49,7 +55,8 @@ pub fn without_keys(octets: &[u8]) -> Vec<u8> {
 
 /// A copy of an encoded [`SourceContainer`] with zeros in place of the radio message. That can
 /// have keys for other cells (`key-gNodeB-Star`, TS 38.331 §11.2.2), and this crate does not
-/// read it. If the container cannot be read, everything becomes zero.
+/// read it. If the container cannot be read, or the radio message is so long that it is encoded in
+/// several parts, everything becomes zero.
 fn without_radio_message(container: &[u8]) -> Vec<u8> {
     let hidden = vec![0; container.len()];
     let Ok(SourceContainer {
@@ -58,8 +65,7 @@ fn without_radio_message(container: &[u8]) -> Vec<u8> {
     else {
         return hidden;
     };
-    // Before it are one octet, which says what is there, and its length in one or two octets. A
-    // longer one comes in several parts.
+    // Before it are one octet, which says what is there, and its length in one or two octets.
     let length = match u16::try_from(rrc.len()) {
         Ok(length @ ..0x80) => length.to_be_bytes()[1..].to_vec(),
         Ok(length @ ..0x4000) => (length | 0x8000).to_be_bytes().to_vec(),

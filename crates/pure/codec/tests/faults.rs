@@ -1005,15 +1005,65 @@ fn only_the_radio_message_of_a_container_becomes_zero() {
 fn nothing_of_an_unreadable_container_is_left() {
     let is_required = |message: &Message| matches!(message, Message::HandoverRequired(_));
     let mut message = samples::ngap().into_iter().find(is_required).unwrap();
-    let container = vec![0xAB; 50];
-    if let Message::HandoverRequired(request) = &mut message {
-        request.container = container.clone().into();
+    let mut with = |container: Vec<u8>| {
+        if let Message::HandoverRequired(request) = &mut message {
+            request.container = container.into();
+        }
+        message.encode().unwrap()
+    };
+    // Some are also elsewhere in the message, such as its procedure code. The last one is so long
+    // that it is encoded in several parts.
+    for container in [
+        vec![],
+        vec![0x0C],
+        vec![0x65],
+        vec![0x40],
+        vec![0xAB; 50],
+        vec![0xAB; 40_000],
+    ] {
+        let hidden = with(vec![0; container.len()]);
+        assert!(
+            without_keys(&with(container.clone())) == hidden,
+            "{:?}",
+            container.first()
+        );
     }
+}
+
+/// A key that is encoded in two parts is not where it is expected.
+#[test]
+fn nothing_is_left_if_a_key_is_not_in_one_piece() {
+    let is_request = |message: &Message| matches!(message, Message::HandoverRequest(_));
+    let message = samples::ngap().into_iter().find(is_request).unwrap();
+    let Message::HandoverRequest(request) = &message else {
+        panic!("{message:?}");
+    };
+    let key = request.security_context.next_hop.as_bytes();
     let octets = message.encode().unwrap();
-    let copy = without_keys(&octets);
-    let is_there = |octets: &[u8]| octets.windows(50).any(|it| it == container);
-    assert!(is_there(&octets) && !is_there(&copy));
-    assert!(Message::decode(&copy).is_ok());
+    let is_key = |octets: &[u8]| octets == key;
+    // The elements follow after choice, procedure and criticality, and a length of two octets.
+    assert_eq!(octets[3] & 0xC0, 0x80);
+    let place = octets.windows(32).position(is_key).unwrap() - 5 + 16;
+    // An element that nobody knows comes first and moves half of the key behind the first 16,384
+    // octets, which are the most in one part (X.691 §11.9.3.8).
+    let long = 0x4000 - place - 5;
+    let mut elements = octets[5..8].to_vec();
+    elements[2] += 1;
+    elements.extend([0xFD, 0xE8, 0x40]);
+    elements.extend(u16::try_from(long | 0x8000).unwrap().to_be_bytes());
+    elements.extend(vec![0xAB; long]);
+    elements.extend(&octets[8..]);
+    let (first, second) = elements.split_at(0x4000);
+    assert!((0x80..0x4000).contains(&second.len()));
+    let mut octets = octets[..3].to_vec();
+    octets.push(0xC1);
+    octets.extend(first);
+    octets.extend(u16::try_from(second.len() | 0x8000).unwrap().to_be_bytes());
+    octets.extend(second);
+    assert!(!octets.windows(32).any(is_key));
+    let decoded = Message::decode(&octets).unwrap().message;
+    assert_eq!(decoded, message);
+    assert_eq!(without_keys(&octets), vec![0; octets.len()]);
 }
 
 #[test]
