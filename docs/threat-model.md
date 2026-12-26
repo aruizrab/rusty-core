@@ -53,7 +53,7 @@ released programs leave out the command `run` until these are there ([#369](http
 | Command line | `sim`, `validate`, `schema`; text and an exit code | [scenarios.md](scenarios.md#run) |
 | Scenario file | One YAML file, read whole and checked before anything runs | [scenarios.md](scenarios.md#format) |
 | Run directory | New files with the rights that the user's system gives by default. Nothing is overwritten | [datasets.md](datasets.md) |
-| N1, N2, N3, N4 and N6 | Real messages, but only between simulated nodes in one process. No socket is opened | [architecture.md](architecture.md#rules) |
+| N1, N2, N3, N4 and N6 of `sim` | Real messages, but only between simulated nodes in one process. No socket is opened | [architecture.md](architecture.md#rules) |
 | N2 (SCTP 38412) and N3 (UDP 2152) | Only in programs that were built with `run`. Whoever reaches the ports can send to them. Without a configured address, that is only the same machine | [run.md](run.md) |
 | Configuration and keys of `run` | Two YAML files, read whole and checked before a socket opens. It warns if others can read the keys | [run.md](run.md#configuration) |
 | Release files | Signed programs for Linux. A trial tested building and signing, but not publishing yet | [README.md](../README.md#download-and-verify) |
@@ -63,7 +63,7 @@ released programs leave out the command `run` until these are there ([#369](http
 | Interface | Milestone | Who can send to it | Protection |
 |---|---|---|---|
 | Measurements for Prometheus | Outside simulators connect to the core | Whoever reaches the port | Local machine only unless configured otherwise, and no identities ([#310](https://github.com/aruizrab/rusty-core/issues/310)) |
-| N2 (SCTP 38412) and N3 (UDP 2152) | Outside simulators connect to the core | Whoever reaches the port | The network around it. Encryption is left to the operator, see [#296](https://github.com/aruizrab/rusty-core/issues/296) |
+| N2 (SCTP 38412) and N3 (UDP 2152) in released programs | Outside simulators connect to the core | Whoever reaches the port | The network around it. Encryption is left to the operator, see [#296](https://github.com/aruizrab/rusty-core/issues/296) |
 | N6, to real networks | Outside simulators connect to the core | Phones, and hosts that answer them | Phones cannot reach the host or the cluster ([#29](https://github.com/aruizrab/rusty-core/issues/29)) |
 | Recordings opened in the console | A saved run opens in the browser | Whoever made the recording | [#299](https://github.com/aruizrab/rusty-core/issues/299) |
 | Container image | Outside simulators connect to the core | | No special rights ([#181](https://github.com/aruizrab/rusty-core/issues/181)) |

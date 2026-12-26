@@ -1,6 +1,6 @@
 //! N3: UDP datagrams with the packets of phones (TS 29.281 §4.4.2).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 use std::io;
 use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4, UdpSocket};
 use std::thread;
@@ -21,9 +21,10 @@ pub(super) struct Tunnels {
     socket: UdpSocket,
     /// How packets are marked at the moment: the second octet of the IP header.
     marking: u8,
-    /// Where the latest questions came from. Their answers go back there, and not to
-    /// [`PORT`] (TS 29.281 §4.4.2.2).
-    asked_from: BTreeMap<Ipv4Addr, u16>,
+    /// The ports that Echo Requests came from, by the address and the number of the request. The
+    /// answers go back there, and not to [`PORT`] (TS 29.281 §4.4.2.2). The core answers in
+    /// the order of the requests, so two with the same number are no problem.
+    asked_from: BTreeMap<(Ipv4Addr, u16), VecDeque<u16>>,
 }
 
 impl Tunnels {
@@ -44,8 +45,9 @@ impl Tunnels {
 
     /// Looks at a packet before the core gets it.
     pub(super) fn received(&mut self, from: SocketAddrV4, octets: &[u8]) {
-        if is(octets, &Message::EchoRequest) {
-            self.asked_from.insert(*from.ip(), from.port());
+        if let Some(number) = echo(octets, &Message::EchoRequest) {
+            let ports = self.asked_from.entry((*from.ip(), number)).or_default();
+            ports.push_back(from.port());
         }
     }
 
@@ -57,11 +59,11 @@ impl Tunnels {
         {
             self.marking = marking;
         }
-        let is_answer = is(&datagram.octets, &Message::EchoResponse);
-        let port = match self.asked_from.get(&to) {
-            Some(&port) if is_answer => port,
-            _ => PORT,
-        };
+        let asked_from = echo(&datagram.octets, &Message::EchoResponse).and_then(|number| {
+            let ports = self.asked_from.get_mut(&(to, number))?;
+            ports.pop_front()
+        });
+        let port = asked_from.unwrap_or(PORT);
         drop(self.socket.send_to(&datagram.octets, (to, port)));
     }
 
@@ -88,6 +90,52 @@ pub(super) fn read(socket: &UdpSocket, inbox: &Inbox) {
     }
 }
 
-fn is(octets: &[u8], message: &Message<'_>) -> bool {
-    Packet::decode(octets).is_ok_and(|packet| packet.message == *message)
+/// The number of a packet, if it is this message, which always has one (TS 29.281 §4.3.1).
+fn echo(octets: &[u8], message: &Message<'_>) -> Option<u16> {
+    let packet = Packet::decode(octets).ok()?;
+    packet.sequence.filter(|_| packet.message == *message)
+}
+
+#[cfg(test)]
+mod tests {
+    use rusty_core_types::Teid;
+
+    use super::*;
+
+    fn packet(message: Message<'_>, number: u16) -> Vec<u8> {
+        let packet = Packet {
+            teid: Teid(0),
+            sequence: Some(number),
+            container: None,
+            message,
+        };
+        packet.encode().unwrap()
+    }
+
+    /// Several programs can share an address, also behind a router that hides them.
+    #[test]
+    fn each_echo_is_answered_where_it_came_from() {
+        let mut tunnels = Tunnels::open(Ipv4Addr::new(127, 0, 0, 77)).unwrap();
+        let home = Ipv4Addr::LOCALHOST;
+        let radios = [(1, 5), (2, 6), (3, 5)].map(|(id, number)| {
+            let socket = UdpSocket::bind((home, 0)).unwrap();
+            socket.set_read_timeout(Some(PATIENCE * 50)).unwrap();
+            (id, number, socket)
+        });
+        for (_, number, socket) in &radios {
+            let from = SocketAddrV4::new(home, socket.local_addr().unwrap().port());
+            tunnels.received(from, &packet(Message::EchoRequest, *number));
+        }
+        for (_, number, _) in &radios {
+            let answer = TunnelDatagram::new(packet(Message::EchoResponse, *number));
+            tunnels.send(home, &answer);
+        }
+        for (id, number, socket) in &radios {
+            let mut buffer = [0; 100];
+            let (length, from) = socket.recv_from(&mut buffer).unwrap();
+            let expected = packet(Message::EchoResponse, *number);
+            assert_eq!(buffer[..length], expected, "radio {id}");
+            assert_eq!(from.port(), PORT);
+        }
+    }
 }

@@ -5,10 +5,13 @@ use std::net::SocketAddrV4;
 use std::sync::{Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
+use rusty_core_sctp::Event;
 use rusty_core_transport::Report;
 
-/// How much can wait, for each of the two interfaces.
-const ROOM: usize = 4096;
+/// How many octets can wait, for each of the two interfaces.
+const ROOM: usize = 4 * 1024 * 1024;
+/// What a message or packet counts in addition to its octets.
+const COST: usize = 128;
 
 /// A place where both threads leave what arrives.
 #[derive(Default)]
@@ -26,6 +29,9 @@ pub(super) struct Content {
     pub(super) n3: VecDeque<(SocketAddrV4, Vec<u8>)>,
     /// How many packets on N3 found no room.
     pub(super) lost: u64,
+    /// What waits, in octets.
+    n2_size: usize,
+    n3_size: usize,
     ended: bool,
 }
 
@@ -33,9 +39,13 @@ impl Inbox {
     /// Adds what the transport reported. If there is no room, it waits, so that SCTP makes the
     /// gNBs wait.
     pub(super) fn add_n2(&self, report: Report) {
-        let full = |content: &mut Content| content.n2.len() >= ROOM && !content.ended;
+        let full = |content: &mut Content| content.n2_size >= ROOM && !content.ended;
         let content = self.changed.wait_while(self.lock(), full);
         let mut content = content.unwrap_or_else(PoisonError::into_inner);
+        content.n2_size += COST;
+        if let Report::Event(Event::Received { message, .. }) = &report {
+            content.n2_size += message.payload.len();
+        }
         content.n2.push_back(report);
         self.changed.notify_all();
     }
@@ -43,7 +53,8 @@ impl Inbox {
     /// Adds a packet. If there is no room it is lost, as in any router.
     pub(super) fn add_n3(&self, from: SocketAddrV4, octets: &[u8]) {
         let mut content = self.lock();
-        if content.n3.len() < ROOM {
+        if content.n3_size < ROOM {
+            content.n3_size += COST + octets.len();
             content.n3.push_back((from, octets.to_vec()));
             self.changed.notify_all();
         } else {
@@ -92,11 +103,13 @@ mod tests {
     #[test]
     fn packets_that_find_no_room_are_counted() {
         let inbox = Inbox::default();
-        for _ in 0..ROOM + 3 {
-            inbox.add_n3(SOMEBODY, &[1]);
+        // Four of these fill it.
+        let long = vec![0; ROOM / 4];
+        for _ in 0..4 + 3 {
+            inbox.add_n3(SOMEBODY, &long);
         }
         let content = inbox.take(Duration::ZERO);
-        assert_eq!((content.n3.len(), content.lost), (ROOM, 3));
+        assert_eq!((content.n3.len(), content.lost), (4, 3));
         let content = inbox.take(Duration::ZERO);
         assert_eq!((content.n3.len(), content.lost), (0, 0));
     }
