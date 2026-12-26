@@ -29,6 +29,8 @@ const T3582: Duration = Duration::from_secs(16);
 const T3510: Duration = Duration::from_secs(15);
 const T3511: Duration = Duration::from_secs(10);
 const T3502: Duration = Duration::from_mins(12);
+/// The longest that T3247 can run (§5.3.20.2).
+const T3247: Duration = Duration::from_hours(1);
 
 fn set(numbers: &[u8]) -> BTreeSet<PduSessionId> {
     numbers.iter().copied().map(id).collect()
@@ -260,22 +262,38 @@ fn does_what_the_cause_of_a_reject_says() {
     }
 }
 
-/// §5.5.1.3.2 m and §5.6.1.5: an update that failed before is not tried again.
+/// §5.5.1.3.2 m and §5.6.1.5: an update that failed before is not tried again. But if anyone
+/// could have sent the refusal, it waits until T3247 expires (§5.3.20.2).
 #[test]
 fn a_phone_that_is_refused_everywhere_does_not_update() {
-    let mut bench = Bench::updating_anew();
-    bench.radio(Downlink::Release);
-    let session = id(1);
-    let did = bench.tell(Command::Ping { session, to: HOST });
-    let [Did::Connected(_, _, octets)] = &did[..] else {
-        panic!("unexpected {did:?}");
+    const CAUSE: GmmCause = GmmCause::NoSuitableCells;
+    let of_service: fn(&mut Bench) -> Nas = |bench| {
+        bench.radio(Downlink::Release);
+        let session = id(1);
+        let did = bench.tell(Command::Ping { session, to: HOST });
+        let [Did::Connected(_, _, octets)] = &did[..] else {
+            panic!("unexpected {did:?}");
+        };
+        let network = bench.network.as_mut().unwrap();
+        network.open_initial(octets).unwrap();
+        let (cause, sessions) = (CAUSE, None);
+        ServiceReject { cause, sessions }.into()
     };
-    let network = bench.network.as_mut().unwrap();
-    network.open_initial(octets).unwrap();
-    let (cause, sessions) = (GmmCause::NoSuitableCells, None);
-    bench.answer(ServiceReject { cause, sessions });
-    assert_eq!(bench.radio(Downlink::Release), NOTHING);
-    assert_eq!(bench.wait(T3502), NOTHING);
+    let of_update: fn(&mut Bench) -> Nas = |_| RegistrationReject { cause: CAUSE }.into();
+    for refusal in [of_service, of_update] {
+        let mut bench = Bench::updating_anew();
+        let reject = refusal(&mut bench);
+        bench.answer(reject);
+        assert_eq!(bench.radio(Downlink::Release), NOTHING);
+        assert_eq!(bench.wait(T3247), NOTHING);
+
+        let mut bench = Bench::updating_anew();
+        let reject = refusal(&mut bench);
+        bench.plain(reject);
+        assert_eq!(bench.radio(Downlink::Release), NOTHING);
+        let did = bench.wait(T3247);
+        bench.assert_update(&did[..1], &[1]);
+    }
 }
 
 /// §5.5.1.3.2 t. The phone may ask for a service again once the network accepted the update.

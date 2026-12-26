@@ -551,7 +551,7 @@ impl Phone {
                     }
                     State::Registered(mut registered) => {
                         service::doubt_is_over(&mut registered);
-                        State::Registered(registered)
+                        phone.stay(registered, ctx)
                     }
                     other => other,
                 }
