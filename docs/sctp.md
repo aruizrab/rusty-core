@@ -1,8 +1,8 @@
 # SCTP
 
 Radios connect to the core over SCTP (N2). The core has its own SCTP and can also use that of the Linux kernel. By
-default it finds out which one works where it runs. Connecting radios from outside is not released yet
-([#191](https://github.com/aruizrab/rusty-core/issues/191)); this describes the part that is ready for it.
+default it finds out which one works where it runs. The command that connects radios from
+outside is described in [run.md](run.md), and is not in released programs yet.
 
 ## Which one it uses
 

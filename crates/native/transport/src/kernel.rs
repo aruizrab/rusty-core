@@ -98,7 +98,8 @@ impl Listener {
         // After a crash, the kernel still says goodbye to the peers of the old program, which
         // can take minutes if one is out of reach. This lets a new program have the port
         // meanwhile. If another program still listens there, it is refused as before.
-        socket.set_reuse_address(true)?;
+        // Two sockets that do not listen would share the port, so those never ask for it.
+        socket.set_reuse_address(config.accepts)?;
         let addresses = settings.addresses.iter();
         let addresses = addresses.map(|&address| SocketAddr::new(address, settings.port));
         socket.bindx_add(&addresses.collect::<Vec<_>>())?;

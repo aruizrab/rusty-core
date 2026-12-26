@@ -1,0 +1,212 @@
+//! `rusty-core run` in a virtual machine, as a normal user, with a radio and a phone of our own
+//! outside. Run by scripts/check-sctp.sh.
+#![cfg(all(feature = "run", target_os = "linux"))]
+#![expect(
+    clippy::unwrap_used,
+    reason = "clippy.toml allows it in tests, but not in what tests call"
+)]
+
+use std::net::Ipv4Addr;
+use std::time::Instant;
+
+use rusty_core_codec::ngap;
+use rusty_core_codec::traffic::TunnelDatagram;
+use rusty_core_node::Time;
+use rusty_core_scenario::{Configuration, KeyFile};
+use rusty_core_sctp::AssociationId;
+use rusty_core_setup::{AMF, AnyNode, Between, Message, UPF};
+use rusty_core_sim::{Outbound, Sim};
+use rusty_core_ue::{Command, Phone};
+
+#[path = "../../../../pure/sctp/tests/common/mod.rs"]
+mod common;
+#[path = "../../../../pure/sctp/tests/kernel/lab.rs"]
+mod lab;
+#[path = "../../../../portable/setup/tests/radio/mod.rs"]
+mod radio;
+#[path = "../../../../pure/sctp/tests/kernel/vm.rs"]
+mod vm;
+
+use common::GNB_PORT;
+use lab::{ITS_V4, Lab, OUR_V4};
+use radio::{GNB, open_session, ping};
+use vm::{IpPacket, UDP};
+
+const CONFIGURATION: &str = "\
+format: 1
+network: {plmn: 999-70, slices: [1]}
+n2: {addresses: [192.0.2.2, 198.51.100.2]}
+n3: {address: 192.0.2.2}
+capture: {interfaces: [n2, n3, n4]}
+";
+const K: &str = "00112233445566778899aabbccddeeff";
+const OPC: &str = "63bfa50ee6523365ff14c1f45f88737d";
+const PRIVATE: &str = "1111111111111111111111111111111111111111111111111111111111111111";
+const SUPI: &str = "imsi-999700000000001";
+const GTP_U: u16 = 2152;
+
+/// The machine with the core, and the radio outside.
+struct Run {
+    lab: Lab,
+    connection: AssociationId,
+    radio: Sim<AnyNode, Between>,
+    started: Instant,
+    /// How many messages of the AMF the radio has.
+    taken: usize,
+}
+
+impl Run {
+    /// Starts the core in the machine, and connects a radio.
+    fn new(name: &str, has_module: bool) -> Self {
+        let keys = format!(
+            "format: 1
+home_network: [{{id: 1, profile: b, private_key: {PRIVATE}}}]
+subscribers: [{{supi: {SUPI}, k: {K}, opc: {OPC}}}]
+"
+        );
+        let mut lab = Lab::new(name, &OUR_V4, GNB_PORT, has_module);
+        lab.vm.run("mkdir /run; mount -t tmpfs tmpfs /run");
+        lab.vm
+            .run("cp /bin/rusty-core /run; user mark /run/rusty-core");
+        for (file, content) in [("core", CONFIGURATION), ("keys", &keys)] {
+            let content = content.replace('\n', "\\n");
+            lab.vm.run(&format!("printf '{content}' >/run/{file}.yaml"));
+        }
+        lab.vm
+            .run("cd /run; chown 1000 keys.yaml; chmod 600 keys.yaml");
+        lab.vm.run(
+            "user with /run/rusty-core run core.yaml keys.yaml out >log 2>&1 & tail -F log 2>&1 &",
+        );
+        let kind = if has_module {
+            "SCTP of the kernel"
+        } else {
+            "our own SCTP"
+        };
+        lab.wait_until("the core", |lab| {
+            lab.lines.iter().any(|line| line.contains(kind))
+        });
+        let connection = lab.connect(&ITS_V4[..1]);
+
+        let configuration = Configuration::parse(CONFIGURATION).unwrap();
+        let keys = KeyFile::parse(&keys, &configuration).unwrap();
+        let address = Ipv4Addr::new(192, 0, 2, 1);
+        Self {
+            lab,
+            connection,
+            radio: radio::radio(&configuration, &keys, SUPI, address),
+            started: Instant::now(),
+            taken: 0,
+        }
+    }
+
+    /// Tells the phone to do something, each second again, until that is done. The gNB may not
+    /// be ready yet, and the UPF loses answers until it knows the tunnel to the gNB.
+    fn repeat(&mut self, command: &Command, is_done: impl Fn(&Phone) -> bool) {
+        let start = Instant::now();
+        let mut told = 0;
+        while !is_done(radio::phone(&self.radio)) {
+            let seconds = start.elapsed().as_secs();
+            assert!(
+                seconds < 20,
+                "{command:?} did not work: {:#?}",
+                self.lab.lines
+            );
+            if told <= seconds {
+                radio::tell(&mut self.radio, command.clone());
+                told += 1;
+            }
+            self.step();
+        }
+    }
+
+    fn step(&mut self) {
+        self.lab.step();
+        let messages = self.lab.host.messages();
+        for message in &messages[self.taken..] {
+            assert_eq!(message.protocol, common::NGAP);
+            let decoded = ngap::Message::decode(&message.payload).unwrap();
+            let is_common = message.stream == 0;
+            assert_eq!(is_common, !decoded.message.is_ue_associated());
+            let message = Message::N2(message.payload.clone());
+            self.radio.send(AMF, GNB, message, &mut ());
+        }
+        self.taken = messages.len();
+        for packet in self.lab.other.drain(..) {
+            assert_eq!(packet.octets[2..4], GTP_U.to_be_bytes());
+            let datagram = TunnelDatagram::new(packet.octets[8..].to_vec());
+            self.radio.send(UPF, GNB, Message::N3(datagram), &mut ());
+        }
+        let now = Time::ZERO.after(self.started.elapsed());
+        self.radio.run_until(now, &mut ());
+        for Outbound { message, .. } in self.radio.take_outbound() {
+            match message {
+                Message::N2(octets) => {
+                    let message = common::message(1, &octets);
+                    self.lab.waiting.push_back((self.connection, message));
+                }
+                Message::N3(datagram) => {
+                    let packet = IpPacket {
+                        protocol: UDP,
+                        from: common::ip(OUR_V4[0]),
+                        to: common::ip(ITS_V4[0]),
+                        octets: udp(&datagram.octets),
+                    };
+                    self.lab.vm.send(&packet);
+                }
+                other => panic!("{other:?}"),
+            }
+        }
+    }
+}
+
+/// Adds a header of UDP, without a checksum (RFC 768).
+fn udp(octets: &[u8]) -> Vec<u8> {
+    let length = u16::try_from(octets.len() + 8).unwrap();
+    let mut packet = Vec::new();
+    for field in [GTP_U, GTP_U, length, 0] {
+        packet.extend(field.to_be_bytes());
+    }
+    packet.extend(octets);
+    packet
+}
+
+fn a_phone_outside_reaches_the_data_network(name: &str, has_module: bool) {
+    let mut run = Run::new(name, has_module);
+    run.repeat(&Command::Register, Phone::is_registered);
+    run.repeat(&open_session(), |phone| phone.data_sessions().count() == 1);
+    run.repeat(&ping(), |phone| phone.answered_pings() >= 3);
+
+    // It ends in order, and leaves a whole recording.
+    let lab = &mut run.lab;
+    lab.vm.run("killall -TERM rusty-core");
+    lab.wait_for_line("recorded in out, sha256:");
+    lab.vm
+        .run("ls out | tr '\\n' ' '; echo; grep repeatable out/manifest.json");
+    let files = "configuration.yaml events.jsonl events.parquet host.json manifest.json \
+                 metrics.txt n2.pcapng n3.pcapng n4.pcapng";
+    lab.wait_for_line(files);
+    lab.wait_for_line("  \"repeatable\": false,");
+
+    // Neither that nor what it printed holds a key. The subscriber shows that this finds things.
+    let known = SUPI.trim_start_matches("imsi-");
+    for (what, is_there) in [(K, 1), (OPC, 1), (PRIVATE, 1), (known, 0)] {
+        lab.vm
+            .run(&format!("grep -rqi {what} log out; echo searched $?"));
+        assert_eq!(
+            lab.wait_for_line("searched"),
+            format!("searched {is_there}")
+        );
+    }
+}
+
+#[test]
+#[ignore = "needs a virtual machine"]
+fn over_our_own_sctp() {
+    a_phone_outside_reaches_the_data_network("run-ours", false);
+}
+
+#[test]
+#[ignore = "needs a virtual machine"]
+fn over_the_sctp_of_the_kernel() {
+    a_phone_outside_reaches_the_data_network("run-kernel", true);
+}

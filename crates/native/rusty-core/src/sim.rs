@@ -7,7 +7,7 @@ use std::{
 };
 
 use rusty_core_node::{NodeId, Observer, RunEvent, Time};
-use rusty_core_setup::{AnyNode, Event, Message, Simulation, Timer};
+use rusty_core_setup::{AnyNode, Event, Message, Simulation, Timer, outside_name};
 use rusty_core_types::PduSessionId;
 use rusty_core_ue::TrafficCounts;
 
@@ -40,13 +40,7 @@ pub(crate) fn run(
         faults,
         ..
     } = simulation;
-    let printer = Printer {
-        names,
-        faults,
-        width: names.values().map(String::len).max().unwrap_or(0),
-        out,
-        result: Ok(()),
-    };
+    let printer = Printer::new(names, faults, out);
     let mut observers = (printer, observer);
     sim.run_until(end, &mut observers);
     let Printer {
@@ -178,10 +172,15 @@ impl fmt::Display for Totals {
 
 /// The name of a node, or its number if it has none.
 pub(crate) fn name(names: &BTreeMap<NodeId, String>, id: NodeId) -> String {
-    names.get(&id).cloned().unwrap_or_else(|| id.to_string())
+    names
+        .get(&id)
+        .cloned()
+        .or_else(|| outside_name(id))
+        .unwrap_or_else(|| id.to_string())
 }
 
-struct Printer<'a, W> {
+/// Prints what happens, one line per event.
+pub(crate) struct Printer<'a, W> {
     names: &'a BTreeMap<NodeId, String>,
     /// The names of the faults.
     faults: &'a [String],
@@ -190,6 +189,35 @@ struct Printer<'a, W> {
     out: W,
     /// The first error. Nothing is written after it.
     result: io::Result<()>,
+}
+
+impl<'a, W: Write> Printer<'a, W> {
+    /// `faults` has the names of the faults.
+    pub(crate) fn new(names: &'a BTreeMap<NodeId, String>, faults: &'a [String], out: W) -> Self {
+        Self {
+            names,
+            faults,
+            width: names.values().map(String::len).max().unwrap_or(0),
+            out,
+            result: Ok(()),
+        }
+    }
+
+    /// Prints something that no node says.
+    #[cfg(all(feature = "run", target_os = "linux"))]
+    pub(crate) fn note(&mut self, name: &str, text: &str, time: Time) {
+        if self.result.is_ok() {
+            let width = self.width;
+            self.result = writeln!(self.out, "{time}  {name:width$}  {text}");
+        }
+    }
+
+    /// Makes sure that everything is printed.
+    #[cfg(all(feature = "run", target_os = "linux"))]
+    pub(crate) fn flush(&mut self) -> io::Result<()> {
+        std::mem::replace(&mut self.result, Ok(()))?;
+        self.out.flush()
+    }
 }
 
 impl<W: Write> Observer<AnyNode> for Printer<'_, W> {

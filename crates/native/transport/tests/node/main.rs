@@ -74,10 +74,9 @@ fn peers_come_and_go(name: &str, ours: &[&str], its: &[&str], has_module: bool, 
     // One that breaks off. If the core sends a heartbeat over the other link at this moment, the
     // answer is also an ABORT, but without a cause, and can overtake the first one. So there is
     // only one link here.
-    let other_link = [ip(ours[1]), ip(its[1])];
     let id = lab.connect(&its[..1]);
     lab.exchange(id, 10, 100, |_| {});
-    lab.down.extend(other_link);
+    lab.down.extend([ip(ours[1]), ip(its[1])]);
     lab.call(|endpoint, ctx| endpoint.abort(id, ctx));
     let line = lab.wait_for_line("Closed");
     assert!(line.contains("AbortedByPeer { cause: Some(12) }"), "{line}");

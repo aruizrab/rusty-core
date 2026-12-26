@@ -1,0 +1,310 @@
+//! Runs the core on the clock, with real sockets for the radios outside.
+//!
+//! One thread runs all functions (ADR 15). Two others only read the sockets.
+
+use std::fmt;
+use std::fs;
+use std::io::{self, Write};
+use std::os::unix::fs::PermissionsExt as _;
+use std::path::Path;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::thread;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+use rusty_core_codec::traffic::TunnelDatagram;
+use rusty_core_dataset::Recorder;
+use rusty_core_node::{Observer, RunEvent, Time};
+use rusty_core_scenario::{Configuration, KeyFile, Problem, SctpChoice};
+use rusty_core_sctp::Config;
+use rusty_core_setup::{
+    AMF, AnyNode, Between, Event, LiveCore, Message, Timer, UPF, outside_address,
+};
+use rusty_core_sim::{Outbound, Sim};
+use rusty_core_transport::{Choice, Report, Settings, Transport};
+use signal_hook::consts::{SIGINT, SIGTERM};
+
+use crate::record::Recording;
+use crate::sim::Printer;
+use randomness::System;
+
+mod inbox;
+mod n2;
+mod n3;
+mod randomness;
+
+use inbox::Inbox;
+use n2::{Connections, News};
+use n3::Tunnels;
+
+/// The longest pause, after which the program looks whether it has to end.
+const PAUSE: Duration = Duration::from_millis(100);
+/// The pause while a gNB has no room for a message.
+const SHORT_PAUSE: Duration = Duration::from_millis(5);
+
+/// Runs a core until a signal ends it, and records it if there is a directory.
+pub(crate) fn run(
+    configuration: &Path,
+    keys: &Path,
+    directory: Option<&Path>,
+) -> Result<(), String> {
+    let yaml = read(configuration)?;
+    let parsed = Configuration::parse(&yaml).map_err(|found| explain(configuration, &found))?;
+    let secrets = read(keys)?;
+    let secrets = KeyFile::parse(&secrets, &parsed).map_err(|found| explain(keys, &found))?;
+    if others_can_read(keys) {
+        warn(format_args!(
+            "other users of this machine can read {0}, which holds keys. \
+             To solve it, run chmod 600 {0}",
+            keys.display()
+        ));
+    }
+
+    let ends = Arc::new(AtomicBool::new(false));
+    for signal in [SIGINT, SIGTERM] {
+        // The first signal lets the core end in order, and the second one ends it at once.
+        signal_hook::flag::register_conditional_shutdown(signal, 1, Arc::clone(&ends))
+            .and_then(|_| signal_hook::flag::register(signal, Arc::clone(&ends)))
+            .map_err(|error| format!("cannot react to signals: {error}"))?;
+    }
+
+    let started_at = SystemTime::now().duration_since(UNIX_EPOCH);
+    let started_at = started_at.map_or(0, |time| time.as_secs());
+    let mut core = LiveCore::new(&parsed, &secrets, System::default(), started_at)
+        .map_err(|error| format!("{}: {error}", keys.display()))?;
+    drop(secrets);
+    let transport = open_n2(&parsed)?;
+    let address = parsed.n3_address;
+    let tunnels = Tunnels::open(address).map_err(|error| {
+        format!(
+            "cannot receive packets of phones at {address}:{}: {error}",
+            n3::PORT
+        )
+    })?;
+
+    let cannot_record = |directory: &Path, error| {
+        let directory = directory.display();
+        format!("cannot record in {directory}: {error}")
+    };
+    let (names, addresses) = (core.names.clone(), core.addresses.clone());
+    let start = |directory| {
+        let new = |create| Recorder::live(&parsed, &yaml, &names, &addresses, create);
+        let recording = Recording::start(directory, new);
+        let recording = recording.map_err(|error| cannot_record(directory, error))?;
+        Ok::<_, String>((directory, recording))
+    };
+    let mut observers = Observers {
+        printer: Printer::new(&names, &[], io::BufWriter::new(io::stdout().lock())),
+        recording: directory.map(start).transpose()?,
+        has_warned: false,
+    };
+    let result = serve(&mut core.sim, &transport, tunnels, &ends, &mut observers);
+    let Observers {
+        printer, recording, ..
+    } = observers;
+    drop(printer);
+    let Some((directory, recording)) = recording else {
+        return result;
+    };
+    // What happened before an error is worth keeping too.
+    let checksum = recording.finish();
+    let checksum = checksum.map_err(|error| cannot_record(directory, error))?;
+    let place = directory.display();
+    let printed = crate::print(format_args!("recorded in {place}, sha256:{checksum}\n"));
+    result.and(printed)
+}
+
+/// Everything that watches the core.
+struct Observers<'a, W> {
+    printer: Printer<'a, W>,
+    /// With its directory.
+    recording: Option<(&'a Path, Recording<'a>)>,
+    /// Whether the user knows that recording has failed.
+    has_warned: bool,
+}
+
+impl<W: Write> Observer<AnyNode> for Observers<'_, W> {
+    fn event(&mut self, event: &RunEvent<'_, Message, Timer, Event>) {
+        self.printer.event(event);
+        if let Some((_, recording)) = &mut self.recording {
+            recording.observer().event(event);
+        }
+    }
+}
+
+impl<W: Write> Observers<'_, W> {
+    /// Shows what was printed. The core goes on if it cannot be recorded any more, because its
+    /// radios matter more, but says so.
+    fn flush(&mut self) -> Result<(), String> {
+        if !self.has_warned
+            && let Some((directory, recording)) = &self.recording
+            && let Some(problem) = recording.problem()
+        {
+            self.has_warned = true;
+            let directory = directory.display();
+            warn(format_args!(
+                "nothing more is recorded in {directory}: {problem}"
+            ));
+        }
+        self.printer.flush().map_err(crate::cannot_write_output)
+    }
+}
+
+/// Carries messages between the core and the sockets until it has to end.
+fn serve(
+    sim: &mut Sim<AnyNode, Between, System>,
+    transport: &Transport,
+    mut tunnels: Tunnels,
+    ends: &AtomicBool,
+    observers: &mut Observers<'_, impl Write>,
+) -> Result<(), String> {
+    let inbox = Inbox::default();
+    thread::scope(|scope| {
+        let cannot_start = |error| format!("cannot start a thread: {error}");
+        let new = |name: &str| thread::Builder::new().name(name.to_owned());
+        // Whatever happens, the threads have to hear that it is over.
+        let _guard = EndsInbox(&inbox);
+        let socket = tunnels.socket().map_err(cannot_start)?;
+        new("n2")
+            .spawn_scoped(scope, || read_n2(transport, &inbox))
+            .map_err(cannot_start)?;
+        let inbox = &inbox;
+        new("n3")
+            .spawn_scoped(scope, move || n3::read(&socket, inbox))
+            .map_err(cannot_start)?;
+
+        let started = Instant::now();
+        let mut connections = Connections::new(transport);
+        while !ends.load(Ordering::Relaxed) {
+            let now = Time::ZERO.after(started.elapsed());
+            let due = sim.next_time().map_or(PAUSE, |next| next.since(now));
+            let most = if connections.is_waiting() {
+                SHORT_PAUSE
+            } else {
+                PAUSE
+            };
+            let content = inbox.take(due.min(most));
+
+            // First what was due before all this arrived.
+            sim.run_until(Time::ZERO.after(started.elapsed()), observers);
+            if content.lost > 0 {
+                let lost = content.lost;
+                observers.printer.note(
+                    "n3",
+                    &format!("lost {lost} packets, because the core is too slow"),
+                    sim.now(),
+                );
+            }
+            for report in content.n2 {
+                let news = match report {
+                    Report::Status(status) => vec![News::Note(status.to_string())],
+                    Report::Event(event) => connections.handle(event),
+                };
+                tell(sim, news, observers);
+            }
+            for (from, octets) in content.n3 {
+                tunnels.received(from, &octets);
+                let peer = LiveCore::<System>::n3_peer(*from.ip());
+                let message = Message::N3(TunnelDatagram::new(octets));
+                sim.send(peer, UPF, message, observers);
+            }
+            sim.run_until(sim.now(), observers);
+
+            for Outbound { to, message, .. } in sim.take_outbound() {
+                match message {
+                    Message::N2(octets) => {
+                        if let Some(number) = LiveCore::<System>::n2_connection(to) {
+                            connections.add(number, octets);
+                        }
+                    }
+                    Message::N3(datagram) => {
+                        if let Some(address) = outside_address(to) {
+                            tunnels.send(address, &datagram);
+                        }
+                    }
+                    // Nothing else is for anybody outside.
+                    _ => {}
+                }
+            }
+            tunnels.answered();
+            let news = connections.send();
+            tell(sim, news, observers);
+            observers.flush()?;
+        }
+        Ok(())
+    })
+}
+
+/// Tells the core and the user what happened on N2.
+fn tell(
+    sim: &mut Sim<AnyNode, Between, System>,
+    news: Vec<News>,
+    observers: &mut Observers<'_, impl Write>,
+) {
+    for news in news {
+        let (number, message) = match news {
+            News::Message(number, octets) => (number, Message::N2(octets)),
+            News::Lost(number) => (number, Message::N2Lost),
+            News::Note(text) => {
+                observers.printer.note("n2", &text, sim.now());
+                continue;
+            }
+        };
+        let peer = LiveCore::<System>::n2_peer(number);
+        sim.send(peer, AMF, message, observers);
+    }
+}
+
+/// Ends the threads when it is dropped.
+struct EndsInbox<'a>(&'a Inbox);
+
+impl Drop for EndsInbox<'_> {
+    fn drop(&mut self) {
+        self.0.end();
+    }
+}
+
+fn read_n2(transport: &Transport, inbox: &Inbox) {
+    while inbox.is_open() {
+        if let Some(report) = transport.next(Some(PAUSE)) {
+            inbox.add_n2(report);
+        }
+    }
+}
+
+fn open_n2(configuration: &Configuration) -> Result<Transport, String> {
+    let settings = Settings {
+        choice: match configuration.n2.sctp {
+            SctpChoice::Auto => Choice::Auto,
+            SctpChoice::UserSpace => Choice::UserSpace,
+            SctpChoice::Kernel => Choice::Kernel,
+        },
+        addresses: configuration.n2.addresses.clone(),
+        port: n2::PORT,
+        config: Config::default(),
+    };
+    Transport::open(settings).map_err(|error| format!("cannot listen for gNBs: {error}"))
+}
+
+fn read(path: &Path) -> Result<String, String> {
+    fs::read_to_string(path).map_err(|error| format!("{}: {error}", path.display()))
+}
+
+/// What is wrong with a file, one problem per line.
+fn explain(path: &Path, problems: &[Problem]) -> String {
+    let file = path.display();
+    let lines: Vec<_> = problems.iter().map(|it| format!("{file}:{it}")).collect();
+    lines.join("\n")
+}
+
+fn others_can_read(path: &Path) -> bool {
+    fs::metadata(path).is_ok_and(|data| data.permissions().mode() & 0o077 != 0)
+}
+
+fn warn(text: fmt::Arguments<'_>) {
+    #[expect(
+        clippy::let_underscore_must_use,
+        reason = "the core matters more than a warning that nobody can read"
+    )]
+    let _ = writeln!(io::stderr(), "warning: {text}");
+}

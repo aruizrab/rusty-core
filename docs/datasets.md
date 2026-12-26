@@ -1,6 +1,6 @@
 # Datasets
 
-`sim` records a run in a directory that stands on its own:
+`sim` and [`run`](run.md) record a run in a directory that stands on its own:
 
 ```sh
 cargo run -- sim scenarios/one-ping.yaml runs/first
@@ -21,7 +21,8 @@ breaks messages.
 
 | File | Holds | Written |
 |---|---|---|
-| `scenario.yaml` | A copy of the scenario file | Always |
+| `scenario.yaml` | A copy of the scenario file | By `sim` |
+| `configuration.yaml` | A copy of the [configuration](run.md#configuration), and never of the keys | By `run` |
 | `events.jsonl`, `events.parquet` | [Everything that happened](#events), as a table in two formats | Always |
 | `metrics.txt` | The [measurements](#measurements) for Prometheus | Always |
 | `n1.pcapng` | The messages between phones and the AMF (NAS) | If `interfaces` in `capture` has `n1` |
@@ -37,6 +38,9 @@ If `manifest.json` is missing, empty or not valid JSON, the recording was cut sh
 for example by a full disk.
 
 ## Repeat a run
+
+Only a simulation can be repeated. What radios outside do, and when, is in no file, so the manifest of `run` has
+`repeatable: false` and names no scenario and no seed.
 
 Run `scenario.yaml` with the version of Rusty Core that the manifest names, built from its
 `commit`. The
@@ -57,6 +61,7 @@ Parquet files also depend on the program that writes them, so its version is fix
 | `commit` | The commit that was built. This key and the `+` are missing if the build could not ask Git, for example in a downloaded archive of the source |
 | `scenario` | [Hash of the scenario](scenarios.md#hash), which a comment does not change |
 | `seed` | Start of all random streams |
+| `repeatable` | `false` if radios outside took part. Then `scenario` and `seed` are missing. Otherwise this key is |
 | `tables` | Version of the columns of the [event tables](#events) (`schema`), and what wrote the Parquet file (`parquet_writer`) |
 | `files` | Length in octets and SHA-256 of each file |
 
