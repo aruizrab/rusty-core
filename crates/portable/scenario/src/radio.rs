@@ -1,0 +1,90 @@
+//! Radio conditions, where the gNBs are, and how phones move.
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use rusty_core_radio::{Cell, Environment, InvalidCell, Position, RadioMap, Route};
+use rusty_core_types::GnbId;
+use serde::Serialize;
+
+use crate::{Gnb, Name, Scenario, as_nanos};
+
+/// How wide each cell is, which is 40 MHz: 106 resource blocks (TS 38.104 Table 5.3.2-1) with
+/// subcarriers that are 30 kHz apart. This is our choice, because a common width of real
+/// networks needs no setting yet.
+const RESOURCE_BLOCKS: u16 = 106;
+const SUBCARRIER_SPACING: u8 = 30;
+
+/// What decides how well phones hear the gNBs.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[non_exhaustive]
+pub struct Radio {
+    /// The kind of place.
+    pub environment: Environment,
+    /// Number of the channel that all cells use (NR-ARFCN).
+    pub channel: u32,
+    /// What each cell sends, in dBm.
+    pub power: i8,
+    /// How often a phone measures the cells.
+    #[serde(serialize_with = "as_nanos")]
+    pub measure_every: Duration,
+}
+
+/// Where the antenna of a gNB is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[non_exhaustive]
+pub struct Site {
+    /// The place on the ground.
+    pub position: Position,
+    /// Its height above the ground, in meters.
+    pub height: u8,
+}
+
+/// How one phone moves, and which gNBs it can use.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct Movement {
+    /// Where it is at each time.
+    pub route: Route,
+    /// The gNBs that it may use: keys of [`Scenario::gnbs`]. All phones of a group share them.
+    pub gnbs: Arc<[Name]>,
+}
+
+impl Radio {
+    pub(crate) fn cell(&self, id: GnbId, site: Site) -> Cell {
+        Cell {
+            // IDs of different sizes can have the same value.
+            id: u64::from(id.bits()) << 32 | u64::from(id.value()),
+            position: site.position,
+            height: site.height,
+            arfcn: self.channel,
+            power: self.power,
+            resource_blocks: RESOURCE_BLOCKS,
+            subcarrier_spacing: SUBCARRIER_SPACING,
+        }
+    }
+
+    pub(crate) fn check(&self, id: GnbId, site: Site) -> Result<(), InvalidCell> {
+        RadioMap::new(0, self.environment, vec![self.cell(id, site)]).map(|_| ())
+    }
+}
+
+impl Scenario {
+    /// The cells of all gNBs, in the order of [`Scenario::gnbs`], or nothing if the scenario
+    /// does not say what the radio is like.
+    ///
+    /// # Panics
+    ///
+    /// Never for a scenario that comes unchanged from [`Scenario::parse`].
+    #[must_use]
+    pub fn radio_map(&self) -> Option<RadioMap> {
+        let radio = self.radio.as_ref()?;
+        let cell = |gnb: &Gnb| {
+            let site = gnb.site.expect("every gNB of a valid scenario has a place");
+            radio.cell(gnb.id, site)
+        };
+        let cells = self.gnbs.values().map(cell).collect();
+        let map = RadioMap::new(self.seed, radio.environment, cells);
+        Some(map.expect("a valid scenario only has cells that the model covers"))
+    }
+}

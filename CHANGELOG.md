@@ -15,6 +15,9 @@ says how a new section is made.
   lost connections or restarts gives another run than with version 0.2.0.
 - A phone that drops a data session because nobody answers its request to close it tells the AMF
   at once, and the core ends the session too. In the events of a run, `RegistrationUpdated` and `RegistrationUpdateFailed` are new.
+- The phones of a group can stay at a place, follow a path or walk around, and choose their gNB by
+  the signal. See [Movement](docs/scenarios.md#movement). They report where they are in the events of
+  a run as `Measured`. Its numbers can be negative, unlike all others so far.
 
 ## [0.2.0] - 2026-12-26
 

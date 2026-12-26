@@ -93,11 +93,13 @@ fn a_place_stays_as_it_is() {
 /// The noise in a resource element is -174 + 10 lg 30000 + 9 = -120.23 dBm.
 #[test]
 fn the_ratio_counts_noise_and_the_cells_of_the_same_channel() {
+    let other = Cell { id: 2, ..CELL };
     let elsewhere = Cell {
+        id: 3,
         arfcn: 640_000,
         ..CELL
     };
-    let map = map(1, &[CELL, CELL, elsewhere]);
+    let map = map(1, &[CELL, other, elsewhere]);
     let alone = [(0, level(-8000))];
     assert_eq!(map.sinr(0, &alone), Some(level(4023)));
     let same_channel = [(0, level(-8000)), (1, level(-8300))];

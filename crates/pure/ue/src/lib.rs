@@ -40,6 +40,15 @@
 //! If the network did not get an answer, the phone answers the same message again. It
 //! takes new keys at any time.
 //!
+//! # When it moves
+//!
+//! A phone with a [`Movement`] measures the cells around it from when it is told to register
+//! until it is switched off, and [reports](Event::Measured) where it is and how well it hears
+//! its gNB. At each measurement without a connection, and whenever it connects, it changes to
+//! the gNB that it hears best. That is simpler than TS 38.304 §5.2.4.6, by which a phone
+//! changes only if the new cell stays better for a while. What it sends when it misbehaves goes
+//! to the gNB of its last measurement.
+//!
 //! # When it misbehaves
 //!
 //! On [command](Command::Misbehave), a phone does what no honest one does, to see how the
@@ -48,8 +57,10 @@
 //!
 //! # What it leaves out
 //!
-//! - It does not move or send periodic updates.
-//! - It has one cell. Where a real phone would look for another one, it stops until it
+//! - It keeps the gNB of its connection, however far it goes, and hears it at any distance.
+//! - It does not tell the network when it comes to another tracking area, nor from time to
+//!   time that it is still there (TS 24.501 §5.5.1.3.2), which is issue #404.
+//! - Where a real phone would look for a cell that it may use, it stops until it
 //!   is told to register. A real one also returns to a cell that it did not trust after
 //!   some minutes.
 //! - After a reject, or when it has left, it waits for the network to end the connection
@@ -90,6 +101,7 @@ mod deregistration;
 mod identity;
 mod interface;
 mod misbehavior;
+mod movement;
 mod ping;
 mod refusals;
 mod registration;
@@ -107,6 +119,7 @@ pub use interface::{
     Command, Departure, Downlink, Event, Failure, Message, Misbehavior, SendFailure, SessionEnd,
     SessionFailure, Timer, Timing, Traffic, Uplink,
 };
+pub use movement::{Cells, Movement};
 pub use traffic::TrafficCounts;
 
 use alloc::{boxed::Box, vec::Vec};
@@ -127,6 +140,7 @@ use data_session::{DataSessions, Wanted};
 use deregistration::Leaving;
 use identity::Identity;
 use misbehavior::Misbehaving;
+use movement::Moving;
 use ping::Pings;
 use refusals::Refusals;
 use registration::Registration;
@@ -143,7 +157,8 @@ type Ctx<'a> = rusty_core_node::Ctx<'a, Phone>;
 /// What a phone is and where it belongs.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Config {
-    /// The gNB that it connects to.
+    /// The gNB that it connects to. A phone with a [`movement`](Self::movement) chooses for
+    /// itself.
     pub gnb: NodeId,
     /// Its permanent identity.
     pub supi: Supi,
@@ -156,6 +171,8 @@ pub struct Config {
     /// The key in its SIM that conceals its permanent identity. Without one, the phone sends
     /// the identity in the open (TS 33.501 §6.12.2).
     pub concealment_key: Option<ConcealmentKey>,
+    /// How it moves. Without this, it is nowhere, and always hears its gNB.
+    pub movement: Option<Movement>,
 }
 
 /// The permanent identity does not belong to the network of the phone.
@@ -195,6 +212,8 @@ pub struct Phone {
     unsent: Vec<Unsent>,
     /// Only for a phone that misbehaves, because an honest one needs nothing of it.
     misbehaving: Option<Box<Misbehaving>>,
+    /// Only for a phone that moves, so that the others need no memory for it.
+    moving: Option<Box<Moving>>,
     state: State,
 }
 
@@ -227,6 +246,11 @@ impl Deregistered {
     /// also be [coming back](Phone::is_coming_back).
     const fn will_register(&self) -> bool {
         self.retry.is_some() || self.register_after_refusal || self.register_on_release
+    }
+
+    /// Whether it still needs the connection of its last gNB, until the network ends it.
+    const fn waits_for_release(&self) -> bool {
+        self.register_on_release || self.power_off.is_some()
     }
 
     /// The phone does not register by itself any more.
@@ -280,6 +304,7 @@ impl Phone {
             k,
             opc,
             concealment_key,
+            movement,
         } = config;
         Ok(Self {
             gnb,
@@ -296,6 +321,7 @@ impl Phone {
             traffic: OwnTraffic::default(),
             unsent: Vec::new(),
             misbehaving: None,
+            moving: movement.map(|movement| Box::new(Moving::new(movement))),
             state: State::Deregistered(Deregistered::default()),
         })
     }
@@ -359,6 +385,7 @@ impl Phone {
             Command::SwitchOff => {
                 self.behave(ctx);
                 self.traffic.stop(ctx);
+                self.stop_measuring(ctx);
                 self.advance(|phone, state| phone.leave_network(state, true, ctx));
             }
             Command::OpenSession {
@@ -411,6 +438,7 @@ impl Phone {
         self.advance(|phone, state| {
             phone.reset_attempts(ctx);
             let known = phone.stop_everything(state, ctx);
+            phone.start_measuring(ctx);
             State::Registering(phone.register(known, ctx))
         });
     }
@@ -525,6 +553,10 @@ impl Phone {
             if let Some(session) = self.burst_is_due(ctx) {
                 self.send_in(session, What::Burst, ctx);
             }
+            return;
+        }
+        if timer == Timer::Measurement {
+            self.measure_again(ctx);
             return;
         }
         if timer == Timer::Misbehave {
@@ -758,6 +790,9 @@ impl Phone {
     fn send_signaling(&mut self, uplink: Uplink, ctx: &mut Ctx<'_>) {
         if let Some(misbehaving) = &mut self.misbehaving {
             misbehaving.remember(&uplink);
+        }
+        if matches!(uplink, Uplink::Connect { .. }) {
+            self.choose_gnb(ctx.now());
         }
         ctx.send(self.gnb, Message::Uplink(uplink));
     }

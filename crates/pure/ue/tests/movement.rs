@@ -1,0 +1,233 @@
+//! Tests of a phone that moves between two gNBs. The test plays the gNBs.
+
+#![expect(
+    clippy::unwrap_used,
+    clippy::panic,
+    reason = "clippy.toml allows it in tests, but not in what tests call"
+)]
+
+mod common;
+mod online;
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use rusty_core_codec::{
+    nas::{AccessType, NetworkDeregistrationRequest},
+    session::SessionType,
+};
+use rusty_core_node::{EventKind, NodeId, Observer, RunEvent, Time};
+use rusty_core_radio::{Cell, Environment, Mobility, Position, RadioMap, Route};
+use rusty_core_sim::Sim;
+use rusty_core_ue::{
+    Cells, Command, Config, Downlink, Event, Message, Movement, Phone, Timer, Uplink,
+};
+
+use common::{Bench, Did, GNB, PHONE, USER, config};
+use online::id;
+
+const WEST: NodeId = GNB;
+const EAST: NodeId = NodeId::new(1, 2);
+/// It has a cell on the way, but the phone may not use it.
+const PRIVATE: NodeId = NodeId::new(1, 3);
+
+/// What the phone sent and measured.
+#[derive(Default)]
+struct Log {
+    sent: Vec<(NodeId, Uplink)>,
+    /// When it measured, how far in the east it was in meters, and its gNB.
+    measured: Vec<(u128, i32, NodeId)>,
+}
+
+impl Observer<Phone> for Log {
+    fn event(&mut self, event: &RunEvent<'_, Message, Timer, Event>) {
+        match event.kind {
+            EventKind::Sent { to, message } if event.node == PHONE => {
+                if let Message::Uplink(uplink) = message.with_keys() {
+                    self.sent.push((to, uplink.clone()));
+                }
+            }
+            EventKind::Reported(Event::Measured { position, gnb, .. }) => {
+                let at = event.time.since(Time::ZERO).as_millis();
+                self.measured.push((at, position.x / 100, *gnb));
+            }
+            _ => {}
+        }
+    }
+}
+
+/// A phone that goes from one gNB to the other, which is 1000 m, in 100 s, and back. It
+/// measures every ten seconds.
+fn moving() -> Sim<Phone> {
+    let mut sim = Sim::new(1);
+    let phone = Phone::new(moving_config()).unwrap();
+    sim.insert(PHONE, phone, Time::ZERO).unwrap();
+    sim
+}
+
+fn moving_config() -> Config {
+    let place = |x: i32| Position { x: x * 100, y: 0 };
+    let cell = |id, x| Cell {
+        id,
+        position: place(x),
+        height: 25,
+        arfcn: 632_628,
+        power: 46,
+        resource_blocks: 106,
+        subcarrier_spacing: 30,
+    };
+    let cells = vec![cell(1, 0), cell(2, 500), cell(3, 1000)];
+    let mobility = Mobility::Path {
+        places: vec![place(0), place(1000)],
+        speed: 10_000,
+    };
+    let movement = Movement {
+        route: Route::new(mobility, 1, Time::ZERO),
+        cells: Arc::new(Cells {
+            map: RadioMap::new(1, Environment::UrbanMacro, cells).unwrap(),
+            gnbs: vec![Some(WEST), None, Some(EAST)],
+        }),
+        measure_every: Duration::from_secs(10),
+    };
+    Config {
+        gnb: PRIVATE,
+        movement: Some(movement),
+        ..config()
+    }
+}
+
+fn run(sim: &mut Sim<Phone>, seconds: u64) -> Log {
+    let mut log = Log::default();
+    let end = sim.now().after(Duration::from_secs(seconds));
+    sim.run_until(end, &mut log);
+    log
+}
+
+fn tell(sim: &mut Sim<Phone>, command: Command) -> Log {
+    sim.send(USER, PHONE, Message::Command(command), &mut ());
+    run(sim, 0)
+}
+
+fn connected_to(log: &Log) -> Vec<NodeId> {
+    let sent = log.sent.iter();
+    sent.filter(|(_, uplink)| matches!(uplink, Uplink::Connect { .. }))
+        .map(|(to, _)| *to)
+        .collect()
+}
+
+/// The gNB of the only measurement.
+fn measured(did: &[Did]) -> NodeId {
+    match did {
+        [Did::Reported(Event::Measured { gnb, .. })] => *gnb,
+        _ => panic!("unexpected {did:?}"),
+    }
+}
+
+#[test]
+fn registers_with_the_gnb_that_it_hears_best() {
+    let mut sim = moving();
+    assert_eq!(run(&mut sim, 1).measured, []);
+
+    let log = tell(&mut sim, Command::Register);
+    assert_eq!(log.measured, [(1_000, 10, WEST)]);
+    assert_eq!(connected_to(&log), [WEST]);
+
+    // It keeps the gNB of its connection, whatever it hears, until it gives up after 15 s.
+    let log = run(&mut sim, 98);
+    let places: Vec<_> = log.measured.iter().map(|(_, x, _)| *x).collect();
+    assert_eq!(places, [110, 210, 310, 410, 510, 610, 710, 810, 910]);
+    assert_eq!(log.measured[0].2, WEST);
+    assert_eq!(log.sent[0], (WEST, Uplink::Release));
+    assert_eq!(connected_to(&log)[2..], [EAST]);
+    assert_eq!(log.measured[8].2, EAST);
+}
+
+/// The last measurement can be long ago.
+#[test]
+fn chooses_the_gnb_again_when_it_connects() {
+    let mut config = moving_config();
+    let movement = config.movement.as_mut().unwrap();
+    movement.measure_every = Duration::from_secs(3600);
+    let mut sim = Sim::new(1);
+    sim.insert(PHONE, Phone::new(config).unwrap(), Time::ZERO)
+        .unwrap();
+    let log = tell(&mut sim, Command::Register);
+    assert_eq!(connected_to(&log), [WEST]);
+    let log = run(&mut sim, 98);
+    assert_eq!(log.measured, []);
+    assert_eq!(connected_to(&log)[2..], [EAST]);
+}
+
+/// The old gNB still has to say that the connection has ended.
+#[test]
+fn keeps_the_gnb_until_it_has_ended_the_connection() {
+    let mut bench = Bench::registered_with(moving_config());
+    bench.wait(Duration::from_secs(75));
+    let did = bench.protected(NetworkDeregistrationRequest {
+        register_again: true,
+        access: AccessType::ThreeGpp,
+        cause: None,
+    });
+    assert_eq!(did.len(), 2, "{did:?}");
+    assert_eq!(measured(&bench.wait(Duration::from_secs(10))), WEST);
+    let sim = &mut bench.sim;
+    sim.send(WEST, PHONE, Message::Downlink(Downlink::Release), &mut ());
+    assert_eq!(connected_to(&run(sim, 0)), [EAST]);
+}
+
+/// The gNB that has the request also sends the answer.
+#[test]
+fn keeps_the_gnb_that_it_asks_for_a_service() {
+    let mut bench = Bench::registered_with(moving_config());
+    bench.wait(Duration::from_secs(46));
+    bench.radio(Downlink::Release);
+    let did = bench.tell(Command::OpenSession {
+        session: id(1),
+        session_type: SessionType::Ipv4,
+        dnn: None,
+    });
+    assert!(matches!(did[..], [Did::Connected(..)]), "{did:?}");
+    assert_eq!(measured(&bench.wait(Duration::from_secs(4))), WEST);
+    assert_eq!(measured(&bench.wait(Duration::from_secs(10))), WEST);
+    bench.radio(Downlink::Reject);
+    assert_eq!(measured(&bench.wait(Duration::from_secs(10))), EAST);
+}
+
+#[test]
+fn drops_the_connection_of_the_old_gnb_before_it_uses_another() {
+    let mut sim = moving();
+    run(&mut sim, 45);
+    assert_eq!(connected_to(&tell(&mut sim, Command::Register)), [WEST]);
+    run(&mut sim, 14);
+    let log = tell(&mut sim, Command::Register);
+    assert_eq!(log.sent[0], (WEST, Uplink::Release));
+    assert_eq!(connected_to(&log), [EAST]);
+    assert_eq!(log.sent.len(), 2);
+}
+
+#[test]
+fn a_phone_that_is_switched_off_measures_nothing() {
+    let mut sim = moving();
+    tell(&mut sim, Command::Register);
+    assert_eq!(run(&mut sim, 20).measured.len(), 2);
+    tell(&mut sim, Command::SwitchOff);
+    assert_eq!(run(&mut sim, 60).measured, []);
+
+    // Told twice at once, it does not measure twice as often.
+    tell(&mut sim, Command::Register);
+    tell(&mut sim, Command::Register);
+    assert_eq!(run(&mut sim, 60).measured.len(), 6);
+}
+
+#[test]
+fn a_saved_phone_goes_on_in_the_same_way() {
+    let mut sim = moving();
+    tell(&mut sim, Command::Register);
+    run(&mut sim, 42);
+    let saved = serde_json::to_string(&sim).unwrap();
+    let mut other: Sim<Phone> = serde_json::from_str(&saved).unwrap();
+    let (log, copy) = (run(&mut sim, 300), run(&mut other, 300));
+    assert_eq!(log.measured.len(), 30);
+    assert_eq!(log.measured, copy.measured);
+    assert_eq!(log.sent, copy.sent);
+}

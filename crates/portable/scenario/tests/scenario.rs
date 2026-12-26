@@ -480,95 +480,113 @@ fn places_of_words(schema: &Value, at: &str) -> BTreeSet<String> {
         .collect()
 }
 
+/// Where the schema expects a word, how to get a word there in the example, and one of them.
+const WORDS: [(&str, &str, &str, &str); 14] = [
+    (
+        "/$defs/StepFile/properties/session_type",
+        "do: deregister",
+        "do: open_session\n    session_type: WORD",
+        "ipv6",
+    ),
+    (
+        "/$defs/StepFile/properties/do",
+        "do: register",
+        "do: WORD",
+        "register",
+    ),
+    (
+        "/$defs/CaptureFile/properties/interfaces/items",
+        "[n1, n2]",
+        "[n2, WORD]",
+        "n1",
+    ),
+    (
+        "/$defs/Security/properties/ciphering",
+        "  slices:",
+        "  security: {ciphering: WORD}\n  slices:",
+        "nea0",
+    ),
+    (
+        "/$defs/Security/properties/concealment",
+        "  slices:",
+        "  security: {concealment: WORD}\n  slices:",
+        "none",
+    ),
+    (
+        "/$defs/PhoneFile/properties/subscription",
+        "supi:",
+        "subscription: WORD\n    supi:",
+        "unknown",
+    ),
+    (
+        "/$defs/GroupFile/properties/subscription",
+        "timeline:",
+        "groups:\n  a: {subscription: WORD, count: 1, first_supi: imsi-999700000000002, \
+             gnbs: [gnb-1], arrival: {start: 1s, pattern: together}}\ntimeline:",
+        "wrong_key",
+    ),
+    (
+        "/$defs/ArrivalFile/properties/pattern",
+        "timeline:",
+        "groups:\n  a: {count: 1, first_supi: imsi-999700000000002, gnbs: [gnb-1], \
+             arrival: {start: 1s, pattern: WORD}}\ntimeline:",
+        "together",
+    ),
+    (
+        "/$defs/GroupFile/properties/device",
+        "timeline:",
+        "groups:\n  a: {count: 1, first_supi: imsi-999700000000002, gnbs: [gnb-1], \
+             arrival: {start: 1ms, pattern: together}, open_session_after: 1ms, \
+             device: WORD}\ntimeline:",
+        "camera",
+    ),
+    (
+        "/$defs/TrafficFile/properties/timing",
+        "timeline:",
+        "groups:\n  a: {count: 1, first_supi: imsi-999700000000002, gnbs: [gnb-1], \
+             arrival: {start: 1ms, pattern: together}, open_session_after: 1ms, \
+             traffic: {every: 1s, timing: WORD, uplink: {packets: 1, octets: 100}}}\ntimeline:",
+        "steady",
+    ),
+    (
+        "/$defs/FaultFile/properties/do",
+        "timeline:",
+        "faults:\n  a: {at: 1s, do: WORD, interface: n2}\ntimeline:",
+        "drop",
+    ),
+    (
+        "/$defs/FaultFile/properties/interface",
+        "timeline:",
+        "faults:\n  a: {at: 1s, do: drop, interface: WORD}\ntimeline:",
+        "sbi",
+    ),
+    (
+        "/$defs/RadioFile/properties/environment",
+        "gnbs:\n  gnb-1:",
+        "radio: {environment: WORD}\ngnbs:\n  gnb-1:\n    position: {x: 0, y: 0}",
+        "urban_micro",
+    ),
+    (
+        "/$defs/MobilityFile/properties/model",
+        "gnbs:\n  gnb-1:",
+        "radio: {environment: rural_macro}\n\
+             groups:\n  a: {count: 1, first_supi: imsi-999700000000002, gnbs: [gnb-1], \
+             arrival: {start: 1ms, pattern: together}, mobility: {model: WORD, \
+             area: {from: {x: 0, y: 0}, to: {x: 1, y: 1}}}}\n\
+             gnbs:\n  gnb-1:\n    position: {x: 0, y: 0}",
+        "still",
+    ),
+];
+
 /// The YAML library reads an enum from such maps too, but the schema does not. If the
 /// schema gets another set of words, this fails until there is a case for it.
 #[test]
 fn rejects_a_map_in_place_of_a_word() {
-    let cases = [
-        (
-            "/$defs/StepFile/properties/session_type",
-            "do: deregister",
-            "do: open_session\n    session_type: WORD",
-            "ipv6",
-        ),
-        (
-            "/$defs/StepFile/properties/do",
-            "do: register",
-            "do: WORD",
-            "register",
-        ),
-        (
-            "/$defs/CaptureFile/properties/interfaces/items",
-            "[n1, n2]",
-            "[n2, WORD]",
-            "n1",
-        ),
-        (
-            "/$defs/Security/properties/ciphering",
-            "  slices:",
-            "  security: {ciphering: WORD}\n  slices:",
-            "nea0",
-        ),
-        (
-            "/$defs/Security/properties/concealment",
-            "  slices:",
-            "  security: {concealment: WORD}\n  slices:",
-            "none",
-        ),
-        (
-            "/$defs/PhoneFile/properties/subscription",
-            "supi:",
-            "subscription: WORD\n    supi:",
-            "unknown",
-        ),
-        (
-            "/$defs/GroupFile/properties/subscription",
-            "timeline:",
-            "groups:\n  a: {subscription: WORD, count: 1, first_supi: imsi-999700000000002, \
-             gnbs: [gnb-1], arrival: {start: 1s, pattern: together}}\ntimeline:",
-            "wrong_key",
-        ),
-        (
-            "/$defs/ArrivalFile/properties/pattern",
-            "timeline:",
-            "groups:\n  a: {count: 1, first_supi: imsi-999700000000002, gnbs: [gnb-1], \
-             arrival: {start: 1s, pattern: WORD}}\ntimeline:",
-            "together",
-        ),
-        (
-            "/$defs/GroupFile/properties/device",
-            "timeline:",
-            "groups:\n  a: {count: 1, first_supi: imsi-999700000000002, gnbs: [gnb-1], \
-             arrival: {start: 1ms, pattern: together}, open_session_after: 1ms, \
-             device: WORD}\ntimeline:",
-            "camera",
-        ),
-        (
-            "/$defs/TrafficFile/properties/timing",
-            "timeline:",
-            "groups:\n  a: {count: 1, first_supi: imsi-999700000000002, gnbs: [gnb-1], \
-             arrival: {start: 1ms, pattern: together}, open_session_after: 1ms, \
-             traffic: {every: 1s, timing: WORD, uplink: {packets: 1, octets: 100}}}\ntimeline:",
-            "steady",
-        ),
-        (
-            "/$defs/FaultFile/properties/do",
-            "timeline:",
-            "faults:\n  a: {at: 1s, do: WORD, interface: n2}\ntimeline:",
-            "drop",
-        ),
-        (
-            "/$defs/FaultFile/properties/interface",
-            "timeline:",
-            "faults:\n  a: {at: 1s, do: drop, interface: WORD}\ntimeline:",
-            "sbi",
-        ),
-    ];
     let schema = serde_json::from_str(&json_schema()).expect("a schema in JSON");
-    let tested = cases.map(|(place, ..)| place.to_owned());
+    let tested = WORDS.map(|(place, ..)| place.to_owned());
     assert_eq!(places_of_words(&schema, ""), BTreeSet::from(tested));
 
-    for (_, from, to, word) in cases {
+    for (_, from, to, word) in WORDS {
         let written = |value: &str| edited(from, &to.replace("WORD", value));
         assert!(Scenario::parse(&written(word)).is_ok(), "{word}");
         for nothing in ["", " null", " ~", " {}"] {

@@ -12,8 +12,9 @@ publish.workspace = true
 rusty-core-codec = { path = "../codec" }
 rusty-core-crypto = { path = "../crypto" }
 rusty-core-node.workspace = true
+rusty-core-radio = { path = "../radio" }
 rusty-core-types = { path = "../types" }
-serde.workspace = true
+serde = { workspace = true, features = ["rc"] }
 
 [dev-dependencies]
 rusty-core-sim = { path = "../sim" }
