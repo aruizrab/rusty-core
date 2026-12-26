@@ -39,7 +39,7 @@ pub(crate) fn radio(
         upfs: BTreeMap::from([(configuration.n3_address, UPF)]),
     });
     radio
-        .insert(GNB, AnyNode::Gnb(gnb.unwrap()), Time::ZERO)
+        .insert(GNB, AnyNode::Gnb(Box::new(gnb.unwrap())), Time::ZERO)
         .unwrap();
     let supi: Supi = supi.parse().unwrap();
     let concealment_key = keys.home_network.first_key_value().map(|(id, key)| {

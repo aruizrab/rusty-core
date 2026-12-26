@@ -143,7 +143,7 @@ impl Simulation {
                 upfs: BTreeMap::from([(UPF_ADDRESS, UPF)]),
             })?;
             let id = gnb_node(gnb.id);
-            simulation.add(id, name.as_str(), AnyNode::Gnb(node))?;
+            simulation.add(id, name.as_str(), AnyNode::Gnb(Box::new(node)))?;
             simulation.addresses.insert(id, gnb_address(number));
         }
         let steps = scenario.timeline.iter();

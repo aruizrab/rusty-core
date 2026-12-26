@@ -165,10 +165,10 @@ impl Network {
         let mut replaced = BTreeMap::from([
             (
                 udm,
-                AnyNode::Udm(Udm::new(
+                AnyNode::Udm(Box::new(Udm::new(
                     known,
                     home_network_key(&scenario).into_iter().collect(),
-                )),
+                ))),
             ),
             (SMF, AnyNode::Smf(Box::new(smf))),
             (UPF, AnyNode::Upf(Box::new(upf))),
