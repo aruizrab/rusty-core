@@ -89,10 +89,10 @@ fn peers_come_and_go(name: &str, ours: &[&str], its: &[&str], has_module: bool, 
     // Until it is back, it would answer a heartbeat over the other link in the same way.
     lab.host = Host::new(ours, GNB_PORT, config(), 2);
     lab.seen = 0;
-    lab.down.extend(other_link);
+    lab.deaf_to.push(ip(its[1]));
     let id = lab.connect(&its[..1]);
+    lab.deaf_to.clear();
     lab.wait_for_line("Restarted");
-    lab.down.clear();
     lab.exchange(id, 10, 100, |_| {});
     lab.down.push(ip(ours[0]));
     let line = lab.wait_for_line("PathChanged");
