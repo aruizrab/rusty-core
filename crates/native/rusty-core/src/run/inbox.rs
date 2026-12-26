@@ -95,6 +95,9 @@ impl Inbox {
 #[cfg(test)]
 mod tests {
     use std::net::Ipv4Addr;
+    use std::thread;
+
+    use rusty_core_sctp::{AssociationId, Message};
 
     use super::*;
 
@@ -112,6 +115,37 @@ mod tests {
         assert_eq!((content.n3.len(), content.lost), (4, 3));
         let content = inbox.take(Duration::ZERO);
         assert_eq!((content.n3.len(), content.lost), (0, 0));
+    }
+
+    /// Then the transport fills up, and SCTP makes the gNBs wait.
+    #[test]
+    fn messages_wait_for_room_and_none_is_lost() {
+        let message = Message {
+            stream: 0,
+            protocol: 60,
+            unordered: false,
+            payload: vec![0; ROOM / 4],
+        };
+        let received = Report::Event(Event::Received {
+            association: AssociationId::default(),
+            message,
+        });
+        let unblocks: [fn(&Inbox); 2] = [|inbox| drop(inbox.take(Duration::ZERO)), Inbox::end];
+        for unblock in unblocks {
+            let inbox = Inbox::default();
+            for _ in 0..4 {
+                inbox.add_n2(received.clone());
+            }
+            thread::scope(|scope| {
+                let waits = scope.spawn(|| inbox.add_n2(received.clone()));
+                thread::sleep(Duration::from_millis(50));
+                assert!(!waits.is_finished());
+                assert_eq!(inbox.lock().n2.len(), 4);
+                unblock(&inbox);
+                waits.join().unwrap();
+            });
+            assert_eq!(inbox.take(Duration::ZERO).n2.back(), Some(&received));
+        }
     }
 
     #[test]

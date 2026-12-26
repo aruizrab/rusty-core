@@ -56,7 +56,7 @@ released programs leave out the command `run` until these are there ([#369](http
 | N1, N2, N3, N4 and N6 of `sim` | Real messages, but only between simulated nodes in one process. No socket is opened | [architecture.md](architecture.md#rules) |
 | N2 (SCTP 38412) and N3 (UDP 2152) | Only in programs that were built with `run`. Whoever reaches the ports can send to them. Without a configured address, that is only the same machine | [run.md](run.md) |
 | Configuration and keys of `run` | Two YAML files, read whole and checked before a socket opens. It warns if others can read the keys | [run.md](run.md#configuration) |
-| Release files | Signed programs for Linux. A trial tested building and signing, but not publishing yet | [README.md](../README.md#download-and-verify) |
+| Release files | Signed programs for Linux, published since v0.2.0 | [README.md](../README.md#download-and-verify) |
 
 ### Planned
 
@@ -154,8 +154,8 @@ missing.
 | An agent merges a mistake or a hidden weakness | Medium | **High** | An agent with another model and no part in the work [reviews each change](review.md). GitHub demands that CI passes, which includes short fuzzing. The review and CodeQL are rules that agents follow | |
 | Someone takes over the maintainer's account | Low | **High** | Nobody can push to `main` without a pull request and passing checks. Published releases cannot be changed. An owner of the account can still switch both off | |
 | A pull request steals a secret or poisons a release | Medium | **High** | The repository has no stored secrets. Forks get a token that can only read, and a release uses no cache | |
-| Something unreviewed gets into a release | Low | **High** | A release commit changes only the version and the changelog, and a check with the scripts of `main` makes it again and compares. If anyone but our workflow pushes to it, a workflow of `main` closes it. CI must have passed on the code. The job that makes it has the token of its run, no stored secret. An agent could merge the release pull request against the [rules](../GOVERNANCE.md#merging), but its checks start only after someone with write access approves them | |
-| A download was replaced | Low | **High** | Each file will have signed provenance, which [the readme](../README.md#download-and-verify) shows how to check. Nobody is forced to | Container image: [#181](https://github.com/aruizrab/rusty-core/issues/181) |
+| Something unreviewed gets into a release | Low | **High** | A release commit changes only the version and the changelog, and a check with the scripts of `main` makes it again and compares. CI must have passed on the code. The job that makes it has the token of its run, no stored secret. An agent could merge the release pull request against the [rules](../GOVERNANCE.md#merging), but its checks start only after someone with write access approves them | Close the release pull request if anyone but our workflow pushes to it. The workflow for that is blocked by GitHub: [#368](https://github.com/aruizrab/rusty-core/issues/368) |
+| A download was replaced | Low | **High** | Each file has signed provenance, which [the readme](../README.md#download-and-verify) shows how to check. Nobody is forced to | Container image: [#181](https://github.com/aruizrab/rusty-core/issues/181) |
 
 ## What remains
 

@@ -90,10 +90,11 @@ pub(super) fn read(socket: &UdpSocket, inbox: &Inbox) {
     }
 }
 
-/// The number of a packet, if it is this message, which always has one (TS 29.281 §4.3.1).
+/// The number of a packet, if it is this message. A request without one is a mistake
+/// (TS 29.281 §4.3.1), which the UPF answers with 0.
 fn echo(octets: &[u8], message: &Message<'_>) -> Option<u16> {
     let packet = Packet::decode(octets).ok()?;
-    packet.sequence.filter(|_| packet.message == *message)
+    (packet.message == *message).then_some(packet.sequence.unwrap_or(0))
 }
 
 #[cfg(test)]
@@ -117,14 +118,18 @@ mod tests {
     fn each_echo_is_answered_where_it_came_from() {
         let mut tunnels = Tunnels::open(Ipv4Addr::new(127, 0, 0, 77)).unwrap();
         let home = Ipv4Addr::LOCALHOST;
-        let radios = [(1, 5), (2, 6), (3, 5)].map(|(id, number)| {
+        let radios = [(1, 5), (2, 6), (3, 5), (4, 0)].map(|(id, number)| {
             let socket = UdpSocket::bind((home, 0)).unwrap();
             socket.set_read_timeout(Some(PATIENCE * 50)).unwrap();
             (id, number, socket)
         });
         for (_, number, socket) in &radios {
             let from = SocketAddrV4::new(home, socket.local_addr().unwrap().port());
-            tunnels.received(from, &packet(Message::EchoRequest, *number));
+            let request = match number {
+                0 => vec![0x30, 1, 0, 0, 0, 0, 0, 0], // It lacks its number.
+                _ => packet(Message::EchoRequest, *number),
+            };
+            tunnels.received(from, &request);
         }
         for (_, number, _) in &radios {
             let answer = TunnelDatagram::new(packet(Message::EchoResponse, *number));

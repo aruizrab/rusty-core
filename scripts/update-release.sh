@@ -43,7 +43,7 @@ trap 'rm -f "$body"' EXIT
   echo "**Merging this publishes v$version.** Only the maintainer does that."
   echo
   echo "1. Tap **Approve workflows to run** below, and wait until the checks have passed."
-  echo "2. Tap **Squash and merge**. After about half an hour the release is on the [releases page](https://github.com/$GITHUB_REPOSITORY/releases)."
+  echo "2. Tap **Squash and merge**. After about a quarter of an hour the release is on the [releases page](https://github.com/$GITHUB_REPOSITORY/releases)."
   echo
   echo "This pull request changes only the version and the changelog, and a check compares it with what the scripts make. It follows \`main\` by itself, so do not edit it. [How releases work](https://github.com/$GITHUB_REPOSITORY/blob/main/docs/releasing.md)"
   echo
