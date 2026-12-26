@@ -35,7 +35,8 @@ struct Waiting {
     /// The address of the phone in that session.
     from: Ipv4Addr,
     to: Ipv4Addr,
-    sent: Time,
+    /// When the phone was told to send it.
+    asked: Time,
     answer_due: TimerId,
 }
 
@@ -72,19 +73,17 @@ impl DataSession {
 }
 
 impl Phone {
-    /// An open session of a connected phone.
+    /// An open session that can carry packets.
     fn usable_session(&self, id: PduSessionId) -> Result<&DataSession, SendFailure> {
-        match &self.state {
-            State::Registered(registered) if registered.connected => {
-                let mut sessions = registered.sessions.open();
-                let found = sessions.find(|(other, _)| *other == id);
-                let (_, session) = found.ok_or(SendFailure::NotOpen)?;
-                (registered.sessions.has_user_plane(id))
-                    .then_some(session)
-                    .ok_or(SendFailure::NoUserPlane)
-            }
-            _ => Err(SendFailure::NotConnected),
-        }
+        let State::Registered(registered) = &self.state else {
+            return Err(SendFailure::NotRegistered);
+        };
+        let mut sessions = registered.sessions.open();
+        let found = sessions.find(|(other, _)| *other == id);
+        let (_, session) = found.ok_or(SendFailure::NotOpen)?;
+        (registered.sessions.has_user_plane(id))
+            .then_some(session)
+            .ok_or(SendFailure::NoUserPlane)
     }
 
     /// The address and the flow for IPv4 packets that the phone sends in a session.
@@ -95,15 +94,14 @@ impl Phone {
         Ok((from, flow))
     }
 
-    /// Sends a ping.
-    pub(crate) fn ping(&mut self, session: PduSessionId, to: Ipv4Addr, ctx: &mut Ctx<'_>) {
-        let (from, flow) = match self.way_out(session) {
-            Ok(way) => way,
-            Err(reason) => {
-                ctx.emit(|| Event::PingNotSent { session, reason });
-                return;
-            }
-        };
+    /// Sends a ping, which the phone was told to send at `asked`.
+    pub(crate) fn ping(
+        &mut self,
+        (session, to): (PduSessionId, Ipv4Addr),
+        asked: Time,
+        (from, flow): (Ipv4Addr, Qfi),
+        ctx: &mut Ctx<'_>,
+    ) {
         self.pings.last = self.pings.last.wrapping_add(1);
         let number = self.pings.last;
         let ping = Echo {
@@ -122,7 +120,7 @@ impl Phone {
             session,
             from,
             to,
-            sent: ctx.now(),
+            asked,
             answer_due: ctx.set_timer(ANSWER_TIMEOUT, Timer::PingAnswer(number)),
         };
         // After 65,536 pings, the numbers start again.
@@ -157,7 +155,7 @@ impl Phone {
             return;
         };
         ctx.cancel_timer(ping.answer_due);
-        let after = ctx.now().since(ping.sent);
+        let after = ctx.now().since(ping.asked);
         ctx.emit(|| Event::PingAnswered {
             session,
             by: ping.to,

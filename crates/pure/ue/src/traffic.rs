@@ -7,10 +7,10 @@ use rusty_core_codec::{
     traffic::{Amount, IpPacket},
 };
 use rusty_core_node::{Time, TimerId};
-use rusty_core_types::PduSessionId;
+use rusty_core_types::{PduSessionId, Qfi};
 use serde::{Deserialize, Serialize};
 
-use crate::{Ctx, Event, Message, Phone, Timer, Timing, Traffic, Uplink};
+use crate::{Ctx, Event, Message, Phone, SendFailure, Timer, Timing, Traffic, Uplink};
 
 /// How much traffic a phone had since it was created.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -88,26 +88,34 @@ fn set_timer(traffic: &Traffic, until: Time, ctx: &mut Ctx<'_>) -> Option<TimerI
 }
 
 impl Phone {
-    /// Sends the burst that is due, and plans the next one.
-    pub(crate) fn send_burst(&mut self, ctx: &mut Ctx<'_>) {
-        let Some(plan) = &mut self.traffic.plan else {
-            return;
-        };
+    /// Plans the next burst. Returns the session of the one that is due.
+    pub(crate) fn burst_is_due(&mut self, ctx: &mut Ctx<'_>) -> Option<PduSessionId> {
+        let plan = self.traffic.plan.as_mut()?;
         plan.next = set_timer(&plan.traffic, plan.until, ctx);
-        let Plan {
-            session,
-            host,
-            traffic,
-            ..
-        } = *plan;
-        let (from, flow) = match self.way_out(session) {
-            Ok(way) => way,
-            Err(reason) => {
-                let failed = &mut self.traffic.counts.bursts_not_sent;
-                *failed = failed.saturating_add(1);
-                ctx.emit(|| Event::BurstNotSent { session, reason });
-                return;
-            }
+        Some(plan.session)
+    }
+
+    /// Reports a burst that the phone could not send.
+    pub(crate) fn burst_not_sent(
+        &mut self,
+        session: PduSessionId,
+        reason: SendFailure,
+        ctx: &mut Ctx<'_>,
+    ) {
+        let failed = &mut self.traffic.counts.bursts_not_sent;
+        *failed = failed.saturating_add(1);
+        ctx.emit(|| Event::BurstNotSent { session, reason });
+    }
+
+    /// Sends a burst of the current traffic, to which every burst that waits belongs.
+    pub(crate) fn send_burst(
+        &mut self,
+        session: PduSessionId,
+        (from, flow): (Ipv4Addr, Qfi),
+        ctx: &mut Ctx<'_>,
+    ) {
+        let Some(Plan { host, traffic, .. }) = self.traffic.plan else {
+            return;
         };
         let first = LoadPacket {
             source: from,

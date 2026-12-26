@@ -180,7 +180,8 @@ fn a_refused_session_says_why() {
 
 #[test]
 fn a_function_that_restarts_has_nothing_left() {
-    let run = run(FAULTS);
+    // No phone has anything to send, so none notices.
+    let run = run(&changed(FAULTS, "every: 5s", "every: 1h"));
     let registered = run.values("RM.RegisteredSubNbrMax");
     // It restarts at 30 s, and had them until then.
     let before = registered[29].1;
@@ -191,6 +192,17 @@ fn a_function_that_restarts_has_nothing_left() {
     let cause = run.cause("RM.RegisteredSubNbrMean", 31);
     assert_eq!(cause["kind"], "fault");
     assert_eq!(cause["name"], "Restarted");
+}
+
+/// A phone asks for a service, hears that nobody knows it, and registers again.
+#[test]
+fn phones_with_traffic_come_back_after_a_restart() {
+    let registered = run(FAULTS).values("RM.RegisteredSubNbrMax");
+    let (before, after) = (registered[29].1, registered[39].1);
+    assert!(
+        before > 10 && registered[30].1 < before && after > 10,
+        "{registered:?}"
+    );
 }
 
 /// The SMF gives up the first session when the second copy of the request arrives, and answers
