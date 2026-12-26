@@ -512,7 +512,8 @@ impl Phone {
             }
             // It does not have this identity any more, or gets another one.
             (state, Downlink::Page(_)) => state,
-            // It knows already, and may be connecting again.
+            // It knows already, and may be connecting again. If the gNB lost that new connection
+            // and did not say so, the phone finds out when T3517 or T3510 expires.
             (State::Registered(registered), Downlink::NoConnection) if !registered.connected => {
                 State::Registered(registered)
             }

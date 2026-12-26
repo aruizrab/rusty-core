@@ -25,6 +25,10 @@ says how a new section is made.
   `Listen`, `StopListening` and `Page` on the radio.
 - A gNB with the new key `inactivity_timer` in the scenario ends the connection of a quiet phone, which
   then sleeps until it has something to send or the core calls it.
+- A phone that loses its connection while it opens or closes a data session no longer gives up, but
+  asks again on a new connection, also without an `inactivity_timer`. A scenario with lost connections
+  or restarts therefore gives another run. The gNB answers a phone that has no connection with the
+  new message `NoConnection` on the radio, where it sent `Release` before.
 
 ## [0.2.0] - 2026-12-26
 
