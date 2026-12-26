@@ -51,7 +51,7 @@ pub use elements::{
     UeSecurityCapabilities, UserLocation,
 };
 pub use error::{DecodeError, EncodeError, Fault};
-pub use hide::without_keys;
+pub use hide::{with_other_identities, without_keys};
 pub use messages::{
     DownlinkNasTransport, ErrorIndication, InitialContextSetupFailure, InitialContextSetupRequest,
     InitialContextSetupResponse, InitialUeMessage, Message, NgReset, NgResetAcknowledge,

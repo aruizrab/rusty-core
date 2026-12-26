@@ -4,7 +4,7 @@
 outside, such as [UERANSIM](https://github.com/aligungr/UERANSIM).
 
 **It is not in released programs yet** ([#369](https://github.com/aruizrab/rusty-core/issues/369)), because its protection is not complete:
-its recordings hold the identities of phones, and phones cannot reach real networks yet. Until then, build it yourself,
+phones cannot reach real networks yet, and that needs a barrier to the machine and its network. Until then, build it yourself,
 on Linux, and keep it on your own machine or in a network that only you use:
 
 ```sh
@@ -55,6 +55,8 @@ gnbs:                        # Who may attach. Every gNB if absent.
 capture:
   interfaces: [n2, n3, n4]   # What to capture, if the run is recorded. Nothing if absent.
   measure_every: 1s          # The length of the intervals for measurements.
+  real_identities: false     # Record who the phones are, and not others in their place.
+  user_packets: false        # Record what the phones send and receive, and not zeros.
 ```
 
 The values are the defaults, except for the second slice, the gNBs and the interfaces. With them, the core can only be reached
@@ -113,6 +115,36 @@ Make the keys with `wg genkey`, start both with `wg-quick up wg0`, and use only 
 for `n2` and `n3`, and `192.168.99.2` in the list of gNBs. WireGuard lets that address out of the tunnel only for the
 machine with this key, and the firewall rule drops packets that claim it outside of the tunnel. Without the rule, a
 machine in the same network could still send them.
+
+## What a recording says about people
+
+If the phones belong to real people, a recording is personal data. By default it leaves out their permanent identities and
+their packets, so that it can be given to others with less risk. `real_identities` and `user_packets` under `capture` record
+both, which is useful with simulated phones. The program says at the start what the recording will show.
+
+| What | In a recording |
+|---|---|
+| Permanent identity (SUPI), also in a SUCI without protection | Another number of the same home network, which stays the same in all files of the run. Subscribers in the key file get numbers in the order in which they first appear. All others share one |
+| Numbers of devices (IMEI, IMEISV and others) that are for the AMF | Zeros, unless they are encrypted |
+| Packets of phones on N3 and N6 | Zeros of the same length |
+| Text messages, and other messages that are for neither the AMF nor the SMF | Zeros, unless they are encrypted |
+| Keys | [Never](datasets.md#events) |
+
+The code that protects a message fits only what was really sent, so it is wrong in a message whose identity was replaced.
+
+**This does not make a recording anonymous.** It still has:
+
+- What a phone encrypted, as it was sent. The private key of the home network reveals the identity in a SUCI. K and OPc
+  of a subscriber reveal the signaling of its phone, which can repeat the identity and hold numbers of the device. So
+  keep these keys to yourself.
+- Temporary identities, and the cells and tracking areas where a phone was at which time. Who knows when and where
+  somebody was can find them.
+- The address that a phone gets, how much it sends and when, and the tunnels that carry it.
+- What a phone writes to its data network when it opens a session, which can include a user name, a password and the
+  address of a device. The tables have this without encryption.
+- Names and addresses of the gNBs, and a copy of the configuration with its comments.
+
+What the program prints does not show permanent identities.
 
 ## Keys
 

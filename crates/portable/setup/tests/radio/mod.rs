@@ -16,7 +16,8 @@ use rusty_core_ue::{self as ue, Command, ConcealmentKey, Phone};
 pub(crate) const GNB: NodeId = NodeId::new(100, 1);
 pub(crate) const PHONE: NodeId = NodeId::new(200, 1);
 
-/// The gNB, which has not started, and a phone that waits for commands. Messages to the AMF and
+/// The gNB, which has not started, and a phone that waits for commands. The phone conceals its
+/// identity if the core has a key for that. Messages to the AMF and
 /// the UPF leave through [`Sim::take_outbound`].
 pub(crate) fn radio(
     configuration: &Configuration,
@@ -41,15 +42,17 @@ pub(crate) fn radio(
         .insert(GNB, AnyNode::Gnb(gnb.unwrap()), Time::ZERO)
         .unwrap();
     let supi: Supi = supi.parse().unwrap();
-    let (id, key) = keys.home_network.first_key_value().unwrap();
-    let public_key = key.private_key.public_key(Profile::B).unwrap();
+    let concealment_key = keys.home_network.first_key_value().map(|(id, key)| {
+        let public_key = key.private_key.public_key(Profile::B).unwrap();
+        ConcealmentKey::new(*id, public_key).unwrap()
+    });
     let phone = Phone::new(ue::Config {
         gnb: GNB,
         supi,
         network: configuration.plmn,
         k: keys.subscribers[&supi].k.clone(),
         opc: keys.subscribers[&supi].opc.clone(),
-        concealment_key: ConcealmentKey::new(*id, public_key).ok(),
+        concealment_key,
     });
     let phone = AnyNode::Phone(Box::new(phone.unwrap()));
     radio.insert(PHONE, phone, Time::ZERO).unwrap();

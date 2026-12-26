@@ -26,6 +26,7 @@ use serde_json::{Map, Value, json};
 
 use self::{jsonl::Lines, labels::Labels, parquet::ParquetTable};
 use crate::node_name;
+use crate::private::Names;
 
 /// Version of the columns and of what they mean. What is in `name` and `data` follows
 /// the types of the program and is not covered.
@@ -56,7 +57,7 @@ struct Content {
     data: Option<String>,
 }
 
-/// What a node sent, without keys.
+/// What a node sent, without what must not be recorded.
 pub(crate) struct Sent {
     pub message: Message,
     /// The same, if it is a message on N2 that can be read.
@@ -90,15 +91,20 @@ impl<W: Write + Send> Tables<W> {
         })
     }
 
-    /// `sent` is what a node sent, if the event is that.
+    /// `sent` is what a node sent, without what must not be recorded, if the event is that.
+    /// `identities` replaces those outside of octets.
     pub(crate) fn add(
         &mut self,
         event: &RunEvent<'_, Message, Timer, Event>,
         sent: Option<Sent>,
         names: &BTreeMap<NodeId, String>,
+        identities: Option<&mut Names>,
     ) -> io::Result<()> {
         let known = self.called(event);
         let mut row = Row::new(event, sent, known, names, &self.faults)?;
+        if let (Some(identities), Some(data)) = (identities, &mut row.content.data) {
+            *data = identities.replace_in(data);
+        }
         row.label = self.labels.next(event);
         if matches!(event.kind, EventKind::Sent { .. }) {
             let called = (row.content.interface, row.content.name.clone());
@@ -181,7 +187,7 @@ impl<'a> Row<'a> {
             EventKind::Sent { to, message } => {
                 row.kind = "sent";
                 row.peer = Some(node_name(names, *to));
-                let sent = sent.unwrap_or_else(|| Sent::new(*message));
+                let sent = sent.unwrap_or_else(|| Sent::new(message.without_keys()));
                 row.content = sent.content()?;
             }
             EventKind::TimerSet { at, timer } => {
@@ -228,7 +234,7 @@ impl<'a> Row<'a> {
                         name,
                         ..Content::default()
                     },
-                    None => Sent::new(*message).content()?,
+                    None => Sent::new(message.without_keys()).content()?,
                 }
             }
             Input::Timer(timer) => {
@@ -259,7 +265,7 @@ impl<'a> Row<'a> {
                 "Delayed"
             }
             FaultEffect::Changed(message) => {
-                self.content = Sent::new(*message).content()?;
+                self.content = Sent::new(message.without_keys()).content()?;
                 "Changed"
             }
             FaultEffect::Duplicated { after } => {
@@ -306,8 +312,8 @@ impl<'a> Row<'a> {
 }
 
 impl Sent {
-    pub(crate) fn new(message: Observed<'_, Message>) -> Self {
-        let message = message.without_keys();
+    /// `message` is already without what must not be recorded.
+    pub(crate) fn new(message: Message) -> Self {
         let on_n2 = match &message {
             Message::N2(octets) => ngap::Message::decode(octets).ok(),
             _ => None,

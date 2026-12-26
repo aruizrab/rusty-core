@@ -113,6 +113,10 @@ pub struct LiveCapture {
     pub interfaces: Vec<Interface>,
     /// The length of the intervals for which measurements are computed.
     pub measure_every: Duration,
+    /// Whether to record the permanent identities of phones, and not others in their place.
+    pub real_identities: bool,
+    /// Whether to record the packets of phones, and not zeros in their place.
+    pub user_packets: bool,
 }
 
 #[derive(Deserialize)]
@@ -171,6 +175,10 @@ struct CaptureFile {
     interfaces: Vec<Spanned<Word<Interface>>>,
     #[serde(default, deserialize_with = "present")]
     measure_every: Option<Spanned<Time>>,
+    #[serde(default)]
+    real_identities: bool,
+    #[serde(default)]
+    user_packets: bool,
 }
 
 impl Configuration {
@@ -328,6 +336,8 @@ impl File {
             capture: LiveCapture {
                 interfaces,
                 measure_every: every.map_or(MEASURE_EVERY, |every| every.value.0),
+                real_identities: self.capture.real_identities,
+                user_packets: self.capture.user_packets,
             },
         }
     }

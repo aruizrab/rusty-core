@@ -7,10 +7,10 @@ attacks. No outside expert has checked it. Report a weakness [in private](../SEC
 **The result:** released programs only run simulations from a file, so there is little to attack. The
 most likely serious problem is an attack on how it is built and published. **That changes
 when a release opens its first network port**, with the command [`run`](run.md). Its keys and random numbers do not
-follow from a seed, a list says who may attach, and what strangers make the core remember has a limit. But these are
-still missing: phones that cannot reach the host or the cluster ([#29](https://github.com/aruizrab/rusty-core/issues/29)), and
-recordings that do not expose real people ([#298](https://github.com/aruizrab/rusty-core/issues/298)). A release can contain parts of a milestone, so
-released programs leave out the command `run` until these are there ([#369](https://github.com/aruizrab/rusty-core/issues/369)). Whoever builds it reads that first.
+follow from a seed, a list says who may attach, what strangers make the core remember has a limit, and recordings leave out permanent
+identities and packets by default. What is still missing is the way from phones to real networks that
+keeps them away from the host and the cluster ([#29](https://github.com/aruizrab/rusty-core/issues/29)). A release can contain parts of a milestone, so
+released programs leave out the command `run` until this is there ([#369](https://github.com/aruizrab/rusty-core/issues/369)). Whoever builds it reads that first.
 
 **It is not made for a production network**, now or with these fixed.
 
@@ -20,7 +20,7 @@ released programs leave out the command `run` until these are there ([#369](http
 |---|---|---|
 | Subscriber keys (K, OPc) and the private key of the home network | The UDM and the simulated SIMs, `keys.json` if a scenario asks for it, and the [key file](run.md#keys) of a core in real time | Today they are test keys that anyone with the scenario can compute. Configured keys would let someone be that subscriber or read their identity |
 | Keys that follow from them, from K_AUSF to K_gNB | AUSF, AMF, phone, gNB, messages under way and saved state | Someone can read and forge the messages of a phone |
-| Identities, places and traffic of subscribers | AMF, SMF, UDM, UPF and every recording, most openly the event tables and `n1-decrypted.pcapng` | Harmless for simulated phones, personal data for real ones |
+| Identities, places and traffic of subscribers | AMF, SMF, UDM, UPF and every recording, most openly the event tables and `n1-decrypted.pcapng` | Harmless for simulated phones, personal data for real ones, which `run` [leaves out in part](run.md#what-a-recording-says-about-people) |
 | The truth of a recording | The run directory | Research and models rest on false data |
 | The computer or cluster that runs the core | | Someone else controls it or makes it useless |
 | The source, the releases and the maintainer's GitHub account | GitHub | Every user runs the attacker's code |
@@ -115,7 +115,7 @@ missing.
 | Threat | Likely | Damage | What stands in the way | Missing |
 |---|---|---|---|---|
 | Someone predicts keys, challenges or temporary identities from the seed | High | **High** | Harmless in `sim`, where it is intended. `run` takes random numbers from the operating system and keys from a file, and has no seed. The type of its scheduler does not allow another source | |
-| Someone opens many connections on N2 | Medium | Medium | There are at most 1024, and fewer accepted gNBs. Each can fill its buffers, so all together can take some hundred megabytes. Without a list of gNBs, whoever holds all of them keeps gNBs out | |
+| Someone opens many connections on N2 | Medium | Medium | There are at most 1024, and fewer accepted gNBs. Each can fill its buffers, so all together can take some hundred megabytes. Without a list of gNBs, whoever sets up as many as are accepted, 256 by default, keeps the others out | |
 | A stranger attaches as a gNB and gets the K_gNB of phones | Medium | **High** | Without configured addresses, only the same machine reaches the core, and it warns if others can attach. A [list](run.md#who-may-attach) limits addresses and identities. An identity in use is refused, and so are numbers of another gNB's phones. Nothing proves who a gNB is: one on the list can take the identity of another that is not connected, and an address can be forged unless a tunnel protects it | [#311](https://github.com/aruizrab/rusty-core/issues/311) |
 | Someone injects packets into tunnels, or closes them | Medium | **High** | Tunnel numbers are random. In `run`, the UPF drops packets that do not come from the address of the phone's gNB, and nothing on N3 closes a tunnel. An address over UDP is easy to forge, unless a tunnel protects it | [#311](https://github.com/aruizrab/rusty-core/issues/311) |
 | A gNB makes the UPF flood somebody with the packets of a phone | Medium | Medium | They never go to the N3 address of the core or to several machines at once, and to 127.0.0.1 only if N3 is on such an address itself. With a list, only to those on it. Without one, a gNB can name the address of a stranger, as in any 5G core | |
@@ -144,7 +144,7 @@ missing.
 | Configured keys end up in output, a recording or the API | Medium | **High** | They are in a [file of their own](run.md#keys), whose errors never repeat what it says. Key types cannot be written by accident: `Debug` hides them and they do not serialize without an explicit choice. Whoever watches a run gets messages without keys, and tests search recordings for them. Export is off by default and covers only generated keys. `run` cannot export any | |
 | Keys stay in memory or in a crash dump | Low | Medium | Keys are erased when dropped. Copies on the stack can remain, and of the text of a file with keys also on the heap | |
 | Someone learns a key from how long an operation takes | Low | **High** | Comparisons in constant time, and AES and elliptic curves from the RustCrypto and dalek libraries. We did not measure it | |
-| A shared recording exposes real subscribers | Medium | **High** | There are only simulated phones today | **[#298](https://github.com/aruizrab/rusty-core/issues/298)** |
+| A shared recording exposes real subscribers | Medium | **High** | `run` replaces permanent identities and leaves out the packets of phones, unless the configuration asks for them. It says at the start what the recording will show. Tests search all files for a configured identity. Places, times and temporary identities [remain](run.md#what-a-recording-says-about-people), so a recording is not anonymous | |
 
 ### Source, build and releases
 

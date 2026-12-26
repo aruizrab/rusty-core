@@ -1054,6 +1054,7 @@ version = "0.2.0"
 dependencies = [
  "bytes",
  "parquet",
+ "rusty-core-amf",
  "rusty-core-codec",
  "rusty-core-crypto",
  "rusty-core-gnb",
@@ -1062,6 +1063,7 @@ dependencies = [
  "rusty-core-scenario",
  "rusty-core-sctp",
  "rusty-core-setup",
+ "rusty-core-sim",
  "rusty-core-types",
  "rusty-core-ue",
  "serde",

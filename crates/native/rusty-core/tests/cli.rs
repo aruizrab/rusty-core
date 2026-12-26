@@ -577,6 +577,41 @@ mod live {
     }
 
     #[test]
+    fn says_what_a_recording_will_show() {
+        let keys = file("few-keys.yaml", "format: 1\nsubscribers: []\n");
+        for (capture, what) in [
+            ("{}", "but not their permanent identities or packets"),
+            (
+                "{real_identities: true}",
+                "show who the phones are, and where",
+            ),
+            ("{user_packets: true}", "show what phones sent"),
+            (
+                "{real_identities: true, user_packets: true}",
+                "show who the phones are, what they sent",
+            ),
+        ] {
+            // An address for documentation, so nothing is recorded in the end.
+            let configuration = format!(
+                "format: 1\nnetwork: {{plmn: 999-70, slices: [1]}}\n\
+                 n2: {{addresses: [192.0.2.99]}}\ncapture: {capture}\n"
+            );
+            let configuration = file("recorded.yaml", &configuration);
+            let [configuration, keys] =
+                [&configuration, &keys].map(|path| path.to_str().expect("a simple path"));
+            for directory in [None, Some("never-made")] {
+                let arguments = ["run", configuration, keys].into_iter().chain(directory);
+                let output = run(&arguments.collect::<Vec<_>>());
+                let text = String::from_utf8(output.stderr).expect("it is text");
+                assert!(text.contains("192.0.2.99"), "{text}");
+                for part in ["personal data", what] {
+                    assert_eq!(text.contains(part), directory.is_some(), "{text}");
+                }
+            }
+        }
+    }
+
+    #[test]
     fn a_mistake_in_the_keys_is_not_repeated() {
         let configuration = "format: 1\nnetwork: {plmn: 999-70, slices: [1]}\n";
         let configuration = file("small.yaml", configuration);
