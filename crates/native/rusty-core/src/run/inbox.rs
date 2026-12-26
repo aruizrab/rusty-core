@@ -10,12 +10,12 @@ use rusty_core_transport::Report;
 
 use super::complaints::Strangers;
 
-/// How many octets can wait, for each of the two interfaces.
+/// How many octets can wait, for each interface.
 const ROOM: usize = 4 * 1024 * 1024;
 /// What a message or packet counts in addition to its octets.
 const COST: usize = 128;
 
-/// A place where both threads leave what arrives.
+/// A place where the threads leave what arrives.
 #[derive(Default)]
 pub(super) struct Inbox {
     content: Mutex<Content>,
@@ -31,11 +31,15 @@ pub(super) struct Content {
     pub(super) n3: VecDeque<(SocketAddrV4, Vec<u8>)>,
     /// How many packets on N3 found no room.
     pub(super) lost: u64,
+    /// Packets for phones on N6, and how many more found no room.
+    pub(super) n6: VecDeque<Vec<u8>>,
+    pub(super) lost_on_n6: u64,
     /// Who else sent packets on N3.
     pub(super) strangers: Strangers,
     /// What waits, in octets.
     n2_size: usize,
     n3_size: usize,
+    n6_size: usize,
     ended: bool,
 }
 
@@ -66,6 +70,18 @@ impl Inbox {
         }
     }
 
+    /// The same for a packet on N6.
+    pub(super) fn add_n6(&self, packet: Vec<u8>) {
+        let mut content = self.lock();
+        if content.n6_size < ROOM {
+            content.n6_size += COST + packet.len();
+            content.n6.push_back(packet);
+            self.changed.notify_all();
+        } else {
+            content.lost_on_n6 += 1;
+        }
+    }
+
     /// Counts a packet of someone who is not on the list of gNBs.
     pub(super) fn refuse_n3(&self, from: Ipv4Addr) {
         self.lock().strangers.add(from.into());
@@ -84,7 +100,9 @@ impl Inbox {
 
     /// Takes everything out. Waits for something, but not longer than this.
     pub(super) fn take(&self, patience: Duration) -> Content {
-        let empty = |content: &mut Content| content.n2.is_empty() && content.n3.is_empty();
+        let empty = |content: &mut Content| {
+            content.n2.is_empty() && content.n3.is_empty() && content.n6.is_empty()
+        };
         let content = self
             .changed
             .wait_timeout_while(self.lock(), patience, empty);
@@ -119,10 +137,15 @@ mod tests {
         for _ in 0..4 + 3 {
             inbox.add_n3(SOMEBODY, &long);
         }
+        for _ in 0..4 + 2 {
+            inbox.add_n6(long.clone());
+        }
         let content = inbox.take(Duration::ZERO);
         assert_eq!((content.n3.len(), content.lost), (4, 3));
+        assert_eq!((content.n6.len(), content.lost_on_n6), (4, 2));
         let content = inbox.take(Duration::ZERO);
         assert_eq!((content.n3.len(), content.lost), (0, 0));
+        assert_eq!((content.n6.len(), content.lost_on_n6), (0, 0));
     }
 
     /// Then the transport fills up, and SCTP makes the gNBs wait.

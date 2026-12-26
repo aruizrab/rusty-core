@@ -8,8 +8,9 @@ attacks. No outside expert has checked it. Report a weakness [in private](../SEC
 most likely serious problem is an attack on how it is built and published. **That changes
 when a release opens its first network port**, with the command [`run`](run.md). Its keys and random numbers do not
 follow from a seed, a list says who may attach, what strangers make the core remember has a limit, and recordings leave out permanent
-identities and packets by default. What is still missing is the way from phones to real networks that
-keeps them away from the host and the cluster ([#29](https://github.com/aruizrab/rusty-core/issues/29)). A release can contain parts of a milestone, so
+identities and packets by default. Phones reach real networks only
+if the configuration says so, and then only public addresses. What is still missing is TCP for them, which needs the
+same protection ([#29](https://github.com/aruizrab/rusty-core/issues/29)). A release can contain parts of a milestone, so
 released programs leave out the command `run` until this is there ([#369](https://github.com/aruizrab/rusty-core/issues/369)). Whoever builds it reads that first.
 
 **It is not made for a production network**, now or with these fixed.
@@ -56,6 +57,7 @@ released programs leave out the command `run` until this is there ([#369](https:
 | N1, N2, N3, N4 and N6 of `sim` | Real messages, but only between simulated nodes in one process. No socket is opened | [architecture.md](architecture.md#rules) |
 | N2 (SCTP 38412) and N3 (UDP 2152) | Only in programs that were built with `run`. Whoever reaches the ports can send to them, or only the gNBs on a list. Without a configured address, that is only the same machine | [run.md](run.md) |
 | Configuration and keys of `run` | Two YAML files, read whole and checked before a socket opens. It warns if others can read the keys | [run.md](run.md#configuration) |
+| N6 to real networks | Only in programs that were built with `run`, and only if the configuration opens it. Pings and UDP of phones, from ordinary sockets of the program | [run.md](run.md#real-networks) |
 | Release files | Signed programs for Linux, published since v0.2.0 | [README.md](../README.md#download-and-verify) |
 
 ### Planned
@@ -64,7 +66,7 @@ released programs leave out the command `run` until this is there ([#369](https:
 |---|---|---|---|
 | Measurements for Prometheus | Outside simulators connect to the core | Whoever reaches the port | Local machine only unless configured otherwise, and no identities ([#310](https://github.com/aruizrab/rusty-core/issues/310)) |
 | N2 (SCTP 38412) and N3 (UDP 2152) in released programs | Outside simulators connect to the core | Whoever reaches the port, or whoever has an address on the list of gNBs | The network around it. Encryption is [left to the operator](run.md#who-may-attach) |
-| N6, to real networks | Outside simulators connect to the core | Phones, and hosts that answer them | Phones cannot reach the host or the cluster ([#29](https://github.com/aruizrab/rusty-core/issues/29)) |
+| TCP on N6, to real networks | Outside simulators connect to the core | Phones, and hosts that answer them | The same closed addresses and limits as for UDP ([#29](https://github.com/aruizrab/rusty-core/issues/29)) |
 | Recordings opened in the console | A saved run opens in the browser | Whoever made the recording | [#299](https://github.com/aruizrab/rusty-core/issues/299) |
 | Container image | Outside simulators connect to the core | | No special rights ([#181](https://github.com/aruizrab/rusty-core/issues/181)) |
 | Control API: gRPC and REST | A live core runs in the browser | Whoever reaches the port, and websites in the user's browser | Local machine only, a token for every caller, TLS beyond that machine, checks of `Host` and `Origin` ([#52](https://github.com/aruizrab/rusty-core/issues/52), [#61](https://github.com/aruizrab/rusty-core/issues/61)) |
@@ -108,7 +110,10 @@ missing.
 | Someone follows a phone by its identity | Medium | Medium | SUCI with both profiles, on by default. Temporary identities are random and change with each registration (TS 33.501 §6.12.2 and §6.12.3) | In `run`, they come from the operating system |
 | Phones flood the core with registrations | High | **High** | Every wait ends after a time, and up to 32 messages wait for a phone. In `run`, phones that did not prove who they are have a [limit](run.md#who-may-attach), at each gNB and in total. Beyond it, only phones that the core knows can connect. So a flood through one gNB cannot fill the memory, but keeps new phones there out | **[#115](https://github.com/aruizrab/rusty-core/issues/115)** |
 | A phone sends packets with the address of another | Medium | Medium | The rules of the SMF accept only its own address from its tunnel | |
-| A phone reaches the host, the cluster or cloud metadata through N6 | High | **High** | There is only a simulated network today | **[#29](https://github.com/aruizrab/rusty-core/issues/29)** |
+| A phone reaches the host, the cluster or cloud metadata through N6 | High | **High** | By default there is only a simulated host. If the configuration opens real networks, phones reach only public addresses. [Special ranges and the addresses of the machine](run.md#real-networks) need an entry of their own. A public address that leads back to the user's network is not recognized | |
+| Phones use up the sockets of the machine | Medium | Medium | A phone has at most 64 conversations in all of its data sessions together, and all phones have 512. If there are too many, the phone with the most gives one up | |
+| Somebody outside sends packets to a phone | Medium | Low | Only the host that the phone wrote to can answer, and only to the same port | |
+| A phone attacks others on the internet, in the name of the machine | Medium | Medium | Nobody gets there without the key of a subscriber. The volume has no limit | |
 
 ### The network of the core
 

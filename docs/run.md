@@ -3,8 +3,8 @@
 `sim` runs a whole network by itself. `run` runs only the core, in real time and with real sockets, for radios and phones
 outside, such as [UERANSIM](https://github.com/aligungr/UERANSIM).
 
-**It is not in released programs yet** ([#369](https://github.com/aruizrab/rusty-core/issues/369)), because its protection is not complete:
-phones cannot reach real networks yet, and that needs a barrier to the machine and its network. Until then, build it yourself,
+**It is not in released programs yet** ([#369](https://github.com/aruizrab/rusty-core/issues/369)), because it is not complete:
+phones cannot use TCP yet, and no outside simulator was tried. Until then, build it yourself,
 on Linux, and keep it on your own machine or in a network that only you use:
 
 ```sh
@@ -17,11 +17,11 @@ It reads a [configuration](#configuration) and a file with [keys](#keys), prints
 until it is interrupted with Ctrl+C or gets the signal TERM. With a directory at the end, it also
 [records the run](datasets.md) there. A second Ctrl+C ends it at once, and then the recording is not complete.
 
-- A line that begins with `n2` or `n3` is about the connections themselves, for example which [SCTP](sctp.md) it uses.
+- A line that begins with `n2`, `n3` or `n6` is about the connections themselves, for example which [SCTP](sctp.md) it uses.
 - Each connection of a gNB has a name of its own, such as `connection-2`. A gNB that comes back gets another one.
 - Senders of packets of phones are shown by their address, because nothing in such a packet says which gNB it is.
-- Phones reach only a simulated host, `198.51.100.1`, which answers pings. Real networks come with
-  [#29](https://github.com/aruizrab/rusty-core/issues/29).
+- Phones reach only a simulated host, `198.51.100.1`, which answers pings, unless you open
+  [real networks](#real-networks).
 
 ## Configuration
 
@@ -49,6 +49,9 @@ n2:
     new_phones_at_gnb: 1000  # The same at each gNB.
 n3:
   address: 127.0.0.5         # Where gNBs send the packets of phones, on UDP port 2152.
+n6:
+  access: sockets            # Phones reach real networks. By default simulated, and they do not.
+  allow: [192.168.1.0/24]    # What they reach there besides public addresses.
 gnbs:                        # Who may attach. Every gNB if absent.
   - id: 000001/24            # The number in hexadecimal, and its size in bits.
     addresses: [127.0.0.1]   # Those that it has on N2 and N3.
@@ -59,13 +62,51 @@ capture:
   user_packets: false        # Record what the phones send and receive, and not zeros.
 ```
 
-The values are the defaults, except for the second slice, the gNBs and the interfaces. With them, the core can only be reached
+The values are the defaults, except for the second slice, `n6`, the gNBs and the interfaces. With them, the core can only be reached
 from its own machine. A simulator there usually takes `127.0.0.1` for itself, so the core has another address.
 
 gNBs are told the addresses, so each has to be one that the machine has, and "any address" is not possible. Before you
 use one that others can reach, read [who may attach](#who-may-attach).
 
 There is one data network, `internet`. Phones get an IPv4 address there.
+
+## Real networks
+
+With `access: sockets` under `n6`, phones reach real networks through ordinary sockets of the program. It needs no
+rights for that ([ADR 16](adr/0016-real-networks.md)). To the hosts there, all comes from the machine of the core.
+
+**Phones reach only public addresses.** Closed are private networks, the machine itself with all of its addresses, the
+addresses where clouds and clusters tell their machines secrets, such as `169.254.169.254`, and all other special ranges
+(IETF RFC 6890 §2.2.2). To open more, list addresses or ranges under `allow`:
+
+- A range opens only what it is about: `192.168.1.0/24` opens that network, but `0.0.0.0/0` opens nothing more.
+- An address of the machine itself has to be there on its own, such as `192.168.1.5`, also if its network is open.
+  With the setting `net.ipv4.ip_nonlocal_bind` of Linux, the program cannot tell which ones these are. Then every
+  address needs an entry of its own.
+- The program cannot know which public addresses lead to your own services, for example through your router. Protect
+  those as from any stranger.
+
+What works and what does not:
+
+| Traffic | |
+|---|---|
+| Ping | Yes, if Linux lets the program send them. If not, the program says so at the start |
+| UDP, for example DNS | Yes, but hosts cannot write first, and answers of more than 65,463 octets get lost |
+| TCP | Not yet ([#29](https://github.com/aruizrab/rusty-core/issues/29)) |
+| Everything else, packets in fragments, IPv6 | No |
+
+A phone does not hear that a host cannot be reached or an address is closed. It only gets no answer ([#393](https://github.com/aruizrab/rusty-core/issues/393)). The program says
+once a second how many packets it refused.
+
+A phone can have 64 conversations at once, in all of its data sessions together, and all phones 512. For one more, it gives
+up the one in which it was silent for longest. If all phones together have too many, one of those with the most does. A conversation also ends when the phone sends nothing for five minutes, or for pings one minute.
+
+Whether normal users can send pings is a setting of Linux, with the lowest and the highest number of their group. Docker
+usually opens it for its containers. Elsewhere, for example for everybody:
+
+```sh
+sudo sysctl net.ipv4.ping_group_range="0 2147483647"
+```
 
 ## Who may attach
 

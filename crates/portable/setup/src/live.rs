@@ -4,7 +4,7 @@ use std::net::{IpAddr, Ipv4Addr};
 use rusty_core_amf as amf;
 use rusty_core_codec::pfcp::Timestamp;
 use rusty_core_node::{NodeId, Time};
-use rusty_core_scenario::{Configuration, KeyFile};
+use rusty_core_scenario::{Access, Configuration, KeyFile};
 use rusty_core_sim::{Randomness, Sim};
 use rusty_core_types::Supi;
 use rusty_core_udm::{
@@ -15,7 +15,7 @@ use rusty_core_upf::Gnbs;
 use crate::{
     AnyNode, Between, SetupError, UPF,
     ciphering::nas_algorithm,
-    core::{Core, SMF},
+    core::{Core, INTERNET, SMF},
     measurements::Measurements,
     user_plane::{data_networks, n4_address_of_smf},
 };
@@ -30,7 +30,8 @@ const N3_GROUP: u32 = 11;
 ///
 /// The messages of N2 and N3 for them leave through [`Sim::take_outbound`]. Those from them
 /// come in through [`Sim::send`], in the name of [`LiveCore::n2_peer`] to
-/// [`AMF`](crate::AMF), and of [`LiveCore::n3_peer`] to [`UPF`].
+/// [`AMF`](crate::AMF), and of [`LiveCore::n3_peer`] to [`UPF`]. If phones reach real networks,
+/// the same goes for their packets on N6, and [`INTERNET`].
 pub struct LiveCore<R: Randomness> {
     /// The functions, none of which has started.
     pub sim: Sim<AnyNode, Between, R>,
@@ -100,9 +101,15 @@ impl<R: Randomness> LiveCore<R> {
         let mut sim = Sim::with_randomness(randomness, between);
         sim.open_group(N2_GROUP);
         sim.open_group(N3_GROUP);
+        let is_real = configuration.n6.access != Access::Simulated;
+        if is_real {
+            sim.open_group(INTERNET.group());
+        }
         let mut names = BTreeMap::new();
         for (id, name, node) in core.nodes()? {
-            sim.insert(id, node, Time::ZERO)?;
+            if id != INTERNET || !is_real {
+                sim.insert(id, node, Time::ZERO)?;
+            }
             names.insert(id, name.to_owned());
         }
         Ok(Self {
