@@ -294,7 +294,7 @@ antenna in meters, from 10 to 150, is optional.
 | Key of `radio` | Says | If absent |
 |---|---|---|
 | `environment` | The kind of place: `rural_macro`, `urban_macro`, or `urban_micro` for antennas below the roofs | Required |
-| `channel` | Number of the channel that all cells use (NR-ARFCN). From 0.5 to 100 GHz, or 30 GHz for `rural_macro` | 632628, which is 3.49 GHz |
+| `channel` | Number of the channel that all cells use (NR-ARFCN). From 100000 to 875000, which is 0.5 to 7.125 GHz | 632628, which is 3.49 GHz |
 | `power` | What each cell sends, in dBm | 46 |
 | `measure_every` | How often a phone measures the cells and reports where it is. At least `1ms` | `200ms` |
 
@@ -313,7 +313,8 @@ Signals follow the model of 3GPP TR 38.901, with obstacles that depend on the se
 the run. It is a statistical model of a typical place, not of a real one. Each gNB has one cell that sends
 the same in all directions, always with full power.
 
-A phone uses the gNB of its group that it hears best when it connects. The other gNBs of the
+A phone uses the gNB of its group that it hears best when it connects. While it has no connection, it
+also looks for a better one at each measurement. The other gNBs of the
 scenario still disturb it. **There is no handover yet**
 ([#203](https://github.com/aruizrab/rusty-core/issues/203)): a phone keeps the gNB of its connection,
 however far it goes, and the signal only decides the choice of the gNB. No message is lost because the

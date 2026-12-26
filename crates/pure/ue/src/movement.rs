@@ -3,8 +3,8 @@
 use alloc::{sync::Arc, vec::Vec};
 use core::time::Duration;
 
-use rusty_core_node::{NodeId, TimerId};
-use rusty_core_radio::{Level, RadioMap, Route};
+use rusty_core_node::{NodeId, Time, TimerId};
+use rusty_core_radio::{Level, Position, RadioMap, Route};
 use serde::{Deserialize, Serialize};
 
 use crate::{Ctx, Event, Phone, State, Timer};
@@ -17,6 +17,27 @@ pub struct Cells {
     /// The gNB of each cell, in the order of the map. A cell that the phone may not use has
     /// none, but still disturbs the others.
     pub gnbs: Vec<Option<NodeId>>,
+}
+
+impl Cells {
+    /// How strong each cell is at a place, with its number.
+    fn heard_at(&self, position: Position) -> Vec<(usize, Level)> {
+        (0..self.gnbs.len())
+            .filter_map(|number| Some((number, self.map.rsrp(number, position)?)))
+            .collect()
+    }
+
+    fn gnb(&self, number: usize) -> Option<NodeId> {
+        self.gnbs.get(number).copied().flatten()
+    }
+
+    /// The strongest gNB that the phone may use, the first of them if there are several.
+    fn best(&self, heard: &[(usize, Level)]) -> Option<NodeId> {
+        let usable = heard.iter().rev();
+        let usable = usable.filter_map(|(number, level)| Some((level, self.gnb(*number)?)));
+        let best = usable.max_by_key(|(level, _)| **level);
+        best.map(|(_, gnb)| gnb)
+    }
 }
 
 /// Where a phone goes, and what it hears there.
@@ -76,36 +97,22 @@ impl Phone {
         self.measure(is_free, ctx);
     }
 
-    /// Measures all cells. A phone that is free takes the one that it hears best, the first of
-    /// them if there are several.
+    /// Measures all cells. A phone that is free takes the one that it hears best.
     fn measure(&mut self, is_free: bool, ctx: &mut Ctx<'_>) {
         let Some(moving) = &mut self.moving else {
             return;
         };
-        let Movement {
-            route,
-            cells,
-            measure_every,
-        } = &mut moving.movement;
-        moving.timer = Some(ctx.set_timer(*measure_every, Timer::Measurement));
+        let movement = &mut moving.movement;
+        moving.timer = Some(ctx.set_timer(movement.measure_every, Timer::Measurement));
 
-        let position = route.position(ctx.now());
-        let numbers = 0..cells.gnbs.len();
-        let heard: Vec<(usize, Level)> = numbers
-            .filter_map(|number| Some((number, cells.map.rsrp(number, position)?)))
-            .collect();
-        let gnb_of = |number: usize| cells.gnbs.get(number).copied().flatten();
-        if is_free {
-            let usable = heard.iter().rev();
-            let usable = usable.filter_map(|(number, level)| Some((level, gnb_of(*number)?)));
-            if let Some((_, best)) = usable.max_by_key(|(level, _)| **level) {
-                self.gnb = best;
-            }
+        let position = movement.route.position(ctx.now());
+        let heard = movement.cells.heard_at(position);
+        let cells = &movement.cells;
+        if is_free && let Some(best) = cells.best(&heard) {
+            self.gnb = best;
         }
         let gnb = self.gnb;
-        let serving = heard
-            .iter()
-            .find(|(number, _)| gnb_of(*number) == Some(gnb));
+        let serving = (heard.iter()).find(|(number, _)| cells.gnb(*number) == Some(gnb));
         let Some(&(number, rsrp)) = serving else {
             return;
         };
@@ -116,6 +123,18 @@ impl Phone {
                 rsrp,
                 sinr,
             });
+        }
+    }
+
+    /// A phone that moves takes the gNB that it hears best now, because it is about to connect.
+    /// Its last measurement can be long ago.
+    pub(crate) fn choose_gnb(&mut self, now: Time) {
+        if let Some(moving) = &mut self.moving {
+            let Movement { route, cells, .. } = &mut moving.movement;
+            let heard = cells.heard_at(route.position(now));
+            if let Some(best) = cells.best(&heard) {
+                self.gnb = best;
+            }
         }
     }
 }

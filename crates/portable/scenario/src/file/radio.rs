@@ -15,6 +15,10 @@ use crate::{Radio, Site};
 
 /// In the band n78, which most networks use.
 const DEFAULT_CHANNEL: u32 = 632_628;
+/// At 0.5 GHz, below which the radio model says nothing (TR 38.901 §1).
+const FIRST_CHANNEL: u32 = 100_000;
+/// At 7.125 GHz, where the frequencies end that have cells as wide as ours (TS 38.104 §5.1).
+const LAST_CHANNEL: u32 = 875_000;
 const DEFAULT_POWER: i8 = 46;
 /// This is our choice: at 50 km/h, a phone moves less than 3 m in this time.
 const DEFAULT_MEASURE_EVERY: Duration = Duration::from_millis(200);
@@ -34,7 +38,7 @@ pub(super) struct RadioFile {
     environment: EnvironmentWord,
     /// Number of the channel that all cells use (NR-ARFCN, TS 38.104 §5.4.2.1).
     #[serde(default, deserialize_with = "present")]
-    #[schemars(with = "u32", extend("default" = DEFAULT_CHANNEL))]
+    #[schemars(with = "u32", range(min = FIRST_CHANNEL, max = LAST_CHANNEL), extend("default" = DEFAULT_CHANNEL))]
     channel: Option<Spanned<u32>>,
     /// What each cell sends, in dBm.
     #[serde(default = "default_power")]
@@ -323,7 +327,13 @@ impl File {
             let message = "`measure_every` has to be at least `1ms`".to_owned();
             problems.add(every.referenced, message);
         }
-        let mut is_channel_wrong = false;
+        if let Some(file) = &self.radio
+            && let Some(channel) = &file.channel
+            && !(FIRST_CHANNEL..=LAST_CHANNEL).contains(&channel.value)
+        {
+            let message = format!("the channel must be {FIRST_CHANNEL} to {LAST_CHANNEL}");
+            problems.add(channel.referenced, message);
+        }
         for gnb in self.gnbs.values() {
             let Some(radio) = &radio else {
                 let position = gnb.position.as_ref().map(|position| position.referenced);
@@ -345,19 +355,11 @@ impl File {
             let Some(site) = gnb.site(Some(radio)) else {
                 continue;
             };
-            match (radio.check(gnb.id.value, site), &gnb.height) {
-                (Err(InvalidCell::Height), Some(height)) => {
-                    problems.add(height.referenced, InvalidCell::Height.to_string());
-                }
-                (Err(InvalidCell::Frequency), _) => is_channel_wrong = true,
-                _ => {}
+            if radio.check(gnb.id.value, site) == Err(InvalidCell::Height)
+                && let Some(height) = &gnb.height
+            {
+                problems.add(height.referenced, InvalidCell::Height.to_string());
             }
-        }
-        // The default always works.
-        if let Some(channel) = self.radio.as_ref().and_then(|radio| radio.channel.as_ref())
-            && is_channel_wrong
-        {
-            problems.add(channel.referenced, InvalidCell::Frequency.to_string());
         }
         for GroupFile { mobility, .. } in self.groups.values() {
             let Some(mobility) = mobility else { continue };

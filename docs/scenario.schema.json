@@ -671,7 +671,8 @@
           "default": 632628,
           "description": "Number of the channel that all cells use (NR-ARFCN, TS 38.104 §5.4.2.1).",
           "format": "uint32",
-          "minimum": 0,
+          "maximum": 875000,
+          "minimum": 100000,
           "type": "integer"
         },
         "environment": {

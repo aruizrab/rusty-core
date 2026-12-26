@@ -149,8 +149,8 @@ fn rejects_what_cannot_be() {
         ("height: 40", "height: 9", &["10 to 150 m"]),
         (
             "urban_macro",
-            "urban_macro\n  channel: 3279166",
-            &["does not cover this frequency"],
+            "urban_macro\n  channel: 875001",
+            &["must be 100000 to 875000"],
         ),
         (
             "urban_macro",

@@ -12,7 +12,10 @@ mod online;
 use std::sync::Arc;
 use std::time::Duration;
 
-use rusty_core_codec::session::SessionType;
+use rusty_core_codec::{
+    nas::{AccessType, NetworkDeregistrationRequest},
+    session::SessionType,
+};
 use rusty_core_node::{EventKind, NodeId, Observer, RunEvent, Time};
 use rusty_core_radio::{Cell, Environment, Mobility, Position, RadioMap, Route};
 use rusty_core_sim::Sim;
@@ -112,6 +115,14 @@ fn connected_to(log: &Log) -> Vec<NodeId> {
         .collect()
 }
 
+/// The gNB of the only measurement.
+fn measured(did: &[Did]) -> NodeId {
+    match did {
+        [Did::Reported(Event::Measured { gnb, .. })] => *gnb,
+        _ => panic!("unexpected {did:?}"),
+    }
+}
+
 #[test]
 fn registers_with_the_gnb_that_it_hears_best() {
     let mut sim = moving();
@@ -131,15 +142,44 @@ fn registers_with_the_gnb_that_it_hears_best() {
     assert_eq!(log.measured[8].2, EAST);
 }
 
+/// The last measurement can be long ago.
+#[test]
+fn chooses_the_gnb_again_when_it_connects() {
+    let mut config = moving_config();
+    let movement = config.movement.as_mut().unwrap();
+    movement.measure_every = Duration::from_secs(3600);
+    let mut sim = Sim::new(1);
+    sim.insert(PHONE, Phone::new(config).unwrap(), Time::ZERO)
+        .unwrap();
+    let log = tell(&mut sim, Command::Register);
+    assert_eq!(connected_to(&log), [WEST]);
+    let log = run(&mut sim, 98);
+    assert_eq!(log.measured, []);
+    assert_eq!(connected_to(&log)[2..], [EAST]);
+}
+
+/// The old gNB still has to say that the connection has ended.
+#[test]
+fn keeps_the_gnb_until_it_has_ended_the_connection() {
+    let mut bench = Bench::registered_with(moving_config());
+    bench.wait(Duration::from_secs(75));
+    let did = bench.protected(NetworkDeregistrationRequest {
+        register_again: true,
+        access: AccessType::ThreeGpp,
+        cause: None,
+    });
+    assert_eq!(did.len(), 2, "{did:?}");
+    assert_eq!(measured(&bench.wait(Duration::from_secs(10))), WEST);
+    let sim = &mut bench.sim;
+    sim.send(WEST, PHONE, Message::Downlink(Downlink::Release), &mut ());
+    assert_eq!(connected_to(&run(sim, 0)), [EAST]);
+}
+
 /// The gNB that has the request also sends the answer.
 #[test]
 fn keeps_the_gnb_that_it_asks_for_a_service() {
     let mut bench = Bench::registered_with(moving_config());
-    let measured = |did: Vec<Did>| match did[..] {
-        [Did::Reported(Event::Measured { gnb, .. })] => gnb,
-        _ => panic!("unexpected {did:?}"),
-    };
-    bench.wait(Duration::from_secs(80));
+    bench.wait(Duration::from_secs(46));
     bench.radio(Downlink::Release);
     let did = bench.tell(Command::OpenSession {
         session: id(1),
@@ -147,9 +187,10 @@ fn keeps_the_gnb_that_it_asks_for_a_service() {
         dnn: None,
     });
     assert!(matches!(did[..], [Did::Connected(..)]), "{did:?}");
-    assert_eq!(measured(bench.wait(Duration::from_secs(10))), WEST);
+    assert_eq!(measured(&bench.wait(Duration::from_secs(4))), WEST);
+    assert_eq!(measured(&bench.wait(Duration::from_secs(10))), WEST);
     bench.radio(Downlink::Reject);
-    assert_eq!(measured(bench.wait(Duration::from_secs(10))), EAST);
+    assert_eq!(measured(&bench.wait(Duration::from_secs(10))), EAST);
 }
 
 #[test]
