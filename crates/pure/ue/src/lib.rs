@@ -653,7 +653,7 @@ impl Phone {
                 State::Registered(registered)
             }
             (State::Registered(mut registered), Timer::SessionAnswer(session)) => {
-                phone.repeat_session_request(&mut registered, session, ctx);
+                phone.repeat_session_request(&mut registered, session, true, ctx);
                 phone.stay(registered, ctx)
             }
             // The phone cancels a timer when it leaves the state that it belongs to.

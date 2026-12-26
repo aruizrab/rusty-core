@@ -81,7 +81,8 @@ impl Bench {
         for _ in 0..4 {
             bench.wait(T3582);
         }
-        let did = bench.radio(Downlink::Release);
+        assert_eq!(bench.radio(Downlink::Release), NOTHING);
+        let did = bench.wait(T3582);
         assert_eq!(did[0], dropped(2, SessionFailure::NoAnswer));
         bench.assert_update(&did[1..], &[1]);
         bench

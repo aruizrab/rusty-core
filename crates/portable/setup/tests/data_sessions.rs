@@ -707,7 +707,7 @@ fn a_session_goes_on_after_the_connection_ended() {
     network.assert_carries_packets(1, INTERNET);
 }
 
-/// TS 24.501 §5.4.5.2.6 d: the phone repeats a request that crossed the end of its connection.
+/// TS 24.501 §6.4.1.6 h and §6.4.3.5 f: the phone repeats a request that crossed the end of its connection.
 #[test]
 fn a_request_survives_the_end_of_the_connection_at_any_moment() {
     let open = Command::OpenSession {

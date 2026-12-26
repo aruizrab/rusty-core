@@ -99,6 +99,10 @@ struct Procedure {
     request: Vec<u8>,
     /// How often it was sent.
     sent: u8,
+    /// Whether only T3580 or T3582 may repeat it, because the timer was the reason to send it last
+    /// or, to open a session, because the network has reacted since (TS 24.501 §6.4.1.6 h and
+    /// §6.4.3.5 f).
+    waits_for_timer: bool,
     /// T3580 or T3582.
     answer_due: TimerId,
 }
@@ -263,8 +267,7 @@ impl DataSessions {
     }
 
     /// The connection ended. The sessions stay, and so do the requests that the network has not
-    /// answered: the phone repeats them when T3580 or T3582 expires (TS 24.501 §6.4.1.6 and
-    /// §6.4.3.5).
+    /// answered. [`Phone::ask_again`] and the timers repeat them.
     pub(crate) fn disconnect(&mut self) {
         for entry in self.all.values_mut() {
             entry.has_user_plane = false;
@@ -512,6 +515,7 @@ impl Phone {
             transaction,
             request: request.encode().expect("requests are short"),
             sent: 1,
+            waits_for_timer: false,
             answer_due: ctx.set_timer(ANSWER_TIMEOUT, Timer::SessionAnswer(id)),
         }
     }
@@ -564,16 +568,19 @@ impl Phone {
         self.send(transport, session, ctx);
     }
 
-    /// The connection ended. Requests that the network has not answered may have been lost with it,
-    /// so the phone asks again at once. It may choose how (TS 24.501 §5.4.5.2.6 d).
+    /// The connection ended. A request that the network has not answered may have been lost with
+    /// it, so the phone repeats it at once, if it may (TS 24.501 §6.4.1.6 h and §6.4.3.5 f).
+    /// Otherwise it waits for T3580 or T3582, as it also does after the last attempt.
     ///
-    /// To open a session, it does so in a new transaction. If the network got the first request, it
-    /// starts over with the second one (§6.4.1.7 c), so an answer to the first must not count.
+    /// Against §6.4.1.6 h, a request to open a session goes out in a new transaction. If the
+    /// network got the first request, it starts over with the second one (§6.4.1.7 c). With the
+    /// same transaction, the phone could take the answer to the first for the one to the second.
     pub(crate) fn ask_again(&mut self, registered: &mut Registered, ctx: &mut Ctx<'_>) {
         let entries = registered.sessions.all.iter();
-        let waiting = entries.filter(|(_, entry)| entry.state.procedure().is_some());
-        let waiting: Vec<_> = waiting.map(|(id, _)| *id).collect();
-        for id in waiting {
+        let is_due = |it: &Procedure| !it.waits_for_timer && it.sent < MAX_SENT;
+        let due = entries.filter(|(_, entry)| entry.state.procedure().is_some_and(is_due));
+        let due: Vec<_> = due.map(|(id, _)| *id).collect();
+        for id in due {
             let sessions = &mut registered.sessions;
             let is_closing = sessions.is_closing(id);
             let new = (!is_closing).then(|| sessions.new_transaction(&mut self.last_transaction));
@@ -582,7 +589,7 @@ impl Phone {
             {
                 procedure.restart(new);
             }
-            self.repeat_session_request(registered, id, ctx);
+            self.repeat_session_request(registered, id, false, ctx);
         }
     }
 
@@ -593,6 +600,7 @@ impl Phone {
         &mut self,
         registered: &mut Registered,
         id: PduSessionId,
+        by_timer: bool,
         ctx: &mut Ctx<'_>,
     ) {
         let Some(entry) = registered.sessions.all.get_mut(&id) else {
@@ -609,6 +617,7 @@ impl Phone {
             return;
         }
         procedure.sent += 1;
+        procedure.waits_for_timer = by_timer;
         ctx.cancel_timer(procedure.answer_due);
         procedure.answer_due = ctx.set_timer(ANSWER_TIMEOUT, Timer::SessionAnswer(id));
         if registered.may_use_connection() {
@@ -638,6 +647,11 @@ impl Phone {
         ctx: &mut Ctx<'_>,
     ) {
         let id = transport.session;
+        if let Some(entry) = registered.sessions.all.get_mut(&id)
+            && let State::Opening(procedure) = &mut entry.state
+        {
+            procedure.waits_for_timer = true;
+        }
         let NasContainer(octets) = &transport.payload;
         let decoded = sm::Message::decode(octets);
         let modifies = matches!(

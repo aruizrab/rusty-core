@@ -1059,7 +1059,7 @@ fn serve(bench: &mut Bench, did: &[Did], sessions: &[u8]) -> Vec<Did> {
     did.split_off(1)
 }
 
-/// TS 24.501 §5.4.5.2.6 d.
+/// TS 24.501 §6.4.1.6 h and §6.4.3.5 f.
 #[test]
 fn repeats_requests_after_a_lost_connection() {
     let (mut bench, did) = interrupted();
@@ -1081,6 +1081,23 @@ fn repeats_requests_after_a_lost_connection() {
     let gone = dropped(3, SessionFailure::UnknownToNetwork);
     let expected = [gone, asked(2, 5, None)];
     assert_eq!(serve(&mut bench, &did, &[1]), expected);
+
+    // Both were repeated just now because nobody answered in time, so the phone waits again.
+    let (mut bench, did) = interrupted();
+    serve(&mut bench, &did, &[1, 3]);
+    let repeated = [asked(2, 5, None), asked_to_close(3, 4)];
+    assert_eq!(bench.wait(TIMER), repeated);
+    assert_eq!(bench.radio(Downlink::Release), NOTHING);
+    let did = bench.wait(TIMER);
+    assert_eq!(serve(&mut bench, &did, &[1, 3]), repeated);
+
+    // The network has reacted to the request already.
+    let mut bench = Bench::open();
+    bench.ask(2);
+    bench.smf(2, 9, accept());
+    assert_eq!(bench.radio(Downlink::Release), NOTHING);
+    let did = bench.wait(TIMER);
+    service_request(&mut bench, &did);
 
     // The phone learns only from the answer of the gNB that it has no connection.
     let mut bench = Bench::open();
@@ -1108,6 +1125,10 @@ fn repeats_requests_only_four_times() {
         let (mut bench, mut did) = interrupted();
         for _ in 0..4 {
             did = fails(&mut bench, &did);
+        }
+        if did.is_empty() {
+            // The network may still answer the last one.
+            did = bench.wait(TIMER);
         }
         // The network may still have the session 3, so the phone tells.
         let [did @ .., Did::Connected(..)] = &did[..] else {

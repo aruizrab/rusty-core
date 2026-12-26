@@ -168,7 +168,7 @@ fn message_name(message: &Message) -> String {
         Message::N6(packet) => format!("IP packet ({} octets)", packet.octets.len()),
         Message::Uplink(gnb::Uplink::Connect { .. }) => "radio connection request".to_owned(),
         Message::Uplink(gnb::Uplink::Listen(_)) => "phone listens for pages".to_owned(),
-        Message::Uplink(gnb::Uplink::StopListening(_)) => "phone stops listening".to_owned(),
+        Message::Uplink(gnb::Uplink::StopListening(_)) => "phone ignores pages".to_owned(),
         Message::Downlink(gnb::Downlink::Page(_)) => "page".to_owned(),
         Message::Uplink(gnb::Uplink::Release) => "loss of the radio connection".to_owned(),
         Message::Uplink(gnb::Uplink::Data { packet, .. })
