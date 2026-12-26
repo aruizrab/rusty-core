@@ -118,6 +118,16 @@ secrets! {
     NasMac: 4;
     /// `K_gNB`, which the AMF hands to the gNB.
     KGnb: 32;
+    /// NH, from which the key of the next gNB follows when a phone moves.
+    NextHop: 32;
+    /// `K_RRCenc`, which encrypts signaling between phone and gNB.
+    KRrcEnc: 16;
+    /// `K_RRCint`, which protects the integrity of that signaling.
+    KRrcInt: 16;
+    /// `K_UPenc`, which encrypts user traffic between phone and gNB.
+    KUpEnc: 16;
+    /// `K_UPint`, which protects the integrity of that traffic.
+    KUpInt: 16;
     /// The private key with which the home network reveals concealed identities. What
     /// it means depends on the [`Profile`](crate::Profile).
     HomeNetworkPrivateKey: 32;
