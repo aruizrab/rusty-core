@@ -99,7 +99,7 @@ impl Phone {
                     return self.ask_to_leave(guti, session, switch_off, ctx);
                 }
                 // The network may not have read the service request.
-                if registered.is_asking() {
+                if registered.has_radio() {
                     self.drop_connection(ctx);
                 }
                 registered.end(ctx)

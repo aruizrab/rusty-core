@@ -6,7 +6,7 @@ use core::time::Duration;
 
 use rusty_core_codec::{
     nas::{
-        DlNasTransport, NasContainer, RequestType, Side, UlNasTransport,
+        DlNasTransport, GmmCause, NasContainer, RequestType, Side, UlNasTransport,
         sm::{
             self, Body, DecodeError, EstablishmentAccept, EstablishmentRequest, Fault,
             FlowDescription, PduAddress, QosRule, ReleaseCommand, ReleaseComplete, ReleaseRequest,
@@ -177,15 +177,28 @@ impl DataSessions {
     }
 
     /// Drops the sessions that the network does not have, if it said which it has
-    /// (TS 24.501 §5.6.1.4.1).
+    /// (TS 24.501 §5.5.1.3.4 and §5.6.1.4.1).
     pub(crate) fn keep_only(&mut self, known: Option<&BTreeSet<PduSessionId>>, ctx: &mut Ctx<'_>) {
         let Some(known) = known else {
             return;
         };
-        let gone: Vec<_> = self.open().map(|(id, _)| id).collect();
+        let is_opening = |entry: &Entry| matches!(entry.state, State::Opening(_));
+        let there = self.all.iter().filter(|(_, entry)| !is_opening(entry));
+        let gone: Vec<_> = there.map(|(id, _)| *id).collect();
         for id in gone.into_iter().filter(|id| !known.contains(id)) {
             self.drop_session(id, SessionFailure::UnknownToNetwork, ctx);
         }
+    }
+
+    /// The sessions that the phone has, also those that are being opened or closed
+    /// (TS 24.501 §9.11.3.44).
+    pub(crate) fn numbers(&self) -> BTreeSet<PduSessionId> {
+        self.all.keys().copied().collect()
+    }
+
+    fn is_closing(&self, id: PduSessionId) -> bool {
+        let state = self.all.get(&id).map(|entry| &entry.state);
+        matches!(state, Some(State::Closing(..)))
     }
 
     fn procedure_of(&self, id: PduSessionId, transaction: Option<Transaction>) -> Procedures {
@@ -243,19 +256,25 @@ impl DataSessions {
     /// The connection ended. Open sessions stay.
     ///
     /// The phone does not come back by itself to repeat its requests, so it ends as it
-    /// would without any answer (TS 24.501 §6.4.1.6 and §6.4.3.5).
-    pub(crate) fn disconnect(&mut self, ctx: &mut Ctx<'_>) {
+    /// would without any answer (TS 24.501 §6.4.1.6 and §6.4.3.5). Returns whether a session is
+    /// gone that the phone was closing, because the network has to know that. The network may
+    /// also have one that the phone was opening, but §6.4.1.6 asks for no update then: it
+    /// learns about that with the next service request.
+    pub(crate) fn disconnect(&mut self, ctx: &mut Ctx<'_>) -> bool {
         let entries = self.all.iter();
         let waiting: Vec<_> = entries
             .filter(|(_, entry)| entry.state.procedure().is_some())
             .map(|(id, _)| *id)
             .collect();
+        let mut is_closed = false;
         for id in waiting {
+            is_closed |= self.is_closing(id);
             self.drop_session(id, SessionFailure::ConnectionLost, ctx);
         }
         for entry in self.all.values_mut() {
             entry.has_user_plane = false;
         }
+        is_closed
     }
 
     /// The network reports an error (TS 24.501 §6.5.2).
@@ -565,6 +584,9 @@ impl Phone {
             return;
         };
         if procedure.sent >= MAX_SENT {
+            if registered.sessions.is_closing(id) {
+                registered.needs_update();
+            }
             (registered.sessions).drop_session(id, SessionFailure::NoAnswer, ctx);
             return;
         }
@@ -889,13 +911,17 @@ impl Phone {
                     (self.waits).not_forwarded(dnn, cause, transport.back_off, ctx.now());
                 }
             }
-            (Body::ReleaseRequest(_), Procedures::Closing) => {}
+            (Body::ReleaseRequest(_), Procedures::Closing) => registered.needs_update(),
             _ => {
                 self.drop_message(ctx);
                 return;
             }
         }
-        sessions.drop_session(id, SessionFailure::NotForwarded(cause), ctx);
+        if cause == GmmCause::RestrictedServiceArea {
+            // §5.5.1.3.2 t.
+            registered.needs_update();
+        }
+        (registered.sessions).drop_session(id, SessionFailure::NotForwarded(cause), ctx);
     }
 
     fn drop_message(&self, ctx: &mut Ctx<'_>) {

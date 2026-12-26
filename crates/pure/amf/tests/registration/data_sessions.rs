@@ -54,7 +54,7 @@ fn wish(number: u8) -> UlNasTransport {
 }
 
 /// Something about a session that the phone has.
-fn later(number: u8, octet: u8) -> UlNasTransport {
+pub(crate) fn later(number: u8, octet: u8) -> UlNasTransport {
     UlNasTransport {
         payload: container(octet),
         request: None,
@@ -78,7 +78,11 @@ fn registered_in(names: &[&str]) -> (Network, SecurityContext) {
     (network, phone)
 }
 
-fn say(network: &mut Network, phone: &mut SecurityContext, message: UlNasTransport) -> Log {
+pub(crate) fn say(
+    network: &mut Network,
+    phone: &mut SecurityContext,
+    message: UlNasTransport,
+) -> Log {
     network.uplink(protected(phone, message))
 }
 
@@ -91,7 +95,7 @@ fn creation(sent: &[Sent]) -> &Request<CreateSmContext> {
 }
 
 /// The one question in `sent`, about a session that the SMF knows.
-fn update(sent: &[Sent]) -> &Request<UpdateSmContext> {
+pub(crate) fn update(sent: &[Sent]) -> &Request<UpdateSmContext> {
     match sent {
         [Sent::Nsmf(nsmf::Message::UpdateSmContext(request))] => request,
         other => panic!("unexpected {other:?}"),
@@ -874,7 +878,7 @@ fn suspended(sent: &[Sent]) -> Vec<SmContextRef> {
 
 /// A phone with a session that its gNB has set up, one that the gNB has not confirmed, and
 /// one that it does not know.
-fn with_sessions() -> (Network, SecurityContext) {
+pub(crate) fn with_sessions() -> (Network, SecurityContext) {
     let (mut network, mut phone) = registered();
     for (number, context) in [(5, FIRST), (6, SECOND), (7, SmContextRef(3))] {
         open(&mut network, &mut phone, number, context);
@@ -1030,7 +1034,7 @@ fn accept(without: &[u8]) -> nas::Message {
 }
 
 /// What the phone reads in the last message for it.
-fn answer(phone: &mut SecurityContext, log: &Log) -> nas::Message {
+pub(crate) fn answer(phone: &mut SecurityContext, log: &Log) -> nas::Message {
     let Some(ngap::Message::DownlinkNasTransport(message)) = log.n2.last() else {
         panic!("unexpected {:?}", log.n2);
     };

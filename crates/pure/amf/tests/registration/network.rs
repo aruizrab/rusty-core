@@ -78,6 +78,7 @@ pub(crate) fn request() -> RegistrationRequest {
         identity: suci(),
         security_capability: Some(capability()),
         requested_slices: None,
+        sessions: None,
         container: None,
     }
 }

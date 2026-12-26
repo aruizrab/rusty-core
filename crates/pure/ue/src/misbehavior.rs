@@ -285,7 +285,7 @@ impl Phone {
         }
     }
 
-    const fn is_connected(&self) -> bool {
+    fn is_connected(&self) -> bool {
         match &self.state {
             State::Registered(registered) => registered.has_radio(),
             State::Registering(_) | State::Leaving(_) => true,
@@ -328,6 +328,7 @@ impl Phone {
             identity: self.identity(self.guti(), ctx),
             security_capability: Some(CAPABILITY),
             requested_slices: None,
+            sessions: None,
             container: None,
         };
         request.into()

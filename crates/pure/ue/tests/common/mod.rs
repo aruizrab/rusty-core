@@ -13,8 +13,8 @@ use std::time::Duration;
 use rusty_core_codec::{
     nas::{
         AccessType, Algorithm, AuthenticationRequest, InitialMessage, KeySet, Message as Nas,
-        RegistrationAccept, SecurityContext, SecurityHeader, SecurityModeCommand, Side,
-        UeSecurityCapability,
+        MobileIdentity, RegistrationAccept, RegistrationKind, RegistrationRequest, SecurityContext,
+        SecurityHeader, SecurityModeCommand, Side, UeSecurityCapability,
     },
     ngap::{NasPdu, RrcEstablishmentCause},
     traffic::IpPacket,
@@ -298,7 +298,37 @@ pub(crate) fn accept() -> RegistrationAccept {
         guti: Some(guti()),
         tracking_areas: None,
         allowed_slices: None,
+        sessions: None,
         periodic_update_timer: None,
+    }
+}
+
+/// What a phone with these sessions says when they changed.
+pub(crate) fn update(sessions: &[u8]) -> RegistrationRequest {
+    let session = |number: &u8| PduSessionId::new(*number).unwrap();
+    RegistrationRequest {
+        kind: RegistrationKind::MobilityUpdate,
+        follow_on: false,
+        key_set: KeySet::native(KEY_SET),
+        identity: MobileIdentity::Guti(guti()),
+        security_capability: Some(CAPABILITY),
+        requested_slices: None,
+        sessions: Some(sessions.iter().map(session).collect()),
+        container: None,
+    }
+}
+
+pub(crate) fn updates(sessions: &[u8]) -> Did {
+    Did::Said(update(sessions).into())
+}
+
+pub(crate) const UPDATED: Did = Did::Reported(Event::RegistrationUpdated);
+
+/// The answer to an update of a phone that keeps its identity.
+pub(crate) fn accept_update() -> RegistrationAccept {
+    RegistrationAccept {
+        guti: None,
+        ..accept()
     }
 }
 

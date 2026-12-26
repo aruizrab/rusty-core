@@ -685,3 +685,31 @@ fn a_session_goes_on_after_the_connection_ended() {
     network.assert_sessions(&[1, 2]);
     network.assert_carries_packets(1, INTERNET);
 }
+
+/// TS 24.501 §6.4.3.5 and §5.5.1.3.4: the phone closes a session, but its connection is
+/// gone already. The phone drops the session, comes back by itself and says so.
+#[test]
+fn everybody_forgets_a_session_that_the_phone_dropped() {
+    let mut network = Network::new();
+    network.open(1, None);
+    network.open(2, None);
+    let (gnb, phone) = (network.gnb, network.phone);
+    network.send(phone, gnb, Message::Uplink(gnb::Uplink::Release));
+    network.assert_sessions_of_core(&[1, 2]);
+
+    // The gNB answers that there is no connection.
+    let log = network.command(Command::CloseSession(session(1)));
+    let updated = Event::Phone(ue::Event::RegistrationUpdated);
+    assert!(log.reports.contains(&updated), "{:?}", log.reports);
+    let left: Vec<_> = network.sessions_of_phone().into_keys().collect();
+    assert_eq!(left, [session(2)]);
+    network.assert_sessions_of_core(&[2]);
+    // The other session goes on.
+    let log = network.command(Command::Ping {
+        session: session(2),
+        to: HOST_ON_INTERNET,
+    });
+    let answered = |event: &Event| matches!(event, Event::Phone(ue::Event::PingAnswered { .. }));
+    assert!(log.reports.iter().any(answered), "{:?}", log.reports);
+    network.assert_sessions(&[2]);
+}
