@@ -94,6 +94,9 @@ capture: {interfaces: [n1, n2, n2], measure_every: 1us}
         "6:52: `measure_every` has to be at least `1ms`",
     ];
     assert_eq!(problems(Configuration::parse(yaml)), expected);
+    let written_as_ipv6 = "n2: {addresses: [\"::ffff:0.0.0.0\", \"::ffff:224.0.0.1\"]}\n";
+    let written_as_ipv6 = SMALL.to_owned() + written_as_ipv6;
+    assert_eq!(problems(Configuration::parse(&written_as_ipv6)).len(), 2);
     let none = SMALL.to_owned() + "n2: {addresses: []}\n";
     let expected = ["6:17: N2 needs at least one address"];
     assert_eq!(problems(Configuration::parse(&none)), expected);
@@ -133,6 +136,16 @@ fn keys_are_read() {
 }
 
 /// Digits only, and what looks like a number in scientific notation, are text all the same.
+/// As many as our goals name (docs/goals.md).
+#[test]
+fn many_subscribers_fit() {
+    let entry =
+        |number| format!("\n  - {{supi: imsi-999700{number:09}, k: {K}, opc: {OPC}, slices: [1]}}");
+    let subscribers: String = (1..=100_000).map(entry).collect();
+    let keys = KeyFile::parse(&keys(" []", &subscribers), &configuration()).unwrap();
+    assert_eq!(keys.subscribers.len(), 100_000);
+}
+
 #[test]
 fn keys_that_look_like_numbers_are_read() {
     for k in [

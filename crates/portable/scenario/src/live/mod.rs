@@ -186,6 +186,8 @@ fn check_format(format: &Spanned<u32>, problems: &mut Problems) {
 
 /// Both protocols tell gNBs the address, so it has to be a real one.
 fn check_address(at: serde_saphyr::Location, address: IpAddr, problems: &mut Problems) {
+    // IPv6 can also write addresses of IPv4.
+    let address = address.to_canonical();
     if address.is_unspecified() {
         let message = "gNBs are told this address, so \"any\" is not possible here. Name those of \
                        this machine";

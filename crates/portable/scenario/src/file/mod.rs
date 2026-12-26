@@ -10,7 +10,7 @@ use serde::de::value::Error as ValueError;
 use serde::de::{DeserializeOwned, Error as _, IntoDeserializer as _};
 use serde::{Deserialize, Deserializer};
 use serde_saphyr::options::MergeKeyPolicy;
-use serde_saphyr::{Location, Spanned, UserMessageFormatter};
+use serde_saphyr::{Budget, Location, Spanned, UserMessageFormatter};
 
 use crate::{
     Action, Capture, Gnb, Interface, MEASURE_EVERY, Misbehavior, MisbehaviorKind, Name, Network,
@@ -359,7 +359,14 @@ pub(crate) fn parse(yaml: &str) -> Result<Scenario, Vec<Problem>> {
 /// Reads a file without looking for contradictions. Fails at the first thing that it does not
 /// understand.
 pub(crate) fn read<T: DeserializeOwned>(yaml: &str) -> Result<T, Problem> {
+    // The usual limits, but a long file can hold more: at most a value per octet, each with a
+    // beginning and an end. More than that can only come from aliases.
+    let mut budget = Budget::default();
+    budget.max_nodes = budget.max_nodes.max(yaml.len());
+    budget.max_events = budget.max_events.max(yaml.len().saturating_mul(2));
+    budget.max_total_scalar_bytes = budget.max_total_scalar_bytes.max(yaml.len());
     let options = serde_saphyr::options! {
+        budget: Some(budget),
         // YAML features that let a file mean something other than it seems to.
         merge_keys: MergeKeyPolicy::Error,
         strict_booleans: true,
