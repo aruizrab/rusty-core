@@ -874,6 +874,12 @@ impl Phones {
         }
     }
 
+    /// Whether something waits for [`Self::take_held`].
+    pub(crate) fn holds_something(&self, id: AmfUeNgapId) -> bool {
+        let phone = self.by_id.get(&id);
+        phone.is_some_and(|phone| !phone.held.is_empty())
+    }
+
     pub(crate) fn take_held(&mut self, id: AmfUeNgapId) -> Vec<Delivery> {
         let phone = self.by_id.get_mut(&id);
         phone.map_or_else(Vec::new, |phone| core::mem::take(&mut phone.held))

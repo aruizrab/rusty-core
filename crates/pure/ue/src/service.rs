@@ -68,6 +68,8 @@ enum Limit {
 pub(crate) enum Errand {
     Open(Wanted),
     Close(PduSessionId),
+    /// It asks once more to open or close a session.
+    Repeat(PduSessionId),
 }
 
 impl Errand {
@@ -81,6 +83,8 @@ impl Errand {
                 session: *session,
                 reason,
             }),
+            // T3580 or T3582 goes on, and with it the next attempt.
+            Self::Repeat(_) => {}
         }
     }
 }
@@ -188,6 +192,12 @@ impl Registered {
         errands.any(|errand| matches!(errand, Errand::Close(it) if *it == session))
     }
 
+    /// The same for asking once more to open or close it.
+    pub(crate) fn will_repeat(&self, session: PduSessionId) -> bool {
+        let mut errands = self.service.iter().flat_map(|service| &service.errands);
+        errands.any(|errand| matches!(errand, Errand::Repeat(it) if *it == session))
+    }
+
     /// The phone does not want any more to open a session for which it has not asked yet.
     pub(crate) fn withdraw(&mut self, session: PduSessionId) {
         if let Some(service) = &mut self.service {
@@ -291,7 +301,7 @@ impl Phone {
             service.asking = asking(ctx);
             return self.ask_while_connected(registered, kind, uplink_data, ctx);
         }
-        let sessions = registered.sessions.open().map(|(id, _)| id).collect();
+        let sessions = registered.sessions.numbers();
         let request = (registered.guti)
             .zip(registered.session.keys())
             .map(|(guti, keys)| {
@@ -362,8 +372,8 @@ impl Phone {
             for errand in core::mem::take(&mut service.errands) {
                 match errand {
                     Errand::Open(wanted) => self.open_later(wanted, true, ctx),
-                    // It closes with the registration.
-                    Errand::Close(_) => {}
+                    // It ends with the registration.
+                    Errand::Close(_) | Errand::Repeat(_) => {}
                 }
             }
         }
@@ -413,6 +423,7 @@ impl Phone {
                 }
                 // The network did not have it either.
                 Errand::Close(_) => {}
+                Errand::Repeat(session) => self.send_session_request(registered, session, ctx),
             }
         }
         // It wanted to send something else in the meantime.

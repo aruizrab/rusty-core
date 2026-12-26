@@ -142,8 +142,10 @@ pub enum Downlink {
     /// The core looks for the phone with this identity (TS 38.331 §5.3.2). It is for phones
     /// without a connection.
     Page(STmsi),
-    /// The connection ends, or there was none.
+    /// The connection ends.
     Release,
+    /// There is no connection for what the phone sent. It is no news if a release came before.
+    NoConnection,
 }
 
 /// NAS messages and packets carry no keys, so this changes nothing.
@@ -154,7 +156,8 @@ impl HideKeys for Downlink {
             | Self::Nas(NasPdu(_))
             | Self::SessionReady { .. }
             | Self::Page(_)
-            | Self::Release => self.clone(),
+            | Self::Release
+            | Self::NoConnection => self.clone(),
             Self::Data { session, packet } => Self::Data {
                 session: *session,
                 packet: packet.without_keys(),
@@ -170,6 +173,8 @@ pub enum Timer {
     RetrySetup,
     /// The AMF has not let go of a phone that is gone, which has this number.
     Release(RanUeNgapId),
+    /// The phone with this number may have been quiet for long enough to let it go.
+    Inactivity(RanUeNgapId),
 }
 
 /// What a gNB reports about itself.

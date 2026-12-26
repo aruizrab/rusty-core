@@ -727,6 +727,29 @@ fn measurements_have_an_interval() {
 }
 
 #[test]
+fn a_gnb_can_let_quiet_phones_go() {
+    let with = |timer: &str| {
+        let area = "    tracking_area: \"000001\"";
+        edited(area, &format!("{area}\n    inactivity_timer: {timer}"))
+    };
+    let default = Scenario::parse(EXAMPLE).unwrap();
+    assert!(
+        default
+            .gnbs
+            .values()
+            .all(|gnb| gnb.inactivity_timer.is_none())
+    );
+    let short = Scenario::parse(&with("1s")).unwrap();
+    let mut timers = short.gnbs.values().map(|gnb| gnb.inactivity_timer);
+    assert_eq!(timers.next(), Some(Some(Duration::from_secs(1))));
+    assert_ne!(short.hash(), default.hash());
+    rejects(
+        &with("999ms"),
+        &[("inactivity_timer:", "has to be at least `1s`")],
+    );
+}
+
+#[test]
 fn a_decrypted_copy_is_not_made_by_default() {
     let default = Scenario::parse(EXAMPLE).unwrap();
     assert!(!default.capture.decrypted_n1);

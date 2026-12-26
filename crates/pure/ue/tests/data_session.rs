@@ -802,9 +802,6 @@ fn releases_a_session_that_was_offered_with_a_fault() {
     let command = release(SmCause::RegularDeactivation);
     assert_eq!(offered().smf(1, 2, command), [completed(1, 2)]);
     assert_eq!(offered().smf(1, 0, command), [completed(1, 0)]);
-    // The network may still have it.
-    let did = offered().radio(Downlink::Release);
-    assert!(matches!(did[..], [Did::Connected(..)]), "{did:?}");
     let mut bench = offered();
     assert_eq!(bench.wait(TIMER), [asked_to_release(1, 2, cause)]);
     assert_eq!(bench.ask(1), [not_opened(1, SessionFailure::InUse)]);
@@ -1036,22 +1033,114 @@ fn a_reported_error_can_end_a_request() {
     }
 }
 
+/// A phone with the session 1 that lost its connection while it asked to open the session 2 and
+/// to close the session 3. Also returns what it did then. T3517 runs since now.
+fn interrupted() -> (Bench, Vec<Did>) {
+    let mut bench = Bench::open();
+    bench.ask(3);
+    bench.smf(3, 2, accept());
+    bench.ask(2);
+    bench.close(3);
+    let did = bench.radio(Downlink::Release);
+    assert_eq!(bench.sessions(), [1]);
+    (bench, did)
+}
+
+/// The network serves a phone that wants to say something about its three sessions, but has only
+/// these. Returns what the phone does then.
+fn serve(bench: &mut Bench, did: &[Did], sessions: &[u8]) -> Vec<Did> {
+    let request = service_request(bench, did);
+    assert_eq!(request.kind, ServiceType::Signalling);
+    // TS 24.501 §9.11.3.44: also those that are not open yet or not closed yet.
+    assert_eq!(request.sessions, Some(set(&[1, 2, 3])));
+    let mut did = bench.protected(service_accept(sessions));
+    // The first event says that the connection is protected now.
+    assert_eq!(did.remove(1), SERVED);
+    did.split_off(1)
+}
+
+/// TS 24.501 §6.4.1.6 h and §6.4.3.5 f.
 #[test]
-fn a_lost_connection_ends_requests_but_not_sessions() {
+fn repeats_requests_after_a_lost_connection() {
+    let (mut bench, did) = interrupted();
+    // The gNB also answers what it got after it ended the connection. That is no news.
+    assert_eq!(bench.radio(Downlink::NoConnection), NOTHING);
+    let repeated = [asked(2, 5, None), asked_to_close(3, 4)];
+    assert_eq!(serve(&mut bench, &did, &[1, 3]), repeated);
+    // The answer to the first request is too late, because the network has started over.
+    let mismatch = [told(2, 3, SmCause::PtiMismatch), unexpected()];
+    assert_eq!(bench.smf(2, 3, accept()), mismatch);
+    assert_eq!(bench.smf(2, 5, accept()), [opened(2, &accept())]);
+    let command = release(SmCause::RegularDeactivation);
+    assert_eq!(bench.smf(3, 4, command)[0], completed(3, 4));
+    assert_eq!(bench.sessions(), [1, 2]);
+    assert_eq!(bench.wait(FOREVER), NOTHING);
+
+    // The network got the request to close the session 3 before, and has done so.
+    let (mut bench, did) = interrupted();
+    let gone = dropped(3, SessionFailure::UnknownToNetwork);
+    let expected = [gone, asked(2, 5, None)];
+    assert_eq!(serve(&mut bench, &did, &[1]), expected);
+
+    // Both were repeated just now because nobody answered in time, so the phone waits again.
+    let (mut bench, did) = interrupted();
+    serve(&mut bench, &did, &[1, 3]);
+    let repeated = [asked(2, 5, None), asked_to_close(3, 4)];
+    assert_eq!(bench.wait(TIMER), repeated);
+    assert_eq!(bench.radio(Downlink::Release), NOTHING);
+    let did = bench.wait(TIMER);
+    assert_eq!(serve(&mut bench, &did, &[1, 3]), repeated);
+
+    // The network has reacted to the request already.
     let mut bench = Bench::open();
     bench.ask(2);
-    bench.ask(3);
-    bench.smf(3, 3, accept());
-    bench.close(3);
-    let lost = SessionFailure::ConnectionLost;
-    let ended = [not_opened(2, lost), dropped(3, lost)];
-    let did = bench.radio(Downlink::Release);
-    // The network may still have the session 3, so the phone comes back to tell.
-    let [did @ .., Did::Connected(..)] = &did[..] else {
-        panic!("does not tell: {did:?}");
+    bench.smf(2, 9, accept());
+    assert_eq!(bench.radio(Downlink::Release), NOTHING);
+    let did = bench.wait(TIMER);
+    service_request(&mut bench, &did);
+
+    // The phone learns only from the answer of the gNB that it has no connection.
+    let mut bench = Bench::open();
+    bench.ask(2);
+    let did = bench.radio(Downlink::NoConnection);
+    service_request(&mut bench, &did);
+}
+
+/// TS 24.501 §6.4.1.6 a and §6.4.3.5 a. Lost ones count like those without an answer.
+#[test]
+fn repeats_requests_only_four_times() {
+    // The connection ends each time.
+    let ends: fn(&mut Bench, &[Did]) -> Vec<Did> = |bench, did| {
+        assert_eq!(serve(bench, did, &[1, 3]).len(), 2);
+        bench.radio(Downlink::Release)
     };
-    assert_eq!(did, ended);
-    assert_eq!(bench.sessions(), [1]);
+    // The phone gets none, and tries again only after a while.
+    let has_none: fn(&mut Bench, &[Did]) -> Vec<Did> = |bench, did| {
+        service_request(bench, did);
+        assert_eq!(bench.radio(Downlink::Reject), NOTHING);
+        assert_eq!(bench.wait(TIMER.checked_sub(MOMENT).unwrap()), NOTHING);
+        bench.wait(MOMENT)
+    };
+    for fails in [ends, has_none] {
+        let (mut bench, mut did) = interrupted();
+        for _ in 0..4 {
+            did = fails(&mut bench, &did);
+        }
+        if did.is_empty() {
+            // The network may still answer the last one.
+            did = bench.wait(TIMER);
+        }
+        // The network may still have the session 3, so the phone tells.
+        let [did @ .., Did::Connected(..)] = &did[..] else {
+            panic!("does not tell: {did:?}");
+        };
+        let expected = [
+            not_opened(2, SessionFailure::NoAnswer),
+            dropped(3, SessionFailure::NoAnswer),
+        ];
+        assert_eq!(did, expected);
+        assert_eq!(bench.sessions(), [1]);
+    }
 }
 
 /// What the phone sent to get a connection.

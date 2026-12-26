@@ -168,9 +168,7 @@ fn message_name(message: &Message) -> String {
         Message::N6(packet) => format!("IP packet ({} octets)", packet.octets.len()),
         Message::Uplink(gnb::Uplink::Connect { .. }) => "radio connection request".to_owned(),
         Message::Uplink(gnb::Uplink::Listen(_)) => "phone listens for pages".to_owned(),
-        Message::Uplink(gnb::Uplink::StopListening(_)) => {
-            "phone does not listen for pages any more".to_owned()
-        }
+        Message::Uplink(gnb::Uplink::StopListening(_)) => "phone ignores pages".to_owned(),
         Message::Downlink(gnb::Downlink::Page(_)) => "page".to_owned(),
         Message::Uplink(gnb::Uplink::Release) => "loss of the radio connection".to_owned(),
         Message::Uplink(gnb::Uplink::Data { packet, .. })
@@ -184,6 +182,7 @@ fn message_name(message: &Message) -> String {
         Message::Downlink(gnb::Downlink::SessionReady { .. }) => {
             "radio setup of a session".to_owned()
         }
+        Message::Downlink(gnb::Downlink::NoConnection) => "missing connection".to_owned(),
         Message::Downlink(gnb::Downlink::Release) => "radio connection release".to_owned(),
         Message::Command(command) => command_name(command),
         // Leaves out which phone it is.

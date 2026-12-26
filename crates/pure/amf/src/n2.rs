@@ -220,10 +220,13 @@ impl Amf {
         }
     }
 
-    /// Lets a phone go because its gNB asks for it (§8.3.2.2). If the reason is
-    /// inactivity, the AMF could keep it to send something first, but it never has
-    /// anything waiting.
+    /// Lets a phone go because its gNB asks for it (§8.3.2.2). A phone that is only quiet stays if
+    /// something waits for it (TS 23.502 §4.2.6, step 1). The gNB may ask again.
     fn connection_lost(&mut self, id: AmfUeNgapId, cause: Option<Cause>, ctx: &mut Ctx<'_, Self>) {
+        let is_quiet = cause == Some(Cause::RadioNetwork(CauseRadioNetwork::UserInactivity));
+        if is_quiet && self.phones.holds_something(id) {
+            return;
+        }
         self.abort(id, Failure::ConnectionLost(cause), ctx);
         let unspecified = Cause::RadioNetwork(CauseRadioNetwork::Unspecified);
         self.release(id, cause.unwrap_or(unspecified), ctx);

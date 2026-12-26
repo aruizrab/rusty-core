@@ -75,7 +75,7 @@
 //!   error.
 //! - It does not send its 5GMM capability, nor ask for slices.
 //! - Without a connection, it asks for a service to open or close a data session, to send user
-//!   data or because the network called it. Requests that wait for an answer end with the connection.
+//!   data, because the network called it, or to repeat a request about a session.
 //! - It updates its registration only to tell about a session that it dropped, or after it was
 //!   refused a service in a restricted area (TS 24.501 §5.5.1.3.2, cases m and t). After five
 //!   attempts that failed, it still asks for services and sends user data (§5.2.3.2.3). If it is
@@ -484,7 +484,7 @@ impl Phone {
             (State::Registering(registration), Downlink::Reject) => {
                 phone.fail(registration, Failure::NoConnection, ctx)
             }
-            (State::Registering(registration), Downlink::Release) => {
+            (State::Registering(registration), Downlink::Release | Downlink::NoConnection) => {
                 phone.fail(registration, Failure::ConnectionLost, ctx)
             }
             (State::Registered(registered), Downlink::Nas(NasPdu(octets)))
@@ -512,7 +512,12 @@ impl Phone {
             }
             // It does not have this identity any more, or gets another one.
             (state, Downlink::Page(_)) => state,
-            (State::Registered(registered), Downlink::Release) => {
+            // It knows already, and may be connecting again. If the gNB lost that new connection
+            // and did not say so, the phone finds out when T3517 or T3510 expires.
+            (State::Registered(registered), Downlink::NoConnection) if !registered.connected => {
+                State::Registered(registered)
+            }
+            (State::Registered(registered), Downlink::Release | Downlink::NoConnection) => {
                 let registered = phone.disconnected(registered, ctx);
                 phone.stay(registered, ctx)
             }
@@ -520,20 +525,24 @@ impl Phone {
                 phone.continue_leaving(leaving, &octets, ctx)
             }
             // The phone does not need the answer any more (TS 24.501 §5.5.2.2.6 a).
-            (State::Leaving(leaving), Downlink::Release | Downlink::Reject) => {
-                deregistration::gone(leaving.end(ctx), Departure::Wanted, ctx)
-            }
+            (
+                State::Leaving(leaving),
+                Downlink::Release | Downlink::NoConnection | Downlink::Reject,
+            ) => deregistration::gone(leaving.end(ctx), Departure::Wanted, ctx),
             (
                 State::Deregistered(Deregistered {
                     known,
                     register_on_release: true,
                     ..
                 }),
-                Downlink::Release,
+                Downlink::Release | Downlink::NoConnection,
             ) => State::Registering(phone.register(known, ctx)),
             // The network ends the connection after it rejected the phone or let it go. Or the
             // gNB had no connection for a phone that is switched off.
-            (State::Deregistered(mut deregistered), Downlink::Release | Downlink::Reject) => {
+            (
+                State::Deregistered(mut deregistered),
+                Downlink::Release | Downlink::NoConnection | Downlink::Reject,
+            ) => {
                 deregistered.disconnected(ctx);
                 State::Deregistered(deregistered)
             }
@@ -645,7 +654,7 @@ impl Phone {
                 State::Registered(registered)
             }
             (State::Registered(mut registered), Timer::SessionAnswer(session)) => {
-                phone.repeat_session_request(&mut registered, session, ctx);
+                phone.repeat_session_request(&mut registered, session, true, ctx);
                 phone.stay(registered, ctx)
             }
             // The phone cancels a timer when it leaves the state that it belongs to.
@@ -730,14 +739,15 @@ impl Phone {
 
     /// Ends all that belongs to the connection. The keys stay.
     fn disconnected(&mut self, mut registered: Registered, ctx: &mut Ctx<'_>) -> Registered {
+        let was_connected = core::mem::take(&mut registered.connected);
         registered.stop_asking(SessionFailure::ConnectionLost, ctx);
         self.update_failed(&mut registered, Failure::ConnectionLost, ctx);
-        if registered.sessions.disconnect(ctx) {
-            registered.needs_update();
+        registered.sessions.disconnect();
+        if was_connected {
+            self.ask_again(&mut registered, ctx);
         }
         Registered {
             session: Session::new(registered.session.end(ctx)),
-            connected: false,
             ..registered
         }
     }

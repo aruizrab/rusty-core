@@ -320,7 +320,10 @@ fn drops_what_it_cannot_pass_on() {
     // Not connected.
     assert_eq!(
         bench.phone(PHONE, more()),
-        [Did::ToPhone(PHONE, Downlink::Release), unexpected(PHONE)]
+        [
+            Did::ToPhone(PHONE, Downlink::NoConnection),
+            unexpected(PHONE)
+        ]
     );
     // Connected, but the AMF has not given it a number.
     bench.phone(PHONE, connect());
@@ -358,7 +361,7 @@ fn turns_away_a_phone_whose_first_message_is_too_long() {
     // It is not connected, and can try again.
     assert_eq!(
         bench.phone(PHONE, Uplink::Nas(nas(0x57)))[0],
-        Did::ToPhone(PHONE, Downlink::Release)
+        Did::ToPhone(PHONE, Downlink::NoConnection)
     );
     assert_eq!(bench.phone(PHONE, connect()).len(), 2);
 

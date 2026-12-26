@@ -144,6 +144,7 @@ impl Simulation {
                 slices: network.slices.clone(),
                 n3_address: gnb_address(number),
                 upfs: BTreeMap::from([(UPF_ADDRESS, UPF)]),
+                inactivity_timer: gnb.inactivity_timer,
             })?;
             let id = gnb_node(gnb.id);
             simulation.add(id, name.as_str(), AnyNode::Gnb(Box::new(node)))?;

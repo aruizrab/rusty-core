@@ -34,7 +34,8 @@ impl Gnb {
         let sessions = self.sessions.remove_all(ran_ue_id);
         if let Some(amf_ue_id) = connection.amf_id {
             // The numbers stay in use until the AMF answers (§10.6).
-            self.request_release(amf_ue_id, ran_ue_id, &sessions, ctx);
+            let cause = CauseRadioNetwork::RadioConnectionWithUeLost;
+            self.request_release(amf_ue_id, ran_ue_id, &sessions, cause, ctx);
             let lost = Lost {
                 timer: ctx.set_timer(RELEASE_TIMEOUT, Timer::Release(ran_ue_id)),
                 expired: 0,
@@ -55,9 +56,9 @@ impl Gnb {
         amf_ue_id: AmfUeNgapId,
         ran_ue_id: RanUeNgapId,
         sessions: &[PduSessionId],
+        cause: CauseRadioNetwork,
         ctx: &mut Ctx<'_>,
     ) {
-        let cause = CauseRadioNetwork::RadioConnectionWithUeLost;
         let request = UeContextReleaseRequest {
             amf_ue_id,
             ran_ue_id,
@@ -77,10 +78,50 @@ impl Gnb {
         if lost.expired < LAST_EXPIRY {
             lost.timer = ctx.set_timer(RELEASE_TIMEOUT, Timer::Release(id));
             let sessions = lost.sessions.clone();
-            self.request_release(amf_ue_id, id, &sessions, ctx);
+            let cause = CauseRadioNetwork::RadioConnectionWithUeLost;
+            self.request_release(amf_ue_id, id, &sessions, cause, ctx);
         } else {
             self.connections.remove(id);
             ctx.emit(|| Event::ReleaseNotAnswered { ran_ue_id: id });
+        }
+    }
+
+    /// Notes that a phone sends or gets something, if the gNB lets quiet phones go.
+    pub(crate) fn use_connection(&mut self, id: RanUeNgapId, ctx: &mut Ctx<'_>) {
+        let Some(limit) = self.config.inactivity_timer else {
+            return;
+        };
+        if self.connections.last_used(id).is_none() {
+            ctx.set_timer(limit, Timer::Inactivity(id));
+        }
+        self.connections.use_now(id, ctx.now());
+    }
+
+    /// A phone may have been quiet for long enough to let it go. Only the AMF can do that, so
+    /// the gNB asks for it (§8.3.2.2), and asks again if it does not happen.
+    ///
+    /// The timer is not stopped when the phone sends something, because that would take more
+    /// time than to look here when that was.
+    pub(crate) fn inactivity_expired(&mut self, id: RanUeNgapId, ctx: &mut Ctx<'_>) {
+        let Some(limit) = self.config.inactivity_timer else {
+            return;
+        };
+        // The phone may be gone already.
+        let Some(last_used) = self.connections.last_used(id) else {
+            return;
+        };
+        let rest = last_used.after(limit).since(ctx.now());
+        if !rest.is_zero() {
+            ctx.set_timer(rest, Timer::Inactivity(id));
+            return;
+        }
+        ctx.set_timer(limit, Timer::Inactivity(id));
+        let connection = self.connections.of_ran_id(id);
+        // Before its first answer, the AMF has no number for the phone.
+        if let Some(amf_ue_id) = connection.and_then(|connection| connection.amf_id) {
+            let sessions: Vec<_> = self.sessions.of(id).map(|(id, _)| id).collect();
+            let cause = CauseRadioNetwork::UserInactivity;
+            self.request_release(amf_ue_id, id, &sessions, cause, ctx);
         }
     }
 

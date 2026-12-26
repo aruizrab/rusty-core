@@ -74,12 +74,16 @@ impl Bench {
         bench
     }
 
-    /// The phone lost its connection while it closed the session 2, and says so on another one.
+    /// The phone also lost its connection meanwhile, so that it says so on another one.
     fn updating_anew() -> Self {
         let mut bench = Self::with_two();
         bench.tell(Command::CloseSession(id(2)));
-        let did = bench.radio(Downlink::Release);
-        assert_eq!(did[0], dropped(2, SessionFailure::ConnectionLost));
+        for _ in 0..4 {
+            bench.wait(T3582);
+        }
+        assert_eq!(bench.radio(Downlink::Release), NOTHING);
+        let did = bench.wait(T3582);
+        assert_eq!(did[0], dropped(2, SessionFailure::NoAnswer));
         bench.assert_update(&did[1..], &[1]);
         bench
     }
@@ -240,12 +244,13 @@ fn does_what_the_cause_of_a_reject_says() {
         [Did::Reported(Event::PingNotSent { .. })]
     ));
 
-    // Not even about another session that ends with the connection.
+    // Not even about another session that it can close only by itself then.
     let mut bench = Bench::updating();
     bench.tell(Command::CloseSession(id(1)));
     bench.answer(RegistrationReject { cause });
     assert_eq!(bench.radio(Downlink::Release), NOTHING);
-    assert_eq!(bench.wait(T3502), NOTHING);
+    let closed = [dropped(1, SessionFailure::NoAnswer)];
+    assert_eq!(bench.wait(T3502), closed);
 
     // Others, also the one after which a service request is followed by an update.
     for (cause, pause) in [

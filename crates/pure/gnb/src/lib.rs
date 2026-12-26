@@ -32,7 +32,7 @@
 //! - Flows with a guaranteed rate, and changes of a session.
 //! - Pages go out at once, not only when a phone listens (TS 38.304 §7.1), and never get lost in a
 //!   full cell.
-//! - It learns at once that a phone is gone, and does not notice inactivity.
+//! - It learns at once that a phone is gone.
 
 #![no_std]
 
@@ -95,6 +95,9 @@ pub struct Config {
     pub n3_address: Ipv4Addr,
     /// The UPFs that it can send to, by their address on N3.
     pub upfs: BTreeMap<Ipv4Addr, NodeId>,
+    /// After how long without a message or packet the gNB lets a phone go, which stays
+    /// registered. If absent, never.
+    pub inactivity_timer: Option<Duration>,
 }
 
 impl Config {
@@ -244,6 +247,7 @@ impl Gnb {
                     allowed_slices: None,
                 };
                 if self.send_n2(message, ctx) {
+                    self.use_connection(ran_ue_id, ctx);
                     ctx.emit(|| Event::PhoneConnected { phone, ran_ue_id });
                 } else {
                     self.connections.remove(ran_ue_id);
@@ -262,12 +266,13 @@ impl Gnb {
                         location: Some(self.config.location()),
                     };
                     self.send_n2(message, ctx);
+                    self.use_connection(ran_ue_id, ctx);
                     return;
                 }
                 // Without the number that the AMF gives the phone, there is no way
                 // to pass the message on.
                 if connection.is_none() {
-                    ctx.send(phone, Message::Downlink(Downlink::Release));
+                    ctx.send(phone, Message::Downlink(Downlink::NoConnection));
                 }
                 ctx.emit(|| Event::Unexpected { from: phone });
             }
@@ -315,6 +320,7 @@ impl Node for Gnb {
                 self.request_setup(ctx);
             }
             Input::Timer(Timer::Release(id)) => self.release_expired(id, ctx),
+            Input::Timer(Timer::Inactivity(id)) => self.inactivity_expired(id, ctx),
             Input::Message { from, message } => match message {
                 Message::N2(octets) if from == self.config.amf => self.handle_n2(&octets, ctx),
                 Message::N2Lost if from == self.config.amf => self.amf_lost(ctx),

@@ -80,6 +80,7 @@ pub(crate) fn config() -> Config {
         slices: vec!["1".parse().expect("a valid slice")],
         n3_address: [192, 0, 2, 1].into(),
         upfs: [([192, 0, 2, 100].into(), UPF)].into(),
+        inactivity_timer: None,
     }
 }
 

@@ -407,6 +407,10 @@
           "pattern": "^[0-9A-Fa-f]{6,8}/(2[2-9]|3[0-2])$",
           "type": "string"
         },
+        "inactivity_timer": {
+          "$ref": "#/$defs/Time",
+          "description": "After how long without a message or packet it ends the connection of a phone, such as\n\"10s\". At least one second. The phone stays registered, and connects again when it has\nsomething to send or the core calls it. If absent, never."
+        },
         "position": {
           "$ref": "#/$defs/Position",
           "description": "Where its antenna is. Needed with the section `radio`, and only possible then."

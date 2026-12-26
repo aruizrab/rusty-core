@@ -3,7 +3,7 @@
 use alloc::{collections::BTreeMap, vec::Vec};
 
 use rusty_core_codec::ngap::{AmfUeNgapId, CauseRadioNetwork, RanUeNgapId};
-use rusty_core_node::{NodeId, TimerId};
+use rusty_core_node::{NodeId, Time, TimerId};
 use rusty_core_types::PduSessionId;
 use serde::{Deserialize, Serialize};
 
@@ -40,6 +40,8 @@ pub(crate) struct Connections {
     by_phone: BTreeMap<NodeId, RanUeNgapId>,
     /// One entry for each connection whose phone is gone.
     lost: BTreeMap<RanUeNgapId, Lost>,
+    /// When each phone last sent or got something, if the gNB wants to know.
+    last_used: BTreeMap<RanUeNgapId, Time>,
 }
 
 impl Connections {
@@ -126,11 +128,22 @@ impl Connections {
         self.by_ran_id.keys().copied().collect()
     }
 
+    /// Notes that a phone sends or gets something. From the first time on, the gNB wants to know.
+    pub(crate) fn use_now(&mut self, ran_id: RanUeNgapId, now: Time) {
+        self.last_used.insert(ran_id, now);
+    }
+
+    /// When a phone that is there last sent or got something.
+    pub(crate) fn last_used(&self, ran_id: RanUeNgapId) -> Option<Time> {
+        self.last_used.get(&ran_id).copied()
+    }
+
     /// Marks that a phone is gone. Its numbers stay in use.
     pub(crate) fn lose_phone(&mut self, phone: NodeId, lost: Lost) {
         let ran_id = self.by_phone.remove(&phone);
         if let Some(connection) = ran_id.and_then(|id| self.by_ran_id.get_mut(&id)) {
             connection.phone = None;
+            self.last_used.remove(&connection.ran_id);
             self.lost.insert(connection.ran_id, lost);
         }
     }
@@ -145,6 +158,7 @@ impl Connections {
     /// stopped.
     pub(crate) fn remove(&mut self, ran_id: RanUeNgapId) -> Option<(Connection, Option<Lost>)> {
         let connection = self.by_ran_id.remove(&ran_id)?;
+        self.last_used.remove(&ran_id);
         if let Some(phone) = connection.phone {
             self.by_phone.remove(&phone);
         }
@@ -161,6 +175,7 @@ struct Saved {
     next_id: u32,
     connections: Vec<Connection>,
     lost: Vec<(RanUeNgapId, Lost)>,
+    last_used: Vec<(RanUeNgapId, Time)>,
 }
 
 impl From<Connections> for Saved {
@@ -169,6 +184,7 @@ impl From<Connections> for Saved {
             next_id: all.next_id,
             connections: all.by_ran_id.into_values().collect(),
             lost: all.lost.into_iter().collect(),
+            last_used: all.last_used.into_iter().collect(),
         }
     }
 }
@@ -178,6 +194,7 @@ impl From<Saved> for Connections {
         let mut all = Self {
             next_id: saved.next_id,
             lost: saved.lost.into_iter().collect(),
+            last_used: saved.last_used.into_iter().collect(),
             ..Self::default()
         };
         for connection in saved.connections {
