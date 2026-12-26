@@ -51,8 +51,8 @@ jq --raw-output '
       "a phone takes \(.phones.microseconds_per_phone) microseconds, more than 600"),
     (select(.phones.kibibytes_per_phone > 10.48) |
       "a phone needs \(.phones.kibibytes_per_phone) KiB, more than 10.48"),
-    (select(.recorded.instructions_per_phone > 5900000) |
-      "a recorded phone takes \(.recorded.instructions_per_phone) instructions, more than 5900000"),
+    (select(.recorded.instructions_per_phone > 5550000) |
+      "a recorded phone takes \(.recorded.instructions_per_phone) instructions, more than 5550000"),
     (select(.recorded.microseconds_per_phone > 600) |
       "a recorded phone takes \(.recorded.microseconds_per_phone) microseconds, more than 600"),
     (select(.recorded.kibibytes_per_phone > 10.48) |

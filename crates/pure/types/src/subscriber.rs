@@ -7,7 +7,7 @@ use core::{fmt, num::NonZeroU8, str::FromStr};
 use crate::{
     InvalidIdentifier, Mcc, Mnc, Plmn,
     digits::{debug_as_text, debug_redacted, digit_string},
-    text::{byte, hex, serde_as_text},
+    text::{byte, hex, serde_as_text, write_hex},
 };
 
 digit_string!(
@@ -354,7 +354,7 @@ impl fmt::Display for Suci {
             SchemeOutput::Null(msin) => write!(f, "0-0-{msin}"),
             SchemeOutput::Concealed(msin) => {
                 write!(f, "{:X}-{}-", msin.scheme.0, msin.key_id)?;
-                msin.output.iter().try_for_each(|b| write!(f, "{b:02X}"))
+                write_hex(f, &msin.output)
             }
         }
     }

@@ -42,44 +42,56 @@ impl<W: Write> Lines<W> {
 fn write_row(line: &mut Vec<u8>, row: &Row<'_>) -> io::Result<()> {
     line.extend(b"{\"id\":");
     serde_json::to_writer(&mut *line, &row.id)?;
-    number(line, "cause", row.cause)?;
-    number(line, "label", row.label)?;
-    number(line, "time_ns", Some(row.time_ns))?;
-    text(line, "node", Some(&row.node))?;
-    text(line, "kind", Some(row.kind))?;
-    text(line, "peer", row.peer.as_deref())?;
-    number(line, "timer", row.timer)?;
-    number(line, "expires_ns", row.expires_ns)?;
+    number(line, br#","cause":"#, row.cause)?;
+    number(line, br#","label":"#, row.label)?;
+    number(line, br#","time_ns":"#, Some(row.time_ns))?;
+    text(line, br#","node":"#, Some(&row.node))?;
+    word(line, br#","kind":"#, Some(row.kind));
+    text(line, br#","peer":"#, row.peer.as_deref())?;
+    number(line, br#","timer":"#, row.timer)?;
+    number(line, br#","expires_ns":"#, row.expires_ns)?;
     let content = &row.content;
-    text(line, "interface", content.interface)?;
-    text(line, "name", content.name.as_deref())?;
+    word(line, br#","interface":"#, content.interface);
+    text(line, br#","name":"#, content.name.as_deref())?;
     if let Some(octets) = &content.octets {
-        key(line, "octets");
-        line.push(b'"');
+        line.extend(br#","octets":""#);
         hexadecimal(line, octets);
         line.push(b'"');
     }
     if let Some(data) = &content.data {
-        key(line, "data");
+        line.extend(br#","data":"#);
         line.extend(data.as_bytes());
     }
     line.extend(b"}\n");
     Ok(())
 }
 
-fn number(line: &mut Vec<u8>, name: &str, value: Option<u64>) -> io::Result<()> {
+/// `key` is all that comes before the value, also in the next one.
+#[inline]
+fn number(line: &mut Vec<u8>, key: &[u8], value: Option<u64>) -> io::Result<()> {
     let Some(value) = value else { return Ok(()) };
-    key(line, name);
+    line.extend(key);
     Ok(serde_json::to_writer(line, &value)?)
 }
 
-fn text(line: &mut Vec<u8>, name: &str, value: Option<&str>) -> io::Result<()> {
+/// A word of ours, which has nothing to escape.
+#[inline]
+fn word(line: &mut Vec<u8>, key: &[u8], value: Option<&'static str>) {
+    let Some(value) = value else { return };
+    line.extend(key);
+    line.push(b'"');
+    line.extend(value.as_bytes());
+    line.push(b'"');
+}
+
+#[inline]
+fn text(line: &mut Vec<u8>, key: &[u8], value: Option<&str>) -> io::Result<()> {
     let Some(value) = value else { return Ok(()) };
-    key(line, name);
+    line.extend(key);
     // Nearly every text is a plain name, for which this is faster.
     if value
         .bytes()
-        .all(|octet| octet.is_ascii_alphanumeric() || octet == b'-' || octet == b'_')
+        .all(|octet| octet >= b' ' && octet != b'"' && octet != b'\\')
     {
         line.push(b'"');
         line.extend(value.as_bytes());
@@ -87,12 +99,6 @@ fn text(line: &mut Vec<u8>, name: &str, value: Option<&str>) -> io::Result<()> {
         return Ok(());
     }
     Ok(serde_json::to_writer(line, value)?)
-}
-
-fn key(line: &mut Vec<u8>, name: &str) {
-    line.extend(b",\"");
-    line.extend(name.as_bytes());
-    line.extend(b"\":");
 }
 
 fn hexadecimal(line: &mut Vec<u8>, octets: &[u8]) {
@@ -111,6 +117,18 @@ mod tests {
 
     use super::*;
     use crate::tables::Content;
+
+    /// Whatever it looks for to escape, it has to agree with Serde.
+    #[test]
+    fn each_character_is_escaped_where_json_asks_for_it() {
+        let every = (0..=0x100).filter_map(char::from_u32);
+        for character in every.chain(['\u{2028}', '\u{FFFD}', '\u{1F4F1}']) {
+            let value = format!("a{character}b");
+            let mut line = Vec::new();
+            text(&mut line, b"", Some(&value)).unwrap();
+            assert_eq!(line, serde_json::to_vec(&value).unwrap(), "{character:?}");
+        }
+    }
 
     #[test]
     fn every_field_is_there_and_text_is_escaped() {

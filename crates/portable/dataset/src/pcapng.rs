@@ -27,6 +27,9 @@ const END: (u16, &[u8]) = (0, &[]);
 /// The time of a packet is its virtual time, as if the run began on 1 January 1970.
 pub(crate) struct PcapngWriter<W> {
     out: W,
+    /// The block that is made now. Kept, because memory of its own for each would take most of the
+    /// time that a block takes.
+    block: Vec<u8>,
 }
 
 impl<W: Write> PcapngWriter<W> {
@@ -38,9 +41,12 @@ impl<W: Write> PcapngWriter<W> {
         link: LinkType,
         comment: Option<&str>,
     ) -> io::Result<Self> {
-        let mut writer = Self { out };
+        let mut writer = Self {
+            out,
+            block: Vec::new(),
+        };
 
-        let mut section = Vec::new();
+        let section = writer.begin(0x0A0D_0D0A);
         section.extend(0x1A2B_3C4D_u32.to_le_bytes()); // Tells the byte order.
         section.extend(1_u16.to_le_bytes());
         section.extend(0_u16.to_le_bytes());
@@ -49,19 +55,16 @@ impl<W: Write> PcapngWriter<W> {
         let mut options = vec![(4, application.as_bytes())];
         options.extend(comment.map(|comment| (1, comment.as_bytes())));
         options.push(END);
-        entries(&mut section, &options);
-        writer.block(0x0A0D_0D0A, &section)?;
+        entries(section, &options);
+        writer.end()?;
 
-        let mut description = Vec::new();
+        let description = writer.begin(1);
         description.extend((link as u16).to_le_bytes());
         description.extend([0; 2]);
         description.extend(0_u32.to_le_bytes()); // No limit on the length of packets.
         let nanoseconds = (9, &[9][..]);
-        entries(
-            &mut description,
-            &[(2, interface.as_bytes()), nanoseconds, END],
-        );
-        writer.block(1, &description)?;
+        entries(description, &[(2, interface.as_bytes()), nanoseconds, END]);
+        writer.end()?;
         Ok(writer)
     }
 
@@ -73,9 +76,8 @@ impl<W: Write> PcapngWriter<W> {
         };
         record.extend(name.as_bytes());
         record.push(0);
-        let mut names = Vec::new();
-        entries(&mut names, &[(kind, &record), END]);
-        self.block(4, &names)
+        entries(self.begin(4), &[(kind, &record), END]);
+        self.end()
     }
 
     /// Adds a packet. `event` becomes its identifier, which no other packet may have.
@@ -90,21 +92,24 @@ impl<W: Write> PcapngWriter<W> {
         let length = length(packet)?.to_le_bytes();
         let time = time.as_nanos().to_le_bytes();
         let (low, high) = time.split_at(4);
-        let mut block = vec![0; 4]; // The first and only interface.
-        block.extend([high, low].concat());
+        let block = self.begin(6);
+        block.extend([0; 4]); // The first and only interface.
+        block.extend(high);
+        block.extend(low);
         block.extend(length);
         block.extend(length);
         block.extend(packet);
-        pad(&mut block);
-        let event = event.map(|event| event.as_u64().to_le_bytes());
-        let mut options = Vec::new();
-        options.extend(comment.map(|comment| (1, comment.as_bytes())));
-        options.extend(event.as_ref().map(|event| (5, &event[..])));
-        if !options.is_empty() {
-            options.push(END);
-            entries(&mut block, &options);
+        pad(block);
+        if let Some(comment) = comment {
+            entries(block, &[(1, comment.as_bytes())]);
         }
-        self.block(6, &block)
+        if let Some(event) = event {
+            entries(block, &[(5, &event.as_u64().to_le_bytes())]);
+        }
+        if comment.is_some() || event.is_some() {
+            entries(block, &[END]);
+        }
+        self.end()
     }
 
     /// Hands back what it wrote to.
@@ -112,13 +117,21 @@ impl<W: Write> PcapngWriter<W> {
         self.out
     }
 
-    /// `body` has to be padded.
-    fn block(&mut self, kind: u32, body: &[u8]) -> io::Result<()> {
-        let length = length(body)?.saturating_add(12).to_le_bytes();
-        self.out.write_all(&kind.to_le_bytes())?;
-        self.out.write_all(&length)?;
-        self.out.write_all(body)?;
-        self.out.write_all(&length)
+    /// Begins a block. Its body goes into what this returns, and has to be padded.
+    fn begin(&mut self, kind: u32) -> &mut Vec<u8> {
+        self.block.clear();
+        self.block.extend(kind.to_le_bytes());
+        self.block.extend([0; 4]); // The length, which is not known yet.
+        &mut self.block
+    }
+
+    /// Writes the block.
+    fn end(&mut self) -> io::Result<()> {
+        // It counts itself, at both ends.
+        let length = length(&self.block)?.saturating_add(4).to_le_bytes();
+        self.block[4..8].copy_from_slice(&length);
+        self.block.extend(length);
+        self.out.write_all(&self.block)
     }
 }
 

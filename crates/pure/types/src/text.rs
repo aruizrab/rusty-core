@@ -13,6 +13,21 @@ pub(crate) fn byte(text: &str) -> Option<u8> {
     valid.then(|| text.parse().ok()).flatten()
 }
 
+/// Writes octets as hexadecimal digits.
+pub(crate) fn write_hex(f: &mut core::fmt::Formatter<'_>, octets: &[u8]) -> core::fmt::Result {
+    const DIGITS: &[u8; 16] = b"0123456789ABCDEF";
+    // Every write takes longer than to find its digits, so there are few.
+    octets.chunks(32).try_for_each(|octets| {
+        let mut text = [0; 64];
+        let (pairs, _) = text.as_chunks_mut();
+        for (pair, octet) in pairs.iter_mut().zip(octets) {
+            *pair = [octet >> 4, octet & 0xF].map(|digit| DIGITS[usize::from(digit)]);
+        }
+        let text = str::from_utf8(&text[..2 * octets.len()]);
+        f.write_str(text.expect("digits are ASCII"))
+    })
+}
+
 /// Implements Serde through `Display` and `FromStr`. Types after `secret:` hold
 /// permanent identities.
 ///

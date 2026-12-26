@@ -57,6 +57,13 @@ struct Content {
     data: Option<String>,
 }
 
+/// What a node sent, without what must not be recorded.
+pub(crate) struct Sent {
+    pub message: Message,
+    /// The same, if it is a message on N2 that can be read.
+    pub on_n2: Option<ngap::Received>,
+}
+
 /// The interface and the name of a message.
 type Called = (Option<&'static str>, Option<Cow<'static, str>>);
 
@@ -84,17 +91,17 @@ impl<W: Write + Send> Tables<W> {
         })
     }
 
-    /// `message` is what a node sent, without what must not be recorded, if the event is that.
+    /// `sent` is what a node sent, without what must not be recorded, if the event is that.
     /// `identities` replaces those outside of octets.
     pub(crate) fn add(
         &mut self,
         event: &RunEvent<'_, Message, Timer, Event>,
-        message: Option<Message>,
+        sent: Option<Sent>,
         names: &BTreeMap<NodeId, String>,
         identities: Option<&mut Names>,
     ) -> io::Result<()> {
         let known = self.called(event);
-        let mut row = Row::new(event, message, known, names, &self.faults)?;
+        let mut row = Row::new(event, sent, known, names, &self.faults)?;
         if let (Some(identities), Some(data)) = (identities, &mut row.content.data) {
             *data = identities.replace_in(data);
         }
@@ -141,7 +148,7 @@ impl<W: Write + Send> Tables<W> {
 impl<'a> Row<'a> {
     fn new(
         event: &RunEvent<'_, Message, Timer, Event>,
-        sent: Option<Message>,
+        sent: Option<Sent>,
         known: Option<Called>,
         names: &'a BTreeMap<NodeId, String>,
         faults: &[String],
@@ -180,7 +187,8 @@ impl<'a> Row<'a> {
             EventKind::Sent { to, message } => {
                 row.kind = "sent";
                 row.peer = Some(node_name(names, *to));
-                row.content = message_content(sent.unwrap_or_else(|| message.without_keys()))?;
+                let sent = sent.unwrap_or_else(|| Sent::new(message.without_keys()));
+                row.content = sent.content()?;
             }
             EventKind::TimerSet { at, timer } => {
                 row.kind = "timer_set";
@@ -226,7 +234,7 @@ impl<'a> Row<'a> {
                         name,
                         ..Content::default()
                     },
-                    None => message_content(message.without_keys())?,
+                    None => Sent::new(message.without_keys()).content()?,
                 }
             }
             Input::Timer(timer) => {
@@ -257,7 +265,7 @@ impl<'a> Row<'a> {
                 "Delayed"
             }
             FaultEffect::Changed(message) => {
-                self.content = message_content(message.without_keys())?;
+                self.content = Sent::new(message.without_keys()).content()?;
                 "Changed"
             }
             FaultEffect::Duplicated { after } => {
@@ -303,84 +311,96 @@ impl<'a> Row<'a> {
     }
 }
 
-/// `message` must hold no keys.
-fn message_content(message: Message) -> io::Result<Content> {
-    Ok(match message {
-        Message::N2(octets) => {
-            let name = ngap::Message::decode(&octets).map(|received| received.message.name());
-            on_wire("n2", name.ok(), octets)
-        }
-        // There is no such message. It tells both ends that the association is lost.
-        Message::N2Lost => in_words("n2", tagged(&Message::N2Lost)?),
-        Message::N3(TunnelDatagram {
-            octets,
-            marking,
-            stands_for,
-        }) => {
-            let name = gtpu::Packet::decode(&octets).map(|packet| packet.message.name());
-            let mut content = on_wire("n3", name.ok(), octets);
-            content.data = present([
-                ("marking", json!(marking)),
-                ("stands_for", json!(stands_for)),
-            ])?;
-            content
-        }
-        Message::N4(Datagram(octets)) => {
-            let name = pfcp::Message::decode(&octets).map(|received| received.message.body.name());
-            on_wire("n4", name.ok(), octets)
-        }
-        Message::N6(IpPacket { octets, stands_for }) => {
-            let mut content = on_wire("n6", None, octets);
-            content.data = present([("stands_for", json!(stands_for))])?;
-            content
-        }
-        Message::Namf(message) => in_words("namf", tagged(&message)?),
-        Message::Nausf(message) => in_words("nausf", tagged(&message)?),
-        Message::Nsmf(message) => in_words("nsmf", tagged(&message)?),
-        Message::Nudm(message) => in_words("nudm", tagged(&message)?),
-        Message::Command(command) => in_words("command", tagged(&command)?),
-        Message::AmfCommand(command) => in_words("command", tagged(&command)?),
-        Message::SmfCommand(command) => in_words("command", tagged(&command)?),
-        Message::Uplink(uplink) => match uplink {
-            Uplink::Connect { cause, s_tmsi, nas } => {
-                let mut content = on_n1(nas.0);
-                content.data = present([("cause", json!(cause)), ("s_tmsi", json!(s_tmsi))])?;
-                content
+impl Sent {
+    /// `message` is already without what must not be recorded.
+    pub(crate) fn new(message: Message) -> Self {
+        let on_n2 = match &message {
+            Message::N2(octets) => ngap::Message::decode(octets).ok(),
+            _ => None,
+        };
+        Self { message, on_n2 }
+    }
+
+    fn content(self) -> io::Result<Content> {
+        let Self { message, on_n2 } = self;
+        Ok(match message {
+            Message::N2(octets) => {
+                let name = on_n2.map(|received| received.message.name());
+                on_wire("n2", name, octets)
             }
-            Uplink::Nas(nas) => on_n1(nas.0),
-            Uplink::Data {
-                session,
-                flow,
-                packet: IpPacket { octets, stands_for },
-            } => {
-                let mut content = on_wire("radio", Some("Data"), octets);
+            // There is no such message. It tells both ends that the association is lost.
+            Message::N2Lost => in_words("n2", tagged(&Message::N2Lost)?),
+            Message::N3(TunnelDatagram {
+                octets,
+                marking,
+                stands_for,
+            }) => {
+                let name = gtpu::Packet::decode(&octets).map(|packet| packet.message.name());
+                let mut content = on_wire("n3", name.ok(), octets);
                 content.data = present([
-                    ("session", json!(session)),
-                    ("flow", json!(flow)),
+                    ("marking", json!(marking)),
                     ("stands_for", json!(stands_for)),
                 ])?;
                 content
             }
-            Uplink::Release => in_words("radio", tagged(&Uplink::Release)?),
-        },
-        Message::Downlink(downlink) => match downlink {
-            Downlink::Nas(nas) => on_n1(nas.0),
-            Downlink::Data {
-                session,
-                packet: IpPacket { octets, stands_for },
-            } => {
-                let mut content = on_wire("radio", Some("Data"), octets);
-                content.data = present([
-                    ("session", json!(session)),
-                    ("stands_for", json!(stands_for)),
-                ])?;
+            Message::N4(Datagram(octets)) => {
+                let name =
+                    pfcp::Message::decode(&octets).map(|received| received.message.body.name());
+                on_wire("n4", name.ok(), octets)
+            }
+            Message::N6(IpPacket { octets, stands_for }) => {
+                let mut content = on_wire("n6", None, octets);
+                content.data = present([("stands_for", json!(stands_for))])?;
                 content
             }
-            downlink @ (Downlink::Reject | Downlink::Release) => {
-                in_words("radio", tagged(&downlink)?)
-            }
-        },
-    })
+            Message::Namf(message) => in_words("namf", tagged(&message)?),
+            Message::Nausf(message) => in_words("nausf", tagged(&message)?),
+            Message::Nsmf(message) => in_words("nsmf", tagged(&message)?),
+            Message::Nudm(message) => in_words("nudm", tagged(&message)?),
+            Message::Command(command) => in_words("command", tagged(&command)?),
+            Message::AmfCommand(command) => in_words("command", tagged(&command)?),
+            Message::SmfCommand(command) => in_words("command", tagged(&command)?),
+            Message::Uplink(uplink) => match uplink {
+                Uplink::Connect { cause, s_tmsi, nas } => {
+                    let mut content = on_n1(nas.0);
+                    content.data = present([("cause", json!(cause)), ("s_tmsi", json!(s_tmsi))])?;
+                    content
+                }
+                Uplink::Nas(nas) => on_n1(nas.0),
+                Uplink::Data {
+                    session,
+                    flow,
+                    packet: IpPacket { octets, stands_for },
+                } => {
+                    let mut content = on_wire("radio", Some("Data"), octets);
+                    content.data = present([
+                        ("session", json!(session)),
+                        ("flow", json!(flow)),
+                        ("stands_for", json!(stands_for)),
+                    ])?;
+                    content
+                }
+                Uplink::Release => in_words("radio", tagged(&Uplink::Release)?),
+            },
+            Message::Downlink(downlink) => match downlink {
+                Downlink::Nas(nas) => on_n1(nas.0),
+                Downlink::Data {
+                    session,
+                    packet: IpPacket { octets, stands_for },
+                } => {
+                    let mut content = on_wire("radio", Some("Data"), octets);
+                    content.data = present([
+                        ("session", json!(session)),
+                        ("stands_for", json!(stands_for)),
+                    ])?;
+                    content
+                }
+                downlink @ (Downlink::Reject | Downlink::Release) => {
+                    in_words("radio", tagged(&downlink)?)
+                }
+            },
+        })
+    }
 }
 
 fn nanoseconds(duration: Duration) -> Value {
