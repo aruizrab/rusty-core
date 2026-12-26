@@ -2582,6 +2582,7 @@ fn an_error_ends_a_handover() {
         (HandoverState::Preparing, garbage),
         (HandoverState::Preparing, None),
         (HandoverState::Prepared, Some(wants_to_move())),
+        (HandoverState::Prepared, Some(takes_over(1))),
         (HandoverState::Completed, Some(takes_over(1))),
         (HandoverState::Cancelled, Some(takes_over(1))),
     ] {

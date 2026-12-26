@@ -67,8 +67,9 @@ impl Smf {
         }
     }
 
-    /// Preparation, step 7: the new gNB needs the same as the old one did. The UPF takes packets
-    /// from both.
+    /// Preparation, step 7: the new gNB needs the same as the old one did. A UPF that checks who
+    /// sends (`Config::checks_senders`) takes no packets from there before the handover is
+    /// completed (issue #433).
     fn prepare_handover(
         &mut self,
         id: SmContextRef,
@@ -96,7 +97,8 @@ impl Smf {
         transfer: &Transfer,
     ) -> Result<Updated, UpdateError> {
         let session = self.data_sessions.contexts.get(&id);
-        if session.is_none_or(|session| session.handover.is_none()) {
+        let handover = session.and_then(|session| session.handover.as_deref());
+        if handover != Some(&Handover::Preparing) {
             return Err(refused(Error::SystemFailure));
         }
         let accepted = HandoverAcceptedTransfer::decode(&transfer.0).ok();
