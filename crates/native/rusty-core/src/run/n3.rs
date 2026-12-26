@@ -1,8 +1,8 @@
 //! N3: UDP datagrams with the packets of phones (TS 29.281 §4.4.2).
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::io;
-use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4, UdpSocket};
+use std::net::{IpAddr, Ipv4Addr, SocketAddr, SocketAddrV4, UdpSocket};
 use std::thread;
 use std::time::Duration;
 
@@ -73,11 +73,16 @@ impl Tunnels {
     }
 }
 
-/// Reads packets into `inbox` until the core ends.
-pub(super) fn read(socket: &UdpSocket, inbox: &Inbox) {
+/// Reads packets into `inbox` until the core ends, only of the allowed addresses if there are
+/// some.
+pub(super) fn read(socket: &UdpSocket, allowed: Option<&BTreeSet<IpAddr>>, inbox: &Inbox) {
+    let is_allowed = |from: Ipv4Addr| allowed.is_none_or(|it| it.contains(&from.into()));
     let mut buffer = vec![0; usize::from(u16::MAX)];
     while inbox.is_open() {
         match socket.recv_from(&mut buffer) {
+            Ok((_, SocketAddr::V4(from))) if !is_allowed(*from.ip()) => {
+                inbox.refuse_n3(*from.ip());
+            }
             Ok((length, SocketAddr::V4(from))) => inbox.add_n3(from, &buffer[..length]),
             Ok((_, SocketAddr::V6(_))) => {}
             Err(error) => {
@@ -91,7 +96,7 @@ pub(super) fn read(socket: &UdpSocket, inbox: &Inbox) {
 }
 
 /// The number of a packet, if it is this message. A request without one is a mistake
-/// (TS 29.281 §4.3.1), which the UPF answers with 0.
+/// (TS 29.281 §5.1), which the UPF answers with 0.
 fn echo(octets: &[u8], message: &Message<'_>) -> Option<u16> {
     let packet = Packet::decode(octets).ok()?;
     (packet.message == *message).then_some(packet.sequence.unwrap_or(0))
@@ -100,6 +105,8 @@ fn echo(octets: &[u8], message: &Message<'_>) -> Option<u16> {
 #[cfg(test)]
 mod tests {
     use rusty_core_types::Teid;
+
+    use crate::run::complaints::Strangers;
 
     use super::*;
 
@@ -111,6 +118,30 @@ mod tests {
             message,
         };
         packet.encode().unwrap()
+    }
+
+    #[test]
+    fn only_packets_from_the_list_are_read() {
+        let us = Ipv4Addr::new(127, 0, 0, 78);
+        let tunnels = Tunnels::open(us).unwrap();
+        let socket = tunnels.socket().unwrap();
+        let [gnb, stranger] = [[127, 0, 0, 1], [127, 0, 0, 2]].map(Ipv4Addr::from);
+        let allowed = [gnb.into()].into();
+        let inbox = Inbox::default();
+        thread::scope(|scope| {
+            scope.spawn(|| read(&socket, Some(&allowed), &inbox));
+            for (from, octet) in [(stranger, 1), (gnb, 2)] {
+                let sender = UdpSocket::bind((from, 0)).unwrap();
+                sender.send_to(&[octet], (us, PORT)).unwrap();
+            }
+            let content = inbox.take(PATIENCE * 50);
+            inbox.end();
+            let read: Vec<_> = content.n3.iter().map(|(_, octets)| &octets[..]).collect();
+            assert_eq!(read, [[2]]);
+            let mut expected = Strangers::default();
+            expected.add(stranger.into());
+            assert_eq!(content.strangers, expected);
+        });
     }
 
     /// Several programs can share an address, also behind a router that hides them.

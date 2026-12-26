@@ -87,6 +87,7 @@ fn upf_config() -> upf::Config {
         n3_address: Ipv4Addr::new(192, 0, 2, 5),
         smfs: [SMF].into(),
         gnbs: Gnbs::Listed(BTreeMap::from([(GNB_ADDRESS, GNB)])),
+        checks_senders: false,
         data_networks: BTreeMap::from([(INTERNET, NetworkInstance(b"internet".into()))]),
         silence_after_start: Duration::ZERO,
         epoch: EPOCH,

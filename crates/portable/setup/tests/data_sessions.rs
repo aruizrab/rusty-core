@@ -152,6 +152,7 @@ impl Network {
             n3_address: original.addresses[&UPF],
             smfs: [SMF].into(),
             gnbs: Gnbs::Listed([(original.addresses[&gnb], gnb)].into()),
+            checks_senders: false,
             data_networks: BTreeMap::from([
                 (INTERNET, NetworkInstance(b"internet".into())),
                 (COMPANY, NetworkInstance(b"company".into())),

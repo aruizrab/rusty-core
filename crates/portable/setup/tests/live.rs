@@ -13,10 +13,11 @@ use std::time::Duration;
 use rusty_core_node::{EventKind, Observer, RunEvent};
 use rusty_core_scenario::{Configuration, KeyFile};
 use rusty_core_setup::{
-    AMF, AnyNode, Between, Event, LiveCore, Measurement, Message, Timer, outside_address,
+    AMF, AnyNode, Between, Event, LiveCore, Measurement, Message, Timer, UPF, outside_address,
 };
 use rusty_core_sim::{Outbound, Seed, Sim};
 use rusty_core_ue::{Command, Phone};
+use rusty_core_upf as upf;
 
 const CONFIGURATION: &str = "
 format: 1
@@ -55,6 +56,20 @@ impl Observer<AnyNode> for Measured {
     }
 }
 
+/// Counts the packets that the UPF drops because of who sent them.
+#[derive(Default)]
+struct FromStrangers(usize);
+
+impl Observer<AnyNode> for FromStrangers {
+    fn event(&mut self, event: &RunEvent<'_, Message, Timer, Event>) {
+        if let EventKind::Reported(Event::Upf(upf::Event::Dropped { reason, .. })) = event.kind
+            && *reason == upf::DropReason::WrongSender
+        {
+            self.0 += 1;
+        }
+    }
+}
+
 /// The core, and the radio outside of it.
 struct Lab {
     core: Core,
@@ -62,11 +77,18 @@ struct Lab {
     /// The number of the connection of the gNB.
     connection: u32,
     measured: Measured,
+    /// The latest packet of the phone in its tunnel.
+    uplink: Option<Message>,
 }
 
 impl Lab {
     fn new(supi: &str) -> Self {
-        let configuration = Configuration::parse(CONFIGURATION).unwrap();
+        Self::with(supi, "")
+    }
+
+    /// With something more in the configuration.
+    fn with(supi: &str, more: &str) -> Self {
+        let configuration = Configuration::parse(&format!("{CONFIGURATION}{more}")).unwrap();
         let keys = KeyFile::parse(KEYS, &configuration).unwrap();
         let core = Core::new(&configuration, &keys, Seed(1), 1_800_000_000).unwrap();
 
@@ -76,6 +98,7 @@ impl Lab {
             radio,
             connection: 0,
             measured: Measured::default(),
+            uplink: None,
         }
     }
 
@@ -87,6 +110,9 @@ impl Lab {
             self.radio.run_until(now, &mut ());
             for Outbound { from, to, message } in self.radio.take_outbound() {
                 assert_eq!(from, GNB);
+                if matches!(message, Message::N3(_)) {
+                    self.uplink = Some(message.clone());
+                }
                 let peer = match message {
                     Message::N2(_) | Message::N2Lost => Core::n2_peer(self.connection),
                     _ => Core::n3_peer(GNB_ADDRESS),
@@ -199,5 +225,46 @@ fn the_smf_has_another_address_than_the_upf() {
         let core = Core::new(&configuration, &keys, Seed(1), 0).unwrap();
         let addresses: Vec<_> = core.addresses.values().collect();
         assert_ne!(addresses[0], addresses[1]);
+    }
+}
+
+#[test]
+fn only_gnbs_on_the_list_serve_phones() {
+    for (id, is_served) in [("000001/24", true), ("000002/24", false)] {
+        let gnbs = format!("gnbs: [{{id: {id}, addresses: [{GNB_ADDRESS}]}}]");
+        let mut lab = Lab::with("imsi-999700000000001", &gnbs);
+        lab.run(Duration::from_millis(100));
+        lab.tell(Command::Register);
+        lab.run(Duration::from_millis(500));
+        lab.tell(open_session());
+        lab.run(Duration::from_millis(500));
+        lab.tell(ping());
+        lab.run(Duration::from_millis(500));
+        assert_eq!(lab.phone().is_registered(), is_served, "{id}");
+        assert_eq!(lab.phone().answered_pings(), u64::from(is_served), "{id}");
+    }
+}
+
+/// Also another gNB is a stranger for the tunnel of this phone.
+#[test]
+fn nobody_else_sends_in_the_tunnel_of_a_phone() {
+    let other = Ipv4Addr::new(192, 0, 2, 34);
+    let listed = format!("gnbs: [{{id: 000001/24, addresses: [{GNB_ADDRESS}, {other}]}}]");
+    for gnbs in ["", &listed] {
+        let mut lab = Lab::with("imsi-999700000000001", gnbs);
+        lab.run(Duration::from_millis(100));
+        for command in [Command::Register, open_session(), ping()] {
+            lab.tell(command);
+            lab.run(Duration::from_millis(500));
+        }
+        assert_eq!(lab.phone().answered_pings(), 1);
+        let copy = lab.uplink.unwrap();
+        for (from, dropped) in [(GNB_ADDRESS, 0), (other, 1)] {
+            let mut strangers = FromStrangers::default();
+            let sim = &mut lab.core.sim;
+            sim.send(Core::n3_peer(from), UPF, copy.clone(), &mut strangers);
+            sim.run_until(sim.now(), &mut strangers);
+            assert_eq!(strangers.0, dropped, "{from}");
+        }
     }
 }

@@ -1,12 +1,14 @@
 //! What the threads that read the sockets hand to the one that runs the core.
 
 use std::collections::VecDeque;
-use std::net::SocketAddrV4;
+use std::net::{Ipv4Addr, SocketAddrV4};
 use std::sync::{Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use rusty_core_sctp::Event;
 use rusty_core_transport::Report;
+
+use super::complaints::Strangers;
 
 /// How many octets can wait, for each of the two interfaces.
 const ROOM: usize = 4 * 1024 * 1024;
@@ -29,6 +31,8 @@ pub(super) struct Content {
     pub(super) n3: VecDeque<(SocketAddrV4, Vec<u8>)>,
     /// How many packets on N3 found no room.
     pub(super) lost: u64,
+    /// Who else sent packets on N3.
+    pub(super) strangers: Strangers,
     /// What waits, in octets.
     n2_size: usize,
     n3_size: usize,
@@ -60,6 +64,11 @@ impl Inbox {
         } else {
             content.lost += 1;
         }
+    }
+
+    /// Counts a packet of someone who is not on the list of gNBs.
+    pub(super) fn refuse_n3(&self, from: Ipv4Addr) {
+        self.lock().strangers.add(from.into());
     }
 
     /// Whether the core still runs.
@@ -94,7 +103,6 @@ impl Inbox {
 
 #[cfg(test)]
 mod tests {
-    use std::net::Ipv4Addr;
     use std::thread;
 
     use rusty_core_sctp::{AssociationId, Message};

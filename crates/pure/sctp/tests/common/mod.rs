@@ -2,11 +2,8 @@
 #![allow(
     dead_code,
     clippy::allow_attributes,
-    reason = "each test file uses its own part of this"
-)]
-#![expect(
     clippy::unwrap_used,
-    reason = "clippy.toml allows it in tests, but not in what tests call"
+    reason = "each test file uses its own part of this"
 )]
 
 use std::collections::BTreeMap;

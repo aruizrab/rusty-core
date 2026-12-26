@@ -20,7 +20,7 @@ use rusty_core_codec::{
 };
 use rusty_core_node::{Input, NodeId};
 use rusty_core_types::{Qfi, Teid};
-use rusty_core_upf::{DropReason, Event, Message, Traffic};
+use rusty_core_upf::{DropReason, Event, Gnbs, Message, Traffic};
 
 use crate::bench::*;
 
@@ -172,8 +172,12 @@ impl Running {
 
     /// A datagram arrives from the gNB.
     fn n3(&mut self, octets: Vec<u8>) -> Vec<(NodeId, Message)> {
+        self.n3_from(GNB, octets)
+    }
+
+    fn n3_from(&mut self, from: NodeId, octets: Vec<u8>) -> Vec<(NodeId, Message)> {
         let message = Message::N3(TunnelDatagram::new(octets));
-        self.bench.input(Input::Message { from: GNB, message })
+        self.bench.input(Input::Message { from, message })
     }
 
     /// The phone sends a packet in flow 9.
@@ -740,6 +744,108 @@ fn other_messages_about_tunnels_change_nothing() {
     let unreadable = Event::UnreadableTunnelPacket(gtpu::DecodeError::TooShort);
     assert_eq!(upf.bench.events, [unreadable]);
     assert_eq!(upf.bench.upf, before);
+}
+
+const STRANGER: NodeId = NodeId::new(3, 9);
+
+/// A UPF that can have strangers on N3.
+fn careful() -> Bench {
+    Bench::associated_with(|config| config.checks_senders = true)
+}
+
+#[test]
+fn strangers_cannot_send_as_a_phone() {
+    let mut upf = Running::on(careful(), session(PHONE));
+    upf.forwards_uplink(&from_phone());
+
+    let octets = from_phone();
+    let packet = in_tunnel(
+        upf.tunnel,
+        Some(uplink_flow(9)),
+        TunnelMessage::Data(&octets),
+    );
+    assert_eq!(upf.n3_from(STRANGER, packet), []);
+    upf.dropped(Some(upf.id), DropReason::WrongSender, octets.len());
+    assert_eq!(upf.traffic().uplink, packets(1));
+}
+
+/// Until the SMF tells the tunnel of the gNB, nobody can be known as the gNB.
+#[test]
+fn a_careful_upf_waits_until_it_knows_the_gnb() {
+    let request = with(session(PHONE), |request| {
+        request.fars[1].action = ApplyAction::DROP;
+        request.fars[1].forwarding = None;
+    });
+    let mut upf = Running::on(careful(), request.clone());
+    upf.drops_uplink(&from_phone(), DropReason::WrongSender);
+    // Without strangers, there is no reason to lose it.
+    Running::on(Bench::associated(), request).forwards_uplink(&from_phone());
+}
+
+#[test]
+fn only_the_gnb_itself_reports_a_lost_tunnel() {
+    let lost = |address| {
+        let message = TunnelMessage::ErrorIndication {
+            teid: Teid(AT_GNB),
+            address: IpAddr::V4(address),
+        };
+        let packet = gtpu::Packet {
+            teid: Teid(0),
+            sequence: Some(0),
+            container: None,
+            message,
+        };
+        packet.encode().unwrap()
+    };
+    let mut upf = Running::on(careful(), session(PHONE));
+    let before = upf.bench.upf.clone();
+    for (from, address, is_heard) in [
+        (GNB, GNB_ADDRESS, true),
+        (STRANGER, GNB_ADDRESS, false),
+        (GNB, ELSEWHERE, false),
+    ] {
+        assert_eq!(upf.n3_from(from, lost(address)), []);
+        let is_ignored = upf.bench.events == [Event::Ignored];
+        assert_eq!(is_ignored, !is_heard, "{from:?} {address}");
+        assert_eq!(upf.bench.upf, before);
+    }
+}
+
+/// The address comes from the gNB, through the AMF and the SMF.
+#[test]
+fn packets_of_phones_go_only_to_other_machines() {
+    let local = Ipv4Addr::LOCALHOST;
+    for (own, address, is_fine) in [
+        (N3, GNB_ADDRESS, true),
+        (N3, N3, false),
+        (N3, Ipv4Addr::UNSPECIFIED, false),
+        (N3, Ipv4Addr::BROADCAST, false),
+        (N3, Ipv4Addr::new(224, 0, 0, 1), false),
+        (N3, local, false),
+        (Ipv4Addr::new(127, 0, 0, 5), local, true),
+        (
+            Ipv4Addr::new(127, 0, 0, 5),
+            Ipv4Addr::new(127, 0, 0, 5),
+            false,
+        ),
+    ] {
+        let bench = Bench::associated_with(|config| {
+            config.n3_address = own;
+            config.gnbs = Gnbs::Anywhere { group: 7 };
+        });
+        let request = with(session(PHONE), |request| {
+            let forwarding = request.fars[1].forwarding.as_mut().unwrap();
+            let header = forwarding.outer_header.as_mut().unwrap();
+            header.0.addresses = Addresses::V4(address);
+        });
+        let mut upf = Running::on(bench, request);
+        if is_fine {
+            let sent = upf.downlink(to_phone());
+            assert_eq!(sent[0].0, NodeId::new(7, address.to_bits()));
+        } else {
+            upf.drops_downlink(to_phone(), Some(upf.id), DropReason::NoRoute);
+        }
+    }
 }
 
 /// A type of extension header that the receiver must understand gets the list of those

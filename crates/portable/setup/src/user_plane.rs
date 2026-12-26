@@ -125,6 +125,7 @@ fn phone_addresses(slice: u32) -> AddressRange {
 
 pub(crate) fn upf(
     gnbs: Gnbs,
+    checks_senders: bool,
     address: Ipv4Addr,
     smf: NodeId,
     data_network: NodeId,
@@ -136,6 +137,7 @@ pub(crate) fn upf(
         n3_address: address,
         smfs: [smf].into(),
         gnbs,
+        checks_senders,
         // The SMF names a data network by its DNN.
         data_networks: [(data_network, NetworkInstance(INTERNET.into()))].into(),
         // Neither restarts during a run.
