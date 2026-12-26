@@ -1884,6 +1884,51 @@ fn a_tunnel_can_go_as_soon_as_it_comes() {
     ));
 }
 
+/// The same, but then the UPF fails or the phone wants the session to end. No gNB has it.
+#[test]
+fn nobody_asks_the_gnb_once_the_tunnel_has_to_go() {
+    let connecting = || {
+        let mut core = Core::new();
+        let (context, transfer) = core.offered(1);
+        core.answer_transfer(&transfer, Ok(Transferred::Initiated));
+        (core, context)
+    };
+
+    let (mut core, context) = connecting();
+    core.network.fate = common::lose_first(common::MODIFICATION, usize::MAX);
+    core.update_from(AMF, context, None, Some(gnb_is_ready()));
+    core.suspend(context);
+    core.network.run(SECONDS * 15);
+    let sent = core.sent();
+    let transfers = sent.into_iter().filter_map(|(_, message)| match message {
+        Message::Namf(namf::Message::N1N2MessageTransfer(request)) => Some(request.operation.gnb),
+        _ => None,
+    });
+    assert_eq!(Vec::from_iter(transfers), [None]);
+
+    let (mut core, context) = connecting();
+    core.update_from(AMF, context, None, Some(gnb_is_ready()));
+    core.suspend(context);
+    let request = message(CLOSING, ReleaseRequest { cause: None });
+    core.update_from(AMF, context, Some(request), None);
+    let answers = core
+        .sent()
+        .into_iter()
+        .filter_map(|(_, message)| match message {
+            Message::Nsmf(nsmf::Message::UpdateSmContextResponse(answer)) => answer.result.ok(),
+            _ => None,
+        });
+    let answers = Vec::from_iter(answers);
+    assert_eq!(answers.len(), 3);
+    assert!(answers.iter().all(|answer| answer.gnb.is_none()));
+    assert!(answers.iter().any(|answer| answer.nas.is_some()));
+    let complete = ReleaseComplete { cause: None };
+    let (answer, sent) = core.phone_says(context, CLOSING, complete);
+    assert_eq!(answer, DONE);
+    assert_ended(&sent, context, false);
+    core.assert_nothing_is_left();
+}
+
 /// The phone may not have the session, so nobody keeps it.
 #[test]
 fn a_session_that_the_gnb_did_not_confirm_ends_with_the_connection() {

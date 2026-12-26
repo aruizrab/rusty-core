@@ -137,7 +137,15 @@ impl Stage {
 
     /// Whether a gNB may have the session.
     const fn is_at_gnb(&self) -> bool {
-        self.is_offered() && !matches!(self, Self::Suspending { .. } | Self::Suspended)
+        self.is_offered()
+            && !matches!(
+                self,
+                Self::Connecting {
+                    then_suspend: Some(_),
+                    ..
+                } | Self::Suspending { .. }
+                    | Self::Suspended
+            )
     }
 }
 
@@ -486,7 +494,7 @@ impl Smf {
         match session.stage {
             Stage::Creating { .. } | Stage::Postponed(_) => self.reject_late(id, cause, ctx),
             Stage::Connecting { .. } | Stage::Suspending { .. } => {
-                let stage = if let Stage::Connecting { .. } = session.stage {
+                let stage = if session.stage.is_at_gnb() {
                     Stage::Active
                 } else {
                     Stage::Suspended
