@@ -1,0 +1,45 @@
+/* The look of Rusty Core. README.md in this directory says what each token is for.
+   Dark is the default. A page follows the system, or sets data-theme on the root. */
+:root {
+  color-scheme: light dark;
+
+  /* Steel: surfaces, lines and text. This is nearly all of a screen. */
+  --ground: light-dark(#e3e5e7, #131416);
+  --plate: light-dark(#f7f8f9, #1c1e21);
+  --raised: light-dark(#ffffff, #282b2f);
+  --line: light-dark(#c5c9cd, #3a3e43);
+  --edge: light-dark(#767d85, #7a8188);
+  --ink: light-dark(#17191c, #eceef0);
+  --ink-soft: light-dark(#4c5259, #abb1b7);
+
+  /* Rust: the brand, links and the one main action. Never a state. */
+  --rust: light-dark(#9a3f12, #f08a4b);
+  --rust-fill: #a84616;
+  --on-rust: #ffffff;
+
+  /* Heat: only what runs or moves right now. Not for text. */
+  --heat: light-dark(#d94f06, #ffb03a);
+  --glow: light-dark(#ff8a3d66, #ff6a1c80);
+
+  /* States. Always with an icon and a word. */
+  --ok: light-dark(#0f6b4f, #5cc49b);
+  --warning: light-dark(#7a5600, #e3b341);
+  --fault: light-dark(#b3131f, #ff7a75);
+
+  /* Interfaces: lines, packets and marks, always with the name next to them. */
+  --n1: light-dark(#9f6c25, #b48e07);
+  --n2: light-dark(#125386, #29a8ee);
+  --n3: light-dark(#1f8d6b, #16856b);
+  --n4: light-dark(#8550ba, #8b6cd9);
+  --sbi: light-dark(#a40247, #e964a0);
+
+  --sans: "Archivo", "Helvetica Neue", Arial, sans-serif;
+  --mono: "JetBrains Mono", ui-monospace, Menlo, Consolas, monospace;
+
+  /* Plates are cut, not molded: small corners, and one light edge on top. */
+  --corner: 4px;
+  --bevel: inset 0 1px 0 light-dark(#ffffff, #ffffff1f), 0 1px 2px light-dark(#17191c33, #000000b3);
+}
+
+:root[data-theme="light"] { color-scheme: light; }
+:root[data-theme="dark"] { color-scheme: dark; }
