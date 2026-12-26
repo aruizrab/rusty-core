@@ -62,6 +62,8 @@ Parquet files also depend on the program that writes them, so its version is fix
 | `scenario` | [Hash of the scenario](scenarios.md#hash), which a comment does not change |
 | `seed` | Start of all random streams |
 | `repeatable` | `false` if radios outside took part. Then `scenario` and `seed` are missing. Otherwise this key is |
+| `replaced_identities` | `true` if the permanent identities are [not the real ones](run.md#what-a-recording-says-about-people). Otherwise this key is missing |
+| `hidden_user_packets` | `true` if the packets of phones are zeros. Otherwise this key is missing |
 | `tables` | Version of the columns of the [event tables](#events) (`schema`), and what wrote the Parquet file (`parquet_writer`) |
 | `files` | Length in octets and SHA-256 of each file |
 
@@ -138,7 +140,9 @@ is the number of the node, as in its `started` row.
 A packet with `stands_for` in `data` is an example for that many packets.
 
 The tables hold no keys: they are zeros, as in the captures. They do hold the permanent
-identities (SUPI) of the simulated phones in the clear.
+identities (SUPI) of simulated phones in the clear. `run` replaces those of phones outside and records zeros
+for their packets, unless its configuration says otherwise. [What a recording says about
+people](run.md#what-a-recording-says-about-people) lists what it still reveals.
 
 `schema` in the manifest, and `rusty_core.schema` in the metadata of the Parquet file,
 change when a column does, or what it means. The values of `name` and the fields in `data`

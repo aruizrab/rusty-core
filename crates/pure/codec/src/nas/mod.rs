@@ -33,6 +33,7 @@ mod convert;
 mod elements;
 mod envelope;
 mod error;
+mod hide;
 mod messages;
 mod security;
 pub mod sm;
@@ -44,6 +45,7 @@ pub use elements::{
 };
 pub use envelope::{Pdu, ProtectedMessage, SecurityHeader, protect};
 pub use error::{DecodeError, EncodeError};
+pub use hide::with_other_identities;
 pub use messages::{
     AuthenticationFailure, AuthenticationReject, AuthenticationRequest, AuthenticationResponse,
     DeregistrationAccept, DeregistrationRequest, DlNasTransport, GmmStatus, IdentityRequest,
