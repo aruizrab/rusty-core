@@ -351,3 +351,33 @@ fn a_message_about_an_unknown_phone_changes_nothing() {
         assert_eq!(did.len(), 2);
     }
 }
+
+/// TS 38.413 §8.3.3.2. A phone that was lost before had sessions too, but not those that
+/// were released since.
+#[test]
+fn names_the_sessions_that_ended_with_the_connection() {
+    for is_lost in [false, true] {
+        for (released, left) in [(&[][..], &[5, 6][..]), (&[5], &[6]), (&[5, 6], &[])] {
+            let mut bench = Bench::with_phone(7);
+            bench.amf(set_up(vec![good(5), good(6)]));
+            if is_lost {
+                bench.phone(PHONE, Uplink::Release);
+            }
+            if !released.is_empty() {
+                bench.amf(release(released));
+            }
+            let command = ngap::UeContextReleaseCommand {
+                ue_ids: ngap::UeNgapIds::Amf(amf_id(7)),
+                cause: Some(Cause::Nas(CauseNas::NormalRelease)),
+            };
+            let did = bench.amf(command);
+            let listed = did.iter().find_map(|did| match did {
+                Did::ToAmf(ngap::Message::UeContextReleaseComplete(it)) => Some(&it.sessions),
+                _ => None,
+            });
+            let expected = (!left.is_empty())
+                .then(|| Vec::from_iter(left.iter().map(|id| ListedSession(session(*id)))));
+            assert_eq!(listed, Some(&expected));
+        }
+    }
+}

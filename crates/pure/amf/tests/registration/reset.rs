@@ -235,6 +235,7 @@ fn wrong_numbers_end_the_connections_that_they_name() {
             amf_ue_id: amf,
             ran_ue_id: ran,
             location: None,
+            sessions: None,
             diagnostics: None,
         };
         let reported = Event::ReportedByGnb {
