@@ -385,12 +385,15 @@ fn what_an_smf_has_waits_for_the_path_switch() {
     assert_eq!(log.smf, transferred(Ok(Transferred::Initiated)));
 }
 
-/// The old gNB asked the AMF for a handover, and did not wait for it.
+/// The old gNB asked the AMF for a handover, and did not wait for it. What an SMF has for the phone
+/// goes to the new gNB.
 #[test]
 fn a_path_switch_ends_a_handover() {
     let (mut network, _) = with_sessions();
     let HandoverRequest { amf_ue_id, .. } = prepare(&mut network);
     assert_ne!(amf_ue_id, network.id);
+    let release = ToGnb::Release(Transfer(vec![3]));
+    transfer(&mut network, SMF, 5, release).assert_silent();
     let log = network.n2_from(OTHER_GNB, moved(&network, &[5, 6], &[]));
     assert!(matches!(
         log.n2[..],
@@ -402,7 +405,14 @@ fn a_path_switch_ends_a_handover() {
     for (request, octet) in asked.iter().filter(is_switch).zip(1..) {
         last = answer_update(&mut network, request, done(octet));
     }
-    acknowledged(&last);
+    let [
+        ngap::Message::PathSwitchRequestAcknowledge(_),
+        ngap::Message::PduSessionResourceReleaseCommand(command),
+    ] = &last.n2[..]
+    else {
+        panic!("unexpected {:?}", last.n2);
+    };
+    assert_eq!(command.ran_ue_id, NEW_RAN_ID);
     // Meanwhile, it cannot be handed over again.
     let (mut network, _) = with_sessions();
     network.n2_from(OTHER_GNB, moved(&network, &[5, 6], &[]));

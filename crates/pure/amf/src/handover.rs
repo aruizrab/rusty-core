@@ -39,6 +39,9 @@ pub(crate) const TIMEOUT: Duration = Duration::from_secs(10);
 pub(crate) const FAILED: Cause =
     Cause::RadioNetwork(CauseRadioNetwork::HoFailureInTarget5gcNgranNodeOrTargetSystem);
 
+/// The phone does something else.
+pub(crate) const NOT_NOW: Cause = Cause::RadioNetwork(CauseRadioNetwork::HoTargetNotAllowed);
+
 const UNSPECIFIED: Cause = Cause::RadioNetwork(CauseRadioNetwork::Unspecified);
 
 /// The subscription does not say how much a phone may send, but the new gNB has to be told. This
@@ -554,7 +557,8 @@ impl Amf {
         self.resume_deliveries(id, ctx);
     }
 
-    fn stop_handover(&mut self, id: AmfUeNgapId, cause: Cause, ctx: &mut Ctx<'_, Self>) {
+    /// The same, but what waited for the end of the handover still waits.
+    pub(crate) fn stop_handover(&mut self, id: AmfUeNgapId, cause: Cause, ctx: &mut Ctx<'_, Self>) {
         let handover = self.drop_handover(id, cause, ctx);
         // Otherwise the old gNB does not wait for an answer any more.
         if let Some(handover) = handover.filter(|handover| handover.stage != Stage::Commanded) {
@@ -617,8 +621,7 @@ impl Amf {
     /// is sent before.
     pub(crate) fn stop_moving(&mut self, id: AmfUeNgapId, ctx: &mut Ctx<'_, Self>) {
         if self.phones.handover(id).is_some() {
-            let cause = Cause::RadioNetwork(CauseRadioNetwork::HoTargetNotAllowed);
-            self.stop_handover(id, cause, ctx);
+            self.stop_handover(id, NOT_NOW, ctx);
             let held = self.phones.take_held(id);
             self.deliver_now(id, held, ctx);
         }

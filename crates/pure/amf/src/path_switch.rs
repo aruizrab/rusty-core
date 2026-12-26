@@ -23,7 +23,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     Amf, Event, Timer,
-    handover::SMF_TIMEOUT,
+    handover::{NOT_NOW, SMF_TIMEOUT},
     n2::{send_error, send_ngap},
     phones::Connection,
 };
@@ -113,7 +113,8 @@ impl Amf {
         ignored: Option<CriticalityDiagnostics>,
         ctx: &mut Ctx<'_, Self>,
     ) {
-        self.stop_moving(id, ctx);
+        // What waited for the end of a handover must not go to the old gNB. It waits on.
+        self.stop_handover(id, NOT_NOW, ctx);
         // It can have moved on before the SMFs answered, and nobody waits for the answers any more.
         self.end_switch(id, ctx);
         let profile = self.phones.profile(id);
