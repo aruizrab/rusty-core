@@ -93,11 +93,11 @@ What works and what does not:
 | TCP | Not yet ([#29](https://github.com/aruizrab/rusty-core/issues/29)) |
 | Everything else, packets in fragments, IPv6 | No |
 
-A phone does not hear that a host cannot be reached or an address is closed. It only gets no answer. The program says
+A phone does not hear that a host cannot be reached or an address is closed. It only gets no answer ([#393](https://github.com/aruizrab/rusty-core/issues/393)). The program says
 once a second how many packets it refused.
 
-A phone can have 64 conversations at once, and all phones together 512. More end the one that was silent for longest. One
-also ends when the phone sends nothing for five minutes, or for pings one minute.
+A phone can have 64 conversations at once, in all of its data sessions together, and all phones 512. For one more, it gives
+up the one in which it was silent for longest. If all phones have too many, the one with the most does. A conversation also ends when the phone sends nothing for five minutes, or for pings one minute.
 
 Whether normal users can send pings is a setting of Linux, with the lowest and the highest number of their group. Docker
 usually opens it for its containers. Elsewhere, for example for everybody:

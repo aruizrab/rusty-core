@@ -32,7 +32,7 @@ Nothing else reaches the outside world.
 |---|---|---|---|
 | Clock | Virtual | Wall clock | Wall clock |
 | Processes | One | One | One per function |
-| Outside peers | None | Radio and phone simulators over N2 and N3 | The same |
+| Outside peers | None | Radio and phone simulators over N2 and N3, and real networks over N6 | The same |
 | Between functions | Direct calls, or HTTP/2 [later](#rules) | The same | HTTP/2, PFCP |
 | Same bytes every time | Yes | No | No |
 | Pause, step, snapshot, fork | Yes | No | No |

@@ -15,6 +15,7 @@ use rustix::net::{AddressFamily, SocketFlags, SocketType, ipproto, socket_with};
 use rusty_core_codec::icmp::{Echo, EchoKind};
 use rusty_core_codec::udp::Datagram;
 use rusty_core_scenario::Block;
+use rusty_core_types::{PduSessionId, Supi};
 
 use super::inbox::Inbox;
 
@@ -51,11 +52,16 @@ pub(super) struct Gateway {
 struct Conversations {
     numbers: BTreeMap<Parties, u64>,
     by_number: BTreeMap<u64, Conversation>,
+    /// The address that each data session got last, and whose it is. A phone has another one in
+    /// each session, and all count together.
+    addresses: BTreeMap<(Supi, PduSessionId), Ipv4Addr>,
+    owners: BTreeMap<Ipv4Addr, Supi>,
     /// Never one that was there before, so that nothing late gets into another conversation.
     next: u64,
 }
 
 struct Conversation {
+    owner: Supi,
     parties: Parties,
     socket: Arc<UdpSocket>,
     /// When the phone last said something.
@@ -101,7 +107,21 @@ impl Gateway {
         Kind::Ping.socket().is_ok()
     }
 
-    /// Sends a packet of a phone. The network may lose any packet, so nobody hears of errors.
+    /// A phone has got this address. What still arrives for whoever had it before gets lost.
+    pub(super) fn opened(&self, owner: Supi, session: PduSessionId, address: Ipv4Addr) {
+        let mut conversations = self.lock();
+        let before = conversations.addresses.insert((owner, session), address);
+        // Somebody else may have it by now.
+        let before = before.filter(|old| conversations.owners.get(old) == Some(&owner));
+        for old in before.into_iter().chain([address]) {
+            conversations.owners.remove(&old);
+            conversations.end_all(|it| *it.parties.phone.ip() == old);
+        }
+        conversations.owners.insert(address, owner);
+    }
+
+    /// Sends a packet of a phone. The network may lose any packet, so nobody hears of errors. A
+    /// packet gets lost too if it comes from an address that no phone has.
     pub(super) fn send(&self, packet: &[u8], now: Duration) -> Result<(), Refusal> {
         let ping = Echo::decode(packet).filter(|ping| ping.kind == EchoKind::Request);
         let (parties, data) = if let Some(ping) = ping {
@@ -145,7 +165,9 @@ impl Gateway {
             known.heard = now;
             return Ok(Arc::clone(&known.socket));
         }
-        conversations.make_room(*parties.phone.ip());
+        let owner = conversations.owners.get(parties.phone.ip()).copied();
+        let owner = owner.ok_or(io::ErrorKind::NotFound)?;
+        conversations.make_room(owner);
         let socket = parties.kind.socket()?;
         // From now on it only hears of this host.
         socket.connect(parties.host)?;
@@ -160,6 +182,7 @@ impl Gateway {
         )?;
         let socket = Arc::new(socket);
         let conversation = Conversation {
+            owner,
             parties,
             socket: Arc::clone(&socket),
             heard: now,
@@ -171,16 +194,8 @@ impl Gateway {
 
     /// Ends the conversations in which the phone has been silent for too long.
     fn end_silent(&self, now: Duration) {
-        let mut conversations = self.lock();
         let is_over = |it: &Conversation| now.saturating_sub(it.heard) > it.parties.kind.patience();
-        let all = conversations.by_number.iter();
-        let over: Vec<_> = all
-            .filter(|(_, it)| is_over(it))
-            .map(|(id, _)| *id)
-            .collect();
-        for number in over {
-            conversations.end(number);
-        }
+        self.lock().end_all(is_over);
     }
 
     /// Reads what hosts answer into `inbox` until the core ends, and ends silent conversations.
@@ -211,8 +226,10 @@ impl Gateway {
                 };
                 let (parties, socket) = (conversation.parties, Arc::clone(&conversation.socket));
                 drop(conversations);
-                // An error is about an earlier packet, such as that nobody listens there.
-                if let Ok(length) = socket.recv(&mut buffer)
+                // An error is about an earlier packet, such as that nobody listens there. The
+                // kernel hands over answers to pings whoever sent them.
+                if let Ok((length, from)) = socket.recv_from(&mut buffer)
+                    && from == parties.host.into()
                     && let Some(packet) = parties.answer(&buffer[..length])
                 {
                     inbox.add_n6(packet);
@@ -228,25 +245,42 @@ impl Gateway {
 }
 
 impl Conversations {
-    /// Ends old conversations if there is no room for one more of this phone: those in which
-    /// the phone has been silent for longest.
-    fn make_room(&mut self, phone: Ipv4Addr) {
-        let is_of_phone = |it: &Conversation| *it.parties.phone.ip() == phone;
-        let all = self.by_number.values();
-        if all.filter(|it| is_of_phone(it)).count() >= MOST_OF_PHONE {
-            self.end_oldest(is_of_phone);
+    /// Ends an old conversation if there is no room for one more of this phone.
+    ///
+    /// If all phones together have too many, the one with the most has to give one up. So those
+    /// that use many cannot push out those that use few.
+    fn make_room(&mut self, owner: Supi) {
+        let mut counts = BTreeMap::<Supi, usize>::new();
+        for conversation in self.by_number.values() {
+            *counts.entry(conversation.owner).or_default() += 1;
         }
-        if self.by_number.len() >= MOST {
-            self.end_oldest(|_| true);
+        if counts
+            .get(&owner)
+            .is_some_and(|&count| count >= MOST_OF_PHONE)
+        {
+            self.end_oldest(owner);
+        } else if self.by_number.len() >= MOST
+            && let Some((&greediest, _)) = counts.iter().max_by_key(|(_, count)| **count)
+        {
+            self.end_oldest(greediest);
         }
     }
 
-    fn end_oldest(&mut self, counts: impl Fn(&Conversation) -> bool) {
-        let all = self.by_number.iter().filter(|(_, it)| counts(it));
+    /// Ends the conversation in which this phone has been silent for longest.
+    fn end_oldest(&mut self, owner: Supi) {
+        let all = self.by_number.iter().filter(|(_, it)| it.owner == owner);
         let oldest = all
             .min_by_key(|(_, it)| it.heard)
             .map(|(number, _)| *number);
         if let Some(number) = oldest {
+            self.end(number);
+        }
+    }
+
+    fn end_all(&mut self, is_over: impl Fn(&Conversation) -> bool) {
+        let all = self.by_number.iter().filter(|(_, it)| is_over(it));
+        let over: Vec<_> = all.map(|(number, _)| *number).collect();
+        for number in over {
             self.end(number);
         }
     }
@@ -328,9 +362,19 @@ mod tests {
     const OTHER: SocketAddrV4 = SocketAddrV4::new(Ipv4Addr::new(10, 0, 0, 2), 4000);
     const PATIENCE: Duration = Duration::from_secs(5);
 
-    /// A gateway that opens this machine, and hosts there.
+    fn supi(number: u32) -> Supi {
+        format!("imsi-99970{number:010}").parse().unwrap()
+    }
+
+    fn session(number: u8) -> PduSessionId {
+        PduSessionId::new(number).unwrap()
+    }
+
+    /// A gateway that opens this machine and knows two phones, and hosts there.
     fn gateway<const N: usize>() -> (Gateway, [UdpSocket; N]) {
         let gateway = Gateway::open(vec![Block::one(Ipv4Addr::LOCALHOST)]).unwrap();
+        gateway.opened(supi(1), session(1), *PHONE.ip());
+        gateway.opened(supi(2), session(1), *OTHER.ip());
         let hosts = [(); N].map(|()| {
             let host = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
             host.set_read_timeout(Some(PATIENCE)).unwrap();
@@ -447,42 +491,120 @@ mod tests {
         conversations.by_number.len()
     }
 
+    /// It has two data sessions, with an address in each.
     #[test]
     fn a_phone_has_only_so_many_conversations() {
         let (gateway, [host]) = gateway();
-        let begin = |phone: Ipv4Addr, port| {
-            let second = Duration::from_secs(u64::from(port));
-            say(&gateway, SocketAddrV4::new(phone, port), &host, second)
+        let second = SocketAddrV4::new(Ipv4Addr::new(10, 0, 0, 77), 1);
+        gateway.opened(supi(1), session(2), *second.ip());
+        let phone = |port| match port % 2 {
+            0 => SocketAddrV4::new(*PHONE.ip(), port),
+            _ => SocketAddrV4::new(*second.ip(), port),
         };
-        let most = u16::try_from(MOST_OF_PHONE).unwrap();
-        begin(*OTHER.ip(), 0);
-        let ports: Vec<_> = (1..=most).map(|port| begin(*PHONE.ip(), port)).collect();
-        assert_eq!(count(&gateway), 1 + MOST_OF_PHONE);
-        // The first one is not the oldest any more, so the second one has to go.
-        let now = Duration::from_secs(1000);
-        let again = |port, phone: SocketAddrV4| {
+        let say = |phone, now| say(&gateway, phone, &host, Duration::from_secs(now));
+        let has = |phone| {
             let parties = Parties {
                 kind: Kind::Udp,
-                phone: SocketAddrV4::new(*phone.ip(), port),
+                phone,
                 host: address(&host),
             };
             gateway.lock().numbers.contains_key(&parties)
         };
-        let first = SocketAddrV4::new(*PHONE.ip(), 1);
-        assert_eq!(say(&gateway, first, &host, now), ports[0]);
-        begin(*PHONE.ip(), most + 1);
+        say(OTHER, 0);
+        let most = u16::try_from(MOST_OF_PHONE).unwrap();
+        let ports: Vec<_> = (1..=most).map(|it| say(phone(it), it.into())).collect();
         assert_eq!(count(&gateway), 1 + MOST_OF_PHONE);
-        assert!(again(0, OTHER) && again(1, PHONE) && again(3, PHONE));
-        assert!(!again(2, PHONE));
+        // The first one is not the oldest any more, so the second one has to go.
+        assert_eq!(say(phone(1), 1000), ports[0]);
+        say(phone(most + 1), 1000);
+        assert_eq!(count(&gateway), 1 + MOST_OF_PHONE);
+        assert!(has(OTHER) && has(phone(1)) && has(phone(3)));
+        assert!(!has(phone(2)));
+    }
 
-        // Many phones share the rest.
-        for phone in 0..u32::try_from(MOST).unwrap() {
-            begin(
-                Ipv4Addr::from_bits(PHONE.ip().to_bits() + 100 + phone),
-                2000,
-            );
+    #[test]
+    fn those_with_many_conversations_make_room_for_others() {
+        let (gateway, [host]) = gateway();
+        let begin = |phone: u32, port| {
+            let address = Ipv4Addr::from_bits(0x0A01_0000 + phone);
+            if port == 1 {
+                gateway.opened(supi(phone), session(1), address);
+            }
+            // Those with few are silent for longest.
+            let now = Duration::from_secs(phone.into());
+            say(&gateway, SocketAddrV4::new(address, port), &host, now);
+        };
+        let most = u16::try_from(MOST_OF_PHONE).unwrap();
+        for phone in 100..200 {
+            begin(phone, 1);
+        }
+        for phone in 1000..1008 {
+            (1..=most).for_each(|port| begin(phone, port));
         }
         assert_eq!(count(&gateway), MOST);
+        let conversations = gateway.lock();
+        let of = |phone| {
+            let all = conversations.by_number.values();
+            all.filter(|it| it.owner == supi(phone)).count()
+        };
+        assert!((100..200).all(|phone| of(phone) == 1));
+        assert!((1000..1008).all(|phone| of(phone) > 40));
+    }
+
+    #[test]
+    fn a_new_owner_of_an_address_gets_nothing_from_before() {
+        let (gateway, [host]) = gateway();
+        let say = |phone| {
+            let packet = packet(phone, address(&host), b"question");
+            gateway.send(&packet, Duration::ZERO).unwrap();
+            count(&gateway)
+        };
+        assert_eq!((say(PHONE), say(OTHER)), (1, 2));
+        // The first phone opens its session again, and the second one gets the old address.
+        gateway.opened(supi(1), session(1), Ipv4Addr::new(10, 0, 0, 3));
+        assert_eq!(count(&gateway), 1);
+        assert_eq!(say(PHONE), 1, "nobody has this address");
+        gateway.opened(supi(2), session(2), *PHONE.ip());
+        assert_eq!(say(PHONE), 2);
+        // It keeps the address when the first phone opens another one.
+        gateway.opened(supi(1), session(1), Ipv4Addr::new(10, 0, 0, 4));
+        assert_eq!(count(&gateway), 2);
+        // Without having opened that session again, the owner changes.
+        gateway.opened(supi(3), session(1), *PHONE.ip());
+        assert_eq!(count(&gateway), 1);
+        gateway.opened(supi(2), session(2), Ipv4Addr::new(10, 0, 0, 5));
+        assert_eq!(say(PHONE), 2, "the third phone has this address");
+    }
+
+    /// As the kernel does with answers to pings, this socket takes something from everybody.
+    #[test]
+    fn an_answer_of_somebody_else_is_dropped() {
+        let (gateway, [host, stranger]) = gateway();
+        let parties = Parties {
+            kind: Kind::Udp,
+            phone: PHONE,
+            host: address(&host),
+        };
+        let socket = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let here = address(&socket);
+        let data = epoll::EventData::new_u64(7);
+        epoll::add(&gateway.poll, &socket, data, epoll::EventFlags::IN).unwrap();
+        let conversation = Conversation {
+            owner: supi(1),
+            parties,
+            socket: Arc::new(socket),
+            heard: Duration::ZERO,
+        };
+        gateway.lock().by_number.insert(7, conversation);
+        stranger.send_to(b"forged", here).unwrap();
+        host.send_to(b"real", here).unwrap();
+        let inbox = Inbox::default();
+        thread::scope(|scope| {
+            scope.spawn(|| gateway.read(&inbox, || Duration::ZERO));
+            let content = inbox.take(PATIENCE);
+            inbox.end();
+            assert_eq!(content.n6, [packet(address(&host), PHONE, b"real")]);
+        });
     }
 
     #[test]
@@ -499,6 +621,7 @@ mod tests {
         let mut conversations = gateway.lock();
         conversations.numbers.insert(ping, 99);
         let ping = Conversation {
+            owner: supi(1),
             parties: ping,
             socket,
             heard: Duration::ZERO,

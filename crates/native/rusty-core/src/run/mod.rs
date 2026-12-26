@@ -16,13 +16,14 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use rusty_core_codec::traffic::{IpPacket, TunnelDatagram};
 use rusty_core_dataset::Recorder;
-use rusty_core_node::{Observer, RunEvent, Time};
+use rusty_core_node::{EventKind, Observer, RunEvent, Time};
 use rusty_core_scenario::{Access, Configuration, KeyFile, LiveCapture, Problem, SctpChoice};
 use rusty_core_sctp::Config;
 use rusty_core_setup::{
     AMF, AnyNode, Between, Event, INTERNET, LiveCore, Message, Timer, UPF, outside_address,
 };
 use rusty_core_sim::{Outbound, Sim};
+use rusty_core_smf as smf;
 use rusty_core_transport::{Choice, Report, Settings, Transport};
 use signal_hook::consts::{SIGINT, SIGTERM};
 
@@ -125,6 +126,7 @@ pub(crate) fn run(
     let mut observers = Observers {
         printer: Printer::new(&names, &[], io::BufWriter::new(io::stdout().lock())),
         recording: directory.map(start).transpose()?,
+        gateway: gateway.as_ref(),
         has_warned: false,
     };
     let allowed = parsed.gnbs.as_ref();
@@ -158,6 +160,8 @@ struct Observers<'a, W> {
     printer: Printer<'a, W>,
     /// With its directory.
     recording: Option<(&'a Path, Recording<'a>)>,
+    /// Has to know which phone has which address.
+    gateway: Option<&'a Gateway>,
     /// Whether the user knows that recording has failed.
     has_warned: bool,
 }
@@ -165,6 +169,15 @@ struct Observers<'a, W> {
 impl<W: Write> Observer<AnyNode> for Observers<'_, W> {
     fn event(&mut self, event: &RunEvent<'_, Message, Timer, Event>) {
         self.printer.event(event);
+        if let Some(gateway) = self.gateway
+            && let EventKind::Reported(Event::Smf(smf::Event::DataSessionOpened {
+                supi,
+                session,
+                address,
+            })) = event.kind
+        {
+            gateway.opened(*supi, *session, *address);
+        }
         if let Some((_, recording)) = &mut self.recording {
             recording.observer().event(event);
         }

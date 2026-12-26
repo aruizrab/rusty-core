@@ -324,7 +324,8 @@ fn over_our_own_sctp_to_a_real_network() {
 
     // Without that right, it says so.
     let vm = &mut run.lab.vm;
-    vm.run("killall -TERM rusty-core; echo 1 0 >/proc/sys/net/ipv4/ping_group_range");
+    vm.run("killall -TERM rusty-core; while pidof rusty-core; do sleep 0.1; done");
+    vm.run("echo 1 0 >/proc/sys/net/ipv4/ping_group_range");
     vm.run("user with /run/rusty-core run core.yaml keys.yaml 2>&1 | grep pings");
     run.lab
         .wait_for_line("warning: pings of phones will not be answered");

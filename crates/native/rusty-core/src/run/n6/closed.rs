@@ -1,5 +1,6 @@
 //! Which addresses phones do not reach.
 
+use std::io;
 use std::net::{Ipv4Addr, UdpSocket};
 
 use rusty_core_scenario::Block;
@@ -59,7 +60,13 @@ impl Doorkeeper {
 /// Whether this machine has the address. Asking each time finds those that it got a moment ago.
 fn is_ours(address: Ipv4Addr) -> bool {
     // Only then can a socket have it.
-    UdpSocket::bind((address, 0)).is_ok()
+    !is_elsewhere(UdpSocket::bind((address, 0)))
+}
+
+/// Whether the kernel says that another machine has the address. Any other error, such as too
+/// many open files, says nothing about that, so the address stays closed.
+fn is_elsewhere<T>(bound: io::Result<T>) -> bool {
+    bound.is_err_and(|error| error.kind() == io::ErrorKind::AddrNotAvailable)
 }
 
 #[cfg(test)]
@@ -121,6 +128,15 @@ mod tests {
             assert!(!opens(&[wide], [169, 254, 169, 254]));
         }
         assert!(opens(&["169.254.169.254"], [169, 254, 169, 254]));
+    }
+
+    #[test]
+    fn an_unclear_answer_of_the_kernel_opens_nothing() {
+        let too_many_files = io::Error::from(rustix::io::Errno::MFILE);
+        assert!(!is_elsewhere::<()>(Err(too_many_files)));
+        assert!(!is_elsewhere(Ok(())));
+        let elsewhere = UdpSocket::bind(("192.0.2.1", 0));
+        assert!(is_elsewhere(elsewhere));
     }
 
     /// Tests can only be sure of this one address.
