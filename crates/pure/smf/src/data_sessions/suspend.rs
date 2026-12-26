@@ -17,7 +17,14 @@ impl Smf {
             return;
         };
         match &mut session.stage {
-            Stage::Connecting { then_suspend, .. } => {
+            Stage::Connecting {
+                then_suspend,
+                then_activate,
+                ..
+            } => {
+                if let Some(outdated) = then_activate.take() {
+                    answer_update(outdated, Err(update_error(Error::SystemFailure)), ctx);
+                }
                 if let Some(earlier) = then_suspend.replace(update) {
                     answer_update(earlier, Ok(Updated::default()), ctx);
                 }
@@ -86,7 +93,10 @@ impl Smf {
             }
             // The old tunnel goes first.
             (Stage::Active, _) => self.drop_tunnel(id, None, Some(update), ctx),
-            (Stage::Suspending { then_activate, .. }, _) => {
+            (
+                Stage::Connecting { then_activate, .. } | Stage::Suspending { then_activate, .. },
+                _,
+            ) => {
                 if let Some(earlier) = then_activate.replace(update) {
                     answer_update(earlier, Err(update_error(Error::SystemFailure)), ctx);
                 }
@@ -103,10 +113,14 @@ impl Smf {
             Some(&Stage::Connecting {
                 update,
                 then_suspend,
+                then_activate,
             }) => {
                 self.user_plane_connected(id, update, ctx);
                 if let Some(update) = then_suspend {
                     self.suspend(id, update, ctx);
+                }
+                if let Some(update) = then_activate {
+                    self.activate(id, update, ctx);
                 }
             }
             // Step 7.

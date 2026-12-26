@@ -80,9 +80,10 @@
 //!  │<─ Service Accept ──────────│                          │
 //! ```
 //!
-//! The gNB gets the new keys of the phone at once, with the accept if there is nothing to
-//! wait for. It gets each tunnel as soon as it is there. The phone gets the accept after the
-//! last one (TS 23.502 §4.2.3.2, step 12).
+//! The gNB gets the new keys of the phone at once, because it asks for them (TS 23.502
+//! §4.2.3.2, step 3a, and TS 38.413 §8.6.1.2), with the accept if there is nothing to wait for.
+//! It gets each tunnel as soon as it is there, and the phone gets the accept after the last one
+//! (step 12).
 //!
 //! A registered phone that lost its connection asks for a service (TS 24.501 §5.6.1). Both
 //! sides say which sessions they have, so that they agree afterwards. If the AMF cannot check

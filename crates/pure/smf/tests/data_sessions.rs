@@ -2111,6 +2111,46 @@ fn a_new_tunnel_waits_for_the_end_of_the_old_one() {
     assert_suspended(&core);
 }
 
+/// The connection ends and the phone comes back before the UPF has answered about the tunnel
+/// to the old gNB.
+#[test]
+fn a_new_tunnel_waits_for_the_old_one_to_be_set_up() {
+    let failed = |answer: &Result<Updated, UpdateError>| {
+        let error = answer.as_ref().err().map(|error| error.error);
+        error == Some(nsmf::Error::SystemFailure)
+    };
+    let (mut core, context, transfer) = suspended();
+    let address = |last| TunnelAddress::V4(Ipv4Addr::new(192, 0, 2, last));
+    for is_lost in [true, false] {
+        core.activate(context);
+        assert_eq!(core.all_updated(), [Ok(again(&transfer))]);
+        core.update_from(AMF, context, None, Some(set_up(address(2), 1)));
+        if is_lost {
+            core.suspend(context);
+        }
+        core.activate(context);
+        let mut answers = core.all_updated();
+        assert_eq!(answers.pop(), Some(Ok(again(&transfer))));
+        assert_eq!(answers, vec![DONE; 1 + usize::from(is_lost)]);
+        assert_suspended(&core);
+        core.gnb_says(context, set_up(address(3), 1)).0.unwrap();
+        assert_tunnel(&core, Ipv4Addr::new(192, 0, 2, 3));
+    }
+
+    // The new connection ends too, or the AMF asks twice.
+    core.activate(context);
+    core.all_updated();
+    core.update_from(AMF, context, None, Some(set_up(address(2), 1)));
+    core.activate(context);
+    core.activate(context);
+    core.suspend(context);
+    let answers = core.all_updated();
+    assert_eq!(answers.len(), 4);
+    assert_eq!(answers.iter().filter(|it| failed(it)).count(), 2);
+    assert_eq!(answers.iter().filter(|it| **it == DONE).count(), 2);
+    assert_suspended(&core);
+}
+
 /// A session that is not there yet, or not for long.
 #[test]
 fn a_session_that_the_phone_does_not_have_gets_no_tunnel() {

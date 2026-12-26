@@ -97,6 +97,8 @@ enum Stage {
         update: Asker,
         /// The AMF wants to take the tunnel down already.
         then_suspend: Option<Asker>,
+        /// The phone is back already, so that the AMF wants a tunnel to another gNB after that.
+        then_activate: Option<Asker>,
     },
     /// Packets can go both ways.
     Active,
@@ -124,12 +126,13 @@ impl Stage {
             Self::Connecting {
                 update,
                 then_suspend,
-            } => [Some(update), then_suspend],
+                then_activate,
+            } => [Some(update), then_suspend, then_activate],
             Self::Suspending {
                 update,
                 then_activate,
-            } => [update, then_activate],
-            _ => [None, None],
+            } => [update, then_activate, None],
+            _ => [None; 3],
         };
         updates.into_iter().flatten()
     }

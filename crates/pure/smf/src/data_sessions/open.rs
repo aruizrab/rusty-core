@@ -366,6 +366,7 @@ impl Smf {
                 let stage = Stage::Connecting {
                     update,
                     then_suspend: None,
+                    then_activate: None,
                 };
                 self.enter(id, stage, None, ctx);
                 if self.modify(seid, rules::towards(tunnel), ctx).is_err() {
