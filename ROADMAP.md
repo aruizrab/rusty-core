@@ -70,7 +70,7 @@ There is no rush to 1.0, and work goes on until everything in the [goals](docs/g
 - **The scale target leaves very little room.** 100,000 phones registering and opening a session within
   60 seconds on one CPU core is 600 microseconds per phone, for the phone, the radio and the core
   together. One GiB of memory is about 10 KB per phone. Both hold today with the default settings, also
-  with everything recorded, but a slow or busy machine can still miss the time, and only about 5% of the memory
+  with everything recorded, but a slow or busy machine can still miss the time, and little of the memory
   is left. With everything recorded and `profile_b` concealment, the time is missed.
   [performance.md](docs/performance.md) has the numbers. Every new feature uses more of both, so CI measures them.
 - **Breadth.** The specifications are huge, and this plan adds a simulator, a data pipeline, an agent
