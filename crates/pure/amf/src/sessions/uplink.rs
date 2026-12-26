@@ -226,7 +226,7 @@ impl Amf {
     }
 
     /// Ends a session without a word to the phone, if there is one with this number.
-    fn give_up_session(
+    pub(crate) fn give_up_session(
         &mut self,
         id: AmfUeNgapId,
         supi: Supi,

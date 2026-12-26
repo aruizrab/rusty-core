@@ -181,6 +181,10 @@ impl Session {
                 reject.cause,
                 GmmCause::NotAuthorizedForCag | GmmCause::PlmnNotAllowedAtLocation
             ),
+            Nas::ServiceReject(reject) => !matches!(
+                reject.cause,
+                GmmCause::NotAuthorizedForCag | GmmCause::PlmnNotAllowedAtLocation
+            ),
             // To a phone that is switched off, nobody sends it.
             Nas::DeregistrationAccept(_) => self.is_leaving,
             _ => false,

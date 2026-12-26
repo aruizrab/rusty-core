@@ -1,0 +1,402 @@
+//! Service request (TS 24.501 §5.6.1): how a registered phone without a connection gets one
+//! when it has something to say about a data session.
+
+use alloc::{boxed::Box, vec::Vec};
+use core::time::Duration;
+
+use rusty_core_codec::{
+    nas::{self, GmmCause, KeySet, ServiceAccept, ServiceReject, ServiceType},
+    ngap::RrcEstablishmentCause,
+};
+use rusty_core_node::TimerId;
+use rusty_core_types::PduSessionId;
+use serde::{Deserialize, Serialize};
+
+use crate::{
+    Ctx, Departure, Deregistered, Event, Failure, Known, Phone, Registered, SessionFailure, State,
+    Timer, Uplink, data_session::Wanted,
+};
+
+/// How long T3517 runs (TS 24.501 §10.2).
+const ANSWER_TIMEOUT: Duration = Duration::from_secs(15);
+/// How long T3525 runs, unless the network says otherwise, which it does not here
+/// (TS 24.501 §10.2).
+const PAUSE: Duration = Duration::from_mins(1);
+/// After so many requests without an answer, the phone makes a [`PAUSE`] (TS 24.501
+/// §5.6.1.7 a).
+const MAX_ATTEMPTS: u8 = 5;
+
+/// What a phone without a connection needs one for, and how it gets it.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub(crate) struct Service {
+    /// The service request attempt counter.
+    attempts: u8,
+    step: Step,
+    errands: Vec<Errand>,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+enum Step {
+    /// The phone asks as soon as it has an errand.
+    #[default]
+    Ready,
+    /// The network has not answered yet. T3517 stops while T3520 runs.
+    Asking { answer_due: Option<TimerId> },
+    /// T3525 runs, and the phone may not ask.
+    Pausing(TimerId),
+    /// The network does not serve the phone where it is, for this cause. The phone may not
+    /// ask until it registers again, or until T3247 expires if it doubts that.
+    Barred { cause: GmmCause, is_doubted: bool },
+}
+
+/// What the phone does once it has a connection.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub(crate) enum Errand {
+    Open(Wanted),
+    Close(PduSessionId),
+}
+
+impl Errand {
+    fn fail(&self, reason: SessionFailure, ctx: &mut Ctx<'_>) {
+        match self {
+            Self::Open(Wanted { session, .. }) => ctx.emit(|| Event::SessionNotOpened {
+                session: *session,
+                reason,
+            }),
+            Self::Close(session) => ctx.emit(|| Event::SessionNotClosed {
+                session: *session,
+                reason,
+            }),
+        }
+    }
+}
+
+impl Service {
+    const fn is_asking(&self) -> bool {
+        matches!(self.step, Step::Asking { .. })
+    }
+
+    /// Goes back to where the phone may ask.
+    fn stop(&mut self, ctx: &mut Ctx<'_>) {
+        match core::mem::take(&mut self.step) {
+            Step::Asking {
+                answer_due: Some(timer),
+            }
+            | Step::Pausing(timer) => ctx.cancel_timer(timer),
+            Step::Asking { answer_due: None } | Step::Ready | Step::Barred { .. } => {}
+        }
+    }
+
+    fn fail_errands(&mut self, reason: SessionFailure, ctx: &mut Ctx<'_>) {
+        for errand in core::mem::take(&mut self.errands) {
+            errand.fail(reason, ctx);
+        }
+    }
+}
+
+impl Registered {
+    /// Whether the phone waits for the answer to a service request. It has a radio
+    /// connection then, but may not use it for anything else.
+    pub(crate) const fn is_asking(&self) -> bool {
+        match &self.service {
+            Some(service) => service.is_asking(),
+            None => false,
+        }
+    }
+
+    /// Whether there is a radio connection, for whatever purpose.
+    pub(crate) const fn has_radio(&self) -> bool {
+        self.connected || self.is_asking()
+    }
+
+    /// Remembers what the phone needs a connection for. [`Phone::stay`] asks for one.
+    pub(crate) fn needs_connection(&mut self, errand: Errand, ctx: &mut Ctx<'_>) {
+        let service = self.service.get_or_insert_default();
+        match service.step {
+            Step::Pausing(_) => errand.fail(SessionFailure::NoAnswer, ctx),
+            Step::Barred { cause, .. } => errand.fail(SessionFailure::ServiceRejected(cause), ctx),
+            Step::Ready | Step::Asking { .. } => service.errands.push(errand),
+        }
+    }
+
+    /// Whether the phone wants to open this session as soon as it has a connection.
+    pub(crate) fn will_open(&self, session: PduSessionId) -> bool {
+        let mut errands = self.service.iter().flat_map(|service| &service.errands);
+        errands.any(|errand| matches!(errand, Errand::Open(it) if it.session == session))
+    }
+
+    /// The same for closing it.
+    pub(crate) fn will_close(&self, session: PduSessionId) -> bool {
+        let mut errands = self.service.iter().flat_map(|service| &service.errands);
+        errands.any(|errand| matches!(errand, Errand::Close(it) if *it == session))
+    }
+
+    /// The phone does not want any more to open a session for which it has not asked yet.
+    pub(crate) fn withdraw(&mut self, session: PduSessionId) {
+        if let Some(service) = &mut self.service {
+            let opens = |it: &Errand| matches!(it, Errand::Open(it) if it.session == session);
+            service.errands.retain(|errand| !opens(errand));
+        }
+    }
+
+    fn wants_connection(&self) -> bool {
+        let service = self.service.as_ref();
+        service.is_some_and(|it| matches!(it.step, Step::Ready) && !it.errands.is_empty())
+    }
+
+    /// The service request ended without success. The attempts still count.
+    pub(crate) fn stop_asking(&mut self, reason: SessionFailure, ctx: &mut Ctx<'_>) {
+        if let Some(service) = self.service.as_mut().filter(|it| it.is_asking()) {
+            service.stop(ctx);
+            service.fail_errands(reason, ctx);
+            if service.attempts == 0 {
+                self.service = None;
+            }
+        }
+    }
+
+    /// The registration ends, and all that belongs to it. Returns what the phone can use for
+    /// the next one.
+    pub(crate) fn end(self, ctx: &mut Ctx<'_>) -> Known {
+        if let Some(mut service) = self.service {
+            service.stop(ctx);
+            service.fail_errands(SessionFailure::RegistrationEnded, ctx);
+        }
+        self.sessions.end(ctx);
+        Known {
+            guti: self.guti,
+            security: self.session.end(ctx),
+        }
+    }
+}
+
+impl Phone {
+    /// Asks for a connection if the phone needs one and may ask (§5.6.1.2.1, case c).
+    pub(crate) fn connect_if_needed(
+        &mut self,
+        mut registered: Registered,
+        ctx: &mut Ctx<'_>,
+    ) -> State {
+        if registered.connected || !registered.wants_connection() {
+            return State::Registered(registered);
+        }
+        let sessions = registered.sessions.open().map(|(id, _)| id).collect();
+        let request = (registered.guti)
+            .zip(registered.session.keys())
+            .map(|(guti, keys)| {
+                let request = nas::ServiceRequest {
+                    key_set: KeySet::native(keys.key_set),
+                    kind: ServiceType::Signalling,
+                    identity: guti.s_tmsi(),
+                    uplink_data: None,
+                    sessions: Some(sessions),
+                    container: None,
+                };
+                (guti, keys.context.protect_initial(request))
+            });
+        let Some((guti, Ok(octets))) = request else {
+            // Every count is used up, so the keys are of no use any more (§4.4.3.5). The
+            // network could not check the request, and would refuse it with cause 9.
+            let guti = registered.guti;
+            self.registers_instead(registered, ctx);
+            ctx.emit(|| Event::Deregistered(Departure::ToRegisterAgain));
+            let security = None;
+            return State::Registering(self.register(Known { guti, security }, ctx));
+        };
+        let connect = Uplink::Connect {
+            cause: RrcEstablishmentCause::MoSignalling,
+            s_tmsi: Some(guti.s_tmsi()),
+            nas: octets.into(),
+        };
+        self.send_signaling(connect, ctx);
+        if let Some(service) = &mut registered.service {
+            service.step = Step::Asking {
+                answer_due: Some(ctx.set_timer(ANSWER_TIMEOUT, Timer::Service)),
+            };
+        }
+        State::Registered(registered)
+    }
+
+    /// The phone has to register from the start before it can open the sessions that it wants.
+    /// All others are gone.
+    fn registers_instead(&mut self, mut registered: Registered, ctx: &mut Ctx<'_>) -> Known {
+        if let Some(service) = &mut registered.service {
+            for errand in core::mem::take(&mut service.errands) {
+                match errand {
+                    Errand::Open(wanted) => self.open_later(wanted, true, ctx),
+                    // It closes with the registration.
+                    Errand::Close(_) => {}
+                }
+            }
+        }
+        registered.end(ctx)
+    }
+
+    /// The network serves the phone (§5.6.1.4.1).
+    pub(crate) fn service_accepted(
+        &mut self,
+        registered: &mut Registered,
+        accept: &ServiceAccept,
+        ctx: &mut Ctx<'_>,
+    ) {
+        let Some(mut service) = registered.service.take() else {
+            return;
+        };
+        service.stop(ctx);
+        registered.connected = true;
+        ctx.emit(|| Event::ServiceAccepted);
+        registered.sessions.keep_only(accept.sessions.as_ref(), ctx);
+        for errand in service.errands {
+            match errand {
+                Errand::Open(wanted) => self.open_session(registered, wanted, ctx),
+                Errand::Close(session) if registered.sessions.has(session) => {
+                    self.close_session(registered, session, ctx);
+                }
+                // The network did not have it either.
+                Errand::Close(_) => {}
+            }
+        }
+    }
+
+    /// The network does not serve the phone (§5.6.1.5). It ends the connection.
+    ///
+    /// The phone has one cell to connect to. So where a real one looks for another cell, area
+    /// or network, this one stops.
+    pub(crate) fn service_rejected(
+        &mut self,
+        mut registered: Registered,
+        reject: ServiceReject,
+        ctx: &mut Ctx<'_>,
+    ) -> State {
+        let ServiceReject { cause, sessions } = reject;
+        ctx.emit(|| Event::ServiceRejected(cause));
+        let failure = Failure::Rejected(cause);
+        let doubted = if registered.session.is_protected() {
+            registered.sessions.keep_only(sessions.as_ref(), ctx);
+            self.refusals.believe(failure);
+            None
+        } else {
+            self.refusals.doubt(failure, ctx)
+        };
+        match cause {
+            GmmCause::UeIdentityCannotBeDerived | GmmCause::ImplicitlyDeregistered => {
+                let known = self.registers_instead(registered, ctx);
+                ctx.emit(|| Event::Deregistered(Departure::ToRegisterAgain));
+                let keeps_identity = cause == GmmCause::ImplicitlyDeregistered;
+                State::Deregistered(Deregistered {
+                    known: if keeps_identity {
+                        known
+                    } else {
+                        Known::default()
+                    },
+                    register_on_release: true,
+                    ..Deregistered::default()
+                })
+            }
+            GmmCause::IllegalUe
+            | GmmCause::IllegalMe
+            | GmmCause::ServicesNotAllowed
+            | GmmCause::PlmnNotAllowed
+            | GmmCause::TrackingAreaNotAllowed
+            | GmmCause::ServingNetworkNotAuthorized => {
+                registered.end(ctx);
+                self.reset_attempts(ctx);
+                ctx.emit(|| Event::Deregistered(Departure::Removed(Some(cause))));
+                if let Some(after) = doubted {
+                    ctx.emit(|| Event::WillRetry { after });
+                }
+                State::Deregistered(Deregistered {
+                    register_after_refusal: doubted.is_some(),
+                    ..Deregistered::default()
+                })
+            }
+            // The phone stays registered, but may not use this cell, area or network. It has no
+            // other. After 28 it would have to update its registration (issue #157).
+            GmmCause::RoamingNotAllowed
+            | GmmCause::NoSuitableCells
+            | GmmCause::N1ModeNotAllowed
+            | GmmCause::RestrictedServiceArea
+            | GmmCause::NotAuthorizedForCag => {
+                registered.stop_asking(SessionFailure::ServiceRejected(cause), ctx);
+                let is_doubted = doubted.is_some();
+                registered.service = Some(Box::new(Service {
+                    step: Step::Barred { cause, is_doubted },
+                    ..Service::default()
+                }));
+                State::Registered(registered.disconnected(ctx))
+            }
+            // The phone stays registered and may ask again (§5.6.1.7 i). For 22 that is so
+            // without T3346 (issue #376). The others that §5.6.1.5 treats, such as 31 or 78, are
+            // for phones, cells or accesses of a kind that is not there.
+            _ => {
+                if let Some(service) = &mut registered.service {
+                    service.attempts = 0;
+                }
+                registered.stop_asking(SessionFailure::ServiceRejected(cause), ctx);
+                State::Registered(registered.disconnected(ctx))
+            }
+        }
+    }
+
+    /// T3517 expired (§5.6.1.7 a). The phone asks again at once, until it has asked too often.
+    pub(crate) fn service_not_answered(
+        &mut self,
+        mut registered: Registered,
+        ctx: &mut Ctx<'_>,
+    ) -> State {
+        let Some(service) = registered.service.as_mut().filter(|it| it.is_asking()) else {
+            return State::Registered(registered);
+        };
+        service.attempts = service.attempts.saturating_add(1);
+        if service.attempts >= MAX_ATTEMPTS {
+            service.fail_errands(SessionFailure::NoAnswer, ctx);
+            service.step = Step::Pausing(ctx.set_timer(PAUSE, Timer::ServicePause));
+        } else {
+            service.step = Step::Ready;
+        }
+        let state = self.leave(registered, Failure::NoAnswer, ctx);
+        match state {
+            State::Registered(registered) => self.connect_if_needed(registered, ctx),
+            other => other,
+        }
+    }
+}
+
+/// T3247 expired, so the phone gives a network another chance that may not have been the one
+/// that refused it (§5.3.20.2).
+pub(crate) fn doubt_is_over(registered: &mut Registered) {
+    let is_doubted = |it: &Service| {
+        matches!(
+            it.step,
+            Step::Barred {
+                is_doubted: true,
+                ..
+            }
+        )
+    };
+    if registered.service.as_deref().is_some_and(is_doubted) {
+        registered.service = None;
+    }
+}
+
+/// T3525 expired. The phone may ask again, but its attempts still count.
+pub(crate) const fn pause_is_over(registered: &mut Registered) {
+    if let Some(service) = &mut registered.service {
+        service.step = Step::Ready;
+    }
+}
+
+/// Keeps T3517 in step with an authentication during the request: it stops while the phone
+/// waits for another challenge, and then starts again (§5.4.1.3.7).
+pub(crate) fn wait_for_answer(registered: &mut Registered, waits: bool, ctx: &mut Ctx<'_>) {
+    let Some(service) = &mut registered.service else {
+        return;
+    };
+    if let Step::Asking { answer_due } = &mut service.step {
+        if waits {
+            answer_due.get_or_insert_with(|| ctx.set_timer(ANSWER_TIMEOUT, Timer::Service));
+        } else if let Some(timer) = answer_due.take() {
+            ctx.cancel_timer(timer);
+        }
+    }
+}

@@ -3,23 +3,25 @@
 //! To add one, write its type and its [`Convert`], and add a row to `messages!`.
 //! Then add it to `samples.rs` and `any.rs` of the tests, which every check uses.
 
-use alloc::vec::Vec;
+use alloc::{collections::BTreeSet, vec::Vec};
 use core::fmt;
 
 use oxirush_nas::{Error as WireError, nas_5gs as wire};
-use rusty_core_types::{Dnn, Guti, PduSessionId, Snssai, Tai};
+use rusty_core_types::{Dnn, Guti, PduSessionId, STmsi, Snssai, Tai};
 use wire::GmmMessage as Wire;
 
 use super::{
     AccessType, Algorithm, DecodeError, EncodeError, GmmCause, IdentityType, KeySet,
-    MobileIdentity, NasContainer, RegistrationKind, RequestType, Timer, UeSecurityCapability,
+    MobileIdentity, NasContainer, RegistrationKind, RequestType, ServiceType, Timer,
+    UeSecurityCapability,
     convert::{
         access_from_wire, access_to_wire, areas_from_wire, areas_to_wire, capability_from_wire,
         capability_to_wire, cause_from_wire, cause_to_wire, dnn_from_wire, dnn_to_wire,
         identity_from_wire, identity_to_wire, identity_type_from_wire, identity_type_to_wire,
         key_set_from_wire, key_set_to_wire, kind_from_wire, kind_to_wire, left_access_from_wire,
-        left_access_to_wire, request_from_wire, request_to_wire, slice_from_wire, slice_to_wire,
-        slices_from_wire, slices_to_wire, timer_from_wire, timer_to_wire,
+        left_access_to_wire, request_from_wire, request_to_wire, s_tmsi_from_wire, s_tmsi_to_wire,
+        service_from_wire, service_to_wire, sessions_from_wire, sessions_to_wire, slice_from_wire,
+        slice_to_wire, slices_from_wire, slices_to_wire, timer_from_wire, timer_to_wire,
     },
     envelope::Pdu,
     sm::{back_off_from_wire, back_off_to_wire},
@@ -99,6 +101,9 @@ messages! {
     SecurityModeCommand is SecurityModeCommand,
     SecurityModeComplete is SecurityModeComplete,
     SecurityModeReject is SecurityModeReject,
+    ServiceRequest is ServiceRequest,
+    ServiceAccept is ServiceAccept,
+    ServiceReject is ServiceReject,
     GmmStatus is FiveGmmStatus,
     UlNasTransport is UlNasTransport,
     DlNasTransport is DlNasTransport,
@@ -372,6 +377,154 @@ cause_messages! {
     SecurityModeReject,
     /// Reports an error (TS 24.501 §8.2.29).
     GmmStatus,
+}
+
+/// A registered phone wants to use its connection again, or for more (TS 24.501 §8.2.16).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ServiceRequest {
+    /// The keys that it has.
+    pub key_set: Option<KeySet>,
+    /// What for.
+    pub kind: ServiceType,
+    /// Its temporary identity.
+    pub identity: STmsi,
+    /// The sessions for which it has user data to send.
+    pub uplink_data: Option<BTreeSet<PduSessionId>>,
+    /// The sessions that it has. If they are named, the network releases all others.
+    pub sessions: Option<BTreeSet<PduSessionId>>,
+    /// The whole request, if this one is only the part that may be sent without
+    /// ciphering (TS 24.501 §4.4.6).
+    pub container: Option<NasContainer>,
+}
+
+impl ServiceRequest {
+    /// The part that may be sent without ciphering (TS 24.501 §4.4.6).
+    #[must_use]
+    pub const fn cleartext(&self) -> Self {
+        // Names every field, so that a new one is not sent in the clear by accident.
+        let Self {
+            key_set,
+            kind,
+            identity,
+            uplink_data: _,
+            sessions: _,
+            container: _,
+        } = self;
+        Self {
+            key_set: *key_set,
+            kind: *kind,
+            identity: *identity,
+            uplink_data: None,
+            sessions: None,
+            container: None,
+        }
+    }
+}
+
+impl Convert for ServiceRequest {
+    type Wire = wire::ServiceRequest;
+
+    fn from_wire(wire: Self::Wire) -> Result<Self, DecodeError> {
+        Ok(Self {
+            key_set: key_set_from_wire(wire.ngksi),
+            kind: service_from_wire(wire.service_type),
+            identity: s_tmsi_from_wire(&wire.fg_s_tmsi)?,
+            uplink_data: (wire.uplink_data_status)
+                .map(|status| sessions_from_wire(status.sessions_with_data())),
+            sessions: status_from_wire(wire.pdu_session_status),
+            container: (wire.nas_message_container)
+                .map(|container| NasContainer(container.value.to_vec())),
+        })
+    }
+
+    fn to_wire(&self) -> Result<Self::Wire, EncodeError> {
+        let mut wire = Self::Wire::new(
+            key_set_to_wire(self.key_set),
+            service_to_wire(self.kind),
+            s_tmsi_to_wire(self.identity)?,
+        );
+        wire.uplink_data_status = (self.uplink_data.as_ref())
+            .map(|sessions| wire::UplinkDataStatus::from_sessions(&sessions_to_wire(sessions)))
+            .transpose()
+            .map_err(|_| EncodeError::Invalid("session"))?;
+        wire.pdu_session_status = status_to_wire(self.sessions.as_ref())?;
+        wire.nas_message_container = (self.container.as_ref())
+            .map(|NasContainer(octets)| wire::MessageContainer::new(octets.clone()));
+        Ok(wire)
+    }
+}
+
+fn status_from_wire(status: Option<wire::PduSessionStatus>) -> Option<BTreeSet<PduSessionId>> {
+    status.map(|status| sessions_from_wire(status.active_sessions()))
+}
+
+fn status_to_wire(
+    sessions: Option<&BTreeSet<PduSessionId>>,
+) -> Result<Option<wire::PduSessionStatus>, EncodeError> {
+    sessions
+        .map(|sessions| wire::PduSessionStatus::from_sessions(&sessions_to_wire(sessions)))
+        .transpose()
+        .map_err(|_| EncodeError::Invalid("session"))
+}
+
+/// The phone may use its connection (TS 24.501 §8.2.17).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ServiceAccept {
+    /// The sessions that the network has. If they are named, the phone drops all others.
+    pub sessions: Option<BTreeSet<PduSessionId>>,
+    /// The sessions whose user plane the network should have brought back, but did not. It is
+    /// there if the phone or the network asked for any.
+    pub not_reactivated: Option<BTreeSet<PduSessionId>>,
+}
+
+impl Convert for ServiceAccept {
+    type Wire = wire::ServiceAccept;
+
+    fn from_wire(wire: Self::Wire) -> Result<Self, DecodeError> {
+        Ok(Self {
+            sessions: status_from_wire(wire.pdu_session_status),
+            not_reactivated: (wire.pdu_session_reactivation_result)
+                .map(|result| sessions_from_wire(result.failed_sessions())),
+        })
+    }
+
+    fn to_wire(&self) -> Result<Self::Wire, EncodeError> {
+        let mut wire = Self::Wire::new();
+        wire.pdu_session_status = status_to_wire(self.sessions.as_ref())?;
+        wire.pdu_session_reactivation_result = (self.not_reactivated.as_ref())
+            .map(|failed| {
+                wire::PduSessionReactivationResult::from_failed_sessions(&sessions_to_wire(failed))
+            })
+            .transpose()
+            .map_err(|_| EncodeError::Invalid("session"))?;
+        Ok(wire)
+    }
+}
+
+/// The phone may not use its connection (TS 24.501 §8.2.18).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ServiceReject {
+    /// Why not, which also says what the phone does next.
+    pub cause: GmmCause,
+    /// The sessions that the network has, as in [`ServiceAccept`].
+    pub sessions: Option<BTreeSet<PduSessionId>>,
+}
+
+impl Convert for ServiceReject {
+    type Wire = wire::ServiceReject;
+
+    fn from_wire(wire: Self::Wire) -> Result<Self, DecodeError> {
+        Ok(Self {
+            cause: cause_from_wire(wire.fgmm_cause),
+            sessions: status_from_wire(wire.pdu_session_status),
+        })
+    }
+
+    fn to_wire(&self) -> Result<Self::Wire, EncodeError> {
+        let mut wire = Self::Wire::new(cause_to_wire(self.cause));
+        wire.pdu_session_status = status_to_wire(self.sessions.as_ref())?;
+        Ok(wire)
+    }
 }
 
 /// A phone wants to leave the network (TS 24.501 §8.2.12).

@@ -539,10 +539,15 @@ proptest! {
             let whole = match whole {
                 InitialMessage::Registration(request) => Message::from(request),
                 InitialMessage::Deregistration(request) => request.into(),
+                InitialMessage::Service(request) => request.into(),
             };
             let outside = Message::decode(&payload);
             let expected = match outside {
                 Ok(Message::RegistrationRequest(mut request)) => match request.container.take() {
+                    Some(container) => Message::decode(&container.0),
+                    None => Ok(request.into()),
+                },
+                Ok(Message::ServiceRequest(mut request)) => match request.container.take() {
                     Some(container) => Message::decode(&container.0),
                     None => Ok(request.into()),
                 },

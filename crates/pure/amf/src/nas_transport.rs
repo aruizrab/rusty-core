@@ -10,6 +10,8 @@ use crate::{Amf, Event};
 
 /// Type of a Registration Request (TS 24.501 §9.7).
 const REGISTRATION_REQUEST: u8 = 0x41;
+/// Type of a Service Request.
+const SERVICE_REQUEST: u8 = 0x4C;
 
 impl Amf {
     /// Reads a message, which has to be protected once the connection is. Returns
@@ -92,14 +94,25 @@ pub(crate) fn read_unverified(octets: &[u8]) -> Result<(nas::Message, bool), Dec
     Ok((nas::Message::decode(payload)?, was_protected))
 }
 
-/// Whether a message that may be faulty is meant as a Registration Request.
-pub(crate) fn is_registration_request(octets: &[u8]) -> bool {
+/// A request that starts a connection and has an answer of its own that refuses it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum FirstRequest {
+    Registration,
+    Service,
+}
+
+/// What a message is meant as that may be faulty, if it is such a request.
+pub(crate) fn first_request(octets: &[u8]) -> Option<FirstRequest> {
     let payload = match Pdu::decode(octets) {
         Ok(Pdu::Plain(octets)) => octets,
         Ok(Pdu::Protected(envelope)) => envelope.payload(),
-        Err(_) => return false,
+        Err(_) => return None,
     };
-    payload.get(2) == Some(&REGISTRATION_REQUEST)
+    match *payload.get(2)? {
+        REGISTRATION_REQUEST => Some(FirstRequest::Registration),
+        SERVICE_REQUEST => Some(FirstRequest::Service),
+        _ => None,
+    }
 }
 
 /// Whether a message claims to be protected with the keys that a Security Mode Command

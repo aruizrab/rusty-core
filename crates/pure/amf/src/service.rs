@@ -1,0 +1,148 @@
+//! Service request (TS 24.501 §5.6.1): a registered phone that lost its connection gets a new
+//! one without registering again.
+
+use alloc::{collections::BTreeSet, vec::Vec};
+
+use rusty_core_codec::{
+    nas::{GmmCause, InitialMessage, ServiceAccept, ServiceReject, ServiceRequest},
+    ngap::{AmfUeNgapId, Cause, CauseNas},
+};
+use rusty_core_node::Ctx;
+use rusty_core_types::{Guti, PduSessionId, Supi};
+
+use crate::{
+    Amf, Event,
+    phones::{Profile, Registration, Repaired, Request, Step},
+};
+
+impl Amf {
+    /// Handles a service request that starts a connection.
+    ///
+    /// If the AMF cannot tell with its keys who that is, or the phone is not registered, the
+    /// phone has to register from the start (§5.6.1.5). What the AMF knows about the phone
+    /// with this identity stays, because the request may come from someone else.
+    pub(crate) fn begin_service(
+        &mut self,
+        id: AmfUeNgapId,
+        octets: &[u8],
+        request: &ServiceRequest,
+        ctx: &mut Ctx<'_, Self>,
+    ) {
+        let kind = request.kind;
+        ctx.emit(|| Event::ServiceRequested { phone: id, kind });
+        let guami = self.config.guami;
+        let identity = request.identity;
+        let is_ours =
+            (identity.set(), identity.pointer()) == (guami.amf.set(), guami.amf.pointer());
+        let tmsi = is_ours.then(|| identity.tmsi());
+        let recognized = self.recognize(id, octets, tmsi, request.key_set, ctx);
+        let (Some((InitialMessage::Service(request), key_set)), Some(supi)) =
+            (recognized, self.phones.supi(id))
+        else {
+            return self.refuse_service(id, GmmCause::UeIdentityCannotBeDerived, None, ctx);
+        };
+        let Some(Profile {
+            capability,
+            registration,
+        }) = self.phones.take_profile(id)
+        else {
+            // The sessions ended with the registration.
+            let sessions = request.sessions.map(|_| BTreeSet::new());
+            return self.refuse_service(id, GmmCause::ImplicitlyDeregistered, sessions, ctx);
+        };
+        let Some(k_gnb) = self.phones.security(id).map(|security| security.k_gnb()) else {
+            return;
+        };
+        let registration = Registration {
+            guti: Guti {
+                guami,
+                tmsi: identity.tmsi(),
+            },
+            ..registration
+        };
+        let accept = self.agree_on_sessions(id, supi, &request, ctx);
+        self.phones.set_up_context(id);
+        let slices = &registration.allowed_slices;
+        self.send_with_context(id, accept.into(), &capability, slices, &k_gnb, ctx);
+        ctx.emit(|| Event::ServiceAccepted(id));
+        let request = Request {
+            capability,
+            old_key_set: Some(key_set),
+            slices: Vec::new(),
+            resend: false,
+            whole: Vec::new(),
+            repaired: Repaired::default(),
+            registered: None,
+        };
+        let step = Step::Registered {
+            request,
+            registration,
+        };
+        self.enter(id, step, ctx);
+        self.renew_keys_if_needed(id, ctx);
+    }
+
+    /// Handles a service request on a connection that the phone uses already.
+    pub(crate) fn serve_again(
+        &mut self,
+        id: AmfUeNgapId,
+        step: Step,
+        request: &ServiceRequest,
+        ctx: &mut Ctx<'_, Self>,
+    ) {
+        let is_registered = matches!(step, Step::Registered { .. });
+        self.phones.set_step(id, step);
+        let Some(supi) = self.phones.supi(id).filter(|_| is_registered) else {
+            return ctx.emit(|| Event::UnexpectedNas(id));
+        };
+        let kind = request.kind;
+        ctx.emit(|| Event::ServiceRequested { phone: id, kind });
+        let accept = self.agree_on_sessions(id, supi, request, ctx);
+        self.send(id, accept, ctx);
+        ctx.emit(|| Event::ServiceAccepted(id));
+    }
+
+    /// Ends the sessions that the phone does not have any more, and says which ones are left
+    /// (§5.6.1.4.1).
+    fn agree_on_sessions(
+        &mut self,
+        id: AmfUeNgapId,
+        supi: Supi,
+        request: &ServiceRequest,
+        ctx: &mut Ctx<'_, Self>,
+    ) -> ServiceAccept {
+        if let Some(of_phone) = &request.sessions {
+            for session in self.sessions.of(supi) {
+                if !of_phone.contains(&session) {
+                    self.give_up_session(id, supi, session, ctx);
+                }
+            }
+        }
+        // The AMF cannot bring a user plane back (issue #173).
+        let radio = self.phones.radio(id);
+        let is_missing = |session: &PduSessionId| {
+            !(radio.as_ref()).is_some_and(|radio| radio.is_set_up(*session))
+        };
+        let not_reactivated = (request.uplink_data.as_ref())
+            .map(|wanted| wanted.iter().copied().filter(is_missing).collect());
+        let sessions =
+            (request.sessions.as_ref()).map(|_| self.sessions.of(supi).into_iter().collect());
+        ServiceAccept {
+            sessions,
+            not_reactivated,
+        }
+    }
+
+    /// Refuses a phone that wants a service, and ends its connection (§5.6.1.5).
+    pub(crate) fn refuse_service(
+        &mut self,
+        id: AmfUeNgapId,
+        cause: GmmCause,
+        sessions: Option<BTreeSet<PduSessionId>>,
+        ctx: &mut Ctx<'_, Self>,
+    ) {
+        self.send(id, ServiceReject { cause, sessions }, ctx);
+        ctx.emit(|| Event::ServiceRefused { phone: id, cause });
+        self.release(id, Cause::Nas(CauseNas::NormalRelease), ctx);
+    }
+}
