@@ -27,7 +27,9 @@ use rusty_core_codec::{
 };
 use rusty_core_node::Time;
 use rusty_core_types::PduSessionId;
-use rusty_core_ue::{Command, Downlink, Event, Failure, SendFailure, Timing, Traffic};
+use rusty_core_ue::{
+    Command, Downlink, Event, Failure, SendFailure, SessionFailure, Timing, Traffic,
+};
 
 const SERVED: Did = Did::Reported(Event::ServiceAccepted);
 const NOTHING: [Did; 0] = [];
@@ -406,24 +408,43 @@ fn answers_when_the_network_calls() {
 }
 
 /// It says in the same request that it wants to send something (§5.6.1.2.1).
+/// The request of a phone that was called, and nothing else.
+fn answer_to_page(bench: &mut Bench) -> ServiceRequest {
+    let did = bench.radio(Downlink::Page(guti().s_tmsi()));
+    let [PAGED, did] = &did[..] else {
+        panic!("unexpected {did:?}");
+    };
+    let request = bench.request(did);
+    assert_eq!(request.kind, ServiceType::MobileTerminated);
+    assert_eq!(request.uplink_data, None);
+    request
+}
+
+/// The pause goes on until the network has served the phone (§5.6.1.7 a, §10.2).
 #[test]
 fn answers_during_a_pause() {
     let mut bench = Bench::cut_off();
     bench.ping(1);
     // T3525 runs after the fifth try.
     bench.wait(T3517 * 5);
-    assert_eq!(bench.ping(1), [not_sent(1, SendFailure::NoUserPlane)]);
-    let identity = guti().s_tmsi();
-    let did = bench.radio(Downlink::Page(identity));
-    let [PAGED, did] = &did[..] else {
-        panic!("unexpected {did:?}");
-    };
-    assert_eq!(bench.request(did).kind, ServiceType::MobileTerminated);
+    let refused = || [not_sent(1, SendFailure::NoUserPlane)];
+    assert_eq!(bench.ping(1), refused());
+    answer_to_page(&mut bench);
+    assert_eq!(bench.ping(1), refused());
     // Without an answer, it waits until the network calls again.
     let left = Did::Reported(Event::Disconnected(Failure::NoAnswer));
     assert_eq!(bench.wait(T3517), [Did::Left, left]);
-    assert_eq!(bench.wait(SECOND * 120), NOTHING);
-    assert_eq!(bench.listens, Some(identity));
+    assert_eq!(bench.listens, Some(guti().s_tmsi()));
+    assert_eq!(bench.ping(1), refused());
+    answer_to_page(&mut bench);
+    assert_eq!(bench.radio(Downlink::Release), NOTHING);
+    assert_eq!(bench.ping(1), refused());
+
+    answer_to_page(&mut bench);
+    assert_eq!(bench.accept(Some(&[1, 2]), &[]), [SERVED]);
+    assert_eq!(bench.radio(Downlink::Release), NOTHING);
+    let did = bench.ping(1);
+    assert_eq!(bench.request(&did[0]).kind, ServiceType::Data);
 }
 
 #[test]
@@ -453,9 +474,19 @@ fn answers_in_a_restricted_area() {
     bench.radio(Downlink::Reject);
     assert_eq!(bench.ping(1), [not_sent(1, SendFailure::NoUserPlane)]);
 
-    let did = bench.radio(Downlink::Page(guti().s_tmsi()));
-    let [PAGED, did] = &did[..] else {
-        panic!("unexpected {did:?}");
-    };
-    assert_eq!(bench.request(did).kind, ServiceType::MobileTerminated);
+    // Whether the network serves it then or not, it may ask for nothing else (§5.3.5.2).
+    let refused = || [not_sent(1, SendFailure::NoUserPlane)];
+    answer_to_page(&mut bench);
+    assert_eq!(bench.radio(Downlink::Reject), NOTHING);
+    assert_eq!(bench.ping(1), refused());
+    answer_to_page(&mut bench);
+    assert_eq!(bench.accept(Some(&[1, 2]), &[]), [SERVED]);
+    assert_eq!(bench.ping(1), refused());
+    let reason = SessionFailure::ServiceRejected(GmmCause::RestrictedServiceArea);
+    let session = id(2);
+    let not_closed = Event::SessionNotClosed { session, reason };
+    let did = bench.tell(Command::CloseSession(session));
+    assert_eq!(did, [Did::Reported(not_closed)]);
+    assert_eq!(bench.radio(Downlink::Release), NOTHING);
+    assert_eq!(bench.ping(1), refused());
 }
