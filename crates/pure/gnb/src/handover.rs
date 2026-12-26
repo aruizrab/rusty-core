@@ -39,7 +39,11 @@ const OVERALL_TIMEOUT: Duration = Duration::from_secs(5);
 const ARRIVAL_TIMEOUT: Duration = Duration::from_secs(15);
 /// How long the gNB waits before it asks again for a phone that had to stay. Our choice: the phone
 /// says at each measurement that it hears another gNB better.
+///
+/// The cause does not say whether another try helps, so the gNB does not give up. It waits twice as
+/// long after each failure, up to [`LONGEST_PAUSE`].
 const PAUSE: Duration = Duration::from_secs(1);
+const LONGEST_PAUSE: Duration = Duration::from_secs(60);
 /// The most cells that a history can have (TS 38.413 §9.3.1.95).
 const MAX_HISTORY: usize = 16;
 
@@ -50,8 +54,18 @@ pub(crate) struct Handovers {
     /// The phones that are on their way here, by the identity that they show when they arrive.
     coming: BTreeMap<u16, RanUeNgapId>,
     last_identity: u16,
-    /// The cells where phones were that came from another gNB, the latest first.
-    histories: BTreeMap<RanUeNgapId, Vec<VisitedCell>>,
+    /// What is known about phones that came from another gNB, or are on their way.
+    origins: BTreeMap<RanUeNgapId, Origin>,
+    /// How often in a row each phone had to stay that wanted to go to the same gNB.
+    failures: BTreeMap<RanUeNgapId, u32>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+struct Origin {
+    /// What the phone shows when it arrives.
+    identity: u16,
+    /// The cells where it was, the latest first.
+    history: Vec<VisitedCell>,
 }
 
 /// A phone that is about to go to another gNB, or has left.
@@ -105,7 +119,8 @@ impl Handovers {
     fn enter(&mut self, id: RanUeNgapId, stage: Stage, ctx: &mut Ctx<'_>) {
         if let Some(leaving) = self.leaving.get_mut(&id) {
             leaving.stage = stage;
-            let timer = ctx.set_timer(stage.duration(), Timer::Handover(id));
+            let failures = self.failures.get(&id).copied().unwrap_or(0);
+            let timer = ctx.set_timer(stage.duration(failures), Timer::Handover(id));
             ctx.cancel_timer(core::mem::replace(&mut leaving.timer, timer));
         }
     }
@@ -123,17 +138,39 @@ impl Handovers {
             ctx.cancel_timer(leaving.timer);
         }
         self.stop_expecting(id);
-        self.histories.remove(&id);
+        self.origins.remove(&id);
+        self.failures.remove(&id);
+    }
+
+    /// Why the phone had to stay may not hold any more, so the gNB can ask again at once.
+    fn stop_pausing(&mut self, id: RanUeNgapId, ctx: &mut Ctx<'_>) {
+        self.failures.remove(&id);
+        if self.stage(id) == Some(Stage::Paused)
+            && let Some(leaving) = self.leaving.remove(&id)
+        {
+            ctx.cancel_timer(leaving.timer);
+        }
+    }
+
+    /// Whether the phone came with this identity, which no other one has that is on its way.
+    fn came_with(&self, id: RanUeNgapId, identity: u16) -> bool {
+        let origin = self.origins.get(&id);
+        origin.is_some_and(|origin| origin.identity == identity)
+            && !self.coming.contains_key(&identity)
     }
 }
 
 impl Stage {
-    const fn duration(self) -> Duration {
+    /// How long it may last for a phone that had to stay so many times.
+    fn duration(self, failures: u32) -> Duration {
         match self {
             // The answer to a cancellation takes no longer, unless it is lost.
             Self::Preparing | Self::Cancelled => PREPARATION_TIMEOUT,
             Self::Left => OVERALL_TIMEOUT,
-            Self::Paused => PAUSE,
+            Self::Paused => {
+                let doubled = 2_u32.saturating_pow(failures.saturating_sub(1));
+                PAUSE.saturating_mul(doubled).min(LONGEST_PAUSE)
+            }
         }
     }
 }
@@ -156,6 +193,10 @@ impl Gnb {
             return;
         };
         let ran_ue_id = connection.ran_id;
+        let leaving = self.handovers.leaving.get(&ran_ue_id);
+        if leaving.is_some_and(|leaving| leaving.to != to) {
+            self.handovers.stop_pausing(ran_ue_id, ctx);
+        }
         let is_busy = self.handovers.leaving.contains_key(&ran_ue_id);
         let has_sessions = self.sessions.of(ran_ue_id).next().is_some();
         let Some(neighbor) = self.config.neighbors.get(&to) else {
@@ -169,7 +210,7 @@ impl Gnb {
         if is_sent {
             let leaving = Leaving {
                 to,
-                timer: ctx.set_timer(Stage::Preparing.duration(), Timer::Handover(ran_ue_id)),
+                timer: ctx.set_timer(PREPARATION_TIMEOUT, Timer::Handover(ran_ue_id)),
                 stage: Stage::Preparing,
             };
             self.handovers.leaving.insert(ran_ue_id, leaving);
@@ -243,17 +284,21 @@ impl Gnb {
                 .unwrap_or(u16::MAX)
                 .min(VisitedCell::MAX_SECONDS),
         };
-        let before = self.handovers.histories.get(&connection.ran_id);
-        let before = before.into_iter().flatten().copied();
+        let origin = self.handovers.origins.get(&connection.ran_id);
+        let before = origin.into_iter().flat_map(|origin| &origin.history);
         vec![here]
             .into_iter()
-            .chain(before)
+            .chain(before.copied())
             .take(MAX_HISTORY)
             .collect()
     }
 
     /// The other gNB is ready, so the phone goes (§8.4.1.2). After a cancellation, this is
     /// ignored (§8.4.1.3).
+    ///
+    /// If the gNB does not wait for it, the AMF and the other gNB wait for nothing, for example
+    /// because a request came twice. A cancellation ends that, also after the preparation
+    /// (§8.4.5.1).
     pub(crate) fn handover_commanded(&mut self, command: &HandoverCommand, ctx: &mut Ctx<'_>) {
         let (amf_ue_id, ran_ue_id) = (command.amf_ue_id, command.ran_ue_id);
         let Some(connection) = self.identify(amf_ue_id, ran_ue_id, ctx) else {
@@ -263,6 +308,12 @@ impl Gnb {
         let leaving = leaving.filter(|leaving| leaving.stage == Stage::Preparing);
         let (Some(&Leaving { to, .. }), Some(phone)) = (leaving, connection.phone) else {
             self.unexpected(ctx);
+            let stage = self.handovers.stage(ran_ue_id);
+            if connection.phone.is_some() && matches!(stage, None | Some(Stage::Paused)) {
+                let cause = Cause::RadioNetwork(CauseRadioNetwork::HandoverCancelled);
+                self.send_cancellation(connection, cause, ctx);
+                self.handovers.enter(ran_ue_id, Stage::Cancelled, ctx);
+            }
             return;
         };
         let container = TargetContainer::decode(&command.container.0).ok();
@@ -316,12 +367,13 @@ impl Gnb {
 
     /// The core changes a session of a phone while a handover is prepared, which has to stop then
     /// (§8.4.1.2). The gNB does not wait for the answer of the AMF, because that gets the
-    /// cancellation first in any case.
+    /// cancellation first in any case. If the last handover failed, the next one may work now.
     pub(crate) fn sessions_change(&mut self, connection: Connection, ctx: &mut Ctx<'_>) {
         if self.handovers.stage(connection.ran_id) == Some(Stage::Preparing) {
             let cause = Cause::RadioNetwork(CauseRadioNetwork::HandoverCancelled);
             self.cancel_handover(connection, cause, ctx);
         }
+        self.handovers.stop_pausing(connection.ran_id, ctx);
     }
 
     /// The other gNB was not ready in time (§8.4.1.3), the phone did not get there, or a phone that
@@ -349,8 +401,14 @@ impl Gnb {
         }
     }
 
-    /// Tells the AMF that the phone stays (§8.4.5.2).
+    /// The phone stays, and the AMF is told so.
     fn cancel_handover(&mut self, connection: Connection, cause: Cause, ctx: &mut Ctx<'_>) {
+        self.send_cancellation(connection, cause, ctx);
+        self.stays(connection, Stage::Cancelled, Some(cause), ctx);
+    }
+
+    /// Tells the AMF that the phone stays (§8.4.5.2).
+    fn send_cancellation(&self, connection: Connection, cause: Cause, ctx: &mut Ctx<'_>) {
         if let Some(amf_ue_id) = connection.amf_id {
             let cancel = HandoverCancel {
                 amf_ue_id,
@@ -359,7 +417,6 @@ impl Gnb {
             };
             self.send_n2(cancel, ctx);
         }
-        self.stays(connection, Stage::Cancelled, Some(cause), ctx);
     }
 
     fn stays(
@@ -369,6 +426,9 @@ impl Gnb {
         cause: Option<Cause>,
         ctx: &mut Ctx<'_>,
     ) {
+        let failures = self.handovers.failures.entry(connection.ran_id);
+        let failures = failures.or_default();
+        *failures = failures.saturating_add(1);
         self.handovers.enter(connection.ran_id, stage, ctx);
         if let Some(phone) = connection.phone {
             ctx.emit(|| Event::HandoverFailed { phone, cause });
@@ -429,9 +489,12 @@ impl Gnb {
         self.connections.wait_for(ran_ue_id, lost);
         self.handovers.coming.insert(identity, ran_ue_id);
         // A container that this gNB cannot read has nothing that it needs.
-        if let Ok(source) = SourceContainer::decode(&request.container.0) {
-            self.handovers.histories.insert(ran_ue_id, source.history);
-        }
+        let source = SourceContainer::decode(&request.container.0);
+        let origin = Origin {
+            identity,
+            history: source.map_or_else(|_| Vec::new(), |source| source.history),
+        };
+        self.handovers.origins.insert(ran_ue_id, origin);
         let answer = HandoverRequestAcknowledge {
             amf_ue_id,
             ran_ue_id,
@@ -501,8 +564,13 @@ impl Gnb {
     }
 
     /// A phone comes from another gNB (§8.4.3). If it is not expected any more, it has to connect
-    /// anew.
+    /// anew. If it is here already, it said so twice.
     pub(crate) fn arrive(&mut self, phone: NodeId, identity: u16, ctx: &mut Ctx<'_>) {
+        let here = self.connections.of_phone(phone);
+        if here.is_some_and(|it| self.handovers.came_with(it.ran_id, identity)) {
+            ctx.emit(|| Event::Unexpected { from: phone });
+            return;
+        }
         self.lose(phone, ReleaseReason::Reconnected, ctx);
         let ran_ue_id = self.handovers.coming.remove(&identity);
         let arrived = ran_ue_id.and_then(|id| self.connections.arrive(id, phone, ctx.now()));

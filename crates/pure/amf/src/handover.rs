@@ -140,6 +140,12 @@ impl Amf {
     ) {
         let target = request.target;
         let gnb = self.gnb_for(&target);
+        // The request came twice, because only one is ongoing for a phone (TS 38.413 §8.4.1.1). A
+        // refusal would look like the answer to the first one.
+        let handover = self.phones.handover(id);
+        if handover.is_some_and(|handover| Some(handover.gnb) == gnb) {
+            return ctx.emit(|| Event::Ignored);
+        }
         // The gNB can try again later if the phone is busy.
         let supi = self.phones.supi(id).filter(|_| self.phones.can_move(id));
         let refusal = match (gnb, supi) {

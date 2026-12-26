@@ -314,6 +314,35 @@ fn a_phone_moves_with_its_sessions() {
     assert_eq!(security.next_hop.as_bytes(), next_hop.as_bytes());
 }
 
+/// A request that comes twice, at any time, leaves the handover alone (TS 38.413 §8.4.1.1).
+#[test]
+fn a_repeated_request_changes_nothing() {
+    let (mut network, _) = with_sessions();
+    let first = required(&network);
+    let repeat = |network: &mut Network| {
+        let log = network.n2(first.clone());
+        assert_eq!((&log.n2[..], &log.smf[..]), (&[][..], &[][..]));
+        assert_eq!(log.reported, [Event::Ignored]);
+    };
+    let asked = network.n2(first.clone());
+    repeat(&mut network);
+    let answers = [1, 2].map(|octet| for_gnb(ToGnb::SetUp(Transfer(vec![octet]))));
+    let log = answer_all(&mut network, &asked, answers);
+    let [ngap::Message::HandoverRequest(request)] = &log.n2[..] else {
+        panic!("unexpected {:?}", log.n2);
+    };
+    let id = request.amf_ue_id;
+    repeat(&mut network);
+    let asked = network.n2_from(OTHER_GNB, accepted(id, &[5, 6], &[]));
+    repeat(&mut network);
+    let answers = [5, 6].map(|octet| for_gnb(ToGnb::HandOver(Transfer(vec![octet]))));
+    let log = answer_all(&mut network, &asked, answers);
+    assert!(matches!(log.n2[..], [ngap::Message::HandoverCommand(_)]));
+    repeat(&mut network);
+    let log = network.n2_from(OTHER_GNB, arrived(id));
+    assert!(matches!(log.reported[..], [Event::HandedOver { .. }]));
+}
+
 /// TS 23.502 §4.9.1.3.3, step 7: a session that does not move has no user plane any more.
 #[test]
 fn a_phone_moves_without_a_session_that_stays() {
@@ -434,8 +463,12 @@ fn a_gnb_learns_what_was_not_understood() {
 
     let (mut network, _) = with_sessions();
     let asked = network.send(GNB, with_unknown(required(&network).into()));
-    // While it goes on, another one is refused at once.
-    let log = network.send(GNB, with_unknown(required(&network).into()));
+    // While it goes on, one to another gNB is refused at once.
+    let other = HandoverRequired {
+        target: target(1, 1),
+        ..required(&network)
+    };
+    let log = network.send(GNB, with_unknown(other.into()));
     assert_eq!(refusal(&log), expected);
     let log = answer_all(&mut network, &asked, [stays(), stays()]);
     assert_eq!(refusal(&log), expected);
@@ -781,14 +814,18 @@ fn a_handover_ends_with_either_connection() {
     }
 }
 
-/// The session of the first message has to exist when the answers come, and a second request
-/// does not disturb the first.
+/// The session of the first message has to exist when the answers come, and a request for
+/// another gNB does not disturb the first.
 #[test]
 fn a_handover_copes_with_changes() {
     let (mut network, _) = with_sessions();
     let asked = network.n2(required(&network));
     let busy = Cause::RadioNetwork(CauseRadioNetwork::HoTargetNotAllowed);
-    let log = network.n2(required(&network));
+    let other = HandoverRequired {
+        target: target(1, 1),
+        ..required(&network)
+    };
+    let log = network.n2(other);
     assert_refused(&log, &network, busy);
     assert_eq!(log.smf, []);
     let gone = Err(UpdateError {

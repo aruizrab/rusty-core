@@ -295,6 +295,73 @@ fn a_phone_stays_if_the_core_refuses() {
     );
 }
 
+/// It waits twice as long each time, but not longer than a minute.
+#[test]
+fn a_phone_that_cannot_go_is_asked_for_less_and_less_often() {
+    let mut bench = with_session();
+    let refusal = HandoverPreparationFailure {
+        amf_ue_id: amf_id(7),
+        ran_ue_id: HERE,
+        cause: Some(failed(CauseRadioNetwork::HoTargetNotAllowed)),
+        diagnostics: None,
+    };
+    let mut now = 0;
+    for pause in [1, 2, 4, 8, 16, 32, 60, 60] {
+        assert_eq!(bench.phone(PHONE, BETTER).len(), 2);
+        bench.amf(refusal.clone());
+        bench.run_until(after(now + pause - 1));
+        assert_eq!(bench.phone(PHONE, BETTER), [], "{pause}");
+        now += pause;
+        bench.save_and_load();
+        bench.run_until(after(now));
+    }
+    // With another session, it may work.
+    assert_eq!(bench.phone(PHONE, BETTER).len(), 2);
+    bench.amf(refusal.clone());
+    bench.amf(set_up(vec![good(6)]));
+    assert_eq!(bench.phone(PHONE, BETTER).len(), 2);
+    bench.amf(refusal);
+    assert_eq!(bench.phone(PHONE, BETTER), []);
+    bench.run_until(after(now + 1));
+    assert_eq!(bench.phone(PHONE, BETTER).len(), 2);
+}
+
+/// The AMF may have got a request twice, or late. Nothing that it prepared may stay.
+#[test]
+fn a_command_that_nobody_waits_for_is_cancelled() {
+    let cause = failed(CauseRadioNetwork::HandoverCancelled);
+    let command = || command(target_container(9));
+    let mut bench = with_session();
+    assert_eq!(bench.amf(command()), [unexpected(AMF), cancel(cause)]);
+
+    bench.phone(PHONE, BETTER);
+    let refusal = HandoverPreparationFailure {
+        amf_ue_id: amf_id(7),
+        ran_ue_id: HERE,
+        cause: Some(cause),
+        diagnostics: None,
+    };
+    bench.amf(refusal);
+    assert_eq!(bench.amf(command()), [unexpected(AMF), cancel(cause)]);
+    // It was told already.
+    assert_eq!(bench.amf(command()), [unexpected(AMF)]);
+    let answer = HandoverCancelAcknowledge {
+        amf_ue_id: amf_id(7),
+        ran_ue_id: HERE,
+        diagnostics: None,
+    };
+    assert_eq!(bench.amf(answer), []);
+    bench.run_until(after(1));
+    assert_eq!(bench.phone(PHONE, BETTER).len(), 2);
+}
+
+/// The phone is gone, and nothing may stop it.
+#[test]
+fn a_repeated_command_changes_nothing() {
+    let mut bench = sent_away();
+    assert_eq!(bench.amf(command(target_container(9))), [unexpected(AMF)]);
+}
+
 /// TS 38.413 §8.4.1.3.
 #[test]
 fn a_phone_stays_if_the_core_takes_too_long() {
@@ -517,6 +584,21 @@ fn a_phone_comes_from_another_gnb() {
     let mut history = vec![visited(cell(2), 100); 16];
     history[0] = visited(cell(1), 60);
     assert_eq!(container.history, history);
+}
+
+#[test]
+fn a_phone_that_arrives_twice_stays() {
+    let mut bench = Bench::ready();
+    let identity = expecting(&mut bench);
+    bench.phone(PHONE, Uplink::Arrive(identity));
+    bench.save_and_load();
+    let again = bench.phone(PHONE, Uplink::Arrive(identity));
+    assert_eq!(again, [unexpected(PHONE)]);
+    assert_eq!(bench.gnb().data_sessions(PHONE).count(), 1);
+    // With another identity, it is not the same arrival.
+    let other = bench.phone(PHONE, Uplink::Arrive(identity + 1));
+    assert!(other.contains(&Did::ToPhone(PHONE, Downlink::Release)));
+    assert_eq!(bench.gnb().data_sessions(PHONE).count(), 0);
 }
 
 #[test]
