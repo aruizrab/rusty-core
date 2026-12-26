@@ -108,6 +108,30 @@ impl Amf {
         (guami == self.config.guami).then_some(tmsi)
     }
 
+    /// Whether a first message is from a phone that the AMF knows, so that [`Self::recognize`]
+    /// would find it.
+    pub(crate) fn is_known(&mut self, octets: &[u8]) -> bool {
+        let (tmsi, key_set) = match read_unverified(octets) {
+            Ok((nas::Message::RegistrationRequest(request), _)) => {
+                (self.tmsi_in(&request.identity), request.key_set)
+            }
+            Ok((nas::Message::DeregistrationRequest(request), _)) => {
+                (self.tmsi_in(&request.identity), request.key_set)
+            }
+            Ok((nas::Message::ServiceRequest(request), _)) => {
+                (self.tmsi_of_service(&request), request.key_set)
+            }
+            _ => return false,
+        };
+        let key_set = key_set.filter(|key_set| !key_set.is_mapped());
+        let (Some(tmsi), Some(key_set)) = (tmsi, key_set) else {
+            return false;
+        };
+        let security = self.phones.security_of(tmsi, key_set.id());
+        // Nothing changes yet, because the message is read again.
+        security.is_some_and(|it| it.context.clone().open_initial(octets).is_ok())
+    }
+
     /// Finds the phone that has the temporary number in a first message, and checks with
     /// its keys that the message is its own (§4.4.2.5, §4.4.6). Returns the whole message and
     /// the number of the keys, which protect the connection from then on.

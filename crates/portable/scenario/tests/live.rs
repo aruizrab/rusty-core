@@ -58,7 +58,7 @@ fn everything_can_be_configured() {
     let yaml = "
 format: 1
 network: {plmn: 001-01, slices: [1], ciphering: nea0}
-n2: {addresses: [192.0.2.1, \"2001:db8::1\"], sctp: user_space}
+n2: {addresses: [192.0.2.1, \"2001:db8::1\"], sctp: user_space, limits: {gnbs: 2, new_phones: 30}}
 n3: {address: 192.0.2.2}
 gnbs:
   - {id: 000001/24, addresses: [192.0.2.10, '2001:db8::10', '::ffff:192.0.2.11']}
@@ -70,6 +70,9 @@ capture: {interfaces: [n4, n2, n3], measure_every: 10s}
     let addresses: Vec<_> = found.n2.addresses.iter().map(ToString::to_string).collect();
     assert_eq!(addresses, ["192.0.2.1", "2001:db8::1"]);
     assert_eq!(found.n2.sctp, SctpChoice::UserSpace);
+    let limits = found.n2.limits;
+    assert_eq!((limits.gnbs, limits.new_phones), (2, 30));
+    assert_eq!(limits.new_phones_at_gnb, 1000);
     assert_eq!(found.n3_address, Ipv4Addr::new(192, 0, 2, 2));
     assert_eq!(
         found.capture.interfaces,
@@ -142,6 +145,9 @@ fn unknown_words_are_refused() {
         "subscribers: []",
         "n2: {port: 1}",
         "n2: {sctp: tcp}",
+        "n2: {limits: {phones: 1}}",
+        "n2: {limits: {gnbs: 0}}",
+        "n2: {limits: {new_phones: -1}}",
         "capture: {export_keys: true}",
     ] {
         let yaml = format!("{SMALL}{line}\n");

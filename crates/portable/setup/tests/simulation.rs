@@ -155,6 +155,7 @@ fn a_gnb_of_another_network_is_refused_and_stays_down() {
         guami: "001-01-010041".parse().unwrap(),
         slices: vec!["1".parse().unwrap()],
         gnbs: None,
+        limits: None,
         ciphering: NasAlgorithm::Aes,
         ausf: node(&original, "ausf"),
         udm: node(&original, "udm"),

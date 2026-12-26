@@ -215,6 +215,7 @@ fn serve(
             sim.run_until(Time::ZERO.after(started.elapsed()), observers);
             complaints.lost += content.lost;
             complaints.on_n3.take(&mut content.strangers);
+            complaints.crowded += std::mem::take(&mut connections.crowded);
             complaints.on_n2.take(&mut connections.strangers);
             for (interface, text) in complaints.report(started.elapsed()) {
                 observers.printer.note(interface, &text, sim.now());

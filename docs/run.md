@@ -4,7 +4,7 @@
 outside, such as [UERANSIM](https://github.com/aligungr/UERANSIM).
 
 **It is not in released programs yet** ([#369](https://github.com/aruizrab/rusty-core/issues/369)), because its protection is not complete:
-whoever may attach can fill its memory, and its recordings hold the identities of phones. Until then, build it yourself,
+its recordings hold the identities of phones, and phones cannot reach real networks yet. Until then, build it yourself,
 on Linux, and keep it on your own machine or in a network that only you use:
 
 ```sh
@@ -43,6 +43,10 @@ network:
 n2:
   addresses: [127.0.0.5]     # Where gNBs connect, on SCTP port 38412.
   sctp: auto                 # Or user_space or kernel, see docs/sctp.md.
+  limits:                    # What strangers can use up.
+    gnbs: 256                # Connected gNBs.
+    new_phones: 10000        # Connected phones that did not prove yet who they are.
+    new_phones_at_gnb: 1000  # The same at each gNB.
 n3:
   address: 127.0.0.5         # Where gNBs send the packets of phones, on UDP port 2152.
 gnbs:                        # Who may attach. Every gNB if absent.
@@ -72,14 +76,19 @@ What the core does about it:
 
 - By default, only its own machine reaches it. It warns if others can, and there is no list of gNBs.
 - With a list, it ends connections and drops packets from other addresses, and refuses gNBs of other networks or with
-  other identities. The addresses are those that the core sees, behind any router that changes them. It does not check
-  which gNB on the list has which address.
+  other identities. The addresses are those that the core sees. A gNB also tells the core its address for N3, which has
+  to be the same, so a router between them must not change addresses. The core does not check which gNB on the list has
+  which address.
 - An identity belongs to the first connection that uses it, so that nobody can take the phones of a gNB away. A second
   one is refused and told to try again after 10 seconds. If a gNB loses its connection without a word, for example with
-  its power, the core notices after 15 seconds to two minutes, and lets it in again then. That is the shortest with the SCTP of the
-  kernel, or while a message waits for its confirmation. A network that fails for longer ends the connection too.
+  its power, the core notices after 15 seconds to two minutes, and lets it in again then. That is the shortest with the
+  SCTP of the kernel, or while a message waits for its confirmation. A network that fails for longer ends the connection
+  too.
 - Packets of a phone count only if they come from the address of its gNB. The first packets of a new data session can
   get lost, because the core learns that address a moment later.
+
+- It keeps a limited number of phones that did not prove yet who they are. Beyond that, it tells the gNB to let new ones
+  go, and forgets them at once. They try again later. Phones that it knows can still come back.
 
 A list keeps mistakes out, but not an attacker who can forge an address or listen on the way. For that, put both into a
 tunnel, for example with [WireGuard](https://www.wireguard.com/quickstart/). On the machine of the core,

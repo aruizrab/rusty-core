@@ -8,7 +8,7 @@ use rusty_core_codec::{
     ngap::{AmfUeNgapId, Cause, CauseNas},
 };
 use rusty_core_node::Ctx;
-use rusty_core_types::{Guti, PduSessionId, Supi};
+use rusty_core_types::{Guti, PduSessionId, Supi, Tmsi};
 
 use crate::{
     Amf, Event,
@@ -32,9 +32,7 @@ impl Amf {
         ctx.emit(|| Event::ServiceRequested { phone: id, kind });
         let guami = self.config.guami;
         let identity = request.identity;
-        let is_ours =
-            (identity.set(), identity.pointer()) == (guami.amf.set(), guami.amf.pointer());
-        let tmsi = is_ours.then(|| identity.tmsi());
+        let tmsi = self.tmsi_of_service(request);
         let recognized = self.recognize(id, octets, tmsi, request.key_set, ctx);
         let (Some((InitialMessage::Service(request), key_set)), Some(supi)) =
             (recognized, self.phones.supi(id))
@@ -80,6 +78,13 @@ impl Amf {
         };
         self.enter(id, step, ctx);
         self.renew_keys_if_needed(id, ctx);
+    }
+
+    /// The temporary number in a request, if this AMF gave it to a phone.
+    pub(crate) fn tmsi_of_service(&self, request: &ServiceRequest) -> Option<Tmsi> {
+        let (identity, amf) = (request.identity, self.config.guami.amf);
+        let is_ours = (identity.set(), identity.pointer()) == (amf.set(), amf.pointer());
+        is_ours.then(|| identity.tmsi())
     }
 
     /// Handles a service request on a connection that the phone uses already.

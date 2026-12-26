@@ -194,6 +194,20 @@ pub struct Config {
     pub udm: NodeId,
     /// The SMF for each slice. In a slice without one, no phone gets a data session.
     pub smfs: BTreeMap<Snssai, SmfChoice>,
+    /// What strangers can use up. There is no limit if this is absent.
+    pub limits: Option<Limits>,
+}
+
+/// How much strangers can make an AMF remember. Beyond a limit, it refuses without keeping
+/// anything.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Limits {
+    /// How many gNBs can be connected.
+    pub gnbs: usize,
+    /// How many connected phones can be there that never proved who they are.
+    pub new_phones: usize,
+    /// The same at each gNB, so that one cannot use up all.
+    pub new_phones_at_gnb: usize,
 }
 
 /// Which SMF serves the data sessions of a slice.

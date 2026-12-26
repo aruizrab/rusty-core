@@ -60,6 +60,8 @@ struct Phone {
     radio: RadioSessions,
     /// What a phone that is registered needs to come back, unless its step has that.
     profile: Option<Box<Profile>>,
+    /// Whether it never proved here who it is. Then nobody knows if there is a phone at all.
+    is_new: bool,
 }
 
 impl Phone {
@@ -289,6 +291,8 @@ pub(crate) struct Phones {
     by_id: BTreeMap<AmfUeNgapId, Phone>,
     by_question: BTreeMap<RequestId, AmfUeNgapId>,
     by_supi: BTreeMap<Supi, AmfUeNgapId>,
+    /// How many phones at each gNB never proved who they are. Those with none are not here.
+    new_at: BTreeMap<NodeId, usize>,
     /// The connected phones of each gNB, by the numbers that it gave them.
     by_gnb: BTreeMap<NodeId, BTreeMap<RanUeNgapId, AmfUeNgapId>>,
     /// Who has each temporary number, connected or not.
@@ -311,22 +315,27 @@ impl Phones {
         self.registered.len()
     }
 
-    /// Adds a phone and gives it a number. Its gNB must not have another phone with the
-    /// number in `connection`.
+    /// A number for a connection, which no other has.
     ///
     /// Numbers count up, so that one is not used again soon after it became free
     /// (TS 38.413 §10.6).
-    pub(crate) fn connect(&mut self, connection: Connection, step: Step) -> AmfUeNgapId {
-        let id = loop {
+    pub(crate) fn new_id(&mut self) -> AmfUeNgapId {
+        loop {
             let Ok(id) = AmfUeNgapId::try_from(self.next_id) else {
                 self.next_id = 0;
                 continue;
             };
             self.next_id += 1;
             if !self.by_id.contains_key(&id) {
-                break id;
+                return id;
             }
-        };
+        }
+    }
+
+    /// Adds a phone and gives it a number. Its gNB must not have another phone with the
+    /// number in `connection`.
+    pub(crate) fn connect(&mut self, connection: Connection, step: Step) -> AmfUeNgapId {
+        let id = self.new_id();
         let phone = Phone {
             connection,
             step,
@@ -340,11 +349,36 @@ impl Phones {
             held: Vec::new(),
             radio: RadioSessions::default(),
             profile: None,
+            is_new: true,
         };
         self.by_id.insert(id, phone);
         let there = self.by_gnb.entry(connection.gnb).or_default();
         there.insert(connection.ran_id, id);
+        *self.new_at.entry(connection.gnb).or_default() += 1;
         id
+    }
+
+    /// How many connected phones never proved who they are, at this gNB and in total.
+    pub(crate) fn new_phones(&self, gnb: NodeId) -> (usize, usize) {
+        let there = self.new_at.get(&gnb).copied();
+        (there.unwrap_or(0), self.new_at.values().sum())
+    }
+
+    pub(crate) fn is_new(&self, id: AmfUeNgapId) -> bool {
+        self.by_id.get(&id).is_some_and(|phone| phone.is_new)
+    }
+
+    /// A phone proved who it is, or is gone.
+    fn no_longer_new(&mut self, id: AmfUeNgapId) {
+        if let Some(phone) = self.by_id.get_mut(&id)
+            && core::mem::take(&mut phone.is_new)
+            && let Entry::Occupied(mut there) = self.new_at.entry(phone.connection.gnb)
+        {
+            *there.get_mut() -= 1;
+            if *there.get() == 0 {
+                there.remove();
+            }
+        }
     }
 
     /// Forgets a connection. Returns whether it was known. Stop its timer first.
@@ -352,6 +386,7 @@ impl Phones {
     /// If the phone has a temporary identity and keys, those are kept.
     pub(crate) fn disconnect(&mut self, id: AmfUeNgapId) -> bool {
         self.drop_question(id);
+        self.no_longer_new(id);
         let Some(mut phone) = self.by_id.remove(&id) else {
             return false;
         };
@@ -597,6 +632,7 @@ impl Phones {
         if let Some(phone) = self.by_id.get_mut(&id) {
             phone.security = Some(security);
         }
+        self.no_longer_new(id);
     }
 
     /// Marks that the gNB gets what it needs to serve a phone. Returns whether that is
@@ -674,6 +710,7 @@ impl Phones {
         phone.numbers.confirmed = Some(tmsi);
         phone.security = security;
         phone.profile = profile;
+        self.no_longer_new(id);
         old
     }
 

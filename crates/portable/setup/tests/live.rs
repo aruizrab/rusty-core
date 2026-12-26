@@ -245,7 +245,7 @@ fn only_gnbs_on_the_list_serve_phones() {
     }
 }
 
-/// Also another gNB is a stranger for the tunnel of this phone.
+/// Another address is a stranger for the tunnel of this phone, also if it is on the list.
 #[test]
 fn nobody_else_sends_in_the_tunnel_of_a_phone() {
     let other = Ipv4Addr::new(192, 0, 2, 34);

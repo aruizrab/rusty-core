@@ -84,6 +84,11 @@ impl Amf {
             let cause = CauseProtocol::MessageNotCompatibleWithReceiverState;
             return Some((Cause::Protocol(cause), Some(TimeToWait::Seconds10)));
         }
+        let limits = self.config.limits;
+        if limits.is_some_and(|limits| self.gnbs.len() >= limits.gnbs) {
+            let cause = Cause::Misc(CauseMisc::ControlProcessingOverload);
+            return Some((cause, Some(TimeToWait::Seconds60)));
+        }
         None
     }
 }

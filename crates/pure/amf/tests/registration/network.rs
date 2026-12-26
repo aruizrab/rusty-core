@@ -2,7 +2,7 @@
 
 use std::time::Duration;
 
-use rusty_core_amf::{Amf, Config, Event, Failure, Message as Sent, SmfChoice};
+use rusty_core_amf::{Amf, Config, Event, Failure, Limits, Message as Sent, SmfChoice};
 use rusty_core_codec::{
     nas::{
         self, AuthenticationResponse, IdentityRequest, IdentityType, KeySet, MobileIdentity,
@@ -247,12 +247,17 @@ impl Network {
     }
 
     pub(crate) fn with(ciphering: NasAlgorithm) -> Self {
+        Self::with_limits(ciphering, None)
+    }
+
+    pub(crate) fn with_limits(ciphering: NasAlgorithm, limits: Option<Limits>) -> Self {
         let mut sim = Sim::new(1);
         let amf = Amf::new(Config {
             name: "amf-1".try_into().unwrap(),
             guami: "999-70-010041".parse().unwrap(),
             slices: slices(&["1", "2", "3", "4"]),
             gnbs: None,
+            limits,
             ciphering,
             ausf: AUSF,
             udm: UDM,
@@ -419,7 +424,11 @@ impl Network {
 
     /// Until the phone has the Security Mode Command, with its side of the keys.
     pub(crate) fn secured() -> (Self, SecurityContext) {
-        let mut network = Self::new();
+        Self::new().secure()
+    }
+
+    fn secure(self) -> (Self, SecurityContext) {
+        let mut network = self;
         let asked = network.connect(request());
         let log = network.authenticate(&asked);
         let mut phone = phone(NasAlgorithm::Aes);
@@ -429,7 +438,11 @@ impl Network {
 
     /// With everything done, including what the phone says last.
     pub(crate) fn registered() -> (Self, SecurityContext) {
-        let (mut network, mut phone) = Self::secured();
+        Self::new().register()
+    }
+
+    pub(crate) fn register(self) -> (Self, SecurityContext) {
+        let (mut network, mut phone) = self.secure();
         let log = network.finish(&mut phone, SecurityModeComplete::default());
         open_accept(&mut phone, &log);
         let log = network.uplink(phone.protect(&RegistrationComplete.into()).unwrap());
