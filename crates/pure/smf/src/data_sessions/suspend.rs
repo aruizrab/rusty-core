@@ -120,10 +120,11 @@ impl Smf {
         match session.map(|session| &session.stage) {
             Some(&Stage::Connecting {
                 update,
+                is_switch,
                 then_suspend,
                 then_activate,
             }) => {
-                self.user_plane_connected(id, update, ctx);
+                self.user_plane_connected(id, (update, is_switch), ctx);
                 if let Some(update) = then_suspend {
                     self.suspend(id, update, ctx);
                 }

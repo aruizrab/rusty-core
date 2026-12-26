@@ -106,6 +106,9 @@ enum Stage {
     Connecting {
         /// The request of the AMF, which waits for an answer.
         update: Asker,
+        /// Whether that is because the phone moved there without the AMF, so that the gNB wants to
+        /// know the outcome.
+        is_switch: bool,
         /// The AMF wants to take the tunnel down already.
         then_suspend: Option<Asker>,
         /// The phone is back already, so that the AMF wants a tunnel to another gNB after that.
@@ -136,6 +139,7 @@ impl Stage {
         let updates = match *self {
             Self::Connecting {
                 update,
+                is_switch: _,
                 then_suspend,
                 then_activate,
             } => [Some(update), then_suspend, then_activate],

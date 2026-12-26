@@ -58,6 +58,11 @@ impl Smf {
             // What these say more than their kind changes nothing.
             (None, Some(FromGnb::NotSetUp(_))) => self.not_set_up(context, update, ctx),
             (None, Some(FromGnb::Released(_))) => self.gnb_released(context, update, ctx),
+            (None, Some(FromGnb::PathSwitch(transfer))) => {
+                self.switch_path(context, update, &transfer, ctx);
+            }
+            // TS 29.502 §5.2.2.3.3. The gNB can set it up again when there is something to send.
+            (None, Some(FromGnb::NoPathSwitch(_))) => self.suspend(context, update, ctx),
             // These come with the state of the handover.
             (
                 None,

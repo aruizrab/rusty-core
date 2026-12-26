@@ -278,6 +278,13 @@ pub enum FromGnb {
     /// `HANDOVER_RES_ALLOC_FAIL`, a
     /// [`SetupFailureTransfer`](crate::ngap::SetupFailureTransfer) of the new gNB.
     HandoverRefused(Transfer),
+    /// `PATH_SWITCH_REQ`, a [`PathSwitchTransfer`](crate::ngap::PathSwitchTransfer) of the new gNB.
+    /// It implies `toBeSwitched` (TS 29.502 §6.1.6.2.4).
+    PathSwitch(Transfer),
+    /// `PATH_SWITCH_SETUP_FAIL`, a
+    /// [`PathNotSwitchedTransfer`](crate::ngap::PathNotSwitchedTransfer) of the new gNB. It
+    /// implies `failedToBeSwitched`.
+    NoPathSwitch(Transfer),
 }
 
 /// What a gNB has to do for a session, after `N2SmInfoType`
@@ -296,6 +303,12 @@ pub enum ToGnb {
     /// `HANDOVER_PREP_FAIL`, a
     /// [`HandoverRefusedTransfer`](crate::ngap::HandoverRefusedTransfer) for the old gNB.
     DoNotHandOver(Transfer),
+    /// `PATH_SWITCH_REQ_ACK`, a
+    /// [`PathSwitchedTransfer`](crate::ngap::PathSwitchedTransfer) for the new gNB.
+    PathSwitched(Transfer),
+    /// `PATH_SWITCH_REQ_FAIL`, a
+    /// [`PathNotSwitchedTransfer`](crate::ngap::PathNotSwitchedTransfer) for the new gNB.
+    PathNotSwitched(Transfer),
 }
 
 /// Why the SMF or, for [`NotifySmContextStatus`], the AMF refuses, from TS 29.502

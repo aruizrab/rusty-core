@@ -81,6 +81,11 @@ impl RadioSessions {
         all.keys().copied().collect()
     }
 
+    /// The gNB lets go of a session by itself.
+    pub(crate) fn lost(&mut self, session: PduSessionId) {
+        self.0.remove(&session);
+    }
+
     pub(crate) fn is_set_up(&self, session: PduSessionId) -> bool {
         self.0.get(&session).is_some_and(RadioSession::is_set_up)
     }

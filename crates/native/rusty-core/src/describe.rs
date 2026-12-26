@@ -349,6 +349,20 @@ fn amf_event(event: &amf::Event, names: &BTreeMap<NodeId, String>) -> String {
         amf::Event::HandoverFailed { phone, cause } => {
             format!("gave up the handover of phone {}: {cause:?}", phone.get())
         }
+        amf::Event::PathSwitched { phone, gnb } => format!(
+            "sends the packets for phone {} to {}, where it is now",
+            phone.get(),
+            name(names, *gnb)
+        ),
+        amf::Event::PathNotSwitched { phone, gnb } => format!(
+            "does not serve phone {} at {}",
+            phone.get(),
+            name(names, *gnb)
+        ),
+        amf::Event::WrongCapabilities(phone) => format!(
+            "is told other security capabilities of phone {} than the phone said",
+            phone.get()
+        ),
         amf::Event::PhoneTurnedAway(gnb) => format!(
             "turned away a phone at {}: its message is too long, or too many did not prove who they are",
             name(names, *gnb)

@@ -31,7 +31,7 @@ use crate::{Amf, Event, Timer, n2::send_ngap, phones::Connection};
 /// How long the SMFs may take each time, before the phone moves without the sessions of those that
 /// did not answer (TS 23.502 §4.9.1.3.2, step 8). Our choice: short, because a gNB does not wait
 /// long.
-const SMF_TIMEOUT: Duration = Duration::from_secs(1);
+pub(crate) const SMF_TIMEOUT: Duration = Duration::from_secs(1);
 /// How long the new gNB may take, and then the phone. Our choice: longer than a gNB should wait,
 /// so that this only matters if its messages are lost.
 pub(crate) const TIMEOUT: Duration = Duration::from_secs(10);
@@ -299,7 +299,7 @@ impl Amf {
         sessions: Vec<SessionToTakeOver>,
         ctx: &mut Ctx<'_, Self>,
     ) -> bool {
-        let key = self.phones.key_for_handover(id);
+        let key = self.phones.key_for_next_gnb(id);
         let handover = self.phones.handover(id);
         let target = handover.map(|handover| (handover.gnb, handover.new_id));
         let profile = self.phones.profile(id);
@@ -510,7 +510,7 @@ impl Amf {
         let supi = self.phones.supi(id);
         let handover = self.phones.handover(id);
         let (Some(supi), Some(handover)) = (supi, handover) else {
-            return;
+            return self.switch_expired(id, ctx);
         };
         if handover.questions.is_empty() {
             return self.cancel_handover(id, FAILED, ctx);
@@ -534,6 +534,7 @@ impl Amf {
         cause: Cause,
         ctx: &mut Ctx<'_, Self>,
     ) {
+        self.end_switch(id, ctx);
         if let Some(old) = self.phones.moves_to(id) {
             self.phones.forget_target(id);
             self.cancel_handover(old, cause, ctx);
@@ -606,7 +607,7 @@ impl Amf {
     }
 
     /// Sends what waited for the end of a handover.
-    fn resume_deliveries(&mut self, id: AmfUeNgapId, ctx: &mut Ctx<'_, Self>) {
+    pub(crate) fn resume_deliveries(&mut self, id: AmfUeNgapId, ctx: &mut Ctx<'_, Self>) {
         let held = self.phones.take_held(id);
         self.deliver_held(held, ctx);
         self.renew_keys_if_needed(id, ctx);
