@@ -7,8 +7,8 @@ attacks. No outside expert has checked it. Report a weakness [in private](../SEC
 **The result:** released programs only run simulations from a file, so there is little to attack. The
 most likely serious problem is an attack on how it is built and published. **That changes
 when a release opens its first network port**, with the command [`run`](run.md). Its keys and random numbers do not
-follow from a seed, and a list says who may attach, but these are still missing: a limit on what strangers make the core
-remember ([#297](https://github.com/aruizrab/rusty-core/issues/297)), phones that cannot reach the host or the cluster ([#29](https://github.com/aruizrab/rusty-core/issues/29)), and
+follow from a seed, a list says who may attach, and what strangers make the core remember has a limit. But these are
+still missing: phones that cannot reach the host or the cluster ([#29](https://github.com/aruizrab/rusty-core/issues/29)), and
 recordings that do not expose real people ([#298](https://github.com/aruizrab/rusty-core/issues/298)). A release can contain parts of a milestone, so
 released programs leave out the command `run` until these are there ([#369](https://github.com/aruizrab/rusty-core/issues/369)). Whoever builds it reads that first.
 
@@ -106,7 +106,7 @@ missing.
 | A phone claims to be another one | Medium | **High** | 5G-AKA. A new connection replaces the old one only after the phone has proved who it is. Answers are compared in constant time | |
 | Someone changes or repeats the signaling of a phone | Medium | **High** | Integrity protection is always on (128-NIA2), a count is accepted once, and new keys come before the counts run out (TS 33.501 §6.4.3.2, TS 24.501 §4.4.3.5) | Other algorithms: [#41](https://github.com/aruizrab/rusty-core/issues/41) |
 | Someone follows a phone by its identity | Medium | Medium | SUCI with both profiles, on by default. Temporary identities are random and change with each registration (TS 33.501 §6.12.2 and §6.12.3) | In `run`, they come from the operating system |
-| Phones flood the core with registrations | High | **High** | Every wait ends after a time, and up to 32 messages wait for a phone | **[#297](https://github.com/aruizrab/rusty-core/issues/297)**, **[#115](https://github.com/aruizrab/rusty-core/issues/115)** |
+| Phones flood the core with registrations | High | **High** | Every wait ends after a time, and up to 32 messages wait for a phone. In `run`, phones that did not prove who they are have a [limit](run.md#who-may-attach), at each gNB and in total. Beyond it, only phones that the core knows can connect. So a flood through one gNB cannot fill the memory, but keeps new phones there out | **[#115](https://github.com/aruizrab/rusty-core/issues/115)** |
 | A phone sends packets with the address of another | Medium | Medium | The rules of the SMF accept only its own address from its tunnel | |
 | A phone reaches the host, the cluster or cloud metadata through N6 | High | **High** | There is only a simulated network today | **[#29](https://github.com/aruizrab/rusty-core/issues/29)** |
 
@@ -115,9 +115,10 @@ missing.
 | Threat | Likely | Damage | What stands in the way | Missing |
 |---|---|---|---|---|
 | Someone predicts keys, challenges or temporary identities from the seed | High | **High** | Harmless in `sim`, where it is intended. `run` takes random numbers from the operating system and keys from a file, and has no seed. The type of its scheduler does not allow another source | |
+| Someone opens many connections on N2 | Medium | Medium | There are at most 1024, and fewer accepted gNBs. Each can fill its buffers, so all together can take some hundred megabytes. Without a list of gNBs, whoever holds all of them keeps gNBs out | |
 | A stranger attaches as a gNB and gets the K_gNB of phones | Medium | **High** | Without configured addresses, only the same machine reaches the core, and it warns if others can attach. A [list](run.md#who-may-attach) limits addresses and identities. An identity in use is refused, and so are numbers of another gNB's phones. Nothing proves who a gNB is: one on the list can take the identity of another that is not connected, and an address can be forged unless a tunnel protects it | [#311](https://github.com/aruizrab/rusty-core/issues/311) |
 | Someone injects packets into tunnels, or closes them | Medium | **High** | Tunnel numbers are random. In `run`, the UPF drops packets that do not come from the address of the phone's gNB, and nothing on N3 closes a tunnel. An address over UDP is easy to forge, unless a tunnel protects it | [#311](https://github.com/aruizrab/rusty-core/issues/311) |
-| A gNB makes the UPF flood somebody with the packets of a phone | Medium | Medium | They only go to the address of one other machine. With a list, only to those on it. Without one, a gNB can name the address of a stranger, as in any 5G core | |
+| A gNB makes the UPF flood somebody with the packets of a phone | Medium | Medium | They never go to the N3 address of the core or to several machines at once, and to 127.0.0.1 only if N3 is on such an address itself. With a list, only to those on it. Without one, a gNB can name the address of a stranger, as in any 5G core | |
 | Someone reads N2, N3 or N4 | Medium | **High** | Nothing in the program. TS 33.501 §9.2, §9.3 and §9.9 ask for IPsec, unless the place is physically secure. [run.md](run.md#who-may-attach) says so, and shows a tunnel | **[#301](https://github.com/aruizrab/rusty-core/issues/301)**, **[#311](https://github.com/aruizrab/rusty-core/issues/311)** |
 | A stranger controls the UPF over N4 | Medium | **High** | The UPF accepts only SMFs from its configuration, and each only for its own sessions. An address over UDP is easy to forge | **[#301](https://github.com/aruizrab/rusty-core/issues/301)** |
 | A stranger calls a function, for example to get authentication vectors | Medium | **High** | Functions are in one process. The AUSF and the UDM answer everyone in it | **[#209](https://github.com/aruizrab/rusty-core/issues/209)**, **[#114](https://github.com/aruizrab/rusty-core/issues/114)** |

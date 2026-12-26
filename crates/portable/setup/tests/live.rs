@@ -10,6 +10,8 @@ use std::collections::BTreeMap;
 use std::net::Ipv4Addr;
 use std::time::Duration;
 
+use rusty_core_amf as amf;
+use rusty_core_codec::ngap::{self, RanUeNgapId};
 use rusty_core_node::{EventKind, Observer, RunEvent};
 use rusty_core_scenario::{Configuration, KeyFile};
 use rusty_core_setup::{
@@ -79,6 +81,8 @@ struct Lab {
     measured: Measured,
     /// The latest packet of the phone in its tunnel.
     uplink: Option<Message>,
+    /// What the gNB told the AMF.
+    on_n2: Vec<ngap::Message>,
 }
 
 impl Lab {
@@ -99,6 +103,7 @@ impl Lab {
             connection: 0,
             measured: Measured::default(),
             uplink: None,
+            on_n2: Vec::new(),
         }
     }
 
@@ -110,8 +115,13 @@ impl Lab {
             self.radio.run_until(now, &mut ());
             for Outbound { from, to, message } in self.radio.take_outbound() {
                 assert_eq!(from, GNB);
-                if matches!(message, Message::N3(_)) {
-                    self.uplink = Some(message.clone());
+                match &message {
+                    Message::N3(_) => self.uplink = Some(message.clone()),
+                    Message::N2(octets) => {
+                        self.on_n2
+                            .push(ngap::Message::decode(octets).unwrap().message);
+                    }
+                    _ => {}
                 }
                 let peer = match message {
                     Message::N2(_) | Message::N2Lost => Core::n2_peer(self.connection),
@@ -245,7 +255,7 @@ fn only_gnbs_on_the_list_serve_phones() {
     }
 }
 
-/// Also another gNB is a stranger for the tunnel of this phone.
+/// Another address is a stranger for the tunnel of this phone, also if it is on the list.
 #[test]
 fn nobody_else_sends_in_the_tunnel_of_a_phone() {
     let other = Ipv4Addr::new(192, 0, 2, 34);
@@ -266,5 +276,67 @@ fn nobody_else_sends_in_the_tunnel_of_a_phone() {
             sim.run_until(sim.now(), &mut strangers);
             assert_eq!(strangers.0, dropped, "{from}");
         }
+    }
+}
+
+/// Counts those whom the AMF refuses.
+#[derive(Default)]
+struct Refused(usize);
+
+impl Observer<AnyNode> for Refused {
+    fn event(&mut self, event: &RunEvent<'_, Message, Timer, Event>) {
+        if let EventKind::Reported(Event::Amf(
+            amf::Event::PhoneTurnedAway(_) | amf::Event::GnbRefused { .. },
+        )) = event.kind
+        {
+            self.0 += 1;
+        }
+    }
+}
+
+#[test]
+fn the_configured_limits_apply() {
+    for (limit, expected) in [
+        ("gnbs: 3", 1),
+        ("new_phones: 2", 2),
+        ("new_phones_at_gnb: 1", 2),
+        ("gnbs: 4", 0),
+    ] {
+        let limits = format!("n2: {{limits: {{{limit}}}}}");
+        let mut lab = Lab::with("imsi-999700000000001", &limits);
+        lab.run(Duration::from_millis(100));
+        lab.tell(Command::Register);
+        lab.run(Duration::from_millis(500));
+        assert!(lab.phone().is_registered());
+
+        // Three more gNBs, three more phones at the first gNB and one at the second. None of the
+        // phones ever answers.
+        let mut refused = Refused::default();
+        let sim = &mut lab.core.sim;
+        let mut send = |peer, message: ngap::Message| {
+            let message = Message::N2(message.encode().unwrap());
+            sim.send(Core::n2_peer(peer), AMF, message, &mut refused);
+        };
+        for message in &lab.on_n2 {
+            match message {
+                ngap::Message::NgSetupRequest(setup) => {
+                    for number in 1..=3 {
+                        let mut setup = setup.clone();
+                        setup.gnb.gnb = format!("00000{}/24", number + 1).parse().unwrap();
+                        send(number, setup.into());
+                    }
+                }
+                ngap::Message::InitialUeMessage(first) => {
+                    for (number, peer) in [(900, 0), (901, 0), (902, 0), (903, 1)] {
+                        let mut first = first.clone();
+                        first.ran_ue_id = RanUeNgapId(number);
+                        send(peer, first.into());
+                    }
+                }
+                _ => {}
+            }
+        }
+        sim.run_until(sim.now(), &mut refused);
+        assert_eq!(refused.0, expected, "{limit}");
     }
 }

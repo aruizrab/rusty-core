@@ -121,6 +121,7 @@ impl Simulation {
             subscribers: subscribers(scenario)?,
             home_network_keys: home_network_key.into_iter().collect(),
             allowed_gnbs: None,
+            limits: None,
             gnbs: Gnbs::Listed(gnbs.collect()),
             checks_senders: false,
             upf_address: UPF_ADDRESS,

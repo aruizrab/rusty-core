@@ -123,6 +123,9 @@ pub enum Event {
         /// The gNB that it uses.
         gnb: NodeId,
     },
+    /// A phone could not connect, because too many are there that did not prove who they are,
+    /// or its first message is too long.
+    PhoneTurnedAway(NodeId),
     /// A phone proved who it is.
     Authenticated(AmfUeNgapId),
     /// A phone came back with a temporary identity that this AMF gave it, and proved

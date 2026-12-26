@@ -302,6 +302,10 @@ fn amf_event(event: &amf::Event, names: &BTreeMap<NodeId, String>) -> String {
         amf::Event::PhoneSilent(phone) => {
             format!("got no answer from phone {} and gives up", phone.get())
         }
+        amf::Event::PhoneTurnedAway(gnb) => format!(
+            "turned away a phone at {}: its message is too long, or too many did not prove who they are",
+            name(names, *gnb)
+        ),
         amf::Event::PhoneReleased(phone) => format!("released phone {}", phone.get()),
         amf::Event::UnreadableNas { phone, error } => {
             format!(

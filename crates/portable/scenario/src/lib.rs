@@ -24,7 +24,8 @@ mod traffic;
 pub use faults::{Fault, FaultInterface, FaultKind, MessageEffect, MessageFault};
 pub use groups::{Arrival, ArrivalPattern, Group};
 pub use live::{
-    Configuration, HomeNetworkKeySection, KeyFile, LiveCapture, N2, SctpChoice, SubscriberSection,
+    Configuration, HomeNetworkKeySection, KeyFile, Limits, LiveCapture, N2, SctpChoice,
+    SubscriberSection,
 };
 pub use traffic::{Device, GroupTraffic, Timing, Traffic};
 

@@ -44,6 +44,8 @@ pub(crate) struct Core<'a> {
     pub(crate) home_network_keys: BTreeMap<NonZeroU8, HomeNetworkKey>,
     /// The gNBs that may attach, or all.
     pub(crate) allowed_gnbs: Option<BTreeSet<GnbId>>,
+    /// What strangers can use up in the AMF.
+    pub(crate) limits: Option<amf::Limits>,
     /// The gNBs on N3.
     pub(crate) gnbs: Gnbs,
     /// Whether there can be strangers on N3.
@@ -64,6 +66,7 @@ impl Core<'_> {
             subscribers,
             home_network_keys,
             allowed_gnbs,
+            limits,
             gnbs,
             checks_senders,
             upf_address,
@@ -81,6 +84,7 @@ impl Core<'_> {
             ausf: AUSF,
             udm: UDM,
             smfs: user_plane::smf_choices(slices, SMF),
+            limits,
         })?;
         let ausf = Ausf::new(ausf::Config {
             udm: UDM,

@@ -318,6 +318,8 @@ fn sctp_config() -> Config {
         heartbeat_interval: Duration::from_secs(5),
         max_timeout: Duration::from_secs(5),
         max_failures: 5,
+        // Also of those who never say that they are a gNB.
+        max_associations: 1024,
         ..Config::default()
     }
 }

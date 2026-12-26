@@ -1,10 +1,11 @@
 //! What the AMF and a gNB tell each other about phones (TS 38.413).
 
 use rusty_core_codec::ngap::{
-    self, AmfUeNgapId, Cause, CauseNas, CauseProtocol, CauseRadioNetwork, CriticalityDiagnostics,
-    DownlinkNasTransport, ErrorIndication, InitialContextSetupFailure, InitialUeMessage, NasPdu,
-    NgReset, PduSessionResourceReleaseCommand, PduSessionResourceSetupRequest, RanUeNgapId,
-    TriggeringMessage, UeContextReleaseCommand, UeNgapIds, UplinkNasTransport,
+    self, AmfUeNgapId, Cause, CauseMisc, CauseNas, CauseProtocol, CauseRadioNetwork,
+    CriticalityDiagnostics, DownlinkNasTransport, ErrorIndication, InitialContextSetupFailure,
+    InitialUeMessage, NasPdu, NgReset, PduSessionResourceReleaseCommand,
+    PduSessionResourceSetupRequest, RanUeNgapId, TriggeringMessage, UeContextReleaseCommand,
+    UeNgapIds, UplinkNasTransport,
 };
 use rusty_core_node::{Ctx, NodeId};
 
@@ -14,6 +15,10 @@ use crate::{
 };
 
 const WRONG_STATE: Cause = Cause::Protocol(CauseProtocol::MessageNotCompatibleWithReceiverState);
+
+/// The longest message that the AMF takes from a phone that did not prove who it is, in octets.
+/// It keeps some of them. Our choice, far more than any phone needs.
+const MAX_NEW_MESSAGE: usize = 4096;
 
 impl Amf {
     pub(crate) fn receive_ngap(&mut self, from: NodeId, octets: &[u8], ctx: &mut Ctx<'_, Self>) {
@@ -111,6 +116,10 @@ impl Amf {
         let ran_id = message.ran_ue_id;
         // The gNB gives a number again only if it has forgotten the phone that had it.
         self.forget_named(gnb, None, Some(ran_id), ctx);
+        let NasPdu(octets) = message.nas;
+        if octets.len() > MAX_NEW_MESSAGE || self.is_full(gnb) && !self.is_known(&octets) {
+            return self.turn_away(gnb, ran_id, ctx);
+        }
         let connection = Connection {
             gnb,
             ran_id,
@@ -119,8 +128,29 @@ impl Amf {
         let id = self.phones.connect(connection, Step::Release);
         ctx.emit(|| Event::PhoneConnected { phone: id, gnb });
         report_ignored(gnb, id, ran_id, ignored, ctx);
-        let NasPdu(octets) = message.nas;
         self.receive_first(id, &octets, ctx);
+    }
+
+    /// Whether no more phones can connect there that did not prove who they are.
+    fn is_full(&self, gnb: NodeId) -> bool {
+        self.config.limits.is_some_and(|limits| {
+            let (there, total) = self.phones.new_phones(gnb);
+            there >= limits.new_phones_at_gnb || total >= limits.new_phones
+        })
+    }
+
+    /// Refuses a connection and forgets it at once. Nothing waits for the answer of the gNB, which
+    /// is then about a phone that the AMF does not know.
+    fn turn_away(&mut self, gnb: NodeId, ran_id: RanUeNgapId, ctx: &mut Ctx<'_, Self>) {
+        let command = UeContextReleaseCommand {
+            ue_ids: UeNgapIds::Pair {
+                amf: self.phones.new_id(),
+                ran: ran_id,
+            },
+            cause: Some(Cause::Misc(CauseMisc::ControlProcessingOverload)),
+        };
+        send_ngap(gnb, &command.into(), ctx);
+        ctx.emit(|| Event::PhoneTurnedAway(gnb));
     }
 
     fn uplink_nas(
@@ -134,6 +164,9 @@ impl Amf {
         if self.identify(from, id, ran_id, ctx) {
             report_ignored(from, id, ran_id, ignored, ctx);
             let NasPdu(octets) = &message.nas;
+            if self.phones.is_new(id) && octets.len() > MAX_NEW_MESSAGE {
+                return ctx.emit(|| Event::UnexpectedNas(id));
+            }
             self.receive_nas(id, octets, ctx);
         }
     }
@@ -221,6 +254,18 @@ impl Amf {
         self.command_release(id, cause, ctx);
         let held = self.phones.take_held(id);
         self.deliver_held(held, ctx);
+    }
+
+    /// Lets a connection go, because its phone has a newer one. If there is no room, nothing waits
+    /// for the gNB. Otherwise a phone that connects again and again could fill the memory.
+    pub(crate) fn replace(&mut self, old: AmfUeNgapId, ctx: &mut Ctx<'_, Self>) {
+        self.phones.count_as_new(old);
+        let gnb = self.phones.connection(old).map(|connection| connection.gnb);
+        let is_full = gnb.is_some_and(|gnb| self.is_full(gnb));
+        self.release(old, Cause::Nas(CauseNas::NormalRelease), ctx);
+        if is_full {
+            self.forget(old, ctx);
+        }
     }
 
     /// Sends the command to let a phone go (§8.3.3.2), for the first time or again.

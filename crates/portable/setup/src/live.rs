@@ -1,6 +1,7 @@
 use std::collections::BTreeMap;
 use std::net::{IpAddr, Ipv4Addr};
 
+use rusty_core_amf as amf;
 use rusty_core_codec::pfcp::Timestamp;
 use rusty_core_node::{NodeId, Time};
 use rusty_core_scenario::{Configuration, KeyFile};
@@ -64,6 +65,7 @@ impl<R: Randomness> LiveCore<R> {
             (id, key)
         });
         let allowed = configuration.gnbs.as_ref();
+        let limits = &configuration.n2.limits;
         let core = Core {
             plmn: configuration.plmn,
             slices: &configuration.slices,
@@ -71,6 +73,11 @@ impl<R: Randomness> LiveCore<R> {
             subscribers: subscribers(keys)?,
             home_network_keys: home_network_keys.collect(),
             allowed_gnbs: allowed.map(|gnbs| gnbs.keys().copied().collect()),
+            limits: Some(amf::Limits {
+                gnbs: limits.gnbs,
+                new_phones: limits.new_phones,
+                new_phones_at_gnb: limits.new_phones_at_gnb,
+            }),
             gnbs: allowed.map_or(Gnbs::Anywhere { group: N3_GROUP }, |gnbs| {
                 let addresses = gnbs.values().flatten().filter_map(|address| match address {
                     IpAddr::V4(address) => Some((*address, Self::n3_peer(*address))),
