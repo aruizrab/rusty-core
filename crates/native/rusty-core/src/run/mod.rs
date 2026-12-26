@@ -311,7 +311,8 @@ fn open_n2(configuration: &Configuration) -> Result<Transport, String> {
 }
 
 /// Notices after one to two minutes that a gNB is gone without a word. Until then, it cannot
-/// come back. The defaults would need more than 15 minutes.
+/// come back. The defaults would need more than 15 minutes. If a message waits for its
+/// confirmation, and always with the SCTP of the kernel, it takes 15 to 20 seconds.
 fn sctp_config() -> Config {
     Config {
         heartbeat_interval: Duration::from_secs(5),

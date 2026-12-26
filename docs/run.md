@@ -76,7 +76,8 @@ What the core does about it:
   which gNB on the list has which address.
 - An identity belongs to the first connection that uses it, so that nobody can take the phones of a gNB away. A second
   one is refused and told to try again after 10 seconds. If a gNB loses its connection without a word, for example with
-  its power, the core notices after one to two minutes, and lets it in again then.
+  its power, the core notices after 15 seconds to two minutes, and lets it in again then. That is the shortest with the SCTP of the
+  kernel, or while a message waits for its confirmation. A network that fails for longer ends the connection too.
 - Packets of a phone count only if they come from the address of its gNB. The first packets of a new data session can
   get lost, because the core learns that address a moment later.
 
