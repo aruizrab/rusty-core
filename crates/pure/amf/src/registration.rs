@@ -126,11 +126,7 @@ impl Amf {
             }
             _ => return false,
         };
-        let key_set = key_set.filter(|key_set| !key_set.is_mapped());
-        let (Some(tmsi), Some(key_set)) = (tmsi, key_set) else {
-            return false;
-        };
-        let security = self.phones.security_of(tmsi, key_set.id());
+        let security = self.phones.security_of(tmsi, key_set);
         // Nothing changes yet, because the message is read again.
         security.is_some_and(|it| it.context.clone().open_initial(octets).is_ok())
     }
@@ -149,9 +145,8 @@ impl Amf {
         key_set: Option<KeySet>,
         ctx: &mut Ctx<'_, Self>,
     ) -> Option<(InitialMessage, u8)> {
-        let tmsi = tmsi?;
-        let key_set = key_set.filter(|key_set| !key_set.is_mapped())?.id();
         let security = self.phones.security_of(tmsi, key_set)?;
+        let key_set = security.key_set;
         let message = match security.context.open_initial(octets) {
             Ok(message) => message,
             Err(error) => {
@@ -159,7 +154,7 @@ impl Amf {
                 return None;
             }
         };
-        let old = self.phones.resume(id, tmsi);
+        let old = self.phones.resume(id, tmsi?);
         ctx.emit(|| Event::Recognized(id));
         if let Some(old) = old {
             self.replace(old, ctx);

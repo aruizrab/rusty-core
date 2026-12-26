@@ -8,7 +8,7 @@ use alloc::{
 };
 
 use rusty_core_codec::{
-    nas::{GmmCause, SecurityContext, UeSecurityCapability},
+    nas::{GmmCause, KeySet, SecurityContext, UeSecurityCapability},
     ngap::{AmfUeNgapId, Cause, CauseRadioNetwork, RanUeNgapId},
     sbi::{RequestId, SupiOrSuci, nausf::Authentication},
 };
@@ -686,10 +686,16 @@ impl Phones {
         Some(id)
     }
 
-    /// The keys of the phone that has this temporary number, if they have the number
-    /// `key_set`. The phone may still have an older connection.
-    pub(crate) fn security_of(&mut self, tmsi: Tmsi, key_set: u8) -> Option<&mut Security> {
-        let supi = self.by_tmsi.get(&tmsi)?;
+    /// The keys of the phone that has this temporary number, if they are the ones that it
+    /// names. Keys from another system are never known here. The phone may still have an older
+    /// connection.
+    pub(crate) fn security_of(
+        &mut self,
+        tmsi: Option<Tmsi>,
+        key_set: Option<KeySet>,
+    ) -> Option<&mut Security> {
+        let key_set = key_set.filter(|key_set| !key_set.is_mapped())?.id();
+        let supi = self.by_tmsi.get(&tmsi?)?;
         let security = if let Some(absent) = self.absent.get_mut(supi) {
             &mut absent.security
         } else {

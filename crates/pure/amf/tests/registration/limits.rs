@@ -130,6 +130,11 @@ fn long_messages_of_strangers_are_not_kept() {
         ..first_message(1, oversized())
     };
     assert_turned_away(&network.n2(message), GNB);
+
+    // A phone that proved who it is may send more. This message is too long for its content.
+    let (mut network, _) = limited().register();
+    let log = network.uplink(oversized());
+    assert_ne!(log.reported, [Event::UnexpectedNas(network.id)]);
 }
 
 #[test]
@@ -155,27 +160,29 @@ fn the_number_of_gnbs_has_a_limit() {
 /// Each message is genuine, but only the latest connection can be the one of the phone.
 #[test]
 fn a_known_phone_cannot_fill_the_memory_either() {
-    let (mut network, mut phone) = limited().register();
-    let guti = network.amf().registration(supi()).unwrap().guti;
-    for number in 0..10 {
-        stranger(&mut network, GNB, number);
+    for strangers in [0, 10] {
+        let (mut network, mut phone) = limited().register();
+        let guti = network.amf().registration(supi()).unwrap().guti;
+        for number in 0..strangers {
+            stranger(&mut network, GNB, number);
+        }
+        let mut largest = 0;
+        for number in 0..1000 {
+            let again = RegistrationRequest {
+                key_set: KeySet::native(0),
+                identity: MobileIdentity::Guti(guti),
+                ..request()
+            };
+            let log = network.n2(InitialUeMessage {
+                ran_ue_id: RanUeNgapId(5000 + number),
+                ..first_message(1, phone.protect_initial(again).unwrap())
+            });
+            let is_recognized = |event: &Event| matches!(event, Event::Recognized(_));
+            assert!(log.reported.iter().any(is_recognized), "{number}");
+            largest = largest.max(network.amf().connected_phones());
+        }
+        assert!(largest <= 12, "{strangers} {largest}");
     }
-    let mut largest = 0;
-    for number in 0..1000 {
-        let again = RegistrationRequest {
-            key_set: KeySet::native(0),
-            identity: MobileIdentity::Guti(guti),
-            ..request()
-        };
-        let log = network.n2(InitialUeMessage {
-            ran_ue_id: RanUeNgapId(5000 + number),
-            ..first_message(1, phone.protect_initial(again).unwrap())
-        });
-        let is_recognized = |event: &Event| matches!(event, Event::Recognized(_));
-        assert!(log.reported.iter().any(is_recognized), "{number}");
-        largest = largest.max(network.amf().connected_phones());
-    }
-    assert!(largest <= 12, "{largest}");
 }
 
 /// The AMF does not check this one, because it is about something that the AMF does not have.
