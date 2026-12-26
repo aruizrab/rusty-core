@@ -427,7 +427,7 @@ impl Network {
         Self::new().secure()
     }
 
-    fn secure(self) -> (Self, SecurityContext) {
+    pub(crate) fn secure(self) -> (Self, SecurityContext) {
         let mut network = self;
         let asked = network.connect(request());
         let log = network.authenticate(&asked);

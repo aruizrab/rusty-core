@@ -203,3 +203,35 @@ fn a_request_to_leave_another_access_does_not_get_past_the_limit() {
         assert_turned_away(&log, GNB);
     }
 }
+
+/// The same without a temporary identity, so that the AUSF has to say who it is.
+#[test]
+fn a_phone_that_registers_from_the_start_cannot_fill_the_memory_either() {
+    let mut network = limited();
+    let mut largest = 0;
+    for _ in 0..50 {
+        let asked = network.connect(request());
+        network.authenticate(&asked);
+        largest = largest.max(network.amf().connected_phones());
+    }
+    assert!(largest <= 12, "{largest}");
+}
+
+#[test]
+fn a_phone_that_lost_its_keys_counts_again() {
+    let limits = Limits {
+        new_phones_at_gnb: 1,
+        ..LIMITS
+    };
+    for is_accepted in [true, false] {
+        let network = Network::with_limits(NasAlgorithm::Aes, Some(limits));
+        let (mut network, mut phone) = network.secure();
+        let complete = SecurityModeComplete::default();
+        let asked = network.uplink(phone.protect(&complete.into()).unwrap());
+        let result = is_accepted.then_some(()).ok_or(nudm::Error::UserNotFound);
+        network.answer_registration(&asked, result);
+        let log = stranger(&mut network, GNB, 0);
+        let is_turned_away = log.reported == [Event::PhoneTurnedAway(GNB)];
+        assert_eq!(is_turned_away, !is_accepted);
+    }
+}
