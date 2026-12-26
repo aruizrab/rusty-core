@@ -16,6 +16,7 @@ rusty-core-crypto = { path = "../../pure/crypto" }
 rusty-core-data-network = { path = "../../pure/data-network" }
 rusty-core-gnb = { path = "../../pure/gnb" }
 rusty-core-node.workspace = true
+rusty-core-radio = { path = "../../pure/radio" }
 rusty-core-scenario = { path = "../scenario" }
 rusty-core-sim = { path = "../../pure/sim" }
 rusty-core-smf = { path = "../../pure/smf" }

@@ -53,6 +53,7 @@ pub(crate) fn radio(
         k: keys.subscribers[&supi].k.clone(),
         opc: keys.subscribers[&supi].opc.clone(),
         concealment_key,
+        movement: None,
     });
     let phone = AnyNode::Phone(Box::new(phone.unwrap()));
     radio.insert(PHONE, phone, Time::ZERO).unwrap();
