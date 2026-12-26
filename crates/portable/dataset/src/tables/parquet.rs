@@ -234,17 +234,18 @@ impl Texts {
         group: &mut SerializedRowGroupWriter<'_, W>,
         values: &mut Vec<ByteArray>,
     ) -> io::Result<()> {
-        // The next group is about as long.
-        let next = Vec::with_capacity(self.octets.capacity());
-        let all = ByteArray::from(std::mem::replace(&mut self.octets, next));
+        let all = Bytes::from(std::mem::take(&mut self.octets));
         let mut start = 0;
         values.extend(self.ends.drain(..).map(|end| {
-            let value = all.slice(start, end - start);
+            let value = all.slice(start..end);
             start = end;
-            value
+            ByteArray::from(value)
         }));
         write_column::<ByteArrayType, W>(group, values, &self.present)?;
         values.clear();
+        // Nothing else refers to this memory any more, so the next group gets it.
+        self.octets = all.into();
+        self.octets.clear();
         self.present.clear();
         Ok(())
     }

@@ -118,6 +118,18 @@ mod tests {
     use super::*;
     use crate::tables::Content;
 
+    /// Whatever it looks for to escape, it has to agree with Serde.
+    #[test]
+    fn each_character_is_escaped_where_json_asks_for_it() {
+        let every = (0..=0x100).filter_map(char::from_u32);
+        for character in every.chain(['\u{2028}', '\u{FFFD}', '\u{1F4F1}']) {
+            let value = format!("a{character}b");
+            let mut line = Vec::new();
+            text(&mut line, b"", Some(&value)).unwrap();
+            assert_eq!(line, serde_json::to_vec(&value).unwrap(), "{character:?}");
+        }
+    }
+
     #[test]
     fn every_field_is_there_and_text_is_escaped() {
         let row = Row {

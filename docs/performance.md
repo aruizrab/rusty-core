@@ -50,7 +50,7 @@ worse.
 
 The runners differ and share their machines, so the same program can take 34 s on one of them and
 much longer on another. Instructions do not have that problem: Valgrind counts nearly the
-same on every runner, 5.7 million for each of 1,000 recorded phones, and the limit is 5.9 million.
+same on every runner, 5.4 million for each of 1,000 recorded phones, and the limit is 5.55 million.
 That finds code that does more. It does not find code that waits for memory or the disk, or that
 only many phones make slower. For those there is the time.
 
@@ -139,7 +139,7 @@ Until 25 December 2026, a recorded run took 64 s and 1.05 GiB on this machine, f
 - The program writes the lines of `events.jsonl` itself instead of through Serde.
 - It writes `keys.json` during the run instead of keeping all keys until the end.
 
-One day later, less copying took another 10% off a recorded run, again for the same files: memory for
+One day later, less copying took another tenth off a recorded run, again for the same files: memory for
 captured packets is used again, hexadecimal digits are written many at a time, and a message
 on N2 is read once for the capture and the tables.
 
