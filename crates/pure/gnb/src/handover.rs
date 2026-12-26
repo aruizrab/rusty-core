@@ -54,8 +54,8 @@ pub(crate) struct Handovers {
     /// The phones that are on their way here, by the identity that they show when they arrive.
     coming: BTreeMap<u16, RanUeNgapId>,
     last_identity: u16,
-    /// What is known about phones that came from another gNB, or are on their way.
-    origins: BTreeMap<RanUeNgapId, Origin>,
+    /// Where phones were that came from another gNB or are on their way, the latest cell first.
+    histories: BTreeMap<RanUeNgapId, Vec<VisitedCell>>,
     /// The gNBs to which phones could not go.
     refusals: BTreeMap<RanUeNgapId, BTreeMap<NodeId, Refusal>>,
 }
@@ -67,14 +67,6 @@ struct Refusal {
     times: u32,
     /// When it may ask again.
     until: Time,
-}
-
-#[derive(Clone, Debug, Serialize, Deserialize)]
-struct Origin {
-    /// What the phone shows when it arrives.
-    identity: u16,
-    /// The cells where it was, the latest first.
-    history: Vec<VisitedCell>,
 }
 
 /// A phone that is about to go to another gNB, or has left.
@@ -165,15 +157,8 @@ impl Handovers {
     pub(crate) fn forget(&mut self, id: RanUeNgapId, ctx: &mut Ctx<'_>) {
         self.end(id, ctx);
         self.stop_expecting(id);
-        self.origins.remove(&id);
+        self.histories.remove(&id);
         self.refusals.remove(&id);
-    }
-
-    /// Whether the phone came with this identity, which no other one has that is on its way.
-    fn came_with(&self, id: RanUeNgapId, identity: u16) -> bool {
-        let origin = self.origins.get(&id);
-        origin.is_some_and(|origin| origin.identity == identity)
-            && !self.coming.contains_key(&identity)
     }
 }
 
@@ -289,8 +274,8 @@ impl Gnb {
                 .unwrap_or(u16::MAX)
                 .min(VisitedCell::MAX_SECONDS),
         };
-        let origin = self.handovers.origins.get(&connection.ran_id);
-        let before = origin.into_iter().flat_map(|origin| &origin.history);
+        let before = self.handovers.histories.get(&connection.ran_id);
+        let before = before.into_iter().flatten();
         vec![here]
             .into_iter()
             .chain(before.copied())
@@ -498,11 +483,9 @@ impl Gnb {
         self.handovers.coming.insert(identity, ran_ue_id);
         // A container that this gNB cannot read has nothing that it needs.
         let source = SourceContainer::decode(&request.container.0);
-        let origin = Origin {
-            identity,
-            history: source.map_or_else(|_| Vec::new(), |source| source.history),
-        };
-        self.handovers.origins.insert(ran_ue_id, origin);
+        if let Ok(source) = source {
+            self.handovers.histories.insert(ran_ue_id, source.history);
+        }
         let answer = HandoverRequestAcknowledge {
             amf_ue_id,
             ran_ue_id,
@@ -572,10 +555,11 @@ impl Gnb {
     }
 
     /// A phone comes from another gNB (§8.4.3). If it is not expected any more, it has to connect
-    /// anew. If it is here already, it said so twice.
+    /// anew. If it is here already, this is an old message, or came twice.
     pub(crate) fn arrive(&mut self, phone: NodeId, identity: u16, ctx: &mut Ctx<'_>) {
         let here = self.connections.of_phone(phone);
-        if here.is_some_and(|it| self.handovers.came_with(it.ran_id, identity)) {
+        let is_here = here.is_some_and(|here| !self.handovers.has_left(here.ran_id));
+        if is_here && !self.handovers.coming.contains_key(&identity) {
             ctx.emit(|| Event::Unexpected { from: phone });
             return;
         }

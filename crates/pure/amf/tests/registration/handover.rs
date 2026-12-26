@@ -322,7 +322,7 @@ fn a_repeated_request_changes_nothing() {
     let repeat = |network: &mut Network| {
         let log = network.n2(first.clone());
         assert_eq!((&log.n2[..], &log.smf[..]), (&[][..], &[][..]));
-        assert_eq!(log.reported, [Event::Ignored]);
+        assert_eq!(log.reported, [Event::HandoverUnderWay(first.amf_ue_id)]);
     };
     let asked = network.n2(first.clone());
     repeat(&mut network);

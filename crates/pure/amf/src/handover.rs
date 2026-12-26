@@ -144,7 +144,7 @@ impl Amf {
         // refusal would look like the answer to the first one.
         let handover = self.phones.handover(id);
         if handover.is_some_and(|handover| Some(handover.gnb) == gnb) {
-            return ctx.emit(|| Event::Ignored);
+            return ctx.emit(|| Event::HandoverUnderWay(id));
         }
         // The gNB can try again later if the phone is busy.
         let supi = self.phones.supi(id).filter(|_| self.phones.can_move(id));

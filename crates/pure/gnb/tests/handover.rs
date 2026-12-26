@@ -611,10 +611,10 @@ fn a_phone_that_arrives_twice_stays() {
     let again = bench.phone(PHONE, Uplink::Arrive(identity));
     assert_eq!(again, [unexpected(PHONE)]);
     assert_eq!(bench.gnb().data_sessions(PHONE).count(), 1);
-    // With another identity, it is not the same arrival.
-    let other = bench.phone(PHONE, Uplink::Arrive(identity + 1));
-    assert!(other.contains(&Did::ToPhone(PHONE, Downlink::Release)));
-    assert_eq!(bench.gnb().data_sessions(PHONE).count(), 0);
+    // Also if it has connected anew since.
+    bench.phone(PHONE, connect());
+    let again = bench.phone(PHONE, Uplink::Arrive(identity));
+    assert_eq!(again, [unexpected(PHONE)]);
 }
 
 #[test]
