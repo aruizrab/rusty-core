@@ -15,7 +15,8 @@ const PROTOCOL: u32 = 60;
 const COMMON: u16 = 0;
 /// For everything about phones.
 const PHONES: u16 = 1;
-/// How many messages may wait for a gNB that takes none.
+/// How many messages may wait for a gNB. One that takes them more slowly than they come is of
+/// no use to its phones.
 const MAX_WAITING: usize = 10_000;
 
 /// What carries the associations.
@@ -157,7 +158,7 @@ impl<C: Carrier> Connections<C> {
         }
     }
 
-    /// Sends as much as there is room for, and ends connections that take nothing.
+    /// Sends as much as there is room for, and ends connections that are too slow.
     pub(super) fn send(&mut self) -> Vec<News> {
         let mut news = Vec::new();
         let mut stuck = Vec::new();
@@ -184,10 +185,7 @@ impl<C: Carrier> Connections<C> {
         for association in stuck {
             self.carrier.abort(association);
             if let Some((number, old)) = self.forget(association) {
-                let note = format!(
-                    "ended the connection with {}, which takes nothing",
-                    old.peer
-                );
+                let note = format!("ended the connection with {}, which is too slow", old.peer);
                 news.extend([News::Note(note), News::Lost(number)]);
             }
         }

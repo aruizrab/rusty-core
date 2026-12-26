@@ -187,11 +187,16 @@ fn a_phone_outside_reaches_the_data_network(name: &str, has_module: bool) {
     lab.wait_for_line(files);
     lab.wait_for_line("  \"repeatable\": false,");
 
-    // Neither that nor what it printed holds a key. The subscriber shows that this finds things.
+    // Neither that nor what it printed holds a key. The subscriber and the
+    // beginning of a capture show that this finds things.
+    // Captures have octets, and the other files have digits.
+    lab.vm
+        .run("cat out/* >all; hexdump -ve '1/1 \"%02x\"' all >all.hex");
     let known = SUPI.trim_start_matches("imsi-");
-    for (what, is_there) in [(K, 1), (OPC, 1), (PRIVATE, 1), (known, 0)] {
-        lab.vm
-            .run(&format!("grep -rqi {what} log out; echo searched $?"));
+    for (what, is_there) in [(K, 1), (OPC, 1), (PRIVATE, 1), (known, 0), ("0a0d0d0a", 0)] {
+        lab.vm.run(&format!(
+            "grep -qi {what} log all all.hex; echo searched $?"
+        ));
         assert_eq!(
             lab.wait_for_line("searched"),
             format!("searched {is_there}")
