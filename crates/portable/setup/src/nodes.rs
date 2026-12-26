@@ -529,6 +529,7 @@ fn downlink_to_phone(downlink: Downlink) -> ue::Downlink {
         Downlink::SessionReady { session } => ue::Downlink::SessionReady { session },
         Downlink::Page(identity) => ue::Downlink::Page(identity),
         Downlink::Release => ue::Downlink::Release,
+        Downlink::NoConnection => ue::Downlink::NoConnection,
     }
 }
 
@@ -540,6 +541,7 @@ fn downlink_from_phone(downlink: ue::Downlink) -> Downlink {
         ue::Downlink::SessionReady { session } => Downlink::SessionReady { session },
         ue::Downlink::Page(identity) => Downlink::Page(identity),
         ue::Downlink::Release => Downlink::Release,
+        ue::Downlink::NoConnection => Downlink::NoConnection,
     }
 }
 

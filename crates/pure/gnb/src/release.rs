@@ -103,10 +103,10 @@ impl Gnb {
     /// The timer is not stopped when the phone sends something, because that would take more
     /// time than to look here when that was.
     pub(crate) fn inactivity_expired(&mut self, id: RanUeNgapId, ctx: &mut Ctx<'_>) {
-        // Nothing if the phone is gone.
         let Some(limit) = self.config.inactivity_timer else {
             return;
         };
+        // The phone may be gone already.
         let Some(last_used) = self.connections.last_used(id) else {
             return;
         };

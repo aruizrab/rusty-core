@@ -54,6 +54,8 @@ struct Log {
 impl Observer<AnyNode> for Log {
     fn event(&mut self, event: &RunEvent<'_, Message, Timer, Event>) {
         match event.kind {
+            // They come every second, whatever happens.
+            EventKind::Reported(Event::Measured(_)) => {}
             EventKind::Reported(report) => self.reports.push(report.clone()),
             EventKind::Sent { to, message } => {
                 let message = message.with_keys().clone();
@@ -117,7 +119,13 @@ impl Network {
     /// Takes the nodes of a scenario. The SMF, the UPF and the UDM also know the second
     /// data network.
     fn new() -> Self {
-        let scenario = Scenario::parse(ONE_REGISTRATION).unwrap();
+        Self::with_faults("")
+    }
+
+    /// The same with what goes wrong on purpose, as in a scenario.
+    fn with_faults(faults: &str) -> Self {
+        let scenario = format!("{ONE_REGISTRATION}{faults}").replace("at: 2s", "at: 1000s");
+        let scenario = Scenario::parse(&scenario).unwrap();
         let original = Simulation::new(&scenario).unwrap();
         let node = |name: &str| {
             let mut names = original.names.iter();
@@ -162,7 +170,7 @@ impl Network {
             epoch: EPOCH,
         });
 
-        let mut sim = Sim::with_hook(1, Between::default());
+        let mut sim = Sim::with_hook(1, original.sim.hook().clone());
         let mut replaced = BTreeMap::from([
             (
                 udm,
@@ -699,19 +707,81 @@ fn a_session_goes_on_after_the_connection_ended() {
     network.assert_carries_packets(1, INTERNET);
 }
 
-/// TS 24.501 §6.4.3.5 and §5.5.1.3.4: the phone closes a session, but its connection is
-/// gone already. The phone drops the session, comes back by itself and says so.
+/// TS 24.501 §5.4.5.2.6 d: the phone repeats a request that crossed the end of its connection.
+#[test]
+fn a_request_survives_the_end_of_the_connection_at_any_moment() {
+    let open = Command::OpenSession {
+        session: session(1),
+        session_type: SessionType::Ipv4,
+        dnn: None,
+    };
+    let close = Command::CloseSession(session(1));
+    for (is_open, command, left) in [(false, open, &[1][..]), (true, close, &[])] {
+        let mut network = Network::new();
+        if is_open {
+            network.open(1, None);
+        }
+        let start = network.sim.now();
+        let command = Message::Command(command);
+        network.sim.send(OUTSIDE, network.phone, command, &mut ());
+        // One step of the simulation later each time, until nothing more happens then.
+        let before = network.sim.clone();
+        for wait in 0.. {
+            network.sim = before.clone();
+            for _ in 0..wait {
+                network.sim.step(&mut ());
+            }
+            let is_over = network.sim.now() > start;
+            network.lose_connection();
+            if is_open {
+                // The SMF may wait for a phone that did not get its command, until T3592 expires.
+                network.run(Duration::from_secs(16));
+            }
+            network.assert_sessions_of_core(left);
+            let sessions = network.sessions_of_phone().into_keys();
+            let expected: Vec<_> = left.iter().copied().map(session).collect();
+            assert_eq!(sessions.collect::<Vec<_>>(), expected, "after {wait} steps");
+            if is_over {
+                assert!(wait > 1);
+                break;
+            }
+        }
+    }
+}
+
+/// The gNB asks the AMF to let the phone go just when the phone asks for a session, and again
+/// when it sends the first ping.
+#[test]
+fn a_quiet_phone_can_ask_when_it_is_let_go() {
+    const ONE_PING: &str = include_str!("../../../../scenarios/one-ping.yaml");
+    let area = "    tracking_area: \"000001\"\n";
+    let quiet = ONE_PING.replace(area, &format!("{area}    inactivity_timer: 1s\n"));
+    let scenario = Scenario::parse(&quiet).unwrap();
+    let mut simulation = Simulation::new(&scenario).unwrap();
+    let mut log = Log::default();
+    let end = Time::ZERO.after(scenario.stop.at);
+    simulation.sim.run_until(end, &mut log);
+    let count = |is_it: fn(&Event) -> bool| log.reports.iter().filter(|it| is_it(it)).count();
+    let answered = count(|it| matches!(it, Event::Phone(ue::Event::PingAnswered { .. })));
+    let released = count(|it| matches!(it, Event::Gnb(gnb::Event::PhoneReleased { .. })));
+    assert_eq!((answered, released), (2, 4));
+}
+
+/// TS 24.501 §6.4.3.5 and §5.5.1.3.4: the network does not answer when the phone closes a session.
+/// The phone drops the session in the end, and says so once the network answers again.
 #[test]
 fn everybody_forgets_a_session_that_the_phone_dropped() {
-    let mut network = Network::new();
+    let mut network = Network::with_faults(
+        "\nfaults: {silence: {at: 10s, for: 70s, do: drop, interface: n2, from: gnb-1, to: amf}}\n",
+    );
     network.open(1, None);
     network.open(2, None);
-    let (gnb, phone) = (network.gnb, network.phone);
-    network.send(phone, gnb, Message::Uplink(gnb::Uplink::Release));
+    network.run(Duration::from_secs(8));
+    network.command(Command::CloseSession(session(1)));
     network.assert_sessions_of_core(&[1, 2]);
 
-    // The gNB answers that there is no connection.
-    let log = network.command(Command::CloseSession(session(1)));
+    // Five times T3582, and T3510 and T3511 for the update.
+    let log = network.run(Duration::from_secs(120));
     let updated = Event::Phone(ue::Event::RegistrationUpdated);
     assert!(log.reports.contains(&updated), "{:?}", log.reports);
     let left: Vec<_> = network.sessions_of_phone().into_keys().collect();

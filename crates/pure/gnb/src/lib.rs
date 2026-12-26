@@ -272,7 +272,7 @@ impl Gnb {
                 // Without the number that the AMF gives the phone, there is no way
                 // to pass the message on.
                 if connection.is_none() {
-                    ctx.send(phone, Message::Downlink(Downlink::Release));
+                    ctx.send(phone, Message::Downlink(Downlink::NoConnection));
                 }
                 ctx.emit(|| Event::Unexpected { from: phone });
             }

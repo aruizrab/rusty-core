@@ -114,6 +114,15 @@ enum Procedures {
     Unknown,
 }
 
+impl Procedure {
+    /// Goes on in another transaction.
+    fn restart(&mut self, transaction: Transaction) {
+        self.transaction = transaction;
+        // After the discriminator and the number of the session (TS 24.501 §9.6).
+        self.request[2] = transaction.get();
+    }
+}
+
 impl State {
     const fn procedure(&self) -> Option<&Procedure> {
         match self {
@@ -253,28 +262,13 @@ impl DataSessions {
         }
     }
 
-    /// The connection ended. Open sessions stay.
-    ///
-    /// The phone does not come back by itself to repeat its requests, so it ends as it
-    /// would without any answer (TS 24.501 §6.4.1.6 and §6.4.3.5). Returns whether a session is
-    /// gone that the phone was closing, because the network has to know that. The network may
-    /// also have one that the phone was opening, but §6.4.1.6 asks for no update then: it
-    /// learns about that with the next service request.
-    pub(crate) fn disconnect(&mut self, ctx: &mut Ctx<'_>) -> bool {
-        let entries = self.all.iter();
-        let waiting: Vec<_> = entries
-            .filter(|(_, entry)| entry.state.procedure().is_some())
-            .map(|(id, _)| *id)
-            .collect();
-        let mut is_closed = false;
-        for id in waiting {
-            is_closed |= self.is_closing(id);
-            self.drop_session(id, SessionFailure::ConnectionLost, ctx);
-        }
+    /// The connection ended. The sessions stay, and so do the requests that the network has not
+    /// answered: the phone repeats them when T3580 or T3582 expires (TS 24.501 §6.4.1.6 and
+    /// §6.4.3.5).
+    pub(crate) fn disconnect(&mut self) {
         for entry in self.all.values_mut() {
             entry.has_user_plane = false;
         }
-        is_closed
     }
 
     /// The network reports an error (TS 24.501 §6.5.2).
@@ -570,7 +564,31 @@ impl Phone {
         self.send(transport, session, ctx);
     }
 
-    /// T3580 or T3582 expired (TS 24.501 §6.4.1.6 and §6.4.3.5).
+    /// The connection ended. Requests that the network has not answered may have been lost with it,
+    /// so the phone asks again at once. It may choose how (TS 24.501 §5.4.5.2.6 d).
+    ///
+    /// To open a session, it does so in a new transaction. If the network got the first request, it
+    /// starts over with the second one (§6.4.1.7 c), so an answer to the first must not count.
+    pub(crate) fn ask_again(&mut self, registered: &mut Registered, ctx: &mut Ctx<'_>) {
+        let entries = registered.sessions.all.iter();
+        let waiting = entries.filter(|(_, entry)| entry.state.procedure().is_some());
+        let waiting: Vec<_> = waiting.map(|(id, _)| *id).collect();
+        for id in waiting {
+            let sessions = &mut registered.sessions;
+            let is_closing = sessions.is_closing(id);
+            let new = (!is_closing).then(|| sessions.new_transaction(&mut self.last_transaction));
+            if let Some(Entry { state, .. }) = sessions.all.get_mut(&id)
+                && let (State::Opening(procedure), Some(new)) = (state, new)
+            {
+                procedure.restart(new);
+            }
+            self.repeat_session_request(registered, id, ctx);
+        }
+    }
+
+    /// T3580 or T3582 expired (TS 24.501 §6.4.1.6 and §6.4.3.5), or the connection ended.
+    /// A phone without a connection asks for one first. If it does not get one, that counts as an
+    /// attempt too, and the next one follows when the timer expires.
     pub(crate) fn repeat_session_request(
         &mut self,
         registered: &mut Registered,
@@ -591,8 +609,25 @@ impl Phone {
             return;
         }
         procedure.sent += 1;
+        ctx.cancel_timer(procedure.answer_due);
         procedure.answer_due = ctx.set_timer(ANSWER_TIMEOUT, Timer::SessionAnswer(id));
-        self.request(id, entry, &mut registered.session, ctx);
+        if registered.may_use_connection() {
+            self.send_session_request(registered, id, ctx);
+        } else if !registered.will_repeat(id) {
+            registered.needs_connection(Errand::Repeat(id), ctx);
+        }
+    }
+
+    /// Sends a request again that the network has not answered, if there still is one.
+    pub(crate) fn send_session_request(
+        &mut self,
+        registered: &mut Registered,
+        id: PduSessionId,
+        ctx: &mut Ctx<'_>,
+    ) {
+        if let Some(entry) = registered.sessions.all.get(&id) {
+            self.request(id, entry, &mut registered.session, ctx);
+        }
     }
 
     /// Handles what the core sends about a session (TS 24.501 §5.4.5.3.3).

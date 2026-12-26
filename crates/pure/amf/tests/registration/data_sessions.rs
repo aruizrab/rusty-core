@@ -8,7 +8,7 @@ use rusty_core_codec::{
         SecurityContext, UlNasTransport,
     },
     ngap::{
-        self, Cause, CauseNas, NasPdu, PduSessionResourceReleaseCommand,
+        self, Cause, CauseNas, CauseRadioNetwork, NasPdu, PduSessionResourceReleaseCommand,
         PduSessionResourceReleaseResponse, PduSessionResourceSetupResponse, ReleaseCommandTransfer,
         SessionItem, Transfer, UeContextReleaseRequest,
     },
@@ -842,6 +842,14 @@ fn an_answer_waits_while_the_phone_changes_its_keys() {
         gnb: Some(ToGnb::Release(Transfer(vec![2]))),
     };
     let log = answer_update(&mut network, update(&question.smf), Ok(updated));
+    log.assert_silent();
+    // The gNB must not let the phone go before it got the answer (TS 23.502 §4.2.6, step 1).
+    let log = network.n2(UeContextReleaseRequest {
+        amf_ue_id: network.id,
+        ran_ue_id: network.ran_id(),
+        sessions: None,
+        cause: Some(Cause::RadioNetwork(CauseRadioNetwork::UserInactivity)),
+    });
     log.assert_silent();
     // The SMF sends a session, and gives it up before the phone has its keys.
     let set_up = || ToGnb::SetUp(Transfer(vec![1]));

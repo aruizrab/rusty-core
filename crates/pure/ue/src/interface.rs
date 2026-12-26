@@ -73,7 +73,8 @@ impl HideKeys for Message {
                 | Downlink::Nas(NasPdu(_))
                 | Downlink::SessionReady { .. }
                 | Downlink::Page(_)
-                | Downlink::Release,
+                | Downlink::Release
+                | Downlink::NoConnection,
             ) => self.clone(),
             Self::Uplink(Uplink::Data {
                 session,
@@ -252,8 +253,10 @@ pub enum Downlink {
     /// The core looks for the phone with this identity (TS 38.331 §5.3.2). It is for phones
     /// without a connection.
     Page(STmsi),
-    /// The connection ends, or there was none.
+    /// The connection ends.
     Release,
+    /// There is no connection for what the phone sent. It is no news if a release came before.
+    NoConnection,
 }
 
 /// What a timer of a phone is for.

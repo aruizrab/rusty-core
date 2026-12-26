@@ -231,6 +231,10 @@ tracking area, and the UPF keeps the packet meanwhile. The hosts in the data net
 a scenario alone this is rare ([#416](https://github.com/aruizrab/rusty-core/issues/416)). Without an
 `inactivity_timer`, a phone stays connected until it leaves.
 
+What a phone sends at the very moment when the gNB lets it go is lost. It repeats a request to open or close
+a data session at once, on a new connection. A packet is gone. A phone that was leaving has left, but the core
+takes it for registered until it comes back ([#404](https://github.com/aruizrab/rusty-core/issues/404)).
+
 ## Groups
 
 A group stands for many phones, so that a file does not have to list each one. Try
