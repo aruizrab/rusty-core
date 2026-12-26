@@ -1,54 +1,81 @@
-# Rusty Core
+<div align="center">
 
-A 5G Core network written in Rust, built against the 3GPP specifications.
+<h1><img src="docs/style/banner.webp" width="1000" alt="Rusty Core"></h1>
 
-**Status: pre-alpha.** It runs a [scenario](docs/scenarios.md) in which simulated
-gNBs connect to the core, and simulated phones register, open a data session and get
-answers to their pings from a simulated data network. The messages are real: NAS, NGAP,
-PFCP and GTP-U. It is not a production core.
+**A 5G core network with its phones and radios, in one program. Record any run as a dataset, and repeat it byte for byte.**
 
-**New here?** The [quick start](docs/quick-start.md) records a run, opens it in Wireshark and
-queries it as a table.
+[![CI](https://img.shields.io/github/actions/workflow/status/aruizrab/rusty-core/ci.yml?branch=main&style=flat-square&label=CI&labelColor=1c1e21)](https://github.com/aruizrab/rusty-core/actions/workflows/ci.yml?query=branch%3Amain)
+[![Security checks](https://img.shields.io/github/actions/workflow/status/aruizrab/rusty-core/security.yml?branch=main&style=flat-square&label=security&labelColor=1c1e21)](https://github.com/aruizrab/rusty-core/actions/workflows/security.yml?query=branch%3Amain)
+[![Latest release](https://img.shields.io/github/v/release/aruizrab/rusty-core?style=flat-square&label=release&labelColor=1c1e21&color=a84616)](https://github.com/aruizrab/rusty-core/releases)
+[![Rust version](https://img.shields.io/badge/dynamic/toml?url=https%3A%2F%2Fraw.githubusercontent.com%2Faruizrab%2Frusty-core%2Fmain%2FCargo.toml&query=%24.workspace.package.rust-version&style=flat-square&label=rust&suffix=%2B&labelColor=1c1e21&color=a84616)](Cargo.toml)
+[![License](https://img.shields.io/github/license/aruizrab/rusty-core?style=flat-square&labelColor=1c1e21&color=a84616)](LICENSE)
 
-## Build and run
+[Quick start](docs/quick-start.md) · [Read the docs](docs/README.md) · [Roadmap](ROADMAP.md) · [Changelog](CHANGELOG.md)
 
-Install [rustup](https://rustup.rs) and a C linker. Rustup installs the pinned
-toolchain on first use.
+</div>
+
+Rusty Core simulates a whole 5G network: the core functions, the base stations (gNBs) and the phones. You
+describe an experiment in a YAML file, and get what every node sent and did. It is for telecom
+research, machine learning on network data, and tests.
+
+> [!WARNING]
+> **Pre-alpha, and not a production core.** Everything runs inside one simulation, so real phones and
+> radios cannot connect yet. File formats still change between versions.
+
+## What it does
+
+- **Real messages.** Nodes exchange the bytes that the 3GPP specifications define: NAS, NGAP, PFCP and GTP-U.
+  Wireshark opens the captures.
+- **The same run every time.** The same scenario, seed and version give the same bytes. Time is virtual, so
+  a run does not wait for the clock.
+- **Datasets, not just logs.** [A recorded run](docs/datasets.md) has captures of N1, N2, N3 and N4 as the scenario asks,
+  every event as Parquet and JSONL, measurements named after TS 28.552, and checksums.
+- **Faults with labels.** [Scenarios](docs/scenarios.md#faults) can delay, drop or damage messages, and have phones that
+  misbehave. The tables [label what follows from a fault](docs/datasets.md#labels), for training and judging detectors.
+- **Large runs.** 100,000 phones on 50 gNBs register and open a data session in
+  [less than 1 GiB of memory](docs/performance.md), on one processor core.
+- **No kernel module.** It is one program that needs no special rights.
+
+| Works today | Planned, not there yet |
+|---|---|
+| AMF, SMF, UPF, AUSF and UDM | [Outside simulators such as UERANSIM connect](docs/goals.md#outside-simulators-connect-to-the-core) |
+| Registration with 5G-AKA and encrypted identities | [A web console for saved runs](docs/goals.md#a-saved-run-opens-in-the-browser) |
+| IPv4 data sessions with traffic | [A live core in the browser](docs/goals.md#a-live-core-runs-in-the-browser) |
+| Groups of phones, faults and misbehaving phones | [Phones that move between cells](docs/goals.md#phones-move-between-cells) |
+
+The [roadmap](ROADMAP.md) has the rest.
+
+## Try it
+
+You need Git, [rustup](https://rustup.rs) and a C linker. Rustup installs the right version of Rust on first use.
 
 ```sh
 git clone https://github.com/aruizrab/rusty-core.git
 cd rusty-core
-cargo run -- sim scenarios/one-ping.yaml
-cargo test --workspace
+cargo run -- sim scenarios/one-ping.yaml runs/first
 ```
 
-`sim` runs a whole scenario and prints what happens. This is how it ends:
+A phone registers, opens a data session and pings a host. This is how it ends:
 
 ```text
 4.000000000  phone-1   sends IP packet (84 octets) to gnb-1
 4.000000000  gnb-1     sends tunnel packet (100 octets) to upf
 4.000000000  upf       sends IP packet (84 octets) to internet
 4.000000000  internet  answered a ping from 10.0.0.1
-4.000000000  internet  sends IP packet (84 octets) to upf
-4.000000000  upf       sends tunnel packet (100 octets) to gnb-1
-4.000000000  gnb-1     sends IP packet (84 octets) to phone-1
-4.000000000  phone-1   got the answer of 198.51.100.1 to a ping in data session 1 after 0ns
+...
 5.000000000  end: 1 of 1 gNBs connected, 1 of 1 phones registered, 1 data sessions open, 2 pings answered
 ```
 
-Name a new directory, and the run is also
-[recorded](docs/datasets.md) there, with captures that Wireshark opens:
-
-```sh
-cargo run -- sim scenarios/one-ping.yaml runs/first
-```
+The dataset is now in `runs/first`. Without that name, the run is only printed. The [quick start](docs/quick-start.md) opens it in Wireshark, queries
+it as a table and adds a fault.
 
 ## Download and verify
 
-Each release has static binaries for Linux on x86-64 and ARM64 under
-[Releases](https://github.com/aruizrab/rusty-core/releases). Until the first one is
-there, build from source. Before you run one, check
-that it was built from this repository. This needs the
+You can also run Rusty Core without building it. Each
+[release](https://github.com/aruizrab/rusty-core/releases) has a static binary for Linux on x86-64
+and ARM64, packed with the example scenarios.
+
+Before you run it, check that it was built from this repository. This needs the
 [GitHub CLI](https://cli.github.com), signed in to any account:
 
 ```sh
@@ -64,24 +91,28 @@ that tag. Add `--predicate-type https://cyclonedx.org/bom` to check the signed l
 the crates in it (SBOM). `sha256sum --check --ignore-missing SHA256SUMS` finds a broken
 download, but does not show who made it.
 
-## Where things are
+## Documentation
 
-- **Progress:** [milestones](https://github.com/aruizrab/rusty-core/milestones)
-  and [issues](https://github.com/aruizrab/rusty-core/issues). They are the
-  only record of what is planned, under way and done.
-  [How tracking works](docs/tracking.md).
-- **Direction:** [goals](docs/goals.md), [roadmap](ROADMAP.md) and
-  [architecture](docs/architecture.md).
-- **Code:** [`crates`](crates), sorted by
-  [what each crate may do](CONTRIBUTING.md#where-code-goes).
-- **Questions and bugs:** [open an issue](https://github.com/aruizrab/rusty-core/issues/new/choose).
-- **Security:** [threat model](docs/threat-model.md), and how to
-  [report a vulnerability privately](SECURITY.md).
-- **Contributing:** [contribution guide](CONTRIBUTING.md) and
-  [code of conduct](CODE_OF_CONDUCT.md).
-- **Decisions and roles:** [ADRs](docs/adr) and [governance](GOVERNANCE.md).
-- **Speed and memory:** [measured](docs/performance.md) with 100,000 phones.
-- **Releases:** [changelog](CHANGELOG.md) and [how they are made](docs/releasing.md).
+The [documentation](docs/README.md) is in this repository, so each release has the one that fits it.
+
+| To | Read |
+|---|---|
+| Try it | [Quick start](docs/quick-start.md) |
+| Write your own experiment | [Scenarios](docs/scenarios.md) |
+| Use the recorded data | [Datasets](docs/datasets.md) |
+| Know how it is built | [Architecture](docs/architecture.md) |
+| See where it goes | [Goals](docs/goals.md) and [roadmap](ROADMAP.md) |
+
+## Help and contributing
+
+- **Questions, bugs and ideas:** [open an issue](https://github.com/aruizrab/rusty-core/issues/new/choose).
+- **Vulnerabilities:** [report them privately](SECURITY.md).
+- **Changes:** start with the [contribution guide](CONTRIBUTING.md) and the [code of conduct](CODE_OF_CONDUCT.md).
+  [Issues](https://github.com/aruizrab/rusty-core/issues) and
+  [milestones](https://github.com/aruizrab/rusty-core/milestones) show what is planned, under way and done.
+
+[@aruizrab](https://github.com/aruizrab) maintains the project. AI agents write most of the code, and
+[another agent reviews every change](docs/review.md). [Governance](GOVERNANCE.md) says who decides what.
 
 ## License
 
