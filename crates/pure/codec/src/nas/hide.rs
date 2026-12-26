@@ -21,6 +21,7 @@ const MAX_DEPTH: u8 = 4;
 /// - What the message carries for others than the SMF, such as short messages, and for 4G.
 /// - What cannot be read.
 ///
+/// What a phone tells the SMF stays, although it can name a user or a device in the data network.
 /// An identity that a phone concealed with profile A or B stays, and so does what is encrypted.
 /// Where that happens to look like a message, some of it changes too. The authentication code
 /// does not fit a changed message any more.

@@ -349,7 +349,9 @@ fn explain(path: &Path, problems: &[Problem]) -> String {
 /// What a recording reveals about phones.
 const fn personal_data(capture: &LiveCapture) -> &'static str {
     match (capture.real_identities, capture.user_packets) {
-        (false, false) => "where phones were and when, but not who they are and what they sent",
+        (false, false) => {
+            "where phones were and when, but not their permanent identities or packets"
+        }
         (true, false) => "who the phones are, and where they were and when",
         (false, true) => "what phones sent and received, and where they were and when",
         (true, true) => {

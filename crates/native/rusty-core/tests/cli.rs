@@ -580,7 +580,7 @@ mod live {
     fn says_what_a_recording_will_show() {
         let keys = file("few-keys.yaml", "format: 1\nsubscribers: []\n");
         for (capture, what) in [
-            ("{}", "but not who they are"),
+            ("{}", "but not their permanent identities or packets"),
             (
                 "{real_identities: true}",
                 "show who the phones are, and where",
