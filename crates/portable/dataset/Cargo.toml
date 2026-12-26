@@ -26,6 +26,7 @@ sha2 = "0.11"
 
 [dev-dependencies]
 bytes = "1.12"
+rusty-core-radio = { path = "../../pure/radio" }
 
 # Runs a test on wasm, see scripts/check-repeatable.sh.
 [target.'cfg(target_family = "wasm")'.dev-dependencies]

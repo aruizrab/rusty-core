@@ -1051,6 +1051,7 @@ dependencies = [
  "rusty-core-crypto",
  "rusty-core-gnb",
  "rusty-core-node",
+ "rusty-core-radio",
  "rusty-core-scenario",
  "rusty-core-sctp",
  "rusty-core-setup",
@@ -1080,6 +1081,17 @@ version = "0.2.0"
 dependencies = [
  "rand_core",
  "serde",
+]
+
+[[package]]
+name = "rusty-core-radio"
+version = "0.2.0"
+dependencies = [
+ "libm",
+ "rusty-core-node",
+ "rusty-core-types",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]
