@@ -352,7 +352,7 @@ fn source_container(dropped: bool) -> Vec<u8> {
         ie_extensions: None,
     };
     encoded(&SourceNGRANNodeToTargetNGRANNodeTransparentContainer {
-        rrc_container: RRCContainer(vec![0, 0].into()),
+        rrc_container: RRCContainer(vec![0x10, 0, 0x10, 0].into()),
         pdu_session_resource_information_list: Some(PDUSessionResourceInformationList(vec![
             session(5, vec![flow(1, true), flow(2, false)]),
             session(15, vec![flow(63, false)]),

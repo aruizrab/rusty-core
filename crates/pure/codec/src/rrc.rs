@@ -2,12 +2,14 @@
 //!
 //! The radio itself is simulated without RRC. But the messages about a handover carry RRC from
 //! one gNB to the other, so what is in there is encoded too. It holds only what the simulated
-//! radio needs. Everything else that a real gNB would set up is absent, which is valid.
+//! radio needs. What a real gNB would set up for a phone is absent. All of that is optional.
 
 use crate::ngap::ChainingCount;
 
-/// A `HandoverPreparationInformation` that says nothing about the phone. The old gNB sends it.
-pub const HANDOVER_PREPARATION: [u8; 2] = [0, 0];
+/// A `HandoverPreparationInformation`, which the old gNB sends. It has to say how the old gNB has
+/// set up the phone (`sourceConfig`). That is an `RRCReconfiguration` of one octet here, which
+/// sets up nothing.
+pub const HANDOVER_PREPARATION: [u8; 4] = [0x10, 0, 0x10, 0];
 
 /// `HandoverCommand`, with which the new gNB sends a phone into its cell. The old gNB passes it
 /// on. The message inside, an `RRCReconfiguration` (§6.2.2), is for the phone.

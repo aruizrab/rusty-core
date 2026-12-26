@@ -961,6 +961,45 @@ fn an_encoded_message_without_keys_differs_only_in_the_key() {
     assert_eq!(with_key, 2);
 }
 
+/// What comes before the radio message in the container can have the same octets.
+#[test]
+fn only_the_radio_message_of_a_container_becomes_zero() {
+    let is_required = |message: &Message| matches!(message, Message::HandoverRequired(_));
+    let with = |container: Transfer| {
+        let mut message = samples::ngap().into_iter().find(is_required).unwrap();
+        if let Message::HandoverRequired(request) = &mut message {
+            request.container = container;
+        }
+        message.encode().unwrap()
+    };
+    let radio_messages = [
+        vec![],
+        vec![0x40],
+        vec![1],
+        vec![0x40, 2],
+        vec![0, 2],
+        vec![2, 2],
+        vec![0x80; 128],
+        vec![0xBF; 0x3F00],
+    ];
+    for rrc in radio_messages {
+        let mut container = samples::source_container();
+        container.rrc = NasPdu(rrc.clone());
+        let octets = with(container.encode().unwrap());
+        container.rrc = NasPdu(vec![0; rrc.len()]);
+        let hidden = with(container.encode().unwrap());
+        assert!(without_keys(&octets) == hidden, "{:?}", rrc.first());
+    }
+
+    // A length of 1 in two octets, the second of which looks like the message.
+    let mut container = samples::source_container();
+    container.rrc = NasPdu(vec![1]);
+    let mut octets = container.encode().unwrap().0;
+    octets.insert(1, 0x80);
+    let hidden = with(Transfer(vec![0; octets.len()]));
+    assert_eq!(without_keys(&with(Transfer(octets))), hidden);
+}
+
 /// Nobody can say where the keys are in a container that cannot be read.
 #[test]
 fn nothing_of_an_unreadable_container_is_left() {

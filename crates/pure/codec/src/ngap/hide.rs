@@ -58,15 +58,22 @@ fn without_radio_message(container: &[u8]) -> Vec<u8> {
     else {
         return hidden;
     };
-    // It is the first part, so nothing before it can look the same.
-    let place = container.windows(rrc.len().max(1)).position(|it| it == rrc);
-    let mut copy = container.to_vec();
-    match place.and_then(|place| copy.get_mut(place..place + rrc.len())) {
-        Some(there) => there.fill(0),
-        None if rrc.is_empty() => {}
-        None => return hidden,
-    }
-    copy
+    // Before it are one octet, which says what is there, and its length in one or two octets. A
+    // longer one comes in several parts.
+    let length = match u16::try_from(rrc.len()) {
+        Ok(length @ ..0x80) => length.to_be_bytes()[1..].to_vec(),
+        Ok(length @ ..0x4000) => (length | 0x8000).to_be_bytes().to_vec(),
+        _ => return hidden,
+    };
+    let Some((first, rest)) = container.split_first() else {
+        return hidden;
+    };
+    // The length can also be written in a longer way than necessary.
+    let after = rest.strip_prefix(length.as_slice());
+    let Some(after) = after.and_then(|rest| rest.strip_prefix(rrc.as_slice())) else {
+        return hidden;
+    };
+    [&[*first], length.as_slice(), &vec![0; rrc.len()], after].concat()
 }
 
 /// A copy of an encoded message with other permanent identities in the messages of phones, as
