@@ -163,7 +163,7 @@ fn a_gnb_of_another_network_is_refused_and_stays_down() {
     });
     let mut sim = Sim::with_hook(1, Between::default());
     let gnb = original.sim.node(gnb_node).unwrap().clone();
-    let amf = AnyNode::Amf(amf.unwrap());
+    let amf = AnyNode::Amf(Box::new(amf.unwrap()));
     sim.insert(amf_node, amf, Time::ZERO).unwrap();
     sim.insert(gnb_node, gnb, Time::ZERO).unwrap();
 

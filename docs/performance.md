@@ -9,7 +9,7 @@ run has little room: on a slow or busy machine it can miss 60 s, as in one of se
 | Target | Nothing recorded | Everything recorded |
 |---|---|---|
 | At most 60 s for 100,000 phones | 19 to 31 s | 42 to 48 s in five of seven runs, 56 and 63 s in the others |
-| At most 1 GiB of memory | 0.95 GiB | 0.96 GiB |
+| At most 1 GiB of memory | 0.88 GiB | 0.91 GiB |
 
 The other two targets are measured without recording:
 
@@ -18,7 +18,7 @@ The other two targets are measured without recording:
 | At least 50,000 messages per second | 150,000 to 250,000, or 80,000 to 130,000 without the calls between core functions |
 | At least 2 million scheduler events per second (inputs that reach a node) | 4.7 to 5.0 million, for the scheduler alone |
 
-Measured on 25 December 2026 on a shared cloud machine with an Intel Xeon at 2.3 GHz. What else
+Measured on 25 December 2026, the memory a day later, on a shared cloud machine with an Intel Xeon at 2.3 GHz. What else
 runs there can make a run half as long again, so the short times are those that say what the
 program needs, and a slower or busy machine can miss 60 s. A run uses one thread. It ends as
 soon as it can and does not wait for the 60 seconds of virtual time.
@@ -61,12 +61,12 @@ core and the radio.
 
 | | Time | Memory | 100,000 phones |
 |---|---|---|---|
-| Nothing recorded | 190 to 305 µs | 9.9 KiB | 19 to 31 s, 0.95 GiB |
-| Everything recorded | 425 to 635 µs | 10.1 KiB | 42 to 63 s, 0.96 GiB, and 3.6 GB of files |
+| Nothing recorded | 190 to 305 µs | 9.3 KiB | 19 to 31 s, 0.88 GiB |
+| Everything recorded | 425 to 635 µs | 9.5 KiB | 42 to 63 s, 0.91 GiB, and 3.6 GB of files |
 
 Everything means the event tables, N1, N2, N3, N4 and the keys. The tables take most of the time that
 recording adds, and nearly all of the space: 2.9 GB as JSONL and 0.2 GB as Parquet. Of the memory,
-4.2 KiB is there before the run starts.
+3.6 KiB is there before the run starts.
 
 A [decrypted copy of N1](datasets.md#encrypted-messages) is off by default and not in these numbers. With
 20,000 phones it adds 0.3 KiB for each phone, for the keys, and less than a tenth to the time.
@@ -121,8 +121,8 @@ timer. In a real run, the nodes need most of the time, so it delivers about 150,
 
 ## What would have to change
 
-**Memory:** little room is left, 5% when recording. Features that store more for each phone will
-need it. The parts that are there before the run starts, 4.2 KiB per phone, are the next
+**Memory:** 9% is left when recording. Features that store more for each phone will
+need it. The parts that are there before the run starts, 3.6 KiB per phone, are the next
 candidates.
 
 **Time:** nothing for the default on the machines that we saw. When a run is recorded, most of the
@@ -146,3 +146,6 @@ on N2 is read once for the capture and the tables.
 A `BTreeMap` reserves room for eleven entries as soon as it has one. For the few things that
 each phone has, use `SmallMap` from the crate `types` instead. That took a run from 1.78 GiB
 to 0.92 GiB.
+
+An enum is as large as its largest variant. The one for all kinds of nodes was as large as the AMF,
+for each phone too. Now the large ones have memory of their own, which saves 0.9 KiB per phone.

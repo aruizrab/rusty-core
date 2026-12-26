@@ -111,9 +111,9 @@ impl Core<'_> {
             host: HOST,
         });
         Ok([
-            (AMF, AMF_NAME, AnyNode::Amf(amf)),
-            (AUSF, AUSF_NAME, AnyNode::Ausf(ausf)),
-            (UDM, UDM_NAME, AnyNode::Udm(udm)),
+            (AMF, AMF_NAME, AnyNode::Amf(Box::new(amf))),
+            (AUSF, AUSF_NAME, AnyNode::Ausf(Box::new(ausf))),
+            (UDM, UDM_NAME, AnyNode::Udm(Box::new(udm))),
             (SMF, SMF_NAME, AnyNode::Smf(Box::new(smf))),
             (UPF, UPF_NAME, AnyNode::Upf(Box::new(upf))),
             (

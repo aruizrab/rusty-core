@@ -28,14 +28,16 @@ use crate::{
 };
 
 /// Any node of a run.
+///
+/// Large ones have memory of their own, because every phone takes as much as the largest variant.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub enum AnyNode {
     /// The access and mobility management function.
-    Amf(Amf),
+    Amf(Box<Amf>),
     /// The authentication server function.
-    Ausf(Ausf),
+    Ausf(Box<Ausf>),
     /// The unified data management function.
-    Udm(Udm),
+    Udm(Box<Udm>),
     /// The session management function.
     Smf(Box<Smf>),
     /// The user plane function.
@@ -43,12 +45,17 @@ pub enum AnyNode {
     /// What the phones reach through the UPF.
     DataNetwork(DataNetwork),
     /// A simulated base station.
-    Gnb(Gnb),
+    Gnb(Box<Gnb>),
     /// A simulated phone.
     Phone(Box<Phone>),
     /// What tells the phones and the AMF what to do.
     Timeline(Timeline),
 }
+
+const _: () = assert!(
+    size_of::<AnyNode>() <= 32,
+    "it wastes memory for each phone"
+);
 
 /// What nodes send each other.
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
