@@ -8,11 +8,37 @@ says how a new section is made.
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-26
+
 - Phones that lost their connection ask the network for it when they have something to send. In the
   events of a run, the reason `NotConnected` of `PingNotSent` and `BurstNotSent` is now
   `NotRegistered`.
 - Phones with traffic therefore notice that the AMF restarted, and register again. A scenario with
   lost connections or restarts gives another run than with version 0.2.0.
+
+### Features
+
+- **ue:** send pings and traffic after a phone lost its connection ([#395](https://github.com/aruizrab/rusty-core/pull/395))
+- **run:** let phones reach real networks with pings and UDP ([#391](https://github.com/aruizrab/rusty-core/pull/391))
+- **core:** bring the user plane back when a phone asks for it ([#392](https://github.com/aruizrab/rusty-core/pull/392))
+- **run:** leave identities and user packets out of recordings ([#386](https://github.com/aruizrab/rusty-core/pull/386))
+- **core:** take the user plane down when a connection ends ([#380](https://github.com/aruizrab/rusty-core/pull/380))
+- **run:** limit what strangers can make the AMF remember ([#383](https://github.com/aruizrab/rusty-core/pull/383))
+- **run:** decide which gNBs may attach ([#378](https://github.com/aruizrab/rusty-core/pull/378))
+- **core:** let idle phones ask for service ([#375](https://github.com/aruizrab/rusty-core/pull/375))
+- run the core in real time for outside radios, not in released programs yet ([#371](https://github.com/aruizrab/rusty-core/pull/371))
+- **radio:** model how well phones hear each gNB ([#367](https://github.com/aruizrab/rusty-core/pull/367))
+- **crypto:** derive the keys for handovers ([#358](https://github.com/aruizrab/rusty-core/pull/358))
+
+### Fixes
+
+- **run:** keep phones away from the gNBs and their tunnels ([#399](https://github.com/aruizrab/rusty-core/pull/399))
+- **transport:** start again while the kernel closes old associations ([#357](https://github.com/aruizrab/rusty-core/pull/357))
+
+### Performance
+
+- **setup:** need a twelfth less memory for each phone ([#388](https://github.com/aruizrab/rusty-core/pull/388))
+- **dataset:** record a run in less time ([#385](https://github.com/aruizrab/rusty-core/pull/385))
 
 ## [0.2.0] - 2026-12-26
 
@@ -86,4 +112,5 @@ The [quick start](docs/quick-start.md) goes from here to a recorded run, and
 - halve the memory of a run with many phones ([#268](https://github.com/aruizrab/rusty-core/pull/268))
 
 [Unreleased]: https://github.com/aruizrab/rusty-core/commits/main
+[0.3.0]: https://github.com/aruizrab/rusty-core/releases/tag/v0.3.0
 [0.2.0]: https://github.com/aruizrab/rusty-core/releases/tag/v0.2.0
