@@ -2,10 +2,11 @@
 //!
 //! The keys are in a [file of their own](KeyFile). So this one can be shown and recorded.
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::net::{IpAddr, Ipv4Addr};
 use std::time::Duration;
 
-use rusty_core_types::{Plmn, Snssai};
+use rusty_core_types::{GnbId, Plmn, Snssai};
 use serde::Deserialize;
 use serde_saphyr::Spanned;
 
@@ -36,6 +37,9 @@ pub struct Configuration {
     pub n2: N2,
     /// The address at which the UPF gets the packets of gNBs.
     pub n3_address: Ipv4Addr,
+    /// The gNBs that may attach, with the addresses that they have on N2 and N3. Without a
+    /// list, every gNB may.
+    pub gnbs: Option<BTreeMap<GnbId, BTreeSet<IpAddr>>>,
     /// What to record, if anything is recorded.
     pub capture: LiveCapture,
 }
@@ -82,6 +86,8 @@ struct File {
     n2: N2File,
     #[serde(default)]
     n3: N3File,
+    #[serde(default, deserialize_with = "present")]
+    gnbs: Option<Spanned<Vec<GnbFile>>>,
     #[serde(default)]
     capture: CaptureFile,
 }
@@ -109,6 +115,13 @@ struct N2File {
 struct N3File {
     #[serde(default, deserialize_with = "present")]
     address: Option<Spanned<Ipv4Addr>>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct GnbFile {
+    id: Spanned<GnbId>,
+    addresses: Spanned<Vec<Spanned<IpAddr>>>,
 }
 
 #[derive(Default, Deserialize)]
@@ -148,6 +161,10 @@ impl Configuration {
         }
         if let Some(address) = &file.n3.address {
             check_address(address.referenced, address.value.into(), &mut problems);
+        }
+        if let Some(gnbs) = &file.gnbs {
+            let core = file.n3.address.as_ref();
+            check_gnbs(gnbs, core.map_or(LOCAL, |it| it.value), &mut problems);
         }
         let interfaces = file.capture.interfaces.iter();
         problems.repeats(
@@ -192,9 +209,46 @@ fn check_address(at: serde_saphyr::Location, address: IpAddr, problems: &mut Pro
         let message = "gNBs are told this address, so \"any\" is not possible here. Name those of \
                        this machine";
         problems.add(at, message.to_owned());
-    } else if address.is_multicast() || address == IpAddr::V4(Ipv4Addr::BROADCAST) {
+    } else if !is_one_machine(address) {
         problems.add(at, format!("{address} is not the address of one machine"));
     }
+}
+
+/// Reports a list with which a gNB could not work. The core is at `core` on N3.
+fn check_gnbs(gnbs: &Spanned<Vec<GnbFile>>, core: Ipv4Addr, problems: &mut Problems) {
+    if gnbs.value.is_empty() {
+        let message = "no gNB could attach. Leave `gnbs` out to accept all".to_owned();
+        problems.add(gnbs.referenced, message);
+    }
+    let ids = gnbs.value.iter();
+    problems.repeats(
+        ids.map(|gnb| (gnb.id.referenced, gnb.id.value)).collect(),
+        |id, line| format!("gNB {id} is already on line {line}"),
+    );
+    for gnb in &gnbs.value {
+        for address in &gnb.addresses.value {
+            let found = address.value.to_canonical();
+            if !is_one_machine(found) {
+                let message = format!("{found} is not the address of one machine");
+                problems.add(address.referenced, message);
+            } else if found == core {
+                let message = format!("{found} is the address of the core itself");
+                problems.add(address.referenced, message);
+            }
+        }
+        // N3 is only on IPv4.
+        let mut addresses = gnb.addresses.value.iter();
+        if !addresses.any(|address| address.value.to_canonical().is_ipv4()) {
+            let message = "a gNB needs an IPv4 address, for N3".to_owned();
+            problems.add(gnb.addresses.referenced, message);
+        }
+    }
+}
+
+fn is_one_machine(address: IpAddr) -> bool {
+    !address.is_unspecified()
+        && !address.is_multicast()
+        && address != IpAddr::V4(Ipv4Addr::BROADCAST)
 }
 
 impl File {
@@ -211,6 +265,14 @@ impl File {
                 .map(|address| address.value.to_canonical())
                 .collect()
         });
+        let gnbs = self.gnbs.map(|gnbs| {
+            let gnbs = gnbs.value.into_iter().map(|gnb| {
+                let addresses = gnb.addresses.value.into_iter();
+                let addresses = addresses.map(|address| address.value.to_canonical());
+                (gnb.id.value, addresses.collect())
+            });
+            gnbs.collect()
+        });
         let every = self.capture.measure_every;
         Configuration {
             plmn: self.network.plmn,
@@ -221,6 +283,7 @@ impl File {
                 sctp: self.n2.sctp,
             },
             n3_address: self.n3.address.map_or(LOCAL, |address| address.value),
+            gnbs,
             capture: LiveCapture {
                 interfaces,
                 measure_every: every.map_or(MEASURE_EVERY, |every| every.value.0),

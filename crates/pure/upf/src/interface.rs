@@ -74,6 +74,8 @@ pub enum End {
 pub enum DropReason {
     /// They came in a tunnel that does not exist.
     UnknownTunnel,
+    /// They did not come from the gNB of the session, or the UPF does not know that yet.
+    WrongSender,
     /// No detection rule is about them. So their sender or receiver is not the phone of
     /// a session, or the SMF allows less than what they are.
     NoMatch,

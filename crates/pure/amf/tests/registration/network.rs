@@ -252,6 +252,7 @@ impl Network {
             name: "amf-1".try_into().unwrap(),
             guami: "999-70-010041".parse().unwrap(),
             slices: slices(&["1", "2", "3", "4"]),
+            gnbs: None,
             ciphering,
             ausf: AUSF,
             udm: UDM,

@@ -186,6 +186,8 @@ pub struct Config {
     pub guami: Guami,
     /// The slices of that network, 1 to 1024.
     pub slices: Vec<Snssai>,
+    /// The gNBs of that network that it accepts, or all if there is no list.
+    pub gnbs: Option<BTreeSet<GnbId>>,
     /// How NAS messages are encrypted. A phone that does not support this is refused.
     pub ciphering: NasAlgorithm,
     /// The AUSF to ask.

@@ -2,9 +2,11 @@
 //!
 //! One thread runs all functions (ADR 15). Two others only read the sockets.
 
+use std::collections::BTreeSet;
 use std::fmt;
 use std::fs;
 use std::io::{self, Write};
+use std::net::IpAddr;
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::Path;
 use std::sync::Arc;
@@ -28,11 +30,16 @@ use crate::record::Recording;
 use crate::sim::Printer;
 use randomness::System;
 
+mod complaints;
 mod inbox;
 mod n2;
 mod n3;
+#[cfg(test)]
+#[path = "../../../../pure/sctp/tests/common/mod.rs"]
+mod network;
 mod randomness;
 
+use complaints::Complaints;
 use inbox::Inbox;
 use n2::{Connections, News};
 use n3::Tunnels;
@@ -57,6 +64,13 @@ pub(crate) fn run(
             "other users of this machine can read {0}, which holds keys. \
              To solve it, run chmod 600 {0}",
             keys.display()
+        ));
+    }
+    if parsed.gnbs.is_none() && !is_local(&parsed) {
+        warn(format_args!(
+            "every machine that reaches this one can attach as a gNB. To solve it, list yours \
+             under gnbs in {}",
+            configuration.display()
         ));
     }
 
@@ -98,7 +112,16 @@ pub(crate) fn run(
         recording: directory.map(start).transpose()?,
         has_warned: false,
     };
-    let result = serve(&mut core.sim, &transport, tunnels, &ends, &mut observers);
+    let allowed = parsed.gnbs.as_ref();
+    let allowed = allowed.map(|gnbs| gnbs.values().flatten().copied().collect());
+    let result = serve(
+        &mut core.sim,
+        &transport,
+        tunnels,
+        allowed,
+        &ends,
+        &mut observers,
+    );
     let Observers {
         printer, recording, ..
     } = observers;
@@ -155,6 +178,7 @@ fn serve(
     sim: &mut Sim<AnyNode, Between, System>,
     transport: &Transport,
     mut tunnels: Tunnels,
+    allowed: Option<BTreeSet<IpAddr>>,
     ends: &AtomicBool,
     observers: &mut Observers<'_, impl Write>,
 ) -> Result<(), String> {
@@ -169,12 +193,14 @@ fn serve(
             .spawn_scoped(scope, || read_n2(transport, &inbox))
             .map_err(cannot_start)?;
         let inbox = &inbox;
+        let on_n3 = allowed.clone();
         new("n3")
-            .spawn_scoped(scope, move || n3::read(&socket, inbox))
+            .spawn_scoped(scope, move || n3::read(&socket, on_n3.as_ref(), inbox))
             .map_err(cannot_start)?;
 
         let started = Instant::now();
-        let mut connections = Connections::new(transport);
+        let mut complaints = Complaints::default();
+        let mut connections = Connections::new(transport, allowed);
         while !ends.load(Ordering::Relaxed) {
             let now = Time::ZERO.after(started.elapsed());
             let due = sim.next_time().map_or(PAUSE, |next| next.since(now));
@@ -183,17 +209,15 @@ fn serve(
             } else {
                 PAUSE
             };
-            let content = inbox.take(due.min(most));
+            let mut content = inbox.take(due.min(most));
 
             // First what was due before all this arrived.
             sim.run_until(Time::ZERO.after(started.elapsed()), observers);
-            if content.lost > 0 {
-                let lost = content.lost;
-                observers.printer.note(
-                    "n3",
-                    &format!("lost {lost} packets, because the core is too slow"),
-                    sim.now(),
-                );
+            complaints.lost += content.lost;
+            complaints.on_n3.take(&mut content.strangers);
+            complaints.on_n2.take(&mut connections.strangers);
+            for (interface, text) in complaints.report(started.elapsed()) {
+                observers.printer.note(interface, &text, sim.now());
             }
             for report in content.n2 {
                 let news = match report {
@@ -281,9 +305,21 @@ fn open_n2(configuration: &Configuration) -> Result<Transport, String> {
         },
         addresses: configuration.n2.addresses.clone(),
         port: n2::PORT,
-        config: Config::default(),
+        config: sctp_config(),
     };
     Transport::open(settings).map_err(|error| format!("cannot listen for gNBs: {error}"))
+}
+
+/// Notices after one to two minutes that a gNB is gone without a word. Until then, it cannot
+/// come back. The defaults would need more than 15 minutes. If a message waits for its
+/// confirmation, and always with the SCTP of the kernel, it takes 15 to 20 seconds.
+fn sctp_config() -> Config {
+    Config {
+        heartbeat_interval: Duration::from_secs(5),
+        max_timeout: Duration::from_secs(5),
+        max_failures: 5,
+        ..Config::default()
+    }
 }
 
 fn read(path: &Path) -> Result<String, String> {
@@ -297,6 +333,12 @@ fn explain(path: &Path, problems: &[Problem]) -> String {
     lines.join("\n")
 }
 
+/// Whether only this machine can reach the core.
+fn is_local(configuration: &Configuration) -> bool {
+    let n2 = &configuration.n2.addresses;
+    configuration.n3_address.is_loopback() && n2.iter().all(IpAddr::is_loopback)
+}
+
 fn others_can_read(path: &Path) -> bool {
     fs::metadata(path).is_ok_and(|data| data.permissions().mode() & 0o077 != 0)
 }
@@ -307,4 +349,36 @@ fn warn(text: fmt::Arguments<'_>) {
         reason = "the core matters more than a warning that nobody can read"
     )]
     let _ = writeln!(io::stderr(), "warning: {text}");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Which would have its identity until then.
+    #[test]
+    fn a_gnb_that_is_gone_is_noticed() {
+        for seed in 0..10 {
+            let (gnb, amf) = ("192.0.2.1", "192.0.2.2");
+            let mut net = network::Net::new(&[gnb], &[amf], &sctp_config(), seed);
+            net.open();
+            net.run(Duration::from_mins(1));
+            net.down.push(network::ip(gnb));
+            let gone = net.now;
+            net.run_until(|net| net.amf.closed().is_some());
+            let after = net.now.since(gone).as_secs();
+            assert!((60..120).contains(&after), "{after} s");
+        }
+    }
+
+    #[test]
+    fn only_loopback_addresses_are_local() {
+        let is_local = |more: &str| {
+            let yaml = format!("format: 1\nnetwork: {{plmn: 999-70, slices: [1]}}\n{more}");
+            is_local(&Configuration::parse(&yaml).unwrap())
+        };
+        assert!(is_local(""));
+        assert!(!is_local("n2: {addresses: [127.0.0.5, 192.0.2.1]}"));
+        assert!(!is_local("n3: {address: 192.0.2.1}"));
+    }
 }

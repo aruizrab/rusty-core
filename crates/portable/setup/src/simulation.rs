@@ -120,7 +120,9 @@ impl Simulation {
             ciphering: nas_ciphering(scenario),
             subscribers: subscribers(scenario)?,
             home_network_keys: home_network_key.into_iter().collect(),
+            allowed_gnbs: None,
             gnbs: Gnbs::Listed(gnbs.collect()),
+            checks_senders: false,
             upf_address: UPF_ADDRESS,
             epoch: EPOCH,
         };

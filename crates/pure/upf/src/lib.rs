@@ -77,6 +77,10 @@ pub struct Config {
     pub smfs: BTreeSet<NodeId>,
     /// The gNBs that it can send to.
     pub gnbs: Gnbs,
+    /// Whether to drop what does not come from the gNB to which the packets for that phone go.
+    /// This keeps strangers out. It also loses what a phone sends before the UPF knows its gNB,
+    /// so it is only for where strangers can be.
+    pub checks_senders: bool,
     /// The data networks that it is connected to, by the name that rules use. A rule
     /// that names none means the only one, and sends nothing if there are several.
     pub data_networks: BTreeMap<NodeId, NetworkInstance>,
@@ -94,8 +98,8 @@ pub struct Config {
 pub enum Gnbs {
     /// There are only these.
     Listed(BTreeMap<Ipv4Addr, NodeId>),
-    /// There can be one at every address. It is the node of this group whose number is the
-    /// address.
+    /// There can be one at every address of another machine. It is the node of this group whose
+    /// number is the address.
     Anywhere {
         /// The group.
         group: u32,
@@ -103,10 +107,20 @@ pub enum Gnbs {
 }
 
 impl Gnbs {
-    fn at(&self, address: Ipv4Addr) -> Option<NodeId> {
+    /// The gNB at this address, for the UPF at `own`. An SMF passes on the address that a gNB
+    /// gave, which can be anything.
+    fn at(&self, address: Ipv4Addr, own: Ipv4Addr) -> Option<NodeId> {
         match self {
             Self::Listed(gnbs) => gnbs.get(&address).copied(),
-            Self::Anywhere { group } => Some(NodeId::new(*group, address.to_bits())),
+            Self::Anywhere { group } => {
+                let is_other_machine = address != own
+                    && !address.is_unspecified()
+                    && !address.is_multicast()
+                    && !address.is_broadcast()
+                    // The machine of the UPF, unless all of N3 is there.
+                    && (own.is_loopback() || !address.is_loopback());
+                is_other_machine.then(|| NodeId::new(*group, address.to_bits()))
+            }
         }
     }
 }

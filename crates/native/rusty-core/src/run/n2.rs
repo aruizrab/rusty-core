@@ -1,11 +1,13 @@
 //! N2: SCTP associations with gNBs (TS 38.412 §7).
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::net::{IpAddr, SocketAddr};
 
 use rusty_core_codec::ngap;
 use rusty_core_sctp::{AssociationId, Event, Message, SendError};
 use rusty_core_transport::Transport;
+
+use super::complaints::Strangers;
 
 /// The port on which an AMF listens (TS 38.412 §7).
 pub(super) const PORT: u16 = 38412;
@@ -41,6 +43,10 @@ pub(super) struct Connections<C> {
     numbers: BTreeMap<AssociationId, u32>,
     open: BTreeMap<u32, Connection>,
     next: u32,
+    /// The addresses from which gNBs may connect, or all.
+    allowed: Option<BTreeSet<IpAddr>>,
+    /// Who else tried.
+    pub(super) strangers: Strangers,
 }
 
 struct Connection {
@@ -63,17 +69,26 @@ pub(super) enum News {
 }
 
 impl<C: Carrier> Connections<C> {
-    pub(super) const fn new(carrier: C) -> Self {
+    pub(super) fn new(carrier: C, allowed: Option<BTreeSet<IpAddr>>) -> Self {
         Self {
             carrier,
             numbers: BTreeMap::new(),
             open: BTreeMap::new(),
             next: 1,
+            allowed,
+            strangers: Strangers::default(),
         }
     }
 
     pub(super) fn handle(&mut self, event: Event) -> Vec<News> {
         match event {
+            Event::Opened {
+                association, peer, ..
+            } if !self.is_allowed(peer) => {
+                self.carrier.abort(association);
+                self.strangers.add(peer);
+                Vec::new()
+            }
             Event::Opened {
                 association,
                 peer,
@@ -118,6 +133,11 @@ impl<C: Carrier> Connections<C> {
                 None => Vec::new(),
             },
         }
+    }
+
+    fn is_allowed(&self, peer: IpAddr) -> bool {
+        let allowed = self.allowed.as_ref();
+        allowed.is_none_or(|allowed| allowed.contains(&peer.to_canonical()))
     }
 
     fn open(&mut self, association: AssociationId, peer: SocketAddr, streams: u16) -> News {
@@ -258,7 +278,7 @@ mod tests {
     #[test]
     fn a_gnb_that_starts_again_is_a_new_one() {
         let carrier = Fake::default();
-        let mut connections = Connections::new(&carrier);
+        let mut connections = Connections::new(&carrier, None);
         connections.handle(opened());
         connections.add(1, vec![1]);
         let news = connections.handle(Event::Restarted {
@@ -296,9 +316,38 @@ mod tests {
     }
 
     #[test]
+    fn only_gnbs_on_the_list_connect() {
+        let carrier = Fake::default();
+        let allowed = |address: &str| Some([address.parse().unwrap()].into());
+        let mut connections = Connections::new(&carrier, allowed("192.0.2.1"));
+        let news = connections.handle(opened());
+        assert_eq!(connections.numbers.len(), 1, "{news:?}");
+        assert_eq!(*carrier.aborted.borrow(), []);
+
+        let mut connections = Connections::new(&carrier, allowed("192.0.2.2"));
+        let news = connections.handle(opened());
+        assert_eq!(news, []);
+        let mut expected = Strangers::default();
+        expected.add("192.0.2.1".parse().unwrap());
+        assert_eq!(connections.strangers, expected);
+        assert_eq!(*carrier.aborted.borrow(), [GNB]);
+        let message = Message {
+            stream: 0,
+            protocol: PROTOCOL,
+            unordered: false,
+            payload: vec![1],
+        };
+        let late = Event::Received {
+            association: GNB,
+            message,
+        };
+        assert_eq!(connections.handle(late), []);
+    }
+
+    #[test]
     fn messages_wait_for_room_in_their_order() {
         let carrier = Fake::default();
-        let mut connections = Connections::new(&carrier);
+        let mut connections = Connections::new(&carrier, None);
         connections.handle(opened());
         for octet in 0..5 {
             connections.add(1, vec![octet]);
@@ -317,7 +366,7 @@ mod tests {
     #[test]
     fn a_gnb_that_takes_nothing_is_disconnected() {
         let carrier = Fake::default();
-        let mut connections = Connections::new(&carrier);
+        let mut connections = Connections::new(&carrier, None);
         connections.handle(opened());
         for _ in 0..=MAX_WAITING {
             assert_eq!(connections.send(), []);

@@ -6,8 +6,8 @@ use alloc::{
 };
 
 use rusty_core_codec::ngap::{
-    Cause, CauseMisc, CriticalityDiagnostics, NgSetupFailure, NgSetupRequest, NgSetupResponse,
-    PlmnSupport, ServedGuami, SupportedTa,
+    Cause, CauseMisc, CauseProtocol, CriticalityDiagnostics, NgSetupFailure, NgSetupRequest,
+    NgSetupResponse, PlmnSupport, ServedGuami, SupportedTa, TimeToWait,
 };
 use rusty_core_node::{Ctx, NodeId};
 use rusty_core_types::{Plmn, Snssai, Tac};
@@ -18,9 +18,9 @@ use crate::{Amf, Config, Event, Gnb, n2::send_ngap};
 const RELATIVE_CAPACITY: u8 = 255;
 
 impl Amf {
-    /// Accepts the gNB if it broadcasts the network of this AMF, and refuses it
-    /// otherwise (§8.7.1.4). A gNB with none of the AMF's slices is accepted, as
-    /// the specification names no such reason to refuse it.
+    /// Accepts the gNB if it broadcasts the network of this AMF (§8.7.1.4), the
+    /// configuration allows it, and its identity is not in use. A gNB with none of the
+    /// AMF's slices is accepted, as the specification names no such reason to refuse it.
     ///
     /// `ignored` is what the codec did not understand in the request. The answer
     /// reports it (§10.3.4.2).
@@ -41,13 +41,10 @@ impl Amf {
             ..CriticalityDiagnostics::default()
         });
         let served = self.config.guami.plmn;
-        let mut broadcast = request.tracking_areas.iter().flat_map(|area| &area.plmns);
-        if !broadcast.any(|network| network.plmn == served) {
-            let cause = Cause::Misc(CauseMisc::UnknownPlmnOrSnpn);
+        if let Some((cause, time_to_wait)) = self.reason_to_refuse(request) {
             let failure = NgSetupFailure {
                 cause: Some(cause),
-                // Trying again helps only after someone changes the configuration.
-                time_to_wait: None,
+                time_to_wait,
                 diagnostics,
             };
             send_ngap(from, &failure.into(), ctx);
@@ -65,6 +62,29 @@ impl Amf {
             self.gnbs.insert(from, known);
             ctx.emit(|| Event::GnbAccepted(gnb));
         }
+    }
+
+    /// Why this gNB cannot be accepted, and how long it has to wait before it tries again. If
+    /// there is no time, only another configuration helps.
+    fn reason_to_refuse(&self, request: &NgSetupRequest) -> Option<(Cause, Option<TimeToWait>)> {
+        let gnb = request.gnb;
+        let served = self.config.guami.plmn;
+        let mut broadcast = request.tracking_areas.iter().flat_map(|area| &area.plmns);
+        if !broadcast.any(|network| network.plmn == served) {
+            return Some((Cause::Misc(CauseMisc::UnknownPlmnOrSnpn), None));
+        }
+        let allowed = self.config.gnbs.as_ref();
+        if allowed.is_some_and(|gnbs| gnb.plmn != served || !gnbs.contains(&gnb.gnb)) {
+            return Some((Cause::Misc(CauseMisc::OmIntervention), None));
+        }
+        // The first one wins, so that nobody can take the phones of a gNB away. A gNB that lost
+        // its connection without a word has to wait until SCTP notices that here too.
+        let mut others = self.gnbs.values();
+        if others.any(|other| (other.plmn, other.id) == (gnb.plmn, gnb.gnb)) {
+            let cause = CauseProtocol::MessageNotCompatibleWithReceiverState;
+            return Some((Cause::Protocol(cause), Some(TimeToWait::Seconds10)));
+        }
+        None
     }
 }
 

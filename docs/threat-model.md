@@ -6,9 +6,9 @@ attacks. No outside expert has checked it. Report a weakness [in private](../SEC
 
 **The result:** released programs only run simulations from a file, so there is little to attack. The
 most likely serious problem is an attack on how it is built and published. **That changes
-when a release opens its first network port**, with the command [`run`](run.md). Its keys and random numbers do not follow from a seed, but these are
-still missing: a decision about who may attach ([#296](https://github.com/aruizrab/rusty-core/issues/296)), a limit on what
-strangers make the core remember ([#297](https://github.com/aruizrab/rusty-core/issues/297)), phones that cannot reach the host or the cluster ([#29](https://github.com/aruizrab/rusty-core/issues/29)), and
+when a release opens its first network port**, with the command [`run`](run.md). Its keys and random numbers do not
+follow from a seed, and a list says who may attach, but these are still missing: a limit on what strangers make the core
+remember ([#297](https://github.com/aruizrab/rusty-core/issues/297)), phones that cannot reach the host or the cluster ([#29](https://github.com/aruizrab/rusty-core/issues/29)), and
 recordings that do not expose real people ([#298](https://github.com/aruizrab/rusty-core/issues/298)). A release can contain parts of a milestone, so
 released programs leave out the command `run` until these are there ([#369](https://github.com/aruizrab/rusty-core/issues/369)). Whoever builds it reads that first.
 
@@ -54,7 +54,7 @@ released programs leave out the command `run` until these are there ([#369](http
 | Scenario file | One YAML file, read whole and checked before anything runs | [scenarios.md](scenarios.md#format) |
 | Run directory | New files with the rights that the user's system gives by default. Nothing is overwritten | [datasets.md](datasets.md) |
 | N1, N2, N3, N4 and N6 of `sim` | Real messages, but only between simulated nodes in one process. No socket is opened | [architecture.md](architecture.md#rules) |
-| N2 (SCTP 38412) and N3 (UDP 2152) | Only in programs that were built with `run`. Whoever reaches the ports can send to them. Without a configured address, that is only the same machine | [run.md](run.md) |
+| N2 (SCTP 38412) and N3 (UDP 2152) | Only in programs that were built with `run`. Whoever reaches the ports can send to them, or only the gNBs on a list. Without a configured address, that is only the same machine | [run.md](run.md) |
 | Configuration and keys of `run` | Two YAML files, read whole and checked before a socket opens. It warns if others can read the keys | [run.md](run.md#configuration) |
 | Release files | Signed programs for Linux, published since v0.2.0 | [README.md](../README.md#download-and-verify) |
 
@@ -63,7 +63,7 @@ released programs leave out the command `run` until these are there ([#369](http
 | Interface | Milestone | Who can send to it | Protection |
 |---|---|---|---|
 | Measurements for Prometheus | Outside simulators connect to the core | Whoever reaches the port | Local machine only unless configured otherwise, and no identities ([#310](https://github.com/aruizrab/rusty-core/issues/310)) |
-| N2 (SCTP 38412) and N3 (UDP 2152) in released programs | Outside simulators connect to the core | Whoever reaches the port | The network around it. Encryption is left to the operator, see [#296](https://github.com/aruizrab/rusty-core/issues/296) |
+| N2 (SCTP 38412) and N3 (UDP 2152) in released programs | Outside simulators connect to the core | Whoever reaches the port, or whoever has an address on the list of gNBs | The network around it. Encryption is [left to the operator](run.md#who-may-attach) |
 | N6, to real networks | Outside simulators connect to the core | Phones, and hosts that answer them | Phones cannot reach the host or the cluster ([#29](https://github.com/aruizrab/rusty-core/issues/29)) |
 | Recordings opened in the console | A saved run opens in the browser | Whoever made the recording | [#299](https://github.com/aruizrab/rusty-core/issues/299) |
 | Container image | Outside simulators connect to the core | | No special rights ([#181](https://github.com/aruizrab/rusty-core/issues/181)) |
@@ -115,9 +115,10 @@ missing.
 | Threat | Likely | Damage | What stands in the way | Missing |
 |---|---|---|---|---|
 | Someone predicts keys, challenges or temporary identities from the seed | High | **High** | Harmless in `sim`, where it is intended. `run` takes random numbers from the operating system and keys from a file, and has no seed. The type of its scheduler does not allow another source | |
-| A stranger attaches as a gNB and gets the K_gNB of phones | Medium | **High** | Numbers of another gNB's phones are refused. But any gNB with the right network is accepted | **[#296](https://github.com/aruizrab/rusty-core/issues/296)** |
-| Someone injects packets into tunnels, or closes them | Medium | **High** | Tunnel numbers are random, but the sender is not checked | **[#296](https://github.com/aruizrab/rusty-core/issues/296)** |
-| Someone reads N2, N3 or N4 | Medium | **High** | Nothing in the program. TS 33.501 §9.2, §9.3 and §9.9 ask for IPsec, unless the place is physically secure | **[#296](https://github.com/aruizrab/rusty-core/issues/296)**, **[#301](https://github.com/aruizrab/rusty-core/issues/301)**, **[#311](https://github.com/aruizrab/rusty-core/issues/311)** |
+| A stranger attaches as a gNB and gets the K_gNB of phones | Medium | **High** | Without configured addresses, only the same machine reaches the core, and it warns if others can attach. A [list](run.md#who-may-attach) limits addresses and identities. An identity in use is refused, and so are numbers of another gNB's phones. Nothing proves who a gNB is: one on the list can take the identity of another that is not connected, and an address can be forged unless a tunnel protects it | [#311](https://github.com/aruizrab/rusty-core/issues/311) |
+| Someone injects packets into tunnels, or closes them | Medium | **High** | Tunnel numbers are random. In `run`, the UPF drops packets that do not come from the address of the phone's gNB, and nothing on N3 closes a tunnel. An address over UDP is easy to forge, unless a tunnel protects it | [#311](https://github.com/aruizrab/rusty-core/issues/311) |
+| A gNB makes the UPF flood somebody with the packets of a phone | Medium | Medium | They only go to the address of one other machine. With a list, only to those on it. Without one, a gNB can name the address of a stranger, as in any 5G core | |
+| Someone reads N2, N3 or N4 | Medium | **High** | Nothing in the program. TS 33.501 §9.2, §9.3 and §9.9 ask for IPsec, unless the place is physically secure. [run.md](run.md#who-may-attach) says so, and shows a tunnel | **[#301](https://github.com/aruizrab/rusty-core/issues/301)**, **[#311](https://github.com/aruizrab/rusty-core/issues/311)** |
 | A stranger controls the UPF over N4 | Medium | **High** | The UPF accepts only SMFs from its configuration, and each only for its own sessions. An address over UDP is easy to forge | **[#301](https://github.com/aruizrab/rusty-core/issues/301)** |
 | A stranger calls a function, for example to get authentication vectors | Medium | **High** | Functions are in one process. The AUSF and the UDM answer everyone in it | **[#209](https://github.com/aruizrab/rusty-core/issues/209)**, **[#114](https://github.com/aruizrab/rusty-core/issues/114)** |
 | Another operator's network asks for data of subscribers that are not there, or claims to be a third one | Medium | **High** | Not built yet. TS 33.501 §5.9.3.2 asks the edge to check who sends, and to limit how much | **[#286](https://github.com/aruizrab/rusty-core/issues/286)** |
