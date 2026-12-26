@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::io::{self, Write};
 
-use rusty_core_scenario::Scenario;
+use rusty_core_scenario::{LiveCapture, Scenario};
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 
@@ -33,6 +33,12 @@ pub(crate) struct Manifest {
     /// Says so if the same version cannot make the same dataset again.
     #[serde(skip_serializing_if = "Clone::clone")]
     repeatable: bool,
+    /// Whether permanent identities are replaced by others.
+    #[serde(skip_serializing_if = "is_false")]
+    replaced_identities: bool,
+    /// Whether the packets of phones are zeros.
+    #[serde(skip_serializing_if = "is_false")]
+    hidden_user_packets: bool,
     tables: Tables,
     /// Every other file of the dataset, by name.
     files: BTreeMap<&'static str, FileEntry>,
@@ -59,12 +65,20 @@ impl Manifest {
             scenario: Some(scenario.hash()),
             seed: Some(scenario.seed),
             repeatable: true,
-            ..Self::live()
+            ..Self::empty()
         }
     }
 
     /// For a run with radios outside, which nobody can repeat.
-    pub(crate) fn live() -> Self {
+    pub(crate) fn live(capture: &LiveCapture) -> Self {
+        Self {
+            replaced_identities: !capture.real_identities,
+            hidden_user_packets: !capture.user_packets,
+            ..Self::empty()
+        }
+    }
+
+    fn empty() -> Self {
         Self {
             format: FORMAT,
             version: VERSION,
@@ -72,6 +86,8 @@ impl Manifest {
             scenario: None,
             seed: None,
             repeatable: false,
+            replaced_identities: false,
+            hidden_user_packets: false,
             tables: Tables {
                 schema: tables::SCHEMA,
                 parquet_writer: parquet::WRITER,
@@ -83,6 +99,14 @@ impl Manifest {
     pub(crate) fn add(&mut self, name: &'static str, entry: FileEntry) {
         self.files.insert(name, entry);
     }
+}
+
+#[expect(
+    clippy::trivially_copy_pass_by_ref,
+    reason = "serde calls it like this"
+)]
+fn is_false(value: &bool) -> bool {
+    !value
 }
 
 /// Counts and hashes what passes through it.

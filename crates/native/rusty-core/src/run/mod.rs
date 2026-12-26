@@ -17,7 +17,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use rusty_core_codec::traffic::TunnelDatagram;
 use rusty_core_dataset::Recorder;
 use rusty_core_node::{Observer, RunEvent, Time};
-use rusty_core_scenario::{Configuration, KeyFile, Problem, SctpChoice};
+use rusty_core_scenario::{Configuration, KeyFile, LiveCapture, Problem, SctpChoice};
 use rusty_core_sctp::Config;
 use rusty_core_setup::{
     AMF, AnyNode, Between, Event, LiveCore, Message, Timer, UPF, outside_address,
@@ -74,6 +74,15 @@ pub(crate) fn run(
         ));
     }
 
+    if let Some(directory) = directory
+        && let Some(what) = personal_data(&parsed.capture)
+    {
+        warn(format_args!(
+            "{} will have {what}. If they belong to real people, this is personal data",
+            directory.display()
+        ));
+    }
+
     let ends = Arc::new(AtomicBool::new(false));
     for signal in [SIGINT, SIGTERM] {
         // The first signal lets the core end in order, and the second one ends it at once.
@@ -86,6 +95,7 @@ pub(crate) fn run(
     let started_at = started_at.map_or(0, |time| time.as_secs());
     let mut core = LiveCore::new(&parsed, &secrets, System::default(), started_at)
         .map_err(|error| format!("{}: {error}", keys.display()))?;
+    let subscribers: Vec<_> = secrets.subscribers.keys().copied().collect();
     drop(secrets);
     let transport = open_n2(&parsed)?;
     let address = parsed.n3_address;
@@ -102,7 +112,8 @@ pub(crate) fn run(
     };
     let (names, addresses) = (core.names.clone(), core.addresses.clone());
     let start = |directory| {
-        let new = |create| Recorder::live(&parsed, &yaml, &names, &addresses, create);
+        let subscribers = subscribers.iter().copied();
+        let new = |create| Recorder::live(&parsed, &yaml, subscribers, &names, &addresses, create);
         let recording = Recording::start(directory, new);
         let recording = recording.map_err(|error| cannot_record(directory, error))?;
         Ok::<_, String>((directory, recording))
@@ -333,6 +344,16 @@ fn explain(path: &Path, problems: &[Problem]) -> String {
     let file = path.display();
     let lines: Vec<_> = problems.iter().map(|it| format!("{file}:{it}")).collect();
     lines.join("\n")
+}
+
+/// What a recording has about phones that it could leave out.
+const fn personal_data(capture: &LiveCapture) -> Option<&'static str> {
+    match (capture.real_identities, capture.user_packets) {
+        (true, true) => Some("the permanent identities of phones and all their packets"),
+        (true, false) => Some("the permanent identities of phones"),
+        (false, true) => Some("all packets of phones"),
+        (false, false) => None,
+    }
 }
 
 /// Whether only this machine can reach the core.

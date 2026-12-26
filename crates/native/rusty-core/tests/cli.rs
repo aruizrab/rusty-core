@@ -577,6 +577,37 @@ mod live {
     }
 
     #[test]
+    fn warns_before_it_records_personal_data() {
+        let keys = file("few-keys.yaml", "format: 1\nsubscribers: []\n");
+        for (capture, warns) in [
+            ("{}", None),
+            (
+                "{real_identities: true}",
+                Some("have the permanent identities of phones."),
+            ),
+            ("{user_packets: true}", Some("have all packets of phones.")),
+        ] {
+            // An address for documentation, so nothing is recorded in the end.
+            let configuration = format!(
+                "format: 1\nnetwork: {{plmn: 999-70, slices: [1]}}\n\
+                 n2: {{addresses: [192.0.2.99]}}\ncapture: {capture}\n"
+            );
+            let configuration = file("recorded.yaml", &configuration);
+            let [configuration, keys] =
+                [&configuration, &keys].map(|path| path.to_str().expect("a simple path"));
+            for directory in [None, Some("never-made")] {
+                let arguments = ["run", configuration, keys].into_iter().chain(directory);
+                let output = run(&arguments.collect::<Vec<_>>());
+                let text = String::from_utf8(output.stderr).expect("it is text");
+                assert!(text.contains("192.0.2.99"), "{text}");
+                let warns = warns.filter(|_| directory.is_some());
+                assert_eq!(text.contains("personal data"), warns.is_some(), "{text}");
+                assert!(text.contains(warns.unwrap_or_default()), "{text}");
+            }
+        }
+    }
+
+    #[test]
     fn a_mistake_in_the_keys_is_not_repeated() {
         let configuration = "format: 1\nnetwork: {plmn: 999-70, slices: [1]}\n";
         let configuration = file("small.yaml", configuration);

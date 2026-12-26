@@ -14,6 +14,7 @@ mod keys;
 mod manifest;
 mod openmetrics;
 mod pcapng;
+mod private;
 mod sctp;
 mod tables;
 mod udp;
@@ -29,6 +30,7 @@ use rusty_core_gnb::{Downlink, Uplink};
 use rusty_core_node::{EventKind, NodeId, Observed, Observer, RunEvent};
 use rusty_core_scenario::{Configuration, Interface, Scenario};
 use rusty_core_setup::{AnyNode, Event, Measurement, Message, Timer, nas_ciphering, outside_name};
+use rusty_core_types::Supi;
 use serde::Serialize;
 
 use capture::{N1Capture, N2Capture, UdpCapture};
@@ -36,6 +38,7 @@ use decrypt::{Copy, Decrypter};
 use keys::{Authentications, KeyLog};
 use manifest::{Hashing, Manifest};
 use openmetrics::OpenMetrics;
+use private::Privacy;
 use tables::Tables;
 pub use version::VERSION;
 
@@ -79,6 +82,7 @@ pub struct Recorder<'a, W: Write + Send, F> {
     /// Only if something needs the keys.
     authentications: Option<Authentications>,
     keys: Option<KeyLog<Hashing<W>>>,
+    privacy: Privacy,
     /// The first error. Nothing is written after it.
     result: io::Result<()>,
 }
@@ -131,7 +135,8 @@ impl<'a, W: Write + Send, F: FnMut(&str) -> io::Result<W>> Recorder<'a, W, F> {
     /// Starts a dataset of a core for radios outside, like [`Recorder::new`]. `yaml` is the text
     /// that `configuration` was parsed from.
     ///
-    /// It has no way to get the keys of the subscribers, so it cannot record them.
+    /// It has no way to get the keys of the subscribers, so it cannot record them. `subscribers`
+    /// are all that the core knows, so that it can replace their identities.
     ///
     /// # Errors
     ///
@@ -139,13 +144,17 @@ impl<'a, W: Write + Send, F: FnMut(&str) -> io::Result<W>> Recorder<'a, W, F> {
     pub fn live(
         configuration: &Configuration,
         yaml: &str,
+        subscribers: impl IntoIterator<Item = Supi>,
         names: &'a BTreeMap<NodeId, String>,
         addresses: &'a BTreeMap<NodeId, Ipv4Addr>,
         create: F,
     ) -> io::Result<Self> {
-        let mut recorder = Self::start(Vec::new(), Manifest::live(), names, addresses, create)?;
+        let capture = &configuration.capture;
+        let manifest = Manifest::live(capture);
+        let mut recorder = Self::start(Vec::new(), manifest, names, addresses, create)?;
+        recorder.privacy = Privacy::new(capture, configuration.plmn, subscribers);
         recorder.write(CONFIGURATION, yaml.as_bytes())?;
-        recorder.capture_all(&configuration.capture.interfaces)?;
+        recorder.capture_all(&capture.interfaces)?;
         Ok(recorder)
     }
 
@@ -174,6 +183,7 @@ impl<'a, W: Write + Send, F: FnMut(&str) -> io::Result<W>> Recorder<'a, W, F> {
             n4: None,
             authentications: None,
             keys: None,
+            privacy: Privacy::default(),
             result: Ok(()),
         })
     }
@@ -270,7 +280,7 @@ impl<W: Write + Send, F> Recorder<'_, W, F> {
     fn record(&mut self, event: &RunEvent<'_, Message, Timer, Event>) -> io::Result<()> {
         let mut message = None;
         if let EventKind::Sent { to, message: sent } = event.kind {
-            let hidden = sent.without_keys();
+            let hidden = self.privacy.apply(sent.without_keys());
             self.capture(event, to, sent, &hidden)?;
             message = Some(hidden);
         }
@@ -278,12 +288,13 @@ impl<W: Write + Send, F> Recorder<'_, W, F> {
             self.metrics.add(event.time.as_nanos(), measured);
         }
         if let Some(tables) = &mut self.tables {
-            tables.add(event, message, self.names)?;
+            tables.add(event, message, self.names, self.privacy.names.as_mut())?;
         }
         Ok(())
     }
 
-    /// Adds a message to the capture of its interface. `hidden` is the same without keys.
+    /// Adds a message to the capture of its interface. `hidden` is the same without what must
+    /// not be recorded.
     fn capture(
         &mut self,
         event: &RunEvent<'_, Message, Timer, Event>,

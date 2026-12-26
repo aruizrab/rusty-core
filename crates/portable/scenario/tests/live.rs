@@ -51,6 +51,8 @@ fn a_small_configuration_serves_only_this_machine() {
     assert_eq!(found.gnbs, None);
     assert_eq!(found.capture.interfaces, []);
     assert_eq!(found.capture.measure_every, Duration::from_secs(1));
+    assert!(!found.capture.real_identities);
+    assert!(!found.capture.user_packets);
 }
 
 #[test]
@@ -63,7 +65,7 @@ n3: {address: 192.0.2.2}
 gnbs:
   - {id: 000001/24, addresses: [192.0.2.10, '2001:db8::10', '::ffff:192.0.2.11']}
   - {id: 000001/22, addresses: [192.0.2.10]}
-capture: {interfaces: [n4, n2, n3], measure_every: 10s}
+capture: {interfaces: [n4, n2, n3], measure_every: 10s, real_identities: true}
 ";
     let found = Configuration::parse(yaml).unwrap();
     assert_eq!(found.ciphering, Ciphering::Nea0);
@@ -79,6 +81,11 @@ capture: {interfaces: [n4, n2, n3], measure_every: 10s}
         [Interface::N2, Interface::N3, Interface::N4]
     );
     assert_eq!(found.capture.measure_every, Duration::from_secs(10));
+    assert!(found.capture.real_identities);
+    assert!(!found.capture.user_packets);
+    let packets = yaml.replace("real_identities", "user_packets");
+    let found_packets = Configuration::parse(&packets).unwrap().capture;
+    assert!(found_packets.user_packets && !found_packets.real_identities);
     let gnbs = found.gnbs.unwrap();
     let gnbs = gnbs.iter().map(|(id, addresses)| {
         let addresses: Vec<_> = addresses.iter().map(ToString::to_string).collect();

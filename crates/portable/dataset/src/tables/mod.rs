@@ -26,6 +26,7 @@ use serde_json::{Map, Value, json};
 
 use self::{jsonl::Lines, labels::Labels, parquet::ParquetTable};
 use crate::node_name;
+use crate::private::Names;
 
 /// Version of the columns and of what they mean. What is in `name` and `data` follows
 /// the types of the program and is not covered.
@@ -83,15 +84,20 @@ impl<W: Write + Send> Tables<W> {
         })
     }
 
-    /// `message` is what a node sent, without keys, if the event is that.
+    /// `message` is what a node sent, without what must not be recorded, if the event is that.
+    /// `identities` replaces those outside of octets.
     pub(crate) fn add(
         &mut self,
         event: &RunEvent<'_, Message, Timer, Event>,
         message: Option<Message>,
         names: &BTreeMap<NodeId, String>,
+        identities: Option<&mut Names>,
     ) -> io::Result<()> {
         let known = self.called(event);
         let mut row = Row::new(event, message, known, names, &self.faults)?;
+        if let (Some(identities), Some(data)) = (identities, &mut row.content.data) {
+            *data = identities.replace_in(data);
+        }
         row.label = self.labels.next(event);
         if matches!(event.kind, EventKind::Sent { .. }) {
             let called = (row.content.interface, row.content.name.clone());
