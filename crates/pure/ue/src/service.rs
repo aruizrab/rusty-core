@@ -2,7 +2,7 @@
 //! when it has something to say about a data session, or to send in one.
 
 use alloc::{boxed::Box, collections::BTreeSet, vec::Vec};
-use core::time::Duration;
+use core::{ops::ControlFlow, time::Duration};
 
 use rusty_core_codec::{
     nas::{self, GmmCause, KeySet, ServiceAccept, ServiceReject, ServiceType},
@@ -84,7 +84,7 @@ impl Service {
     }
 
     /// Goes back to where the phone may ask.
-    fn stop(&mut self, ctx: &mut Ctx<'_>) {
+    pub(crate) fn stop(&mut self, ctx: &mut Ctx<'_>) {
         match core::mem::take(&mut self.step) {
             Step::Asking {
                 answer_due: Some(timer),
@@ -100,7 +100,7 @@ impl Service {
     }
 
     /// Gives up what the phone wanted. What waits in the phone to be sent fails with it.
-    fn fail_errands(&mut self, reason: SessionFailure, ctx: &mut Ctx<'_>) {
+    pub(crate) fn fail_errands(&mut self, reason: SessionFailure, ctx: &mut Ctx<'_>) {
         self.uplink_data.clear();
         for errand in core::mem::take(&mut self.errands) {
             errand.fail(reason, ctx);
@@ -119,8 +119,8 @@ impl Registered {
     }
 
     /// Whether there is a radio connection, for whatever purpose.
-    pub(crate) const fn has_radio(&self) -> bool {
-        self.connected || self.is_asking()
+    pub(crate) fn has_radio(&self) -> bool {
+        self.connected || self.is_asking() || self.is_updating()
     }
 
     /// Remembers what the phone needs a connection for. [`Phone::stay`] asks for one.
@@ -198,6 +198,9 @@ impl Registered {
             service.stop(ctx);
             service.fail_errands(SessionFailure::RegistrationEnded, ctx);
         }
+        if let Some(update) = self.update {
+            update.stop(ctx);
+        }
         self.sessions.end(ctx);
         Known {
             guti: self.guti,
@@ -208,15 +211,16 @@ impl Registered {
 
 impl Phone {
     /// Asks for a connection or a user plane if the phone needs one and may ask (§5.6.1.1,
-    /// cases c to e, and §5.6.1.2.1).
+    /// cases c to e, and §5.6.1.2.1). Otherwise it updates its registration if it has to. It
+    /// does one after the other.
     pub(crate) fn connect_if_needed(
         &mut self,
         mut registered: Registered,
         ctx: &mut Ctx<'_>,
     ) -> State {
-        let wants_service = registered.wants_service();
+        let wants_service = registered.wants_service() && !registered.is_updating();
         let Some(service) = registered.service.as_mut().filter(|_| wants_service) else {
-            return State::Registered(registered);
+            return self.update_if_needed(registered, ctx);
         };
         let wanted = core::mem::take(&mut service.uplink_data);
         let (kind, cause) = if wanted.is_empty() {
@@ -248,13 +252,7 @@ impl Phone {
                 (guti, keys.context.protect_initial(request))
             });
         let Some((guti, Ok(octets))) = request else {
-            // Every count is used up, so the keys are of no use any more (§4.4.3.5). The
-            // network could not check the request, and would refuse it with cause 9.
-            let guti = registered.guti;
-            self.registers_instead(registered, ctx);
-            ctx.emit(|| Event::Deregistered(Departure::ToRegisterAgain));
-            let security = None;
-            return State::Registering(self.register(Known { guti, security }, ctx));
+            return self.registers_anew(registered, ctx);
         };
         let connect = Uplink::Connect {
             cause,
@@ -292,6 +290,17 @@ impl Phone {
         State::Registered(registered)
     }
 
+    /// Registers from the start, because every count is used up, so that the keys are of no use
+    /// any more (§4.4.3.5). The network could not check a request, and would refuse it with
+    /// cause 9.
+    pub(crate) fn registers_anew(&mut self, registered: Registered, ctx: &mut Ctx<'_>) -> State {
+        let guti = registered.guti;
+        self.registers_instead(registered, ctx);
+        ctx.emit(|| Event::Deregistered(Departure::ToRegisterAgain));
+        let security = None;
+        State::Registering(self.register(Known { guti, security }, ctx))
+    }
+
     /// The phone has to register from the start before it can open the sessions that it wants.
     /// All others are gone.
     fn registers_instead(&mut self, mut registered: Registered, ctx: &mut Ctx<'_>) -> Known {
@@ -321,6 +330,16 @@ impl Phone {
         registered.connected = true;
         ctx.emit(|| Event::ServiceAccepted);
         registered.sessions.keep_only(accept.sessions.as_ref(), ctx);
+        self.do_errands(registered, *service, ctx);
+    }
+
+    /// Does what waited for a connection.
+    pub(crate) fn do_errands(
+        &mut self,
+        registered: &mut Registered,
+        service: Service,
+        ctx: &mut Ctx<'_>,
+    ) {
         for errand in service.errands {
             match errand {
                 Errand::Open(wanted) => self.open_session(registered, wanted, ctx),
@@ -351,15 +370,39 @@ impl Phone {
     ) -> State {
         let ServiceReject { cause, sessions } = reject;
         ctx.emit(|| Event::ServiceRejected(cause));
+        if registered.session.is_protected() {
+            registered.sessions.keep_only(sessions.as_ref(), ctx);
+        }
+        let mut registered = match self.not_served(registered, cause, ctx) {
+            ControlFlow::Break(state) => return state,
+            ControlFlow::Continue(registered) => registered,
+        };
+        // The phone stays registered and may ask again (§5.6.1.7 i). For 22 that is so
+        // without T3346 (issue #376). The others that §5.6.1.5 treats, such as 31 or 78,
+        // are for phones, cells or accesses of a kind that is not there.
+        if let Some(service) = &mut registered.service {
+            service.attempts = 0;
+        }
+        registered.stop_asking(SessionFailure::ServiceRejected(cause), ctx);
+        State::Registered(self.disconnected(registered, ctx))
+    }
+
+    /// Goes on after the network refused a service or an update of the registration, as far as
+    /// the cause says the same for both (§5.5.1.3.5, §5.6.1.5). Otherwise the caller goes on.
+    pub(crate) fn not_served(
+        &mut self,
+        mut registered: Registered,
+        cause: GmmCause,
+        ctx: &mut Ctx<'_>,
+    ) -> ControlFlow<State, Registered> {
         let failure = Failure::Rejected(cause);
         let doubted = if registered.session.is_protected() {
-            registered.sessions.keep_only(sessions.as_ref(), ctx);
             self.refusals.believe(failure);
             None
         } else {
             self.refusals.doubt(failure, ctx)
         };
-        match cause {
+        ControlFlow::Break(match cause {
             GmmCause::UeIdentityCannotBeDerived | GmmCause::ImplicitlyDeregistered => {
                 let known = self.registers_instead(registered, ctx);
                 ctx.emit(|| Event::Deregistered(Departure::ToRegisterAgain));
@@ -392,31 +435,26 @@ impl Phone {
                 })
             }
             // The phone stays registered, but may not use this cell, area or network. It has no
-            // other. After 28 it would have to update its registration (issue #157).
+            // other.
             GmmCause::RoamingNotAllowed
             | GmmCause::NoSuitableCells
             | GmmCause::N1ModeNotAllowed
             | GmmCause::RestrictedServiceArea
             | GmmCause::NotAuthorizedForCag => {
-                registered.stop_asking(SessionFailure::ServiceRejected(cause), ctx);
+                Self::fail_waiting(&mut registered, cause, ctx);
+                if cause == GmmCause::RestrictedServiceArea {
+                    // It does so once the network has ended the connection.
+                    registered.needs_update();
+                }
                 let is_doubted = doubted.is_some();
                 registered.service = Some(Box::new(Service {
                     step: Step::Barred { cause, is_doubted },
                     ..Service::default()
                 }));
-                State::Registered(registered.disconnected(ctx))
+                State::Registered(self.disconnected(registered, ctx))
             }
-            // The phone stays registered and may ask again (§5.6.1.7 i). For 22 that is so
-            // without T3346 (issue #376). The others that §5.6.1.5 treats, such as 31 or 78, are
-            // for phones, cells or accesses of a kind that is not there.
-            _ => {
-                if let Some(service) = &mut registered.service {
-                    service.attempts = 0;
-                }
-                registered.stop_asking(SessionFailure::ServiceRejected(cause), ctx);
-                State::Registered(registered.disconnected(ctx))
-            }
-        }
+            _ => return ControlFlow::Continue(registered),
+        })
     }
 
     /// T3517 expired (§5.6.1.7 a). The phone asks again at once, until it has asked too often.
@@ -443,11 +481,7 @@ impl Phone {
                 service.uplink_data.extend(uplink_data);
             }
         }
-        let state = self.leave(registered, Failure::NoAnswer, ctx);
-        match state {
-            State::Registered(registered) => self.connect_if_needed(registered, ctx),
-            other => other,
-        }
+        self.leave(registered, Failure::NoAnswer, ctx)
     }
 }
 

@@ -1,0 +1,304 @@
+//! A registered phone updates its registration (TS 24.501 §5.5.1.3).
+
+#![expect(
+    clippy::unwrap_used,
+    clippy::panic,
+    reason = "clippy.toml allows it in tests, but not in what tests call"
+)]
+
+mod common;
+mod online;
+
+use std::{collections::BTreeSet, time::Duration};
+
+use common::{Bench, Did, UPDATED, accept_update, guti, update, updates};
+use online::{HOST, accept, id};
+use rusty_core_codec::{
+    nas::{
+        GmmCause, InitialMessage, Message as Nas, RegistrationAccept, RegistrationComplete,
+        RegistrationReject, ServiceReject,
+    },
+    ngap::RrcEstablishmentCause,
+};
+use rusty_core_types::PduSessionId;
+use rusty_core_ue::{Command, Departure, Downlink, Event, Failure, SessionEnd, SessionFailure};
+
+const NOTHING: [Did; 0] = [];
+/// T3582, T3510, T3511 and T3502.
+const T3582: Duration = Duration::from_secs(16);
+const T3510: Duration = Duration::from_secs(15);
+const T3511: Duration = Duration::from_secs(10);
+const T3502: Duration = Duration::from_mins(12);
+
+fn set(numbers: &[u8]) -> BTreeSet<PduSessionId> {
+    numbers.iter().copied().map(id).collect()
+}
+
+fn failed(failure: Failure) -> Did {
+    Did::Reported(Event::RegistrationUpdateFailed(failure))
+}
+
+const fn will_retry(after: Duration) -> Did {
+    Did::Reported(Event::WillRetry { after })
+}
+
+fn dropped(session: u8, reason: SessionFailure) -> Did {
+    Did::Reported(Event::SessionClosed {
+        session: id(session),
+        reason: SessionEnd::Dropped(reason),
+    })
+}
+
+impl Bench {
+    /// A phone with the sessions 1 and 2.
+    fn with_two() -> Self {
+        let mut bench = Self::online();
+        bench.open(2, 2, accept());
+        bench
+    }
+
+    /// The same, after the network did not answer that it closes the session 2. T3510 runs since
+    /// now.
+    fn updating() -> Self {
+        let mut bench = Self::with_two();
+        bench.tell(Command::CloseSession(id(2)));
+        for _ in 0..4 {
+            bench.wait(T3582);
+        }
+        let expected = [dropped(2, SessionFailure::NoAnswer), updates(&[1])];
+        assert_eq!(bench.wait(T3582), expected);
+        bench
+    }
+
+    /// The phone lost its connection while it closed the session 2, and says so on another one.
+    fn updating_anew() -> Self {
+        let mut bench = Self::with_two();
+        bench.tell(Command::CloseSession(id(2)));
+        let did = bench.radio(Downlink::Release);
+        assert_eq!(did[0], dropped(2, SessionFailure::ConnectionLost));
+        bench.assert_update(&did[1..], &[1]);
+        bench
+    }
+
+    /// Checks that a phone without a connection sent an update with these sessions.
+    fn assert_update(&mut self, did: &[Did], sessions: &[u8]) {
+        let [Did::Connected(RrcEstablishmentCause::MoSignalling, s_tmsi, octets)] = did else {
+            panic!("no update: {did:?}");
+        };
+        assert_eq!(*s_tmsi, Some(guti().s_tmsi()));
+        let request = self.network.as_mut().unwrap().open_initial(octets);
+        assert_eq!(request, Ok(InitialMessage::Registration(update(sessions))));
+    }
+
+    /// Leaves out that the connection is protected from now on.
+    fn answer(&mut self, message: impl Into<Nas>) -> Vec<Did> {
+        let mut did = self.protected(message);
+        did.retain(|did| !matches!(did, Did::Reported(Event::Secured { .. })));
+        did
+    }
+
+    fn sessions(&self) -> BTreeSet<PduSessionId> {
+        self.phone().data_sessions().map(|(id, _)| id).collect()
+    }
+
+    /// The phone has a connection and does not wait for anything.
+    fn assert_connected(&mut self) {
+        let closes = self.tell(Command::CloseSession(id(1)));
+        assert!(matches!(closes[..], [Did::Said(Nas::UlNasTransport(_))]));
+    }
+}
+
+/// §5.5.1.3.2 and §5.5.1.3.4.
+#[test]
+fn tells_which_sessions_it_still_has() {
+    for mut bench in [Bench::updating(), Bench::updating_anew()] {
+        assert_eq!(bench.answer(accept_update()), [UPDATED]);
+        assert_eq!(bench.sessions(), set(&[1]));
+        assert_eq!(bench.wait(T3502), NOTHING);
+        bench.assert_connected();
+    }
+}
+
+#[test]
+fn takes_what_the_accept_says() {
+    let mut bench = Bench::updating();
+    let new = "5g-guti-9997001004100000002".parse().unwrap();
+    let did = bench.answer(RegistrationAccept {
+        guti: Some(new),
+        sessions: Some(set(&[])),
+        ..accept_update()
+    });
+    let expected = [
+        UPDATED,
+        Did::Said(RegistrationComplete.into()),
+        Did::Reported(Event::Registered { guti: Some(new) }),
+        dropped(1, SessionFailure::UnknownToNetwork),
+    ];
+    assert_eq!(did, expected);
+}
+
+/// The network has not heard about a session that the phone dropped after its request.
+#[test]
+fn updates_again_if_more_changes_meanwhile() {
+    let mut bench = Bench::with_two();
+    bench.tell(Command::CloseSession(id(2)));
+    let (earlier, rest) = (Duration::from_secs(14), Duration::from_secs(2));
+    bench.wait(earlier);
+    bench.tell(Command::CloseSession(id(1)));
+    bench.wait(4 * T3582);
+    let did = bench.wait(rest);
+    let expected = [dropped(2, SessionFailure::NoAnswer), updates(&[1])];
+    assert_eq!(did, expected);
+    // The network has not answered when the second one ends too.
+    let did = bench.wait(earlier);
+    assert_eq!(did, [dropped(1, SessionFailure::NoAnswer)]);
+    assert_eq!(bench.answer(accept_update()), [UPDATED, updates(&[])]);
+    assert_eq!(bench.answer(accept_update()), [UPDATED]);
+}
+
+/// §5.5.1.3.7 c, and the attempts of §5.5.1.3.7.
+#[test]
+fn tries_five_times_and_makes_a_pause() {
+    let mut bench = Bench::updating();
+    for _ in 0..2 {
+        for attempt in 1..=5 {
+            let pause = if attempt == 5 { T3502 } else { T3511 };
+            let left = Did::Reported(Event::Disconnected(Failure::NoAnswer));
+            let expected = [
+                failed(Failure::NoAnswer),
+                will_retry(pause),
+                Did::Left,
+                left,
+            ];
+            assert_eq!(bench.wait(T3510), expected);
+            let did = bench.wait(pause);
+            bench.assert_update(&did, &[1]);
+        }
+    }
+    // A success resets the count.
+    assert_eq!(bench.answer(accept_update()), [UPDATED]);
+}
+
+/// §5.5.1.3.7 e.
+#[test]
+fn tries_again_after_the_connection_failed() {
+    for (downlink, failure) in [
+        (Downlink::Reject, Failure::NoConnection),
+        (Downlink::Release, Failure::ConnectionLost),
+    ] {
+        let mut bench = Bench::updating_anew();
+        let expected = [failed(failure), will_retry(T3511)];
+        assert_eq!(bench.radio(downlink), expected);
+        // It can ask for a service in the meantime, which does not replace the update.
+        let session = id(1);
+        let did = bench.tell(Command::Ping { session, to: HOST });
+        assert!(matches!(did[..], [Did::Connected(..)]));
+        bench.radio(Downlink::Release);
+        let did = bench.wait(T3511);
+        bench.assert_update(&did, &[1]);
+    }
+}
+
+/// §5.5.1.3.5.
+#[test]
+fn does_what_the_cause_of_a_reject_says() {
+    let rejected = |cause| failed(Failure::Rejected(cause));
+    let ended = dropped(1, SessionFailure::RegistrationEnded);
+    let gone = |departure| Did::Reported(Event::Deregistered(departure));
+
+    let mut bench = Bench::updating();
+    let cause = GmmCause::UeIdentityCannotBeDerived;
+    let expected = [rejected(cause), ended, gone(Departure::ToRegisterAgain)];
+    assert_eq!(bench.answer(RegistrationReject { cause }), expected);
+    let did = bench.radio(Downlink::Release);
+    assert!(matches!(did[..], [Did::Connected(..)]), "{did:?}");
+
+    let mut bench = Bench::updating();
+    let cause = GmmCause::IllegalUe;
+    let expected = [
+        rejected(cause),
+        dropped(1, SessionFailure::RegistrationEnded),
+        gone(Departure::Removed(Some(cause))),
+    ];
+    assert_eq!(bench.answer(RegistrationReject { cause }), expected);
+    assert_eq!(bench.wait(T3502), NOTHING);
+
+    // It may not use this area, and has no other.
+    let mut bench = Bench::updating();
+    let cause = GmmCause::NoSuitableCells;
+    let did = bench.answer(RegistrationReject { cause });
+    assert_eq!(did[0], rejected(cause));
+    assert!(bench.phone().is_registered());
+    let session = id(1);
+    let did = bench.tell(Command::Ping { session, to: HOST });
+    assert!(matches!(
+        did[..],
+        [Did::Reported(Event::PingNotSent { .. })]
+    ));
+
+    // Others, also the one after which a service request is followed by an update.
+    for cause in [
+        GmmCause::RestrictedServiceArea,
+        GmmCause::ProtocolErrorUnspecified,
+    ] {
+        let mut bench = Bench::updating();
+        let did = bench.answer(RegistrationReject { cause });
+        let [first, Did::Reported(Event::WillRetry { after })] = &did[..] else {
+            panic!("unexpected {did:?}");
+        };
+        assert_eq!(first, &rejected(cause));
+        assert_eq!(bench.radio(Downlink::Release), NOTHING);
+        let did = bench.wait(*after);
+        bench.assert_update(&did, &[1]);
+    }
+}
+
+/// §5.5.1.3.2 t. The phone may ask for a service again once the network accepted the update.
+#[test]
+fn updates_after_it_was_refused_in_a_restricted_area() {
+    let mut bench = Bench::with_two();
+    bench.radio(Downlink::Release);
+    let session = id(1);
+    let ping = Command::Ping { session, to: HOST };
+    let did = bench.tell(ping.clone());
+    let [Did::Connected(_, _, octets)] = &did[..] else {
+        panic!("unexpected {did:?}");
+    };
+    let network = bench.network.as_mut().unwrap();
+    network.open_initial(octets).unwrap();
+    let cause = GmmCause::RestrictedServiceArea;
+    let sessions = None;
+    bench.answer(ServiceReject { cause, sessions });
+    let did = bench.radio(Downlink::Release);
+    bench.assert_update(&did, &[1, 2]);
+    assert_eq!(bench.answer(accept_update()), [UPDATED]);
+    let did = bench.tell(ping);
+    assert!(matches!(did[..], [Did::Said(Nas::ServiceRequest(_))]));
+}
+
+/// §5.5.1.3.7 l. What waits is sent once the network has answered.
+#[test]
+fn does_not_forget_what_it_is_told_meanwhile() {
+    let mut bench = Bench::updating_anew();
+    assert_eq!(bench.tell(Command::CloseSession(id(1))), NOTHING);
+    let did = bench.answer(accept_update());
+    assert!(
+        matches!(did[..], [UPDATED, Did::Said(Nas::UlNasTransport(_))]),
+        "{did:?}"
+    );
+
+    // It leaves right away, and drops the connection soon.
+    let mut bench = Bench::updating();
+    let did = bench.tell(Command::SwitchOff);
+    let said = |did: &Did| matches!(did, Did::Said(Nas::DeregistrationRequest(_)));
+    assert!(did.iter().any(said), "{did:?}");
+    assert_eq!(bench.wait(T3502), [Did::Left]);
+}
+
+#[test]
+fn a_saved_phone_goes_on_with_its_update() {
+    let mut bench = Bench::updating();
+    let saved = serde_json::to_string(&bench.sim).unwrap();
+    bench.sim = serde_json::from_str(&saved).unwrap();
+    assert_eq!(bench.answer(accept_update()), [UPDATED]);
+}

@@ -120,6 +120,7 @@ fn registers_with_a_genuine_network() {
             identity: suci(),
             security_capability: Some(CAPABILITY),
             requested_slices: None,
+            sessions: None,
             container: None,
         };
         assert_eq!(Nas::decode(first), Ok(request.into()));
@@ -624,6 +625,7 @@ fn second_request() -> RegistrationRequest {
         identity: MobileIdentity::Guti(guti()),
         security_capability: Some(CAPABILITY),
         requested_slices: None,
+        sessions: None,
         container: None,
     }
 }

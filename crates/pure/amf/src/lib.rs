@@ -125,10 +125,11 @@
 //!   does not wait for their answers, so that a slow SMF does not hold the radio. TS 23.502
 //!   §4.2.6, step 5, puts the answers first if the gNB listed the sessions. Nor does it
 //!   give them the cause and the location of the phone (issue #381).
-//! - A registered phone can only register from the start again. There are no periodic
-//!   registrations, so the AMF does not notice that a phone is gone unless the gNB says
-//!   so. Nor can a phone say that it dropped a session, until it asks for a service
-//!   (issue #157).
+//! - There are no periodic registrations, so the AMF does not notice that a phone is gone
+//!   unless the gNB says so (issue #120).
+//! - When a phone updates its registration, the AMF does not bring back the user planes that
+//!   the phone wants with it. The phone has to ask for a service. Nor does it ask the UDM for
+//!   other slices than the phone got at first.
 //! - When a connected phone gets new keys, the gNB does not get a new one for the radio
 //!   (TS 33.501 §6.9.4.4, issue #141).
 //! - There is no PCF, so the steps with it are skipped (TS 23.502 §4.2.2.2.2, steps
@@ -165,6 +166,7 @@ mod reset;
 mod service;
 mod sessions;
 mod slices;
+mod update;
 mod waiting;
 
 use alloc::{

@@ -1,0 +1,130 @@
+//! A registered phone updates its registration (TS 24.501 §5.5.1.3).
+
+use std::collections::BTreeSet;
+
+use rusty_core_codec::{
+    nas::{
+        self, GmmCause, RegistrationAccept, RegistrationComplete, RegistrationKind,
+        RegistrationReject, RegistrationRequest, SecurityContext, UeSecurityCapability,
+    },
+    ngap,
+};
+use rusty_core_types::PduSessionId;
+
+use crate::{
+    data_sessions::{FIRST, SECOND, answer, later, releases, say, session, update, with_sessions},
+    network::*,
+    recovery::{PHONE_TIMEOUT, protected},
+};
+
+fn set(numbers: &[u8]) -> BTreeSet<PduSessionId> {
+    numbers.iter().copied().map(session).collect()
+}
+
+/// What the phone says that has these sessions.
+fn changed(network: &Network, sessions: Option<BTreeSet<PduSessionId>>) -> RegistrationRequest {
+    RegistrationRequest {
+        kind: RegistrationKind::MobilityUpdate,
+        requested_slices: None,
+        sessions,
+        ..returning(network)
+    }
+}
+
+/// The accept that a connected phone got.
+fn accept(phone: &mut SecurityContext, log: &Log) -> RegistrationAccept {
+    match answer(phone, log) {
+        nas::Message::RegistrationAccept(accept) => accept,
+        other => panic!("unexpected {other:?}"),
+    }
+}
+
+/// The phone has dropped the session 6. Nobody but its SMF has to know.
+#[test]
+fn ends_the_sessions_that_the_phone_does_not_have() {
+    for is_connected in [true, false] {
+        let (mut network, mut phone) = with_sessions();
+        let before = network.amf().registration(supi()).unwrap().clone();
+        let request = changed(&network, Some(set(&[5, 7])));
+        let (log, accept) = if is_connected {
+            let log = network.uplink(protected(&mut phone, request));
+            let accept = accept(&mut phone, &log);
+            (log, accept)
+        } else {
+            network.leave();
+            let log = network.connect_in(1, phone.protect_initial(request).unwrap());
+            let accept = open_accept(&mut phone, &log);
+            (log, accept)
+        };
+        let (ended, others) = releases(&log.smf);
+        assert_eq!((ended, others), (vec![SECOND], &[][..]));
+        assert_eq!((&log.ausf[..], &log.udm[..]), (&[][..], &[][..]));
+        assert_eq!(accept.sessions, Some(set(&[5, 7])));
+        assert_eq!(accept.allowed_slices.as_ref(), Some(&before.allowed_slices));
+
+        // The others can be used before the phone has confirmed its new identity, and after.
+        let log = say(&mut network, &mut phone, later(5, 0xD1));
+        assert_eq!(update(&log.smf).operation.context, FIRST);
+        network.uplink(protected(&mut phone, RegistrationComplete));
+        let log = say(&mut network, &mut phone, later(5, 0xD1));
+        assert_eq!(update(&log.smf).operation.context, FIRST);
+        assert_eq!(network.amf().registered_phones(), 1);
+        let after = network.amf().registration(supi()).unwrap();
+        assert_eq!(Some(after.guti), accept.guti);
+        assert_ne!(after.guti, before.guti);
+    }
+}
+
+#[test]
+fn keeps_all_sessions_if_the_phone_does_not_name_any() {
+    let (mut network, mut phone) = with_sessions();
+    let request = changed(&network, None);
+    let log = network.uplink(protected(&mut phone, request));
+    assert_eq!(log.smf, []);
+    assert_eq!(accept(&mut phone, &log).sessions, None);
+}
+
+/// §5.5.1.3.8: the accept is lost, and the request or T3550 brings it back.
+#[test]
+fn says_it_again_if_the_accept_is_lost() {
+    let (mut network, mut phone) = with_sessions();
+    let request = changed(&network, Some(set(&[5])));
+    let log = network.uplink(protected(&mut phone, request.clone()));
+    let first = accept(&mut phone, &log);
+    let log = network.uplink(protected(&mut phone, request));
+    assert_eq!(log.smf, []);
+    assert_eq!(accept(&mut phone, &log), first);
+    let log = network.wait(PHONE_TIMEOUT);
+    assert_eq!(accept(&mut phone, &log), first);
+}
+
+#[test]
+fn a_phone_that_cannot_be_served_any_more_registers_from_the_start() {
+    let refused = |log: &Log, phone: &mut SecurityContext, cause| {
+        let reject = RegistrationReject { cause }.into();
+        assert_eq!(phone.open(log.nas()), Ok(reject));
+        log.release_cause();
+    };
+    // It supports no algorithm that the AMF wants.
+    let (mut network, mut phone) = with_sessions();
+    let request = RegistrationRequest {
+        security_capability: Some(UeSecurityCapability::nr(0x80, 0x80)),
+        ..changed(&network, None)
+    };
+    let log = network.uplink(protected(&mut phone, request));
+    refused(&log, &mut phone, GmmCause::UeSecurityCapabilitiesMismatch);
+    assert_eq!(network.amf().registered_phones(), 0);
+
+    // Its slices are not there where it is now.
+    let (mut network, mut phone) = Network::registered();
+    let request = changed(&network, None);
+    network.leave();
+    let mut gnb = setup(1, "999-70");
+    for area in &mut gnb.tracking_areas {
+        area.plmns[0].slices = slices(&["9"]);
+    }
+    let log = network.n2(gnb);
+    assert!(matches!(log.n2[..], [ngap::Message::NgSetupResponse(_)]));
+    let log = network.connect_in(1, phone.protect_initial(request).unwrap());
+    refused(&log, &mut phone, GmmCause::UeIdentityCannotBeDerived);
+}

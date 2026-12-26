@@ -73,6 +73,7 @@ impl Amf {
             slices: Vec::new(),
             resend: false,
             whole: Vec::new(),
+            says_sessions: false,
             repaired: Repaired::default(),
             registered: None,
         };
@@ -122,18 +123,30 @@ impl Amf {
         request: &ServiceRequest,
         ctx: &mut Ctx<'_, Self>,
     ) -> Option<ServiceAccept> {
-        if let Some(of_phone) = &request.sessions {
-            for session in self.sessions.of(supi) {
-                if !of_phone.contains(&session) {
-                    self.give_up_session(id, supi, session, ctx);
-                }
-            }
-        }
+        self.keep_sessions(id, supi, request.sessions.as_ref(), ctx);
         let wish = Wish {
             says_sessions: request.sessions.is_some(),
             uplink_data: request.uplink_data.clone(),
         };
         self.activate_sessions(id, supi, wish, ctx)
+    }
+
+    /// Ends the sessions that the phone does not have any more, if it says which it has.
+    pub(crate) fn keep_sessions(
+        &mut self,
+        id: AmfUeNgapId,
+        supi: Supi,
+        of_phone: Option<&BTreeSet<PduSessionId>>,
+        ctx: &mut Ctx<'_, Self>,
+    ) {
+        let Some(of_phone) = of_phone else {
+            return;
+        };
+        for session in self.sessions.of(supi) {
+            if !of_phone.contains(&session) {
+                self.give_up_session(id, supi, session, ctx);
+            }
+        }
     }
 
     /// Refuses a phone that wants a service, and ends its connection (§5.6.1.5).

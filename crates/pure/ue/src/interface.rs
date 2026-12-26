@@ -308,6 +308,10 @@ pub enum Event {
     Disconnected(Failure),
     /// A registered phone without a connection asked for one, and the network serves it again.
     ServiceAccepted,
+    /// The network accepted what a registered phone told it about a change.
+    RegistrationUpdated,
+    /// It did not get that far. The phone may still be registered.
+    RegistrationUpdateFailed(Failure),
     /// The network does not serve the registered phone.
     ServiceRejected(GmmCause),
     /// The phone is not registered any more.

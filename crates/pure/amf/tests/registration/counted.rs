@@ -79,8 +79,8 @@ fn a_phone_counts_as_registered_until_it_has_to_leave() {
 fn a_phone_that_is_rejected_is_not_registered_any_more() {
     let (mut network, mut phone) = Network::registered();
     let mut back = returning(&network);
-    back.kind = RegistrationKind::MobilityUpdate;
+    back.kind = RegistrationKind::PeriodicUpdate;
     let log = network.uplink(phone.protect(&back.into()).unwrap());
-    let request = requested(&network, RegistrationKind::MobilityUpdate, false);
+    let request = requested(&network, RegistrationKind::PeriodicUpdate, false);
     assert_eq!(log.counted, [request, Event::RegisteredPhones(0)]);
 }

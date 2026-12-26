@@ -65,10 +65,10 @@
 //! - It does not send its 5GMM capability, nor ask for slices.
 //! - Without a connection, it asks for a service to open or close a data session or to send
 //!   user data. Requests that wait for an answer end with the connection.
-//! - It tells the network about sessions that it dropped only when it asks for a service. It
-//!   would have to update its registration at once (TS 24.501 §6.4.3.5, issue #157). It
-//!   would also have to do so when it is refused a service in a restricted area (§5.6.1.5).
-//!   Instead, it does not ask for a service again until it registers.
+//! - It updates its registration only to tell about a session that it dropped, or after it was
+//!   refused a service in a restricted area (TS 24.501 §5.5.1.3.2, cases m and t). After five
+//!   attempts that failed, it still sends user data (§5.2.3.2.3). If it is told to leave during
+//!   an update, it does not wait for the answer (§5.5.1.3.7 l).
 //! - It asks only for new sessions, not for changes. If the network refuses a type of
 //!   session or asks the phone to open one again, it waits for the next command.
 //! - Pings and test traffic are all that it sends. It drops every packet that it did not ask
@@ -97,6 +97,7 @@ mod session;
 mod sim_card;
 mod traffic;
 mod unsent;
+mod update;
 mod waits;
 
 pub use data_session::DataSession;
@@ -133,6 +134,7 @@ use session::{Outcome, Security, Session};
 use sim_card::SimCard;
 use traffic::OwnTraffic;
 use unsent::{Unsent, What};
+use update::Update;
 use waits::Waits;
 
 type Ctx<'a> = rusty_core_node::Ctx<'a, Phone>;
@@ -259,6 +261,8 @@ struct Registered {
     connected: bool,
     /// Only if the phone needs a connection or a user plane that it does not have.
     service: Option<Box<Service>>,
+    /// Only if the network does not know yet what changed.
+    update: Option<Box<Update>>,
 }
 
 impl Phone {
@@ -463,12 +467,17 @@ impl Phone {
                 State::Registered(registered)
             }
             // §5.6.1.7 l.
-            (State::Registered(mut registered), Downlink::Reject) if registered.is_asking() => {
+            (State::Registered(mut registered), Downlink::Reject)
+                if registered.is_asking() || registered.is_updating() =>
+            {
                 registered.stop_asking(SessionFailure::NotConnected, ctx);
-                State::Registered(registered.disconnected(ctx))
+                phone.update_failed(&mut registered, Failure::NoConnection, ctx);
+                let registered = phone.disconnected(registered, ctx);
+                phone.stay(registered, ctx)
             }
             (State::Registered(registered), Downlink::Release) => {
-                State::Registered(registered.disconnected(ctx))
+                let registered = phone.disconnected(registered, ctx);
+                phone.stay(registered, ctx)
             }
             (State::Leaving(leaving), Downlink::Nas(NasPdu(octets))) => {
                 phone.continue_leaving(leaving, &octets, ctx)
@@ -564,6 +573,16 @@ impl Phone {
             (State::Registered(registered), Timer::Service) => {
                 phone.service_not_answered(registered, ctx)
             }
+            (State::Registered(registered), Timer::Registration) => {
+                phone.update_not_answered(registered, ctx)
+            }
+            (State::Registered(registered), Timer::ShortPause) => {
+                phone.update_again(registered, ctx)
+            }
+            (State::Registered(registered), Timer::LongPause) => {
+                phone.reset_attempts(ctx);
+                phone.update_again(registered, ctx)
+            }
             (State::Registered(mut registered), Timer::ServicePause) => {
                 service::pause_is_over(&mut registered);
                 State::Registered(registered)
@@ -596,11 +615,18 @@ impl Phone {
     /// Handles a message of the core while the phone is registered.
     fn serve(&mut self, mut registered: Registered, octets: &[u8], ctx: &mut Ctx<'_>) -> State {
         let is_asking = registered.is_asking();
+        let update = registered.update_request();
         let session = &mut registered.session;
-        match self.receive(session, None, octets, ctx) {
+        match self.receive(session, update.as_deref(), octets, ctx) {
             Outcome::Done => {}
-            Outcome::Answered => service::wait_for_answer(&mut registered, true, ctx),
-            Outcome::Refused => service::wait_for_answer(&mut registered, false, ctx),
+            Outcome::Answered => {
+                service::wait_for_answer(&mut registered, true, ctx);
+                registered.wait_for_update(true, ctx);
+            }
+            Outcome::Refused => {
+                service::wait_for_answer(&mut registered, false, ctx);
+                registered.wait_for_update(false, ctx);
+            }
             Outcome::NotGenuine => {
                 return self.leave(registered, Failure::NetworkNotGenuine, ctx);
             }
@@ -612,17 +638,17 @@ impl Phone {
                 ctx.emit(|| Event::Deregistered(Departure::AuthenticationRejected));
                 return State::Deregistered(Deregistered::default());
             }
+            Outcome::Other(nas::Message::RegistrationAccept(accept)) if update.is_some() => {
+                self.update_accepted(&mut registered, &accept, ctx);
+            }
+            Outcome::Other(nas::Message::RegistrationReject(reject)) if update.is_some() => {
+                return self.update_rejected(registered, reject.cause, ctx);
+            }
             // The network did not get the answer to the first one.
             Outcome::Other(nas::Message::RegistrationAccept(RegistrationAccept {
                 guti: Some(guti),
                 ..
-            })) => {
-                self.send(nas::RegistrationComplete, session, ctx);
-                self.identity.forget_suci(ctx);
-                if registered.guti.replace(guti) != Some(guti) {
-                    ctx.emit(|| Event::Registered { guti: Some(guti) });
-                }
-            }
+            })) => self.take_identity(&mut registered, Some(guti), ctx),
             Outcome::Other(nas::Message::NetworkDeregistrationRequest(request))
                 if deregistration::concerns_this_access(request) =>
             {
@@ -654,10 +680,25 @@ impl Phone {
     }
 
     /// Drops the connection of a phone that stays registered.
-    fn leave(&self, registered: Registered, reason: Failure, ctx: &mut Ctx<'_>) -> State {
+    fn leave(&mut self, registered: Registered, reason: Failure, ctx: &mut Ctx<'_>) -> State {
         self.drop_connection(ctx);
         ctx.emit(|| Event::Disconnected(reason));
-        State::Registered(registered.disconnected(ctx))
+        let registered = self.disconnected(registered, ctx);
+        self.connect_if_needed(registered, ctx)
+    }
+
+    /// Ends all that belongs to the connection. The keys stay.
+    fn disconnected(&mut self, mut registered: Registered, ctx: &mut Ctx<'_>) -> Registered {
+        registered.stop_asking(SessionFailure::ConnectionLost, ctx);
+        self.update_failed(&mut registered, Failure::ConnectionLost, ctx);
+        if registered.sessions.disconnect(ctx) {
+            registered.needs_update();
+        }
+        Registered {
+            session: Session::new(registered.session.end(ctx)),
+            connected: false,
+            ..registered
+        }
     }
 
     /// Who the phone says it is.
@@ -718,21 +759,6 @@ impl Phone {
             misbehaving.remember(&uplink);
         }
         ctx.send(self.gnb, Message::Uplink(uplink));
-    }
-}
-
-impl Registered {
-    /// Ends all that belongs to the connection. The keys stay.
-    fn disconnected(mut self, ctx: &mut Ctx<'_>) -> Self {
-        self.stop_asking(SessionFailure::ConnectionLost, ctx);
-        self.sessions.disconnect(ctx);
-        Self {
-            guti: self.guti,
-            session: Session::new(self.session.end(ctx)),
-            sessions: self.sessions,
-            connected: false,
-            service: self.service,
-        }
     }
 }
 
