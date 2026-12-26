@@ -64,19 +64,19 @@ impl Amf {
         // It could have been let go because no message can be sent to it any more.
         if !self.phones.is_released(id) {
             self.start_timer(id, &step, ctx);
-            let is_changing_keys = matches!(step, Step::SecurityMode { .. });
+            // It will be registered again, with new keys or after an update.
+            let may_wait = step.registration().is_some();
             let is_registered = matches!(step, Step::Registered { .. });
             if !is_registered {
                 self.stop_moving(id, ctx);
             }
             self.phones.set_step(id, step);
-            if !is_changing_keys {
+            if is_registered {
                 let held = self.phones.take_held(id);
-                if is_registered {
-                    self.deliver_after_key_change(id, held, ctx);
-                } else {
-                    self.deliver_held(held, ctx);
-                }
+                self.deliver_after_key_change(id, held, ctx);
+            } else if !may_wait {
+                let held = self.phones.take_held(id);
+                self.deliver_held(held, ctx);
             }
         }
     }

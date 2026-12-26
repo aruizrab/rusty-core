@@ -680,30 +680,36 @@ fn a_service_request_ends_a_handover() {
 /// gNB does not have the session.
 #[test]
 fn a_phone_that_comes_back_gets_what_waited() {
-    let (mut network, mut phone) = with_sessions();
-    // The new gNB got the number for the move.
-    commanded(&mut network);
-    network.connections += 1;
-    let release = ToGnb::Release(Transfer(vec![3]));
-    transfer(&mut network, SMF, 5, release).assert_silent();
-    let request = service::wish(&network, Some(&[5, 6]));
-    let request = phone.protect_initial(request).unwrap();
-    let log = network.connect_in(1, request);
-    let [initiated] = transferred(Ok(Transferred::Initiated));
-    assert!(log.smf.contains(&initiated));
-    let sent_there = log.n2.iter().filter_map(|message| match message {
-        ngap::Message::InitialContextSetupRequest(setup) => setup.nas.clone(),
-        ngap::Message::DownlinkNasTransport(message) => Some(message.nas.clone()),
-        _ => None,
-    });
-    let sent_there: Vec<_> = sent_there.map(|nas| phone.open(&nas.0).unwrap()).collect();
-    assert!(matches!(
-        sent_there[..],
-        [
-            nas::Message::ServiceAccept(_),
-            nas::Message::DlNasTransport(_)
-        ]
-    ));
+    for updates in [false, true] {
+        let (mut network, mut phone) = with_sessions();
+        commanded(&mut network);
+        network.connections += 1;
+        let release = ToGnb::Release(Transfer(vec![3]));
+        transfer(&mut network, SMF, 5, release).assert_silent();
+        let message: nas::InitialMessage = if updates {
+            changed(&network, None).into()
+        } else {
+            service::wish(&network, Some(&[5, 6])).into()
+        };
+        let mut log = network.connect_in(1, phone.protect_initial(message).unwrap());
+        // Both gNBs let the phone go, and one of them gets it back.
+        let setup = log.n2.iter().find_map(|message| match message {
+            ngap::Message::InitialContextSetupRequest(setup) => setup.nas.clone(),
+            _ => None,
+        });
+        let accept = phone.open(&setup.unwrap().0).unwrap();
+        if updates {
+            assert!(matches!(accept, nas::Message::RegistrationAccept(_)));
+            assert!(!log.smf.iter().any(|sent| matches!(sent, Sent::Namf(_))));
+            log = network.uplink(protected(&mut phone, RegistrationComplete));
+        } else {
+            assert!(matches!(accept, nas::Message::ServiceAccept(_)));
+        }
+        let [initiated] = transferred(Ok(Transferred::Initiated));
+        assert!(log.smf.contains(&initiated));
+        let message = answer(&mut phone, &log);
+        assert!(matches!(message, nas::Message::DlNasTransport(_)));
+    }
 }
 
 /// Each gNB can lose the phone, or be lost itself.
