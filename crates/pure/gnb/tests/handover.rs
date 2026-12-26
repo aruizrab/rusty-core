@@ -10,8 +10,8 @@ mod common;
 use core::time::Duration;
 
 use common::{
-    AMF, Bench, Did, OTHER_GNB, OTHER_PHONE, PHONE, UPF, amf_id, config, connect, downlink_nas,
-    good, neighbor, release, session, set_up, uplink, wanted,
+    AMF, Bench, Did, OTHER_GNB, OTHER_PHONE, PHONE, THIRD_GNB, UPF, amf_id, config, connect,
+    downlink_nas, good, neighbor, release, session, set_up, uplink, wanted,
 };
 use rusty_core_codec::{
     gtpu::{self, Packet, PduSessionContainer},
@@ -315,6 +315,21 @@ fn a_phone_that_cannot_go_is_asked_for_less_and_less_often() {
         bench.save_and_load();
         bench.run_until(after(now));
     }
+    // The other gNBs are not to blame.
+    assert_eq!(bench.phone(PHONE, BETTER).len(), 2);
+    bench.amf(refusal.clone());
+    for pause in [1, 2, 4] {
+        assert_eq!(bench.phone(PHONE, Uplink::HearsBetter(THIRD_GNB)).len(), 2);
+        bench.amf(refusal.clone());
+        // They do not make the first one wait less.
+        assert_eq!(bench.phone(PHONE, BETTER), []);
+        bench.run_until(after(now + pause - 1));
+        assert_eq!(bench.phone(PHONE, Uplink::HearsBetter(THIRD_GNB)), []);
+        now += pause;
+        bench.run_until(after(now));
+    }
+    now += 60;
+    bench.run_until(after(now));
     // With another session, it may work.
     assert_eq!(bench.phone(PHONE, BETTER).len(), 2);
     bench.amf(refusal.clone());
@@ -333,6 +348,12 @@ fn a_command_that_nobody_waits_for_is_cancelled() {
     let command = || command(target_container(9));
     let mut bench = with_session();
     assert_eq!(bench.amf(command()), [unexpected(AMF), cancel(cause)]);
+    let answer = HandoverCancelAcknowledge {
+        amf_ue_id: amf_id(7),
+        ran_ue_id: HERE,
+        diagnostics: None,
+    };
+    assert_eq!(bench.amf(answer.clone()), []);
 
     bench.phone(PHONE, BETTER);
     let refusal = HandoverPreparationFailure {
@@ -345,11 +366,6 @@ fn a_command_that_nobody_waits_for_is_cancelled() {
     assert_eq!(bench.amf(command()), [unexpected(AMF), cancel(cause)]);
     // It was told already.
     assert_eq!(bench.amf(command()), [unexpected(AMF)]);
-    let answer = HandoverCancelAcknowledge {
-        amf_ue_id: amf_id(7),
-        ran_ue_id: HERE,
-        diagnostics: None,
-    };
     assert_eq!(bench.amf(answer), []);
     bench.run_until(after(1));
     assert_eq!(bench.phone(PHONE, BETTER).len(), 2);

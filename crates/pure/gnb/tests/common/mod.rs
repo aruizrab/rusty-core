@@ -29,6 +29,7 @@ pub(crate) const OTHER_PHONE: NodeId = NodeId::new(2, 1);
 pub(crate) const UPF: NodeId = NodeId::new(3, 0);
 
 pub(crate) const OTHER_GNB: NodeId = NodeId::new(1, 1);
+pub(crate) const THIRD_GNB: NodeId = NodeId::new(1, 2);
 
 pub(crate) fn neighbor() -> Neighbor {
     Neighbor {
@@ -91,7 +92,7 @@ pub(crate) fn config() -> Config {
         n3_address: [192, 0, 2, 1].into(),
         upfs: [([192, 0, 2, 100].into(), UPF)].into(),
         inactivity_timer: None,
-        neighbors: [(OTHER_GNB, neighbor())].into(),
+        neighbors: [(OTHER_GNB, neighbor()), (THIRD_GNB, neighbor())].into(),
     }
 }
 
