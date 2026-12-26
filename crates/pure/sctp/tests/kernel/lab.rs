@@ -32,6 +32,8 @@ pub(crate) struct Lab {
     pub(crate) loss: u64,
     /// Addresses that nothing reaches or leaves.
     pub(crate) down: Vec<IpAddr>,
+    /// Addresses of the machine from which nothing arrives. What we send there does.
+    pub(crate) deaf_to: Vec<IpAddr>,
     /// Whether to return each message.
     pub(crate) echoes: bool,
     /// Messages that wait until there is room for them.
@@ -53,6 +55,7 @@ impl Lab {
             rng: ChaCha8Rng::seed_from_u64(1),
             loss: 0,
             down: Vec::new(),
+            deaf_to: Vec::new(),
             echoes: false,
             waiting: VecDeque::new(),
             seen: 0,
@@ -151,7 +154,7 @@ impl Lab {
                 self.lines.push(line);
             }
             Ok(Output::Packet(packet)) => {
-                if self.arrives(&packet) {
+                if !self.deaf_to.contains(&packet.from) && self.arrives(&packet) {
                     let IpPacket { from, to, octets } = packet;
                     self.call(|endpoint, ctx| endpoint.receive(from, to, &octets, ctx));
                 }
