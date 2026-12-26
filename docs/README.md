@@ -1,0 +1,23 @@
+# Documentation
+
+## Use it
+
+- [Quick start](quick-start.md): record a run, open it in Wireshark, query it as a table, add a fault.
+- [Scenarios](scenarios.md): the file that describes an experiment, and its [JSON Schema](scenario.schema.json).
+- [Datasets](datasets.md): the files of a recorded run, every column and measurement, and what labels miss.
+- [Speed and memory](performance.md): how large a run can be, as measured.
+- [SCTP](sctp.md): the transport between gNBs and the core, for connections to the outside.
+
+## Understand it
+
+- [Architecture](architecture.md): the parts, the modes and the rules between them.
+- [Decisions](adr): why it is built this way, one file for each decision.
+- [Threat model](threat-model.md): what could go wrong with its security, and what is done about it.
+- [Specifications](specs): which version of each 3GPP document the code follows.
+
+## Follow and change it
+
+- [Goals](goals.md) and [roadmap](../ROADMAP.md): what it is meant to become.
+- [Contributing](../CONTRIBUTING.md), [how work is tracked](tracking.md) and [how it is reviewed](review.md).
+- [Releasing](releasing.md): how versions and downloads are made.
+- [Style](style/README.md): colors, type and the banner.
