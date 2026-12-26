@@ -7,7 +7,8 @@ use serde::Serialize;
 
 use super::{
     AmfUeNgapId, Cause, CauseProtocol, Criticality, CriticalityDiagnostics, ErrorIndication,
-    IeDiagnostics, InitialContextSetupFailure, InitialContextSetupRequest, Message, NgSetupFailure,
+    HandoverFailure, HandoverPreparationFailure, HandoverRequest, HandoverRequired, IeDiagnostics,
+    InitialContextSetupFailure, InitialContextSetupRequest, Message, NgSetupFailure,
     NgSetupRequest, RanUeNgapId, TriggeringMessage,
 };
 
@@ -130,22 +131,11 @@ impl DecodeError {
                 elements: self.elements.clone(),
                 ..CriticalityDiagnostics::default()
             });
-            if understood && code == NgSetupRequest::PROCEDURE_CODE {
-                return Some(Message::from(NgSetupFailure {
-                    cause: Some(cause),
-                    time_to_wait: None,
-                    diagnostics,
-                }));
-            }
-            if let (true, InitialContextSetupRequest::PROCEDURE_CODE, Some(amf), Some(ran)) =
-                (understood, code, self.ue_ids.amf, self.ue_ids.ran)
-            {
-                return Some(Message::from(InitialContextSetupFailure {
-                    amf_ue_id: amf,
-                    ran_ue_id: ran,
-                    cause: Some(cause),
-                    diagnostics,
-                }));
+            let failure = understood
+                .then(|| self.failure(code, cause, diagnostics))
+                .flatten();
+            if failure.is_some() {
+                return failure;
             }
         }
         Some(Message::from(ErrorIndication {
@@ -157,6 +147,46 @@ impl DecodeError {
                 .map(|header| header.diagnostics(self.elements.clone())),
             s_tmsi: None,
         }))
+    }
+
+    /// The message that refuses a request of this procedure, if there is one and the numbers in it
+    /// are known.
+    fn failure(
+        &self,
+        procedure_code: u8,
+        cause: Cause,
+        diagnostics: Option<CriticalityDiagnostics>,
+    ) -> Option<Message> {
+        let cause = Some(cause);
+        let UeIds { amf, ran } = self.ue_ids;
+        let failure = match procedure_code {
+            NgSetupRequest::PROCEDURE_CODE => Message::from(NgSetupFailure {
+                cause,
+                time_to_wait: None,
+                diagnostics,
+            }),
+            InitialContextSetupRequest::PROCEDURE_CODE => {
+                Message::from(InitialContextSetupFailure {
+                    amf_ue_id: amf?,
+                    ran_ue_id: ran?,
+                    cause,
+                    diagnostics,
+                })
+            }
+            HandoverRequired::PROCEDURE_CODE => Message::from(HandoverPreparationFailure {
+                amf_ue_id: amf?,
+                ran_ue_id: ran?,
+                cause,
+                diagnostics,
+            }),
+            HandoverRequest::PROCEDURE_CODE => Message::from(HandoverFailure {
+                amf_ue_id: amf?,
+                cause,
+                diagnostics,
+            }),
+            _ => return None,
+        };
+        Some(failure)
     }
 }
 

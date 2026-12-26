@@ -229,9 +229,9 @@ impl Sending {
     }
 }
 
-/// A copy of an encoded message with another value of one element. All else stays as it is, also
-/// what this crate does not know. There is no copy if the message is encoded in a longer way than
-/// necessary.
+/// A copy of an encoded message with another value of one element, which has to be as long as the
+/// old one. All else stays as it is, also what this crate does not know. There is no copy if
+/// anything is encoded in a longer way than necessary.
 pub(super) fn with_value<T: Aper>(octets: &[u8], id: u16, value: &T) -> Option<Vec<u8>> {
     let (header, message) = read_envelope(octets).ok()?;
     let mut fields = Vec::new();
@@ -243,7 +243,11 @@ pub(super) fn with_value<T: Aper>(octets: &[u8], id: u16, value: &T) -> Option<V
         return None;
     }
     let (_, _, old) = fields.iter_mut().find(|(other, ..)| *other == id)?;
-    *old = encode(value).ok()?;
+    let value = encode(value).ok()?;
+    if value.len() != old.len() {
+        return None;
+    }
+    *old = value;
     write(fields)
 }
 

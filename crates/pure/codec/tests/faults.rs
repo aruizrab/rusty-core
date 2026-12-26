@@ -43,6 +43,8 @@ fn ngap(start: [u8; 3], elements: &[(u16, u8, &str)]) -> Vec<u8> {
 const DOWNLINK: [u8; 3] = [0, 4, 0x40];
 const SETUP: [u8; 3] = [0, 21, 0];
 const CONTEXT: [u8; 3] = [0, 14, 0];
+const REQUIRED: [u8; 3] = [0, 12, 0];
+const REQUEST: [u8; 3] = [0, 13, 0];
 
 const AMF_ID: (u16, u8, &str) = (10, 0, "0002");
 const RAN_ID: (u16, u8, &str) = (85, 0, "0001");
@@ -121,9 +123,29 @@ fn missing_element() {
         error.answer(),
         Some(Message::InitialContextSetupFailure(_))
     ));
-    // That message needs the numbers of the phone.
-    let error = Message::decode(&ngap(CONTEXT, &[AMF_ID])).unwrap_err();
-    assert!(matches!(error.answer(), Some(Message::ErrorIndication(_))));
+    let error = Message::decode(&ngap(REQUIRED, &[AMF_ID, RAN_ID])).unwrap_err();
+    let Some(Message::HandoverPreparationFailure(answer)) = error.answer() else {
+        panic!("{error:?}");
+    };
+    assert_eq!(answer.cause, Some(REJECT));
+    assert_eq!(answer.diagnostics.unwrap().elements, error.elements());
+    let error = Message::decode(&ngap(REQUEST, &[AMF_ID])).unwrap_err();
+    let Some(Message::HandoverFailure(answer)) = error.answer() else {
+        panic!("{error:?}");
+    };
+    assert_eq!(answer.cause, Some(REJECT));
+    assert_eq!(answer.diagnostics.unwrap().elements, error.elements());
+
+    // These messages need the numbers of the phone.
+    for (procedure, ids) in [
+        (CONTEXT, &[AMF_ID][..]),
+        (REQUIRED, &[AMF_ID]),
+        (REQUIRED, &[RAN_ID]),
+        (REQUEST, &[]),
+    ] {
+        let error = Message::decode(&ngap(procedure, ids)).unwrap_err();
+        assert!(matches!(error.answer(), Some(Message::ErrorIndication(_))));
+    }
 }
 
 /// The receiver carries on without a mandatory element whose criticality is
@@ -1028,6 +1050,27 @@ fn nothing_of_an_unreadable_container_is_left() {
             container.first()
         );
     }
+}
+
+/// It would not fit in the place of the old one.
+#[test]
+fn nothing_is_left_if_a_container_is_encoded_in_a_longer_way() {
+    let is_required = |message: &Message| matches!(message, Message::HandoverRequired(_));
+    let message = samples::ngap().into_iter().find(is_required).unwrap();
+    let Message::HandoverRequired(request) = &message else {
+        panic!("{message:?}");
+    };
+    let container = &request.container.0;
+    let mut octets = message.encode().unwrap();
+    // It is the last element. Before it are its length, that of the element and that of all.
+    let place = octets.len() - container.len();
+    assert_eq!(usize::from(octets[place - 1]), container.len());
+    octets.insert(place - 1, 0x80);
+    octets[place - 2] += 1;
+    octets[3] += 1;
+    assert!(octets[place - 2] < 0x80 && octets[3] < 0x80);
+    assert_eq!(Message::decode(&octets).unwrap().message, message);
+    assert_eq!(without_keys(&octets), vec![0; octets.len()]);
 }
 
 /// A key that is encoded in two parts is not where it is expected.
