@@ -24,6 +24,7 @@ use rusty_core_types::{Guti, Snssai, Tai, Tmsi};
 
 use crate::{
     Amf, Event, Failure, Message, Timer,
+    deregistration::leaves_this_access,
     n2::send_ngap,
     nas_transport::{FirstRequest, first_request, read_unverified, uses_new_keys},
     phones::{Registration, Repaired, Request, Step},
@@ -115,7 +116,9 @@ impl Amf {
             Ok((nas::Message::RegistrationRequest(request), _)) => {
                 (self.tmsi_in(&request.identity), request.key_set)
             }
-            Ok((nas::Message::DeregistrationRequest(request), _)) => {
+            Ok((nas::Message::DeregistrationRequest(request), _))
+                if leaves_this_access(&request) =>
+            {
                 (self.tmsi_in(&request.identity), request.key_set)
             }
             Ok((nas::Message::ServiceRequest(request), _)) => {
@@ -159,7 +162,7 @@ impl Amf {
         let old = self.phones.resume(id, tmsi);
         ctx.emit(|| Event::Recognized(id));
         if let Some(old) = old {
-            self.release(old, Cause::Nas(CauseNas::NormalRelease), ctx);
+            self.replace(old, ctx);
         }
         Some((message, key_set))
     }

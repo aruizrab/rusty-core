@@ -215,7 +215,6 @@ fn serve(
             sim.run_until(Time::ZERO.after(started.elapsed()), observers);
             complaints.lost += content.lost;
             complaints.on_n3.take(&mut content.strangers);
-            complaints.crowded += std::mem::take(&mut connections.crowded);
             complaints.on_n2.take(&mut connections.strangers);
             for (interface, text) in complaints.report(started.elapsed()) {
                 observers.printer.note(interface, &text, sim.now());
@@ -319,6 +318,8 @@ fn sctp_config() -> Config {
         heartbeat_interval: Duration::from_secs(5),
         max_timeout: Duration::from_secs(5),
         max_failures: 5,
+        // Also of those who never say that they are a gNB.
+        max_associations: 1024,
         ..Config::default()
     }
 }

@@ -7,7 +7,7 @@ use rusty_core_codec::{
         GmmCause, IdentityResponse, KeySet, MobileIdentity, NasContainer, RegistrationRequest,
         SecurityContext, SecurityModeCommand, Side,
     },
-    ngap::{AmfUeNgapId, Cause, CauseNas},
+    ngap::AmfUeNgapId,
     sbi::{
         self, Resynchronization, SupiOrSuci,
         nausf::{self, Answer, Authenticate, Authentication, Confirm},
@@ -200,7 +200,7 @@ impl Amf {
         // This is the same phone, so its older connection is of no use any more
         // (§5.5.1.2.8 f).
         if let Some(old) = self.phones.authenticated(id, supi) {
-            self.release(old, Cause::Nas(CauseNas::NormalRelease), ctx);
+            self.replace(old, ctx);
         }
         let mut new = Security {
             key_set: new_key_set(&request).id(),

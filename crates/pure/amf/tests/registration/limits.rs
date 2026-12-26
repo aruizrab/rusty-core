@@ -3,6 +3,7 @@
 use std::time::Duration;
 
 use rusty_core_amf::Limits;
+use rusty_core_codec::nas::{AccessType, DeregistrationRequest};
 use rusty_core_codec::ngap::{CauseMisc, InitialUeMessage, NgSetupFailure, TimeToWait};
 use rusty_core_node::NodeId;
 
@@ -149,4 +150,56 @@ fn the_number_of_gnbs_has_a_limit() {
     network.send(third, Sent::N2Lost);
     network.n2_from(fourth, setup(4, "999-70"));
     assert!(network.amf().gnb(fourth).is_some());
+}
+
+/// Each message is genuine, but only the latest connection can be the one of the phone.
+#[test]
+fn a_known_phone_cannot_fill_the_memory_either() {
+    let (mut network, mut phone) = limited().register();
+    let guti = network.amf().registration(supi()).unwrap().guti;
+    for number in 0..10 {
+        stranger(&mut network, GNB, number);
+    }
+    let mut largest = 0;
+    for number in 0..1000 {
+        let again = RegistrationRequest {
+            key_set: KeySet::native(0),
+            identity: MobileIdentity::Guti(guti),
+            ..request()
+        };
+        let log = network.n2(InitialUeMessage {
+            ran_ue_id: RanUeNgapId(5000 + number),
+            ..first_message(1, phone.protect_initial(again).unwrap())
+        });
+        let is_recognized = |event: &Event| matches!(event, Event::Recognized(_));
+        assert!(log.reported.iter().any(is_recognized), "{number}");
+        largest = largest.max(network.amf().connected_phones());
+    }
+    assert!(largest <= 12, "{largest}");
+}
+
+/// The AMF does not check this one, because it is about something that the AMF does not have.
+/// So it could come again and again.
+#[test]
+fn a_request_to_leave_another_access_does_not_get_past_the_limit() {
+    let (mut network, mut phone) = limited().register();
+    let guti = network.amf().registration(supi()).unwrap().guti;
+    network.disconnect();
+    for number in 0..10 {
+        stranger(&mut network, GNB, number);
+    }
+    let request = DeregistrationRequest {
+        switch_off: false,
+        access: AccessType::NonThreeGpp,
+        key_set: KeySet::native(0),
+        identity: MobileIdentity::Guti(guti),
+    };
+    let octets = phone.protect_initial(request).unwrap();
+    for number in 0..3 {
+        let log = network.n2(InitialUeMessage {
+            ran_ue_id: RanUeNgapId(5000 + number),
+            ..first_message(1, octets.clone())
+        });
+        assert_turned_away(&log, GNB);
+    }
 }

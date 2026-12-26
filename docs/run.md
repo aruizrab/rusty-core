@@ -44,7 +44,7 @@ n2:
   addresses: [127.0.0.5]     # Where gNBs connect, on SCTP port 38412.
   sctp: auto                 # Or user_space or kernel, see docs/sctp.md.
   limits:                    # What strangers can use up.
-    gnbs: 256                # Connected gNBs.
+    gnbs: 256                # Connected gNBs. There are never more than 1024 connections.
     new_phones: 10000        # Connected phones that did not prove yet who they are.
     new_phones_at_gnb: 1000  # The same at each gNB.
 n3:

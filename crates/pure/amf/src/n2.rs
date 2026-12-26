@@ -256,6 +256,18 @@ impl Amf {
         self.deliver_held(held, ctx);
     }
 
+    /// Lets a connection go, because its phone has a newer one. If there is no room, nothing waits
+    /// for the gNB. Otherwise a phone that connects again and again could fill the memory.
+    pub(crate) fn replace(&mut self, old: AmfUeNgapId, ctx: &mut Ctx<'_, Self>) {
+        self.phones.count_as_new(old);
+        let gnb = self.phones.connection(old).map(|connection| connection.gnb);
+        let is_full = gnb.is_some_and(|gnb| self.is_full(gnb));
+        self.release(old, Cause::Nas(CauseNas::NormalRelease), ctx);
+        if is_full {
+            self.forget(old, ctx);
+        }
+    }
+
     /// Sends the command to let a phone go (§8.3.3.2), for the first time or again.
     pub(crate) fn command_release(&self, id: AmfUeNgapId, cause: Cause, ctx: &mut Ctx<'_, Self>) {
         let Some(connection) = self.phones.connection(id) else {

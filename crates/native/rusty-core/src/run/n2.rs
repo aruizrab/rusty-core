@@ -20,10 +20,6 @@ const PHONES: u16 = 1;
 /// How many messages may wait for a gNB. One that takes them more slowly than they come is of
 /// no use to its phones.
 const MAX_WAITING: usize = 10_000;
-/// How many connections there can be, also of those who never say that they are a gNB. The AMF
-/// has a lower limit for gNBs.
-const MAX_CONNECTIONS: usize = 1024;
-
 /// What carries the associations.
 pub(super) trait Carrier {
     fn send(&self, association: AssociationId, message: Message) -> Result<(), SendError>;
@@ -50,8 +46,6 @@ pub(super) struct Connections<C> {
     allowed: Option<BTreeSet<IpAddr>>,
     /// Who else tried.
     pub(super) strangers: Strangers,
-    /// How many were refused because there are too many.
-    pub(super) crowded: u64,
 }
 
 struct Connection {
@@ -82,7 +76,6 @@ impl<C: Carrier> Connections<C> {
             next: 1,
             allowed,
             strangers: Strangers::default(),
-            crowded: 0,
         }
     }
 
@@ -93,12 +86,6 @@ impl<C: Carrier> Connections<C> {
             } if !self.is_allowed(peer) => {
                 self.carrier.abort(association);
                 self.strangers.add(peer);
-                Vec::new()
-            }
-            // Most of them never said that they are gNBs.
-            Event::Opened { association, .. } if self.open.len() >= MAX_CONNECTIONS => {
-                self.carrier.abort(association);
-                self.crowded += 1;
                 Vec::new()
             }
             Event::Opened {
@@ -354,23 +341,6 @@ mod tests {
             message,
         };
         assert_eq!(connections.handle(late), []);
-    }
-
-    #[test]
-    fn the_number_of_connections_has_a_limit() {
-        let carrier = Fake::default();
-        let mut connections = Connections::new(&carrier, None);
-        for number in 0..=MAX_CONNECTIONS as u64 {
-            connections.handle(Event::Opened {
-                association: AssociationId::from_number(number),
-                peer: "192.0.2.1".parse().unwrap(),
-                peer_port: 9487,
-                streams: 2,
-            });
-        }
-        assert_eq!(connections.open.len(), MAX_CONNECTIONS);
-        assert_eq!(connections.crowded, 1);
-        assert_eq!(carrier.aborted.borrow().len(), 1);
     }
 
     #[test]

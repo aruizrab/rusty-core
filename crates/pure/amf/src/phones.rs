@@ -60,7 +60,8 @@ struct Phone {
     radio: RadioSessions,
     /// What a phone that is registered needs to come back, unless its step has that.
     profile: Option<Box<Profile>>,
-    /// Whether it never proved here who it is. Then nobody knows if there is a phone at all.
+    /// Whether it counts as new: it did not prove who it is, lost its keys, or has a newer
+    /// connection. All others belong to different subscribers.
     is_new: bool,
 }
 
@@ -291,7 +292,7 @@ pub(crate) struct Phones {
     by_id: BTreeMap<AmfUeNgapId, Phone>,
     by_question: BTreeMap<RequestId, AmfUeNgapId>,
     by_supi: BTreeMap<Supi, AmfUeNgapId>,
-    /// How many phones at each gNB never proved who they are. Those with none are not here.
+    /// How many of them count as new at each gNB. Those with none are not here.
     new_at: BTreeMap<NodeId, usize>,
     /// The connected phones of each gNB, by the numbers that it gave them.
     by_gnb: BTreeMap<NodeId, BTreeMap<RanUeNgapId, AmfUeNgapId>>,
@@ -358,7 +359,8 @@ impl Phones {
         id
     }
 
-    /// How many connected phones never proved who they are, at this gNB and in total.
+    /// How many connections at this gNB and in total do not belong to a phone that proved who it
+    /// is.
     pub(crate) fn new_phones(&self, gnb: NodeId) -> (usize, usize) {
         let there = self.new_at.get(&gnb).copied();
         (there.unwrap_or(0), self.new_at.values().sum())
@@ -366,6 +368,15 @@ impl Phones {
 
     pub(crate) fn is_new(&self, id: AmfUeNgapId) -> bool {
         self.by_id.get(&id).is_some_and(|phone| phone.is_new)
+    }
+
+    /// The connection does not belong to a phone with keys any more.
+    pub(crate) fn count_as_new(&mut self, id: AmfUeNgapId) {
+        if let Some(phone) = self.by_id.get_mut(&id)
+            && !core::mem::replace(&mut phone.is_new, true)
+        {
+            *self.new_at.entry(phone.connection.gnb).or_default() += 1;
+        }
     }
 
     /// A phone proved who it is, or is gone.
@@ -442,6 +453,7 @@ impl Phones {
     /// Forgets the keys and the temporary numbers of a phone that has to start from the
     /// beginning.
     pub(crate) fn forget_keys(&mut self, id: AmfUeNgapId) {
+        self.count_as_new(id);
         if let Some(phone) = self.by_id.get_mut(&id) {
             phone.security = None;
             // The phone may have a newer connection, which knows better.
