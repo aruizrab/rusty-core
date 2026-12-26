@@ -611,6 +611,15 @@ fn a_phone_that_arrives_twice_stays() {
     let again = bench.phone(PHONE, Uplink::Arrive(identity));
     assert_eq!(again, [unexpected(PHONE)]);
     assert_eq!(bench.gnb().data_sessions(PHONE).count(), 1);
+    // Also if it is about to go on to another gNB, which can fail.
+    bench.phone(PHONE, BETTER);
+    bench.amf(HandoverCommand {
+        amf_ue_id: amf_id(70),
+        ..command(target_container(9))
+    });
+    let again = bench.phone(PHONE, Uplink::Arrive(identity));
+    assert_eq!(again, [unexpected(PHONE)]);
+    assert_eq!(bench.gnb().data_sessions(PHONE).count(), 1);
     // Also if it has connected anew since.
     bench.phone(PHONE, connect());
     let again = bench.phone(PHONE, Uplink::Arrive(identity));

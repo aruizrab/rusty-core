@@ -557,8 +557,7 @@ impl Gnb {
     /// A phone comes from another gNB (§8.4.3). If it is not expected any more, it has to connect
     /// anew. If it is here already, this is an old message, or came twice.
     pub(crate) fn arrive(&mut self, phone: NodeId, identity: u16, ctx: &mut Ctx<'_>) {
-        let here = self.connections.of_phone(phone);
-        let is_here = here.is_some_and(|here| !self.handovers.has_left(here.ran_id));
+        let is_here = self.connections.of_phone(phone).is_some();
         if is_here && !self.handovers.coming.contains_key(&identity) {
             ctx.emit(|| Event::Unexpected { from: phone });
             return;
