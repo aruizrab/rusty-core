@@ -1119,6 +1119,23 @@ fn a_new_registration_drops_the_user_planes_that_come_back() {
     }
 }
 
+/// The sessions stay until the phone has proved who it is, so the SMFs have to know that no gNB
+/// will have them.
+#[test]
+fn a_connection_can_end_while_a_phone_with_old_keys_registers_anew() {
+    let (mut network, mut phone) = with_sessions();
+    age(&mut network, &mut phone, (1 << 24) - 1000);
+    let request = wants_to_send(&network);
+    network.disconnect();
+    let log = network.connect_in(1, phone.protect_initial(request).unwrap());
+    assert_eq!(activations(&log.smf).len(), 2);
+    let request = returning(&network);
+    let log = network.uplink(protected(&mut phone, request));
+    assert_eq!(log.ausf.len(), 1);
+    let log = network.disconnect();
+    assert_eq!(suspended(&log.smf), [FIRST, SECOND]);
+}
+
 /// The SMF takes the tunnel down that it answers with, so the new gNB must not get it.
 #[test]
 fn an_answer_for_the_connection_before_does_not_reach_the_new_gnb() {

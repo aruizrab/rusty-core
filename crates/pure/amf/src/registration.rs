@@ -224,12 +224,6 @@ impl Amf {
         // It counts as registered until it is accepted or rejected.
         self.phones.remember(id, &step);
         self.phones.start_over(id);
-        if request.kind != RegistrationKind::MobilityUpdate
-            && let Some(activation) = self.phones.activation(id)
-        {
-            // The sessions end, and nobody waits for the Service Accept any more.
-            *activation = None;
-        }
         self.clean_up_if_unknown(supi, ctx);
         match self.phones.security(id).map(|security| security.key_set) {
             // The request was protected with them.
