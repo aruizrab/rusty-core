@@ -7,10 +7,10 @@ attacks. No outside expert has checked it. Report a weakness [in private](../SEC
 **The result:** released programs only run simulations from a file, so there is little to attack. The
 most likely serious problem is an attack on how it is built and published. **That changes
 when a release opens its first network port**, with the command [`run`](run.md). Its keys and random numbers do not
-follow from a seed, a list says who may attach, and what strangers make the core remember has a limit. But these are
-still missing: phones that cannot reach the host or the cluster ([#29](https://github.com/aruizrab/rusty-core/issues/29)), and
-recordings that do not expose real people ([#298](https://github.com/aruizrab/rusty-core/issues/298)). A release can contain parts of a milestone, so
-released programs leave out the command `run` until these are there ([#369](https://github.com/aruizrab/rusty-core/issues/369)). Whoever builds it reads that first.
+follow from a seed, a list says who may attach, what strangers make the core remember has a limit, and recordings leave out permanent
+identities and packets. But phones that reach real networks and not the host or the cluster are
+still missing ([#29](https://github.com/aruizrab/rusty-core/issues/29)). A release can contain parts of a milestone, so
+released programs leave out the command `run` until this is there ([#369](https://github.com/aruizrab/rusty-core/issues/369)). Whoever builds it reads that first.
 
 **It is not made for a production network**, now or with these fixed.
 
