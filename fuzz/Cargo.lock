@@ -497,7 +497,7 @@ dependencies = [
 
 [[package]]
 name = "rusty-core-codec"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "oxirush-aper",
  "oxirush-nas",
@@ -512,7 +512,7 @@ dependencies = [
 
 [[package]]
 name = "rusty-core-crypto"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "aes",
  "cmac",
@@ -544,7 +544,7 @@ dependencies = [
 
 [[package]]
 name = "rusty-core-node"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "rand_core",
  "serde",
@@ -552,7 +552,7 @@ dependencies = [
 
 [[package]]
 name = "rusty-core-sctp"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "rand_core",
  "rusty-core-crypto",
@@ -562,7 +562,7 @@ dependencies = [
 
 [[package]]
 name = "rusty-core-types"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "serde",
 ]
