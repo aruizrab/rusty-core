@@ -64,6 +64,8 @@ impl HideKeys for Message {
                     nas: NasPdu(_),
                 }
                 | Uplink::Nas(NasPdu(_))
+                | Uplink::HearsBetter(_)
+                | Uplink::Arrive(_)
                 | Uplink::Listen(_)
                 | Uplink::StopListening(_)
                 | Uplink::Release,
@@ -72,6 +74,8 @@ impl HideKeys for Message {
                 Downlink::Reject
                 | Downlink::Nas(NasPdu(_))
                 | Downlink::SessionReady { .. }
+                | Downlink::HandOver { .. }
+                | Downlink::Arrived
                 | Downlink::Page(_)
                 | Downlink::Release
                 | Downlink::NoConnection,
@@ -219,6 +223,12 @@ pub enum Uplink {
         /// The packet.
         packet: IpPacket,
     },
+    /// The phone hears another gNB clearly better than this one. It stands for a measurement
+    /// report (TS 38.331 §5.5.5) about event A3, and comes again as long as that is so.
+    HearsBetter(NodeId),
+    /// The phone comes from another gNB, which gave it this identity. It stands for the end of a
+    /// reconfiguration with sync (TS 38.331 §5.3.5.3).
+    Arrive(u16),
     /// The phone has no connection, and listens for pages with this identity from now on. There
     /// is no such message in RRC: a real gNB sends a page to nobody in particular, and everyone
     /// in the cell hears it (TS 38.331 §5.3.2). Here the gNB has to know who that is.
@@ -250,6 +260,17 @@ pub enum Downlink {
         /// The session.
         session: PduSessionId,
     },
+    /// The phone has to go to another gNB, with its data sessions. It stands for a
+    /// reconfiguration with sync (TS 38.331 §5.3.5.5.2).
+    HandOver {
+        /// The gNB.
+        to: NodeId,
+        /// How that one recognizes the phone.
+        identity: u16,
+    },
+    /// The phone, which came from another gNB, has its connection here now. It stands for the end
+    /// of the random access (TS 38.331 §5.3.5.3).
+    Arrived,
     /// The core looks for the phone with this identity (TS 38.331 §5.3.2). It is for phones
     /// without a connection.
     Page(STmsi),
@@ -290,6 +311,8 @@ pub enum Timer {
     Burst,
     /// Time for the next measurement of the cells around a phone that moves.
     Measurement,
+    /// T304: the gNB to which the phone was handed over did not answer.
+    Arrival,
     /// Time for the next message of a phone that misbehaves, or to register after that.
     Misbehave,
     /// The phone was switched off, and the network did not end its connection.
@@ -449,6 +472,17 @@ pub enum Event {
         rsrp: Level,
         /// How much stronger that is than everything else in dB (TS 38.215 §5.1.5).
         sinr: Level,
+    },
+    /// Its gNB handed the phone over to another one, with its data sessions.
+    HandedOver {
+        /// The new gNB.
+        to: NodeId,
+    },
+    /// The gNB to which the phone was handed over did not answer, so the phone has no connection
+    /// any more.
+    NotArrived {
+        /// That gNB.
+        at: NodeId,
     },
     /// The phone misbehaves on purpose. What it sends next is a part of that.
     Misbehaves(Misbehavior),

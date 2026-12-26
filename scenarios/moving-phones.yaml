@@ -1,8 +1,8 @@
 # yaml-language-server: $schema=../docs/scenario.schema.json
 #
 # People walk around, a bus drives along a street, and sensors stay where they are. Each phone
-# uses the gNB that it hears best when it registers. The format is described in
-# docs/scenarios.md.
+# uses the gNB that it hears best when it registers, and is handed over when another one gets
+# better. The format is described in docs/scenarios.md.
 format: 1
 seed: 1
 

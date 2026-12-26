@@ -4,7 +4,7 @@ use core::time::Duration;
 
 use rusty_core_codec::ngap::{
     AmfUeNgapId, Cause, CauseProtocol, CauseRadioNetwork, CriticalityDiagnostics,
-    DownlinkNasTransport, ErrorIndication, HandoverCancel, HandoverFailure, HandoverNotify,
+    DownlinkNasTransport, ErrorIndication, HandoverCancel, HandoverNotify,
     HandoverPreparationFailure, InitialContextSetupFailure, InitialContextSetupRequest,
     InitialContextSetupResponse, InitialUeMessage, Message as Ngap, NgReset, NgSetupFailure,
     NgSetupResponse, Paging, RanUeNgapId, Received, TimeToWait, TriggeringMessage,
@@ -20,7 +20,8 @@ use crate::{
 /// The numbers of a phone, as far as a message has them.
 type UeIds = (Option<AmfUeNgapId>, Option<RanUeNgapId>);
 
-const WRONG_STATE: Cause = Cause::Protocol(CauseProtocol::MessageNotCompatibleWithReceiverState);
+pub(crate) const WRONG_STATE: Cause =
+    Cause::Protocol(CauseProtocol::MessageNotCompatibleWithReceiverState);
 
 impl Gnb {
     pub(crate) fn handle_n2(&mut self, octets: &[u8], ctx: &mut Ctx<'_>) {
@@ -58,6 +59,22 @@ impl Gnb {
             Ngap::PduSessionResourceReleaseCommand(command) => {
                 self.release_sessions(command, ignored, ctx);
             }
+            Ngap::HandoverCommand(command) => {
+                let ids = (Some(command.amf_ue_id), Some(command.ran_ue_id));
+                self.handover_commanded(&command, ctx);
+                self.report_ignored(ids, ignored, ctx);
+            }
+            Ngap::HandoverPreparationFailure(failure) => {
+                let ids = (Some(failure.amf_ue_id), Some(failure.ran_ue_id));
+                self.handover_refused(&failure, ctx);
+                self.report_ignored(ids, ignored, ctx);
+            }
+            Ngap::HandoverRequest(request) => self.expect_phone(&request, ignored, ctx),
+            Ngap::HandoverCancelAcknowledge(answer) => {
+                let ids = (Some(answer.amf_ue_id), Some(answer.ran_ue_id));
+                self.cancel_acknowledged(&answer, ctx);
+                self.report_ignored(ids, ignored, ctx);
+            }
             Ngap::Paging(page) if self.setup == Setup::Complete => {
                 self.page(&page, ctx);
                 self.report_ignored((None, None), ignored, ctx);
@@ -66,17 +83,6 @@ impl Gnb {
                 self.reset(reset, ignored, ctx);
             }
             Ngap::ErrorIndication(error) => self.error_reported(&error, ctx),
-
-            // The gNB does not take over phones yet (issue #203).
-            Ngap::HandoverRequest(request) => {
-                let failure = HandoverFailure {
-                    amf_ue_id: request.amf_ue_id,
-                    cause: Some(WRONG_STATE),
-                    diagnostics: None,
-                };
-                self.send_n2(failure, ctx);
-                self.unexpected(ctx);
-            }
 
             message => self.refuse_request(message, ctx),
         }
@@ -132,7 +138,7 @@ impl Gnb {
         }
     }
 
-    fn unexpected(&self, ctx: &mut Ctx<'_>) {
+    pub(crate) fn unexpected(&self, ctx: &mut Ctx<'_>) {
         let from = self.config.amf;
         ctx.emit(|| Event::Unexpected { from });
     }

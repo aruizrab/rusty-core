@@ -124,11 +124,16 @@ impl Gnb {
         packet: IpPacket,
         ctx: &mut Ctx<'_>,
     ) {
-        let receiver = self.sessions.of_tunnel(teid).and_then(|(ran_id, id)| {
-            let phone = self.connections.of_ran_id(ran_id)?.phone?;
+        let receiver = self.sessions.of_tunnel(teid);
+        let phone = receiver.and_then(|(ran_id, _)| self.connections.of_ran_id(ran_id)?.phone);
+        if receiver.is_some_and(|(id, _)| phone.is_none() || self.handovers.has_left(id)) {
+            ctx.emit(|| Event::PacketDropped(DropReason::BetweenGnbs));
+            return;
+        }
+        let receiver = receiver.and_then(|(ran_id, id)| {
             let mut sessions = self.sessions.of(ran_id);
             let (_, session) = sessions.find(|(other, _)| *other == id)?;
-            Some((phone, ran_id, id, session))
+            Some((phone?, ran_id, id, session))
         });
         let Some((phone, ran_id, id, session)) = receiver else {
             ctx.emit(|| Event::PacketDropped(DropReason::UnknownTunnel));

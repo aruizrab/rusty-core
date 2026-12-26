@@ -380,9 +380,11 @@ impl Sent {
                     ])?;
                     content
                 }
-                uplink @ (Uplink::Listen(_) | Uplink::StopListening(_) | Uplink::Release) => {
-                    in_words("radio", tagged(&uplink)?)
-                }
+                uplink @ (Uplink::HearsBetter(_)
+                | Uplink::Arrive(_)
+                | Uplink::Listen(_)
+                | Uplink::StopListening(_)
+                | Uplink::Release) => in_words("radio", tagged(&uplink)?),
             },
             Message::Downlink(downlink) => match downlink {
                 Downlink::Nas(nas) => on_n1(nas.0),
@@ -399,6 +401,8 @@ impl Sent {
                 }
                 downlink @ (Downlink::Reject
                 | Downlink::SessionReady { .. }
+                | Downlink::HandOver { .. }
+                | Downlink::Arrived
                 | Downlink::Page(_)
                 | Downlink::Release
                 | Downlink::NoConnection) => in_words("radio", tagged(&downlink)?),

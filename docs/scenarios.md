@@ -255,7 +255,7 @@ groups:
 |---|---|---|
 | `count` | How many phones it has. All groups together have at most 500,000 | Required |
 | `first_supi` | Permanent identity of the first phone. Each other one is one higher than the one before | Required |
-| `gnbs` | The gNBs that the phones connect to, in turn | Required |
+| `gnbs` | The gNBs that the phones connect to, in turn. With `mobility`, each phone can use all of them and takes the one that it hears best | Required |
 | `subscription` | What the core knows about the phones, as in `phones` | `valid` |
 | `slice` | The only slice in their subscription | All slices of the network |
 | `arrival` | When they register: from `start` on, in a `pattern` | Required |
@@ -320,6 +320,7 @@ antenna in meters, from 10 to 150, is optional.
 | `channel` | Number of the channel that all cells use (NR-ARFCN). From 100000 to 875000, which is 0.5 to 7.125 GHz | 632628, which is 3.49 GHz |
 | `power` | What each cell sends, in dBm | 46 |
 | `measure_every` | How often a phone measures the cells and reports where it is. At least `1ms` | `200ms` |
+| `handover` | When a phone with a connection goes to another gNB, see below | See below |
 
 An antenna is 35 m high by default for `rural_macro`, 25 m for `urban_macro` and 10 m for `urban_micro`.
 
@@ -338,10 +339,22 @@ the same in all directions, always with full power.
 
 A phone uses the gNB of its group that it hears best when it connects. While it has no connection, it
 also looks for a better one at each measurement. The other gNBs of the
-scenario still disturb it. **There is no handover yet**
-([#203](https://github.com/aruizrab/rusty-core/issues/203)): a phone keeps the gNB of its connection,
-however far it goes, and the signal only decides the choice of the gNB. No message is lost because the
-signal is weak.
+scenario still disturb it. No message is lost because the signal is weak.
+
+A phone with a connection and a data session is handed over: it tells its gNB when it hears another one of
+its group clearly better, and the gNBs and the core move it there with its sessions (TS 23.502 §4.9.1.3).
+Without a data session it keeps its gNB until the connection ends. The key `handover` says what "clearly
+better" means, for example `handover: {offset: 3, hysteresis: 1, time_to_trigger: 320ms}`:
+
+| Key of `handover` | Says | If absent |
+|---|---|---|
+| `offset` | How much better the other gNB has to be, in dB. From -15 to 15, and with a negative number phones also go to one that is worse | 3 |
+| `hysteresis` | How much further it has to go beyond that, in dB. From 0 to 15 | 1 |
+| `time_to_trigger` | How long that has to last. At most `5120ms` | `320ms` |
+
+The gNBs always talk through the AMF, not to each other over Xn
+([#203](https://github.com/aruizrab/rusty-core/issues/203)). Packets that are still at the old gNB when the
+phone has left are lost.
 
 The [event tables](datasets.md#where-phones-are) say where each phone was and what it heard. That is a row
 for each phone and measurement, so choose a longer `measure_every` for many phones.

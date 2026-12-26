@@ -31,10 +31,14 @@ impl Gnb {
             return false;
         };
         let ran_ue_id = connection.ran_id;
+        self.handovers.forget(ran_ue_id, ctx);
         let sessions = self.sessions.remove_all(ran_ue_id);
         if let Some(amf_ue_id) = connection.amf_id {
             // The numbers stay in use until the AMF answers (§10.6).
-            let cause = CauseRadioNetwork::RadioConnectionWithUeLost;
+            let cause = match reason {
+                ReleaseReason::HandoverExpired => CauseRadioNetwork::TngRelocOverallExpiry,
+                _ => CauseRadioNetwork::RadioConnectionWithUeLost,
+            };
             self.request_release(amf_ue_id, ran_ue_id, &sessions, cause, ctx);
             let lost = Lost {
                 timer: ctx.set_timer(RELEASE_TIMEOUT, Timer::Release(ran_ue_id)),
@@ -70,6 +74,15 @@ impl Gnb {
 
     /// The AMF did not answer the request to let a phone go.
     pub(crate) fn release_expired(&mut self, id: RanUeNgapId, ctx: &mut Ctx<'_>) {
+        if self.handovers.stop_expecting(id) {
+            // From now on, it is like a phone that is gone.
+            self.handovers.forget(id, ctx);
+            let sessions = self.sessions.remove_all(id);
+            if let Some((_, lost)) = self.connections.lost(id) {
+                lost.sessions = sessions;
+            }
+            ctx.emit(|| Event::PhoneNotArrived { ran_ue_id: id });
+        }
         // The timer of a phone that the AMF let go was cancelled.
         let Some((amf_ue_id, lost)) = self.connections.lost(id) else {
             return;
@@ -133,17 +146,28 @@ impl Gnb {
         reason: ReleaseReason,
         ctx: &mut Ctx<'_>,
     ) -> Vec<PduSessionId> {
+        // A phone that is at its new gNB does not listen here any more. For any other reason, it
+        // may still be here, because it did not get the command to go.
+        let success = Cause::RadioNetwork(CauseRadioNetwork::SuccessfulHandover);
+        let has_moved =
+            self.handovers.has_left(id) && reason == ReleaseReason::Command(Some(success));
+        let is_expected = self.handovers.stop_expecting(id);
+        self.handovers.forget(id, ctx);
         let mut sessions = self.sessions.remove_all(id);
         let Some((Connection { phone, .. }, lost)) = self.connections.remove(id) else {
             return sessions;
         };
         if let Some(lost) = lost {
             ctx.cancel_timer(lost.timer);
-            sessions = lost.sessions;
+            if !is_expected {
+                sessions = lost.sessions;
+            }
         }
         if let Some(phone) = phone {
             report_release(phone, id, reason, ctx);
-            ctx.send(phone, Message::Downlink(Downlink::Release));
+            if !has_moved {
+                ctx.send(phone, Message::Downlink(Downlink::Release));
+            }
         }
         sessions
     }

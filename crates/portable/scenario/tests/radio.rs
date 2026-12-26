@@ -3,7 +3,7 @@
 use std::time::Duration;
 
 use rusty_core_node::Time;
-use rusty_core_radio::{Environment, Position};
+use rusty_core_radio::{A3Event, Environment, Level, Position};
 use rusty_core_scenario::{Movement, Name, Problem, Scenario};
 
 const EXAMPLE: &str = include_str!("../../../../scenarios/moving-phones.yaml");
@@ -42,6 +42,12 @@ fn reads_the_example() {
     assert_eq!(radio.channel, 632_628);
     assert_eq!(radio.power, 46);
     assert_eq!(radio.measure_every, Duration::from_millis(200));
+    let usual = A3Event {
+        offset: Level::from_hundredths(300),
+        hysteresis: 100,
+        time_to_trigger: Duration::from_millis(320),
+    };
+    assert_eq!(radio.handover, usual);
 
     // In the order of the names: east, middle and west.
     let map = scenario.radio_map().expect("a map");
@@ -105,6 +111,12 @@ fn a_changed_radio_changes_the_hash() {
         ("urban_macro", "urban_macro\n  power: 30"),
         ("urban_macro", "urban_macro\n  channel: 500000"),
         ("urban_macro", "urban_macro\n  measure_every: 1s"),
+        ("urban_macro", "urban_macro\n  handover: {offset: -1}"),
+        ("urban_macro", "urban_macro\n  handover: {hysteresis: 2}"),
+        (
+            "urban_macro",
+            "urban_macro\n  handover: {time_to_trigger: 0ms}",
+        ),
         ("height: 40", "height: 41"),
         ("{x: 500, y: 0}", "{x: 501, y: 0}"),
         ("50km/h", "51km/h"),
@@ -114,6 +126,7 @@ fn a_changed_radio_changes_the_hash() {
     }
     for (from, to) in [
         ("urban_macro", "urban_macro\n  power: 46"),
+        ("urban_macro", "urban_macro\n  handover: {offset: 3}"),
         ("{x: 500, y: 0}", "{x: 500, y: 0}\n    height: 25"),
         ("pause: 10s", "pause: 10000ms"),
     ] {
@@ -156,6 +169,15 @@ fn rejects_what_cannot_be() {
             "urban_macro",
             "urban_macro\n  measure_every: 999us",
             &["at least `1ms`"],
+        ),
+        (
+            "urban_macro",
+            "urban_macro\n  handover: {offset: -16, hysteresis: -1, time_to_trigger: 6s}",
+            &[
+                "`offset` has to be -15 to 15 dB",
+                "`hysteresis` has to be 0 to 15 dB",
+                "at most `5120ms`",
+            ],
         ),
         (
             "speed: 5km/h\n      ",

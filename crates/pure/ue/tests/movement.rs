@@ -17,7 +17,7 @@ use rusty_core_codec::{
     session::SessionType,
 };
 use rusty_core_node::{EventKind, NodeId, Observer, RunEvent, Time};
-use rusty_core_radio::{Cell, Environment, Mobility, Position, RadioMap, Route};
+use rusty_core_radio::{A3Event, Cell, Environment, Level, Mobility, Position, RadioMap, Route};
 use rusty_core_sim::Sim;
 use rusty_core_ue::{
     Cells, Command, Config, Downlink, Event, Message, Movement, Phone, Timer, Uplink,
@@ -88,6 +88,11 @@ fn moving_config() -> Config {
             gnbs: vec![Some(WEST), None, Some(EAST)],
         }),
         measure_every: Duration::from_secs(10),
+        handover: A3Event {
+            offset: Level::from_hundredths(300),
+            hysteresis: 100,
+            time_to_trigger: Duration::from_secs(10),
+        },
     };
     Config {
         gnb: PRIVATE,
@@ -230,4 +235,76 @@ fn a_saved_phone_goes_on_in_the_same_way() {
     assert_eq!(log.measured.len(), 30);
     assert_eq!(log.measured, copy.measured);
     assert_eq!(log.sent, copy.sent);
+}
+
+/// Event A3 of TS 38.331 §5.5.4.4.
+#[test]
+fn tells_its_gnb_when_another_one_is_better_and_goes_when_told() {
+    let mut bench = Bench::registered_with(moving_config());
+    let sim = &mut bench.sim;
+    // Near its gNB, there is nothing to say.
+    assert_eq!(run(sim, 40).sent, []);
+    // It says so again and again, and never names the cell that it may not use.
+    let reports = run(sim, 50).sent;
+    assert!((2..=4).contains(&reports.len()), "{reports:?}");
+    let better = (WEST, Uplink::HearsBetter(EAST));
+    assert!(reports.iter().all(|sent| *sent == better), "{reports:?}");
+
+    let to = EAST;
+    let command = Downlink::HandOver { to, identity: 7 };
+    sim.send(WEST, PHONE, Message::Downlink(command), &mut ());
+    assert_eq!(run(sim, 0).sent, [(EAST, Uplink::Arrive(7))]);
+    sim.send(EAST, PHONE, Message::Downlink(Downlink::Arrived), &mut ());
+    let log = run(sim, 10);
+    assert_eq!(log.sent, []);
+    assert_eq!(log.measured[0].2, EAST);
+}
+
+/// T304 (TS 38.331 §5.3.5.8.3).
+#[test]
+fn gives_up_a_new_gnb_that_does_not_answer() {
+    let to = EAST;
+    let command = Message::Downlink(Downlink::HandOver { to, identity: 7 });
+    let mut bench = Bench::registered_with(moving_config());
+    let sim = &mut bench.sim;
+    sim.send(WEST, PHONE, command.clone(), &mut ());
+    let log = run(sim, 2);
+    let sent = [(EAST, Uplink::Arrive(7)), (EAST, Uplink::Release)];
+    assert_eq!(log.sent[..2], sent);
+    let listens = |(_, uplink): &(NodeId, Uplink)| matches!(uplink, Uplink::Listen(_));
+    assert!(log.sent[2..].iter().all(listens), "{:?}", log.sent);
+
+    let mut bench = Bench::registered_with(moving_config());
+    let sim = &mut bench.sim;
+    sim.send(WEST, PHONE, command, &mut ());
+    run(sim, 0);
+    sim.send(EAST, PHONE, Message::Downlink(Downlink::Arrived), &mut ());
+    assert_eq!(run(sim, 5).sent, []);
+}
+
+/// Only its new gNB still talks to it.
+#[test]
+fn listens_to_its_new_gnb_after_a_handover() {
+    let mut bench = Bench::registered_with(moving_config());
+    let sim = &mut bench.sim;
+    let to = Downlink::HandOver {
+        to: EAST,
+        identity: 7,
+    };
+    sim.send(WEST, PHONE, Message::Downlink(to.clone()), &mut ());
+    assert_eq!(run(sim, 0).sent, [(EAST, Uplink::Arrive(7))]);
+    // The old gNB is not its gNB any more.
+    sim.send(WEST, PHONE, Message::Downlink(to), &mut ());
+    assert_eq!(run(sim, 0).sent, []);
+
+    // It has no connection, so nobody can hand it over.
+    sim.send(EAST, PHONE, Message::Downlink(Downlink::Release), &mut ());
+    run(sim, 0);
+    let to = Downlink::HandOver {
+        to: WEST,
+        identity: 8,
+    };
+    sim.send(EAST, PHONE, Message::Downlink(to), &mut ());
+    let sent = run(sim, 0).sent;
+    assert!(!sent.contains(&(WEST, Uplink::Arrive(8))), "{sent:?}");
 }

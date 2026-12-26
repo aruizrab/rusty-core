@@ -47,7 +47,9 @@ impl Log {
         let sent = self.sent.iter().filter_map(|(_, uplink)| match uplink {
             Uplink::Connect { nas, .. } => Some((true, &nas.0[..])),
             Uplink::Nas(NasPdu(octets)) => Some((false, &octets[..])),
-            Uplink::Listen(_)
+            Uplink::HearsBetter(_)
+            | Uplink::Arrive(_)
+            | Uplink::Listen(_)
             | Uplink::StopListening(_)
             | Uplink::Release
             | Uplink::Data { .. } => None,

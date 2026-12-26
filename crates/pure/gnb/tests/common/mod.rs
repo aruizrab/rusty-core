@@ -17,7 +17,7 @@ use rusty_core_codec::{
     session::{Ambr, Arp, ArpPriority, BitRate, FiveQi, SessionType},
     traffic::TunnelDatagram,
 };
-use rusty_core_gnb::{Config, Downlink, Event, Gnb, Message, Timer, Uplink};
+use rusty_core_gnb::{Config, Downlink, Event, Gnb, Message, Neighbor, Timer, Uplink};
 use rusty_core_node::{EventKind, NodeId, Observer, RunEvent, Time};
 use rusty_core_sim::Sim;
 use rusty_core_types::{GnbId, PduSessionId, Qfi, Teid};
@@ -27,6 +27,16 @@ pub(crate) const GNB: NodeId = NodeId::new(1, 0);
 pub(crate) const PHONE: NodeId = NodeId::new(2, 0);
 pub(crate) const OTHER_PHONE: NodeId = NodeId::new(2, 1);
 pub(crate) const UPF: NodeId = NodeId::new(3, 0);
+
+pub(crate) const OTHER_GNB: NodeId = NodeId::new(1, 1);
+
+pub(crate) fn neighbor() -> Neighbor {
+    Neighbor {
+        plmn: "999-70".parse().expect("a valid network"),
+        id: GnbId::new(2, 24).expect("a valid identity"),
+        tracking_area: "000002".parse().expect("a valid area"),
+    }
+}
 
 /// What the gNB did, in order.
 #[derive(Debug, PartialEq)]
@@ -81,6 +91,7 @@ pub(crate) fn config() -> Config {
         n3_address: [192, 0, 2, 1].into(),
         upfs: [([192, 0, 2, 100].into(), UPF)].into(),
         inactivity_timer: None,
+        neighbors: [(OTHER_GNB, neighbor())].into(),
     }
 }
 

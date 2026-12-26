@@ -13,7 +13,7 @@ use rusty_core_codec::{
     ngap,
     pfcp::{self, delivery::Datagram},
     sbi::{Response, namf, nausf, nsmf, nudm},
-    traffic::Amount,
+    traffic::{Amount, IpPacket},
 };
 use rusty_core_crypto::NasAlgorithm;
 use rusty_core_data_network as data_network;
@@ -165,25 +165,9 @@ fn message_name(message: &Message) -> String {
             format!("{name} ({} octets)", octets.len())
         }
         Message::N3(datagram) => tunnel_packet_name(&datagram.octets),
-        Message::N6(packet) => format!("IP packet ({} octets)", packet.octets.len()),
-        Message::Uplink(gnb::Uplink::Connect { .. }) => "radio connection request".to_owned(),
-        Message::Uplink(gnb::Uplink::Listen(_)) => "phone listens for pages".to_owned(),
-        Message::Uplink(gnb::Uplink::StopListening(_)) => "phone ignores pages".to_owned(),
-        Message::Downlink(gnb::Downlink::Page(_)) => "page".to_owned(),
-        Message::Uplink(gnb::Uplink::Release) => "loss of the radio connection".to_owned(),
-        Message::Uplink(gnb::Uplink::Data { packet, .. })
-        | Message::Downlink(gnb::Downlink::Data { packet, .. }) => {
-            format!("IP packet ({} octets)", packet.octets.len())
-        }
-        Message::Uplink(gnb::Uplink::Nas(_)) | Message::Downlink(gnb::Downlink::Nas(_)) => {
-            "NAS message".to_owned()
-        }
-        Message::Downlink(gnb::Downlink::Reject) => "radio connection reject".to_owned(),
-        Message::Downlink(gnb::Downlink::SessionReady { .. }) => {
-            "radio setup of a session".to_owned()
-        }
-        Message::Downlink(gnb::Downlink::NoConnection) => "missing connection".to_owned(),
-        Message::Downlink(gnb::Downlink::Release) => "radio connection release".to_owned(),
+        Message::N6(packet) => packet_name(packet),
+        Message::Uplink(uplink) => uplink_name(uplink),
+        Message::Downlink(downlink) => downlink_name(downlink),
         Message::Command(command) => command_name(command),
         // Leaves out which phone it is.
         Message::AmfCommand(amf::Command::Deregister { cause, .. }) => {
@@ -193,6 +177,39 @@ fn message_name(message: &Message) -> String {
             format!("command to end session {session} of a phone: {cause:?}")
         }
     }
+}
+
+fn uplink_name(uplink: &gnb::Uplink) -> String {
+    match uplink {
+        gnb::Uplink::Connect { .. } => "radio connection request",
+        gnb::Uplink::Nas(_) => "NAS message",
+        gnb::Uplink::Data { packet, .. } => return packet_name(packet),
+        gnb::Uplink::HearsBetter(_) => "report of a better gNB",
+        gnb::Uplink::Arrive(_) => "arrival from another gNB",
+        gnb::Uplink::Listen(_) => "phone listens for pages",
+        gnb::Uplink::StopListening(_) => "phone ignores pages",
+        gnb::Uplink::Release => "loss of the radio connection",
+    }
+    .to_owned()
+}
+
+fn downlink_name(downlink: &gnb::Downlink) -> String {
+    match downlink {
+        gnb::Downlink::Reject => "radio connection reject",
+        gnb::Downlink::Nas(_) => "NAS message",
+        gnb::Downlink::Data { packet, .. } => return packet_name(packet),
+        gnb::Downlink::SessionReady { .. } => "radio setup of a session",
+        gnb::Downlink::HandOver { .. } => "command to go to another gNB",
+        gnb::Downlink::Arrived => "welcome from the new gNB",
+        gnb::Downlink::Page(_) => "page",
+        gnb::Downlink::Release => "radio connection release",
+        gnb::Downlink::NoConnection => "missing connection",
+    }
+    .to_owned()
+}
+
+fn packet_name(packet: &IpPacket) -> String {
+    format!("IP packet ({} octets)", packet.octets.len())
 }
 
 fn tunnel_packet_name(octets: &[u8]) -> String {
@@ -576,6 +593,27 @@ fn gnb_event(event: &gnb::Event, names: &BTreeMap<NodeId, String>) -> String {
         gnb::Event::SessionReleased { phone, session } => {
             format!("released data session {session} of {}", name(phone))
         }
+        gnb::Event::HandoverRequested { phone, to } => {
+            format!("wants to hand {} over to {}", name(phone), name(to))
+        }
+        gnb::Event::HandoverFailed { phone, cause } => {
+            format!("keeps {}: {}", name(phone), reason(*cause))
+        }
+        gnb::Event::PhoneSentAway { phone, to } => {
+            format!("sent {} to {}", name(phone), name(to))
+        }
+        gnb::Event::PhoneExpected { ran_ue_id } => {
+            format!("expects phone {} from another gNB", ran_ue_id.0)
+        }
+        gnb::Event::PhoneNotTaken { cause } => {
+            format!("cannot take a phone from another gNB: {cause:?}")
+        }
+        gnb::Event::PhoneArrived { phone, ran_ue_id } => {
+            format!("took over {} as phone {}", name(phone), ran_ue_id.0)
+        }
+        gnb::Event::PhoneNotArrived { ran_ue_id } => {
+            format!("waited in vain for phone {}", ran_ue_id.0)
+        }
         gnb::Event::PhoneReleased { phone, reason, .. } => {
             format!("released {}: {reason:?}", name(phone))
         }
@@ -697,6 +735,8 @@ fn phone_event(event: &ue::Event, names: &BTreeMap<NodeId, String>) -> Option<St
         ue::Event::TrafficReceived { session, amount } => {
             format!("got {} of traffic in data session {session}", size(*amount))
         }
+        ue::Event::HandedOver { to } => format!("moves to {}", name(names, *to)),
+        ue::Event::NotArrived { at } => format!("got no answer from {}", name(names, *at)),
         ue::Event::Misbehaves(how) => format!("starts to {}", misbehavior(*how)),
         ue::Event::NothingToReplay => "has sent nothing that it could replay".to_owned(),
         ue::Event::PacketDropped { session } => {

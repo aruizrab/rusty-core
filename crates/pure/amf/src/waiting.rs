@@ -73,7 +73,7 @@ impl Amf {
             self.phones.set_step(id, step);
             if is_registered {
                 let held = self.phones.take_held(id);
-                self.deliver_after_key_change(id, held, ctx);
+                self.deliver_again(id, held, ctx);
             } else if !may_wait {
                 let held = self.phones.take_held(id);
                 self.deliver_held(held, ctx);

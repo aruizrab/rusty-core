@@ -3,9 +3,9 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use rusty_core_radio::{Cell, Environment, InvalidCell, Position, RadioMap, Route};
+use rusty_core_radio::{A3Event, Cell, Environment, InvalidCell, Position, RadioMap, Route};
 use rusty_core_types::GnbId;
-use serde::Serialize;
+use serde::{Serialize, Serializer};
 
 use crate::{Gnb, Name, Scenario, as_nanos};
 
@@ -28,6 +28,27 @@ pub struct Radio {
     /// How often a phone measures the cells.
     #[serde(serialize_with = "as_nanos")]
     pub measure_every: Duration,
+    /// When a phone with a connection moves to another gNB.
+    #[serde(serialize_with = "handover")]
+    pub handover: A3Event,
+}
+
+/// In whole numbers with their units, like everything else that decides the hash.
+#[derive(Serialize)]
+struct Handover {
+    offset_hundredths: i32,
+    hysteresis_hundredths: u16,
+    #[serde(serialize_with = "as_nanos")]
+    time_to_trigger: Duration,
+}
+
+fn handover<S: Serializer>(event: &A3Event, serializer: S) -> Result<S::Ok, S::Error> {
+    let handover = Handover {
+        offset_hundredths: event.offset.hundredths(),
+        hysteresis_hundredths: event.hysteresis,
+        time_to_trigger: event.time_to_trigger,
+    };
+    handover.serialize(serializer)
 }
 
 /// Where the antenna of a gNB is.

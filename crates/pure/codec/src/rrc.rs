@@ -19,6 +19,9 @@ pub struct HandoverCommand {
     pub identity: u16,
     /// From which key the phone has to make the one for the new gNB, `nextHopChainingCount`.
     pub chaining_count: ChainingCount,
+    /// Whether it has to start with the present key of the AMF, which its radio does not use yet,
+    /// `keySetChangeIndicator`.
+    pub has_new_key: bool,
 }
 
 impl HandoverCommand {
@@ -30,6 +33,7 @@ impl HandoverCommand {
     pub fn encode(&self) -> [u8; Self::LEN] {
         let identity = self.identity.into();
         let count = self.chaining_count.get().into();
+        let has_new_key = self.has_new_key.into();
         // The value of each field and its size in bits.
         let fields: [(u128, u32); 25] = [
             // HandoverCommand: `c1`, `handoverCommand`, no extension, and 9 octets.
@@ -60,10 +64,10 @@ impl HandoverCommand {
             (5, 3),
             // Fills the last of the 5 octets.
             (0, 2),
-            // `masterKeyUpdate`: no extension, no message for NAS, no new key from the AMF.
+            // `masterKeyUpdate`: no extension, and no message for NAS.
             (0, 1),
             (0, 1),
-            (0, 1),
+            (has_new_key, 1),
             (count, 3),
             // Fill the last of the 9 octets, and that of the whole message.
             (0, 2),
@@ -88,6 +92,7 @@ impl HandoverCommand {
         let command = Self {
             identity: u16::try_from(field(16, 17)).ok()?,
             chaining_count: u8::try_from(field(3, 6)).ok()?.try_into().ok()?,
+            has_new_key: field(1, 9) == 1,
         };
         (command.encode() == octets).then_some(command)
     }
@@ -103,6 +108,7 @@ mod tests {
         let command = HandoverCommand {
             identity: 0x1234,
             chaining_count: ChainingCount::try_from(3).unwrap(),
+            has_new_key: false,
         };
         let octets = command.encode();
         assert_eq!(HandoverCommand::decode(&octets), Some(command));
@@ -115,5 +121,12 @@ mod tests {
             assert_ne!(HandoverCommand::decode(&other), Some(command));
         }
         assert_eq!(octets, [0, 144, 25, 0, 80, 64, 128, 36, 105, 64, 192]);
+        let command = HandoverCommand {
+            has_new_key: true,
+            ..command
+        };
+        let octets = command.encode();
+        assert_eq!(HandoverCommand::decode(&octets), Some(command));
+        assert_eq!(octets, [0, 144, 25, 0, 80, 64, 128, 36, 105, 66, 192]);
     }
 }

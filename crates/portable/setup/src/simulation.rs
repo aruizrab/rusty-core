@@ -17,7 +17,7 @@ use rusty_core_node::{NodeId, Time};
 use rusty_core_radio::RadioMap;
 use rusty_core_scenario::{
     self as scenario, Action, Gnb as GnbSection, MisbehaviorKind, Name, Phone as PhoneSection,
-    Scenario, Subscription,
+    Radio, Scenario, Subscription,
 };
 use rusty_core_sim::{DuplicateNode, Sim};
 use rusty_core_smf as smf;
@@ -134,7 +134,16 @@ impl Simulation {
             simulation.add(id, name, node)?;
         }
 
+        let neighbor = |gnb: &GnbSection| gnb::Neighbor {
+            plmn: network.plmn,
+            id: gnb.id,
+            tracking_area: gnb.tracking_area,
+        };
+        // Without a radio model, phones never move.
+        let moves = scenario.radio.is_some();
         for ((name, gnb), number) in scenario.gnbs.iter().zip(0..) {
+            let others = scenario.gnbs.values().filter(|other| other.id != gnb.id);
+            let others = others.map(|other| (gnb_node(other.id), neighbor(other)));
             let node = Gnb::new(gnb::Config {
                 amf: AMF,
                 name: NodeName::try_from(name.as_str())?,
@@ -145,6 +154,7 @@ impl Simulation {
                 n3_address: gnb_address(number),
                 upfs: BTreeMap::from([(UPF_ADDRESS, UPF)]),
                 inactivity_timer: gnb.inactivity_timer,
+                neighbors: others.filter(|_| moves).collect(),
             })?;
             let id = gnb_node(gnb.id);
             simulation.add(id, name.as_str(), AnyNode::Gnb(Box::new(node)))?;
@@ -485,25 +495,24 @@ fn create_phone(
 /// Makes the phones of a group share what they need to know about the cells.
 struct Movements<'a> {
     gnbs: &'a BTreeMap<Name, GnbSection>,
-    /// The cells in the order of the gNBs, and how often phones measure them.
-    radio: Option<(RadioMap, Duration)>,
+    /// The cells in the order of the gNBs, and what phones do with them.
+    radio: Option<(RadioMap, &'a Radio)>,
     /// For each list of gNBs that phones may use.
     cells: BTreeMap<Arc<[Name]>, Arc<ue::Cells>>,
 }
 
 impl<'a> Movements<'a> {
     fn new(scenario: &'a Scenario) -> Self {
-        let every = scenario.radio.as_ref().map(|radio| radio.measure_every);
         Self {
             gnbs: &scenario.gnbs,
-            radio: scenario.radio_map().zip(every),
+            radio: scenario.radio_map().zip(scenario.radio.as_ref()),
             cells: BTreeMap::new(),
         }
     }
 
     fn of(&mut self, phone: &PhoneSection) -> Option<ue::Movement> {
         let movement = phone.movement.as_ref()?;
-        let (map, measure_every) = self.radio.as_ref()?;
+        let (map, radio) = self.radio.as_ref()?;
         let usable = &movement.gnbs;
         let cells = self.cells.entry(Arc::clone(usable)).or_insert_with(|| {
             let gnbs = self.gnbs.iter();
@@ -516,7 +525,8 @@ impl<'a> Movements<'a> {
         Some(ue::Movement {
             route: movement.route.clone(),
             cells: Arc::clone(cells),
-            measure_every: *measure_every,
+            measure_every: radio.measure_every,
+            handover: radio.handover,
         })
     }
 }

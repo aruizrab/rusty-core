@@ -46,8 +46,13 @@
 //! until it is switched off, and [reports](Event::Measured) where it is and how well it hears
 //! its gNB. At each measurement without a connection, and whenever it connects, it changes to
 //! the gNB that it hears best. That is simpler than TS 38.304 §5.2.4.6, by which a phone
-//! changes only if the new cell stays better for a while. What it sends when it misbehaves goes
-//! to the gNB of its last measurement.
+//! changes only if the new cell stays better for a while.
+//!
+//! While it is registered and has a connection, it tells its gNB about another one that has been
+//! better by a margin for a while ([`Movement::handover`]), and changes when its gNB says so. Its
+//! data sessions go on.
+//!
+//! What it sends when it misbehaves goes to the gNB of its last measurement.
 //!
 //! # When it misbehaves
 //!
@@ -57,7 +62,7 @@
 //!
 //! # What it leaves out
 //!
-//! - It keeps the gNB of its connection, however far it goes, and hears it at any distance.
+//! - It keeps its connection, however weak the signal is, until its gNB hands it over.
 //! - It does not tell the network when it comes to another tracking area, nor from time to
 //!   time that it is still there (TS 24.501 §5.5.1.3.2), which is issue #404.
 //! - Where a real phone would look for a cell that it may use, it stops until it
@@ -473,8 +478,17 @@ impl Phone {
     }
 
     fn handle_downlink(&mut self, downlink: Downlink, ctx: &mut Ctx<'_>) {
+        // Whatever it says, its gNB knows it.
+        self.stop_arriving(ctx);
         if let Downlink::Data { session, packet } = downlink {
             self.receive_packet(session, &packet, ctx);
+            return;
+        }
+        if let Downlink::HandOver { to, identity } = downlink {
+            self.hand_over(to, identity, ctx);
+            return;
+        }
+        if downlink == Downlink::Arrived {
             return;
         }
         self.advance(|phone, state| match (state, downlink) {
@@ -551,6 +565,8 @@ impl Phone {
                 Downlink::Nas(_)
                 | Downlink::SessionReady { .. }
                 | Downlink::Reject
+                | Downlink::HandOver { .. }
+                | Downlink::Arrived
                 | Downlink::Data { .. },
             ) => {
                 let from = phone.gnb;
@@ -564,20 +580,15 @@ impl Phone {
         match timer {
             Timer::PingAnswer(number) => return self.give_up_ping(number, ctx),
             Timer::SuciLifetime => return self.identity.forget_suci(ctx),
+            Timer::Measurement => return self.measure_again(ctx),
+            Timer::Arrival => return self.not_arrived(ctx),
+            Timer::Misbehave => return self.misbehave(ctx),
             _ => {}
         }
         if timer == Timer::Burst {
             if let Some(session) = self.burst_is_due(ctx) {
                 self.send_in(session, What::Burst, ctx);
             }
-            return;
-        }
-        if timer == Timer::Measurement {
-            self.measure_again(ctx);
-            return;
-        }
-        if timer == Timer::Misbehave {
-            self.misbehave(ctx);
             return;
         }
         self.advance(|phone, state| match (state, timer) {
@@ -830,6 +841,7 @@ impl Phone {
             misbehaving.remember(&uplink);
         }
         if matches!(uplink, Uplink::Connect { .. }) {
+            self.stop_arriving(ctx);
             self.choose_gnb(ctx.now());
         }
         ctx.send(self.gnb, Message::Uplink(uplink));
