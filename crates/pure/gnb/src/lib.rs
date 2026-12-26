@@ -10,6 +10,9 @@
 //! answers with its end of a tunnel to the UPF (TS 38.413 §8.2.1). In the tunnels it
 //! carries the packets of phones as GTP-U in real octets, see [`Message::N3`].
 //!
+//! A phone without a connection tells the gNB that it listens. When the AMF looks for it, the gNB
+//! passes that on (TS 38.413 §8.5.1).
+//!
 //! # When N2 fails
 //!
 //! If the AMF resets phones, the gNB lets them go (TS 38.413 §8.7.4). If the association with
@@ -27,6 +30,8 @@
 //!   (issue #176).
 //! - It does not limit the rate of packets, and treats all flows alike.
 //! - Flows with a guaranteed rate, and changes of a session.
+//! - Pages go out at once, not only when a phone listens (TS 38.304 §7.1), and never get lost in a
+//!   full cell.
 //! - It learns at once that a phone is gone, and does not notice inactivity.
 
 #![no_std]
@@ -36,6 +41,7 @@ extern crate alloc;
 mod connections;
 mod message;
 mod n2;
+mod paging;
 mod release;
 mod reset;
 mod sessions;
@@ -56,6 +62,7 @@ use rusty_core_types::{GnbId, PduSessionId, Plmn, Snssai, Tac, Tai};
 use serde::{Deserialize, Serialize};
 
 use connections::Connections;
+use paging::Listeners;
 use sessions::DataSessions;
 
 /// The number of the only cell of a gNB.
@@ -143,6 +150,7 @@ pub struct Gnb {
     setup_timer: Option<TimerId>,
     connections: Connections,
     sessions: DataSessions,
+    listeners: Listeners,
 }
 
 impl Gnb {
@@ -159,6 +167,7 @@ impl Gnb {
             setup_timer: None,
             connections: Connections::default(),
             sessions: DataSessions::default(),
+            listeners: Listeners::default(),
         })
     }
 
@@ -267,6 +276,8 @@ impl Gnb {
                 flow,
                 packet,
             } => self.receive_from_phone(phone, session, flow, &packet, ctx),
+            Uplink::Listen(identity) => self.listeners.add(identity, phone),
+            Uplink::StopListening(identity) => self.listeners.remove(identity, phone),
             Uplink::Release => {
                 if !self.lose(phone, ReleaseReason::PhoneLost, ctx) {
                     ctx.emit(|| Event::Unexpected { from: phone });

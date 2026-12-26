@@ -288,10 +288,11 @@ impl Hook<AnyNode> for Faults {
     }
 }
 
-/// Where a message is. `None` for commands and for what tells a node about a lost association,
-/// because no network carries them.
+/// Where a message is. `None` for commands and for what tells a node about a lost association or
+/// a phone that listens, because no network carries them.
 const fn interface(message: &Message) -> Option<FaultInterface> {
     Some(match message {
+        Message::Uplink(Uplink::Listen(_) | Uplink::StopListening(_)) => return None,
         Message::Uplink(_) | Message::Downlink(_) => FaultInterface::Radio,
         Message::N2(_) => FaultInterface::N2,
         Message::N3(_) => FaultInterface::N3,
@@ -318,8 +319,13 @@ const fn octets(message: &mut Message) -> Option<&mut Vec<u8>> {
         | Message::Downlink(Downlink::Data { packet, .. }) => Some(&mut packet.octets),
         Message::Uplink(Uplink::Connect { nas, .. } | Uplink::Nas(nas))
         | Message::Downlink(Downlink::Nas(nas)) => Some(&mut nas.0),
-        Message::Uplink(Uplink::Release)
-        | Message::Downlink(Downlink::Reject | Downlink::SessionReady { .. } | Downlink::Release)
+        Message::Uplink(Uplink::Listen(_) | Uplink::StopListening(_) | Uplink::Release)
+        | Message::Downlink(
+            Downlink::Reject
+            | Downlink::SessionReady { .. }
+            | Downlink::Page(_)
+            | Downlink::Release,
+        )
         | Message::N2Lost
         | Message::Namf(_)
         | Message::Nausf(_)

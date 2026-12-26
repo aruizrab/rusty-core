@@ -1,5 +1,6 @@
 //! What a phone sends in a session that lost its user plane: it asks the network to bring that
-//! back (TS 24.501 §5.6.1.1, cases d and e).
+//! back (TS 24.501 §5.6.1.1, cases d and e). Or the network calls it because something waits (case
+//! a).
 
 #![expect(
     clippy::unwrap_used,
@@ -59,11 +60,18 @@ impl Bench {
 
     /// Reads the request of a phone without a connection.
     fn request(&mut self, did: &Did) -> ServiceRequest {
-        let Did::Connected(RrcEstablishmentCause::MoData, _, octets) = did else {
+        let Did::Connected(cause, _, octets) = did else {
             panic!("no request: {did:?}");
         };
         match self.network.as_mut().unwrap().open_initial(octets) {
-            Ok(InitialMessage::Service(request)) => request,
+            Ok(InitialMessage::Service(request)) => {
+                let expected = match request.kind {
+                    ServiceType::MobileTerminated => RrcEstablishmentCause::MtAccess,
+                    _ => RrcEstablishmentCause::MoData,
+                };
+                assert_eq!(*cause, expected);
+                request
+            }
             other => panic!("unexpected {other:?}"),
         }
     }
@@ -363,4 +371,69 @@ fn a_saved_phone_still_sends_what_waits() {
     let saved = serde_json::to_string(&bench.sim).unwrap();
     bench.sim = serde_json::from_str(&saved).unwrap();
     assert_eq!(pings(&bench.ready(1)), [id(1)]);
+}
+
+const PAGED: Did = Did::Reported(Event::Paged);
+
+/// TS 24.501 §5.6.2.2.1.
+#[test]
+fn answers_when_the_network_calls() {
+    let mut bench = Bench::cut_off();
+    let identity = guti().s_tmsi();
+    assert_eq!(bench.listens, Some(identity));
+    let other = "004100000009".parse().unwrap();
+    assert_eq!(bench.radio(Downlink::Page(other)), NOTHING);
+
+    let did = bench.radio(Downlink::Page(identity));
+    let [PAGED, did] = &did[..] else {
+        panic!("unexpected {did:?}");
+    };
+    let request = bench.request(did);
+    assert_eq!(request.kind, ServiceType::MobileTerminated);
+    assert_eq!(request.uplink_data, None);
+    assert_eq!(request.sessions, Some(set(&[1, 2])));
+    // It is connecting already (§5.6.2.2.3 b).
+    assert_eq!(bench.listens, None);
+    assert_eq!(bench.radio(Downlink::Page(identity)), NOTHING);
+
+    assert_eq!(bench.ready(1), NOTHING);
+    let mut did = bench.protected(ServiceAccept::default());
+    did.retain(|did| !matches!(did, Did::Reported(Event::Secured { .. })));
+    assert_eq!(did, [SERVED]);
+    assert_eq!(pings(&bench.ping(1)), [id(1)]);
+    assert_eq!(bench.radio(Downlink::Release), NOTHING);
+    assert_eq!(bench.listens, Some(identity));
+}
+
+/// It says in the same request that it wants to send something (§5.6.1.2.1).
+#[test]
+fn answers_during_a_pause() {
+    let mut bench = Bench::cut_off();
+    bench.ping(1);
+    // T3525 runs after the fifth try.
+    bench.wait(T3517 * 5);
+    assert_eq!(bench.ping(1), [not_sent(1, SendFailure::NoUserPlane)]);
+    let identity = guti().s_tmsi();
+    let did = bench.radio(Downlink::Page(identity));
+    let [PAGED, did] = &did[..] else {
+        panic!("unexpected {did:?}");
+    };
+    assert_eq!(bench.request(did).kind, ServiceType::MobileTerminated);
+    // Without an answer, it waits until the network calls again.
+    let left = Did::Reported(Event::Disconnected(Failure::NoAnswer));
+    assert_eq!(bench.wait(T3517), [Did::Left, left]);
+    assert_eq!(bench.wait(SECOND * 120), NOTHING);
+    assert_eq!(bench.listens, Some(identity));
+}
+
+#[test]
+fn does_not_answer_where_it_may_not_be_served() {
+    let mut bench = Bench::cut_off();
+    let did = bench.ping(1);
+    bench.request(&did[0]);
+    bench.protected(ServiceReject {
+        cause: GmmCause::NoSuitableCells,
+        sessions: None,
+    });
+    assert_eq!(bench.radio(Downlink::Page(guti().s_tmsi())), [PAGED]);
 }

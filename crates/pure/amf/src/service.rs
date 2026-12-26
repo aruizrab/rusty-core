@@ -128,7 +128,9 @@ impl Amf {
             says_sessions: request.sessions.is_some(),
             uplink_data: request.uplink_data.clone(),
         };
-        self.activate_sessions(id, supi, wish, ctx)
+        // What waits for it does not have to be asked for (TS 24.501 §5.6.1.4.1).
+        let called = self.pages.answered(supi, ctx);
+        self.activate_sessions(id, supi, wish, &called, ctx)
     }
 
     /// Ends the sessions that the phone does not have any more, if it says which it has.

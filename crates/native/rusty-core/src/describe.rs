@@ -110,6 +110,10 @@ fn message_name(message: &Message) -> String {
             namf::Message::N1N2MessageTransferResponse(Response { result: Err(_), .. }) => {
                 "message transfer error"
             }
+            namf::Message::NotifyTransferFailure(_) => "notice that a phone was not reached",
+            namf::Message::NotifyTransferFailureResponse(_) => {
+                "answer to the notice that a phone was not reached"
+            }
         }
         .to_owned(),
         Message::Nsmf(message) => match message {
@@ -163,6 +167,11 @@ fn message_name(message: &Message) -> String {
         Message::N3(datagram) => tunnel_packet_name(&datagram.octets),
         Message::N6(packet) => format!("IP packet ({} octets)", packet.octets.len()),
         Message::Uplink(gnb::Uplink::Connect { .. }) => "radio connection request".to_owned(),
+        Message::Uplink(gnb::Uplink::Listen(_)) => "phone listens for pages".to_owned(),
+        Message::Uplink(gnb::Uplink::StopListening(_)) => {
+            "phone does not listen for pages any more".to_owned()
+        }
+        Message::Downlink(gnb::Downlink::Page(_)) => "page".to_owned(),
         Message::Uplink(gnb::Uplink::Release) => "loss of the radio connection".to_owned(),
         Message::Uplink(gnb::Uplink::Data { packet, .. })
         | Message::Downlink(gnb::Downlink::Data { packet, .. }) => {
@@ -531,6 +540,7 @@ fn gnb_event(event: &gnb::Event, names: &BTreeMap<NodeId, String>) -> String {
         }
         gnb::Event::PhoneConnected { phone, .. } => format!("connected {}", name(phone)),
         gnb::Event::PhoneRejected { phone } => format!("turned {} away", name(phone)),
+        gnb::Event::PhonePaged { phone } => format!("called {}", name(phone)),
         gnb::Event::PhoneContextSetUp { phone } => {
             format!("can serve {}", name(phone))
         }
@@ -599,6 +609,7 @@ fn phone_event(event: &ue::Event, names: &BTreeMap<NodeId, String>) -> Option<St
         ue::Event::RegistrationFailed(failure) => format!("could not register: {failure}"),
         ue::Event::WillRetry { after } => format!("will try to register again in {after:?}"),
         ue::Event::Disconnected(failure) => format!("dropped its connection: {failure}"),
+        ue::Event::Paged => "was called by the network".to_owned(),
         ue::Event::ServiceAccepted => "is served again".to_owned(),
         ue::Event::RegistrationUpdated => "updated its registration".to_owned(),
         ue::Event::RegistrationUpdateFailed(failure) => {

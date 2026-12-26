@@ -4,8 +4,8 @@ use alloc::{boxed::Box, vec::Vec};
 use core::time::Duration;
 
 use rusty_core_codec::pfcp::{
-    Addresses, Body, Cause, EncodeError, FSeid, FailedRuleId, ReportResponseFlags, Seid,
-    SessionDeletionRequest, SessionEstablishmentRequest, SessionModificationRequest,
+    Addresses, Body, Cause, EncodeError, FSeid, FailedRuleId, ReportResponseFlags, ReportType,
+    Seid, SessionDeletionRequest, SessionEstablishmentRequest, SessionModificationRequest,
     SessionReportRequest, SessionReportResponse,
     delivery::{Failure, ReplyTo},
 };
@@ -367,10 +367,14 @@ impl Smf {
         // 0 if the name is not known (TS 29.244 §7.2.2.4.2).
         self.answer(reply, Some(remote.unwrap_or_default()), response, ctx);
         if cause.is_accepted() {
+            let has_data = report.kind.contains(ReportType::DLDR);
             ctx.emit(|| Event::SessionReport {
                 session: id,
                 report,
             });
+            if has_data {
+                self.downlink_data_waits(id, ctx);
+            }
         }
     }
 

@@ -1628,7 +1628,14 @@ fn a_saved_phone_keeps_its_sessions() {
         let saved = serde_json::to_string(&bench.sim).unwrap();
         let sim: Sim<Phone> = serde_json::from_str(&saved).unwrap();
         let network = bench.network.clone();
-        (saved, Bench { sim, network })
+        (
+            saved,
+            Bench {
+                sim,
+                network,
+                listens: None,
+            },
+        )
     };
     let mut bench = Bench::open();
     bench.ask(2);

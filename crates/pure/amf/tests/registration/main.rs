@@ -13,6 +13,7 @@ mod data_sessions;
 mod deregistration;
 mod limits;
 mod network;
+mod paging;
 mod recovery;
 mod reset;
 mod service;

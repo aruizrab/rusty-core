@@ -5,6 +5,7 @@ mod open;
 mod release;
 mod suspend;
 mod updates;
+mod wake;
 
 use alloc::{collections::BTreeMap, vec::Vec};
 use core::{net::Ipv4Addr, time::Duration};
@@ -343,7 +344,20 @@ impl Smf {
                     self.transfer_answered(context, *result, ctx);
                 }
             }
-            namf::Message::N1N2MessageTransfer(_) => ctx.emit(|| Event::Ignored),
+            namf::Message::NotifyTransferFailure(request) => {
+                let id = request.operation.context;
+                let result = if self.is_known_to(from, id) {
+                    self.phone_not_reached(id, ctx);
+                    Ok(())
+                } else {
+                    Err(namf::Error::ContextNotFound)
+                };
+                let response = request.respond(result);
+                let response = namf::Message::NotifyTransferFailureResponse(response);
+                ctx.send(from, response.into());
+            }
+            namf::Message::N1N2MessageTransfer(_)
+            | namf::Message::NotifyTransferFailureResponse(_) => ctx.emit(|| Event::Ignored),
         }
     }
 
@@ -452,12 +466,12 @@ impl Smf {
                 self.offer(id, offer, ctx);
             }
             Stage::Releasing(_) => self.release_is_late(id, ctx),
+            Stage::Suspended => self.wake_phone(id, ctx),
             // The UPF or the loss of its association ends these.
             Stage::Creating { .. }
             | Stage::Connecting { .. }
             | Stage::Active
             | Stage::Suspending { .. }
-            | Stage::Suspended
             | Stage::Activating => {}
         }
     }

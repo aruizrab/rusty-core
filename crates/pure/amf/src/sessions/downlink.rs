@@ -43,6 +43,7 @@ impl Amf {
             nas,
             gnb,
             skip_if_idle,
+            notify,
         } = request.operation;
         // This is checked now and not when the message is sent, because the SMF may give
         // the session up while the message waits, such as one that refuses the session.
@@ -65,6 +66,7 @@ impl Amf {
                     gnb,
                     skip_if_idle,
                     asked_by: Some((smf, id)),
+                    notify,
                     ..Delivery::new(supi, session)
                 };
                 self.deliver(delivery, ctx);
@@ -240,13 +242,41 @@ impl Amf {
             }
             Reach::Registered(id) => self.pass_on(id, &delivery, ctx),
             Reach::Registering(_) | Reach::Accepted(_) => Err(namf::Error::RegistrationOngoing),
-            Reach::Idle => without_connection(&delivery),
+            Reach::Idle => self.deliver_to_idle(&delivery, ctx),
             Reach::Unknown => Err(namf::Error::ContextNotFound),
         };
         report_delivery(&delivery, result, ctx);
         // These messages use up the counts of the keys too.
         if let Reach::Registered(id) = reach {
             self.renew_keys_if_needed(id, ctx);
+        }
+    }
+
+    /// What becomes of something for a phone that is registered but not connected (TS 29.518
+    /// §5.2.2.3.1.2).
+    fn deliver_to_idle(
+        &mut self,
+        delivery: &Delivery,
+        ctx: &mut Ctx<'_, Self>,
+    ) -> Result<Transferred, namf::Error> {
+        match delivery.gnb.as_ref().map(|part| &part.command) {
+            // This holds even if the message for the phone can be skipped. The specifications
+            // disagree here: TS 23.502 §4.3.4.2 step 3b answers that the message was not
+            // transferred, with no exception for a request that also has a part for the gNB.
+            // TS 29.518 demands this error and only recommends that answer, and it defines the
+            // protocol, so it wins. An SMF that releases a session must expect the error.
+            Some(ToGnb::Release(_)) => Err(namf::Error::UeInCmIdle),
+            None if delivery.skip_if_idle => Ok(Transferred::Skipped),
+            // Packets wait for the phone. The SMF is asked again for what the gNB needs, once the
+            // phone is there (TS 23.502 §4.2.3.3, step 3b).
+            Some(ToGnb::SetUp(_)) if delivery.nas.is_none() => {
+                let session = delivery.session;
+                let notify = delivery.asked_by.zip(delivery.notify);
+                let notify = notify.map(|((smf, _), context)| (smf, context));
+                self.page(delivery.supi, session, notify, ctx)
+            }
+            // The phone lost its connection while the session was set up for it.
+            Some(ToGnb::SetUp(_)) | None => Err(namf::Error::UeNotReachable),
         }
     }
 
@@ -373,6 +403,7 @@ impl Delivery {
             gnb: None,
             skip_if_idle: false,
             asked_by: None,
+            notify: None,
         }
     }
 }
@@ -399,19 +430,4 @@ fn answer_transfer(
 ) {
     let response = namf::Message::N1N2MessageTransferResponse(Response { id, result });
     ctx.send(smf, Message::Namf(response));
-}
-
-/// What the SMF learns if a phone is known but not connected (TS 29.518 §5.2.2.3.1.2).
-/// The AMF does not page it.
-fn without_connection(delivery: &Delivery) -> Result<Transferred, namf::Error> {
-    match delivery.gnb.as_ref().map(|part| &part.command) {
-        // This holds even if the message for the phone can be skipped. The specifications
-        // disagree here: TS 23.502 §4.3.4.2 step 3b answers that the message was not
-        // transferred, with no exception for a request that also has a part for the gNB.
-        // TS 29.518 demands this error and only recommends that answer, and it defines the
-        // protocol, so it wins. An SMF that releases a session must expect the error.
-        Some(ToGnb::Release(_)) => Err(namf::Error::UeInCmIdle),
-        None if delivery.skip_if_idle => Ok(Transferred::Skipped),
-        Some(ToGnb::SetUp(_)) | None => Err(namf::Error::UeNotReachable),
-    }
 }

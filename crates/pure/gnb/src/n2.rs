@@ -6,8 +6,9 @@ use rusty_core_codec::ngap::{
     AmfUeNgapId, Cause, CauseProtocol, CauseRadioNetwork, CriticalityDiagnostics,
     DownlinkNasTransport, ErrorIndication, InitialContextSetupFailure, InitialContextSetupRequest,
     InitialContextSetupResponse, InitialUeMessage, Message as Ngap, NgReset, NgSetupFailure,
-    NgSetupResponse, RanUeNgapId, Received, TimeToWait, TriggeringMessage, UeContextReleaseCommand,
-    UeContextReleaseComplete, UeContextReleaseRequest, UeNgapIds, UplinkNasTransport,
+    NgSetupResponse, Paging, RanUeNgapId, Received, TimeToWait, TriggeringMessage,
+    UeContextReleaseCommand, UeContextReleaseComplete, UeContextReleaseRequest, UeNgapIds,
+    UplinkNasTransport,
 };
 
 use crate::{
@@ -56,12 +57,17 @@ impl Gnb {
             Ngap::PduSessionResourceReleaseCommand(command) => {
                 self.release_sessions(command, ignored, ctx);
             }
+            Ngap::Paging(page) if self.setup == Setup::Complete => {
+                self.page(&page, ctx);
+                self.report_ignored((None, None), ignored, ctx);
+            }
             Ngap::NgReset(reset) if self.setup == Setup::Complete => {
                 self.reset(reset, ignored, ctx);
             }
             Ngap::ErrorIndication(error) => self.error_reported(&error, ctx),
 
             // Requests that only a gNB sends, or that come before the setup (TS 38.413 §10.4).
+            Ngap::Paging(_) => self.refuse(Paging::PROCEDURE_CODE, (None, None), ctx),
             Ngap::NgReset(_) => self.refuse(NgReset::PROCEDURE_CODE, (None, None), ctx),
             Ngap::NgSetupRequest(_) => {
                 let failure = NgSetupFailure {

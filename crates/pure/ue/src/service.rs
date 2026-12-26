@@ -9,7 +9,7 @@ use rusty_core_codec::{
     ngap::RrcEstablishmentCause,
 };
 use rusty_core_node::TimerId;
-use rusty_core_types::PduSessionId;
+use rusty_core_types::{PduSessionId, STmsi};
 use serde::{Deserialize, Serialize};
 
 use crate::{
@@ -36,6 +36,8 @@ pub(crate) struct Service {
     /// The sessions in which the phone wants to send something, but for which it has not asked
     /// yet.
     uplink_data: BTreeSet<PduSessionId>,
+    /// Whether the network called the phone, and has not answered it since.
+    is_called: bool,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -102,6 +104,7 @@ impl Service {
     /// Gives up what the phone wanted. What waits in the phone to be sent fails with it.
     pub(crate) fn fail_errands(&mut self, reason: SessionFailure, ctx: &mut Ctx<'_>) {
         self.uplink_data.clear();
+        self.is_called = false;
         for errand in core::mem::take(&mut self.errands) {
             errand.fail(reason, ctx);
         }
@@ -184,7 +187,8 @@ impl Registered {
     fn wants_service(&self) -> bool {
         let service = self.service.as_ref();
         service.is_some_and(|it| {
-            matches!(it.step, Step::Ready) && !(it.errands.is_empty() && it.uplink_data.is_empty())
+            matches!(it.step, Step::Ready)
+                && (it.is_called || !it.errands.is_empty() || !it.uplink_data.is_empty())
         })
     }
 
@@ -218,8 +222,32 @@ impl Registered {
 }
 
 impl Phone {
+    /// The network looks for the phone (§5.6.2.2.1). The phone answers also while T3525 runs
+    /// (§5.6.1.7 a), but not where the network refused to serve it. If it is connecting already, it
+    /// goes on with that (§5.6.2.2.3 b).
+    pub(crate) fn called(
+        &mut self,
+        mut registered: Registered,
+        identity: STmsi,
+        ctx: &mut Ctx<'_>,
+    ) -> State {
+        let is_meant = registered
+            .guti
+            .is_some_and(|guti| guti.s_tmsi() == identity);
+        if !is_meant || registered.has_radio() {
+            return State::Registered(registered);
+        }
+        ctx.emit(|| Event::Paged);
+        let service = registered.service.get_or_insert_default();
+        if !matches!(service.step, Step::Barred { .. }) {
+            service.stop(ctx);
+            service.is_called = true;
+        }
+        self.stay(registered, ctx)
+    }
+
     /// Asks for a connection or a user plane if the phone needs one and may ask (§5.6.1.1,
-    /// cases c to e, and §5.6.1.2.1). Otherwise it updates its registration if it has to. It
+    /// cases a and c to e, and §5.6.1.2.1). Otherwise it updates its registration if it has to. It
     /// does one after the other.
     pub(crate) fn connect_if_needed(
         &mut self,
@@ -231,7 +259,12 @@ impl Phone {
             return self.update_if_needed(registered, ctx);
         };
         let wanted = core::mem::take(&mut service.uplink_data);
-        let (kind, cause) = if wanted.is_empty() {
+        let (kind, cause) = if service.is_called {
+            (
+                ServiceType::MobileTerminated,
+                RrcEstablishmentCause::MtAccess,
+            )
+        } else if wanted.is_empty() {
             (ServiceType::Signalling, RrcEstablishmentCause::MoSignalling)
         } else {
             (ServiceType::Data, RrcEstablishmentCause::MoData)
@@ -482,7 +515,10 @@ impl Phone {
             }
             return self.stay(registered, ctx);
         }
-        service.attempts = service.attempts.saturating_add(1);
+        // An answer to a page does not count. If the network still wants something, it calls again.
+        if !core::mem::take(&mut service.is_called) {
+            service.attempts = service.attempts.saturating_add(1);
+        }
         if service.attempts >= MAX_ATTEMPTS {
             service.fail_errands(SessionFailure::NoAnswer, ctx);
             service.step = Step::Pausing(ctx.set_timer(PAUSE, Timer::ServicePause));

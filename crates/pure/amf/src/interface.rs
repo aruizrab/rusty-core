@@ -89,6 +89,8 @@ pub enum Timer {
     Function(AmfUeNgapId),
     /// The gNB has to let the phone go.
     Release(AmfUeNgapId),
+    /// T3513: a phone without a connection has to answer when it is called.
+    Paging(Supi),
 }
 
 /// What the AMF reports about itself. It names a phone by the number that it gave
@@ -151,6 +153,15 @@ pub enum Event {
     },
     /// The AMF serves a registered phone again.
     ServiceAccepted(AmfUeNgapId),
+    /// The AMF calls a phone without a connection, through the gNBs where it can be.
+    Paged {
+        /// The phone.
+        supi: Supi,
+        /// How often it did so in a row, with this time.
+        attempt: u8,
+    },
+    /// A phone did not answer when it was called, and the AMF gave up.
+    NotReached(Supi),
     /// The AMF does not serve a phone that says it is registered. The phone has to register
     /// from the start if the cause says so.
     ServiceRefused {

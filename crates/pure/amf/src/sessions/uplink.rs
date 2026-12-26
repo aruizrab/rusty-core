@@ -270,6 +270,7 @@ impl Amf {
         if let Some(activation) = self.phones.activation(id) {
             *activation = None;
         }
+        self.pages.answered(supi, ctx);
         for session in self.sessions.of(supi) {
             self.give_up_session(id, supi, session, ctx);
         }
@@ -278,6 +279,7 @@ impl Amf {
     /// Ends all sessions of a phone that is gone, at their SMFs. The gNB lets go of the
     /// phone as a whole.
     pub(crate) fn end_sessions(&mut self, supi: Supi, ctx: &mut Ctx<'_, Self>) {
+        self.pages.answered(supi, ctx);
         for session in self.sessions.of(supi) {
             self.end_session(supi, session, ctx);
         }

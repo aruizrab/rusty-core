@@ -25,6 +25,8 @@ const MAX_PLMNS: usize = 12;
 const MAX_SLICES: usize = 1024;
 /// `maxnoofAllowedS-NSSAIs`.
 const MAX_ALLOWED_SLICES: usize = 8;
+/// `maxnoofTAIforPaging`.
+const MAX_PAGING_AREAS: usize = 16;
 /// `maxnoofServedGUAMIs`.
 const MAX_SERVED_GUAMIS: usize = 256;
 
@@ -555,6 +557,52 @@ impl Aper for STmsi {
         write_bits(self.pointer().into(), 6, to)?;
         to.octet_array(&self.tmsi().0.to_be_bytes());
         Ok(())
+    }
+}
+
+/// Whom the AMF looks for (TS 38.413 §9.3.3.18).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PagingIdentity(pub STmsi);
+
+impl Aper for PagingIdentity {
+    fn read(from: &mut Decoder<'_>) -> Read<Self> {
+        from.choice(1)?;
+        Aper::read(from).map(Self)
+    }
+
+    fn write(&self, to: &mut Writer<'_>) -> Write {
+        to.index(0, 2, false);
+        self.0.write(to)
+    }
+}
+
+/// Where the AMF looks for a phone: 1 to 16 tracking areas (TS 38.413 §9.2.4.1).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PagingAreas(pub Vec<Tai>);
+
+impl Aper for PagingAreas {
+    fn read(from: &mut Decoder<'_>) -> Read<Self> {
+        let areas = from.list::<PagingArea>(MAX_PAGING_AREAS)?;
+        Ok(Self(areas.into_iter().map(|PagingArea(tai)| tai).collect()))
+    }
+
+    fn write(&self, to: &mut Writer<'_>) -> Write {
+        let areas: Vec<_> = self.0.iter().copied().map(PagingArea).collect();
+        write_list(&areas, MAX_PAGING_AREAS, to)
+    }
+}
+
+/// An item of the list, which has a sequence of its own around the area.
+struct PagingArea(Tai);
+
+impl Aper for PagingArea {
+    fn read(from: &mut Decoder<'_>) -> Read<Self> {
+        from.sequence(|from, []| Aper::read(from).map(Self))
+    }
+
+    fn write(&self, to: &mut Writer<'_>) -> Write {
+        begin_sequence(to, []);
+        self.0.write(to)
     }
 }
 

@@ -64,12 +64,15 @@ impl HideKeys for Message {
                     nas: NasPdu(_),
                 }
                 | Uplink::Nas(NasPdu(_))
+                | Uplink::Listen(_)
+                | Uplink::StopListening(_)
                 | Uplink::Release,
             )
             | Self::Downlink(
                 Downlink::Reject
                 | Downlink::Nas(NasPdu(_))
                 | Downlink::SessionReady { .. }
+                | Downlink::Page(_)
                 | Downlink::Release,
             ) => self.clone(),
             Self::Uplink(Uplink::Data {
@@ -215,6 +218,12 @@ pub enum Uplink {
         /// The packet.
         packet: IpPacket,
     },
+    /// The phone has no connection, and listens for pages with this identity from now on. There
+    /// is no such message in RRC: a real gNB sends a page to nobody in particular, and everyone
+    /// in the cell hears it (TS 38.331 §5.3.2). Here the gNB has to know who that is.
+    Listen(STmsi),
+    /// The phone does not listen there any more with this identity.
+    StopListening(STmsi),
     /// The phone drops the connection. There is no such message in RRC. It stands for
     /// what a gNB does to find out that a phone is gone.
     Release,
@@ -240,6 +249,9 @@ pub enum Downlink {
         /// The session.
         session: PduSessionId,
     },
+    /// The core looks for the phone with this identity (TS 38.331 §5.3.2). It is for phones
+    /// without a connection.
+    Page(STmsi),
     /// The connection ends, or there was none.
     Release,
 }
@@ -284,6 +296,8 @@ pub enum Timer {
 /// What a phone reports about itself.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub enum Event {
+    /// The network called the phone, which has no connection, because something waits for it.
+    Paged,
     /// The network proved that it is genuine, and the phone answered its challenge.
     NetworkAuthenticated,
     /// The phone refused a challenge.

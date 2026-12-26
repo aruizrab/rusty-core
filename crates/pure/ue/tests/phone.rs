@@ -1263,7 +1263,14 @@ fn a_saved_phone_continues_as_if_nothing_happened() {
         let saved = serde_json::to_string(&bench.sim).unwrap();
         let sim: Sim<Phone> = serde_json::from_str(&saved).unwrap();
         let network = bench.network.clone();
-        (saved, Bench { sim, network })
+        (
+            saved,
+            Bench {
+                sim,
+                network,
+                listens: None,
+            },
+        )
     };
     let (mut challenged, expected) = Bench::challenged();
     let (_, mut restored) = copy(&challenged);

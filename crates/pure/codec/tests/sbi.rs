@@ -11,7 +11,7 @@ use rusty_core_codec::{
     ngap::Transfer,
     sbi::{
         Challenge, Request, RequestId, Response, Resynchronization,
-        namf::{self, N1N2MessageTransfer, Transferred},
+        namf::{self, N1N2MessageTransfer, NotifyTransferFailure, Transferred},
         nausf::{self, Answer, AuthCtxId, Authentication, Confirm, Confirmation},
         nsmf::{
             self, CreateError, CreateSmContext, Error, FromGnb, NotifySmContextStatus,
@@ -212,6 +212,7 @@ fn what_an_smf_starts_is_saved_and_has_no_keys() {
             nas,
             gnb,
             skip_if_idle: true,
+            notify: Some(SmContextRef(7)),
         },
     };
     let nas = Some(NasContainer(vec![0x2E, 5, 1, 0xC2]));
@@ -222,6 +223,20 @@ fn what_an_smf_starts_is_saved_and_has_no_keys() {
         namf::Message::N1N2MessageTransferResponse(both.respond(Err(namf::Error::UeNotReachable))),
         namf::Message::N1N2MessageTransfer(both),
         namf::Message::N1N2MessageTransfer(transfer(None, None)),
+    ]);
+
+    let not_reached = Request {
+        id: ID,
+        operation: NotifyTransferFailure {
+            context: SmContextRef(7),
+        },
+    };
+    check_without_keys(vec![
+        namf::Message::NotifyTransferFailureResponse(not_reached.respond(Ok(()))),
+        namf::Message::NotifyTransferFailureResponse(
+            not_reached.respond(Err(namf::Error::ContextNotFound)),
+        ),
+        namf::Message::NotifyTransferFailure(not_reached),
     ]);
 
     let gone = Request {

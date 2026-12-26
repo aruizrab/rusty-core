@@ -14,7 +14,7 @@ use rusty_core_codec::{
     nas::{GmmCause, NasContainer},
     sbi::{
         RequestId, namf,
-        nsmf::{self, ToGnb},
+        nsmf::{self, SmContextRef, ToGnb},
     },
 };
 use rusty_core_node::{Ctx, NodeId};
@@ -40,6 +40,8 @@ pub(crate) struct Delivery {
     /// The SMF that wants to know what became of it, and its question. `None` if it is
     /// the answer to a question of the AMF, or from the AMF itself.
     asked_by: Option<(NodeId, RequestId)>,
+    /// How that SMF wants to be told if the phone does not answer when it is called.
+    notify: Option<SmContextRef>,
 }
 
 /// What the gNB has to do.
@@ -62,7 +64,10 @@ impl Amf {
             namf::Message::N1N2MessageTransfer(request) => {
                 self.transfer_requested(from, request, ctx);
             }
-            namf::Message::N1N2MessageTransferResponse(_) => ctx.emit(|| Event::Ignored),
+            // The SMF knows now, or does not have the session any more.
+            namf::Message::NotifyTransferFailureResponse(_) => {}
+            namf::Message::N1N2MessageTransferResponse(_)
+            | namf::Message::NotifyTransferFailure(_) => ctx.emit(|| Event::Ignored),
         }
     }
 

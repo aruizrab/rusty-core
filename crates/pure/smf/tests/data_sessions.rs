@@ -11,8 +11,9 @@ mod common;
 
 use std::{cell::RefCell, collections::BTreeMap, net::Ipv4Addr, rc::Rc, time::Duration};
 
-use common::{Network, UDM, UPF, deliver, smf_config};
+use common::{INTERNET, Network, UDM, UPF, deliver, smf_config};
 use rusty_core_codec::{
+    icmp::{Echo, EchoKind},
     nas::{
         NasContainer,
         sm::{
@@ -31,7 +32,7 @@ use rusty_core_codec::{
     },
     sbi::{
         Request, RequestId, Response,
-        namf::{self, N1N2MessageTransfer, Transferred},
+        namf::{self, N1N2MessageTransfer, NotifyTransferFailure, Transferred},
         nsmf::{
             self, CreateError, CreateSmContext, FromGnb, NotifySmContextStatus, ReleaseSmContext,
             SmContextRef, ToGnb, UpdateError, UpdateSmContext, Updated, UserPlaneState,
@@ -39,10 +40,12 @@ use rusty_core_codec::{
         nudm::{self, Allowed, DefaultQos, SessionData},
     },
     session::{Ambr, Arp, ArpPriority, BitRate, FiveQi, SessionType, SscMode},
+    traffic::IpPacket,
 };
 use rusty_core_node::NodeId;
 use rusty_core_smf::{self as smf, AddressRange, Command, DataNetwork, Event, Message, Smf};
 use rusty_core_types::{Dnn, PduSessionId, Qfi, Supi, Teid};
+use rusty_core_upf as upf;
 
 const AMF: NodeId = NodeId::new(6, 0);
 const OTHER_AMF: NodeId = NodeId::new(6, 1);
@@ -2022,7 +2025,12 @@ fn suspended() -> (Core, SmContextRef, Request<N1N2MessageTransfer>) {
     let mut core = Core::new();
     let (context, transfer) = core.offered(1);
     core.answer_transfer(&transfer, Ok(Transferred::Initiated));
-    core.gnb_says(context, gnb_is_ready()).0.unwrap();
+    let (_, sent) = core.gnb_says(context, gnb_is_ready());
+    let [Message::Nudm(nudm::Message::RegisterSmf(request))] = &sent[..] else {
+        panic!("{sent:?}");
+    };
+    let answer = nudm::Message::RegisterSmfResponse(request.respond(Ok(())));
+    core.network.arrive_at_smf(UDM, answer);
     core.reported();
     core.suspend(context);
     assert_eq!(core.updated().0, DONE);
@@ -2170,4 +2178,163 @@ fn a_session_that_the_phone_does_not_have_gets_no_tunnel() {
     core.activate(context);
     let error = core.updated().0.unwrap_err().error;
     assert_eq!(error, nsmf::Error::SystemFailure);
+}
+
+/// A packet for the phone arrives in the UPF. Returns what the UPF reported.
+fn data_arrives(core: &mut Core) -> Vec<upf::Event> {
+    let echo = Echo {
+        kind: EchoKind::Request,
+        source: Ipv4Addr::new(203, 0, 113, 1),
+        destination: FIRST,
+        identifier: 1,
+        sequence: 1,
+        data: &[],
+    };
+    let packet = IpPacket {
+        octets: echo.encode().unwrap(),
+        stands_for: None,
+    };
+    core.network
+        .arrive_at_upf(INTERNET, upf::Message::N6(packet));
+    core.network.settle().1
+}
+
+/// The phone did not answer the call of the AMF.
+fn not_reached(core: &mut Core, amf: NodeId, context: SmContextRef) {
+    let operation = NotifyTransferFailure { context };
+    let id = core.next();
+    let request = namf::Message::NotifyTransferFailure(Request { id, operation });
+    core.network.arrive_at_smf(amf, request);
+}
+
+fn dropped(events: &[upf::Event]) -> usize {
+    let is_dropped = |event: &&upf::Event| matches!(event, upf::Event::Dropped { .. });
+    events.iter().filter(is_dropped).count()
+}
+
+/// TS 23.502 §4.2.3.3, steps 1 to 5.
+#[test]
+fn a_phone_is_called_for_packets_that_wait() {
+    let (mut core, context, first) = suspended();
+    let calls = |core: &mut Core| {
+        assert_eq!(dropped(&data_arrives(core)), 0);
+        let call = core.transfer();
+        let N1N2MessageTransfer {
+            nas,
+            gnb,
+            skip_if_idle,
+            notify,
+            ..
+        } = &call.operation;
+        assert_eq!((nas, gnb), (&None, &first.operation.gnb));
+        assert_eq!((*skip_if_idle, *notify), (false, Some(context)));
+        // More packets change nothing.
+        assert_eq!(dropped(&data_arrives(core)), 0);
+        assert_eq!(core.sent(), []);
+        call
+    };
+
+    // The phone does not answer, and the next packet makes the AMF call it again.
+    let call = calls(&mut core);
+    core.answer_transfer(&call, Ok(Transferred::Attempting));
+    core.network.run(SECONDS * 30);
+    assert_eq!(core.sent(), []);
+    not_reached(&mut core, OTHER_AMF, context);
+    not_reached(&mut core, AMF, context);
+    let answers = core.sent().into_iter().map(|(_, message)| match message {
+        Message::Namf(namf::Message::NotifyTransferFailureResponse(answer)) => answer.result,
+        other => panic!("unexpected {other:?}"),
+    });
+    let unknown = Err(namf::Error::ContextNotFound);
+    assert_eq!(Vec::from_iter(answers), [unknown, Ok(())]);
+    assert_eq!(dropped(&core.network.settle().1), 2);
+    assert_suspended(&core);
+
+    // The AMF cannot reach it at all.
+    let call = calls(&mut core);
+    core.answer_transfer(&call, Err(namf::Error::UeNotReachable));
+    assert_eq!(dropped(&core.network.settle().1), 2);
+
+    // It answers.
+    let call = calls(&mut core);
+    core.answer_transfer(&call, Ok(Transferred::Attempting));
+    core.activate(context);
+    assert_eq!(core.updated(), (Ok(again(&first)), vec![]));
+    assert_eq!(core.gnb_says(context, gnb_is_ready()), (DONE, vec![]));
+    assert_eq!(dropped(&core.network.settle().1), 0);
+    // This comes too late.
+    not_reached(&mut core, AMF, context);
+    core.sent();
+    assert_tunnel(&core, GNB);
+}
+
+/// Step 4a: the phone has a connection, only not for this session.
+#[test]
+fn a_connected_phone_gets_its_user_plane_at_once() {
+    let (mut core, context, _) = suspended();
+    data_arrives(&mut core);
+    let call = core.transfer();
+    core.answer_transfer(&call, Ok(Transferred::Initiated));
+    assert_eq!(core.gnb_says(context, gnb_is_ready()), (DONE, vec![]));
+    assert_tunnel(&core, GNB);
+}
+
+#[test]
+fn the_amf_is_asked_again_when_it_has_no_time() {
+    for error in [
+        namf::Error::RegistrationOngoing,
+        namf::Error::AlreadyPaging,
+        namf::Error::InsufficientResources,
+    ] {
+        let (mut core, context, _) = suspended();
+        data_arrives(&mut core);
+        for _ in 0..3 {
+            let call = core.transfer();
+            core.answer_transfer(&call, Err(error));
+            assert_eq!(core.sent(), []);
+            core.network.run(SECONDS * 2);
+        }
+        // The phone comes back by itself before the next try.
+        let call = core.transfer();
+        core.answer_transfer(&call, Err(error));
+        core.activate(context);
+        assert!(core.updated().0.is_ok());
+        core.network.run(SECONDS * 10);
+        assert_eq!(core.sent(), []);
+    }
+}
+
+/// The connection ends before the gNB has the session. Packets that come then need another call.
+#[test]
+fn a_phone_that_is_lost_again_is_called_again() {
+    let (mut core, context, _) = suspended();
+    data_arrives(&mut core);
+    let call = core.transfer();
+    core.answer_transfer(&call, Ok(Transferred::Attempting));
+    core.activate(context);
+    assert!(core.updated().0.is_ok());
+    core.suspend(context);
+    assert_eq!(core.updated(), (DONE, vec![]));
+    data_arrives(&mut core);
+    core.transfer();
+}
+
+/// The UDM is asked at the same time whether the session can stay, and its answer counts too.
+#[test]
+fn the_answer_of_the_udm_is_not_forgotten() {
+    let mut core = Core::new();
+    let (context, transfer) = core.offered(1);
+    core.answer_transfer(&transfer, Ok(Transferred::Initiated));
+    let (_, sent) = core.gnb_says(context, gnb_is_ready());
+    let [Message::Nudm(nudm::Message::RegisterSmf(request))] = &sent[..] else {
+        panic!("{sent:?}");
+    };
+    core.suspend(context);
+    assert_eq!(core.updated().0, DONE);
+    data_arrives(&mut core);
+    assert_eq!(core.sent(), []);
+    let answer = nudm::Message::RegisterSmfResponse(request.respond(Ok(())));
+    core.network.arrive_at_smf(UDM, answer);
+    core.network.run(SECONDS * 2);
+    assert_eq!(core.transfer().operation.notify, Some(context));
 }

@@ -3,6 +3,7 @@
 
 use rusty_core_codec::{
     nas::sm::SmCause,
+    pfcp::SessionModificationRequest,
     sbi::nsmf::{Error, SmContextRef, ToGnb, Updated},
 };
 use rusty_core_node::Ctx;
@@ -29,15 +30,13 @@ impl Smf {
                     answer_update(earlier, Ok(Updated::default()), ctx);
                 }
             }
-            Stage::Active => self.drop_tunnel(id, Some(update), None, ctx),
+            // If the gNB was only about to get it, packets may have come since the UPF told of the
+            // first ones. It has to tell again.
+            Stage::Active | Stage::Activating => self.drop_tunnel(id, Some(update), None, ctx),
             Stage::Suspending { then_activate, .. } => {
                 if let Some(outdated) = then_activate.take() {
                     answer_update(outdated, Err(update_error(Error::SystemFailure)), ctx);
                 }
-                answer_update(update, Ok(Updated::default()), ctx);
-            }
-            Stage::Activating => {
-                self.enter(id, Stage::Suspended, None, ctx);
                 answer_update(update, Ok(Updated::default()), ctx);
             }
             // The phone did not get it, or the SMF does not learn that it did. If it has it,
@@ -56,12 +55,24 @@ impl Smf {
         }
     }
 
-    /// Has the UPF keep packets for the phone instead of sending them to the gNB.
-    fn drop_tunnel(
+    /// Has the UPF keep packets for the phone instead of sending them to the gNB, and tell about
+    /// the next one.
+    pub(super) fn drop_tunnel(
         &mut self,
         id: SmContextRef,
         update: Option<Asker>,
         then_activate: Option<Asker>,
+        ctx: &mut Ctx<'_, Self>,
+    ) {
+        self.take_down(id, (update, then_activate), rules::towards_nobody(), ctx);
+    }
+
+    /// Makes these changes in the UPF, after which the session is suspended.
+    pub(super) fn take_down(
+        &mut self,
+        id: SmContextRef,
+        (update, then_activate): (Option<Asker>, Option<Asker>),
+        changes: SessionModificationRequest,
         ctx: &mut Ctx<'_, Self>,
     ) {
         let session = self.data_sessions.contexts.get(&id);
@@ -71,7 +82,6 @@ impl Smf {
             then_activate,
         };
         self.enter(id, stage, None, ctx);
-        let changes = rules::towards_nobody();
         if plane.is_none_or(|seid| self.modify(seid, changes, ctx).is_err()) {
             self.user_plane_failed(id, SmCause::NetworkFailure, ctx);
         }

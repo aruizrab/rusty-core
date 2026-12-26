@@ -11,9 +11,10 @@ use rusty_core_types::{Guami, STmsi, Snssai};
 
 use super::{
     AmfUeNgapId, Cause, ConnectionIds, Criticality, CriticalityDiagnostics, DecodeError,
-    EncodeError, Fault, GlobalGnbId, KGnb, ListedSession, NasPdu, NodeName, PagingDrx, PlmnSupport,
-    RanUeNgapId, ResetType, RrcEstablishmentCause, ServedGuami, SessionItem, SessionToSetUp,
-    SupportedTa, TimeToWait, TriggeringMessage, UeNgapIds, UeSecurityCapabilities, UserLocation,
+    EncodeError, Fault, GlobalGnbId, KGnb, ListedSession, NasPdu, NodeName, PagingAreas, PagingDrx,
+    PagingIdentity, PlmnSupport, RanUeNgapId, ResetType, RrcEstablishmentCause, ServedGuami,
+    SessionItem, SessionToSetUp, SupportedTa, TimeToWait, TriggeringMessage, UeNgapIds,
+    UeSecurityCapabilities, UserLocation,
     elements::Requested,
     error::Header,
     ies::{self, Presence, Sending},
@@ -406,6 +407,16 @@ messages! {
         19 Ignore Optional diagnostics: CriticalityDiagnostics,
     }
 
+    /// The AMF looks for a phone that has no connection (TS 38.413 §9.2.4.1).
+    Paging = 24 Initiating Ignore {
+        /// Whom it looks for.
+        115 Ignore Required identity: PagingIdentity,
+        /// How often the phone listens, if that is not what the gNB does by default.
+        50 Ignore Optional drx: PagingDrx,
+        /// Where it can be.
+        103 Ignore Required tracking_areas: PagingAreas,
+    }
+
     /// Reports a fault in a message that has no answer of its own
     /// (TS 38.413 §9.2.6.13). A sender sets the cause, the diagnostics or both
     /// (§8.7.5.2).
@@ -433,7 +444,9 @@ impl Message {
             | Self::NgSetupResponse(_)
             | Self::NgSetupFailure(_)
             | Self::NgReset(_)
-            | Self::NgResetAcknowledge(_) => false,
+            | Self::NgResetAcknowledge(_)
+            // It has no connection yet (TS 38.413 §8.5.1.1).
+            | Self::Paging(_) => false,
             Self::InitialUeMessage(_)
             | Self::DownlinkNasTransport(_)
             | Self::UplinkNasTransport(_)

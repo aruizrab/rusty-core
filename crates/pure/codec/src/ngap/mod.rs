@@ -46,16 +46,16 @@ mod session;
 pub use cause::{Cause, CauseMisc, CauseNas, CauseProtocol, CauseRadioNetwork, CauseTransport};
 pub use elements::{
     AmfUeNgapId, CellIdentity, Criticality, CriticalityDiagnostics, GlobalGnbId, IeDiagnostics,
-    IeError, InvalidElement, KGnb, NasPdu, NodeName, PagingDrx, PlmnSupport, RanUeNgapId,
-    RrcEstablishmentCause, ServedGuami, SupportedTa, TimeToWait, TriggeringMessage, UeNgapIds,
-    UeSecurityCapabilities, UserLocation,
+    IeError, InvalidElement, KGnb, NasPdu, NodeName, PagingAreas, PagingDrx, PagingIdentity,
+    PlmnSupport, RanUeNgapId, RrcEstablishmentCause, ServedGuami, SupportedTa, TimeToWait,
+    TriggeringMessage, UeNgapIds, UeSecurityCapabilities, UserLocation,
 };
 pub use error::{DecodeError, EncodeError, Fault};
 pub use hide::{with_other_identities, without_keys};
 pub use messages::{
     DownlinkNasTransport, ErrorIndication, InitialContextSetupFailure, InitialContextSetupRequest,
     InitialContextSetupResponse, InitialUeMessage, Message, NgReset, NgResetAcknowledge,
-    NgSetupFailure, NgSetupRequest, NgSetupResponse, PduSessionResourceReleaseCommand,
+    NgSetupFailure, NgSetupRequest, NgSetupResponse, Paging, PduSessionResourceReleaseCommand,
     PduSessionResourceReleaseResponse, PduSessionResourceSetupRequest,
     PduSessionResourceSetupResponse, Received, UeContextReleaseCommand, UeContextReleaseComplete,
     UeContextReleaseRequest, UplinkNasTransport,

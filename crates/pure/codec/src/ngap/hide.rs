@@ -5,7 +5,7 @@ use rusty_core_types::{Msin, Plmn};
 use super::{
     DownlinkNasTransport, ErrorIndication, InitialContextSetupFailure, InitialContextSetupRequest,
     InitialContextSetupResponse, InitialUeMessage, KGnb, Message, NasPdu, NgReset,
-    NgResetAcknowledge, NgSetupFailure, NgSetupRequest, NgSetupResponse,
+    NgResetAcknowledge, NgSetupFailure, NgSetupRequest, NgSetupResponse, Paging,
     PduSessionResourceReleaseCommand, PduSessionResourceReleaseResponse,
     PduSessionResourceSetupRequest, PduSessionResourceSetupResponse, UeContextReleaseCommand,
     UeContextReleaseComplete, UeContextReleaseRequest, UplinkNasTransport, session::SessionToSetUp,
@@ -206,6 +206,11 @@ fn parts(message: &Message) -> Parts<'_> {
         | Message::NgResetAcknowledge(NgResetAcknowledge {
             connections: _,
             diagnostics: _,
+        })
+        | Message::Paging(Paging {
+            identity: _,
+            drx: _,
+            tracking_areas: _,
         })
         | Message::ErrorIndication(ErrorIndication {
             amf_ue_id: _,

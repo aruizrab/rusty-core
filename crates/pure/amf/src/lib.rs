@@ -61,9 +61,8 @@
 //! ```
 //!
 //! Then the gNB lets the phone go. If the phone has to leave, the AMF sends the request, and
-//! the phone the answer. A phone without a connection learns nothing yet, because there is no
-//! paging. The AMF only stops to count it as registered, and has it register from the start
-//! when it asks for a service.
+//! the phone the answer. A phone without a connection learns nothing. The AMF only stops to count
+//! it as registered, and has it register from the start when it asks for a service.
 //!
 //! The AMF also tells the UDM about a phone that it rejects after `RegisterAmf`, or that
 //! cannot come back.
@@ -88,6 +87,21 @@
 //! A registered phone that lost its connection asks for a service (TS 24.501 §5.6.1). Both
 //! sides say which sessions they have, so that they agree afterwards. If the AMF cannot check
 //! the request, the phone has to register from the start.
+//!
+//! # When something waits for a phone
+//!
+//! ```text
+//! phone                         AMF                       SMF
+//!  │                            │<─ N1N2MessageTransfer ───│ packets wait in the UPF
+//!  │                            │── attempting ───────────>│
+//!  │<─ Paging, through gNBs ────│                          │
+//!  │── Service Request ────────>│                          │ as above, and the AMF asks
+//!  │                            │── UpdateSmContext ──────>│ for this session by itself
+//! ```
+//!
+//! The AMF has every gNB call the phone that has a cell in the tracking area where the phone was
+//! last (TS 23.502 §4.2.3.3, TS 24.501 §5.6.2). If the phone does not answer three calls, the AMF
+//! tells the SMF.
 //!
 //! # When something goes wrong
 //!
@@ -118,7 +132,8 @@
 //! # What it leaves out
 //!
 //! - It never loses a part of its own state, so it does not start an NG Reset.
-//! - There is no paging. A phone without a connection counts as not reachable.
+//! - It calls a phone only for packets, not for a message of the SMF or to tell it to leave
+//!   (issue #415). Nothing is more urgent than something else, so a second SMF has to ask again.
 //! - It waits for an SMF without a time limit. A phone asks again if nothing happens.
 //! - Sessions for emergencies, over several accesses, or from another access or 4G.
 //! - It has the SMFs take the user plane down before it lets the gNB release a phone, but
@@ -159,6 +174,7 @@ mod interface;
 mod n2;
 mod nas_transport;
 mod ng_setup;
+mod paging;
 mod phones;
 mod refusal;
 mod registration;
@@ -181,6 +197,7 @@ use rusty_core_types::{Dnn, GnbId, Guami, Plmn, Snssai, Supi, Tac};
 use serde::{Deserialize, Serialize};
 
 pub use interface::{Command, Departure, Event, Failure, Message, Timer};
+use paging::Pages;
 use phones::Phones;
 pub use phones::Registration;
 use sessions::contexts::Sessions;
@@ -248,6 +265,7 @@ pub struct Amf {
     gnbs: BTreeMap<NodeId, Gnb>,
     phones: Phones,
     sessions: Sessions,
+    pages: Pages,
     /// The phones for which the UDM was told that this AMF serves them.
     known_to_udm: BTreeSet<Supi>,
 }
@@ -266,6 +284,7 @@ impl Amf {
             gnbs: BTreeMap::new(),
             phones: Phones::default(),
             sessions: Sessions::default(),
+            pages: Pages::default(),
             known_to_udm: BTreeSet::new(),
         })
     }

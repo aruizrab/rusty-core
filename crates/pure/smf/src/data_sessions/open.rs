@@ -34,7 +34,7 @@ use crate::{
 const UDM_TIMEOUT: Duration = Duration::from_secs(10);
 /// How long to wait before the AMF is asked again about a phone that was registering, and
 /// how often to ask. Our choice.
-const RETRY_AFTER: Duration = Duration::from_secs(2);
+pub(super) const RETRY_AFTER: Duration = Duration::from_secs(2);
 const MAX_TRIES: u8 = 5;
 /// How long the AMF and the gNB may take to set a session up. Our choice: longer than the
 /// AMF holds messages back while a phone switches to new keys, which can take 30 seconds.
@@ -258,6 +258,7 @@ impl Smf {
             nas: session.reject(EstablishmentReject::new(cause)),
             gnb: None,
             skip_if_idle: true,
+            notify: None,
         };
         let request = |id| namf::Message::N1N2MessageTransfer(Request { id, operation }).into();
         self.tell(session.amf, request, ctx);
@@ -304,6 +305,7 @@ impl Smf {
             nas: Some(offer.accept.clone()),
             gnb: session.for_gnb.clone().map(nsmf::ToGnb::SetUp),
             skip_if_idle: false,
+            notify: None,
         };
         offer.tries += 1;
         self.enter(id, Stage::Offering(offer), Some(GNB_TIMEOUT), ctx);
@@ -329,6 +331,7 @@ impl Smf {
                 let offer = offer.clone();
                 self.enter(id, Stage::Postponed(offer), Some(RETRY_AFTER), ctx);
             }
+            (Stage::Suspended, result) => self.wake_answered(id, result, ctx),
             // A release is tried again anyway when the timer expires.
             (_, Ok(Transferred::Initiated))
             | (
@@ -393,10 +396,7 @@ impl Smf {
                 self.close(id, End::Refused(cause), ctx);
             }
             // TS 29.502 §5.2.2.3.2.2, step 3. The session stays without a tunnel.
-            Stage::Activating => {
-                self.enter(id, Stage::Suspended, None, ctx);
-                answer_update(update, Ok(Updated::default()), ctx);
-            }
+            Stage::Activating => self.drop_tunnel(id, Some(update), None, ctx),
             Stage::Releasing(_) => self.gnb_released(id, update, ctx),
             _ => answer_update(update, Err(update_error(nsmf::Error::SystemFailure)), ctx),
         }

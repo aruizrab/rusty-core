@@ -81,6 +81,12 @@ pub enum Uplink {
         /// The packet.
         packet: IpPacket,
     },
+    /// The phone has no connection, and listens for pages with this identity from now on. There
+    /// is no such message in RRC: a real gNB sends a page to nobody in particular, and everyone
+    /// in the cell hears it (TS 38.331 §5.3.2). Here the gNB has to know who that is.
+    Listen(STmsi),
+    /// The phone does not listen here any more with this identity.
+    StopListening(STmsi),
     /// The phone drops the connection. There is no such message in RRC. It stands for
     /// what a gNB does to find out that a phone is gone.
     Release,
@@ -96,6 +102,8 @@ impl HideKeys for Uplink {
                 nas: NasPdu(_),
             }
             | Self::Nas(NasPdu(_))
+            | Self::Listen(_)
+            | Self::StopListening(_)
             | Self::Release => self.clone(),
             Self::Data {
                 session,
@@ -131,6 +139,9 @@ pub enum Downlink {
         /// The session.
         session: PduSessionId,
     },
+    /// The core looks for the phone with this identity (TS 38.331 §5.3.2). It is for phones
+    /// without a connection.
+    Page(STmsi),
     /// The connection ends, or there was none.
     Release,
 }
@@ -139,9 +150,11 @@ pub enum Downlink {
 impl HideKeys for Downlink {
     fn without_keys(&self) -> Self {
         match self {
-            Self::Reject | Self::Nas(NasPdu(_)) | Self::SessionReady { .. } | Self::Release => {
-                self.clone()
-            }
+            Self::Reject
+            | Self::Nas(NasPdu(_))
+            | Self::SessionReady { .. }
+            | Self::Page(_)
+            | Self::Release => self.clone(),
             Self::Data { session, packet } => Self::Data {
                 session: *session,
                 packet: packet.without_keys(),
@@ -190,6 +203,11 @@ pub enum Event {
         phone: NodeId,
         /// The number that the gNB gave it.
         ran_ue_id: RanUeNgapId,
+    },
+    /// The AMF looks for a phone that listens here, and the gNB called it.
+    PhonePaged {
+        /// The phone.
+        phone: NodeId,
     },
     /// A phone was turned away, because the AMF has not accepted the gNB or the
     /// first message of the phone is too long.

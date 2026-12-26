@@ -49,6 +49,16 @@
 //!  │── tunnel ────────>│── Update ───────>│── Session Modification ────>│
 //! ```
 //!
+//! The UPF says when it keeps the first packet. The SMF then asks the AMF to
+//! call the phone (TS 23.502 §4.2.3.3). If it does not answer, the UPF drops them.
+//!
+//! ```text
+//! phone, gNB          AMF                 SMF            UDM            UPF
+//!  │                   │                  │<── Session Report ──────────│ packets wait
+//!  │<─ Paging ─────────│<─ N1N2Transfer ──│               │              │
+//!  │── back, as above ─>
+//! ```
+//!
 //! If something fails halfway, the phone is told why if it can be, the AMF is told that the
 //! session is gone, and the UPF deletes what it has. Only then somebody else can get the
 //! address.

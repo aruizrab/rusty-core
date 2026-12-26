@@ -40,18 +40,20 @@ impl Activation {
 impl Amf {
     /// Asks the SMFs for the user planes that the gNB does not have (steps 4 and 11). Each
     /// one goes to the gNB as soon as its SMF has answered, but the phone gets its answer after
-    /// all SMFs (step 12). Returns the answer if there is nothing to wait for.
+    /// all SMFs (step 12). The same goes for the sessions for which the phone was `called`.
+    /// Returns the answer if there is nothing to wait for.
     pub(crate) fn activate_sessions(
         &mut self,
         id: AmfUeNgapId,
         supi: Supi,
         wish: Wish,
+        called: &[PduSessionId],
         ctx: &mut Ctx<'_, Self>,
     ) -> Option<ServiceAccept> {
         // A phone that repeats its request still waits for the same.
         let earlier = self.phones.activation(id).and_then(Option::take);
         let mut questions = earlier.map_or_else(Vec::new, |earlier| earlier.questions);
-        for &session in wish.uplink_data.iter().flatten() {
+        for &session in wish.uplink_data.iter().flatten().chain(called) {
             let is_asked = questions.iter().any(|(_, other)| *other == session);
             if !is_asked && self.is_missing(id, session) {
                 let to = UserPlaneState::Activating;
