@@ -19,14 +19,21 @@
 //! [`traffic`](rusty_core_codec::traffic). The UPF does the same with it as with one
 //! packet, but counts all of them.
 //!
+//! # When it buffers
+//!
+//! If a rule says so, packets for a phone wait until the rule changes, up to 32 messages for
+//! each session. The first of each flow is reported to the SMF, if the rule asks for that. A
+//! buffering action rule (BAR) can only be empty, because the UPF announces none of the
+//! features that its parameters need.
+//!
 //! # What it refuses
 //!
 //! A request with a rule that the UPF could not apply is refused as a whole and changes
 //! nothing (TS 29.244 §5.2.9). That includes a rule of which it does not understand a
 //! part, because without that part the rule would mean something else. It has no usage
-//! reports, buffering, predefined rules, detection of applications or of inactivity, no
+//! reports, predefined rules, detection of applications or of inactivity, no
 //! addresses for phones to choose from, no tunnels to other UPFs (N9), no forwarding
-//! from one gNB to another, no marking of packets to data networks, no rules for packets
+//! from one gNB to another, no buffering of packets from phones, no marking of packets to data networks, no rules for packets
 //! that belong to no session, and only IPv4 sessions.
 //!
 //! # What it ignores
@@ -41,6 +48,7 @@
 extern crate alloc;
 
 mod association;
+mod buffering;
 mod filter;
 mod forwarding;
 mod interface;
@@ -59,6 +67,7 @@ use rusty_core_types::Teid;
 use serde::{Deserialize, Serialize};
 
 use association::Association;
+use buffering::DownlinkData;
 pub use interface::{DropReason, End, Event, Message, Timer};
 pub use rules::Rules;
 pub use sessions::{Session, Traffic};
@@ -125,6 +134,15 @@ impl Gnbs {
     }
 }
 
+/// What the UPF asks an SMF for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+enum Purpose {
+    /// Whether it still works.
+    Heartbeat,
+    /// To know that packets wait for the phone of a session.
+    Report(Seid, DownlinkData),
+}
+
 /// The state of a UPF.
 ///
 /// After a restart it is a new one, with the same configuration.
@@ -135,8 +153,7 @@ pub struct Upf {
     started: Timestamp,
     /// Until when it does not report unknown tunnels to gNBs.
     silent_until: Time,
-    /// The UPF only asks for heartbeats, so there is nothing to say about a request.
-    delivery: Delivery<()>,
+    delivery: Delivery<Purpose>,
     associations: BTreeMap<NodeId, Association>,
     /// By the identifier that the UPF chose.
     sessions: BTreeMap<Seid, Session>,
@@ -202,14 +219,27 @@ impl Upf {
                     self.answer(reply, session, answer.body, ctx);
                 }
             }
-            Arrival::Response((), result) => {
+            Arrival::Response(purpose, result) => {
                 if result.is_ok() {
                     self.hear(from, ctx);
                 }
-                self.heartbeat_answered(from, result, ctx);
+                self.answered(from, purpose, result, ctx);
             }
             Arrival::Repeated => self.hear(from, ctx),
             Arrival::Discarded => ctx.emit(|| Event::Ignored),
+        }
+    }
+
+    fn answered(
+        &mut self,
+        smf: NodeId,
+        purpose: Purpose,
+        result: Result<Body, Failure>,
+        ctx: &mut Ctx<'_, Self>,
+    ) {
+        match purpose {
+            Purpose::Heartbeat => self.heartbeat_answered(smf, result, ctx),
+            Purpose::Report(session, data) => self.report_answered(session, data, result, ctx),
         }
     }
 
@@ -278,8 +308,8 @@ impl Node for Upf {
             },
             Input::Timer(timer) => match timer {
                 Timer::Unanswered(timer) => {
-                    if let Some((smf, ())) = self.delivery.expired(timer, ctx) {
-                        self.heartbeat_answered(smf, Err(Failure::Silence), ctx);
+                    if let Some((smf, purpose)) = self.delivery.expired(timer, ctx) {
+                        self.answered(smf, purpose, Err(Failure::Silence), ctx);
                     }
                 }
                 Timer::Heartbeat(smf) => self.send_heartbeat(smf, ctx),

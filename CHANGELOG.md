@@ -18,6 +18,8 @@ says how a new section is made.
 - The phones of a group can stay at a place, follow a path or walk around, and choose their gNB by
   the signal. See [Movement](docs/scenarios.md#movement). They report where they are in the events of
   a run as `Measured`. Its numbers can be negative, unlike all others so far.
+- Packets for a phone without a connection wait in the UPF, up to 32 messages for each session, and
+  reach the phone once it is back. In the events of a run, `Buffered` and `NotReported` are new.
 
 ## [0.2.0] - 2026-12-26
 

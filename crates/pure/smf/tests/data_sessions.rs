@@ -1812,9 +1812,10 @@ fn a_restart_forgets_all_sessions() {
     assert_eq!(answer.unwrap_err().error, nsmf::Error::ContextNotFound);
 }
 
-/// Packets for the phone have nowhere to go, and those from it can still come.
+/// Packets for the phone wait, and those from it can still come.
 fn assert_suspended(core: &Core) {
-    assert_eq!(core.rules().fars[&FarId(2)].action, ApplyAction::DROP);
+    let waits = ApplyAction::BUFF | ApplyAction::NOCP;
+    assert_eq!(core.rules().fars[&FarId(2)].action, waits);
     assert_eq!(core.rules().fars[&FarId(1)].action, ApplyAction::FORW);
 }
 

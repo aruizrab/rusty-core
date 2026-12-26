@@ -56,7 +56,7 @@ impl Smf {
         }
     }
 
-    /// Has the UPF drop packets for the phone.
+    /// Has the UPF keep packets for the phone instead of sending them to the gNB.
     fn drop_tunnel(
         &mut self,
         id: SmContextRef,

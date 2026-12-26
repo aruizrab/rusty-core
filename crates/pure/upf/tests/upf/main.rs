@@ -6,5 +6,6 @@
 )]
 
 mod bench;
+mod buffering;
 mod forwarding;
 mod n4;

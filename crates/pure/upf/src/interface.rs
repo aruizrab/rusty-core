@@ -89,6 +89,10 @@ pub enum DropReason {
     NoRoute,
     /// They do not fit in a tunnel.
     TooLong,
+    /// Too many packets of the session wait already.
+    BufferFull,
+    /// They waited, but the SMF gave them up or ended the session.
+    NotWanted,
 }
 
 /// What the UPF reports about itself. It names a session by the identifier that it gave
@@ -131,6 +135,15 @@ pub enum Event {
         /// How many.
         amount: Amount,
     },
+    /// User packets wait until the SMF says where to send them.
+    Buffered {
+        /// The session that they belong to.
+        session: Seid,
+        /// How many.
+        amount: Amount,
+    },
+    /// The SMF did not accept a report about this session, or did not answer it.
+    NotReported(Seid),
     /// A packet from a gNB cannot be read. It was answered if the specification asks for
     /// that.
     UnreadableTunnelPacket(gtpu::DecodeError),

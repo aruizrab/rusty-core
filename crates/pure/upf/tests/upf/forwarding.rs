@@ -24,24 +24,24 @@ use rusty_core_upf::{DropReason, Event, Gnbs, Message, Traffic};
 
 use crate::bench::*;
 
-const PHONE: Ipv4Addr = Ipv4Addr::new(10, 45, 0, 2);
+pub(crate) const PHONE: Ipv4Addr = Ipv4Addr::new(10, 45, 0, 2);
 const OTHER_PHONE: Ipv4Addr = Ipv4Addr::new(10, 45, 0, 3);
-const SERVER: Ipv4Addr = Ipv4Addr::new(198, 51, 100, 7);
+pub(crate) const SERVER: Ipv4Addr = Ipv4Addr::new(198, 51, 100, 7);
 const DNS: u16 = 53;
 const HTTPS: u16 = 443;
 /// The tunnel that the gNB chose.
-const AT_GNB: u32 = 0x77;
+pub(crate) const AT_GNB: u32 = 0x77;
 
 /// Numbers of rules. A pair of detection and forwarding rule has the same number.
 const UPLINK: u16 = 1;
-const DOWNLINK: u16 = 2;
+pub(crate) const DOWNLINK: u16 = 2;
 
 fn qfi(number: u8) -> Qfi {
     Qfi::new(number).unwrap()
 }
 
 /// A UDP packet of 32 octets.
-fn udp(source: (Ipv4Addr, u16), destination: (Ipv4Addr, u16)) -> Vec<u8> {
+pub(crate) fn udp(source: (Ipv4Addr, u16), destination: (Ipv4Addr, u16)) -> Vec<u8> {
     let mut packet = vec![0x45, 0, 0, 32, 0, 0, 0, 0, 64, 17, 0, 0];
     packet.extend(source.0.octets());
     packet.extend(destination.0.octets());
@@ -56,7 +56,7 @@ fn from_phone() -> Vec<u8> {
     udp((PHONE, 40_000), (SERVER, DNS))
 }
 
-fn to_phone() -> Vec<u8> {
+pub(crate) fn to_phone() -> Vec<u8> {
     udp((SERVER, DNS), (PHONE, 40_000))
 }
 
@@ -79,7 +79,7 @@ fn uplink_flow(flow: u8) -> PduSessionContainer {
 }
 
 /// A session with an address for its phone, whose packets are forwarded both ways.
-fn session(phone: Ipv4Addr) -> SessionEstablishmentRequest {
+pub(crate) fn session(phone: Ipv4Addr) -> SessionEstablishmentRequest {
     let phone = |direction| PhoneTraffic {
         direction,
         address: PhoneAddress::Given(Addresses::V4(phone)),
@@ -136,9 +136,9 @@ fn qer(id: u32, flow: u8) -> CreateQer {
 }
 
 /// A UPF that forwards the packets of one session.
-struct Running {
-    bench: Bench,
-    id: Seid,
+pub(crate) struct Running {
+    pub(crate) bench: Bench,
+    pub(crate) id: Seid,
     /// The tunnel for packets from the phone.
     tunnel: Teid,
 }
@@ -156,7 +156,7 @@ impl Running {
         Self::with(|_| {})
     }
 
-    fn with(change: impl FnOnce(&mut SessionEstablishmentRequest)) -> Self {
+    pub(crate) fn with(change: impl FnOnce(&mut SessionEstablishmentRequest)) -> Self {
         Self::on(Bench::associated(), with(session(PHONE), change))
     }
 
@@ -191,7 +191,7 @@ impl Running {
     }
 
     /// The data network sends a packet.
-    fn downlink(&mut self, octets: Vec<u8>) -> Vec<(NodeId, Message)> {
+    pub(crate) fn downlink(&mut self, octets: Vec<u8>) -> Vec<(NodeId, Message)> {
         let stands_for = None;
         let message = Message::N6(IpPacket { octets, stands_for });
         let from = INTERNET;
@@ -206,7 +206,7 @@ impl Running {
 
     /// The packet reaches this tunnel of the gNB, in this flow.
     #[track_caller]
-    fn forwards_downlink(&mut self, packet: Vec<u8>, teid: u32, flow: u8) {
+    pub(crate) fn forwards_downlink(&mut self, packet: Vec<u8>, teid: u32, flow: u8) {
         let expected = on_n3(teid, Downlink::new(qfi(flow)), &packet);
         assert_eq!(self.downlink(packet), [expected]);
         assert_eq!(self.bench.events, []);
@@ -240,7 +240,7 @@ impl Running {
         assert_eq!(self.bench.events, [expected]);
     }
 
-    fn traffic(&self) -> Traffic {
+    pub(crate) fn traffic(&self) -> Traffic {
         let mut sessions = self.bench.upf.sessions();
         let (_, session) = sessions.find(|(id, _)| *id == self.id).unwrap();
         session.traffic()
@@ -257,7 +257,7 @@ fn on_n6(to: NodeId, packet: &[u8]) -> (NodeId, Message) {
 }
 
 /// A packet as it goes to the gNB.
-fn on_n3(teid: u32, flow: Downlink, packet: &[u8]) -> (NodeId, Message) {
+pub(crate) fn on_n3(teid: u32, flow: Downlink, packet: &[u8]) -> (NodeId, Message) {
     let container = Some(PduSessionContainer::Downlink(flow));
     let octets = in_tunnel(Teid(teid), container, TunnelMessage::Data(packet));
     (GNB, Message::N3(TunnelDatagram::new(octets)))
