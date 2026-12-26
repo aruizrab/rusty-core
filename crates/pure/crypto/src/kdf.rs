@@ -25,9 +25,8 @@ impl fmt::Display for InputTooLong {
 
 impl core::error::Error for InputTooLong {}
 
-/// Algorithm for which a NAS key is derived. Its value is the identity of
-/// TS 33.501 §5.11.1, which is the same for encryption and integrity, and for the
-/// keys of the radio.
+/// Algorithm for which a key of NAS or of the radio is derived. Its value is the
+/// identity of TS 33.501 §5.11.1, which is the same for encryption and integrity.
 ///
 /// The SNOW 3G and ZUC algorithms are missing because Rusty Core does not
 /// implement them.
