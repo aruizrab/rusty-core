@@ -65,6 +65,25 @@
         }
       ]
     },
+    "Area": {
+      "additionalProperties": false,
+      "description": "A rectangle on the ground.",
+      "properties": {
+        "from": {
+          "$ref": "#/$defs/Position",
+          "description": "The corner in the south-west."
+        },
+        "to": {
+          "$ref": "#/$defs/Position",
+          "description": "The corner in the north-east."
+        }
+      },
+      "required": [
+        "from",
+        "to"
+      ],
+      "type": "object"
+    },
     "ArrivalFile": {
       "additionalProperties": false,
       "properties": {
@@ -229,6 +248,26 @@
       "pattern": "^[0-9A-Za-z]([0-9A-Za-z-]{0,61}[0-9A-Za-z])?(\\.[0-9A-Za-z]([0-9A-Za-z-]{0,61}[0-9A-Za-z])?)*$",
       "type": "string"
     },
+    "Environment": {
+      "description": "The kind of place, which decides how signals spread.",
+      "oneOf": [
+        {
+          "const": "rural_macro",
+          "description": "The country, with antennas above everything (`RMa`).",
+          "type": "string"
+        },
+        {
+          "const": "urban_macro",
+          "description": "A city, with antennas above the roofs (`UMa`).",
+          "type": "string"
+        },
+        {
+          "const": "urban_micro",
+          "description": "A city, with antennas below the roofs (`UMi - Street Canyon`).",
+          "type": "string"
+        }
+      ]
+    },
     "Fault": {
       "description": "What a fault does.",
       "oneOf": [
@@ -356,10 +395,21 @@
     "GnbFile": {
       "additionalProperties": false,
       "properties": {
+        "height": {
+          "description": "Height of its antenna above the ground in meters. If absent, what is usual in the\n`environment`: 35, 25 or 10.",
+          "format": "uint8",
+          "maximum": 150,
+          "minimum": 10,
+          "type": "integer"
+        },
         "id": {
           "description": "gNB ID, unique in the network: hexadecimal digits, a slash and its size\nfrom 22 to 32 bits, such as \"000001/24\".",
           "pattern": "^[0-9A-Fa-f]{6,8}/(2[2-9]|3[0-2])$",
           "type": "string"
+        },
+        "position": {
+          "$ref": "#/$defs/Position",
+          "description": "Where its antenna is. Needed with the section `radio`, and only possible then."
         },
         "tracking_area": {
           "description": "Tracking area code of its cell: six hexadecimal digits.",
@@ -398,13 +448,17 @@
           "type": "string"
         },
         "gnbs": {
-          "description": "Names of the gNBs that the phones connect to. They take turns: the first phone uses\nthe first gNB, the second phone the second one, and so on.",
+          "description": "Names of the gNBs that the phones connect to. They take turns: the first phone uses\nthe first gNB, the second phone the second one, and so on. With `mobility`, each phone\ncan use all of these gNBs, and takes the one that it hears best.",
           "items": {
             "$ref": "#/$defs/Name"
           },
           "minItems": 1,
           "type": "array",
           "uniqueItems": true
+        },
+        "mobility": {
+          "$ref": "#/$defs/MobilityFile",
+          "description": "How the phones move, from when they register on. If absent, they are nowhere, and always\nhear their gNB."
         },
         "open_session_after": {
           "$ref": "#/$defs/Time",
@@ -458,6 +512,61 @@
         {
           "const": "n4",
           "description": "Between SMF and UPF.",
+          "type": "string"
+        }
+      ]
+    },
+    "MobilityFile": {
+      "additionalProperties": false,
+      "description": "How the phones of a group move.",
+      "properties": {
+        "area": {
+          "$ref": "#/$defs/Area",
+          "description": "Where they are. Only for `still` and `random_waypoint`, which need it."
+        },
+        "model": {
+          "$ref": "#/$defs/MobilityModel",
+          "description": "How they choose where to go."
+        },
+        "pause": {
+          "$ref": "#/$defs/Time",
+          "default": "0s",
+          "description": "How long they wait at each place. Only for `random_waypoint`."
+        },
+        "points": {
+          "description": "The places that they pass. Only for `path`, which needs it.",
+          "items": {
+            "$ref": "#/$defs/Position"
+          },
+          "minItems": 2,
+          "type": "array"
+        },
+        "speed": {
+          "$ref": "#/$defs/Speed",
+          "description": "How fast they are, such as \"5km/h\". Only for `path` and `random_waypoint`, which need it."
+        }
+      },
+      "required": [
+        "model"
+      ],
+      "type": "object"
+    },
+    "MobilityModel": {
+      "description": "How the phones of a group move.",
+      "oneOf": [
+        {
+          "const": "still",
+          "description": "Each phone stays at a random place in `area`.",
+          "type": "string"
+        },
+        {
+          "const": "path",
+          "description": "All go along the straight lines between `points`, then back, and so on.",
+          "type": "string"
+        },
+        {
+          "const": "random_waypoint",
+          "description": "Each phone goes to a random place in `area`, waits for the time `pause`, and goes to the\nnext one.",
           "type": "string"
         }
       ]
@@ -529,6 +638,66 @@
       ],
       "type": "object"
     },
+    "Position": {
+      "additionalProperties": false,
+      "description": "A place on the ground, in whole meters from an origin of your choice.",
+      "properties": {
+        "x": {
+          "description": "To the east.",
+          "format": "int32",
+          "maximum": 100000,
+          "minimum": -100000,
+          "type": "integer"
+        },
+        "y": {
+          "description": "To the north.",
+          "format": "int32",
+          "maximum": 100000,
+          "minimum": -100000,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "x",
+        "y"
+      ],
+      "type": "object"
+    },
+    "RadioFile": {
+      "additionalProperties": false,
+      "description": "How well phones hear the gNBs, by the model of TR 38.901.",
+      "properties": {
+        "channel": {
+          "default": 632628,
+          "description": "Number of the channel that all cells use (NR-ARFCN, TS 38.104 §5.4.2.1).",
+          "format": "uint32",
+          "maximum": 875000,
+          "minimum": 100000,
+          "type": "integer"
+        },
+        "environment": {
+          "$ref": "#/$defs/Environment",
+          "description": "The kind of place."
+        },
+        "measure_every": {
+          "$ref": "#/$defs/Time",
+          "default": "200ms",
+          "description": "How often a phone in a group with `mobility` measures the cells and reports where it is.\nAt least `1ms`."
+        },
+        "power": {
+          "default": 46,
+          "description": "What each cell sends, in dBm.",
+          "format": "int8",
+          "maximum": 127,
+          "minimum": -128,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "environment"
+      ],
+      "type": "object"
+    },
     "Security": {
       "additionalProperties": false,
       "description": "How signaling is protected. Integrity protection is always 128-NIA2.",
@@ -579,6 +748,11 @@
     "SliceText": {
       "description": "A slice: its type (SST) in decimal, optionally followed by a hyphen and a\ndifferentiator (SD) of six hexadecimal digits. Examples: \"1\", \"1-0000FF\".",
       "pattern": "^[0-9]{1,3}(-[0-9A-Fa-f]{6})?$",
+      "type": "string"
+    },
+    "Speed": {
+      "description": "How fast something is: a whole number and one of the units m/s and km/h. More than zero, and\nat most 500 km/h.",
+      "pattern": "^0*[1-9][0-9]*(m/s|km/h)$",
       "type": "string"
     },
     "StepFile": {
@@ -773,6 +947,10 @@
         }
       },
       "type": "object"
+    },
+    "radio": {
+      "$ref": "#/$defs/RadioFile",
+      "description": "How well phones hear the gNBs. Needed for groups that move."
     },
     "seed": {
       "description": "Start of every random stream. The same scenario, seed and version give\nthe same bytes.",

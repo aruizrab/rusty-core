@@ -1,0 +1,72 @@
+# yaml-language-server: $schema=../docs/scenario.schema.json
+#
+# People walk around, a bus drives along a street, and sensors stay where they are. Each phone
+# uses the gNB that it hears best when it registers. The format is described in
+# docs/scenarios.md.
+format: 1
+seed: 1
+
+network:
+  plmn: 999-70 # Country code 999 is for internal use, so it matches no operator.
+  slices: ["1"]
+
+radio:
+  environment: urban_macro
+
+gnbs:
+  west:
+    id: 000001/24
+    tracking_area: "000001"
+    position: {x: 0, y: 0}
+  middle:
+    id: 000002/24
+    tracking_area: "000001"
+    position: {x: 500, y: 0}
+  east:
+    id: 000003/24
+    tracking_area: "000001"
+    position: {x: 1000, y: 0}
+    height: 40
+
+phones: {}
+
+groups:
+  walkers:
+    count: 20
+    first_supi: imsi-999700000000001
+    gnbs: [west, middle, east]
+    arrival: {start: 1s, pattern: random, within: 10s}
+    open_session_after: 1s
+    device: smartphone
+    mobility:
+      model: random_waypoint
+      area: {from: {x: -200, y: -200}, to: {x: 1200, y: 200}}
+      speed: 5km/h
+      pause: 10s
+  bus:
+    count: 5
+    first_supi: imsi-999700000001001
+    gnbs: [west, middle, east]
+    arrival: {start: 1s, pattern: together}
+    open_session_after: 1s
+    mobility:
+      model: path
+      points: [{x: 0, y: 30}, {x: 700, y: 30}, {x: 1000, y: -30}]
+      speed: 50km/h
+  sensors:
+    count: 5
+    first_supi: imsi-999700000002001
+    gnbs: [west, middle, east]
+    arrival: {start: 5s, pattern: steady, every: 1s}
+    mobility:
+      model: still
+      area: {from: {x: 0, y: -200}, to: {x: 1000, y: 200}}
+
+timeline: []
+
+capture:
+  interfaces: [n1, n2]
+  export_keys: true
+
+stop:
+  at: 30s

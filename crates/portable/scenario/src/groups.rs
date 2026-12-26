@@ -1,14 +1,17 @@
 //! Groups of phones, and the phones and steps that they stand for.
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
 use std::time::Duration;
 
+use rusty_core_node::Time;
+use rusty_core_radio::{Mobility, Route};
 use rusty_core_types::{Snssai, Supi};
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 
 use crate::{
-    Action, Device, GroupTraffic, Name, OpenSession, Phone, Scenario, SessionType, Step,
+    Action, Device, GroupTraffic, Movement, Name, OpenSession, Phone, Scenario, SessionType, Step,
     Subscription, Traffic, as_nanos, file::DEFAULT_SESSION,
 };
 
@@ -24,7 +27,8 @@ pub struct Group {
     /// Permanent identity of its first phone. Each other one is one higher than the one
     /// before.
     pub first_supi: Supi,
-    /// The gNBs that its phones connect to, in turn: keys of [`Scenario::gnbs`].
+    /// The gNBs that its phones connect to, in turn: keys of [`Scenario::gnbs`]. Phones with
+    /// [`mobility`](Self::mobility) can use each of them instead.
     pub gnbs: Vec<Name>,
     /// What the core knows about its phones.
     pub subscription: Subscription,
@@ -48,6 +52,9 @@ pub struct Group {
     /// What each phone sends once it opens its data session. If absent, nothing.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub traffic: Option<GroupTraffic>,
+    /// How its phones move. If absent, they are nowhere, and always hear their gNB.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mobility: Option<Mobility>,
 }
 
 /// When the phones of a group register.
@@ -96,6 +103,17 @@ impl Group {
                 }
             }
     }
+
+    /// How the phone with this position moves.
+    fn movement(&self, seed: u64, index: u32, gnbs: &Arc<[Name]>) -> Option<Box<Movement>> {
+        let mobility = self.mobility.clone()?;
+        let key = random_bits("movement", seed, self.supi(index));
+        let start = Time::ZERO.after(self.arrival(seed, index));
+        Some(Box::new(Movement {
+            route: Route::new(mobility, key, start),
+            gnbs: Arc::clone(gnbs),
+        }))
+    }
 }
 
 impl Scenario {
@@ -108,6 +126,7 @@ impl Scenario {
     pub fn every_phone(&self) -> BTreeMap<Name, Phone> {
         let mut phones = self.phones.clone();
         for (group_name, group) in &self.groups {
+            let all: Arc<[Name]> = group.gnbs.as_slice().into();
             let gnbs = group.gnbs.iter().cycle();
             phones.extend((0..group.count).zip(gnbs).map(|(index, gnb)| {
                 let phone = Phone {
@@ -115,6 +134,7 @@ impl Scenario {
                     gnb: gnb.clone(),
                     subscription: group.subscription,
                     slice: group.slice,
+                    movement: group.movement(self.seed, index, &all),
                 };
                 (group_name.of_phone(index), phone)
             }));
@@ -215,9 +235,12 @@ fn is_real(seed: u64, supi: Supi, percent: u8) -> bool {
 
 /// A number from zero up to `limit`, but not `limit` itself unless that is zero.
 fn random_below(purpose: &str, seed: u64, supi: Supi, limit: u128) -> u128 {
+    (u128::from(random_bits(purpose, seed, supi)) * limit) >> 64
+}
+
+fn random_bits(purpose: &str, seed: u64, supi: Supi) -> u64 {
     let hash = Sha256::digest(format!("rusty-core random time/{purpose}/{seed}/{supi}"));
-    let random = u64::from_be_bytes(std::array::from_fn(|i| hash[i]));
-    (u128::from(random) * limit) >> 64
+    u64::from_be_bytes(std::array::from_fn(|i| hash[i]))
 }
 
 #[expect(clippy::ref_option, reason = "serde passes a reference to the field")]

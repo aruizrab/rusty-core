@@ -50,7 +50,7 @@ pub(crate) fn describe(
         EventKind::Reported(Event::Upf(event)) => upf_event(event, names),
         EventKind::Reported(Event::DataNetwork(event)) => data_network_event(event, names),
         EventKind::Reported(Event::Gnb(event)) => gnb_event(event, names),
-        EventKind::Reported(Event::Phone(event)) => phone_event(event, names),
+        EventKind::Reported(Event::Phone(event)) => phone_event(event, names)?,
         // There are many, and nobody wants to read them one by one.
         EventKind::Reported(Event::Measured(_)) => return None,
         EventKind::Reported(Event::Misdirected { from }) => {
@@ -576,8 +576,10 @@ fn gnb_event(event: &gnb::Event, names: &BTreeMap<NodeId, String>) -> String {
     }
 }
 
-fn phone_event(event: &ue::Event, names: &BTreeMap<NodeId, String>) -> String {
-    match event {
+fn phone_event(event: &ue::Event, names: &BTreeMap<NodeId, String>) -> Option<String> {
+    Some(match event {
+        // Like the measurements of the network, there are too many.
+        ue::Event::Measured { .. } => return None,
         ue::Event::NetworkAuthenticated => "believes the network and answers it".to_owned(),
         ue::Event::ChallengeRefused(cause) => {
             format!("does not accept the challenge of the network: {cause:?}")
@@ -671,7 +673,7 @@ fn phone_event(event: &ue::Event, names: &BTreeMap<NodeId, String>) -> String {
         ue::Event::PacketDropped { session } => {
             format!("dropped a packet that it did not expect in data session {session}")
         }
-    }
+    })
 }
 
 /// An IPv6 address is not complete yet, so this shows the link-local one
@@ -767,7 +769,7 @@ mod tests {
                 "could not close data session 1: the session is not open",
             ),
         ] {
-            assert_eq!(phone_event(&event, &BTreeMap::new()), text);
+            assert_eq!(phone_event(&event, &BTreeMap::new()).as_deref(), Some(text));
         }
     }
 

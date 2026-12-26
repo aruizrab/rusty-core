@@ -50,7 +50,7 @@ cannot save or rewind.
 |---|---|
 | AMF, AUSF, UDM/UDR, simulated gNB and phone | Built |
 | SMF, UPF | Built |
-| Radio model: path loss, shadows, signal strength and A3 events, in the style of TR 38.901 | Built in `crates/pure/radio`. Phones do not use it yet, see milestone "Phones move between cells" |
+| Radio model: path loss, shadows, signal strength and A3 events, in the style of TR 38.901 | Built in `crates/pure/radio`. Phones of a group can move by it and choose their gNB. There is no handover yet, see milestone "Phones move between cells" |
 | PCF, NSSF | Milestone "Slices and policies change during a run". Until then policy and slice selection come from the scenario |
 | NRF | Milestone "The core runs on a Kubernetes cluster", when functions first need to find each other |
 | NWDAF subset | Milestone "The core analyses its own data", after all others |

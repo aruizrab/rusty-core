@@ -96,6 +96,7 @@ that support JSON Schema use it for completion when the file starts with:
 | `format` | Version of the file format, always 1 for now |
 | `seed` | Start of all random streams |
 | `network` | Identity of the network, its slices and how it protects signaling |
+| `radio` | How well phones hear the gNBs, for groups that [move](#movement). Can be absent |
 | `gnbs` | Simulated base stations, by name |
 | `phones` | Simulated phones, by name, and whether the core knows them |
 | `groups` | [Groups](#groups) of phones that are alike. Can be absent |
@@ -108,7 +109,7 @@ Quote identifiers that consist only of digits, such as `"1"` or `"000001"`.
 `validate` also reads them without quotes, but an editor takes them for numbers
 and marks them as wrong.
 
-Every section but `groups` and `faults` is required, and unknown keys are errors, so a file never relies
+Every section but `radio`, `groups` and `faults` is required, and unknown keys are errors, so a file never relies
 on something that this version ignores.
 
 Subscriber keys are not in the file. They are generated from the seed. Every
@@ -238,6 +239,7 @@ groups:
 | `open_session_after` | Time from when a phone starts to register until it opens data session 1, with IPv4. More than zero. If it is not registered by then, it opens the session as soon as it is | No data session |
 | `device` | Kind of [device](#traffic), which decides what the phones send | No kind |
 | `traffic` | What the phones send, instead of what the `device` does | That of the `device`, or none |
+| `mobility` | How the phones [move](#movement) | They always hear their gNB |
 | `real_packets` | Which share of the phones sends every packet, such as `"10%"` | `"100%"` |
 
 | `pattern` | The phones register |
@@ -257,6 +259,69 @@ What a phone is and when it does something depends only on the seed, its group a
 SUPI. So changing a group, or adding phones to it, leaves the other phones as they were.
 What the core gives a phone, such as its IP address, can still change, because all phones
 share the core.
+
+### Movement
+
+The phones of a group can stay at a place or move around. They then hear each gNB better or worse,
+depending on where they are. Try [`moving-phones.yaml`](../scenarios/moving-phones.yaml).
+
+```yaml
+radio:
+  environment: urban_macro
+
+gnbs:
+  west:
+    id: 000001/24
+    tracking_area: "000001"
+    position: {x: 0, y: 0}
+  # and so on
+
+groups:
+  walkers:
+    # and everything else that a group needs
+    gnbs: [west, east]
+    mobility:
+      model: random_waypoint
+      area: {from: {x: -200, y: -200}, to: {x: 1200, y: 200}}
+      speed: 5km/h
+      pause: 10s
+```
+
+A position is a number of whole meters to the east (`x`) and north (`y`) of an origin of your
+choice, at most 100 km away. With the section `radio`, every gNB needs a `position`. The `height` of its
+antenna in meters, from 10 to 150, is optional.
+
+| Key of `radio` | Says | If absent |
+|---|---|---|
+| `environment` | The kind of place: `rural_macro`, `urban_macro`, or `urban_micro` for antennas below the roofs | Required |
+| `channel` | Number of the channel that all cells use (NR-ARFCN). From 100000 to 875000, which is 0.5 to 7.125 GHz | 632628, which is 3.49 GHz |
+| `power` | What each cell sends, in dBm | 46 |
+| `measure_every` | How often a phone measures the cells and reports where it is. At least `1ms` | `200ms` |
+
+An antenna is 35 m high by default for `rural_macro`, 25 m for `urban_macro` and 10 m for `urban_micro`.
+
+| `model` | The phones | Needs |
+|---|---|---|
+| `still` | each stay at a random place in the `area` | `area` |
+| `path` | all go along the lines between the `points`, then back, and so on | `points`, `speed` |
+| `random_waypoint` | each go to a random place in the `area`, wait for the time `pause` (zero if absent), and go to the next one | `area`, `speed` |
+
+A `speed` is a whole number of `m/s` or `km/h`, up to 500 km/h. A phone starts to move when it
+registers. So with `path`, the arrival decides the distance between two phones.
+
+Signals follow the model of 3GPP TR 38.901, with obstacles that depend on the seed and stay the same during
+the run. It is a statistical model of a typical place, not of a real one. Each gNB has one cell that sends
+the same in all directions, always with full power.
+
+A phone uses the gNB of its group that it hears best when it connects. While it has no connection, it
+also looks for a better one at each measurement. The other gNBs of the
+scenario still disturb it. **There is no handover yet**
+([#203](https://github.com/aruizrab/rusty-core/issues/203)): a phone keeps the gNB of its connection,
+however far it goes, and the signal only decides the choice of the gNB. No message is lost because the
+signal is weak.
+
+The [event tables](datasets.md#where-phones-are) say where each phone was and what it heard. That is a row
+for each phone and measurement, so choose a longer `measure_every` for many phones.
 
 ### Traffic
 

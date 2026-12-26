@@ -9,6 +9,7 @@ use schemars::JsonSchema;
 use serde::Deserialize;
 use serde_saphyr::{Location, Spanned};
 
+use super::radio::MobilityFile;
 use super::{File, Percent, Problems, SliceText, Time, Word, present, without_default, word};
 use crate::{
     Arrival, ArrivalPattern, Device, Group, GroupTraffic, Name, Subscription, Timing,
@@ -32,7 +33,8 @@ pub(super) struct GroupFile {
     #[schemars(with = "String", regex(pattern = r"^imsi-[0-9]{5,15}$"))]
     first_supi: Spanned<Supi>,
     /// Names of the gNBs that the phones connect to. They take turns: the first phone uses
-    /// the first gNB, the second phone the second one, and so on.
+    /// the first gNB, the second phone the second one, and so on. With `mobility`, each phone
+    /// can use all of these gNBs, and takes the one that it hears best.
     #[schemars(with = "Vec<Name>", length(min = 1), extend("uniqueItems" = true))]
     gnbs: Spanned<Vec<Spanned<Name>>>,
     /// What the core knows about these phones.
@@ -66,6 +68,11 @@ pub(super) struct GroupFile {
     #[serde(default, deserialize_with = "present")]
     #[schemars(with = "Percent", extend("default" = "100%"))]
     real_packets: Option<Spanned<Percent>>,
+    /// How the phones move, from when they register on. If absent, they are nowhere, and always
+    /// hear their gNB.
+    #[serde(default, deserialize_with = "present")]
+    #[schemars(with = "MobilityFile", transform = without_default)]
+    pub(super) mobility: Option<Spanned<MobilityFile>>,
 }
 
 /// Bursts of packets that a phone sends to a host in the data network, and what it gets
@@ -280,6 +287,7 @@ impl GroupFile {
             open_session_after: self.open_session_after.map(|wait| wait.value.0),
             device: self.device.map(|device| device.value.0),
             traffic,
+            mobility: (self.mobility).and_then(|mobility| mobility.value.mobility()),
         }
     }
 }

@@ -14,6 +14,7 @@ use rusty_core_codec::{
 };
 use rusty_core_crypto::NasAlgorithm;
 use rusty_core_node::{HideKeys, NodeId, Time};
+use rusty_core_radio::{Level, Position};
 use rusty_core_types::{Dnn, Guti, PduSessionId, Qfi, STmsi};
 use serde::{Deserialize, Serialize};
 
@@ -272,6 +273,8 @@ pub enum Timer {
     PingAnswer(u16),
     /// Time for the next burst of traffic.
     Burst,
+    /// Time for the next measurement of the cells around a phone that moves.
+    Measurement,
     /// Time for the next message of a phone that misbehaves, or to register after that.
     Misbehave,
     /// The phone was switched off, and the network did not end its connection.
@@ -418,6 +421,17 @@ pub enum Event {
         session: PduSessionId,
         /// How much it was.
         amount: Amount,
+    },
+    /// The phone measured the cells around it.
+    Measured {
+        /// Where it is.
+        position: Position,
+        /// Its gNB, whether it has a connection or not.
+        gnb: NodeId,
+        /// How strong it receives the gNB in dBm (TS 38.215 §5.1.1).
+        rsrp: Level,
+        /// How much stronger that is than everything else in dB (TS 38.215 §5.1.5).
+        sinr: Level,
     },
     /// The phone misbehaves on purpose. What it sends next is a part of that.
     Misbehaves(Misbehavior),

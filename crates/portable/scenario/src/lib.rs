@@ -19,6 +19,7 @@ mod faults;
 mod file;
 mod groups;
 mod live;
+mod radio;
 mod traffic;
 
 pub use faults::{Fault, FaultInterface, FaultKind, MessageEffect, MessageFault};
@@ -27,6 +28,7 @@ pub use live::{
     Access, Block, Configuration, HomeNetworkKeySection, InvalidBlock, KeyFile, Limits,
     LiveCapture, N2, N6, SctpChoice, SubscriberSection,
 };
+pub use radio::{Movement, Radio, Site};
 pub use traffic::{Device, GroupTraffic, Timing, Traffic};
 
 /// A validated experiment. Together with the version of the program, it
@@ -45,6 +47,9 @@ pub struct Scenario {
     pub seed: u64,
     /// The core network.
     pub network: Network,
+    /// What the radio is like. If absent, every phone hears its gNB.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub radio: Option<Radio>,
     /// Simulated base stations by name.
     pub gnbs: BTreeMap<Name, Gnb>,
     /// Simulated phones that the file lists one by one, by name.
@@ -85,6 +90,10 @@ pub struct Gnb {
     pub id: GnbId,
     /// Tracking area of its cell.
     pub tracking_area: Tac,
+    /// Where its antenna is. Every gNB has a place if [`Scenario::radio`] is present, and none
+    /// otherwise.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub site: Option<Site>,
 }
 
 /// A simulated phone.
@@ -101,6 +110,10 @@ pub struct Phone {
     /// network.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub slice: Option<Snssai>,
+    /// How it moves, if its group says so. This is not a part of the hash, because no listed
+    /// phone has it.
+    #[serde(skip)]
+    pub movement: Option<Box<Movement>>,
 }
 
 /// One entry of the timeline.
