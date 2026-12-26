@@ -65,9 +65,12 @@ impl HideKeys for Message {
                 | Uplink::Nas(NasPdu(_))
                 | Uplink::Release,
             )
-            | Self::Downlink(Downlink::Reject | Downlink::Nas(NasPdu(_)) | Downlink::Release) => {
-                self.clone()
-            }
+            | Self::Downlink(
+                Downlink::Reject
+                | Downlink::Nas(NasPdu(_))
+                | Downlink::SessionReady { .. }
+                | Downlink::Release,
+            ) => self.clone(),
             Self::Uplink(Uplink::Data {
                 session,
                 flow,
@@ -229,6 +232,12 @@ pub enum Downlink {
         session: PduSessionId,
         /// The packet.
         packet: IpPacket,
+    },
+    /// The phone can use a session again that it had before. This stands for the RRC
+    /// message that sets up the radio for it (TS 38.331 §5.3.5.6.5).
+    SessionReady {
+        /// The session.
+        session: PduSessionId,
     },
     /// The connection ends, or there was none.
     Release,

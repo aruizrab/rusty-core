@@ -172,6 +172,9 @@ fn message_name(message: &Message) -> String {
             "NAS message".to_owned()
         }
         Message::Downlink(gnb::Downlink::Reject) => "radio connection reject".to_owned(),
+        Message::Downlink(gnb::Downlink::SessionReady { .. }) => {
+            "radio setup of a session".to_owned()
+        }
         Message::Downlink(gnb::Downlink::Release) => "radio connection release".to_owned(),
         Message::Command(command) => command_name(command),
         // Leaves out which phone it is.

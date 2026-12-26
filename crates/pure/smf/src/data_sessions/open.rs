@@ -98,6 +98,7 @@ impl Smf {
             timer: Some(ctx.set_timer(UDM_TIMEOUT, Timer::DataSession(id))),
             question: None,
             user_plane: None,
+            for_gnb: None,
             is_registered: false,
         };
         self.data_sessions.contexts.insert(id, data);
@@ -270,7 +271,7 @@ impl Smf {
         created: &[CreatedPdr],
         ctx: &mut Ctx<'_, Self>,
     ) {
-        let Some(session) = self.data_sessions.contexts.get(&id) else {
+        let Some(session) = self.data_sessions.contexts.get_mut(&id) else {
             return;
         };
         let Stage::Creating { terms, accept } = &session.stage else {
@@ -284,9 +285,9 @@ impl Smf {
         };
         let offer = Offer {
             accept: accept.clone(),
-            gnb: nsmf::ToGnb::SetUp(transfer),
             tries: 0,
         };
+        session.for_gnb = Some(transfer);
         self.offer(id, offer, ctx);
     }
 
@@ -301,7 +302,7 @@ impl Smf {
             session: session.session,
             slice: session.slice,
             nas: Some(offer.accept.clone()),
-            gnb: Some(offer.gnb.clone()),
+            gnb: session.for_gnb.clone().map(nsmf::ToGnb::SetUp),
             skip_if_idle: false,
         };
         offer.tries += 1;
@@ -356,7 +357,7 @@ impl Smf {
     ) {
         let session = self.data_sessions.contexts.get(&id);
         match session.map(|session| (&session.stage, session.user_plane)) {
-            Some((Stage::Offering(_), Some(seid))) => {
+            Some((Stage::Offering(_) | Stage::Activating, Some(seid))) => {
                 let Some(tunnel) = response.and_then(rules::downlink_tunnel) else {
                     let error = nsmf::Error::N2SmError;
                     answer_update(update, Err(update_error(error)), ctx);
@@ -365,6 +366,7 @@ impl Smf {
                 let stage = Stage::Connecting {
                     update,
                     then_suspend: None,
+                    then_activate: None,
                 };
                 self.enter(id, stage, None, ctx);
                 if self.modify(seid, rules::towards(tunnel), ctx).is_err() {
@@ -377,8 +379,8 @@ impl Smf {
         }
     }
 
-    /// Steps 14 and 18: the gNB has not set the session up, so the phone did not get the
-    /// message that accepts it (TS 24.501 §6.4.1.7 e).
+    /// Steps 14 and 18: the gNB has not set the session up. The phone did not get the message
+    /// that accepts a new one (TS 24.501 §6.4.1.7 e).
     pub(super) fn not_set_up(&mut self, id: SmContextRef, update: Asker, ctx: &mut Ctx<'_, Self>) {
         let Some(session) = self.data_sessions.contexts.get(&id) else {
             return;
@@ -390,12 +392,17 @@ impl Smf {
                 answer_update(update, Ok(Updated { nas, gnb: None }), ctx);
                 self.close(id, End::Refused(cause), ctx);
             }
+            // TS 29.502 §5.2.2.3.2.2, step 3. The session stays without a tunnel.
+            Stage::Activating => {
+                self.enter(id, Stage::Suspended, None, ctx);
+                answer_update(update, Ok(Updated::default()), ctx);
+            }
             Stage::Releasing(_) => self.gnb_released(id, update, ctx),
             _ => answer_update(update, Err(update_error(nsmf::Error::SystemFailure)), ctx),
         }
     }
 
-    /// Steps 16b to 17: packets can go both ways.
+    /// Steps 16b to 17: packets can go both ways, for the first time or again.
     pub(super) fn user_plane_connected(
         &mut self,
         id: SmContextRef,
@@ -405,6 +412,10 @@ impl Smf {
         let Some(session) = self.data_sessions.contexts.get_mut(&id) else {
             return;
         };
+        if session.is_registered {
+            self.enter(id, Stage::Active, None, ctx);
+            return answer_update(update, Ok(Updated::default()), ctx);
+        }
         session.is_registered = true;
         let operation = RegisterSmf {
             supi: session.supi,

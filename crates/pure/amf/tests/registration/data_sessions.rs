@@ -945,3 +945,238 @@ fn a_phone_that_leaves_has_no_user_plane_to_take_down() {
     assert_eq!((ended.len(), others), (3, &[][..]));
     assert_eq!(network.disconnect().smf, []);
 }
+
+/// The requests to bring user planes back, one for each session.
+fn activations(sent: &[Sent]) -> Vec<Request<UpdateSmContext>> {
+    let request = |sent: &Sent| match sent {
+        Sent::Nsmf(nsmf::Message::UpdateSmContext(request)) => {
+            let expected = UpdateSmContext {
+                context: request.operation.context,
+                nas: None,
+                gnb: None,
+                user_plane: Some(UserPlaneState::Activating),
+            };
+            assert_eq!(request.operation, expected);
+            request.clone()
+        }
+        other => panic!("unexpected {other:?}"),
+    };
+    sent.iter().map(request).collect()
+}
+
+/// The phone wants to send something in the first two of its sessions, and in one that nobody
+/// knows.
+fn wants_to_send(network: &Network) -> nas::ServiceRequest {
+    let sessions = [5, 6, 9].map(session);
+    nas::ServiceRequest {
+        kind: nas::ServiceType::Data,
+        uplink_data: Some(sessions.into()),
+        ..service::wish(network, Some(&[5, 6, 7]))
+    }
+}
+
+/// The SMF gives what the gNB needs. The octets are the number of the session.
+fn activated(number: u8) -> Updated {
+    Updated {
+        nas: None,
+        gnb: Some(ToGnb::SetUp(Transfer(vec![number]))),
+    }
+}
+
+const REFUSED: Result<Updated, UpdateError> = Err(UpdateError {
+    error: nsmf::Error::SystemFailure,
+    nas: None,
+    gnb: None,
+});
+
+/// A phone that is back on a new connection and waits for the answers to these requests.
+fn waiting() -> (Network, SecurityContext, Vec<Request<UpdateSmContext>>) {
+    let (mut network, mut phone) = with_sessions();
+    let request = wants_to_send(&network);
+    network.disconnect();
+    let log = network.connect_in(1, phone.protect_initial(request).unwrap());
+    let asked = activations(&log.smf);
+    assert_eq!(asked.len(), 2);
+    // The gNB gets the keys at once, and the phone has to wait.
+    let [ngap::Message::InitialContextSetupRequest(setup)] = &log.n2[..] else {
+        panic!("unexpected {:?}", log.n2);
+    };
+    assert_eq!(setup.nas, None);
+    assert!(!log.reported.contains(&Event::ServiceAccepted(network.id)));
+    (network, phone, asked)
+}
+
+/// Checks that the gNB has to set up this session, for which the phone gets no message.
+fn assert_set_up_again(message: &ngap::Message, number: u8) {
+    let ngap::Message::PduSessionResourceSetupRequest(request) = message else {
+        panic!("unexpected {message:?}");
+    };
+    let [wanted] = &request.sessions[..] else {
+        panic!("unexpected {request:?}");
+    };
+    assert_eq!((&request.nas, &wanted.nas), (&None, &None));
+    assert_eq!(wanted.session, session(number));
+    assert_eq!(wanted.transfer, Transfer(vec![number]));
+}
+
+/// The phone learns which of its sessions cannot send.
+fn accept(without: &[u8]) -> nas::Message {
+    let set = |numbers: &[u8]| Some(numbers.iter().copied().map(session).collect());
+    let accept = nas::ServiceAccept {
+        sessions: set(&[5, 6, 7]),
+        not_reactivated: set(without),
+    };
+    accept.into()
+}
+
+/// What the phone reads in the last message for it.
+fn answer(phone: &mut SecurityContext, log: &Log) -> nas::Message {
+    let Some(ngap::Message::DownlinkNasTransport(message)) = log.n2.last() else {
+        panic!("unexpected {:?}", log.n2);
+    };
+    phone.open(&message.nas.0).unwrap()
+}
+
+/// TS 23.502 §4.2.3.2.
+#[test]
+fn brings_back_the_user_planes_that_the_phone_wants() {
+    for fails in [false, true] {
+        let (mut network, mut phone, asked) = waiting();
+        assert_eq!(asked[0].operation.context, FIRST);
+        assert_eq!(asked[1].operation.context, SECOND);
+        // The order of the answers does not matter.
+        let log = answer_update(&mut network, &asked[1], Ok(activated(6)));
+        let [message] = &log.n2[..] else {
+            panic!("unexpected {:?}", log.n2);
+        };
+        assert_set_up_again(message, 6);
+        assert_eq!(log.reported, []);
+
+        let (outcome, without) = if fails {
+            (REFUSED, &[5, 9][..])
+        } else {
+            (Ok(activated(5)), &[9][..])
+        };
+        let log = answer_update(&mut network, &asked[0], outcome);
+        if !fails {
+            assert_set_up_again(&log.n2[0], 5);
+        }
+        assert_eq!(answer(&mut phone, &log), accept(without));
+        assert_eq!(log.reported, [Event::ServiceAccepted(network.id)]);
+
+        // Later steps go on as for a new session.
+        let log = gnb_set_up(&mut network, &[6], &[]);
+        let set_up = FromGnb::SetUp(Transfer(vec![6]));
+        assert_eq!(update(&log.smf).operation, from_gnb(SECOND, set_up));
+        let expected = if fails {
+            vec![SECOND]
+        } else {
+            vec![FIRST, SECOND]
+        };
+        assert_eq!(suspended(&network.disconnect().smf), expected);
+    }
+}
+
+/// Nothing keeps a tunnel for a phone that is gone again.
+#[test]
+fn a_connection_can_end_while_its_user_planes_come_back() {
+    let (mut network, mut phone, asked) = waiting();
+    answer_update(&mut network, &asked[0], Ok(activated(5)));
+    let request = wants_to_send(&network);
+    let log = network.disconnect();
+    assert_eq!(suspended(&log.smf), [FIRST, SECOND]);
+    // Its answer comes too late.
+    let log = answer_update(&mut network, &asked[1], Ok(activated(6)));
+    assert_eq!((log.n2, log.smf), (vec![], vec![]));
+
+    let log = network.connect_in(1, phone.protect_initial(request).unwrap());
+    let asked = activations(&log.smf);
+    assert_eq!(asked.len(), 2);
+    answer_update(&mut network, &asked[0], Ok(activated(5)));
+    let log = answer_update(&mut network, &asked[1], Ok(activated(6)));
+    assert_eq!(answer(&mut phone, &log), accept(&[9]));
+}
+
+/// The SMF takes the tunnel down that it answers with, so the new gNB must not get it.
+#[test]
+fn an_answer_for_the_connection_before_does_not_reach_the_new_gnb() {
+    for wants_it_again in [false, true] {
+        let (mut network, mut phone, old) = waiting();
+        let wish = wants_to_send(&network);
+        let request = if wants_it_again {
+            wish.clone()
+        } else {
+            service::wish(&network, Some(&[5, 6, 7]))
+        };
+        network.disconnect();
+        let log = network.connect_in(1, phone.protect_initial(request).unwrap());
+        let mut new = activations(&log.smf);
+        for (old, number) in old.iter().zip([5, 6]) {
+            let log = answer_update(&mut network, old, Ok(activated(number)));
+            assert_eq!((log.n2, log.smf), (vec![], vec![]));
+        }
+        if !wants_it_again {
+            assert_eq!(new, []);
+            service::open_accept(&mut phone, &log);
+            new = activations(&say_to_amf(&mut network, &mut phone, wish).smf);
+        }
+        // Each session is set up once.
+        assert_eq!(new.len(), 2);
+        let log = answer_update(&mut network, &new[0], Ok(activated(5)));
+        let [message] = &log.n2[..] else {
+            panic!("unexpected {:?}", log.n2);
+        };
+        assert_set_up_again(message, 5);
+        let log = answer_update(&mut network, &new[1], Ok(activated(6)));
+        assert_eq!(log.n2.len(), 2);
+        assert_eq!(answer(&mut phone, &log), accept(&[9]));
+    }
+}
+
+/// A connected phone can miss a user plane too, and does not lose the one that it has.
+#[test]
+fn a_connected_phone_gets_only_what_it_misses() {
+    let (mut network, mut phone, asked) = waiting();
+    // It asks again before all is done.
+    let request = wants_to_send(&network);
+    let log = say_to_amf(&mut network, &mut phone, request.clone());
+    assert_eq!((&log.smf[..], &log.n2[..]), (&[][..], &[][..]));
+    answer_update(&mut network, &asked[0], Ok(activated(5)));
+    let log = answer_update(&mut network, &asked[1], REFUSED);
+    assert_eq!(answer(&mut phone, &log), accept(&[6, 9]));
+
+    let log = say_to_amf(&mut network, &mut phone, request);
+    let asked = activations(&log.smf);
+    let [asked] = &asked[..] else {
+        panic!("unexpected {asked:?}");
+    };
+    assert_eq!(asked.operation.context, SECOND);
+    let log = answer_update(&mut network, asked, Ok(activated(6)));
+    assert_set_up_again(&log.n2[0], 6);
+    assert_eq!(answer(&mut phone, &log), accept(&[9]));
+}
+
+fn say_to_amf(
+    network: &mut Network,
+    phone: &mut SecurityContext,
+    message: nas::ServiceRequest,
+) -> Log {
+    network.uplink(protected(phone, message))
+}
+
+/// New keys would make the phone miss the answer. They come right after it.
+#[test]
+fn new_keys_wait_until_the_user_planes_are_back() {
+    let (mut network, mut phone) = with_sessions();
+    age(&mut network, &mut phone, (1 << 24) - 1000);
+    let request = wants_to_send(&network);
+    network.disconnect();
+    let log = network.connect_in(1, phone.protect_initial(request).unwrap());
+    let asked = activations(&log.smf);
+    assert_eq!(log.ausf, []);
+    let log = answer_update(&mut network, &asked[0], Ok(activated(5)));
+    assert_eq!(log.ausf, []);
+    let log = answer_update(&mut network, &asked[1], Ok(activated(6)));
+    assert_eq!(answer(&mut phone, &log), accept(&[9]));
+    assert_eq!(log.ausf.len(), 1);
+}
