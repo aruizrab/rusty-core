@@ -20,8 +20,8 @@ network around it, and the addresses at which clouds tell their machines secrets
 - **Only public addresses are open.** Closed are the special ranges of IETF RFC 6890, multicast, the address where Azure
   answers its machines, and each address of the machine itself. The configuration can open more. An entry opens a
   special range only if it lies inside it, so `0.0.0.0/0` does not open the network of the user or the secrets of a cloud.
-- **The number of conversations is limited**, for each phone and in total. If there are too many, the phone with
-  the most gives up the one in which it was silent for longest.
+- **The number of conversations is limited**, for each phone and in total. If there are too many, one of the
+  phones with the most gives up the one in which it was silent for longest.
 - **The core does not know about this.** For the UPF, a data network is a node, simulated or
   [outside](0015-real-time.md). Its packets are events as all others.
 
