@@ -3,6 +3,7 @@
 //! The first octet of a step says what happens. Everything else in it is the content.
 #![no_main]
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::net::IpAddr;
 use std::time::Duration;
 
@@ -37,6 +38,12 @@ struct Run {
     /// The tag and the first number of the endpoint.
     own: Option<(u32, u32)>,
     cookie: Vec<u8>,
+    /// Which addresses the peer listed.
+    listed: BTreeSet<IpAddr>,
+    /// Where each HEARTBEAT went, by the number in it.
+    tests: BTreeMap<Vec<u8>, IpAddr>,
+    /// Which addresses surely belong to the peer.
+    confirmed: BTreeSet<IpAddr>,
 }
 
 fuzz_target!(|octets: &[u8]| {
@@ -90,6 +97,9 @@ impl Run {
             association: None,
             own: None,
             cookie: Vec::new(),
+            listed: BTreeSet::new(),
+            tests: BTreeMap::new(),
+            confirmed: PEER.into(),
         }
     }
 
@@ -150,7 +160,7 @@ impl Run {
                     stream: two(0) & 3,
                     protocol: 60,
                     unordered: kind & 0x10 != 0,
-                    payload: vec![2; usize::from(two(2)) % (MAX_MESSAGE + 2)].into(),
+                    payload: vec![2; usize::from(two(2)) % (MAX_MESSAGE + 2)],
                 };
                 if let Some(id) = self.association {
                     self.call(|endpoint, ctx| {
@@ -181,6 +191,20 @@ impl Run {
             (_, Some((tag, _))) => tag,
             _ => return,
         };
+        match chunk {
+            Chunk::Init(init) | Chunk::InitAck(init) => {
+                let parameters = Parameter::list(init.parameters);
+                self.listed
+                    .extend(parameters.filter_map(|parameter| match parameter.kind {
+                        ParameterKind::Address(address) => Some(address),
+                        _ => None,
+                    }));
+            }
+            Chunk::HeartbeatAck(content) => {
+                self.confirmed.extend(self.tests.get(number_of(content)));
+            }
+            _ => {}
+        }
         let packet = Builder::new(PEER_PORT, OWN_PORT, tag).with(chunk).finish();
         self.call(|endpoint, ctx| endpoint.receive(PEER[from], OWN[from], &packet, ctx));
     }
@@ -209,14 +233,20 @@ impl Run {
 
     /// Everything that goes out has to be valid.
     fn look_at(&mut self, datagram: &Datagram) {
-        // A peer can name more addresses when it opens an association. Until they answer, they
-        // only get tests (RFC 9260 §5.4).
-        let is_known = PEER.contains(&datagram.destination);
+        let to = datagram.destination;
+        // An address that the peer listed only gets tests until it answers one (RFC 9260 §5.4).
+        let is_confirmed = self.confirmed.contains(&to);
+        assert!(is_confirmed || self.listed.contains(&to), "{to}");
         let packet = Packet::decode(&datagram.octets).expect("a valid packet");
         let mut count = 0;
         for chunk in packet.chunks() {
             count += 1;
-            assert!(is_known || matches!(chunk, Chunk::Heartbeat(_)), "{chunk:?}");
+            match chunk {
+                Chunk::Heartbeat(content) => {
+                    self.tests.insert(number_of(content).to_vec(), to);
+                }
+                _ => assert!(is_confirmed, "{chunk:?} to {to}"),
+            }
             match chunk {
                 Chunk::Init(init) => self.own = Some((init.tag, init.first_number)),
                 Chunk::InitAck(init) => {
@@ -236,6 +266,11 @@ impl Run {
         }
         assert!(count > 0);
     }
+}
+
+/// The number in a HEARTBEAT or its answer. The type and length of the parameter are before it.
+fn number_of(content: &[u8]) -> &[u8] {
+    content.get(4..).unwrap_or_default()
 }
 
 fn init() -> Init<'static> {
