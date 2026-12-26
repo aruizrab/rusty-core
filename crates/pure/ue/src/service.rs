@@ -310,10 +310,13 @@ impl Phone {
                     ..Deregistered::default()
                 })
             }
-            // The phone stays registered, but may not use this area or network. It has no other.
+            // The phone stays registered, but may not use this cell, area or network. It has no
+            // other. After 28 it would have to update its registration (issue #157).
             GmmCause::RoamingNotAllowed
             | GmmCause::NoSuitableCells
-            | GmmCause::N1ModeNotAllowed => {
+            | GmmCause::N1ModeNotAllowed
+            | GmmCause::RestrictedServiceArea
+            | GmmCause::NotAuthorizedForCag => {
                 registered.stop_asking(SessionFailure::ServiceRejected(cause), ctx);
                 let is_doubted = doubted.is_some();
                 registered.service = Some(Box::new(Service {
@@ -322,8 +325,9 @@ impl Phone {
                 }));
                 State::Registered(registered.disconnected(ctx))
             }
-            // The phone stays registered and may ask again (§5.6.1.7 i). That includes 31,
-            // which is for phones that can use 4G in this way.
+            // The phone stays registered and may ask again (§5.6.1.7 i). For 22 that is so
+            // without T3346 (issue #376). The others that §5.6.1.5 treats, such as 31 or 78, are
+            // for phones, cells or accesses of a kind that is not there.
             _ => {
                 if let Some(service) = &mut registered.service {
                     service.attempts = 0;

@@ -67,7 +67,9 @@
 //!   send user data. Sessions from before stay without a user plane (issue #173). Requests
 //!   that wait for an answer end with the connection.
 //! - It tells the network about sessions that it dropped only when it asks for a service. It
-//!   would have to update its registration at once (TS 24.501 §6.4.3.5, issue #157).
+//!   would have to update its registration at once (TS 24.501 §6.4.3.5, issue #157). It
+//!   would also have to do so when it is refused a service in a restricted area (§5.6.1.5).
+//!   Instead, it does not ask for a service again until it registers.
 //! - It asks only for new sessions, not for changes. If the network refuses a type of
 //!   session or asks the phone to open one again, it waits for the next command.
 //! - Pings and test traffic are all that it sends. It drops every packet that it did not ask

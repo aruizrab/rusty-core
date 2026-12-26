@@ -1200,16 +1200,22 @@ fn gives_up_a_service_request_without_a_connection() {
     }
 }
 
+const fn refusal(cause: GmmCause) -> ServiceReject {
+    ServiceReject {
+        cause,
+        sessions: None,
+    }
+}
+
+const fn service_rejected(cause: GmmCause) -> Did {
+    Did::Reported(Event::ServiceRejected(cause))
+}
+
 /// TS 24.501 §5.6.1.5. Anyone could have sent a reject without protection, so the phone tries
 /// again after some of them (§5.3.20.2).
 #[test]
 fn does_what_the_cause_of_a_service_reject_says() {
     let ended = SessionFailure::RegistrationEnded;
-    let reject = |cause| ServiceReject {
-        cause,
-        sessions: None,
-    };
-    let rejected = |cause| Did::Reported(Event::ServiceRejected(cause));
     let left = |departure| Did::Reported(Event::Deregistered(departure));
 
     // The phone registers from the start, and then opens the session.
@@ -1218,9 +1224,9 @@ fn does_what_the_cause_of_a_service_reject_says() {
         (GmmCause::ImplicitlyDeregistered, true),
     ] {
         let mut bench = asking();
-        let did = bench.plain(reject(cause));
+        let did = bench.plain(refusal(cause));
         let anew = left(Departure::ToRegisterAgain);
-        assert_eq!(did, [rejected(cause), dropped(1, ended), anew]);
+        assert_eq!(did, [service_rejected(cause), dropped(1, ended), anew]);
         let did = bench.radio(Downlink::Release);
         let [Did::Connected(_, s_tmsi, _)] = did[..] else {
             panic!("does not register: {did:?}");
@@ -1238,25 +1244,29 @@ fn does_what_the_cause_of_a_service_reject_says() {
         GmmCause::ServingNetworkNotAuthorized,
     ] {
         let gone = [
-            rejected(cause),
+            service_rejected(cause),
             not_opened(2, ended),
             dropped(1, ended),
             left(Departure::Removed(Some(cause))),
         ];
         let mut bench = asking();
-        let did = bench.protected(reject(cause));
+        let did = bench.protected(refusal(cause));
         assert_eq!(did[1..], gone);
         assert_eq!(bench.wait(FOREVER), NOTHING);
 
         let mut bench = asking();
-        let did = bench.plain(reject(cause));
+        let did = bench.plain(refusal(cause));
         assert_eq!(did[..4], gone);
         let [Did::Reported(Event::WillRetry { after })] = did[4..] else {
             panic!("does not doubt it: {did:?}");
         };
         assert!(matches!(bench.wait(after)[..], [Did::Connected(..)]));
     }
+}
 
+/// TS 24.501 §5.6.1.5 and §5.6.1.7 i.
+#[test]
+fn a_phone_that_is_refused_a_service_can_stay_registered() {
     // It stays registered, but there is no other area or network to ask in.
     for cause in [
         GmmCause::RoamingNotAllowed,
@@ -1267,10 +1277,10 @@ fn does_what_the_cause_of_a_service_reject_says() {
         for is_protected in [true, false] {
             let mut bench = asking();
             if is_protected {
-                bench.protected(reject(cause));
+                bench.protected(refusal(cause));
             } else {
-                let did = bench.plain(reject(cause));
-                assert_eq!(did, [rejected(cause), not_opened(2, refused)]);
+                let did = bench.plain(refusal(cause));
+                assert_eq!(did, [service_rejected(cause), not_opened(2, refused)]);
             }
             assert!(bench.phone().is_registered());
             assert_eq!(bench.ask(2), [not_opened(2, refused)]);
@@ -1286,6 +1296,36 @@ fn does_what_the_cause_of_a_service_reject_says() {
         }
     }
 
+    // The first may not ask where it is until it registers again. Nobody but the network may
+    // use the others.
+    for (cause, needs_protection) in [
+        (GmmCause::RestrictedServiceArea, false),
+        (GmmCause::NotAuthorizedForCag, true),
+        (GmmCause::PlmnNotAllowedAtLocation, true),
+    ] {
+        let mut bench = asking();
+        let did = bench.plain(refusal(cause));
+        if needs_protection {
+            assert_eq!(did, [Did::Reported(Event::Untrusted)]);
+            assert_eq!(bench.protected(service_accept(&[1]))[1], SERVED);
+        } else {
+            assert_eq!(did[0], service_rejected(cause));
+        }
+    }
+    for cause in [
+        GmmCause::RestrictedServiceArea,
+        GmmCause::NotAuthorizedForCag,
+    ] {
+        let mut bench = asking();
+        bench.protected(refusal(cause));
+        assert!(bench.phone().is_registered());
+        assert_eq!(bench.wait(FOREVER), NOTHING);
+        let refused = SessionFailure::ServiceRejected(cause);
+        assert_eq!(bench.close(1), [not_closed(1, refused)]);
+        let did = bench.tell(Command::Register);
+        assert!(matches!(did.last(), Some(Did::Connected(..))), "{did:?}");
+    }
+
     // It stays registered and may ask again. It does not support what 31 is about.
     for cause in [
         GmmCause::Congestion,
@@ -1293,9 +1333,9 @@ fn does_what_the_cause_of_a_service_reject_says() {
         GmmCause::ProtocolErrorUnspecified,
     ] {
         let mut bench = asking();
-        let did = bench.protected(reject(cause));
+        let did = bench.protected(refusal(cause));
         let refused = not_opened(2, SessionFailure::ServiceRejected(cause));
-        assert_eq!(did[1..], [rejected(cause), refused]);
+        assert_eq!(did[1..], [service_rejected(cause), refused]);
         assert!(bench.phone().is_registered());
         assert_eq!(bench.sessions(), [1]);
         let did = bench.close(1);
@@ -1307,7 +1347,7 @@ fn does_what_the_cause_of_a_service_reject_says() {
         let mut bench = asking();
         let reject = ServiceReject {
             sessions: Some(set(&[])),
-            ..reject(GmmCause::Congestion)
+            ..refusal(GmmCause::Congestion)
         };
         if is_protected {
             bench.protected(reject);
