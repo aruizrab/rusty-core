@@ -513,6 +513,7 @@ pub(crate) fn nas() -> Vec<nas::Message> {
             identity: suci("suci-0-999-70-0-0-0-0000000001"),
             security_capability: Some(capability()),
             requested_slices: Some(slices()),
+            sessions: None,
             container: None,
         }
         .into(),
@@ -523,6 +524,7 @@ pub(crate) fn nas() -> Vec<nas::Message> {
             identity: nas::MobileIdentity::Guti(guti),
             security_capability: Some(nas::UeSecurityCapability::nr(0xF0, 0x70)),
             requested_slices: None,
+            sessions: Some([1, 15].map(session).into()),
             container: Some(container.clone()),
         }
         .into(),
@@ -531,6 +533,7 @@ pub(crate) fn nas() -> Vec<nas::Message> {
             guti: Some(guti),
             tracking_areas: Some(vec![tai("999-70", 1), tai("999-70", 0x01_0203)]),
             allowed_slices: Some(slices()),
+            sessions: Some([5].map(session).into()),
             periodic_update_timer: Some(nas::Timer::Seconds(540)),
         }
         .into(),
@@ -539,6 +542,7 @@ pub(crate) fn nas() -> Vec<nas::Message> {
             guti: None,
             tracking_areas: Some(vec![tai("999-70", 1), tai("001-001", 2)]),
             allowed_slices: None,
+            sessions: None,
             periodic_update_timer: Some(nas::Timer::Deactivated),
         }
         .into(),

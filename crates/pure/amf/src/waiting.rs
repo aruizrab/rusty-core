@@ -153,7 +153,10 @@ impl Amf {
             Step::SecurityMode { request, new } => {
                 self.send_security_mode(id, request, new, ctx);
             }
-            Step::Accepted { registration, .. } => self.send_accept(id, registration, ctx),
+            Step::Accepted {
+                request,
+                registration,
+            } => self.send_accept(id, request, registration, ctx),
             Step::Removal(cause) => self.send_removal(id, *cause, ctx),
             // The phone was not asked for anything.
             Step::Challenge { .. }

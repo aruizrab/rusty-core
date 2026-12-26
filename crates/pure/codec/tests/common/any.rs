@@ -674,10 +674,11 @@ pub(crate) fn nas_message() -> impl Strategy<Value = nas::Message> {
             identity(),
             of(capability()),
             of(slices(8)),
+            of(session_set()),
             container()
         )
             .prop_map(
-                |(kind, follow_on, key_set, identity, capability, slices, container)| {
+                |(kind, follow_on, key_set, identity, capability, slices, sessions, container)| {
                     nas::RegistrationRequest {
                         kind,
                         follow_on,
@@ -685,23 +686,33 @@ pub(crate) fn nas_message() -> impl Strategy<Value = nas::Message> {
                         identity,
                         security_capability: capability,
                         requested_slices: slices,
+                        sessions,
                         container,
                     }
                     .into()
                 }
             ),
-        (access, of(guti()), of(tais()), of(slices(8)), of(timer())).prop_map(
-            |(access, guti, tracking_areas, allowed_slices, timer)| {
-                nas::RegistrationAccept {
-                    access,
-                    guti,
-                    tracking_areas,
-                    allowed_slices,
-                    periodic_update_timer: timer,
+        (
+            access,
+            of(guti()),
+            of(tais()),
+            of(slices(8)),
+            of(session_set()),
+            of(timer())
+        )
+            .prop_map(
+                |(access, guti, tracking_areas, allowed_slices, sessions, timer)| {
+                    nas::RegistrationAccept {
+                        access,
+                        guti,
+                        tracking_areas,
+                        allowed_slices,
+                        sessions,
+                        periodic_update_timer: timer,
+                    }
+                    .into()
                 }
-                .into()
-            }
-        ),
+            ),
         Just(nas::RegistrationComplete.into()),
         gmm_cause().prop_map(|cause| nas::RegistrationReject { cause }.into()),
         (any::<bool>(), left.clone(), of(key_set()), identity()).prop_map(

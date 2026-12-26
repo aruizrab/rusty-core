@@ -230,9 +230,11 @@ pub(crate) struct Request {
     pub resend: bool,
     /// The octets of the request without protection, to notice when it comes again.
     pub whole: Vec<u8>,
+    /// Whether it says which sessions the phone has. Then the answer says it too.
+    pub says_sessions: bool,
     /// What was already repaired because the phone refused a challenge.
     pub repaired: Repaired,
-    /// What the phone got, if it is registered and only gets new keys.
+    /// What the phone got, if it is registered and only gets new keys or updates that.
     pub registered: Option<Registration>,
 }
 

@@ -9,7 +9,10 @@ mod common;
 
 use std::{collections::BTreeSet, time::Duration};
 
-use common::{Bench, Did, GNB, KEY_SET, USER, accept as registration_accept, guti};
+use common::{
+    Bench, Did, GNB, KEY_SET, UPDATED, USER, accept as registration_accept, accept_update, guti,
+    updates,
+};
 use rusty_core_codec::{
     nas::{
         self, AccessType, AuthenticationReject, DlNasTransport, GmmCause, InitialMessage, KeySet,
@@ -556,7 +559,10 @@ fn closes_a_session_without_the_network() {
     for _ in 0..4 {
         assert_eq!(bench.wait(TIMER), [asked_to_close(1, 2)]);
     }
-    assert_eq!(bench.wait(TIMER), [dropped(1, SessionFailure::NoAnswer)]);
+    // The network may still have it (TS 24.501 §6.4.3.5 a).
+    let gone = [dropped(1, SessionFailure::NoAnswer), updates(&[])];
+    assert_eq!(bench.wait(TIMER), gone);
+    assert_eq!(bench.protected(accept_update()), [UPDATED]);
     assert_eq!(bench.wait(FOREVER), NOTHING);
     let not_there = [not_closed(1, SessionFailure::NotOpen)];
     assert_eq!(bench.close(1), not_there);
@@ -796,12 +802,16 @@ fn releases_a_session_that_was_offered_with_a_fault() {
     let command = release(SmCause::RegularDeactivation);
     assert_eq!(offered().smf(1, 2, command), [completed(1, 2)]);
     assert_eq!(offered().smf(1, 0, command), [completed(1, 0)]);
-    assert_eq!(offered().radio(Downlink::Release), NOTHING);
+    // The network may still have it.
+    let did = offered().radio(Downlink::Release);
+    assert!(matches!(did[..], [Did::Connected(..)]), "{did:?}");
     let mut bench = offered();
     assert_eq!(bench.wait(TIMER), [asked_to_release(1, 2, cause)]);
     assert_eq!(bench.ask(1), [not_opened(1, SessionFailure::InUse)]);
     assert_eq!(bench.close(1), [not_closed(1, SessionFailure::NotOpen)]);
     assert_eq!(bench.wait(TIMER * 3).len(), 3);
+    assert_eq!(bench.wait(TIMER), [updates(&[])]);
+    assert_eq!(bench.protected(accept_update()), [UPDATED]);
     assert_eq!(bench.wait(FOREVER), NOTHING);
     assert_eq!(bench.ask(1), [asked(1, 3, None)]);
 
@@ -915,10 +925,24 @@ fn a_message_that_comes_back_was_not_forwarded() {
 
         let mut bench = Bench::open();
         let request = bench.close(1);
-        let expected = [dropped(1, SessionFailure::NotForwarded(cause))];
+        let gone = dropped(1, SessionFailure::NotForwarded(cause));
+        // The network still has it (TS 24.501 §6.4.3.5 d).
+        let expected = [gone, updates(&[])];
         assert_eq!(bench.returns(&request, cause, None), expected);
+        assert_eq!(bench.protected(accept_update()), [UPDATED]);
         assert_eq!(bench.wait(FOREVER), NOTHING);
     }
+}
+
+/// TS 24.501 §5.5.1.3.2 t.
+#[test]
+fn updates_its_registration_if_a_message_came_from_a_restricted_area() {
+    let mut bench = Bench::registered();
+    let request = bench.ask(1);
+    let cause = GmmCause::RestrictedServiceArea;
+    let failed = not_opened(1, SessionFailure::NotForwarded(cause));
+    let expected = [failed, updates(&[])];
+    assert_eq!(bench.returns(&request, cause, None), expected);
 }
 
 #[test]
@@ -1021,9 +1045,13 @@ fn a_lost_connection_ends_requests_but_not_sessions() {
     bench.close(3);
     let lost = SessionFailure::ConnectionLost;
     let ended = [not_opened(2, lost), dropped(3, lost)];
-    assert_eq!(bench.radio(Downlink::Release), ended);
+    let did = bench.radio(Downlink::Release);
+    // The network may still have the session 3, so the phone comes back to tell.
+    let [did @ .., Did::Connected(..)] = &did[..] else {
+        panic!("does not tell: {did:?}");
+    };
+    assert_eq!(did, ended);
     assert_eq!(bench.sessions(), [1]);
-    assert_eq!(bench.wait(FOREVER), NOTHING);
 }
 
 /// What the phone sent to get a connection.
@@ -1298,7 +1326,11 @@ fn a_phone_that_is_refused_a_service_can_stay_registered() {
         let mut bench = asking();
         bench.protected(refusal(cause));
         assert!(bench.phone().is_registered());
-        assert_eq!(bench.wait(FOREVER), NOTHING);
+        // After the first, it updates its registration.
+        let did = bench.radio(Downlink::Release);
+        let updates = matches!(did[..], [Did::Connected(..)]);
+        assert_eq!(updates, cause == GmmCause::RestrictedServiceArea);
+        assert_eq!(bench.wait(MOMENT), NOTHING);
         let refused = SessionFailure::ServiceRejected(cause);
         assert_eq!(bench.close(1), [not_closed(1, refused)]);
         let did = bench.tell(Command::Register);

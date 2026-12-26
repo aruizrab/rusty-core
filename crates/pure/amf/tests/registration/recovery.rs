@@ -24,7 +24,7 @@ use rusty_core_types::Guti;
 use crate::network::*;
 
 /// T3550, T3560 and T3570.
-const PHONE_TIMEOUT: Duration = Duration::from_secs(6);
+pub(crate) const PHONE_TIMEOUT: Duration = Duration::from_secs(6);
 /// A [`MOMENT`] before [`PHONE_TIMEOUT`].
 const ALMOST: Duration = Duration::from_millis(5999);
 const MOMENT: Duration = Duration::from_millis(1);

@@ -1,0 +1,287 @@
+//! Mobility registration update (TS 24.501 §5.5.1.3): a registered phone tells the network at
+//! once what changed, and stays registered.
+
+use alloc::{boxed::Box, vec::Vec};
+use core::ops::ControlFlow;
+
+use rusty_core_codec::{
+    nas::{
+        GmmCause, KeySet, Message as Nas, MobileIdentity, RegistrationAccept, RegistrationComplete,
+        RegistrationKind, RegistrationRequest,
+    },
+    ngap::RrcEstablishmentCause,
+};
+use rusty_core_node::TimerId;
+use rusty_core_types::Guti;
+use serde::{Deserialize, Serialize};
+
+use crate::{
+    Ctx, Event, Failure, Phone, Registered, SessionFailure, State, Timer, Uplink,
+    registration::{ANSWER_TIMEOUT, LONG_PAUSE, MAX_ATTEMPTS, SHORT_PAUSE},
+    session::CAPABILITY,
+};
+
+/// An update that the phone has to make.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub(crate) enum Update {
+    /// The phone asks as soon as nothing else goes on.
+    Needed,
+    /// The network has not answered yet.
+    Asking {
+        /// T3510. It stops while T3520 runs.
+        answer_due: Option<TimerId>,
+        /// The octets of the request, without protection.
+        request: Vec<u8>,
+        /// Whether something else changed after the request.
+        again: bool,
+    },
+    /// T3511 or T3502 runs after an attempt that failed.
+    Pausing(TimerId),
+}
+
+impl Update {
+    pub(crate) fn stop(self, ctx: &mut Ctx<'_>) {
+        if let Self::Pausing(timer)
+        | Self::Asking {
+            answer_due: Some(timer),
+            ..
+        } = self
+        {
+            ctx.cancel_timer(timer);
+        }
+    }
+}
+
+impl Registered {
+    /// The network has to know which sessions the phone has. [`Phone::stay`] tells it.
+    pub(crate) fn needs_update(&mut self) {
+        match self.update.as_deref_mut() {
+            Some(Update::Asking { again, .. }) => *again = true,
+            // The next attempt says it.
+            Some(Update::Needed | Update::Pausing(_)) => {}
+            None => self.update = Some(Box::new(Update::Needed)),
+        }
+    }
+
+    /// Whether the phone waits for the answer to an update.
+    pub(crate) fn is_updating(&self) -> bool {
+        matches!(self.update.as_deref(), Some(Update::Asking { .. }))
+    }
+
+    /// The octets of the request that the network has not answered.
+    pub(crate) fn update_request(&self) -> Option<Vec<u8>> {
+        match self.update.as_deref() {
+            Some(Update::Asking { request, .. }) => Some(request.clone()),
+            _ => None,
+        }
+    }
+
+    /// Keeps T3510 in step with an authentication during the update: it stops while the phone
+    /// waits for another challenge, and then starts again (§5.4.1.3.7).
+    pub(crate) fn wait_for_update(&mut self, waits: bool, ctx: &mut Ctx<'_>) {
+        if let Some(Update::Asking { answer_due, .. }) = self.update.as_deref_mut() {
+            if waits {
+                answer_due
+                    .get_or_insert_with(|| ctx.set_timer(ANSWER_TIMEOUT, Timer::Registration));
+            } else if let Some(timer) = answer_due.take() {
+                ctx.cancel_timer(timer);
+            }
+        }
+    }
+}
+
+impl Phone {
+    /// Sends the update that is needed, unless the phone waits for something else.
+    pub(crate) fn update_if_needed(
+        &mut self,
+        mut registered: Registered,
+        ctx: &mut Ctx<'_>,
+    ) -> State {
+        let is_needed = matches!(registered.update.as_deref(), Some(Update::Needed));
+        if !is_needed || registered.is_asking() || registered.may_not_update() {
+            return State::Registered(registered);
+        }
+        let (Some(guti), Some(key_set)) = (
+            registered.guti,
+            registered.session.keys().map(|keys| keys.key_set),
+        ) else {
+            return self.registers_anew(registered, ctx);
+        };
+        let request = RegistrationRequest {
+            kind: RegistrationKind::MobilityUpdate,
+            follow_on: false,
+            key_set: KeySet::native(key_set),
+            identity: MobileIdentity::Guti(guti),
+            security_capability: Some(CAPABILITY),
+            requested_slices: None,
+            sessions: Some(registered.sessions.numbers()),
+            container: None,
+        };
+        let whole = (Nas::from(request.clone()).encode())
+            .expect("a request for at most 15 sessions always fits");
+        if registered.connected {
+            self.send(request, &mut registered.session, ctx);
+        } else {
+            let protected = (registered.session.keys())
+                .and_then(|keys| keys.context.protect_initial(request).ok());
+            let Some(octets) = protected else {
+                return self.registers_anew(registered, ctx);
+            };
+            let connect = Uplink::Connect {
+                cause: RrcEstablishmentCause::MoSignalling,
+                s_tmsi: Some(guti.s_tmsi()),
+                nas: octets.into(),
+            };
+            self.send_signaling(connect, ctx);
+        }
+        registered.update = Some(Box::new(Update::Asking {
+            answer_due: Some(ctx.set_timer(ANSWER_TIMEOUT, Timer::Registration)),
+            request: whole,
+            again: false,
+        }));
+        State::Registered(registered)
+    }
+
+    /// The network accepted the update (§5.5.1.3.4).
+    pub(crate) fn update_accepted(
+        &mut self,
+        registered: &mut Registered,
+        accept: &RegistrationAccept,
+        ctx: &mut Ctx<'_>,
+    ) {
+        let Some(update) = registered.update.take() else {
+            return;
+        };
+        let again = matches!(*update, Update::Asking { again: true, .. });
+        update.stop(ctx);
+        self.reset_attempts(ctx);
+        registered.connected = true;
+        ctx.emit(|| Event::RegistrationUpdated);
+        self.take_identity(registered, accept.guti, ctx);
+        registered.sessions.keep_only(accept.sessions.as_ref(), ctx);
+        // A refusal of an earlier service counts no more, nor do failed attempts (§5.6.1.1).
+        if let Some(mut service) = registered.service.take() {
+            service.stop(ctx);
+            self.do_errands(registered, *service, ctx);
+        }
+        if again {
+            registered.needs_update();
+        }
+    }
+
+    /// Confirms a new temporary identity.
+    pub(crate) fn take_identity(
+        &mut self,
+        registered: &mut Registered,
+        guti: Option<Guti>,
+        ctx: &mut Ctx<'_>,
+    ) {
+        let Some(guti) = guti else {
+            return;
+        };
+        self.send(RegistrationComplete, &mut registered.session, ctx);
+        self.identity.forget_suci(ctx);
+        if registered.guti.replace(guti) != Some(guti) {
+            ctx.emit(|| Event::Registered { guti: Some(guti) });
+        }
+    }
+
+    /// The network rejected the update (§5.5.1.3.5). It ends the connection.
+    pub(crate) fn update_rejected(
+        &mut self,
+        mut registered: Registered,
+        cause: GmmCause,
+        ctx: &mut Ctx<'_>,
+    ) -> State {
+        // If the phone doubts the refusal, it tries again once T3247 expires (§5.3.20.2).
+        if let Some(update) = registered.update.replace(Box::new(Update::Needed)) {
+            update.stop(ctx);
+        }
+        let failure = Failure::Rejected(cause);
+        ctx.emit(|| Event::RegistrationUpdateFailed(failure));
+        // An answer to an update with cause 28 is an abnormal case. It says nothing about areas,
+        // other than for a service.
+        let mut registered = if cause == GmmCause::RestrictedServiceArea {
+            registered
+        } else {
+            match self.not_served(registered, cause, ctx) {
+                ControlFlow::Break(state) => {
+                    if matches!(state, State::Registered(_)) {
+                        self.reset_attempts(ctx);
+                    }
+                    return state;
+                }
+                ControlFlow::Continue(registered) => registered,
+            }
+        };
+        self.update_later(&mut registered, failure, ctx);
+        State::Registered(self.disconnected(registered, ctx))
+    }
+
+    /// An update ended without an answer of the network, because the connection failed
+    /// (§5.5.1.3.7).
+    pub(crate) fn update_failed(
+        &mut self,
+        registered: &mut Registered,
+        failure: Failure,
+        ctx: &mut Ctx<'_>,
+    ) {
+        if registered.is_updating()
+            && let Some(update) = registered.update.take()
+        {
+            update.stop(ctx);
+            ctx.emit(|| Event::RegistrationUpdateFailed(failure));
+            self.update_later(registered, failure, ctx);
+        }
+    }
+
+    /// Counts a failed attempt (§5.5.1.3.7), and waits for the next one.
+    fn update_later(&mut self, registered: &mut Registered, failure: Failure, ctx: &mut Ctx<'_>) {
+        // The phone has no other slices to ask for, so it only tries again after a long time.
+        // The clause leaves open when (§5.5.1.3.5).
+        let has_no_slices = failure == Failure::Rejected(GmmCause::NoNetworkSlicesAvailable);
+        self.attempts = if has_no_slices {
+            0
+        } else if failure.ends_attempts() {
+            MAX_ATTEMPTS
+        } else {
+            self.attempts.saturating_add(1)
+        };
+        let (after, timer) = if has_no_slices || self.attempts >= MAX_ATTEMPTS {
+            (LONG_PAUSE, Timer::LongPause)
+        } else {
+            (SHORT_PAUSE, Timer::ShortPause)
+        };
+        ctx.emit(|| Event::WillRetry { after });
+        registered.update = Some(Box::new(Update::Pausing(ctx.set_timer(after, timer))));
+    }
+
+    /// T3511 or T3502 expired.
+    pub(crate) fn update_again(&mut self, mut registered: Registered, ctx: &mut Ctx<'_>) -> State {
+        if matches!(registered.update.as_deref(), Some(Update::Pausing(_))) {
+            registered.update = Some(Box::new(Update::Needed));
+        }
+        self.stay(registered, ctx)
+    }
+
+    /// T3510 expired, so the phone drops the connection (§5.5.1.3.7 c).
+    pub(crate) fn update_not_answered(
+        &mut self,
+        mut registered: Registered,
+        ctx: &mut Ctx<'_>,
+    ) -> State {
+        if !registered.is_updating() {
+            return State::Registered(registered);
+        }
+        self.update_failed(&mut registered, Failure::NoAnswer, ctx);
+        self.leave(registered, Failure::NoAnswer, ctx)
+    }
+
+    /// The session or the errands of the phone cannot go on without a new registration.
+    pub(crate) fn fail_waiting(registered: &mut Registered, cause: GmmCause, ctx: &mut Ctx<'_>) {
+        if let Some(mut service) = registered.service.take() {
+            service.stop(ctx);
+            service.fail_errands(SessionFailure::ServiceRejected(cause), ctx);
+        }
+    }
+}

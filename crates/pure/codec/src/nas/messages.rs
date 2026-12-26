@@ -169,6 +169,8 @@ pub struct RegistrationRequest {
     pub security_capability: Option<UeSecurityCapability>,
     /// The slices it asks for, 1 to 8.
     pub requested_slices: Option<Vec<Snssai>>,
+    /// The sessions that it has. If they are named, the network releases all others.
+    pub sessions: Option<BTreeSet<PduSessionId>>,
     /// The whole request, if this one is only the part that may be sent without
     /// ciphering (TS 24.501 §4.4.6).
     pub container: Option<NasContainer>,
@@ -189,6 +191,7 @@ impl RegistrationRequest {
             identity,
             security_capability,
             requested_slices: _,
+            sessions: _,
             container: _,
         } = self;
         Self {
@@ -198,6 +201,7 @@ impl RegistrationRequest {
             identity: identity.clone(),
             security_capability: security_capability.clone(),
             requested_slices: None,
+            sessions: None,
             container: None,
         }
     }
@@ -219,6 +223,7 @@ impl Convert for RegistrationRequest {
             security_capability: (wire.ue_security_capability.as_ref())
                 .and_then(capability_from_wire),
             requested_slices: wire.requested_nssai.as_ref().and_then(slices_from_wire),
+            sessions: status_from_wire(wire.pdu_session_status),
             container: container_from_wire(wire.nas_message_container),
         })
     }
@@ -235,6 +240,7 @@ impl Convert for RegistrationRequest {
         wire.requested_nssai = (self.requested_slices.as_ref())
             .map(|slices| slices_to_wire(slices, "requested_slices"))
             .transpose()?;
+        wire.pdu_session_status = status_to_wire(self.sessions.as_ref())?;
         wire.nas_message_container = container_to_wire(self.container.as_ref())?;
         Ok(wire)
     }
@@ -267,6 +273,8 @@ pub struct RegistrationAccept {
     pub tracking_areas: Option<Vec<Tai>>,
     /// The slices it may use, 1 to 8.
     pub allowed_slices: Option<Vec<Snssai>>,
+    /// The sessions that the network has. If they are named, the phone drops all others.
+    pub sessions: Option<BTreeSet<PduSessionId>>,
     /// How often it has to say that it is still there, T3512.
     pub periodic_update_timer: Option<Timer>,
 }
@@ -293,6 +301,7 @@ impl Convert for RegistrationAccept {
             },
             tracking_areas: wire.tai_list.as_ref().and_then(areas_from_wire),
             allowed_slices: wire.allowed_nssai.as_ref().and_then(slices_from_wire),
+            sessions: status_from_wire(wire.pdu_session_status),
             periodic_update_timer: wire.t3512_value.as_ref().and_then(timer_from_wire),
         })
     }
@@ -309,6 +318,7 @@ impl Convert for RegistrationAccept {
         wire.allowed_nssai = (self.allowed_slices.as_ref())
             .map(|slices| slices_to_wire(slices, "allowed_slices"))
             .transpose()?;
+        wire.pdu_session_status = status_to_wire(self.sessions.as_ref())?;
         wire.t3512_value = self.periodic_update_timer.map(timer_to_wire).transpose()?;
         Ok(wire)
     }

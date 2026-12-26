@@ -21,14 +21,14 @@ use crate::{
 };
 
 /// How long T3510 runs (TS 24.501 §10.2).
-const ANSWER_TIMEOUT: Duration = Duration::from_secs(15);
+pub(crate) const ANSWER_TIMEOUT: Duration = Duration::from_secs(15);
 /// T3511, the time until the next attempt (TS 24.501 §10.2).
-const SHORT_PAUSE: Duration = Duration::from_secs(10);
+pub(crate) const SHORT_PAUSE: Duration = Duration::from_secs(10);
 /// T3502, the time after the last attempt until the phone starts from the beginning
 /// (TS 24.501 §10.2). The network could change it, but the simulated one does not.
 pub(crate) const LONG_PAUSE: Duration = Duration::from_mins(12);
 /// After so many attempts, the phone makes a [`LONG_PAUSE`] (TS 24.501 §5.5.1.2.7).
-const MAX_ATTEMPTS: u8 = 5;
+pub(crate) const MAX_ATTEMPTS: u8 = 5;
 
 /// A registration that is under way.
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -83,6 +83,11 @@ enum Consequence {
 }
 
 impl Failure {
+    /// Whether a phone that updates its registration makes a [`LONG_PAUSE`] at once.
+    pub(crate) fn ends_attempts(self) -> bool {
+        matches!(self.consequence(), Consequence::Pause | Consequence::Stop)
+    }
+
     /// TS 24.501 §5.5.1.2.5 and §5.5.1.2.7.
     ///
     /// The phone has one cell to connect to. So where a real one looks for another
@@ -136,6 +141,7 @@ impl Phone {
             identity: self.identity(guti, ctx),
             security_capability: Some(CAPABILITY),
             requested_slices: None,
+            sessions: None,
             container: None,
         };
         let whole = Nas::from(request.clone())
@@ -264,6 +270,7 @@ impl Phone {
             sessions: DataSessions::default(),
             connected: true,
             service: None,
+            update: None,
         })
     }
 

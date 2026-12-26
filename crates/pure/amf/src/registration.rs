@@ -3,7 +3,7 @@
 //! Each answer that arrives takes the [`Step`] of its phone, which holds what is
 //! needed to go on, and puts the next one in its place.
 
-use alloc::{vec, vec::Vec};
+use alloc::{collections::BTreeSet, vec, vec::Vec};
 
 use rusty_core_codec::{
     nas::{
@@ -20,7 +20,7 @@ use rusty_core_codec::{
 };
 use rusty_core_crypto::key::KGnb;
 use rusty_core_node::Ctx;
-use rusty_core_types::{Guti, Snssai, Tai, Tmsi};
+use rusty_core_types::{Guti, Snssai, Tmsi};
 
 use crate::{
     Amf, Event, Failure, Message, Timer,
@@ -171,6 +171,9 @@ impl Amf {
         key_set: u8,
         ctx: &mut Ctx<'_, Self>,
     ) {
+        if request.kind == RegistrationKind::MobilityUpdate {
+            return self.update_registration(id, request, key_set, ctx);
+        }
         let request = match self.accept_request(request, Some(key_set), false) {
             Ok(request) => request,
             Err(cause) => return self.reject(id, cause, ctx),
@@ -197,7 +200,9 @@ impl Amf {
         was_protected: bool,
         ctx: &mut Ctx<'_, Self>,
     ) {
-        let is_finished = step.registration().is_some();
+        let is_accepted = matches!(step, Step::Accepted { .. });
+        // Whoever waits for new keys was registered before, and so was whoever updates that.
+        let is_finished = step.registration().is_some() && !is_accepted;
         let last = step.request().map(|last| &last.whole);
         let is_repeated = !is_finished && last == Some(&octets_of(request));
         ctx.emit(|| Event::RegistrationRequested {
@@ -206,7 +211,6 @@ impl Amf {
             is_repeated,
         });
         if is_repeated {
-            let is_accepted = matches!(step, Step::Accepted { .. });
             self.phones.set_step(id, step);
             ctx.emit(|| Event::UnexpectedNas(id));
             if is_accepted {
@@ -241,6 +245,7 @@ impl Amf {
             slices: request.requested_slices.clone().unwrap_or_default(),
             resend,
             whole: octets_of(request),
+            says_sessions: false,
             repaired: Repaired::default(),
             registered: None,
         })
@@ -252,6 +257,13 @@ impl Amf {
         request: &RegistrationRequest,
     ) -> Result<UeSecurityCapability, GmmCause> {
         registration_asked_for(request)?;
+        self.check_capability(request)
+    }
+
+    pub(crate) fn check_capability(
+        &self,
+        request: &RegistrationRequest,
+    ) -> Result<UeSecurityCapability, GmmCause> {
         // Without a capability it is the case of §5.5.1.2.8 i), which leaves the cause
         // to us.
         (request.security_capability.as_ref())
@@ -359,12 +371,13 @@ impl Amf {
             }
             (
                 Step::Accepted {
-                    request,
+                    mut request,
                     registration,
                 },
                 nas::Message::RegistrationComplete(_),
             ) => {
                 self.phones.confirm_tmsi(id);
+                request.registered = None;
                 let guti = registration.guti;
                 let step = Step::Registered {
                     request,
@@ -461,7 +474,7 @@ impl Amf {
                 };
                 match (step, response.result) {
                     (Step::AccessData { request, k_gnb }, Ok(data)) => {
-                        self.accept(id, request, &k_gnb, &data, ctx);
+                        self.accept_with(id, request, &k_gnb, &data, ctx);
                     }
                     (Step::AccessData { .. }, Err(error)) => {
                         self.reject(id, refusal_by_udm(error), ctx);
@@ -557,18 +570,10 @@ impl Amf {
         self.ask_udm(nudm::Message::GetAccessData(question), ctx);
     }
 
-    /// Accepts the phone, and gives the gNB what it needs to serve it (step 21,
-    /// TS 24.501 §5.5.1.2.4, TS 38.413 §8.3.1.2).
-    fn accept(
-        &mut self,
-        id: AmfUeNgapId,
-        request: Request,
-        k_gnb: &KGnb,
-        data: &AccessData,
-        ctx: &mut Ctx<'_, Self>,
-    ) {
+    /// The slices that both the AMF and the gNB support where the phone is.
+    pub(crate) fn slices_at(&self, id: AmfUeNgapId) -> BTreeSet<Snssai> {
         let Some(connection) = self.phones.connection(id) else {
-            return;
+            return BTreeSet::new();
         };
         let area = connection.tracking_area;
         let mut available = (self.gnbs.get(&connection.gnb))
@@ -577,7 +582,19 @@ impl Amf {
             .cloned()
             .unwrap_or_default();
         available.retain(|slice| self.config.slices.contains(slice));
-        let allowed_slices = slices::allowed(&request.slices, &data.slices, &available);
+        available
+    }
+
+    /// Accepts the phone if it may use a slice where it is.
+    fn accept_with(
+        &mut self,
+        id: AmfUeNgapId,
+        request: Request,
+        k_gnb: &KGnb,
+        data: &AccessData,
+        ctx: &mut Ctx<'_, Self>,
+    ) {
+        let allowed_slices = slices::allowed(&request.slices, &data.slices, &self.slices_at(id));
         let default_slice = slices::for_sessions(&allowed_slices, &data.slices);
         let Some(default_slice) = default_slice else {
             // Cause 62 is only for a phone that asked for slices (§A.1). For another,
@@ -589,7 +606,19 @@ impl Amf {
             };
             return self.reject(id, cause, ctx);
         };
+        self.accept(id, request, (allowed_slices, default_slice), k_gnb, ctx);
+    }
 
+    /// Accepts the phone, and gives the gNB what it needs to serve it (step 21,
+    /// TS 24.501 §5.5.1.2.4, TS 38.413 §8.3.1.2).
+    pub(crate) fn accept(
+        &mut self,
+        id: AmfUeNgapId,
+        request: Request,
+        (allowed_slices, default_slice): (Vec<Snssai>, Snssai),
+        k_gnb: &KGnb,
+        ctx: &mut Ctx<'_, Self>,
+    ) {
         // Nobody must be able to guess the number (TS 33.501 §6.12.3).
         let numbers = || {
             let mut octets = [0; 4];
@@ -607,18 +636,18 @@ impl Amf {
             default_slice,
         };
         if self.phones.set_up_context(id) {
-            let accept = accept_message(&registration, area);
+            let accept = self.accept_message(id, &request, &registration);
             let slices = &registration.allowed_slices;
             self.send_with_context(
                 id,
-                Some(accept.into()),
+                accept.map(Into::into),
                 &request.capability,
                 slices,
                 k_gnb,
                 ctx,
             );
         } else {
-            self.send_accept(id, &registration, ctx);
+            self.send_accept(id, &request, &registration, ctx);
         }
         self.phones.begin_registration(id);
         ctx.emit(|| Event::RegistrationAccepted(id));
@@ -665,13 +694,33 @@ impl Amf {
     pub(crate) fn send_accept(
         &mut self,
         id: AmfUeNgapId,
+        request: &Request,
         registration: &Registration,
         ctx: &mut Ctx<'_, Self>,
     ) {
-        if let Some(connection) = self.phones.connection(id) {
-            let accept = accept_message(registration, connection.tracking_area);
+        if let Some(accept) = self.accept_message(id, request, registration) {
             self.send(id, accept, ctx);
         }
+    }
+
+    /// `None` if the phone has no connection.
+    fn accept_message(
+        &self,
+        id: AmfUeNgapId,
+        request: &Request,
+        registration: &Registration,
+    ) -> Option<RegistrationAccept> {
+        let area = self.phones.connection(id)?.tracking_area;
+        let supi = self.phones.supi(id).filter(|_| request.says_sessions);
+        Some(RegistrationAccept {
+            access: AccessType::ThreeGpp,
+            guti: Some(registration.guti),
+            tracking_areas: Some(vec![area]),
+            allowed_slices: Some(registration.allowed_slices.clone()),
+            sessions: supi.map(|supi| self.sessions.of(supi).into_iter().collect()),
+            // The AMF does not watch whether phones are still there, so they need not say so.
+            periodic_update_timer: Some(nas::Timer::Deactivated),
+        })
     }
 
     pub(crate) fn ask_ausf(&self, message: nausf::Message, ctx: &mut Ctx<'_, Self>) {
@@ -683,28 +732,17 @@ impl Amf {
     }
 }
 
-/// Refuses what is not an initial registration.
+/// Refuses what a phone cannot ask for that the AMF does not know.
 pub(crate) fn registration_asked_for(request: &RegistrationRequest) -> Result<(), GmmCause> {
     match request.kind {
         RegistrationKind::Initial => Ok(()),
-        // Not implemented. With this cause, the phone registers from the start
-        // (§5.5.1.3.5).
+        // The AMF does not know the phone, or periodic updates, which are not implemented. With
+        // this cause, the phone registers from the start (§5.5.1.3.5).
         RegistrationKind::MobilityUpdate | RegistrationKind::PeriodicUpdate => {
             Err(GmmCause::UeIdentityCannotBeDerived)
         }
         // Not implemented either.
         _ => Err(GmmCause::ProtocolErrorUnspecified),
-    }
-}
-
-fn accept_message(registration: &Registration, area: Tai) -> RegistrationAccept {
-    RegistrationAccept {
-        access: AccessType::ThreeGpp,
-        guti: Some(registration.guti),
-        tracking_areas: Some(vec![area]),
-        allowed_slices: Some(registration.allowed_slices.clone()),
-        // The AMF does not watch whether phones are still there, so they need not say so.
-        periodic_update_timer: Some(nas::Timer::Deactivated),
     }
 }
 

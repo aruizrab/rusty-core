@@ -17,6 +17,7 @@ mod recovery;
 mod reset;
 mod service;
 mod sessions;
+mod update;
 
 use rusty_core_amf::{Amf, Event, Failure, Message as Sent, Registration};
 use rusty_core_codec::{
@@ -827,7 +828,7 @@ fn a_new_authentication_replaces_the_keys_of_a_phone_that_left() {
 
 #[test]
 fn a_known_phone_is_rejected_under_protection() {
-    let update = RegistrationKind::MobilityUpdate;
+    let update = RegistrationKind::PeriodicUpdate;
     let (mut network, mut phone) = Network::registered();
     let request = returning(&network);
     network.leave();

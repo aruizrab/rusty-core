@@ -598,6 +598,10 @@ fn phone_event(event: &ue::Event, names: &BTreeMap<NodeId, String>) -> String {
         ue::Event::WillRetry { after } => format!("will try to register again in {after:?}"),
         ue::Event::Disconnected(failure) => format!("dropped its connection: {failure}"),
         ue::Event::ServiceAccepted => "is served again".to_owned(),
+        ue::Event::RegistrationUpdated => "updated its registration".to_owned(),
+        ue::Event::RegistrationUpdateFailed(failure) => {
+            format!("could not update its registration: {failure}")
+        }
         ue::Event::ServiceRejected(cause) => {
             format!("is not served by the network any more: {cause:?}")
         }
