@@ -53,8 +53,13 @@ impl Amf {
                 let id = failure.amf_ue_id;
                 // It can also come after the AMF was told that the phone is gone.
                 if self.identify(from, id, failure.ran_ue_id, ctx) && !self.phones.is_released(id) {
-                    let reason = Failure::ContextNotSetUp(failure.cause);
-                    ctx.emit(|| Event::NotRegistered { phone: id, reason });
+                    let cause = failure.cause;
+                    let reason = Failure::ContextNotSetUp(cause);
+                    if self.phones.is_served(id) {
+                        ctx.emit(|| Event::ServiceFailed { phone: id, cause });
+                    } else {
+                        ctx.emit(|| Event::NotRegistered { phone: id, reason });
+                    }
                     self.release(id, Cause::Nas(CauseNas::Unspecified), ctx);
                 }
             }

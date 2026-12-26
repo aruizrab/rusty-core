@@ -37,6 +37,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         match message {
             Nas::RegistrationRequest(request) => nas.push(security.protect_initial(request)?),
             Nas::DeregistrationRequest(request) => nas.push(security.protect_initial(request)?),
+            Nas::ServiceRequest(request) => nas.push(security.protect_initial(request)?),
             _ => {}
         }
     }

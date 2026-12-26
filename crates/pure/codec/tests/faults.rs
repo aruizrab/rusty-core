@@ -269,8 +269,8 @@ fn nas_faults() {
         ),
         // Known, but not implemented: a Service Reject.
         (
-            "7E004D09",
-            E::UnknownType(0x4D),
+            "7E006509",
+            E::UnknownType(0x65),
             Some(GmmCause::MessageTypeNotImplemented),
         ),
         // A Registration Reject without its cause.

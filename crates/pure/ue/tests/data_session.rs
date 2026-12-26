@@ -7,13 +7,14 @@
 
 mod common;
 
-use std::time::Duration;
+use std::{collections::BTreeSet, time::Duration};
 
-use common::{Bench, Did, GNB, USER, accept as registration_accept};
+use common::{Bench, Did, GNB, KEY_SET, USER, accept as registration_accept, guti};
 use rusty_core_codec::{
     nas::{
-        AccessType, AuthenticationReject, DlNasTransport, GmmCause, Message as Nas, NasContainer,
-        NetworkDeregistrationRequest, RegistrationReject, RequestType, Timer as BackOff,
+        self, AccessType, AuthenticationReject, DlNasTransport, GmmCause, InitialMessage, KeySet,
+        Message as Nas, NasContainer, NetworkDeregistrationRequest, Pdu, RegistrationReject,
+        RequestType, ServiceAccept, ServiceReject, ServiceRequest, ServiceType, Timer as BackOff,
         UlNasTransport,
         sm::{
             self, Body, Direction, EstablishmentAccept, EstablishmentReject, EstablishmentRequest,
@@ -21,13 +22,15 @@ use rusty_core_codec::{
             ReleaseComplete, ReleaseReject, ReleaseRequest, SmCause, Status, Transaction,
         },
     },
+    ngap::RrcEstablishmentCause,
     session::{Ambr, BitRate, FiveQi, SessionType, SscMode},
 };
 use rusty_core_crypto::NasAlgorithm;
 use rusty_core_sim::Sim;
 use rusty_core_types::{Dnn, PduSessionId, Qfi};
 use rusty_core_ue::{
-    Command, DataSession, Departure, Downlink, Event, Message, Phone, SessionEnd, SessionFailure,
+    Command, DataSession, Departure, Downlink, Event, Failure, Message, Phone, SendFailure,
+    SessionEnd, SessionFailure,
 };
 
 /// T3580 and T3582.
@@ -1021,11 +1024,385 @@ fn a_lost_connection_ends_requests_but_not_sessions() {
     assert_eq!(bench.radio(Downlink::Release), ended);
     assert_eq!(bench.sessions(), [1]);
     assert_eq!(bench.wait(FOREVER), NOTHING);
+}
 
-    let missing = SessionFailure::NotConnected;
-    assert_eq!(bench.ask(4), [not_opened(4, missing)]);
-    assert_eq!(bench.close(1), [not_closed(1, missing)]);
+/// What the phone sent to get a connection.
+fn service_request(bench: &mut Bench, did: &[Did]) -> ServiceRequest {
+    let [Did::Connected(RrcEstablishmentCause::MoSignalling, s_tmsi, octets)] = did else {
+        panic!("no request: {did:?}");
+    };
+    assert_eq!(*s_tmsi, Some(guti().s_tmsi()));
+    // Which sessions it has is not said in the clear (TS 24.501 §4.4.6).
+    let Ok(Pdu::Protected(envelope)) = Pdu::decode(octets) else {
+        panic!("no protection");
+    };
+    let Ok(Nas::ServiceRequest(readable)) = Nas::decode(envelope.payload()) else {
+        panic!("no service request");
+    };
+    assert_eq!(readable.sessions, None);
+    assert!(readable.container.is_some());
+    let network = bench.network.as_mut().unwrap();
+    match network.open_initial(octets) {
+        Ok(InitialMessage::Service(request)) => request,
+        other => panic!("not genuine: {other:?}"),
+    }
+}
+
+fn set(sessions: &[u8]) -> BTreeSet<PduSessionId> {
+    sessions.iter().copied().map(id).collect()
+}
+
+fn service_accept(sessions: &[u8]) -> ServiceAccept {
+    ServiceAccept {
+        sessions: Some(set(sessions)),
+        not_reactivated: None,
+    }
+}
+
+/// A phone that lost the connection on which it opened the session 1, and wants to open the
+/// session 2. T3517 runs since now.
+fn asking() -> Bench {
+    let mut bench = Bench::open();
+    assert_eq!(bench.radio(Downlink::Release), NOTHING);
+    let did = bench.ask(2);
+    service_request(&mut bench, &did);
+    bench
+}
+
+const SERVED: Did = Did::Reported(Event::ServiceAccepted);
+
+/// TS 24.501 §5.6.1.2.1 and §5.6.1.4.1.
+#[test]
+fn asks_for_a_service_to_open_and_close_sessions() {
+    let mut bench = Bench::open();
+    bench.radio(Downlink::Release);
+    let did = bench.ask(2);
+    let request = service_request(&mut bench, &did);
+    assert_eq!(request.kind, ServiceType::Signalling);
+    assert_eq!(request.key_set, KeySet::native(KEY_SET));
+    assert_eq!(request.identity, guti().s_tmsi());
+    assert_eq!(request.uplink_data, None);
+    assert_eq!(request.sessions, Some(set(&[1])));
+
+    // One connection is enough for all of it.
+    assert_eq!(bench.close(1), NOTHING);
+    assert_eq!(bench.close(1), [not_closed(1, SessionFailure::NotOpen)]);
+    assert_eq!(bench.ask(2), [not_opened(2, SessionFailure::InUse)]);
+    assert_eq!(bench.ask(3), NOTHING);
+    assert_eq!(bench.close(3), [not_opened(3, SessionFailure::Withdrawn)]);
+
+    let did = bench.protected(service_accept(&[1]));
+    let secured = Did::Reported(Event::Secured {
+        ciphering: NasAlgorithm::Aes,
+    });
+    let asks = [secured, SERVED, asked(2, 2, None), asked_to_close(1, 3)];
+    assert_eq!(did, asks);
+    assert_eq!(bench.smf(2, 2, accept()), [opened(2, &accept())]);
+    assert_eq!(bench.sessions(), [2]);
+
+    // The answer to a question that the phone did not ask.
+    let did = bench.protected(service_accept(&[]));
+    assert!(did.contains(&unexpected()), "{did:?}");
+    assert_eq!(bench.sessions(), [2]);
+}
+
+#[test]
+fn drops_the_sessions_that_the_network_does_not_have() {
+    let mut bench = asking();
+    assert_eq!(bench.close(1), NOTHING);
+    let did = bench.protected(service_accept(&[]));
+    let gone = dropped(1, SessionFailure::UnknownToNetwork);
+    assert_eq!(did[1..], [SERVED, gone, asked(2, 2, None)]);
+    assert_eq!(bench.sessions(), NONE);
+
+    // A network that does not name any has nothing to say about them.
+    let mut bench = asking();
+    bench.protected(ServiceAccept::default());
     assert_eq!(bench.sessions(), [1]);
+}
+
+/// The session stays open, but nothing can be sent in it.
+#[test]
+fn a_session_from_before_has_no_user_plane() {
+    let mut bench = asking();
+    let ping = |session| Command::Ping {
+        session: id(session),
+        to: [192, 0, 2, 1].into(),
+    };
+    let not_sent = |session, reason| {
+        let session = id(session);
+        [Did::Reported(Event::PingNotSent { session, reason })]
+    };
+    let did = bench.tell(ping(1));
+    assert_eq!(did, not_sent(1, SendFailure::NotConnected));
+    bench.protected(service_accept(&[1]));
+    let did = bench.tell(ping(1));
+    assert_eq!(did, not_sent(1, SendFailure::NoUserPlane));
+    bench.smf(2, 2, accept());
+    assert!(matches!(bench.tell(ping(2))[..], [Did::Packet(..)]));
+}
+
+/// TS 24.501 §5.6.1.7 a.
+#[test]
+fn asks_for_a_service_five_times_and_makes_a_pause() {
+    const T3517: Duration = Duration::from_secs(15);
+    const T3525: Duration = Duration::from_mins(1);
+    let no_answer = || Did::Reported(Event::Disconnected(Failure::NoAnswer));
+    let mut bench = asking();
+    for _ in 1..5 {
+        assert_eq!(bench.wait(T3517.saturating_sub(MOMENT)), NOTHING);
+        let did = bench.wait(MOMENT);
+        assert_eq!(did[..2], [Did::Left, no_answer()]);
+        service_request(&mut bench, &did[2..]);
+    }
+    let did = bench.wait(T3517);
+    let silent = SessionFailure::NoAnswer;
+    assert_eq!(did, [not_opened(2, silent), Did::Left, no_answer()]);
+
+    assert_eq!(bench.ask(2), [not_opened(2, silent)]);
+    assert_eq!(bench.wait(T3525.saturating_sub(MOMENT)), NOTHING);
+    assert_eq!(bench.close(1), [not_closed(1, silent)]);
+    assert_eq!(bench.wait(MOMENT), NOTHING);
+
+    // The attempts still count, so the next one is followed by a pause again, however often.
+    for _ in 0..300 {
+        let did = bench.ask(2);
+        service_request(&mut bench, &did);
+        let did = bench.wait(T3517);
+        assert_eq!(did[0], not_opened(2, silent));
+        assert_eq!(bench.ask(2), [not_opened(2, silent)]);
+        bench.wait(T3525);
+    }
+
+    let did = bench.ask(2);
+    service_request(&mut bench, &did);
+    bench.protected(service_accept(&[1]));
+    assert_eq!(bench.smf(2, 2, accept()), [opened(2, &accept())]);
+    // The success set the counter back.
+    bench.radio(Downlink::Release);
+    bench.close(1);
+    assert_eq!(bench.wait(T3517).len(), 3);
+}
+
+/// TS 24.501 §5.6.1.7 l.
+#[test]
+fn gives_up_a_service_request_without_a_connection() {
+    for (downlink, reason) in [
+        (Downlink::Reject, SessionFailure::NotConnected),
+        (Downlink::Release, SessionFailure::ConnectionLost),
+    ] {
+        let mut bench = asking();
+        assert_eq!(bench.radio(downlink), [not_opened(2, reason)]);
+        assert_eq!(bench.wait(FOREVER), NOTHING);
+        assert_eq!(bench.sessions(), [1]);
+        let did = bench.close(1);
+        service_request(&mut bench, &did);
+    }
+}
+
+const fn refusal(cause: GmmCause) -> ServiceReject {
+    ServiceReject {
+        cause,
+        sessions: None,
+    }
+}
+
+const fn service_rejected(cause: GmmCause) -> Did {
+    Did::Reported(Event::ServiceRejected(cause))
+}
+
+/// TS 24.501 §5.6.1.5. Anyone could have sent a reject without protection, so the phone tries
+/// again after some of them (§5.3.20.2).
+#[test]
+fn does_what_the_cause_of_a_service_reject_says() {
+    let ended = SessionFailure::RegistrationEnded;
+    let left = |departure| Did::Reported(Event::Deregistered(departure));
+
+    // The phone registers from the start, and then opens the session.
+    for (cause, keeps_identity) in [
+        (GmmCause::UeIdentityCannotBeDerived, false),
+        (GmmCause::ImplicitlyDeregistered, true),
+    ] {
+        let mut bench = asking();
+        let did = bench.plain(refusal(cause));
+        let anew = left(Departure::ToRegisterAgain);
+        assert_eq!(did, [service_rejected(cause), dropped(1, ended), anew]);
+        let did = bench.radio(Downlink::Release);
+        let [Did::Connected(_, s_tmsi, _)] = did[..] else {
+            panic!("does not register: {did:?}");
+        };
+        assert_eq!(s_tmsi.is_some(), keeps_identity);
+    }
+
+    // The phone is not registered any more.
+    for cause in [
+        GmmCause::IllegalUe,
+        GmmCause::IllegalMe,
+        GmmCause::ServicesNotAllowed,
+        GmmCause::PlmnNotAllowed,
+        GmmCause::TrackingAreaNotAllowed,
+        GmmCause::ServingNetworkNotAuthorized,
+    ] {
+        let gone = [
+            service_rejected(cause),
+            not_opened(2, ended),
+            dropped(1, ended),
+            left(Departure::Removed(Some(cause))),
+        ];
+        let mut bench = asking();
+        let did = bench.protected(refusal(cause));
+        assert_eq!(did[1..], gone);
+        assert_eq!(bench.wait(FOREVER), NOTHING);
+
+        let mut bench = asking();
+        let did = bench.plain(refusal(cause));
+        assert_eq!(did[..4], gone);
+        let [Did::Reported(Event::WillRetry { after })] = did[4..] else {
+            panic!("does not doubt it: {did:?}");
+        };
+        assert!(matches!(bench.wait(after)[..], [Did::Connected(..)]));
+    }
+}
+
+/// TS 24.501 §5.6.1.5 and §5.6.1.7 i.
+#[test]
+fn a_phone_that_is_refused_a_service_can_stay_registered() {
+    // It stays registered, but there is no other area or network to ask in.
+    for cause in [
+        GmmCause::RoamingNotAllowed,
+        GmmCause::NoSuitableCells,
+        GmmCause::N1ModeNotAllowed,
+    ] {
+        let refused = SessionFailure::ServiceRejected(cause);
+        for is_protected in [true, false] {
+            let mut bench = asking();
+            if is_protected {
+                bench.protected(refusal(cause));
+            } else {
+                let did = bench.plain(refusal(cause));
+                assert_eq!(did, [service_rejected(cause), not_opened(2, refused)]);
+            }
+            assert!(bench.phone().is_registered());
+            assert_eq!(bench.ask(2), [not_opened(2, refused)]);
+            assert_eq!(bench.close(1), [not_closed(1, refused)]);
+            // T3247 lifts it if anyone could have sent the reject.
+            assert_eq!(bench.wait(FOREVER), NOTHING);
+            let did = bench.close(1);
+            if is_protected {
+                assert_eq!(did, [not_closed(1, refused)]);
+            } else {
+                service_request(&mut bench, &did);
+            }
+        }
+    }
+
+    // The first may not ask where it is until it registers again. Nobody but the network may
+    // use the others.
+    for (cause, needs_protection) in [
+        (GmmCause::RestrictedServiceArea, false),
+        (GmmCause::NotAuthorizedForCag, true),
+        (GmmCause::PlmnNotAllowedAtLocation, true),
+    ] {
+        let mut bench = asking();
+        let did = bench.plain(refusal(cause));
+        if needs_protection {
+            assert_eq!(did, [Did::Reported(Event::Untrusted)]);
+            assert_eq!(bench.protected(service_accept(&[1]))[1], SERVED);
+        } else {
+            assert_eq!(did[0], service_rejected(cause));
+        }
+    }
+    for cause in [
+        GmmCause::RestrictedServiceArea,
+        GmmCause::NotAuthorizedForCag,
+    ] {
+        let mut bench = asking();
+        bench.protected(refusal(cause));
+        assert!(bench.phone().is_registered());
+        assert_eq!(bench.wait(FOREVER), NOTHING);
+        let refused = SessionFailure::ServiceRejected(cause);
+        assert_eq!(bench.close(1), [not_closed(1, refused)]);
+        let did = bench.tell(Command::Register);
+        assert!(matches!(did.last(), Some(Did::Connected(..))), "{did:?}");
+    }
+
+    // It stays registered and may ask again. It does not support what 31 is about.
+    for cause in [
+        GmmCause::Congestion,
+        GmmCause::RedirectionToEpcRequired,
+        GmmCause::ProtocolErrorUnspecified,
+    ] {
+        let mut bench = asking();
+        let did = bench.protected(refusal(cause));
+        let refused = not_opened(2, SessionFailure::ServiceRejected(cause));
+        assert_eq!(did[1..], [service_rejected(cause), refused]);
+        assert!(bench.phone().is_registered());
+        assert_eq!(bench.sessions(), [1]);
+        let did = bench.close(1);
+        service_request(&mut bench, &did);
+    }
+
+    // The network can say which sessions it has, but only under protection.
+    for (is_protected, expected) in [(true, &[][..]), (false, &[1])] {
+        let mut bench = asking();
+        let reject = ServiceReject {
+            sessions: Some(set(&[])),
+            ..refusal(GmmCause::Congestion)
+        };
+        if is_protected {
+            bench.protected(reject);
+        } else {
+            bench.plain(reject);
+        }
+        assert_eq!(bench.sessions(), expected);
+    }
+}
+
+/// The network may want to authenticate the phone first. T3517 does not run while the phone
+/// waits for another challenge (TS 24.501 §5.4.1.3.7).
+#[test]
+fn a_service_request_can_need_an_authentication() {
+    let mut bench = asking();
+    let (challenge, expected) = common::challenge(2);
+    let challenge = nas::AuthenticationRequest {
+        key_set: KeySet::native(KEY_SET + 1).unwrap(),
+        ..challenge
+    };
+    let mut forged = challenge.clone();
+    forged.autn[15] ^= 1;
+    bench.protected(forged);
+    bench.wait(Duration::from_secs(14));
+    bench.protected(challenge);
+    bench.wait(Duration::from_secs(14));
+    bench.network = Some(expected.security(NasAlgorithm::Aes));
+    bench.protected(nas::SecurityModeCommand {
+        key_set: KeySet::native(KEY_SET + 1).unwrap(),
+        ..common::command(NasAlgorithm::Aes)
+    });
+    let did = bench.protected(service_accept(&[1]));
+    assert_eq!(did, [SERVED, asked(2, 2, None)]);
+}
+
+#[test]
+fn a_phone_that_asks_for_a_service_can_still_be_used() {
+    let ended = SessionFailure::RegistrationEnded;
+    for command in [Command::Register, Command::Deregister, Command::SwitchOff] {
+        let mut bench = asking();
+        let did = bench.tell(command);
+        for expected in [Did::Left, not_opened(2, ended), dropped(1, ended)] {
+            assert!(did.contains(&expected), "{did:?}");
+        }
+        assert!(did.iter().any(|did| matches!(did, Did::Connected(..))));
+    }
+    // No count is left for the request, so the keys are of no use any more.
+    let mut bench = Bench::registered();
+    bench.leave_counts(0);
+    bench.radio(Downlink::Release);
+    let did = bench.ask(1);
+    let anew = Did::Reported(Event::Deregistered(Departure::ToRegisterAgain));
+    assert!(did.contains(&anew), "{did:?}");
+    assert!(matches!(did.last(), Some(Did::Connected(..))), "{did:?}");
+    assert!(!bench.phone().is_registered());
 }
 
 #[test]

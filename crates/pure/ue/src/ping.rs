@@ -78,7 +78,10 @@ impl Phone {
             State::Registered(registered) if registered.connected => {
                 let mut sessions = registered.sessions.open();
                 let found = sessions.find(|(other, _)| *other == id);
-                found.map(|(_, it)| it).ok_or(SendFailure::NotOpen)
+                let (_, session) = found.ok_or(SendFailure::NotOpen)?;
+                (registered.sessions.has_user_plane(id))
+                    .then_some(session)
+                    .ok_or(SendFailure::NoUserPlane)
             }
             _ => Err(SendFailure::NotConnected),
         }

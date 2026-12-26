@@ -3,18 +3,18 @@
 //! Everything here is fallible in both directions, because the two sides do not
 //! check the same things.
 
-use alloc::{string::String, vec::Vec};
+use alloc::{collections::BTreeSet, string::String, vec::Vec};
 use core::{fmt::Write as _, num::NonZeroU8};
 
 use oxirush_nas::{identity as wire_id, nas_5gs as wire};
 use rusty_core_types::{
-    AmfId, ConcealedMsin, Dnn, Guami, Guti, Mcc, Mnc, Msin, Plmn, ProtectionScheme,
-    RoutingIndicator, SchemeOutput, Sd, Snssai, Suci, Tac, Tai, Tmsi,
+    AmfId, ConcealedMsin, Dnn, Guami, Guti, Mcc, Mnc, Msin, PduSessionId, Plmn, ProtectionScheme,
+    RoutingIndicator, STmsi, SchemeOutput, Sd, Snssai, Suci, Tac, Tai, Tmsi,
 };
 
 use super::{
     AccessType, DecodeError, EncodeError, GmmCause, IdentityType, KeySet, MobileIdentity,
-    RegistrationKind, RequestType, Timer, UeSecurityCapability,
+    RegistrationKind, RequestType, ServiceType, Timer, UeSecurityCapability,
 };
 
 /// Slices in an allowed or requested NSSAI (TS 24.501 §9.11.3.37).
@@ -141,6 +141,30 @@ pub(super) fn identity_to_wire(
     wire.ok_or(EncodeError::Invalid("identity"))
 }
 
+/// Reads a 5G-S-TMSI, which has to be one where the clause names no other identity.
+pub(super) fn s_tmsi_from_wire(identity: &wire::MobileIdentity) -> Result<STmsi, DecodeError> {
+    (identity.as_s_tmsi())
+        .and_then(|id| STmsi::new(id.amf_set_id(), id.amf_pointer(), Tmsi(id.tmsi())).ok())
+        .ok_or(DecodeError::InvalidMandatory)
+}
+
+pub(super) fn s_tmsi_to_wire(id: STmsi) -> Result<wire::MobileIdentity, EncodeError> {
+    wire_id::STmsi5g::new(id.set(), id.pointer(), id.tmsi().0)
+        .map(wire::MobileIdentity::from_s_tmsi)
+        .map_err(|_| EncodeError::Invalid("identity"))
+}
+
+/// The numbers out of 1 to 15 whose bit is set in an element that is coded like the PDU
+/// session status (§9.11.3.44). A session has no other number.
+pub(super) fn sessions_from_wire(numbers: Vec<u8>) -> BTreeSet<PduSessionId> {
+    let sessions = numbers.into_iter().map(PduSessionId::new);
+    sessions.filter_map(Result::ok).collect()
+}
+
+pub(super) fn sessions_to_wire(sessions: &BTreeSet<PduSessionId>) -> Vec<u8> {
+    sessions.iter().map(|session| session.get()).collect()
+}
+
 /// Pairs that stand for each other, in both directions.
 macro_rules! same {
     ($ours:ident, $wire:ty, $to_wire:ident, $from_wire:ident:
@@ -186,6 +210,25 @@ same!(RequestType, wire::RequestTypeValue, request_value, request:
     ExistingEmergency = ExistingEmergencyPduSession,
     Modification = ModificationRequest,
     MultiAccess = MaPduRequest);
+
+same!(ServiceType, wire::ServiceTypeValue, service_value, service:
+    Signalling = Signalling,
+    Data = Data,
+    MobileTerminated = MobileTerminatedServices,
+    Emergency = EmergencyServices,
+    EmergencyFallback = EmergencyServicesFallback,
+    HighPriority = HighPriorityAccess,
+    ElevatedSignalling = ElevatedSignalling);
+
+/// Reads what a phone wants. A value that is not in use counts as another one
+/// (§9.11.3.50), and one that is reserved as [`ServiceType::Signalling`].
+pub(super) fn service_from_wire(wire: wire::ServiceType) -> ServiceType {
+    service(wire.service_type().effective()).unwrap_or(ServiceType::Signalling)
+}
+
+pub(super) fn service_to_wire(kind: ServiceType) -> wire::ServiceType {
+    wire::ServiceType::from_service_type(service_value(kind))
+}
 
 /// Reads what an uplink message wants. A value that is not in use stands for
 /// [`RequestType::Initial`] (§9.11.3.47).

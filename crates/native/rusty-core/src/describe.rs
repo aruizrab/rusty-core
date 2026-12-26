@@ -282,6 +282,16 @@ fn amf_event(event: &amf::Event, names: &BTreeMap<NodeId, String>) -> String {
             )
         }
         amf::Event::RegistrationAccepted(phone) => format!("accepted phone {}", phone.get()),
+        amf::Event::ServiceRequested { phone, kind } => {
+            format!("got a service request of phone {}: {kind:?}", phone.get())
+        }
+        amf::Event::ServiceAccepted(phone) => format!("serves phone {} again", phone.get()),
+        amf::Event::ServiceRefused { phone, cause } => {
+            format!("does not serve phone {}: {cause:?}", phone.get())
+        }
+        amf::Event::ServiceFailed { phone, cause } => {
+            format!("lost phone {} at its gNB: {}", phone.get(), reason(*cause))
+        }
         amf::Event::RegisteredPhones(number) => format!("has {number} registered phones"),
         amf::Event::Registered { phone, guti } => {
             format!("registered phone {} as {guti}", phone.get())
@@ -308,23 +318,11 @@ fn amf_event(event: &amf::Event, names: &BTreeMap<NodeId, String>) -> String {
         amf::Event::WrongPhone(cause) => {
             format!("got a message for a phone it does not know: {cause:?}")
         }
-        amf::Event::GnbAccepted(gnb) => {
-            format!("accepted gNB {} of network {}", gnb.gnb, gnb.plmn)
-        }
-        amf::Event::GnbRefused { gnb, cause } => {
-            format!("refused gNB {} of network {}: {cause:?}", gnb.gnb, gnb.plmn)
-        }
-        amf::Event::GnbLost(gnb) => format!("lost {}", name(names, *gnb)),
-        amf::Event::GnbReset { gnb, cause } => {
-            format!("was reset by {}: {}", name(names, *gnb), reason(*cause))
-        }
-        amf::Event::ReportedByGnb { gnb, cause } => {
-            format!(
-                "got an error from {}: {}",
-                name(names, *gnb),
-                reason(*cause)
-            )
-        }
+        amf::Event::GnbAccepted(_)
+        | amf::Event::GnbRefused { .. }
+        | amf::Event::GnbLost(_)
+        | amf::Event::GnbReset { .. }
+        | amf::Event::ReportedByGnb { .. } => gnb_at_amf(event, names),
         amf::Event::TransferRefused(error) => {
             format!("could not pass on a message of an SMF: {error:?}")
         }
@@ -352,6 +350,31 @@ fn amf_event(event: &amf::Event, names: &BTreeMap<NodeId, String>) -> String {
         amf::Event::Unreadable(error) => format!("got a message it cannot read: {error}"),
         amf::Event::Ignored => "ignored a message that it does not handle yet".to_owned(),
         amf::Event::NotSent(error) => format!("could not send a message: {error}"),
+        // Events contain no keys, see `Node::Event`.
+        other => format!("{other:?}"),
+    }
+}
+
+/// What the AMF reports about a gNB.
+fn gnb_at_amf(event: &amf::Event, names: &BTreeMap<NodeId, String>) -> String {
+    match event {
+        amf::Event::GnbAccepted(gnb) => {
+            format!("accepted gNB {} of network {}", gnb.gnb, gnb.plmn)
+        }
+        amf::Event::GnbRefused { gnb, cause } => {
+            format!("refused gNB {} of network {}: {cause:?}", gnb.gnb, gnb.plmn)
+        }
+        amf::Event::GnbLost(gnb) => format!("lost {}", name(names, *gnb)),
+        amf::Event::GnbReset { gnb, cause } => {
+            format!("was reset by {}: {}", name(names, *gnb), reason(*cause))
+        }
+        amf::Event::ReportedByGnb { gnb, cause } => {
+            format!(
+                "got an error from {}: {}",
+                name(names, *gnb),
+                reason(*cause)
+            )
+        }
         // Events contain no keys, see `Node::Event`.
         other => format!("{other:?}"),
     }
@@ -567,6 +590,10 @@ fn phone_event(event: &ue::Event, names: &BTreeMap<NodeId, String>) -> String {
         ue::Event::RegistrationFailed(failure) => format!("could not register: {failure}"),
         ue::Event::WillRetry { after } => format!("will try to register again in {after:?}"),
         ue::Event::Disconnected(failure) => format!("dropped its connection: {failure}"),
+        ue::Event::ServiceAccepted => "is served again".to_owned(),
+        ue::Event::ServiceRejected(cause) => {
+            format!("is not served by the network any more: {cause:?}")
+        }
         ue::Event::Deregistered(departure) => format!("is not registered any more: {departure}"),
         ue::Event::NothingToLeave => {
             "does not have to leave, because it is not registered".to_owned()

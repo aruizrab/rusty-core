@@ -2,6 +2,7 @@
 //! left.
 
 use alloc::{
+    boxed::Box,
     collections::{BTreeMap, BTreeSet, btree_map::Entry},
     vec::Vec,
 };
@@ -57,6 +58,39 @@ struct Phone {
     held: Vec<Delivery>,
     /// What the gNB was told about the sessions of the phone.
     radio: RadioSessions,
+    /// What a phone that is registered needs to come back, unless its step has that.
+    profile: Option<Box<Profile>>,
+}
+
+impl Phone {
+    /// Keeps what a registered phone needs to come back, before its step is dropped.
+    fn remember(&mut self) {
+        if let Some(profile) = Profile::of(&self.step) {
+            self.profile = Some(Box::new(profile));
+        }
+    }
+}
+
+/// What the AMF needs to serve a registered phone again on another connection.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct Profile {
+    /// The algorithms that the phone supports.
+    pub capability: UeSecurityCapability,
+    pub registration: Registration,
+}
+
+impl Profile {
+    /// `None` if the phone was not accepted.
+    fn of(step: &Step) -> Option<Self> {
+        let registration = match step {
+            Step::Accepted { registration, .. } => registration,
+            other => other.registration()?,
+        };
+        Some(Self {
+            capability: step.request()?.capability.clone(),
+            registration: registration.clone(),
+        })
+    }
 }
 
 /// Whether a phone can get a message that it did not ask for.
@@ -244,6 +278,7 @@ pub struct Registration {
 struct Absent {
     numbers: Numbers,
     security: Security,
+    profile: Option<Box<Profile>>,
 }
 
 /// All phones that the AMF knows. An authenticated phone has one connection at most.
@@ -304,6 +339,7 @@ impl Phones {
             security: None,
             held: Vec::new(),
             radio: RadioSessions::default(),
+            profile: None,
         };
         self.by_id.insert(id, phone);
         let there = self.by_gnb.entry(connection.gnb).or_default();
@@ -316,9 +352,10 @@ impl Phones {
     /// If the phone has a temporary identity and keys, those are kept.
     pub(crate) fn disconnect(&mut self, id: AmfUeNgapId) -> bool {
         self.drop_question(id);
-        let Some(phone) = self.by_id.remove(&id) else {
+        let Some(mut phone) = self.by_id.remove(&id) else {
             return false;
         };
+        phone.remember();
         let Connection { gnb, ran_id, .. } = phone.connection;
         if let Some(there) = self.by_gnb.get_mut(&gnb)
             && there.get(&ran_id) == Some(&id)
@@ -336,7 +373,12 @@ impl Phones {
             if let Some(security) = phone.security
                 && numbers.all().next().is_some()
             {
-                self.absent.insert(supi, Absent { numbers, security });
+                let absent = Absent {
+                    numbers,
+                    security,
+                    profile: phone.profile,
+                };
+                self.absent.insert(supi, absent);
                 return true;
             }
             self.registered.remove(&supi);
@@ -465,6 +507,22 @@ impl Phones {
         Some(core::mem::replace(&mut phone.step, Step::Release))
     }
 
+    /// Like [`Self::take_step`], for a step that does not go on. What a registered phone needs
+    /// to come back stays.
+    pub(crate) fn end_step(&mut self, id: AmfUeNgapId) -> Option<Step> {
+        self.by_id.get_mut(&id)?.remember();
+        self.take_step(id)
+    }
+
+    /// Keeps what a registered phone needs to come back, although this step does not go on.
+    pub(crate) fn remember(&mut self, id: AmfUeNgapId, step: &Step) {
+        if let Some(phone) = self.by_id.get_mut(&id)
+            && let Some(profile) = Profile::of(step)
+        {
+            phone.profile = Some(Box::new(profile));
+        }
+    }
+
     /// Puts a step in place, unless the phone was let go meanwhile.
     pub(crate) fn set_step(&mut self, id: AmfUeNgapId, step: Step) {
         if let Some(phone) = self.by_id.get_mut(&id)
@@ -479,10 +537,18 @@ impl Phones {
         let Some(phone) = self.by_id.get_mut(&id) else {
             return false;
         };
+        phone.remember();
         phone.step = Step::Release;
         let is_new = phone.released.is_none();
         phone.released.get_or_insert(cause);
         is_new
+    }
+
+    /// What a phone that came back had, if it is still registered.
+    pub(crate) fn take_profile(&mut self, id: AmfUeNgapId) -> Option<Profile> {
+        let phone = self.by_id.get_mut(&id)?;
+        let is_registered = phone.supi.is_some_and(|it| self.registered.contains(&it));
+        phone.profile.take().filter(|_| is_registered).map(|it| *it)
     }
 
     pub(crate) fn is_released(&self, id: AmfUeNgapId) -> bool {
@@ -589,13 +655,15 @@ impl Phones {
     /// keys. Returns the connection that it had before.
     pub(crate) fn resume(&mut self, id: AmfUeNgapId, tmsi: Tmsi) -> Option<AmfUeNgapId> {
         let supi = *self.by_tmsi.get(&tmsi)?;
-        let (security, numbers, old) = if let Some(absent) = self.absent.remove(&supi) {
-            (Some(absent.security), absent.numbers, None)
+        let (security, numbers, profile, old) = if let Some(absent) = self.absent.remove(&supi) {
+            (Some(absent.security), absent.numbers, absent.profile, None)
         } else {
             let old = *self.by_supi.get(&supi)?;
             let phone = self.by_id.get_mut(&old)?;
             let numbers = core::mem::take(&mut phone.numbers);
-            (phone.security.take(), numbers, Some(old))
+            phone.remember();
+            let profile = phone.profile.take();
+            (phone.security.take(), numbers, profile, Some(old))
         };
         // Now it is clear which number the phone has.
         self.free(numbers);
@@ -605,6 +673,7 @@ impl Phones {
         phone.supi = Some(supi);
         phone.numbers.confirmed = Some(tmsi);
         phone.security = security;
+        phone.profile = profile;
         old
     }
 
@@ -722,6 +791,12 @@ impl Phones {
     pub(crate) fn take_held(&mut self, id: AmfUeNgapId) -> Vec<Delivery> {
         let phone = self.by_id.get_mut(&id);
         phone.map_or_else(Vec::new, |phone| core::mem::take(&mut phone.held))
+    }
+
+    /// Whether the phone completed its registration, on this connection or before.
+    pub(crate) fn is_served(&self, id: AmfUeNgapId) -> bool {
+        let phone = self.by_id.get(&id);
+        phone.is_some_and(|phone| phone.step.registration().is_some())
     }
 
     pub(crate) fn registration(&self, supi: Supi) -> Option<&Registration> {

@@ -287,7 +287,7 @@ impl Phone {
 
     const fn is_connected(&self) -> bool {
         match &self.state {
-            State::Registered(registered) => registered.connected,
+            State::Registered(registered) => registered.has_radio(),
             State::Registering(_) | State::Leaving(_) => true,
             State::Deregistered(_) => false,
         }

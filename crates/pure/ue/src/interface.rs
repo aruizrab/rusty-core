@@ -253,6 +253,10 @@ pub enum Timer {
     AnswerLifetime,
     /// T3519: time to conceal the permanent identity anew.
     SuciLifetime,
+    /// T3517: the network did not answer a service request.
+    Service,
+    /// T3525: time to ask for a service again after many attempts.
+    ServicePause,
     /// T3580 or T3582: the network did not answer a request about this data session.
     SessionAnswer(PduSessionId),
     /// Nobody answered the ping with this number.
@@ -293,6 +297,10 @@ pub enum Event {
     },
     /// The phone dropped its connection, and stays registered.
     Disconnected(Failure),
+    /// A registered phone without a connection asked for one, and the network serves it again.
+    ServiceAccepted,
+    /// The network does not serve the registered phone.
+    ServiceRejected(GmmCause),
     /// The phone is not registered any more.
     Deregistered(Departure),
     /// The phone was told to leave, but is not registered. It does not try to register by
@@ -416,6 +424,9 @@ pub enum SendFailure {
     NotConnected,
     /// The data session is not open.
     NotOpen,
+    /// The data session was opened on an earlier connection, and cannot carry packets on this
+    /// one.
+    NoUserPlane,
     /// The phone has no IPv4 address in the session.
     NoIpv4Address,
     /// The rules of the session do not say in which flow to send it, or not in a way
@@ -428,6 +439,7 @@ impl fmt::Display for SendFailure {
         f.write_str(match self {
             Self::NotConnected => "the phone is not registered or has no connection",
             Self::NotOpen => "the session is not open",
+            Self::NoUserPlane => "the session has no user plane on this connection",
             Self::NoIpv4Address => "the phone has no IPv4 address",
             Self::NoFlow => "the phone does not know which flow to use",
         })
@@ -478,8 +490,12 @@ pub enum SessionFailure {
     ConnectionLost,
     /// The phone is not registered any more, or registers again.
     RegistrationEnded,
-    /// The phone has no connection as a registered phone.
+    /// The phone is not registered, or gets no connection.
     NotConnected,
+    /// The phone needed a connection, and the network refused it.
+    ServiceRejected(GmmCause),
+    /// The network does not have the session.
+    UnknownToNetwork,
     /// The phone was told to close the session before it could ask for it.
     Withdrawn,
     /// The phone uses the number of the session already.
@@ -503,6 +519,10 @@ impl fmt::Display for SessionFailure {
             Self::Aborted(cause) => {
                 return write!(f, "the network could not handle the request ({cause:?})");
             }
+            Self::ServiceRejected(cause) => {
+                return write!(f, "the network does not serve the phone ({cause:?})");
+            }
+            Self::UnknownToNetwork => "the network does not have it",
             Self::NoAnswer => "the network did not answer",
             Self::ConnectionLost => "the connection ended too early",
             Self::RegistrationEnded => "the registration ended",

@@ -8,13 +8,17 @@
 use std::{fmt::Write, time::Duration};
 
 use rusty_core_amf as amf;
-use rusty_core_codec::ngap::{Cause, CauseMisc, Message as Ngap, NgReset, ResetType};
+use rusty_core_codec::{
+    nas::sm::SmCause,
+    ngap::{Cause, CauseMisc, Message as Ngap, NgReset, ResetType},
+    session::SessionType,
+};
 use rusty_core_gnb as gnb;
 use rusty_core_node::{EventKind, NodeId, Observer, RunEvent, Time};
 use rusty_core_scenario::Scenario;
 use rusty_core_setup::{AnyNode, Event, Message, Simulation, Timer};
-use rusty_core_types::Supi;
-use rusty_core_ue::Command;
+use rusty_core_types::{PduSessionId, Supi};
+use rusty_core_ue::{self as ue, Command};
 
 const ONE_REGISTRATION: &str = include_str!("../../../../scenarios/one-registration.yaml");
 /// Tells the phones what to do.
@@ -249,4 +253,70 @@ fn a_saved_run_recovers_like_the_original() {
     network.0.sim = serde_json::from_str(&saved).unwrap();
     network.assert_all_can_register();
     assert_eq!(serde_json::to_string(&network.0.sim).unwrap(), after);
+}
+
+/// The phones lost their connections, so they ask for a service first.
+#[test]
+fn a_phone_that_lost_its_connection_can_still_open_and_close_sessions() {
+    for failure in FAILURES {
+        let mut network = Network::new(&[(1000, "register"), (2000, "open_session")]);
+        network.run_for(Duration::from_secs(5));
+        network.fail(1, failure);
+        network.run_for(Duration::from_secs(5));
+        assert_eq!(network.served(), [0, 1, 4, 5]);
+        let [closing, opening] = [2, 3].map(|number| network.node(&format!("phone-{number}")));
+        let commands = [
+            (closing, Command::CloseSession(session(1))),
+            (
+                opening,
+                Command::OpenSession {
+                    session: session(2),
+                    session_type: SessionType::Ipv4,
+                    dnn: None,
+                },
+            ),
+        ];
+        for (phone, command) in commands {
+            network.0.sim.send(OUTSIDE, phone, command.into(), &mut ());
+        }
+
+        let reports = network.run_for(Duration::from_secs(5));
+
+        assert_eq!(network.served(), [0, 1, 2, 3, 4, 5]);
+        let of_phones = |event: &ue::Event| {
+            let event = Event::Phone(event.clone());
+            Vec::from_iter(
+                (reports.iter())
+                    .filter(|(_, other)| *other == event)
+                    .map(|(node, _)| *node),
+            )
+        };
+        assert_eq!(of_phones(&ue::Event::ServiceAccepted), [closing, opening]);
+        let closed = ue::Event::SessionClosed {
+            session: session(1),
+            reason: ue::SessionEnd::Released(SmCause::RegularDeactivation),
+        };
+        assert_eq!(of_phones(&closed), [closing]);
+        // Nobody had to register again.
+        let is_registration = |(_, event): &(_, Event)| {
+            matches!(event, Event::Amf(amf::Event::RegistrationRequested { .. }))
+        };
+        assert!(!reports.iter().any(is_registration));
+        // The phone and the core agree.
+        for (phone, numbers) in [(closing, &[][..]), (opening, &[1, 2])] {
+            let Some(AnyNode::Phone(node)) = network.0.sim.node(phone) else {
+                panic!("no phone");
+            };
+            let sessions = node.data_sessions().map(|(id, _)| id.get());
+            assert_eq!(Vec::from_iter(sessions), numbers);
+        }
+        let Some(AnyNode::Smf(smf)) = network.0.sim.node(network.node("smf")) else {
+            panic!("no SMF");
+        };
+        assert_eq!(smf.sessions().count(), GNBS * PHONES_PER_GNB);
+    }
+}
+
+fn session(number: u8) -> PduSessionId {
+    PduSessionId::new(number).unwrap()
 }

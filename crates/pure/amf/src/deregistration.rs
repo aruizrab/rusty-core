@@ -39,8 +39,13 @@ impl Amf {
         ctx: &mut Ctx<'_, Self>,
     ) {
         if leaves_this_access(request)
-            && let Some((InitialMessage::Deregistration(request), _)) =
-                self.recognize(id, octets, &request.identity, request.key_set, ctx)
+            && let Some((InitialMessage::Deregistration(request), _)) = self.recognize(
+                id,
+                octets,
+                self.tmsi_in(&request.identity),
+                request.key_set,
+                ctx,
+            )
         {
             return self.leave(id, &request, ctx);
         }

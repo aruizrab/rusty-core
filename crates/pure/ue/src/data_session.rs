@@ -1,7 +1,7 @@
 //! The data sessions of a phone: how it opens and closes them, and what it does when the
 //! network closes one (TS 24.501 §6).
 
-use alloc::{boxed::Box, vec::Vec};
+use alloc::{boxed::Box, collections::BTreeSet, vec::Vec};
 use core::time::Duration;
 
 use rusty_core_codec::{
@@ -21,7 +21,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     Ctx, Event, Phone, Registered, SessionEnd, SessionFailure, State as PhoneState, Timer,
-    session::Session,
+    service::Errand, session::Session,
 };
 
 /// How long T3580 and T3582 run (TS 24.501 §10.3).
@@ -77,6 +77,9 @@ struct Entry {
     /// The data network that the phone asked for.
     dnn: Option<Dnn>,
     state: State,
+    /// Whether an open session can carry packets. It cannot after the connection ended on
+    /// which it was opened.
+    has_user_plane: bool,
 }
 
 /// The states of TS 24.501 §6.1.3.2 that are implemented, without the inactive one.
@@ -130,6 +133,11 @@ impl DataSessions {
             })
     }
 
+    /// Whether an open session can carry packets.
+    pub(crate) fn has_user_plane(&self, id: PduSessionId) -> bool {
+        self.all.get(&id).is_some_and(|entry| entry.has_user_plane)
+    }
+
     /// The next number that no procedure uses (TS 24.501 §6.4.1.2). `last` is the one that
     /// was given out last, and changes.
     fn new_transaction(&self, last: &mut u8) -> Transaction {
@@ -147,6 +155,23 @@ impl DataSessions {
             {
                 return new;
             }
+        }
+    }
+
+    /// Whether the phone has this session, in whatever state.
+    pub(crate) fn has(&self, id: PduSessionId) -> bool {
+        self.all.contains_key(&id)
+    }
+
+    /// Drops the sessions that the network does not have, if it said which it has
+    /// (TS 24.501 §5.6.1.4.1).
+    pub(crate) fn keep_only(&mut self, known: Option<&BTreeSet<PduSessionId>>, ctx: &mut Ctx<'_>) {
+        let Some(known) = known else {
+            return;
+        };
+        let gone: Vec<_> = self.open().map(|(id, _)| id).collect();
+        for id in gone.into_iter().filter(|id| !known.contains(id)) {
+            self.drop_session(id, SessionFailure::UnknownToNetwork, ctx);
         }
     }
 
@@ -214,6 +239,9 @@ impl DataSessions {
             .collect();
         for id in waiting {
             self.drop_session(id, SessionFailure::ConnectionLost, ctx);
+        }
+        for entry in self.all.values_mut() {
+            entry.has_user_plane = false;
         }
     }
 
@@ -299,12 +327,7 @@ impl Phone {
         self.advance(|phone, state| match state {
             PhoneState::Registered(mut registered) => {
                 for wanted in core::mem::take(&mut phone.wanted) {
-                    let Wanted {
-                        session,
-                        session_type,
-                        dnn,
-                    } = wanted;
-                    phone.open_session(&mut registered, session, session_type, dnn, ctx);
+                    phone.open_session(&mut registered, wanted, ctx);
                 }
                 phone.stay(registered, ctx)
             }
@@ -339,20 +362,18 @@ impl Phone {
         }
     }
 
-    /// Asks for a session (TS 24.501 §6.4.1.2).
+    /// Asks for a session (TS 24.501 §6.4.1.2), if the phone has a connection for that.
+    /// Otherwise it needs one first.
     pub(crate) fn open_session(
         &mut self,
         registered: &mut Registered,
-        id: PduSessionId,
-        session_type: SessionType,
-        dnn: Option<Dnn>,
+        wanted: Wanted,
         ctx: &mut Ctx<'_>,
     ) {
-        let refusal = if !registered.connected {
-            Some(SessionFailure::NotConnected)
-        } else if registered.sessions.all.contains_key(&id) {
+        let id = wanted.session;
+        let refusal = if registered.sessions.has(id) || registered.will_open(id) {
             Some(SessionFailure::InUse)
-        } else if self.waits.forbid(dnn.as_ref(), ctx.now()) {
+        } else if self.waits.forbid(wanted.dnn.as_ref(), ctx.now()) {
             Some(SessionFailure::MustWait)
         } else {
             None
@@ -364,13 +385,24 @@ impl Phone {
             });
             return;
         }
+        if !registered.connected {
+            registered.needs_connection(Errand::Open(wanted), ctx);
+            return;
+        }
+        let Wanted {
+            session_type, dnn, ..
+        } = wanted;
         let request = EstablishmentRequest {
             session_type: Some(session_type),
             ..EstablishmentRequest::default()
         };
         let procedure = self.start(registered, id, request.into(), ctx);
         let state = State::Opening(procedure);
-        let entry = Entry { dnn, state };
+        let entry = Entry {
+            dnn,
+            state,
+            has_user_plane: false,
+        };
         self.request(id, &entry, &mut registered.session, ctx);
         registered.sessions.all.insert(id, entry);
     }
@@ -382,24 +414,29 @@ impl Phone {
         id: PduSessionId,
         ctx: &mut Ctx<'_>,
     ) {
+        if registered.will_open(id) {
+            registered.withdraw(id);
+            let reason = SessionFailure::Withdrawn;
+            ctx.emit(|| Event::SessionNotOpened {
+                session: id,
+                reason,
+            });
+            return;
+        }
         let entry = registered.sessions.all.remove(&id);
         let reason = match entry {
-            Some(Entry {
-                dnn,
-                state: State::Open(session),
-            }) if registered.connected => {
-                let cause = SmCause::RegularDeactivation;
-                self.start_closing(registered, id, dnn, cause, Some(session), ctx);
-                return;
-            }
             Some(entry) => {
                 let is_open = matches!(entry.state, State::Open(_));
-                registered.sessions.all.insert(id, entry);
-                if is_open {
-                    SessionFailure::NotConnected
-                } else {
-                    SessionFailure::NotOpen
+                if is_open && registered.connected {
+                    self.start_closing(registered, id, entry, SmCause::RegularDeactivation, ctx);
+                    return;
                 }
+                registered.sessions.all.insert(id, entry);
+                if is_open && !registered.will_close(id) {
+                    registered.needs_connection(Errand::Close(id), ctx);
+                    return;
+                }
+                SessionFailure::NotOpen
             }
             None => SessionFailure::NotOpen,
         };
@@ -413,15 +450,20 @@ impl Phone {
         &mut self,
         registered: &mut Registered,
         id: PduSessionId,
-        dnn: Option<Dnn>,
+        entry: Entry,
         cause: SmCause,
-        session: Option<Box<DataSession>>,
         ctx: &mut Ctx<'_>,
     ) {
+        let session = match entry.state {
+            State::Open(session) => Some(session),
+            State::Opening(_) | State::Closing(..) => None,
+        };
         let request = ReleaseRequest { cause: Some(cause) };
         let procedure = self.start(registered, id, request.into(), ctx);
-        let state = State::Closing(procedure, session);
-        let entry = Entry { dnn, state };
+        let entry = Entry {
+            state: State::Closing(procedure, session),
+            ..entry
+        };
         self.request(id, &entry, &mut registered.session, ctx);
         registered.sessions.all.insert(id, entry);
     }
@@ -673,14 +715,14 @@ impl Phone {
         match answer.body {
             // An accept (§6.4.1.3 and §7.5.3).
             Body::ReleaseRequest(_) => {
-                let Some(Entry { dnn, .. }) = registered.sessions.take(id, ctx) else {
+                let Some(entry) = registered.sessions.take(id, ctx) else {
                     return;
                 };
                 ctx.emit(|| Event::SessionNotOpened {
                     session: id,
                     reason: SessionFailure::Unusable(cause),
                 });
-                self.start_closing(registered, id, dnn, cause, None, ctx);
+                self.start_closing(registered, id, entry, cause, ctx);
             }
             // A command to release the session, which happens nevertheless (§7.5.3).
             Body::ReleaseComplete(_) => {
@@ -732,7 +774,12 @@ impl Phone {
             dnn: session.dnn.clone(),
         });
         let state = State::Open(Box::new(session));
-        registered.sessions.all.insert(id, Entry { dnn, state });
+        let entry = Entry {
+            dnn,
+            state,
+            has_user_plane: true,
+        };
+        registered.sessions.all.insert(id, entry);
     }
 
     /// The network releases a session, by itself or because the phone asked for it

@@ -40,7 +40,7 @@ pub mod sm;
 pub use cause::GmmCause;
 pub use elements::{
     AccessType, Algorithm, IdentityType, KeySet, MobileIdentity, NasContainer, RegistrationKind,
-    RequestType, Timer, UeSecurityCapability,
+    RequestType, ServiceType, Timer, UeSecurityCapability,
 };
 pub use envelope::{Pdu, ProtectedMessage, SecurityHeader, protect};
 pub use error::{DecodeError, EncodeError};
@@ -49,7 +49,8 @@ pub use messages::{
     DeregistrationAccept, DeregistrationRequest, DlNasTransport, GmmStatus, IdentityRequest,
     IdentityResponse, Message, NetworkDeregistrationAccept, NetworkDeregistrationRequest,
     RegistrationAccept, RegistrationComplete, RegistrationReject, RegistrationRequest,
-    SecurityModeCommand, SecurityModeComplete, SecurityModeReject, UlNasTransport,
+    SecurityModeCommand, SecurityModeComplete, SecurityModeReject, ServiceAccept, ServiceReject,
+    ServiceRequest, UlNasTransport,
 };
 pub use security::{
     InitialMessage, NotImplemented, OpenError, ProtectError, SecurityContext, Side,
