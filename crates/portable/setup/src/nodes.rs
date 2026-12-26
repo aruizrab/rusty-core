@@ -201,6 +201,12 @@ impl Node for AnyNode {
     type Timer = Timer;
     type Event = Event;
 
+    fn restart_after(&mut self, before: &Self) {
+        if let (Self::Gnb(gnb), Self::Gnb(before)) = (self, before) {
+            gnb.restart_after(before);
+        }
+    }
+
     fn handle(&mut self, input: Input<Message, Timer>, ctx: &mut Ctx<'_, Self>) {
         match self {
             Self::Amf(amf) => {

@@ -127,7 +127,7 @@ impl Registered {
     }
 
     /// Whether the network serves the phone nowhere, so that it cannot tell it anything. After
-    /// cause 28 it has to update its registration (§5.5.1.3.2 t).
+    /// cause 28 it has to update its registration (§5.5.1.3.2 t), and answers when it is called.
     pub(crate) fn may_not_update(&self) -> bool {
         self.service.as_ref().is_some_and(|it| {
             matches!(it.step, Step::Barred { cause, .. } if cause != GmmCause::RestrictedServiceArea)
@@ -223,8 +223,8 @@ impl Registered {
 
 impl Phone {
     /// The network looks for the phone (§5.6.2.2.1). The phone answers also while T3525 runs
-    /// (§5.6.1.7 a), but not where the network refused to serve it. If it is connecting already, it
-    /// goes on with that (§5.6.2.2.3 b).
+    /// (§5.6.1.7 a) and in a restricted area (§5.3.5.2), but not where the network refused to serve
+    /// it at all. If it is connecting already, it goes on with that (§5.6.2.2.3 b).
     pub(crate) fn called(
         &mut self,
         mut registered: Registered,
@@ -238,8 +238,9 @@ impl Phone {
             return State::Registered(registered);
         }
         ctx.emit(|| Event::Paged);
+        let is_served = !registered.may_not_update();
         let service = registered.service.get_or_insert_default();
-        if !matches!(service.step, Step::Barred { .. }) {
+        if is_served {
             service.stop(ctx);
             service.is_called = true;
         }

@@ -191,7 +191,7 @@ pub(crate) fn towards_nobody() -> SessionModificationRequest {
     }
 }
 
-/// The same, but without the packets that wait already (TS 29.244 §8.2.27).
+/// The same, but without the packets that wait already (TS 29.244 §8.2.31).
 pub(crate) fn give_up_waiting() -> SessionModificationRequest {
     SessionModificationRequest {
         flags: ModificationFlags::DROBU,

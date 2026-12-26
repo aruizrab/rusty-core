@@ -5,7 +5,7 @@ use alloc::{collections::BTreeMap, vec, vec::Vec};
 use core::time::Duration;
 
 use rusty_core_codec::{
-    ngap::{Paging, PagingAreas, PagingIdentity},
+    ngap::{AmfUeNgapId, Paging, PagingAreas, PagingIdentity},
     sbi::{
         Request,
         namf::{self, NotifyTransferFailure, Transferred},
@@ -30,8 +30,8 @@ pub(crate) struct Pages(BTreeMap<Supi, Page>);
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 struct Page {
-    /// T3513.
-    timer: TimerId,
+    /// T3513. It does not run while the phone updates its registration.
+    timer: Option<TimerId>,
     attempt: u8,
     /// The session for which packets wait.
     session: PduSessionId,
@@ -46,8 +46,19 @@ impl Pages {
         let Some(page) = self.0.remove(&supi) else {
             return Vec::new();
         };
-        ctx.cancel_timer(page.timer);
+        if let Some(timer) = page.timer {
+            ctx.cancel_timer(timer);
+        }
         vec![page.session]
+    }
+
+    /// The phone is there, but first updates its registration. That is an answer too (TS 24.501
+    /// §5.6.2.2.1).
+    pub(crate) fn hold(&mut self, supi: Supi, ctx: &mut Ctx<'_, Amf>) {
+        let page = self.0.get_mut(&supi);
+        if let Some(timer) = page.and_then(|page| page.timer.take()) {
+            ctx.cancel_timer(timer);
+        }
     }
 }
 
@@ -78,7 +89,7 @@ impl Amf {
         ctx: &mut Ctx<'_, Self>,
     ) {
         let page = Page {
-            timer: ctx.set_timer(ANSWER_TIMEOUT, Timer::Paging(supi)),
+            timer: Some(ctx.set_timer(ANSWER_TIMEOUT, Timer::Paging(supi))),
             attempt,
             session,
             notify,
@@ -122,12 +133,34 @@ impl Amf {
         self.stop_paging(supi, ctx);
     }
 
+    /// The phone has updated its registration, and gets the user plane for which it was called.
+    pub(crate) fn bring_what_waits(&mut self, id: AmfUeNgapId, ctx: &mut Ctx<'_, Self>) {
+        if let Some(supi) = self.phones.supi(id) {
+            let called = self.pages.answered(supi, ctx);
+            if !called.is_empty() {
+                self.activate_sessions(id, supi, None, &called, ctx);
+            }
+        }
+    }
+
+    /// The phone lost its connection before it had updated its registration, so the AMF calls it
+    /// again.
+    pub(crate) fn page_again(&mut self, supi: Supi, ctx: &mut Ctx<'_, Self>) {
+        let page = self.pages.0.get(&supi);
+        let held = page.filter(|page| page.timer.is_none()).cloned();
+        if let Some(page) = held.filter(|_| self.phones.id_of(supi).is_none()) {
+            self.send_page(supi, 1, page.session, page.notify, ctx);
+        }
+    }
+
     /// Nothing comes of it, so the SMF has to know (step 5).
-    pub(crate) fn stop_paging(&mut self, supi: Supi, ctx: &mut Ctx<'_, Self>) {
+    fn stop_paging(&mut self, supi: Supi, ctx: &mut Ctx<'_, Self>) {
         let Some(page) = self.pages.0.remove(&supi) else {
             return;
         };
-        ctx.cancel_timer(page.timer);
+        if let Some(timer) = page.timer {
+            ctx.cancel_timer(timer);
+        }
         if let Some((smf, context)) = page.notify {
             let id = self.phones.new_question();
             let operation = NotifyTransferFailure { context };

@@ -385,6 +385,7 @@ impl Amf {
                 };
                 self.enter(id, step, ctx);
                 ctx.emit(|| Event::Registered { phone: id, guti });
+                self.bring_what_waits(id, ctx);
             }
             (Step::Removal(_), nas::Message::NetworkDeregistrationAccept(_)) => {
                 self.removal_accepted(id, ctx);

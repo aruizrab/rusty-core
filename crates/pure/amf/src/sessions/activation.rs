@@ -25,7 +25,9 @@ pub(crate) struct Wish {
 /// User planes that a phone waits for.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct Activation {
-    wish: Wish,
+    /// What the phone asked for. `None` if it did not ask, but only answered a call with an
+    /// update of its registration. Then it gets no answer.
+    wish: Option<Wish>,
     /// The questions that no SMF has answered yet.
     questions: Vec<(RequestId, PduSessionId)>,
 }
@@ -41,19 +43,22 @@ impl Amf {
     /// Asks the SMFs for the user planes that the gNB does not have (steps 4 and 11). Each
     /// one goes to the gNB as soon as its SMF has answered, but the phone gets its answer after
     /// all SMFs (step 12). The same goes for the sessions for which the phone was `called`.
-    /// Returns the answer if there is nothing to wait for.
+    /// Returns the answer if there is nothing to wait for, and the phone has a `wish`.
     pub(crate) fn activate_sessions(
         &mut self,
         id: AmfUeNgapId,
         supi: Supi,
-        wish: Wish,
+        wish: Option<Wish>,
         called: &[PduSessionId],
         ctx: &mut Ctx<'_, Self>,
     ) -> Option<ServiceAccept> {
         // A phone that repeats its request still waits for the same.
         let earlier = self.phones.activation(id).and_then(Option::take);
-        let mut questions = earlier.map_or_else(Vec::new, |earlier| earlier.questions);
-        for &session in wish.uplink_data.iter().flatten().chain(called) {
+        let (earlier_wish, mut questions) =
+            earlier.map_or_else(Default::default, |it| (it.wish, it.questions));
+        let wish = wish.or(earlier_wish);
+        let wanted = wish.as_ref().and_then(|wish| wish.uplink_data.as_ref());
+        for &session in wanted.into_iter().flatten().chain(called) {
             let is_asked = questions.iter().any(|(_, other)| *other == session);
             if !is_asked && self.is_missing(id, session) {
                 let to = UserPlaneState::Activating;
@@ -62,7 +67,7 @@ impl Amf {
             }
         }
         if questions.is_empty() {
-            return Some(self.service_accept(id, supi, &wish));
+            return wish.map(|wish| self.service_accept(id, supi, &wish));
         }
         if let Some(activation) = self.phones.activation(id) {
             *activation = Some(Box::new(Activation { wish, questions }));
@@ -100,9 +105,11 @@ impl Amf {
         if !self.phones.is_served(id) {
             return;
         }
-        let accept = self.service_accept(id, supi, &activation.wish);
-        self.send(id, accept, ctx);
-        ctx.emit(|| Event::ServiceAccepted(id));
+        if let Some(wish) = &activation.wish {
+            let accept = self.service_accept(id, supi, wish);
+            self.send(id, accept, ctx);
+            ctx.emit(|| Event::ServiceAccepted(id));
+        }
         self.renew_keys_if_needed(id, ctx);
     }
 

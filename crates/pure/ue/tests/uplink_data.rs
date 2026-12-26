@@ -437,3 +437,25 @@ fn does_not_answer_where_it_may_not_be_served() {
     });
     assert_eq!(bench.radio(Downlink::Page(guti().s_tmsi())), [PAGED]);
 }
+
+/// §5.3.5.2: that is allowed also where no other service is.
+#[test]
+fn answers_in_a_restricted_area() {
+    let mut bench = Bench::cut_off();
+    let did = bench.ping(1);
+    bench.request(&did[0]);
+    bench.protected(ServiceReject {
+        cause: GmmCause::RestrictedServiceArea,
+        sessions: None,
+    });
+    // It cannot update its registration either.
+    bench.radio(Downlink::Release);
+    bench.radio(Downlink::Reject);
+    assert_eq!(bench.ping(1), [not_sent(1, SendFailure::NoUserPlane)]);
+
+    let did = bench.radio(Downlink::Page(guti().s_tmsi()));
+    let [PAGED, did] = &did[..] else {
+        panic!("unexpected {did:?}");
+    };
+    assert_eq!(bench.request(did).kind, ServiceType::MobileTerminated);
+}

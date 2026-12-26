@@ -115,7 +115,8 @@ pub struct Action<N: Node> {
 #[derive(Clone)]
 pub enum Incident<N: Node> {
     /// It loses its state and its timers, and starts again from the state given here. Messages
-    /// that are on their way to it still arrive. Its random numbers go on.
+    /// that are on their way to it still arrive. Its random numbers go on. See
+    /// [`Node::restart_after`] for what it keeps.
     Restart(N),
     /// Its connection to another node is lost, and with it all messages between the two that
     /// are under way. The node gets a message that says so, in the name of the other.

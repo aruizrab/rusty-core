@@ -298,6 +298,12 @@ impl Node for Gnb {
     type Timer = Timer;
     type Event = Event;
 
+    /// The phones in the cell still listen. They do not tell the gNB so again, because in a real
+    /// cell it does not have to know them.
+    fn restart_after(&mut self, before: &Self) {
+        self.listeners.clone_from(&before.listeners);
+    }
+
     fn handle(&mut self, input: Input<Message, Timer>, ctx: &mut Ctx<'_>) {
         match input {
             Input::Start => self.request_setup(ctx),

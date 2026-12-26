@@ -4,7 +4,7 @@ use std::time::Duration;
 
 use rusty_core_amf::{Event, Message as Sent};
 use rusty_core_codec::{
-    nas::{self, ServiceAccept, ServiceType},
+    nas::{self, RegistrationComplete, ServiceAccept, ServiceType},
     ngap::{self, Paging, PagingAreas, PagingIdentity, Transfer},
     sbi::{
         Request, RequestId, Response,
@@ -20,7 +20,9 @@ use crate::{
         transferred, with_sessions,
     },
     network::*,
+    recovery::protected,
     service,
+    update::changed,
 };
 
 const T3513: Duration = Duration::from_secs(4);
@@ -141,4 +143,44 @@ fn a_phone_that_registers_anew_is_not_called_any_more() {
     let log = network.wait(T3513);
     assert!(!(log.reported.iter()).any(|event| matches!(event, Event::Paged { .. })));
     assert_eq!(failures(&log), []);
+}
+
+/// An update of the registration is an answer as well (TS 24.501 §5.6.2.2.1). The packets go on
+/// waiting until the phone has its user plane.
+#[test]
+fn a_phone_can_answer_with_an_update_of_its_registration() {
+    let (mut network, mut phone) = with_sessions();
+    let request = changed(&network, None);
+    let update = phone.protect_initial(request.clone()).unwrap();
+    network.disconnect();
+    packets_wait(&mut network, 5);
+    let log = network.connect_in(1, update);
+    assert_eq!(log.smf, []);
+    let accept = open_accept(&mut phone, &log);
+
+    // It loses its connection before it has its new identity, so both identities are called.
+    let log = network.disconnect();
+    assert_eq!(failures(&log), []);
+    let pages = |log: &Log| {
+        let is_page = |message: &&ngap::Message| matches!(message, ngap::Message::Paging(_));
+        log.n2.iter().filter(is_page).count()
+    };
+    assert_eq!(pages(&log), 4);
+
+    let request = nas::RegistrationRequest {
+        identity: nas::MobileIdentity::Guti(accept.guti.unwrap()),
+        ..request
+    };
+    let log = network.connect_in(2, phone.protect_initial(request).unwrap());
+    open_accept(&mut phone, &log);
+    let log = network.uplink(protected(&mut phone, RegistrationComplete));
+    let asked = activations(&log.smf);
+    assert_eq!(asked.len(), 1);
+    assert_eq!(asked[0].operation.context, FIRST);
+    let log = answer_update(&mut network, &asked[0], Ok(activated(5)));
+    // It did not ask for a service, so it gets no answer.
+    assert_eq!(log.n2.len(), 1);
+    assert_set_up_again(&log.n2[0], 5);
+    let log = network.wait(T3513 * 4);
+    assert_eq!((pages(&log), failures(&log)), (0, vec![]));
 }

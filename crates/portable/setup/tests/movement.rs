@@ -8,7 +8,7 @@ use rusty_core_gnb as gnb;
 use rusty_core_node::{EventKind, NodeId, Observer, RunEvent, Time};
 use rusty_core_radio::Position;
 use rusty_core_scenario::Scenario;
-use rusty_core_setup::{AnyNode, Event, Message, Simulation, Timer};
+use rusty_core_setup::{AnyNode, Event, INTERNET, Message, Simulation, Timer, UPF};
 use rusty_core_types::PduSessionId;
 use rusty_core_ue as ue;
 
@@ -123,6 +123,63 @@ fn a_phone_without_a_connection_takes_its_session_to_another_gnb() {
     let mut answers = Answers::default();
     sim.run_until(at(72), &mut answers);
     assert_eq!(answers.0, [phone]);
+}
+
+/// Pings on the way from the data network to its UPF, and phones that were called.
+#[derive(Default)]
+struct Calls {
+    from_host: Vec<Message>,
+    called: Vec<NodeId>,
+}
+
+impl Observer<AnyNode> for Calls {
+    fn event(&mut self, event: &RunEvent<'_, Message, Timer, Event>) {
+        match event.kind {
+            EventKind::Reported(Event::Phone(ue::Event::Paged)) => self.called.push(event.node),
+            EventKind::Sent {
+                to: UPF, message, ..
+            } if event.node == INTERNET => {
+                self.from_host.push(message.without_keys());
+            }
+            _ => {}
+        }
+    }
+}
+
+/// The phone does not notice that its gNB starts again, and still listens there.
+#[test]
+fn a_gnb_that_restarted_still_reaches_sleeping_phones() {
+    let faults = "faults:\n  crash: {at: 5s, do: restart, node: west}\n";
+    let scenario = Scenario::parse(&format!("{EXAMPLE}\n{faults}")).expect("a valid scenario");
+    let mut simulation = Simulation::new(&scenario).expect("a scenario that can run");
+    let node = |name: &str| {
+        let mut names = simulation.names.iter();
+        *names.find(|(_, it)| *it == name).expect("a node").0
+    };
+    let [phone, west] = ["bus-1", "west"].map(node);
+    let sim = &mut simulation.sim;
+    let at = |seconds| Time::ZERO.after(Duration::from_secs(seconds));
+    let ping = ue::Command::Ping {
+        session: PduSessionId::new(1).expect("a valid number"),
+        to: Ipv4Addr::new(198, 51, 100, 1),
+    };
+    sim.run_until(at(3), &mut ());
+    sim.send(phone, phone, ping.into(), &mut ());
+    let mut calls = Calls::default();
+    sim.run_until(at(4), &mut calls);
+    let [packet] = &calls.from_host[..] else {
+        panic!("not one answer: {:?}", calls.from_host);
+    };
+    let gone = Message::Uplink(gnb::Uplink::Release);
+    sim.send(phone, west, gone, &mut ());
+    let released = Message::Downlink(gnb::Downlink::Release);
+    sim.send(west, phone, released, &mut ());
+
+    sim.run_until(at(7), &mut ());
+    sim.send(INTERNET, UPF, packet.clone(), &mut ());
+    let mut calls = Calls::default();
+    sim.run_until(at(8), &mut calls);
+    assert_eq!(calls.called, [phone]);
 }
 
 #[test]

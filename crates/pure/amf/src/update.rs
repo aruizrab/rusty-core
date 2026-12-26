@@ -57,7 +57,7 @@ impl Amf {
             return;
         };
         self.keep_sessions(id, supi, update.sessions.as_ref(), ctx);
-        self.stop_paging(supi, ctx);
+        self.pages.hold(supi, ctx);
         let request = Request {
             capability,
             old_key_set: Some(key_set),
