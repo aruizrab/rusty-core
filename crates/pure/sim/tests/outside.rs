@@ -152,6 +152,11 @@ fn messages_that_wait_to_leave_are_saved() {
     let waiting = restored.take_outbound();
     assert_eq!(waiting.len(), 1);
     assert_eq!(waiting, sim.take_outbound());
+
+    // It still knows which nodes are outside.
+    restored.send(OUTSIDE, INSIDE, Message::Question(OUTSIDE), &mut ());
+    restored.run_until(Time::ZERO, &mut ());
+    assert_eq!(restored.take_outbound().len(), 1);
 }
 
 /// Every number is the same, which a seed would never give.

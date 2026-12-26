@@ -6,7 +6,8 @@ use serde::{Deserialize, Serialize, de::DeserializeOwned};
 /// Where the nodes of a run get their random numbers from.
 ///
 /// It is part of the type of a [`Sim`](crate::Sim), so a program that asks for another source
-/// than a [`Seed`] cannot end up with one that others can predict.
+/// than a [`Seed`] cannot get a seed by mistake. Whether others can predict the numbers is up
+/// to the source.
 pub trait Randomness: Clone + Serialize + DeserializeOwned {
     /// What a node has of its own.
     type Stream: Clone + Serialize + DeserializeOwned;

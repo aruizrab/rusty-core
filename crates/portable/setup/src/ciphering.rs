@@ -5,7 +5,11 @@ use rusty_core_scenario::{Ciphering, Scenario};
 /// learns it from the Security Mode Command.
 #[must_use]
 pub fn nas_ciphering(scenario: &Scenario) -> NasAlgorithm {
-    match scenario.network.security.ciphering {
+    nas_algorithm(scenario.network.security.ciphering)
+}
+
+pub(crate) const fn nas_algorithm(ciphering: Ciphering) -> NasAlgorithm {
+    match ciphering {
         Ciphering::Nea2 => NasAlgorithm::Aes,
         Ciphering::Nea0 => NasAlgorithm::Null,
     }
