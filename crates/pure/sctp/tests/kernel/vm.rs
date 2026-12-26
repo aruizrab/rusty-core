@@ -8,7 +8,9 @@ use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::thread;
 
-const SCTP: u8 = 132;
+/// The numbers of the protocols above IP.
+pub(crate) const SCTP: u8 = 132;
+pub(crate) const UDP: u8 = 17;
 const IPV4: [u8; 2] = [0x08, 0x00];
 const IPV6: [u8; 2] = [0x86, 0xDD];
 
@@ -16,12 +18,14 @@ const IPV6: [u8; 2] = [0x86, 0xDD];
 pub(crate) enum Output {
     /// A line that a program in it has printed.
     Line(String),
-    /// An SCTP packet.
+    /// A packet of SCTP or UDP.
     Packet(IpPacket),
 }
 
-/// An SCTP packet with its addresses.
+/// A packet with its addresses.
 pub(crate) struct IpPacket {
+    /// [`SCTP`] or [`UDP`].
+    pub(crate) protocol: u8,
     pub(crate) from: IpAddr,
     pub(crate) to: IpAddr,
     pub(crate) octets: Vec<u8>,
@@ -109,7 +113,7 @@ impl Vm {
                 frame.extend(IPV4);
                 let mut header = vec![0x45, 0]; // RFC 791 §3.1.
                 header.extend((length + 20).to_be_bytes());
-                header.extend([0, 0, 0x40, 0, 64, SCTP, 0, 0]);
+                header.extend([0, 0, 0x40, 0, 64, packet.protocol, 0, 0]);
                 header.extend(from.octets());
                 header.extend(to.octets());
                 let (pairs, _) = header.as_chunks::<2>();
@@ -126,7 +130,7 @@ impl Vm {
                 frame.extend(IPV6);
                 frame.extend([0x60, 0, 0, 0]); // RFC 8200 §3.
                 frame.extend(length.to_be_bytes());
-                frame.extend([SCTP, 64]);
+                frame.extend([packet.protocol, 64]);
                 frame.extend(from.octets());
                 frame.extend(to.octets());
             }
@@ -173,7 +177,7 @@ fn read_frames(link: UnixDatagram, sender: Sender<Output>) {
     });
 }
 
-/// Reads an Ethernet frame, if there is SCTP in it.
+/// Reads an Ethernet frame, if there is SCTP or UDP in it.
 fn read_frame(frame: &[u8]) -> Option<IpPacket> {
     let (header, rest) = frame.split_first_chunk::<14>()?;
     let kind = [header[12], header[13]];
@@ -184,7 +188,8 @@ fn read_frame(frame: &[u8]) -> Option<IpPacket> {
         let length = usize::from(u16::from_be_bytes([header[2], header[3]]));
         let address = |at: usize| header[at..at + 4].try_into().map(<[u8; 4]>::into);
         let addresses: [Ipv4Addr; 2] = [address(12).ok()?, address(16).ok()?];
-        (header[9] == SCTP).then_some(IpPacket {
+        [SCTP, UDP].contains(&header[9]).then_some(IpPacket {
+            protocol: header[9],
             from: addresses[0].into(),
             to: addresses[1].into(),
             octets: rest.get(..length - 20)?.to_vec(),
@@ -194,7 +199,8 @@ fn read_frame(frame: &[u8]) -> Option<IpPacket> {
         let length = usize::from(u16::from_be_bytes([header[4], header[5]]));
         let address = |at: usize| header[at..at + 16].try_into().map(<[u8; 16]>::into);
         let addresses: [Ipv6Addr; 2] = [address(8).ok()?, address(24).ok()?];
-        (header[6] == SCTP).then_some(IpPacket {
+        [SCTP, UDP].contains(&header[6]).then_some(IpPacket {
+            protocol: header[6],
             from: addresses[0].into(),
             to: addresses[1].into(),
             octets: rest.get(..length)?.to_vec(),

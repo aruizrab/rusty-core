@@ -141,7 +141,7 @@ impl Configuration {
             }
             let each = addresses.value.iter();
             problems.repeats(
-                each.map(|address| (address.referenced, address.value))
+                each.map(|address| (address.referenced, address.value.to_canonical()))
                     .collect(),
                 |address, line| format!("the address {address} is already on line {line}"),
             );
@@ -207,7 +207,9 @@ impl File {
         interfaces.sort();
         let addresses = self.n2.addresses.map(|addresses| {
             let addresses = addresses.value.into_iter();
-            addresses.map(|address| address.value).collect()
+            addresses
+                .map(|address| address.value.to_canonical())
+                .collect()
         });
         let every = self.capture.measure_every;
         Configuration {

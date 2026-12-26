@@ -521,3 +521,69 @@ fn a_note_that_nobody_reads_does_not_stop_the_run() {
     assert!(output.status.success());
     assert_eq!(output.stdout, run(&["sim", REGISTRATION]).stdout);
 }
+
+#[cfg(not(all(feature = "run", target_os = "linux")))]
+#[test]
+fn says_that_run_is_left_out() {
+    let output = run(&["run", "core.yaml", "keys.yaml"]);
+
+    assert_eq!(output.status.code(), Some(1));
+    let text = String::from_utf8(output.stderr).unwrap();
+    assert!(text.contains("docs/run.md"), "{text}");
+}
+
+#[cfg(all(feature = "run", target_os = "linux"))]
+mod live {
+    use std::os::unix::fs::PermissionsExt;
+    use std::path::{Path, PathBuf};
+
+    use super::*;
+
+    const KEY: &str = "00112233445566778899aabbccddeeff";
+
+    fn file(name: &str, content: &str) -> PathBuf {
+        let path = Path::new(env!("CARGO_TARGET_TMPDIR")).join(name);
+        std::fs::write(&path, content).expect("the directory is there");
+        path
+    }
+
+    fn try_to_run(configuration: &Path, keys: &Path) -> String {
+        let output = run(&[
+            "run",
+            configuration.to_str().expect("a simple path"),
+            keys.to_str().expect("a simple path"),
+        ]);
+        assert_eq!(output.status.code(), Some(1));
+        String::from_utf8(output.stderr).expect("it is text")
+    }
+
+    #[test]
+    fn warns_of_keys_that_others_can_read_and_names_an_address_that_is_not_there() {
+        // An address for documentation, which no machine has.
+        let configuration = "format: 1\nnetwork: {plmn: 999-70, slices: [1]}\n\
+                             n2: {addresses: [192.0.2.99]}\n";
+        let configuration = file("elsewhere.yaml", configuration);
+        let keys = format!(
+            "format: 1\nsubscribers:\n  - {{supi: imsi-999700000000001, k: {KEY}, opc: {KEY}}}\n"
+        );
+        let keys = file("open-keys.yaml", &keys);
+        for (mode, warns) in [(0o644, true), (0o600, false)] {
+            std::fs::set_permissions(&keys, PermissionsExt::from_mode(mode)).unwrap();
+            let text = try_to_run(&configuration, &keys);
+            assert_eq!(text.contains("chmod 600"), warns, "{text}");
+            assert!(text.contains("192.0.2.99"), "{text}");
+            assert!(!text.contains(KEY), "{text}");
+        }
+    }
+
+    #[test]
+    fn a_mistake_in_the_keys_is_not_repeated() {
+        let configuration = "format: 1\nnetwork: {plmn: 999-70, slices: [1]}\n";
+        let configuration = file("small.yaml", configuration);
+        let keys = format!("format: 1\nsubscribers:\n  - {{supi: {KEY}, k: {KEY}, {KEY}: 1}}\n");
+        let keys = file("wrong-keys.yaml", &keys);
+        let text = try_to_run(&configuration, &keys);
+        assert!(text.contains("wrong-keys.yaml:3:"), "{text}");
+        assert!(!text.contains(KEY), "{text}");
+    }
+}

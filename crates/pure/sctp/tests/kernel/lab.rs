@@ -1,4 +1,9 @@
 //! One endpoint of ours, and a virtual machine that it talks to.
+#![allow(
+    dead_code,
+    clippy::allow_attributes,
+    reason = "each test uses its own part of this"
+)]
 
 use std::collections::{BTreeMap, VecDeque};
 use std::net::IpAddr;
@@ -14,7 +19,7 @@ use rusty_core_sctp::{
 };
 
 use crate::common::{self, AMF_PORT, Host, ip, message, millis};
-use crate::vm::{IpPacket, Output, Vm, link_of};
+use crate::vm::{IpPacket, Output, SCTP, Vm, link_of};
 
 // Those in the machine are set in init.sh.
 pub(crate) const OUR_V4: [&str; 2] = ["192.0.2.1", "198.51.100.1"];
@@ -41,6 +46,8 @@ pub(crate) struct Lab {
     /// Events that were looked at.
     pub(crate) seen: usize,
     pub(crate) lines: Vec<String>,
+    /// Packets of other protocols that nobody has looked at.
+    pub(crate) other: Vec<IpPacket>,
     /// The latest packets, for when something goes wrong.
     packets: VecDeque<String>,
 }
@@ -60,6 +67,7 @@ impl Lab {
             waiting: VecDeque::new(),
             seen: 0,
             lines: Vec::new(),
+            other: Vec::new(),
             packets: VecDeque::new(),
         };
         lab.wait_for_line("kernel ");
@@ -87,6 +95,7 @@ impl Lab {
             *near.or_else(|| own.find(fits)).unwrap()
         };
         let packet = IpPacket {
+            protocol: SCTP,
             from: datagram.source.unwrap_or_else(route),
             to,
             octets: datagram.octets,
@@ -99,11 +108,14 @@ impl Lab {
     pub(crate) fn arrives(&mut self, packet: &IpPacket) -> bool {
         let arrives = !self.down.contains(&packet.from)
             && !self.down.contains(&packet.to)
+            && !self.deaf_to.contains(&packet.from)
             && random_below(&mut self.rng, 100) >= self.loss;
         if self.packets.len() == 100 {
             self.packets.pop_front();
         }
-        let IpPacket { from, to, octets } = packet;
+        let IpPacket {
+            from, to, octets, ..
+        } = packet;
         let seconds = self.start.elapsed().as_secs_f32();
         let what = describe(octets);
         let fate = if arrives { "" } else { " (lost)" };
@@ -153,9 +165,12 @@ impl Lab {
                 assert!(!line.starts_with("peer:"), "{line}");
                 self.lines.push(line);
             }
+            Ok(Output::Packet(packet)) if packet.protocol != SCTP => self.other.push(packet),
             Ok(Output::Packet(packet)) => {
-                if !self.deaf_to.contains(&packet.from) && self.arrives(&packet) {
-                    let IpPacket { from, to, octets } = packet;
+                if self.arrives(&packet) {
+                    let IpPacket {
+                        from, to, octets, ..
+                    } = packet;
                     self.call(|endpoint, ctx| endpoint.receive(from, to, &octets, ctx));
                 }
             }

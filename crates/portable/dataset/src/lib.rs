@@ -27,8 +27,8 @@ use std::net::Ipv4Addr;
 use rusty_core_crypto::Direction;
 use rusty_core_gnb::{Downlink, Uplink};
 use rusty_core_node::{EventKind, NodeId, Observed, Observer, RunEvent};
-use rusty_core_scenario::{Interface, Scenario};
-use rusty_core_setup::{AnyNode, Event, Measurement, Message, Timer, nas_ciphering};
+use rusty_core_scenario::{Configuration, Interface, Scenario};
+use rusty_core_setup::{AnyNode, Event, Measurement, Message, Timer, nas_ciphering, outside_name};
 use serde::Serialize;
 
 use capture::{N1Capture, N2Capture, UdpCapture};
@@ -40,6 +40,7 @@ use tables::Tables;
 pub use version::VERSION;
 
 const SCENARIO: &str = "scenario.yaml";
+const CONFIGURATION: &str = "configuration.yaml";
 const N1: &str = "n1.pcapng";
 const N1_DECRYPTED: &str = "n1-decrypted.pcapng";
 const N2: &str = "n2.pcapng";
@@ -94,7 +95,8 @@ pub struct Dataset<W> {
 
 impl<'a, W: Write + Send, F: FnMut(&str) -> io::Result<W>> Recorder<'a, W, F> {
     /// Starts a dataset. `yaml` is the text that `scenario` was parsed from, and
-    /// `names` says what to call the nodes. `addresses` has those on N3 and N4.
+    /// `names` says what to call the nodes. `addresses` has those on N3 and N4
+    /// of nodes that are not outside.
     ///
     /// # Errors
     ///
@@ -104,28 +106,11 @@ impl<'a, W: Write + Send, F: FnMut(&str) -> io::Result<W>> Recorder<'a, W, F> {
         yaml: &str,
         names: &'a BTreeMap<NodeId, String>,
         addresses: &'a BTreeMap<NodeId, Ipv4Addr>,
-        mut create: F,
+        create: F,
     ) -> io::Result<Self> {
         let faults = scenario.faults.keys().map(ToString::to_string).collect();
-        let jsonl = Hashing::new(create(JSONL)?);
-        let tables = Tables::new(faults, jsonl, Hashing::new(create(PARQUET)?))?;
-        let mut recorder = Self {
-            create,
-            names,
-            addresses,
-            manifest: Manifest::new(scenario),
-            files: BTreeMap::new(),
-            tables: Some(tables),
-            metrics: OpenMetrics::default(),
-            n1: None,
-            decrypted: None,
-            n2: None,
-            n3: None,
-            n4: None,
-            authentications: None,
-            keys: None,
-            result: Ok(()),
-        };
+        let manifest = Manifest::new(scenario);
+        let mut recorder = Self::start(faults, manifest, names, addresses, create)?;
         recorder.write(SCENARIO, yaml.as_bytes())?;
         if scenario.capture.export_keys {
             let file = Hashing::new((recorder.create)(KEYS)?);
@@ -139,27 +124,87 @@ impl<'a, W: Write + Send, F: FnMut(&str) -> io::Result<W>> Recorder<'a, W, F> {
         if recorder.keys.is_some() || recorder.decrypted.is_some() {
             recorder.authentications = Some(Authentications::new(scenario));
         }
-        for interface in &scenario.capture.interfaces {
+        recorder.capture_all(&scenario.capture.interfaces)?;
+        Ok(recorder)
+    }
+
+    /// Starts a dataset of a core for radios outside, like [`Recorder::new`]. `yaml` is the text
+    /// that `configuration` was parsed from.
+    ///
+    /// It has no way to get the keys of the subscribers, so it cannot record them.
+    ///
+    /// # Errors
+    ///
+    /// If a file cannot be created or written.
+    pub fn live(
+        configuration: &Configuration,
+        yaml: &str,
+        names: &'a BTreeMap<NodeId, String>,
+        addresses: &'a BTreeMap<NodeId, Ipv4Addr>,
+        create: F,
+    ) -> io::Result<Self> {
+        let mut recorder = Self::start(Vec::new(), Manifest::live(), names, addresses, create)?;
+        recorder.write(CONFIGURATION, yaml.as_bytes())?;
+        recorder.capture_all(&configuration.capture.interfaces)?;
+        Ok(recorder)
+    }
+
+    /// With the files that every dataset has. `faults` has their names.
+    fn start(
+        faults: Vec<String>,
+        manifest: Manifest,
+        names: &'a BTreeMap<NodeId, String>,
+        addresses: &'a BTreeMap<NodeId, Ipv4Addr>,
+        mut create: F,
+    ) -> io::Result<Self> {
+        let jsonl = Hashing::new(create(JSONL)?);
+        let tables = Tables::new(faults, jsonl, Hashing::new(create(PARQUET)?))?;
+        Ok(Self {
+            create,
+            names,
+            addresses,
+            manifest,
+            files: BTreeMap::new(),
+            tables: Some(tables),
+            metrics: OpenMetrics::default(),
+            n1: None,
+            decrypted: None,
+            n2: None,
+            n3: None,
+            n4: None,
+            authentications: None,
+            keys: None,
+            result: Ok(()),
+        })
+    }
+
+    fn capture_all(&mut self, interfaces: &[Interface]) -> io::Result<()> {
+        for interface in interfaces {
             match interface {
                 Interface::N2 => {
-                    let file = Hashing::new((recorder.create)(N2)?);
-                    recorder.n2 = Some(N2Capture::new(file)?);
+                    let file = Hashing::new((self.create)(N2)?);
+                    self.n2 = Some(N2Capture::new(file)?);
                 }
                 Interface::N3 => {
-                    let file = Hashing::new((recorder.create)(N3)?);
-                    recorder.n3 = Some(UdpCapture::new(file, "n3", GTP_U_PORT)?);
+                    let file = Hashing::new((self.create)(N3)?);
+                    self.n3 = Some(UdpCapture::new(file, "n3", GTP_U_PORT)?);
                 }
                 Interface::N4 => {
-                    let file = Hashing::new((recorder.create)(N4)?);
-                    recorder.n4 = Some(UdpCapture::new(file, "n4", PFCP_PORT)?);
+                    let file = Hashing::new((self.create)(N4)?);
+                    self.n4 = Some(UdpCapture::new(file, "n4", PFCP_PORT)?);
                 }
                 Interface::N1 => {
-                    let file = Hashing::new((recorder.create)(N1)?);
-                    recorder.n1 = Some(N1Capture::new(file)?);
+                    let file = Hashing::new((self.create)(N1)?);
+                    self.n1 = Some(N1Capture::new(file)?);
                 }
             }
         }
-        Ok(recorder)
+        Ok(())
+    }
+
+    /// What went wrong, if anything did. Nothing is recorded after that.
+    pub fn problem(&self) -> Option<&io::Error> {
+        self.result.as_ref().err()
     }
 
     /// Completes the dataset. The manifest comes last, so a dataset without a whole
@@ -315,11 +360,11 @@ impl<W: Write + Send, F> Observer<AnyNode> for Recorder<'_, W, F> {
     }
 }
 
-/// The name of a node, or its number if it has none.
+/// The name of a node. One outside gets one that says how it is connected.
 fn node_name(names: &BTreeMap<NodeId, String>, id: NodeId) -> Cow<'_, str> {
     match names.get(&id) {
         Some(name) => name.into(),
-        None => id.to_string().into(),
+        None => outside_name(id).unwrap_or_else(|| id.to_string()).into(),
     }
 }
 

@@ -10,15 +10,13 @@ use std::collections::BTreeMap;
 use std::net::Ipv4Addr;
 use std::time::Duration;
 
-use rusty_core_codec::ngap::NodeName;
-use rusty_core_crypto::Profile;
-use rusty_core_gnb::{self as gnb, Gnb};
-use rusty_core_node::{EventKind, NodeId, Observer, RunEvent, Time};
+use rusty_core_node::{EventKind, Observer, RunEvent};
 use rusty_core_scenario::{Configuration, KeyFile};
-use rusty_core_setup::{AMF, AnyNode, Between, Event, LiveCore, Measurement, Message, Timer, UPF};
+use rusty_core_setup::{
+    AMF, AnyNode, Between, Event, LiveCore, Measurement, Message, Timer, outside_address,
+};
 use rusty_core_sim::{Outbound, Seed, Sim};
-use rusty_core_types::{PduSessionId, Supi};
-use rusty_core_ue::{self as ue, Command, ConcealmentKey, Phone};
+use rusty_core_ue::{Command, Phone};
 
 const CONFIGURATION: &str = "
 format: 1
@@ -34,9 +32,11 @@ subscribers:
   - {supi: imsi-999700000000002, k: 00112233445566778899001122334455, opc: 63bfa50ee6523365ff14c1f45f88737d, slices: [2]}
 ";
 
-const GNB: NodeId = NodeId::new(100, 1);
-const PHONE: NodeId = NodeId::new(200, 1);
 const GNB_ADDRESS: Ipv4Addr = Ipv4Addr::new(192, 0, 2, 33);
+
+mod radio;
+
+use radio::{GNB, open_session, ping};
 
 type Core = LiveCore<Seed>;
 
@@ -70,35 +70,7 @@ impl Lab {
         let keys = KeyFile::parse(KEYS, &configuration).unwrap();
         let core = Core::new(&configuration, &keys, Seed(1), 1_800_000_000).unwrap();
 
-        let mut radio = Sim::with_hook(2, Between::default());
-        radio.open_group(AMF.group());
-        radio.open_group(UPF.group());
-        let gnb = Gnb::new(gnb::Config {
-            amf: AMF,
-            name: NodeName::try_from("gnb-1").unwrap(),
-            id: "000001/24".parse().unwrap(),
-            plmn: configuration.plmn,
-            tracking_area: "000001".parse().unwrap(),
-            slices: configuration.slices.clone(),
-            n3_address: GNB_ADDRESS,
-            upfs: BTreeMap::from([(configuration.n3_address, UPF)]),
-        });
-        radio
-            .insert(GNB, AnyNode::Gnb(gnb.unwrap()), Time::ZERO)
-            .unwrap();
-        let supi: Supi = supi.parse().unwrap();
-        let (id, key) = keys.home_network.first_key_value().unwrap();
-        let public_key = key.private_key.public_key(Profile::B).unwrap();
-        let phone = Phone::new(ue::Config {
-            gnb: GNB,
-            supi,
-            network: configuration.plmn,
-            k: keys.subscribers[&supi].k.clone(),
-            opc: keys.subscribers[&supi].opc.clone(),
-            concealment_key: ConcealmentKey::new(*id, public_key).ok(),
-        });
-        let phone = AnyNode::Phone(Box::new(phone.unwrap()));
-        radio.insert(PHONE, phone, Time::ZERO).unwrap();
+        let radio = radio::radio(&configuration, &keys, supi, GNB_ADDRESS);
         Self {
             core,
             radio,
@@ -125,7 +97,7 @@ impl Lab {
             for Outbound { from, to, message } in self.core.sim.take_outbound() {
                 match message {
                     Message::N2(_) => assert_eq!(Core::n2_connection(to), Some(self.connection)),
-                    _ => assert_eq!(Core::n3_address(to), Some(GNB_ADDRESS)),
+                    _ => assert_eq!(outside_address(to), Some(GNB_ADDRESS)),
                 }
                 self.radio.send(from, GNB, message, &mut ());
             }
@@ -133,33 +105,15 @@ impl Lab {
     }
 
     fn tell(&mut self, command: Command) {
-        self.radio.send(PHONE, PHONE, command.into(), &mut ());
+        radio::tell(&mut self.radio, command);
     }
 
     fn phone(&self) -> &Phone {
-        match self.radio.node(PHONE) {
-            Some(AnyNode::Phone(phone)) => phone,
-            other => panic!("{other:?}"),
-        }
+        radio::phone(&self.radio)
     }
 
     fn sessions(&self) -> usize {
         self.phone().data_sessions().count()
-    }
-}
-
-fn open_session() -> Command {
-    Command::OpenSession {
-        session: PduSessionId::new(1).unwrap(),
-        session_type: rusty_core_codec::session::SessionType::Ipv4,
-        dnn: Some("internet".parse().unwrap()),
-    }
-}
-
-fn ping() -> Command {
-    Command::Ping {
-        session: PduSessionId::new(1).unwrap(),
-        to: Ipv4Addr::new(198, 51, 100, 1),
     }
 }
 
@@ -233,4 +187,17 @@ fn a_subscriber_gets_only_its_slices() {
         .map(ToString::to_string)
         .collect();
     assert_eq!(slices, ["2"]);
+}
+
+/// N4 stays inside the process, but the recording shows its addresses.
+#[test]
+fn the_smf_has_another_address_than_the_upf() {
+    for address in ["192.0.2.7", "172.16.0.1"] {
+        let yaml = CONFIGURATION.replace("192.0.2.7", address);
+        let configuration = Configuration::parse(&yaml).unwrap();
+        let keys = KeyFile::parse(KEYS, &configuration).unwrap();
+        let core = Core::new(&configuration, &keys, Seed(1), 0).unwrap();
+        let addresses: Vec<_> = core.addresses.values().collect();
+        assert_ne!(addresses[0], addresses[1]);
+    }
 }

@@ -79,7 +79,7 @@ fn contradictions_are_reported_together() {
     let yaml = "
 format: 2
 network: {plmn: 001-01, slices: [1, 1]}
-n2: {addresses: [0.0.0.0, 192.0.2.1, 192.0.2.1]}
+n2: {addresses: [0.0.0.0, 192.0.2.1, '::ffff:192.0.2.1']}
 n3: {address: 224.0.0.1}
 capture: {interfaces: [n1, n2, n2], measure_every: 1us}
 ";
@@ -135,7 +135,6 @@ fn keys_are_read() {
     assert_eq!(subscriber.slices, configuration().slices);
 }
 
-/// Digits only, and what looks like a number in scientific notation, are text all the same.
 /// As many as our goals name (docs/goals.md).
 #[test]
 fn many_subscribers_fit() {
@@ -146,6 +145,7 @@ fn many_subscribers_fit() {
     assert_eq!(keys.subscribers.len(), 100_000);
 }
 
+/// Digits only, and what looks like a number in scientific notation, are text all the same.
 #[test]
 fn keys_that_look_like_numbers_are_read() {
     for k in [

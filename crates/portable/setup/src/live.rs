@@ -16,7 +16,7 @@ use crate::{
     ciphering::nas_algorithm,
     core::{Core, SMF},
     measurements::Measurements,
-    user_plane::{N4_ADDRESS_OF_SMF, data_networks},
+    user_plane::{data_networks, n4_address_of_smf},
 };
 
 /// The connections of gNBs outside to the AMF. A gNB that connects again is another node.
@@ -92,7 +92,11 @@ impl<R: Randomness> LiveCore<R> {
         Ok(Self {
             sim,
             names,
-            addresses: [(SMF, N4_ADDRESS_OF_SMF), (UPF, configuration.n3_address)].into(),
+            addresses: [
+                (SMF, n4_address_of_smf(configuration.n3_address)),
+                (UPF, configuration.n3_address),
+            ]
+            .into(),
         })
     }
 
@@ -113,11 +117,21 @@ impl<R: Randomness> LiveCore<R> {
     pub fn n2_connection(node: NodeId) -> Option<u32> {
         (node.group() == N2_GROUP).then_some(node.index())
     }
+}
 
-    /// The reverse of [`Self::n3_peer`].
-    #[must_use]
-    pub fn n3_address(node: NodeId) -> Option<Ipv4Addr> {
-        (node.group() == N3_GROUP).then(|| Ipv4Addr::from_bits(node.index()))
+/// The address on N3 that a node outside stands for: the reverse of [`LiveCore::n3_peer`].
+#[must_use]
+pub fn outside_address(node: NodeId) -> Option<Ipv4Addr> {
+    (node.group() == N3_GROUP).then(|| Ipv4Addr::from_bits(node.index()))
+}
+
+/// What to call a node outside in front of people.
+#[must_use]
+pub fn outside_name(node: NodeId) -> Option<String> {
+    match node.group() {
+        N2_GROUP => Some(format!("connection-{}", node.index())),
+        N3_GROUP => outside_address(node).map(|address| address.to_string()),
+        _ => None,
     }
 }
 

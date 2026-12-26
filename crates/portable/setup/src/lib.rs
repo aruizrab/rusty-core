@@ -33,7 +33,7 @@ pub use core::{AMF, UPF};
 use faults::Faults;
 pub use home_network::home_network_key;
 pub use keys::SimKeys;
-pub use live::LiveCore;
+pub use live::{LiveCore, outside_address, outside_name};
 pub use measurements::{Measured, Measurement, Part};
 pub use nodes::{AnyNode, Event, Message, Timer};
 pub use simulation::{SetupError, Simulation};
