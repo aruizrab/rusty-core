@@ -43,9 +43,9 @@ gh api --silent -X PUT "$repo/vulnerability-alerts"
 gh api --silent -X PUT "$repo/automated-security-fixes"
 gh api --silent -X PUT "$repo/private-vulnerability-reporting"
 
-echo "Read-only default token for workflows"
+echo "Workflows: read-only default token, may open the release pull request"
 gh api --silent -X PUT "$repo/actions/permissions/workflow" \
-  -f default_workflow_permissions=read -F can_approve_pull_request_reviews=false
+  -f default_workflow_permissions=read -F can_approve_pull_request_reviews=true
 
 echo "Protection of main"
 id=$(gh api "$repo/rulesets" --jq '.[] | select(.name == "Protect main") | .id')
@@ -53,5 +53,13 @@ if [[ -n $id ]]; then
   gh api --silent -X PUT "$repo/rulesets/$id" --input .github/ruleset-main.json
 else
   gh api --silent -X POST "$repo/rulesets" --input .github/ruleset-main.json
+fi
+
+echo "Event of the release guard"
+id=$(gh api "$repo/actions/policies" --jq '.policies[] | select(.name == "Allow the release guard") | .id')
+if [[ -n $id ]]; then
+  gh api --silent -X PUT "$repo/actions/policies/$id" --input .github/policy-release-guard.json
+else
+  gh api --silent -X POST "$repo/actions/policies" --input .github/policy-release-guard.json
 fi
 echo "Done"
