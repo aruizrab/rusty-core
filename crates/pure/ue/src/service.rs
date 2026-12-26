@@ -475,8 +475,11 @@ impl Phone {
             return State::Registered(registered);
         };
         if registered.connected {
-            // The connection stays, and the phone does not ask again by itself.
-            registered.stop_asking(SessionFailure::NoAnswer, ctx);
+            // The connection stays. The phone gives up what it asked for, but not what it wanted
+            // in the meantime.
+            if let Some(service) = registered.service.take() {
+                self.do_errands(&mut registered, *service, ctx);
+            }
             return self.stay(registered, ctx);
         }
         service.attempts = service.attempts.saturating_add(1);

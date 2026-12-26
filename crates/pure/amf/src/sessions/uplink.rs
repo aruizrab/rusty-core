@@ -259,13 +259,17 @@ impl Amf {
     }
 
     /// Ends all sessions of a phone that starts anew, at their SMFs and at the gNB where
-    /// the phone is connected with the number `id`.
+    /// the phone is connected with the number `id`. The phone does not wait any more for the
+    /// answer to a service request from before.
     pub(crate) fn give_up_sessions(
         &mut self,
         id: AmfUeNgapId,
         supi: Supi,
         ctx: &mut Ctx<'_, Self>,
     ) {
+        if let Some(activation) = self.phones.activation(id) {
+            *activation = None;
+        }
         for session in self.sessions.of(supi) {
             self.give_up_session(id, supi, session, ctx);
         }

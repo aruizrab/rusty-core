@@ -438,7 +438,8 @@ pub enum SendFailure {
     /// The data session is not open.
     NotOpen,
     /// The session lost its user plane with an earlier connection, and the network did not
-    /// bring it back, or too much waits for that.
+    /// bring it back, or too much waits for that. Or it was a burst that waited for that when
+    /// other traffic replaced it.
     NoUserPlane,
     /// The phone has no IPv4 address in the session.
     NoIpv4Address,
