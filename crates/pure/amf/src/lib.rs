@@ -61,8 +61,9 @@
 //! ```
 //!
 //! Then the gNB lets the phone go. If the phone has to leave, the AMF sends the request, and
-//! the phone the answer. A phone without a connection learns nothing, because there is no
-//! paging. The AMF only stops to count it as registered.
+//! the phone the answer. A phone without a connection learns nothing yet, because there is no
+//! paging. The AMF only stops to count it as registered, and has it register from the start
+//! when it asks for a service.
 //!
 //! The AMF also tells the UDM about a phone that it rejects after `RegisterAmf`, or that
 //! cannot come back.

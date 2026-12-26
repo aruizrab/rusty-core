@@ -50,10 +50,11 @@ that it names, and the phone does not open it.
 
 A phone can leave by itself (`deregister`, `switch_off`) or be removed
 (`network_deregister`), which also ends its data sessions. After that it stays away until
-it has to `register` again. A phone that left by itself then uses the keys that it has. One
+it has to `register` again, with one exception below. A phone that left by itself then uses the keys that it has. One
 that was removed forgets them and is authenticated again (TS 24.501 §5.5.2.3.2), unless it
 had no connection when it was removed: the core cannot call it yet, so it does not learn
-of it. A `register` at the same time as a `network_deregister` wins, because the core hears
+of it. That is the exception: at its next `open_session` or `close_session`, the core tells it to
+register from the start, and it does so by itself. A `register` at the same time as a `network_deregister` wins, because the core hears
 of the removal first.
 
 Every slice leads to one data network, `internet`. **Only IPv4 data sessions with it
@@ -170,7 +171,7 @@ a `register` of the same moment is lost. So leave some time between these steps 
 
 A phone only does this while it is registered. If it has lost its connection, it first asks the
 core for a new one to open or close a session. It cannot send a `ping` or traffic in a session
-that it had before, until it opens that session again. If a step is not possible, the phone
+that it had before. For that, it has to close the session and open it again. If a step is not possible, the phone
 reports that it could not. The same happens if the session is in use already, or if the network told
 the phone to wait before it asks again. A phone that registers again starts without data
 sessions.
