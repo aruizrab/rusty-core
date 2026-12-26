@@ -23,6 +23,8 @@ says how a new section is made.
 - The core pages a phone without a connection when packets for it arrive. New in the events of a run
   are `Paged` and `NotReached` of the AMF, `PhonePaged` of a gNB, `Paged` of a phone, and the messages
   `Listen`, `StopListening` and `Page` on the radio.
+- A gNB with the new key `inactivity_timer` in the scenario ends the connection of a quiet phone, which
+  then sleeps until it has something to send or the core calls it.
 
 ## [0.2.0] - 2026-12-26
 

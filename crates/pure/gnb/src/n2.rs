@@ -292,10 +292,19 @@ impl Gnb {
         ran_id: RanUeNgapId,
         ctx: &mut Ctx<'_>,
     ) -> Option<Connection> {
-        self.connections
-            .identify(amf_id, ran_id)
-            .map_err(|cause| self.wrong_phone((Some(amf_id), Some(ran_id)), cause, ctx))
-            .ok()
+        let found = self.connections.identify(amf_id, ran_id);
+        match found {
+            Ok(connection) => {
+                if connection.phone.is_some() {
+                    self.use_connection(ran_id, ctx);
+                }
+                Some(connection)
+            }
+            Err(cause) => {
+                self.wrong_phone((Some(amf_id), Some(ran_id)), cause, ctx);
+                None
+            }
+        }
     }
 
     /// Reports numbers that do not fit, and ends the connections that have one of them.

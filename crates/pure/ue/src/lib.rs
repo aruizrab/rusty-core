@@ -75,7 +75,8 @@
 //!   error.
 //! - It does not send its 5GMM capability, nor ask for slices.
 //! - Without a connection, it asks for a service to open or close a data session, to send user
-//!   data or because the network called it. Requests that wait for an answer end with the connection.
+//!   data or because the network called it. Requests that wait for an answer end with the connection
+//!   (issue #417).
 //! - It updates its registration only to tell about a session that it dropped, or after it was
 //!   refused a service in a restricted area (TS 24.501 §5.5.1.3.2, cases m and t). After five
 //!   attempts that failed, it still asks for services and sends user data (§5.2.3.2.3). If it is

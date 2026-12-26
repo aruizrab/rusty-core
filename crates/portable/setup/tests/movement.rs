@@ -4,6 +4,7 @@ use std::collections::BTreeMap;
 use std::net::Ipv4Addr;
 use std::time::Duration;
 
+use rusty_core_codec::ngap::{Cause, CauseRadioNetwork};
 use rusty_core_gnb as gnb;
 use rusty_core_node::{EventKind, NodeId, Observer, RunEvent, Time};
 use rusty_core_radio::Position;
@@ -37,6 +38,46 @@ impl Observer<AnyNode> for Answers {
     fn event(&mut self, event: &RunEvent<'_, Message, Timer, Event>) {
         if let EventKind::Reported(Event::Phone(ue::Event::PingAnswered { .. })) = event.kind {
             self.0.push(event.node);
+        }
+    }
+}
+
+/// How the core and one phone get to each other.
+struct Contacts {
+    phone: NodeId,
+    /// How often a gNB let it go because it was quiet.
+    quiet: u32,
+    /// The gNBs that called it.
+    called: Vec<NodeId>,
+    /// The packets for it from the data network.
+    from_host: Vec<Message>,
+    /// How many packets it got.
+    received: u32,
+}
+
+impl Observer<AnyNode> for Contacts {
+    fn event(&mut self, event: &RunEvent<'_, Message, Timer, Event>) {
+        let inactivity = Cause::RadioNetwork(CauseRadioNetwork::UserInactivity);
+        match event.kind {
+            EventKind::Reported(Event::Gnb(gnb::Event::PhoneReleased {
+                phone, reason, ..
+            })) => {
+                let is_quiet = *reason == gnb::ReleaseReason::Command(Some(inactivity));
+                self.quiet += u32::from(is_quiet && *phone == self.phone);
+            }
+            EventKind::Reported(Event::Gnb(gnb::Event::PhonePaged { phone }))
+                if *phone == self.phone =>
+            {
+                self.called.push(event.node);
+            }
+            EventKind::Sent { to, message, .. } => match message.without_keys() {
+                message @ Message::N6(_) if event.node == INTERNET => self.from_host.push(message),
+                Message::Downlink(gnb::Downlink::Data { .. }) if to == self.phone => {
+                    self.received += 1;
+                }
+                _ => {}
+            },
+            _ => {}
         }
     }
 }
@@ -180,6 +221,52 @@ fn a_gnb_that_restarted_still_reaches_sleeping_phones() {
     let mut calls = Calls::default();
     sim.run_until(at(8), &mut calls);
     assert_eq!(calls.called, [phone]);
+}
+
+/// TS 23.502 §4.2.6 and §4.2.3.3: a gNB lets a quiet phone go, and it falls asleep. It keeps its
+/// session, and the core finds it where it is now when a packet for it arrives.
+#[test]
+fn a_sleeping_phone_is_called_where_it_is_now() {
+    let area = "    tracking_area: \"000001\"\n";
+    let sleepy = EXAMPLE.replace(area, &format!("{area}    inactivity_timer: 5s\n"));
+    let scenario = Scenario::parse(&sleepy).expect("a valid scenario");
+    let mut simulation = Simulation::new(&scenario).expect("a scenario that can run");
+    let node = |name: &str| {
+        let mut names = simulation.names.iter();
+        *names.find(|(_, it)| *it == name).expect("a node").0
+    };
+    let [phone, east] = ["bus-1", "east"].map(node);
+    let sim = &mut simulation.sim;
+    let at = |seconds| Time::ZERO.after(Duration::from_secs(seconds));
+    let ping = ue::Command::Ping {
+        session: PduSessionId::new(1).expect("a valid number"),
+        to: Ipv4Addr::new(198, 51, 100, 1),
+    };
+    // It opens its session after 2 s.
+    sim.run_until(at(3), &mut ());
+    sim.send(phone, phone, ping.into(), &mut ());
+    let mut log = Contacts {
+        phone,
+        quiet: 0,
+        called: Vec::new(),
+        from_host: Vec::new(),
+        received: 0,
+    };
+    sim.run_until(at(4), &mut log);
+    assert_eq!((log.received, log.quiet), (1, 0));
+    let packet = log.from_host.pop().expect("the answer to the ping");
+
+    sim.run_until(at(9), &mut log);
+    assert_eq!(log.quiet, 1);
+    // It is let go only once, because it is not connected any more.
+    sim.run_until(at(70), &mut log);
+    assert_eq!((log.quiet, log.received), (1, 1));
+    assert_eq!(log.called, []);
+
+    sim.send(INTERNET, UPF, packet, &mut ());
+    sim.run_until(at(71), &mut log);
+    assert_eq!(log.called, [east]);
+    assert_eq!(log.received, 2);
 }
 
 #[test]

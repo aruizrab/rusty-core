@@ -212,6 +212,25 @@ is. So the run does not check that, nor the number of its answered pings if it s
 time, or at the moment when it started to misbehave. All other phones have to get what they ask
 for, or the run fails.
 
+## Quiet phones
+
+A gNB with an `inactivity_timer` ends the connection of each phone that has neither sent nor got anything
+for that long, at least one second. The phone sleeps then, as real ones do most of the time. It stays registered
+and keeps its data sessions.
+
+```yaml
+gnbs:
+  gnb-1:
+    id: 000001/24
+    tracking_area: "000001"
+    inactivity_timer: 10s
+```
+
+It connects again when it has something to send. If a packet for it arrives, the core calls it through the gNBs of its
+tracking area, and the UPF keeps the packet meanwhile. The hosts in the data network only answer, so with
+a scenario alone this is rare ([#416](https://github.com/aruizrab/rusty-core/issues/416)). Without an
+`inactivity_timer`, a phone stays connected until it leaves.
+
 ## Groups
 
 A group stands for many phones, so that a file does not have to list each one. Try
@@ -393,7 +412,7 @@ has a time (`at`) and says what goes wrong (`do`):
 | `delay` | Messages arrive later. Those sent after them can overtake them |
 | `change` | One random part of each message is different: a bit, an octet, a few octets more, or an earlier end |
 | `duplicate` | Messages arrive twice |
-| `restart` | A core function or gNB loses its state and starts again at once |
+| `restart` | A core function or gNB loses its state and starts again at once. Phones without a connection still hear a gNB that calls them |
 | `disconnect` | The N2 association of a gNB is lost with the messages under way, and both ends learn of it |
 
 `restart` and `disconnect` only need a `node`: `amf`, `ausf`, `udm`, `smf`, `upf` or a gNB for

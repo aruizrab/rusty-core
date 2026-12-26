@@ -40,6 +40,8 @@ pub(crate) const DEFAULT_SESSION: PduSessionId = match PduSessionId::new(1) {
 const DEFAULT_EVERY: Duration = Duration::from_millis(100);
 /// Our choice. There are more than ten measurements for each interval, also if nothing happens.
 pub(crate) const MIN_MEASURE_EVERY: Duration = Duration::from_millis(1);
+/// Our choice. With less, the phone could be let go while the core still answers it.
+const MIN_INACTIVITY: Duration = Duration::from_secs(1);
 
 /// A Rusty Core scenario: one complete experiment.
 #[derive(Deserialize, JsonSchema)]
@@ -104,6 +106,12 @@ struct GnbFile {
     /// Tracking area code of its cell: six hexadecimal digits.
     #[schemars(with = "String", regex(pattern = r"^[0-9A-Fa-f]{6}$"))]
     tracking_area: Spanned<Tac>,
+    /// After how long without a message or packet it ends the connection of a phone, such as
+    /// "10s". At least one second. The phone stays registered, and connects again when it has
+    /// something to send or the core calls it. If absent, never.
+    #[serde(default, deserialize_with = "present")]
+    #[schemars(with = "Time", transform = without_default)]
+    inactivity_timer: Option<Spanned<Time>>,
     /// Where its antenna is. Needed with the section `radio`, and only possible then.
     #[serde(default, deserialize_with = "present")]
     #[schemars(with = "PositionFile", transform = without_default)]
@@ -595,6 +603,12 @@ impl File {
                     format!("{area} is reserved and cannot be the code of a tracking area"),
                 );
             }
+            if let Some(timer) = &gnb.inactivity_timer
+                && timer.value.0 < MIN_INACTIVITY
+            {
+                let message = "`inactivity_timer` has to be at least `1s`".to_owned();
+                problems.add(timer.referenced, message);
+            }
         }
         let phones = self.phones.values();
         problems.repeats(
@@ -743,6 +757,7 @@ impl File {
         let radio = self.radio.as_ref().map(RadioFile::radio);
         let gnbs = self.gnbs.into_iter().map(|(name, gnb)| {
             let gnb = Gnb {
+                inactivity_timer: gnb.inactivity_timer.as_ref().map(|time| time.value.0),
                 site: gnb.site(radio.as_ref()),
                 id: gnb.id.value,
                 tracking_area: gnb.tracking_area.value,

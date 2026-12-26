@@ -170,6 +170,8 @@ pub enum Timer {
     RetrySetup,
     /// The AMF has not let go of a phone that is gone, which has this number.
     Release(RanUeNgapId),
+    /// The phone with this number may have been quiet for long enough to let it go.
+    Inactivity(RanUeNgapId),
 }
 
 /// What a gNB reports about itself.

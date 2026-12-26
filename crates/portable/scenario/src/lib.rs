@@ -90,6 +90,10 @@ pub struct Gnb {
     pub id: GnbId,
     /// Tracking area of its cell.
     pub tracking_area: Tac,
+    /// After how long without a message or packet it lets a phone go, which stays registered.
+    /// If absent, never.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub inactivity_timer: Option<Duration>,
     /// Where its antenna is. Every gNB has a place if [`Scenario::radio`] is present, and none
     /// otherwise.
     #[serde(skip_serializing_if = "Option::is_none")]

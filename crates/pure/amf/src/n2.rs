@@ -221,8 +221,8 @@ impl Amf {
     }
 
     /// Lets a phone go because its gNB asks for it (§8.3.2.2). If the reason is
-    /// inactivity, the AMF could keep it to send something first, but it never has
-    /// anything waiting.
+    /// inactivity, the AMF could keep it to send something first. It does not, because it
+    /// sends at once what it has, and that would have reached the gNB by now.
     fn connection_lost(&mut self, id: AmfUeNgapId, cause: Option<Cause>, ctx: &mut Ctx<'_, Self>) {
         self.abort(id, Failure::ConnectionLost(cause), ctx);
         let unspecified = Cause::RadioNetwork(CauseRadioNetwork::Unspecified);

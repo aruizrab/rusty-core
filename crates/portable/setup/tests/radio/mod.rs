@@ -37,6 +37,7 @@ pub(crate) fn radio(
         slices: configuration.slices.clone(),
         n3_address,
         upfs: BTreeMap::from([(configuration.n3_address, UPF)]),
+        inactivity_timer: None,
     });
     radio
         .insert(GNB, AnyNode::Gnb(Box::new(gnb.unwrap())), Time::ZERO)
