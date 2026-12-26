@@ -16,7 +16,11 @@ network around it, and the addresses at which clouds tell their machines secrets
   addresses and an identifier for pings. Only what this one host sends gets to the phone: the kernel sees to that for
   UDP, and the program for pings. Pings use the ICMP
   sockets that Linux has for normal users. Neither needs a network stack, because each packet stands alone.
-- **Through sockets, TCP will need a stack in user space** that ends the connection of the phone, and opens one of its own to the host.
+- **Through sockets, TCP needs a stack in user space.** It ends the connection of the phone, and the kernel opens another one to the host.
+  The phone is connected only once the host is, and what happens to one connection happens to the other.
+  [smoltcp](https://github.com/smoltcp-rs/smoltcp) does it. It is maintained, needs no `unsafe` of ours, and has a switch to
+  wait with the answer to the phone. Each connection has an instance of its own, so that a full or broken one cannot
+  hold up others. The maintainer accepted its license, 0BSD, for this library alone ([#29](https://github.com/aruizrab/rusty-core/issues/29)).
 - **Only public addresses are open.** Closed are the special ranges of IETF RFC 6890, multicast, the address where Azure
   answers its machines, each address of the machine itself, and those of the listed gNBs. The configuration can open more. An entry opens a
   special range only if it lies inside it, so `0.0.0.0/0` does not open the network of the user or the secrets of a cloud.
@@ -37,7 +41,9 @@ network around it, and the addresses at which clouds tell their machines secrets
 - It runs in a container without any right. Where the kernel forbids pings to normal users, only pings are missing.
 - With sockets, hosts see the address of the machine and not of the phone, and cannot begin a conversation.
 - With sockets, everything that is in a packet but not in a socket gets lost: options, the hop limit and marks for priority. So
-  `traceroute` does not work, and a phone does not hear that a host cannot be reached ([#393](https://github.com/aruizrab/rusty-core/issues/393)).
+  `traceroute` does not work, and a phone does not hear that a host cannot be reached by a ping or UDP ([#393](https://github.com/aruizrab/rusty-core/issues/393)).
+- With sockets, hosts see the TCP of the kernel and not that of the phone. What the phone knows to have arrived may still be on the
+  way to the host.
 - IPv6 is missing, as in the whole user plane so far.
 - Nobody can tell from inside which public addresses lead back to the user's own network. Such a service has to be
   protected like from any stranger.
