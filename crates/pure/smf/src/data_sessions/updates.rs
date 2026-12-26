@@ -39,8 +39,10 @@ impl Smf {
             let error = nsmf::Error::ContextNotFound;
             return answer_update(update, Err(update_error(error)), ctx);
         }
-        if let Some(UserPlaneState::Deactivated) = user_plane {
-            return self.suspend(context, update, ctx);
+        match user_plane {
+            Some(UserPlaneState::Deactivated) => return self.suspend(context, update, ctx),
+            Some(UserPlaneState::Activating) => return self.activate(context, update, ctx),
+            None => {}
         }
         match (nas, gnb) {
             (None, None) => answer_update(update, Ok(Updated::default()), ctx),

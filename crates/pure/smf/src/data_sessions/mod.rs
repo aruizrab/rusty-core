@@ -14,6 +14,7 @@ use rusty_core_codec::{
         NasContainer, Side,
         sm::{self, EstablishmentReject, ReleaseReject, SmCause, Status, Transaction},
     },
+    ngap::Transfer,
     pfcp::{self, CreatedPdr, Seid},
     sbi::{
         Request, RequestId, Response, namf,
@@ -65,6 +66,8 @@ struct DataSession {
     /// The last question about it. Answers to earlier ones do not matter any more.
     question: Option<RequestId>,
     user_plane: Option<Seid>,
+    /// What a gNB needs to set the session up, once the UPF has its end of the tunnel.
+    for_gnb: Option<Transfer>,
     /// Whether the UDM was told that this SMF serves the session.
     is_registered: bool,
 }
@@ -100,11 +103,16 @@ enum Stage {
     /// The phone lost its connection, and the UPF was asked not to use the tunnel to the gNB
     /// any more.
     Suspending {
-        /// The request of the AMF, which waits for an answer.
-        update: Asker,
+        /// The request of the AMF, which waits for an answer. It is absent if the AMF asked
+        /// for a new tunnel at once.
+        update: Option<Asker>,
+        /// The AMF wants a tunnel to another gNB already.
+        then_activate: Option<Asker>,
     },
     /// The phone has the session, but no gNB does.
     Suspended,
+    /// The phone is back, and the AMF was given what its gNB has to set up.
+    Activating,
     /// The phone and the gNB have to release it.
     Releasing(Release),
 }
@@ -117,7 +125,10 @@ impl Stage {
                 update,
                 then_suspend,
             } => [Some(update), then_suspend],
-            Self::Suspending { update } => [Some(update), None],
+            Self::Suspending {
+                update,
+                then_activate,
+            } => [update, then_activate],
             _ => [None, None],
         };
         updates.into_iter().flatten()
@@ -132,6 +143,7 @@ impl Stage {
                 | Self::Active
                 | Self::Suspending { .. }
                 | Self::Suspended
+                | Self::Activating
         )
     }
 
@@ -153,7 +165,6 @@ impl Stage {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 struct Offer {
     accept: NasContainer,
-    gnb: nsmf::ToGnb,
     /// How often the AMF was asked to pass it on.
     tries: u8,
 }
@@ -443,7 +454,8 @@ impl Smf {
             | Stage::Connecting { .. }
             | Stage::Active
             | Stage::Suspending { .. }
-            | Stage::Suspended => {}
+            | Stage::Suspended
+            | Stage::Activating => {}
         }
     }
 
@@ -506,7 +518,7 @@ impl Smf {
                 self.enter(id, stage, None, ctx);
                 self.release_from_network(id, SmCause::NetworkFailure, ctx);
             }
-            Stage::Offering(_) | Stage::Active | Stage::Suspended => {
+            Stage::Offering(_) | Stage::Active | Stage::Suspended | Stage::Activating => {
                 self.release_from_network(id, SmCause::NetworkFailure, ctx);
             }
             // They have none.

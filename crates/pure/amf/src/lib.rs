@@ -75,8 +75,14 @@
 //!  │── Service Request ────────>│                          │
 //!  │                            │── ReleaseSmContext ─────>│ for each session that the
 //!  │                            │                          │ phone does not have any more
-//!  │<─ Service Accept ──────────│ with the new keys of the gNB
+//!  │                            │── UpdateSmContext ──────>│ for each session in which the
+//!  │                            │<─ tunnel for the gNB ────│ phone wants to send something
+//!  │<─ Service Accept ──────────│                          │
 //! ```
+//!
+//! The gNB gets the new keys of the phone at once, with the accept if there is nothing to
+//! wait for. It gets each tunnel as soon as it is there. The phone gets the accept after the
+//! last one (TS 23.502 §4.2.3.2, step 12).
 //!
 //! A registered phone that lost its connection asks for a service (TS 24.501 §5.6.1). Both
 //! sides say which sessions they have, so that they agree afterwards. If the AMF cannot check
@@ -118,7 +124,6 @@
 //!   does not wait for their answers, so that a slow SMF does not hold the radio. TS 23.502
 //!   §4.2.6, step 5, puts the answers first if the gNB listed the sessions. Nor does it
 //!   give them the cause and the location of the phone (issue #381).
-//! - A service request does not bring the user plane of a session back (issue #379).
 //! - A registered phone can only register from the start again. There are no periodic
 //!   registrations, so the AMF does not notice that a phone is gone unless the gNB says
 //!   so. Nor can a phone say that it dropped a session, until it asks for a service

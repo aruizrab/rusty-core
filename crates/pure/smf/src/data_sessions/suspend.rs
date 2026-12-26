@@ -1,12 +1,13 @@
-//! Takes the tunnel to the gNB down when a phone loses its connection (TS 23.502 §4.2.6).
+//! Takes the tunnel to the gNB down when a phone loses its connection (TS 23.502 §4.2.6), and
+//! brings it back when the phone asks for that (TS 23.502 §4.2.3.2).
 
 use rusty_core_codec::{
     nas::sm::SmCause,
-    sbi::nsmf::{SmContextRef, Updated},
+    sbi::nsmf::{Error, SmContextRef, ToGnb, Updated},
 };
 use rusty_core_node::Ctx;
 
-use super::{Asker, Stage, answer_update};
+use super::{Asker, Stage, answer_update, update_error};
 use crate::{Smf, rules};
 
 impl Smf {
@@ -21,16 +22,16 @@ impl Smf {
                     answer_update(earlier, Ok(Updated::default()), ctx);
                 }
             }
-            Stage::Active => {
-                let plane = session.user_plane;
-                self.enter(id, Stage::Suspending { update }, None, ctx);
-                let asked = plane.is_some_and(|seid| {
-                    let changes = rules::towards_nobody();
-                    self.modify(seid, changes, ctx).is_ok()
-                });
-                if !asked {
-                    self.user_plane_failed(id, SmCause::NetworkFailure, ctx);
+            Stage::Active => self.drop_tunnel(id, Some(update), None, ctx),
+            Stage::Suspending { then_activate, .. } => {
+                if let Some(outdated) = then_activate.take() {
+                    answer_update(outdated, Err(update_error(Error::SystemFailure)), ctx);
                 }
+                answer_update(update, Ok(Updated::default()), ctx);
+            }
+            Stage::Activating => {
+                self.enter(id, Stage::Suspended, None, ctx);
+                answer_update(update, Ok(Updated::default()), ctx);
             }
             // The phone did not get it, or the SMF does not learn that it did. If it has it,
             // it finds out when it comes back (TS 24.501 §5.6.1.4.1).
@@ -44,8 +45,54 @@ impl Smf {
             Stage::Checking { .. }
             | Stage::Creating { .. }
             | Stage::Postponed(_)
-            | Stage::Suspending { .. }
             | Stage::Suspended => answer_update(update, Ok(Updated::default()), ctx),
+        }
+    }
+
+    /// Has the UPF drop packets for the phone.
+    fn drop_tunnel(
+        &mut self,
+        id: SmContextRef,
+        update: Option<Asker>,
+        then_activate: Option<Asker>,
+        ctx: &mut Ctx<'_, Self>,
+    ) {
+        let session = self.data_sessions.contexts.get(&id);
+        let plane = session.and_then(|session| session.user_plane);
+        let stage = Stage::Suspending {
+            update,
+            then_activate,
+        };
+        self.enter(id, stage, None, ctx);
+        let changes = rules::towards_nobody();
+        if plane.is_none_or(|seid| self.modify(seid, changes, ctx).is_err()) {
+            self.user_plane_failed(id, SmCause::NetworkFailure, ctx);
+        }
+    }
+
+    /// The phone wants to use the session again (TS 29.502 §5.2.2.3.2.2, step 2).
+    pub(super) fn activate(&mut self, id: SmContextRef, update: Asker, ctx: &mut Ctx<'_, Self>) {
+        let Some(session) = self.data_sessions.contexts.get_mut(&id) else {
+            return;
+        };
+        match (&mut session.stage, &session.for_gnb) {
+            (Stage::Suspended | Stage::Activating, Some(transfer)) => {
+                let updated = Updated {
+                    nas: None,
+                    gnb: Some(ToGnb::SetUp(transfer.clone())),
+                };
+                self.enter(id, Stage::Activating, None, ctx);
+                answer_update(update, Ok(updated), ctx);
+            }
+            // The old tunnel goes first.
+            (Stage::Active, _) => self.drop_tunnel(id, None, Some(update), ctx),
+            (Stage::Suspending { then_activate, .. }, _) => {
+                if let Some(earlier) = then_activate.replace(update) {
+                    answer_update(earlier, Err(update_error(Error::SystemFailure)), ctx);
+                }
+            }
+            // The phone does not have it yet, or not for long.
+            _ => answer_update(update, Err(update_error(Error::SystemFailure)), ctx),
         }
     }
 
@@ -63,9 +110,17 @@ impl Smf {
                 }
             }
             // Step 7.
-            Some(&Stage::Suspending { update }) => {
+            Some(&Stage::Suspending {
+                update,
+                then_activate,
+            }) => {
                 self.enter(id, Stage::Suspended, None, ctx);
-                answer_update(update, Ok(Updated::default()), ctx);
+                if let Some(update) = update {
+                    answer_update(update, Ok(Updated::default()), ctx);
+                }
+                if let Some(update) = then_activate {
+                    self.activate(id, update, ctx);
+                }
             }
             _ => {}
         }

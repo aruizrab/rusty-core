@@ -1,0 +1,119 @@
+//! Brings the user planes back that a phone asks for (TS 23.502 §4.2.3.2).
+
+use alloc::{boxed::Box, collections::BTreeSet, vec::Vec};
+
+use rusty_core_codec::{
+    nas::ServiceAccept,
+    ngap::AmfUeNgapId,
+    sbi::{RequestId, nsmf::UserPlaneState},
+};
+use rusty_core_node::Ctx;
+use rusty_core_types::{PduSessionId, Supi};
+use serde::{Deserialize, Serialize};
+
+use crate::{Amf, Event};
+
+/// What a service request says about the sessions of the phone.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct Wish {
+    /// Whether it says which sessions the phone has. Then the answer says it too.
+    pub says_sessions: bool,
+    /// The sessions in which the phone wants to send something.
+    pub uplink_data: Option<BTreeSet<PduSessionId>>,
+}
+
+/// User planes that a phone waits for.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct Activation {
+    wish: Wish,
+    /// The questions that no SMF has answered yet.
+    questions: Vec<(RequestId, PduSessionId)>,
+}
+
+impl Activation {
+    /// The sessions whose SMF has not answered.
+    pub(super) fn waiting(&self) -> impl Iterator<Item = PduSessionId> {
+        self.questions.iter().map(|(_, session)| *session)
+    }
+}
+
+impl Amf {
+    /// Asks the SMFs for the user planes that the gNB does not have (steps 4 and 11). Each
+    /// one goes to the gNB as soon as its SMF has answered, but the phone gets its answer after
+    /// all SMFs (step 12). Returns the answer if there is nothing to wait for.
+    pub(crate) fn activate_sessions(
+        &mut self,
+        id: AmfUeNgapId,
+        supi: Supi,
+        wish: Wish,
+        ctx: &mut Ctx<'_, Self>,
+    ) -> Option<ServiceAccept> {
+        // A phone that repeats its request still waits for the same.
+        let earlier = self.phones.activation(id).and_then(Option::take);
+        let mut questions = earlier.map_or_else(Vec::new, |earlier| earlier.questions);
+        for &session in wish.uplink_data.iter().flatten() {
+            let is_asked = questions.iter().any(|(_, other)| *other == session);
+            if !is_asked && self.is_missing(id, session) {
+                let to = UserPlaneState::Activating;
+                let question = self.change_user_plane(supi, session, to, ctx);
+                questions.extend(question.map(|question| (question, session)));
+            }
+        }
+        if questions.is_empty() {
+            return Some(self.service_accept(id, supi, &wish));
+        }
+        if let Some(activation) = self.phones.activation(id) {
+            *activation = Some(Box::new(Activation { wish, questions }));
+        }
+        None
+    }
+
+    /// An SMF has answered. If it was the last one, the phone gets its answer.
+    pub(super) fn activation_answered(
+        &mut self,
+        supi: Supi,
+        question: RequestId,
+        ctx: &mut Ctx<'_, Self>,
+    ) {
+        let Some(id) = self.phones.id_of(supi) else {
+            return;
+        };
+        let Some(waiting) = self.phones.activation(id) else {
+            return;
+        };
+        if let Some(activation) = waiting {
+            activation.questions.retain(|(other, _)| *other != question);
+        }
+        let Some(activation) = waiting.take_if(|activation| activation.questions.is_empty()) else {
+            return;
+        };
+        // It can have begun to register from the start, or was told to leave.
+        if !self.phones.is_served(id) {
+            return;
+        }
+        let accept = self.service_accept(id, supi, &activation.wish);
+        self.send(id, accept, ctx);
+        ctx.emit(|| Event::ServiceAccepted(id));
+        self.renew_keys_if_needed(id, ctx);
+    }
+
+    /// Whether the gNB does not have a session, and was not told to set it up.
+    fn is_missing(&mut self, id: AmfUeNgapId, session: PduSessionId) -> bool {
+        let radio = self.phones.radio(id);
+        !radio.is_some_and(|radio| radio.is_set_up(session))
+    }
+
+    /// Says which sessions there are, and which user planes did not come back (TS 24.501
+    /// §5.6.1.4.1).
+    fn service_accept(&mut self, id: AmfUeNgapId, supi: Supi, wish: &Wish) -> ServiceAccept {
+        let sessions = wish.says_sessions.then(|| self.sessions.of(supi));
+        let not_reactivated = wish.uplink_data.as_ref().map(|wanted| {
+            let wanted = wanted.iter().copied();
+            wanted.filter(|it| self.is_missing(id, *it)).collect()
+        });
+        ServiceAccept {
+            sessions: sessions.map(|sessions| sessions.into_iter().collect()),
+            not_reactivated,
+        }
+    }
+}

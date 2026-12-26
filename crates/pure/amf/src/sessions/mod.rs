@@ -4,6 +4,7 @@
 //! It does not read what they say to each other. It knows which SMF serves which session
 //! ([`contexts`]), and what the gNB was told about each ([`radio`]).
 
+mod activation;
 pub(crate) mod contexts;
 mod downlink;
 pub(crate) mod radio;
@@ -21,6 +22,7 @@ use rusty_core_types::{PduSessionId, Snssai, Supi};
 use serde::{Deserialize, Serialize};
 
 use crate::{Amf, Event};
+pub(crate) use activation::{Activation, Wish};
 use contexts::Owner;
 
 /// Something about a session for a phone, for its gNB or for both.

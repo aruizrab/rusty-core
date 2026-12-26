@@ -336,13 +336,31 @@ impl Core {
 
     /// The connection of the phone ended, so no gNB has the session any more.
     fn suspend(&mut self, context: SmContextRef) {
+        self.change_user_plane(context, UserPlaneState::Deactivated);
+    }
+
+    /// The phone is back, and wants to use the session.
+    fn activate(&mut self, context: SmContextRef) {
+        self.change_user_plane(context, UserPlaneState::Activating);
+    }
+
+    fn change_user_plane(&mut self, context: SmContextRef, to: UserPlaneState) {
         let operation = UpdateSmContext {
             context,
             nas: None,
             gnb: None,
-            user_plane: Some(UserPlaneState::Deactivated),
+            user_plane: Some(to),
         };
         self.send_update(AMF, operation);
+    }
+
+    /// The answers to all updates since the last look, in order. Nothing else was sent.
+    fn all_updated(&mut self) -> Vec<Result<Updated, UpdateError>> {
+        let result = |(_, message)| match message {
+            Message::Nsmf(nsmf::Message::UpdateSmContextResponse(response)) => response.result,
+            other => panic!("unexpected {other:?}"),
+        };
+        self.sent().into_iter().map(result).collect()
     }
 
     fn send_update(&mut self, amf: NodeId, operation: UpdateSmContext) {
@@ -1989,4 +2007,126 @@ fn a_session_without_a_connection_ends_if_the_phone_does_not_know_it() {
     assert_eq!(answer, DONE);
     assert_ended(&sent, context, true);
     core.assert_nothing_is_left();
+}
+
+/// What the gNB has to set up, as at the start.
+fn again(first: &Request<N1N2MessageTransfer>) -> Updated {
+    let gnb = first.operation.gnb.clone();
+    assert!(matches!(gnb, Some(ToGnb::SetUp(_))));
+    Updated { nas: None, gnb }
+}
+
+/// A session whose phone lost its connection, with what its gNB was told.
+fn suspended() -> (Core, SmContextRef, Request<N1N2MessageTransfer>) {
+    let mut core = Core::new();
+    let (context, transfer) = core.offered(1);
+    core.answer_transfer(&transfer, Ok(Transferred::Initiated));
+    core.gnb_says(context, gnb_is_ready()).0.unwrap();
+    core.reported();
+    core.suspend(context);
+    assert_eq!(core.updated().0, DONE);
+    assert_suspended(&core);
+    (core, context, transfer)
+}
+
+fn assert_tunnel(core: &Core, address: Ipv4Addr) {
+    let far = &core.rules().fars[&FarId(2)];
+    assert_eq!(far.action, ApplyAction::FORW);
+    let header = far.forwarding.as_ref().unwrap().outer_header.unwrap();
+    assert_eq!(header.0.addresses, Addresses::V4(address));
+}
+
+/// TS 23.502 §4.2.3.2. The phone can come back in another cell.
+#[test]
+fn a_session_gets_a_tunnel_to_the_new_gnb() {
+    let (mut core, context, transfer) = suspended();
+    for address in [2, 3].map(|last| Ipv4Addr::new(192, 0, 2, last)) {
+        core.activate(context);
+        assert_eq!(core.updated(), (Ok(again(&transfer)), vec![]));
+        assert_suspended(&core);
+        // The UDM knows the session, and nobody hears of a new one.
+        let ready = set_up(TunnelAddress::V4(address), 1);
+        assert_eq!(core.gnb_says(context, ready), (DONE, vec![]));
+        assert_tunnel(&core, address);
+        core.suspend(context);
+        assert_eq!(core.updated(), (DONE, vec![]));
+        assert_suspended(&core);
+    }
+    core.network.run(SECONDS * 300);
+    assert_eq!((core.sent(), core.reported()), (vec![], vec![]));
+}
+
+/// TS 29.502 §5.2.2.3.2.2, step 3. The phone can try again.
+#[test]
+fn a_session_stays_if_its_tunnel_does_not_come_back() {
+    let (mut core, context, transfer) = suspended();
+    core.activate(context);
+    assert_eq!(core.updated().0, Ok(again(&transfer)));
+    assert_eq!(core.gnb_says(context, gnb_failed()), (DONE, vec![]));
+    assert_suspended(&core);
+    // The connection ends before the gNB answers.
+    core.activate(context);
+    assert_eq!(core.updated().0, Ok(again(&transfer)));
+    core.suspend(context);
+    assert_eq!(core.updated(), (DONE, vec![]));
+    core.activate(context);
+    assert_eq!(core.updated().0, Ok(again(&transfer)));
+    core.gnb_says(context, gnb_is_ready()).0.unwrap();
+    assert_eq!(core.rules().fars[&FarId(2)].action, ApplyAction::FORW);
+}
+
+/// The AMF does not wait for the UPF between its requests.
+#[test]
+fn a_new_tunnel_waits_for_the_end_of_the_old_one() {
+    let mut core = Core::new();
+    let (context, transfer) = core.offered(1);
+    core.answer_transfer(&transfer, Ok(Transferred::Initiated));
+    core.gnb_says(context, gnb_is_ready()).0.unwrap();
+    core.suspend(context);
+    core.activate(context);
+    assert_eq!(core.all_updated(), [DONE, Ok(again(&transfer))]);
+    assert_suspended(&core);
+    core.gnb_says(context, gnb_is_ready()).0.unwrap();
+
+    // TS 29.502 §5.2.2.3.2.2, step 2a: the AMF does not know that there is one.
+    core.activate(context);
+    assert_eq!(core.all_updated(), [Ok(again(&transfer))]);
+    assert_suspended(&core);
+    core.gnb_says(context, gnb_is_ready()).0.unwrap();
+
+    // The connection ends at once, or the AMF asks twice. Each question gets one answer.
+    let failed = |answer: &Result<Updated, UpdateError>| {
+        answer
+            .as_ref()
+            .is_err_and(|error| error.error == nsmf::Error::SystemFailure)
+    };
+    core.suspend(context);
+    core.activate(context);
+    core.activate(context);
+    core.suspend(context);
+    let answers = core.all_updated();
+    assert_eq!(answers.len(), 4);
+    assert_eq!(answers.iter().filter(|it| failed(it)).count(), 2);
+    assert_eq!(answers.iter().filter(|it| **it == DONE).count(), 2);
+    assert_suspended(&core);
+}
+
+/// A session that is not there yet, or not for long.
+#[test]
+fn a_session_that_the_phone_does_not_have_gets_no_tunnel() {
+    let mut core = Core::new();
+    let (context, _) = core.offered(1);
+    core.activate(context);
+    let error = core.updated().0.unwrap_err().error;
+    assert_eq!(error, nsmf::Error::SystemFailure);
+
+    let (mut core, context, transfer) = suspended();
+    core.activate(context);
+    assert_eq!(core.updated().0, Ok(again(&transfer)));
+    // The gNB may have it by now, so it has to release it.
+    let (answer, _) = core.phone_says(context, CLOSING, ReleaseRequest { cause: None });
+    assert!(matches!(answer.unwrap().gnb, Some(ToGnb::Release(_))));
+    core.activate(context);
+    let error = core.updated().0.unwrap_err().error;
+    assert_eq!(error, nsmf::Error::SystemFailure);
 }

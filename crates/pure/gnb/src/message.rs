@@ -124,6 +124,13 @@ pub enum Downlink {
         /// The packet.
         packet: IpPacket,
     },
+    /// The phone can use a session again that it had before. This stands for the RRC
+    /// message that sets up the radio for it (TS 38.331 §5.3.5.6.5). For a new session, the
+    /// NAS message that accepts it says enough.
+    SessionReady {
+        /// The session.
+        session: PduSessionId,
+    },
     /// The connection ends, or there was none.
     Release,
 }
@@ -132,7 +139,9 @@ pub enum Downlink {
 impl HideKeys for Downlink {
     fn without_keys(&self) -> Self {
         match self {
-            Self::Reject | Self::Nas(NasPdu(_)) | Self::Release => self.clone(),
+            Self::Reject | Self::Nas(NasPdu(_)) | Self::SessionReady { .. } | Self::Release => {
+                self.clone()
+            }
             Self::Data { session, packet } => Self::Data {
                 session: *session,
                 packet: packet.without_keys(),

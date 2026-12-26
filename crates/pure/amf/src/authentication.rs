@@ -297,6 +297,10 @@ impl Amf {
         let Some(supi) = self.phones.supi(id) else {
             return;
         };
+        // Another message would be lost for the phone once it has to use new keys.
+        if self.phones.activation(id).is_some_and(|it| it.is_some()) {
+            return;
+        }
         let security = self.phones.security(id);
         let Some(old) = security.filter(|security| security.context.needs_new_keys()) else {
             return;

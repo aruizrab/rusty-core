@@ -127,12 +127,25 @@ impl Amf {
             return ctx.emit(|| Event::Ignored);
         };
         let owner = Owner { smf, context };
-        let route = self.sessions.route(supi, session);
-        let Some(route) = route.filter(|route| route.owner() == Some(owner)) else {
-            // The session is gone since.
+        // The session can be gone since.
+        if self.sessions.is_current(supi, session, owner) {
+            self.apply_update(owner, supi, session, response.result, ctx);
+        }
+        self.activation_answered(supi, response.id, ctx);
+    }
+
+    fn apply_update(
+        &mut self,
+        owner: Owner,
+        supi: Supi,
+        session: PduSessionId,
+        result: Result<Updated, UpdateError>,
+        ctx: &mut Ctx<'_, Self>,
+    ) {
+        let Some(route) = self.sessions.route(supi, session) else {
             return;
         };
-        let (Updated { nas, gnb }, error) = match response.result {
+        let (Updated { nas, gnb }, error) = match result {
             Ok(updated) => (updated, None),
             Err(UpdateError { error, nas, gnb }) => (Updated { nas, gnb }, Some(error)),
         };

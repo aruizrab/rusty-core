@@ -609,7 +609,14 @@ impl Amf {
         if self.phones.set_up_context(id) {
             let accept = accept_message(&registration, area);
             let slices = &registration.allowed_slices;
-            self.send_with_context(id, accept.into(), &request.capability, slices, k_gnb, ctx);
+            self.send_with_context(
+                id,
+                Some(accept.into()),
+                &request.capability,
+                slices,
+                k_gnb,
+                ctx,
+            );
         } else {
             self.send_accept(id, &registration, ctx);
         }
@@ -622,19 +629,24 @@ impl Amf {
         self.enter(id, step, ctx);
     }
 
-    /// Sends a message to a phone together with what its gNB needs to serve it
-    /// (TS 38.413 §8.3.1.2).
+    /// Gives the gNB what it needs to serve a phone, with a message for the phone if there is
+    /// one already (TS 38.413 §8.3.1.2).
     pub(crate) fn send_with_context(
         &mut self,
         id: AmfUeNgapId,
-        message: nas::Message,
+        message: Option<nas::Message>,
         capability: &UeSecurityCapability,
         allowed_slices: &[Snssai],
         k_gnb: &KGnb,
         ctx: &mut Ctx<'_, Self>,
     ) {
-        let nas = self.protect(id, message, ctx);
-        let (Some(connection), Some(nas)) = (self.phones.connection(id), nas) else {
+        let has_message = message.is_some();
+        let nas = message.and_then(|message| self.protect(id, message, ctx));
+        let Some(connection) = self
+            .phones
+            .connection(id)
+            .filter(|_| nas.is_some() == has_message)
+        else {
             return;
         };
         let setup = InitialContextSetupRequest {
@@ -644,7 +656,7 @@ impl Amf {
             allowed_slices: allowed_slices.to_vec(),
             security_capabilities: capability.into(),
             key: ngap::KGnb::from_bytes(*k_gnb.as_bytes()),
-            nas: Some(nas),
+            nas,
         };
         send_ngap(connection.gnb, &setup.into(), ctx);
     }

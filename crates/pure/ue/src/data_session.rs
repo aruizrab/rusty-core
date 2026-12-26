@@ -77,8 +77,8 @@ struct Entry {
     /// The data network that the phone asked for.
     dnn: Option<Dnn>,
     state: State,
-    /// Whether an open session can carry packets. It cannot after the connection ended on
-    /// which it was opened.
+    /// Whether an open session can carry packets. It cannot after the connection ended,
+    /// until the network brings the user plane back.
     has_user_plane: bool,
 }
 
@@ -136,6 +136,13 @@ impl DataSessions {
     /// Whether an open session can carry packets.
     pub(crate) fn has_user_plane(&self, id: PduSessionId) -> bool {
         self.all.get(&id).is_some_and(|entry| entry.has_user_plane)
+    }
+
+    /// The network brought the user plane of a session back.
+    pub(crate) fn activate(&mut self, id: PduSessionId) {
+        if let Some(entry) = self.all.get_mut(&id) {
+            entry.has_user_plane = true;
+        }
     }
 
     /// The next number that no procedure uses (TS 24.501 §6.4.1.2). `last` is the one that
