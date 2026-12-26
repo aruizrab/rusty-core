@@ -2571,6 +2571,31 @@ fn a_handover_that_ends_early_changes_nothing() {
     assert_eq!(gnb_of_upf(&core), Some(GNB));
 }
 
+/// TS 29.502 §5.2.2.3.4.2, step 2b: after an error, there is no handover any more, also not the
+/// one from before.
+#[test]
+fn an_error_ends_a_handover() {
+    let mut core = Core::new();
+    let context = core.opened(1);
+    let garbage = Some(FromGnb::HandoverRequired(Transfer(vec![])));
+    for (state, said) in [
+        (HandoverState::Preparing, garbage),
+        (HandoverState::Preparing, None),
+        (HandoverState::Prepared, Some(wants_to_move())),
+        (HandoverState::Completed, Some(takes_over(1))),
+        (HandoverState::Cancelled, Some(takes_over(1))),
+    ] {
+        core.hand_over(context, HandoverState::Preparing, Some(wants_to_move()))
+            .unwrap();
+        core.hand_over(context, HandoverState::Prepared, Some(takes_over(1)))
+            .unwrap();
+        core.hand_over(context, state, said).unwrap_err();
+        core.hand_over(context, HandoverState::Completed, None)
+            .unwrap_err();
+        assert_eq!(gnb_of_upf(&core), Some(GNB), "{state:?}");
+    }
+}
+
 /// Only a session with a tunnel can move, and what comes out of order is refused.
 #[test]
 fn a_session_without_a_tunnel_does_not_move() {

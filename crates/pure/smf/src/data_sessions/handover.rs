@@ -27,7 +27,8 @@ pub(super) enum Handover {
 }
 
 impl Smf {
-    /// The AMF says how far a handover is.
+    /// The AMF says how far a handover is. If the answer is an error, there is none any more
+    /// (TS 29.502 §5.2.2.3.4.2, steps 2b and 4b).
     pub(super) fn hand_over(
         &mut self,
         id: SmContextRef,
@@ -45,7 +46,6 @@ impl Smf {
             }
             // The phone can still move without this session. Then the AMF has it suspended.
             (HandoverState::Prepared, Some(FromGnb::HandoverRefused(_))) => {
-                self.set_handover(id, None);
                 Err(refused(Error::HandoverRefused))
             }
             (HandoverState::Completed, None) => return self.complete_handover(id, update, ctx),
@@ -55,6 +55,9 @@ impl Smf {
             }
             _ => Err(update_error(Error::N2SmError)),
         };
+        if result.is_err() {
+            self.set_handover(id, None);
+        }
         answer_update(update, result, ctx);
     }
 
@@ -101,16 +104,16 @@ impl Smf {
             let flows = accepted.flows.iter().map(|flow| flow.id);
             rules::gnb_tunnel(accepted.downlink, flows)
         });
-        self.set_handover(id, tunnel.map(Handover::Prepared));
         // Encoding never fails without flows.
         let command = HandoverCommandTransfer::default().encode().ok();
-        match (tunnel, command) {
-            (Some(_), Some(command)) => Ok(Updated {
-                nas: None,
-                gnb: Some(ToGnb::HandOver(command)),
-            }),
-            _ => Err(refused(Error::N2SmError)),
-        }
+        let (tunnel, command) = tunnel
+            .zip(command)
+            .ok_or_else(|| refused(Error::N2SmError))?;
+        self.set_handover(id, Some(Handover::Prepared(tunnel)));
+        Ok(Updated {
+            nas: None,
+            gnb: Some(ToGnb::HandOver(command)),
+        })
     }
 
     /// Execution, steps 7 to 11: from now on, packets go to the new gNB.
@@ -120,6 +123,7 @@ impl Smf {
         let Some((seid, Some(Handover::Prepared(tunnel)))) =
             prepared.map(|(seid, session)| (seid, session.handover.as_deref().copied()))
         else {
+            self.set_handover(id, None);
             return answer_update(update, Err(update_error(Error::SystemFailure)), ctx);
         };
         self.connect(id, seid, tunnel, update, ctx);
