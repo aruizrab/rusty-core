@@ -77,7 +77,12 @@ enum Stage {
 }
 
 impl Handovers {
-    /// An identity that no other phone on its way has.
+    /// Whether every identity belongs to a phone on its way.
+    fn is_full(&self) -> bool {
+        self.coming.len() > usize::from(u16::MAX)
+    }
+
+    /// An identity that no other phone on its way has. There must be one.
     fn new_identity(&mut self) -> u16 {
         loop {
             self.last_identity = self.last_identity.wrapping_add(1);
@@ -370,8 +375,8 @@ impl Gnb {
         }
     }
 
-    /// Another gNB wants to send a phone here (§8.4.2). Whether this one can take it depends only
-    /// on its sessions.
+    /// Another gNB wants to send a phone here (§8.4.2). This one can take it if at least
+    /// one of its sessions works, and not too many others are on their way.
     pub(crate) fn expect_phone(
         &mut self,
         request: &HandoverRequest,
@@ -384,6 +389,9 @@ impl Gnb {
         } else if self.connections.of_amf_id(amf_ue_id).is_some() {
             // No two phones have the same number there (§10.6).
             let cause = CauseRadioNetwork::InconsistentRemoteUeNgapId;
+            Some(Cause::RadioNetwork(cause))
+        } else if self.handovers.is_full() {
+            let cause = CauseRadioNetwork::NoRadioResourcesAvailableInTargetCell;
             Some(Cause::RadioNetwork(cause))
         } else {
             None

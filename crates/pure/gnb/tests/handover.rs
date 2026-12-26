@@ -632,3 +632,34 @@ fn a_reset_ends_handovers() {
     let nothing = |did: &Did| !matches!(did, Did::ToPhone(..));
     assert!(bench.run_until(after(60)).iter().all(nothing));
 }
+
+/// Each one needs an identity of 16 bits.
+#[test]
+fn only_so_many_phones_can_be_on_their_way() {
+    let mut bench = Bench::ready();
+    let mut request = request(vec![to_take_over(5, &wanted())]);
+    for number in 1..=65_536 {
+        request.amf_ue_id = amf_id(number);
+        let done = bench.amf(request.clone());
+        assert!(matches!(
+            done[0],
+            Did::ToAmf(Ngap::HandoverRequestAcknowledge(_))
+        ));
+    }
+    request.amf_ue_id = amf_id(65_537);
+    let cause = failed(CauseRadioNetwork::NoRadioResourcesAvailableInTargetCell);
+    let failure = HandoverFailure {
+        amf_ue_id: request.amf_ue_id,
+        cause: Some(cause),
+        diagnostics: None,
+    };
+    let refusal = [
+        Did::ToAmf(failure.into()),
+        Did::Reported(Event::PhoneNotTaken { cause }),
+    ];
+    assert_eq!(bench.amf(request.clone()), refusal);
+
+    // The first one arrives, which leaves room for another.
+    bench.phone(PHONE, Uplink::Arrive(1));
+    assert_ne!(bench.amf(request), refusal);
+}
