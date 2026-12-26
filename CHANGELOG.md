@@ -36,7 +36,6 @@ says how a new section is made.
   `PhoneExpected`, `PhoneNotTaken`, `PhoneArrived` and `PhoneNotArrived` of a gNB, `HandedOver` and
   `NotArrived` of a phone, and the messages `HearsBetter`, `HandOver`, `Arrive` and `Arrived` on the
   radio.
-- A gNB tells a phone that sends packets without a connection that it has none.
 
 ## [0.2.0] - 2026-12-26
 

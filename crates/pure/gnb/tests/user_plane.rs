@@ -145,11 +145,7 @@ fn a_phone_can_only_use_its_own_sessions_and_flows() {
         (OTHER_PHONE, 1, 1, DropReason::UnknownSession),
     ] {
         let did = bench.phone(phone, from_phone(number, in_flow, ip(b"packet")));
-        // It learns that it has no connection.
-        let nothing = Did::ToPhone(OTHER_PHONE, Downlink::NoConnection);
-        let nothing = (phone == OTHER_PHONE).then_some(nothing);
-        let expected: Vec<_> = nothing.into_iter().chain([dropped(reason)]).collect();
-        assert_eq!(did, expected);
+        assert_eq!(did, [dropped(reason)]);
     }
 }
 
@@ -205,7 +201,7 @@ fn a_tunnel_does_not_outlive_its_session() {
         assert_eq!(answers(&did).len(), 1);
         assert!(did.contains(&dropped(DropReason::UnknownTunnel)));
         let did = bench.phone(PHONE, from_phone(1, 1, ip(b"packet")));
-        assert_eq!(did.last(), Some(&dropped(DropReason::UnknownSession)));
+        assert_eq!(did, [dropped(DropReason::UnknownSession)]);
     }
 }
 

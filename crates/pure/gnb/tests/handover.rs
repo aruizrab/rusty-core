@@ -380,6 +380,15 @@ fn a_phone_that_arrives_nowhere_is_given_up() {
     );
 }
 
+/// It may still be here, because it did not get the command to go.
+#[test]
+fn a_phone_that_has_not_moved_learns_that_its_connection_ends() {
+    let mut bench = sent_away();
+    let cause = failed(CauseRadioNetwork::RadioConnectionWithUeLost);
+    let done = bench.amf(release_command(7, cause));
+    assert!(done.contains(&Did::ToPhone(PHONE, Downlink::Release)));
+}
+
 #[test]
 fn a_phone_that_comes_back_is_not_given_up_again() {
     let mut bench = sent_away();
