@@ -298,7 +298,7 @@ impl Observer<AnyNode> for Refused {
 fn the_configured_limits_apply() {
     for (limit, expected) in [
         ("gnbs: 3", 1),
-        ("new_phones: 2", 1),
+        ("new_phones: 2", 2),
         ("new_phones_at_gnb: 1", 2),
         ("gnbs: 4", 0),
     ] {
@@ -309,24 +309,31 @@ fn the_configured_limits_apply() {
         lab.run(Duration::from_millis(500));
         assert!(lab.phone().is_registered());
 
-        // Three more gNBs, and three more phones at the first gNB. None of them ever answers.
+        // Three more gNBs, three more phones at the first gNB and one at the second. None of the
+        // phones ever answers.
         let mut refused = Refused::default();
         let sim = &mut lab.core.sim;
-        for number in 1..=3 {
-            for message in &lab.on_n2 {
-                let (peer, message) = match message.clone() {
-                    ngap::Message::NgSetupRequest(mut setup) => {
+        let mut send = |peer, message: ngap::Message| {
+            let message = Message::N2(message.encode().unwrap());
+            sim.send(Core::n2_peer(peer), AMF, message, &mut refused);
+        };
+        for message in &lab.on_n2 {
+            match message {
+                ngap::Message::NgSetupRequest(setup) => {
+                    for number in 1..=3 {
+                        let mut setup = setup.clone();
                         setup.gnb.gnb = format!("00000{}/24", number + 1).parse().unwrap();
-                        (number, setup.into())
+                        send(number, setup.into());
                     }
-                    ngap::Message::InitialUeMessage(mut first) => {
-                        first.ran_ue_id = RanUeNgapId(900 + number);
-                        (0, ngap::Message::from(first))
+                }
+                ngap::Message::InitialUeMessage(first) => {
+                    for (number, peer) in [(900, 0), (901, 0), (902, 0), (903, 1)] {
+                        let mut first = first.clone();
+                        first.ran_ue_id = RanUeNgapId(number);
+                        send(peer, first.into());
                     }
-                    _ => continue,
-                };
-                let message = Message::N2(message.encode().unwrap());
-                sim.send(Core::n2_peer(peer), AMF, message, &mut refused);
+                }
+                _ => {}
             }
         }
         sim.run_until(sim.now(), &mut refused);

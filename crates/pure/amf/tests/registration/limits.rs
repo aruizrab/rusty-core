@@ -3,7 +3,7 @@
 use std::time::Duration;
 
 use rusty_core_amf::Limits;
-use rusty_core_codec::nas::{AccessType, DeregistrationRequest};
+use rusty_core_codec::nas::{AccessType, DeregistrationRequest, ServiceRequest, ServiceType};
 use rusty_core_codec::ngap::{CauseMisc, InitialUeMessage, NgSetupFailure, TimeToWait};
 use rusty_core_node::NodeId;
 
@@ -233,5 +233,44 @@ fn a_phone_that_lost_its_keys_counts_again() {
         let log = stranger(&mut network, GNB, 0);
         let is_turned_away = log.reported == [Event::PhoneTurnedAway(GNB)];
         assert_eq!(is_turned_away, !is_accepted);
+    }
+}
+
+#[test]
+fn a_registered_phone_can_ask_for_a_service_or_leave_in_a_flood() {
+    for leaves in [false, true] {
+        let (mut network, mut phone) = limited().register();
+        let guti = network.amf().registration(supi()).unwrap().guti;
+        network.disconnect();
+        for number in 0..10 {
+            stranger(&mut network, GNB, number);
+        }
+        assert_turned_away(&stranger(&mut network, GNB, 10), GNB);
+
+        let key_set = KeySet::native(0);
+        let octets = if leaves {
+            phone.protect_initial(DeregistrationRequest {
+                switch_off: false,
+                access: AccessType::ThreeGpp,
+                key_set,
+                identity: MobileIdentity::Guti(guti),
+            })
+        } else {
+            phone.protect_initial(ServiceRequest {
+                key_set,
+                kind: ServiceType::Signalling,
+                identity: guti.s_tmsi(),
+                uplink_data: None,
+                sessions: None,
+                container: None,
+            })
+        };
+        let log = network.n2(InitialUeMessage {
+            ran_ue_id: RanUeNgapId(5000),
+            ..first_message(1, octets.unwrap())
+        });
+        let is_recognized = |event: &Event| matches!(event, Event::Recognized(_));
+        assert!(log.reported.iter().any(is_recognized), "{leaves}");
+        assert_eq!(network.amf().registration(supi()).is_none(), leaves);
     }
 }

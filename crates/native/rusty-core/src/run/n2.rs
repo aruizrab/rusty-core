@@ -20,6 +20,7 @@ const PHONES: u16 = 1;
 /// How many messages may wait for a gNB. One that takes them more slowly than they come is of
 /// no use to its phones.
 const MAX_WAITING: usize = 10_000;
+
 /// What carries the associations.
 pub(super) trait Carrier {
     fn send(&self, association: AssociationId, message: Message) -> Result<(), SendError>;
