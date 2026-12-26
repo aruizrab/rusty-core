@@ -2,7 +2,7 @@
 //! about tunnels (TS 29.281 §7).
 
 use alloc::vec::Vec;
-use core::net::IpAddr;
+use core::net::{IpAddr, Ipv4Addr};
 
 use rusty_core_codec::{
     gtpu::{Downlink, Message as TunnelMessage, Packet, PduSessionContainer},
@@ -172,7 +172,13 @@ impl Upf {
                 send_about_tunnels(gnb, &answer, ctx);
             }
             TunnelMessage::ErrorIndication { teid, address } => {
-                ctx.emit(|| Event::TunnelLost { teid, address });
+                let is_from_there =
+                    matches!(address, IpAddr::V4(address) if self.gnb_at(address) == Some(gnb));
+                if is_from_there || !self.config.checks_senders {
+                    ctx.emit(|| Event::TunnelLost { teid, address });
+                } else {
+                    ctx.emit(|| Event::Ignored);
+                }
             }
             TunnelMessage::EchoResponse
             | TunnelMessage::SupportedExtensionHeaders(_)
@@ -207,12 +213,31 @@ impl Upf {
             }
             return;
         };
+        if self.config.checks_senders && !self.serves(gnb, id) {
+            self.drop(Some(id), DropReason::WrongSender, packet, ctx);
+            return;
+        }
         if packet.octets.is_empty() {
             // It measures delays (TS 29.281 §5.2.2.7), which we do not.
             ctx.emit(|| Event::Ignored);
             return;
         }
         self.forward(&[id], &Origin::Tunnel(teid, flow), packet, ctx);
+    }
+
+    fn gnb_at(&self, address: Ipv4Addr) -> Option<NodeId> {
+        self.config.gnbs.at(address, self.config.n3_address)
+    }
+
+    /// Whether this session has a tunnel to this gNB.
+    fn serves(&self, gnb: NodeId, session: Seid) -> bool {
+        let session = self.sessions.get(&session);
+        let fars = session.into_iter().flat_map(|it| it.rules().fars.values());
+        let mut tunnels = fars.filter_map(|far| far.forwarding.as_ref()?.outer_header);
+        tunnels.any(|OuterHeaderCreation(tunnel)| {
+            let address = tunnel.addresses.v4();
+            address.and_then(|address| self.gnb_at(address)) == Some(gnb)
+        })
     }
 
     /// A packet arrived on N6.
@@ -294,7 +319,7 @@ impl Upf {
         let (to, message) =
             if let Some(OuterHeaderCreation(tunnel)) = orders.forwarding.outer_header {
                 let gnb = tunnel.addresses.v4();
-                let gnb = gnb.and_then(|address| self.config.gnbs.at(address));
+                let gnb = gnb.and_then(|address| self.gnb_at(address));
                 let in_tunnel = Packet {
                     teid: tunnel.teid,
                     sequence: None,

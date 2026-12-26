@@ -9,13 +9,14 @@
 use std::net::Ipv4Addr;
 use std::time::Instant;
 
-use rusty_core_codec::ngap;
 use rusty_core_codec::traffic::TunnelDatagram;
+use rusty_core_codec::{gtpu, ngap};
 use rusty_core_node::Time;
 use rusty_core_scenario::{Configuration, KeyFile};
-use rusty_core_sctp::AssociationId;
+use rusty_core_sctp::{AssociationId, Event};
 use rusty_core_setup::{AMF, AnyNode, Between, Message, UPF};
 use rusty_core_sim::{Outbound, Sim};
+use rusty_core_types::Teid;
 use rusty_core_ue::{Command, Phone};
 
 #[path = "../../../../pure/sctp/tests/common/mod.rs"]
@@ -37,6 +38,7 @@ format: 1
 network: {plmn: 999-70, slices: [1]}
 n2: {addresses: [192.0.2.2, 198.51.100.2]}
 n3: {address: 192.0.2.2}
+gnbs: [{id: 000001/24, addresses: [192.0.2.1]}]
 capture: {interfaces: [n2, n3, n4]}
 ";
 const K: &str = "00112233445566778899aabbccddeeff";
@@ -57,7 +59,7 @@ struct Run {
 
 impl Run {
     /// Starts the core in the machine, and connects a radio.
-    fn new(name: &str, has_module: bool) -> Self {
+    fn new(name: &str, has_module: bool, configuration: &str) -> Self {
         let keys = format!(
             "format: 1
 home_network: [{{id: 1, profile: b, private_key: {PRIVATE}}}]
@@ -68,7 +70,7 @@ subscribers: [{{supi: {SUPI}, k: {K}, opc: {OPC}}}]
         lab.vm.run("mkdir /run; mount -t tmpfs tmpfs /run");
         lab.vm
             .run("cp /bin/rusty-core /run; user mark /run/rusty-core");
-        for (file, content) in [("core", CONFIGURATION), ("keys", &keys)] {
+        for (file, content) in [("core", configuration), ("keys", &keys)] {
             let content = content.replace('\n', "\\n");
             lab.vm.run(&format!("printf '{content}' >/run/{file}.yaml"));
         }
@@ -87,7 +89,7 @@ subscribers: [{{supi: {SUPI}, k: {K}, opc: {OPC}}}]
         });
         let connection = lab.connect(&ITS_V4[..1]);
 
-        let configuration = Configuration::parse(CONFIGURATION).unwrap();
+        let configuration = Configuration::parse(configuration).unwrap();
         let keys = KeyFile::parse(&keys, &configuration).unwrap();
         let address = Ipv4Addr::new(192, 0, 2, 1);
         Self {
@@ -119,6 +121,45 @@ subscribers: [{{supi: {SUPI}, k: {K}, opc: {OPC}}}]
         }
     }
 
+    fn send_udp(&mut self, from: &str, port: u16, octets: &[u8]) {
+        let packet = IpPacket {
+            protocol: UDP,
+            from: common::ip(from),
+            to: common::ip(ITS_V4[0]),
+            octets: udp(port, octets),
+        };
+        self.lab.vm.send(&packet);
+    }
+
+    /// The answer goes to the port that asked (TS 29.281 §4.4.2.2), and strangers get none.
+    fn checks_echoes(&mut self) {
+        let echo = |message| {
+            let packet = gtpu::Packet {
+                teid: Teid(0),
+                sequence: Some(7),
+                container: None,
+                message,
+            };
+            packet.encode().unwrap()
+        };
+        let request = echo(gtpu::Message::EchoRequest);
+        self.send_udp("192.0.2.77", 5000, &request);
+        self.send_udp(OUR_V4[0], 5001, &request);
+        self.lab
+            .wait_until("an answer", |lab| !lab.other.is_empty());
+        self.lab.wait_until("a refusal", |lab| {
+            let refusal = "refused 1 packets of senders that are not on the list of gNBs";
+            lab.lines.iter().any(|line| line.contains(refusal))
+        });
+        let [answer] = &self.lab.other[..] else {
+            panic!("{} packets instead of one", self.lab.other.len());
+        };
+        assert_eq!(answer.to, common::ip(OUR_V4[0]));
+        assert_eq!(answer.octets[2..4], 5001_u16.to_be_bytes());
+        assert_eq!(answer.octets[8..], echo(gtpu::Message::EchoResponse));
+        self.lab.other.clear();
+    }
+
     fn step(&mut self) {
         self.lab.step();
         let messages = self.lab.host.messages();
@@ -145,13 +186,7 @@ subscribers: [{{supi: {SUPI}, k: {K}, opc: {OPC}}}]
                     self.lab.waiting.push_back((self.connection, message));
                 }
                 Message::N3(datagram) => {
-                    let packet = IpPacket {
-                        protocol: UDP,
-                        from: common::ip(OUR_V4[0]),
-                        to: common::ip(ITS_V4[0]),
-                        octets: udp(&datagram.octets),
-                    };
-                    self.lab.vm.send(&packet);
+                    self.send_udp(OUR_V4[0], GTP_U, &datagram.octets);
                 }
                 other => panic!("{other:?}"),
             }
@@ -160,10 +195,10 @@ subscribers: [{{supi: {SUPI}, k: {K}, opc: {OPC}}}]
 }
 
 /// Adds a header of UDP, without a checksum (RFC 768).
-fn udp(octets: &[u8]) -> Vec<u8> {
+fn udp(from: u16, octets: &[u8]) -> Vec<u8> {
     let length = u16::try_from(octets.len() + 8).unwrap();
     let mut packet = Vec::new();
-    for field in [GTP_U, GTP_U, length, 0] {
+    for field in [from, GTP_U, length, 0] {
         packet.extend(field.to_be_bytes());
     }
     packet.extend(octets);
@@ -171,7 +206,8 @@ fn udp(octets: &[u8]) -> Vec<u8> {
 }
 
 fn a_phone_outside_reaches_the_data_network(name: &str, has_module: bool) {
-    let mut run = Run::new(name, has_module);
+    let mut run = Run::new(name, has_module, CONFIGURATION);
+    run.checks_echoes();
     run.repeat(&Command::Register, Phone::is_registered);
     run.repeat(&open_session(), |phone| phone.data_sessions().count() == 1);
     run.repeat(&ping(), |phone| phone.answered_pings() >= 3);
@@ -214,4 +250,31 @@ fn over_our_own_sctp() {
 #[ignore = "needs a virtual machine"]
 fn over_the_sctp_of_the_kernel() {
     a_phone_outside_reaches_the_data_network("run-kernel", true);
+}
+
+fn a_gnb_that_is_not_on_the_list_is_disconnected(name: &str, has_module: bool) {
+    let others = CONFIGURATION.replace("[192.0.2.1]", "[192.0.2.99]");
+    let mut run = Run::new(name, has_module, &others);
+    let lab = &mut run.lab;
+    lab.wait_until("a refusal", |lab| {
+        let mut lines = lab.lines.iter();
+        lines.any(|line| line.contains("refused 192.0.2.1, which is not on the list"))
+    });
+    let connection = run.connection;
+    lab.wait_until("the end", |lab| {
+        let mut events = lab.host.events.iter();
+        events.any(|event| matches!(event, Event::Closed { association, .. } if *association == connection))
+    });
+}
+
+#[test]
+#[ignore = "needs a virtual machine"]
+fn over_our_own_sctp_not_everybody_connects() {
+    a_gnb_that_is_not_on_the_list_is_disconnected("run-ours-list", false);
+}
+
+#[test]
+#[ignore = "needs a virtual machine"]
+fn over_the_sctp_of_the_kernel_not_everybody_connects() {
+    a_gnb_that_is_not_on_the_list_is_disconnected("run-kernel-list", true);
 }

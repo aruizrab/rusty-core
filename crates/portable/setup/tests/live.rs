@@ -66,7 +66,12 @@ struct Lab {
 
 impl Lab {
     fn new(supi: &str) -> Self {
-        let configuration = Configuration::parse(CONFIGURATION).unwrap();
+        Self::with(supi, "")
+    }
+
+    /// With something more in the configuration.
+    fn with(supi: &str, more: &str) -> Self {
+        let configuration = Configuration::parse(&format!("{CONFIGURATION}{more}")).unwrap();
         let keys = KeyFile::parse(KEYS, &configuration).unwrap();
         let core = Core::new(&configuration, &keys, Seed(1), 1_800_000_000).unwrap();
 
@@ -199,5 +204,22 @@ fn the_smf_has_another_address_than_the_upf() {
         let core = Core::new(&configuration, &keys, Seed(1), 0).unwrap();
         let addresses: Vec<_> = core.addresses.values().collect();
         assert_ne!(addresses[0], addresses[1]);
+    }
+}
+
+#[test]
+fn only_gnbs_on_the_list_serve_phones() {
+    for (id, is_served) in [("000001/24", true), ("000002/24", false)] {
+        let gnbs = format!("gnbs: [{{id: {id}, addresses: [{GNB_ADDRESS}]}}]");
+        let mut lab = Lab::with("imsi-999700000000001", &gnbs);
+        lab.run(Duration::from_millis(100));
+        lab.tell(Command::Register);
+        lab.run(Duration::from_millis(500));
+        lab.tell(open_session());
+        lab.run(Duration::from_millis(500));
+        lab.tell(ping());
+        lab.run(Duration::from_millis(500));
+        assert_eq!(lab.phone().is_registered(), is_served, "{id}");
+        assert_eq!(lab.phone().answered_pings(), u64::from(is_served), "{id}");
     }
 }

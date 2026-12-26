@@ -48,6 +48,7 @@ fn a_small_configuration_serves_only_this_machine() {
     assert_eq!(found.n2.addresses, [local]);
     assert_eq!(found.n2.sctp, SctpChoice::Auto);
     assert_eq!(found.n3_address, local);
+    assert_eq!(found.gnbs, None);
     assert_eq!(found.capture.interfaces, []);
     assert_eq!(found.capture.measure_every, Duration::from_secs(1));
 }
@@ -59,6 +60,9 @@ format: 1
 network: {plmn: 001-01, slices: [1], ciphering: nea0}
 n2: {addresses: [192.0.2.1, \"2001:db8::1\"], sctp: user_space}
 n3: {address: 192.0.2.2}
+gnbs:
+  - {id: 000001/24, addresses: [192.0.2.10, '2001:db8::10', '::ffff:192.0.2.11']}
+  - {id: 000001/22, addresses: [192.0.2.10]}
 capture: {interfaces: [n4, n2, n3], measure_every: 10s}
 ";
     let found = Configuration::parse(yaml).unwrap();
@@ -72,6 +76,33 @@ capture: {interfaces: [n4, n2, n3], measure_every: 10s}
         [Interface::N2, Interface::N3, Interface::N4]
     );
     assert_eq!(found.capture.measure_every, Duration::from_secs(10));
+    let gnbs = found.gnbs.unwrap();
+    let gnbs = gnbs.iter().map(|(id, addresses)| {
+        let addresses: Vec<_> = addresses.iter().map(ToString::to_string).collect();
+        format!("{id} {}", addresses.join(" "))
+    });
+    let expected = [
+        "000001/22 192.0.2.10",
+        "000001/24 192.0.2.10 192.0.2.11 2001:db8::10",
+    ];
+    assert_eq!(gnbs.collect::<Vec<_>>(), expected);
+}
+
+#[test]
+fn mistakes_in_the_list_of_gnbs_are_reported() {
+    let of = |gnbs: &str| problems(Configuration::parse(&format!("{SMALL}gnbs: {gnbs}\n")));
+    let nobody = "6:7: no gNB could attach. Leave `gnbs` out to accept all";
+    assert_eq!(of("[]"), [nobody]);
+    let gnbs = "
+  - {id: 000001/24, addresses: [224.0.0.1, 127.0.0.5]}
+  - {id: 000001/24, addresses: [\"2001:db8::1\"]}";
+    let expected = [
+        "7:33: 224.0.0.1 is not the address of one machine",
+        "7:44: 127.0.0.5 is the address of the core itself",
+        "8:10: gNB 000001/24 is already on line 7",
+        "8:32: a gNB needs an IPv4 address, for N3",
+    ];
+    assert_eq!(of(gnbs), expected);
 }
 
 #[test]
@@ -278,5 +309,6 @@ fn the_documented_files_are_valid() {
     // What the longer one spells out are the defaults.
     whole.slices.pop();
     whole.capture.interfaces.clear();
+    assert_eq!(whole.gnbs.take().map(|gnbs| gnbs.len()), Some(1));
     assert_eq!(whole, small);
 }

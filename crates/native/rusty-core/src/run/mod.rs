@@ -2,9 +2,11 @@
 //!
 //! One thread runs all functions (ADR 15). Two others only read the sockets.
 
+use std::collections::BTreeSet;
 use std::fmt;
 use std::fs;
 use std::io::{self, Write};
+use std::net::{IpAddr, Ipv4Addr};
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::Path;
 use std::sync::Arc;
@@ -59,6 +61,13 @@ pub(crate) fn run(
             keys.display()
         ));
     }
+    if parsed.gnbs.is_none() && !is_local(&parsed) {
+        warn(format_args!(
+            "every machine that reaches this one can attach as a gNB. To solve it, list yours \
+             under gnbs in {}",
+            configuration.display()
+        ));
+    }
 
     let ends = Arc::new(AtomicBool::new(false));
     for signal in [SIGINT, SIGTERM] {
@@ -98,7 +107,16 @@ pub(crate) fn run(
         recording: directory.map(start).transpose()?,
         has_warned: false,
     };
-    let result = serve(&mut core.sim, &transport, tunnels, &ends, &mut observers);
+    let allowed = parsed.gnbs.as_ref();
+    let allowed = allowed.map(|gnbs| gnbs.values().flatten().copied().collect());
+    let result = serve(
+        &mut core.sim,
+        &transport,
+        tunnels,
+        allowed,
+        &ends,
+        &mut observers,
+    );
     let Observers {
         printer, recording, ..
     } = observers;
@@ -155,6 +173,7 @@ fn serve(
     sim: &mut Sim<AnyNode, Between, System>,
     transport: &Transport,
     mut tunnels: Tunnels,
+    allowed: Option<BTreeSet<IpAddr>>,
     ends: &AtomicBool,
     observers: &mut Observers<'_, impl Write>,
 ) -> Result<(), String> {
@@ -169,12 +188,14 @@ fn serve(
             .spawn_scoped(scope, || read_n2(transport, &inbox))
             .map_err(cannot_start)?;
         let inbox = &inbox;
+        let on_n3 = allowed.clone();
         new("n3")
-            .spawn_scoped(scope, move || n3::read(&socket, inbox))
+            .spawn_scoped(scope, move || n3::read(&socket, on_n3.as_ref(), inbox))
             .map_err(cannot_start)?;
 
         let started = Instant::now();
-        let mut connections = Connections::new(transport);
+        let mut complaints = Complaints::default();
+        let mut connections = Connections::new(transport, allowed);
         while !ends.load(Ordering::Relaxed) {
             let now = Time::ZERO.after(started.elapsed());
             let due = sim.next_time().map_or(PAUSE, |next| next.since(now));
@@ -187,13 +208,8 @@ fn serve(
 
             // First what was due before all this arrived.
             sim.run_until(Time::ZERO.after(started.elapsed()), observers);
-            if content.lost > 0 {
-                let lost = content.lost;
-                observers.printer.note(
-                    "n3",
-                    &format!("lost {lost} packets, because the core is too slow"),
-                    sim.now(),
-                );
+            for text in complaints.add(&content, started.elapsed()) {
+                observers.printer.note("n3", &text, sim.now());
             }
             for report in content.n2 {
                 let news = match report {
@@ -255,6 +271,47 @@ fn tell(
     }
 }
 
+/// Counts the packets on N3 that the core did not get, to report them at most once a second.
+#[derive(Default)]
+struct Complaints {
+    lost: u64,
+    refused: u64,
+    stranger: Option<Ipv4Addr>,
+    /// When there can be a report again.
+    next: Duration,
+}
+
+impl Complaints {
+    /// Adds those of `content`, and returns what to report.
+    fn add(&mut self, content: &inbox::Content, now: Duration) -> Vec<String> {
+        self.lost += content.lost;
+        self.refused += content.refused;
+        self.stranger = content.stranger.or(self.stranger);
+        let mut texts = Vec::new();
+        if now < self.next {
+            return texts;
+        }
+        if self.lost > 0 {
+            let lost = self.lost;
+            texts.push(format!("lost {lost} packets, because the core is too slow"));
+        }
+        if let Some(stranger) = self.stranger {
+            let refused = self.refused;
+            texts.push(format!(
+                "refused {refused} packets of senders that are not on the list of gNBs, such as \
+                 {stranger}"
+            ));
+        }
+        if !texts.is_empty() {
+            *self = Self {
+                next: now + Duration::from_secs(1),
+                ..Self::default()
+            };
+        }
+        texts
+    }
+}
+
 /// Ends the threads when it is dropped.
 struct EndsInbox<'a>(&'a Inbox);
 
@@ -281,7 +338,13 @@ fn open_n2(configuration: &Configuration) -> Result<Transport, String> {
         },
         addresses: configuration.n2.addresses.clone(),
         port: n2::PORT,
-        config: Config::default(),
+        config: Config {
+            // A gNB that is gone without a word is noticed after about a minute, not ten. Until
+            // then, it cannot come back.
+            heartbeat_interval: Duration::from_secs(5),
+            max_failures: 5,
+            ..Config::default()
+        },
     };
     Transport::open(settings).map_err(|error| format!("cannot listen for gNBs: {error}"))
 }
@@ -297,6 +360,12 @@ fn explain(path: &Path, problems: &[Problem]) -> String {
     lines.join("\n")
 }
 
+/// Whether only this machine can reach the core.
+fn is_local(configuration: &Configuration) -> bool {
+    let n2 = &configuration.n2.addresses;
+    configuration.n3_address.is_loopback() && n2.iter().all(IpAddr::is_loopback)
+}
+
 fn others_can_read(path: &Path) -> bool {
     fs::metadata(path).is_ok_and(|data| data.permissions().mode() & 0o077 != 0)
 }
@@ -307,4 +376,37 @@ fn warn(text: fmt::Arguments<'_>) {
         reason = "the core matters more than a warning that nobody can read"
     )]
     let _ = writeln!(io::stderr(), "warning: {text}");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_flood_of_packets_is_reported_once_a_second() {
+        let mut content = inbox::Content::default();
+        (content.lost, content.refused) = (1, 2);
+        content.stranger = Some(Ipv4Addr::LOCALHOST);
+        let mut complaints = Complaints::default();
+        let nothing = inbox::Content::default();
+        let mut add = |content, millis| complaints.add(content, Duration::from_millis(millis));
+        assert_eq!(add(&content, 0).len(), 2);
+        assert_eq!(add(&content, 1).len(), 0);
+        assert_eq!(add(&content, 999).len(), 0);
+        let texts = add(&nothing, 1000);
+        assert!(texts[0].starts_with("lost 2 packets"), "{texts:?}");
+        assert!(texts[1].starts_with("refused 4 packets"), "{texts:?}");
+        assert_eq!(add(&nothing, 3000).len(), 0);
+    }
+
+    #[test]
+    fn only_loopback_addresses_are_local() {
+        let is_local = |more: &str| {
+            let yaml = format!("format: 1\nnetwork: {{plmn: 999-70, slices: [1]}}\n{more}");
+            is_local(&Configuration::parse(&yaml).unwrap())
+        };
+        assert!(is_local(""));
+        assert!(!is_local("n2: {addresses: [127.0.0.5, 192.0.2.1]}"));
+        assert!(!is_local("n3: {address: 192.0.2.1}"));
+    }
 }

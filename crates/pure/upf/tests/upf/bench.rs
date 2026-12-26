@@ -56,6 +56,7 @@ impl Bench {
             n3_address: N3,
             smfs: [SMF, OTHER_SMF].into(),
             gnbs: Gnbs::Listed([(GNB_ADDRESS, GNB)].into()),
+            checks_senders: false,
             data_networks: [(INTERNET, NetworkInstance(b"internet".into()))].into(),
             silence_after_start: SILENCE,
             epoch: Timestamp::from_unix(1_800_000_000),
@@ -75,7 +76,12 @@ impl Bench {
 
     /// A UPF with an association.
     pub(crate) fn associated() -> Self {
-        let mut bench = Self::new();
+        Self::associated_with(|_| {})
+    }
+
+    /// The same with another configuration.
+    pub(crate) fn associated_with(change: impl FnOnce(&mut Config)) -> Self {
+        let mut bench = Self::with(change);
         bench.associate(SMF, "smf.example");
         bench
     }

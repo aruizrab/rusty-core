@@ -9,7 +9,7 @@ use rusty_core_amf::{Amf, Config, Event, Gnb, Message as Sent};
 use rusty_core_codec::ngap::{
     Cause, CauseMisc, CauseProtocol, Criticality, EncodeError, ErrorIndication, Fault, GlobalGnbId,
     IeDiagnostics, IeError, Message, NgSetupFailure, NgSetupRequest, NgSetupResponse, PagingDrx,
-    PlmnSupport, SupportedTa,
+    PlmnSupport, SupportedTa, TimeToWait,
 };
 use rusty_core_crypto::NasAlgorithm;
 use rusty_core_node::{EventKind, NodeId, Observer, RunEvent, Time};
@@ -28,6 +28,7 @@ fn config() -> Config {
         name: "amf-1".try_into().unwrap(),
         guami: "999-70-010041".parse().unwrap(),
         slices: slices(),
+        gnbs: None,
         ciphering: NasAlgorithm::Aes,
         ausf: NodeId::new(3, 0),
         udm: NodeId::new(4, 0),
@@ -91,8 +92,12 @@ struct Network(Sim<Amf>);
 
 impl Network {
     fn new() -> Self {
+        Self::with(config())
+    }
+
+    fn with(config: Config) -> Self {
         let mut sim = Sim::new(1);
-        sim.insert(AMF, Amf::new(config()).unwrap(), Time::ZERO)
+        sim.insert(AMF, Amf::new(config).unwrap(), Time::ZERO)
             .unwrap();
         Self(sim)
     }
@@ -162,6 +167,61 @@ fn refuses_a_gnb_that_broadcasts_other_networks() {
     let cause = unknown_plmn();
     assert_eq!(log.reported, [Event::GnbRefused { gnb: gnb(), cause }]);
     assert_eq!(network.gnb(), None);
+}
+
+fn refusal(cause: Cause, time_to_wait: Option<TimeToWait>) -> Message {
+    let failure = NgSetupFailure {
+        cause: Some(cause),
+        time_to_wait,
+        diagnostics: None,
+    };
+    failure.into()
+}
+
+#[test]
+fn accepts_only_gnbs_on_its_list() {
+    let mut config = config();
+    config.gnbs = Some([gnb().gnb].into());
+    let log = Network::with(config.clone()).send(encoded(request(&["999-70"])));
+    assert_eq!(log.sent, [accepted().into()]);
+
+    // Another number, another size of the same number, and the same gNB of another network.
+    for (plmn, id) in [
+        ("999-70", "000002/24"),
+        ("999-70", "0000001/28"),
+        ("001-01", "000001/24"),
+    ] {
+        let mut request = request(&["999-70"]);
+        request.gnb.plmn = plmn.parse().unwrap();
+        request.gnb.gnb = id.parse().unwrap();
+        let mut network = Network::with(config.clone());
+        let log = network.send(encoded(request.clone()));
+        let cause = Cause::Misc(CauseMisc::OmIntervention);
+        assert_eq!(log.sent, [refusal(cause, None)]);
+        let gnb = request.gnb;
+        assert_eq!(log.reported, [Event::GnbRefused { gnb, cause }]);
+        assert_eq!(network.gnb(), None);
+    }
+}
+
+#[test]
+fn an_identity_belongs_to_the_first_connection_until_it_is_lost() {
+    let mut network = Network::new();
+    let other = NodeId::new(2, 1);
+    let mut lost = Log::default();
+    let setup = Sent::N2(encoded(request(&["999-70"])));
+    network.0.send(other, AMF, setup, &mut lost);
+
+    let log = network.send(encoded(request(&["999-70"])));
+    let cause = Cause::Protocol(CauseProtocol::MessageNotCompatibleWithReceiverState);
+    let wait = Some(TimeToWait::Seconds10);
+    assert_eq!(log.sent, [refusal(cause, wait)]);
+    assert_eq!(network.gnb(), None);
+    assert!(network.0.node(AMF).unwrap().gnb(other).is_some());
+
+    network.0.send(other, AMF, Sent::N2Lost, &mut lost);
+    let log = network.send(encoded(request(&["999-70"])));
+    assert_eq!(log.sent, [accepted().into()]);
 }
 
 #[test]

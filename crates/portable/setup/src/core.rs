@@ -10,7 +10,7 @@ use rusty_core_codec::pfcp::Timestamp;
 use rusty_core_crypto::NasAlgorithm;
 use rusty_core_data_network::{self as data_network, DataNetwork};
 use rusty_core_node::NodeId;
-use rusty_core_types::{AmfId, Guami, Plmn, Snssai, Supi};
+use rusty_core_types::{AmfId, GnbId, Guami, Plmn, Snssai, Supi};
 use rusty_core_udm::{HomeNetworkKey, Subscriber, Udm};
 use rusty_core_upf::{Gnbs, Upf};
 
@@ -42,7 +42,12 @@ pub(crate) struct Core<'a> {
     pub(crate) ciphering: NasAlgorithm,
     pub(crate) subscribers: BTreeMap<Supi, Subscriber>,
     pub(crate) home_network_keys: BTreeMap<NonZeroU8, HomeNetworkKey>,
+    /// The gNBs that may attach, or all.
+    pub(crate) allowed_gnbs: Option<BTreeSet<GnbId>>,
+    /// The gNBs on N3.
     pub(crate) gnbs: Gnbs,
+    /// Whether there can be strangers on N3.
+    pub(crate) checks_senders: bool,
     /// On N3 and N4.
     pub(crate) upf_address: Ipv4Addr,
     /// The date at time zero.
@@ -58,7 +63,9 @@ impl Core<'_> {
             ciphering,
             subscribers,
             home_network_keys,
+            allowed_gnbs,
             gnbs,
+            checks_senders,
             upf_address,
             epoch,
         } = self;
@@ -69,6 +76,7 @@ impl Core<'_> {
                 amf: AmfId::new(1, 1, 1)?,
             },
             slices: slices.to_vec(),
+            gnbs: allowed_gnbs,
             ciphering,
             ausf: AUSF,
             udm: UDM,
@@ -86,7 +94,14 @@ impl Core<'_> {
             UDM,
             epoch,
         );
-        let upf = Upf::new(user_plane::upf(gnbs, upf_address, SMF, INTERNET, epoch));
+        let upf = Upf::new(user_plane::upf(
+            gnbs,
+            checks_senders,
+            upf_address,
+            SMF,
+            INTERNET,
+            epoch,
+        ));
         let internet = DataNetwork::new(data_network::Config {
             upf: UPF,
             host: HOST,

@@ -4,7 +4,7 @@
 outside, such as [UERANSIM](https://github.com/aligungr/UERANSIM).
 
 **It is not in released programs yet** ([#369](https://github.com/aruizrab/rusty-core/issues/369)), because its protection is not complete:
-anyone who reaches its ports is a gNB, and its recordings hold the identities of phones. Until then, build it yourself,
+whoever may attach can fill its memory, and its recordings hold the identities of phones. Until then, build it yourself,
 on Linux, and keep it on your own machine or in a network that only you use:
 
 ```sh
@@ -45,18 +45,59 @@ n2:
   sctp: auto                 # Or user_space or kernel, see docs/sctp.md.
 n3:
   address: 127.0.0.5         # Where gNBs send the packets of phones, on UDP port 2152.
+gnbs:                        # Who may attach. Every gNB if absent.
+  - id: 000001/24            # The number in hexadecimal, and its size in bits.
+    addresses: [127.0.0.1]   # Those that it has on N2 and N3.
 capture:
   interfaces: [n2, n3, n4]   # What to capture, if the run is recorded. Nothing if absent.
   measure_every: 1s          # The length of the intervals for measurements.
 ```
 
-The values are the defaults, except for the second slice and the interfaces. With them, the core can only be reached
+The values are the defaults, except for the second slice, the gNBs and the interfaces. With them, the core can only be reached
 from its own machine. A simulator there usually takes `127.0.0.1` for itself, so the core has another address.
 
 gNBs are told the addresses, so each has to be one that the machine has, and "any address" is not possible. Before you
-use one that others can reach, read [what an attacker can do](threat-model.md#the-network-of-the-core).
+use one that others can reach, read [who may attach](#who-may-attach).
 
 There is one data network, `internet`. Phones get an IPv4 address there.
+
+## Who may attach
+
+**N2 and N3 are not encrypted, and nothing in them proves who a gNB is.** 3GPP asks for IPsec on both, unless the place is
+physically secure (TS 33.501 §9.2, §9.3). Usual simulators do not have it, and neither does the core. So whoever reaches
+the ports can be a gNB, gets the keys with which it talks to its phones, and reads what they send. Whoever can only
+listen reads that too.
+
+What the core does about it:
+
+- By default, only its own machine reaches it. It warns if others can, and there is no list of gNBs.
+- With a list, it ends connections and drops packets from other addresses, and refuses gNBs of other networks or with
+  other identities. The addresses are those that the core sees, behind any router that changes them. It does not check
+  which gNB on the list has which address.
+- An identity belongs to the first connection that uses it, so that nobody can take the phones of a gNB away. A second
+  one is refused and told to try again after 10 seconds. If a gNB loses its connection without a word, for example with
+  its power, the core notices after about a minute, and lets it in again then.
+- Packets of a phone count only if they come from the address of its gNB. The first packets of a new data session can
+  get lost, because the core learns that address a moment later.
+
+A list keeps mistakes out, but not an attacker who can forge an address or listen on the way. For that, put both into a
+tunnel, for example with [WireGuard](https://www.wireguard.com/quickstart/). On the machine of the core,
+`/etc/wireguard/wg0.conf`:
+
+```ini
+[Interface]
+Address = 192.168.99.1/24
+ListenPort = 51820
+PrivateKey = <the private key of the core's machine>
+
+[Peer]
+PublicKey = <the public key of the gNB's machine>
+AllowedIPs = 192.168.99.2/32
+```
+
+The machine of the gNB has the same the other way round, and an `Endpoint` with the usual address of the core's machine.
+Make the keys with `wg genkey`, start both with `wg-quick up wg0`, and use only the addresses of the tunnel: `192.168.99.1`
+for `n2` and `n3`, and `192.168.99.2` in the list of gNBs. WireGuard takes packets with that address from no other machine.
 
 ## Keys
 
