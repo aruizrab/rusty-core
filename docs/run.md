@@ -132,7 +132,8 @@ sudo nft 'add rule ip rusty0 nat iifname "rusty0" masquerade'
 ```
 
 Then configure `n6: {access: tun, device: rusty0}`. `sudo ip link delete rusty0` and `sudo nft delete table ip rusty0`
-undo it.
+undo that, except for `ip_forward`. If nothing else on the machine needs it, such as Docker or a VPN, turn it off with
+`sudo sysctl net.ipv4.ip_forward=0`.
 
 - **The same addresses are closed** as with sockets, and `allow` opens them. The program checks each packet of a phone
   before the kernel gets it.
