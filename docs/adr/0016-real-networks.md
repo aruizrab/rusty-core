@@ -16,7 +16,7 @@ network around it, and the addresses at which clouds tell their machines secrets
   addresses and an identifier for pings. Only what this one host sends gets to the phone: the kernel sees to that for
   UDP, and the program for pings. Pings use the ICMP
   sockets that Linux has for normal users. Neither needs a network stack, because each packet stands alone.
-- **TCP will need a stack in user space** that ends the connection of the phone, and opens one of its own to the host.
+- **Through sockets, TCP will need a stack in user space** that ends the connection of the phone, and opens one of its own to the host.
 - **Only public addresses are open.** Closed are the special ranges of IETF RFC 6890, multicast, the address where Azure
   answers its machines, each address of the machine itself, and those of the listed gNBs. The configuration can open more. An entry opens a
   special range only if it lies inside it, so `0.0.0.0/0` does not open the network of the user or the secrets of a cloud.

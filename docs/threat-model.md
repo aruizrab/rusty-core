@@ -9,7 +9,7 @@ most likely serious problem is an attack on how it is built and published. **Tha
 when a release opens its first network port**, with the command [`run`](run.md). Its keys and random numbers do not
 follow from a seed, a list says who may attach, what strangers make the core remember has a limit, and recordings leave out permanent
 identities and packets by default. Phones reach real networks only
-if the configuration says so, and then only public addresses. What is still missing is TCP for them, which needs the
+if the configuration says so, and then only public addresses. What is still missing is TCP for them without a TUN device, which needs the
 same protection ([#29](https://github.com/aruizrab/rusty-core/issues/29)). A release can contain parts of a milestone, so
 released programs leave out the command `run` until this is there ([#369](https://github.com/aruizrab/rusty-core/issues/369)). Whoever builds it reads that first.
 

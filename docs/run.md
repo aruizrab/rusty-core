@@ -4,7 +4,7 @@
 outside, such as [UERANSIM](https://github.com/aligungr/UERANSIM).
 
 **It is not in released programs yet** ([#369](https://github.com/aruizrab/rusty-core/issues/369)), because it is not complete:
-phones cannot use TCP yet, and no outside simulator was tried. Until then, build it yourself,
+phones can use TCP only through a [TUN device](#a-tun-device), and no outside simulator was tried. Until then, build it yourself,
 on Linux, and keep it on your own machine or in a network that only you use:
 
 ```sh
@@ -144,6 +144,9 @@ undo it.
 - There is no limit on conversations. With `masquerade`, the kernel remembers each of them, and has one limit for those of
   all phones and of the machine itself (`net.netfilter.nf_conntrack_max`). So a phone that opens very many can disturb
   the others and the machine.
+- The kernel remembers conversations also after the program ends. When it starts again, the first phones get the first
+  addresses again, so a late answer can reach another phone than the one that asked. `sudo conntrack -F`, from
+  conntrack-tools, forgets all conversations, also those of others that this machine forwards.
 - If somebody deletes the device, the program says so, and uses the next one with that name.
 
 ## Who may attach

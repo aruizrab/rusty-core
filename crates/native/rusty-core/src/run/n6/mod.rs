@@ -91,7 +91,7 @@ impl Gateway {
     pub(super) fn opened(&self, owner: Supi, session: PduSessionId, address: Ipv4Addr) {
         match &self.way {
             Way::Sockets(sockets) => sockets.opened(owner, session, address),
-            // The kernel does not care who has it.
+            // The kernel keeps what it remembers of an address, and docs/run.md says so.
             Way::Tun(_) => {}
         }
     }
