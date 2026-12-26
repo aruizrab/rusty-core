@@ -51,7 +51,8 @@
 //!
 //! When a phone moves to another gNB over N2, the SMF asks the new gNB for a tunnel first. The UPF
 //! uses it once the phone is there (TS 23.502 §4.9.1.3). The AMF can cancel this at any time
-//! before that. Nothing forwards the packets that the old gNB still has (issue #433).
+//! before that. Nothing forwards the packets that the old gNB still has (issue #433). If the phone
+//! moved over Xn, the new gNB sends its tunnel afterwards and gets the outcome (§4.9.1.2.2).
 //!
 //! ```text
 //! gNBs                AMF                 SMF            UDM            UPF

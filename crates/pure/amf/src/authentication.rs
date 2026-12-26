@@ -301,6 +301,7 @@ impl Amf {
         // Another message would be lost for the phone once it has to use new keys.
         if self.phones.activation(id).is_some_and(|it| it.is_some())
             || self.phones.handover(id).is_some()
+            || self.phones.path_switch(id).is_some()
         {
             return;
         }

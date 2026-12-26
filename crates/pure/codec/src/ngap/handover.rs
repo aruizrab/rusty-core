@@ -166,7 +166,7 @@ message_list! {
 }
 
 /// Reads an optional ENUMERATED whose only value says yes.
-fn read_flag(from: &mut Decoder<'_>, is_present: bool) -> Read<bool> {
+pub(super) fn read_flag(from: &mut Decoder<'_>, is_present: bool) -> Read<bool> {
     if is_present {
         from.enumerated(1, 0)?;
     }
@@ -191,6 +191,17 @@ impl Aper for ListedFlow {
         begin_sequence(to, []);
         self.0.write(to)
     }
+}
+
+/// Reads a list of 1 to 64 flows.
+pub(super) fn read_listed_flows(from: &mut Decoder<'_>) -> Read<Vec<Qfi>> {
+    let flows = from.list(MAX_FLOWS)?;
+    Ok(flows.into_iter().map(|ListedFlow(flow)| flow).collect())
+}
+
+pub(super) fn write_listed_flows(flows: &[Qfi], to: &mut Writer<'_>) -> Write {
+    let flows: Vec<_> = flows.iter().copied().map(ListedFlow).collect();
+    write_list(&flows, MAX_FLOWS, to)
 }
 
 /// A flow, and whether the packets that the old gNB still has are forwarded.
@@ -308,17 +319,14 @@ impl Aper for HandoverCommandTransfer {
         from.sequence(|from, [is_forwarded, has_flows, bearers]| {
             let forwarding = from.optional(is_forwarded)?;
             let flows = if has_flows {
-                from.list(MAX_FLOWS)?
+                read_listed_flows(from)?
             } else {
                 Vec::new()
             };
             if bearers {
                 return Err(Unreadable::NotUnderstood);
             }
-            Ok(Self {
-                forwarding,
-                flows: flows.into_iter().map(|ListedFlow(flow)| flow).collect(),
-            })
+            Ok(Self { forwarding, flows })
         })
     }
 
@@ -329,8 +337,7 @@ impl Aper for HandoverCommandTransfer {
         if !has_flows {
             return Ok(());
         }
-        let flows: Vec<_> = self.flows.iter().copied().map(ListedFlow).collect();
-        write_list(&flows, MAX_FLOWS, to)
+        write_listed_flows(&self.flows, to)
     }
 }
 

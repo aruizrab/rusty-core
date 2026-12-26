@@ -15,6 +15,7 @@ mod handover;
 mod limits;
 mod network;
 mod paging;
+mod path_switch;
 mod recovery;
 mod reset;
 mod service;

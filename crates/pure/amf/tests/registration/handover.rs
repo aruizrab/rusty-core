@@ -38,13 +38,13 @@ use crate::{
 };
 
 /// What the new gNB calls the phone.
-const NEW_RAN_ID: RanUeNgapId = RanUeNgapId(70);
+pub(crate) const NEW_RAN_ID: RanUeNgapId = RanUeNgapId(70);
 const FAILED: Cause =
     Cause::RadioNetwork(CauseRadioNetwork::HoFailureInTarget5gcNgranNodeOrTargetSystem);
 const BETTER_CELL: Cause = Cause::RadioNetwork(CauseRadioNetwork::HandoverDesirableForRadioReason);
 
 /// A phone whose gNB has the sessions 5 and 6.
-fn with_sessions() -> (Network, SecurityContext) {
+pub(crate) fn with_sessions() -> (Network, SecurityContext) {
     let (mut network, mut phone) = Network::registered();
     for (number, context) in [(5, FIRST), (6, SECOND)] {
         open(&mut network, &mut phone, number, context);
@@ -66,7 +66,7 @@ fn target(number: u32, area: u32) -> HandoverTarget {
 }
 
 /// The old gNB wants the other one to take the phone.
-fn required(network: &Network) -> HandoverRequired {
+pub(crate) fn required(network: &Network) -> HandoverRequired {
     HandoverRequired {
         amf_ue_id: network.id,
         ran_ue_id: network.ran_id(),
@@ -95,7 +95,7 @@ fn told(sent: &[Sent]) -> Vec<(u64, HandoverState, Option<FromGnb>)> {
     updates(sent).iter().map(about).collect()
 }
 
-fn updates(sent: &[Sent]) -> Vec<Request<UpdateSmContext>> {
+pub(crate) fn updates(sent: &[Sent]) -> Vec<Request<UpdateSmContext>> {
     let request = |sent: &Sent| match sent {
         Sent::Nsmf(nsmf::Message::UpdateSmContext(request)) => request.clone(),
         other => panic!("unexpected {other:?}"),
@@ -104,7 +104,7 @@ fn updates(sent: &[Sent]) -> Vec<Request<UpdateSmContext>> {
 }
 
 #[expect(clippy::unnecessary_wraps, reason = "answers of an SMF can be errors")]
-const fn for_gnb(gnb: ToGnb) -> Result<Updated, UpdateError> {
+pub(crate) const fn for_gnb(gnb: ToGnb) -> Result<Updated, UpdateError> {
     Ok(Updated {
         nas: None,
         gnb: Some(gnb),
@@ -120,7 +120,7 @@ fn stays() -> Result<Updated, UpdateError> {
 }
 
 /// The SMF answers these questions in turn. Returns what the AMF does after the last one.
-fn answer_all(
+pub(crate) fn answer_all(
     network: &mut Network,
     asked: &Log,
     answers: impl IntoIterator<Item = Result<Updated, UpdateError>>,
@@ -134,7 +134,7 @@ fn answer_all(
 }
 
 /// What the new gNB is asked, from the first message of the old one.
-fn prepare(network: &mut Network) -> HandoverRequest {
+pub(crate) fn prepare(network: &mut Network) -> HandoverRequest {
     let asked = network.n2(required(network));
     let answers = [1, 2].map(|octet| for_gnb(ToGnb::SetUp(Transfer(vec![octet]))));
     let log = answer_all(network, &asked, answers);

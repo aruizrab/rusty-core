@@ -8,6 +8,7 @@ use super::{
     HandoverRequestAcknowledge, HandoverRequired, InitialContextSetupFailure,
     InitialContextSetupRequest, InitialContextSetupResponse, InitialUeMessage, KGnb, Message,
     NasPdu, NgReset, NgResetAcknowledge, NgSetupFailure, NgSetupRequest, NgSetupResponse, Paging,
+    PathSwitchRequest, PathSwitchRequestAcknowledge, PathSwitchRequestFailure,
     PduSessionResourceReleaseCommand, PduSessionResourceReleaseResponse,
     PduSessionResourceSetupRequest, PduSessionResourceSetupResponse, SecurityContext,
     SourceContainer, Transfer, UeContextReleaseCommand, UeContextReleaseComplete,
@@ -165,6 +166,24 @@ fn parts(message: &Message) -> Parts<'_> {
             key: Some(next_hop),
             container: Some(container),
             nas: Vec::new(),
+        },
+        Message::PathSwitchRequestAcknowledge(PathSwitchRequestAcknowledge {
+            amf_ue_id: _,
+            ran_ue_id: _,
+            security_capabilities: _,
+            security_context:
+                SecurityContext {
+                    chaining_count: _,
+                    next_hop,
+                },
+            has_new_key: _,
+            switched: _,
+            released: _,
+            allowed_slices: _,
+            diagnostics: _,
+        }) => Parts {
+            key: Some(next_hop),
+            ..Parts::default()
         },
         Message::HandoverRequired(HandoverRequired {
             amf_ue_id: _,
@@ -342,6 +361,20 @@ fn parts(message: &Message) -> Parts<'_> {
         | Message::HandoverCancelAcknowledge(HandoverCancelAcknowledge {
             amf_ue_id: _,
             ran_ue_id: _,
+            diagnostics: _,
+        })
+        | Message::PathSwitchRequest(PathSwitchRequest {
+            ran_ue_id: _,
+            amf_ue_id: _,
+            location: _,
+            security_capabilities: _,
+            sessions: _,
+            failed: _,
+        })
+        | Message::PathSwitchRequestFailure(PathSwitchRequestFailure {
+            amf_ue_id: _,
+            ran_ue_id: _,
+            released: _,
             diagnostics: _,
         })
         | Message::ErrorIndication(ErrorIndication {

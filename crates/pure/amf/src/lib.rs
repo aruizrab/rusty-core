@@ -123,6 +123,18 @@
 //! cancels it, the phone stays where it is and the others are told. A session that the new gNB
 //! does not take loses its user plane.
 //!
+//! Two gNBs can also arrange that directly (TS 23.502 §4.9.1.2). Then the AMF learns it when the
+//! phone is there.
+//!
+//! ```text
+//! new gNB                       AMF                       SMFs
+//!  │── Path Switch Request ────>│── UpdateSmContext ──────>│ its tunnels
+//!  │<─ Acknowledge ─────────────│                          │ with the next key of the chain
+//! ```
+//!
+//! The phone keeps its number. If no session can be switched, the phone loses its connection and
+//! has to come back.
+//!
 //! # When something goes wrong
 //!
 //! The AMF sends a message again if the phone does not answer, and gives up after a
@@ -156,6 +168,8 @@
 //!   (issue #415). Nothing is more urgent than something else, so a second SMF has to ask again.
 //! - It waits for an SMF without a time limit, except in a handover. A phone asks again if nothing
 //!   happens.
+//! - If a phone moved while the AMF brings back its user planes, the AMF refuses the path switch.
+//!   The phone loses its connection and has to ask again.
 //! - A phone without any session cannot be handed over, because the messages for it name at
 //!   least one (TS 38.413 §9.2.3.4). Nothing forwards the packets that the old gNB
 //!   still has (issue #433). If the new gNB takes a session and its SMF then does
@@ -201,6 +215,7 @@ mod n2;
 mod nas_transport;
 mod ng_setup;
 mod paging;
+mod path_switch;
 mod phones;
 mod refusal;
 mod registration;

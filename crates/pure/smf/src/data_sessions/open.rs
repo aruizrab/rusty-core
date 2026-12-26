@@ -369,7 +369,7 @@ impl Smf {
                     answer_update(update, Err(update_error(error)), ctx);
                     return self.release_from_network(id, SmCause::NetworkFailure, ctx);
                 };
-                self.connect(id, seid, tunnel, update, ctx);
+                self.connect(id, seid, tunnel, (update, false), ctx);
             }
             // It crossed a release, which the gNB answers too.
             Some((Stage::Releasing(_), _)) => answer_update(update, Ok(Updated::default()), ctx),
@@ -383,13 +383,15 @@ impl Smf {
         id: SmContextRef,
         seid: Seid,
         tunnel: Tunnel,
-        update: Asker,
+        (update, is_switch): (Asker, bool),
         ctx: &mut Ctx<'_, Self>,
     ) {
         let stage = Stage::Connecting {
             update,
+            is_switch,
             then_suspend: None,
             then_activate: None,
+            then_switch: None,
         };
         self.enter(id, stage, None, ctx);
         if self.modify(seid, rules::towards(tunnel), ctx).is_err() {
@@ -422,19 +424,21 @@ impl Smf {
         }
     }
 
-    /// Steps 16b to 17: packets can go both ways, for the first time or again.
+    /// Steps 16b to 17: packets can go both ways, for the first time or again. If the phone moved
+    /// without the AMF (`is_switch`), its new gNB learns that.
     pub(super) fn user_plane_connected(
         &mut self,
         id: SmContextRef,
-        update: Asker,
+        (update, is_switch): (Asker, bool),
         ctx: &mut Ctx<'_, Self>,
     ) {
         let Some(session) = self.data_sessions.contexts.get_mut(&id) else {
             return;
         };
         if session.is_registered {
+            let gnb = session.path_switched().filter(|_| is_switch);
             self.enter(id, Stage::Active, None, ctx);
-            return answer_update(update, Ok(Updated::default()), ctx);
+            return answer_update(update, Ok(Updated { nas: None, gnb }), ctx);
         }
         session.is_registered = true;
         let operation = RegisterSmf {

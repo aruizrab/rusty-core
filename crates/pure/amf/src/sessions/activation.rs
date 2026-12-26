@@ -82,7 +82,7 @@ impl Amf {
         activation.is_some_and(|it| it.questions.iter().any(|(other, _)| *other == question))
     }
 
-    /// An SMF has answered. If it was the last one, the phone gets its answer.
+    /// An SMF has answered.
     pub(super) fn activation_answered(
         &mut self,
         supi: Supi,
@@ -92,12 +92,26 @@ impl Amf {
         let Some(id) = self.phones.id_of(supi) else {
             return;
         };
+        if let Some(Some(activation)) = self.phones.activation(id) {
+            activation.questions.retain(|(other, _)| *other != question);
+        }
+        self.finish_activation(id, supi, ctx);
+    }
+
+    /// Once all SMFs have answered, the phone gets its answer. During a path switch, what they said
+    /// for the gNB still waits, and the gNB has to know of it first.
+    pub(crate) fn finish_activation(
+        &mut self,
+        id: AmfUeNgapId,
+        supi: Supi,
+        ctx: &mut Ctx<'_, Self>,
+    ) {
+        if self.phones.path_switch(id).is_some() {
+            return;
+        }
         let Some(waiting) = self.phones.activation(id) else {
             return;
         };
-        if let Some(activation) = waiting {
-            activation.questions.retain(|(other, _)| *other != question);
-        }
         let Some(activation) = waiting.take_if(|activation| activation.questions.is_empty()) else {
             return;
         };
