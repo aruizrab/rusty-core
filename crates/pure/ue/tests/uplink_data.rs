@@ -22,6 +22,7 @@ use rusty_core_codec::{
         ServiceRequest, ServiceType,
     },
     ngap::RrcEstablishmentCause,
+    session::SessionType,
 };
 use rusty_core_node::Time;
 use rusty_core_types::PduSessionId;
@@ -176,6 +177,23 @@ fn a_connected_phone_asks_too() {
     let failed = not_sent(1, SendFailure::NoUserPlane);
     assert_eq!(bench.wait(T3517), [failed]);
     assert_eq!(bench.ping(1), [later_request(&[1])]);
+}
+
+/// The network was never asked for what the phone wanted in the meantime.
+#[test]
+fn goes_on_after_a_request_without_an_answer() {
+    let mut bench = Bench::cut_off();
+    bench.tell(Command::OpenSession {
+        session: id(3),
+        session_type: SessionType::Ipv4,
+        dnn: None,
+    });
+    bench.accept(Some(&[1, 2]), &[]);
+    assert_eq!(bench.ping(1), [later_request(&[1])]);
+    assert_eq!(bench.ping(2), NOTHING);
+    let failed = not_sent(1, SendFailure::NoUserPlane);
+    assert_eq!(bench.wait(T3517), [later_request(&[2]), failed]);
+    assert_eq!(pings(&bench.ready(2)), [id(2)]);
 }
 
 #[test]

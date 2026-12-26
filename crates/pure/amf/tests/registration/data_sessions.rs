@@ -1101,6 +1101,24 @@ fn a_connection_can_end_while_its_user_planes_come_back() {
     assert_eq!(answer(&mut phone, &log), accept(&[9]));
 }
 
+/// A phone that registers from the start gets no answer to what it wanted before.
+#[test]
+fn a_new_registration_drops_the_user_planes_that_come_back() {
+    let (mut network, mut phone, asked) = waiting();
+    let request = returning(&network);
+    let log = network.uplink(protected(&mut phone, request));
+    let log = network.answer_registration(&log, Ok(()));
+    let log = network.answer_access_data(&log);
+    let accept = phone.open(log.nas()).unwrap();
+    assert!(matches!(accept, nas::Message::RegistrationAccept(_)));
+    network.uplink(protected(&mut phone, RegistrationComplete));
+    for (asked, number) in asked.iter().zip([5, 6]) {
+        let log = answer_update(&mut network, asked, Ok(activated(number)));
+        log.assert_silent();
+        assert_eq!(log.reported, []);
+    }
+}
+
 /// The SMF takes the tunnel down that it answers with, so the new gNB must not get it.
 #[test]
 fn an_answer_for_the_connection_before_does_not_reach_the_new_gnb() {
