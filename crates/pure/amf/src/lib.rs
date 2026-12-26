@@ -199,8 +199,7 @@ pub struct Config {
 }
 
 /// How many strangers an AMF remembers. Each can send only messages of limited length, also
-/// without these limits. Beyond a limit, it refuses without keeping
-/// anything.
+/// without these limits. Beyond a limit, it refuses without keeping anything.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Limits {
     /// How many gNBs can be connected.

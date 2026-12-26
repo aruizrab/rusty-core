@@ -279,5 +279,11 @@ fn a_registered_phone_can_ask_for_a_service_or_leave_in_a_flood() {
         let is_recognized = |event: &Event| matches!(event, Event::Recognized(_));
         assert!(log.reported.iter().any(is_recognized), "{leaves}");
         assert_eq!(network.amf().registration(supi()).is_none(), leaves);
+
+        // It does not take the place of a stranger.
+        network.wait(Duration::from_mins(2));
+        for number in 0..10 {
+            assert_eq!(stranger(&mut network, GNB, number).ausf.len(), 1);
+        }
     }
 }
