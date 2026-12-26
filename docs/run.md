@@ -74,6 +74,7 @@ There is one data network, `internet`. Phones get an IPv4 address there.
 
 With `access: sockets` under `n6`, phones reach real networks through ordinary sockets of the program. It needs no
 rights for that ([ADR 16](adr/0016-real-networks.md)). To the hosts there, all comes from the machine of the core.
+If you may change the network of the machine, a [TUN device](#a-tun-device) carries more.
 
 **Phones reach only public addresses.** Closed are private networks, the machine itself with all of its addresses, the
 addresses where clouds and clusters tell their machines secrets, such as `169.254.169.254`, and all other special ranges
@@ -91,17 +92,18 @@ addresses where clouds and clusters tell their machines secrets, such as `169.25
 
 What works and what does not:
 
-| Traffic | |
-|---|---|
-| Ping | Yes, if Linux lets the program send them. If not, the program says so at the start |
-| UDP, for example DNS | Yes, but hosts cannot write first, and answers of more than 65,463 octets get lost |
-| TCP | Not yet ([#29](https://github.com/aruizrab/rusty-core/issues/29)) |
-| Everything else, packets in fragments, IPv6 | No |
+| Traffic | Sockets | TUN device |
+|---|---|---|
+| Ping | If Linux lets the program send them. If not, the program says so at the start | Yes |
+| UDP, for example DNS | Yes, but hosts cannot write first, and answers of more than 65,463 octets get lost | Yes |
+| TCP | Not yet ([#29](https://github.com/aruizrab/rusty-core/issues/29)) | Yes |
+| Everything else in IPv4, packets in fragments | No | Yes, but no packets with IPv4 options |
+| IPv6 | No | No |
 
 A phone does not hear that a host cannot be reached or an address is closed. It only gets no answer ([#393](https://github.com/aruizrab/rusty-core/issues/393)). The program says
 once a second how many packets it refused.
 
-A phone can have 64 conversations at once, in all of its data sessions together, and all phones 512. For one more, it gives
+With sockets, a phone can have 64 conversations at once, in all of its data sessions together, and all phones 512. For one more, it gives
 up the one in which it was silent for longest. If all phones together have too many, one of those with the most does. A conversation also ends when the phone sends nothing for five minutes, or for pings one minute.
 
 Whether normal users can send pings is a setting of Linux, with the lowest and the highest number of their group. Docker
@@ -110,6 +112,36 @@ usually opens it for its containers. Elsewhere, for example for everybody:
 ```sh
 sudo sysctl net.ipv4.ping_group_range="0 2147483647"
 ```
+
+### A TUN device
+
+With `access: tun`, packets of phones go to the kernel of the machine as they are, and it forwards them. The program still
+needs no rights, but somebody who has them prepares the machine once after each start. For a device `rusty0` and the user
+that runs the program:
+
+```sh
+sudo ip tuntap add rusty0 mode tun user "$USER"
+sudo ip link set rusty0 up
+sudo ip route add 10.0.0.0/9 dev rusty0       # The addresses that phones get.
+sudo sysctl net.ipv4.ip_forward=1
+# Hosts see the address of the machine, because they do not know those of phones.
+sudo nft add table ip rusty0
+sudo nft 'add chain ip rusty0 nat { type nat hook postrouting priority srcnat; }'
+sudo nft 'add rule ip rusty0 nat iifname "rusty0" masquerade'
+```
+
+Then configure `n6: {access: tun, device: rusty0}`. `sudo ip link delete rusty0` and `sudo nft delete table ip rusty0`
+undo it.
+
+- **The same addresses are closed** as with sockets, and `allow` opens them. The program checks each packet of a phone
+  before the kernel gets it.
+- Hosts that reach the machine can now write to phones first, if they send packets for `10.0.0.0/9` to it. Answers of
+  phones go only to open addresses.
+- With `ip_forward`, the machine also forwards what others send through it. A firewall with a policy to drop forwarded
+  packets, as Docker sets it, needs a rule for the device.
+- If your own network has addresses in `10.0.0.0/9`, the route takes them away from the machine. Use a container or
+  another network namespace then.
+- There is no limit on conversations. The kernel has its own for all of them together.
 
 ## Who may attach
 

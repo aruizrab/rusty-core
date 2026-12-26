@@ -139,7 +139,7 @@ capture: {interfaces: [n1, n2, n2], measure_every: 1us}
         "4:18: gNBs are told this address, so \"any\" is not possible here. Name those of this machine",
         "4:38: the address 192.0.2.1 is already on line 4",
         "5:15: 224.0.0.1 is not the address of one machine",
-        "6:14: phones reach only a simulated host. Set `access` to `sockets` too",
+        "6:14: phones reach only a simulated host. Set `access` to `sockets` or `tun` too",
         "7:24: phones outside send N1 inside N2, so capture `n2`",
         "7:32: this interface is already on line 7",
         "7:52: `measure_every` has to be at least `1ms`",
@@ -151,6 +151,34 @@ capture: {interfaces: [n1, n2, n2], measure_every: 1us}
     let none = SMALL.to_owned() + "n2: {addresses: []}\n";
     let expected = ["6:17: N2 needs at least one address"];
     assert_eq!(problems(Configuration::parse(&none)), expected);
+}
+
+#[test]
+fn a_tun_device_needs_a_name() {
+    let parse = |n6: &str| Configuration::parse(&format!("{SMALL}n6: {n6}\n"));
+    let found = parse("{access: tun, device: rusty0, allow: [10.0.0.0/8]}").unwrap();
+    assert_eq!(found.n6.access, Access::Tun("rusty0".to_owned()));
+    let invalid = "a device has a name of 1 to 15 visible ASCII characters, without a slash or \
+                   colon";
+    for (n6, at, message) in [
+        (
+            "{access: tun}",
+            14,
+            "set `device` to the name of the TUN device too",
+        ),
+        ("{access: tun, device: ../../etc}", 27, invalid),
+        ("{access: tun, device: ..}", 27, invalid),
+        ("{access: tun, device: 'a b'}", 27, invalid),
+        ("{access: tun, device: ''}", 27, invalid),
+        ("{access: tun, device: sixteen-letters0}", 27, invalid),
+        (
+            "{access: sockets, device: rusty0}",
+            31,
+            "only a TUN device has a name. Set `access` to `tun` too",
+        ),
+    ] {
+        assert_eq!(problems(parse(n6)), [format!("6:{at}: {message}")], "{n6}");
+    }
 }
 
 /// It would say that the core can protect itself in a way that it cannot, or that keys may be

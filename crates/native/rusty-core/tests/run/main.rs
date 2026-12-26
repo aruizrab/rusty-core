@@ -64,6 +64,11 @@ struct Run {
 impl Run {
     /// Starts the core in the machine, and connects a radio.
     fn new(name: &str, has_module: bool, configuration: &str) -> Self {
+        Self::prepared(name, has_module, configuration, &[])
+    }
+
+    /// The same, but the machine runs these commands first.
+    fn prepared(name: &str, has_module: bool, configuration: &str, commands: &[&str]) -> Self {
         let keys = format!(
             "format: 1
 home_network: [{{id: 1, profile: b, private_key: {PRIVATE}}}]
@@ -75,6 +80,9 @@ subscribers: [{{supi: {SUPI}, k: {K}, opc: {OPC}}}]
         lab.vm
             .run("echo 1000 1000 >/proc/sys/net/ipv4/ping_group_range");
         lab.vm.run("mkdir /run; mount -t tmpfs tmpfs /run");
+        for command in commands {
+            lab.vm.run(command);
+        }
         lab.vm
             .run("cp /bin/rusty-core /run; user mark /run/rusty-core");
         for (file, content) in [("core", configuration), ("keys", &keys)] {
@@ -290,9 +298,47 @@ fn over_the_sctp_of_the_kernel() {
 #[test]
 #[ignore = "needs a virtual machine"]
 fn over_our_own_sctp_to_a_real_network() {
-    let open = "n6: {access: sockets, allow: [198.51.100.1, 192.0.2.0/24]}\n";
-    let configuration = format!("{CONFIGURATION}{open}");
-    let mut run = Run::new("run-network", false, &configuration);
+    let mut run = Run::new("run-network", false, &with_real_network("access: sockets"));
+    only_one_address_answers(&mut run, "198.51.100.2");
+
+    // Without that right, it says so.
+    let vm = &mut run.lab.vm;
+    vm.run("killall -TERM rusty-core; while pidof rusty-core; do sleep 0.1; done");
+    vm.run("echo 1 0 >/proc/sys/net/ipv4/ping_group_range");
+    vm.run("user with /run/rusty-core run core.yaml keys.yaml 2>&1 | grep pings");
+    run.lab
+        .wait_for_line("warning: pings of phones will not be answered");
+}
+
+/// The host outside sees the address of the phone, because nothing here changes it.
+#[test]
+#[ignore = "needs a virtual machine"]
+fn over_our_own_sctp_through_a_tun_device() {
+    let configuration = with_real_network("access: tun, device: rusty0");
+    let commands = [
+        "chmod 666 /dev/net/tun",
+        "user tun rusty0; ip link set rusty0 up; ip route add 10.0.0.0/9 dev rusty0",
+        "echo 1 >/proc/sys/net/ipv4/ip_forward",
+    ];
+    let mut run = Run::prepared("run-tun", false, &configuration, &commands);
+    only_one_address_answers(&mut run, "10.0.0.1");
+
+    // Without the device, it does not start.
+    let vm = &mut run.lab.vm;
+    vm.run("killall -TERM rusty-core; while pidof rusty-core; do sleep 0.1; done");
+    vm.run("ip link set rusty0 down; user with /run/rusty-core run core.yaml keys.yaml 2>&1");
+    run.lab.wait_for_line("the TUN device rusty0 is not up");
+    let vm = &mut run.lab.vm;
+    vm.run("ip link delete rusty0; user with /run/rusty-core run core.yaml keys.yaml 2>&1");
+    run.lab.wait_for_line("there is no TUN device rusty0");
+}
+
+fn with_real_network(access: &str) -> String {
+    format!("{CONFIGURATION}n6: {{{access}, allow: [198.51.100.1, 192.0.2.0/24]}}\n")
+}
+
+/// The host there sees the phone as `phone`.
+fn only_one_address_answers(run: &mut Run, phone: &str) {
     run.repeat(&Command::Register, Phone::is_registered);
     run.repeat(&open_session(), |phone| phone.data_sessions().count() == 1);
 
@@ -324,16 +370,8 @@ fn over_our_own_sctp_to_a_real_network() {
     assert!(run.pings.len() >= 3);
     for answer in &run.pings {
         assert_eq!(answer.from, common::ip("198.51.100.1"));
-        assert_eq!(answer.to, common::ip("198.51.100.2"));
+        assert_eq!(answer.to, common::ip(phone));
     }
-
-    // Without that right, it says so.
-    let vm = &mut run.lab.vm;
-    vm.run("killall -TERM rusty-core; while pidof rusty-core; do sleep 0.1; done");
-    vm.run("echo 1 0 >/proc/sys/net/ipv4/ping_group_range");
-    vm.run("user with /run/rusty-core run core.yaml keys.yaml 2>&1 | grep pings");
-    run.lab
-        .wait_for_line("warning: pings of phones will not be answered");
 }
 
 fn a_gnb_that_is_not_on_the_list_is_disconnected(name: &str, has_module: bool) {

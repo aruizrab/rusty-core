@@ -6,7 +6,7 @@ use core::net::{Ipv4Addr, SocketAddrV4};
 use crate::traffic::{Ipv4Header, checksum};
 
 /// The number of UDP in an IPv4 header.
-pub(crate) const UDP: u8 = 17;
+pub const UDP: u8 = 17;
 const IPV4_HEADER: usize = 20;
 const UDP_HEADER: usize = 8;
 

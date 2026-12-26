@@ -36,6 +36,8 @@ pub(super) struct Complaints {
     pub(super) lost_on_n6: u64,
     /// Where phones wanted to go and are not let.
     pub(super) closed: Strangers,
+    /// Where phones sent packets to the port of GTP-U.
+    pub(super) tunnels: Strangers,
     /// How many packets of phones were of a kind that cannot leave.
     pub(super) unsupported: u64,
     /// Those who tried to connect.
@@ -57,6 +59,7 @@ impl Complaints {
             lost,
             lost_on_n6,
             closed,
+            tunnels,
             unsupported,
             on_n2,
             on_n3,
@@ -76,8 +79,18 @@ impl Complaints {
             );
             texts.push(("n6", text));
         }
+        if let Some(last) = tunnels.last {
+            let count = tunnels.count;
+            let text = format!(
+                "refused packets to UDP port 2152, which is closed to phones at every address: \
+                 {count}, the last to {last}"
+            );
+            texts.push(("n6", text));
+        }
         if *unsupported > 0 {
-            let text = format!("dropped {unsupported} packets that are neither pings nor UDP");
+            let text = format!(
+                "dropped {unsupported} packets of a kind that cannot leave, see docs/run.md"
+            );
             texts.push(("n6", text));
         }
         for (interface, what, strangers) in [("n2", "connections", on_n2), ("n3", "packets", on_n3)]
@@ -149,7 +162,7 @@ mod tests {
             ),
             (
                 "n6",
-                "dropped 6 packets that are neither pings nor UDP".to_owned(),
+                "dropped 6 packets of a kind that cannot leave, see docs/run.md".to_owned(),
             ),
             ("n2", refused("connections")),
             ("n3", refused("packets")),
