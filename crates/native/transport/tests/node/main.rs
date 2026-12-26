@@ -38,6 +38,12 @@ fn start(name: &str, ours: &[&str], has_module: bool) -> Lab {
     lab
 }
 
+/// Ends the core without a warning, and waits until it is gone. Its port is taken until then.
+fn kill(lab: &mut Lab) {
+    let wait = "while pidof echo >/dev/null; do usleep 10000; done";
+    lab.vm.run(&format!("killall -9 echo; {wait}"));
+}
+
 /// Waits until our side says that its only association is over, and why.
 fn wait_for_end(lab: &mut Lab, reason: CloseReason) {
     lab.wait_until("closed", |lab| !lab.reasons().is_empty());
@@ -240,7 +246,7 @@ fn a_normal_user_needs_the_capability_or_the_module() {
         lab.exchange(id, 20, 1000, |_| {});
         lab.call(|endpoint, ctx| endpoint.shut_down(id, ctx));
         wait_for_end(lab, CloseReason::Finished);
-        lab.vm.run("killall echo");
+        kill(lab);
     };
 
     // The file does not have the capability.
@@ -272,6 +278,27 @@ fn a_normal_user_needs_the_capability_or_the_module() {
     exchange(&mut lab);
 }
 
+/// The kernel still says goodbye to the radios of the old core, and one of them is out of reach.
+#[test]
+#[ignore = "needs a virtual machine"]
+fn a_core_can_start_right_after_another() {
+    let mut lab = start("again", &OUR_V4, true);
+    lab.vm.run(&format!("{} &", echo("auto", &ITS_V4)));
+    lab.wait_for_line(KERNEL);
+    let id = lab.connect(&ITS_V4[..1]);
+    lab.exchange(id, 10, 100, |_| {});
+    lab.down.extend(OUR_V4.map(ip));
+    kill(&mut lab);
+    lab.vm.run(&format!("{} &", echo("auto", &ITS_V4)));
+    lab.wait_for_line(KERNEL);
+
+    lab.down.clear();
+    lab.host = Host::new(&OUR_V4, GNB_PORT + 1, config(), 2);
+    lab.seen = 0;
+    let id = lab.connect(&ITS_V4[..1]);
+    lab.exchange(id, 10, 100, |_| {});
+}
+
 #[test]
 #[ignore = "needs a virtual machine"]
 fn the_choice_can_be_forced() {
@@ -292,8 +319,8 @@ fn the_choice_can_be_forced() {
     assert!(line.contains("choose another port"), "{line}");
 
     // Less room than a message needs.
-    lab.vm
-        .run("killall echo; echo 16384 >/proc/sys/net/core/wmem_max");
+    kill(&mut lab);
+    lab.vm.run("echo 16384 >/proc/sys/net/core/wmem_max");
     lab.vm.run(&format!("{} &", echo("auto", &ITS_V4)));
     lab.wait_for_line(KERNEL);
     let id = lab.connect(&ITS_V4[..1]);

@@ -95,6 +95,10 @@ impl Listener {
         ])?;
         socket.set_recv_timeout(Some(PATIENCE))?;
         socket.set_send_timeout(Some(SEND_PATIENCE))?;
+        // After a crash, the kernel still says goodbye to the peers of the old program, which
+        // can take minutes if one is out of reach. This lets a new program have the port
+        // meanwhile. If another program still listens there, it is refused as before.
+        socket.set_reuse_address(true)?;
         let addresses = settings.addresses.iter();
         let addresses = addresses.map(|&address| SocketAddr::new(address, settings.port));
         socket.bindx_add(&addresses.collect::<Vec<_>>())?;
