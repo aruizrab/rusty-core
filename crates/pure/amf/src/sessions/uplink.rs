@@ -157,7 +157,9 @@ impl Amf {
             // They do not answer a task.
             FromGnb::HandoverRequired(_)
             | FromGnb::HandoverAccepted(_)
-            | FromGnb::HandoverRefused(_) => return,
+            | FromGnb::HandoverRefused(_)
+            | FromGnb::PathSwitch(_)
+            | FromGnb::NoPathSwitch(_) => return,
         };
         let radio = self.phones.radio(id);
         let client = radio.and_then(|radio| radio.answered(session, task, succeeded));
@@ -181,7 +183,7 @@ impl Amf {
         nas: Option<NasContainer>,
         gnb: Option<FromGnb>,
         ctx: &mut Ctx<'_, Self>,
-    ) {
+    ) -> RequestId {
         let operation = UpdateSmContext {
             context: owner.context,
             nas,
@@ -189,7 +191,20 @@ impl Amf {
             user_plane: None,
             handover: None,
         };
-        self.send_update(owner.smf, supi, session, operation, ctx);
+        self.send_update(owner.smf, supi, session, operation, ctx)
+    }
+
+    /// Tells the SMF of a session whether the new gNB of the phone has it. Returns the number of
+    /// the question, if there is such a session.
+    pub(crate) fn report_switch(
+        &mut self,
+        supi: Supi,
+        session: PduSessionId,
+        gnb: FromGnb,
+        ctx: &mut Ctx<'_, Self>,
+    ) -> Option<RequestId> {
+        let owner = self.sessions.route(supi, session)?.owner()?;
+        Some(self.update(owner, supi, session, None, Some(gnb), ctx))
     }
 
     /// Has the SMFs take down the user plane of a phone whose connection ends (TS 23.502

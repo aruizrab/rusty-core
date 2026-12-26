@@ -14,8 +14,8 @@ use serde::{Deserialize, Serialize};
 use super::{
     Cause, CauseProtocol, Criticality, CriticalityDiagnostics, DecodeError, EncodeError, Fault,
     HandoverAcceptedTransfer, HandoverCommandTransfer, HandoverRefusedTransfer,
-    HandoverRequiredTransfer, IeDiagnostics, NasPdu, SourceContainer, TargetContainer,
-    TriggeringMessage,
+    HandoverRequiredTransfer, IeDiagnostics, NasPdu, PathNotSwitchedTransfer, PathSwitchTransfer,
+    PathSwitchedTransfer, SourceContainer, TargetContainer, TriggeringMessage,
     aper::{Aper, Decoder, Read, Unreadable, Unwritable, Write, begin_sequence, write_list},
     elements::{encode, message_list},
     error::Header,
@@ -637,6 +637,9 @@ sequence_transfers! {
     HandoverRefusedTransfer, "Never, but the other parts have errors.";
     SourceContainer, "If there are more than 256 sessions, a session has no flow or more than 64, the number of cells is not from 1 to 16, or the phone was longer in one than [`VisitedCell::MAX_SECONDS`](super::VisitedCell::MAX_SECONDS).";
     TargetContainer, "Never, but the other parts have errors.";
+    PathSwitchTransfer, "If there is no flow, or more than 64.";
+    PathSwitchedTransfer, "Never, but the other parts have errors.";
+    PathNotSwitchedTransfer, "Never, but the other parts have errors.";
 }
 
 /// The gNB set a session up (TS 38.413 §9.3.4.2).

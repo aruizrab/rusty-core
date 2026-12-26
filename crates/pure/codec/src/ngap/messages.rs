@@ -560,6 +560,62 @@ messages! {
         19 Ignore Optional diagnostics: CriticalityDiagnostics,
     }
 
+    /// A phone moved to another gNB, which knows it from the old one (TS 38.413 §9.2.3.8). The new
+    /// gNB sends this.
+    PathSwitchRequest = 25 Initiating Reject {
+        /// The number that the new gNB gave the phone.
+        85 Reject Required ran_ue_id: RanUeNgapId,
+        /// The number that the AMF gave the phone while it was at the old gNB.
+        100 Reject Required amf_ue_id: AmfUeNgapId,
+        /// Where the phone is.
+        121 Ignore Expected location: UserLocation,
+        /// The algorithms that the phone supports, as the old gNB said.
+        119 Ignore Expected security_capabilities: UeSecurityCapabilities,
+        /// The sessions that the new gNB has, 1 to 256, each with a
+        /// [`PathSwitchTransfer`](super::PathSwitchTransfer).
+        76 Reject Required sessions: Vec<SessionItem>,
+        /// Those that it does not have, 1 to 256, each with a
+        /// [`PathNotSwitchedTransfer`](super::PathNotSwitchedTransfer).
+        57 Ignore Optional failed: Vec<SessionItem>,
+    }
+
+    /// Packets for the phone go to the new gNB from now on (TS 38.413 §9.2.3.9).
+    PathSwitchRequestAcknowledge = 25 SuccessfulOutcome Reject {
+        /// The number that the AMF gave the phone.
+        10 Ignore Required amf_ue_id: AmfUeNgapId,
+        /// The number that the gNB gave the phone.
+        85 Ignore Required ran_ue_id: RanUeNgapId,
+        /// The algorithms that the phone supports, if the gNB does not know them right.
+        119 Reject Optional security_capabilities: UeSecurityCapabilities,
+        /// What the key of the next gNB is made from.
+        93 Reject Required security_context: SecurityContext,
+        /// Whether that comes from a new key of the AMF.
+        41 Reject Flag has_new_key: Requested,
+        /// The sessions that were switched, 1 to 256, each with a
+        /// [`PathSwitchedTransfer`](super::PathSwitchedTransfer).
+        77 Ignore Expected switched: Vec<SessionItem>,
+        /// Those that were not, 1 to 256, each with a
+        /// [`PathNotSwitchedTransfer`](super::PathNotSwitchedTransfer).
+        68 Ignore Optional released: Vec<SessionItem>,
+        /// The slices the phone may use, 1 to 8.
+        0 Reject Required allowed_slices: Vec<Snssai>,
+        /// What was not understood in the request.
+        19 Ignore Optional diagnostics: CriticalityDiagnostics,
+    }
+
+    /// No session was switched (TS 38.413 §9.2.3.10).
+    PathSwitchRequestFailure = 25 UnsuccessfulOutcome Reject {
+        /// The number that the AMF gave the phone.
+        10 Ignore Required amf_ue_id: AmfUeNgapId,
+        /// The number that the gNB gave the phone.
+        85 Ignore Required ran_ue_id: RanUeNgapId,
+        /// The sessions, 1 to 256, each with a
+        /// [`PathNotSwitchedTransfer`](super::PathNotSwitchedTransfer).
+        69 Ignore Expected released: Vec<SessionItem>,
+        /// What was not understood in the request.
+        19 Ignore Optional diagnostics: CriticalityDiagnostics,
+    }
+
     /// Reports a fault in a message that has no answer of its own
     /// (TS 38.413 §9.2.6.13). A sender sets the cause, the diagnostics or both
     /// (§8.7.5.2).
@@ -610,6 +666,9 @@ impl Message {
             | Self::HandoverRequestAcknowledge(_)
             | Self::HandoverFailure(_)
             | Self::HandoverNotify(_)
+            | Self::PathSwitchRequest(_)
+            | Self::PathSwitchRequestAcknowledge(_)
+            | Self::PathSwitchRequestFailure(_)
             | Self::HandoverCancel(_)
             | Self::HandoverCancelAcknowledge(_) => true,
             // It answers in the way of the faulty message, and must name the phone if
