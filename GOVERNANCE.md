@@ -32,7 +32,8 @@ An agent may merge a pull request, its own included, when all of this is true:
 - every review comment is resolved.
 
 The agent that merges checks each point on GitHub first and squash-merges with
-the head commit pinned, so nothing slips in after the review.
+the head commit pinned, so nothing slips in after the review. It waits while the
+maintainer makes a release, as [Releasing](docs/releasing.md#official-release) says.
 
 These wait for the maintainer, who decides on the issue or pull request:
 
