@@ -3,7 +3,8 @@ name: verify-run
 description: "Check a change to the command run of Rusty Core, the core in real time with real sockets, by starting it and trying to break it. Use for changes to run, its configuration and key files, SCTP, N2, N3 or N6 sockets, but not for docs, tests or CI alone."
 ---
 
-Do this as [verify](../verify/SKILL.md) says, with these differences. [docs/run.md](../../../docs/run.md) describes the command.
+Do this as [verify](../verify/SKILL.md) says, with these differences. [docs/run.md](../../../docs/run.md) describes
+the command.
 
 ## 1. Build and start
 
@@ -28,8 +29,8 @@ chmod 600 "$out/keys.yaml"
 sleep 1; cat "$out/log"                                                  # The line with n2 says which SCTP it uses.
 ```
 
-It needs root or `cap_net_raw`, unless the kernel has SCTP. Stop it with `kill -INT $pid; wait $pid; echo $?`. That should
-print 0 and finish the recording.
+It needs root or `cap_net_raw`, unless the kernel has SCTP. Stop it with `kill -INT $pid; wait $pid; echo $?`. That
+should print 0 and finish the recording.
 
 ## 2. Send it something
 
