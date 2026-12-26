@@ -9,7 +9,10 @@ use rusty_core_codec::{
     },
     sbi::{
         Request, RequestId,
-        nsmf::{self, CreateSmContext, FromGnb, ReleaseSmContext, UpdateSmContext, UserPlaneState},
+        nsmf::{
+            self, CreateSmContext, FromGnb, HandoverState, ReleaseSmContext, UpdateSmContext,
+            UserPlaneState,
+        },
     },
 };
 use rusty_core_node::{Ctx, NodeId};
@@ -213,7 +216,7 @@ impl Amf {
 
     /// Asks the SMF of a session for a user plane or for the end of one. Returns the number of
     /// the question, if there is such a session.
-    pub(super) fn change_user_plane(
+    pub(crate) fn change_user_plane(
         &mut self,
         supi: Supi,
         session: PduSessionId,
@@ -228,6 +231,28 @@ impl Amf {
             gnb: None,
             user_plane: Some(to),
             handover: None,
+        };
+        Some(self.send_update(smf, supi, session, operation, ctx))
+    }
+
+    /// Tells the SMF of a session how far a handover is. Returns the number of the question, if
+    /// there is such a session.
+    pub(crate) fn report_handover(
+        &mut self,
+        supi: Supi,
+        session: PduSessionId,
+        state: HandoverState,
+        gnb: Option<FromGnb>,
+        ctx: &mut Ctx<'_, Self>,
+    ) -> Option<RequestId> {
+        let route = self.sessions.route(supi, session)?;
+        let Owner { smf, context } = route.owner()?;
+        let operation = UpdateSmContext {
+            context,
+            nas: None,
+            gnb,
+            user_plane: None,
+            handover: Some(state),
         };
         Some(self.send_update(smf, supi, session, operation, ctx))
     }

@@ -107,6 +107,9 @@ impl Amf {
         };
         let kind = request.kind;
         ctx.emit(|| Event::ServiceRequested { phone: id, kind });
+        // A user plane that comes back would have to wait for the end of a handover, but its gNB
+        // has to know of it before the answer.
+        self.stop_moving(id, ctx);
         if let Some(accept) = self.serve_sessions(id, supi, request, ctx) {
             self.send(id, accept, ctx);
             ctx.emit(|| Event::ServiceAccepted(id));

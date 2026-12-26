@@ -111,7 +111,7 @@ impl Amf {
             }
             // If the Registration Accept arrived, the phone leaves. Otherwise it ignores the
             // request (§5.5.1.2.7 g), which is sent again until the AMF gives up.
-            Reach::Accepted(id) | Reach::Registered(id) => {
+            Reach::Accepted(id) | Reach::HandingOver(id) | Reach::Registered(id) => {
                 self.stop_challenge(id, ctx);
                 self.end_registration(supi, Departure::Removed(cause), ctx);
                 self.send_removal(id, cause, ctx);

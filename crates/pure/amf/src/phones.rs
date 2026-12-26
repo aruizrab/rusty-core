@@ -9,15 +9,18 @@ use alloc::{
 
 use rusty_core_codec::{
     nas::{GmmCause, KeySet, SecurityContext, UeSecurityCapability},
-    ngap::{AmfUeNgapId, Cause, CauseRadioNetwork, RanUeNgapId},
+    ngap::{self, AmfUeNgapId, Cause, CauseRadioNetwork, ChainingCount, RanUeNgapId},
     sbi::{RequestId, SupiOrSuci, nausf::Authentication},
 };
-use rusty_core_crypto::key::{KAmf, KGnb, exposed};
+use rusty_core_crypto::key::{KAmf, KGnb, NextHop, exposed};
 use rusty_core_node::{NodeId, TimerId};
-use rusty_core_types::{Guti, Snssai, Supi, Tai, Tmsi};
+use rusty_core_types::{Guti, PduSessionId, Snssai, Supi, Tai, Tmsi};
 use serde::{Deserialize, Serialize};
 
-use crate::sessions::{Activation, Delivery, radio::RadioSessions};
+use crate::{
+    handover::Handover,
+    sessions::{Activation, Delivery, radio::RadioSessions},
+};
 
 /// How many messages can wait for one phone. Our choice: two for each of the 15 sessions
 /// that a phone can have (TS 24.007 §11.2.3.1b), and some more.
@@ -60,11 +63,31 @@ struct Phone {
     radio: RadioSessions,
     /// The user planes that the phone waits for, if it asked for some.
     activation: Option<Box<Activation>>,
+    /// Its way to another gNB.
+    handover: Option<Box<Handover>>,
+    /// Where the next key for a gNB comes from, once one has a key.
+    keys: Option<KeyChain>,
     /// What a phone that is registered needs to come back, unless its step has that.
     profile: Option<Box<Profile>>,
     /// Whether it counts as new: it did not prove who it is, lost its keys, or has a newer
     /// connection. All others belong to different subscribers.
     is_new: bool,
+    /// Whether the phone has another connection that counts for it. This one is for a handover, or
+    /// left over from it.
+    is_second: bool,
+}
+
+/// Where the next key for the radio comes from (TS 33.501 §6.9.2.1.1). It is made only when a
+/// gNB needs it, which gives the same as to make it in advance.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+enum KeyChain {
+    /// The gNB got this key, with the count 0.
+    Start(#[serde(with = "exposed")] KGnb),
+    /// The last key that a gNB got after that, and its count.
+    Link(ChainingCount, #[serde(with = "exposed")] NextHop),
+    /// The phone has a new `K_AMF`, but its gNB still has a key from the old one (issue #141).
+    /// This one is from the new one, and starts a chain once a gNB uses it.
+    Changed(#[serde(with = "exposed")] KGnb),
 }
 
 impl Phone {
@@ -112,6 +135,8 @@ pub(crate) enum Reach {
     /// It is registered, and was told to use new keys. It takes the old ones for wrong
     /// from then on, and the AMF cannot use the new ones before the phone confirms them.
     ChangingKeys(AmfUeNgapId),
+    /// It is registered, and another gNB is about to take it over.
+    HandingOver(AmfUeNgapId),
     /// It is registered and connected.
     Registered(AmfUeNgapId),
 }
@@ -302,6 +327,10 @@ pub(crate) struct Phones {
     new_at: BTreeMap<NodeId, usize>,
     /// The connected phones of each gNB, by the numbers that it gave them.
     by_gnb: BTreeMap<NodeId, BTreeMap<RanUeNgapId, AmfUeNgapId>>,
+    /// The phones that are about to move, by the number that they get at their new gNB. Once
+    /// that gNB waits for them, they have a second connection there, which nothing knows by the
+    /// identity of the phone.
+    moving: BTreeMap<AmfUeNgapId, AmfUeNgapId>,
     /// Who has each temporary number, connected or not.
     by_tmsi: BTreeMap<Tmsi, Supi>,
     /// Those without a connection. There is one entry at most for each subscriber.
@@ -312,9 +341,10 @@ pub(crate) struct Phones {
 }
 
 impl Phones {
-    /// How many are connected.
+    /// How many are connected. One that moves counts once.
     pub(crate) fn connected(&self) -> usize {
-        self.by_id.len()
+        let phones = self.by_id.values();
+        phones.filter(|phone| !phone.is_second).count()
     }
 
     /// How many are registered.
@@ -333,7 +363,7 @@ impl Phones {
                 continue;
             };
             self.next_id += 1;
-            if !self.by_id.contains_key(&id) {
+            if !self.by_id.contains_key(&id) && !self.moving.contains_key(&id) {
                 return id;
             }
         }
@@ -343,6 +373,12 @@ impl Phones {
     /// number in `connection`.
     pub(crate) fn connect(&mut self, connection: Connection, step: Step) -> AmfUeNgapId {
         let id = self.new_id();
+        self.add(id, connection, step);
+        *self.new_at.entry(connection.gnb).or_default() += 1;
+        id
+    }
+
+    fn add(&mut self, id: AmfUeNgapId, connection: Connection, step: Step) {
         let phone = Phone {
             connection,
             step,
@@ -356,14 +392,15 @@ impl Phones {
             held: Vec::new(),
             radio: RadioSessions::default(),
             activation: None,
+            handover: None,
+            keys: None,
             profile: None,
             is_new: true,
+            is_second: false,
         };
         self.by_id.insert(id, phone);
         let there = self.by_gnb.entry(connection.gnb).or_default();
         there.insert(connection.ran_id, id);
-        *self.new_at.entry(connection.gnb).or_default() += 1;
-        id
     }
 
     /// How many connections at this gNB and in total do not belong to a phone that proved who it
@@ -679,6 +716,166 @@ impl Phones {
         self.by_id.get_mut(&id).map(|phone| &mut phone.activation)
     }
 
+    /// The handover of a phone.
+    pub(crate) fn handover(&mut self, id: AmfUeNgapId) -> Option<&mut Handover> {
+        self.by_id.get_mut(&id)?.handover.as_deref_mut()
+    }
+
+    /// Whether a phone has nothing else to do, so that another gNB can take it over.
+    pub(crate) fn can_move(&self, id: AmfUeNgapId) -> bool {
+        let phone = self.by_id.get(&id);
+        phone.is_some_and(|phone| {
+            matches!(phone.step, Step::Registered { .. })
+                && phone.released.is_none()
+                && phone.handover.is_none()
+                && phone.activation.is_none()
+        })
+    }
+
+    /// The phone gets the number `new_id` at another gNB.
+    pub(crate) fn begin_handover(
+        &mut self,
+        id: AmfUeNgapId,
+        new_id: AmfUeNgapId,
+        handover: Handover,
+    ) {
+        if let Some(phone) = self.by_id.get_mut(&id) {
+            phone.handover = Some(Box::new(handover));
+            self.moving.insert(new_id, id);
+        }
+    }
+
+    /// Who gets this number after a handover.
+    pub(crate) fn moves_to(&self, new_id: AmfUeNgapId) -> Option<AmfUeNgapId> {
+        self.moving.get(&new_id).copied()
+    }
+
+    /// The phones that are about to move to a gNB, if it did not answer yet.
+    pub(crate) fn asked_of(&self, gnb: NodeId) -> Vec<AmfUeNgapId> {
+        let is_there = |id: &AmfUeNgapId| {
+            let handover = self.by_id.get(id).and_then(|phone| phone.handover.as_ref());
+            handover.is_some_and(|handover| handover.waits_for_gnb(gnb))
+        };
+        self.moving.values().copied().filter(is_there).collect()
+    }
+
+    /// The new gNB does not wait for the phone any more.
+    pub(crate) fn forget_target(&mut self, new_id: AmfUeNgapId) {
+        self.moving.remove(&new_id);
+    }
+
+    /// The new gNB waits for a phone. Its gNB must not have another phone with the number in
+    /// `connection`.
+    pub(crate) fn expect(&mut self, new_id: AmfUeNgapId, connection: Connection) {
+        self.add(new_id, connection, Step::Release);
+        // The AMF knows who comes.
+        if let Some(phone) = self.by_id.get_mut(&new_id) {
+            phone.is_new = false;
+            phone.is_second = true;
+        }
+    }
+
+    pub(crate) fn end_handover(&mut self, id: AmfUeNgapId) -> Option<Handover> {
+        let handover = self.by_id.get_mut(&id)?.handover.take()?;
+        self.moving.remove(&handover.new_id());
+        Some(*handover)
+    }
+
+    /// The phone is at its new gNB, in this tracking area if the gNB said so, with these
+    /// sessions. Returns the sessions that only the old gNB has.
+    pub(crate) fn move_connection(
+        &mut self,
+        id: AmfUeNgapId,
+        new_id: AmfUeNgapId,
+        area: Option<Tai>,
+        sessions: &[PduSessionId],
+    ) -> Vec<PduSessionId> {
+        let Some(mut old) = self.by_id.remove(&id) else {
+            return Vec::new();
+        };
+        let mut left = Vec::new();
+        if let Some(new) = self.by_id.get_mut(&new_id) {
+            left = old.radio.take();
+            left.retain(|session| !sessions.contains(session));
+            new.radio = RadioSessions::with(sessions);
+            new.connection.tracking_area = area.unwrap_or(new.connection.tracking_area);
+            new.step = core::mem::replace(&mut old.step, Step::Release);
+            new.supi = old.supi.take();
+            new.numbers = core::mem::take(&mut old.numbers);
+            new.security = old.security.take();
+            new.held = core::mem::take(&mut old.held);
+            new.activation = old.activation.take();
+            new.keys = old.keys.take().map(|keys| match keys {
+                KeyChain::Changed(key) => KeyChain::Start(key),
+                keys => keys,
+            });
+            new.profile = old.profile.take();
+            new.has_context = true;
+            new.is_second = false;
+            old.is_second = true;
+            if let Some(supi) = new.supi {
+                self.by_supi.insert(supi, new_id);
+            }
+        }
+        self.by_id.insert(id, old);
+        left
+    }
+
+    /// A gNB got this key for the phone.
+    pub(crate) fn use_key(&mut self, id: AmfUeNgapId, key: KGnb) {
+        if let Some(phone) = self.by_id.get_mut(&id) {
+            phone.keys = Some(KeyChain::Start(key));
+        }
+    }
+
+    /// The phone has new keys, from which this one is made. Its gNB does not get it.
+    pub(crate) fn change_key(&mut self, id: AmfUeNgapId, key: KGnb) {
+        let phone = self.by_id.get_mut(&id);
+        if let Some(keys) = phone.and_then(|phone| phone.keys.as_mut()) {
+            *keys = KeyChain::Changed(key);
+        }
+    }
+
+    /// What the new gNB of a phone makes its key from (TS 33.501 §6.9.2.3.3), and whether the
+    /// phone has to start with a new key of the AMF for that. Otherwise, no two gNBs get the
+    /// same, even if one of them does not get the phone.
+    pub(crate) fn key_for_handover(
+        &mut self,
+        id: AmfUeNgapId,
+    ) -> Option<(ngap::SecurityContext, bool)> {
+        let phone = self.by_id.get_mut(&id)?;
+        let k_amf = &phone.security.as_ref()?.k_amf;
+        let (count, key) = match phone.keys.as_ref()? {
+            // The key with the count 1 is never used (TS 33.501 §6.9.2.1.1,
+            // note 3).
+            KeyChain::Start(k_gnb) => {
+                let first = NextHop::first(k_amf, k_gnb);
+                (ChainingCount::default().next(), first.next(k_amf))
+            }
+            KeyChain::Link(count, next_hop) => (*count, next_hop.next(k_amf)),
+            KeyChain::Changed(k_gnb) => {
+                let context = ngap::SecurityContext {
+                    chaining_count: ChainingCount::default(),
+                    next_hop: ngap::KGnb::from_bytes(*k_gnb.as_bytes()),
+                };
+                return Some((context, true));
+            }
+        };
+        let chaining_count = count.next();
+        let next_hop = ngap::KGnb::from_bytes(*key.as_bytes());
+        phone.keys = Some(KeyChain::Link(chaining_count, key));
+        let context = ngap::SecurityContext {
+            chaining_count,
+            next_hop,
+        };
+        Some((context, false))
+    }
+
+    /// What a registered phone may have.
+    pub(crate) fn profile(&self, id: AmfUeNgapId) -> Option<Profile> {
+        Profile::of(&self.by_id.get(&id)?.step)
+    }
+
     /// The connection of a phone.
     pub(crate) fn id_of(&self, supi: Supi) -> Option<AmfUeNgapId> {
         self.by_supi.get(&supi).copied()
@@ -723,31 +920,41 @@ impl Phones {
         (security.key_set == key_set).then_some(security)
     }
 
+    /// The connection of the phone that uses this temporary number.
+    pub(crate) fn connected_with(&self, tmsi: Tmsi) -> Option<AmfUeNgapId> {
+        let supi = self.by_tmsi.get(&tmsi)?;
+        self.by_supi.get(supi).copied()
+    }
+
     /// Gives a new connection to the phone that uses this temporary number, with its
-    /// keys. Returns the connection that it had before.
-    pub(crate) fn resume(&mut self, id: AmfUeNgapId, tmsi: Tmsi) -> Option<AmfUeNgapId> {
-        let supi = *self.by_tmsi.get(&tmsi)?;
-        let (security, numbers, profile, old) = if let Some(absent) = self.absent.remove(&supi) {
-            (Some(absent.security), absent.numbers, absent.profile, None)
+    /// keys.
+    pub(crate) fn resume(&mut self, id: AmfUeNgapId, tmsi: Tmsi) {
+        let Some(&supi) = self.by_tmsi.get(&tmsi) else {
+            return;
+        };
+        let (security, numbers, profile) = if let Some(absent) = self.absent.remove(&supi) {
+            (Some(absent.security), absent.numbers, absent.profile)
         } else {
-            let old = *self.by_supi.get(&supi)?;
-            let phone = self.by_id.get_mut(&old)?;
+            let old = self.by_supi.get(&supi);
+            let Some(phone) = old.and_then(|old| self.by_id.get_mut(old)) else {
+                return;
+            };
             let numbers = core::mem::take(&mut phone.numbers);
             phone.remember();
             let profile = phone.profile.take();
-            (phone.security.take(), numbers, profile, Some(old))
+            (phone.security.take(), numbers, profile)
         };
         // Now it is clear which number the phone has.
         self.free(numbers);
         self.by_tmsi.insert(tmsi, supi);
         self.by_supi.insert(supi, id);
-        let phone = self.by_id.get_mut(&id)?;
-        phone.supi = Some(supi);
-        phone.numbers.confirmed = Some(tmsi);
-        phone.security = security;
-        phone.profile = profile;
+        if let Some(phone) = self.by_id.get_mut(&id) {
+            phone.supi = Some(supi);
+            phone.numbers.confirmed = Some(tmsi);
+            phone.security = security;
+            phone.profile = profile;
+        }
         self.no_longer_new(id);
-        old
     }
 
     /// Records who a phone is. Returns the connection that the same phone had before.
@@ -835,6 +1042,7 @@ impl Phones {
             Step::Accepted { .. } => Reach::Accepted(id),
             _ if phone.step.registration().is_none() => Reach::Registering(id),
             Step::SecurityMode { .. } => Reach::ChangingKeys(id),
+            _ if phone.handover.is_some() => Reach::HandingOver(id),
             _ => Reach::Registered(id),
         }
     }

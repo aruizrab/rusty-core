@@ -50,7 +50,7 @@ impl Amf {
         let owner = match self.phones.reach(supi) {
             Reach::Unknown => Err(namf::Error::ContextNotFound),
             Reach::Registering(_) | Reach::Accepted(_) => Err(namf::Error::RegistrationOngoing),
-            Reach::Idle | Reach::ChangingKeys(_) | Reach::Registered(_) => {
+            Reach::Idle | Reach::ChangingKeys(_) | Reach::HandingOver(_) | Reach::Registered(_) => {
                 self.sessions.served_by(smf, supi, session)
             }
         };
@@ -130,6 +130,21 @@ impl Amf {
         };
         let owner = Owner { smf, context };
         let mut result = response.result;
+        let is_gone = matches!(&result, Err(error) if error.error == nsmf::Error::ContextNotFound);
+        if let Some(id) = self.phones.id_of(supi)
+            && let Some(handover) = self.phones.handover(id)
+            && handover.waits_for(response.id)
+        {
+            if is_gone && self.sessions.is_current(supi, session, owner) {
+                self.sessions.remove(supi, session);
+                ctx.emit(|| Event::SessionReleased { supi, session });
+            }
+            let about = (response.id, session);
+            return self.handover_answered(id, supi, about, result, ctx);
+        }
+        // The handover ended since.
+        let (Ok(Updated { gnb, .. }) | Err(UpdateError { gnb, .. })) = &mut result;
+        gnb.take_if(|command| matches!(command, ToGnb::HandOver(_) | ToGnb::DoNotHandOver(_)));
         // The SMF was told since that the connection ended for which this gNB information was.
         if let Ok(Updated { gnb, .. }) = &mut result
             && !self.is_activating(supi, response.id)
@@ -202,10 +217,45 @@ impl Amf {
         ctx.send(smf, Message::Nsmf(response));
     }
 
-    /// Handles what waited for a phone to switch to new keys.
+    /// Lets the connection of a phone go that comes back on another one. Returns the messages that
+    /// wait for the phone itself. What waited for the gNB fails, as for any lost connection.
+    pub(crate) fn leave_connection(
+        &mut self,
+        old: AmfUeNgapId,
+        ctx: &mut Ctx<'_, Self>,
+    ) -> Vec<Delivery> {
+        let held = self.phones.take_held(old);
+        let (messages, others): (Vec<_>, _) = held.into_iter().partition(Delivery::is_for_phone);
+        for other in others {
+            self.hold(old, other, ctx);
+        }
+        self.replace(old, ctx);
+        let for_phone = |message| Delivery {
+            // The new gNB does not have the session.
+            gnb: None,
+            ..message
+        };
+        messages.into_iter().map(for_phone).collect()
+    }
+
+    /// Handles what waited for a phone to switch to new keys or to another gNB.
     pub(crate) fn deliver_held(&mut self, held: Vec<Delivery>, ctx: &mut Ctx<'_, Self>) {
         for delivery in held {
             self.deliver(delivery, ctx);
+        }
+    }
+
+    /// Sends what waited for a phone that is about to do something else, which would have others
+    /// wait or be refused.
+    pub(crate) fn deliver_now(
+        &mut self,
+        id: AmfUeNgapId,
+        held: Vec<Delivery>,
+        ctx: &mut Ctx<'_, Self>,
+    ) {
+        for delivery in held {
+            let result = self.pass_on(id, &delivery, ctx);
+            report_delivery(&delivery, result, ctx);
         }
     }
 
@@ -233,7 +283,9 @@ impl Amf {
     pub(super) fn deliver(&mut self, delivery: Delivery, ctx: &mut Ctx<'_, Self>) {
         let reach = self.phones.reach(delivery.supi);
         let result = match reach {
-            Reach::ChangingKeys(id) => return self.hold(id, delivery, ctx),
+            Reach::ChangingKeys(id) | Reach::HandingOver(id) => {
+                return self.hold(id, delivery, ctx);
+            }
             // What is only for the gNB uses up no counts.
             Reach::Registered(id) if delivery.nas.is_some() && self.phones.saves_counts(id) => {
                 self.hold(id, delivery, ctx);
@@ -285,7 +337,7 @@ impl Amf {
     /// Lets something wait until the phone has its new keys, unless too much does already.
     /// Then it is dropped, and the SMF learns that if it asked for the delivery. What it only
     /// answered to the phone or the gNB is lost like a message on the radio.
-    fn hold(&mut self, id: AmfUeNgapId, delivery: Delivery, ctx: &mut Ctx<'_, Self>) {
+    pub(crate) fn hold(&mut self, id: AmfUeNgapId, delivery: Delivery, ctx: &mut Ctx<'_, Self>) {
         if let Some(delivery) = self.phones.hold(id, delivery) {
             let error = namf::Error::InsufficientResources;
             report_delivery(&delivery, Err(error), ctx);
@@ -398,6 +450,12 @@ impl Amf {
 }
 
 impl Delivery {
+    /// Whether the phone needs it also without what the gNB would do.
+    const fn is_for_phone(&self) -> bool {
+        let sets_up = matches!(&self.gnb, Some(part) if matches!(part.command, ToGnb::SetUp(_)));
+        self.nas.is_some() && !sets_up
+    }
+
     /// For the session with this number. It has no content yet.
     pub(super) const fn new(supi: Supi, session: PduSessionId) -> Self {
         Self {

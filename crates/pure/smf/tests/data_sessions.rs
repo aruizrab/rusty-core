@@ -2613,6 +2613,17 @@ fn a_session_without_a_tunnel_does_not_move() {
     assert_eq!(answer.unwrap_err().error, nsmf::Error::SystemFailure);
     let answer = core.hand_over(context, HandoverState::Completed, Some(takes_over(1)));
     assert_eq!(answer.unwrap_err().error, nsmf::Error::N2SmError);
+    // The AMF does not join it with what the phone says.
+    let operation = UpdateSmContext {
+        context,
+        nas: Some(message(None, ReleaseRequest { cause: None })),
+        gnb: None,
+        user_plane: None,
+        handover: Some(HandoverState::Cancelled),
+    };
+    core.send_update(AMF, operation);
+    let error = core.updated().0.unwrap_err().error;
+    assert_eq!(error, nsmf::Error::N2SmError);
     assert_suspended(&core);
 }
 

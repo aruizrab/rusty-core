@@ -91,6 +91,9 @@ pub enum Timer {
     Release(AmfUeNgapId),
     /// T3513: a phone without a connection has to answer when it is called.
     Paging(Supi),
+    /// The new gNB of a phone and the SMFs have to prepare a handover, and then the phone has to
+    /// arrive.
+    Handover(AmfUeNgapId),
 }
 
 /// What the AMF reports about itself. It names a phone by the number that it gave
@@ -206,6 +209,29 @@ pub enum Event {
     },
     /// The AMF should make a phone leave that is not registered.
     NothingToDeregister(Supi),
+    /// A gNB wants another one to take over a phone.
+    HandoverStarted {
+        /// The phone.
+        phone: AmfUeNgapId,
+        /// The new gNB.
+        gnb: NodeId,
+    },
+    /// A phone is at its new gNB.
+    HandedOver {
+        /// The phone, by its number at the old gNB. That connection ends now.
+        phone: AmfUeNgapId,
+        /// Its number from now on.
+        new_number: AmfUeNgapId,
+        /// The new gNB.
+        gnb: NodeId,
+    },
+    /// Another gNB does not take over a phone after all.
+    HandoverFailed {
+        /// The phone, which keeps its connection to the old gNB unless that ends too.
+        phone: AmfUeNgapId,
+        /// Why.
+        cause: Cause,
+    },
     /// A phone did not answer, although it was asked several times. The AMF ends its
     /// connection. If it is registered or accepted, it stays known.
     PhoneSilent(AmfUeNgapId),
