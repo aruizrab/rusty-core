@@ -150,7 +150,7 @@ pub(crate) fn open(
 }
 
 /// An SMF has something for the gNB and the phone.
-fn transfer(network: &mut Network, smf: NodeId, number: u8, gnb: ToGnb) -> Log {
+pub(crate) fn transfer(network: &mut Network, smf: NodeId, number: u8, gnb: ToGnb) -> Log {
     let operation = N1N2MessageTransfer {
         supi: supi(),
         session: session(number),
@@ -172,7 +172,7 @@ pub(crate) fn transferred(result: Result<Transferred, namf::Error>) -> [Sent; 1]
 }
 
 /// Has the gNB set the session up, which it has not answered yet.
-fn offer(network: &mut Network, number: u8) {
+pub(crate) fn offer(network: &mut Network, number: u8) {
     let log = transfer(network, SMF, number, ToGnb::SetUp(Transfer(vec![1])));
     assert_eq!(log.smf, transferred(Ok(Transferred::Initiated)));
     assert!(matches!(
@@ -181,7 +181,7 @@ fn offer(network: &mut Network, number: u8) {
     ));
 }
 
-fn items(numbers: &[u8]) -> Option<Vec<SessionItem>> {
+pub(crate) fn items(numbers: &[u8]) -> Option<Vec<SessionItem>> {
     let item = |number: &u8| SessionItem {
         session: session(*number),
         transfer: Transfer(vec![*number]),
@@ -190,7 +190,7 @@ fn items(numbers: &[u8]) -> Option<Vec<SessionItem>> {
 }
 
 /// The gNB says how it went. The octets about a session are its number.
-fn gnb_set_up(network: &mut Network, set_up: &[u8], failed: &[u8]) -> Log {
+pub(crate) fn gnb_set_up(network: &mut Network, set_up: &[u8], failed: &[u8]) -> Log {
     network.n2(PduSessionResourceSetupResponse {
         amf_ue_id: network.id,
         ran_ue_id: network.ran_id(),

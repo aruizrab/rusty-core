@@ -103,6 +103,26 @@
 //! last (TS 23.502 §4.2.3.3, TS 24.501 §5.6.2). If the phone does not answer three calls, the AMF
 //! tells the SMF.
 //!
+//! # When a phone moves to another gNB
+//!
+//! The gNB of a phone can ask for this while the phone is connected (TS 23.502 §4.9.1.3).
+//!
+//! ```text
+//! old gNB                       AMF                       SMFs, new gNB
+//!  │── Handover Required ──────>│── UpdateSmContext ──────>│ preparing
+//!  │                            │── Handover Request ─────>│ with the next key of the chain
+//!  │                            │<─ its tunnels ───────────│
+//!  │                            │── UpdateSmContext ──────>│ prepared
+//!  │<─ Handover Command ────────│                          │
+//!  │                            │<─ Handover Notify ───────│ the phone is there
+//!  │<─ UE Context Release ──────│── UpdateSmContext ──────>│ completed
+//! ```
+//!
+//! The phone has a second number at the new gNB and keeps only that. What an SMF has for the
+//! phone waits until the end, and so do new keys. If anything goes wrong before, or the old gNB
+//! cancels it, the phone stays where it is and the others are told. A session that the new gNB
+//! does not take loses its user plane.
+//!
 //! # When something goes wrong
 //!
 //! The AMF sends a message again if the phone does not answer, and gives up after a
@@ -135,6 +155,9 @@
 //! - It calls a phone only for packets, not for a message of the SMF or to tell it to leave
 //!   (issue #415). Nothing is more urgent than something else, so a second SMF has to ask again.
 //! - It waits for an SMF without a time limit. A phone asks again if nothing happens.
+//! - A phone without any session cannot be handed over, because the messages for it name at
+//!   least one (TS 38.413 §9.2.3.4). Nothing forwards the packets that the old gNB
+//!   still has (issue #433).
 //! - Sessions for emergencies, over several accesses, or from another access or 4G.
 //! - It has the SMFs take the user plane down before it lets the gNB release a phone, but
 //!   does not wait for their answers, so that a slow SMF does not hold the radio. TS 23.502
@@ -170,6 +193,7 @@ extern crate std;
 
 mod authentication;
 mod deregistration;
+mod handover;
 mod interface;
 mod n2;
 mod nas_transport;

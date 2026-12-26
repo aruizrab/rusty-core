@@ -4,6 +4,7 @@
 use alloc::boxed::Box;
 
 use rusty_core_codec::{
+    nas::NasContainer,
     ngap::{
         Cause, CauseRadioNetwork, HandoverAcceptedTransfer, HandoverCommandTransfer,
         HandoverRefusedTransfer, HandoverRequiredTransfer, Transfer,
@@ -34,25 +35,28 @@ impl Smf {
         id: SmContextRef,
         update: Asker,
         state: HandoverState,
-        gnb: Option<&FromGnb>,
+        (nas, gnb): (Option<&NasContainer>, Option<&FromGnb>),
         ctx: &mut Ctx<'_, Self>,
     ) {
-        let result = match (state, gnb) {
-            (HandoverState::Preparing, Some(FromGnb::HandoverRequired(transfer))) => {
+        let result = match (state, nas, gnb) {
+            (HandoverState::Preparing, None, Some(FromGnb::HandoverRequired(transfer))) => {
                 self.prepare_handover(id, transfer)
             }
-            (HandoverState::Prepared, Some(FromGnb::HandoverAccepted(transfer))) => {
+            (HandoverState::Prepared, None, Some(FromGnb::HandoverAccepted(transfer))) => {
                 self.handover_accepted(id, transfer)
             }
             // The phone can still move without this session. Then the AMF has it suspended.
-            (HandoverState::Prepared, Some(FromGnb::HandoverRefused(_))) => {
+            (HandoverState::Prepared, None, Some(FromGnb::HandoverRefused(_))) => {
                 Err(refused(Error::HandoverRefused))
             }
-            (HandoverState::Completed, None) => return self.complete_handover(id, update, ctx),
-            (HandoverState::Cancelled, None) => {
+            (HandoverState::Completed, None, None) => {
+                return self.complete_handover(id, update, ctx);
+            }
+            (HandoverState::Cancelled, None, None) => {
                 self.set_handover(id, None);
                 Ok(Updated::default())
             }
+            // Also with a message of the phone, which the AMF does not join with this.
             _ => Err(update_error(Error::N2SmError)),
         };
         if result.is_err() {

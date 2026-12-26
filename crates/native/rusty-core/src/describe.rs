@@ -268,6 +268,7 @@ const fn misbehavior(how: ue::Misbehavior) -> &'static str {
     }
 }
 
+#[expect(clippy::too_many_lines, reason = "a table with one entry per event")]
 fn amf_event(event: &amf::Event, names: &BTreeMap<NodeId, String>) -> String {
     match event {
         amf::Event::PhoneConnected { phone, gnb } => {
@@ -312,6 +313,24 @@ fn amf_event(event: &amf::Event, names: &BTreeMap<NodeId, String>) -> String {
         }
         amf::Event::PhoneSilent(phone) => {
             format!("got no answer from phone {} and gives up", phone.get())
+        }
+        amf::Event::HandoverStarted { phone, gnb } => format!(
+            "is asked to have phone {} handed over to {}",
+            phone.get(),
+            name(names, *gnb)
+        ),
+        amf::Event::HandedOver {
+            phone,
+            new_number,
+            gnb,
+        } => format!(
+            "handed phone {} over to {}, where it has the number {}",
+            phone.get(),
+            name(names, *gnb),
+            new_number.get()
+        ),
+        amf::Event::HandoverFailed { phone, cause } => {
+            format!("gave up the handover of phone {}: {cause:?}", phone.get())
         }
         amf::Event::PhoneTurnedAway(gnb) => format!(
             "turned away a phone at {}: its message is too long, or too many did not prove who they are",

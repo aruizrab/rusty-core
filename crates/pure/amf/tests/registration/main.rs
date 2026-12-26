@@ -11,6 +11,7 @@
 mod counted;
 mod data_sessions;
 mod deregistration;
+mod handover;
 mod limits;
 mod network;
 mod paging;

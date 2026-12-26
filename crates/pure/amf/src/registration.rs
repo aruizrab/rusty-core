@@ -689,6 +689,7 @@ impl Amf {
             nas,
         };
         send_ngap(connection.gnb, &setup.into(), ctx);
+        self.phones.use_key(id, k_gnb.clone());
     }
 
     /// Sends a Registration Accept to a phone that the gNB can already serve.

@@ -11,7 +11,7 @@ use rusty_core_codec::{
 };
 use rusty_core_node::Ctx;
 
-use crate::{Amf, Event, Failure, Timer, paging, phones::Step};
+use crate::{Amf, Event, Failure, Timer, handover, paging, phones::Step};
 
 /// T3522, T3550, T3560 and T3570 (TS 24.501 §10.2).
 const PHONE_TIMEOUT: Duration = Duration::from_secs(6);
@@ -50,6 +50,7 @@ impl Timer {
             Self::Function(_) => FUNCTION_TIMEOUT,
             Self::Release(_) => RELEASE_TIMEOUT,
             Self::Paging(_) => paging::ANSWER_TIMEOUT,
+            Self::Handover(_) => handover::TIMEOUT,
         }
     }
 }
@@ -62,6 +63,7 @@ impl Amf {
     pub(crate) fn enter(&mut self, id: AmfUeNgapId, step: Step, ctx: &mut Ctx<'_, Self>) {
         // It could have been let go because no message can be sent to it any more.
         if !self.phones.is_released(id) {
+            self.stop_moving(id, &step, ctx);
             self.start_timer(id, &step, ctx);
             let is_changing_keys = matches!(step, Step::SecurityMode { .. });
             let is_registered = matches!(step, Step::Registered { .. });
@@ -95,6 +97,7 @@ impl Amf {
     pub(crate) fn expired(&mut self, timer: Timer, ctx: &mut Ctx<'_, Self>) {
         let id = match timer {
             Timer::Paging(supi) => return self.not_answered(supi, ctx),
+            Timer::Handover(id) => return self.handover_expired(id, ctx),
             Timer::Identity(id)
             | Timer::Authentication(id)
             | Timer::Accept(id)
@@ -135,8 +138,8 @@ impl Amf {
                 // There is no use in keeping the phone.
                 _ => self.forget(id, ctx),
             },
-            // This is not about a connection.
-            Timer::Paging(_) => {}
+            // The connection does not wait for these.
+            Timer::Paging(_) | Timer::Handover(_) => {}
         }
     }
 

@@ -50,7 +50,7 @@ impl Amf {
         let owner = match self.phones.reach(supi) {
             Reach::Unknown => Err(namf::Error::ContextNotFound),
             Reach::Registering(_) | Reach::Accepted(_) => Err(namf::Error::RegistrationOngoing),
-            Reach::Idle | Reach::ChangingKeys(_) | Reach::Registered(_) => {
+            Reach::Idle | Reach::ChangingKeys(_) | Reach::HandingOver(_) | Reach::Registered(_) => {
                 self.sessions.served_by(smf, supi, session)
             }
         };
@@ -130,6 +130,21 @@ impl Amf {
         };
         let owner = Owner { smf, context };
         let mut result = response.result;
+        let is_gone = matches!(&result, Err(error) if error.error == nsmf::Error::ContextNotFound);
+        if let Some(id) = self.phones.id_of(supi)
+            && let Some(handover) = self.phones.handover(id)
+            && handover.waits_for(response.id)
+        {
+            if is_gone && self.sessions.is_current(supi, session, owner) {
+                self.sessions.remove(supi, session);
+                ctx.emit(|| Event::SessionReleased { supi, session });
+            }
+            let about = (response.id, session);
+            return self.handover_answered(id, supi, about, result, ctx);
+        }
+        // The handover ended since.
+        let (Ok(Updated { gnb, .. }) | Err(UpdateError { gnb, .. })) = &mut result;
+        gnb.take_if(|command| matches!(command, ToGnb::HandOver(_) | ToGnb::DoNotHandOver(_)));
         // The SMF was told since that the connection ended for which this gNB information was.
         if let Ok(Updated { gnb, .. }) = &mut result
             && !self.is_activating(supi, response.id)
@@ -202,7 +217,7 @@ impl Amf {
         ctx.send(smf, Message::Nsmf(response));
     }
 
-    /// Handles what waited for a phone to switch to new keys.
+    /// Handles what waited for a phone to switch to new keys or to another gNB.
     pub(crate) fn deliver_held(&mut self, held: Vec<Delivery>, ctx: &mut Ctx<'_, Self>) {
         for delivery in held {
             self.deliver(delivery, ctx);
@@ -233,7 +248,9 @@ impl Amf {
     pub(super) fn deliver(&mut self, delivery: Delivery, ctx: &mut Ctx<'_, Self>) {
         let reach = self.phones.reach(delivery.supi);
         let result = match reach {
-            Reach::ChangingKeys(id) => return self.hold(id, delivery, ctx),
+            Reach::ChangingKeys(id) | Reach::HandingOver(id) => {
+                return self.hold(id, delivery, ctx);
+            }
             // What is only for the gNB uses up no counts.
             Reach::Registered(id) if delivery.nas.is_some() && self.phones.saves_counts(id) => {
                 self.hold(id, delivery, ctx);

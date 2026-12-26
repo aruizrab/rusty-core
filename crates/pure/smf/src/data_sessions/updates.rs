@@ -46,7 +46,7 @@ impl Smf {
             None => {}
         }
         if let Some(state) = handover {
-            return self.hand_over(context, update, state, gnb.as_ref(), ctx);
+            return self.hand_over(context, update, state, (nas.as_ref(), gnb.as_ref()), ctx);
         }
         match (nas, gnb) {
             (None, None) => answer_update(update, Ok(Updated::default()), ctx),

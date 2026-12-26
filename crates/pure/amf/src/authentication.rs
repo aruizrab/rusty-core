@@ -298,7 +298,9 @@ impl Amf {
             return;
         };
         // Another message would be lost for the phone once it has to use new keys.
-        if self.phones.activation(id).is_some_and(|it| it.is_some()) {
+        if self.phones.activation(id).is_some_and(|it| it.is_some())
+            || self.phones.handover(id).is_some()
+        {
             return;
         }
         let security = self.phones.security(id);
