@@ -120,12 +120,12 @@ machine in the same network could still send them.
 
 If the phones belong to real people, a recording is personal data. By default it leaves out who they are and what they
 send, so that it can be given to others with less risk. `real_identities` and `user_packets` under `capture` record
-both, which is useful with simulated phones. The program then warns at the start.
+both, which is useful with simulated phones. The program says at the start what the recording will show.
 
 | What | In a recording |
 |---|---|
 | Permanent identity (SUPI), also in a SUCI without protection | Another number of the same home network, which stays the same in all files of the run. Subscribers in the key file get numbers in the order in which they first appear. All others share one |
-| Numbers of devices (IMEI, IMEISV and others) | Zeros |
+| Numbers of devices (IMEI, IMEISV and others) | Zeros, unless they are encrypted |
 | Packets of phones on N3 and N6 | Zeros of the same length |
 | Text messages, and other messages that are for neither the AMF nor the SMF | Zeros, unless they are encrypted |
 | Keys | [Never](datasets.md#events) |
@@ -134,8 +134,9 @@ The code that protects a message fits only what was really sent, so it is wrong 
 
 **This does not make a recording anonymous.** It still has:
 
-- An identity that a phone encrypted, as it was sent. Whoever has the private key of the home network can read it, so
-  keep that key to yourself. The same goes for the K of a subscriber, which shows which messages are theirs.
+- What a phone encrypted, as it was sent. The private key of the home network reveals the identity in a SUCI. K and OPc
+  of a subscriber reveal the signaling of its phone, which can repeat the identity and hold numbers of the device. So
+  keep these keys to yourself.
 - Temporary identities, and the cells and tracking areas where a phone was at which time. Who knows when and where
   somebody was can find them.
 - The address that a phone gets, how much it sends and when, and the tunnels that carry it.

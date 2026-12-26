@@ -577,15 +577,19 @@ mod live {
     }
 
     #[test]
-    fn warns_before_it_records_personal_data() {
+    fn says_what_a_recording_will_show() {
         let keys = file("few-keys.yaml", "format: 1\nsubscribers: []\n");
-        for (capture, warns) in [
-            ("{}", None),
+        for (capture, what) in [
+            ("{}", "but not who they are"),
             (
                 "{real_identities: true}",
-                Some("have the permanent identities of phones."),
+                "show who the phones are, and where",
             ),
-            ("{user_packets: true}", Some("have all packets of phones.")),
+            ("{user_packets: true}", "show what phones sent"),
+            (
+                "{real_identities: true, user_packets: true}",
+                "show who the phones are, what they sent",
+            ),
         ] {
             // An address for documentation, so nothing is recorded in the end.
             let configuration = format!(
@@ -600,9 +604,9 @@ mod live {
                 let output = run(&arguments.collect::<Vec<_>>());
                 let text = String::from_utf8(output.stderr).expect("it is text");
                 assert!(text.contains("192.0.2.99"), "{text}");
-                let warns = warns.filter(|_| directory.is_some());
-                assert_eq!(text.contains("personal data"), warns.is_some(), "{text}");
-                assert!(text.contains(warns.unwrap_or_default()), "{text}");
+                for part in ["personal data", what] {
+                    assert_eq!(text.contains(part), directory.is_some(), "{text}");
+                }
             }
         }
     }

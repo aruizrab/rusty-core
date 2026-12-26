@@ -230,16 +230,18 @@ fn an_ngap_message_that_cannot_be_changed_becomes_zero() {
     let zeros = vec![0; encoded.len()];
     assert_eq!(ngap::with_other_identities(&encoded, &mut nines), zeros);
 
-    // So long that NGAP splits it.
-    let mut nas = octets("7e005c000d0199f907000000000000000021");
-    nas.resize(20_000, 0);
-    let message = ngap::Message::from(DownlinkNasTransport {
-        amf_ue_id: 1.try_into().unwrap(),
-        ran_ue_id: 1.into(),
-        nas: NasPdu(nas),
-        allowed_slices: None,
-    });
-    let encoded = message.encode().unwrap();
-    let zeros = vec![0; encoded.len()];
-    assert_eq!(ngap::with_other_identities(&encoded, &mut nines), zeros);
+    // So long that NGAP splits it, and so short that the numbers of the phone look the same.
+    let mut long = octets("7e005c000d0199f907000000000000000021");
+    long.resize(20_000, 0);
+    for nas in [long, vec![1]] {
+        let message = ngap::Message::from(DownlinkNasTransport {
+            amf_ue_id: 1.try_into().unwrap(),
+            ran_ue_id: 1.into(),
+            nas: NasPdu(nas),
+            allowed_slices: None,
+        });
+        let encoded = message.encode().unwrap();
+        let zeros = vec![0; encoded.len()];
+        assert_eq!(ngap::with_other_identities(&encoded, &mut nines), zeros);
+    }
 }

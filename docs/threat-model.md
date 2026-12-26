@@ -144,7 +144,7 @@ missing.
 | Configured keys end up in output, a recording or the API | Medium | **High** | They are in a [file of their own](run.md#keys), whose errors never repeat what it says. Key types cannot be written by accident: `Debug` hides them and they do not serialize without an explicit choice. Whoever watches a run gets messages without keys, and tests search recordings for them. Export is off by default and covers only generated keys. `run` cannot export any | |
 | Keys stay in memory or in a crash dump | Low | Medium | Keys are erased when dropped. Copies on the stack can remain, and of the text of a file with keys also on the heap | |
 | Someone learns a key from how long an operation takes | Low | **High** | Comparisons in constant time, and AES and elliptic curves from the RustCrypto and dalek libraries. We did not measure it | |
-| A shared recording exposes real subscribers | Medium | **High** | `run` replaces permanent identities and leaves out the packets of phones, unless the configuration asks for them. Then it warns. Tests search all files for a configured identity. Places, times and temporary identities [remain](run.md#what-a-recording-says-about-people), so a recording is not anonymous | |
+| A shared recording exposes real subscribers | Medium | **High** | `run` replaces permanent identities and leaves out the packets of phones, unless the configuration asks for them. It says at the start what the recording will show. Tests search all files for a configured identity. Places, times and temporary identities [remain](run.md#what-a-recording-says-about-people), so a recording is not anonymous | |
 
 ### Source, build and releases
 

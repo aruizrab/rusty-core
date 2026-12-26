@@ -74,12 +74,12 @@ pub(crate) fn run(
         ));
     }
 
-    if let Some(directory) = directory
-        && let Some(what) = personal_data(&parsed.capture)
-    {
+    if let Some(directory) = directory {
         warn(format_args!(
-            "{} will have {what}. If they belong to real people, this is personal data",
-            directory.display()
+            "{} will show {}. If phones belong to real people, this is personal data, see \
+             docs/run.md",
+            directory.display(),
+            personal_data(&parsed.capture)
         ));
     }
 
@@ -346,13 +346,15 @@ fn explain(path: &Path, problems: &[Problem]) -> String {
     lines.join("\n")
 }
 
-/// What a recording has about phones that it could leave out.
-const fn personal_data(capture: &LiveCapture) -> Option<&'static str> {
+/// What a recording reveals about phones.
+const fn personal_data(capture: &LiveCapture) -> &'static str {
     match (capture.real_identities, capture.user_packets) {
-        (true, true) => Some("the permanent identities of phones and all their packets"),
-        (true, false) => Some("the permanent identities of phones"),
-        (false, true) => Some("all packets of phones"),
-        (false, false) => None,
+        (false, false) => "where phones were and when, but not who they are and what they sent",
+        (true, false) => "who the phones are, and where they were and when",
+        (false, true) => "what phones sent and received, and where they were and when",
+        (true, true) => {
+            "who the phones are, what they sent and received, and where they were and when"
+        }
     }
 }
 

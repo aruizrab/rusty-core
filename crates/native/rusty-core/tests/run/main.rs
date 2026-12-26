@@ -45,6 +45,8 @@ const K: &str = "00112233445566778899aabbccddeeff";
 const OPC: &str = "63bfa50ee6523365ff14c1f45f88737d";
 const PRIVATE: &str = "1111111111111111111111111111111111111111111111111111111111111111";
 const SUPI: &str = "imsi-999700000000001";
+/// What a recording has instead. 0 is for strangers and 1 is taken.
+const OTHER: &str = "999700000000002";
 const GTP_U: u16 = 2152;
 
 /// The machine with the core, and the radio outside.
@@ -223,13 +225,20 @@ fn a_phone_outside_reaches_the_data_network(name: &str, has_module: bool) {
     lab.wait_for_line(files);
     lab.wait_for_line("  \"repeatable\": false,");
 
-    // Neither that nor what it printed holds a key. The subscriber and the
-    // beginning of a capture show that this finds things.
+    // Neither that nor what it printed holds a key or the subscriber. The other identity of the
+    // subscriber and the beginning of a capture show that this finds things.
     // Captures have octets, and the other files have digits.
     lab.vm
         .run("cat out/* >all; hexdump -ve '1/1 \"%02x\"' all >all.hex");
     let known = SUPI.trim_start_matches("imsi-");
-    for (what, is_there) in [(K, 1), (OPC, 1), (PRIVATE, 1), (known, 0), ("0a0d0d0a", 0)] {
+    for (what, is_there) in [
+        (K, 1),
+        (OPC, 1),
+        (PRIVATE, 1),
+        (known, 1),
+        (OTHER, 0),
+        ("0a0d0d0a", 0),
+    ] {
         lab.vm.run(&format!(
             "grep -qi {what} log all all.hex; echo searched $?"
         ));

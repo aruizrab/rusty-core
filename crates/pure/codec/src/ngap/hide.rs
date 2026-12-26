@@ -36,17 +36,21 @@ pub fn without_keys(octets: &[u8]) -> Vec<u8> {
 /// [`nas::with_other_identities`] writes them. No element of NGAP itself that this crate knows
 /// has one. The copy has the same length.
 ///
-/// All octets become zero if the message cannot be read, or if one for a phone is so long that
-/// it is encoded in several parts.
+/// All octets become zero if the message cannot be read, or if it is not clear where the one of
+/// a phone is. That is so if it is so long that it is encoded in several parts, or so short that
+/// something else has the same octets.
 #[must_use]
 pub fn with_other_identities(octets: &[u8], rename: &mut dyn FnMut(Plmn, Msin) -> Msin) -> Vec<u8> {
     let Ok(received) = Message::decode(octets) else {
         return vec![0; octets.len()];
     };
     let mut copy = octets.to_vec();
-    for NasPdu(message) in parts(&received.message).nas {
-        let other = nas::with_other_identities(message, rename);
-        if other != *message && !replace(octets, &mut copy, message, &other) {
+    let messages = parts(&received.message).nas;
+    for message in &messages {
+        let NasPdu(sent) = message;
+        let other = nas::with_other_identities(sent, rename);
+        let expected = messages.iter().filter(|it| *it == message).count();
+        if other != *sent && replace(octets, &mut copy, sent, &other) != expected {
             return vec![0; octets.len()];
         }
     }
@@ -213,17 +217,17 @@ fn parts(message: &Message) -> Parts<'_> {
 }
 
 /// Writes something else of the same length into the copy wherever `part` is in the message.
-/// Returns whether it is there. Keys and messages for phones are a whole number of octets and
+/// Returns how often it is there. Keys and messages for phones are a whole number of octets and
 /// aligned, see `KGnb`, so they usually appear as they are.
-fn replace(octets: &[u8], copy: &mut [u8], part: &[u8], other: &[u8]) -> bool {
-    let mut is_there = false;
+fn replace(octets: &[u8], copy: &mut [u8], part: &[u8], other: &[u8]) -> usize {
+    let mut count = 0;
     // Windows cannot be empty.
     for (place, found) in octets.windows(part.len().max(1)).enumerate() {
         if found == part {
-            is_there = true;
+            count += 1;
             let there = copy.iter_mut().skip(place);
             there.zip(other).for_each(|(octet, other)| *octet = *other);
         }
     }
-    is_there
+    count
 }
