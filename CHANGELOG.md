@@ -8,6 +8,12 @@ says how a new section is made.
 
 ## [Unreleased]
 
+- Phones that lost their connection ask the network for it when they have something to send. In the
+  events of a run, the reason `NotConnected` of `PingNotSent` and `BurstNotSent` is now
+  `NotRegistered`.
+- Phones with traffic therefore notice that the AMF restarted, and register again. A scenario with
+  lost connections or restarts gives another run than with version 0.2.0.
+
 ## [0.2.0] - 2026-12-26
 
 The first release: a 5G core and its simulated phones and radios in one program, for Linux.

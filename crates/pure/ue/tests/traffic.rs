@@ -287,7 +287,7 @@ fn a_phone_that_cannot_send_goes_on_trying() {
     bench.smf(1, 0, release);
     assert_eq!(bench.wait(SECOND), not_sent(SendFailure::NotOpen));
     bench.radio(Downlink::Release);
-    assert_eq!(bench.wait(SECOND), not_sent(SendFailure::NotConnected));
+    assert_eq!(bench.wait(SECOND), not_sent(SendFailure::NotOpen));
     // What was not sent does not count as sent or wanted.
     let expected = TrafficCounts {
         sent: amount(2, 200),

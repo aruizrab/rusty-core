@@ -177,17 +177,14 @@ fn a_phone_does_not_wait_forever() {
 #[test]
 fn a_phone_that_cannot_send_a_ping_says_why() {
     let mut new = Bench::new();
-    assert_eq!(new.ping(1), [not_sent(1, SendFailure::NotConnected)]);
+    assert_eq!(new.ping(1), [not_sent(1, SendFailure::NotRegistered)]);
     let mut registering = Bench::registering();
     assert_eq!(
         registering.ping(1),
-        [not_sent(1, SendFailure::NotConnected)]
+        [not_sent(1, SendFailure::NotRegistered)]
     );
     let mut without = Bench::registered();
     assert_eq!(without.ping(1), [not_sent(1, SendFailure::NotOpen)]);
-    let mut idle = Bench::online();
-    idle.radio(Downlink::Release);
-    assert_eq!(idle.ping(1), [not_sent(1, SendFailure::NotConnected)]);
 
     let mut bench = Bench::online();
     assert_eq!(bench.ping(2), [not_sent(2, SendFailure::NotOpen)]);
@@ -198,7 +195,7 @@ fn a_phone_that_cannot_send_a_ping_says_why() {
     };
     bench.open(2, 2, v6);
     assert_eq!(bench.ping(2), [not_sent(2, SendFailure::NoIpv4Address)]);
-    for mut bench in [new, registering, without, idle, bench] {
+    for mut bench in [new, registering, without, bench] {
         assert_eq!(bench.phone().answered_pings(), 0);
         let late = bench.wait(PATIENCE);
         let is_ping = |did: &Did| matches!(did, Did::Reported(Event::PingNotAnswered { .. }));
@@ -270,7 +267,6 @@ fn a_session_carries_packets_again_once_it_is_ready() {
     // It needs the connection for another session.
     bench.tell(Command::CloseSession(id(2)));
     bench.protected(ServiceAccept::default());
-    assert_eq!(bench.ping(1), [not_sent(1, SendFailure::NoUserPlane)]);
     assert_eq!(bench.radio(ready), []);
     assert!(matches!(bench.ping(1)[..], [Did::Packet(..)]));
 }

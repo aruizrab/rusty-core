@@ -63,9 +63,8 @@
 //!   against TS 24.501 §4.4.4.2, because the codec reads both as an unspecified
 //!   error.
 //! - It does not send its 5GMM capability, nor ask for slices.
-//! - Without a connection, it asks for a service to open or close a data session, but not to
-//!   send user data. Sessions from before stay without a user plane (issue #379). Requests
-//!   that wait for an answer end with the connection.
+//! - Without a connection, it asks for a service to open or close a data session or to send
+//!   user data. Requests that wait for an answer end with the connection.
 //! - It tells the network about sessions that it dropped only when it asks for a service. It
 //!   would have to update its registration at once (TS 24.501 §6.4.3.5, issue #157). It
 //!   would also have to do so when it is refused a service in a restricted area (§5.6.1.5).
@@ -97,6 +96,7 @@ mod service;
 mod session;
 mod sim_card;
 mod traffic;
+mod unsent;
 mod waits;
 
 pub use data_session::DataSession;
@@ -132,6 +132,7 @@ use service::Service;
 use session::{Outcome, Security, Session};
 use sim_card::SimCard;
 use traffic::OwnTraffic;
+use unsent::{Unsent, What};
 use waits::Waits;
 
 type Ctx<'a> = rusty_core_node::Ctx<'a, Phone>;
@@ -187,6 +188,8 @@ pub struct Phone {
     wanted: Vec<Wanted>,
     pings: Pings,
     traffic: OwnTraffic,
+    /// What waits for a user plane, in the order in which it came.
+    unsent: Vec<Unsent>,
     /// Only for a phone that misbehaves, because an honest one needs nothing of it.
     misbehaving: Option<Box<Misbehaving>>,
     state: State,
@@ -254,7 +257,7 @@ struct Registered {
     sessions: DataSessions,
     /// Whether there is a radio connection, and the network serves the phone on it.
     connected: bool,
-    /// Only if the phone needs a connection that it does not have.
+    /// Only if the phone needs a connection or a user plane that it does not have.
     service: Option<Box<Service>>,
 }
 
@@ -286,6 +289,7 @@ impl Phone {
             wanted: Vec::new(),
             pings: Pings::default(),
             traffic: OwnTraffic::default(),
+            unsent: Vec::new(),
             misbehaving: None,
             state: State::Deregistered(Deregistered::default()),
         })
@@ -382,13 +386,16 @@ impl Phone {
                 phone.close_session(&mut registered, session, ctx);
                 phone.stay(registered, ctx)
             }),
-            Command::Ping { session, to } => self.ping(session, to, ctx),
+            Command::Ping { session, to } => self.send_in(session, What::Ping(to), ctx),
             Command::StartTraffic {
                 session,
                 to,
                 traffic,
                 until,
-            } => self.traffic.start(session, to, (traffic, until), ctx),
+            } => {
+                self.give_up_bursts(ctx);
+                self.traffic.start(session, to, (traffic, until), ctx);
+            }
             Command::Misbehave { how, count, every } => {
                 self.start_misbehaving(how, count, every, ctx);
             }
@@ -505,7 +512,9 @@ impl Phone {
             _ => {}
         }
         if timer == Timer::Burst {
-            self.send_burst(ctx);
+            if let Some(session) = self.burst_is_due(ctx) {
+                self.send_in(session, What::Burst, ctx);
+            }
             return;
         }
         if timer == Timer::Misbehave {
@@ -747,5 +756,6 @@ impl Node for Phone {
             },
         }
         self.open_wanted(ctx);
+        self.send_waiting(ctx);
     }
 }

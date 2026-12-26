@@ -29,8 +29,8 @@ use rusty_core_crypto::NasAlgorithm;
 use rusty_core_sim::Sim;
 use rusty_core_types::{Dnn, PduSessionId, Qfi};
 use rusty_core_ue::{
-    Command, DataSession, Departure, Downlink, Event, Failure, Message, Phone, SendFailure,
-    SessionEnd, SessionFailure,
+    Command, DataSession, Departure, Downlink, Event, Failure, Message, Phone, SessionEnd,
+    SessionFailure,
 };
 
 /// T3580 and T3582.
@@ -1119,27 +1119,6 @@ fn drops_the_sessions_that_the_network_does_not_have() {
     let mut bench = asking();
     bench.protected(ServiceAccept::default());
     assert_eq!(bench.sessions(), [1]);
-}
-
-/// The session stays open, but nothing can be sent in it.
-#[test]
-fn a_session_from_before_has_no_user_plane() {
-    let mut bench = asking();
-    let ping = |session| Command::Ping {
-        session: id(session),
-        to: [192, 0, 2, 1].into(),
-    };
-    let not_sent = |session, reason| {
-        let session = id(session);
-        [Did::Reported(Event::PingNotSent { session, reason })]
-    };
-    let did = bench.tell(ping(1));
-    assert_eq!(did, not_sent(1, SendFailure::NotConnected));
-    bench.protected(service_accept(&[1]));
-    let did = bench.tell(ping(1));
-    assert_eq!(did, not_sent(1, SendFailure::NoUserPlane));
-    bench.smf(2, 2, accept());
-    assert!(matches!(bench.tell(ping(2))[..], [Did::Packet(..)]));
 }
 
 /// TS 24.501 §5.6.1.7 a.
