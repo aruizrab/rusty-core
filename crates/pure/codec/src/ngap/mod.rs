@@ -35,17 +35,18 @@
 //!
 //! The same goes for what one gNB tells another during a handover (§9.3.1.20 and §9.3.1.21).
 
-mod aper;
+pub(crate) mod aper;
 mod cause;
-mod elements;
-mod error;
-mod handover;
+pub(crate) mod elements;
+pub(crate) mod error;
+pub(crate) mod handover;
 mod hide;
-mod ies;
+pub(crate) mod ies;
 mod messages;
 mod path_switch;
 mod reset;
-mod session;
+pub(crate) mod session;
+pub(crate) mod table;
 
 pub use cause::{Cause, CauseMisc, CauseNas, CauseProtocol, CauseRadioNetwork, CauseTransport};
 pub use elements::{

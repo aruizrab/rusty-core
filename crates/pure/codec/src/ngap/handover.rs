@@ -14,7 +14,7 @@ use super::{
 };
 
 /// `maxnoofCellsinUEHistoryInfo` (TS 38.413 §9.4.7).
-const MAX_CELLS: usize = 16;
+pub(crate) const MAX_CELLS: usize = 16;
 
 enumerated! {
     /// Between which systems a phone moves (TS 38.413 §9.3.1.22). A handover from or to 4G or
@@ -166,7 +166,7 @@ message_list! {
 }
 
 /// Reads an optional ENUMERATED whose only value says yes.
-pub(super) fn read_flag(from: &mut Decoder<'_>, is_present: bool) -> Read<bool> {
+pub(crate) fn read_flag(from: &mut Decoder<'_>, is_present: bool) -> Read<bool> {
     if is_present {
         from.enumerated(1, 0)?;
     }
@@ -194,12 +194,12 @@ impl Aper for ListedFlow {
 }
 
 /// Reads a list of 1 to 64 flows.
-pub(super) fn read_listed_flows(from: &mut Decoder<'_>) -> Read<Vec<Qfi>> {
+pub(crate) fn read_listed_flows(from: &mut Decoder<'_>) -> Read<Vec<Qfi>> {
     let flows = from.list(MAX_FLOWS)?;
     Ok(flows.into_iter().map(|ListedFlow(flow)| flow).collect())
 }
 
-pub(super) fn write_listed_flows(flows: &[Qfi], to: &mut Writer<'_>) -> Write {
+pub(crate) fn write_listed_flows(flows: &[Qfi], to: &mut Writer<'_>) -> Write {
     let flows: Vec<_> = flows.iter().copied().map(ListedFlow).collect();
     write_list(&flows, MAX_FLOWS, to)
 }
@@ -434,31 +434,51 @@ impl Aper for VisitedCell {
             if from.choice(4)? != 0 {
                 return Err(Unreadable::NotUnderstood);
             }
-            from.sequence(|from, [has_tenths, has_cause]| {
-                let cell = Aper::read(from)?;
-                let size = from.sequence(|from, []| Aper::read(from))?;
-                let seconds = from.reader.unsigned(0, Self::MAX_SECONDS.into(), false)?;
-                if has_tenths {
-                    from.reader.unsigned(0, 40_950, false)?;
-                }
-                from.optional::<Cause>(has_cause)?;
-                Ok(Self {
-                    cell,
-                    size,
-                    seconds: u16::try_from(seconds).map_err(|_| Unreadable::Malformed)?,
-                })
-            })
+            NgRanCell::read(from).map(|NgRanCell(cell)| cell)
         })
     }
 
     fn write(&self, to: &mut Writer<'_>) -> Write {
         begin_sequence(to, []);
         to.index(0, 5, false);
+        NgRanCell(*self).write(to)
+    }
+}
+
+/// A visited cell of 5G without what says that it is one, `LastVisitedNGRANCellInformation`.
+pub(crate) struct NgRanCell(pub(crate) VisitedCell);
+
+impl Aper for NgRanCell {
+    fn read(from: &mut Decoder<'_>) -> Read<Self> {
+        from.sequence(|from, [has_tenths, has_cause]| {
+            let cell = Aper::read(from)?;
+            let size = from.sequence(|from, []| Aper::read(from))?;
+            let seconds = from
+                .reader
+                .unsigned(0, VisitedCell::MAX_SECONDS.into(), false)?;
+            if has_tenths {
+                from.reader.unsigned(0, 40_950, false)?;
+            }
+            from.optional::<Cause>(has_cause)?;
+            Ok(Self(VisitedCell {
+                cell,
+                size,
+                seconds: u16::try_from(seconds).map_err(|_| Unreadable::Malformed)?,
+            }))
+        })
+    }
+
+    fn write(&self, to: &mut Writer<'_>) -> Write {
+        let Self(VisitedCell {
+            cell,
+            size,
+            seconds,
+        }) = self;
         begin_sequence(to, [false, false]);
-        self.cell.write(to)?;
+        cell.write(to)?;
         begin_sequence(to, []);
-        self.size.write(to)?;
-        Ok(to.unsigned(self.seconds.into(), 0, Self::MAX_SECONDS.into(), false)?)
+        size.write(to)?;
+        Ok(to.unsigned((*seconds).into(), 0, VisitedCell::MAX_SECONDS.into(), false)?)
     }
 }
 

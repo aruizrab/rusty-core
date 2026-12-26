@@ -30,6 +30,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "xnap"
+path = "fuzz_targets/xnap.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "nas"
 path = "fuzz_targets/nas.rs"
 test = false
