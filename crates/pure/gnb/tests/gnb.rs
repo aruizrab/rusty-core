@@ -9,12 +9,14 @@ use common::{
     session, set_up, setup_response,
 };
 use rusty_core_codec::ngap::{
-    self, Cause, CauseMisc, CauseNas, CauseProtocol, CauseRadioNetwork, CriticalityDiagnostics,
-    IeDiagnostics, IeError, RanUeNgapId, TimeToWait, TriggeringMessage, UeNgapIds,
+    self, AmfUeNgapId, Cause, CauseMisc, CauseNas, CauseProtocol, CauseRadioNetwork,
+    CriticalityDiagnostics, IeDiagnostics, IeError, RanUeNgapId, TimeToWait, TriggeringMessage,
+    UeNgapIds,
 };
+use rusty_core_codec::session::{Ambr, BitRate};
 use rusty_core_gnb::{Downlink, Event, Gnb, Message, ReleaseReason, Uplink};
 use rusty_core_node::{HideKeys, NodeId, Time};
-use rusty_core_types::{GnbId, Snssai};
+use rusty_core_types::{GnbId, PduSessionId, Snssai, Tai};
 
 const WRONG_STATE: Cause = Cause::Protocol(CauseProtocol::MessageNotCompatibleWithReceiverState);
 const UNKNOWN: Cause = Cause::RadioNetwork(CauseRadioNetwork::UnknownLocalUeNgapId);
@@ -692,6 +694,119 @@ fn refuses_requests_that_only_a_gnb_sends() {
         ..CriticalityDiagnostics::default()
     });
     assert_eq!(bench.amf(first), [to_amf(refused), unexpected(AMF)]);
+}
+
+/// The requests of a handover, for the phone with these numbers. The first two have an answer
+/// that refuses them.
+fn handover_requests(amf_ue_id: AmfUeNgapId, ran_ue_id: RanUeNgapId) -> [ngap::Message; 4] {
+    let tai: Tai = "999-70-000001".parse().expect("an area");
+    let transfer = ngap::Transfer(vec![1]);
+    let session = PduSessionId::new(1).expect("a session");
+    let rate = BitRate::new(1000).expect("a rate");
+    let cause = Some(WRONG_STATE);
+    let handover_type = ngap::HandoverType::Within5g;
+    let required = ngap::HandoverRequired {
+        amf_ue_id,
+        ran_ue_id,
+        handover_type,
+        cause,
+        target: ngap::HandoverTarget {
+            gnb: ngap::GlobalGnbId {
+                plmn: tai.plmn,
+                gnb: GnbId::new(2, 24).expect("a gNB"),
+            },
+            tai,
+        },
+        has_direct_path: false,
+        sessions: vec![ngap::SessionItem {
+            session,
+            transfer: transfer.clone(),
+        }],
+        container: transfer.clone(),
+    };
+    let request = ngap::HandoverRequest {
+        amf_ue_id,
+        handover_type,
+        cause,
+        ue_ambr: Ambr {
+            downlink: rate,
+            uplink: rate,
+        },
+        security_capabilities: ngap::UeSecurityCapabilities {
+            nr_encryption: 0x4000,
+            nr_integrity: 0x4000,
+            eutra_encryption: 0,
+            eutra_integrity: 0,
+        },
+        security_context: ngap::SecurityContext {
+            chaining_count: ngap::ChainingCount::try_from(1).expect("a count"),
+            next_hop: ngap::KGnb::from_bytes([1; 32]),
+        },
+        has_new_key: false,
+        nas: None,
+        sessions: vec![ngap::SessionToTakeOver {
+            session,
+            slice: "1".parse().expect("a slice"),
+            transfer: transfer.clone(),
+        }],
+        allowed_slices: config().slices,
+        container: transfer,
+        guami: "999-70-010041".parse().expect("an AMF"),
+    };
+    let notify = ngap::HandoverNotify {
+        amf_ue_id,
+        ran_ue_id,
+        location: Some(location()),
+    };
+    let cancel = ngap::HandoverCancel {
+        amf_ue_id,
+        ran_ue_id,
+        cause,
+    };
+    [
+        required.into(),
+        request.into(),
+        notify.into(),
+        cancel.into(),
+    ]
+}
+
+/// The first two of [`handover_requests`] are refused with these.
+fn handover_refusals(amf_ue_id: AmfUeNgapId, ran_ue_id: RanUeNgapId) -> [ngap::Message; 2] {
+    let cause = Some(WRONG_STATE);
+    let not_prepared = ngap::HandoverPreparationFailure {
+        amf_ue_id,
+        ran_ue_id,
+        cause,
+        diagnostics: None,
+    };
+    let not_taken = ngap::HandoverFailure {
+        amf_ue_id,
+        cause,
+        diagnostics: None,
+    };
+    [not_prepared.into(), not_taken.into()]
+}
+
+/// TS 38.413 §10.4. The gNB does not take over phones yet, but the AMF must not wait for an answer.
+#[test]
+fn refuses_handovers() {
+    let mut bench = Bench::ready();
+    let (amf, ran) = (amf_id(7), RanUeNgapId(0));
+    let [not_prepared, not_taken] = handover_refusals(amf, ran);
+    let refused = |procedure| {
+        let mut refused = error(Some(7), Some(0), WRONG_STATE);
+        refused.diagnostics = Some(CriticalityDiagnostics {
+            procedure_code: Some(procedure),
+            triggering_message: Some(TriggeringMessage::Initiating),
+            ..CriticalityDiagnostics::default()
+        });
+        refused.into()
+    };
+    let answers = [not_prepared, not_taken, refused(11), refused(10)];
+    for (message, answer) in handover_requests(amf, ran).into_iter().zip(answers) {
+        assert_eq!(bench.amf(message), [Did::ToAmf(answer), unexpected(AMF)]);
+    }
 }
 
 #[test]

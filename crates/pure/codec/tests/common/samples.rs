@@ -2,7 +2,7 @@
 
 use rusty_core_codec::{
     nas::{self, sm},
-    ngap,
+    ngap, rrc,
     session::{Ambr, Arp, ArpPriority, BitRate, FiveQi, SessionType, SscMode},
 };
 use rusty_core_types::{
@@ -143,6 +143,85 @@ pub(crate) fn release_command_transfer() -> ngap::ReleaseCommandTransfer {
     }
 }
 
+pub(crate) fn handover_required_transfer() -> ngap::HandoverRequiredTransfer {
+    ngap::HandoverRequiredTransfer {
+        has_direct_path: true,
+    }
+}
+
+pub(crate) fn handover_accepted_transfer() -> ngap::HandoverAcceptedTransfer {
+    ngap::HandoverAcceptedTransfer {
+        downlink: setup_response_transfer().downlink,
+        forwarding: Some(setup_request_transfer().uplink),
+        flows: vec![moved(1, true), moved(2, false)],
+        failed_flows: setup_response_transfer().failed_flows,
+    }
+}
+
+pub(crate) fn handover_command_transfer() -> ngap::HandoverCommandTransfer {
+    ngap::HandoverCommandTransfer {
+        forwarding: Some(setup_request_transfer().uplink),
+        flows: vec![flow(1), flow(63)],
+    }
+}
+
+pub(crate) fn handover_refused_transfer() -> ngap::HandoverRefusedTransfer {
+    ngap::HandoverRefusedTransfer {
+        cause: ngap::Cause::RadioNetwork(ngap::CauseRadioNetwork::Unspecified),
+    }
+}
+
+pub(crate) fn source_container() -> ngap::SourceContainer {
+    let here = location();
+    let cell = ngap::GlobalCell {
+        plmn: here.cell_plmn,
+        cell: here.cell,
+    };
+    ngap::SourceContainer {
+        rrc: ngap::NasPdu(rrc::HANDOVER_PREPARATION.to_vec()),
+        sessions: vec![
+            ngap::SessionToMove {
+                session: session(5),
+                flows: vec![moved(1, true), moved(2, false)],
+            },
+            ngap::SessionToMove {
+                session: session(15),
+                flows: vec![moved(63, false)],
+            },
+        ],
+        target: cell,
+        history: vec![
+            ngap::VisitedCell {
+                cell,
+                size: ngap::CellSize::Large,
+                seconds: ngap::VisitedCell::MAX_SECONDS,
+            },
+            ngap::VisitedCell {
+                cell,
+                size: ngap::CellSize::VerySmall,
+                seconds: 0,
+            },
+        ],
+    }
+}
+
+pub(crate) fn target_container() -> ngap::TargetContainer {
+    let command = rrc::HandoverCommand {
+        identity: 0x1234,
+        chaining_count: 3.try_into().unwrap(),
+    };
+    ngap::TargetContainer {
+        rrc: ngap::NasPdu(command.encode().to_vec()),
+    }
+}
+
+fn moved(number: u8, is_forwarded: bool) -> ngap::FlowToMove {
+    ngap::FlowToMove {
+        id: flow(number),
+        is_forwarded,
+    }
+}
+
 fn session(id: u8) -> PduSessionId {
     PduSessionId::new(id).unwrap()
 }
@@ -152,6 +231,115 @@ fn item(id: u8, transfer: ngap::Transfer) -> ngap::SessionItem {
         session: session(id),
         transfer,
     }
+}
+
+/// The messages about a handover, in the order of their definitions.
+#[expect(clippy::too_many_lines, reason = "a table with one entry per message")]
+fn handover(amf_ue_id: ngap::AmfUeNgapId, ran_ue_id: ngap::RanUeNgapId) -> Vec<ngap::Message> {
+    use ngap::CauseRadioNetwork as Reason;
+    let cause = |reason| Some(ngap::Cause::RadioNetwork(reason));
+    vec![
+        ngap::HandoverRequired {
+            amf_ue_id,
+            ran_ue_id,
+            handover_type: ngap::HandoverType::Within5g,
+            cause: cause(Reason::HandoverDesirableForRadioReason),
+            target: ngap::HandoverTarget {
+                gnb: ngap::GlobalGnbId {
+                    plmn: "999-70".parse().unwrap(),
+                    gnb: GnbId::new(0x2A_BCDE, 22).unwrap(),
+                },
+                tai: tai("001-001", 0x01_0203),
+            },
+            has_direct_path: true,
+            sessions: vec![item(5, handover_required_transfer().encode().unwrap())],
+            container: source_container().encode().unwrap(),
+        }
+        .into(),
+        ngap::HandoverCommand {
+            amf_ue_id,
+            ran_ue_id,
+            handover_type: ngap::HandoverType::Within5g,
+            moving: Some(vec![item(5, handover_command_transfer().encode().unwrap())]),
+            released: Some(vec![item(
+                15,
+                handover_refused_transfer().encode().unwrap(),
+            )]),
+            container: target_container().encode().unwrap(),
+            diagnostics: Some(diagnostics()),
+        }
+        .into(),
+        ngap::HandoverPreparationFailure {
+            amf_ue_id,
+            ran_ue_id,
+            cause: cause(Reason::Unspecified),
+            diagnostics: Some(diagnostics()),
+        }
+        .into(),
+        ngap::HandoverRequest {
+            amf_ue_id,
+            handover_type: ngap::HandoverType::Within5g,
+            cause: cause(Reason::HandoverDesirableForRadioReason),
+            ue_ambr: ambr(),
+            security_capabilities: ngap::UeSecurityCapabilities {
+                nr_encryption: 0xE000,
+                nr_integrity: 0x6000,
+                eutra_encryption: 0x8000,
+                eutra_integrity: 0x4000,
+            },
+            security_context: ngap::SecurityContext {
+                chaining_count: 5.try_into().unwrap(),
+                next_hop: ngap::KGnb::from_bytes(KEY),
+            },
+            has_new_key: true,
+            nas: Some(ngap::NasPdu(vec![1, 2, 3, 4, 5, 6, 7])),
+            sessions: vec![ngap::SessionToTakeOver {
+                session: session(5),
+                slice: slices()[1],
+                transfer: setup_request_transfer().encode().unwrap(),
+            }],
+            allowed_slices: slices(),
+            container: source_container().encode().unwrap(),
+            guami: "999-70-010041".parse().unwrap(),
+        }
+        .into(),
+        ngap::HandoverRequestAcknowledge {
+            amf_ue_id,
+            ran_ue_id,
+            admitted: Some(vec![item(
+                5,
+                handover_accepted_transfer().encode().unwrap(),
+            )]),
+            failed: Some(vec![item(15, setup_failure_transfer().encode().unwrap())]),
+            container: target_container().encode().unwrap(),
+            diagnostics: Some(diagnostics()),
+        }
+        .into(),
+        ngap::HandoverFailure {
+            amf_ue_id,
+            cause: cause(Reason::Unspecified),
+            diagnostics: Some(diagnostics()),
+        }
+        .into(),
+        ngap::HandoverNotify {
+            amf_ue_id,
+            ran_ue_id,
+            location: Some(location()),
+        }
+        .into(),
+        ngap::HandoverCancel {
+            amf_ue_id,
+            ran_ue_id,
+            cause: cause(Reason::Unspecified),
+        }
+        .into(),
+        ngap::HandoverCancelAcknowledge {
+            amf_ue_id,
+            ran_ue_id,
+            diagnostics: Some(diagnostics()),
+        }
+        .into(),
+    ]
 }
 
 /// Every NGAP message, in the order of their definitions.
@@ -169,7 +357,7 @@ pub(crate) fn ngap() -> Vec<ngap::Message> {
         ngap::ConnectionIds::Amf(amf_ue_id),
         ngap::ConnectionIds::Ran(ran_ue_id),
     ];
-    vec![
+    let mut messages = vec![
         ngap::NgSetupRequest {
             gnb: ngap::GlobalGnbId {
                 plmn: "999-70".parse().unwrap(),
@@ -353,6 +541,9 @@ pub(crate) fn ngap() -> Vec<ngap::Message> {
             tracking_areas: ngap::PagingAreas(vec![tai("999-70", 1), tai("001-001", 0x01_0203)]),
         }
         .into(),
+    ];
+    messages.extend(handover(amf_ue_id, ran_ue_id));
+    messages.push(
         ngap::ErrorIndication {
             amf_ue_id: Some(amf_ue_id),
             ran_ue_id: Some(ran_ue_id),
@@ -361,7 +552,8 @@ pub(crate) fn ngap() -> Vec<ngap::Message> {
             s_tmsi: Some(s_tmsi),
         }
         .into(),
-    ]
+    );
+    messages
 }
 
 fn suci(text: &str) -> nas::MobileIdentity {

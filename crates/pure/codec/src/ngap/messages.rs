@@ -11,9 +11,10 @@ use rusty_core_types::{Guami, STmsi, Snssai};
 
 use super::{
     AmfUeNgapId, Cause, ConnectionIds, Criticality, CriticalityDiagnostics, DecodeError,
-    EncodeError, Fault, GlobalGnbId, KGnb, ListedSession, NasPdu, NodeName, PagingAreas, PagingDrx,
-    PagingIdentity, PlmnSupport, RanUeNgapId, ResetType, RrcEstablishmentCause, ServedGuami,
-    SessionItem, SessionToSetUp, SupportedTa, TimeToWait, TriggeringMessage, UeNgapIds,
+    EncodeError, Fault, GlobalGnbId, HandoverTarget, HandoverType, KGnb, ListedSession, NasPdu,
+    NodeName, PagingAreas, PagingDrx, PagingIdentity, PlmnSupport, RanUeNgapId, ResetType,
+    RrcEstablishmentCause, SecurityContext, ServedGuami, SessionItem, SessionToSetUp,
+    SessionToTakeOver, SupportedTa, TimeToWait, Transfer, TriggeringMessage, UeNgapIds,
     UeSecurityCapabilities, UserLocation,
     elements::Requested,
     error::Header,
@@ -417,6 +418,148 @@ messages! {
         103 Ignore Required tracking_areas: PagingAreas,
     }
 
+    /// A phone has to move to a cell of another gNB (TS 38.413 §9.2.3.1). The old gNB asks for it.
+    HandoverRequired = 12 Initiating Reject {
+        /// The number that the AMF gave the phone.
+        10 Reject Required amf_ue_id: AmfUeNgapId,
+        /// The number that the gNB gave the phone.
+        85 Reject Required ran_ue_id: RanUeNgapId,
+        /// Between which systems.
+        29 Reject Required handover_type: HandoverType,
+        /// Why.
+        15 Ignore Expected cause: Cause,
+        /// The gNB to which it moves.
+        105 Reject Required target: HandoverTarget,
+        /// Whether the two gNBs can reach each other.
+        22 Ignore Flag has_direct_path: Requested,
+        /// The sessions to move, 1 to 256, each with a
+        /// [`HandoverRequiredTransfer`](super::HandoverRequiredTransfer).
+        61 Reject Required sessions: Vec<SessionItem>,
+        /// An encoded [`SourceContainer`](super::SourceContainer) for the new gNB.
+        101 Reject Required container: Transfer,
+    }
+
+    /// The new gNB is ready, and the old one tells the phone to go (TS 38.413 §9.2.3.2).
+    HandoverCommand = 12 SuccessfulOutcome Reject {
+        /// The number that the AMF gave the phone.
+        10 Reject Required amf_ue_id: AmfUeNgapId,
+        /// The number that the gNB gave the phone.
+        85 Reject Required ran_ue_id: RanUeNgapId,
+        /// Between which systems. Only within 5G, there are no parameters for NAS.
+        29 Reject Required handover_type: HandoverType,
+        /// Sessions that move, 1 to 256, each with a
+        /// [`HandoverCommandTransfer`](super::HandoverCommandTransfer).
+        59 Ignore Optional moving: Vec<SessionItem>,
+        /// Sessions that do not move, 1 to 256, each with a
+        /// [`HandoverRefusedTransfer`](super::HandoverRefusedTransfer).
+        78 Ignore Optional released: Vec<SessionItem>,
+        /// An encoded [`TargetContainer`](super::TargetContainer) of the new gNB.
+        106 Reject Required container: Transfer,
+        /// What was not understood in the request.
+        19 Ignore Optional diagnostics: CriticalityDiagnostics,
+    }
+
+    /// The phone cannot move there (TS 38.413 §9.2.3.3).
+    HandoverPreparationFailure = 12 UnsuccessfulOutcome Reject {
+        /// The number that the AMF gave the phone.
+        10 Ignore Required amf_ue_id: AmfUeNgapId,
+        /// The number that the gNB gave the phone.
+        85 Ignore Required ran_ue_id: RanUeNgapId,
+        /// Why.
+        15 Ignore Expected cause: Cause,
+        /// What was not understood in the request.
+        19 Ignore Optional diagnostics: CriticalityDiagnostics,
+    }
+
+    /// The AMF asks the new gNB to take a phone (TS 38.413 §9.2.3.4). It has no number for the
+    /// phone yet.
+    HandoverRequest = 13 Initiating Reject {
+        /// The number that the AMF gave the phone.
+        10 Reject Required amf_ue_id: AmfUeNgapId,
+        /// Between which systems.
+        29 Reject Required handover_type: HandoverType,
+        /// Why.
+        15 Ignore Expected cause: Cause,
+        /// The most that all sessions of the phone may use together, for flows
+        /// without a guaranteed rate.
+        110 Reject Required ue_ambr: Ambr,
+        /// The algorithms the phone supports.
+        119 Reject Required security_capabilities: UeSecurityCapabilities,
+        /// What the key for the radio is made from.
+        93 Reject Required security_context: SecurityContext,
+        /// Whether that comes from a new key of the AMF.
+        41 Reject Flag has_new_key: Requested,
+        /// What the phone needs to know about that key.
+        37 Reject Optional nas: NasPdu,
+        /// The sessions, 1 to 256.
+        73 Reject Required sessions: Vec<SessionToTakeOver>,
+        /// The slices the phone may use, 1 to 8.
+        0 Reject Required allowed_slices: Vec<Snssai>,
+        /// An encoded [`SourceContainer`](super::SourceContainer) of the old gNB.
+        101 Reject Required container: Transfer,
+        /// The identity of the AMF.
+        28 Reject Required guami: Guami,
+    }
+
+    /// The new gNB waits for the phone (TS 38.413 §9.2.3.5).
+    HandoverRequestAcknowledge = 13 SuccessfulOutcome Reject {
+        /// The number that the AMF gave the phone.
+        10 Ignore Required amf_ue_id: AmfUeNgapId,
+        /// The number that the gNB gave the phone.
+        85 Ignore Required ran_ue_id: RanUeNgapId,
+        /// The sessions that it takes over, 1 to 256, each with a
+        /// [`HandoverAcceptedTransfer`](super::HandoverAcceptedTransfer).
+        53 Ignore Expected admitted: Vec<SessionItem>,
+        /// Those that it does not, 1 to 256, each with a
+        /// [`SetupFailureTransfer`](super::SetupFailureTransfer), which has the same fields as
+        /// the type in §9.3.4.19.
+        56 Ignore Optional failed: Vec<SessionItem>,
+        /// An encoded [`TargetContainer`](super::TargetContainer) for the old gNB.
+        106 Reject Required container: Transfer,
+        /// What was not understood in the request.
+        19 Ignore Optional diagnostics: CriticalityDiagnostics,
+    }
+
+    /// The new gNB cannot take the phone (TS 38.413 §9.2.3.6).
+    HandoverFailure = 13 UnsuccessfulOutcome Reject {
+        /// The number that the AMF gave the phone.
+        10 Ignore Required amf_ue_id: AmfUeNgapId,
+        /// Why.
+        15 Ignore Expected cause: Cause,
+        /// What was not understood in the request.
+        19 Ignore Optional diagnostics: CriticalityDiagnostics,
+    }
+
+    /// The phone is in the new cell (TS 38.413 §9.2.3.7).
+    HandoverNotify = 11 Initiating Ignore {
+        /// The number that the AMF gave the phone.
+        10 Reject Required amf_ue_id: AmfUeNgapId,
+        /// The number that the gNB gave the phone.
+        85 Reject Required ran_ue_id: RanUeNgapId,
+        /// Where the phone is.
+        121 Ignore Expected location: UserLocation,
+    }
+
+    /// The old gNB does not want the phone to move any more (TS 38.413 §9.2.3.11).
+    HandoverCancel = 10 Initiating Reject {
+        /// The number that the AMF gave the phone.
+        10 Reject Required amf_ue_id: AmfUeNgapId,
+        /// The number that the gNB gave the phone.
+        85 Reject Required ran_ue_id: RanUeNgapId,
+        /// Why.
+        15 Ignore Expected cause: Cause,
+    }
+
+    /// The AMF gave up the handover (TS 38.413 §9.2.3.12).
+    HandoverCancelAcknowledge = 10 SuccessfulOutcome Reject {
+        /// The number that the AMF gave the phone.
+        10 Ignore Required amf_ue_id: AmfUeNgapId,
+        /// The number that the gNB gave the phone.
+        85 Ignore Required ran_ue_id: RanUeNgapId,
+        /// What was not understood in the request.
+        19 Ignore Optional diagnostics: CriticalityDiagnostics,
+    }
+
     /// Reports a fault in a message that has no answer of its own
     /// (TS 38.413 §9.2.6.13). A sender sets the cause, the diagnostics or both
     /// (§8.7.5.2).
@@ -459,7 +602,16 @@ impl Message {
             | Self::PduSessionResourceSetupRequest(_)
             | Self::PduSessionResourceSetupResponse(_)
             | Self::PduSessionResourceReleaseCommand(_)
-            | Self::PduSessionResourceReleaseResponse(_) => true,
+            | Self::PduSessionResourceReleaseResponse(_)
+            | Self::HandoverRequired(_)
+            | Self::HandoverCommand(_)
+            | Self::HandoverPreparationFailure(_)
+            | Self::HandoverRequest(_)
+            | Self::HandoverRequestAcknowledge(_)
+            | Self::HandoverFailure(_)
+            | Self::HandoverNotify(_)
+            | Self::HandoverCancel(_)
+            | Self::HandoverCancelAcknowledge(_) => true,
             // It answers in the way of the faulty message, and must name the phone if
             // that was about one (TS 38.413 §8.7.5.1 and §8.7.5.2).
             Self::ErrorIndication(error) => error.amf_ue_id.is_some() || error.ran_ue_id.is_some(),

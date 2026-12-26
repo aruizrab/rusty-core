@@ -229,6 +229,28 @@ impl Sending {
     }
 }
 
+/// A copy of an encoded message with another value of one element, which has to be as long as the
+/// old one. All else stays as it is, also what this crate does not know. There is no copy if
+/// anything is encoded in a longer way than necessary.
+pub(super) fn with_value<T: Aper>(octets: &[u8], id: u16, value: &T) -> Option<Vec<u8>> {
+    let (header, message) = read_envelope(octets).ok()?;
+    let mut fields = Vec::new();
+    for field in RawField::read_all(&message).ok()? {
+        fields.push((field.id, field.criticality, field.value.to_vec()));
+    }
+    let write = |fields| Sending { fields }.finish(header).ok();
+    if write(fields.clone())? != octets {
+        return None;
+    }
+    let (_, _, old) = fields.iter_mut().find(|(other, ..)| *other == id)?;
+    let value = encode(value).ok()?;
+    if value.len() != old.len() {
+        return None;
+    }
+    *old = value;
+    write(fields)
+}
+
 /// Reads the envelope around a message (TS 38.413 §9.4.3), and gives the elements
 /// that are inside.
 pub(super) fn read_envelope(

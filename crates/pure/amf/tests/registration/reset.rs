@@ -7,7 +7,9 @@ use rusty_core_codec::ngap::{
     NasPdu, NgReset, NgResetAcknowledge, RanUeNgapId, ResetType, TriggeringMessage,
     UeContextReleaseCommand, UeContextReleaseComplete, UeNgapIds,
 };
+use rusty_core_codec::session::{Ambr, BitRate};
 use rusty_core_node::NodeId;
+use rusty_core_types::{GnbId, PduSessionId, Tai};
 
 use crate::network::{GNB, Log, Network, OTHER_GNB, encoded, first_message, request, setup, supi};
 use crate::{is_recognized, returning};
@@ -329,6 +331,114 @@ fn a_gnb_can_only_set_up_at_first() {
         assert_eq!(log.n2, [answer]);
         assert_eq!(log.reported, [Event::Ignored]);
     }
+}
+
+/// The requests of a handover, for the phone with these numbers. The first two have an answer
+/// that refuses them.
+fn handover_requests(amf_ue_id: AmfUeNgapId, ran_ue_id: RanUeNgapId) -> [ngap::Message; 4] {
+    let tai: Tai = "999-70-000001".parse().unwrap();
+    let transfer = ngap::Transfer(vec![1]);
+    let session = PduSessionId::new(1).expect("a session");
+    let rate = BitRate::new(1000).expect("a rate");
+    let cause = Some(WRONG_STATE);
+    let handover_type = ngap::HandoverType::Within5g;
+    let required = ngap::HandoverRequired {
+        amf_ue_id,
+        ran_ue_id,
+        handover_type,
+        cause,
+        target: ngap::HandoverTarget {
+            gnb: ngap::GlobalGnbId {
+                plmn: tai.plmn,
+                gnb: GnbId::new(2, 24).expect("a gNB"),
+            },
+            tai,
+        },
+        has_direct_path: false,
+        sessions: vec![ngap::SessionItem {
+            session,
+            transfer: transfer.clone(),
+        }],
+        container: transfer.clone(),
+    };
+    let request = ngap::HandoverRequest {
+        amf_ue_id,
+        handover_type,
+        cause,
+        ue_ambr: Ambr {
+            downlink: rate,
+            uplink: rate,
+        },
+        security_capabilities: ngap::UeSecurityCapabilities {
+            nr_encryption: 0x4000,
+            nr_integrity: 0x4000,
+            eutra_encryption: 0,
+            eutra_integrity: 0,
+        },
+        security_context: ngap::SecurityContext {
+            chaining_count: ngap::ChainingCount::try_from(1).expect("a count"),
+            next_hop: ngap::KGnb::from_bytes([1; 32]),
+        },
+        has_new_key: false,
+        nas: None,
+        sessions: vec![ngap::SessionToTakeOver {
+            session,
+            slice: "1".parse().expect("a slice"),
+            transfer: transfer.clone(),
+        }],
+        allowed_slices: crate::network::slices(&["1"]),
+        container: transfer,
+        guami: "999-70-010041".parse().expect("an AMF"),
+    };
+    let notify = ngap::HandoverNotify {
+        amf_ue_id,
+        ran_ue_id,
+        location: Some(crate::network::location(1)),
+    };
+    let cancel = ngap::HandoverCancel {
+        amf_ue_id,
+        ran_ue_id,
+        cause,
+    };
+    [
+        required.into(),
+        request.into(),
+        notify.into(),
+        cancel.into(),
+    ]
+}
+
+/// The first two of [`handover_requests`] are refused with these.
+fn handover_refusals(amf_ue_id: AmfUeNgapId, ran_ue_id: RanUeNgapId) -> [ngap::Message; 2] {
+    let cause = Some(WRONG_STATE);
+    let not_prepared = ngap::HandoverPreparationFailure {
+        amf_ue_id,
+        ran_ue_id,
+        cause,
+        diagnostics: None,
+    };
+    let not_taken = ngap::HandoverFailure {
+        amf_ue_id,
+        cause,
+        diagnostics: None,
+    };
+    [not_prepared.into(), not_taken.into()]
+}
+
+/// §10.4. The AMF does not move phones yet, but the gNB must not wait for an answer.
+#[test]
+fn refuses_handovers() {
+    let (mut network, _) = Network::registered();
+    let (amf, ran) = (network.id, network.ran_id());
+    let [not_prepared, not_taken] = handover_refusals(amf, ran);
+    let both = |procedure| refusal(Some(amf), Some(ran), procedure);
+    let answers = [not_prepared, not_taken, both(11), both(10)];
+    for (message, answer) in handover_requests(amf, ran).into_iter().zip(answers) {
+        let log = network.n2(message);
+        assert_eq!(log.n2, [answer]);
+        assert_eq!(log.reported, [Event::Ignored]);
+    }
+    assert!(network.amf().registration(supi()).is_some());
 }
 
 /// §10.4. Only an AMF sends these requests.

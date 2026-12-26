@@ -52,7 +52,8 @@ fn read_transfer(octets: &[u8]) {
     }
     read_as! {
         SetupRequestTransfer SetupResponseTransfer SetupFailureTransfer
-        ReleaseCommandTransfer ReleaseResponseTransfer
+        ReleaseCommandTransfer ReleaseResponseTransfer HandoverRequiredTransfer HandoverAcceptedTransfer
+        HandoverCommandTransfer HandoverRefusedTransfer SourceContainer TargetContainer
     }
 }
 
@@ -64,6 +65,12 @@ fn transfers() -> Vec<Vec<u8>> {
         common::samples::setup_failure_transfer().encode(),
         common::samples::release_command_transfer().encode(),
         ngap::ReleaseResponseTransfer.encode(),
+        common::samples::handover_required_transfer().encode(),
+        common::samples::handover_accepted_transfer().encode(),
+        common::samples::handover_command_transfer().encode(),
+        common::samples::handover_refused_transfer().encode(),
+        common::samples::source_container().encode(),
+        common::samples::target_container().encode(),
     ]
     .map(|transfer| transfer.unwrap().0)
     .into()
@@ -129,6 +136,32 @@ fn sample_transfers() {
     survives!(SetupFailureTransfer, samples::setup_failure_transfer());
     survives!(ReleaseCommandTransfer, samples::release_command_transfer());
     survives!(ReleaseResponseTransfer, ngap::ReleaseResponseTransfer);
+    survives!(
+        HandoverRequiredTransfer,
+        samples::handover_required_transfer()
+    );
+    survives!(
+        HandoverRequiredTransfer,
+        ngap::HandoverRequiredTransfer::default()
+    );
+    survives!(
+        HandoverAcceptedTransfer,
+        samples::handover_accepted_transfer()
+    );
+    survives!(
+        HandoverCommandTransfer,
+        samples::handover_command_transfer()
+    );
+    survives!(
+        HandoverCommandTransfer,
+        ngap::HandoverCommandTransfer::default()
+    );
+    survives!(
+        HandoverRefusedTransfer,
+        samples::handover_refused_transfer()
+    );
+    survives!(SourceContainer, samples::source_container());
+    survives!(TargetContainer, samples::target_container());
 }
 
 /// Cuts a message at every place, and changes every one of its octets.
@@ -208,6 +241,18 @@ proptest! {
     fn setup_failure_transfers(transfer in common::any::setup_failure_transfer()) {
         let octets = transfer.encode().unwrap().0;
         prop_assert_eq!(ngap::SetupFailureTransfer::decode(&octets), Ok(transfer));
+    }
+
+    #[test]
+    fn handover_accepted_transfers(transfer in common::any::handover_accepted_transfer()) {
+        let octets = transfer.encode().unwrap().0;
+        prop_assert_eq!(ngap::HandoverAcceptedTransfer::decode(&octets), Ok(transfer));
+    }
+
+    #[test]
+    fn source_containers(container in common::any::source_container()) {
+        let octets = container.encode().unwrap().0;
+        prop_assert_eq!(ngap::SourceContainer::decode(&octets), Ok(container));
     }
 
     #[test]
