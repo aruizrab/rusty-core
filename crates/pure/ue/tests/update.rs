@@ -246,18 +246,16 @@ fn does_what_the_cause_of_a_reject_says() {
     assert_eq!(bench.wait(T3502), NOTHING);
 
     // Others, also the one after which a service request is followed by an update.
-    for cause in [
-        GmmCause::RestrictedServiceArea,
-        GmmCause::ProtocolErrorUnspecified,
+    for (cause, pause) in [
+        (GmmCause::RestrictedServiceArea, T3511),
+        (GmmCause::ProtocolErrorUnspecified, T3502),
+        (GmmCause::NoNetworkSlicesAvailable, T3502),
     ] {
         let mut bench = Bench::updating();
         let did = bench.answer(RegistrationReject { cause });
-        let [first, Did::Reported(Event::WillRetry { after })] = &did[..] else {
-            panic!("unexpected {did:?}");
-        };
-        assert_eq!(first, &rejected(cause));
+        assert_eq!(did, [rejected(cause), will_retry(pause)]);
         assert_eq!(bench.radio(Downlink::Release), NOTHING);
-        let did = bench.wait(*after);
+        let did = bench.wait(pause);
         bench.assert_update(&did, &[1]);
     }
 }
@@ -294,6 +292,27 @@ fn a_phone_that_is_refused_everywhere_does_not_update() {
         let did = bench.wait(T3247);
         bench.assert_update(&did[..1], &[1]);
     }
+}
+
+/// §5.5.1.3.5: the refusal resets the count of attempts. After four attempts that failed, the
+/// next one after it is the first again.
+#[test]
+fn a_refusal_resets_the_attempts() {
+    let mut bench = Bench::updating();
+    for _ in 0..4 {
+        bench.wait(T3510);
+        bench.wait(T3511);
+    }
+    let cause = GmmCause::NoSuitableCells;
+    bench.plain(RegistrationReject { cause });
+    bench.radio(Downlink::Release);
+    // T3247 expires, and then T3510.
+    let did = bench.wait(T3247);
+    let retries = did.iter().filter_map(|did| match did {
+        Did::Reported(Event::WillRetry { after }) => Some(*after),
+        _ => None,
+    });
+    assert_eq!(retries.take(2).collect::<Vec<_>>(), [T3511; 2]);
 }
 
 /// §5.5.1.3.2 t. The phone may ask for a service again once the network accepted the update.

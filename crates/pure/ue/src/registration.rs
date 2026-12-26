@@ -83,9 +83,10 @@ enum Consequence {
 }
 
 impl Failure {
-    /// Whether the phone makes a [`LONG_PAUSE`] at once.
+    /// Whether a phone that updates its registration makes a [`LONG_PAUSE`] at once. After cause
+    /// 62 it has no other slices to ask for, so it only tries again later (§5.5.1.3.5).
     pub(crate) fn ends_attempts(self) -> bool {
-        self.consequence() == Consequence::Pause
+        matches!(self.consequence(), Consequence::Pause | Consequence::Stop)
     }
 
     /// TS 24.501 §5.5.1.2.5 and §5.5.1.2.7.

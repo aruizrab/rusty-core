@@ -205,7 +205,12 @@ impl Phone {
             registered
         } else {
             match self.not_served(registered, cause, ctx) {
-                ControlFlow::Break(state) => return state,
+                ControlFlow::Break(state) => {
+                    if matches!(state, State::Registered(_)) {
+                        self.reset_attempts(ctx);
+                    }
+                    return state;
+                }
                 ControlFlow::Continue(registered) => registered,
             }
         };
