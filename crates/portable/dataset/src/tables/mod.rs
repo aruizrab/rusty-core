@@ -380,7 +380,9 @@ impl Sent {
                     ])?;
                     content
                 }
-                Uplink::Release => in_words("radio", tagged(&Uplink::Release)?),
+                uplink @ (Uplink::Listen(_) | Uplink::StopListening(_) | Uplink::Release) => {
+                    in_words("radio", tagged(&uplink)?)
+                }
             },
             Message::Downlink(downlink) => match downlink {
                 Downlink::Nas(nas) => on_n1(nas.0),
@@ -397,6 +399,7 @@ impl Sent {
                 }
                 downlink @ (Downlink::Reject
                 | Downlink::SessionReady { .. }
+                | Downlink::Page(_)
                 | Downlink::Release) => in_words("radio", tagged(&downlink)?),
             },
         })

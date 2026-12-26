@@ -417,7 +417,7 @@ impl Phone {
             });
             return;
         }
-        if !registered.connected {
+        if !registered.may_use_connection() {
             registered.needs_connection(Errand::Open(wanted), ctx);
             return;
         }
@@ -459,7 +459,7 @@ impl Phone {
         let reason = match entry {
             Some(entry) => {
                 let is_open = matches!(entry.state, State::Open(_));
-                if is_open && registered.connected {
+                if is_open && registered.may_use_connection() {
                     self.start_closing(registered, id, entry, SmCause::RegularDeactivation, ctx);
                     return;
                 }

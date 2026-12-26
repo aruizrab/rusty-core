@@ -569,6 +569,14 @@ fn other_ngap_message() -> impl Strategy<Value = ngap::Message> {
                     .into()
                 }
             ),
+        (s_tmsi(), of(select(ngap::PagingDrx::ALL)), tais()).prop_map(|(s_tmsi, drx, areas)| {
+            ngap::Paging {
+                identity: ngap::PagingIdentity(s_tmsi),
+                drx,
+                tracking_areas: ngap::PagingAreas(areas),
+            }
+            .into()
+        }),
         (of(ue_ids()), of(cause()), of(diagnostics()), of(s_tmsi())).prop_map(
             |(ids, cause, diagnostics, s_tmsi)| {
                 let (amf_ue_id, ran_ue_id) = ids.unzip();

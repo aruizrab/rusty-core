@@ -11,7 +11,7 @@ use rusty_core_codec::{
 };
 use rusty_core_node::Ctx;
 
-use crate::{Amf, Event, Failure, Timer, phones::Step};
+use crate::{Amf, Event, Failure, Timer, paging, phones::Step};
 
 /// T3522, T3550, T3560 and T3570 (TS 24.501 §10.2).
 const PHONE_TIMEOUT: Duration = Duration::from_secs(6);
@@ -49,6 +49,7 @@ impl Timer {
             }
             Self::Function(_) => FUNCTION_TIMEOUT,
             Self::Release(_) => RELEASE_TIMEOUT,
+            Self::Paging(_) => paging::ANSWER_TIMEOUT,
         }
     }
 }
@@ -92,12 +93,15 @@ impl Amf {
     }
 
     pub(crate) fn expired(&mut self, timer: Timer, ctx: &mut Ctx<'_, Self>) {
-        let (Timer::Identity(id)
-        | Timer::Authentication(id)
-        | Timer::Accept(id)
-        | Timer::Removal(id)
-        | Timer::Function(id)
-        | Timer::Release(id)) = timer;
+        let id = match timer {
+            Timer::Paging(supi) => return self.not_answered(supi, ctx),
+            Timer::Identity(id)
+            | Timer::Authentication(id)
+            | Timer::Accept(id)
+            | Timer::Removal(id)
+            | Timer::Function(id)
+            | Timer::Release(id) => id,
+        };
         // The timer of a phone that is gone was cancelled.
         let Some(expiries) = self.phones.expired(id) else {
             return;
@@ -131,6 +135,8 @@ impl Amf {
                 // There is no use in keeping the phone.
                 _ => self.forget(id, ctx),
             },
+            // This is not about a connection.
+            Timer::Paging(_) => {}
         }
     }
 

@@ -667,22 +667,25 @@ fn a_session_goes_on_after_the_connection_ended() {
         log.sent.iter().filter(is_tunneled).count()
     };
     let is_report = |event: &&Event| matches!(event, Event::Smf(smf::Event::SessionReport { .. }));
-    let log = network.send(INTERNET, UPF, packet.clone());
-    assert_eq!(to_gnb(&log), 0, "{:?}", log.sent);
-    assert_eq!(log.reports.iter().filter(is_report).count(), 1);
+    // The first packet makes the core call the phone, and the second waits like it (TS 23.502
+    // §4.2.3.3).
+    network.sim.send(INTERNET, UPF, packet.clone(), &mut ());
     let log = network.send(INTERNET, UPF, packet);
-    assert_eq!(to_gnb(&log), 0, "{:?}", log.sent);
-    assert_eq!(log.reports.iter().filter(is_report).count(), 0);
+    assert_eq!(log.reports.iter().filter(is_report).count(), 1);
+    assert!(log.reports.contains(&Event::Phone(ue::Event::Paged)));
+    assert_eq!(to_gnb(&log), 2, "{:?}", log.sent);
+    network.assert_sessions(&[1]);
 
-    // The phone asks for a tunnel again when it has something to send. Both packets waited for
-    // that.
+    // The phone can also ask for a tunnel itself when it has something to send.
+    network.lose_connection();
     let answered = |log: &Log| {
         let is_answer = |event: &Event| matches!(event, Event::Phone(ue::Event::PingAnswered { session: open, .. }) if *open == session(1));
         log.reports.iter().any(is_answer)
     };
     let log = network.command(ping.clone());
     assert!(answered(&log));
-    assert_eq!(to_gnb(&log), 3, "{:?}", log.sent);
+    assert!(!log.reports.contains(&Event::Phone(ue::Event::Paged)));
+    assert_eq!(to_gnb(&log), 1, "{:?}", log.sent);
     network.assert_sessions(&[1]);
     assert!(answered(&network.command(ping)));
 

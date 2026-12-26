@@ -60,6 +60,7 @@ fn with_nas(gnb: impl Into<Option<ToGnb>>) -> N1N2MessageTransfer {
         nas: Some(payload()),
         gnb: gnb.into(),
         skip_if_idle: false,
+        notify: None,
     }
 }
 
@@ -232,6 +233,7 @@ fn assert_not_connected(network: &mut Network) {
     ] {
         let operation = N1N2MessageTransfer {
             skip_if_idle: true,
+            notify: None,
             ..with_nas(gnb)
         };
         let log = transfer(network, operation);

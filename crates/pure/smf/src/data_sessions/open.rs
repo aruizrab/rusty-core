@@ -34,7 +34,7 @@ use crate::{
 const UDM_TIMEOUT: Duration = Duration::from_secs(10);
 /// How long to wait before the AMF is asked again about a phone that was registering, and
 /// how often to ask. Our choice.
-const RETRY_AFTER: Duration = Duration::from_secs(2);
+pub(super) const RETRY_AFTER: Duration = Duration::from_secs(2);
 const MAX_TRIES: u8 = 5;
 /// How long the AMF and the gNB may take to set a session up. Our choice: longer than the
 /// AMF holds messages back while a phone switches to new keys, which can take 30 seconds.
@@ -97,6 +97,8 @@ impl Smf {
             stage: Stage::Checking { create, wish },
             timer: Some(ctx.set_timer(UDM_TIMEOUT, Timer::DataSession(id))),
             question: None,
+            data_waits: false,
+            call: None,
             user_plane: None,
             for_gnb: None,
             is_registered: false,
@@ -258,6 +260,7 @@ impl Smf {
             nas: session.reject(EstablishmentReject::new(cause)),
             gnb: None,
             skip_if_idle: true,
+            notify: None,
         };
         let request = |id| namf::Message::N1N2MessageTransfer(Request { id, operation }).into();
         self.tell(session.amf, request, ctx);
@@ -304,6 +307,7 @@ impl Smf {
             nas: Some(offer.accept.clone()),
             gnb: session.for_gnb.clone().map(nsmf::ToGnb::SetUp),
             skip_if_idle: false,
+            notify: None,
         };
         offer.tries += 1;
         self.enter(id, Stage::Offering(offer), Some(GNB_TIMEOUT), ctx);
@@ -355,6 +359,7 @@ impl Smf {
         response: Option<&SetupResponseTransfer>,
         ctx: &mut Ctx<'_, Self>,
     ) {
+        self.gnb_was_asked(id, ctx);
         let session = self.data_sessions.contexts.get(&id);
         match session.map(|session| (&session.stage, session.user_plane)) {
             Some((Stage::Offering(_) | Stage::Activating, Some(seid))) => {
@@ -382,7 +387,8 @@ impl Smf {
     /// Steps 14 and 18: the gNB has not set the session up. The phone did not get the message
     /// that accepts a new one (TS 24.501 §6.4.1.7 e).
     pub(super) fn not_set_up(&mut self, id: SmContextRef, update: Asker, ctx: &mut Ctx<'_, Self>) {
-        let Some(session) = self.data_sessions.contexts.get(&id) else {
+        self.gnb_was_asked(id, ctx);
+        let Some(session) = self.data_sessions.contexts.get_mut(&id) else {
             return;
         };
         match session.stage {
@@ -392,10 +398,11 @@ impl Smf {
                 answer_update(update, Ok(Updated { nas, gnb: None }), ctx);
                 self.close(id, End::Refused(cause), ctx);
             }
-            // TS 29.502 §5.2.2.3.2.2, step 3. The session stays without a tunnel.
+            // TS 29.502 §5.2.2.3.2.2, step 3. The session stays without a tunnel, and what waits
+            // for the phone is lost. Another try at once would most likely end the same.
             Stage::Activating => {
-                self.enter(id, Stage::Suspended, None, ctx);
-                answer_update(update, Ok(Updated::default()), ctx);
+                session.data_waits = false;
+                self.take_down(id, (Some(update), None), rules::give_up_waiting(), ctx);
             }
             Stage::Releasing(_) => self.gnb_released(id, update, ctx),
             _ => answer_update(update, Err(update_error(nsmf::Error::SystemFailure)), ctx),

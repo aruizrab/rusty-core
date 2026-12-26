@@ -5,6 +5,7 @@ mod open;
 mod release;
 mod suspend;
 mod updates;
+mod wake;
 
 use alloc::{collections::BTreeMap, vec::Vec};
 use core::{net::Ipv4Addr, time::Duration};
@@ -43,6 +44,8 @@ pub(crate) struct DataSessions {
     pools: BTreeMap<Snssai, BTreeMap<Dnn, Pool>>,
     /// Requests to other functions on whose answers a session depends.
     questions: BTreeMap<RequestId, Question>,
+    /// Requests to AMFs to call phones for which packets wait.
+    calls: BTreeMap<RequestId, SmContextRef>,
     /// Names the next context or request.
     next_id: u64,
 }
@@ -65,6 +68,10 @@ struct DataSession {
     timer: Option<TimerId>,
     /// The last question about it. Answers to earlier ones do not matter any more.
     question: Option<RequestId>,
+    /// Whether packets for the phone wait in the UPF, as far as the SMF knows.
+    data_waits: bool,
+    /// The last request to call the phone for them that has no answer yet.
+    call: Option<RequestId>,
     user_plane: Option<Seid>,
     /// What a gNB needs to set the session up, once the UPF has its end of the tunnel.
     for_gnb: Option<Transfer>,
@@ -339,11 +346,26 @@ impl Smf {
     ) {
         match message {
             namf::Message::N1N2MessageTransferResponse(Response { id, result }) => {
-                if let Some(context) = self.answer_to(from, *id) {
+                if let Some(context) = self.call_answered(from, *id) {
+                    self.wake_answered(context, *result, ctx);
+                } else if let Some(context) = self.answer_to(from, *id) {
                     self.transfer_answered(context, *result, ctx);
                 }
             }
-            namf::Message::N1N2MessageTransfer(_) => ctx.emit(|| Event::Ignored),
+            namf::Message::NotifyTransferFailure(request) => {
+                let id = request.operation.context;
+                let result = if self.is_known_to(from, id) {
+                    self.phone_not_reached(id, ctx);
+                    Ok(())
+                } else {
+                    Err(namf::Error::ContextNotFound)
+                };
+                let response = request.respond(result);
+                let response = namf::Message::NotifyTransferFailureResponse(response);
+                ctx.send(from, response.into());
+            }
+            namf::Message::N1N2MessageTransfer(_)
+            | namf::Message::NotifyTransferFailureResponse(_) => ctx.emit(|| Event::Ignored),
         }
     }
 
@@ -430,6 +452,14 @@ impl Smf {
         ctx: &mut Ctx<'_, Self>,
     ) {
         if let Some(session) = self.data_sessions.contexts.get_mut(&id) {
+            // The UPF sends to the gNB what waited.
+            session.data_waits &= stage != Stage::Active;
+            // A late answer to a call must not count for the next time that the phone sleeps.
+            if stage != Stage::Suspended
+                && let Some(call) = session.call.take()
+            {
+                self.data_sessions.calls.remove(&call);
+            }
             session.stage = stage;
             let timer = time.map(|time| ctx.set_timer(time, Timer::DataSession(id)));
             if let Some(old) = core::mem::replace(&mut session.timer, timer) {
@@ -452,12 +482,12 @@ impl Smf {
                 self.offer(id, offer, ctx);
             }
             Stage::Releasing(_) => self.release_is_late(id, ctx),
+            Stage::Suspended => self.wake_phone(id, ctx),
             // The UPF or the loss of its association ends these.
             Stage::Creating { .. }
             | Stage::Connecting { .. }
             | Stage::Active
             | Stage::Suspending { .. }
-            | Stage::Suspended
             | Stage::Activating => {}
         }
     }
@@ -559,6 +589,9 @@ impl Smf {
         }
         if let Some(question) = data.question {
             self.data_sessions.questions.remove(&question);
+        }
+        if let Some(call) = data.call {
+            self.data_sessions.calls.remove(&call);
         }
         if let Some(timer) = data.timer {
             ctx.cancel_timer(timer);

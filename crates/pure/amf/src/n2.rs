@@ -298,6 +298,9 @@ impl Amf {
         if self.phones.disconnect(id) {
             ctx.emit(|| Event::PhoneReleased(id));
         }
+        if let Some(supi) = supi {
+            self.page_again(supi, ctx);
+        }
         self.deliver_held(held, ctx);
         self.clean_up_if_unknown(supi, ctx);
     }

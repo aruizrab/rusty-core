@@ -107,6 +107,13 @@ pub trait Node: Clone + Serialize + DeserializeOwned {
 
     /// Handles one input. It must not panic, whatever a peer sends.
     fn handle(&mut self, input: Input<Self::Message, Self::Timer>, ctx: &mut Ctx<'_, Self>);
+
+    /// Runtimes call this on the state from which a node starts again after a crash. A node
+    /// takes over from its state `before` only what is not its own memory, but stands for the
+    /// world around it.
+    fn restart_after(&mut self, before: &Self) {
+        let _ = before;
+    }
 }
 
 /// Something that happens to a node.

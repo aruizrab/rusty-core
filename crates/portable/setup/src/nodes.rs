@@ -201,6 +201,12 @@ impl Node for AnyNode {
     type Timer = Timer;
     type Event = Event;
 
+    fn restart_after(&mut self, before: &Self) {
+        if let (Self::Gnb(gnb), Self::Gnb(before)) = (self, before) {
+            gnb.restart_after(before);
+        }
+    }
+
     fn handle(&mut self, input: Input<Message, Timer>, ctx: &mut Ctx<'_, Self>) {
         match self {
             Self::Amf(amf) => {
@@ -521,6 +527,7 @@ fn downlink_to_phone(downlink: Downlink) -> ue::Downlink {
         Downlink::Nas(nas) => ue::Downlink::Nas(nas),
         Downlink::Data { session, packet } => ue::Downlink::Data { session, packet },
         Downlink::SessionReady { session } => ue::Downlink::SessionReady { session },
+        Downlink::Page(identity) => ue::Downlink::Page(identity),
         Downlink::Release => ue::Downlink::Release,
     }
 }
@@ -531,6 +538,7 @@ fn downlink_from_phone(downlink: ue::Downlink) -> Downlink {
         ue::Downlink::Nas(nas) => Downlink::Nas(nas),
         ue::Downlink::Data { session, packet } => Downlink::Data { session, packet },
         ue::Downlink::SessionReady { session } => Downlink::SessionReady { session },
+        ue::Downlink::Page(identity) => Downlink::Page(identity),
         ue::Downlink::Release => Downlink::Release,
     }
 }
@@ -640,6 +648,8 @@ impl From<ue::Message> for Message {
                     flow,
                     packet,
                 },
+                ue::Uplink::Listen(identity) => Uplink::Listen(identity),
+                ue::Uplink::StopListening(identity) => Uplink::StopListening(identity),
                 ue::Uplink::Release => Uplink::Release,
             }),
             ue::Message::Downlink(downlink) => Self::Downlink(downlink_from_phone(downlink)),

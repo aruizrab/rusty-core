@@ -87,7 +87,7 @@ fn samples() {
     }
 }
 
-/// The messages that the AMF and a gNB send about themselves.
+/// The messages that the AMF and a gNB send about themselves, and the page.
 #[test]
 fn messages_about_one_phone() {
     let about_none: Vec<_> = common::samples::ngap()
@@ -95,7 +95,10 @@ fn messages_about_one_phone() {
         .filter(|message| !message.is_ue_associated())
         .map(ngap::Message::name)
         .collect();
-    let whole_node = |name: &&str| name.starts_with("NgSetup") || name.starts_with("NgReset");
+    // A page names a phone, but not a connection.
+    let whole_node = |name: &&str| {
+        name.starts_with("NgSetup") || name.starts_with("NgReset") || *name == "Paging"
+    };
     assert!(about_none.iter().all(whole_node), "{about_none:?}");
     assert!(about_none.len() >= 5, "{about_none:?}");
 

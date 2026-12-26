@@ -126,7 +126,7 @@ fn answer_creation(
     network.send(smf, Sent::Nsmf(response))
 }
 
-fn answer_update(
+pub(crate) fn answer_update(
     network: &mut Network,
     request: &Request<UpdateSmContext>,
     result: Result<Updated, UpdateError>,
@@ -158,13 +158,14 @@ fn transfer(network: &mut Network, smf: NodeId, number: u8, gnb: ToGnb) -> Log {
         nas: Some(container(0xC2)),
         gnb: Some(gnb),
         skip_if_idle: false,
+        notify: None,
     };
     let id = RequestId(7);
     let message = namf::Message::N1N2MessageTransfer(Request { id, operation });
     network.send(smf, Sent::Namf(message))
 }
 
-fn transferred(result: Result<Transferred, namf::Error>) -> [Sent; 1] {
+pub(crate) fn transferred(result: Result<Transferred, namf::Error>) -> [Sent; 1] {
     let id = RequestId(7);
     let response = namf::Message::N1N2MessageTransferResponse(Response { id, result });
     [Sent::Namf(response)]
@@ -951,7 +952,7 @@ fn a_phone_that_leaves_has_no_user_plane_to_take_down() {
 }
 
 /// The requests to bring user planes back, one for each session.
-fn activations(sent: &[Sent]) -> Vec<Request<UpdateSmContext>> {
+pub(crate) fn activations(sent: &[Sent]) -> Vec<Request<UpdateSmContext>> {
     let request = |sent: &Sent| match sent {
         Sent::Nsmf(nsmf::Message::UpdateSmContext(request)) => {
             let expected = UpdateSmContext {
@@ -980,7 +981,7 @@ fn wants_to_send(network: &Network) -> nas::ServiceRequest {
 }
 
 /// The SMF gives what the gNB needs. The octets are the number of the session.
-fn activated(number: u8) -> Updated {
+pub(crate) fn activated(number: u8) -> Updated {
     Updated {
         nas: None,
         gnb: Some(ToGnb::SetUp(Transfer(vec![number]))),
@@ -1011,7 +1012,7 @@ fn waiting() -> (Network, SecurityContext, Vec<Request<UpdateSmContext>>) {
 }
 
 /// Checks that the gNB has to set up this session, for which the phone gets no message.
-fn assert_set_up_again(message: &ngap::Message, number: u8) {
+pub(crate) fn assert_set_up_again(message: &ngap::Message, number: u8) {
     let ngap::Message::PduSessionResourceSetupRequest(request) = message else {
         panic!("unexpected {message:?}");
     };

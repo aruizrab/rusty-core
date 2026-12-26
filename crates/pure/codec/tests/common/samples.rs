@@ -347,6 +347,12 @@ pub(crate) fn ngap() -> Vec<ngap::Message> {
             diagnostics: Some(diagnostics()),
         }
         .into(),
+        ngap::Paging {
+            identity: ngap::PagingIdentity(s_tmsi),
+            drx: Some(ngap::PagingDrx::V64),
+            tracking_areas: ngap::PagingAreas(vec![tai("999-70", 1), tai("001-001", 0x01_0203)]),
+        }
+        .into(),
         ngap::ErrorIndication {
             amf_ue_id: Some(amf_ue_id),
             ran_ue_id: Some(ran_ue_id),

@@ -84,6 +84,13 @@ fn diagnostics() -> CriticalityDiagnostics {
     }
 }
 
+fn paged(tai: TAI) -> TAIListForPagingItem {
+    TAIListForPagingItem {
+        tai,
+        ie_extensions: None,
+    }
+}
+
 fn s_tmsi() -> FiveGSTMSI {
     let guami = guami(plmns()[0], 0, 0x3FF, 1).unwrap();
     FiveGSTMSI {
@@ -481,6 +488,15 @@ fn theirs() -> Vec<NGAPPDU<'static>> {
             NGResetAcknowledge,
             UE_associatedLogicalNG_connectionList(connections()),
             CriticalityDiagnostics(diagnostics()),
+        ),
+        build_ngap!(
+            Paging,
+            UEPagingIdentity(UEPagingIdentity::fiveG_S_TMSI(s_tmsi())),
+            PagingDRX(PagingDRX::v64),
+            TAIListForPaging(TAIListForPaging(vec![
+                paged(tai(home, [0, 0, 1])),
+                paged(tai(other, [1, 2, 3])),
+            ])),
         ),
         build_ngap!(
             ErrorIndication,

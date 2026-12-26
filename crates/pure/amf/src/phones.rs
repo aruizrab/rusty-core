@@ -286,6 +286,8 @@ struct Absent {
     numbers: Numbers,
     security: Security,
     profile: Option<Box<Profile>>,
+    /// Where it was connected last.
+    tracking_area: Tai,
 }
 
 /// All phones that the AMF knows. An authenticated phone has one connection at most.
@@ -428,6 +430,7 @@ impl Phones {
                     numbers,
                     security,
                     profile: phone.profile,
+                    tracking_area: phone.connection.tracking_area,
                 };
                 self.absent.insert(supi, absent);
                 return true;
@@ -834,6 +837,19 @@ impl Phones {
             Step::SecurityMode { .. } => Reach::ChangingKeys(id),
             _ => Reach::Registered(id),
         }
+    }
+
+    /// How to call a phone without a connection: the temporary numbers that it may have, and the
+    /// tracking area where it was last. That is its whole registration area, because the AMF
+    /// gives a phone no other areas.
+    pub(crate) fn to_page(&self, supi: Supi) -> Option<(impl Iterator<Item = Tmsi> + use<>, Tai)> {
+        let (numbers, area) = if let Some(absent) = self.absent.get(&supi) {
+            (absent.numbers, absent.tracking_area)
+        } else {
+            let phone = self.by_id.get(self.by_supi.get(&supi)?)?;
+            (phone.numbers, phone.connection.tracking_area)
+        };
+        Some((numbers.all(), area))
     }
 
     /// Whether what is left of the counts of a phone's keys is for the messages that give it

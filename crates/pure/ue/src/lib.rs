@@ -74,8 +74,8 @@
 //!   against TS 24.501 §4.4.4.2, because the codec reads both as an unspecified
 //!   error.
 //! - It does not send its 5GMM capability, nor ask for slices.
-//! - Without a connection, it asks for a service to open or close a data session or to send
-//!   user data. Requests that wait for an answer end with the connection.
+//! - Without a connection, it asks for a service to open or close a data session, to send user
+//!   data or because the network called it. Requests that wait for an answer end with the connection.
 //! - It updates its registration only to tell about a session that it dropped, or after it was
 //!   refused a service in a restricted area (TS 24.501 §5.5.1.3.2, cases m and t). After five
 //!   attempts that failed, it still asks for services and sends user data (§5.2.3.2.3). If it is
@@ -133,7 +133,7 @@ use rusty_core_codec::{
 };
 use rusty_core_crypto::key::{K, Opc};
 use rusty_core_node::{Input, Node, NodeId, TimerId};
-use rusty_core_types::{Guti, PduSessionId, Plmn, Supi};
+use rusty_core_types::{Guti, PduSessionId, Plmn, STmsi, Supi};
 use serde::{Deserialize, Serialize};
 
 use data_session::{DataSessions, Wanted};
@@ -214,6 +214,8 @@ pub struct Phone {
     misbehaving: Option<Box<Misbehaving>>,
     /// Only for a phone that moves, so that the others need no memory for it.
     moving: Option<Box<Moving>>,
+    /// Where and with which identity it waits for the network to call.
+    listening: Option<(NodeId, STmsi)>,
     state: State,
 }
 
@@ -322,6 +324,7 @@ impl Phone {
             unsent: Vec::new(),
             misbehaving: None,
             moving: movement.map(|movement| Box::new(Moving::new(movement))),
+            listening: None,
             state: State::Deregistered(Deregistered::default()),
         })
     }
@@ -504,6 +507,11 @@ impl Phone {
                 let registered = phone.disconnected(registered, ctx);
                 phone.stay(registered, ctx)
             }
+            (State::Registered(registered), Downlink::Page(identity)) => {
+                phone.called(registered, identity, ctx)
+            }
+            // It does not have this identity any more, or gets another one.
+            (state, Downlink::Page(_)) => state,
             (State::Registered(registered), Downlink::Release) => {
                 let registered = phone.disconnected(registered, ctx);
                 phone.stay(registered, ctx)
@@ -749,6 +757,26 @@ impl Phone {
         self.identity.forget_suci(ctx);
     }
 
+    /// A registered phone without a connection waits for the network to call it (TS 38.304 §7.1).
+    fn listen_if_idle(&mut self, ctx: &mut Ctx<'_>) {
+        let wanted = match &self.state {
+            State::Registered(registered) if !registered.has_radio() => {
+                registered.guti.map(|guti| (self.gnb, guti.s_tmsi()))
+            }
+            _ => None,
+        };
+        if wanted == self.listening {
+            return;
+        }
+        if let Some((gnb, identity)) = self.listening {
+            ctx.send(gnb, Message::Uplink(Uplink::StopListening(identity)));
+        }
+        if let Some((gnb, identity)) = wanted {
+            ctx.send(gnb, Message::Uplink(Uplink::Listen(identity)));
+        }
+        self.listening = wanted;
+    }
+
     fn drop_connection(&self, ctx: &mut Ctx<'_>) {
         ctx.send(self.gnb, Message::Uplink(Uplink::Release));
     }
@@ -819,5 +847,6 @@ impl Node for Phone {
         }
         self.open_wanted(ctx);
         self.send_waiting(ctx);
+        self.listen_if_idle(ctx);
     }
 }
