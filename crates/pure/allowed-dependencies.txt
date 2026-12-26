@@ -5,6 +5,7 @@ aes
 cmac
 ctr
 hmac
+libm
 oxirush-aper
 oxirush-nas
 oxirush-pfcp
