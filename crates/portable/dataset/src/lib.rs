@@ -36,7 +36,7 @@ use decrypt::{Copy, Decrypter};
 use keys::{Authentications, KeyLog};
 use manifest::{Hashing, Manifest};
 use openmetrics::OpenMetrics;
-use tables::Tables;
+use tables::{Sent, Tables};
 pub use version::VERSION;
 
 const SCENARIO: &str = "scenario.yaml";
@@ -270,7 +270,7 @@ impl<W: Write + Send, F> Recorder<'_, W, F> {
     fn record(&mut self, event: &RunEvent<'_, Message, Timer, Event>) -> io::Result<()> {
         let mut message = None;
         if let EventKind::Sent { to, message: sent } = event.kind {
-            let hidden = sent.without_keys();
+            let hidden = Sent::new(sent);
             self.capture(event, to, sent, &hidden)?;
             message = Some(hidden);
         }
@@ -289,7 +289,7 @@ impl<W: Write + Send, F> Recorder<'_, W, F> {
         event: &RunEvent<'_, Message, Timer, Event>,
         to: NodeId,
         message: Observed<'_, Message>,
-        hidden: &Message,
+        hidden: &Sent,
     ) -> io::Result<()> {
         let nodes = [event.node, to];
         if let Some(authentications) = &mut self.authentications
@@ -305,14 +305,14 @@ impl<W: Write + Send, F> Recorder<'_, W, F> {
         }
         let when = (event.time, event.id);
         let name = |id| node_name(self.names, id).into_owned();
-        match hidden {
+        match &hidden.message {
             Message::Uplink(Uplink::Connect { nas, .. } | Uplink::Nas(nas))
             | Message::Downlink(Downlink::Nas(nas)) => {
                 if let Some(n1) = &mut self.n1 {
                     n1.sent(when, nodes, &nas.0, None, name)?;
                 }
                 if let Some((decrypter, copy)) = &mut self.decrypted {
-                    let (phone, direction) = match hidden {
+                    let (phone, direction) = match hidden.message {
                         Message::Uplink(_) => (event.node, Direction::Uplink),
                         _ => (to, Direction::Downlink),
                     };
@@ -327,7 +327,8 @@ impl<W: Write + Send, F> Recorder<'_, W, F> {
             }
             Message::N2(octets) => {
                 if let Some(n2) = &mut self.n2 {
-                    n2.sent(when, nodes, octets, name)?;
+                    let received = hidden.on_n2.as_ref().map(|received| &received.message);
+                    n2.sent(when, nodes, (octets, received), name)?;
                 }
             }
             Message::N3(datagram) => {

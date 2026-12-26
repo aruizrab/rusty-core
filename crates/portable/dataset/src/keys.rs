@@ -177,9 +177,10 @@ fn separate(file: &mut impl Write, is_first: &mut bool) -> io::Result<()> {
 fn value(file: &mut impl Write, depth: usize, value: &impl Serialize) -> io::Result<()> {
     let text = serde_json::to_string_pretty(value)?;
     // A line break in a text would be escaped, so each one here begins a line.
-    let mut lines = text.split('\n');
-    file.write_all(lines.next().unwrap_or_default().as_bytes())?;
-    lines.try_for_each(|line| write!(file, "\n{:1$}{line}", "", 2 * depth))
+    file.write_all(
+        text.replace('\n', &format!("\n{:1$}", "", 2 * depth))
+            .as_bytes(),
+    )
 }
 
 /// `None` if nobody said which phone it is, which the UDM must do.

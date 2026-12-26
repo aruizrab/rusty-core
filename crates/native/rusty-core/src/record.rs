@@ -30,6 +30,9 @@ struct Host {
     architecture: &'static str,
 }
 
+/// Octets that are written to a file at once.
+const BUFFER: usize = 1 << 16;
+
 /// Creates a file of a dataset.
 pub(crate) type Create = Box<dyn FnMut(&str) -> io::Result<BufWriter<File>>>;
 
@@ -48,8 +51,10 @@ impl<'a> Recording<'a> {
         fs::create_dir(directory)?;
         let directory = directory.to_owned();
         let files = directory.clone();
-        let create: Create =
-            Box::new(move |name| File::create_new(files.join(name)).map(BufWriter::new));
+        let create: Create = Box::new(move |name| {
+            let file = File::create_new(files.join(name))?;
+            Ok(BufWriter::with_capacity(BUFFER, file))
+        });
         Ok(Self {
             recorder: new(create)?,
             directory,

@@ -26,7 +26,7 @@
 //! ```
 
 use core::cell::Cell;
-use core::fmt::{self, Write as _};
+use core::fmt;
 use core::marker::PhantomData;
 
 use serde::de::{Error, Visitor};
@@ -85,11 +85,15 @@ struct Hex<'a>(&'a [u8]);
 impl fmt::Display for Hex<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         const DIGITS: &[u8; 16] = b"0123456789abcdef";
-        let digit = |value: u8| char::from(DIGITS[usize::from(value)]);
-        // To format each octet as a number would take several times as long.
-        self.0.iter().try_for_each(|octet| {
-            f.write_char(digit(octet >> 4))?;
-            f.write_char(digit(octet & 0xF))
+        // Every write takes longer than to find its digits, so there are few.
+        self.0.chunks(32).try_for_each(|octets| {
+            let mut text = Zeroizing::new([0; 64]);
+            let (pairs, _) = text.as_chunks_mut();
+            for (pair, octet) in pairs.iter_mut().zip(octets) {
+                *pair = [octet >> 4, octet & 0xF].map(|digit| DIGITS[usize::from(digit)]);
+            }
+            let text = str::from_utf8(&text[..2 * octets.len()]);
+            f.write_str(text.expect("digits are ASCII"))
         })
     }
 }

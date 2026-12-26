@@ -139,6 +139,10 @@ Until 25 December 2026, a recorded run took 64 s and 1.05 GiB on this machine, f
 - The program writes the lines of `events.jsonl` itself instead of through Serde.
 - It writes `keys.json` during the run instead of keeping all keys until the end.
 
+One day later, less copying took another 9% off a recorded run, again for the same files: memory for
+captured packets is used again, hexadecimal digits are written many at a time, and a message
+on N2 is read once for the capture and the tables.
+
 A `BTreeMap` reserves room for eleven entries as soon as it has one. For the few things that
 each phone has, use `SmallMap` from the crate `types` instead. That took a run from 1.78 GiB
 to 0.92 GiB.
