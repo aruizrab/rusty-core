@@ -31,16 +31,18 @@ It holds the next version and its changelog.
 
 1. Open it and tap **Approve workflows to run**. GitHub asks for this because a workflow
    wrote the pull request.
-2. When the checks have passed, after about 10 minutes, tap **Squash and merge**. A merge to
-   `main` before that starts the checks again, so other pull requests wait meanwhile, and
-   also until the tag exists.
+2. When the checks have passed, after about 10 minutes, tap **Squash and merge**. Other
+   pull requests wait from step 1 until the tag exists: a merge to `main` before yours makes this
+   pull request again, and you would start over. One after it can cancel the waiting run that
+   makes the tag.
 
 CI then runs once more on `main`, and the release is published about a quarter of an hour after
 the merge. The pull request is not reviewed: the check `pr-policy` makes its commit
 again with the scripts of `main`, and fails if there is any difference. If anyone but the
-workflow pushes to its branch, another workflow, which the pull request cannot change, closes
-it. So do not edit it, and do not tap **Update branch**. The next merge to `main` updates it
-or opens a new one.
+workflow pushes to its branch, another workflow, which the pull request cannot change, should
+close it. That one does not run yet, because GitHub blocks it until a setting allows it
+([#368](https://github.com/aruizrab/rusty-core/issues/368)). So do not edit it, and do not tap
+**Update branch**. The next merge to `main` updates it or opens a new one.
 
 ## Version and changelog
 
