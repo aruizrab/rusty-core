@@ -28,11 +28,12 @@ research, machine learning on network data, and tests.
   Wireshark opens the captures.
 - **The same run every time.** The same scenario, seed and version give the same bytes. Time is virtual, so
   a run does not wait for the clock.
-- **Datasets, not just logs.** [A recorded run](docs/datasets.md) has captures for each interface, every event as
+- **Datasets, not just logs.** [A recorded run](docs/datasets.md) has captures of N1, N2, N3 and N4, every event as
   Parquet and JSONL, measurements named after TS 28.552, and checksums.
 - **Faults with labels.** [Scenarios](docs/scenarios.md#faults) can delay, drop or damage messages, and have phones that
   misbehave. The tables [label what follows from a fault](docs/datasets.md#labels), for training and judging detectors.
-- **Large runs.** 100,000 phones on 50 gNBs [need less than 1 GiB of memory](docs/performance.md) and one processor core.
+- **Large runs.** 100,000 phones on 50 gNBs register and open a data session in
+  [less than 1 GiB of memory](docs/performance.md), on one processor core.
 - **No kernel module.** It is one program that needs no special rights.
 
 | Works today | Planned, not there yet |
@@ -65,7 +66,7 @@ A phone registers, opens a data session and pings a host. This is how it ends:
 5.000000000  end: 1 of 1 gNBs connected, 1 of 1 phones registered, 1 data sessions open, 2 pings answered
 ```
 
-The dataset is now in `runs/first`. The [quick start](docs/quick-start.md) opens it in Wireshark, queries
+The dataset is now in `runs/first`. Without that name, the run is only printed. The [quick start](docs/quick-start.md) opens it in Wireshark, queries
 it as a table and adds a fault.
 
 ## Download and verify

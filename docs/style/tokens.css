@@ -1,5 +1,5 @@
 /* The look of Rusty Core. README.md in this directory says what each token is for.
-   Dark is the default. A page follows the system, or sets data-theme on the root. */
+   A page follows the light or dark theme of the system, or sets data-theme on the root. */
 :root {
   color-scheme: light dark;
 
