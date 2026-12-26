@@ -281,7 +281,6 @@ pub(crate) fn ngap() -> Vec<ngap::Message> {
             amf_ue_id,
             ran_ue_id,
             location: Some(location()),
-            sessions: Some([5, 15].map(session).map(ngap::ListedSession).into()),
             diagnostics: Some(diagnostics()),
         }
         .into(),

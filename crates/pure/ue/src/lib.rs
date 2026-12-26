@@ -64,7 +64,7 @@
 //!   error.
 //! - It does not send its 5GMM capability, nor ask for slices.
 //! - Without a connection, it asks for a service to open or close a data session, but not to
-//!   send user data. Sessions from before stay without a user plane (issue #379). Requests
+//!   send user data. Sessions from before stay without a user plane (issue #173). Requests
 //!   that wait for an answer end with the connection.
 //! - It tells the network about sessions that it dropped only when it asks for a service. It
 //!   would have to update its registration at once (TS 24.501 §6.4.3.5, issue #157). It

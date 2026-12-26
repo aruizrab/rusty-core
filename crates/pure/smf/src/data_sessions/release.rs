@@ -80,16 +80,11 @@ impl Smf {
             transaction,
             cause: SmCause::RegularDeactivation,
             phone: true,
-            gnb: self.is_at_gnb(id),
+            gnb: true,
             expiries: 0,
         };
         let messages = self.release_data_session(id, release, ctx);
         answer_update(update, Ok(messages), ctx);
-    }
-
-    fn is_at_gnb(&self, id: SmContextRef) -> bool {
-        let session = self.data_sessions.contexts.get(&id);
-        session.is_some_and(|session| session.stage.is_at_gnb())
     }
 
     /// The phone does not have the session, but the gNB may.
@@ -106,11 +101,7 @@ impl Smf {
             gnb: true,
             expiries: 0,
         };
-        let is_at_gnb = self.is_at_gnb(id);
         let messages = self.release_data_session(id, release, ctx);
-        if !is_at_gnb {
-            return self.gnb_released(id, update, ctx);
-        }
         answer_update(update, Ok(messages), ctx);
     }
 
@@ -125,7 +116,7 @@ impl Smf {
             transaction: None,
             cause,
             phone: true,
-            gnb: self.is_at_gnb(id),
+            gnb: true,
             expiries: 0,
         };
         let messages = self.release_data_session(id, release, ctx);
@@ -157,9 +148,11 @@ impl Smf {
                 self.refuse(id, Refusal::new(error, refusal), ctx);
             }
             Stage::Creating { .. } | Stage::Postponed(_) => self.reject_late(id, refusal, ctx),
+            Stage::Offering(_) | Stage::Connecting { .. } | Stage::Active => {
+                self.release_from_network(id, cause, ctx);
+            }
             // It ends already.
             Stage::Releasing(_) => {}
-            _ => self.release_from_network(id, cause, ctx),
         }
     }
 
@@ -173,8 +166,8 @@ impl Smf {
     ) -> Updated {
         self.drop_user_plane(id, ctx);
         let session = self.data_sessions.contexts.get(&id);
-        for update in session.iter().flat_map(|session| session.stage.updates()) {
-            answer_update(update, Ok(Updated::default()), ctx);
+        if let Some(Stage::Connecting { update }) = session.map(|session| &session.stage) {
+            answer_update(*update, Ok(Updated::default()), ctx);
         }
         self.enter(id, Stage::Releasing(release), Some(PHONE_TIMEOUT), ctx);
         let session = self.data_sessions.contexts.get(&id);

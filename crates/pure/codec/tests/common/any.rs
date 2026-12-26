@@ -550,25 +550,17 @@ fn other_ngap_message() -> impl Strategy<Value = ngap::Message> {
             }
             .into()
         }),
-        (
-            ue_ids(),
-            of(location()),
-            of(vec(session(), 1..=256)),
-            of(diagnostics())
-        )
-            .prop_map(
-                |((amf_ue_id, ran_ue_id), location, sessions, diagnostics)| {
-                    let listed = |ids: Vec<_>| ids.into_iter().map(ngap::ListedSession).collect();
-                    ngap::UeContextReleaseComplete {
-                        amf_ue_id,
-                        ran_ue_id,
-                        location,
-                        sessions: sessions.map(listed),
-                        diagnostics,
-                    }
-                    .into()
+        (ue_ids(), of(location()), of(diagnostics())).prop_map(
+            |((amf_ue_id, ran_ue_id), location, diagnostics)| {
+                ngap::UeContextReleaseComplete {
+                    amf_ue_id,
+                    ran_ue_id,
+                    location,
+                    diagnostics,
                 }
-            ),
+                .into()
+            }
+        ),
         (of(ue_ids()), of(cause()), of(diagnostics()), of(s_tmsi())).prop_map(
             |(ids, cause, diagnostics, s_tmsi)| {
                 let (amf_ue_id, ran_ue_id) = ids.unzip();

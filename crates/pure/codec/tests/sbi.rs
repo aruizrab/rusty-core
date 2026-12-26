@@ -128,7 +128,6 @@ fn session_operations_are_saved_and_have_no_keys() {
             context,
             nas: Some(request()),
             gnb,
-            user_plane: Some(nsmf::UserPlaneState::Deactivated),
         },
     };
     let release = Request {

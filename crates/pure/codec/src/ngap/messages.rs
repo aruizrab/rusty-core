@@ -320,8 +320,6 @@ messages! {
         85 Ignore Required ran_ue_id: RanUeNgapId,
         /// Where the phone was.
         121 Ignore Optional location: UserLocation,
-        /// The data sessions of the phone that were set up in the gNB, 1 to 256.
-        60 Reject Optional sessions: Vec<ListedSession>,
         /// What the gNB did not understand in the command.
         19 Ignore Optional diagnostics: CriticalityDiagnostics,
     }

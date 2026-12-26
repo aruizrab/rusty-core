@@ -35,16 +35,6 @@
 //!  │                   │<─ Notify ────────│               │              │
 //! ```
 //!
-//! When a phone loses its connection, its sessions and their addresses stay, but no gNB has
-//! a tunnel for them any more. The AMF says so, and the UPF then drops the packets for the
-//! phone (TS 23.502 §4.2.6). Nothing brings the tunnel back yet (issue #379).
-//!
-//! ```text
-//! phone, gNB          AMF                 SMF            UDM            UPF
-//!  │── gone ──────────>│── Update ───────>│── Session Modification ────>│
-//!  │                   │<─ updated ───────│               │              │
-//! ```
-//!
 //! If something fails halfway, the phone is told why if it can be, the AMF is told that the
 //! session is gone, and the UPF deletes what it has. Only then somebody else can get the
 //! address.

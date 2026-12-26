@@ -391,14 +391,6 @@ fn theirs() -> Vec<NGAPPDU<'static>> {
             AMF_UE_NGAP_ID(AMF_UE_ID),
             RAN_UE_NGAP_ID(RAN_UE_ID),
             UserLocationInformation(location()),
-            PDUSessionResourceListCxtRelCpl(PDUSessionResourceListCxtRelCpl(
-                [5, 15]
-                    .map(|id| PDUSessionResourceItemCxtRelCpl {
-                        pdu_session_id: PDUSessionID(id),
-                        ie_extensions: None,
-                    })
-                    .into()
-            )),
             CriticalityDiagnostics(diagnostics()),
         ),
         build_ngap!(

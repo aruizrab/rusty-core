@@ -66,7 +66,6 @@ impl HideKeys for Message {
                         context: _,
                         nas: _,
                         gnb: _,
-                        user_plane: _,
                     },
             })
             | Self::UpdateSmContextResponse(Response {
@@ -157,17 +156,6 @@ pub struct UpdateSmContext {
     pub nas: Option<NasContainer>,
     /// What the gNB said.
     pub gnb: Option<FromGnb>,
-    /// What has to become of the tunnel to the gNB, `upCnxState`.
-    pub user_plane: Option<UserPlaneState>,
-}
-
-/// The state of the tunnel between the gNB and the UPF, `UpCnxState` (TS 29.502
-/// §6.1.6.3.3). Only this one can be asked for here.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub enum UserPlaneState {
-    /// There is none, because the phone has no connection (TS 29.502 §5.2.2.3.2.3). The
-    /// session stays.
-    Deactivated,
 }
 
 impl Operation for UpdateSmContext {

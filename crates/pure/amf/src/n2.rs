@@ -218,8 +218,6 @@ impl Amf {
             return;
         }
         self.start_timer(id, &Step::Release, ctx);
-        // It does not wait for the gNB, which may be too late or never answer.
-        self.suspend_sessions(id, ctx);
         self.command_release(id, cause, ctx);
         let held = self.phones.take_held(id);
         self.deliver_held(held, ctx);
@@ -249,7 +247,6 @@ impl Amf {
         }
         let held = self.phones.take_held(id);
         let supi = self.phones.supi(id);
-        self.suspend_sessions(id, ctx);
         if self.phones.disconnect(id) {
             ctx.emit(|| Event::PhoneReleased(id));
         }

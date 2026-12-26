@@ -10,10 +10,7 @@ use rusty_core_codec::ngap::{
     UeContextReleaseComplete, UeContextReleaseRequest, UeNgapIds, UplinkNasTransport,
 };
 
-use crate::{
-    Ctx, Downlink, Event, Gnb, Message, ReleaseReason, Setup, connections::Connection,
-    release::listed,
-};
+use crate::{Ctx, Downlink, Event, Gnb, Message, ReleaseReason, Setup, connections::Connection};
 
 /// The numbers of a phone, as far as a message has them.
 type UeIds = (Option<AmfUeNgapId>, Option<RanUeNgapId>);
@@ -230,12 +227,11 @@ impl Gnb {
         let Some(Connection { ran_id, .. }) = connection else {
             return;
         };
-        let sessions = self.release(ran_id, ReleaseReason::Command(command.cause), ctx);
+        self.release(ran_id, ReleaseReason::Command(command.cause), ctx);
         let complete = UeContextReleaseComplete {
             amf_ue_id,
             ran_ue_id: ran_id,
             location: Some(self.config.location()),
-            sessions: listed(&sessions),
             diagnostics: ignored,
         };
         self.send_n2(complete, ctx);

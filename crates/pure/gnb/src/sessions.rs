@@ -310,9 +310,6 @@ impl Gnb {
         }
         // One that is named twice is released and confirmed once (§8.2.2.4).
         let sessions: BTreeSet<_> = command.sessions.iter().map(|item| item.session).collect();
-        if let Some((_, lost)) = self.connections.lost(ran_ue_id) {
-            lost.sessions.retain(|session| !sessions.contains(session));
-        }
         let mut released = Vec::new();
         for session in sessions {
             let was_there = self.sessions.remove(ran_ue_id, session);

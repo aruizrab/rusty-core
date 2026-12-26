@@ -99,7 +99,6 @@ pub fn without_keys(octets: &[u8]) -> Vec<u8> {
             amf_ue_id: _,
             ran_ue_id: _,
             location: _,
-            sessions: _,
             diagnostics: _,
         })
         // Of a transfer, the types here can say no key either.

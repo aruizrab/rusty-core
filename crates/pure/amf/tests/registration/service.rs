@@ -31,7 +31,7 @@ fn set(numbers: &[u8]) -> BTreeSet<PduSessionId> {
 }
 
 /// What the registered phone says that has these sessions.
-pub(crate) fn wish(network: &Network, sessions: Option<&[u8]>) -> ServiceRequest {
+fn wish(network: &Network, sessions: Option<&[u8]>) -> ServiceRequest {
     let guti = network.amf().registration(supi()).unwrap().guti;
     ServiceRequest {
         key_set: KeySet::native(0),
@@ -51,7 +51,7 @@ const fn accept(sessions: Option<BTreeSet<PduSessionId>>) -> ServiceAccept {
 }
 
 /// What the phone reads in the message that came with the new keys of the gNB.
-pub(crate) fn open_accept(phone: &mut SecurityContext, log: &Log) -> ServiceAccept {
+fn open_accept(phone: &mut SecurityContext, log: &Log) -> ServiceAccept {
     let Some(ngap::Message::InitialContextSetupRequest(setup)) = log.n2.last() else {
         panic!("unexpected {:?}", log.n2);
     };
