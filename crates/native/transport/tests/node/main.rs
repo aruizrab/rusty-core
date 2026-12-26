@@ -74,9 +74,10 @@ fn peers_come_and_go(name: &str, ours: &[&str], its: &[&str], has_module: bool, 
     // One that breaks off. If the core sends a heartbeat over the other link at this moment, the
     // answer is also an ABORT, but without a cause, and can overtake the first one. So there is
     // only one link here.
+    let other_link = [ip(ours[1]), ip(its[1])];
     let id = lab.connect(&its[..1]);
     lab.exchange(id, 10, 100, |_| {});
-    lab.down.extend([ip(ours[1]), ip(its[1])]);
+    lab.down.extend(other_link);
     lab.call(|endpoint, ctx| endpoint.abort(id, ctx));
     let line = lab.wait_for_line("Closed");
     assert!(line.contains("AbortedByPeer { cause: Some(12) }"), "{line}");
@@ -85,10 +86,13 @@ fn peers_come_and_go(name: &str, ours: &[&str], its: &[&str], has_module: bool, 
     // One that forgets everything and comes back, and then loses an address.
     let id = lab.connect(&its[..1]);
     lab.exchange(id, 10, 100, |_| {});
+    // Until it is back, it would answer a heartbeat over the other link in the same way.
     lab.host = Host::new(ours, GNB_PORT, config(), 2);
     lab.seen = 0;
+    lab.down.extend(other_link);
     let id = lab.connect(&its[..1]);
     lab.wait_for_line("Restarted");
+    lab.down.clear();
     lab.exchange(id, 10, 100, |_| {});
     lab.down.push(ip(ours[0]));
     let line = lab.wait_for_line("PathChanged");
@@ -292,6 +296,7 @@ fn a_core_can_start_right_after_another() {
     lab.vm.run(&format!("{} &", echo("auto", &ITS_V4)));
     lab.wait_for_line(KERNEL);
 
+    // From the same port, a radio first gets the rest of that goodbye, and has to try twice.
     lab.down.clear();
     lab.host = Host::new(&OUR_V4, GNB_PORT + 1, config(), 2);
     lab.seen = 0;
