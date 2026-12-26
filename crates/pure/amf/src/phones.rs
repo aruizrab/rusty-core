@@ -920,31 +920,41 @@ impl Phones {
         (security.key_set == key_set).then_some(security)
     }
 
+    /// The connection of the phone that uses this temporary number.
+    pub(crate) fn connected_with(&self, tmsi: Tmsi) -> Option<AmfUeNgapId> {
+        let supi = self.by_tmsi.get(&tmsi)?;
+        self.by_supi.get(supi).copied()
+    }
+
     /// Gives a new connection to the phone that uses this temporary number, with its
-    /// keys. Returns the connection that it had before.
-    pub(crate) fn resume(&mut self, id: AmfUeNgapId, tmsi: Tmsi) -> Option<AmfUeNgapId> {
-        let supi = *self.by_tmsi.get(&tmsi)?;
-        let (security, numbers, profile, old) = if let Some(absent) = self.absent.remove(&supi) {
-            (Some(absent.security), absent.numbers, absent.profile, None)
+    /// keys.
+    pub(crate) fn resume(&mut self, id: AmfUeNgapId, tmsi: Tmsi) {
+        let Some(&supi) = self.by_tmsi.get(&tmsi) else {
+            return;
+        };
+        let (security, numbers, profile) = if let Some(absent) = self.absent.remove(&supi) {
+            (Some(absent.security), absent.numbers, absent.profile)
         } else {
-            let old = *self.by_supi.get(&supi)?;
-            let phone = self.by_id.get_mut(&old)?;
+            let old = self.by_supi.get(&supi);
+            let Some(phone) = old.and_then(|old| self.by_id.get_mut(old)) else {
+                return;
+            };
             let numbers = core::mem::take(&mut phone.numbers);
             phone.remember();
             let profile = phone.profile.take();
-            (phone.security.take(), numbers, profile, Some(old))
+            (phone.security.take(), numbers, profile)
         };
         // Now it is clear which number the phone has.
         self.free(numbers);
         self.by_tmsi.insert(tmsi, supi);
         self.by_supi.insert(supi, id);
-        let phone = self.by_id.get_mut(&id)?;
-        phone.supi = Some(supi);
-        phone.numbers.confirmed = Some(tmsi);
-        phone.security = security;
-        phone.profile = profile;
+        if let Some(phone) = self.by_id.get_mut(&id) {
+            phone.supi = Some(supi);
+            phone.numbers.confirmed = Some(tmsi);
+            phone.security = security;
+            phone.profile = profile;
+        }
         self.no_longer_new(id);
-        old
     }
 
     /// Records who a phone is. Returns the connection that the same phone had before.

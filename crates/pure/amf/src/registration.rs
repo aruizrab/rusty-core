@@ -154,10 +154,13 @@ impl Amf {
                 return None;
             }
         };
-        let old = self.phones.resume(id, tmsi?);
+        let old = self.phones.connected_with(tmsi?);
+        // Before the phone has the new connection, so that nothing of the old one gets there.
+        let messages = old.map(|old| self.leave_connection(old, ctx));
+        self.phones.resume(id, tmsi?);
         ctx.emit(|| Event::Recognized(id));
-        if let Some(old) = old {
-            self.replace(old, ctx);
+        for message in messages.into_iter().flatten() {
+            self.hold(id, message, ctx);
         }
         Some((message, key_set))
     }

@@ -217,6 +217,27 @@ impl Amf {
         ctx.send(smf, Message::Nsmf(response));
     }
 
+    /// Lets the connection of a phone go that comes back on another one. Returns the messages that
+    /// wait for the phone itself. What waited for the gNB fails, as for any lost connection.
+    pub(crate) fn leave_connection(
+        &mut self,
+        old: AmfUeNgapId,
+        ctx: &mut Ctx<'_, Self>,
+    ) -> Vec<Delivery> {
+        let held = self.phones.take_held(old);
+        let (messages, others): (Vec<_>, _) = held.into_iter().partition(Delivery::is_for_phone);
+        for other in others {
+            self.hold(old, other, ctx);
+        }
+        self.replace(old, ctx);
+        let for_phone = |message| Delivery {
+            // The new gNB does not have the session.
+            gnb: None,
+            ..message
+        };
+        messages.into_iter().map(for_phone).collect()
+    }
+
     /// Handles what waited for a phone to switch to new keys or to another gNB.
     pub(crate) fn deliver_held(&mut self, held: Vec<Delivery>, ctx: &mut Ctx<'_, Self>) {
         for delivery in held {
@@ -316,7 +337,7 @@ impl Amf {
     /// Lets something wait until the phone has its new keys, unless too much does already.
     /// Then it is dropped, and the SMF learns that if it asked for the delivery. What it only
     /// answered to the phone or the gNB is lost like a message on the radio.
-    fn hold(&mut self, id: AmfUeNgapId, delivery: Delivery, ctx: &mut Ctx<'_, Self>) {
+    pub(crate) fn hold(&mut self, id: AmfUeNgapId, delivery: Delivery, ctx: &mut Ctx<'_, Self>) {
         if let Some(delivery) = self.phones.hold(id, delivery) {
             let error = namf::Error::InsufficientResources;
             report_delivery(&delivery, Err(error), ctx);
@@ -429,6 +450,12 @@ impl Amf {
 }
 
 impl Delivery {
+    /// Whether the phone needs it also without what the gNB would do.
+    const fn is_for_phone(&self) -> bool {
+        let sets_up = matches!(&self.gnb, Some(part) if matches!(part.command, ToGnb::SetUp(_)));
+        self.nas.is_some() && !sets_up
+    }
+
     /// For the session with this number. It has no content yet.
     pub(super) const fn new(supi: Supi, session: PduSessionId) -> Self {
         Self {

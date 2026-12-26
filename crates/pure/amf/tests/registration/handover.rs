@@ -676,6 +676,36 @@ fn a_service_request_ends_a_handover() {
     assert_eq!(answer(&mut phone, &log), accept(&[]));
 }
 
+/// Its radio link failed during the move. The release of a session reaches it there, but the new
+/// gNB does not have the session.
+#[test]
+fn a_phone_that_comes_back_gets_what_waited() {
+    let (mut network, mut phone) = with_sessions();
+    // The new gNB got the number for the move.
+    commanded(&mut network);
+    network.connections += 1;
+    let release = ToGnb::Release(Transfer(vec![3]));
+    transfer(&mut network, SMF, 5, release).assert_silent();
+    let request = service::wish(&network, Some(&[5, 6]));
+    let request = phone.protect_initial(request).unwrap();
+    let log = network.connect_in(1, request);
+    let [initiated] = transferred(Ok(Transferred::Initiated));
+    assert!(log.smf.contains(&initiated));
+    let sent_there = log.n2.iter().filter_map(|message| match message {
+        ngap::Message::InitialContextSetupRequest(setup) => setup.nas.clone(),
+        ngap::Message::DownlinkNasTransport(message) => Some(message.nas.clone()),
+        _ => None,
+    });
+    let sent_there: Vec<_> = sent_there.map(|nas| phone.open(&nas.0).unwrap()).collect();
+    assert!(matches!(
+        sent_there[..],
+        [
+            nas::Message::ServiceAccept(_),
+            nas::Message::DlNasTransport(_)
+        ]
+    ));
+}
+
 /// Each gNB can lose the phone, or be lost itself.
 #[test]
 fn a_handover_ends_with_either_connection() {
