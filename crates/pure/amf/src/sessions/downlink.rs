@@ -259,11 +259,11 @@ impl Amf {
         }
     }
 
-    /// Handles what waited for a phone once the change of its keys has ended. With new keys,
-    /// all of it is sent. If the phone did not get any and the old ones have too few counts
-    /// left, messages for the phone are refused, or dropped if no SMF asked for the delivery.
-    /// Waiting on would ask for new keys again at once, for as long as the AUSF fails.
-    pub(crate) fn deliver_after_key_change(
+    /// Handles what waited for a phone once it is registered again, after an update or a change of
+    /// its keys. All of it is sent, unless the keys have too few counts left, because the phone got
+    /// no new ones. Then messages for the phone are refused, or dropped if no SMF asked for the
+    /// delivery. Waiting on would ask for new keys again at once, for as long as the AUSF fails.
+    pub(crate) fn deliver_again(
         &mut self,
         id: AmfUeNgapId,
         held: Vec<Delivery>,
@@ -334,9 +334,10 @@ impl Amf {
         }
     }
 
-    /// Lets something wait until the phone has its new keys, unless too much does already.
-    /// Then it is dropped, and the SMF learns that if it asked for the delivery. What it only
-    /// answered to the phone or the gNB is lost like a message on the radio.
+    /// Lets something wait until the phone has its new keys, its new gNB or its new registration,
+    /// unless too much does already. Then it is dropped, and the SMF learns that if it asked for
+    /// the delivery. What it only answered to the phone or the gNB is lost like a message on the
+    /// radio.
     pub(crate) fn hold(&mut self, id: AmfUeNgapId, delivery: Delivery, ctx: &mut Ctx<'_, Self>) {
         if let Some(delivery) = self.phones.hold(id, delivery) {
             let error = namf::Error::InsufficientResources;

@@ -120,7 +120,7 @@ fn a_phone_that_goes_to_another_cell_triggers_the_event_near_the_middle() {
     };
     let event = A3Event {
         offset: level(300),
-        hysteresis: level(100),
+        hysteresis: 100,
         time_to_trigger: Duration::from_millis(320),
     };
     let mut places: Vec<i32> = (0..101)

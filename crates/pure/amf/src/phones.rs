@@ -57,7 +57,8 @@ struct Phone {
     numbers: Numbers,
     /// The keys that protect the connection, once the phone uses them.
     security: Option<Security>,
-    /// What waits until the phone has switched to new keys, in the order of arrival.
+    /// What waits until the phone has switched to new keys or another gNB, or has updated its
+    /// registration, in the order of arrival.
     held: Vec<Delivery>,
     /// What the gNB was told about the sessions of the phone.
     radio: RadioSessions,

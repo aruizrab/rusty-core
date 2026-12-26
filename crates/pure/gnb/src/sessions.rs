@@ -142,6 +142,13 @@ impl From<Saved> for DataSessions {
     }
 }
 
+/// A session that has a tunnel now, and what to tell the SMF about it.
+pub(crate) struct Admitted {
+    pub(crate) downlink: Tunnel,
+    pub(crate) flows: Vec<Qfi>,
+    pub(crate) failed_flows: Vec<(Qfi, Cause)>,
+}
+
 /// A session that the gNB can serve.
 struct Accepted {
     request: SetupRequestTransfer,
@@ -149,7 +156,7 @@ struct Accepted {
     failed_flows: Vec<(Qfi, Cause)>,
 }
 
-const fn failure(cause: CauseRadioNetwork) -> SetupFailureTransfer {
+pub(crate) const fn failure(cause: CauseRadioNetwork) -> SetupFailureTransfer {
     SetupFailureTransfer {
         cause: Cause::RadioNetwork(cause),
         diagnostics: None,
@@ -190,7 +197,7 @@ fn check(transfer: &Transfer) -> Result<Accepted, SetupFailureTransfer> {
 }
 
 /// Lists are absent when there is nothing in them.
-fn listed(items: Vec<SessionItem>) -> Option<Vec<SessionItem>> {
+pub(crate) fn listed(items: Vec<SessionItem>) -> Option<Vec<SessionItem>> {
     (!items.is_empty()).then_some(items)
 }
 
@@ -206,6 +213,7 @@ impl Gnb {
         let Some(connection) = self.identify(amf_ue_id, ran_ue_id, ctx) else {
             return;
         };
+        self.sessions_change(connection, ctx);
         // The phone gets this one also if no session can be set up.
         if let (Some(phone), Some(nas)) = (connection.phone, request.nas) {
             ctx.send(phone, Message::Downlink(Downlink::Nas(nas)));
@@ -262,14 +270,33 @@ impl Gnb {
         wanted: SessionToSetUp,
         ctx: &mut Ctx<'_>,
     ) -> Result<SetupResponseTransfer, SetupFailureTransfer> {
+        let session = wanted.session;
+        let admitted = self.admit(ran_ue_id, session, wanted.slice, &wanted.transfer)?;
+        ctx.emit(|| Event::SessionSetUp { phone, session });
+        let downlink = (wanted.nas).map_or(Downlink::SessionReady { session }, Downlink::Nas);
+        ctx.send(phone, Message::Downlink(downlink));
+        Ok(SetupResponseTransfer {
+            downlink: admitted.downlink,
+            flows: admitted.flows,
+            failed_flows: admitted.failed_flows,
+        })
+    }
+
+    /// Sets up a session that the phone does not have here, if the gNB can do what the SMF asks.
+    pub(crate) fn admit(
+        &mut self,
+        ran_ue_id: RanUeNgapId,
+        session: PduSessionId,
+        slice: Snssai,
+        transfer: &Transfer,
+    ) -> Result<Admitted, SetupFailureTransfer> {
         let Accepted {
             request,
             flows,
             failed_flows,
-        } = check(&wanted.transfer)?;
-        let session = wanted.session;
+        } = check(transfer)?;
         let downlink = self.sessions.new_tunnel();
-        let response = SetupResponseTransfer {
+        let admitted = Admitted {
             downlink: Tunnel {
                 address: TunnelAddress::V4(self.config.n3_address),
                 teid: downlink,
@@ -278,7 +305,7 @@ impl Gnb {
             failed_flows,
         };
         let data = DataSession {
-            slice: wanted.slice,
+            slice,
             session_type: request.session_type,
             downlink,
             uplink: request.uplink,
@@ -286,10 +313,7 @@ impl Gnb {
             flows,
         };
         self.sessions.insert(ran_ue_id, session, data);
-        ctx.emit(|| Event::SessionSetUp { phone, session });
-        let downlink = (wanted.nas).map_or(Downlink::SessionReady { session }, Downlink::Nas);
-        ctx.send(phone, Message::Downlink(downlink));
-        Ok(response)
+        Ok(admitted)
     }
 
     /// Releases sessions (§8.2.2.2). It confirms those that it does not have as well,
@@ -304,6 +328,7 @@ impl Gnb {
         let Some(connection) = self.identify(amf_ue_id, ran_ue_id, ctx) else {
             return;
         };
+        self.sessions_change(connection, ctx);
         if let (Some(phone), Some(nas)) = (connection.phone, command.nas) {
             ctx.send(phone, Message::Downlink(Downlink::Nas(nas)));
         }

@@ -118,8 +118,6 @@ fn every_phone_registers_with_a_gnb_nearby() {
         ];
         let nearest = gnbs.iter().min_by_key(|(_, at)| first.distance(*at));
         near += u32::from(nearest.expect("three gNBs").0 == gnb);
-        // It keeps the gNB for as long as it is connected.
-        assert!(reports.iter().all(|(_, _, other)| other == gnb), "{phone}");
         // Every 200 ms.
         let times = reports.iter().zip(&reports[1..]);
         assert!(times.clone().all(|(a, b)| b.0 - a.0 == 200_000_000));
@@ -144,15 +142,15 @@ fn a_phone_without_a_connection_takes_its_session_to_another_gnb() {
     let sim = &mut simulation.sim;
     let at = |seconds| Time::ZERO.after(Duration::from_secs(seconds));
 
-    // The bus is at the other end after 74 s.
     let mut log = Log::default();
-    sim.run_until(at(70), &mut log);
+    sim.run_until(at(5), &mut log);
     let last = |log: &Log| *log.0[&phone].last_key_value().expect("a report").1;
     assert_eq!(last(&log).1, west);
     let gone = Message::Uplink(gnb::Uplink::Release);
     sim.send(phone, west, gone, &mut ());
     let released = Message::Downlink(gnb::Downlink::Release);
     sim.send(west, phone, released, &mut ());
+    // The bus is at the other end after 74 s.
     sim.run_until(at(71), &mut log);
     assert_eq!(last(&log).1, east);
 
@@ -283,4 +281,69 @@ fn a_phone_moves_the_same_whatever_happens_around_it() {
     for (phone, reports) in before {
         assert_eq!(after[&phone], reports, "{phone}");
     }
+}
+
+/// How handovers go, and which gNB each phone is at.
+#[derive(Default)]
+struct Handovers {
+    /// The phones that went to another gNB, with that one.
+    done: Vec<(NodeId, NodeId)>,
+    failed: Vec<gnb::Event>,
+    /// Connections that ended for another reason than a handover.
+    lost: Vec<gnb::ReleaseReason>,
+    answers: u32,
+}
+
+impl Observer<AnyNode> for Handovers {
+    fn event(&mut self, event: &RunEvent<'_, Message, Timer, Event>) {
+        let success = Cause::RadioNetwork(CauseRadioNetwork::SuccessfulHandover);
+        match event.kind {
+            EventKind::Reported(Event::Gnb(report)) => match report {
+                gnb::Event::PhoneArrived { phone, .. } => self.done.push((*phone, event.node)),
+                gnb::Event::HandoverFailed { .. }
+                | gnb::Event::PhoneNotTaken { .. }
+                | gnb::Event::PhoneNotArrived { .. } => self.failed.push(report.clone()),
+                gnb::Event::PhoneReleased { reason, .. }
+                    if *reason != gnb::ReleaseReason::Command(Some(success)) =>
+                {
+                    self.lost.push(*reason);
+                }
+                _ => {}
+            },
+            EventKind::Reported(Event::Phone(ue::Event::PingAnswered { .. })) => self.answers += 1,
+            _ => {}
+        }
+    }
+}
+
+/// TS 23.502 §4.9.1.3: a bus drives past three gNBs, and pings all the way.
+#[test]
+fn a_phone_keeps_its_session_from_gnb_to_gnb() {
+    let scenario = Scenario::parse(EXAMPLE).expect("a valid scenario");
+    let mut simulation = Simulation::new(&scenario).expect("a scenario that can run");
+    let node = |name: &str| {
+        let mut names = simulation.names.iter();
+        *names.find(|(_, it)| *it == name).expect("a node").0
+    };
+    let [phone, middle, east] = ["bus-1", "middle", "east"].map(node);
+    let sim = &mut simulation.sim;
+    let mut log = Handovers::default();
+    let mut sent = 0;
+    sim.run_until(Time::ZERO.after(Duration::from_secs(3)), &mut log);
+    for tenth in 30..730 {
+        let ping = ue::Command::Ping {
+            session: PduSessionId::new(1).expect("a valid number"),
+            to: Ipv4Addr::new(198, 51, 100, 1),
+        };
+        sim.send(phone, phone, ping.into(), &mut ());
+        sent += 1;
+        let end = Time::ZERO.after(Duration::from_millis(100 * (tenth + 1)));
+        sim.run_until(end, &mut log);
+    }
+    sim.run_until(Time::ZERO.after(Duration::from_secs(80)), &mut log);
+    let own: Vec<_> = log.done.iter().filter(|(id, _)| *id == phone).collect();
+    assert_eq!(own, [&(phone, middle), &(phone, east)]);
+    assert_eq!(log.failed, []);
+    assert_eq!(log.lost, []);
+    assert_eq!(log.answers, sent);
 }

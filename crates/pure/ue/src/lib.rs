@@ -46,8 +46,13 @@
 //! until it is switched off, and [reports](Event::Measured) where it is and how well it hears
 //! its gNB. At each measurement without a connection, and whenever it connects, it changes to
 //! the gNB that it hears best. That is simpler than TS 38.304 §5.2.4.6, by which a phone
-//! changes only if the new cell stays better for a while. What it sends when it misbehaves goes
-//! to the gNB of its last measurement.
+//! changes only if the new cell stays better for a while.
+//!
+//! While it is registered and has a connection, it tells its gNB about another one that has been
+//! better by a margin for a while ([`Movement::handover`]), and changes when its gNB says so. Its
+//! data sessions go on.
+//!
+//! What it sends when it misbehaves goes to the gNB of its last measurement.
 //!
 //! # When it misbehaves
 //!
@@ -57,7 +62,7 @@
 //!
 //! # What it leaves out
 //!
-//! - It keeps the gNB of its connection, however far it goes, and hears it at any distance.
+//! - It keeps its connection, however weak the signal is, until its gNB hands it over.
 //! - It does not tell the network when it comes to another tracking area, nor from time to
 //!   time that it is still there (TS 24.501 §5.5.1.3.2), which is issue #404.
 //! - Where a real phone would look for a cell that it may use, it stops until it
@@ -477,6 +482,10 @@ impl Phone {
             self.receive_packet(session, &packet, ctx);
             return;
         }
+        if let Downlink::HandOver { to, identity } = downlink {
+            self.hand_over(to, identity, ctx);
+            return;
+        }
         self.advance(|phone, state| match (state, downlink) {
             (State::Registering(registration), Downlink::Nas(NasPdu(octets))) => {
                 phone.continue_registration(registration, &octets, ctx)
@@ -551,6 +560,7 @@ impl Phone {
                 Downlink::Nas(_)
                 | Downlink::SessionReady { .. }
                 | Downlink::Reject
+                | Downlink::HandOver { .. }
                 | Downlink::Data { .. },
             ) => {
                 let from = phone.gnb;

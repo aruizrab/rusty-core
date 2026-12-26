@@ -4,10 +4,10 @@ use alloc::{sync::Arc, vec::Vec};
 use core::time::Duration;
 
 use rusty_core_node::{NodeId, Time, TimerId};
-use rusty_core_radio::{Level, Position, RadioMap, Route};
+use rusty_core_radio::{A3Event, A3Monitor, Level, Position, RadioMap, Route};
 use serde::{Deserialize, Serialize};
 
-use crate::{Ctx, Event, Phone, State, Timer};
+use crate::{Ctx, Event, Message, Phone, State, Timer, Uplink};
 
 /// The cells around a phone. Many phones can share them.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -49,6 +49,9 @@ pub struct Movement {
     pub cells: Arc<Cells>,
     /// The time from one measurement to the next. More than zero.
     pub measure_every: Duration,
+    /// When another cell is so much better that the phone tells its gNB, while it has a
+    /// connection.
+    pub handover: A3Event,
 }
 
 /// The movement of a phone, and its next measurement once it has registered for the first
@@ -57,15 +60,29 @@ pub struct Movement {
 pub(crate) struct Moving {
     movement: Movement,
     timer: Option<TimerId>,
+    /// The cells that are better than that of its gNB, while it has a connection.
+    better: A3Monitor,
 }
 
 impl Moving {
-    pub(crate) const fn new(movement: Movement) -> Self {
+    pub(crate) fn new(movement: Movement) -> Self {
         Self {
             movement,
             timer: None,
+            better: A3Monitor::default(),
         }
     }
+}
+
+/// What a phone does with the radio.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Radio {
+    /// It has no connection.
+    Free,
+    /// It has one and is registered, so that its gNB can hand it over.
+    InService,
+    /// It connects, registers or leaves.
+    Busy,
 }
 
 impl Phone {
@@ -75,7 +92,7 @@ impl Phone {
             if let Some(timer) = moving.timer.take() {
                 ctx.cancel_timer(timer);
             }
-            self.measure(true, ctx);
+            self.measure(Radio::Free, ctx);
         }
     }
 
@@ -89,16 +106,43 @@ impl Phone {
 
     /// It is time for the next measurement.
     pub(crate) fn measure_again(&mut self, ctx: &mut Ctx<'_>) {
-        let is_free = match &self.state {
-            State::Registered(registered) => !registered.has_radio(),
-            State::Deregistered(deregistered) => !deregistered.waits_for_release(),
-            State::Registering(_) | State::Leaving(_) => false,
+        let radio = match &self.state {
+            State::Registered(registered) if registered.connected => Radio::InService,
+            _ if self.has_radio() => Radio::Busy,
+            _ => Radio::Free,
         };
-        self.measure(is_free, ctx);
+        self.measure(radio, ctx);
     }
 
-    /// Measures all cells. A phone that is free takes the one that it hears best.
-    fn measure(&mut self, is_free: bool, ctx: &mut Ctx<'_>) {
+    /// Whether the phone has a connection, or is about to.
+    fn has_radio(&self) -> bool {
+        match &self.state {
+            State::Registered(registered) => registered.has_radio(),
+            State::Deregistered(deregistered) => deregistered.waits_for_release(),
+            State::Registering(_) | State::Leaving(_) => true,
+        }
+    }
+
+    /// Goes to another gNB, because its own one says so. Its data sessions stay, and what it says
+    /// to the core goes on.
+    pub(crate) fn hand_over(&mut self, to: NodeId, identity: u16, ctx: &mut Ctx<'_>) {
+        if !self.has_radio() {
+            let from = self.gnb;
+            ctx.emit(|| Event::Unexpected { from });
+            return;
+        }
+        self.gnb = to;
+        if let Some(moving) = &mut self.moving {
+            moving.better = A3Monitor::default();
+        }
+        ctx.send(to, Message::Uplink(Uplink::Arrive(identity)));
+        ctx.emit(|| Event::HandedOver { to });
+    }
+
+    /// Measures all cells. A phone that is free takes the one that it hears best. One in service
+    /// tells its gNB if another one is better, at each measurement for as long as that is so
+    /// (TS 38.331 §5.5.4.4).
+    fn measure(&mut self, radio: Radio, ctx: &mut Ctx<'_>) {
         let Some(moving) = &mut self.moving else {
             return;
         };
@@ -108,7 +152,9 @@ impl Phone {
         let position = movement.route.position(ctx.now());
         let heard = movement.cells.heard_at(position);
         let cells = &movement.cells;
-        if is_free && let Some(best) = cells.best(&heard) {
+        if radio == Radio::Free
+            && let Some(best) = cells.best(&heard)
+        {
             self.gnb = best;
         }
         let gnb = self.gnb;
@@ -116,6 +162,24 @@ impl Phone {
         let Some(&(number, rsrp)) = serving else {
             return;
         };
+        if radio == Radio::InService {
+            let others = heard.iter().filter(|(other, _)| *other != number);
+            let others = others.filter(|(other, _)| cells.gnb(*other).is_some());
+            let others =
+                others.filter_map(|(other, level)| Some((u32::try_from(*other).ok()?, *level)));
+            let others: Vec<_> = others.collect();
+            let event = &movement.handover;
+            moving.better.measured(event, ctx.now(), rsrp, &others);
+        } else {
+            moving.better = A3Monitor::default();
+        }
+        let triggered = heard.iter().copied().filter(|(other, _)| {
+            u32::try_from(*other).is_ok_and(|other| moving.better.is_triggered(other))
+        });
+        let triggered: Vec<_> = triggered.collect();
+        if let Some(better) = cells.best(&triggered) {
+            ctx.send(gnb, Message::Uplink(Uplink::HearsBetter(better)));
+        }
         if let Some(sinr) = cells.map.sinr(number, &heard) {
             ctx.emit(|| Event::Measured {
                 position,

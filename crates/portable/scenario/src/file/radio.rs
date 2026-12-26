@@ -2,7 +2,7 @@
 
 use std::time::Duration;
 
-use rusty_core_radio::{Area, Environment, InvalidCell, Mobility, Position};
+use rusty_core_radio::{A3Event, Area, Environment, InvalidCell, Level, Mobility, Position};
 use schemars::JsonSchema;
 use serde::Deserialize;
 use serde_saphyr::{Location, Spanned};
@@ -22,6 +22,14 @@ const LAST_CHANNEL: u32 = 875_000;
 const DEFAULT_POWER: i8 = 46;
 /// This is our choice: at 50 km/h, a phone moves less than 3 m in this time.
 const DEFAULT_MEASURE_EVERY: Duration = Duration::from_millis(200);
+/// The usual conditions for a handover are our choice too. A phone at walking speed then changes once
+/// at the border between two cells, instead of back and forth.
+const DEFAULT_OFFSET: i32 = 3;
+const DEFAULT_HYSTERESIS: i32 = 1;
+const DEFAULT_TIME_TO_TRIGGER: Duration = Duration::from_millis(320);
+/// The most of both in dB, and the longest time that a gNB can tell a phone (TS 38.331 §6.3.2).
+const MAX_OFFSET: i32 = 15;
+const MAX_TIME_TO_TRIGGER: Duration = Duration::from_millis(5120);
 /// The furthest that something can be from the origin in each direction, in meters. This is
 /// our choice.
 const FURTHEST: i32 = 100_000;
@@ -48,6 +56,32 @@ pub(super) struct RadioFile {
     #[serde(default, deserialize_with = "present")]
     #[schemars(with = "Time", extend("default" = "200ms"))]
     measure_every: Option<Spanned<Time>>,
+    /// When a phone with a connection moves to another gNB.
+    #[serde(default, deserialize_with = "present")]
+    #[schemars(with = "HandoverFile")]
+    handover: Option<HandoverFile>,
+}
+
+/// A phone with a connection moves to another gNB once it hears that one better than its own by
+/// more than `offset` and `hysteresis` together, for the `time_to_trigger` (event A3 of
+/// TS 38.331 §5.5.4.4).
+#[derive(Default, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+#[schemars(rename = "Handover")]
+struct HandoverFile {
+    /// How much better the other gNB has to be, in dB. With a negative number, phones also move to
+    /// one that is worse.
+    #[serde(default, deserialize_with = "present")]
+    #[schemars(with = "i32", range(min = -MAX_OFFSET, max = MAX_OFFSET), extend("default" = DEFAULT_OFFSET))]
+    offset: Option<Spanned<i32>>,
+    /// How much further it has to go beyond that, in dB.
+    #[serde(default, deserialize_with = "present")]
+    #[schemars(with = "i32", range(min = 0, max = MAX_OFFSET), extend("default" = DEFAULT_HYSTERESIS))]
+    hysteresis: Option<Spanned<i32>>,
+    /// How long that has to last. At most `5120ms`.
+    #[serde(default, deserialize_with = "present")]
+    #[schemars(with = "Time", extend("default" = "320ms"))]
+    time_to_trigger: Option<Spanned<Time>>,
 }
 
 const fn default_power() -> i8 {
@@ -191,6 +225,8 @@ impl RadioFile {
             power: self.power,
             measure_every: (self.measure_every.as_ref())
                 .map_or(DEFAULT_MEASURE_EVERY, |every| every.value.0),
+            handover: (self.handover.as_ref())
+                .map_or_else(|| HandoverFile::default().event(), HandoverFile::event),
         }
     }
 
@@ -199,6 +235,43 @@ impl RadioFile {
             EnvironmentWord::RuralMacro => Environment::RuralMacro,
             EnvironmentWord::UrbanMacro => Environment::UrbanMacro,
             EnvironmentWord::UrbanMicro => Environment::UrbanMicro,
+        }
+    }
+}
+
+impl HandoverFile {
+    /// The conditions. A number that is not allowed counts as the nearest one that is.
+    fn event(&self) -> A3Event {
+        let hundredths = |value: &Option<Spanned<i32>>, usual| {
+            let value = value.as_ref().map_or(usual, |value| value.value);
+            value.clamp(-MAX_OFFSET, MAX_OFFSET) * 100
+        };
+        A3Event {
+            offset: Level::from_hundredths(hundredths(&self.offset, DEFAULT_OFFSET)),
+            hysteresis: u16::try_from(hundredths(&self.hysteresis, DEFAULT_HYSTERESIS))
+                .unwrap_or(0),
+            time_to_trigger: (self.time_to_trigger.as_ref())
+                .map_or(DEFAULT_TIME_TO_TRIGGER, |time| time.value.0),
+        }
+    }
+
+    fn check(&self, problems: &mut Problems) {
+        for (name, value, least) in [
+            ("offset", &self.offset, -MAX_OFFSET),
+            ("hysteresis", &self.hysteresis, 0),
+        ] {
+            if let Some(value) = value
+                && !(least..=MAX_OFFSET).contains(&value.value)
+            {
+                let message = format!("`{name}` has to be {least} to {MAX_OFFSET} dB");
+                problems.add(value.referenced, message);
+            }
+        }
+        if let Some(time) = &self.time_to_trigger
+            && time.value.0 > MAX_TIME_TO_TRIGGER
+        {
+            let message = "`time_to_trigger` can be at most `5120ms`".to_owned();
+            problems.add(time.referenced, message);
         }
     }
 }
@@ -333,6 +406,13 @@ impl File {
         {
             let message = format!("the channel must be {FIRST_CHANNEL} to {LAST_CHANNEL}");
             problems.add(channel.referenced, message);
+        }
+        if let Some(handover) = self
+            .radio
+            .as_ref()
+            .and_then(|radio| radio.handover.as_ref())
+        {
+            handover.check(problems);
         }
         for gnb in self.gnbs.values() {
             let Some(radio) = &radio else {

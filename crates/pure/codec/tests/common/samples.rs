@@ -209,6 +209,7 @@ pub(crate) fn target_container() -> ngap::TargetContainer {
     let command = rrc::HandoverCommand {
         identity: 0x1234,
         chaining_count: 3.try_into().unwrap(),
+        has_new_key: false,
     };
     ngap::TargetContainer {
         rrc: ngap::NasPdu(command.encode().to_vec()),

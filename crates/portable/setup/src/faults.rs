@@ -319,10 +319,17 @@ const fn octets(message: &mut Message) -> Option<&mut Vec<u8>> {
         | Message::Downlink(Downlink::Data { packet, .. }) => Some(&mut packet.octets),
         Message::Uplink(Uplink::Connect { nas, .. } | Uplink::Nas(nas))
         | Message::Downlink(Downlink::Nas(nas)) => Some(&mut nas.0),
-        Message::Uplink(Uplink::Listen(_) | Uplink::StopListening(_) | Uplink::Release)
+        Message::Uplink(
+            Uplink::HearsBetter(_)
+            | Uplink::Arrive(_)
+            | Uplink::Listen(_)
+            | Uplink::StopListening(_)
+            | Uplink::Release,
+        )
         | Message::Downlink(
             Downlink::Reject
             | Downlink::SessionReady { .. }
+            | Downlink::HandOver { .. }
             | Downlink::Page(_)
             | Downlink::Release
             | Downlink::NoConnection,

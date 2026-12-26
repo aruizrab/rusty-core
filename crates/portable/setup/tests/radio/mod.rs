@@ -38,6 +38,7 @@ pub(crate) fn radio(
         n3_address,
         upfs: BTreeMap::from([(configuration.n3_address, UPF)]),
         inactivity_timer: None,
+        neighbors: std::collections::BTreeMap::new(),
     });
     radio
         .insert(GNB, AnyNode::Gnb(Box::new(gnb.unwrap())), Time::ZERO)
