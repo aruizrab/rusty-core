@@ -54,7 +54,8 @@ A whole gNB with a phone runs outside of a virtual machine that has the core. It
 scripts/check-sctp.sh over_our_own_sctp_to_a_real_network    # A test in crates/native/rusty-core/tests/run.
 ```
 
-To see something else there, change that test for the moment, and do not commit it.
+To see something else there, the author can change that test for the moment, without a commit. A tester changes nothing
+and says in the report what this did not show.
 
 ## 3. Try to break it
 

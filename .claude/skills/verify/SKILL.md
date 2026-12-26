@@ -15,6 +15,9 @@ cargo build --release
 core=$PWD/target/release/rusty-core
 out=$(mktemp -d)
 "$core" sim scenarios/one-ping.yaml "$out/ping" | tail -n 5
+"$core" validate scenarios/one-ping.yaml                                 # Says that it is valid, and exits with 0.
+sed 's/^format: 1/format: 99/' scenarios/one-ping.yaml >"$out/bad.yaml"
+"$core" validate "$out/bad.yaml"                                         # Says what is wrong and where, and exits with 1.
 ```
 
 `sim` prints one line for each event, and a summary at the end. It exits with 0 if the run did what the scenario
@@ -42,6 +45,7 @@ Start with what the change is about, and take what fits:
 
 - **Values:** none, zero, one, the largest, one more than that, negative, a wrong type, an unknown name, the same name
   twice.
+- **`validate` and `sim`:** give both the same broken scenario. What `validate` accepts, `sim` runs, or says why it cannot.
 - **Files:** empty, binary, a directory, missing, a directory for the recording that exists or cannot be written.
 - **Timing:** two things at the same moment, the opposite order, something again while it still goes on, an end in the
   middle of it.
