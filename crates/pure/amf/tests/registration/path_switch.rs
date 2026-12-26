@@ -102,7 +102,7 @@ fn acknowledged(log: &Log) -> &PathSwitchRequestAcknowledge {
 /// The new gNB is told that it has none of these sessions.
 #[track_caller]
 fn assert_refused(log: &Log, network: &Network, sessions: &[SessionItem]) {
-    let [ngap::Message::PathSwitchRequestFailure(failure)] = &log.n2[..] else {
+    let [ngap::Message::PathSwitchRequestFailure(failure), ..] = &log.n2[..] else {
         panic!("unexpected {:?}", log.n2);
     };
     let ids = (failure.amf_ue_id, failure.ran_ue_id);
@@ -260,7 +260,8 @@ fn a_phone_without_any_session_there_loses_its_connection() {
     assert_eq!(network.amf().registered_phones(), 1);
 }
 
-/// The AMF changes nothing if the request cannot be right.
+/// The AMF cannot do anything with these. If it serves the phone, that loses its connection to the
+/// old gNB too, because it is not there any more.
 #[test]
 fn some_requests_are_refused_at_once() {
     let (mut network, _) = with_sessions();
@@ -269,7 +270,16 @@ fn some_requests_are_refused_at_once() {
     let cause = Cause::RadioNetwork(CauseRadioNetwork::MultiplePduSessionIdInstances);
     let sessions = [5, 6, 5].map(|number| released(number, cause));
     assert_refused(&log, &network, &sessions);
-    assert_eq!(log.smf, []);
+    let old = ngap::UeNgapIds::Pair {
+        amf: network.id,
+        ran: network.ran_id(),
+    };
+    assert!(
+        matches!(&log.n2[1..], [ngap::Message::UeContextReleaseCommand(command)]
+        if command.ue_ids == old)
+    );
+    let down = Some(UserPlaneState::Deactivated);
+    assert_eq!(asked(&log), [(FIRST, None, down), (SECOND, None, down)]);
 
     let mut unknown = moved(&network, &[5], &[]);
     unknown.amf_ue_id = 77.try_into().unwrap();
@@ -416,4 +426,27 @@ fn a_lost_connection_ends_a_path_switch() {
     assert_eq!(network.amf().connected_phones(), 0);
     answer_all(&mut network, &first, [done(1), done(2)]).assert_silent();
     network.wait(Duration::from_secs(2)).assert_silent();
+}
+
+/// The phone moves on before the SMFs have answered, or the new gNB says the same twice. Only the
+/// last request counts, and it has as much time as any.
+#[test]
+fn another_request_replaces_a_path_switch() {
+    for (gnb, ran_ue_id) in [(GNB, RAN_ID), (OTHER_GNB, NEW_RAN_ID)] {
+        let (mut network, _) = with_sessions();
+        let first = network.n2_from(OTHER_GNB, moved(&network, &[5, 6], &[]));
+        network.wait(Duration::from_millis(900)).assert_silent();
+        let again = PathSwitchRequest {
+            ran_ue_id,
+            ..moved(&network, &[5, 6], &[])
+        };
+        let second = network.n2_from(gnb, again);
+        assert_eq!((&second.n2[..], &second.reported[..]), (&[][..], &[][..]));
+        answer_all(&mut network, &first, [done(1), done(2)]).assert_silent();
+        network.wait(Duration::from_millis(900)).assert_silent();
+        let log = answer_all(&mut network, &second, [done(1), done(2)]);
+        assert_eq!(acknowledged(&log).ran_ue_id, ran_ue_id);
+        network.wait(Duration::from_secs(2)).assert_silent();
+        assert_eq!(network.amf().connected_phones(), 1);
+    }
 }

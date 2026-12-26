@@ -62,8 +62,13 @@ impl Amf {
         ctx: &mut Ctx<'_, Self>,
     ) {
         let (id, ran_id) = (request.amf_ue_id, request.ran_ue_id);
-        // The gNB gives a number again only if it has forgotten the phone that had it.
-        self.forget_named(gnb, None, Some(ran_id), ctx);
+        // The gNB gives a number again only if it has forgotten the phone that had it. If this phone
+        // has it, the request came twice.
+        for other in self.phones.named(gnb, None, Some(ran_id)) {
+            if other != id {
+                self.forget(other, ctx);
+            }
+        }
         let Some(old) = self.phones.connection(id) else {
             // The other elements of the failure would be about a phone that the AMF does not know.
             let cause = Cause::RadioNetwork(CauseRadioNetwork::UnknownLocalUeNgapId);
@@ -87,13 +92,16 @@ impl Amf {
         } else {
             CauseRadioNetwork::Unspecified
         };
-        // The phone stays with its old gNB for the AMF, which lets it go if the gNB says so.
         let cause = Cause::RadioNetwork(cause);
         let refused = sessions
             .into_iter()
             .filter_map(|it| not_switched(it, cause));
         refuse(gnb, (id, ran_id), refused.collect(), ignored, ctx);
         ctx.emit(|| Event::PathNotSwitched { phone: id, gnb });
+        // It left its old gNB, so nothing reaches it there.
+        if self.phones.is_served(id) {
+            self.release(id, cause, ctx);
+        }
     }
 
     fn switch_path(
@@ -106,6 +114,8 @@ impl Amf {
         ctx: &mut Ctx<'_, Self>,
     ) {
         self.stop_moving(id, ctx);
+        // It can have moved on before the SMFs answered, and nobody waits for the answers any more.
+        self.end_switch(id, ctx);
         let profile = self.phones.profile(id);
         let stored = profile.map(|profile| (&profile.capability).into());
         let has_wrong_capabilities = request.security_capabilities != stored;
