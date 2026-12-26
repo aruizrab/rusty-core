@@ -4,7 +4,8 @@ use core::time::Duration;
 
 use rusty_core_codec::ngap::{
     AmfUeNgapId, Cause, CauseProtocol, CauseRadioNetwork, CriticalityDiagnostics,
-    DownlinkNasTransport, ErrorIndication, InitialContextSetupFailure, InitialContextSetupRequest,
+    DownlinkNasTransport, ErrorIndication, HandoverCancel, HandoverFailure, HandoverNotify,
+    HandoverPreparationFailure, InitialContextSetupFailure, InitialContextSetupRequest,
     InitialContextSetupResponse, InitialUeMessage, Message as Ngap, NgReset, NgSetupFailure,
     NgSetupResponse, Paging, RanUeNgapId, Received, TimeToWait, TriggeringMessage,
     UeContextReleaseCommand, UeContextReleaseComplete, UeContextReleaseRequest, UeNgapIds,
@@ -66,7 +67,24 @@ impl Gnb {
             }
             Ngap::ErrorIndication(error) => self.error_reported(&error, ctx),
 
-            // Requests that only a gNB sends, or that come before the setup (TS 38.413 §10.4).
+            // The gNB does not take over phones yet (issue #203).
+            Ngap::HandoverRequest(request) => {
+                let failure = HandoverFailure {
+                    amf_ue_id: request.amf_ue_id,
+                    cause: Some(WRONG_STATE),
+                    diagnostics: None,
+                };
+                self.send_n2(failure, ctx);
+                self.unexpected(ctx);
+            }
+
+            message => self.refuse_request(message, ctx),
+        }
+    }
+
+    /// Refuses requests that only a gNB sends, or that come before the setup (TS 38.413 §10.4).
+    fn refuse_request(&self, message: Ngap, ctx: &mut Ctx<'_>) {
+        match message {
             Ngap::Paging(_) => self.refuse(Paging::PROCEDURE_CODE, (None, None), ctx),
             Ngap::NgReset(_) => self.refuse(NgReset::PROCEDURE_CODE, (None, None), ctx),
             Ngap::NgSetupRequest(_) => {
@@ -77,6 +95,24 @@ impl Gnb {
                 };
                 self.send_n2(failure, ctx);
                 self.unexpected(ctx);
+            }
+            Ngap::HandoverRequired(message) => {
+                let failure = HandoverPreparationFailure {
+                    amf_ue_id: message.amf_ue_id,
+                    ran_ue_id: message.ran_ue_id,
+                    cause: Some(WRONG_STATE),
+                    diagnostics: None,
+                };
+                self.send_n2(failure, ctx);
+                self.unexpected(ctx);
+            }
+            Ngap::HandoverNotify(message) => {
+                let ids = (Some(message.amf_ue_id), Some(message.ran_ue_id));
+                self.refuse(HandoverNotify::PROCEDURE_CODE, ids, ctx);
+            }
+            Ngap::HandoverCancel(message) => {
+                let ids = (Some(message.amf_ue_id), Some(message.ran_ue_id));
+                self.refuse(HandoverCancel::PROCEDURE_CODE, ids, ctx);
             }
             Ngap::InitialUeMessage(message) => {
                 let ids = (None, Some(message.ran_ue_id));

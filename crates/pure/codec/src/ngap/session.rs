@@ -635,7 +635,7 @@ sequence_transfers! {
     HandoverAcceptedTransfer, "If there is no flow, or more than 64 in one list.";
     HandoverCommandTransfer, "If there are more than 64 flows.";
     HandoverRefusedTransfer, "Never, but the other parts have errors.";
-    SourceContainer, "If there are more than 256 sessions, a session has no flow or more than 64, or the number of cells is not from 1 to 16.";
+    SourceContainer, "If there are more than 256 sessions, a session has no flow or more than 64, the number of cells is not from 1 to 16, or the phone was longer in one than [`VisitedCell::MAX_SECONDS`](super::VisitedCell::MAX_SECONDS).";
     TargetContainer, "Never, but the other parts have errors.";
 }
 

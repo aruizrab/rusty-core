@@ -2,10 +2,10 @@
 
 use rusty_core_codec::ngap::{
     self, AmfUeNgapId, Cause, CauseMisc, CauseNas, CauseProtocol, CauseRadioNetwork,
-    CriticalityDiagnostics, DownlinkNasTransport, ErrorIndication, InitialContextSetupFailure,
-    InitialUeMessage, NasPdu, NgReset, PduSessionResourceReleaseCommand,
-    PduSessionResourceSetupRequest, RanUeNgapId, TriggeringMessage, UeContextReleaseCommand,
-    UeNgapIds, UplinkNasTransport,
+    CriticalityDiagnostics, DownlinkNasTransport, ErrorIndication, HandoverCancel, HandoverFailure,
+    HandoverNotify, HandoverPreparationFailure, InitialContextSetupFailure, InitialUeMessage,
+    NasPdu, NgReset, PduSessionResourceReleaseCommand, PduSessionResourceSetupRequest, RanUeNgapId,
+    TriggeringMessage, UeContextReleaseCommand, UeNgapIds, UplinkNasTransport,
 };
 use rusty_core_node::{Ctx, NodeId};
 
@@ -309,20 +309,54 @@ impl Amf {
     }
 }
 
-/// Answers a message that makes no sense: one that only an AMF sends, or that the gNB sends
-/// before it has set up. Wrong answers get no answer (§10.4).
-fn refuse(gnb: NodeId, message: &ngap::Message, ctx: &mut Ctx<'_, Amf>) {
-    let (procedure_code, amf_ue_id, ran_ue_id) = match message {
-        ngap::Message::InitialContextSetupRequest(request) => {
-            let failure = InitialContextSetupFailure {
-                amf_ue_id: request.amf_ue_id,
-                ran_ue_id: request.ran_ue_id,
-                cause: Some(WRONG_STATE),
-                diagnostics: None,
-            };
-            send_ngap(gnb, &failure.into(), ctx);
-            return;
+/// The answer to a request that makes no sense, if it has one that says so.
+fn failure_of(message: &ngap::Message) -> Option<ngap::Message> {
+    let (cause, diagnostics) = (Some(WRONG_STATE), None);
+    let failure = match message {
+        ngap::Message::InitialContextSetupRequest(request) => InitialContextSetupFailure {
+            amf_ue_id: request.amf_ue_id,
+            ran_ue_id: request.ran_ue_id,
+            cause,
+            diagnostics,
         }
+        .into(),
+        ngap::Message::HandoverRequired(request) => HandoverPreparationFailure {
+            amf_ue_id: request.amf_ue_id,
+            ran_ue_id: request.ran_ue_id,
+            cause,
+            diagnostics,
+        }
+        .into(),
+        ngap::Message::HandoverRequest(request) => HandoverFailure {
+            amf_ue_id: request.amf_ue_id,
+            cause,
+            diagnostics,
+        }
+        .into(),
+        _ => return None,
+    };
+    Some(failure)
+}
+
+/// Answers a message that makes no sense: one that only an AMF sends, that the gNB sends before
+/// it has set up, or about a handover, which the AMF does not do yet (issue #203). Wrong answers
+/// get no answer (§10.4).
+fn refuse(gnb: NodeId, message: &ngap::Message, ctx: &mut Ctx<'_, Amf>) {
+    if let Some(failure) = failure_of(message) {
+        send_ngap(gnb, &failure, ctx);
+        return;
+    }
+    let (procedure_code, amf_ue_id, ran_ue_id) = match message {
+        ngap::Message::HandoverNotify(notify) => (
+            HandoverNotify::PROCEDURE_CODE,
+            Some(notify.amf_ue_id),
+            Some(notify.ran_ue_id),
+        ),
+        ngap::Message::HandoverCancel(cancel) => (
+            HandoverCancel::PROCEDURE_CODE,
+            Some(cancel.amf_ue_id),
+            Some(cancel.ran_ue_id),
+        ),
         ngap::Message::NgReset(_) => (NgReset::PROCEDURE_CODE, None, None),
         ngap::Message::InitialUeMessage(message) => (
             InitialUeMessage::PROCEDURE_CODE,
