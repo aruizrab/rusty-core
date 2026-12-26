@@ -287,9 +287,8 @@ impl Gnb {
         };
         self.sessions.insert(ran_ue_id, session, data);
         ctx.emit(|| Event::SessionSetUp { phone, session });
-        if let Some(nas) = wanted.nas {
-            ctx.send(phone, Message::Downlink(Downlink::Nas(nas)));
-        }
+        let downlink = (wanted.nas).map_or(Downlink::SessionReady { session }, Downlink::Nas);
+        ctx.send(phone, Message::Downlink(downlink));
         Ok(response)
     }
 

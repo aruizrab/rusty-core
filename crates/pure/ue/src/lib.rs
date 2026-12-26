@@ -449,6 +449,12 @@ impl Phone {
             {
                 phone.serve(registered, &octets, ctx)
             }
+            (State::Registered(mut registered), Downlink::SessionReady { session })
+                if registered.has_radio() =>
+            {
+                registered.sessions.activate(session);
+                State::Registered(registered)
+            }
             // §5.6.1.7 l.
             (State::Registered(mut registered), Downlink::Reject) if registered.is_asking() => {
                 registered.stop_asking(SessionFailure::NotConnected, ctx);
@@ -478,7 +484,13 @@ impl Phone {
                 deregistered.disconnected(ctx);
                 State::Deregistered(deregistered)
             }
-            (state, Downlink::Nas(_) | Downlink::Reject | Downlink::Data { .. }) => {
+            (
+                state,
+                Downlink::Nas(_)
+                | Downlink::SessionReady { .. }
+                | Downlink::Reject
+                | Downlink::Data { .. },
+            ) => {
                 let from = phone.gnb;
                 ctx.emit(|| Event::Unexpected { from });
                 state

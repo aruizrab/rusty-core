@@ -165,14 +165,10 @@ fn agrees_with_the_phone_on_its_sessions() {
         let (mut network, mut phone) = Network::registered();
         open(&mut network, &mut phone, 5, FIRST);
         open(&mut network, &mut phone, 6, SECOND);
-        let mut request = wish(&network, of_phone);
-        request.uplink_data = of_phone.map(set);
+        let request = wish(&network, of_phone);
         network.leave();
         let log = network.connect_in(1, phone.protect_initial(request).unwrap());
-        let accept = open_accept(&mut phone, &log);
-        assert_eq!(accept.sessions, left.map(set));
-        // The AMF cannot bring a user plane back, and says so.
-        assert_eq!(accept.not_reactivated, of_phone.map(set));
+        assert_eq!(open_accept(&mut phone, &log), accept(left.map(set)));
         assert_eq!(releases(&log.smf), (released, &[][..]));
     }
 }

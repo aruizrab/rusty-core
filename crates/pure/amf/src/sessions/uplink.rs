@@ -191,18 +191,39 @@ impl Amf {
         let (Some(supi), Some(radio)) = (self.phones.supi(id), self.phones.radio(id)) else {
             return;
         };
-        for session in radio.take() {
-            let route = self.sessions.route(supi, session);
-            if let Some(Owner { smf, context }) = route.and_then(|route| route.owner()) {
-                let operation = UpdateSmContext {
-                    context,
-                    nas: None,
-                    gnb: None,
-                    user_plane: Some(UserPlaneState::Deactivated),
-                };
-                self.send_update(smf, supi, session, operation, ctx);
+        let mut sessions = radio.take();
+        let activation = self.phones.activation(id).and_then(Option::take);
+        for session in activation
+            .iter()
+            .flat_map(|activation| activation.waiting())
+        {
+            if !sessions.contains(&session) {
+                sessions.push(session);
             }
         }
+        for session in sessions {
+            self.change_user_plane(supi, session, UserPlaneState::Deactivated, ctx);
+        }
+    }
+
+    /// Asks the SMF of a session for a user plane or for the end of one. Returns the number of
+    /// the question, if there is such a session.
+    pub(super) fn change_user_plane(
+        &mut self,
+        supi: Supi,
+        session: PduSessionId,
+        to: UserPlaneState,
+        ctx: &mut Ctx<'_, Self>,
+    ) -> Option<RequestId> {
+        let route = self.sessions.route(supi, session)?;
+        let Owner { smf, context } = route.owner()?;
+        let operation = UpdateSmContext {
+            context,
+            nas: None,
+            gnb: None,
+            user_plane: Some(to),
+        };
+        Some(self.send_update(smf, supi, session, operation, ctx))
     }
 
     fn send_update(
@@ -212,7 +233,7 @@ impl Amf {
         session: PduSessionId,
         operation: UpdateSmContext,
         ctx: &mut Ctx<'_, Self>,
-    ) {
+    ) -> RequestId {
         let question = Question {
             smf,
             context: Some(operation.context),
@@ -221,7 +242,7 @@ impl Amf {
         };
         self.ask_smf(question, ctx, |id| {
             nsmf::Message::UpdateSmContext(Request { id, operation })
-        });
+        })
     }
 
     /// Asks an SMF something. Its answer finds the session again.

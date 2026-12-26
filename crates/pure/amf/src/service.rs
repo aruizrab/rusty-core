@@ -13,6 +13,7 @@ use rusty_core_types::{Guti, PduSessionId, Supi, Tmsi};
 use crate::{
     Amf, Event,
     phones::{Profile, Registration, Repaired, Request, Step},
+    sessions::Wish,
 };
 
 impl Amf {
@@ -58,11 +59,14 @@ impl Amf {
             },
             ..registration
         };
-        let accept = self.agree_on_sessions(id, supi, &request, ctx);
         self.phones.set_up_context(id);
+        let accept = self.serve_sessions(id, supi, &request, ctx).map(Into::into);
+        let is_accepted = accept.is_some();
         let slices = &registration.allowed_slices;
-        self.send_with_context(id, accept.into(), &capability, slices, &k_gnb, ctx);
-        ctx.emit(|| Event::ServiceAccepted(id));
+        self.send_with_context(id, accept, &capability, slices, &k_gnb, ctx);
+        if is_accepted {
+            ctx.emit(|| Event::ServiceAccepted(id));
+        }
         let request = Request {
             capability,
             old_key_set: Some(key_set),
@@ -102,20 +106,22 @@ impl Amf {
         };
         let kind = request.kind;
         ctx.emit(|| Event::ServiceRequested { phone: id, kind });
-        let accept = self.agree_on_sessions(id, supi, request, ctx);
-        self.send(id, accept, ctx);
-        ctx.emit(|| Event::ServiceAccepted(id));
+        if let Some(accept) = self.serve_sessions(id, supi, request, ctx) {
+            self.send(id, accept, ctx);
+            ctx.emit(|| Event::ServiceAccepted(id));
+        }
     }
 
-    /// Ends the sessions that the phone does not have any more, and says which ones are left
-    /// (§5.6.1.4.1).
-    fn agree_on_sessions(
+    /// Ends the sessions that the phone does not have any more, and has the user planes
+    /// brought back that it wants to use (§5.6.1.4.1). Returns the answer for the phone, unless
+    /// it has to wait for that.
+    fn serve_sessions(
         &mut self,
         id: AmfUeNgapId,
         supi: Supi,
         request: &ServiceRequest,
         ctx: &mut Ctx<'_, Self>,
-    ) -> ServiceAccept {
+    ) -> Option<ServiceAccept> {
         if let Some(of_phone) = &request.sessions {
             for session in self.sessions.of(supi) {
                 if !of_phone.contains(&session) {
@@ -123,19 +129,11 @@ impl Amf {
                 }
             }
         }
-        // The AMF cannot bring a user plane back (issue #379).
-        let radio = self.phones.radio(id);
-        let is_missing = |session: &PduSessionId| {
-            !(radio.as_ref()).is_some_and(|radio| radio.is_set_up(*session))
+        let wish = Wish {
+            says_sessions: request.sessions.is_some(),
+            uplink_data: request.uplink_data.clone(),
         };
-        let not_reactivated = (request.uplink_data.as_ref())
-            .map(|wanted| wanted.iter().copied().filter(is_missing).collect());
-        let sessions =
-            (request.sessions.as_ref()).map(|_| self.sessions.of(supi).into_iter().collect());
-        ServiceAccept {
-            sessions,
-            not_reactivated,
-        }
+        self.activate_sessions(id, supi, wish, ctx)
     }
 
     /// Refuses a phone that wants a service, and ends its connection (§5.6.1.5).

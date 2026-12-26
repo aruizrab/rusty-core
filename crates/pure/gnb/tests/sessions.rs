@@ -381,3 +381,19 @@ fn names_the_sessions_that_ended_with_the_connection() {
         }
     }
 }
+
+/// TS 38.413 §8.2.1.2. For a session that the phone had before, there is no NAS message.
+#[test]
+fn tells_the_phone_that_a_session_is_ready() {
+    let mut bench = Bench::with_phone(7);
+    let without_nas = |number| ngap::SessionToSetUp {
+        nas: None,
+        ..good(number)
+    };
+    let did = bench.amf(set_up(vec![without_nas(5), good(6)]));
+    let ready = |did: &Did| match did {
+        Did::ToPhone(PHONE, Downlink::SessionReady { session }) => Some(*session),
+        _ => None,
+    };
+    assert_eq!(Vec::from_iter(did.iter().filter_map(ready)), [session(5)]);
+}

@@ -17,7 +17,7 @@ use rusty_core_node::{NodeId, TimerId};
 use rusty_core_types::{Guti, Snssai, Supi, Tai, Tmsi};
 use serde::{Deserialize, Serialize};
 
-use crate::sessions::{Delivery, radio::RadioSessions};
+use crate::sessions::{Activation, Delivery, radio::RadioSessions};
 
 /// How many messages can wait for one phone. Our choice: two for each of the 15 sessions
 /// that a phone can have (TS 24.007 §11.2.3.1b), and some more.
@@ -58,6 +58,8 @@ struct Phone {
     held: Vec<Delivery>,
     /// What the gNB was told about the sessions of the phone.
     radio: RadioSessions,
+    /// The user planes that the phone waits for, if it asked for some.
+    activation: Option<Box<Activation>>,
     /// What a phone that is registered needs to come back, unless its step has that.
     profile: Option<Box<Profile>>,
     /// Whether it counts as new: it did not prove who it is, lost its keys, or has a newer
@@ -349,6 +351,7 @@ impl Phones {
             security: None,
             held: Vec::new(),
             radio: RadioSessions::default(),
+            activation: None,
             profile: None,
             is_new: true,
         };
@@ -664,6 +667,16 @@ impl Phones {
     /// The sessions of a phone at the gNB where it is connected.
     pub(crate) fn radio(&mut self, id: AmfUeNgapId) -> Option<&mut RadioSessions> {
         self.by_id.get_mut(&id).map(|phone| &mut phone.radio)
+    }
+
+    /// The user planes that the phone waits for. There is nothing if the phone is unknown.
+    pub(crate) fn activation(&mut self, id: AmfUeNgapId) -> Option<&mut Option<Box<Activation>>> {
+        self.by_id.get_mut(&id).map(|phone| &mut phone.activation)
+    }
+
+    /// The connection of a phone.
+    pub(crate) fn id_of(&self, supi: Supi) -> Option<AmfUeNgapId> {
+        self.by_supi.get(&supi).copied()
     }
 
     /// A number for a question to another function about this phone. It replaces the

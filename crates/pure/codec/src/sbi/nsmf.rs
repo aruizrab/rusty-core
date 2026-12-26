@@ -162,12 +162,15 @@ pub struct UpdateSmContext {
 }
 
 /// The state of the tunnel between the gNB and the UPF, `UpCnxState` (TS 29.502
-/// §6.1.6.3.3). Only this one can be asked for here.
+/// §6.1.6.3.3). Only these can be asked for here.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum UserPlaneState {
     /// There is none, because the phone has no connection (TS 29.502 §5.2.2.3.2.3). The
     /// session stays.
     Deactivated,
+    /// The phone is back and wants to use the session (TS 29.502 §5.2.2.3.2.2). The answer
+    /// has what the gNB needs for it.
+    Activating,
 }
 
 impl Operation for UpdateSmContext {

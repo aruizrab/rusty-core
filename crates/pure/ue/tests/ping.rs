@@ -15,7 +15,10 @@ use common::{Bench, Did, GNB, USER};
 use online::{HOST, PHONE_ADDRESS, accept, id};
 use rusty_core_codec::{
     icmp::{Echo, EchoKind},
-    nas::sm::{EstablishmentAccept, PduAddress, ReleaseCommand, SmCause},
+    nas::{
+        ServiceAccept,
+        sm::{EstablishmentAccept, PduAddress, ReleaseCommand, SmCause},
+    },
     session::SessionType,
     traffic::IpPacket,
 };
@@ -250,6 +253,26 @@ fn a_saved_phone_still_waits_for_its_answer() {
     let answer = sent(&did).reply();
     assert_eq!(bench.echo(1, &answer), [answered(1, Duration::ZERO)]);
     assert_eq!(bench.phone().answered_pings(), 1);
+}
+
+/// The connection ends, and the network brings the session to the gNB of a new one.
+#[test]
+fn a_session_carries_packets_again_once_it_is_ready() {
+    let mut bench = Bench::online();
+    bench.open(2, 2, accept());
+    bench.radio(Downlink::Release);
+    let session = id(1);
+    // Without a connection, there is nothing that could be ready.
+    let ready = Downlink::SessionReady { session };
+    let unexpected = Did::Reported(Event::Unexpected { from: GNB });
+    assert_eq!(bench.radio(ready.clone()), [unexpected]);
+
+    // It needs the connection for another session.
+    bench.tell(Command::CloseSession(id(2)));
+    bench.protected(ServiceAccept::default());
+    assert_eq!(bench.ping(1), [not_sent(1, SendFailure::NoUserPlane)]);
+    assert_eq!(bench.radio(ready), []);
+    assert!(matches!(bench.ping(1)[..], [Did::Packet(..)]));
 }
 
 #[test]

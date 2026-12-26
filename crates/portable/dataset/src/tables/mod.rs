@@ -395,9 +395,9 @@ impl Sent {
                     ])?;
                     content
                 }
-                downlink @ (Downlink::Reject | Downlink::Release) => {
-                    in_words("radio", tagged(&downlink)?)
-                }
+                downlink @ (Downlink::Reject
+                | Downlink::SessionReady { .. }
+                | Downlink::Release) => in_words("radio", tagged(&downlink)?),
             },
         })
     }

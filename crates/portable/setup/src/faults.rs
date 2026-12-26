@@ -319,7 +319,7 @@ const fn octets(message: &mut Message) -> Option<&mut Vec<u8>> {
         Message::Uplink(Uplink::Connect { nas, .. } | Uplink::Nas(nas))
         | Message::Downlink(Downlink::Nas(nas)) => Some(&mut nas.0),
         Message::Uplink(Uplink::Release)
-        | Message::Downlink(Downlink::Reject | Downlink::Release)
+        | Message::Downlink(Downlink::Reject | Downlink::SessionReady { .. } | Downlink::Release)
         | Message::N2Lost
         | Message::Namf(_)
         | Message::Nausf(_)
