@@ -231,10 +231,7 @@ impl Connection {
     fn pass_on(&mut self) -> io::Result<()> {
         let phone = self.stack.sockets.get_mut::<Socket<'_>>(self.phone);
         if !self.is_connected {
-            if let Some(error) = self.host.take_error()? {
-                return Err(error);
-            }
-            if self.host.peer_addr().is_err() {
+            if !is_open(&self.host)? {
                 return Ok(()); // The host has not answered yet.
             }
             self.is_connected = true;
@@ -286,10 +283,8 @@ impl Connection {
             }
         }
         // As long as nothing is read, only this tells that the host broke off.
-        if !phone.can_send()
-            && let Some(error) = self.host.take_error()?
-        {
-            return Err(error);
+        if !phone.can_send() {
+            is_open(&self.host)?;
         }
         Ok(())
     }
@@ -324,6 +319,16 @@ fn go_on(result: io::Result<()>) -> io::Result<bool> {
             _ => Err(error),
         },
     }
+}
+
+/// Whether the kernel has a connection to the host. An error means that it broke off.
+fn is_open(host: &TcpStream) -> io::Result<bool> {
+    // The kernel also tells errors that may pass, such as a network that cannot be reached. They
+    // must not end an open connection (IETF RFC 9293 §3.9.2.2).
+    if host.peer_addr().is_ok() {
+        return Ok(true);
+    }
+    host.take_error()?.map_or(Ok(false), Err)
 }
 
 /// Begins to connect, and does not wait for the host.
@@ -909,11 +914,10 @@ mod tests {
         assert!(upload.connection.is_over());
     }
 
-    #[test]
-    fn a_phone_that_does_not_read_hears_that_the_host_broke_off() {
-        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
-        let (mut connection, mut host, numbers) = established(&listener);
-        connection.receive(segment(address(&listener), numbers, ACK, 0, &[], &[]));
+    /// A connection whose phone does not read, so nothing more of the host is read either.
+    fn full(listener: &TcpListener) -> (Connection, TcpStream) {
+        let (mut connection, mut host, numbers) = established(listener);
+        connection.receive(segment(address(listener), numbers, ACK, 0, &[], &[]));
         host.set_nonblocking(true).unwrap();
         while connection.phone().send_queue() < ROOM {
             // It is full at times.
@@ -922,9 +926,53 @@ mod tests {
             connection.work(Duration::ZERO, |_| {});
         }
         assert!(!connection.is_over());
+        (connection, host)
+    }
+
+    #[test]
+    fn a_phone_that_does_not_read_hears_that_the_host_broke_off() {
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let (mut connection, host) = full(&listener);
         rustix::net::sockopt::set_socket_linger(&host, Some(Duration::ZERO)).unwrap();
         drop(host);
         work_until(&mut connection, Duration::ZERO, Connection::is_over);
+    }
+
+    /// `scripts/check-sctp.sh` runs it in a virtual machine.
+    #[test]
+    #[ignore = "needs the rights of root"]
+    fn an_error_that_may_pass_does_not_break_off() {
+        use rustix::net::{
+            AddressFamily, RecvFlags, SendFlags, SocketType, ipproto, recv, sendto, socket,
+        };
+
+        let raw = |protocol| socket(AddressFamily::INET, SocketType::RAW, Some(protocol)).unwrap();
+        let (all_tcp, icmp) = (raw(ipproto::TCP), raw(ipproto::ICMP));
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let (mut connection, _host) = full(&listener);
+
+        // The packet with which the kernel began the connection. The next one has the next number.
+        let to = address(&listener).port().to_be_bytes();
+        let mut packet = [0; 100];
+        while packet[22..24] != to || packet[33] != SYN {
+            recv(&all_tcp, &mut packet, RecvFlags::empty()).unwrap();
+        }
+        packet[27] = packet[27].wrapping_add(1);
+        packet[26] += u8::from(packet[27] == 0);
+        // The host cannot be reached (IETF RFC 792), with the beginning of a packet to it.
+        let mut error = [&[3, 1, 0, 0, 0, 0, 0, 0], &packet[..28]].concat();
+        let sum = checksum(&error).to_be_bytes();
+        error[2..4].copy_from_slice(&sum);
+        let host = SocketAddrV4::new(Ipv4Addr::LOCALHOST, 0);
+        for _ in 0..20 {
+            sendto(&icmp, &error, SendFlags::empty(), &host).unwrap();
+            thread::sleep(Duration::from_millis(5));
+            connection.socket_changed();
+            connection.work(Duration::ZERO, |_| {});
+            assert_eq!(connection.state(), State::Established);
+        }
+        let told = connection.host.take_error().unwrap().unwrap();
+        assert_eq!(told.kind(), ErrorKind::HostUnreachable);
     }
 
     #[test]
