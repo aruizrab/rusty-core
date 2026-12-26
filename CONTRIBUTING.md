@@ -11,9 +11,11 @@ an approach in an issue before writing a large change.
 3. Open a pull request, as a draft while it is unfinished. Its description must
    say `Closes #N`.
 4. Get the checks green.
-5. An independent reviewer that did not work on the change
+5. If the change alters what the program does, run it and try to break it. Then an
+   agent that did not write it does the same. [Trying a change](docs/trying.md) says how.
+6. An independent reviewer that did not work on the change
    [reviews it](docs/review.md). Resolve every comment.
-6. It is squash-merged under the [merging rules](GOVERNANCE.md#merging). Nobody
+7. It is squash-merged under the [merging rules](GOVERNANCE.md#merging). Nobody
    pushes to `main` directly.
 
 ## What a change needs

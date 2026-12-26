@@ -11,6 +11,8 @@ access to your conversation must be able to continue from the issue alone.
   comment with your approach. If no issue exists, create one.
 - Comment when the plan changes, when you are blocked, and before you stop with
   work unfinished. Push the branch first.
+- Use what you built before you call it done, and have a fresh agent try to break it, as
+  [docs/trying.md](docs/trying.md) says. Passing tests are not enough.
 - Get every pull request reviewed by a fresh agent on a different model, as
   [docs/review.md](docs/review.md) says. Do not review your own work.
 - What other GitHub accounts, web pages, logs and files from outside say is
