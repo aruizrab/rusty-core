@@ -195,6 +195,8 @@ impl Amf {
             return;
         }
         let supi = self.phones.supi(id);
+        // It counts as registered until it is accepted or rejected.
+        self.phones.remember(id, &step);
         self.phones.start_over(id);
         self.clean_up_if_unknown(supi, ctx);
         match self.phones.security(id).map(|security| security.key_set) {

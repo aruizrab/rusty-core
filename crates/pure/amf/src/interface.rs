@@ -156,6 +156,14 @@ pub enum Event {
         /// Why.
         cause: GmmCause,
     },
+    /// The gNB could not serve a registered phone, which loses its connection and stays
+    /// registered.
+    ServiceFailed {
+        /// The phone.
+        phone: AmfUeNgapId,
+        /// Why, which the gNB should say.
+        cause: Option<Cause>,
+    },
     /// The number of registered phones changed to this, connected or not.
     RegisteredPhones(usize),
     /// A phone completed its registration.

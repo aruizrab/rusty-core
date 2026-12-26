@@ -55,7 +55,8 @@
 //! - After a reject, or when it has left, it waits for the network to end the connection
 //!   without a time limit (T3540). Only a phone that is switched off has one.
 //! - If the network wants it to register again, it does not open its data sessions again.
-//! - It ignores a time that the network sets when it makes the phone leave (T3346).
+//! - It ignores a time that the network sets when it makes the phone leave or does not serve
+//!   it (T3346, issue #376).
 //! - What arrives over the radio does not say to which connection it belongs. If a phone
 //!   connects again, it takes a late message for the old connection as one for the new.
 //! - It believes a Registration Reject without protection that has cause 81 or 82,
@@ -66,7 +67,7 @@
 //!   send user data. Sessions from before stay without a user plane (issue #173). Requests
 //!   that wait for an answer end with the connection.
 //! - It tells the network about sessions that it dropped only when it asks for a service. It
-//!   would have to update its registration at once (TS 24.501 §6.4.3.5, issue #374).
+//!   would have to update its registration at once (TS 24.501 §6.4.3.5, issue #157).
 //! - It asks only for new sessions, not for changes. If the network refuses a type of
 //!   session or asks the phone to open one again, it waits for the next command.
 //! - Pings and test traffic are all that it sends. It drops every packet that it did not ask
@@ -515,6 +516,10 @@ impl Phone {
                     }) => {
                         phone.reset_attempts(ctx);
                         State::Registering(phone.register(known, ctx))
+                    }
+                    State::Registered(mut registered) => {
+                        service::doubt_is_over(&mut registered);
+                        State::Registered(registered)
                     }
                     other => other,
                 }

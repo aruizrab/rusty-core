@@ -1,7 +1,7 @@
 //! Service request (TS 24.501 §5.6.1): how a registered phone without a connection gets one
 //! when it has something to say about a data session.
 
-use alloc::vec::Vec;
+use alloc::{boxed::Box, vec::Vec};
 use core::time::Duration;
 
 use rusty_core_codec::{
@@ -44,6 +44,9 @@ enum Step {
     Asking { answer_due: Option<TimerId> },
     /// T3525 runs, and the phone may not ask.
     Pausing(TimerId),
+    /// The network does not serve the phone where it is, for this cause. The phone may not
+    /// ask until it registers again, or until T3247 expires if it doubts that.
+    Barred { cause: GmmCause, is_doubted: bool },
 }
 
 /// What the phone does once it has a connection.
@@ -80,7 +83,7 @@ impl Service {
                 answer_due: Some(timer),
             }
             | Step::Pausing(timer) => ctx.cancel_timer(timer),
-            Step::Asking { answer_due: None } | Step::Ready => {}
+            Step::Asking { answer_due: None } | Step::Ready | Step::Barred { .. } => {}
         }
     }
 
@@ -109,10 +112,10 @@ impl Registered {
     /// Remembers what the phone needs a connection for. [`Phone::stay`] asks for one.
     pub(crate) fn needs_connection(&mut self, errand: Errand, ctx: &mut Ctx<'_>) {
         let service = self.service.get_or_insert_default();
-        if let Step::Pausing(_) = service.step {
-            errand.fail(SessionFailure::NoAnswer, ctx);
-        } else {
-            service.errands.push(errand);
+        match service.step {
+            Step::Pausing(_) => errand.fail(SessionFailure::NoAnswer, ctx),
+            Step::Barred { cause, .. } => errand.fail(SessionFailure::ServiceRejected(cause), ctx),
+            Step::Ready | Step::Asking { .. } => service.errands.push(errand),
         }
     }
 
@@ -307,7 +310,20 @@ impl Phone {
                     ..Deregistered::default()
                 })
             }
-            // The phone stays registered (also §5.6.1.7 i).
+            // The phone stays registered, but may not use this area or network. It has no other.
+            GmmCause::RoamingNotAllowed
+            | GmmCause::NoSuitableCells
+            | GmmCause::N1ModeNotAllowed => {
+                registered.stop_asking(SessionFailure::ServiceRejected(cause), ctx);
+                let is_doubted = doubted.is_some();
+                registered.service = Some(Box::new(Service {
+                    step: Step::Barred { cause, is_doubted },
+                    ..Service::default()
+                }));
+                State::Registered(registered.disconnected(ctx))
+            }
+            // The phone stays registered and may ask again (§5.6.1.7 i). That includes 31,
+            // which is for phones that can use 4G in this way.
             _ => {
                 if let Some(service) = &mut registered.service {
                     service.attempts = 0;
@@ -327,7 +343,7 @@ impl Phone {
         let Some(service) = registered.service.as_mut().filter(|it| it.is_asking()) else {
             return State::Registered(registered);
         };
-        service.attempts += 1;
+        service.attempts = service.attempts.saturating_add(1);
         if service.attempts >= MAX_ATTEMPTS {
             service.fail_errands(SessionFailure::NoAnswer, ctx);
             service.step = Step::Pausing(ctx.set_timer(PAUSE, Timer::ServicePause));
@@ -339,6 +355,23 @@ impl Phone {
             State::Registered(registered) => self.connect_if_needed(registered, ctx),
             other => other,
         }
+    }
+}
+
+/// T3247 expired, so the phone gives a network another chance that may not have been the one
+/// that refused it (§5.3.20.2).
+pub(crate) fn doubt_is_over(registered: &mut Registered) {
+    let is_doubted = |it: &Service| {
+        matches!(
+            it.step,
+            Step::Barred {
+                is_doubted: true,
+                ..
+            }
+        )
+    };
+    if registered.service.as_deref().is_some_and(is_doubted) {
+        registered.service = None;
     }
 }
 

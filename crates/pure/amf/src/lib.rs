@@ -119,7 +119,7 @@
 //! - A registered phone can only register from the start again. There are no periodic
 //!   registrations, so the AMF does not notice that a phone is gone unless the gNB says
 //!   so. Nor can a phone say that it dropped a session, until it asks for a service
-//!   (issue #374).
+//!   (issue #157).
 //! - When a connected phone gets new keys, the gNB does not get a new one for the radio
 //!   (TS 33.501 §6.9.4.4, issue #141).
 //! - There is no PCF, so the steps with it are skipped (TS 23.502 §4.2.2.2.2, steps

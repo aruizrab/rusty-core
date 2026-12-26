@@ -9,6 +9,7 @@ use rusty_core_codec::{
         ServiceType, Side,
     },
     ngap::{self, Cause, CauseNas, UeNgapIds},
+    sbi::nudm,
 };
 use rusty_core_crypto::{
     NasAlgorithm,
@@ -109,6 +110,46 @@ fn serves_a_registered_phone_that_lost_its_connection() {
         assert_eq!(network.amf().registration(supi()), Some(&registration));
         assert_eq!(network.amf().connected_phones(), 1);
     }
+}
+
+/// The phone stays registered, and only this attempt fails.
+#[test]
+fn the_gnb_can_fail_to_serve_the_phone() {
+    let (mut network, mut phone) = Network::registered();
+    let request = wish(&network, None);
+    network.leave();
+    for _ in 0..2 {
+        let request = phone.protect_initial(request.clone()).unwrap();
+        let log = network.connect_in(1, request);
+        assert_eq!(open_accept(&mut phone, &log), accept(None));
+        let cause = Some(Cause::Nas(CauseNas::Unspecified));
+        let log = network.n2(ngap::InitialContextSetupFailure {
+            amf_ue_id: network.id,
+            ran_ue_id: network.ran_id(),
+            cause,
+            diagnostics: None,
+        });
+        let phone = network.id;
+        assert_eq!(log.reported, [Event::ServiceFailed { phone, cause }]);
+        log.release_cause();
+        network.leave();
+        assert_eq!(network.amf().registered_phones(), 1);
+    }
+}
+
+/// It counts as registered until it is accepted or rejected, so it can still be served.
+/// Its sessions ended when it started anew.
+#[test]
+fn a_phone_that_was_cut_off_while_it_registered_again_is_served() {
+    let (mut network, mut phone) = Network::registered();
+    open(&mut network, &mut phone, 5, FIRST);
+    let request = wish(&network, Some(&[5]));
+    let anew = returning(&network);
+    let log = network.uplink(protected(&mut phone, anew));
+    assert!(matches!(log.udm[..], [nudm::Message::RegisterAmf(_)]));
+    network.disconnect();
+    let log = network.connect_in(1, phone.protect_initial(request).unwrap());
+    assert_eq!(open_accept(&mut phone, &log), accept(Some(set(&[]))));
 }
 
 /// TS 24.501 §5.6.1.4.1.

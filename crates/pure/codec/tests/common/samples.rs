@@ -493,6 +493,17 @@ pub(crate) fn nas() -> Vec<nas::Message> {
     let container = nas::NasContainer(vec![0x7E, 0x00, 0x43]);
     let request = nas::NasContainer(sm()[0].encode().unwrap());
     let guti: Guti = "5g-guti-9997001004100000001".parse().unwrap();
+    let service_request = nas::ServiceRequest {
+        key_set: None,
+        kind: nas::ServiceType::Signalling,
+        identity: guti.s_tmsi(),
+        uplink_data: None,
+        sessions: None,
+        container: None,
+    };
+    let whole_request = nas::Message::from(service_request.clone())
+        .encode()
+        .unwrap();
     vec![
         nas::RegistrationRequest {
             kind: nas::RegistrationKind::Initial,
@@ -617,18 +628,10 @@ pub(crate) fn nas() -> Vec<nas::Message> {
             identity: guti.s_tmsi(),
             uplink_data: Some([5].map(session).into()),
             sessions: Some([5, 15].map(session).into()),
-            container: Some(nas::NasContainer(vec![0x7E, 0x00, 0x4C])),
+            container: Some(nas::NasContainer(whole_request)),
         }
         .into(),
-        nas::ServiceRequest {
-            key_set: None,
-            kind: nas::ServiceType::Signalling,
-            identity: guti.s_tmsi(),
-            uplink_data: None,
-            sessions: None,
-            container: None,
-        }
-        .into(),
+        service_request.into(),
         nas::ServiceAccept {
             sessions: Some([1, 7, 8].map(session).into()),
             not_reactivated: Some([8].map(session).into()),

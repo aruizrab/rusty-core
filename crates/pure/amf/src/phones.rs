@@ -514,6 +514,15 @@ impl Phones {
         self.take_step(id)
     }
 
+    /// Keeps what a registered phone needs to come back, although this step does not go on.
+    pub(crate) fn remember(&mut self, id: AmfUeNgapId, step: &Step) {
+        if let Some(phone) = self.by_id.get_mut(&id)
+            && let Some(profile) = Profile::of(step)
+        {
+            phone.profile = Some(Box::new(profile));
+        }
+    }
+
     /// Puts a step in place, unless the phone was let go meanwhile.
     pub(crate) fn set_step(&mut self, id: AmfUeNgapId, step: Step) {
         if let Some(phone) = self.by_id.get_mut(&id)
@@ -782,6 +791,12 @@ impl Phones {
     pub(crate) fn take_held(&mut self, id: AmfUeNgapId) -> Vec<Delivery> {
         let phone = self.by_id.get_mut(&id);
         phone.map_or_else(Vec::new, |phone| core::mem::take(&mut phone.held))
+    }
+
+    /// Whether the phone completed its registration, on this connection or before.
+    pub(crate) fn is_served(&self, id: AmfUeNgapId) -> bool {
+        let phone = self.by_id.get(&id);
+        phone.is_some_and(|phone| phone.step.registration().is_some())
     }
 
     pub(crate) fn registration(&self, supi: Supi) -> Option<&Registration> {

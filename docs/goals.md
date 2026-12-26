@@ -148,7 +148,7 @@ Lightweight gNB and UE state machines with UE profiles (device class, slice, mob
 - UE profiles: mobility: [#202](https://github.com/aruizrab/rusty-core/issues/202)
 - Radio model in the style of TR 38.901: [#201](https://github.com/aruizrab/rusty-core/issues/201)
 - Handover over Xn and N2, with its keys: [#203](https://github.com/aruizrab/rusty-core/issues/203), [#84](https://github.com/aruizrab/rusty-core/issues/84)
-- AMF: phones sleep and wake: [#157](https://github.com/aruizrab/rusty-core/issues/157), [#200](https://github.com/aruizrab/rusty-core/issues/200), [#374](https://github.com/aruizrab/rusty-core/issues/374)
+- AMF: phones sleep and wake: [#157](https://github.com/aruizrab/rusty-core/issues/157), [#200](https://github.com/aruizrab/rusty-core/issues/200)
 - The UPF buffers packets for sleeping phones: [#161](https://github.com/aruizrab/rusty-core/issues/161)
 
 ### Slices and policies change during a run

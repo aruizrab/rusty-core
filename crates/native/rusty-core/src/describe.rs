@@ -289,6 +289,9 @@ fn amf_event(event: &amf::Event, names: &BTreeMap<NodeId, String>) -> String {
         amf::Event::ServiceRefused { phone, cause } => {
             format!("does not serve phone {}: {cause:?}", phone.get())
         }
+        amf::Event::ServiceFailed { phone, cause } => {
+            format!("lost phone {} at its gNB: {}", phone.get(), reason(*cause))
+        }
         amf::Event::RegisteredPhones(number) => format!("has {number} registered phones"),
         amf::Event::Registered { phone, guti } => {
             format!("registered phone {} as {guti}", phone.get())

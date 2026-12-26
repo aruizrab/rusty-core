@@ -1164,14 +1164,16 @@ fn asks_for_a_service_five_times_and_makes_a_pause() {
     assert_eq!(bench.close(1), [not_closed(1, silent)]);
     assert_eq!(bench.wait(MOMENT), NOTHING);
 
-    // The attempts still count, so the next one is followed by a pause again.
-    let did = bench.ask(2);
-    service_request(&mut bench, &did);
-    let did = bench.wait(T3517);
-    assert_eq!(did[0], not_opened(2, silent));
-    assert_eq!(bench.ask(2), [not_opened(2, silent)]);
+    // The attempts still count, so the next one is followed by a pause again, however often.
+    for _ in 0..300 {
+        let did = bench.ask(2);
+        service_request(&mut bench, &did);
+        let did = bench.wait(T3517);
+        assert_eq!(did[0], not_opened(2, silent));
+        assert_eq!(bench.ask(2), [not_opened(2, silent)]);
+        bench.wait(T3525);
+    }
 
-    bench.wait(T3525);
     let did = bench.ask(2);
     service_request(&mut bench, &did);
     bench.protected(service_accept(&[1]));
@@ -1255,11 +1257,39 @@ fn does_what_the_cause_of_a_service_reject_says() {
         assert!(matches!(bench.wait(after)[..], [Did::Connected(..)]));
     }
 
-    // It stays registered.
+    // It stays registered, but there is no other area or network to ask in.
     for cause in [
         GmmCause::RoamingNotAllowed,
         GmmCause::NoSuitableCells,
+        GmmCause::N1ModeNotAllowed,
+    ] {
+        let refused = SessionFailure::ServiceRejected(cause);
+        for is_protected in [true, false] {
+            let mut bench = asking();
+            if is_protected {
+                bench.protected(reject(cause));
+            } else {
+                let did = bench.plain(reject(cause));
+                assert_eq!(did, [rejected(cause), not_opened(2, refused)]);
+            }
+            assert!(bench.phone().is_registered());
+            assert_eq!(bench.ask(2), [not_opened(2, refused)]);
+            assert_eq!(bench.close(1), [not_closed(1, refused)]);
+            // T3247 lifts it if anyone could have sent the reject.
+            assert_eq!(bench.wait(FOREVER), NOTHING);
+            let did = bench.close(1);
+            if is_protected {
+                assert_eq!(did, [not_closed(1, refused)]);
+            } else {
+                service_request(&mut bench, &did);
+            }
+        }
+    }
+
+    // It stays registered and may ask again. It does not support what 31 is about.
+    for cause in [
         GmmCause::Congestion,
+        GmmCause::RedirectionToEpcRequired,
         GmmCause::ProtocolErrorUnspecified,
     ] {
         let mut bench = asking();
