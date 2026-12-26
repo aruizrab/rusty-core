@@ -39,6 +39,9 @@ const PATIENCE: Timespec = Timespec {
     tv_nsec: 100_000_000,
 };
 const ECHO_HEADER: usize = 8;
+/// The longest packet for a phone. On N3 it goes into another one, with headers of IPv4, UDP and
+/// GTP-U with the number of the flow (TS 29.281 §5.1, TS 38.415 §5.5.2.1).
+const LONGEST: usize = 65_535 - 20 - 8 - 16;
 
 /// The way from phones to real networks.
 pub(super) struct Gateway {
@@ -320,9 +323,10 @@ impl Kind {
 }
 
 impl Parties {
-    /// The packet for the phone with what its host answered.
+    /// The packet for the phone with what its host answered. `None` if it is no answer, or too
+    /// long for the way to the phone.
     fn answer(&self, received: &[u8]) -> Option<Vec<u8>> {
-        match self.kind {
+        let packet = match self.kind {
             Kind::Udp => {
                 let datagram = Datagram {
                     source: self.host,
@@ -347,13 +351,17 @@ impl Parties {
                 };
                 echo.encode()
             }
-        }
+        };
+        packet.filter(|packet| packet.len() <= LONGEST)
     }
 }
 
 #[cfg(test)]
 mod tests {
     use std::sync::atomic::{AtomicU64, Ordering};
+
+    use rusty_core_codec::gtpu::{self, Downlink, PduSessionContainer};
+    use rusty_core_types::{Qfi, Teid};
 
     use super::*;
 
@@ -667,6 +675,43 @@ mod tests {
             inbox.end();
         });
         assert_eq!(count(&gateway), 0);
+    }
+
+    /// Nothing can carry a longer one, and a recording of it would fail.
+    #[test]
+    fn an_answer_has_to_fit_into_a_tunnel() {
+        let headers = 28;
+        let longest = vec![0; LONGEST - headers + 1];
+        for kind in [Kind::Udp, Kind::Ping] {
+            let parties = Parties {
+                kind,
+                phone: PHONE,
+                host: OTHER,
+            };
+            // The header of a ping is part of what the kernel hands over.
+            let more = if kind == Kind::Ping { ECHO_HEADER } else { 0 };
+            let longest = [&vec![0; more], &longest[..]].concat();
+            let packet = parties.answer(&longest[1..]).unwrap();
+            assert_eq!(packet.len(), LONGEST);
+            assert_eq!(parties.answer(&longest), None);
+
+            let flow = Downlink {
+                qfi: Qfi::new(1).unwrap(),
+                reflective: false,
+                paging_policy: None,
+                sent: None,
+                sequence: None,
+                multicast_sequence: None,
+            };
+            let packet = gtpu::Packet {
+                teid: Teid(1),
+                sequence: None,
+                container: Some(PduSessionContainer::Downlink(flow)),
+                message: gtpu::Message::Data(&packet),
+            };
+            let on_n3 = packet.encode().unwrap().len() + headers;
+            assert_eq!(on_n3, usize::from(u16::MAX));
+        }
     }
 
     #[test]
