@@ -131,20 +131,21 @@ impl Amf {
         let owner = Owner { smf, context };
         let mut result = response.result;
         let is_gone = matches!(&result, Err(error) if error.error == nsmf::Error::ContextNotFound);
-        if let Some(id) = self.phones.id_of(supi)
-            && let Some(handover) = self.phones.handover(id)
-            && handover.waits_for(response.id)
-        {
+        let id = self.phones.id_of(supi);
+        if let Some(id) = id.filter(|id| self.phones.is_waiting_to_move(*id, response.id)) {
             if is_gone && self.sessions.is_current(supi, session, owner) {
                 self.sessions.remove(supi, session);
                 ctx.emit(|| Event::SessionReleased { supi, session });
             }
             let about = (response.id, session);
+            if self.phones.path_switch(id).is_some() {
+                return self.switch_answered(id, supi, about, result, ctx);
+            }
             return self.handover_answered(id, supi, about, result, ctx);
         }
         // The handover ended since.
         let (Ok(Updated { gnb, .. }) | Err(UpdateError { gnb, .. })) = &mut result;
-        gnb.take_if(|command| matches!(command, ToGnb::HandOver(_) | ToGnb::DoNotHandOver(_)));
+        gnb.take_if(|command| is_about_move(command));
         // The SMF was told since that the connection ended for which this gNB information was.
         if let Ok(Updated { gnb, .. }) = &mut result
             && !self.is_activating(supi, response.id)
@@ -319,7 +320,12 @@ impl Amf {
             // protocol, so it wins. An SMF that releases a session must expect the error.
             Some(ToGnb::Release(_)) => Err(namf::Error::UeInCmIdle),
             // Only the answer to a question about a handover can say this.
-            Some(ToGnb::HandOver(_) | ToGnb::DoNotHandOver(_)) => Err(namf::Error::SystemFailure),
+            Some(
+                ToGnb::HandOver(_)
+                | ToGnb::DoNotHandOver(_)
+                | ToGnb::PathSwitched(_)
+                | ToGnb::PathNotSwitched(_),
+            ) => Err(namf::Error::SystemFailure),
             None if delivery.skip_if_idle => Ok(Transferred::Skipped),
             // Packets wait for the phone. The SMF is asked again for what the gNB needs, once the
             // phone is there (TS 23.502 §4.2.3.3, step 3b).
@@ -419,7 +425,10 @@ impl Amf {
                 };
                 (Task::Release, command.into())
             }
-            ToGnb::HandOver(_) | ToGnb::DoNotHandOver(_) => {
+            ToGnb::HandOver(_)
+            | ToGnb::DoNotHandOver(_)
+            | ToGnb::PathSwitched(_)
+            | ToGnb::PathNotSwitched(_) => {
                 return Err(namf::Error::SystemFailure);
             }
         };
@@ -469,6 +478,17 @@ impl Delivery {
             asked_by: None,
             notify: None,
         }
+    }
+}
+
+/// Whether a gNB needs this only while a phone moves.
+const fn is_about_move(command: &ToGnb) -> bool {
+    match command {
+        ToGnb::HandOver(_)
+        | ToGnb::DoNotHandOver(_)
+        | ToGnb::PathSwitched(_)
+        | ToGnb::PathNotSwitched(_) => true,
+        ToGnb::SetUp(_) | ToGnb::Release(_) => false,
     }
 }
 

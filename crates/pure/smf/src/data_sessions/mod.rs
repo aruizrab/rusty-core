@@ -17,7 +17,7 @@ use rusty_core_codec::{
         sm::{self, EstablishmentReject, ReleaseReject, SmCause, Status, Transaction},
     },
     ngap::Transfer,
-    pfcp::{self, CreatedPdr, Seid},
+    pfcp::{self, CreatedPdr, Seid, Tunnel},
     sbi::{
         Request, RequestId, Response, namf,
         nsmf::{self, CreateError, NotifySmContextStatus, SmContextRef, UpdateError, Updated},
@@ -106,10 +106,16 @@ enum Stage {
     Connecting {
         /// The request of the AMF, which waits for an answer.
         update: Asker,
+        /// Whether that is because the phone moved there without the AMF, so that the gNB wants to
+        /// know the outcome.
+        is_switch: bool,
         /// The AMF wants to take the tunnel down already.
         then_suspend: Option<Asker>,
         /// The phone is back already, so that the AMF wants a tunnel to another gNB after that.
         then_activate: Option<Asker>,
+        /// The phone has moved on, so that packets have to go through this tunnel after that. Then
+        /// nothing else waits.
+        then_switch: Option<Box<(Asker, Tunnel)>>,
     },
     /// Packets can go both ways.
     Active,
@@ -136,14 +142,19 @@ impl Stage {
         let updates = match *self {
             Self::Connecting {
                 update,
+                is_switch: _,
                 then_suspend,
                 then_activate,
-            } => [Some(update), then_suspend, then_activate],
+                ref then_switch,
+            } => {
+                let then_switch = then_switch.as_ref().map(|switch| switch.0);
+                [Some(update), then_suspend, then_activate, then_switch]
+            }
             Self::Suspending {
                 update,
                 then_activate,
-            } => [update, then_activate, None],
-            _ => [None; 3],
+            } => [update, then_activate, None, None],
+            _ => [None; 4],
         };
         updates.into_iter().flatten()
     }

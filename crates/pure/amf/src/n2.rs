@@ -3,7 +3,7 @@
 use rusty_core_codec::ngap::{
     self, AmfUeNgapId, Cause, CauseMisc, CauseNas, CauseProtocol, CauseRadioNetwork,
     CriticalityDiagnostics, DownlinkNasTransport, ErrorIndication, HandoverFailure,
-    InitialContextSetupFailure, InitialUeMessage, NasPdu, NgReset,
+    InitialContextSetupFailure, InitialUeMessage, NasPdu, NgReset, PathSwitchRequest,
     PduSessionResourceReleaseCommand, PduSessionResourceSetupRequest, RanUeNgapId,
     TriggeringMessage, UeContextReleaseCommand, UeNgapIds, UplinkNasTransport,
 };
@@ -55,17 +55,8 @@ impl Amf {
                 self.identify(from, response.amf_ue_id, response.ran_ue_id, ctx);
             }
             ngap::Message::InitialContextSetupFailure(failure) => {
-                let id = failure.amf_ue_id;
-                // It can also come after the AMF was told that the phone is gone.
-                if self.identify(from, id, failure.ran_ue_id, ctx) && !self.phones.is_released(id) {
-                    let cause = failure.cause;
-                    let reason = Failure::ContextNotSetUp(cause);
-                    if self.phones.is_served(id) {
-                        ctx.emit(|| Event::ServiceFailed { phone: id, cause });
-                    } else {
-                        ctx.emit(|| Event::NotRegistered { phone: id, reason });
-                    }
-                    self.release(id, Cause::Nas(CauseNas::Unspecified), ctx);
+                if self.identify(from, failure.amf_ue_id, failure.ran_ue_id, ctx) {
+                    self.context_not_set_up(failure.amf_ue_id, failure.cause, ctx);
                 }
             }
             ngap::Message::UeContextReleaseRequest(request) => {
@@ -121,12 +112,35 @@ impl Amf {
                     self.handover_cancelled(id, in_answer(ignored), ctx);
                 }
             }
+            ngap::Message::PathSwitchRequest(request) if self.gnbs.contains_key(&from) => {
+                self.path_switch_requested(from, request, in_answer(ignored), ctx);
+            }
             ngap::Message::ErrorIndication(error) => self.error_reported(from, &error, ctx),
             message => {
                 refuse(from, &message, ctx);
                 ctx.emit(|| Event::Ignored);
             }
         }
+    }
+
+    /// The gNB cannot serve a phone. That can also come after the AMF was told that the phone is
+    /// gone.
+    fn context_not_set_up(
+        &mut self,
+        id: AmfUeNgapId,
+        cause: Option<Cause>,
+        ctx: &mut Ctx<'_, Self>,
+    ) {
+        if self.phones.is_released(id) {
+            return;
+        }
+        let reason = Failure::ContextNotSetUp(cause);
+        if self.phones.is_served(id) {
+            ctx.emit(|| Event::ServiceFailed { phone: id, cause });
+        } else {
+            ctx.emit(|| Event::NotRegistered { phone: id, reason });
+        }
+        self.release(id, Cause::Nas(CauseNas::Unspecified), ctx);
     }
 
     fn phone_connected(
@@ -371,6 +385,11 @@ fn refuse(gnb: NodeId, message: &ngap::Message, ctx: &mut Ctx<'_, Amf>) {
             None,
             Some(message.ran_ue_id),
         ),
+        ngap::Message::PathSwitchRequest(request) => (
+            PathSwitchRequest::PROCEDURE_CODE,
+            Some(request.amf_ue_id),
+            Some(request.ran_ue_id),
+        ),
         ngap::Message::DownlinkNasTransport(message) => (
             DownlinkNasTransport::PROCEDURE_CODE,
             Some(message.amf_ue_id),
@@ -435,7 +454,7 @@ fn report_ignored(
     }
 }
 
-fn send_error(
+pub(crate) fn send_error(
     gnb: NodeId,
     id: AmfUeNgapId,
     ran_id: RanUeNgapId,
