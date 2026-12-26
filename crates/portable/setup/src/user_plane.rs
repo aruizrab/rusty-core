@@ -1,4 +1,4 @@
-//! What a scenario leaves open about data sessions: the only data network, and how the SMF
+//! What a scenario and a configuration leave open about data sessions: the only data network, and how the SMF
 //! and the UPF are configured for it.
 
 use std::collections::BTreeMap;
@@ -14,7 +14,7 @@ use rusty_core_codec::{
 use rusty_core_node::NodeId;
 use rusty_core_smf::{self as smf, AddressRange, DataNetwork, Smf};
 use rusty_core_types::{Dnn, SmallMap, Snssai};
-use rusty_core_upf as upf;
+use rusty_core_upf::{self as upf, Gnbs};
 
 /// The name of the data network, for people and in signaling.
 pub(crate) const INTERNET: &str = "internet";
@@ -22,11 +22,11 @@ pub(crate) const INTERNET: &str = "internet";
 pub(crate) const HOST: Ipv4Addr = Ipv4Addr::new(198, 51, 100, 1);
 /// Private, and apart from the addresses of gNBs and phones, which are in 10.0.0.0/8.
 pub(crate) const N4_ADDRESS_OF_SMF: Ipv4Addr = Ipv4Addr::new(172, 16, 0, 1);
-/// The address of the UPF, on N3 and N4.
+/// The address of the UPF in a simulation, on N3 and N4.
 pub(crate) const UPF_ADDRESS: Ipv4Addr = Ipv4Addr::new(172, 16, 0, 2);
 
-/// The run begins on 1 January 1970, as in a capture.
-const EPOCH: Timestamp = Timestamp::from_unix(0);
+/// A simulation begins on 1 January 1970, as in a capture.
+pub(crate) const EPOCH: Timestamp = Timestamp::from_unix(0);
 /// The bits of an address that phones in one slice have for themselves. That leaves room
 /// for 16 slices, as many as a scenario can have, below the addresses of gNBs.
 const PHONE_BITS: u32 = 19;
@@ -64,7 +64,7 @@ pub(crate) fn data_networks(slices: &[Snssai]) -> SmallMap<Snssai, SmallMap<Dnn,
     slices.map(|slice| (slice, networks.clone())).collect()
 }
 
-pub(crate) fn smf(slices: &[Snssai], upf: NodeId, udm: NodeId) -> Smf {
+pub(crate) fn smf(slices: &[Snssai], upf: NodeId, udm: NodeId, epoch: Timestamp) -> Smf {
     let networks = slices.iter().zip(0..).map(|(slice, number)| {
         let network = DataNetwork {
             upf,
@@ -91,7 +91,7 @@ pub(crate) fn smf(slices: &[Snssai], upf: NodeId, udm: NodeId) -> Smf {
         upfs: [upf].into(),
         udm,
         networks: networks.collect(),
-        epoch: EPOCH,
+        epoch,
     })
     .expect("each slice has addresses of its own")
 }
@@ -107,21 +107,23 @@ fn phone_addresses(slice: u32) -> AddressRange {
 }
 
 pub(crate) fn upf(
-    gnbs: BTreeMap<Ipv4Addr, NodeId>,
+    gnbs: Gnbs,
+    address: Ipv4Addr,
     smf: NodeId,
     data_network: NodeId,
+    epoch: Timestamp,
 ) -> upf::Config {
     upf::Config {
-        name: pfcp::NodeId::Ipv4(UPF_ADDRESS),
-        n4_address: UPF_ADDRESS,
-        n3_address: UPF_ADDRESS,
+        name: pfcp::NodeId::Ipv4(address),
+        n4_address: address,
+        n3_address: address,
         smfs: [smf].into(),
         gnbs,
         // The SMF names a data network by its DNN.
         data_networks: [(data_network, NetworkInstance(INTERNET.into()))].into(),
         // Neither restarts during a run.
         silence_after_start: Duration::ZERO,
-        epoch: EPOCH,
+        epoch,
     }
 }
 

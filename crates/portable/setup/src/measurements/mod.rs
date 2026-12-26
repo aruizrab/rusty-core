@@ -19,7 +19,6 @@ use rusty_core_codec::{
     traffic::{Amount, TunnelDatagram},
 };
 use rusty_core_node::{EventId, EventKind, FaultEffect, Input, NodeId, RunEvent, Time};
-use rusty_core_scenario::Scenario;
 use rusty_core_sim::{Report, pairs};
 use rusty_core_smf as smf;
 use rusty_core_types::{PduSessionId, Snssai, Supi};
@@ -27,7 +26,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     Event, Message, Timer,
-    simulation::{AMF, SMF, UPF},
+    core::{AMF, SMF, UPF},
 };
 use count::{Counter, Gauge, Now, Times};
 
@@ -180,7 +179,7 @@ struct Clock {
     /// Nothing is measured if this is 0.
     every: u64,
     start: u64,
-    /// The planned end of the run. An interval ends there too.
+    /// The planned end of the run. An interval ends there too. 0 if there is none.
     stop: u64,
 }
 
@@ -197,18 +196,18 @@ impl Clock {
 }
 
 impl Measurements {
-    pub(crate) fn new(scenario: &Scenario) -> Self {
+    /// Measures each interval of `every`. The last one ends at `stop`, if that is planned.
+    pub(crate) fn new(slices: &[Snssai], every: Duration, stop: Option<Duration>) -> Self {
         let nanos = |duration: Duration| u64::try_from(duration.as_nanos()).unwrap_or(u64::MAX);
         // Slices that nobody asks for have values too, all of them 0.
-        let slices = scenario.network.slices.iter();
         Self {
             clock: Clock {
-                every: nanos(scenario.capture.measure_every),
+                every: nanos(every),
                 start: 0,
-                stop: nanos(scenario.stop.at),
+                stop: stop.map_or(0, nanos),
             },
             smf: Sessions {
-                slices: slices.map(|slice| (*slice, OfSlice::default())).collect(),
+                slices: (slices.iter().map(|slice| (*slice, OfSlice::default()))).collect(),
                 ..Sessions::default()
             },
             ..Self::default()

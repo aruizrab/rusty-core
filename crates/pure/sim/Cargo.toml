@@ -1,6 +1,6 @@
 [package]
 name = "rusty-core-sim"
-description = "Deterministic runtime on virtual time"
+description = "The scheduler that runs the nodes, on virtual or real time"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

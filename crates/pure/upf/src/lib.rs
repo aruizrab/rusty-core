@@ -75,8 +75,8 @@ pub struct Config {
     /// The SMFs to work with. The UPF refuses an association with any other, so that
     /// strangers can neither control it nor fill its memory.
     pub smfs: BTreeSet<NodeId>,
-    /// The gNBs that it can send to, by their address on N3.
-    pub gnbs: BTreeMap<Ipv4Addr, NodeId>,
+    /// The gNBs that it can send to.
+    pub gnbs: Gnbs,
     /// The data networks that it is connected to, by the name that rules use. A rule
     /// that names none means the only one, and sends nothing if there are several.
     pub data_networks: BTreeMap<NodeId, NetworkInstance>,
@@ -87,6 +87,28 @@ pub struct Config {
     /// The date at the start of the run. Peers notice a restart if it happens at least a
     /// second after the last start.
     pub epoch: Timestamp,
+}
+
+/// How the UPF finds the gNB at an address on N3.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Gnbs {
+    /// There are only these.
+    Listed(BTreeMap<Ipv4Addr, NodeId>),
+    /// There can be one at every address. It is the node of this group whose number is the
+    /// address.
+    Anywhere {
+        /// The group.
+        group: u32,
+    },
+}
+
+impl Gnbs {
+    fn at(&self, address: Ipv4Addr) -> Option<NodeId> {
+        match self {
+            Self::Listed(gnbs) => gnbs.get(&address).copied(),
+            Self::Anywhere { group } => Some(NodeId::new(*group, address.to_bits())),
+        }
+    }
 }
 
 /// The state of a UPF.

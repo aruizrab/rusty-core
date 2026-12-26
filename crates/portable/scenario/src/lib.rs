@@ -1,7 +1,8 @@
-//! Scenario files: parsing, validation and hashing.
+//! The files that users write: scenarios, and the configuration of a core in real time.
 //!
 //! [`Scenario::parse`] turns a YAML file into a [`Scenario`] in which every
 //! reference is known to resolve. `docs/scenarios.md` describes the format.
+//! [`Configuration`] and [`KeyFile`] are for a core that radios from outside connect to.
 
 use std::borrow::Borrow;
 use std::collections::BTreeMap;
@@ -17,10 +18,14 @@ use sha2::{Digest, Sha256};
 mod faults;
 mod file;
 mod groups;
+mod live;
 mod traffic;
 
 pub use faults::{Fault, FaultInterface, FaultKind, MessageEffect, MessageFault};
 pub use groups::{Arrival, ArrivalPattern, Group};
+pub use live::{
+    Configuration, HomeNetworkKeySection, KeyFile, LiveCapture, N2, SctpChoice, SubscriberSection,
+};
 pub use traffic::{Device, GroupTraffic, Timing, Traffic};
 
 /// A validated experiment. Together with the version of the program, it

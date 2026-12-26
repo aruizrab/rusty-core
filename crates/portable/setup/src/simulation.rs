@@ -5,14 +5,12 @@ use std::net::Ipv4Addr;
 use std::num::NonZeroU8;
 use std::time::Duration;
 
-use rusty_core_amf::{self as amf, Amf};
-use rusty_core_ausf::{self as ausf, Ausf};
+use rusty_core_amf as amf;
 use rusty_core_codec::{
     nas::{GmmCause, sm::SmCause},
     ngap::{EncodeError, InvalidElement, NodeName},
     session::SessionType,
 };
-use rusty_core_data_network::{self as data_network, DataNetwork};
 use rusty_core_gnb::{self as gnb, Gnb};
 use rusty_core_node::{NodeId, Time};
 use rusty_core_scenario::{
@@ -20,36 +18,24 @@ use rusty_core_scenario::{
 };
 use rusty_core_sim::{DuplicateNode, Sim};
 use rusty_core_smf as smf;
-use rusty_core_types::{AmfId, GnbId, Guami, InvalidIdentifier, PduSessionId, Supi};
-use rusty_core_udm::{HomeNetworkKey, InvalidSlices, Udm};
+use rusty_core_types::{GnbId, InvalidIdentifier, PduSessionId, Supi};
+use rusty_core_udm::{HomeNetworkKey, InvalidSlices};
 use rusty_core_ue::{self as ue, Command, ConcealmentKey, Phone, WrongNetwork};
-use rusty_core_upf::Upf;
+use rusty_core_upf::Gnbs;
 
 use crate::{
-    AnyNode, Between, Faults, SimKeys, home_network_key,
+    AnyNode, Between, Faults, SimKeys,
+    core::{AMF, AMF_NAME, AUSF_NAME, Core, SMF, SMF_NAME, UDM_NAME, UPF, UPF_NAME},
+    home_network_key,
     measurements::Measurements,
     nas_ciphering, subscribers,
     timeline::{Step, Timeline},
-    user_plane::{self, HOST, N4_ADDRESS_OF_SMF, UPF_ADDRESS},
+    user_plane::{self, EPOCH, HOST, N4_ADDRESS_OF_SMF, UPF_ADDRESS},
 };
 
 /// What makes the steps of the scenario happen.
 const TIMELINE: NodeId = NodeId::new(0, 0);
 const TIMELINE_NAME: &str = "timeline";
-
-/// The core functions, one of each. A scenario says nothing about them.
-pub(crate) const AMF: NodeId = NodeId::new(1, 0);
-const AUSF: NodeId = NodeId::new(2, 0);
-const UDM: NodeId = NodeId::new(3, 0);
-pub(crate) const SMF: NodeId = NodeId::new(4, 0);
-pub(crate) const UPF: NodeId = NodeId::new(5, 0);
-/// The only data network. The scenario says nothing about it either.
-const INTERNET: NodeId = NodeId::new(6, 0);
-const AMF_NAME: &str = "amf";
-const AUSF_NAME: &str = "ausf";
-const UDM_NAME: &str = "udm";
-const SMF_NAME: &str = "smf";
-const UPF_NAME: &str = "upf";
 
 /// Why the network removes a phone. The phone then stays away until it is told to register
 /// (TS 24.501 §5.5.2.3.2).
@@ -124,44 +110,23 @@ impl Simulation {
             faults: scenario.faults.keys().map(ToString::to_string).collect(),
         };
 
-        let amf = Amf::new(amf::Config {
-            name: AMF_NAME.try_into()?,
-            guami: Guami {
-                plmn: network.plmn,
-                amf: AmfId::new(1, 1, 1)?,
-            },
-            slices: network.slices.clone(),
-            ciphering: nas_ciphering(scenario),
-            ausf: AUSF,
-            udm: UDM,
-            smfs: user_plane::smf_choices(&network.slices, SMF),
-        })?;
-        simulation.add(AMF, AMF_NAME, AnyNode::Amf(amf))?;
-        let ausf = Ausf::new(ausf::Config {
-            udm: UDM,
-            serving_networks: BTreeSet::from([network.plmn.into()]),
-        });
-        simulation.add(AUSF, AUSF_NAME, AnyNode::Ausf(ausf))?;
         let home_network_key = home_network_key(scenario);
         let concealment_key = home_network_key.as_ref().map(concealment_key);
-        let udm = Udm::new(
-            subscribers(scenario)?,
-            home_network_key.into_iter().collect(),
-        );
-        simulation.add(UDM, UDM_NAME, AnyNode::Udm(udm))?;
-
-        let smf = user_plane::smf(&network.slices, UPF, UDM);
-        simulation.add(SMF, SMF_NAME, AnyNode::Smf(Box::new(smf)))?;
         let gnbs = scenario.gnbs.values().zip(0..);
         let gnbs = gnbs.map(|(gnb, number)| (gnb_address(number), gnb_node(gnb.id)));
-        let upf = Upf::new(user_plane::upf(gnbs.collect(), SMF, INTERNET));
-        simulation.add(UPF, UPF_NAME, AnyNode::Upf(Box::new(upf)))?;
-        let internet = DataNetwork::new(data_network::Config {
-            upf: UPF,
-            host: HOST,
-        });
-        let internet = AnyNode::DataNetwork(internet);
-        simulation.add(INTERNET, user_plane::INTERNET, internet)?;
+        let core = Core {
+            plmn: network.plmn,
+            slices: &network.slices,
+            ciphering: nas_ciphering(scenario),
+            subscribers: subscribers(scenario)?,
+            home_network_keys: home_network_key.into_iter().collect(),
+            gnbs: Gnbs::Listed(gnbs.collect()),
+            upf_address: UPF_ADDRESS,
+            epoch: EPOCH,
+        };
+        for (id, name, node) in core.nodes()? {
+            simulation.add(id, name, node)?;
+        }
 
         for ((name, gnb), number) in scenario.gnbs.iter().zip(0..) {
             let node = Gnb::new(gnb::Config {
@@ -199,7 +164,11 @@ impl Simulation {
         )?;
         *simulation.sim.hook_mut() = Between {
             faults,
-            measurements: Measurements::new(scenario),
+            measurements: Measurements::new(
+                &network.slices,
+                scenario.capture.measure_every,
+                Some(scenario.stop.at),
+            ),
         };
         Ok(simulation)
     }
