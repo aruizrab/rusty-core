@@ -8,7 +8,8 @@ use sha2::{Digest, Sha256};
 use zeroize::Zeroizing;
 
 use crate::key::{
-    Ck, HresStar, Ik, KAmf, KAusf, KGnb, KNasEnc, KNasInt, KSeaf, NextHop, Res, ResStar,
+    Ck, HresStar, Ik, KAmf, KAusf, KGnb, KNasEnc, KNasInt, KRrcEnc, KRrcInt, KSeaf, KUpEnc, KUpInt,
+    NextHop, Res, ResStar,
 };
 
 /// An input of a key derivation is longer than the 65,535 octets that its
@@ -25,7 +26,8 @@ impl fmt::Display for InputTooLong {
 impl core::error::Error for InputTooLong {}
 
 /// Algorithm for which a NAS key is derived. Its value is the identity of
-/// TS 33.501 §5.11.1, which is the same for encryption and integrity.
+/// TS 33.501 §5.11.1, which is the same for encryption and integrity, and for the
+/// keys of the radio.
 ///
 /// The SNOW 3G and ZUC algorithms are missing because Rusty Core does not
 /// implement them.
@@ -191,7 +193,7 @@ impl KNasEnc {
     /// Annex A.8, with the type distinguisher for NAS encryption.
     #[must_use]
     pub fn derive(k_amf: &KAmf, algorithm: NasAlgorithm) -> Self {
-        Self::from_bytes(nas_key(k_amf, 0x01, algorithm))
+        Self::from_bytes(algorithm_key(k_amf.as_bytes(), 0x01, algorithm))
     }
 }
 
@@ -199,7 +201,39 @@ impl KNasInt {
     /// Annex A.8, with the type distinguisher for NAS integrity.
     #[must_use]
     pub fn derive(k_amf: &KAmf, algorithm: NasAlgorithm) -> Self {
-        Self::from_bytes(nas_key(k_amf, 0x02, algorithm))
+        Self::from_bytes(algorithm_key(k_amf.as_bytes(), 0x02, algorithm))
+    }
+}
+
+impl KRrcEnc {
+    /// Annex A.8, with the type distinguisher for the encryption of radio signaling.
+    #[must_use]
+    pub fn derive(k_gnb: &KGnb, algorithm: NasAlgorithm) -> Self {
+        Self::from_bytes(algorithm_key(k_gnb.as_bytes(), 0x03, algorithm))
+    }
+}
+
+impl KRrcInt {
+    /// Annex A.8, with the type distinguisher for the integrity of radio signaling.
+    #[must_use]
+    pub fn derive(k_gnb: &KGnb, algorithm: NasAlgorithm) -> Self {
+        Self::from_bytes(algorithm_key(k_gnb.as_bytes(), 0x04, algorithm))
+    }
+}
+
+impl KUpEnc {
+    /// Annex A.8, with the type distinguisher for the encryption of user traffic.
+    #[must_use]
+    pub fn derive(k_gnb: &KGnb, algorithm: NasAlgorithm) -> Self {
+        Self::from_bytes(algorithm_key(k_gnb.as_bytes(), 0x05, algorithm))
+    }
+}
+
+impl KUpInt {
+    /// Annex A.8, with the type distinguisher for the integrity of user traffic.
+    #[must_use]
+    pub fn derive(k_gnb: &KGnb, algorithm: NasAlgorithm) -> Self {
+        Self::from_bytes(algorithm_key(k_gnb.as_bytes(), 0x06, algorithm))
     }
 }
 
@@ -254,11 +288,11 @@ fn target_key(key: &[u8; 32], cell: TargetCell) -> KGnb {
 }
 
 /// Annex A.8. A key of 128 bits is the second half of the output.
-fn nas_key(k_amf: &KAmf, distinguisher: u8, algorithm: NasAlgorithm) -> [u8; 16] {
+fn algorithm_key(key: &[u8; 32], distinguisher: u8, algorithm: NasAlgorithm) -> [u8; 16] {
     let identity = [algorithm as u8];
     let distinguisher = [distinguisher];
     let inputs = [Input::fixed(&distinguisher), Input::fixed(&identity)];
-    low_half(&kdf(k_amf.as_bytes(), 0x69, &inputs))
+    low_half(&kdf(key, 0x69, &inputs))
 }
 
 /// CK || IK.

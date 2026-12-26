@@ -4,11 +4,13 @@
 //! computed from the text of its clauses with the `hmac` and `hashlib` modules
 //! of Python, which share no code with this crate. Those of the first chain are
 //! also the ones that another implementation, `oxirush-security` 0.5.0,
-//! documents for the same inputs, except for the null algorithm.
+//! documents for the same inputs, except for the null algorithm, the keys of the
+//! radio and the `K_AMF` after a registration update.
 
 use hex_literal::hex;
 use rusty_core_crypto::key::{
-    HresStar, K, KAmf, KAusf, KGnb, KNasEnc, KNasInt, KSeaf, NextHop, Opc, ResStar,
+    HresStar, K, KAmf, KAusf, KGnb, KNasEnc, KNasInt, KRrcEnc, KRrcInt, KSeaf, KUpEnc, KUpInt,
+    NextHop, Opc, ResStar,
 };
 use rusty_core_crypto::{InputTooLong, InvalidCell, Milenage, NasAlgorithm, TargetCell};
 
@@ -122,12 +124,14 @@ struct Move {
     k_gnb: [u8; 32],
     pci: u16,
     arfcn: u32,
+    count: u32,
     next_hops: [[u8; 32]; 2],
-    /// From `K_gNB`, and from the first NH.
+    /// From `K_gNB`, and from the second NH.
     targets: [[u8; 32]; 2],
-    /// Both with the count 0x04050607.
     k_amf_after_handover: [u8; 32],
     k_amf_after_update: [u8; 32],
+    /// `K_RRCenc`, `K_RRCint`, `K_UPenc` and `K_UPint` for the null algorithm, then for AES.
+    radio: [[[u8; 16]; 4]; 2],
 }
 
 fn check_move(expected: &Move) -> Result<(), InvalidCell> {
@@ -138,10 +142,10 @@ fn check_move(expected: &Move) -> Result<(), InvalidCell> {
     assert_eq!([*first.as_bytes(), *second.as_bytes()], expected.next_hops);
 
     let cell = TargetCell::new(expected.pci, expected.arfcn)?;
-    let targets = [k_gnb.for_target(cell), first.for_target(cell)];
+    let targets = [k_gnb.for_target(cell), second.for_target(cell)];
     assert_eq!(targets.map(|key| *key.as_bytes()), expected.targets);
 
-    let count = 0x0405_0607;
+    let count = expected.count;
     assert_eq!(
         k_amf.for_handover(count).as_bytes(),
         &expected.k_amf_after_handover
@@ -150,6 +154,16 @@ fn check_move(expected: &Move) -> Result<(), InvalidCell> {
         k_amf.for_registration_update(count).as_bytes(),
         &expected.k_amf_after_update
     );
+
+    let radio = [NasAlgorithm::Null, NasAlgorithm::Aes].map(|algorithm| {
+        [
+            *KRrcEnc::derive(&k_gnb, algorithm).as_bytes(),
+            *KRrcInt::derive(&k_gnb, algorithm).as_bytes(),
+            *KUpEnc::derive(&k_gnb, algorithm).as_bytes(),
+            *KUpInt::derive(&k_gnb, algorithm).as_bytes(),
+        ]
+    });
+    assert_eq!(radio, expected.radio);
     Ok(())
 }
 
@@ -159,27 +173,41 @@ fn derives_the_keys_of_a_phone_that_moves() -> Result<(), InvalidCell> {
     check_move(&Move {
         k_amf: hex!("9d63b519775a92ca861ca6a50d848fa8ebf160ea7b73735a85b33737e73c55b4"),
         k_gnb: hex!("c18166e13cfde1dea842c708f6e0b3372b6896664df4e865c0c78bd270852005"),
-        pci: 500,
+        pci: 501,
         arfcn: 632_628,
+        count: 5,
         next_hops: [
             hex!("383c6b76bf2a99aa2ca4c5136d4122a2b942301f0b9e07439786939cd30c4a4b"),
             hex!("ab2e99ac759e44b2f31665b1593ac74dcf175b095956668d00a838a3f6505fb8"),
         ],
         targets: [
-            hex!("1ed181651938e7c2ee634c282cf4f130bc0599c3c180fca9b111f48f67ff2d03"),
-            hex!("161088e5c9ae2b1a4295ff72a2e5fb23e631160955238fe738bd23529ed0d86c"),
+            hex!("58c111d9277e1e1aeeba2f9893fde7b5e855f42759ca5e46647004852d59b744"),
+            hex!("563d8aba7015f1ad77af632104b023d51c1cd410ef2ff46886aa2e02887e71d1"),
         ],
         k_amf_after_handover: hex!(
-            "727da82dd66a653b9dfdbe5920176fd22097f0ab14db668759ebbdf056830a7e"
+            "ae5e2cb9cda5b1687556e9c3d889d0edb0aa4e7317d409e0315dac5597ad438a"
         ),
         k_amf_after_update: hex!(
-            "be461c39a4a82043195acd2f4c48d7bd09ba88304618bbbc214c6811f58d876b"
+            "6b3e59e4d6f2530ec4c9c0d0a0e9f00aaa619adae803ce3c5aec795d8002dfea"
         ),
+        radio: [
+            [
+                hex!("e0497b2de839b5b53128f46764da12bc"),
+                hex!("c36663aab801203edc9e683e34f2957c"),
+                hex!("d3fe8337c9a7b9b7dd6f8f93dd0b1a38"),
+                hex!("6aeb887376428ca263c2789640fe5bee"),
+            ],
+            [
+                hex!("8fd17d4a751120acee47eca4925f0028"),
+                hex!("463732fac9e82cf8dd8978b47904b324"),
+                hex!("8d0b897c0f65b6a5a5d64bdab5d355e4"),
+                hex!("035fe30088d68b622245325e0f68bb9e"),
+            ],
+        ],
     })
 }
 
-/// Continues the second chain, with a cell whose numbers show the order of
-/// their octets.
+/// Continues the second chain, with numbers that show the order of their octets.
 #[test]
 fn derives_the_keys_for_a_cell_with_other_octets() -> Result<(), InvalidCell> {
     check_move(&Move {
@@ -187,13 +215,14 @@ fn derives_the_keys_for_a_cell_with_other_octets() -> Result<(), InvalidCell> {
         k_gnb: hex!("03f31bad52421c0d5c6b8646a3e44921bac4b24d5e6cef2f64b577dbacb269b6"),
         pci: 0x0102,
         arfcn: 0x0003_0405,
+        count: 0x0405_0607,
         next_hops: [
             hex!("8e4f2f60d65739794da3ce4ece1a659356d899f4efd08af034c15e8047db8805"),
             hex!("66dfe0609e10079776b91c1c9921bb214c931b67c3df1b50a0a0b99726ff6549"),
         ],
         targets: [
             hex!("4b18fe89dff580a033a9f2e44c59b755b074fcfc88c157244648732f385428d8"),
-            hex!("ffc56eb626500f4ddf8242640c08a92ce3ca9c0314f6a6d93a54b46fb7365063"),
+            hex!("bf977b0728d682472ff5a7a6cfacc57232431f996baad75cce06a40894d123bb"),
         ],
         k_amf_after_handover: hex!(
             "fc296ead5f0eea36a07f9323f8880024576b7ed830f1aacc787925bdf5bb5657"
@@ -201,6 +230,20 @@ fn derives_the_keys_for_a_cell_with_other_octets() -> Result<(), InvalidCell> {
         k_amf_after_update: hex!(
             "bc05aaee41bd40ada367231d49a339252bc206f59768c363bc3e24cb9e4046d8"
         ),
+        radio: [
+            [
+                hex!("d30f8d0744c6ce9d8e37b936b722b0ee"),
+                hex!("384a81343213f0b6787458c155a7f6c2"),
+                hex!("8cb1b315ddb08fb655976de800504b9b"),
+                hex!("09f5fac71cd30186684af7f46a8978a9"),
+            ],
+            [
+                hex!("7b5b360fada8451858d19e3a9c0563e4"),
+                hex!("fd19966cff7fe1721a52a069d5c5a296"),
+                hex!("4f674482f4727dbdec34429740895011"),
+                hex!("a6dc582e0c16431cf0083dafe3b4d368"),
+            ],
+        ],
     })
 }
 
