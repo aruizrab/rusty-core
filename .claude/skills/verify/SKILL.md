@@ -1,0 +1,56 @@
+---
+name: verify
+description: "Check a change to Rusty Core by running the program and trying to break it: sim, validate, scenarios and recorded datasets. Use for any change to what the program does, prints or records, but not for docs, tests or CI alone. For the command run use verify-run, for pages in a browser verify-web."
+---
+
+Tests show that the code does what its author thought of. This is about the rest: use the program as a stranger would.
+[docs/trying.md](../../../docs/trying.md) says who does this and when.
+
+## 1. Build and run
+
+From the root of the repository. Write only to a temporary directory:
+
+```sh
+cargo build --release
+core=$PWD/target/release/rusty-core
+out=$(mktemp -d)
+"$core" sim scenarios/one-ping.yaml "$out/ping" | tail -n 5
+```
+
+`sim` prints one line for each event, and a summary at the end. It exits with 0 if the run did what the scenario
+expects, 1 if the run or the file failed, and 2 for wrong usage. Take the scenario in `scenarios/` that is closest to the
+change, copy it to `$out`, and change the copy. [scenarios.md](../../../docs/scenarios.md) describes the format.
+
+## 2. Look at what it did
+
+Read the lines, not only the exit status. Is each one true, in order, and clear to somebody who did not write it?
+Then look at the same thing from another side:
+
+```sh
+tshark -r "$out/ping/n2.pcapng"                                          # apt-get install tshark
+tshark -r "$out/ping/n2.pcapng" -Y '_ws.malformed'                       # Should print nothing.
+python3 -c "import duckdb, sys; print(duckdb.sql(sys.argv[1]))" \
+  "SELECT time_ns / 1e9 AS s, node, name, data FROM '$out/ping/events.parquet' WHERE kind = 'reported' ORDER BY id"  # pip install duckdb
+```
+
+[datasets.md](../../../docs/datasets.md) lists the files and columns.
+
+## 3. Try to break it
+
+Start with what the change is about, and take what fits:
+
+- **Values:** none, zero, one, the largest, one more than that, negative, a wrong type, an unknown name, the same name twice.
+- **Files:** empty, binary, a directory, missing, a directory for the recording that exists or cannot be written.
+- **Timing:** two things at the same moment, the opposite order, something again while it still goes on, an end in the middle of it.
+- **Faults:** lose, delay or repeat each message that the change needs, with `faults:`. Restart a node halfway.
+- **Together:** the change with groups, traffic, moving phones and misbehaving phones, as in `scenarios/first-dataset.yaml`.
+- **Off:** without the new option, everything is as before.
+- **Interrupted:** `timeout --preserve-status -s INT 1 "$core" sim ...`, and output into a closed pipe, such as `| head -n 1`.
+- **Twice:** the same scenario gives the same bytes. `cmp` the two `manifest.json`.
+
+An error must say what is wrong and where, in words that help. A panic is always a bug.
+
+## 4. Report
+
+Say what you ran and what it showed, with the commands, so that others can repeat it. Say what looked wrong or was hard to understand, and what
+you did not try. If it did not build or start, give the error. Never call something tried that you only read.
