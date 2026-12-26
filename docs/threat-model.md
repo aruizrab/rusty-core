@@ -54,7 +54,7 @@ released programs leave out the command `run` until these are there ([#191](http
 | Scenario file | One YAML file, read whole and checked before anything runs | [scenarios.md](scenarios.md#format) |
 | Run directory | New files with the rights that the user's system gives by default. Nothing is overwritten | [datasets.md](datasets.md) |
 | N1, N2, N3, N4 and N6 | Real messages, but only between simulated nodes in one process. No socket is opened | [architecture.md](architecture.md#rules) |
-| Release files | Signed programs for Linux. A trial tested building and signing, but not publishing yet | [README.md](../README.md#download-and-verify) |
+| Release files | Signed programs for Linux, published since v0.2.0 | [README.md](../README.md#download-and-verify) |
 
 ### Planned
 

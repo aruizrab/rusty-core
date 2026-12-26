@@ -15,7 +15,7 @@ works in a browser, also on a phone.
 
 Open [Start a release candidate](https://github.com/aruizrab/rusty-core/actions/workflows/start-candidate.yml),
 tap **Run workflow**, keep the branch `main`, and tap the green button. After about
-15 minutes the pre-release is under [Releases](https://github.com/aruizrab/rusty-core/releases).
+10 minutes the pre-release is under [Releases](https://github.com/aruizrab/rusty-core/releases).
 
 It has the newest commit of `main`, whose CI must have passed. The workflow finds the
 version and the number. If the candidate has a bug, fix it on `main` and start the next one.
@@ -31,10 +31,11 @@ It holds the next version and its changelog.
 
 1. Open it and tap **Approve workflows to run**. GitHub asks for this because a workflow
    wrote the pull request.
-2. When the checks have passed, tap **Squash and merge**. If GitHub asks for an approval
-   first, because no person wrote the commit, open **Files changed** and approve it there.
+2. When the checks have passed, after about 10 minutes, tap **Squash and merge**. A merge to
+   `main` before that starts the checks again, so other pull requests wait meanwhile, and
+   also until the tag exists.
 
-CI then runs once more on `main`, and the release is published about half an hour after
+CI then runs once more on `main`, and the release is published about a quarter of an hour after
 the merge. The pull request is not reviewed: the check `pr-policy` makes its commit
 again with the scripts of `main`, and fails if there is any difference. If anyone but the
 workflow pushes to its branch, another workflow, which the pull request cannot change, closes
@@ -63,7 +64,7 @@ or opens a new one.
 - **The code of a candidate has to change:** fix `main` and start the next one.
 - **The merge made no release:** open the CI run of the merged commit and re-run it. A later
   merge can cancel a waiting run.
-- **CI of the merged commit cannot pass, or its build or signing:** the release was never
+- **CI of the merged commit cannot pass, or its release workflow cannot:** the release was never
   published, so take it back. The maintainer deletes its draft under
   [Releases](https://github.com/aruizrab/rusty-core/releases) and its tag under
   [Tags](https://github.com/aruizrab/rusty-core/tags), if they exist. Then the pull request with the fix
