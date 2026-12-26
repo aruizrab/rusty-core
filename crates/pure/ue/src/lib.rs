@@ -44,10 +44,10 @@
 //!
 //! A phone with a [`Movement`] measures the cells around it from when it is told to register
 //! until it is switched off, and [reports](Event::Measured) where it is and how well it hears
-//! its gNB. At each measurement without a connection, and whenever it connects, it
-//! changes to the gNB that it hears best. That is
-//! simpler than TS 38.304 §5.2.4.6, by which a phone changes only if the new cell stays better
-//! for a while.
+//! its gNB. At each measurement without a connection, and whenever it connects, it changes to
+//! the gNB that it hears best. That is simpler than TS 38.304 §5.2.4.6, by which a phone
+//! changes only if the new cell stays better for a while. What it sends when it misbehaves goes
+//! to the gNB of its last measurement.
 //!
 //! # When it misbehaves
 //!
