@@ -146,7 +146,11 @@ impl Gnb {
         reason: ReleaseReason,
         ctx: &mut Ctx<'_>,
     ) -> Vec<PduSessionId> {
-        let has_left = self.handovers.has_left(id);
+        // A phone that is at its new gNB does not listen here any more. For any other reason, it
+        // may still be here, because it did not get the command to go.
+        let success = Cause::RadioNetwork(CauseRadioNetwork::SuccessfulHandover);
+        let has_moved =
+            self.handovers.has_left(id) && reason == ReleaseReason::Command(Some(success));
         let is_expected = self.handovers.stop_expecting(id);
         self.handovers.forget(id, ctx);
         let mut sessions = self.sessions.remove_all(id);
@@ -161,8 +165,7 @@ impl Gnb {
         }
         if let Some(phone) = phone {
             report_release(phone, id, reason, ctx);
-            // A phone that is at another gNB does not listen here any more.
-            if !has_left {
+            if !has_moved {
                 ctx.send(phone, Message::Downlink(Downlink::Release));
             }
         }

@@ -17,12 +17,13 @@ use rusty_core_codec::{
     gtpu::{self, Packet, PduSessionContainer},
     ngap::{
         Cause, CauseProtocol, CauseRadioNetwork, CellIdentity, CellSize, ChainingCount, FlowToMove,
-        GlobalCell, GlobalGnbId, HandoverAcceptedTransfer, HandoverCancel, HandoverCommand,
-        HandoverFailure, HandoverNotify, HandoverPreparationFailure, HandoverRequest,
-        HandoverRequestAcknowledge, HandoverRequired, HandoverRequiredTransfer, HandoverTarget,
-        HandoverType, KGnb, ListedSession, Message as Ngap, NasPdu, RanUeNgapId, SecurityContext,
-        SessionItem, SessionToMove, SessionToTakeOver, SetupFailureTransfer, SetupRequestTransfer,
-        SourceContainer, TargetContainer, Transfer, Tunnel, TunnelAddress, UeContextReleaseCommand,
+        GlobalCell, GlobalGnbId, HandoverAcceptedTransfer, HandoverCancel,
+        HandoverCancelAcknowledge, HandoverCommand, HandoverFailure, HandoverNotify,
+        HandoverPreparationFailure, HandoverRequest, HandoverRequestAcknowledge, HandoverRequired,
+        HandoverRequiredTransfer, HandoverTarget, HandoverType, KGnb, ListedSession,
+        Message as Ngap, NasPdu, RanUeNgapId, SecurityContext, SessionItem, SessionToMove,
+        SessionToTakeOver, SetupFailureTransfer, SetupRequestTransfer, SourceContainer,
+        TargetContainer, Transfer, Tunnel, TunnelAddress, UeContextReleaseCommand,
         UeContextReleaseComplete, UeContextReleaseRequest, UeNgapIds, UeSecurityCapabilities,
         UserLocation, VisitedCell,
     },
@@ -265,7 +266,12 @@ fn a_phone_stays_if_the_gnb_cannot_name_a_session_or_the_other_gnb() {
     assert_eq!(bench.phone(PHONE, BETTER), []);
     bench.amf(set_up(vec![good(5)]));
     assert_eq!(bench.phone(PHONE, Uplink::HearsBetter(AMF)), []);
-    assert_eq!(bench.phone(OTHER_PHONE, BETTER), [unexpected(OTHER_PHONE)]);
+    // It believes that it is connected here.
+    let nothing = Did::ToPhone(OTHER_PHONE, Downlink::NoConnection);
+    assert_eq!(
+        bench.phone(OTHER_PHONE, BETTER),
+        [nothing, unexpected(OTHER_PHONE)]
+    );
 }
 
 #[test]
@@ -280,8 +286,9 @@ fn a_phone_stays_if_the_core_refuses() {
         diagnostics: None,
     };
     assert_eq!(bench.amf(refusal), [stays(cause)]);
+    // It says so again at each measurement, but the gNB waits for a moment.
+    assert_eq!(bench.phone(PHONE, BETTER), []);
     assert_eq!(bench.run_until(after(60)), []);
-    // It can try again.
     assert_eq!(
         bench.phone(PHONE, BETTER),
         [required(vec![visited(cell(1), 60)]), requested()]
@@ -296,8 +303,26 @@ fn a_phone_stays_if_the_core_takes_too_long() {
     let cause = failed(CauseRadioNetwork::TngRelocPrepExpiry);
     assert_eq!(bench.run_until(after(4)), []);
     assert_eq!(bench.run_until(after(5)), [cancel(cause), stays(cause)]);
-    // Its answer comes too late.
+    // Its answer comes too late, and is not one to the next request.
+    assert_eq!(bench.phone(PHONE, BETTER), []);
     assert_eq!(bench.amf(command(target_container(9))), [unexpected(AMF)]);
+    let refusal = HandoverPreparationFailure {
+        amf_ue_id: amf_id(7),
+        ran_ue_id: HERE,
+        cause: Some(cause),
+        diagnostics: None,
+    };
+    assert_eq!(bench.amf(refusal), [unexpected(AMF)]);
+    let answer = HandoverCancelAcknowledge {
+        amf_ue_id: amf_id(7),
+        ran_ue_id: HERE,
+        diagnostics: None,
+    };
+    assert_eq!(bench.amf(answer.clone()), []);
+    assert_eq!(bench.amf(answer), [unexpected(AMF)]);
+    assert_eq!(bench.phone(PHONE, BETTER), []);
+    bench.run_until(after(6));
+    assert_eq!(bench.phone(PHONE, BETTER).len(), 2);
 }
 
 /// TS 38.413 §8.4.1.2, on interactions.
@@ -310,6 +335,8 @@ fn a_change_of_the_sessions_stops_the_preparation() {
         bench.amf(set_up(vec![good(6)]))[..2],
         [cancel(cause), stays(cause)]
     );
+    // Without an answer to the cancellation, it can ask again later.
+    assert_eq!(bench.run_until(after(5)), []);
     bench.phone(PHONE, BETTER);
     assert_eq!(bench.amf(release(&[5]))[..2], [cancel(cause), stays(cause)]);
     assert_eq!(bench.run_until(after(60)), []);
@@ -347,6 +374,8 @@ fn a_phone_that_arrives_nowhere_is_given_up() {
                 ran_ue_id: HERE,
                 reason: ReleaseReason::HandoverExpired
             }),
+            // It may not have heard the command to go.
+            Did::ToPhone(PHONE, Downlink::Release),
         ]
     );
 }
@@ -458,6 +487,7 @@ fn a_phone_comes_from_another_gnb() {
     assert_eq!(
         bench.phone(PHONE, Uplink::Arrive(identity)),
         [
+            Did::ToPhone(PHONE, Downlink::Arrived),
             Did::ToAmf(notify.into()),
             Did::Reported(Event::PhoneArrived { phone, ran_ue_id }),
             Did::Reported(Event::SessionSetUp { phone, session }),

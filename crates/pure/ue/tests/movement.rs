@@ -253,9 +253,33 @@ fn tells_its_gnb_when_another_one_is_better_and_goes_when_told() {
     let to = EAST;
     let command = Downlink::HandOver { to, identity: 7 };
     sim.send(WEST, PHONE, Message::Downlink(command), &mut ());
+    assert_eq!(run(sim, 0).sent, [(EAST, Uplink::Arrive(7))]);
+    sim.send(EAST, PHONE, Message::Downlink(Downlink::Arrived), &mut ());
     let log = run(sim, 10);
-    assert_eq!(log.sent, [(EAST, Uplink::Arrive(7))]);
+    assert_eq!(log.sent, []);
     assert_eq!(log.measured[0].2, EAST);
+}
+
+/// T304 (TS 38.331 §5.3.5.8.3).
+#[test]
+fn gives_up_a_new_gnb_that_does_not_answer() {
+    let to = EAST;
+    let command = Message::Downlink(Downlink::HandOver { to, identity: 7 });
+    let mut bench = Bench::registered_with(moving_config());
+    let sim = &mut bench.sim;
+    sim.send(WEST, PHONE, command.clone(), &mut ());
+    let log = run(sim, 2);
+    let sent = [(EAST, Uplink::Arrive(7)), (EAST, Uplink::Release)];
+    assert_eq!(log.sent[..2], sent);
+    let listens = |(_, uplink): &(NodeId, Uplink)| matches!(uplink, Uplink::Listen(_));
+    assert!(log.sent[2..].iter().all(listens), "{:?}", log.sent);
+
+    let mut bench = Bench::registered_with(moving_config());
+    let sim = &mut bench.sim;
+    sim.send(WEST, PHONE, command, &mut ());
+    run(sim, 0);
+    sim.send(EAST, PHONE, Message::Downlink(Downlink::Arrived), &mut ());
+    assert_eq!(run(sim, 5).sent, []);
 }
 
 /// Only its new gNB still talks to it.

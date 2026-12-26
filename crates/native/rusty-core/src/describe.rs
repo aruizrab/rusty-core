@@ -200,6 +200,7 @@ fn downlink_name(downlink: &gnb::Downlink) -> String {
         gnb::Downlink::Data { packet, .. } => return packet_name(packet),
         gnb::Downlink::SessionReady { .. } => "radio setup of a session",
         gnb::Downlink::HandOver { .. } => "command to go to another gNB",
+        gnb::Downlink::Arrived => "welcome from the new gNB",
         gnb::Downlink::Page(_) => "page",
         gnb::Downlink::Release => "radio connection release",
         gnb::Downlink::NoConnection => "missing connection",
@@ -735,6 +736,7 @@ fn phone_event(event: &ue::Event, names: &BTreeMap<NodeId, String>) -> Option<St
             format!("got {} of traffic in data session {session}", size(*amount))
         }
         ue::Event::HandedOver { to } => format!("moves to {}", name(names, *to)),
+        ue::Event::NotArrived { at } => format!("got no answer from {}", name(names, *at)),
         ue::Event::Misbehaves(how) => format!("starts to {}", misbehavior(*how)),
         ue::Event::NothingToReplay => "has sent nothing that it could replay".to_owned(),
         ue::Event::PacketDropped { session } => {

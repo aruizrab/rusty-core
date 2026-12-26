@@ -155,6 +155,9 @@ pub enum Downlink {
         /// How that one recognizes the phone.
         identity: u16,
     },
+    /// The phone, which came from another gNB, has its connection here now. It stands for the end
+    /// of the random access (TS 38.331 §5.3.5.3).
+    Arrived,
     /// The core looks for the phone with this identity (TS 38.331 §5.3.2). It is for phones
     /// without a connection.
     Page(STmsi),
@@ -172,6 +175,7 @@ impl HideKeys for Downlink {
             | Self::Nas(NasPdu(_))
             | Self::SessionReady { .. }
             | Self::HandOver { .. }
+            | Self::Arrived
             | Self::Page(_)
             | Self::Release
             | Self::NoConnection => self.clone(),

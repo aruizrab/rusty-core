@@ -402,6 +402,7 @@ impl Sent {
                 downlink @ (Downlink::Reject
                 | Downlink::SessionReady { .. }
                 | Downlink::HandOver { .. }
+                | Downlink::Arrived
                 | Downlink::Page(_)
                 | Downlink::Release
                 | Downlink::NoConnection) => in_words("radio", tagged(&downlink)?),

@@ -321,29 +321,66 @@ impl Observer<AnyNode> for Handovers {
 fn a_phone_keeps_its_session_from_gnb_to_gnb() {
     let scenario = Scenario::parse(EXAMPLE).expect("a valid scenario");
     let mut simulation = Simulation::new(&scenario).expect("a scenario that can run");
-    let node = |name: &str| {
-        let mut names = simulation.names.iter();
-        *names.find(|(_, it)| *it == name).expect("a node").0
-    };
-    let [phone, middle, east] = ["bus-1", "middle", "east"].map(node);
-    let sim = &mut simulation.sim;
+    let [phone, middle, east] = ["bus-1", "middle", "east"].map(|name| node(&simulation, name));
     let mut log = Handovers::default();
-    let mut sent = 0;
-    sim.run_until(Time::ZERO.after(Duration::from_secs(3)), &mut log);
-    for tenth in 30..730 {
+    ping_all_the_time(&mut simulation, phone, 3..73, &mut log);
+    simulation
+        .sim
+        .run_until(Time::ZERO.after(Duration::from_secs(80)), &mut log);
+    let own: Vec<_> = log.done.iter().filter(|(id, _)| *id == phone).collect();
+    assert_eq!(own, [&(phone, middle), &(phone, east)]);
+    assert_eq!(log.failed, []);
+    assert_eq!(log.lost, []);
+    assert_eq!(log.answers, 700);
+}
+
+/// The command to go, the arrival and the answer to that can get lost. The phone finds out, and
+/// comes back when it has something to send.
+#[test]
+fn a_phone_comes_back_after_a_lost_handover() {
+    for (from, to) in [("west", "bus-1"), ("bus-1", "middle"), ("middle", "bus-1")] {
+        let fault = format!(
+            "faults:\n  loss: {{at: 5s, do: drop, interface: radio, from: {from}, to: {to}, count: 1}}\ntimeline:"
+        );
+        let scenario = EXAMPLE.replacen("timeline:", &fault, 1);
+        let scenario = Scenario::parse(&scenario).expect("a valid scenario");
+        let mut simulation = Simulation::new(&scenario).expect("a scenario that can run");
+        let phone = node(&simulation, "bus-1");
+        let mut log = Handovers::default();
+        // The first handover is at 23 s.
+        let end = Time::ZERO.after(Duration::from_secs(45));
+        simulation.sim.run_until(end, &mut log);
+        let arrived = log.done.iter().any(|(id, _)| *id == phone);
+        assert_eq!(arrived, from == "middle", "{from} to {to}");
+        ping_all_the_time(&mut simulation, phone, 45..60, &mut log);
+        simulation
+            .sim
+            .run_until(Time::ZERO.after(Duration::from_secs(62)), &mut log);
+        assert_eq!(log.answers, 150, "{from} to {to}");
+    }
+}
+
+fn node(simulation: &Simulation, name: &str) -> NodeId {
+    let mut names = simulation.names.iter();
+    *names.find(|(_, it)| *it == name).expect("a node").0
+}
+
+/// The phone sends a ping every 100 ms during these seconds.
+fn ping_all_the_time(
+    simulation: &mut Simulation,
+    phone: NodeId,
+    seconds: core::ops::Range<u64>,
+    log: &mut Handovers,
+) {
+    let sim = &mut simulation.sim;
+    sim.run_until(Time::ZERO.after(Duration::from_secs(seconds.start)), log);
+    for tenth in seconds.start * 10..seconds.end * 10 {
         let ping = ue::Command::Ping {
             session: PduSessionId::new(1).expect("a valid number"),
             to: Ipv4Addr::new(198, 51, 100, 1),
         };
         sim.send(phone, phone, ping.into(), &mut ());
-        sent += 1;
         let end = Time::ZERO.after(Duration::from_millis(100 * (tenth + 1)));
-        sim.run_until(end, &mut log);
+        sim.run_until(end, log);
     }
-    sim.run_until(Time::ZERO.after(Duration::from_secs(80)), &mut log);
-    let own: Vec<_> = log.done.iter().filter(|(id, _)| *id == phone).collect();
-    assert_eq!(own, [&(phone, middle), &(phone, east)]);
-    assert_eq!(log.failed, []);
-    assert_eq!(log.lost, []);
-    assert_eq!(log.answers, sent);
 }

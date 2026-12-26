@@ -75,6 +75,7 @@ impl HideKeys for Message {
                 | Downlink::Nas(NasPdu(_))
                 | Downlink::SessionReady { .. }
                 | Downlink::HandOver { .. }
+                | Downlink::Arrived
                 | Downlink::Page(_)
                 | Downlink::Release
                 | Downlink::NoConnection,
@@ -267,6 +268,9 @@ pub enum Downlink {
         /// How that one recognizes the phone.
         identity: u16,
     },
+    /// The phone, which came from another gNB, has its connection here now. It stands for the end
+    /// of the random access (TS 38.331 §5.3.5.3).
+    Arrived,
     /// The core looks for the phone with this identity (TS 38.331 §5.3.2). It is for phones
     /// without a connection.
     Page(STmsi),
@@ -307,6 +311,8 @@ pub enum Timer {
     Burst,
     /// Time for the next measurement of the cells around a phone that moves.
     Measurement,
+    /// T304: the gNB to which the phone was handed over did not answer.
+    Arrival,
     /// Time for the next message of a phone that misbehaves, or to register after that.
     Misbehave,
     /// The phone was switched off, and the network did not end its connection.
@@ -471,6 +477,12 @@ pub enum Event {
     HandedOver {
         /// The new gNB.
         to: NodeId,
+    },
+    /// The gNB to which the phone was handed over did not answer, so the phone has no connection
+    /// any more.
+    NotArrived {
+        /// That gNB.
+        at: NodeId,
     },
     /// The phone misbehaves on purpose. What it sends next is a part of that.
     Misbehaves(Misbehavior),

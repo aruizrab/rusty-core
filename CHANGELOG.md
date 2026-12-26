@@ -33,8 +33,10 @@ says how a new section is made.
   session goes on there. The key [`handover`](docs/scenarios.md#movement) of `radio` says when. Runs with
   moving phones therefore differ from before. New in their events are `HandoverStarted`, `HandedOver`
   and `HandoverFailed` of the AMF, `HandoverRequested`, `HandoverFailed`, `PhoneSentAway`,
-  `PhoneExpected`, `PhoneNotTaken`, `PhoneArrived` and `PhoneNotArrived` of a gNB, `HandedOver` of a
-  phone, and the messages `HearsBetter`, `Arrive` and `HandOver` on the radio.
+  `PhoneExpected`, `PhoneNotTaken`, `PhoneArrived` and `PhoneNotArrived` of a gNB, `HandedOver` and
+  `NotArrived` of a phone, and the messages `HearsBetter`, `HandOver`, `Arrive` and `Arrived` on the
+  radio.
+- A gNB tells a phone that sends packets without a connection that it has none.
 
 ## [0.2.0] - 2026-12-26
 

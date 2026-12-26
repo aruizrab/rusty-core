@@ -70,8 +70,11 @@ impl Gnb {
                 self.report_ignored(ids, ignored, ctx);
             }
             Ngap::HandoverRequest(request) => self.expect_phone(&request, ignored, ctx),
-            // The gNB went on already.
-            Ngap::HandoverCancelAcknowledge(_) => {}
+            Ngap::HandoverCancelAcknowledge(answer) => {
+                let ids = (Some(answer.amf_ue_id), Some(answer.ran_ue_id));
+                self.cancel_acknowledged(&answer, ctx);
+                self.report_ignored(ids, ignored, ctx);
+            }
             Ngap::Paging(page) if self.setup == Setup::Complete => {
                 self.page(&page, ctx);
                 self.report_ignored((None, None), ignored, ctx);

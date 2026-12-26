@@ -7,7 +7,10 @@ use rusty_core_node::{NodeId, Time, TimerId};
 use rusty_core_radio::{A3Event, A3Monitor, Level, Position, RadioMap, Route};
 use serde::{Deserialize, Serialize};
 
-use crate::{Ctx, Event, Message, Phone, State, Timer, Uplink};
+use crate::{Ctx, Downlink, Event, Message, Phone, State, Timer, Uplink};
+
+/// T304: how long a new gNB may take to answer. Our gNB names this value in its command (`t304`).
+const T304: Duration = Duration::from_secs(1);
 
 /// The cells around a phone. Many phones can share them.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -62,6 +65,8 @@ pub(crate) struct Moving {
     timer: Option<TimerId>,
     /// The cells that are better than that of its gNB, while it has a connection.
     better: A3Monitor,
+    /// Runs until the gNB to which the phone was handed over says something.
+    arrival: Option<TimerId>,
 }
 
 impl Moving {
@@ -70,6 +75,7 @@ impl Moving {
             movement,
             timer: None,
             better: A3Monitor::default(),
+            arrival: None,
         }
     }
 }
@@ -102,6 +108,31 @@ impl Phone {
         if let Some(timer) = timer {
             ctx.cancel_timer(timer);
         }
+        self.stop_arriving(ctx);
+    }
+
+    /// The gNB of the phone answered, or the phone does not wait for that any more.
+    pub(crate) fn stop_arriving(&mut self, ctx: &mut Ctx<'_>) {
+        let timer = self
+            .moving
+            .as_mut()
+            .and_then(|moving| moving.arrival.take());
+        if let Some(timer) = timer {
+            ctx.cancel_timer(timer);
+        }
+    }
+
+    /// The gNB to which the phone was handed over did not answer. A real phone would try to
+    /// connect again for the same purpose (TS 38.331 §5.3.5.8.3). This one asks for a service once
+    /// it needs one.
+    pub(crate) fn not_arrived(&mut self, ctx: &mut Ctx<'_>) {
+        if let Some(moving) = &mut self.moving {
+            moving.arrival = None;
+        }
+        let at = self.gnb;
+        ctx.emit(|| Event::NotArrived { at });
+        self.drop_connection(ctx);
+        self.handle_downlink(Downlink::NoConnection, ctx);
     }
 
     /// It is time for the next measurement.
@@ -126,15 +157,16 @@ impl Phone {
     /// Goes to another gNB, because its own one says so. Its data sessions stay, and what it says
     /// to the core goes on.
     pub(crate) fn hand_over(&mut self, to: NodeId, identity: u16, ctx: &mut Ctx<'_>) {
-        if !self.has_radio() {
+        let has_radio = self.has_radio();
+        // One that does not move never asked for it.
+        let Some(moving) = self.moving.as_mut().filter(|_| has_radio) else {
             let from = self.gnb;
             ctx.emit(|| Event::Unexpected { from });
             return;
-        }
+        };
         self.gnb = to;
-        if let Some(moving) = &mut self.moving {
-            moving.better = A3Monitor::default();
-        }
+        moving.better = A3Monitor::default();
+        moving.arrival = Some(ctx.set_timer(T304, Timer::Arrival));
         ctx.send(to, Message::Uplink(Uplink::Arrive(identity)));
         ctx.emit(|| Event::HandedOver { to });
     }

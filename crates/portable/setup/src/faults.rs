@@ -330,6 +330,7 @@ const fn octets(message: &mut Message) -> Option<&mut Vec<u8>> {
             Downlink::Reject
             | Downlink::SessionReady { .. }
             | Downlink::HandOver { .. }
+            | Downlink::Arrived
             | Downlink::Page(_)
             | Downlink::Release
             | Downlink::NoConnection,
