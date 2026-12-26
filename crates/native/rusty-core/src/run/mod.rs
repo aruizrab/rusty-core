@@ -2,7 +2,7 @@
 //!
 //! One thread runs all functions (ADR 15). Others only read the sockets.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::fs;
 use std::io::{self, Write};
@@ -373,7 +373,12 @@ fn open_n6(configuration: &Configuration) -> Result<Option<Gateway>, String> {
              send any. To solve it, see docs/run.md"
         ));
     }
-    let gateway = Gateway::open(configuration.n6.allow.clone());
+    let gnbs = configuration.gnbs.iter().flat_map(BTreeMap::values);
+    let gnbs = gnbs.flatten().filter_map(|gnb| match gnb.to_canonical() {
+        IpAddr::V4(address) => Some(address),
+        IpAddr::V6(_) => None, // Phones have no IPv6.
+    });
+    let gateway = Gateway::open(configuration.n6.allow.clone(), gnbs.collect());
     gateway
         .map(Some)
         .map_err(|error| format!("cannot open the way to real networks: {error}"))

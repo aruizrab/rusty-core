@@ -18,8 +18,10 @@ network around it, and the addresses at which clouds tell their machines secrets
   sockets that Linux has for normal users. Neither needs a network stack, because each packet stands alone.
 - **TCP will need a stack in user space** that ends the connection of the phone, and opens one of its own to the host.
 - **Only public addresses are open.** Closed are the special ranges of IETF RFC 6890, multicast, the address where Azure
-  answers its machines, and each address of the machine itself. The configuration can open more. An entry opens a
+  answers its machines, each address of the machine itself, and those of the listed gNBs. The configuration can open more. An entry opens a
   special range only if it lies inside it, so `0.0.0.0/0` does not open the network of the user or the secrets of a cloud.
+- **The port of GTP-U is closed everywhere.** Packets of phones come from the address of the core, so a gNB would take
+  a forged one for a packet of the UPF. Not every gNB is on a list.
 - **The number of conversations is limited**, for each phone and in total. If there are too many, one of the
   phones with the most gives up the one in which it was silent for longest.
 - **The core does not know about this.** For the UPF, a data network is a node, simulated or

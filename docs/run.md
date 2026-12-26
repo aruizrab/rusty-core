@@ -83,6 +83,9 @@ addresses where clouds and clusters tell their machines secrets, such as `169.25
 - An address of the machine itself has to be there on its own, such as `192.168.1.5`, also if its network is open.
   With the setting `net.ipv4.ip_nonlocal_bind` of Linux, the program cannot tell which ones these are. Then every
   address needs an entry of its own.
+- The addresses under [`gnbs`](#who-may-attach) need such an entry too. The UDP port 2152, where gNBs take packets for
+  phones, is closed at every address, because a gNB could take what a phone sends there for a packet of the core. If you
+  open the network of your gNBs, list them.
 - The program cannot know which public addresses lead to your own services, for example through your router. Protect
   those as from any stranger.
 

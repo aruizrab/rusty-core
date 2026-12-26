@@ -3,7 +3,7 @@
 //! Each conversation of a phone has a socket of its own, which only ever hears of the host that
 //! the phone wrote to.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io;
 use std::net::{Ipv4Addr, SocketAddrV4, UdpSocket};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -18,6 +18,7 @@ use rusty_core_scenario::Block;
 use rusty_core_types::{PduSessionId, Supi};
 
 use super::inbox::Inbox;
+use super::n3;
 
 mod closed;
 
@@ -58,7 +59,7 @@ struct Conversations {
     /// The address that each data session got last, and whose it is. A phone has another one in
     /// each session, and all count together.
     addresses: BTreeMap<(Supi, PduSessionId), Ipv4Addr>,
-    owners: BTreeMap<Ipv4Addr, Supi>,
+    owners: BTreeMap<Ipv4Addr, (Supi, PduSessionId)>,
     /// Never one that was there before, so that nothing late gets into another conversation.
     next: u64,
 }
@@ -96,10 +97,10 @@ pub(super) enum Refusal {
 }
 
 impl Gateway {
-    /// `allow` is what phones reach besides public addresses.
-    pub(super) fn open(allow: Vec<Block>) -> io::Result<Self> {
+    /// `allow` is what phones reach besides public addresses, and `gnbs` has the known gNBs.
+    pub(super) fn open(allow: Vec<Block>, gnbs: BTreeSet<Ipv4Addr>) -> io::Result<Self> {
         Ok(Self {
-            doorkeeper: Doorkeeper { allow },
+            doorkeeper: Doorkeeper { allow, gnbs },
             poll: epoll::create(epoll::CreateFlags::CLOEXEC)?,
             conversations: Mutex::default(),
         })
@@ -113,8 +114,9 @@ impl Gateway {
     /// A phone has got this address. What still arrives for whoever had it before gets lost.
     pub(super) fn opened(&self, owner: Supi, session: PduSessionId, address: Ipv4Addr) {
         let mut conversations = self.lock();
-        let before = conversations.addresses.insert((owner, session), address);
-        // Somebody else may have it by now.
+        let owner = (owner, session);
+        let before = conversations.addresses.insert(owner, address);
+        // Another phone or session may have it by now.
         let before = before.filter(|old| conversations.owners.get(old) == Some(&owner));
         for old in before.into_iter().chain([address]) {
             conversations.owners.remove(&old);
@@ -147,8 +149,12 @@ impl Gateway {
             return Err(Refusal::Unsupported);
         };
         let host = *parties.host.ip();
-        // Also for old conversations, because this machine may have the address by now.
-        if !self.doorkeeper.opens(host) {
+        // Also for old conversations, because this machine may have the address by now. A gNB
+        // could take a packet to the port of GTP-U (TS 29.281 §4.4.2.3) for one of the core, and
+        // hand what is in it to another phone. Not every gNB is known, so the port is closed
+        // everywhere.
+        let is_tunnel = parties.kind == Kind::Udp && parties.host.port() == n3::PORT;
+        if is_tunnel || !self.doorkeeper.opens(host) {
             return Err(Refusal::Closed(host));
         }
         if let Some(data) = data
@@ -169,7 +175,7 @@ impl Gateway {
             return Ok(Arc::clone(&known.socket));
         }
         let owner = conversations.owners.get(parties.phone.ip()).copied();
-        let owner = owner.ok_or(io::ErrorKind::NotFound)?;
+        let (owner, _) = owner.ok_or(io::ErrorKind::NotFound)?;
         conversations.make_room(owner);
         let socket = parties.kind.socket()?;
         // From now on it only hears of this host.
@@ -379,7 +385,8 @@ mod tests {
 
     /// A gateway that opens this machine and knows two phones, and hosts there.
     fn gateway<const N: usize>() -> (Gateway, [UdpSocket; N]) {
-        let gateway = Gateway::open(vec![Block::one(Ipv4Addr::LOCALHOST)]).unwrap();
+        let gateway =
+            Gateway::open(vec![Block::one(Ipv4Addr::LOCALHOST)], BTreeSet::new()).unwrap();
         gateway.opened(supi(1), session(1), *PHONE.ip());
         gateway.opened(supi(2), session(1), *OTHER.ip());
         let hosts = [(); N].map(|()| {
@@ -475,6 +482,11 @@ mod tests {
             sequence: 1,
             data: b"",
         };
+        // Not even to an open address.
+        let tunnel = SocketAddrV4::new(Ipv4Addr::LOCALHOST, n3::PORT);
+        let refusal = Err(Refusal::Closed(*tunnel.ip()));
+        let forged = packet(PHONE, tunnel, b"forged");
+        assert_eq!(gateway.send(&forged, Duration::ZERO), refusal);
         for packet in [
             packet(PHONE, SocketAddrV4::new(closed, 80), b"secrets"),
             ping.encode().unwrap(),
@@ -602,6 +614,14 @@ mod tests {
         assert_eq!(count(&gateway), 1);
         gateway.opened(supi(2), session(2), Ipv4Addr::new(10, 0, 0, 5));
         assert_eq!(say(PHONE), 2, "the third phone has this address");
+    }
+
+    #[test]
+    fn a_session_keeps_an_address_that_another_one_of_the_phone_had() {
+        let (gateway, [host]) = gateway();
+        gateway.opened(supi(1), session(2), *PHONE.ip());
+        gateway.opened(supi(1), session(1), Ipv4Addr::new(10, 0, 0, 3));
+        say(&gateway, PHONE, &host, Duration::ZERO);
     }
 
     /// As the kernel does with answers to pings, this socket takes something from everybody.

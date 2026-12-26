@@ -1,5 +1,6 @@
 //! Which addresses phones do not reach.
 
+use std::collections::BTreeSet;
 use std::io;
 use std::net::{Ipv4Addr, UdpSocket};
 
@@ -39,6 +40,8 @@ const SPECIAL: [Block; 16] = [
 pub(super) struct Doorkeeper {
     /// What the user opened.
     pub(super) allow: Vec<Block>,
+    /// The addresses of the gNBs that the user listed.
+    pub(super) gnbs: BTreeSet<Ipv4Addr>,
 }
 
 impl Doorkeeper {
@@ -46,14 +49,16 @@ impl Doorkeeper {
     ///
     /// Something in a special range is open only if the user opened a part of that range, or
     /// all of it. So nobody opens it by accident with a range that is much larger. An address of
-    /// this machine is a range of its own.
+    /// this machine or of a gNB is a range of its own.
     pub(super) fn opens(&self, address: Ipv4Addr) -> bool {
         let is_open = |range: Block| {
             let mut allow = self.allow.iter();
             allow.any(|it| it.contains(address) && it.is_inside(range))
         };
         let mut special = SPECIAL.iter().filter(|range| range.contains(address));
-        special.all(|range| is_open(*range)) && (is_open(Block::one(address)) || !is_ours(address))
+        let is_radio = self.gnbs.contains(&address);
+        special.all(|range| is_open(*range))
+            && (is_open(Block::one(address)) || !(is_radio || is_ours(address)))
     }
 }
 
@@ -73,9 +78,13 @@ fn is_elsewhere<T>(bound: io::Result<T>) -> bool {
 mod tests {
     use super::*;
 
+    const GNB: [u8; 4] = [100, 0, 0, 1];
+    const GNB_NEARBY: [u8; 4] = [192, 168, 1, 20];
+
     fn opens(allow: &[&str], address: [u8; 4]) -> bool {
         let allow = allow.iter().map(|range| range.parse().unwrap()).collect();
-        Doorkeeper { allow }.opens(address.into())
+        let gnbs = BTreeSet::from([GNB.into(), GNB_NEARBY.into()]);
+        Doorkeeper { allow, gnbs }.opens(address.into())
     }
 
     #[test]
@@ -128,6 +137,15 @@ mod tests {
             assert!(!opens(&[wide], [169, 254, 169, 254]));
         }
         assert!(opens(&["169.254.169.254"], [169, 254, 169, 254]));
+    }
+
+    #[test]
+    fn a_gnb_needs_an_entry_of_its_own() {
+        assert!(!opens(&[], GNB));
+        assert!(!opens(&["100.0.0.0/8"], GNB));
+        assert!(opens(&["100.0.0.1"], GNB));
+        assert!(!opens(&["192.168.1.0/24"], GNB_NEARBY));
+        assert!(opens(&["192.168.1.0/24", "192.168.1.20"], GNB_NEARBY));
     }
 
     #[test]

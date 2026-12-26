@@ -303,9 +303,14 @@ fn over_our_own_sctp_to_a_real_network() {
         },
         other => other,
     };
-    // Where a cloud has secrets, a neighbor of the host outside, and the machine itself, although
-    // its network is open.
-    let closed = [[169, 254, 169, 254], [198, 51, 100, 7], [192, 0, 2, 2]];
+    // Where a cloud has secrets, a neighbor of the host outside, and the machine itself and the
+    // gNB, although their network is open.
+    let closed = [
+        [169, 254, 169, 254],
+        [198, 51, 100, 7],
+        [192, 0, 2, 2],
+        [192, 0, 2, 1],
+    ];
     for address in closed {
         let last = format!("the last to {}", Ipv4Addr::from(address));
         let is_refusal =
