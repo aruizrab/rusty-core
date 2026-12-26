@@ -16,7 +16,9 @@ subscribers.
 | [Wireshark](https://www.wireshark.org/download.html) 4.2 or later, with its command `tshark` | Opening captures |
 | The [command line client of DuckDB](https://duckdb.org/docs/2.0/installation?environment=cli) | Querying tables |
 
-We check this guide on Ubuntu 24.04. There is no release to download yet, so build from source:
+We check this guide on Ubuntu 24.04. It builds from source. On Linux you can
+[download a release](../README.md#download-and-verify) instead: skip this step, and write
+`./rusty-core` in place of `cargo run --` below.
 
 ```sh
 git clone https://github.com/aruizrab/rusty-core.git
