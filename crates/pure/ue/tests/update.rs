@@ -16,12 +16,14 @@ use online::{HOST, accept, id};
 use rusty_core_codec::{
     nas::{
         GmmCause, InitialMessage, Message as Nas, RegistrationAccept, RegistrationComplete,
-        RegistrationReject, ServiceReject,
+        RegistrationReject, ServiceAccept, ServiceReject,
     },
     ngap::RrcEstablishmentCause,
 };
 use rusty_core_types::PduSessionId;
-use rusty_core_ue::{Command, Departure, Downlink, Event, Failure, SessionEnd, SessionFailure};
+use rusty_core_ue::{
+    Command, Departure, Downlink, Event, Failure, SendFailure, SessionEnd, SessionFailure,
+};
 
 const NOTHING: [Did; 0] = [];
 /// T3582, T3510, T3511 and T3502.
@@ -313,6 +315,37 @@ fn a_refusal_resets_the_attempts() {
         _ => None,
     });
     assert_eq!(retries.take(2).collect::<Vec<_>>(), [T3511; 2]);
+}
+
+/// The update waits for the service request, also if that gets no answer (§5.6.1.7 a).
+#[test]
+fn updates_after_a_service_request_without_an_answer() {
+    let mut bench = Bench::with_two();
+    bench.radio(Downlink::Release);
+    let did = bench.tell(Command::CloseSession(id(2)));
+    let [Did::Connected(_, _, octets)] = &did[..] else {
+        panic!("unexpected {did:?}");
+    };
+    let network = bench.network.as_mut().unwrap();
+    network.open_initial(octets).unwrap();
+    bench.answer(ServiceAccept {
+        sessions: Some(set(&[1, 2])),
+        not_reactivated: None,
+    });
+    for _ in 0..4 {
+        bench.wait(T3582);
+    }
+    bench.wait(Duration::from_secs(5));
+    let session = id(1);
+    let did = bench.tell(Command::Ping { session, to: HOST });
+    assert!(matches!(did[..], [Did::Said(Nas::ServiceRequest(_))]));
+    let did = bench.wait(Duration::from_secs(11));
+    assert_eq!(did, [dropped(2, SessionFailure::NoAnswer)]);
+    // T3517 expires.
+    let did = bench.wait(Duration::from_secs(5));
+    let reason = SendFailure::NoUserPlane;
+    let expected = Event::PingNotSent { session, reason };
+    assert_eq!(did, [updates(&[1]), Did::Reported(expected)]);
 }
 
 /// §5.5.1.3.2 t. The phone may ask for a service again once the network accepted the update.

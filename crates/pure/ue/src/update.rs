@@ -237,12 +237,17 @@ impl Phone {
 
     /// Counts a failed attempt (§5.5.1.3.7), and waits for the next one.
     fn update_later(&mut self, registered: &mut Registered, failure: Failure, ctx: &mut Ctx<'_>) {
-        self.attempts = if failure.ends_attempts() {
+        // The phone has no other slices to ask for, so it only tries again after a long time.
+        // The clause leaves open when (§5.5.1.3.5).
+        let has_no_slices = failure == Failure::Rejected(GmmCause::NoNetworkSlicesAvailable);
+        self.attempts = if has_no_slices {
+            0
+        } else if failure.ends_attempts() {
             MAX_ATTEMPTS
         } else {
             self.attempts.saturating_add(1)
         };
-        let (after, timer) = if self.attempts >= MAX_ATTEMPTS {
+        let (after, timer) = if has_no_slices || self.attempts >= MAX_ATTEMPTS {
             (LONG_PAUSE, Timer::LongPause)
         } else {
             (SHORT_PAUSE, Timer::ShortPause)

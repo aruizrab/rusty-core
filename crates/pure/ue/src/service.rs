@@ -477,7 +477,7 @@ impl Phone {
         if registered.connected {
             // The connection stays, and the phone does not ask again by itself.
             registered.stop_asking(SessionFailure::NoAnswer, ctx);
-            return State::Registered(registered);
+            return self.stay(registered, ctx);
         }
         service.attempts = service.attempts.saturating_add(1);
         if service.attempts >= MAX_ATTEMPTS {

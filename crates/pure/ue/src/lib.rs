@@ -67,8 +67,9 @@
 //!   user data. Requests that wait for an answer end with the connection.
 //! - It updates its registration only to tell about a session that it dropped, or after it was
 //!   refused a service in a restricted area (TS 24.501 §5.5.1.3.2, cases m and t). After five
-//!   attempts that failed, it still sends user data (§5.2.3.2.3). If it is told to leave during
-//!   an update, it does not wait for the answer (§5.5.1.3.7 l). Both are issue #401.
+//!   attempts that failed, it still asks for services and sends user data (§5.2.3.2.3). If it is
+//!   told to leave during an update, it does not wait for the answer (§5.5.1.3.7 l). Both are
+//!   issue #401.
 //! - It asks only for new sessions, not for changes. If the network refuses a type of
 //!   session or asks the phone to open one again, it waits for the next command.
 //! - Pings and test traffic are all that it sends. It drops every packet that it did not ask
@@ -585,7 +586,7 @@ impl Phone {
             }
             (State::Registered(mut registered), Timer::ServicePause) => {
                 service::pause_is_over(&mut registered);
-                State::Registered(registered)
+                phone.stay(registered, ctx)
             }
             (State::Leaving(leaving), Timer::Deregistration) => {
                 phone.ask_to_leave_again(leaving, ctx)

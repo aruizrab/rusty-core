@@ -256,8 +256,10 @@ impl DataSessions {
     /// The connection ended. Open sessions stay.
     ///
     /// The phone does not come back by itself to repeat its requests, so it ends as it
-    /// would without any answer (TS 24.501 §6.4.1.6 and §6.4.3.5). Returns whether the network
-    /// may still have a session that is gone now.
+    /// would without any answer (TS 24.501 §6.4.1.6 and §6.4.3.5). Returns whether a session is
+    /// gone that the phone was closing, because the network has to know that. The network may
+    /// also have one that the phone was opening, but §6.4.1.6 asks for no update then: it
+    /// learns about that with the next service request.
     pub(crate) fn disconnect(&mut self, ctx: &mut Ctx<'_>) -> bool {
         let entries = self.all.iter();
         let waiting: Vec<_> = entries

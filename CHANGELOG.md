@@ -13,8 +13,8 @@ says how a new section is made.
   `NotRegistered`.
 - Phones with traffic therefore notice that the AMF restarted, and register again. A scenario with
   lost connections or restarts gives another run than with version 0.2.0.
-- A phone that drops a data session by itself tells the AMF at once, and the core ends the session
-  too. In the events of a run, `RegistrationUpdated` and `RegistrationUpdateFailed` are new.
+- A phone that drops a data session because nobody answers its request to close it tells the AMF
+  at once, and the core ends the session too. In the events of a run, `RegistrationUpdated` and `RegistrationUpdateFailed` are new.
 
 ## [0.2.0] - 2026-12-26
 
