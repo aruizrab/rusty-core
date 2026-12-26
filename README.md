@@ -2,7 +2,7 @@
 
 <h1><img src="docs/style/banner.webp" width="1000" alt="Rusty Core"></h1>
 
-**A 5G core network with its phones and radios, in one program. Every run is a dataset that you can repeat byte for byte.**
+**A 5G core network with its phones and radios, in one program. Record any run as a dataset, and repeat it byte for byte.**
 
 [![CI](https://img.shields.io/github/actions/workflow/status/aruizrab/rusty-core/ci.yml?branch=main&style=flat-square&label=CI&labelColor=1c1e21)](https://github.com/aruizrab/rusty-core/actions/workflows/ci.yml?query=branch%3Amain)
 [![Security checks](https://img.shields.io/github/actions/workflow/status/aruizrab/rusty-core/security.yml?branch=main&style=flat-square&label=security&labelColor=1c1e21)](https://github.com/aruizrab/rusty-core/actions/workflows/security.yml?query=branch%3Amain)
@@ -28,8 +28,8 @@ research, machine learning on network data, and tests.
   Wireshark opens the captures.
 - **The same run every time.** The same scenario, seed and version give the same bytes. Time is virtual, so
   a run does not wait for the clock.
-- **Datasets, not just logs.** [A recorded run](docs/datasets.md) has captures of N1, N2, N3 and N4, every event as
-  Parquet and JSONL, measurements named after TS 28.552, and checksums.
+- **Datasets, not just logs.** [A recorded run](docs/datasets.md) has captures of N1, N2, N3 and N4 as the scenario asks,
+  every event as Parquet and JSONL, measurements named after TS 28.552, and checksums.
 - **Faults with labels.** [Scenarios](docs/scenarios.md#faults) can delay, drop or damage messages, and have phones that
   misbehave. The tables [label what follows from a fault](docs/datasets.md#labels), for training and judging detectors.
 - **Large runs.** 100,000 phones on 50 gNBs register and open a data session in
