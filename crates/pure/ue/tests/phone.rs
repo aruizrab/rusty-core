@@ -191,6 +191,7 @@ fn derives_the_same_keys_as_other_cores() {
             k: K::from_bytes(0x8baf_473f_2f8f_d094_87cc_cbd7_097c_6862_u128.to_be_bytes()),
             opc: Opc::from_bytes(0x8e27_b6af_0e69_2e75_0f32_667a_3b14_605d_u128.to_be_bytes()),
             concealment_key: None,
+            movement: None,
         });
         bench.register();
 
@@ -1262,7 +1263,14 @@ fn a_saved_phone_continues_as_if_nothing_happened() {
         let saved = serde_json::to_string(&bench.sim).unwrap();
         let sim: Sim<Phone> = serde_json::from_str(&saved).unwrap();
         let network = bench.network.clone();
-        (saved, Bench { sim, network })
+        (
+            saved,
+            Bench {
+                sim,
+                network,
+                listens: None,
+            },
+        )
     };
     let (mut challenged, expected) = Bench::challenged();
     let (_, mut restored) = copy(&challenged);

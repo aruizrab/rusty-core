@@ -13,9 +13,9 @@ use rusty_core_codec::{
     nas::{self, DecodeError, GmmCause, Side, sm},
     ngap::{
         AmfUeNgapId, Cause, CauseMisc, CauseProtocol, ConnectionIds, Criticality,
-        CriticalityDiagnostics, EncodeError, Fault, IeDiagnostics, IeError, KGnb, Message, NgReset,
-        ResetType, SetupFailureTransfer, SetupRequestTransfer, SetupResponseTransfer, Transfer,
-        TransferError, TriggeringMessage, without_keys,
+        CriticalityDiagnostics, EncodeError, Fault, IeDiagnostics, IeError, KGnb, Message, NasPdu,
+        NgReset, ResetType, SetupFailureTransfer, SetupRequestTransfer, SetupResponseTransfer,
+        Transfer, TransferError, TriggeringMessage, without_keys,
     },
     session::{BitRate, FiveQi},
 };
@@ -43,6 +43,8 @@ fn ngap(start: [u8; 3], elements: &[(u16, u8, &str)]) -> Vec<u8> {
 const DOWNLINK: [u8; 3] = [0, 4, 0x40];
 const SETUP: [u8; 3] = [0, 21, 0];
 const CONTEXT: [u8; 3] = [0, 14, 0];
+const REQUIRED: [u8; 3] = [0, 12, 0];
+const REQUEST: [u8; 3] = [0, 13, 0];
 
 const AMF_ID: (u16, u8, &str) = (10, 0, "0002");
 const RAN_ID: (u16, u8, &str) = (85, 0, "0001");
@@ -121,9 +123,29 @@ fn missing_element() {
         error.answer(),
         Some(Message::InitialContextSetupFailure(_))
     ));
-    // That message needs the numbers of the phone.
-    let error = Message::decode(&ngap(CONTEXT, &[AMF_ID])).unwrap_err();
-    assert!(matches!(error.answer(), Some(Message::ErrorIndication(_))));
+    let error = Message::decode(&ngap(REQUIRED, &[AMF_ID, RAN_ID])).unwrap_err();
+    let Some(Message::HandoverPreparationFailure(answer)) = error.answer() else {
+        panic!("{error:?}");
+    };
+    assert_eq!(answer.cause, Some(REJECT));
+    assert_eq!(answer.diagnostics.unwrap().elements, error.elements());
+    let error = Message::decode(&ngap(REQUEST, &[AMF_ID])).unwrap_err();
+    let Some(Message::HandoverFailure(answer)) = error.answer() else {
+        panic!("{error:?}");
+    };
+    assert_eq!(answer.cause, Some(REJECT));
+    assert_eq!(answer.diagnostics.unwrap().elements, error.elements());
+
+    // These messages need the numbers of the phone.
+    for (procedure, ids) in [
+        (CONTEXT, &[AMF_ID][..]),
+        (REQUIRED, &[AMF_ID]),
+        (REQUIRED, &[RAN_ID]),
+        (REQUEST, &[]),
+    ] {
+        let error = Message::decode(&ngap(procedure, ids)).unwrap_err();
+        assert!(matches!(error.answer(), Some(Message::ErrorIndication(_))));
+    }
 }
 
 /// The receiver carries on without a mandatory element whose criticality is
@@ -935,17 +957,156 @@ fn debug_hides_secrets() {
 /// The rest has to stay as it is, because a capture is made of these octets.
 #[test]
 fn an_encoded_message_without_keys_differs_only_in_the_key() {
+    // The radio message can have keys too, and nothing here can read it.
+    let mut hidden = samples::source_container();
+    hidden.rrc = NasPdu(vec![0; hidden.rrc.0.len()]);
+    let hidden = hidden.encode().unwrap();
     let mut with_key = 0;
     for message in samples::ngap() {
         let octets = message.encode().unwrap();
         let mut expected = message;
-        if let Message::InitialContextSetupRequest(request) = &mut expected {
-            request.key = KGnb::from_bytes([0; 32]);
-            with_key += 1;
+        match &mut expected {
+            Message::InitialContextSetupRequest(request) => {
+                request.key = KGnb::from_bytes([0; 32]);
+                with_key += 1;
+            }
+            Message::HandoverRequest(request) => {
+                request.security_context.next_hop = KGnb::from_bytes([0; 32]);
+                request.container = hidden.clone();
+                with_key += 1;
+            }
+            Message::HandoverRequired(request) => request.container = hidden.clone(),
+            _ => {}
         }
         assert_eq!(without_keys(&octets), expected.encode().unwrap());
     }
-    assert_eq!(with_key, 1);
+    assert_eq!(with_key, 2);
+}
+
+/// What comes before the radio message in the container can have the same octets.
+#[test]
+fn only_the_radio_message_of_a_container_becomes_zero() {
+    let is_required = |message: &Message| matches!(message, Message::HandoverRequired(_));
+    let with = |container: Transfer| {
+        let mut message = samples::ngap().into_iter().find(is_required).unwrap();
+        if let Message::HandoverRequired(request) = &mut message {
+            request.container = container;
+        }
+        message.encode().unwrap()
+    };
+    let radio_messages = [
+        vec![],
+        vec![0x40],
+        vec![1],
+        vec![0x40, 2],
+        vec![0, 2],
+        vec![2, 2],
+        vec![0x80; 128],
+        vec![0xBF; 0x3F00],
+    ];
+    for rrc in radio_messages {
+        let mut container = samples::source_container();
+        container.rrc = NasPdu(rrc.clone());
+        let octets = with(container.encode().unwrap());
+        container.rrc = NasPdu(vec![0; rrc.len()]);
+        let hidden = with(container.encode().unwrap());
+        assert!(without_keys(&octets) == hidden, "{:?}", rrc.first());
+    }
+
+    // A length of 1 in two octets, the second of which looks like the message.
+    let mut container = samples::source_container();
+    container.rrc = NasPdu(vec![1]);
+    let mut octets = container.encode().unwrap().0;
+    octets.insert(1, 0x80);
+    let hidden = with(Transfer(vec![0; octets.len()]));
+    assert_eq!(without_keys(&with(Transfer(octets))), hidden);
+}
+
+/// Nobody can say where the keys are in a container that cannot be read.
+#[test]
+fn nothing_of_an_unreadable_container_is_left() {
+    let is_required = |message: &Message| matches!(message, Message::HandoverRequired(_));
+    let mut message = samples::ngap().into_iter().find(is_required).unwrap();
+    let mut with = |container: Vec<u8>| {
+        if let Message::HandoverRequired(request) = &mut message {
+            request.container = container.into();
+        }
+        message.encode().unwrap()
+    };
+    // Some are also elsewhere in the message, such as its procedure code. The last one is so long
+    // that it is encoded in several parts.
+    for container in [
+        vec![],
+        vec![0x0C],
+        vec![0x65],
+        vec![0x40],
+        vec![0xAB; 50],
+        vec![0xAB; 40_000],
+    ] {
+        let hidden = with(vec![0; container.len()]);
+        assert!(
+            without_keys(&with(container.clone())) == hidden,
+            "{:?}",
+            container.first()
+        );
+    }
+}
+
+/// It would not fit in the place of the old one.
+#[test]
+fn nothing_is_left_if_a_container_is_encoded_in_a_longer_way() {
+    let is_required = |message: &Message| matches!(message, Message::HandoverRequired(_));
+    let message = samples::ngap().into_iter().find(is_required).unwrap();
+    let Message::HandoverRequired(request) = &message else {
+        panic!("{message:?}");
+    };
+    let container = &request.container.0;
+    let mut octets = message.encode().unwrap();
+    // It is the last element. Before it are its length, that of the element and that of all.
+    let place = octets.len() - container.len();
+    assert_eq!(usize::from(octets[place - 1]), container.len());
+    octets.insert(place - 1, 0x80);
+    octets[place - 2] += 1;
+    octets[3] += 1;
+    assert!(octets[place - 2] < 0x80 && octets[3] < 0x80);
+    assert_eq!(Message::decode(&octets).unwrap().message, message);
+    assert_eq!(without_keys(&octets), vec![0; octets.len()]);
+}
+
+/// A key that is encoded in two parts is not where it is expected.
+#[test]
+fn nothing_is_left_if_a_key_is_not_in_one_piece() {
+    let is_request = |message: &Message| matches!(message, Message::HandoverRequest(_));
+    let message = samples::ngap().into_iter().find(is_request).unwrap();
+    let Message::HandoverRequest(request) = &message else {
+        panic!("{message:?}");
+    };
+    let key = request.security_context.next_hop.as_bytes();
+    let octets = message.encode().unwrap();
+    let is_key = |octets: &[u8]| octets == key;
+    // The elements follow after choice, procedure and criticality, and a length of two octets.
+    assert_eq!(octets[3] & 0xC0, 0x80);
+    let place = octets.windows(32).position(is_key).unwrap() - 5 + 16;
+    // An element that nobody knows comes first and moves half of the key behind the first 16,384
+    // octets, which are the most in one part (X.691 §11.9.3.8).
+    let long = 0x4000 - place - 5;
+    let mut elements = octets[5..8].to_vec();
+    elements[2] += 1;
+    elements.extend([0xFD, 0xE8, 0x40]);
+    elements.extend(u16::try_from(long | 0x8000).unwrap().to_be_bytes());
+    elements.extend(vec![0xAB; long]);
+    elements.extend(&octets[8..]);
+    let (first, second) = elements.split_at(0x4000);
+    assert!((0x80..0x4000).contains(&second.len()));
+    let mut octets = octets[..3].to_vec();
+    octets.push(0xC1);
+    octets.extend(first);
+    octets.extend(u16::try_from(second.len() | 0x8000).unwrap().to_be_bytes());
+    octets.extend(second);
+    assert!(!octets.windows(32).any(is_key));
+    let decoded = Message::decode(&octets).unwrap().message;
+    assert_eq!(decoded, message);
+    assert_eq!(without_keys(&octets), vec![0; octets.len()]);
 }
 
 #[test]

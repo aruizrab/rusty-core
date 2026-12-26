@@ -522,11 +522,12 @@ impl<N: Node, H: Hook<N>, R: Randomness> Sim<N, H, R> {
             publish(&mut self.hook, observer, &event);
         };
         match event {
-            Incident::Restart(state) => {
+            Incident::Restart(mut state) => {
                 let Some(slot) = self.nodes.get_mut(&node) else {
                     return;
                 };
                 happened(FaultEffect::Restarted);
+                state.restart_after(&slot.node);
                 slot.node = state;
                 slot.restarted = true;
                 self.queue.retain(|_, pending| {

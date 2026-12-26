@@ -22,7 +22,10 @@ fn set(numbers: &[u8]) -> BTreeSet<PduSessionId> {
 }
 
 /// What the phone says that has these sessions.
-fn changed(network: &Network, sessions: Option<BTreeSet<PduSessionId>>) -> RegistrationRequest {
+pub(crate) fn changed(
+    network: &Network,
+    sessions: Option<BTreeSet<PduSessionId>>,
+) -> RegistrationRequest {
     RegistrationRequest {
         kind: RegistrationKind::MobilityUpdate,
         requested_slices: None,

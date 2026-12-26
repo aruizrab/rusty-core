@@ -1,4 +1,4 @@
-use alloc::vec::Vec;
+use alloc::{collections::BTreeSet, vec::Vec};
 use core::fmt;
 
 use libm::{exp10, log10, sqrt};
@@ -24,6 +24,16 @@ pub struct Position {
 }
 
 impl Position {
+    /// How far apart two places are, in centimeters, rounded down.
+    #[must_use]
+    pub fn distance(self, other: Self) -> u64 {
+        let [x, y] = [(self.x, other.x), (self.y, other.y)]
+            .map(|(a, b)| (i64::from(a) - i64::from(b)).unsigned_abs());
+        // The sum of two squares below 2^64 needs one bit more.
+        let square = u128::from(x) * u128::from(x) + u128::from(y) * u128::from(y);
+        u64::try_from(square.isqrt()).unwrap_or(u64::MAX)
+    }
+
     fn meters(self) -> (f64, f64) {
         (f64::from(self.x) / 100.0, f64::from(self.y) / 100.0)
     }
@@ -101,6 +111,8 @@ pub enum InvalidCell {
     ResourceBlocks,
     /// Subcarriers cannot have this distance.
     SubcarrierSpacing,
+    /// Another cell has the same number, so the same obstacles would be around both.
+    Id,
 }
 
 impl fmt::Display for InvalidCell {
@@ -110,6 +122,7 @@ impl fmt::Display for InvalidCell {
             Self::Frequency => "the radio model does not cover this frequency",
             Self::ResourceBlocks => "a cell has 1 to 275 resource blocks",
             Self::SubcarrierSpacing => "the subcarrier spacing must be 15, 30, 60 or 120 kHz",
+            Self::Id => "two cells have the same number",
         })
     }
 }
@@ -119,7 +132,7 @@ impl core::error::Error for InvalidCell {}
 /// All cells, and what is between them and the phones.
 ///
 /// A map that is read from a file is checked in the same way as a [new](Self::new) one.
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(try_from = "Unchecked")]
 pub struct RadioMap {
     seed: u64,
@@ -149,10 +162,14 @@ impl RadioMap {
     ///
     /// # Errors
     ///
-    /// If the model does not cover one of the cells.
+    /// If the model does not cover one of the cells, or two have the same [`Cell::id`].
     pub fn new(seed: u64, environment: Environment, cells: Vec<Cell>) -> Result<Self, InvalidCell> {
         for cell in &cells {
             cell.check(environment)?;
+        }
+        let ids: BTreeSet<u64> = cells.iter().map(|cell| cell.id).collect();
+        if ids.len() < cells.len() {
+            return Err(InvalidCell::Id);
         }
         Ok(Self {
             seed,
@@ -324,6 +341,8 @@ mod tests {
             ..CELL
         };
         assert_eq!(check(urban, spacing), Some(InvalidCell::SubcarrierSpacing));
+        let twice = RadioMap::new(1, urban, vec![CELL, CELL]);
+        assert_eq!(twice, Err(InvalidCell::Id));
     }
 
     #[test]

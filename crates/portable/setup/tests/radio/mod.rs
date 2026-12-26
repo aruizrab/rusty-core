@@ -37,6 +37,8 @@ pub(crate) fn radio(
         slices: configuration.slices.clone(),
         n3_address,
         upfs: BTreeMap::from([(configuration.n3_address, UPF)]),
+        inactivity_timer: None,
+        neighbors: std::collections::BTreeMap::new(),
     });
     radio
         .insert(GNB, AnyNode::Gnb(Box::new(gnb.unwrap())), Time::ZERO)
@@ -53,6 +55,7 @@ pub(crate) fn radio(
         k: keys.subscribers[&supi].k.clone(),
         opc: keys.subscribers[&supi].opc.clone(),
         concealment_key,
+        movement: None,
     });
     let phone = AnyNode::Phone(Box::new(phone.unwrap()));
     radio.insert(PHONE, phone, Time::ZERO).unwrap();

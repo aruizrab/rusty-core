@@ -19,9 +19,11 @@ use crate::{
 
 mod faults;
 mod groups;
+mod radio;
 
 use faults::FaultFile;
 use groups::GroupFile;
+use radio::{PositionFile, RadioFile};
 
 pub(crate) const FORMAT: u32 = 1;
 /// The most slices that the subscription of one phone can have. This is our
@@ -38,6 +40,8 @@ pub(crate) const DEFAULT_SESSION: PduSessionId = match PduSessionId::new(1) {
 const DEFAULT_EVERY: Duration = Duration::from_millis(100);
 /// Our choice. There are more than ten measurements for each interval, also if nothing happens.
 pub(crate) const MIN_MEASURE_EVERY: Duration = Duration::from_millis(1);
+/// Our choice. With less, the phone could be let go while the core still answers it.
+const MIN_INACTIVITY: Duration = Duration::from_secs(1);
 
 /// A Rusty Core scenario: one complete experiment.
 #[derive(Deserialize, JsonSchema)]
@@ -52,6 +56,10 @@ pub(crate) struct File {
     seed: u64,
     /// The core network.
     network: NetworkFile,
+    /// How well phones hear the gNBs. Needed for groups that move.
+    #[serde(default, deserialize_with = "present")]
+    #[schemars(with = "RadioFile", transform = without_default)]
+    radio: Option<RadioFile>,
     /// Simulated base stations by name.
     gnbs: BTreeMap<Name, GnbFile>,
     /// Simulated phones by name.
@@ -98,6 +106,21 @@ struct GnbFile {
     /// Tracking area code of its cell: six hexadecimal digits.
     #[schemars(with = "String", regex(pattern = r"^[0-9A-Fa-f]{6}$"))]
     tracking_area: Spanned<Tac>,
+    /// After how long without a message or packet it ends the connection of a phone, such as
+    /// "10s". At least one second. The phone stays registered, and connects again when it has
+    /// something to send or the core calls it. If absent, never.
+    #[serde(default, deserialize_with = "present")]
+    #[schemars(with = "Time", transform = without_default)]
+    inactivity_timer: Option<Spanned<Time>>,
+    /// Where its antenna is. Needed with the section `radio`, and only possible then.
+    #[serde(default, deserialize_with = "present")]
+    #[schemars(with = "PositionFile", transform = without_default)]
+    position: Option<Spanned<PositionFile>>,
+    /// Height of its antenna above the ground in meters. If absent, what is usual in the
+    /// `environment`: 35, 25 or 10.
+    #[serde(default, deserialize_with = "present")]
+    #[schemars(with = "u8", range(min = 10, max = 150), transform = without_default)]
+    height: Option<Spanned<u8>>,
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -580,6 +603,12 @@ impl File {
                     format!("{area} is reserved and cannot be the code of a tracking area"),
                 );
             }
+            if let Some(timer) = &gnb.inactivity_timer
+                && timer.value.0 < MIN_INACTIVITY
+            {
+                let message = "`inactivity_timer` has to be at least `1s`".to_owned();
+                problems.add(timer.referenced, message);
+            }
         }
         let phones = self.phones.values();
         problems.repeats(
@@ -607,6 +636,7 @@ impl File {
             }
         }
         self.check_groups(&mut problems);
+        self.check_radio(&mut problems);
         self.check_timeline(&mut problems);
         if let Some(every) = &self.capture.measure_every
             && every.value.0 < MIN_MEASURE_EVERY
@@ -724,8 +754,11 @@ impl File {
             .map(|interface| interface.value.0)
             .collect();
         interfaces.sort();
+        let radio = self.radio.as_ref().map(RadioFile::radio);
         let gnbs = self.gnbs.into_iter().map(|(name, gnb)| {
             let gnb = Gnb {
+                inactivity_timer: gnb.inactivity_timer.as_ref().map(|time| time.value.0),
+                site: gnb.site(radio.as_ref()),
                 id: gnb.id.value,
                 tracking_area: gnb.tracking_area.value,
             };
@@ -737,6 +770,7 @@ impl File {
                 gnb: phone.gnb.value,
                 subscription: phone.subscription,
                 slice: None,
+                movement: None,
             };
             (name, phone)
         });
@@ -759,6 +793,7 @@ impl File {
                 security: self.network.security,
             },
             gnbs: gnbs.collect(),
+            radio,
             phones: phones.collect(),
             groups: groups.collect(),
             timeline: timeline.collect(),

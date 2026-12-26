@@ -61,9 +61,8 @@
 //! ```
 //!
 //! Then the gNB lets the phone go. If the phone has to leave, the AMF sends the request, and
-//! the phone the answer. A phone without a connection learns nothing yet, because there is no
-//! paging. The AMF only stops to count it as registered, and has it register from the start
-//! when it asks for a service.
+//! the phone the answer. A phone without a connection learns nothing. The AMF only stops to count
+//! it as registered, and has it register from the start when it asks for a service.
 //!
 //! The AMF also tells the UDM about a phone that it rejects after `RegisterAmf`, or that
 //! cannot come back.
@@ -88,6 +87,41 @@
 //! A registered phone that lost its connection asks for a service (TS 24.501 §5.6.1). Both
 //! sides say which sessions they have, so that they agree afterwards. If the AMF cannot check
 //! the request, the phone has to register from the start.
+//!
+//! # When something waits for a phone
+//!
+//! ```text
+//! phone                         AMF                       SMF
+//!  │                            │<─ N1N2MessageTransfer ───│ packets wait in the UPF
+//!  │                            │── attempting ───────────>│
+//!  │<─ Paging, through gNBs ────│                          │
+//!  │── Service Request ────────>│                          │ as above, and the AMF asks
+//!  │                            │── UpdateSmContext ──────>│ for this session by itself
+//! ```
+//!
+//! The AMF has every gNB call the phone that has a cell in the tracking area where the phone was
+//! last (TS 23.502 §4.2.3.3, TS 24.501 §5.6.2). If the phone does not answer three calls, the AMF
+//! tells the SMF.
+//!
+//! # When a phone moves to another gNB
+//!
+//! The gNB of a phone can ask for this while the phone is connected (TS 23.502 §4.9.1.3).
+//!
+//! ```text
+//! old gNB                       AMF                       SMFs, new gNB
+//!  │── Handover Required ──────>│── UpdateSmContext ──────>│ preparing
+//!  │                            │── Handover Request ─────>│ with the next key of the chain
+//!  │                            │<─ its tunnels ───────────│
+//!  │                            │── UpdateSmContext ──────>│ prepared
+//!  │<─ Handover Command ────────│                          │
+//!  │                            │<─ Handover Notify ───────│ the phone is there
+//!  │<─ UE Context Release ──────│── UpdateSmContext ──────>│ completed
+//! ```
+//!
+//! The phone has a second number at the new gNB and keeps only that. What an SMF has for the
+//! phone waits until the end, and so do new keys. If anything goes wrong before, or the old gNB
+//! cancels it, the phone stays where it is and the others are told. A session that the new gNB
+//! does not take loses its user plane.
 //!
 //! # When something goes wrong
 //!
@@ -118,8 +152,14 @@
 //! # What it leaves out
 //!
 //! - It never loses a part of its own state, so it does not start an NG Reset.
-//! - There is no paging. A phone without a connection counts as not reachable.
-//! - It waits for an SMF without a time limit. A phone asks again if nothing happens.
+//! - It calls a phone only for packets, not for a message of the SMF or to tell it to leave
+//!   (issue #415). Nothing is more urgent than something else, so a second SMF has to ask again.
+//! - It waits for an SMF without a time limit, except in a handover. A phone asks again if nothing
+//!   happens.
+//! - A phone without any session cannot be handed over, because the messages for it name at
+//!   least one (TS 38.413 §9.2.3.4). Nothing forwards the packets that the old gNB
+//!   still has (issue #433). If the new gNB takes a session and its SMF then does
+//!   not, the gNB is not told (issue #438).
 //! - Sessions for emergencies, over several accesses, or from another access or 4G.
 //! - It has the SMFs take the user plane down before it lets the gNB release a phone, but
 //!   does not wait for their answers, so that a slow SMF does not hold the radio. TS 23.502
@@ -131,7 +171,7 @@
 //!   the phone wants with it. The phone has to ask for a service. Nor does it ask the UDM for
 //!   other slices than the phone got at first. Both are issue #401.
 //! - When a connected phone gets new keys, the gNB does not get a new one for the radio
-//!   (TS 33.501 §6.9.4.4, issue #141).
+//!   (TS 33.501 §6.9.4.4, issue #141). The next gNB gets one if the phone is handed over.
 //! - There is no PCF, so the steps with it are skipped (TS 23.502 §4.2.2.2.2, steps
 //!   15, 16 and 21b).
 //! - It does not subscribe to changes in the UDM (step 14c).
@@ -155,10 +195,12 @@ extern crate std;
 
 mod authentication;
 mod deregistration;
+mod handover;
 mod interface;
 mod n2;
 mod nas_transport;
 mod ng_setup;
+mod paging;
 mod phones;
 mod refusal;
 mod registration;
@@ -181,6 +223,7 @@ use rusty_core_types::{Dnn, GnbId, Guami, Plmn, Snssai, Supi, Tac};
 use serde::{Deserialize, Serialize};
 
 pub use interface::{Command, Departure, Event, Failure, Message, Timer};
+use paging::Pages;
 use phones::Phones;
 pub use phones::Registration;
 use sessions::contexts::Sessions;
@@ -248,6 +291,7 @@ pub struct Amf {
     gnbs: BTreeMap<NodeId, Gnb>,
     phones: Phones,
     sessions: Sessions,
+    pages: Pages,
     /// The phones for which the UDM was told that this AMF serves them.
     known_to_udm: BTreeSet<Supi>,
 }
@@ -266,6 +310,7 @@ impl Amf {
             gnbs: BTreeMap::new(),
             phones: Phones::default(),
             sessions: Sessions::default(),
+            pages: Pages::default(),
             known_to_udm: BTreeSet::new(),
         })
     }

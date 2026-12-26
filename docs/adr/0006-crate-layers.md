@@ -41,7 +41,8 @@ and expects a failure.
 
 Each function is its own crate, so that dependencies between functions are
 visible in the manifests. Pure crates may depend only on `types`, `codec`,
-`crypto` and `node`, so functions cannot reach each other or a runtime.
+`crypto`, `node` and, since 2026-12-26, `radio`, so functions cannot reach each other or a runtime.
+`radio` is a library like `crypto`: formulas without a state machine.
 
 ## Consequences
 

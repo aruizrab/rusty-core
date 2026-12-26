@@ -81,6 +81,18 @@ pub enum Uplink {
         /// The packet.
         packet: IpPacket,
     },
+    /// The phone hears another gNB clearly better than this one. It stands for a measurement
+    /// report (TS 38.331 §5.5.5) about event A3, and comes again as long as that is so.
+    HearsBetter(NodeId),
+    /// The phone comes from another gNB, which gave it this identity. It stands for the end of a
+    /// reconfiguration with sync (TS 38.331 §5.3.5.3).
+    Arrive(u16),
+    /// The phone has no connection, and listens for pages with this identity from now on. There
+    /// is no such message in RRC: a real gNB sends a page to nobody in particular, and everyone
+    /// in the cell hears it (TS 38.331 §5.3.2). Here the gNB has to know who that is.
+    Listen(STmsi),
+    /// The phone does not listen here any more with this identity.
+    StopListening(STmsi),
     /// The phone drops the connection. There is no such message in RRC. It stands for
     /// what a gNB does to find out that a phone is gone.
     Release,
@@ -96,6 +108,10 @@ impl HideKeys for Uplink {
                 nas: NasPdu(_),
             }
             | Self::Nas(NasPdu(_))
+            | Self::HearsBetter(_)
+            | Self::Arrive(_)
+            | Self::Listen(_)
+            | Self::StopListening(_)
             | Self::Release => self.clone(),
             Self::Data {
                 session,
@@ -131,17 +147,38 @@ pub enum Downlink {
         /// The session.
         session: PduSessionId,
     },
-    /// The connection ends, or there was none.
+    /// The phone has to go to another gNB, with its sessions. It stands for a reconfiguration
+    /// with sync (TS 38.331 §5.3.5.5.2).
+    HandOver {
+        /// The gNB.
+        to: NodeId,
+        /// How that one recognizes the phone.
+        identity: u16,
+    },
+    /// The phone, which came from another gNB, has its connection here now. It stands for the end
+    /// of the random access (TS 38.331 §5.3.5.3).
+    Arrived,
+    /// The core looks for the phone with this identity (TS 38.331 §5.3.2). It is for phones
+    /// without a connection.
+    Page(STmsi),
+    /// The connection ends.
     Release,
+    /// There is no connection for what the phone sent. It is no news if a release came before.
+    NoConnection,
 }
 
 /// NAS messages and packets carry no keys, so this changes nothing.
 impl HideKeys for Downlink {
     fn without_keys(&self) -> Self {
         match self {
-            Self::Reject | Self::Nas(NasPdu(_)) | Self::SessionReady { .. } | Self::Release => {
-                self.clone()
-            }
+            Self::Reject
+            | Self::Nas(NasPdu(_))
+            | Self::SessionReady { .. }
+            | Self::HandOver { .. }
+            | Self::Arrived
+            | Self::Page(_)
+            | Self::Release
+            | Self::NoConnection => self.clone(),
             Self::Data { session, packet } => Self::Data {
                 session: *session,
                 packet: packet.without_keys(),
@@ -155,8 +192,13 @@ impl HideKeys for Downlink {
 pub enum Timer {
     /// Ask the AMF again to accept this gNB.
     RetrySetup,
-    /// The AMF has not let go of a phone that is gone, which has this number.
+    /// The AMF has not let go of a phone that is gone, which has this number. Or it is not there
+    /// yet.
     Release(RanUeNgapId),
+    /// The phone with this number may have been quiet for long enough to let it go.
+    Inactivity(RanUeNgapId),
+    /// The phone with this number should have moved to another gNB.
+    Handover(RanUeNgapId),
 }
 
 /// What a gNB reports about itself.
@@ -190,6 +232,11 @@ pub enum Event {
         phone: NodeId,
         /// The number that the gNB gave it.
         ran_ue_id: RanUeNgapId,
+    },
+    /// The AMF looks for a phone that listens here, and the gNB called it.
+    PhonePaged {
+        /// The phone.
+        phone: NodeId,
     },
     /// A phone was turned away, because the AMF has not accepted the gNB or the
     /// first message of the phone is too long.
@@ -234,6 +281,49 @@ pub enum Event {
         /// Why.
         reason: ReleaseReason,
     },
+    /// The gNB asked the AMF to have another gNB take over a phone.
+    HandoverRequested {
+        /// The phone.
+        phone: NodeId,
+        /// The other gNB.
+        to: NodeId,
+    },
+    /// The other gNB does not take over the phone, which stays.
+    HandoverFailed {
+        /// The phone.
+        phone: NodeId,
+        /// Why, if the AMF said so.
+        cause: Option<Cause>,
+    },
+    /// The other gNB is ready, and the gNB told the phone to go there.
+    PhoneSentAway {
+        /// The phone.
+        phone: NodeId,
+        /// The other gNB.
+        to: NodeId,
+    },
+    /// The gNB is ready for a phone that comes from another one.
+    PhoneExpected {
+        /// The number that the gNB gave it.
+        ran_ue_id: RanUeNgapId,
+    },
+    /// The gNB cannot take over a phone from another one.
+    PhoneNotTaken {
+        /// Why.
+        cause: Cause,
+    },
+    /// A phone came from another gNB.
+    PhoneArrived {
+        /// The phone.
+        phone: NodeId,
+        /// The number that the gNB gave it.
+        ran_ue_id: RanUeNgapId,
+    },
+    /// A phone did not come from another gNB in time, and the gNB asks the AMF to let it go.
+    PhoneNotArrived {
+        /// The number that the gNB gave it.
+        ran_ue_id: RanUeNgapId,
+    },
     /// The AMF did not answer when the gNB asked it several times to let a phone go. The gNB
     /// has forgotten the phone, but the AMF may still take it for connected.
     ReleaseNotAnswered {
@@ -275,6 +365,8 @@ pub enum DropReason {
     NoRoute,
     /// It does not fit in a tunnel.
     TooLong,
+    /// The phone is on its way to or from another gNB.
+    BetweenGnbs,
 }
 
 /// Why a phone is no longer connected.
@@ -294,4 +386,6 @@ pub enum ReleaseReason {
     Reset,
     /// The association with the AMF is lost.
     AmfLost,
+    /// It was sent to another gNB, and the AMF did not say in time that it arrived.
+    HandoverExpired,
 }

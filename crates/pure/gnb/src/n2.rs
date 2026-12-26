@@ -4,10 +4,12 @@ use core::time::Duration;
 
 use rusty_core_codec::ngap::{
     AmfUeNgapId, Cause, CauseProtocol, CauseRadioNetwork, CriticalityDiagnostics,
-    DownlinkNasTransport, ErrorIndication, InitialContextSetupFailure, InitialContextSetupRequest,
+    DownlinkNasTransport, ErrorIndication, HandoverCancel, HandoverNotify,
+    HandoverPreparationFailure, InitialContextSetupFailure, InitialContextSetupRequest,
     InitialContextSetupResponse, InitialUeMessage, Message as Ngap, NgReset, NgSetupFailure,
-    NgSetupResponse, RanUeNgapId, Received, TimeToWait, TriggeringMessage, UeContextReleaseCommand,
-    UeContextReleaseComplete, UeContextReleaseRequest, UeNgapIds, UplinkNasTransport,
+    NgSetupResponse, Paging, RanUeNgapId, Received, TimeToWait, TriggeringMessage,
+    UeContextReleaseCommand, UeContextReleaseComplete, UeContextReleaseRequest, UeNgapIds,
+    UplinkNasTransport,
 };
 
 use crate::{
@@ -18,7 +20,8 @@ use crate::{
 /// The numbers of a phone, as far as a message has them.
 type UeIds = (Option<AmfUeNgapId>, Option<RanUeNgapId>);
 
-const WRONG_STATE: Cause = Cause::Protocol(CauseProtocol::MessageNotCompatibleWithReceiverState);
+pub(crate) const WRONG_STATE: Cause =
+    Cause::Protocol(CauseProtocol::MessageNotCompatibleWithReceiverState);
 
 impl Gnb {
     pub(crate) fn handle_n2(&mut self, octets: &[u8], ctx: &mut Ctx<'_>) {
@@ -56,12 +59,39 @@ impl Gnb {
             Ngap::PduSessionResourceReleaseCommand(command) => {
                 self.release_sessions(command, ignored, ctx);
             }
+            Ngap::HandoverCommand(command) => {
+                let ids = (Some(command.amf_ue_id), Some(command.ran_ue_id));
+                self.handover_commanded(&command, ctx);
+                self.report_ignored(ids, ignored, ctx);
+            }
+            Ngap::HandoverPreparationFailure(failure) => {
+                let ids = (Some(failure.amf_ue_id), Some(failure.ran_ue_id));
+                self.handover_refused(&failure, ctx);
+                self.report_ignored(ids, ignored, ctx);
+            }
+            Ngap::HandoverRequest(request) => self.expect_phone(&request, ignored, ctx),
+            Ngap::HandoverCancelAcknowledge(answer) => {
+                let ids = (Some(answer.amf_ue_id), Some(answer.ran_ue_id));
+                self.cancel_acknowledged(&answer, ctx);
+                self.report_ignored(ids, ignored, ctx);
+            }
+            Ngap::Paging(page) if self.setup == Setup::Complete => {
+                self.page(&page, ctx);
+                self.report_ignored((None, None), ignored, ctx);
+            }
             Ngap::NgReset(reset) if self.setup == Setup::Complete => {
                 self.reset(reset, ignored, ctx);
             }
             Ngap::ErrorIndication(error) => self.error_reported(&error, ctx),
 
-            // Requests that only a gNB sends, or that come before the setup (TS 38.413 §10.4).
+            message => self.refuse_request(message, ctx),
+        }
+    }
+
+    /// Refuses requests that only a gNB sends, or that come before the setup (TS 38.413 §10.4).
+    fn refuse_request(&self, message: Ngap, ctx: &mut Ctx<'_>) {
+        match message {
+            Ngap::Paging(_) => self.refuse(Paging::PROCEDURE_CODE, (None, None), ctx),
             Ngap::NgReset(_) => self.refuse(NgReset::PROCEDURE_CODE, (None, None), ctx),
             Ngap::NgSetupRequest(_) => {
                 let failure = NgSetupFailure {
@@ -71,6 +101,24 @@ impl Gnb {
                 };
                 self.send_n2(failure, ctx);
                 self.unexpected(ctx);
+            }
+            Ngap::HandoverRequired(message) => {
+                let failure = HandoverPreparationFailure {
+                    amf_ue_id: message.amf_ue_id,
+                    ran_ue_id: message.ran_ue_id,
+                    cause: Some(WRONG_STATE),
+                    diagnostics: None,
+                };
+                self.send_n2(failure, ctx);
+                self.unexpected(ctx);
+            }
+            Ngap::HandoverNotify(message) => {
+                let ids = (Some(message.amf_ue_id), Some(message.ran_ue_id));
+                self.refuse(HandoverNotify::PROCEDURE_CODE, ids, ctx);
+            }
+            Ngap::HandoverCancel(message) => {
+                let ids = (Some(message.amf_ue_id), Some(message.ran_ue_id));
+                self.refuse(HandoverCancel::PROCEDURE_CODE, ids, ctx);
             }
             Ngap::InitialUeMessage(message) => {
                 let ids = (None, Some(message.ran_ue_id));
@@ -90,7 +138,7 @@ impl Gnb {
         }
     }
 
-    fn unexpected(&self, ctx: &mut Ctx<'_>) {
+    pub(crate) fn unexpected(&self, ctx: &mut Ctx<'_>) {
         let from = self.config.amf;
         ctx.emit(|| Event::Unexpected { from });
     }
@@ -286,10 +334,19 @@ impl Gnb {
         ran_id: RanUeNgapId,
         ctx: &mut Ctx<'_>,
     ) -> Option<Connection> {
-        self.connections
-            .identify(amf_id, ran_id)
-            .map_err(|cause| self.wrong_phone((Some(amf_id), Some(ran_id)), cause, ctx))
-            .ok()
+        let found = self.connections.identify(amf_id, ran_id);
+        match found {
+            Ok(connection) => {
+                if connection.phone.is_some() {
+                    self.use_connection(ran_id, ctx);
+                }
+                Some(connection)
+            }
+            Err(cause) => {
+                self.wrong_phone((Some(amf_id), Some(ran_id)), cause, ctx);
+                None
+            }
+        }
     }
 
     /// Reports numbers that do not fit, and ends the connections that have one of them.

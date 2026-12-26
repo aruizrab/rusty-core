@@ -4,7 +4,7 @@
 use rusty_core_codec::ngap::{CriticalityDiagnostics, NgReset, NgResetAcknowledge, ResetType};
 use rusty_core_node::{Ctx, NodeId};
 
-use crate::{Amf, Event, n2::send_ngap};
+use crate::{Amf, Event, handover, n2::send_ngap};
 
 impl Amf {
     /// Ends the connections that a gNB does not know any more (§8.7.4.2.2).
@@ -65,6 +65,10 @@ impl Amf {
     /// Ends the connections of all phones at a gNB. The gNB dropped them as well, so it is
     /// not told to.
     fn forget_phones(&mut self, gnb: NodeId, ctx: &mut Ctx<'_, Self>) {
+        // It does not know any more either that it was asked to take others.
+        for id in self.phones.asked_of(gnb) {
+            self.cancel_handover(id, handover::FAILED, ctx);
+        }
         for id in self.phones.at(gnb) {
             self.forget(id, ctx);
         }

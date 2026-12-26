@@ -17,6 +17,7 @@ use rusty_core_types::{Qfi, Teid};
 
 use crate::{
     DropReason, Event, Message, Session, Upf,
+    buffering::DownlinkData,
     filter::{Filter, Way},
     rules::given_address,
 };
@@ -30,20 +31,36 @@ enum Origin<'a> {
 }
 
 /// What the rules want done with a packet.
-struct Orders<'a> {
+pub(crate) struct Orders<'a> {
     forwarding: &'a ForwardingParameters,
     /// What to tell the gNB about the flow.
     flow: Option<Downlink>,
 }
 
+/// What to do with a packet that is not dropped.
+pub(crate) enum Decision<'a> {
+    Forward(Orders<'a>),
+    /// Keep it, and maybe tell the SMF.
+    Buffer(DownlinkData, bool),
+}
+
 /// A user packet, or the example for several.
-struct UserPacket<'a> {
-    octets: &'a [u8],
-    stands_for: Option<Amount>,
+pub(crate) struct UserPacket<'a> {
+    pub(crate) octets: &'a [u8],
+    pub(crate) stands_for: Option<Amount>,
+}
+
+impl<'a> From<&'a IpPacket> for UserPacket<'a> {
+    fn from(packet: &'a IpPacket) -> Self {
+        UserPacket {
+            octets: &packet.octets,
+            stands_for: packet.stands_for,
+        }
+    }
 }
 
 impl UserPacket<'_> {
-    fn amount(&self) -> Amount {
+    pub(crate) fn amount(&self) -> Amount {
         self.stands_for.unwrap_or(Amount {
             packets: 1,
             octets: self.octets.len() as u64,
@@ -104,12 +121,11 @@ impl Session {
     }
 
     /// What to do with packets of this detection rule.
-    fn orders(&self, pdr: &CreatePdr, way: Way) -> Result<Orders<'_>, DropReason> {
+    pub(crate) fn decide(&self, pdr: &CreatePdr, way: Way) -> Result<Decision<'_>, DropReason> {
         let rules = self.rules();
         let far = pdr.far.and_then(|id| rules.fars.get(&id));
-        let far = far.filter(|far| far.action == ApplyAction::FORW);
-        let forwarding = far.and_then(|far| far.forwarding.as_ref());
-        let forwarding = forwarding.ok_or(DropReason::Rule)?;
+        let far = far.filter(|far| far.action != ApplyAction::DROP);
+        let far = far.ok_or(DropReason::Rule)?;
 
         // One closed gate is enough (TS 29.244 §5.4.3).
         let qers = || pdr.qers.iter().filter_map(|id| rules.qers.get(id));
@@ -122,12 +138,19 @@ impl Session {
         }
 
         // These rules also mark the packets with their flow (TS 29.244 §5.4.2).
-        let flow = qers().find_map(|qer| qer.qfi).map(|flow| Downlink {
+        let flow = qers().find_map(|qer| qer.qfi);
+        if far.action.contains(ApplyAction::BUFF) {
+            let data = DownlinkData { far: far.id, flow };
+            let notifies = far.action.contains(ApplyAction::NOCP);
+            return Ok(Decision::Buffer(data, notifies));
+        }
+        let forwarding = far.forwarding.as_ref().ok_or(DropReason::Rule)?;
+        let flow = flow.map(|flow| Downlink {
             reflective: qers().any(|qer| qer.reflective == Some(true)),
             paging_policy: qers().find_map(|qer| qer.paging_policy),
             ..Downlink::new(flow)
         });
-        Ok(Orders { forwarding, flow })
+        Ok(Decision::Forward(Orders { forwarding, flow }))
     }
 }
 
@@ -195,7 +218,7 @@ impl Upf {
         ctx: &mut Ctx<'_, Self>,
     ) {
         let Some(id) = self.session_of_tunnel(teid) else {
-            self.drop(None, DropReason::UnknownTunnel, packet, ctx);
+            self.drop(None, DropReason::UnknownTunnel, packet.amount(), ctx);
             // Silent if the packet names no tunnel (TS 29.281 §7.3.1), and for a while
             // after the start (TS 23.527 §4.3.2).
             if teid != Teid(0) && ctx.now() >= self.silent_until {
@@ -214,7 +237,7 @@ impl Upf {
             return;
         };
         if self.config.checks_senders && !self.serves(gnb, id) {
-            self.drop(Some(id), DropReason::WrongSender, packet, ctx);
+            self.drop(Some(id), DropReason::WrongSender, packet.amount(), ctx);
             return;
         }
         if packet.octets.is_empty() {
@@ -251,10 +274,7 @@ impl Upf {
             ctx.emit(|| Event::Ignored);
             return;
         };
-        let packet = UserPacket {
-            octets: &packet.octets,
-            stands_for: packet.stands_for,
-        };
+        let packet = UserPacket::from(packet);
         let phone = Ipv4Header::decode(packet.octets).map(|header| header.destination);
         let sessions = phone.map(|phone| (phone, Seid(0))..=(phone, Seid(u64::MAX)));
         let sessions = sessions.map(|range| self.phones.range(range));
@@ -290,26 +310,38 @@ impl Upf {
                     None => Err(DropReason::NoMatch),
                     Some((&id, found, pdr)) => {
                         session = Some(id);
-                        let orders = found.orders(pdr, way);
-                        orders.and_then(|orders| self.send(&orders, packet, ctx))
+                        match found.decide(pdr, way) {
+                            Ok(Decision::Forward(orders)) => self.send(&orders, packet, ctx),
+                            Ok(Decision::Buffer(data, notifies)) => {
+                                let pdr = pdr.id;
+                                return self.buffer(id, pdr, (data, notifies), packet, ctx);
+                            }
+                            Err(reason) => Err(reason),
+                        }
                     }
                 }
             }
         };
         if let Err(reason) = result {
-            self.drop(session, reason, packet, ctx);
-        } else if let Some(session) = session.and_then(|id| self.sessions.get_mut(&id)) {
+            self.drop(session, reason, packet.amount(), ctx);
+        } else if let Some(id) = session {
+            self.count_forwarded(id, way, packet.amount());
+        }
+    }
+
+    pub(crate) fn count_forwarded(&mut self, id: Seid, way: Way, amount: Amount) {
+        if let Some(session) = self.sessions.get_mut(&id) {
             session.count(|traffic| {
                 let sum = match way {
                     Way::Uplink => &mut traffic.uplink,
                     Way::Downlink => &mut traffic.downlink,
                 };
-                *sum = sum.plus(packet.amount());
+                *sum = sum.plus(amount);
             });
         }
     }
 
-    fn send(
+    pub(crate) fn send(
         &self,
         orders: &Orders<'_>,
         packet: &UserPacket<'_>,
@@ -350,14 +382,13 @@ impl Upf {
         is_clear.then_some(*node)
     }
 
-    fn drop(
+    pub(crate) fn drop(
         &mut self,
         id: Option<Seid>,
         reason: DropReason,
-        packet: &UserPacket<'_>,
+        amount: Amount,
         ctx: &mut Ctx<'_, Self>,
     ) {
-        let amount = packet.amount();
         if let Some(session) = id.and_then(|id| self.sessions.get_mut(&id)) {
             session.count(|traffic| traffic.dropped = traffic.dropped.plus(amount));
         }

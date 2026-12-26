@@ -19,7 +19,7 @@ use rusty_core_codec::pfcp::{
 use rusty_core_node::{Ctx, NodeId, Time, TimerId};
 use serde::{Deserialize, Serialize};
 
-use crate::{End, Event, Timer, Upf};
+use crate::{End, Event, Purpose, Timer, Upf};
 
 /// Time between a heartbeat and the next. Our choice: the shortest that TS 23.007 §20.1
 /// allows for the echo of GTP, which has the same purpose.
@@ -176,6 +176,7 @@ impl Upf {
         let ended = sessions.filter(|(_, session)| session.smf() == smf);
         let ended: Vec<_> = ended.map(|(&id, _)| id).collect();
         for &id in &ended {
+            self.give_up_buffered(id, ctx);
             self.remove(id);
         }
         let sessions = ended.len();
@@ -194,7 +195,10 @@ impl Upf {
         let request = HeartbeatRequest {
             started: self.started,
         };
-        if let Err(error) = self.delivery.request(smf, None, request, (), ctx) {
+        if let Err(error) = self
+            .delivery
+            .request(smf, None, request, Purpose::Heartbeat, ctx)
+        {
             ctx.emit(|| Event::NotSent(error));
         }
     }

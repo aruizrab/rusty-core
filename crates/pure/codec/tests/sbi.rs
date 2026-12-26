@@ -11,7 +11,7 @@ use rusty_core_codec::{
     ngap::Transfer,
     sbi::{
         Challenge, Request, RequestId, Response, Resynchronization,
-        namf::{self, N1N2MessageTransfer, Transferred},
+        namf::{self, N1N2MessageTransfer, NotifyTransferFailure, Transferred},
         nausf::{self, Answer, AuthCtxId, Authentication, Confirm, Confirmation},
         nsmf::{
             self, CreateError, CreateSmContext, Error, FromGnb, NotifySmContextStatus,
@@ -129,6 +129,7 @@ fn session_operations_are_saved_and_have_no_keys() {
             nas: Some(request()),
             gnb,
             user_plane: Some(nsmf::UserPlaneState::Deactivated),
+            handover: Some(nsmf::HandoverState::Preparing),
         },
     };
     let release = Request {
@@ -145,12 +146,21 @@ fn session_operations_are_saved_and_have_no_keys() {
         nsmf::Message::UpdateSmContext(update(Some(FromGnb::SetUp(transfer())))),
         nsmf::Message::UpdateSmContext(update(Some(FromGnb::NotSetUp(transfer())))),
         nsmf::Message::UpdateSmContext(update(Some(FromGnb::Released(transfer())))),
+        nsmf::Message::UpdateSmContext(update(Some(FromGnb::HandoverRequired(transfer())))),
+        nsmf::Message::UpdateSmContext(update(Some(FromGnb::HandoverAccepted(transfer())))),
+        nsmf::Message::UpdateSmContext(update(Some(FromGnb::HandoverRefused(transfer())))),
         nsmf::Message::UpdateSmContextResponse(updated(None)),
+        nsmf::Message::UpdateSmContextResponse(updated(Some(ToGnb::HandOver(transfer())))),
         nsmf::Message::UpdateSmContextResponse(updated(Some(ToGnb::SetUp(transfer())))),
         nsmf::Message::UpdateSmContextResponse(update(None).respond(Err(UpdateError {
             error: Error::ContextNotFound,
             nas: None,
             gnb: Some(ToGnb::Release(transfer())),
+        }))),
+        nsmf::Message::UpdateSmContextResponse(update(None).respond(Err(UpdateError {
+            error: Error::HandoverRefused,
+            nas: None,
+            gnb: Some(ToGnb::DoNotHandOver(transfer())),
         }))),
         nsmf::Message::ReleaseSmContextResponse(release.respond(Ok(()))),
         nsmf::Message::ReleaseSmContextResponse(release.respond(Err(Error::ContextNotFound))),
@@ -212,6 +222,7 @@ fn what_an_smf_starts_is_saved_and_has_no_keys() {
             nas,
             gnb,
             skip_if_idle: true,
+            notify: Some(SmContextRef(7)),
         },
     };
     let nas = Some(NasContainer(vec![0x2E, 5, 1, 0xC2]));
@@ -222,6 +233,20 @@ fn what_an_smf_starts_is_saved_and_has_no_keys() {
         namf::Message::N1N2MessageTransferResponse(both.respond(Err(namf::Error::UeNotReachable))),
         namf::Message::N1N2MessageTransfer(both),
         namf::Message::N1N2MessageTransfer(transfer(None, None)),
+    ]);
+
+    let not_reached = Request {
+        id: ID,
+        operation: NotifyTransferFailure {
+            context: SmContextRef(7),
+        },
+    };
+    check_without_keys(vec![
+        namf::Message::NotifyTransferFailureResponse(not_reached.respond(Ok(()))),
+        namf::Message::NotifyTransferFailureResponse(
+            not_reached.respond(Err(namf::Error::ContextNotFound)),
+        ),
+        namf::Message::NotifyTransferFailure(not_reached),
     ]);
 
     let gone = Request {

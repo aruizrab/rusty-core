@@ -54,6 +54,19 @@ impl RadioSession {
 pub(crate) struct RadioSessions(SmallMap<PduSessionId, RadioSession>);
 
 impl RadioSessions {
+    /// A gNB has these sessions, although it was not told to set them up one by one.
+    pub(crate) fn with(sessions: &[PduSessionId]) -> Self {
+        let mut radio = SmallMap::default();
+        for session in sessions {
+            let there = RadioSession {
+                is_there: true,
+                pending: VecDeque::new(),
+            };
+            radio.insert(*session, there);
+        }
+        Self(radio)
+    }
+
     /// Records that the gNB was told to do something.
     pub(crate) fn told(&mut self, session: PduSessionId, task: Task, client: Client) {
         let mut radio = self.0.remove(&session).unwrap_or_default();

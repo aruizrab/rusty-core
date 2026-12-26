@@ -196,6 +196,7 @@ impl Smf {
             nas,
             gnb,
             skip_if_idle: true,
+            notify: None,
         };
         let request = |id| namf::Message::N1N2MessageTransfer(Request { id, operation }).into();
         self.ask(id, amf, request, ctx);

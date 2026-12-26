@@ -13,7 +13,7 @@ use rusty_core_codec::{
     ngap,
     pfcp::{self, delivery::Datagram},
     sbi::{Response, namf, nausf, nsmf, nudm},
-    traffic::Amount,
+    traffic::{Amount, IpPacket},
 };
 use rusty_core_crypto::NasAlgorithm;
 use rusty_core_data_network as data_network;
@@ -50,7 +50,7 @@ pub(crate) fn describe(
         EventKind::Reported(Event::Upf(event)) => upf_event(event, names),
         EventKind::Reported(Event::DataNetwork(event)) => data_network_event(event, names),
         EventKind::Reported(Event::Gnb(event)) => gnb_event(event, names),
-        EventKind::Reported(Event::Phone(event)) => phone_event(event, names),
+        EventKind::Reported(Event::Phone(event)) => phone_event(event, names)?,
         // There are many, and nobody wants to read them one by one.
         EventKind::Reported(Event::Measured(_)) => return None,
         EventKind::Reported(Event::Misdirected { from }) => {
@@ -110,6 +110,10 @@ fn message_name(message: &Message) -> String {
             namf::Message::N1N2MessageTransferResponse(Response { result: Err(_), .. }) => {
                 "message transfer error"
             }
+            namf::Message::NotifyTransferFailure(_) => "notice that a phone was not reached",
+            namf::Message::NotifyTransferFailureResponse(_) => {
+                "answer to the notice that a phone was not reached"
+            }
         }
         .to_owned(),
         Message::Nsmf(message) => match message {
@@ -161,21 +165,9 @@ fn message_name(message: &Message) -> String {
             format!("{name} ({} octets)", octets.len())
         }
         Message::N3(datagram) => tunnel_packet_name(&datagram.octets),
-        Message::N6(packet) => format!("IP packet ({} octets)", packet.octets.len()),
-        Message::Uplink(gnb::Uplink::Connect { .. }) => "radio connection request".to_owned(),
-        Message::Uplink(gnb::Uplink::Release) => "loss of the radio connection".to_owned(),
-        Message::Uplink(gnb::Uplink::Data { packet, .. })
-        | Message::Downlink(gnb::Downlink::Data { packet, .. }) => {
-            format!("IP packet ({} octets)", packet.octets.len())
-        }
-        Message::Uplink(gnb::Uplink::Nas(_)) | Message::Downlink(gnb::Downlink::Nas(_)) => {
-            "NAS message".to_owned()
-        }
-        Message::Downlink(gnb::Downlink::Reject) => "radio connection reject".to_owned(),
-        Message::Downlink(gnb::Downlink::SessionReady { .. }) => {
-            "radio setup of a session".to_owned()
-        }
-        Message::Downlink(gnb::Downlink::Release) => "radio connection release".to_owned(),
+        Message::N6(packet) => packet_name(packet),
+        Message::Uplink(uplink) => uplink_name(uplink),
+        Message::Downlink(downlink) => downlink_name(downlink),
         Message::Command(command) => command_name(command),
         // Leaves out which phone it is.
         Message::AmfCommand(amf::Command::Deregister { cause, .. }) => {
@@ -185,6 +177,39 @@ fn message_name(message: &Message) -> String {
             format!("command to end session {session} of a phone: {cause:?}")
         }
     }
+}
+
+fn uplink_name(uplink: &gnb::Uplink) -> String {
+    match uplink {
+        gnb::Uplink::Connect { .. } => "radio connection request",
+        gnb::Uplink::Nas(_) => "NAS message",
+        gnb::Uplink::Data { packet, .. } => return packet_name(packet),
+        gnb::Uplink::HearsBetter(_) => "report of a better gNB",
+        gnb::Uplink::Arrive(_) => "arrival from another gNB",
+        gnb::Uplink::Listen(_) => "phone listens for pages",
+        gnb::Uplink::StopListening(_) => "phone ignores pages",
+        gnb::Uplink::Release => "loss of the radio connection",
+    }
+    .to_owned()
+}
+
+fn downlink_name(downlink: &gnb::Downlink) -> String {
+    match downlink {
+        gnb::Downlink::Reject => "radio connection reject",
+        gnb::Downlink::Nas(_) => "NAS message",
+        gnb::Downlink::Data { packet, .. } => return packet_name(packet),
+        gnb::Downlink::SessionReady { .. } => "radio setup of a session",
+        gnb::Downlink::HandOver { .. } => "command to go to another gNB",
+        gnb::Downlink::Arrived => "welcome from the new gNB",
+        gnb::Downlink::Page(_) => "page",
+        gnb::Downlink::Release => "radio connection release",
+        gnb::Downlink::NoConnection => "missing connection",
+    }
+    .to_owned()
+}
+
+fn packet_name(packet: &IpPacket) -> String {
+    format!("IP packet ({} octets)", packet.octets.len())
 }
 
 fn tunnel_packet_name(octets: &[u8]) -> String {
@@ -260,6 +285,7 @@ const fn misbehavior(how: ue::Misbehavior) -> &'static str {
     }
 }
 
+#[expect(clippy::too_many_lines, reason = "a table with one entry per event")]
 fn amf_event(event: &amf::Event, names: &BTreeMap<NodeId, String>) -> String {
     match event {
         amf::Event::PhoneConnected { phone, gnb } => {
@@ -304,6 +330,24 @@ fn amf_event(event: &amf::Event, names: &BTreeMap<NodeId, String>) -> String {
         }
         amf::Event::PhoneSilent(phone) => {
             format!("got no answer from phone {} and gives up", phone.get())
+        }
+        amf::Event::HandoverStarted { phone, gnb } => format!(
+            "is asked to have phone {} handed over to {}",
+            phone.get(),
+            name(names, *gnb)
+        ),
+        amf::Event::HandedOver {
+            phone,
+            new_number,
+            gnb,
+        } => format!(
+            "handed phone {} over to {}, where it has the number {}",
+            phone.get(),
+            name(names, *gnb),
+            new_number.get()
+        ),
+        amf::Event::HandoverFailed { phone, cause } => {
+            format!("gave up the handover of phone {}: {cause:?}", phone.get())
         }
         amf::Event::PhoneTurnedAway(gnb) => format!(
             "turned away a phone at {}: its message is too long, or too many did not prove who they are",
@@ -531,6 +575,7 @@ fn gnb_event(event: &gnb::Event, names: &BTreeMap<NodeId, String>) -> String {
         }
         gnb::Event::PhoneConnected { phone, .. } => format!("connected {}", name(phone)),
         gnb::Event::PhoneRejected { phone } => format!("turned {} away", name(phone)),
+        gnb::Event::PhonePaged { phone } => format!("called {}", name(phone)),
         gnb::Event::PhoneContextSetUp { phone } => {
             format!("can serve {}", name(phone))
         }
@@ -547,6 +592,27 @@ fn gnb_event(event: &gnb::Event, names: &BTreeMap<NodeId, String>) -> String {
         ),
         gnb::Event::SessionReleased { phone, session } => {
             format!("released data session {session} of {}", name(phone))
+        }
+        gnb::Event::HandoverRequested { phone, to } => {
+            format!("wants to hand {} over to {}", name(phone), name(to))
+        }
+        gnb::Event::HandoverFailed { phone, cause } => {
+            format!("keeps {}: {}", name(phone), reason(*cause))
+        }
+        gnb::Event::PhoneSentAway { phone, to } => {
+            format!("sent {} to {}", name(phone), name(to))
+        }
+        gnb::Event::PhoneExpected { ran_ue_id } => {
+            format!("expects phone {} from another gNB", ran_ue_id.0)
+        }
+        gnb::Event::PhoneNotTaken { cause } => {
+            format!("cannot take a phone from another gNB: {cause:?}")
+        }
+        gnb::Event::PhoneArrived { phone, ran_ue_id } => {
+            format!("took over {} as phone {}", name(phone), ran_ue_id.0)
+        }
+        gnb::Event::PhoneNotArrived { ran_ue_id } => {
+            format!("waited in vain for phone {}", ran_ue_id.0)
         }
         gnb::Event::PhoneReleased { phone, reason, .. } => {
             format!("released {}: {reason:?}", name(phone))
@@ -576,8 +642,10 @@ fn gnb_event(event: &gnb::Event, names: &BTreeMap<NodeId, String>) -> String {
     }
 }
 
-fn phone_event(event: &ue::Event, names: &BTreeMap<NodeId, String>) -> String {
-    match event {
+fn phone_event(event: &ue::Event, names: &BTreeMap<NodeId, String>) -> Option<String> {
+    Some(match event {
+        // Like the measurements of the network, there are too many.
+        ue::Event::Measured { .. } => return None,
         ue::Event::NetworkAuthenticated => "believes the network and answers it".to_owned(),
         ue::Event::ChallengeRefused(cause) => {
             format!("does not accept the challenge of the network: {cause:?}")
@@ -597,6 +665,7 @@ fn phone_event(event: &ue::Event, names: &BTreeMap<NodeId, String>) -> String {
         ue::Event::RegistrationFailed(failure) => format!("could not register: {failure}"),
         ue::Event::WillRetry { after } => format!("will try to register again in {after:?}"),
         ue::Event::Disconnected(failure) => format!("dropped its connection: {failure}"),
+        ue::Event::Paged => "was called by the network".to_owned(),
         ue::Event::ServiceAccepted => "is served again".to_owned(),
         ue::Event::RegistrationUpdated => "updated its registration".to_owned(),
         ue::Event::RegistrationUpdateFailed(failure) => {
@@ -666,12 +735,14 @@ fn phone_event(event: &ue::Event, names: &BTreeMap<NodeId, String>) -> String {
         ue::Event::TrafficReceived { session, amount } => {
             format!("got {} of traffic in data session {session}", size(*amount))
         }
+        ue::Event::HandedOver { to } => format!("moves to {}", name(names, *to)),
+        ue::Event::NotArrived { at } => format!("got no answer from {}", name(names, *at)),
         ue::Event::Misbehaves(how) => format!("starts to {}", misbehavior(*how)),
         ue::Event::NothingToReplay => "has sent nothing that it could replay".to_owned(),
         ue::Event::PacketDropped { session } => {
             format!("dropped a packet that it did not expect in data session {session}")
         }
-    }
+    })
 }
 
 /// An IPv6 address is not complete yet, so this shows the link-local one
@@ -767,7 +838,7 @@ mod tests {
                 "could not close data session 1: the session is not open",
             ),
         ] {
-            assert_eq!(phone_event(&event, &BTreeMap::new()), text);
+            assert_eq!(phone_event(&event, &BTreeMap::new()).as_deref(), Some(text));
         }
     }
 

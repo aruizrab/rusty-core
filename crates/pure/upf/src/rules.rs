@@ -7,11 +7,11 @@ use alloc::{
 use core::net::Ipv4Addr;
 
 use rusty_core_codec::pfcp::{
-    Addresses, ApplyAction, BarId, Cause, CreateFar, CreatePdr, CreateQer, CreatedPdr,
+    Addresses, ApplyAction, BarId, Cause, CreateBar, CreateFar, CreatePdr, CreateQer, CreatedPdr,
     DestinationInterface, Direction, FailedRuleId, Family, FarId, ForwardingParameters,
     LocalTunnel, ModificationFlags, OuterHeaderRemoval, Pdi, PdrId, PhoneAddress, PhoneTraffic,
-    QerId, RemoveFar, RemovePdr, RemoveQer, SourceInterface, Tunnel, UpdateFar, UpdatePdr,
-    UpdateQer, UrrId,
+    QerId, RemoveBar, RemoveFar, RemovePdr, RemoveQer, SourceInterface, Tunnel, UpdateBar,
+    UpdateFar, UpdatePdr, UpdateQer, UrrId,
 };
 use rusty_core_types::{SmallMap, Teid};
 use serde::{Deserialize, Serialize};
@@ -31,6 +31,9 @@ pub struct Rules {
     pub fars: SmallMap<FarId, CreateFar>,
     /// Rules for quality of service.
     pub qers: SmallMap<QerId, CreateQer>,
+    /// The buffering action rule. A session has at most one (TS 29.244 §5.2.4.1), and it is
+    /// empty.
+    pub bar: Option<BarId>,
 }
 
 impl Rules {
@@ -58,7 +61,8 @@ impl Rules {
     /// Whether the detection rule and its forwarding rule fit together. A packet from the
     /// phone cannot be forwarded with the tunnel header that it came with. No packet goes
     /// back to where it came from. Among gNBs, only a handover with indirect forwarding
-    /// needs that (TS 29.244 §8.2.2), which the UPF does not support.
+    /// needs that (TS 29.244 §8.2.2), which the UPF does not support. Only packets for a phone
+    /// have a reason to wait.
     fn fits(&self, pdr: &CreatePdr) -> bool {
         let far = pdr.far.and_then(|id| self.fars.get(&id));
         let forwards = far.filter(|far| far.action == ApplyAction::FORW);
@@ -66,9 +70,14 @@ impl Rules {
         let destination = destination.map(|forwarding| forwarding.destination);
         match pdr.detection.source {
             SourceInterface::Access => {
-                destination.is_none()
-                    || destination == Some(DestinationInterface::Core)
-                        && pdr.outer_header_removal.is_some()
+                let waits = far.is_some_and(|far| far.action.contains(ApplyAction::BUFF));
+                match destination {
+                    None => !waits,
+                    Some(destination) => {
+                        destination == DestinationInterface::Core
+                            && pdr.outer_header_removal.is_some()
+                    }
+                }
             }
             _ => destination != Some(DestinationInterface::Core),
         }
@@ -125,11 +134,6 @@ pub(crate) fn refuse_usage_reports(urr: Option<UrrId>) -> Result<(), Refusal> {
     urr.map_or(Ok(()), |id| Err(failed(FailedRuleId::Urr(id))))
 }
 
-/// The UPF does not buffer anything yet.
-pub(crate) fn refuse_buffering(bar: Option<BarId>) -> Result<(), Refusal> {
-    bar.map_or(Ok(()), |id| Err(failed(FailedRuleId::Bar(id))))
-}
-
 /// Rules that a request changes. They only count once [`Change::finish`] returns them,
 /// so a request that fails halfway changes nothing.
 pub(crate) struct Change<F> {
@@ -183,6 +187,40 @@ impl<F: FnMut() -> Teid> Change<F> {
             for pdr in self.rules.pdrs.values_mut() {
                 pdr.qers.retain(|qer| qer != id);
             }
+        }
+        Ok(())
+    }
+
+    /// Adds the buffering action rule. How many packets to buffer needs the feature UDBC
+    /// (TS 29.244 §5.2.4.1), which the UPF does not have.
+    pub(crate) fn create_bar(&mut self, bar: Option<&CreateBar>) -> Result<(), Refusal> {
+        let Some(&CreateBar { id, packets }) = bar else {
+            return Ok(());
+        };
+        let is_possible = packets.is_none() && self.rules.bar.is_none();
+        ensure(is_possible, FailedRuleId::Bar(id))?;
+        self.rules.bar = Some(id);
+        Ok(())
+    }
+
+    /// Changes nothing, because the rule stays empty.
+    pub(crate) fn update_bar(&self, bar: Option<&UpdateBar>) -> Result<(), Refusal> {
+        let Some(&UpdateBar { id, packets }) = bar else {
+            return Ok(());
+        };
+        let is_possible = packets.is_none() && self.rules.bar == Some(id);
+        ensure(is_possible, FailedRuleId::Bar(id))
+    }
+
+    /// The forwarding rules forget it (TS 29.244 §6.3.3.3).
+    pub(crate) fn remove_bar(&mut self, bar: Option<&RemoveBar>) -> Result<(), Refusal> {
+        let Some(&RemoveBar { id }) = bar else {
+            return Ok(());
+        };
+        ensure(self.rules.bar == Some(id), FailedRuleId::Bar(id))?;
+        self.rules.bar = None;
+        for far in self.rules.fars.values_mut() {
+            far.bar = None;
         }
         Ok(())
     }
@@ -358,6 +396,10 @@ impl<F: FnMut() -> Teid> Change<F> {
             SourceInterface::Access => has_tunnel,
             _ => has_phone && detection.flows.is_empty(),
         };
+        for far in self.rules.fars.values() {
+            let exists = far.bar.is_none() || far.bar == self.rules.bar;
+            ensure(exists, FailedRuleId::Far(far.id))?;
+        }
         let mut order = Vec::new();
         for pdr in self.rules.pdrs.values() {
             let rule = FailedRuleId::Pdr(pdr.id);
@@ -390,7 +432,7 @@ const fn can_remove_header(header: Option<OuterHeaderRemoval>) -> bool {
     )
 }
 
-/// The UPF can drop packets, or forward them to phones in a tunnel over IPv4 and to data
+/// The UPF can drop packets, keep them, or forward them to phones in a tunnel over IPv4 and to data
 /// networks without one. The marking goes into the header of the tunnel
 /// (TS 23.501 §5.8.2.7), so it needs one.
 fn can_apply(far: &CreateFar) -> bool {
@@ -407,11 +449,11 @@ fn can_apply(far: &CreateFar) -> bool {
             && (to_phone || forwarding.transport_level_marking.is_none())
     };
     let action = match far.action {
-        ApplyAction::DROP => true,
+        ApplyAction::DROP | ApplyAction::BUFF => true,
         ApplyAction::FORW => forwarding.is_some_and(is_complete),
-        _ => false,
+        other => other == ApplyAction::BUFF | ApplyAction::NOCP,
     };
-    action && forwarding.is_none_or(is_known) && far.bar.is_none()
+    action && forwarding.is_none_or(is_known)
 }
 
 /// `None` if the update leaves out something that the rule does not have either, or asks

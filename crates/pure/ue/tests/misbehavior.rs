@@ -47,7 +47,12 @@ impl Log {
         let sent = self.sent.iter().filter_map(|(_, uplink)| match uplink {
             Uplink::Connect { nas, .. } => Some((true, &nas.0[..])),
             Uplink::Nas(NasPdu(octets)) => Some((false, &octets[..])),
-            Uplink::Release | Uplink::Data { .. } => None,
+            Uplink::HearsBetter(_)
+            | Uplink::Arrive(_)
+            | Uplink::Listen(_)
+            | Uplink::StopListening(_)
+            | Uplink::Release
+            | Uplink::Data { .. } => None,
         });
         sent.collect()
     }
@@ -80,7 +85,14 @@ fn remembering() -> (Bench, Vec<Uplink>) {
     sim.send(GNB, PHONE, message, &mut log);
     sim.run_until(Time::ZERO, &mut log);
     let sent = log.sent.into_iter().map(|(_, uplink)| uplink).collect();
-    (Bench { sim, network: None }, sent)
+    (
+        Bench {
+            sim,
+            network: None,
+            listens: None,
+        },
+        sent,
+    )
 }
 
 #[test]

@@ -8,7 +8,7 @@ use rusty_core_codec::{
         SecurityContext, UlNasTransport,
     },
     ngap::{
-        self, Cause, CauseNas, NasPdu, PduSessionResourceReleaseCommand,
+        self, Cause, CauseNas, CauseRadioNetwork, NasPdu, PduSessionResourceReleaseCommand,
         PduSessionResourceReleaseResponse, PduSessionResourceSetupResponse, ReleaseCommandTransfer,
         SessionItem, Transfer, UeContextReleaseRequest,
     },
@@ -126,7 +126,7 @@ fn answer_creation(
     network.send(smf, Sent::Nsmf(response))
 }
 
-fn answer_update(
+pub(crate) fn answer_update(
     network: &mut Network,
     request: &Request<UpdateSmContext>,
     result: Result<Updated, UpdateError>,
@@ -150,7 +150,7 @@ pub(crate) fn open(
 }
 
 /// An SMF has something for the gNB and the phone.
-fn transfer(network: &mut Network, smf: NodeId, number: u8, gnb: ToGnb) -> Log {
+pub(crate) fn transfer(network: &mut Network, smf: NodeId, number: u8, gnb: ToGnb) -> Log {
     let operation = N1N2MessageTransfer {
         supi: supi(),
         session: session(number),
@@ -158,20 +158,21 @@ fn transfer(network: &mut Network, smf: NodeId, number: u8, gnb: ToGnb) -> Log {
         nas: Some(container(0xC2)),
         gnb: Some(gnb),
         skip_if_idle: false,
+        notify: None,
     };
     let id = RequestId(7);
     let message = namf::Message::N1N2MessageTransfer(Request { id, operation });
     network.send(smf, Sent::Namf(message))
 }
 
-fn transferred(result: Result<Transferred, namf::Error>) -> [Sent; 1] {
+pub(crate) fn transferred(result: Result<Transferred, namf::Error>) -> [Sent; 1] {
     let id = RequestId(7);
     let response = namf::Message::N1N2MessageTransferResponse(Response { id, result });
     [Sent::Namf(response)]
 }
 
 /// Has the gNB set the session up, which it has not answered yet.
-fn offer(network: &mut Network, number: u8) {
+pub(crate) fn offer(network: &mut Network, number: u8) {
     let log = transfer(network, SMF, number, ToGnb::SetUp(Transfer(vec![1])));
     assert_eq!(log.smf, transferred(Ok(Transferred::Initiated)));
     assert!(matches!(
@@ -180,7 +181,7 @@ fn offer(network: &mut Network, number: u8) {
     ));
 }
 
-fn items(numbers: &[u8]) -> Option<Vec<SessionItem>> {
+pub(crate) fn items(numbers: &[u8]) -> Option<Vec<SessionItem>> {
     let item = |number: &u8| SessionItem {
         session: session(*number),
         transfer: Transfer(vec![*number]),
@@ -189,7 +190,7 @@ fn items(numbers: &[u8]) -> Option<Vec<SessionItem>> {
 }
 
 /// The gNB says how it went. The octets about a session are its number.
-fn gnb_set_up(network: &mut Network, set_up: &[u8], failed: &[u8]) -> Log {
+pub(crate) fn gnb_set_up(network: &mut Network, set_up: &[u8], failed: &[u8]) -> Log {
     network.n2(PduSessionResourceSetupResponse {
         amf_ue_id: network.id,
         ran_ue_id: network.ran_id(),
@@ -215,6 +216,7 @@ fn from_gnb(context: SmContextRef, gnb: FromGnb) -> UpdateSmContext {
         nas: None,
         gnb: Some(gnb),
         user_plane: None,
+        handover: None,
     }
 }
 
@@ -296,6 +298,7 @@ fn passes_messages_between_phone_gnb_and_smf() {
         nas: Some(container(0xD1)),
         gnb: None,
         user_plane: None,
+        handover: None,
     };
     assert_eq!(update(&log.smf).operation, expected);
     let updated = Updated {
@@ -842,6 +845,14 @@ fn an_answer_waits_while_the_phone_changes_its_keys() {
     };
     let log = answer_update(&mut network, update(&question.smf), Ok(updated));
     log.assert_silent();
+    // The gNB must not let the phone go before it got the answer (TS 23.502 §4.2.6, step 1).
+    let log = network.n2(UeContextReleaseRequest {
+        amf_ue_id: network.id,
+        ran_ue_id: network.ran_id(),
+        sessions: None,
+        cause: Some(Cause::RadioNetwork(CauseRadioNetwork::UserInactivity)),
+    });
+    log.assert_silent();
     // The SMF sends a session, and gives it up before the phone has its keys.
     let set_up = || ToGnb::SetUp(Transfer(vec![1]));
     transfer(&mut network, SMF, 5, set_up()).assert_silent();
@@ -867,6 +878,7 @@ fn suspended(sent: &[Sent]) -> Vec<SmContextRef> {
                 nas: None,
                 gnb: None,
                 user_plane: Some(UserPlaneState::Deactivated),
+                handover: None,
             };
             assert_eq!(request.operation, expected);
             expected.context
@@ -951,7 +963,7 @@ fn a_phone_that_leaves_has_no_user_plane_to_take_down() {
 }
 
 /// The requests to bring user planes back, one for each session.
-fn activations(sent: &[Sent]) -> Vec<Request<UpdateSmContext>> {
+pub(crate) fn activations(sent: &[Sent]) -> Vec<Request<UpdateSmContext>> {
     let request = |sent: &Sent| match sent {
         Sent::Nsmf(nsmf::Message::UpdateSmContext(request)) => {
             let expected = UpdateSmContext {
@@ -959,6 +971,7 @@ fn activations(sent: &[Sent]) -> Vec<Request<UpdateSmContext>> {
                 nas: None,
                 gnb: None,
                 user_plane: Some(UserPlaneState::Activating),
+                handover: None,
             };
             assert_eq!(request.operation, expected);
             request.clone()
@@ -980,7 +993,7 @@ fn wants_to_send(network: &Network) -> nas::ServiceRequest {
 }
 
 /// The SMF gives what the gNB needs. The octets are the number of the session.
-fn activated(number: u8) -> Updated {
+pub(crate) fn activated(number: u8) -> Updated {
     Updated {
         nas: None,
         gnb: Some(ToGnb::SetUp(Transfer(vec![number]))),
@@ -1011,7 +1024,7 @@ fn waiting() -> (Network, SecurityContext, Vec<Request<UpdateSmContext>>) {
 }
 
 /// Checks that the gNB has to set up this session, for which the phone gets no message.
-fn assert_set_up_again(message: &ngap::Message, number: u8) {
+pub(crate) fn assert_set_up_again(message: &ngap::Message, number: u8) {
     let ngap::Message::PduSessionResourceSetupRequest(request) = message else {
         panic!("unexpected {message:?}");
     };
@@ -1024,7 +1037,7 @@ fn assert_set_up_again(message: &ngap::Message, number: u8) {
 }
 
 /// The phone learns which of its sessions cannot send.
-fn accept(without: &[u8]) -> nas::Message {
+pub(crate) fn accept(without: &[u8]) -> nas::Message {
     let set = |numbers: &[u8]| Some(numbers.iter().copied().map(session).collect());
     let accept = nas::ServiceAccept {
         sessions: set(&[5, 6, 7]),

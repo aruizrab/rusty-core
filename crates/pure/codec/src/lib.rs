@@ -6,6 +6,8 @@
 //!   phone and the SMF say to each other through the AMF.
 //! - [`sbi`]: what core functions ask each other (TS 29.5xx).
 //! - [`pfcp`]: what the SMF and the UPF say to each other (TS 29.244).
+//! - [`rrc`]: the little that gNBs tell each other about the radio of a phone that moves
+//!   (TS 38.331).
 //! - [`gtpu`]: what carries the packets of users between a gNB and the UPF
 //!   (TS 29.281 and TS 38.415).
 //! - [`traffic`]: the packets of users themselves, with the pings ([`icmp`]) and
@@ -41,6 +43,7 @@ pub mod load;
 pub mod nas;
 pub mod ngap;
 pub mod pfcp;
+pub mod rrc;
 pub mod sbi;
 pub mod session;
 pub mod traffic;

@@ -2,10 +2,10 @@
 
 use rusty_core_codec::ngap::{
     self, AmfUeNgapId, Cause, CauseMisc, CauseNas, CauseProtocol, CauseRadioNetwork,
-    CriticalityDiagnostics, DownlinkNasTransport, ErrorIndication, InitialContextSetupFailure,
-    InitialUeMessage, NasPdu, NgReset, PduSessionResourceReleaseCommand,
-    PduSessionResourceSetupRequest, RanUeNgapId, TriggeringMessage, UeContextReleaseCommand,
-    UeNgapIds, UplinkNasTransport,
+    CriticalityDiagnostics, DownlinkNasTransport, ErrorIndication, HandoverFailure,
+    InitialContextSetupFailure, InitialUeMessage, NasPdu, NgReset,
+    PduSessionResourceReleaseCommand, PduSessionResourceSetupRequest, RanUeNgapId,
+    TriggeringMessage, UeContextReleaseCommand, UeNgapIds, UplinkNasTransport,
 };
 use rusty_core_node::{Ctx, NodeId};
 
@@ -98,6 +98,29 @@ impl Amf {
                     self.sessions_released(id, response, ctx);
                 }
             }
+            ngap::Message::HandoverRequired(request) => {
+                let id = request.amf_ue_id;
+                if self.identify(from, id, request.ran_ue_id, ctx) {
+                    self.handover_required(id, request, in_answer(ignored), ctx);
+                }
+            }
+            ngap::Message::HandoverRequestAcknowledge(answer) => {
+                self.handover_accepted(from, answer, ctx);
+            }
+            ngap::Message::HandoverFailure(failure) => self.handover_refused(from, &failure, ctx),
+            ngap::Message::HandoverNotify(notify) => {
+                let id = notify.amf_ue_id;
+                if self.identify(from, id, notify.ran_ue_id, ctx) {
+                    report_ignored(from, id, notify.ran_ue_id, ignored, ctx);
+                    self.phone_arrived(id, &notify, ctx);
+                }
+            }
+            ngap::Message::HandoverCancel(cancel) => {
+                let id = cancel.amf_ue_id;
+                if self.identify(from, id, cancel.ran_ue_id, ctx) {
+                    self.handover_cancelled(id, in_answer(ignored), ctx);
+                }
+            }
             ngap::Message::ErrorIndication(error) => self.error_reported(from, &error, ctx),
             message => {
                 refuse(from, &message, ctx);
@@ -174,7 +197,7 @@ impl Amf {
     /// Returns whether a message is about a phone that is connected to this gNB. If it
     /// is not, reports that, and the message has to be dropped. Phones with one of the
     /// numbers lose their connection, because both sides do that (§10.6).
-    fn identify(
+    pub(crate) fn identify(
         &mut self,
         gnb: NodeId,
         id: AmfUeNgapId,
@@ -220,10 +243,13 @@ impl Amf {
         }
     }
 
-    /// Lets a phone go because its gNB asks for it (§8.3.2.2). If the reason is
-    /// inactivity, the AMF could keep it to send something first, but it never has
-    /// anything waiting.
+    /// Lets a phone go because its gNB asks for it (§8.3.2.2). A phone that is only quiet stays if
+    /// something waits for it (TS 23.502 §4.2.6, step 1). The gNB may ask again.
     fn connection_lost(&mut self, id: AmfUeNgapId, cause: Option<Cause>, ctx: &mut Ctx<'_, Self>) {
+        let is_quiet = cause == Some(Cause::RadioNetwork(CauseRadioNetwork::UserInactivity));
+        if is_quiet && self.phones.holds_something(id) {
+            return;
+        }
         self.abort(id, Failure::ConnectionLost(cause), ctx);
         let unspecified = Cause::RadioNetwork(CauseRadioNetwork::Unspecified);
         self.release(id, cause.unwrap_or(unspecified), ctx);
@@ -250,6 +276,7 @@ impl Amf {
         if !self.phones.let_go(id, cause) {
             return;
         }
+        self.connection_ends(id, cause, ctx);
         self.start_timer(id, &Step::Release, ctx);
         // It does not wait for the gNB, which may be too late or never answer.
         self.suspend_sessions(id, ctx);
@@ -289,6 +316,8 @@ impl Amf {
     /// can come back.
     pub(crate) fn forget(&mut self, id: AmfUeNgapId, ctx: &mut Ctx<'_, Self>) {
         self.abort(id, Failure::ConnectionLost(None), ctx);
+        let lost = Cause::RadioNetwork(CauseRadioNetwork::RadioConnectionWithUeLost);
+        self.connection_ends(id, lost, ctx);
         if let Some(timer) = self.phones.set_deadline(id, None) {
             ctx.cancel_timer(timer);
         }
@@ -298,25 +327,44 @@ impl Amf {
         if self.phones.disconnect(id) {
             ctx.emit(|| Event::PhoneReleased(id));
         }
+        if let Some(supi) = supi {
+            self.page_again(supi, ctx);
+        }
         self.deliver_held(held, ctx);
         self.clean_up_if_unknown(supi, ctx);
     }
 }
 
+/// The answer to a request that makes no sense, if it has one that says so.
+fn failure_of(message: &ngap::Message) -> Option<ngap::Message> {
+    let (cause, diagnostics) = (Some(WRONG_STATE), None);
+    let failure = match message {
+        ngap::Message::InitialContextSetupRequest(request) => InitialContextSetupFailure {
+            amf_ue_id: request.amf_ue_id,
+            ran_ue_id: request.ran_ue_id,
+            cause,
+            diagnostics,
+        }
+        .into(),
+        ngap::Message::HandoverRequest(request) => HandoverFailure {
+            amf_ue_id: request.amf_ue_id,
+            cause,
+            diagnostics,
+        }
+        .into(),
+        _ => return None,
+    };
+    Some(failure)
+}
+
 /// Answers a message that makes no sense: one that only an AMF sends, or that the gNB sends
 /// before it has set up. Wrong answers get no answer (§10.4).
 fn refuse(gnb: NodeId, message: &ngap::Message, ctx: &mut Ctx<'_, Amf>) {
+    if let Some(failure) = failure_of(message) {
+        send_ngap(gnb, &failure, ctx);
+        return;
+    }
     let (procedure_code, amf_ue_id, ran_ue_id) = match message {
-        ngap::Message::InitialContextSetupRequest(request) => {
-            let failure = InitialContextSetupFailure {
-                amf_ue_id: request.amf_ue_id,
-                ran_ue_id: request.ran_ue_id,
-                cause: Some(WRONG_STATE),
-                diagnostics: None,
-            };
-            send_ngap(gnb, &failure.into(), ctx);
-            return;
-        }
         ngap::Message::NgReset(_) => (NgReset::PROCEDURE_CODE, None, None),
         ngap::Message::InitialUeMessage(message) => (
             InitialUeMessage::PROCEDURE_CODE,
@@ -361,6 +409,15 @@ fn refuse(gnb: NodeId, message: &ngap::Message, ctx: &mut Ctx<'_, Amf>) {
         s_tmsi: None,
     };
     send_ngap(gnb, &error.into(), ctx);
+}
+
+/// What was ignored, as an answer says it. The answer already says which procedure it is about
+/// (§9.3.1.3).
+fn in_answer(ignored: Option<CriticalityDiagnostics>) -> Option<CriticalityDiagnostics> {
+    ignored.map(|ignored| CriticalityDiagnostics {
+        elements: ignored.elements,
+        ..CriticalityDiagnostics::default()
+    })
 }
 
 /// Tells the gNB about elements that were ignored, if it wants to know. These messages

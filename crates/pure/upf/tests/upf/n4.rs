@@ -6,11 +6,11 @@ use std::net::Ipv4Addr;
 
 use rusty_core_codec::pfcp::{
     Addresses, ApplicationId, ApplyAction, AssociationReleaseRequest, BarId, Body, Cause,
-    DestinationInterface, Direction, Dscp, FailedRuleId, Family, FarId, ForwardingParameters,
-    LocalTunnel, Message, ModificationFlags, NetworkInstance, NodeId as Name, OuterHeaderCreation,
-    OuterHeaderRemoval, PdnType, PdrId, PhoneAddress, PhoneTraffic, PredefinedRules, QerId,
-    RemoveFar, RemovePdr, Seid, SessionDeletionRequest, SessionEstablishmentRequest,
-    SessionModificationRequest, SourceInterface, Tunnel, UrrId,
+    CreateBar, DestinationInterface, Direction, Dscp, FailedRuleId, Family, FarId,
+    ForwardingParameters, LocalTunnel, Message, ModificationFlags, NetworkInstance, NodeId as Name,
+    OuterHeaderCreation, OuterHeaderRemoval, PdnType, PdrId, PhoneAddress, PhoneTraffic,
+    PredefinedRules, QerId, RemoveFar, RemovePdr, Seid, SessionDeletionRequest,
+    SessionEstablishmentRequest, SessionModificationRequest, SourceInterface, Tunnel, UrrId,
 };
 use rusty_core_node::NodeId;
 use rusty_core_types::{Qfi, Teid};
@@ -80,7 +80,19 @@ fn rules_that_it_cannot_apply_are_refused() {
         // What it does not do yet.
         (|r| r.pdrs[0].urrs = vec![UrrId(1)], failed_pdr(1)),
         (|r| r.fars[0].bar = Some(BarId(1)), failed_far(1)),
-        (|r| r.fars[0].action = ApplyAction::BUFF, failed_far(1)),
+        // Packets from the phone do not wait.
+        (|r| r.fars[0].action = ApplyAction::BUFF, failed_pdr(1)),
+        (
+            |r| r.fars[0].action = ApplyAction::BUFF | ApplyAction::BDPN,
+            failed_far(1),
+        ),
+        (
+            |r| {
+                let (id, packets) = (BarId(1), Some(9));
+                r.bar = Some(CreateBar { id, packets });
+            },
+            (FAILURE, Some(FailedRuleId::Bar(BarId(1)))),
+        ),
         (
             |r| r.pdrs[0].predefined_rules = vec![PredefinedRules(b"free".into())],
             failed_pdr(1),

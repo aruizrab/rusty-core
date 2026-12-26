@@ -94,8 +94,8 @@ FROM 'runs/first/events.parquet' WHERE kind = 'reported' ORDER BY id;
 | `octets` | Octets, in JSONL as hexadecimal text | The message as it was sent |
 | `data` | JSON | What there is to know apart from `octets` |
 
-A value that does not apply is null in Parquet and absent in JSONL. Numbers have no
-sign and can need all 64 bits, also in `data`, so do not read them as floating point.
+A value that does not apply is null in Parquet and absent in JSONL. Apart from [where phones are](#where-phones-are),
+numbers have no sign. They can need all 64 bits, also in `data`, so do not read them as floating point.
 
 | `kind` | Means | `cause` |
 |---|---|---|
@@ -147,6 +147,27 @@ people](run.md#what-a-recording-says-about-people) lists what it still reveals.
 `schema` in the manifest, and `rusty_core.schema` in the metadata of the Parquet file,
 change when a column does, or what it means. The values of `name` and the fields in `data`
 follow the program and can change with every version until 1.0.
+
+### Where phones are
+
+A phone of a group that [moves](scenarios.md#movement) reports `Measured` at regular times, from when it
+registers on. `data` has:
+
+| Field | Says |
+|---|---|
+| `position` | Where it is: centimeters to the east (`x`) and north (`y`) |
+| `gnb` | The number of its gNB, as in the `started` row of that node, whether it has a connection or not |
+| `rsrp` | How strong it receives this gNB, in hundredths of dBm (TS 38.215 §5.1.1) |
+| `sinr` | How much stronger that is than the noise and all other gNBs, in hundredths of dB (TS 38.215 §5.1.5) |
+
+These numbers have signs. For example, this shows the way of a phone with
+[DuckDB](https://duckdb.org):
+
+```sql
+SELECT time_ns / 1e9 AS seconds, (data->>'$.position.x')::INT / 100 AS east,
+       (data->>'$.position.y')::INT / 100 AS north, (data->>'$.rsrp')::INT / 100 AS dbm
+FROM 'runs/first/events.parquet' WHERE node = 'walkers-1' AND name = 'Measured' ORDER BY id;
+```
 
 ### Labels
 

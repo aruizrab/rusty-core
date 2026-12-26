@@ -15,8 +15,9 @@ use crate::Level;
 pub struct A3Event {
     /// How much stronger the neighbor has to be.
     pub offset: Level,
-    /// How much further it has to go beyond the offset, in either direction.
-    pub hysteresis: Level,
+    /// How much further it has to go beyond the offset, in either direction. In hundredths of a
+    /// dB.
+    pub hysteresis: u16,
     /// How long it has to stay like that.
     pub time_to_trigger: Duration,
 }
@@ -24,12 +25,12 @@ pub struct A3Event {
 impl A3Event {
     /// Inequality A3-1.
     fn enters(&self, serving: Level, neighbor: Level) -> bool {
-        self.difference(serving, neighbor) > i64::from(self.hysteresis.hundredths())
+        self.difference(serving, neighbor) > i64::from(self.hysteresis)
     }
 
     /// Inequality A3-2.
     fn leaves(&self, serving: Level, neighbor: Level) -> bool {
-        self.difference(serving, neighbor) < -i64::from(self.hysteresis.hundredths())
+        self.difference(serving, neighbor) < -i64::from(self.hysteresis)
     }
 
     /// By how much the neighbor exceeds the serving cell and the offset.
@@ -44,7 +45,7 @@ impl A3Event {
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct A3Monitor {
     /// Only cells that triggered the event, or for which the time to trigger runs.
-    neighbors: SmallMap<u16, State>,
+    neighbors: SmallMap<u32, State>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -61,9 +62,9 @@ enum State {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum A3Change {
     /// The cell with this number triggered the event.
-    Entered(u16),
+    Entered(u32),
     /// It no longer does.
-    Left(u16),
+    Left(u32),
 }
 
 impl A3Monitor {
@@ -79,10 +80,10 @@ impl A3Monitor {
         event: &A3Event,
         now: Time,
         serving: Level,
-        neighbors: &[(u16, Level)],
+        neighbors: &[(u32, Level)],
     ) -> Vec<A3Change> {
         let mut changes = Vec::new();
-        let gone: Vec<u16> = self
+        let gone: Vec<u32> = self
             .neighbors
             .keys()
             .filter(|known| neighbors.iter().all(|(number, _)| number != *known))
@@ -136,6 +137,13 @@ impl A3Monitor {
         }
         changes
     }
+
+    /// Whether this neighbor triggered the event, and has not left it yet.
+    #[must_use]
+    pub fn is_triggered(&self, neighbor: u32) -> bool {
+        let state = self.neighbors.get(&neighbor);
+        matches!(state, Some(State::Triggered | State::Leaving(_)))
+    }
 }
 
 #[cfg(test)]
@@ -145,7 +153,7 @@ mod tests {
 
     const EVENT: A3Event = A3Event {
         offset: Level::from_hundredths(300),
-        hysteresis: Level::from_hundredths(100),
+        hysteresis: 100,
         time_to_trigger: Duration::from_millis(160),
     };
     const SERVING: Level = Level::from_hundredths(-9000);
@@ -202,7 +210,7 @@ mod tests {
     fn a_neighbor_that_is_not_heard_is_forgotten() {
         let mut monitor = A3Monitor::default();
         let strong = Level::from_hundredths(-8000);
-        let mut measured = |millis: u64, neighbors: &[(u16, Level)]| {
+        let mut measured = |millis: u64, neighbors: &[(u32, Level)]| {
             let now = Time::from_nanos(millis * 1_000_000);
             monitor.measured(&EVENT, now, SERVING, neighbors)
         };
@@ -214,5 +222,7 @@ mod tests {
         );
         assert_eq!(measured(300, &[(2, strong)]), [A3Change::Left(1)]);
         assert_eq!(measured(400, &[(2, strong)]), vec![A3Change::Entered(2)]);
+        assert!(monitor.is_triggered(2));
+        assert!(!monitor.is_triggered(1));
     }
 }

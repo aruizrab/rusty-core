@@ -1,9 +1,10 @@
-//! What a phone receives from each cell, from where they are, in the style of TR 38.901.
+//! Where phones are, and what they receive from each cell there, in the style of TR 38.901.
 //!
 //! A [`RadioMap`] holds the cells. It says how strong each one is at a [`Position`]
 //! ([`RadioMap::rsrp`]) and how well it stands out from the others and the noise
 //! ([`RadioMap::sinr`]). [`A3Monitor`] watches these values as a phone does, and notices when
-//! a neighbor has become better than the serving cell.
+//! a neighbor has become better than the serving cell. A [`Route`] says where a phone is at any
+//! time.
 //!
 //! # The same on every platform
 //!
@@ -52,7 +53,9 @@ mod a3;
 mod field;
 mod map;
 mod propagation;
+mod route;
 
 pub use a3::{A3Change, A3Event, A3Monitor};
 pub use map::{Cell, InvalidCell, Level, Position, RadioMap};
 pub use propagation::Environment;
+pub use route::{Area, Mobility, Route};

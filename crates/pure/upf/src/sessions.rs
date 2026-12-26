@@ -1,11 +1,11 @@
 //! Sessions, which SMFs create, change and delete (TS 29.244 §6.3).
 
-use alloc::vec::Vec;
+use alloc::{boxed::Box, vec::Vec};
 
 use rusty_core_codec::{
     pfcp::{
-        Addresses, Cause, CreatedPdr, FSeid, FailedRuleId, Ignored, PdnType, Seid,
-        SessionDeletionResponse, SessionEstablishmentRequest, SessionEstablishmentResponse,
+        Addresses, Cause, CreatedPdr, FSeid, FailedRuleId, Ignored, ModificationFlags, PdnType,
+        Seid, SessionDeletionResponse, SessionEstablishmentRequest, SessionEstablishmentResponse,
         SessionModificationRequest, SessionModificationResponse, delivery::ReplyTo,
     },
     traffic::Amount,
@@ -16,7 +16,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     Event, Rules, Upf,
-    rules::{Change, Changed, Order, Refusal, refuse_buffering, refuse_usage_reports},
+    buffering::Buffer,
+    rules::{Change, Changed, Order, Refusal, refuse_usage_reports},
 };
 
 /// A session.
@@ -28,6 +29,8 @@ pub struct Session {
     /// Made from the rules.
     order: Order,
     traffic: Traffic,
+    /// Only once packets had to wait, because most sessions never need it.
+    pub(crate) buffer: Option<Box<Buffer>>,
 }
 
 /// User traffic of a session so far, with everything that messages stand for.
@@ -157,7 +160,7 @@ impl Upf {
         }
         let mut change = self.change(Rules::default(), ctx);
         refuse_usage_reports(request.urrs.first().map(|urr| urr.id))?;
-        refuse_buffering(request.bar.map(|bar| bar.id))?;
+        change.create_bar(request.bar.as_ref())?;
         change.create(request.pdrs, request.fars, request.qers)?;
         let changed = change.finish()?;
 
@@ -169,6 +172,7 @@ impl Upf {
             rules: changed.rules,
             order: changed.order,
             traffic: Traffic::default(),
+            buffer: None,
         };
         self.store(id, session);
         Ok((id, changed.created))
@@ -183,7 +187,13 @@ impl Upf {
         reply: ReplyTo,
         ctx: &mut Ctx<'_, Self>,
     ) {
+        let created = request.create_fars.iter().map(|far| far.id);
+        let updated = request.update_fars.iter().map(|far| far.id);
+        let removed = request.remove_fars.iter().map(|far| far.id);
+        let fars: Vec<_> = created.chain(updated).chain(removed).collect();
+        let gives_up = request.flags.contains(ModificationFlags::DROBU);
         let result = self.modify(smf, id, request, whole, ctx);
+        let is_changed = result.is_ok();
         let (cause, created_pdrs, failed_rule) = match result {
             Ok(created) => {
                 ctx.emit(|| Event::SessionModified(id));
@@ -204,6 +214,12 @@ impl Upf {
         };
         let remote = self.session_of(smf, id).map(Session::remote);
         self.answer(reply, Some(remote.unwrap_or_default()), response, ctx);
+        if is_changed {
+            if gives_up {
+                self.give_up_buffered(id, ctx);
+            }
+            self.rules_changed(id, &fars, ctx);
+        }
     }
 
     /// Makes all changes or none (TS 29.244 §6.3.3.3).
@@ -226,11 +242,9 @@ impl Upf {
             request.remove_urrs.first().map(|urr| urr.id),
             request.query_urrs.first().map(|urr| urr.id),
         ]))?;
-        refuse_buffering(first([
-            request.create_bar.map(|bar| bar.id),
-            request.update_bar.map(|bar| bar.id),
-            request.remove_bar.map(|bar| bar.id),
-        ]))?;
+        change.remove_bar(request.remove_bar.as_ref())?;
+        change.create_bar(request.create_bar.as_ref())?;
+        change.update_bar(request.update_bar.as_ref())?;
         change.remove(
             &request.remove_pdrs,
             &request.remove_fars,
@@ -267,6 +281,7 @@ impl Upf {
         let result = self.find(smf, id).map(Session::remote);
         let (cause, remote) = match result {
             Ok(remote) => {
+                self.give_up_buffered(id, ctx);
                 self.remove(id);
                 ctx.emit(|| Event::SessionDeleted(id));
                 (Cause::RequestAccepted, remote)

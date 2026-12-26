@@ -266,6 +266,7 @@ impl Amf {
         };
         let k_gnb = new.k_gnb();
         self.phones.use_keys(id, new);
+        self.phones.change_key(id, k_gnb.clone());
         if let Some(registration) = request.registered.take() {
             let step = Step::Registered {
                 request,
@@ -298,7 +299,9 @@ impl Amf {
             return;
         };
         // Another message would be lost for the phone once it has to use new keys.
-        if self.phones.activation(id).is_some_and(|it| it.is_some()) {
+        if self.phones.activation(id).is_some_and(|it| it.is_some())
+            || self.phones.handover(id).is_some()
+        {
             return;
         }
         let security = self.phones.security(id);

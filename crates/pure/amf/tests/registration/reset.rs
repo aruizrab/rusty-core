@@ -7,6 +7,7 @@ use rusty_core_codec::ngap::{
     NasPdu, NgReset, NgResetAcknowledge, RanUeNgapId, ResetType, TriggeringMessage,
     UeContextReleaseCommand, UeContextReleaseComplete, UeNgapIds,
 };
+use rusty_core_codec::session::{Ambr, BitRate};
 use rusty_core_node::NodeId;
 
 use crate::network::{GNB, Log, Network, OTHER_GNB, encoded, first_message, request, setup, supi};
@@ -376,7 +377,36 @@ fn refuses_requests_that_only_an_amf_sends() {
         }],
     };
     let both = |procedure| refusal(Some(amf), Some(ran), procedure);
-    let messages: [(ngap::Message, ngap::Message); 5] = [
+    let handover = ngap::HandoverRequest {
+        amf_ue_id: amf,
+        handover_type: ngap::HandoverType::Within5g,
+        cause: Some(WRONG_STATE),
+        ue_ambr: Ambr {
+            downlink: BitRate::MAX,
+            uplink: BitRate::MAX,
+        },
+        security_capabilities: context.security_capabilities,
+        security_context: ngap::SecurityContext {
+            chaining_count: ngap::ChainingCount::default(),
+            next_hop: context.key.clone(),
+        },
+        has_new_key: false,
+        nas: None,
+        sessions: vec![ngap::SessionToTakeOver {
+            session: rusty_core_types::PduSessionId::new(1).unwrap(),
+            slice: "1".parse().unwrap(),
+            transfer: ngap::Transfer(vec![1]),
+        }],
+        allowed_slices: context.allowed_slices.clone(),
+        container: ngap::Transfer(vec![1]),
+        guami: context.guami,
+    };
+    let not_taken = ngap::HandoverFailure {
+        amf_ue_id: amf,
+        cause: Some(WRONG_STATE),
+        diagnostics: None,
+    };
+    let messages: [(ngap::Message, ngap::Message); 6] = [
         (downlink.into(), both(4)),
         (command(UeNgapIds::Pair { amf, ran }).into(), both(41)),
         (
@@ -385,6 +415,7 @@ fn refuses_requests_that_only_an_amf_sends() {
         ),
         (sessions.into(), both(28)),
         (context.into(), failure.into()),
+        (handover.into(), not_taken.into()),
     ];
     for (message, answer) in messages {
         let log = network.n2(message);

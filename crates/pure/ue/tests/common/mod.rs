@@ -52,7 +52,11 @@ pub(crate) enum Did {
 }
 
 #[derive(Default)]
-struct Recorder(Vec<Raw>);
+struct Recorder {
+    done: Vec<Raw>,
+    /// Where the phone listens, which only few tests want to know.
+    listening: Vec<Uplink>,
+}
 
 enum Raw {
     Sent(Uplink),
@@ -64,8 +68,11 @@ impl Observer<Phone> for Recorder {
         if event.node != PHONE {
             return;
         }
-        self.0.push(match event.kind {
+        self.done.push(match event.kind {
             EventKind::Sent { to, message } => match (to, message.with_keys()) {
+                (_, Message::Uplink(uplink @ (Uplink::Listen(_) | Uplink::StopListening(_)))) => {
+                    return self.listening.push(uplink.clone());
+                }
                 (GNB, Message::Uplink(uplink)) => Raw::Sent(uplink.clone()),
                 (to, message) => panic!("the phone sent {message:?} to {to}"),
             },
@@ -83,6 +90,7 @@ pub(crate) fn config() -> Config {
         k: K::from_bytes([1; 16]),
         opc: Opc::from_bytes([2; 16]),
         concealment_key: None,
+        movement: None,
     }
 }
 
@@ -91,6 +99,8 @@ pub(crate) struct Bench {
     pub sim: Sim<Phone>,
     /// The core's side of the protection. `None` until there is any.
     pub network: Option<SecurityContext>,
+    /// The identity with which the phone waits to be called.
+    pub listens: Option<STmsi>,
 }
 
 impl Bench {
@@ -103,12 +113,20 @@ impl Bench {
         let mut sim = Sim::new(1);
         sim.insert(PHONE, Phone::new(config).unwrap(), Time::ZERO)
             .unwrap();
-        Self { sim, network: None }
+        Self {
+            sim,
+            network: None,
+            listens: None,
+        }
     }
 
     /// A phone that has sent its request.
     pub(crate) fn registering() -> Self {
-        let mut bench = Self::new();
+        Self::registering_with(config())
+    }
+
+    fn registering_with(config: Config) -> Self {
+        let mut bench = Self::with(config);
         bench.register();
         bench
     }
@@ -116,15 +134,22 @@ impl Bench {
     /// A phone that has answered a challenge. The core knows the keys, but the
     /// phone does not protect messages yet.
     pub(crate) fn challenged() -> (Self, Expected) {
-        let mut bench = Self::registering();
+        Self::registering().challenge()
+    }
+
+    fn challenge(mut self) -> (Self, Expected) {
         let (challenge, expected) = challenge(1);
-        bench.plain(challenge);
-        (bench, expected)
+        self.plain(challenge);
+        (self, expected)
     }
 
     /// A phone that protects messages.
     pub(crate) fn secured() -> Self {
-        let (mut bench, expected) = Self::challenged();
+        Self::registering().secure()
+    }
+
+    fn secure(self) -> Self {
+        let (mut bench, expected) = self.challenge();
         bench.network = Some(expected.security(NasAlgorithm::Aes));
         bench.protected(command(NasAlgorithm::Aes));
         bench
@@ -132,7 +157,11 @@ impl Bench {
 
     /// A registered phone that is connected.
     pub(crate) fn registered() -> Self {
-        let mut bench = Self::secured();
+        Self::registered_with(config())
+    }
+
+    pub(crate) fn registered_with(config: Config) -> Self {
+        let mut bench = Self::registering_with(config).secure();
         bench.protected(accept());
         bench
     }
@@ -157,7 +186,13 @@ impl Bench {
         let mut recorder = Recorder::default();
         self.sim
             .run_until(self.sim.now().after(time), &mut recorder);
-        let raw = recorder.0.into_iter();
+        for change in recorder.listening {
+            match change {
+                Uplink::Listen(identity) => self.listens = Some(identity),
+                _ => self.listens = None,
+            }
+        }
+        let raw = recorder.done.into_iter();
         raw.map(|raw| match raw {
             Raw::Reported(event) => Did::Reported(event),
             Raw::Sent(Uplink::Connect { cause, s_tmsi, nas }) => {
@@ -168,7 +203,6 @@ impl Bench {
                 flow,
                 packet,
             }) => Did::Packet(session, flow, packet),
-            Raw::Sent(Uplink::Release) => Did::Left,
             Raw::Sent(Uplink::Nas(NasPdu(octets))) => match &mut self.network {
                 Some(network) if octets[1] == SecurityHeader::Integrity as u8 => {
                     Did::Repeated(network.open_initial(&octets).unwrap())
@@ -176,6 +210,7 @@ impl Bench {
                 Some(network) => Did::Said(network.open(&octets).unwrap()),
                 None => Did::Said(Nas::decode(&octets).unwrap()),
             },
+            Raw::Sent(_) => Did::Left,
         })
         .collect()
     }

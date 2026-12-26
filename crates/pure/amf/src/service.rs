@@ -107,6 +107,9 @@ impl Amf {
         };
         let kind = request.kind;
         ctx.emit(|| Event::ServiceRequested { phone: id, kind });
+        // A user plane that comes back would have to wait for the end of a handover, but its gNB
+        // has to know of it before the answer.
+        self.stop_moving(id, ctx);
         if let Some(accept) = self.serve_sessions(id, supi, request, ctx) {
             self.send(id, accept, ctx);
             ctx.emit(|| Event::ServiceAccepted(id));
@@ -128,7 +131,9 @@ impl Amf {
             says_sessions: request.sessions.is_some(),
             uplink_data: request.uplink_data.clone(),
         };
-        self.activate_sessions(id, supi, wish, ctx)
+        // What waits for it does not have to be asked for (TS 24.501 §5.6.1.4.1).
+        let called = self.pages.answered(supi, ctx);
+        self.activate_sessions(id, supi, Some(wish), &called, ctx)
     }
 
     /// Ends the sessions that the phone does not have any more, if it says which it has.

@@ -22,7 +22,7 @@ impl DataSession {
 impl Gnb {
     /// A phone sent a packet in a flow of a session.
     pub(crate) fn receive_from_phone(
-        &self,
+        &mut self,
         phone: NodeId,
         session: PduSessionId,
         flow: Qfi,
@@ -30,7 +30,12 @@ impl Gnb {
         ctx: &mut Ctx<'_>,
     ) {
         match self.put_in_tunnel(phone, session, flow, packet) {
-            Ok((upf, datagram)) => ctx.send(upf, Message::N3(datagram)),
+            Ok((upf, datagram)) => {
+                ctx.send(upf, Message::N3(datagram));
+                if let Some(connection) = self.connections.of_phone(phone) {
+                    self.use_connection(connection.ran_id, ctx);
+                }
+            }
             Err(reason) => ctx.emit(|| Event::PacketDropped(reason)),
         }
     }
@@ -71,7 +76,7 @@ impl Gnb {
 
     /// A UPF sent something on N3.
     pub(crate) fn receive_from_upf(
-        &self,
+        &mut self,
         upf: NodeId,
         datagram: &TunnelDatagram,
         ctx: &mut Ctx<'_>,
@@ -112,20 +117,25 @@ impl Gnb {
     }
 
     fn receive_for_phone(
-        &self,
+        &mut self,
         upf: NodeId,
         teid: Teid,
         container: Option<PduSessionContainer>,
         packet: IpPacket,
         ctx: &mut Ctx<'_>,
     ) {
-        let receiver = self.sessions.of_tunnel(teid).and_then(|(ran_id, id)| {
-            let phone = self.connections.of_ran_id(ran_id)?.phone?;
+        let receiver = self.sessions.of_tunnel(teid);
+        let phone = receiver.and_then(|(ran_id, _)| self.connections.of_ran_id(ran_id)?.phone);
+        if receiver.is_some_and(|(id, _)| phone.is_none() || self.handovers.has_left(id)) {
+            ctx.emit(|| Event::PacketDropped(DropReason::BetweenGnbs));
+            return;
+        }
+        let receiver = receiver.and_then(|(ran_id, id)| {
             let mut sessions = self.sessions.of(ran_id);
             let (_, session) = sessions.find(|(other, _)| *other == id)?;
-            Some((phone, id, session))
+            Some((phone?, ran_id, id, session))
         });
-        let Some((phone, id, session)) = receiver else {
+        let Some((phone, ran_id, id, session)) = receiver else {
             ctx.emit(|| Event::PacketDropped(DropReason::UnknownTunnel));
             // Silent if the packet names no tunnel (TS 29.281 §7.3.1).
             if teid != Teid(0) {
@@ -157,6 +167,7 @@ impl Gnb {
             packet,
         };
         ctx.send(phone, Message::Downlink(downlink));
+        self.use_connection(ran_id, ctx);
     }
 }
 

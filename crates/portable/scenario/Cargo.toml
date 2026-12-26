@@ -11,6 +11,8 @@ publish.workspace = true
 [dependencies]
 rusty-core-codec = { path = "../../pure/codec" }
 rusty-core-crypto = { path = "../../pure/crypto" }
+rusty-core-node.workspace = true
+rusty-core-radio = { path = "../../pure/radio" }
 rusty-core-types = { path = "../../pure/types" }
 schemars = "1.2"
 serde = { version = "1", features = ["derive"] }

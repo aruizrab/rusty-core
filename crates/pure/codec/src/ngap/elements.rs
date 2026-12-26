@@ -25,13 +25,15 @@ const MAX_PLMNS: usize = 12;
 const MAX_SLICES: usize = 1024;
 /// `maxnoofAllowedS-NSSAIs`.
 const MAX_ALLOWED_SLICES: usize = 8;
+/// `maxnoofTAIforPaging`.
+const MAX_PAGING_AREAS: usize = 16;
 /// `maxnoofServedGUAMIs`.
 const MAX_SERVED_GUAMIS: usize = 256;
 
 /// The value does not fit the information element.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct InvalidElement {
-    expected: &'static str,
+    pub(super) expected: &'static str,
 }
 
 impl fmt::Display for InvalidElement {
@@ -558,6 +560,52 @@ impl Aper for STmsi {
     }
 }
 
+/// Whom the AMF looks for (TS 38.413 §9.3.3.18).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PagingIdentity(pub STmsi);
+
+impl Aper for PagingIdentity {
+    fn read(from: &mut Decoder<'_>) -> Read<Self> {
+        from.choice(1)?;
+        Aper::read(from).map(Self)
+    }
+
+    fn write(&self, to: &mut Writer<'_>) -> Write {
+        to.index(0, 2, false);
+        self.0.write(to)
+    }
+}
+
+/// Where the AMF looks for a phone: 1 to 16 tracking areas (TS 38.413 §9.2.4.1).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PagingAreas(pub Vec<Tai>);
+
+impl Aper for PagingAreas {
+    fn read(from: &mut Decoder<'_>) -> Read<Self> {
+        let areas = from.list::<PagingArea>(MAX_PAGING_AREAS)?;
+        Ok(Self(areas.into_iter().map(|PagingArea(tai)| tai).collect()))
+    }
+
+    fn write(&self, to: &mut Writer<'_>) -> Write {
+        let areas: Vec<_> = self.0.iter().copied().map(PagingArea).collect();
+        write_list(&areas, MAX_PAGING_AREAS, to)
+    }
+}
+
+/// An item of the list, which has a sequence of its own around the area.
+struct PagingArea(Tai);
+
+impl Aper for PagingArea {
+    fn read(from: &mut Decoder<'_>) -> Read<Self> {
+        from.sequence(|from, []| Aper::read(from).map(Self))
+    }
+
+    fn write(&self, to: &mut Writer<'_>) -> Write {
+        begin_sequence(to, []);
+        self.0.write(to)
+    }
+}
+
 enumerated! {
     /// How often a phone listens for paging, in radio frames (TS 38.413 §9.3.1.90).
     pub PagingDrx {
@@ -636,7 +684,8 @@ enumerated! {
 
 /// Identity of a cell within its network, of 36 bits. It starts with the
 /// identity of the gNB (TS 38.413 §9.3.1.7).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(try_from = "u64", into = "u64")]
 pub struct CellIdentity(u64);
 
 impl CellIdentity {
@@ -664,6 +713,36 @@ impl CellIdentity {
     }
 }
 
+impl TryFrom<u64> for CellIdentity {
+    type Error = InvalidElement;
+
+    fn try_from(identity: u64) -> Result<Self, Self::Error> {
+        if identity >> Self::BITS == 0 {
+            Ok(Self(identity))
+        } else {
+            Err(InvalidElement {
+                expected: "a cell identity of 36 bits",
+            })
+        }
+    }
+}
+
+impl From<CellIdentity> for u64 {
+    fn from(identity: CellIdentity) -> Self {
+        identity.0
+    }
+}
+
+impl Aper for CellIdentity {
+    fn read(from: &mut Decoder<'_>) -> Read<Self> {
+        from.bits(Self::BITS.into()).map(Self)
+    }
+
+    fn write(&self, to: &mut Writer<'_>) -> Write {
+        write_bits(self.0, Self::BITS.into(), to)
+    }
+}
+
 /// Where a phone is (TS 38.413 §9.3.1.16).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct UserLocation {
@@ -684,12 +763,8 @@ impl Aper for UserLocation {
             return Err(Unreadable::NotUnderstood);
         }
         from.sequence(|from, [has_time]| {
-            let (cell_plmn, cell) = from.sequence(|from, []| {
-                Ok((
-                    Aper::read(from)?,
-                    CellIdentity(from.bits(CellIdentity::BITS.into())?),
-                ))
-            })?;
+            let (cell_plmn, cell) =
+                from.sequence(|from, []| Ok((Aper::read(from)?, Aper::read(from)?)))?;
             let tai = Aper::read(from)?;
             let time_stamp = if has_time {
                 Some(u32::from_be_bytes(from.reader.octet_array()?))
@@ -824,7 +899,7 @@ impl Aper for KGnb {
 
 /// What a receiver does with an information element that it does not understand
 /// or that is missing (TS 38.413 §10.3.2).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum Criticality {
     /// Reject the procedure.
     Reject,
@@ -850,7 +925,7 @@ impl Aper for Criticality {
 }
 
 /// The part that a message plays in its procedure (TS 38.413 §9.3.1.3).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum TriggeringMessage {
     /// It starts the procedure.
     Initiating,
@@ -877,7 +952,7 @@ impl Aper for TriggeringMessage {
 
 enumerated! {
     /// What was wrong with an information element (TS 38.413 §9.3.1.3).
-    #[derive(Serialize)]
+    #[derive(Serialize, Deserialize)]
     pub IeError {
         /// It is unknown, not implemented, or has such a value.
         NotUnderstood,
@@ -888,7 +963,7 @@ enumerated! {
 }
 
 /// An information element that a receiver had trouble with.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct IeDiagnostics {
     /// The criticality that the receiver applied.
     pub criticality: Criticality,
@@ -919,7 +994,7 @@ impl Aper for IeDiagnostics {
 
 /// Tells a sender what a receiver did not understand or missed
 /// (TS 38.413 §9.3.1.3).
-#[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct CriticalityDiagnostics {
     /// The procedure of the message.
     pub procedure_code: Option<u8>,

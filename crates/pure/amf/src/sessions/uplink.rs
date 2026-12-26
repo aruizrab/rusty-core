@@ -9,7 +9,10 @@ use rusty_core_codec::{
     },
     sbi::{
         Request, RequestId,
-        nsmf::{self, CreateSmContext, FromGnb, ReleaseSmContext, UpdateSmContext, UserPlaneState},
+        nsmf::{
+            self, CreateSmContext, FromGnb, HandoverState, ReleaseSmContext, UpdateSmContext,
+            UserPlaneState,
+        },
     },
 };
 use rusty_core_node::{Ctx, NodeId};
@@ -151,6 +154,10 @@ impl Amf {
             FromGnb::SetUp(_) => (Task::SetUp, true),
             FromGnb::NotSetUp(_) => (Task::SetUp, false),
             FromGnb::Released(_) => (Task::Release, true),
+            // They do not answer a task.
+            FromGnb::HandoverRequired(_)
+            | FromGnb::HandoverAccepted(_)
+            | FromGnb::HandoverRefused(_) => return,
         };
         let radio = self.phones.radio(id);
         let client = radio.and_then(|radio| radio.answered(session, task, succeeded));
@@ -180,6 +187,7 @@ impl Amf {
             nas,
             gnb,
             user_plane: None,
+            handover: None,
         };
         self.send_update(owner.smf, supi, session, operation, ctx);
     }
@@ -208,7 +216,7 @@ impl Amf {
 
     /// Asks the SMF of a session for a user plane or for the end of one. Returns the number of
     /// the question, if there is such a session.
-    pub(super) fn change_user_plane(
+    pub(crate) fn change_user_plane(
         &mut self,
         supi: Supi,
         session: PduSessionId,
@@ -222,6 +230,29 @@ impl Amf {
             nas: None,
             gnb: None,
             user_plane: Some(to),
+            handover: None,
+        };
+        Some(self.send_update(smf, supi, session, operation, ctx))
+    }
+
+    /// Tells the SMF of a session how far a handover is. Returns the number of the question, if
+    /// there is such a session.
+    pub(crate) fn report_handover(
+        &mut self,
+        supi: Supi,
+        session: PduSessionId,
+        state: HandoverState,
+        gnb: Option<FromGnb>,
+        ctx: &mut Ctx<'_, Self>,
+    ) -> Option<RequestId> {
+        let route = self.sessions.route(supi, session)?;
+        let Owner { smf, context } = route.owner()?;
+        let operation = UpdateSmContext {
+            context,
+            nas: None,
+            gnb,
+            user_plane: None,
+            handover: Some(state),
         };
         Some(self.send_update(smf, supi, session, operation, ctx))
     }
@@ -270,6 +301,7 @@ impl Amf {
         if let Some(activation) = self.phones.activation(id) {
             *activation = None;
         }
+        self.pages.answered(supi, ctx);
         for session in self.sessions.of(supi) {
             self.give_up_session(id, supi, session, ctx);
         }
@@ -278,6 +310,7 @@ impl Amf {
     /// Ends all sessions of a phone that is gone, at their SMFs. The gNB lets go of the
     /// phone as a whole.
     pub(crate) fn end_sessions(&mut self, supi: Supi, ctx: &mut Ctx<'_, Self>) {
+        self.pages.answered(supi, ctx);
         for session in self.sessions.of(supi) {
             self.end_session(supi, session, ctx);
         }

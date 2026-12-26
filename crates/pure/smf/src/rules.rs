@@ -145,14 +145,23 @@ pub(crate) fn uplink_tunnel(created: &[CreatedPdr]) -> Option<ngap::Tunnel> {
     })
 }
 
-/// The tunnel that the gNB chose for packets to the phone. `None` if the UPF cannot use
-/// it, or if it is not for the flow of the session.
+/// The tunnel that the gNB chose for packets to the phone.
 pub(crate) fn downlink_tunnel(response: &SetupResponseTransfer) -> Option<Tunnel> {
-    let ngap::Tunnel { address, teid } = response.downlink;
+    gnb_tunnel(response.downlink, response.flows.iter().copied())
+}
+
+/// A tunnel to a gNB for these flows. `None` if the UPF cannot use it, or if it is not for the
+/// flow of the session.
+pub(crate) fn gnb_tunnel(
+    tunnel: ngap::Tunnel,
+    flows: impl IntoIterator<Item = Qfi>,
+) -> Option<Tunnel> {
+    let ngap::Tunnel { address, teid } = tunnel;
     let (TunnelAddress::V4(address) | TunnelAddress::Both(address, _)) = address else {
         return None;
     };
-    response.flows.contains(&FLOW).then_some(Tunnel {
+    let is_for_us = flows.into_iter().any(|flow| flow == FLOW);
+    is_for_us.then_some(Tunnel {
         teid,
         addresses: Addresses::V4(address),
     })
@@ -177,17 +186,25 @@ pub(crate) fn towards(gnb: Tunnel) -> SessionModificationRequest {
     }
 }
 
-/// Has the UPF drop packets for the phone, because no gNB takes them (TS 23.502 §4.2.6,
-/// step 6a).
+/// Has the UPF keep packets for the phone and report them, because no gNB takes them (TS 23.502
+/// §4.2.6, step 6a).
 pub(crate) fn towards_nobody() -> SessionModificationRequest {
     SessionModificationRequest {
         update_fars: vec![UpdateFar {
             id: DOWNLINK.1,
-            action: Some(ApplyAction::DROP),
+            action: Some(ApplyAction::BUFF | ApplyAction::NOCP),
             forwarding: None,
             bar: None,
         }],
         ..SessionModificationRequest::default()
+    }
+}
+
+/// The same, but without the packets that wait already (TS 29.244 §8.2.31).
+pub(crate) fn give_up_waiting() -> SessionModificationRequest {
+    SessionModificationRequest {
+        flags: ModificationFlags::DROBU,
+        ..towards_nobody()
     }
 }
 

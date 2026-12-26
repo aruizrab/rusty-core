@@ -43,13 +43,14 @@ impl Amf {
             nas,
             gnb,
             skip_if_idle,
+            notify,
         } = request.operation;
         // This is checked now and not when the message is sent, because the SMF may give
         // the session up while the message waits, such as one that refuses the session.
         let owner = match self.phones.reach(supi) {
             Reach::Unknown => Err(namf::Error::ContextNotFound),
             Reach::Registering(_) | Reach::Accepted(_) => Err(namf::Error::RegistrationOngoing),
-            Reach::Idle | Reach::ChangingKeys(_) | Reach::Registered(_) => {
+            Reach::Idle | Reach::ChangingKeys(_) | Reach::HandingOver(_) | Reach::Registered(_) => {
                 self.sessions.served_by(smf, supi, session)
             }
         };
@@ -65,6 +66,7 @@ impl Amf {
                     gnb,
                     skip_if_idle,
                     asked_by: Some((smf, id)),
+                    notify,
                     ..Delivery::new(supi, session)
                 };
                 self.deliver(delivery, ctx);
@@ -128,6 +130,21 @@ impl Amf {
         };
         let owner = Owner { smf, context };
         let mut result = response.result;
+        let is_gone = matches!(&result, Err(error) if error.error == nsmf::Error::ContextNotFound);
+        if let Some(id) = self.phones.id_of(supi)
+            && let Some(handover) = self.phones.handover(id)
+            && handover.waits_for(response.id)
+        {
+            if is_gone && self.sessions.is_current(supi, session, owner) {
+                self.sessions.remove(supi, session);
+                ctx.emit(|| Event::SessionReleased { supi, session });
+            }
+            let about = (response.id, session);
+            return self.handover_answered(id, supi, about, result, ctx);
+        }
+        // The handover ended since.
+        let (Ok(Updated { gnb, .. }) | Err(UpdateError { gnb, .. })) = &mut result;
+        gnb.take_if(|command| matches!(command, ToGnb::HandOver(_) | ToGnb::DoNotHandOver(_)));
         // The SMF was told since that the connection ended for which this gNB information was.
         if let Ok(Updated { gnb, .. }) = &mut result
             && !self.is_activating(supi, response.id)
@@ -200,18 +217,53 @@ impl Amf {
         ctx.send(smf, Message::Nsmf(response));
     }
 
-    /// Handles what waited for a phone to switch to new keys.
+    /// Lets the connection of a phone go that comes back on another one. Returns the messages that
+    /// wait for the phone itself. What waited for the gNB fails, as for any lost connection.
+    pub(crate) fn leave_connection(
+        &mut self,
+        old: AmfUeNgapId,
+        ctx: &mut Ctx<'_, Self>,
+    ) -> Vec<Delivery> {
+        let held = self.phones.take_held(old);
+        let (messages, others): (Vec<_>, _) = held.into_iter().partition(Delivery::is_for_phone);
+        for other in others {
+            self.hold(old, other, ctx);
+        }
+        self.replace(old, ctx);
+        let for_phone = |message| Delivery {
+            // The new gNB does not have the session.
+            gnb: None,
+            ..message
+        };
+        messages.into_iter().map(for_phone).collect()
+    }
+
+    /// Handles what waited for a phone to switch to new keys or to another gNB.
     pub(crate) fn deliver_held(&mut self, held: Vec<Delivery>, ctx: &mut Ctx<'_, Self>) {
         for delivery in held {
             self.deliver(delivery, ctx);
         }
     }
 
-    /// Handles what waited for a phone once the change of its keys has ended. With new keys,
-    /// all of it is sent. If the phone did not get any and the old ones have too few counts
-    /// left, messages for the phone are refused, or dropped if no SMF asked for the delivery.
-    /// Waiting on would ask for new keys again at once, for as long as the AUSF fails.
-    pub(crate) fn deliver_after_key_change(
+    /// Sends what waited for a phone that is about to do something else, which would have others
+    /// wait or be refused.
+    pub(crate) fn deliver_now(
+        &mut self,
+        id: AmfUeNgapId,
+        held: Vec<Delivery>,
+        ctx: &mut Ctx<'_, Self>,
+    ) {
+        for delivery in held {
+            let result = self.pass_on(id, &delivery, ctx);
+            report_delivery(&delivery, result, ctx);
+        }
+    }
+
+    /// Handles what waited for a phone once it is registered again, after an update or a change of
+    /// its keys. All of it is sent, unless the keys have too few counts left, because the phone got
+    /// no new ones. Then messages for the phone are refused, or dropped if no SMF asked for the
+    /// delivery. Waiting on would ask for new keys again at once, for as long as the AUSF fails.
+    pub(crate) fn deliver_again(
         &mut self,
         id: AmfUeNgapId,
         held: Vec<Delivery>,
@@ -231,7 +283,9 @@ impl Amf {
     pub(super) fn deliver(&mut self, delivery: Delivery, ctx: &mut Ctx<'_, Self>) {
         let reach = self.phones.reach(delivery.supi);
         let result = match reach {
-            Reach::ChangingKeys(id) => return self.hold(id, delivery, ctx),
+            Reach::ChangingKeys(id) | Reach::HandingOver(id) => {
+                return self.hold(id, delivery, ctx);
+            }
             // What is only for the gNB uses up no counts.
             Reach::Registered(id) if delivery.nas.is_some() && self.phones.saves_counts(id) => {
                 self.hold(id, delivery, ctx);
@@ -240,7 +294,7 @@ impl Amf {
             }
             Reach::Registered(id) => self.pass_on(id, &delivery, ctx),
             Reach::Registering(_) | Reach::Accepted(_) => Err(namf::Error::RegistrationOngoing),
-            Reach::Idle => without_connection(&delivery),
+            Reach::Idle => self.deliver_to_idle(&delivery, ctx),
             Reach::Unknown => Err(namf::Error::ContextNotFound),
         };
         report_delivery(&delivery, result, ctx);
@@ -250,10 +304,41 @@ impl Amf {
         }
     }
 
-    /// Lets something wait until the phone has its new keys, unless too much does already.
-    /// Then it is dropped, and the SMF learns that if it asked for the delivery. What it only
-    /// answered to the phone or the gNB is lost like a message on the radio.
-    fn hold(&mut self, id: AmfUeNgapId, delivery: Delivery, ctx: &mut Ctx<'_, Self>) {
+    /// What becomes of something for a phone that is registered but not connected (TS 29.518
+    /// §5.2.2.3.1.2).
+    fn deliver_to_idle(
+        &mut self,
+        delivery: &Delivery,
+        ctx: &mut Ctx<'_, Self>,
+    ) -> Result<Transferred, namf::Error> {
+        match delivery.gnb.as_ref().map(|part| &part.command) {
+            // This holds even if the message for the phone can be skipped. The specifications
+            // disagree here: TS 23.502 §4.3.4.2 step 3b answers that the message was not
+            // transferred, with no exception for a request that also has a part for the gNB.
+            // TS 29.518 demands this error and only recommends that answer, and it defines the
+            // protocol, so it wins. An SMF that releases a session must expect the error.
+            Some(ToGnb::Release(_)) => Err(namf::Error::UeInCmIdle),
+            // Only the answer to a question about a handover can say this.
+            Some(ToGnb::HandOver(_) | ToGnb::DoNotHandOver(_)) => Err(namf::Error::SystemFailure),
+            None if delivery.skip_if_idle => Ok(Transferred::Skipped),
+            // Packets wait for the phone. The SMF is asked again for what the gNB needs, once the
+            // phone is there (TS 23.502 §4.2.3.3, step 3b).
+            Some(ToGnb::SetUp(_)) if delivery.nas.is_none() => {
+                let session = delivery.session;
+                let notify = delivery.asked_by.zip(delivery.notify);
+                let notify = notify.map(|((smf, _), context)| (smf, context));
+                self.page(delivery.supi, session, notify, ctx)
+            }
+            // The phone lost its connection while the session was set up for it.
+            Some(ToGnb::SetUp(_)) | None => Err(namf::Error::UeNotReachable),
+        }
+    }
+
+    /// Lets something wait until the phone has its new keys, its new gNB or its new registration,
+    /// unless too much does already. Then it is dropped, and the SMF learns that if it asked for
+    /// the delivery. What it only answered to the phone or the gNB is lost like a message on the
+    /// radio.
+    pub(crate) fn hold(&mut self, id: AmfUeNgapId, delivery: Delivery, ctx: &mut Ctx<'_, Self>) {
         if let Some(delivery) = self.phones.hold(id, delivery) {
             let error = namf::Error::InsufficientResources;
             report_delivery(&delivery, Err(error), ctx);
@@ -334,6 +419,9 @@ impl Amf {
                 };
                 (Task::Release, command.into())
             }
+            ToGnb::HandOver(_) | ToGnb::DoNotHandOver(_) => {
+                return Err(namf::Error::SystemFailure);
+            }
         };
         if !send_ngap(connection.gnb, &message, ctx) {
             return Err(namf::Error::SystemFailure);
@@ -363,6 +451,12 @@ impl Amf {
 }
 
 impl Delivery {
+    /// Whether the phone needs it also without what the gNB would do.
+    const fn is_for_phone(&self) -> bool {
+        let sets_up = matches!(&self.gnb, Some(part) if matches!(part.command, ToGnb::SetUp(_)));
+        self.nas.is_some() && !sets_up
+    }
+
     /// For the session with this number. It has no content yet.
     pub(super) const fn new(supi: Supi, session: PduSessionId) -> Self {
         Self {
@@ -373,6 +467,7 @@ impl Delivery {
             gnb: None,
             skip_if_idle: false,
             asked_by: None,
+            notify: None,
         }
     }
 }
@@ -399,19 +494,4 @@ fn answer_transfer(
 ) {
     let response = namf::Message::N1N2MessageTransferResponse(Response { id, result });
     ctx.send(smf, Message::Namf(response));
-}
-
-/// What the SMF learns if a phone is known but not connected (TS 29.518 §5.2.2.3.1.2).
-/// The AMF does not page it.
-fn without_connection(delivery: &Delivery) -> Result<Transferred, namf::Error> {
-    match delivery.gnb.as_ref().map(|part| &part.command) {
-        // This holds even if the message for the phone can be skipped. The specifications
-        // disagree here: TS 23.502 §4.3.4.2 step 3b answers that the message was not
-        // transferred, with no exception for a request that also has a part for the gNB.
-        // TS 29.518 demands this error and only recommends that answer, and it defines the
-        // protocol, so it wins. An SMF that releases a session must expect the error.
-        Some(ToGnb::Release(_)) => Err(namf::Error::UeInCmIdle),
-        None if delivery.skip_if_idle => Ok(Transferred::Skipped),
-        Some(ToGnb::SetUp(_)) | None => Err(namf::Error::UeNotReachable),
-    }
 }

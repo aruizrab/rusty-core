@@ -154,10 +154,13 @@ impl Amf {
                 return None;
             }
         };
-        let old = self.phones.resume(id, tmsi?);
+        let old = self.phones.connected_with(tmsi?);
+        // Before the phone has the new connection, so that nothing of the old one gets there.
+        let messages = old.map(|old| self.leave_connection(old, ctx));
+        self.phones.resume(id, tmsi?);
         ctx.emit(|| Event::Recognized(id));
-        if let Some(old) = old {
-            self.replace(old, ctx);
+        for message in messages.into_iter().flatten() {
+            self.hold(id, message, ctx);
         }
         Some((message, key_set))
     }
@@ -385,6 +388,7 @@ impl Amf {
                 };
                 self.enter(id, step, ctx);
                 ctx.emit(|| Event::Registered { phone: id, guti });
+                self.bring_what_waits(id, ctx);
             }
             (Step::Removal(_), nas::Message::NetworkDeregistrationAccept(_)) => {
                 self.removal_accepted(id, ctx);
@@ -688,6 +692,7 @@ impl Amf {
             nas,
         };
         send_ngap(connection.gnb, &setup.into(), ctx);
+        self.phones.use_key(id, k_gnb.clone());
     }
 
     /// Sends a Registration Accept to a phone that the gNB can already serve.

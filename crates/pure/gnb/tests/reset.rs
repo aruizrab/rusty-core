@@ -74,7 +74,7 @@ fn all_released(reason: ReleaseReason) -> Vec<Did> {
 /// Whether the gNB still knows the connection of a phone.
 fn is_connected(bench: &mut Bench, phone: NodeId) -> bool {
     let did = bench.phone(phone, Uplink::Nas(nas(0x57)));
-    !did.contains(&Did::ToPhone(phone, Downlink::Release))
+    !did.contains(&Did::ToPhone(phone, Downlink::NoConnection))
 }
 
 /// §8.7.4.2.1.

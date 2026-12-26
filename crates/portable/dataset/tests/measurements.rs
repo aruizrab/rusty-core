@@ -180,8 +180,13 @@ fn a_refused_session_says_why() {
 
 #[test]
 fn a_function_that_restarts_has_nothing_left() {
-    // No phone has anything to send, so none notices.
-    let run = run(&changed(FAULTS, "every: 5s", "every: 1h"));
+    // No phone has anything to send or to ask again, so none notices.
+    let calm = changed(FAULTS, "every: 5s", "every: 1h");
+    let (before, faults) = calm.split_once("faults:\n").unwrap();
+    let (faults, after) = faults.split_once("\ncapture:").unwrap();
+    let crash = faults.lines().find(|line| line.starts_with("  crash:"));
+    let crash = crash.unwrap();
+    let run = run(&format!("{before}faults:\n{crash}\n\ncapture:{after}"));
     let registered = run.values("RM.RegisteredSubNbrMax");
     // It restarts at 30 s, and had them until then.
     let before = registered[29].1;

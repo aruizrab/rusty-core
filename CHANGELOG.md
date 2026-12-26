@@ -15,6 +15,27 @@ says how a new section is made.
   lost connections or restarts gives another run than with version 0.2.0.
 - A phone that drops a data session because nobody answers its request to close it tells the AMF
   at once, and the core ends the session too. In the events of a run, `RegistrationUpdated` and `RegistrationUpdateFailed` are new.
+- The phones of a group can stay at a place, follow a path or walk around, and choose their gNB by
+  the signal. See [Movement](docs/scenarios.md#movement). They report where they are in the events of
+  a run as `Measured`. Its numbers can be negative, unlike all others so far.
+- Packets for a phone without a connection wait in the UPF, up to 32 messages for each session, and
+  reach the phone once it is back. In the events of a run, `Buffered` and `NotReported` are new.
+- The core pages a phone without a connection when packets for it arrive. New in the events of a run
+  are `Paged` and `NotReached` of the AMF, `PhonePaged` of a gNB, `Paged` of a phone, and the messages
+  `Listen`, `StopListening` and `Page` on the radio.
+- A gNB with the new key `inactivity_timer` in the scenario ends the connection of a quiet phone, which
+  then sleeps until it has something to send or the core calls it.
+- A phone that loses its connection while it opens or closes a data session no longer gives up, but
+  asks again on a new connection, also without an `inactivity_timer`. A scenario with lost connections
+  or restarts therefore gives another run. The gNB answers a phone that has no connection with the
+  new message `NoConnection` on the radio, where it sent `Release` before.
+- A moving phone with a data session is handed over to a gNB that it hears clearly better, and its
+  session goes on there. The key [`handover`](docs/scenarios.md#movement) of `radio` says when. Runs with
+  moving phones therefore differ from before. New in their events are `HandoverStarted`, `HandedOver`
+  and `HandoverFailed` of the AMF, `HandoverRequested`, `HandoverFailed`, `PhoneSentAway`,
+  `PhoneExpected`, `PhoneNotTaken`, `PhoneArrived` and `PhoneNotArrived` of a gNB, `HandedOver` and
+  `NotArrived` of a phone, and the messages `HearsBetter`, `HandOver`, `Arrive` and `Arrived` on the
+  radio.
 
 ## [0.2.0] - 2026-12-26
 

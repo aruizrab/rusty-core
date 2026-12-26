@@ -3,6 +3,7 @@ use std::fmt;
 use std::mem;
 use std::net::Ipv4Addr;
 use std::num::NonZeroU8;
+use std::sync::Arc;
 use std::time::Duration;
 
 use rusty_core_amf as amf;
@@ -13,8 +14,10 @@ use rusty_core_codec::{
 };
 use rusty_core_gnb::{self as gnb, Gnb};
 use rusty_core_node::{NodeId, Time};
+use rusty_core_radio::RadioMap;
 use rusty_core_scenario::{
-    self as scenario, Action, MisbehaviorKind, Name, Phone as PhoneSection, Scenario, Subscription,
+    self as scenario, Action, Gnb as GnbSection, MisbehaviorKind, Name, Phone as PhoneSection,
+    Radio, Scenario, Subscription,
 };
 use rusty_core_sim::{DuplicateNode, Sim};
 use rusty_core_smf as smf;
@@ -131,7 +134,16 @@ impl Simulation {
             simulation.add(id, name, node)?;
         }
 
+        let neighbor = |gnb: &GnbSection| gnb::Neighbor {
+            plmn: network.plmn,
+            id: gnb.id,
+            tracking_area: gnb.tracking_area,
+        };
+        // Without a radio model, phones never move.
+        let moves = scenario.radio.is_some();
         for ((name, gnb), number) in scenario.gnbs.iter().zip(0..) {
+            let others = scenario.gnbs.values().filter(|other| other.id != gnb.id);
+            let others = others.map(|other| (gnb_node(other.id), neighbor(other)));
             let node = Gnb::new(gnb::Config {
                 amf: AMF,
                 name: NodeName::try_from(name.as_str())?,
@@ -141,6 +153,8 @@ impl Simulation {
                 slices: network.slices.clone(),
                 n3_address: gnb_address(number),
                 upfs: BTreeMap::from([(UPF_ADDRESS, UPF)]),
+                inactivity_timer: gnb.inactivity_timer,
+                neighbors: others.filter(|_| moves).collect(),
             })?;
             let id = gnb_node(gnb.id);
             simulation.add(id, name.as_str(), AnyNode::Gnb(Box::new(node)))?;
@@ -149,8 +163,10 @@ impl Simulation {
         let steps = scenario.timeline.iter();
         let misbehaving = steps.filter(|step| matches!(step.action, Action::Misbehave(_)));
         let misbehaving: BTreeSet<_> = misbehaving.map(|step| &step.phone).collect();
+        let mut movements = Movements::new(scenario);
         for (name, phone) in &phones {
-            let mut node = create_phone(scenario, phone, concealment_key.clone())?;
+            let movement = movements.of(phone);
+            let mut node = create_phone(scenario, phone, concealment_key.clone(), movement)?;
             if misbehaving.contains(name) {
                 node.remember();
             }
@@ -458,6 +474,7 @@ fn create_phone(
     scenario: &Scenario,
     phone: &PhoneSection,
     concealment_key: Option<ConcealmentKey>,
+    movement: Option<ue::Movement>,
 ) -> Result<Phone, SetupError> {
     let gnb = scenario
         .gnbs
@@ -471,7 +488,47 @@ fn create_phone(
         k,
         opc,
         concealment_key,
+        movement,
     })?)
+}
+
+/// Makes the phones of a group share what they need to know about the cells.
+struct Movements<'a> {
+    gnbs: &'a BTreeMap<Name, GnbSection>,
+    /// The cells in the order of the gNBs, and what phones do with them.
+    radio: Option<(RadioMap, &'a Radio)>,
+    /// For each list of gNBs that phones may use.
+    cells: BTreeMap<Arc<[Name]>, Arc<ue::Cells>>,
+}
+
+impl<'a> Movements<'a> {
+    fn new(scenario: &'a Scenario) -> Self {
+        Self {
+            gnbs: &scenario.gnbs,
+            radio: scenario.radio_map().zip(scenario.radio.as_ref()),
+            cells: BTreeMap::new(),
+        }
+    }
+
+    fn of(&mut self, phone: &PhoneSection) -> Option<ue::Movement> {
+        let movement = phone.movement.as_ref()?;
+        let (map, radio) = self.radio.as_ref()?;
+        let usable = &movement.gnbs;
+        let cells = self.cells.entry(Arc::clone(usable)).or_insert_with(|| {
+            let gnbs = self.gnbs.iter();
+            let gnbs = gnbs.map(|(name, gnb)| usable.contains(name).then(|| gnb_node(gnb.id)));
+            Arc::new(ue::Cells {
+                map: map.clone(),
+                gnbs: gnbs.collect(),
+            })
+        });
+        Some(ue::Movement {
+            route: movement.route.clone(),
+            cells: Arc::clone(cells),
+            measure_every: radio.measure_every,
+            handover: radio.handover,
+        })
+    }
 }
 
 /// A node for each SUPI. An IMSI has up to 15 digits, which take 50 bits, and

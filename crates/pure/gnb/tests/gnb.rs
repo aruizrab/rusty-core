@@ -9,12 +9,13 @@ use common::{
     session, set_up, setup_response,
 };
 use rusty_core_codec::ngap::{
-    self, Cause, CauseMisc, CauseNas, CauseProtocol, CauseRadioNetwork, CriticalityDiagnostics,
-    IeDiagnostics, IeError, RanUeNgapId, TimeToWait, TriggeringMessage, UeNgapIds,
+    self, AmfUeNgapId, Cause, CauseMisc, CauseNas, CauseProtocol, CauseRadioNetwork,
+    CriticalityDiagnostics, IeDiagnostics, IeError, RanUeNgapId, TimeToWait, TriggeringMessage,
+    UeNgapIds,
 };
 use rusty_core_gnb::{Downlink, Event, Gnb, Message, ReleaseReason, Uplink};
 use rusty_core_node::{HideKeys, NodeId, Time};
-use rusty_core_types::{GnbId, Snssai};
+use rusty_core_types::{GnbId, PduSessionId, Snssai, Tai};
 
 const WRONG_STATE: Cause = Cause::Protocol(CauseProtocol::MessageNotCompatibleWithReceiverState);
 const UNKNOWN: Cause = Cause::RadioNetwork(CauseRadioNetwork::UnknownLocalUeNgapId);
@@ -320,7 +321,10 @@ fn drops_what_it_cannot_pass_on() {
     // Not connected.
     assert_eq!(
         bench.phone(PHONE, more()),
-        [Did::ToPhone(PHONE, Downlink::Release), unexpected(PHONE)]
+        [
+            Did::ToPhone(PHONE, Downlink::NoConnection),
+            unexpected(PHONE)
+        ]
     );
     // Connected, but the AMF has not given it a number.
     bench.phone(PHONE, connect());
@@ -358,7 +362,7 @@ fn turns_away_a_phone_whose_first_message_is_too_long() {
     // It is not connected, and can try again.
     assert_eq!(
         bench.phone(PHONE, Uplink::Nas(nas(0x57)))[0],
-        Did::ToPhone(PHONE, Downlink::Release)
+        Did::ToPhone(PHONE, Downlink::NoConnection)
     );
     assert_eq!(bench.phone(PHONE, connect()).len(), 2);
 
@@ -689,6 +693,71 @@ fn refuses_requests_that_only_a_gnb_sends() {
         ..CriticalityDiagnostics::default()
     });
     assert_eq!(bench.amf(first), [to_amf(refused), unexpected(AMF)]);
+}
+
+/// The requests of a handover, for the phone with these numbers. The first two have an answer
+/// that refuses them.
+fn handover_requests(amf_ue_id: AmfUeNgapId, ran_ue_id: RanUeNgapId) -> [ngap::Message; 3] {
+    let tai: Tai = "999-70-000001".parse().expect("an area");
+    let transfer = ngap::Transfer(vec![1]);
+    let session = PduSessionId::new(1).expect("a session");
+    let cause = Some(WRONG_STATE);
+    let required = ngap::HandoverRequired {
+        amf_ue_id,
+        ran_ue_id,
+        handover_type: ngap::HandoverType::Within5g,
+        cause,
+        target: ngap::HandoverTarget {
+            gnb: ngap::GlobalGnbId {
+                plmn: tai.plmn,
+                gnb: GnbId::new(2, 24).expect("a gNB"),
+            },
+            tai,
+        },
+        has_direct_path: false,
+        sessions: vec![ngap::SessionItem {
+            session,
+            transfer: transfer.clone(),
+        }],
+        container: transfer,
+    };
+    let notify = ngap::HandoverNotify {
+        amf_ue_id,
+        ran_ue_id,
+        location: Some(location()),
+    };
+    let cancel = ngap::HandoverCancel {
+        amf_ue_id,
+        ran_ue_id,
+        cause,
+    };
+    [required.into(), notify.into(), cancel.into()]
+}
+
+/// TS 38.413 §10.4. The AMF must not wait for an answer.
+#[test]
+fn refuses_handovers_that_make_no_sense() {
+    let (amf, ran) = (amf_id(7), RanUeNgapId(0));
+    let mut bench = Bench::ready();
+    let not_prepared = ngap::HandoverPreparationFailure {
+        amf_ue_id: amf,
+        ran_ue_id: ran,
+        cause: Some(WRONG_STATE),
+        diagnostics: None,
+    };
+    let refused = |procedure| {
+        let mut refused = error(Some(7), Some(0), WRONG_STATE);
+        refused.diagnostics = Some(CriticalityDiagnostics {
+            procedure_code: Some(procedure),
+            triggering_message: Some(TriggeringMessage::Initiating),
+            ..CriticalityDiagnostics::default()
+        });
+        refused.into()
+    };
+    let answers = [not_prepared.into(), refused(11), refused(10)];
+    for (message, answer) in handover_requests(amf, ran).into_iter().zip(answers) {
+        assert_eq!(bench.amf(message), [Did::ToAmf(answer), unexpected(AMF)]);
+    }
 }
 
 #[test]

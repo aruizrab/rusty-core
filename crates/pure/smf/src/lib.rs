@@ -36,7 +36,7 @@
 //! ```
 //!
 //! When a phone loses its connection, its sessions and their addresses stay, but no gNB has
-//! a tunnel for them any more. The AMF says so, and the UPF then drops the packets for the
+//! a tunnel for them any more. The AMF says so, and the UPF then keeps some packets for the
 //! phone (TS 23.502 §4.2.6). When the phone is back and wants to use a session, its
 //! gNB gets a new tunnel (TS 23.502 §4.2.3.2).
 //!
@@ -47,6 +47,30 @@
 //!  │── back ──────────>│── Update ───────>│               │              │
 //!  │<─ tunnel ─────────│<─ updated ───────│               │              │
 //!  │── tunnel ────────>│── Update ───────>│── Session Modification ────>│
+//! ```
+//!
+//! When a phone moves to another gNB over N2, the SMF asks the new gNB for a tunnel first. The UPF
+//! uses it once the phone is there (TS 23.502 §4.9.1.3). The AMF can cancel this at any time
+//! before that. Nothing forwards the packets that the old gNB still has (issue #433).
+//!
+//! ```text
+//! gNBs                AMF                 SMF            UDM            UPF
+//!  │── required ──────>│── preparing ────>│               │              │ old gNB
+//!  │<─ request ────────│<─ updated ───────│               │              │ new gNB
+//!  │── tunnel ────────>│── prepared ─────>│               │              │
+//!  │<─ command ────────│<─ updated ───────│               │              │ old gNB
+//!  │── arrived ───────>│── completed ────>│── Session Modification ────>│ new gNB
+//!  │                   │<─ updated ───────│               │              │
+//! ```
+//!
+//! The UPF says when it keeps the first packet. The SMF then asks the AMF to
+//! call the phone (TS 23.502 §4.2.3.3). If it does not answer, the UPF drops them.
+//!
+//! ```text
+//! phone, gNB          AMF                 SMF            UDM            UPF
+//!  │                   │                  │<── Session Report ──────────│ packets wait
+//!  │<─ Paging ─────────│<─ N1N2Transfer ──│               │              │
+//!  │── back, as above ─>
 //! ```
 //!
 //! If something fails halfway, the phone is told why if it can be, the AMF is told that the

@@ -9,7 +9,10 @@ use rusty_core_node::HideKeys;
 use rusty_core_types::{PduSessionId, Snssai, Supi};
 use serde::{Deserialize, Serialize};
 
-use super::{Operation, Request, Response, ResponseTo, nsmf::ToGnb};
+use super::{
+    Operation, Request, Response, ResponseTo,
+    nsmf::{SmContextRef, ToGnb},
+};
 use crate::nas::NasContainer;
 
 /// A message of this service, in either direction.
@@ -19,6 +22,10 @@ pub enum Message {
     N1N2MessageTransfer(Request<N1N2MessageTransfer>),
     /// Answers [`Message::N1N2MessageTransfer`].
     N1N2MessageTransferResponse(ResponseTo<N1N2MessageTransfer>),
+    /// Tells the SMF that the phone did not get it after all.
+    NotifyTransferFailure(Request<NotifyTransferFailure>),
+    /// Answers [`Message::NotifyTransferFailure`].
+    NotifyTransferFailureResponse(ResponseTo<NotifyTransferFailure>),
 }
 
 impl HideKeys for Message {
@@ -36,11 +43,20 @@ impl HideKeys for Message {
                         nas: _,
                         gnb: _,
                         skip_if_idle: _,
+                        notify: _,
                     },
             })
             | Self::N1N2MessageTransferResponse(Response {
                 id: _,
                 result: Ok(_) | Err(_),
+            })
+            | Self::NotifyTransferFailure(Request {
+                id: _,
+                operation: NotifyTransferFailure { context: _ },
+            })
+            | Self::NotifyTransferFailureResponse(Response {
+                id: _,
+                result: Ok(()) | Err(_),
             }) => self.clone(),
         }
     }
@@ -50,7 +66,7 @@ impl HideKeys for Message {
 /// `POST /ue-contexts/{ueContextId}/n1-n2-messages` with
 /// `N1N2MessageTransferReqData` (TS 29.518 §6.1.6.2.18).
 ///
-/// The AMF never pages a phone, so what is about paging is not here.
+/// All phones count the same, so nothing here says how urgent it is.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct N1N2MessageTransfer {
     /// The phone.
@@ -66,6 +82,9 @@ pub struct N1N2MessageTransfer {
     /// `skipInd`: a phone that is not connected does not need the message. An SMF says
     /// so when it releases a session (TS 23.502 §4.3.4.2, step 3b).
     pub skip_if_idle: bool,
+    /// `n1n2FailureTxfNotifURI`: who wants to know if the phone does not answer when the AMF
+    /// calls it. In the specification, that is an address of the SMF.
+    pub notify: Option<SmContextRef>,
 }
 
 impl Operation for N1N2MessageTransfer {
@@ -82,6 +101,25 @@ pub enum Transferred {
     /// `N1_MSG_NOT_TRANSFERRED`: the phone is not connected, and the message was one to
     /// skip then.
     Skipped,
+    /// `ATTEMPTING_TO_REACH_UE`: the phone is not connected, and the AMF calls it. If it does not
+    /// answer, [`NotifyTransferFailure`] says so.
+    Attempting,
+}
+
+/// Tells the SMF that a phone did not answer when the AMF called it: `POST
+/// {n1n2FailureTxfNotifURI}` with `N1N2MsgTxfrFailureNotification` (TS 29.518 §5.2.2.3.2).
+///
+/// `UE_NOT_RESPONDING` is the only cause supported here, so it is not said.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NotifyTransferFailure {
+    /// The [`notify`](N1N2MessageTransfer::notify) of the request.
+    pub context: SmContextRef,
+}
+
+impl Operation for NotifyTransferFailure {
+    type Output = ();
+    /// [`Error::ContextNotFound`] if the SMF does not know the session any more.
+    type Error = Error;
 }
 
 /// Why the AMF sent nothing, from TS 29.518 §6.1.7.3 and TS 29.500 §5.2.7.2.
@@ -99,6 +137,9 @@ pub enum Error {
     /// `UE_IN_CM_IDLE_STATE`: the phone is not connected, so no gNB has anything to
     /// release.
     UeInCmIdle,
+    /// `HIGHER_PRIORITY_REQUEST_ONGOING`: the AMF calls the phone already. The SMF may try
+    /// again later.
+    AlreadyPaging,
     /// `UE_NOT_REACHABLE`: the phone is not connected.
     UeNotReachable,
     /// `MANDATORY_IE_MISSING`: there is nothing to send.

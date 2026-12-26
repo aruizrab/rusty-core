@@ -1,0 +1,386 @@
+//! Phones that move, through the whole core, against `scenarios/moving-phones.yaml`.
+
+use std::collections::BTreeMap;
+use std::net::Ipv4Addr;
+use std::time::Duration;
+
+use rusty_core_codec::ngap::{Cause, CauseRadioNetwork};
+use rusty_core_gnb as gnb;
+use rusty_core_node::{EventKind, NodeId, Observer, RunEvent, Time};
+use rusty_core_radio::Position;
+use rusty_core_scenario::Scenario;
+use rusty_core_setup::{AnyNode, Event, INTERNET, Message, Simulation, Timer, UPF};
+use rusty_core_types::PduSessionId;
+use rusty_core_ue as ue;
+
+const EXAMPLE: &str = include_str!("../../../../scenarios/moving-phones.yaml");
+
+/// Where each phone was at each time in nanoseconds, and its gNB.
+#[derive(Default)]
+struct Log(BTreeMap<NodeId, BTreeMap<u64, (Position, NodeId)>>);
+
+impl Observer<AnyNode> for Log {
+    fn event(&mut self, event: &RunEvent<'_, Message, Timer, Event>) {
+        if let EventKind::Reported(Event::Phone(ue::Event::Measured { position, gnb, .. })) =
+            event.kind
+        {
+            let own = self.0.entry(event.node).or_default();
+            own.insert(event.time.as_nanos(), (*position, *gnb));
+        }
+    }
+}
+
+/// The phones whose pings were answered.
+#[derive(Default)]
+struct Answers(Vec<NodeId>);
+
+impl Observer<AnyNode> for Answers {
+    fn event(&mut self, event: &RunEvent<'_, Message, Timer, Event>) {
+        if let EventKind::Reported(Event::Phone(ue::Event::PingAnswered { .. })) = event.kind {
+            self.0.push(event.node);
+        }
+    }
+}
+
+/// How the core and one phone get to each other.
+struct Contacts {
+    phone: NodeId,
+    /// How often a gNB let it go because it was quiet.
+    quiet: u32,
+    /// The gNBs that called it.
+    called: Vec<NodeId>,
+    /// The packets for it from the data network.
+    from_host: Vec<Message>,
+    /// How many packets it got.
+    received: u32,
+}
+
+impl Observer<AnyNode> for Contacts {
+    fn event(&mut self, event: &RunEvent<'_, Message, Timer, Event>) {
+        let inactivity = Cause::RadioNetwork(CauseRadioNetwork::UserInactivity);
+        match event.kind {
+            EventKind::Reported(Event::Gnb(gnb::Event::PhoneReleased {
+                phone, reason, ..
+            })) => {
+                let is_quiet = *reason == gnb::ReleaseReason::Command(Some(inactivity));
+                self.quiet += u32::from(is_quiet && *phone == self.phone);
+            }
+            EventKind::Reported(Event::Gnb(gnb::Event::PhonePaged { phone }))
+                if *phone == self.phone =>
+            {
+                self.called.push(event.node);
+            }
+            EventKind::Sent { to, message, .. } => match message.without_keys() {
+                message @ Message::N6(_) if event.node == INTERNET => self.from_host.push(message),
+                Message::Downlink(gnb::Downlink::Data { .. }) if to == self.phone => {
+                    self.received += 1;
+                }
+                _ => {}
+            },
+            _ => {}
+        }
+    }
+}
+
+/// What the phones of each name reported, with their gNBs by name.
+fn run(yaml: &str) -> BTreeMap<String, Vec<(u64, Position, String)>> {
+    let scenario = Scenario::parse(yaml).expect("a valid scenario");
+    let mut simulation = Simulation::new(&scenario).expect("a scenario that can run");
+    let mut log = Log::default();
+    let end = Time::ZERO.after(scenario.stop.at);
+    simulation.sim.run_until(end, &mut log);
+    for (id, node) in simulation.sim.nodes() {
+        if let AnyNode::Phone(phone) = node {
+            assert!(phone.is_registered(), "{}", simulation.names[&id]);
+        }
+    }
+    let name = |id: NodeId| simulation.names[&id].clone();
+    let phones = log.0.into_iter().map(|(phone, own)| {
+        let own = own.into_iter();
+        let own = own.map(|(at, (position, gnb))| (at, position, name(gnb)));
+        (name(phone), own.collect())
+    });
+    phones.collect()
+}
+
+#[test]
+fn every_phone_registers_with_a_gnb_nearby() {
+    let phones = run(EXAMPLE);
+    assert_eq!(phones.len(), 30);
+    let mut near = 0;
+    for (phone, reports) in &phones {
+        let (_, first, gnb) = &reports[0];
+        let place = |x| Position { x, y: 0 };
+        let gnbs = [
+            ("west", place(0)),
+            ("middle", place(50_000)),
+            ("east", place(100_000)),
+        ];
+        let nearest = gnbs.iter().min_by_key(|(_, at)| first.distance(*at));
+        near += u32::from(nearest.expect("three gNBs").0 == gnb);
+        // Every 200 ms.
+        let times = reports.iter().zip(&reports[1..]);
+        assert!(times.clone().all(|(a, b)| b.0 - a.0 == 200_000_000));
+        let moves = times.filter(|(a, b)| a.1 != b.1).count();
+        assert_eq!(moves == 0, phone.starts_with("sensors"), "{phone}");
+    }
+    // Obstacles make another one better at times.
+    assert!((20..=30).contains(&near), "{near}");
+}
+
+/// Nobody tells a phone without a connection to change its gNB. It asks for a service there, and
+/// the core sends its packets the new way.
+#[test]
+fn a_phone_without_a_connection_takes_its_session_to_another_gnb() {
+    let scenario = Scenario::parse(EXAMPLE).expect("a valid scenario");
+    let mut simulation = Simulation::new(&scenario).expect("a scenario that can run");
+    let node = |name: &str| {
+        let mut names = simulation.names.iter();
+        *names.find(|(_, it)| *it == name).expect("a node").0
+    };
+    let [phone, west, east] = ["bus-1", "west", "east"].map(node);
+    let sim = &mut simulation.sim;
+    let at = |seconds| Time::ZERO.after(Duration::from_secs(seconds));
+
+    let mut log = Log::default();
+    sim.run_until(at(5), &mut log);
+    let last = |log: &Log| *log.0[&phone].last_key_value().expect("a report").1;
+    assert_eq!(last(&log).1, west);
+    let gone = Message::Uplink(gnb::Uplink::Release);
+    sim.send(phone, west, gone, &mut ());
+    let released = Message::Downlink(gnb::Downlink::Release);
+    sim.send(west, phone, released, &mut ());
+    // The bus is at the other end after 74 s.
+    sim.run_until(at(71), &mut log);
+    assert_eq!(last(&log).1, east);
+
+    let ping = ue::Command::Ping {
+        session: PduSessionId::new(1).expect("a valid number"),
+        to: Ipv4Addr::new(198, 51, 100, 1),
+    };
+    sim.send(phone, phone, ping.into(), &mut ());
+    let mut answers = Answers::default();
+    sim.run_until(at(72), &mut answers);
+    assert_eq!(answers.0, [phone]);
+}
+
+/// Pings on the way from the data network to its UPF, and phones that were called.
+#[derive(Default)]
+struct Calls {
+    from_host: Vec<Message>,
+    called: Vec<NodeId>,
+}
+
+impl Observer<AnyNode> for Calls {
+    fn event(&mut self, event: &RunEvent<'_, Message, Timer, Event>) {
+        match event.kind {
+            EventKind::Reported(Event::Phone(ue::Event::Paged)) => self.called.push(event.node),
+            EventKind::Sent {
+                to: UPF, message, ..
+            } if event.node == INTERNET => {
+                self.from_host.push(message.without_keys());
+            }
+            _ => {}
+        }
+    }
+}
+
+/// The phone does not notice that its gNB starts again, and still listens there.
+#[test]
+fn a_gnb_that_restarted_still_reaches_sleeping_phones() {
+    let faults = "faults:\n  crash: {at: 5s, do: restart, node: west}\n";
+    let scenario = Scenario::parse(&format!("{EXAMPLE}\n{faults}")).expect("a valid scenario");
+    let mut simulation = Simulation::new(&scenario).expect("a scenario that can run");
+    let node = |name: &str| {
+        let mut names = simulation.names.iter();
+        *names.find(|(_, it)| *it == name).expect("a node").0
+    };
+    let [phone, west] = ["bus-1", "west"].map(node);
+    let sim = &mut simulation.sim;
+    let at = |seconds| Time::ZERO.after(Duration::from_secs(seconds));
+    let ping = ue::Command::Ping {
+        session: PduSessionId::new(1).expect("a valid number"),
+        to: Ipv4Addr::new(198, 51, 100, 1),
+    };
+    sim.run_until(at(3), &mut ());
+    sim.send(phone, phone, ping.into(), &mut ());
+    let mut calls = Calls::default();
+    sim.run_until(at(4), &mut calls);
+    let [packet] = &calls.from_host[..] else {
+        panic!("not one answer: {:?}", calls.from_host);
+    };
+    let gone = Message::Uplink(gnb::Uplink::Release);
+    sim.send(phone, west, gone, &mut ());
+    let released = Message::Downlink(gnb::Downlink::Release);
+    sim.send(west, phone, released, &mut ());
+
+    sim.run_until(at(7), &mut ());
+    sim.send(INTERNET, UPF, packet.clone(), &mut ());
+    let mut calls = Calls::default();
+    sim.run_until(at(8), &mut calls);
+    assert_eq!(calls.called, [phone]);
+}
+
+/// TS 23.502 §4.2.6 and §4.2.3.3: a gNB lets a quiet phone go, and it falls asleep. It keeps its
+/// session, and the core finds it where it is now when a packet for it arrives.
+#[test]
+fn a_sleeping_phone_is_called_where_it_is_now() {
+    let area = "    tracking_area: \"000001\"\n";
+    let sleepy = EXAMPLE.replace(area, &format!("{area}    inactivity_timer: 5s\n"));
+    let scenario = Scenario::parse(&sleepy).expect("a valid scenario");
+    let mut simulation = Simulation::new(&scenario).expect("a scenario that can run");
+    let node = |name: &str| {
+        let mut names = simulation.names.iter();
+        *names.find(|(_, it)| *it == name).expect("a node").0
+    };
+    let [phone, east] = ["bus-1", "east"].map(node);
+    let sim = &mut simulation.sim;
+    let at = |seconds| Time::ZERO.after(Duration::from_secs(seconds));
+    let ping = ue::Command::Ping {
+        session: PduSessionId::new(1).expect("a valid number"),
+        to: Ipv4Addr::new(198, 51, 100, 1),
+    };
+    // It opens its session after 2 s.
+    sim.run_until(at(3), &mut ());
+    sim.send(phone, phone, ping.into(), &mut ());
+    let mut log = Contacts {
+        phone,
+        quiet: 0,
+        called: Vec::new(),
+        from_host: Vec::new(),
+        received: 0,
+    };
+    sim.run_until(at(4), &mut log);
+    assert_eq!((log.received, log.quiet), (1, 0));
+    let packet = log.from_host.pop().expect("the answer to the ping");
+
+    sim.run_until(at(9), &mut log);
+    assert_eq!(log.quiet, 1);
+    // It is let go only once, because it is not connected any more.
+    sim.run_until(at(70), &mut log);
+    assert_eq!((log.quiet, log.received), (1, 1));
+    assert_eq!(log.called, []);
+
+    sim.send(INTERNET, UPF, packet, &mut ());
+    sim.run_until(at(71), &mut log);
+    assert_eq!(log.called, [east]);
+    assert_eq!(log.received, 2);
+}
+
+#[test]
+fn a_phone_moves_the_same_whatever_happens_around_it() {
+    let before = run(EXAMPLE);
+    let traffic = EXAMPLE.replace("device: smartphone", "device: camera");
+    let more = traffic.replace(
+        "count: 5\n    first_supi: imsi-999700000001001",
+        "count: 9\n    first_supi: imsi-999700000001001",
+    );
+    assert_ne!(more, traffic);
+    let after = run(&more);
+    assert_eq!(after.len(), 34);
+    for (phone, reports) in before {
+        assert_eq!(after[&phone], reports, "{phone}");
+    }
+}
+
+/// How handovers go, and which gNB each phone is at.
+#[derive(Default)]
+struct Handovers {
+    /// The phones that went to another gNB, with that one.
+    done: Vec<(NodeId, NodeId)>,
+    failed: Vec<gnb::Event>,
+    /// Connections that ended for another reason than a handover.
+    lost: Vec<gnb::ReleaseReason>,
+    answers: u32,
+}
+
+impl Observer<AnyNode> for Handovers {
+    fn event(&mut self, event: &RunEvent<'_, Message, Timer, Event>) {
+        let success = Cause::RadioNetwork(CauseRadioNetwork::SuccessfulHandover);
+        match event.kind {
+            EventKind::Reported(Event::Gnb(report)) => match report {
+                gnb::Event::PhoneArrived { phone, .. } => self.done.push((*phone, event.node)),
+                gnb::Event::HandoverFailed { .. }
+                | gnb::Event::PhoneNotTaken { .. }
+                | gnb::Event::PhoneNotArrived { .. } => self.failed.push(report.clone()),
+                gnb::Event::PhoneReleased { reason, .. }
+                    if *reason != gnb::ReleaseReason::Command(Some(success)) =>
+                {
+                    self.lost.push(*reason);
+                }
+                _ => {}
+            },
+            EventKind::Reported(Event::Phone(ue::Event::PingAnswered { .. })) => self.answers += 1,
+            _ => {}
+        }
+    }
+}
+
+/// TS 23.502 §4.9.1.3: a bus drives past three gNBs, and pings all the way.
+#[test]
+fn a_phone_keeps_its_session_from_gnb_to_gnb() {
+    let scenario = Scenario::parse(EXAMPLE).expect("a valid scenario");
+    let mut simulation = Simulation::new(&scenario).expect("a scenario that can run");
+    let [phone, middle, east] = ["bus-1", "middle", "east"].map(|name| node(&simulation, name));
+    let mut log = Handovers::default();
+    ping_all_the_time(&mut simulation, phone, 3..73, &mut log);
+    simulation
+        .sim
+        .run_until(Time::ZERO.after(Duration::from_secs(80)), &mut log);
+    let own: Vec<_> = log.done.iter().filter(|(id, _)| *id == phone).collect();
+    assert_eq!(own, [&(phone, middle), &(phone, east)]);
+    assert_eq!(log.failed, []);
+    assert_eq!(log.lost, []);
+    assert_eq!(log.answers, 700);
+}
+
+/// The command to go, the arrival and the answer to that can get lost. The phone finds out, and
+/// comes back when it has something to send.
+#[test]
+fn a_phone_comes_back_after_a_lost_handover() {
+    for (from, to) in [("west", "bus-1"), ("bus-1", "middle"), ("middle", "bus-1")] {
+        let fault = format!(
+            "faults:\n  loss: {{at: 5s, do: drop, interface: radio, from: {from}, to: {to}, count: 1}}\ntimeline:"
+        );
+        let scenario = EXAMPLE.replacen("timeline:", &fault, 1);
+        let scenario = Scenario::parse(&scenario).expect("a valid scenario");
+        let mut simulation = Simulation::new(&scenario).expect("a scenario that can run");
+        let phone = node(&simulation, "bus-1");
+        let mut log = Handovers::default();
+        // The first handover is at 23 s.
+        let end = Time::ZERO.after(Duration::from_secs(45));
+        simulation.sim.run_until(end, &mut log);
+        let arrived = log.done.iter().any(|(id, _)| *id == phone);
+        assert_eq!(arrived, from == "middle", "{from} to {to}");
+        ping_all_the_time(&mut simulation, phone, 45..60, &mut log);
+        simulation
+            .sim
+            .run_until(Time::ZERO.after(Duration::from_secs(62)), &mut log);
+        assert_eq!(log.answers, 150, "{from} to {to}");
+    }
+}
+
+fn node(simulation: &Simulation, name: &str) -> NodeId {
+    let mut names = simulation.names.iter();
+    *names.find(|(_, it)| *it == name).expect("a node").0
+}
+
+/// The phone sends a ping every 100 ms during these seconds.
+fn ping_all_the_time(
+    simulation: &mut Simulation,
+    phone: NodeId,
+    seconds: core::ops::Range<u64>,
+    log: &mut Handovers,
+) {
+    let sim = &mut simulation.sim;
+    sim.run_until(Time::ZERO.after(Duration::from_secs(seconds.start)), log);
+    for tenth in seconds.start * 10..seconds.end * 10 {
+        let ping = ue::Command::Ping {
+            session: PduSessionId::new(1).expect("a valid number"),
+            to: Ipv4Addr::new(198, 51, 100, 1),
+        };
+        sim.send(phone, phone, ping.into(), &mut ());
+        let end = Time::ZERO.after(Duration::from_millis(100 * (tenth + 1)));
+        sim.run_until(end, log);
+    }
+}
