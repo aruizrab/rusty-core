@@ -247,8 +247,8 @@ impl Gateway {
 impl Conversations {
     /// Ends an old conversation if there is no room for one more of this phone.
     ///
-    /// If all phones together have too many, the one with the most has to give one up. So those
-    /// that use many cannot push out those that use few.
+    /// If all phones together have too many, one of those with the most has to give one up. So
+    /// those that use many cannot push out those that use few.
     fn make_room(&mut self, owner: Supi) {
         let mut counts = BTreeMap::<Supi, usize>::new();
         for conversation in self.by_number.values() {
@@ -258,17 +258,16 @@ impl Conversations {
             .get(&owner)
             .is_some_and(|&count| count >= MOST_OF_PHONE)
         {
-            self.end_oldest(owner);
-        } else if self.by_number.len() >= MOST
-            && let Some((&greediest, _)) = counts.iter().max_by_key(|(_, count)| **count)
-        {
-            self.end_oldest(greediest);
+            self.end_oldest(|it| it.owner == owner);
+        } else if self.by_number.len() >= MOST {
+            let most = counts.values().max();
+            self.end_oldest(|it| counts.get(&it.owner) == most);
         }
     }
 
-    /// Ends the conversation in which this phone has been silent for longest.
-    fn end_oldest(&mut self, owner: Supi) {
-        let all = self.by_number.iter().filter(|(_, it)| it.owner == owner);
+    /// Ends the one of these conversations in which the phone has been silent for longest.
+    fn end_oldest(&mut self, counts: impl Fn(&Conversation) -> bool) {
+        let all = self.by_number.iter().filter(|(_, it)| counts(it));
         let oldest = all
             .min_by_key(|(_, it)| it.heard)
             .map(|(number, _)| *number);
@@ -549,6 +548,27 @@ mod tests {
         };
         assert!((100..200).all(|phone| of(phone) == 1));
         assert!((1000..1008).all(|phone| of(phone) > 40));
+    }
+
+    #[test]
+    fn among_phones_with_as_many_the_most_silent_makes_room() {
+        let (gateway, [host]) = gateway();
+        let phone = |number: u32| Ipv4Addr::from_bits(0x0A01_0000 + number);
+        let most = u32::try_from(MOST).unwrap();
+        for number in 0..=most {
+            // One in the middle is silent for longest.
+            let now = if number == 300 { 0 } else { 1 + number };
+            gateway.opened(supi(number), session(1), phone(number));
+            let from = SocketAddrV4::new(phone(number), 1);
+            say(&gateway, from, &host, Duration::from_secs(now.into()));
+        }
+        let conversations = gateway.lock();
+        let has = |number| {
+            let mut all = conversations.by_number.values();
+            all.any(|it| it.owner == supi(number))
+        };
+        let gone: Vec<_> = (0..=most).filter(|&number| !has(number)).collect();
+        assert_eq!(gone, [300]);
     }
 
     #[test]

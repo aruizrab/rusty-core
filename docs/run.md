@@ -81,6 +81,8 @@ addresses where clouds and clusters tell their machines secrets, such as `169.25
 
 - A range opens only what it is about: `192.168.1.0/24` opens that network, but `0.0.0.0/0` opens nothing more.
 - An address of the machine itself has to be there on its own, such as `192.168.1.5`, also if its network is open.
+  With the setting `net.ipv4.ip_nonlocal_bind` of Linux, the program cannot tell which ones these are. Then every
+  address needs an entry of its own.
 - The program cannot know which public addresses lead to your own services, for example through your router. Protect
   those as from any stranger.
 
