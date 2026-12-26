@@ -121,6 +121,8 @@ impl Upf {
         match result {
             // It cannot change how the UPF buffers, because the UPF does not announce that.
             Ok(Body::SessionReportResponse(response)) if response.cause.is_accepted() => {
+                // The flow still counts as reported. An SMF that wants to hear about the next
+                // packet changes the rule.
                 if response.flags.contains(ReportResponseFlags::DROBU) {
                     self.give_up_buffered(id, ctx);
                 }
@@ -135,7 +137,8 @@ impl Upf {
     }
 
     /// The SMF changed these forwarding rules. Does what the rules of the session want now with
-    /// the packets that wait. What arrives next is reported again.
+    /// the packets that wait. What arrives next is reported
+    /// again, but not what waits already, even if the SMF did not ask for reports before.
     pub(crate) fn rules_changed(&mut self, id: Seid, fars: &[FarId], ctx: &mut Ctx<'_, Self>) {
         let session = self.sessions.get_mut(&id);
         let Some(buffer) = session.and_then(|session| session.buffer.as_mut()) else {

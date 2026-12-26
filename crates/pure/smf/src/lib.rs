@@ -36,7 +36,7 @@
 //! ```
 //!
 //! When a phone loses its connection, its sessions and their addresses stay, but no gNB has
-//! a tunnel for them any more. The AMF says so, and the UPF then drops the packets for the
+//! a tunnel for them any more. The AMF says so, and the UPF then keeps some packets for the
 //! phone (TS 23.502 §4.2.6). When the phone is back and wants to use a session, its
 //! gNB gets a new tunnel (TS 23.502 §4.2.3.2).
 //!

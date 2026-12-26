@@ -3,10 +3,10 @@
 use rusty_core_codec::{
     gtpu::Downlink,
     pfcp::{
-        ApplyAction, BarId, Body, Cause, CreateBar, DownlinkDataReport,
+        ApplyAction, AssociationReleaseRequest, BarId, Body, Cause, CreateBar, DownlinkDataReport,
         DownlinkDataServiceInformation, FailedRuleId, FarId, GateStatus, Message as Pfcp,
-        ModificationFlags, PdrId, QerId, RemoveBar, ReportResponseFlags, ReportType,
-        SessionDeletionRequest, SessionModificationRequest, SessionReportRequest,
+        ModificationFlags, NodeId as Name, PdrId, QerId, RemoveBar, ReportResponseFlags,
+        ReportType, SessionDeletionRequest, SessionModificationRequest, SessionReportRequest,
         SessionReportResponse, UpdateBar, UpdateFar, UpdateQer, delivery::Datagram,
     },
     traffic::{Amount, IpPacket},
@@ -46,15 +46,15 @@ fn forward() -> SessionModificationRequest {
     wait(ApplyAction::FORW)
 }
 
-/// What the UPF tells the SMF about the only flow.
-fn report() -> SessionReportRequest {
+/// What the UPF tells the SMF about a flow.
+fn report(pdr: u16, flow: u8) -> SessionReportRequest {
     SessionReportRequest {
         kind: ReportType::DLDR,
         downlink_data: Some(DownlinkDataReport {
-            pdrs: vec![PdrId(DOWNLINK)],
+            pdrs: vec![PdrId(pdr)],
             information: vec![DownlinkDataServiceInformation {
                 code_point: None,
-                qfi: Some(Qfi::new(9).unwrap()),
+                qfi: Some(Qfi::new(flow).unwrap()),
             }],
         }),
         usage: Vec::new(),
@@ -105,6 +105,11 @@ impl Running {
     /// The packet waits, and the SMF hears about it. Returns the number of the report.
     #[track_caller]
     fn reports(&mut self, octets: Vec<u8>) -> u32 {
+        self.reports_flow(octets, report(DOWNLINK, 9))
+    }
+
+    #[track_caller]
+    fn reports_flow(&mut self, octets: Vec<u8>, report: SessionReportRequest) -> u32 {
         let (session, amount) = (self.id, one(&octets));
         let sent = self.downlink(octets);
         assert_eq!(self.bench.events, [Event::Buffered { session, amount }]);
@@ -113,7 +118,7 @@ impl Running {
         };
         let message = Pfcp::decode(&datagram.0).unwrap().message;
         assert_eq!(message.header.session, Some(REMOTE));
-        assert_eq!(message.body, report().into());
+        assert_eq!(message.body, report.into());
         message.header.sequence
     }
 
@@ -212,6 +217,51 @@ fn a_report_that_is_not_accepted_is_repeated_with_the_next_packet() {
     assert_eq!(upf.change(forward()), []);
 }
 
+/// After the last repetition, nobody waits for an answer any more.
+#[test]
+fn a_report_without_an_answer_is_repeated_with_the_next_packet() {
+    let mut upf = Running::waiting(ApplyAction::BUFF | ApplyAction::NOCP);
+    upf.reports(packet(1));
+    let repeated = |upf: &mut Running| {
+        let timer = upf.bench.timers.pop().expect("the UPF waits for an answer");
+        upf.bench.input(Input::Timer(timer)).len()
+    };
+    while repeated(&mut upf) == 1 {
+        assert_eq!(upf.bench.events, []);
+    }
+    assert_eq!(upf.bench.events, [Event::NotReported(upf.id)]);
+    upf.reports(packet(2));
+}
+
+/// TS 29.244 §5.2.3.1.
+#[test]
+fn the_smf_hears_once_about_each_flow() {
+    let action = ApplyAction::BUFF | ApplyAction::NOCP;
+    let web = |number: u16| {
+        let mut web = udp((SERVER, HTTPS), (PHONE, 40_000));
+        web.resize(web.len() + usize::from(number), 0);
+        let length = u16::try_from(web.len()).unwrap();
+        web[2..4].copy_from_slice(&length.to_be_bytes());
+        web
+    };
+    let mut upf = Running::with(with_web_flow);
+    let both = with(wait(action), |request| {
+        let mut other = request.update_fars[0].clone();
+        other.id = FarId(12);
+        request.update_fars.push(other);
+    });
+    assert_eq!(upf.change(both), []);
+    upf.reports(packet(1));
+    upf.reports_flow(web(1), report(12, 5));
+    upf.keeps(packet(2));
+    upf.keeps(web(2));
+
+    // Only the rule of the first flow changes.
+    assert_eq!(upf.change(wait(action)), []);
+    upf.reports(packet(3));
+    upf.keeps(web(3));
+}
+
 #[test]
 fn only_so_many_packets_wait() {
     let mut upf = Running::waiting(ApplyAction::BUFF);
@@ -247,6 +297,16 @@ fn what_waits_is_dropped_if_the_smf_says_so() {
     let dropped = upf.gave_up(&packet(1), DropReason::NotWanted);
     upf.bench.ask(SMF, Some(upf.id), SessionDeletionRequest {});
     assert_eq!(upf.bench.events, [dropped, Event::SessionDeleted(upf.id)]);
+
+    let mut upf = Running::waiting(ApplyAction::BUFF);
+    upf.keeps(packet(1));
+    let dropped = upf.gave_up(&packet(1), DropReason::NotWanted);
+    let release = AssociationReleaseRequest {
+        node: Name::Name("smf.example".into()),
+    };
+    upf.bench.ask(SMF, None, release);
+    assert_eq!(upf.bench.events[0], dropped);
+    assert_eq!(upf.bench.upf.sessions().count(), 0);
 }
 
 /// A closed gate drops packets before they could wait, and also those that wait already.

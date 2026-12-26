@@ -29,7 +29,7 @@ pub struct Session {
     /// Made from the rules.
     order: Order,
     traffic: Traffic,
-    /// Only while packets wait, because most sessions never need it.
+    /// Only once packets had to wait, because most sessions never need it.
     pub(crate) buffer: Option<Box<Buffer>>,
 }
 

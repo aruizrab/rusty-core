@@ -28,7 +28,7 @@ pub(crate) const PHONE: Ipv4Addr = Ipv4Addr::new(10, 45, 0, 2);
 const OTHER_PHONE: Ipv4Addr = Ipv4Addr::new(10, 45, 0, 3);
 pub(crate) const SERVER: Ipv4Addr = Ipv4Addr::new(198, 51, 100, 7);
 const DNS: u16 = 53;
-const HTTPS: u16 = 443;
+pub(crate) const HTTPS: u16 = 443;
 /// The tunnel that the gNB chose.
 pub(crate) const AT_GNB: u32 = 0x77;
 
@@ -468,7 +468,7 @@ fn packets_are_marked_as_the_rules_say() {
 }
 
 /// A second flow, 5, for web traffic. Its detection rules come first in both directions.
-fn with_web_flow(request: &mut SessionEstablishmentRequest) {
+pub(crate) fn with_web_flow(request: &mut SessionEstablishmentRequest) {
     // Both uplink rules are about the same tunnel.
     request.pdrs[0].detection.tunnel = Some(choose(Some(1)));
     let web = |old: &CreatePdr, id| {
