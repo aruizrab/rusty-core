@@ -26,6 +26,8 @@ seconds=${1:-60}
   echo 'sctp 06000008000c0004'
   # Steps of a peer: messages out of order, an acknowledgement, a pause and a goodbye.
   echo 'sctp_association 0060080001000000010010 6008000000000000 0010 0c0400000100 04040001ffff 0a020400 0600 0e00'
+  # A peer that refuses, then opens an association with one more address, and is silent.
+  echo 'sctp_association 01 0f0406000004 8908 00050008c0020000 0800 0a02ffff'
   grep -v '^#' crates/pure/codec/tests/fixtures/pfcp.tsv | cut -f2 | sed 's/^/pfcp /'
 } | while read -r target message; do
   seeds=fuzz/corpus/$target

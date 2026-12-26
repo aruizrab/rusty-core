@@ -209,11 +209,14 @@ impl Run {
 
     /// Everything that goes out has to be valid.
     fn look_at(&mut self, datagram: &Datagram) {
-        assert!(PEER.contains(&datagram.destination));
+        // A peer can name more addresses when it opens an association. Until they answer, they
+        // only get tests (RFC 9260 §5.4).
+        let is_known = PEER.contains(&datagram.destination);
         let packet = Packet::decode(&datagram.octets).expect("a valid packet");
         let mut count = 0;
         for chunk in packet.chunks() {
             count += 1;
+            assert!(is_known || matches!(chunk, Chunk::Heartbeat(_)), "{chunk:?}");
             match chunk {
                 Chunk::Init(init) => self.own = Some((init.tag, init.first_number)),
                 Chunk::InitAck(init) => {
