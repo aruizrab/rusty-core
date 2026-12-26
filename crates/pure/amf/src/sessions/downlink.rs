@@ -266,6 +266,8 @@ impl Amf {
             // TS 29.518 demands this error and only recommends that answer, and it defines the
             // protocol, so it wins. An SMF that releases a session must expect the error.
             Some(ToGnb::Release(_)) => Err(namf::Error::UeInCmIdle),
+            // Only the answer to a question about a handover can say this.
+            Some(ToGnb::HandOver(_) | ToGnb::DoNotHandOver(_)) => Err(namf::Error::SystemFailure),
             None if delivery.skip_if_idle => Ok(Transferred::Skipped),
             // Packets wait for the phone. The SMF is asked again for what the gNB needs, once the
             // phone is there (TS 23.502 §4.2.3.3, step 3b).
@@ -363,6 +365,9 @@ impl Amf {
                     }],
                 };
                 (Task::Release, command.into())
+            }
+            ToGnb::HandOver(_) | ToGnb::DoNotHandOver(_) => {
+                return Err(namf::Error::SystemFailure);
             }
         };
         if !send_ngap(connection.gnb, &message, ctx) {

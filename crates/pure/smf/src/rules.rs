@@ -145,14 +145,23 @@ pub(crate) fn uplink_tunnel(created: &[CreatedPdr]) -> Option<ngap::Tunnel> {
     })
 }
 
-/// The tunnel that the gNB chose for packets to the phone. `None` if the UPF cannot use
-/// it, or if it is not for the flow of the session.
+/// The tunnel that the gNB chose for packets to the phone.
 pub(crate) fn downlink_tunnel(response: &SetupResponseTransfer) -> Option<Tunnel> {
-    let ngap::Tunnel { address, teid } = response.downlink;
+    gnb_tunnel(response.downlink, response.flows.iter().copied())
+}
+
+/// A tunnel to a gNB for these flows. `None` if the UPF cannot use it, or if it is not for the
+/// flow of the session.
+pub(crate) fn gnb_tunnel(
+    tunnel: ngap::Tunnel,
+    flows: impl IntoIterator<Item = Qfi>,
+) -> Option<Tunnel> {
+    let ngap::Tunnel { address, teid } = tunnel;
     let (TunnelAddress::V4(address) | TunnelAddress::Both(address, _)) = address else {
         return None;
     };
-    response.flows.contains(&FLOW).then_some(Tunnel {
+    let is_for_us = flows.into_iter().any(|flow| flow == FLOW);
+    is_for_us.then_some(Tunnel {
         teid,
         addresses: Addresses::V4(address),
     })

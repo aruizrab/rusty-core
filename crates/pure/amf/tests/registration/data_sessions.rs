@@ -216,6 +216,7 @@ fn from_gnb(context: SmContextRef, gnb: FromGnb) -> UpdateSmContext {
         nas: None,
         gnb: Some(gnb),
         user_plane: None,
+        handover: None,
     }
 }
 
@@ -297,6 +298,7 @@ fn passes_messages_between_phone_gnb_and_smf() {
         nas: Some(container(0xD1)),
         gnb: None,
         user_plane: None,
+        handover: None,
     };
     assert_eq!(update(&log.smf).operation, expected);
     let updated = Updated {
@@ -876,6 +878,7 @@ fn suspended(sent: &[Sent]) -> Vec<SmContextRef> {
                 nas: None,
                 gnb: None,
                 user_plane: Some(UserPlaneState::Deactivated),
+                handover: None,
             };
             assert_eq!(request.operation, expected);
             expected.context
@@ -968,6 +971,7 @@ pub(crate) fn activations(sent: &[Sent]) -> Vec<Request<UpdateSmContext>> {
                 nas: None,
                 gnb: None,
                 user_plane: Some(UserPlaneState::Activating),
+                handover: None,
             };
             assert_eq!(request.operation, expected);
             request.clone()

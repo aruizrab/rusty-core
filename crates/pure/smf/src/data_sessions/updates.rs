@@ -34,6 +34,7 @@ impl Smf {
             nas,
             gnb,
             user_plane,
+            handover,
         } = request.operation;
         if !self.is_known_to(amf, context) {
             let error = nsmf::Error::ContextNotFound;
@@ -43,6 +44,9 @@ impl Smf {
             Some(UserPlaneState::Deactivated) => return self.suspend(context, update, ctx),
             Some(UserPlaneState::Activating) => return self.activate(context, update, ctx),
             None => {}
+        }
+        if let Some(state) = handover {
+            return self.hand_over(context, update, state, gnb.as_ref(), ctx);
         }
         match (nas, gnb) {
             (None, None) => answer_update(update, Ok(Updated::default()), ctx),
@@ -54,8 +58,17 @@ impl Smf {
             // What these say more than their kind changes nothing.
             (None, Some(FromGnb::NotSetUp(_))) => self.not_set_up(context, update, ctx),
             (None, Some(FromGnb::Released(_))) => self.gnb_released(context, update, ctx),
+            // These come with the state of the handover.
+            (
+                None,
+                Some(
+                    FromGnb::HandoverRequired(_)
+                    | FromGnb::HandoverAccepted(_)
+                    | FromGnb::HandoverRefused(_),
+                ),
+            )
             // They come in separate messages of the gNB, so the AMF does not join them.
-            (Some(_), Some(_)) => {
+            | (Some(_), Some(_)) => {
                 let error = nsmf::Error::SystemFailure;
                 answer_update(update, Err(update_error(error)), ctx);
             }

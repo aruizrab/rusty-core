@@ -1,13 +1,14 @@
 //! The data sessions of phones, as the AMF and the phones know them (TS 23.502 §4.3).
 //! Each one has a session in a UPF, which this module calls its user plane.
 
+mod handover;
 mod open;
 mod release;
 mod suspend;
 mod updates;
 mod wake;
 
-use alloc::{collections::BTreeMap, vec::Vec};
+use alloc::{boxed::Box, collections::BTreeMap, vec::Vec};
 use core::{net::Ipv4Addr, time::Duration};
 
 use rusty_core_codec::{
@@ -32,6 +33,7 @@ use crate::{
     policy::{Terms, Wish, refusal_by_upf},
     pool::Pool,
 };
+use handover::Handover;
 use release::Release;
 
 /// All data sessions of an SMF, and what they need.
@@ -77,6 +79,8 @@ struct DataSession {
     for_gnb: Option<Transfer>,
     /// Whether the UDM was told that this SMF serves the session.
     is_registered: bool,
+    /// A handover, which can only go on while the session is active.
+    handover: Option<Box<Handover>>,
 }
 
 /// How far a data session is.
@@ -461,6 +465,7 @@ impl Smf {
                 self.data_sessions.calls.remove(&call);
             }
             session.stage = stage;
+            session.handover = None;
             let timer = time.map(|time| ctx.set_timer(time, Timer::DataSession(id)));
             if let Some(old) = core::mem::replace(&mut session.timer, timer) {
                 ctx.cancel_timer(old);
