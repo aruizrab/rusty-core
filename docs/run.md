@@ -136,7 +136,7 @@ undo it.
 - **The same addresses are closed** as with sockets, and `allow` opens them. The program checks each packet of a phone
   before the kernel gets it.
 - Hosts that reach the machine can now write to phones first, if they send packets for `10.0.0.0/9` to it. Answers of
-  phones go only to open addresses.
+  phones go only to open addresses. The program lets in what the kernel hands to it, so only a firewall can restrict that.
 - With `ip_forward`, the machine also forwards what others send through it. A firewall with a policy to drop forwarded
   packets, as Docker sets it, needs a rule for the device.
 - If your own network has addresses in `10.0.0.0/9`, the route takes them away from the machine. Use a container or
