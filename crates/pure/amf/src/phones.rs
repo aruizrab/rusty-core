@@ -72,6 +72,9 @@ struct Phone {
     /// Whether it counts as new: it did not prove who it is, lost its keys, or has a newer
     /// connection. All others belong to different subscribers.
     is_new: bool,
+    /// Whether the phone has another connection that counts for it. This one is for a handover, or
+    /// left over from it.
+    is_second: bool,
 }
 
 /// Where the next key for the radio comes from (TS 33.501 §6.9.2.1.1). It is made only when a
@@ -338,10 +341,10 @@ pub(crate) struct Phones {
 }
 
 impl Phones {
-    /// How many are connected. One that is about to move counts once.
+    /// How many are connected. One that moves counts once.
     pub(crate) fn connected(&self) -> usize {
-        let new = self.moving.keys();
-        self.by_id.len() - new.filter(|id| self.by_id.contains_key(id)).count()
+        let phones = self.by_id.values();
+        phones.filter(|phone| !phone.is_second).count()
     }
 
     /// How many are registered.
@@ -393,6 +396,7 @@ impl Phones {
             keys: None,
             profile: None,
             is_new: true,
+            is_second: false,
         };
         self.by_id.insert(id, phone);
         let there = self.by_gnb.entry(connection.gnb).or_default();
@@ -767,12 +771,13 @@ impl Phones {
         // The AMF knows who comes.
         if let Some(phone) = self.by_id.get_mut(&new_id) {
             phone.is_new = false;
+            phone.is_second = true;
         }
     }
 
     pub(crate) fn end_handover(&mut self, id: AmfUeNgapId) -> Option<Handover> {
         let handover = self.by_id.get_mut(&id)?.handover.take()?;
-        self.moving.retain(|_, old| *old != id);
+        self.moving.remove(&handover.new_id());
         Some(*handover)
     }
 
@@ -806,6 +811,8 @@ impl Phones {
             });
             new.profile = old.profile.take();
             new.has_context = true;
+            new.is_second = false;
+            old.is_second = true;
             if let Some(supi) = new.supi {
                 self.by_supi.insert(supi, new_id);
             }

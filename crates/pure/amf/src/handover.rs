@@ -26,11 +26,7 @@ use rusty_core_node::{Ctx, NodeId, TimerId};
 use rusty_core_types::{PduSessionId, Supi, Tai};
 use serde::{Deserialize, Serialize};
 
-use crate::{
-    Amf, Event, Timer,
-    n2::send_ngap,
-    phones::{Connection, Step},
-};
+use crate::{Amf, Event, Timer, n2::send_ngap, phones::Connection};
 
 /// How long the SMFs may take each time, before the phone moves without the sessions of those that
 /// did not answer (TS 23.502 §4.9.1.3.2, step 8). Our choice: short, because a gNB does not wait
@@ -93,6 +89,11 @@ enum Stage {
 }
 
 impl Handover {
+    /// The number that the phone gets at the new gNB.
+    pub(crate) const fn new_id(&self) -> AmfUeNgapId {
+        self.new_id
+    }
+
     /// Whether it waits for this answer of an SMF.
     pub(crate) fn waits_for(&self, question: RequestId) -> bool {
         self.questions.contains(&question)
@@ -611,10 +612,10 @@ impl Amf {
         self.renew_keys_if_needed(id, ctx);
     }
 
-    /// A registered phone starts something else, so it does not move. What waited for the end of
-    /// the handover is sent before.
-    pub(crate) fn stop_moving(&mut self, id: AmfUeNgapId, step: &Step, ctx: &mut Ctx<'_, Self>) {
-        if !matches!(step, Step::Registered { .. }) && self.phones.handover(id).is_some() {
+    /// A phone starts something else, so it does not move. What waited for the end of the handover
+    /// is sent before.
+    pub(crate) fn stop_moving(&mut self, id: AmfUeNgapId, ctx: &mut Ctx<'_, Self>) {
+        if self.phones.handover(id).is_some() {
             let cause = Cause::RadioNetwork(CauseRadioNetwork::HoTargetNotAllowed);
             self.stop_handover(id, cause, ctx);
             let held = self.phones.take_held(id);

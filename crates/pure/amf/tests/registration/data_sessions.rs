@@ -1037,7 +1037,7 @@ pub(crate) fn assert_set_up_again(message: &ngap::Message, number: u8) {
 }
 
 /// The phone learns which of its sessions cannot send.
-fn accept(without: &[u8]) -> nas::Message {
+pub(crate) fn accept(without: &[u8]) -> nas::Message {
     let set = |numbers: &[u8]| Some(numbers.iter().copied().map(session).collect());
     let accept = nas::ServiceAccept {
         sessions: set(&[5, 6, 7]),

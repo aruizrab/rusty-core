@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use rusty_core_amf::{Event, Message as Sent};
 use rusty_core_codec::{
-    nas::{RegistrationComplete, SecurityContext, SecurityModeComplete},
+    nas::{self, RegistrationComplete, SecurityContext, SecurityModeComplete},
     ngap::{
         self, AmfUeNgapId, Cause, CauseRadioNetwork, CriticalityDiagnostics, ErrorIndication,
         GlobalGnbId, HandoverCancel, HandoverFailure, HandoverNotify, HandoverRefusedTransfer,
@@ -16,7 +16,10 @@ use rusty_core_codec::{
     sbi::{
         Request,
         namf::Transferred,
-        nsmf::{self, Error, FromGnb, HandoverState, ToGnb, UpdateError, UpdateSmContext, Updated},
+        nsmf::{
+            self, Error, FromGnb, HandoverState, SmContextRef, ToGnb, UpdateError, UpdateSmContext,
+            Updated,
+        },
     },
 };
 use rusty_core_crypto::key::{KGnb, NextHop};
@@ -25,11 +28,12 @@ use rusty_core_types::GnbId;
 
 use crate::{
     data_sessions::{
-        FIRST, SECOND, answer_update, gnb_set_up, items, later, offer, open, say, session,
-        transfer, transferred, update,
+        FIRST, SECOND, accept, activated, answer, answer_update, gnb_set_up, items, later, offer,
+        open, say, session, transfer, transferred, update,
     },
     network::*,
     recovery::{age, offer_new_keys, protected},
+    service,
     update::changed,
 };
 
@@ -275,6 +279,7 @@ fn a_phone_moves_with_its_sessions() {
         gnb: OTHER_GNB,
     };
     assert_eq!(log.reported, [moved]);
+    assert_eq!(network.amf().connected_phones(), 1);
     let state = HandoverState::Completed;
     assert_eq!(told(&log.smf), [(1, state, None), (2, state, None)]);
     let successful = Cause::RadioNetwork(CauseRadioNetwork::SuccessfulHandover);
@@ -640,6 +645,37 @@ fn a_registration_update_ends_a_handover() {
     assert!(log.n2.iter().any(is_failure));
 }
 
+/// The user plane comes back at the old gNB, before the phone gets its answer.
+#[test]
+fn a_service_request_ends_a_handover() {
+    let (mut network, mut phone) = with_sessions();
+    open(&mut network, &mut phone, 7, SmContextRef(3));
+    prepare(&mut network);
+    let request = nas::ServiceRequest {
+        kind: nas::ServiceType::Data,
+        uplink_data: Some([session(7)].into()),
+        ..service::wish(&network, Some(&[5, 6, 7]))
+    };
+    let log = network.uplink(protected(&mut phone, request));
+    let [ngap::Message::HandoverPreparationFailure(_)] = &log.n2[..] else {
+        panic!("unexpected {:?}", log.n2);
+    };
+    let asked = updates(&log.smf);
+    let [taken_back @ .., activation] = &asked[..] else {
+        panic!("nothing was asked");
+    };
+    assert_eq!(taken_back.len(), 2);
+    let log = answer_update(&mut network, activation, Ok(activated(7)));
+    let [
+        ngap::Message::PduSessionResourceSetupRequest(_),
+        ngap::Message::DownlinkNasTransport(_),
+    ] = &log.n2[..]
+    else {
+        panic!("unexpected {:?}", log.n2);
+    };
+    assert_eq!(answer(&mut phone, &log), accept(&[]));
+}
+
 /// Each gNB can lose the phone, or be lost itself.
 #[test]
 fn a_handover_ends_with_either_connection() {
@@ -654,6 +690,8 @@ fn a_handover_ends_with_either_connection() {
     let log = network.n2_from(OTHER_GNB, release(id, NEW_RAN_ID));
     assert_taken_back(&log);
     assert_target_released(&log, id);
+    // Also before the release is over.
+    assert_eq!(network.amf().connected_phones(), 1);
     let log = network.n2_from(
         OTHER_GNB,
         UeContextReleaseComplete {

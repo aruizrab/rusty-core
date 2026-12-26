@@ -63,10 +63,12 @@ impl Amf {
     pub(crate) fn enter(&mut self, id: AmfUeNgapId, step: Step, ctx: &mut Ctx<'_, Self>) {
         // It could have been let go because no message can be sent to it any more.
         if !self.phones.is_released(id) {
-            self.stop_moving(id, &step, ctx);
             self.start_timer(id, &step, ctx);
             let is_changing_keys = matches!(step, Step::SecurityMode { .. });
             let is_registered = matches!(step, Step::Registered { .. });
+            if !is_registered {
+                self.stop_moving(id, ctx);
+            }
             self.phones.set_step(id, step);
             if !is_changing_keys {
                 let held = self.phones.take_held(id);
