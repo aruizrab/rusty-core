@@ -2663,8 +2663,8 @@ fn has_moved(flow: u8) -> FromGnb {
     FromGnb::PathSwitch(transfer.encode().unwrap())
 }
 
-/// TS 29.502 §5.2.2.3.3, step 2a. Also if the old gNB had no time to say that it set the session
-/// up.
+/// TS 29.502 §5.2.2.3.3, step 2a. Also if the old gNB had no time to say that it set the session up
+/// again.
 #[test]
 fn the_tunnel_follows_a_phone_that_moved() {
     let mut core = Core::new();
@@ -2697,6 +2697,47 @@ fn the_tunnel_follows_a_phone_that_moved() {
     core.activate(context);
     core.updated().0.unwrap();
     assert_eq!(core.gnb_says(context, has_moved(1)), (Ok(answer), vec![]));
+    assert_eq!(gnb_of_upf(&core), Some(NEW_GNB));
+}
+
+/// The phone moves on, or the request comes twice, before the UPF has answered. The latest request
+/// counts, and what waited before it is over.
+#[test]
+fn the_tunnel_follows_a_phone_that_moves_on() {
+    let mut core = Core::new();
+    let context = core.opened(1);
+    let moved = |core: &mut Core| {
+        core.update_from(AMF, context, None, Some(has_moved(1)));
+        RequestId(core.last)
+    };
+    core.network.fate = common::lose_first(common::MODIFICATION, 1);
+    let first = moved(&mut core);
+    let second = moved(&mut core);
+    assert_eq!(core.sent(), []);
+    core.suspend(context);
+    let suspended = RequestId(core.last);
+    core.activate(context);
+    let activated = RequestId(core.last);
+    let last = moved(&mut core);
+    core.network.run(SECONDS * 15);
+    let answers = core.sent().into_iter().map(|(_, message)| match message {
+        Message::Nsmf(nsmf::Message::UpdateSmContextResponse(response)) => {
+            (response.id, response.result.map_err(|error| error.gnb))
+        }
+        other => panic!("{other:?}"),
+    });
+    let answers: BTreeMap<_, _> = answers.collect();
+    assert_eq!(answers.len(), 5);
+    for switched in [first, last] {
+        let gnb = answers[&switched].as_ref().unwrap().gnb.as_ref();
+        assert!(matches!(gnb, Some(ToGnb::PathSwitched(_))), "{gnb:?}");
+    }
+    assert!(matches!(
+        answers[&second],
+        Err(Some(ToGnb::PathNotSwitched(_)))
+    ));
+    assert_eq!(answers[&suspended], Ok(Updated::default()));
+    assert_eq!(answers[&activated], Err(None));
     assert_eq!(gnb_of_upf(&core), Some(NEW_GNB));
 }
 

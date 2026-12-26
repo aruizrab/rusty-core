@@ -32,7 +32,7 @@ released programs leave out the command `run` until this is there ([#369](https:
 |---|---|---|
 | User | Writes or picks a scenario, runs it, shares the recording | Yes, with their own computer. Their files can come from others |
 | Phone | Registers, opens data sessions, sends packets | No, not even after it has proved who it is |
-| gNB | Attaches to the AMF, passes on messages, carries packets to the UPF | With the phones that it serves, and with nothing else |
+| gNB | Attaches to the AMF, passes on messages, carries packets to the UPF | With the phones that it serves. It can also take over any other phone, by saying that it moved there ([see below](#the-network-of-the-core)) |
 | Data network | Answers the packets of phones | No |
 | Another network (planned): another operator, 4G or voice | Serves our phones, or sends us theirs | No. It may act only for itself, after it proved who it is |
 | Core function | Serves the other functions | Yes in one process. Between processes only after it proved who it is (planned) |

@@ -391,6 +391,7 @@ impl Smf {
             is_switch,
             then_suspend: None,
             then_activate: None,
+            then_switch: None,
         };
         self.enter(id, stage, None, ctx);
         if self.modify(seid, rules::towards(tunnel), ctx).is_err() {

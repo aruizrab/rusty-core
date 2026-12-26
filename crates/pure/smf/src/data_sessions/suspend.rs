@@ -8,7 +8,7 @@ use rusty_core_codec::{
 };
 use rusty_core_node::Ctx;
 
-use super::{Asker, Stage, answer_update, update_error};
+use super::{Asker, Stage, answer_update, handover::not_switched, update_error};
 use crate::{Smf, rules};
 
 impl Smf {
@@ -21,8 +21,12 @@ impl Smf {
             Stage::Connecting {
                 then_suspend,
                 then_activate,
+                then_switch,
                 ..
             } => {
+                if let Some((outdated, _)) = then_switch.take().map(|switch| *switch) {
+                    answer_update(outdated, Err(not_switched(Error::SystemFailure)), ctx);
+                }
                 if let Some(outdated) = then_activate.take() {
                     answer_update(outdated, Err(update_error(Error::SystemFailure)), ctx);
                 }
@@ -102,9 +106,21 @@ impl Smf {
             // The old tunnel goes first.
             (Stage::Active, _) => self.drop_tunnel(id, None, Some(update), ctx),
             (
-                Stage::Connecting { then_activate, .. } | Stage::Suspending { then_activate, .. },
+                Stage::Connecting {
+                    then_activate,
+                    then_switch,
+                    ..
+                },
                 _,
             ) => {
+                if let Some((outdated, _)) = then_switch.take().map(|switch| *switch) {
+                    answer_update(outdated, Err(not_switched(Error::SystemFailure)), ctx);
+                }
+                if let Some(earlier) = then_activate.replace(update) {
+                    answer_update(earlier, Err(update_error(Error::SystemFailure)), ctx);
+                }
+            }
+            (Stage::Suspending { then_activate, .. }, _) => {
                 if let Some(earlier) = then_activate.replace(update) {
                     answer_update(earlier, Err(update_error(Error::SystemFailure)), ctx);
                 }
@@ -116,14 +132,19 @@ impl Smf {
 
     /// The UPF did what it was asked about the tunnel.
     pub(super) fn user_plane_modified(&mut self, id: SmContextRef, ctx: &mut Ctx<'_, Self>) {
-        let session = self.data_sessions.contexts.get(&id);
-        match session.map(|session| &session.stage) {
-            Some(&Stage::Connecting {
-                update,
-                is_switch,
-                then_suspend,
-                then_activate,
-            }) => {
+        let session = self.data_sessions.contexts.get_mut(&id);
+        match session.map(|session| (&mut session.stage, session.user_plane)) {
+            Some((
+                &mut Stage::Connecting {
+                    update,
+                    is_switch,
+                    then_suspend,
+                    then_activate,
+                    ref mut then_switch,
+                },
+                seid,
+            )) => {
+                let then_switch = then_switch.take();
                 self.user_plane_connected(id, (update, is_switch), ctx);
                 if let Some(update) = then_suspend {
                     self.suspend(id, update, ctx);
@@ -131,12 +152,19 @@ impl Smf {
                 if let Some(update) = then_activate {
                     self.activate(id, update, ctx);
                 }
+                if let Some((seid, switch)) = seid.zip(then_switch) {
+                    let (update, tunnel) = *switch;
+                    self.connect(id, seid, tunnel, (update, true), ctx);
+                }
             }
             // Step 7.
-            Some(&Stage::Suspending {
-                update,
-                then_activate,
-            }) => {
+            Some((
+                &mut Stage::Suspending {
+                    update,
+                    then_activate,
+                },
+                _,
+            )) => {
                 self.enter(id, Stage::Suspended, None, ctx);
                 if let Some(update) = update {
                     answer_update(update, Ok(Updated::default()), ctx);

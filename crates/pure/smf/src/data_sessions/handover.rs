@@ -148,25 +148,38 @@ impl Smf {
     ) {
         let switch = PathSwitchTransfer::decode(&transfer.0).ok();
         let tunnel = switch.and_then(|switch| rules::gnb_tunnel(switch.downlink, switch.flows));
-        let session = self.data_sessions.contexts.get(&id);
-        // If the old gNB had just set it up, its answer comes later or never.
-        let session = session.filter(|it| matches!(it.stage, Stage::Active | Stage::Activating));
-        let seid = session.and_then(|session| session.user_plane);
-        let error = match (tunnel, seid) {
-            (Some(tunnel), Some(seid)) => {
-                return self.connect(id, seid, tunnel, (update, true), ctx);
+        let Some(tunnel) = tunnel else {
+            return answer_update(update, Err(not_switched(Error::N2SmError)), ctx);
+        };
+        let session = self.data_sessions.contexts.get_mut(&id);
+        match session.map(|session| (&mut session.stage, session.user_plane)) {
+            // If the old gNB was setting it up again, its answer comes later or never.
+            Some((Stage::Active | Stage::Activating, Some(seid))) => {
+                self.connect(id, seid, tunnel, (update, true), ctx);
             }
-            (None, _) => Error::N2SmError,
-            (Some(_), None) => Error::SystemFailure,
-        };
-        let cause = Cause::RadioNetwork(CauseRadioNetwork::Unspecified);
-        let refusal = PathNotSwitchedTransfer { cause }.encode();
-        let error = UpdateError {
-            // Encoding never fails.
-            gnb: refusal.ok().map(ToGnb::PathNotSwitched),
-            ..update_error(error)
-        };
-        answer_update(update, Err(error), ctx);
+            // The UPF is still busy with the tunnel before.
+            Some((
+                Stage::Connecting {
+                    then_suspend,
+                    then_activate,
+                    then_switch,
+                    ..
+                },
+                _,
+            )) => {
+                let earlier = then_switch.replace(Box::new((update, tunnel)));
+                if let Some(outdated) = earlier.map(|switch| switch.0) {
+                    answer_update(outdated, Err(not_switched(Error::SystemFailure)), ctx);
+                }
+                if let Some(done) = then_suspend.take() {
+                    answer_update(done, Ok(Updated::default()), ctx);
+                }
+                if let Some(outdated) = then_activate.take() {
+                    answer_update(outdated, Err(update_error(Error::SystemFailure)), ctx);
+                }
+            }
+            _ => answer_update(update, Err(not_switched(Error::SystemFailure)), ctx),
+        }
     }
 }
 
@@ -192,6 +205,17 @@ fn refused(error: Error) -> UpdateError {
     UpdateError {
         // Encoding never fails.
         gnb: transfer.encode().ok().map(ToGnb::DoNotHandOver),
+        ..update_error(error)
+    }
+}
+
+/// The packets for a phone that has moved cannot follow it. Its new gNB is told so.
+pub(super) fn not_switched(error: Error) -> UpdateError {
+    let cause = Cause::RadioNetwork(CauseRadioNetwork::Unspecified);
+    let transfer = PathNotSwitchedTransfer { cause };
+    UpdateError {
+        // Encoding never fails.
+        gnb: transfer.encode().ok().map(ToGnb::PathNotSwitched),
         ..update_error(error)
     }
 }
