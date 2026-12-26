@@ -54,6 +54,7 @@ fn read_transfer(octets: &[u8]) {
         SetupRequestTransfer SetupResponseTransfer SetupFailureTransfer
         ReleaseCommandTransfer ReleaseResponseTransfer HandoverRequiredTransfer HandoverAcceptedTransfer
         HandoverCommandTransfer HandoverRefusedTransfer SourceContainer TargetContainer
+        PathSwitchTransfer PathSwitchedTransfer PathNotSwitchedTransfer
     }
 }
 
@@ -71,6 +72,9 @@ fn transfers() -> Vec<Vec<u8>> {
         common::samples::handover_refused_transfer().encode(),
         common::samples::source_container().encode(),
         common::samples::target_container().encode(),
+        common::samples::path_switch_transfer().encode(),
+        common::samples::path_switched_transfer().encode(),
+        common::samples::path_not_switched_transfer().encode(),
     ]
     .map(|transfer| transfer.unwrap().0)
     .into()
@@ -162,6 +166,13 @@ fn sample_transfers() {
     );
     survives!(SourceContainer, samples::source_container());
     survives!(TargetContainer, samples::target_container());
+    survives!(PathSwitchTransfer, samples::path_switch_transfer());
+    survives!(PathSwitchedTransfer, samples::path_switched_transfer());
+    survives!(PathSwitchedTransfer, ngap::PathSwitchedTransfer::default());
+    survives!(
+        PathNotSwitchedTransfer,
+        samples::path_not_switched_transfer()
+    );
 }
 
 /// Cuts a message at every place, and changes every one of its octets.

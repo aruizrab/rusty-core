@@ -43,6 +43,7 @@ mod handover;
 mod hide;
 mod ies;
 mod messages;
+mod path_switch;
 mod reset;
 mod session;
 
@@ -66,11 +67,13 @@ pub use messages::{
     HandoverCommand, HandoverFailure, HandoverNotify, HandoverPreparationFailure, HandoverRequest,
     HandoverRequestAcknowledge, HandoverRequired, InitialContextSetupFailure,
     InitialContextSetupRequest, InitialContextSetupResponse, InitialUeMessage, Message, NgReset,
-    NgResetAcknowledge, NgSetupFailure, NgSetupRequest, NgSetupResponse, Paging,
-    PduSessionResourceReleaseCommand, PduSessionResourceReleaseResponse,
-    PduSessionResourceSetupRequest, PduSessionResourceSetupResponse, Received,
-    UeContextReleaseCommand, UeContextReleaseComplete, UeContextReleaseRequest, UplinkNasTransport,
+    NgResetAcknowledge, NgSetupFailure, NgSetupRequest, NgSetupResponse, Paging, PathSwitchRequest,
+    PathSwitchRequestAcknowledge, PathSwitchRequestFailure, PduSessionResourceReleaseCommand,
+    PduSessionResourceReleaseResponse, PduSessionResourceSetupRequest,
+    PduSessionResourceSetupResponse, Received, UeContextReleaseCommand, UeContextReleaseComplete,
+    UeContextReleaseRequest, UplinkNasTransport,
 };
+pub use path_switch::{PathNotSwitchedTransfer, PathSwitchTransfer, PathSwitchedTransfer};
 pub use reset::{ConnectionIds, ResetType};
 pub use session::{
     ListedSession, QosFlow, ReleaseCommandTransfer, ReleaseResponseTransfer, SessionItem,

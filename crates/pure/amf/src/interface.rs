@@ -92,7 +92,7 @@ pub enum Timer {
     /// T3513: a phone without a connection has to answer when it is called.
     Paging(Supi),
     /// The new gNB of a phone and the SMFs have to prepare a handover, and then the phone has to
-    /// arrive.
+    /// arrive. Or it moved already, and only the SMFs have to do something.
     Handover(AmfUeNgapId),
 }
 
@@ -232,6 +232,23 @@ pub enum Event {
         /// Why.
         cause: Cause,
     },
+    /// A phone moved to another gNB without the AMF, which sends its packets there now.
+    PathSwitched {
+        /// The phone.
+        phone: AmfUeNgapId,
+        /// The new gNB.
+        gnb: NodeId,
+    },
+    /// A phone moved to another gNB, but the AMF or the SMFs do not serve it there.
+    PathNotSwitched {
+        /// The phone.
+        phone: AmfUeNgapId,
+        /// The new gNB.
+        gnb: NodeId,
+    },
+    /// The new gNB of a phone does not know right which algorithms the phone supports. The old gNB
+    /// may want to have it use weaker ones (TS 33.501 §6.7.3.1).
+    WrongCapabilities(AmfUeNgapId),
     /// A phone did not answer, although it was asked several times. The AMF ends its
     /// connection. If it is registered or accepted, it stays known.
     PhoneSilent(AmfUeNgapId),

@@ -538,6 +538,110 @@ fn handover() -> Vec<NGAPPDU<'static>> {
     messages.map(Result::unwrap).into()
 }
 
+/// The messages about a path switch, for [`theirs`].
+fn path_switch() -> Vec<NGAPPDU<'static>> {
+    let not_switched = || {
+        encoded(&PathSwitchRequestSetupFailedTransfer {
+            cause: Cause::radioNetwork(CauseRadioNetwork::unspecified),
+            ie_extensions: None,
+        })
+    };
+    let refused = || {
+        encoded(&PathSwitchRequestUnsuccessfulTransfer {
+            cause: Cause::radioNetwork(CauseRadioNetwork::unspecified),
+            ie_extensions: None,
+        })
+    };
+    let accepted = |id| QosFlowAcceptedItem {
+        qos_flow_identifier: QosFlowIdentifier(id),
+        ie_extensions: None,
+    };
+    let messages = [
+        build_ngap!(
+            PathSwitchRequest,
+            RAN_UE_NGAP_ID(RAN_UE_ID),
+            SourceAMF_UE_NGAP_ID(AMF_UE_ID),
+            UserLocationInformation(location()),
+            UESecurityCapabilities(capabilities()),
+            PDUSessionResourceToBeSwitchedDLList(PDUSessionResourceToBeSwitchedDLList(vec![
+                PDUSessionResourceToBeSwitchedDLItem {
+                    pdu_session_id: PDUSessionID(5),
+                    path_switch_request_transfer: encoded(&PathSwitchRequestTransfer {
+                        dl_ngu_up_tnl_information: tunnel(&[192, 0, 2, 2], [0xFF; 4]),
+                        dl_ngu_tnl_information_reused: None,
+                        user_plane_security_information: None,
+                        qos_flow_accepted_list: QosFlowAcceptedList(vec![
+                            accepted(1),
+                            accepted(63),
+                        ]),
+                        ie_extensions: None,
+                    })
+                    .into(),
+                    ie_extensions: None,
+                }
+            ])),
+            PDUSessionResourceFailedToSetupListPSReq(PDUSessionResourceFailedToSetupListPSReq(
+                vec![PDUSessionResourceFailedToSetupItemPSReq {
+                    pdu_session_id: PDUSessionID(15),
+                    path_switch_request_setup_failed_transfer: not_switched().into(),
+                    ie_extensions: None,
+                }]
+            )),
+        ),
+        build_ngap!(
+            PathSwitchRequestAcknowledge,
+            AMF_UE_NGAP_ID(AMF_UE_ID),
+            RAN_UE_NGAP_ID(RAN_UE_ID),
+            UESecurityCapabilities(capabilities()),
+            SecurityContext(SecurityContext {
+                next_hop_chaining_count: NextHopChainingCount(5),
+                next_hop_nh: SecurityKey(oxirush_ngap::aper::BitString::from_octets(
+                    samples::KEY.to_vec()
+                )),
+                ie_extensions: None,
+            }),
+            NewSecurityContextInd(NewSecurityContextInd::R_true),
+            PDUSessionResourceSwitchedList(PDUSessionResourceSwitchedList(vec![
+                PDUSessionResourceSwitchedItem {
+                    pdu_session_id: PDUSessionID(5),
+                    path_switch_request_acknowledge_transfer: encoded(
+                        &PathSwitchRequestAcknowledgeTransfer {
+                            ul_ngu_up_tnl_information: Some(both_addresses()),
+                            security_indication: None,
+                            ie_extensions: None,
+                        }
+                    )
+                    .into(),
+                    ie_extensions: None,
+                }
+            ])),
+            PDUSessionResourceReleasedListPSAck(PDUSessionResourceReleasedListPSAck(vec![
+                PDUSessionResourceReleasedItemPSAck {
+                    pdu_session_id: PDUSessionID(15),
+                    path_switch_request_unsuccessful_transfer: refused().into(),
+                    ie_extensions: None,
+                }
+            ])),
+            AllowedNSSAI(allowed()),
+            CriticalityDiagnostics(diagnostics()),
+        ),
+        build_ngap!(
+            PathSwitchRequestFailure,
+            AMF_UE_NGAP_ID(AMF_UE_ID),
+            RAN_UE_NGAP_ID(RAN_UE_ID),
+            PDUSessionResourceReleasedListPSFail(PDUSessionResourceReleasedListPSFail(vec![
+                PDUSessionResourceReleasedItemPSFail {
+                    pdu_session_id: PDUSessionID(15),
+                    path_switch_request_unsuccessful_transfer: refused().into(),
+                    ie_extensions: None,
+                }
+            ])),
+            CriticalityDiagnostics(diagnostics()),
+        ),
+    ];
+    messages.map(Result::unwrap).into()
+}
+
 /// The messages of [`samples::ngap`], built by hand with the other implementation.
 /// It sets the criticalities on its own.
 #[expect(clippy::too_many_lines, reason = "a table with one entry per message")]
@@ -781,6 +885,7 @@ fn theirs() -> Vec<NGAPPDU<'static>> {
     let mut messages: Vec<_> = messages.map(Result::unwrap).into();
     let last = messages.pop();
     messages.extend(handover());
+    messages.extend(path_switch());
     messages.extend(last);
     messages
 }

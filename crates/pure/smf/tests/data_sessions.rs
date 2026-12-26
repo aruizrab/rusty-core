@@ -25,8 +25,8 @@ use rusty_core_codec::{
     ngap::{
         self, Cause, CauseNas, CauseRadioNetwork, FlowToMove, HandoverAcceptedTransfer,
         HandoverCommandTransfer, HandoverRefusedTransfer, HandoverRequiredTransfer,
-        ReleaseCommandTransfer, SetupRequestTransfer, SetupResponseTransfer, Transfer,
-        TunnelAddress,
+        PathNotSwitchedTransfer, PathSwitchTransfer, PathSwitchedTransfer, ReleaseCommandTransfer,
+        SetupRequestTransfer, SetupResponseTransfer, Transfer, TunnelAddress,
     },
     pfcp::{
         self, Addresses, ApplyAction, BitRates, FarId, NetworkInstance, OuterHeaderCreation, PdrId,
@@ -2648,4 +2648,136 @@ fn a_lost_connection_ends_a_handover() {
     core.hand_over(context, HandoverState::Completed, None)
         .unwrap_err();
     assert_eq!(gnb_of_upf(&core), Some(GNB));
+}
+
+/// What the new gNB says after the phone moved there without the AMF. It has a tunnel for this
+/// flow.
+fn has_moved(flow: u8) -> FromGnb {
+    let transfer = PathSwitchTransfer {
+        downlink: ngap::Tunnel {
+            address: TunnelAddress::V4(NEW_GNB),
+            teid: Teid(78),
+        },
+        flows: vec![Qfi::new(flow).unwrap()],
+    };
+    FromGnb::PathSwitch(transfer.encode().unwrap())
+}
+
+/// TS 29.502 §5.2.2.3.3, step 2a. Also if the old gNB had no time to say that it set the session up
+/// again.
+#[test]
+fn the_tunnel_follows_a_phone_that_moved() {
+    let mut core = Core::new();
+    let (context, transfer) = core.offered(1);
+    core.answer_transfer(&transfer, Ok(Transferred::Initiated));
+    core.gnb_says(context, gnb_is_ready()).0.unwrap();
+    let Some(ToGnb::SetUp(set_up)) = again(&transfer).gnb else {
+        panic!("{transfer:?}");
+    };
+    let uplink = SetupRequestTransfer::decode(&set_up.0).unwrap().uplink;
+    let answer = Updated {
+        nas: None,
+        gnb: Some(ToGnb::PathSwitched(
+            PathSwitchedTransfer {
+                uplink: Some(uplink),
+            }
+            .encode()
+            .unwrap(),
+        )),
+    };
+
+    assert_eq!(
+        core.gnb_says(context, has_moved(1)),
+        (Ok(answer.clone()), vec![])
+    );
+    assert_eq!(gnb_of_upf(&core), Some(NEW_GNB));
+
+    core.suspend(context);
+    assert_eq!(core.updated().0, DONE);
+    core.activate(context);
+    core.updated().0.unwrap();
+    assert_eq!(core.gnb_says(context, has_moved(1)), (Ok(answer), vec![]));
+    assert_eq!(gnb_of_upf(&core), Some(NEW_GNB));
+}
+
+/// The phone moves on, or the request comes twice, before the UPF has answered. The latest request
+/// counts, and what waited before it is over.
+#[test]
+fn the_tunnel_follows_a_phone_that_moves_on() {
+    let mut core = Core::new();
+    let context = core.opened(1);
+    let moved = |core: &mut Core| {
+        core.update_from(AMF, context, None, Some(has_moved(1)));
+        RequestId(core.last)
+    };
+    core.network.fate = common::lose_first(common::MODIFICATION, 1);
+    let first = moved(&mut core);
+    let second = moved(&mut core);
+    assert_eq!(core.sent(), []);
+    core.suspend(context);
+    let suspended = RequestId(core.last);
+    core.activate(context);
+    let activated = RequestId(core.last);
+    let last = moved(&mut core);
+    core.network.run(SECONDS * 15);
+    let answers = core.sent().into_iter().map(|(_, message)| match message {
+        Message::Nsmf(nsmf::Message::UpdateSmContextResponse(response)) => {
+            (response.id, response.result.map_err(|error| error.gnb))
+        }
+        other => panic!("{other:?}"),
+    });
+    let answers: BTreeMap<_, _> = answers.collect();
+    assert_eq!(answers.len(), 5);
+    for switched in [first, last] {
+        let gnb = answers[&switched].as_ref().unwrap().gnb.as_ref();
+        assert!(matches!(gnb, Some(ToGnb::PathSwitched(_))), "{gnb:?}");
+    }
+    assert!(matches!(
+        answers[&second],
+        Err(Some(ToGnb::PathNotSwitched(_)))
+    ));
+    assert_eq!(answers[&suspended], Ok(Updated::default()));
+    assert_eq!(answers[&activated], Err(None));
+    assert_eq!(gnb_of_upf(&core), Some(NEW_GNB));
+}
+
+/// Step 2b. The AMF then takes the user plane down.
+#[test]
+fn a_tunnel_that_cannot_follow_stays() {
+    let mut core = Core::new();
+    let context = core.opened(1);
+    let refused = |core: &mut Core, context, said, why| {
+        let (answer, sent) = core.gnb_says(context, said);
+        assert_eq!(sent, []);
+        let UpdateError { error, nas, gnb } = answer.unwrap_err();
+        assert_eq!((error, nas), (why, None));
+        let Some(ToGnb::PathNotSwitched(transfer)) = gnb else {
+            panic!("{gnb:?}");
+        };
+        PathNotSwitchedTransfer::decode(&transfer.0).unwrap();
+    };
+    let garbage = FromGnb::PathSwitch(Transfer(vec![]));
+    // The session has another flow.
+    for said in [garbage, has_moved(2)] {
+        refused(&mut core, context, said, nsmf::Error::N2SmError);
+    }
+    assert_eq!(gnb_of_upf(&core), Some(GNB));
+
+    let (mut core, context, _) = suspended();
+    refused(&mut core, context, has_moved(1), nsmf::Error::SystemFailure);
+    assert_suspended(&core);
+}
+
+/// The new gNB does not have the session, but the phone does (TS 29.502 §5.2.2.3.3).
+#[test]
+fn a_session_that_did_not_move_is_suspended() {
+    let mut core = Core::new();
+    let (context, transfer) = core.offered(1);
+    core.answer_transfer(&transfer, Ok(Transferred::Initiated));
+    core.gnb_says(context, gnb_is_ready()).0.unwrap();
+    let said = FromGnb::NoPathSwitch(Transfer(vec![]));
+    assert_eq!(core.gnb_says(context, said), (DONE, vec![]));
+    assert_suspended(&core);
+    core.activate(context);
+    assert_eq!(core.updated().0, Ok(again(&transfer)));
 }

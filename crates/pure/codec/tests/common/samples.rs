@@ -171,6 +171,25 @@ pub(crate) fn handover_refused_transfer() -> ngap::HandoverRefusedTransfer {
     }
 }
 
+pub(crate) fn path_switch_transfer() -> ngap::PathSwitchTransfer {
+    ngap::PathSwitchTransfer {
+        downlink: setup_response_transfer().downlink,
+        flows: vec![flow(1), flow(63)],
+    }
+}
+
+pub(crate) fn path_switched_transfer() -> ngap::PathSwitchedTransfer {
+    ngap::PathSwitchedTransfer {
+        uplink: Some(setup_request_transfer().uplink),
+    }
+}
+
+pub(crate) fn path_not_switched_transfer() -> ngap::PathNotSwitchedTransfer {
+    ngap::PathNotSwitchedTransfer {
+        cause: ngap::Cause::RadioNetwork(ngap::CauseRadioNetwork::Unspecified),
+    }
+}
+
 pub(crate) fn source_container() -> ngap::SourceContainer {
     let here = location();
     let cell = ngap::GlobalCell {
@@ -234,11 +253,21 @@ fn item(id: u8, transfer: ngap::Transfer) -> ngap::SessionItem {
     }
 }
 
+const fn capabilities() -> ngap::UeSecurityCapabilities {
+    ngap::UeSecurityCapabilities {
+        nr_encryption: 0xE000,
+        nr_integrity: 0x6000,
+        eutra_encryption: 0x8000,
+        eutra_integrity: 0x4000,
+    }
+}
+
 /// The messages about a handover, in the order of their definitions.
 #[expect(clippy::too_many_lines, reason = "a table with one entry per message")]
 fn handover(amf_ue_id: ngap::AmfUeNgapId, ran_ue_id: ngap::RanUeNgapId) -> Vec<ngap::Message> {
     use ngap::CauseRadioNetwork as Reason;
     let cause = |reason| Some(ngap::Cause::RadioNetwork(reason));
+    let not_switched = || path_not_switched_transfer().encode().unwrap();
     vec![
         ngap::HandoverRequired {
             amf_ue_id,
@@ -282,12 +311,7 @@ fn handover(amf_ue_id: ngap::AmfUeNgapId, ran_ue_id: ngap::RanUeNgapId) -> Vec<n
             handover_type: ngap::HandoverType::Within5g,
             cause: cause(Reason::HandoverDesirableForRadioReason),
             ue_ambr: ambr(),
-            security_capabilities: ngap::UeSecurityCapabilities {
-                nr_encryption: 0xE000,
-                nr_integrity: 0x6000,
-                eutra_encryption: 0x8000,
-                eutra_integrity: 0x4000,
-            },
+            security_capabilities: capabilities(),
             security_context: ngap::SecurityContext {
                 chaining_count: 5.try_into().unwrap(),
                 next_hop: ngap::KGnb::from_bytes(KEY),
@@ -337,6 +361,37 @@ fn handover(amf_ue_id: ngap::AmfUeNgapId, ran_ue_id: ngap::RanUeNgapId) -> Vec<n
         ngap::HandoverCancelAcknowledge {
             amf_ue_id,
             ran_ue_id,
+            diagnostics: Some(diagnostics()),
+        }
+        .into(),
+        ngap::PathSwitchRequest {
+            ran_ue_id,
+            amf_ue_id,
+            location: Some(location()),
+            security_capabilities: Some(capabilities()),
+            sessions: vec![item(5, path_switch_transfer().encode().unwrap())],
+            failed: Some(vec![item(15, not_switched())]),
+        }
+        .into(),
+        ngap::PathSwitchRequestAcknowledge {
+            amf_ue_id,
+            ran_ue_id,
+            security_capabilities: Some(capabilities()),
+            security_context: ngap::SecurityContext {
+                chaining_count: 5.try_into().unwrap(),
+                next_hop: ngap::KGnb::from_bytes(KEY),
+            },
+            has_new_key: true,
+            switched: Some(vec![item(5, path_switched_transfer().encode().unwrap())]),
+            released: Some(vec![item(15, not_switched())]),
+            allowed_slices: slices(),
+            diagnostics: Some(diagnostics()),
+        }
+        .into(),
+        ngap::PathSwitchRequestFailure {
+            amf_ue_id,
+            ran_ue_id,
+            released: Some(vec![item(15, not_switched())]),
             diagnostics: Some(diagnostics()),
         }
         .into(),

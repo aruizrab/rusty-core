@@ -976,11 +976,15 @@ fn an_encoded_message_without_keys_differs_only_in_the_key() {
                 with_key += 1;
             }
             Message::HandoverRequired(request) => request.container = hidden.clone(),
+            Message::PathSwitchRequestAcknowledge(answer) => {
+                answer.security_context.next_hop = KGnb::from_bytes([0; 32]);
+                with_key += 1;
+            }
             _ => {}
         }
         assert_eq!(without_keys(&octets), expected.encode().unwrap());
     }
-    assert_eq!(with_key, 2);
+    assert_eq!(with_key, 3);
 }
 
 /// What comes before the radio message in the container can have the same octets.
