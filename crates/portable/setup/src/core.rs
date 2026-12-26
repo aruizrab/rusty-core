@@ -26,8 +26,8 @@ pub(crate) const UDM: NodeId = NodeId::new(3, 0);
 pub(crate) const SMF: NodeId = NodeId::new(4, 0);
 /// Where gNBs outside send their packets on N3.
 pub const UPF: NodeId = NodeId::new(5, 0);
-/// The only data network. Nobody configures it.
-const INTERNET: NodeId = NodeId::new(6, 0);
+/// The only data network. Phones that reach real networks do it here.
+pub const INTERNET: NodeId = NodeId::new(6, 0);
 
 pub(crate) const AMF_NAME: &str = "amf";
 pub(crate) const AUSF_NAME: &str = "ausf";

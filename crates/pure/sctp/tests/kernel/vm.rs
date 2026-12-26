@@ -11,6 +11,9 @@ use std::thread;
 /// The numbers of the protocols above IP.
 pub(crate) const SCTP: u8 = 132;
 pub(crate) const UDP: u8 = 17;
+pub(crate) const ICMP: u8 = 1;
+/// The type of a ping (RFC 792).
+const ECHO_REQUEST: u8 = 8;
 const IPV4: [u8; 2] = [0x08, 0x00];
 const IPV6: [u8; 2] = [0x86, 0xDD];
 
@@ -18,13 +21,13 @@ const IPV6: [u8; 2] = [0x86, 0xDD];
 pub(crate) enum Output {
     /// A line that a program in it has printed.
     Line(String),
-    /// A packet of SCTP or UDP.
+    /// A packet of SCTP or UDP, or a ping over IPv4.
     Packet(IpPacket),
 }
 
 /// A packet with its addresses.
 pub(crate) struct IpPacket {
-    /// [`SCTP`] or [`UDP`].
+    /// [`SCTP`], [`UDP`] or [`ICMP`].
     pub(crate) protocol: u8,
     pub(crate) from: IpAddr,
     pub(crate) to: IpAddr,
@@ -177,7 +180,7 @@ fn read_frames(link: UnixDatagram, sender: Sender<Output>) {
     });
 }
 
-/// Reads an Ethernet frame, if there is SCTP or UDP in it.
+/// Reads an Ethernet frame, if there is something in it that [`Output`] has.
 fn read_frame(frame: &[u8]) -> Option<IpPacket> {
     let (header, rest) = frame.split_first_chunk::<14>()?;
     let kind = [header[12], header[13]];
@@ -188,7 +191,8 @@ fn read_frame(frame: &[u8]) -> Option<IpPacket> {
         let length = usize::from(u16::from_be_bytes([header[2], header[3]]));
         let address = |at: usize| header[at..at + 4].try_into().map(<[u8; 4]>::into);
         let addresses: [Ipv4Addr; 2] = [address(12).ok()?, address(16).ok()?];
-        [SCTP, UDP].contains(&header[9]).then_some(IpPacket {
+        let is_ping = header[9] == ICMP && rest.first() == Some(&ECHO_REQUEST);
+        ([SCTP, UDP].contains(&header[9]) || is_ping).then_some(IpPacket {
             protocol: header[9],
             from: addresses[0].into(),
             to: addresses[1].into(),

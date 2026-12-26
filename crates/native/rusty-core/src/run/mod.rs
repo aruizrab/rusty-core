@@ -1,6 +1,6 @@
 //! Runs the core on the clock, with real sockets for the radios outside.
 //!
-//! One thread runs all functions (ADR 15). Two others only read the sockets.
+//! One thread runs all functions (ADR 15). Others only read the sockets.
 
 use std::collections::BTreeSet;
 use std::fmt;
@@ -14,13 +14,13 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use rusty_core_codec::traffic::TunnelDatagram;
+use rusty_core_codec::traffic::{IpPacket, TunnelDatagram};
 use rusty_core_dataset::Recorder;
 use rusty_core_node::{Observer, RunEvent, Time};
-use rusty_core_scenario::{Configuration, KeyFile, LiveCapture, Problem, SctpChoice};
+use rusty_core_scenario::{Access, Configuration, KeyFile, LiveCapture, Problem, SctpChoice};
 use rusty_core_sctp::Config;
 use rusty_core_setup::{
-    AMF, AnyNode, Between, Event, LiveCore, Message, Timer, UPF, outside_address,
+    AMF, AnyNode, Between, Event, INTERNET, LiveCore, Message, Timer, UPF, outside_address,
 };
 use rusty_core_sim::{Outbound, Sim};
 use rusty_core_transport::{Choice, Report, Settings, Transport};
@@ -34,6 +34,7 @@ mod complaints;
 mod inbox;
 mod n2;
 mod n3;
+mod n6;
 #[cfg(test)]
 #[path = "../../../../pure/sctp/tests/common/mod.rs"]
 mod network;
@@ -43,6 +44,7 @@ use complaints::Complaints;
 use inbox::Inbox;
 use n2::{Connections, News};
 use n3::Tunnels;
+use n6::{Gateway, Refusal};
 
 /// The longest pause, after which the program looks whether it has to end.
 const PAUSE: Duration = Duration::from_millis(100);
@@ -106,6 +108,8 @@ pub(crate) fn run(
         )
     })?;
 
+    let gateway = open_n6(&parsed)?;
+
     let cannot_record = |directory: &Path, error| {
         let directory = directory.display();
         format!("cannot record in {directory}: {error}")
@@ -129,6 +133,7 @@ pub(crate) fn run(
         &mut core.sim,
         &transport,
         tunnels,
+        gateway.as_ref(),
         allowed,
         &ends,
         &mut observers,
@@ -189,6 +194,7 @@ fn serve(
     sim: &mut Sim<AnyNode, Between, System>,
     transport: &Transport,
     mut tunnels: Tunnels,
+    gateway: Option<&Gateway>,
     allowed: Option<BTreeSet<IpAddr>>,
     ends: &AtomicBool,
     observers: &mut Observers<'_, impl Write>,
@@ -210,6 +216,12 @@ fn serve(
             .map_err(cannot_start)?;
 
         let started = Instant::now();
+        if let Some(gateway) = gateway {
+            new("n6")
+                .spawn_scoped(scope, move || gateway.read(inbox, || started.elapsed()))
+                .map_err(cannot_start)?;
+        }
+
         let mut complaints = Complaints::default();
         let mut connections = Connections::new(transport, allowed);
         while !ends.load(Ordering::Relaxed) {
@@ -225,6 +237,7 @@ fn serve(
             // First what was due before all this arrived.
             sim.run_until(Time::ZERO.after(started.elapsed()), observers);
             complaints.lost += content.lost;
+            complaints.lost_on_n6 += content.lost_on_n6;
             complaints.on_n3.take(&mut content.strangers);
             complaints.on_n2.take(&mut connections.strangers);
             for (interface, text) in complaints.report(started.elapsed()) {
@@ -243,6 +256,13 @@ fn serve(
                 let message = Message::N3(TunnelDatagram::new(octets));
                 sim.send(peer, UPF, message, observers);
             }
+            for octets in content.n6 {
+                let packet = IpPacket {
+                    octets,
+                    stands_for: None,
+                };
+                sim.send(INTERNET, UPF, Message::N6(packet), observers);
+            }
             sim.run_until(sim.now(), observers);
 
             for Outbound { to, message, .. } in sim.take_outbound() {
@@ -255,6 +275,14 @@ fn serve(
                     Message::N3(datagram) => {
                         if let Some(address) = outside_address(to) {
                             tunnels.send(address, &datagram);
+                        }
+                    }
+                    Message::N6(packet) => {
+                        let now = started.elapsed();
+                        match gateway.map(|gateway| gateway.send(&packet.octets, now)) {
+                            Some(Err(Refusal::Closed(to))) => complaints.closed.add(to.into()),
+                            Some(Err(Refusal::Unsupported)) => complaints.unsupported += 1,
+                            Some(Ok(())) | None => {}
                         }
                     }
                     // Nothing else is for anybody outside.
@@ -319,6 +347,23 @@ fn open_n2(configuration: &Configuration) -> Result<Transport, String> {
         config: sctp_config(),
     };
     Transport::open(settings).map_err(|error| format!("cannot listen for gNBs: {error}"))
+}
+
+/// The way to real networks, if phones may go there.
+fn open_n6(configuration: &Configuration) -> Result<Option<Gateway>, String> {
+    if configuration.n6.access == Access::Simulated {
+        return Ok(None);
+    }
+    if !Gateway::can_ping() {
+        warn(format_args!(
+            "pings of phones will not be answered, because the kernel does not let this program \
+             send any. To solve it, see docs/run.md"
+        ));
+    }
+    let gateway = Gateway::open(configuration.n6.allow.clone());
+    gateway
+        .map(Some)
+        .map_err(|error| format!("cannot open the way to real networks: {error}"))
 }
 
 /// Notices after one to two minutes that a gNB is gone without a word. Until then, it cannot

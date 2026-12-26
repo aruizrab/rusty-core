@@ -11,11 +11,14 @@ use std::net::Ipv4Addr;
 use std::time::Duration;
 
 use rusty_core_amf as amf;
+use rusty_core_codec::icmp::Echo;
 use rusty_core_codec::ngap::{self, RanUeNgapId};
+use rusty_core_codec::traffic::IpPacket;
 use rusty_core_node::{EventKind, Observer, RunEvent};
 use rusty_core_scenario::{Configuration, KeyFile};
 use rusty_core_setup::{
-    AMF, AnyNode, Between, Event, LiveCore, Measurement, Message, Timer, UPF, outside_address,
+    AMF, AnyNode, Between, Event, INTERNET, LiveCore, Measurement, Message, Timer, UPF,
+    outside_address,
 };
 use rusty_core_sim::{Outbound, Seed, Sim};
 use rusty_core_ue::{Command, Phone};
@@ -81,6 +84,8 @@ struct Lab {
     measured: Measured,
     /// The latest packet of the phone in its tunnel.
     uplink: Option<Message>,
+    /// How many packets left for a real network.
+    on_n6: usize,
     /// What the gNB told the AMF.
     on_n2: Vec<ngap::Message>,
 }
@@ -103,6 +108,7 @@ impl Lab {
             connection: 0,
             measured: Measured::default(),
             uplink: None,
+            on_n6: 0,
             on_n2: Vec::new(),
         }
     }
@@ -132,6 +138,19 @@ impl Lab {
             self.core.sim.run_until(now, &mut self.measured);
             for Outbound { from, to, message } in self.core.sim.take_outbound() {
                 match message {
+                    // A host in a real network answers.
+                    Message::N6(ref packet) => {
+                        assert_eq!((from, to), (UPF, INTERNET));
+                        let ping = Echo::decode(&packet.octets).unwrap();
+                        let answer = IpPacket {
+                            octets: ping.reply().encode().unwrap(),
+                            stands_for: None,
+                        };
+                        let sim = &mut self.core.sim;
+                        sim.send(INTERNET, UPF, Message::N6(answer), &mut self.measured);
+                        self.on_n6 += 1;
+                        continue;
+                    }
                     Message::N2(_) => assert_eq!(Core::n2_connection(to), Some(self.connection)),
                     _ => assert_eq!(outside_address(to), Some(GNB_ADDRESS)),
                 }
@@ -150,6 +169,24 @@ impl Lab {
 
     fn sessions(&self) -> usize {
         self.phone().data_sessions().count()
+    }
+}
+
+#[test]
+fn packets_leave_only_for_an_open_data_network() {
+    for (more, leave) in [("", 0), ("n6: {access: sockets}", 2)] {
+        let mut lab = Lab::with("imsi-999700000000001", more);
+        assert_eq!(lab.core.names[&INTERNET], "internet");
+        lab.run(Duration::from_millis(100));
+        lab.tell(Command::Register);
+        lab.run(Duration::from_millis(500));
+        lab.tell(open_session());
+        lab.run(Duration::from_millis(500));
+        for _ in 0..2 {
+            lab.tell(ping());
+        }
+        lab.run(Duration::from_secs(1));
+        assert_eq!((lab.phone().answered_pings(), lab.on_n6), (2, leave));
     }
 }
 

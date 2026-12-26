@@ -44,6 +44,7 @@ pub mod pfcp;
 pub mod sbi;
 pub mod session;
 pub mod traffic;
+pub mod udp;
 
 /// The longest NGAP or NAS message that is decoded, in octets.
 ///
