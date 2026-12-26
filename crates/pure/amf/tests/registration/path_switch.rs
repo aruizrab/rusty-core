@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use rusty_core_amf::{Event, Message as Sent};
 use rusty_core_codec::{
-    nas::{RegistrationComplete, SecurityContext, SecurityModeComplete},
+    nas::{Message, RegistrationComplete, SecurityContext, SecurityModeComplete, ServiceRequest},
     ngap::{
         self, Cause, CauseRadioNetwork, HandoverRequest, PathNotSwitchedTransfer,
         PathSwitchRequest, PathSwitchRequestAcknowledge, SessionItem, Transfer,
@@ -294,7 +294,7 @@ fn some_requests_are_refused_at_once() {
     // The phone waits for a user plane.
     let (mut network, mut phone) = with_sessions();
     open(&mut network, &mut phone, 7, SmContextRef(3));
-    let request = rusty_core_codec::nas::ServiceRequest {
+    let request = ServiceRequest {
         uplink_data: Some([session(7)].into()),
         ..service::wish(&network, Some(&[5, 6, 7]))
     };
@@ -383,6 +383,44 @@ fn what_an_smf_has_waits_for_the_path_switch() {
     let ids = (command.amf_ue_id, command.ran_ue_id);
     assert_eq!(ids, (network.id, NEW_RAN_ID));
     assert_eq!(log.smf, transferred(Ok(Transferred::Initiated)));
+}
+
+/// The phone asks at its new gNB for the user plane of a session that did not move with it. That
+/// gNB hears of it after the path switch, and the phone after that.
+#[test]
+fn a_service_request_waits_for_the_path_switch() {
+    let (mut network, mut phone) = with_sessions();
+    let first = network.n2_from(OTHER_GNB, moved(&network, &[5], &[]));
+    let request = ServiceRequest {
+        uplink_data: Some([session(6)].into()),
+        ..service::wish(&network, Some(&[5, 6]))
+    };
+    let message = ngap::UplinkNasTransport {
+        amf_ue_id: network.id,
+        ran_ue_id: NEW_RAN_ID,
+        nas: ngap::NasPdu(protected(&mut phone, request)),
+        location: Some(location(2)),
+    };
+    let log = network.n2_from(OTHER_GNB, message);
+    let up = Some(UserPlaneState::Activating);
+    assert_eq!(asked(&log), [(SECOND, None, up)]);
+    let set_up = for_gnb(ToGnb::SetUp(Transfer(vec![4])));
+    answer_all(&mut network, &log, [set_up]).assert_silent();
+
+    let switch = updates(&first.smf).pop().unwrap();
+    let log = answer_update(&mut network, &switch, done(1));
+    let [
+        ngap::Message::PathSwitchRequestAcknowledge(_),
+        ngap::Message::PduSessionResourceSetupRequest(_),
+        ngap::Message::DownlinkNasTransport(answer),
+    ] = &log.n2[..]
+    else {
+        panic!("unexpected {:?}", log.n2);
+    };
+    let Message::ServiceAccept(accept) = phone.open(&answer.nas.0).unwrap() else {
+        panic!("unexpected {answer:?}");
+    };
+    assert_eq!(accept.not_reactivated, Some([].into()));
 }
 
 /// The old gNB asked the AMF for a handover, and did not wait for it. What an SMF has for the phone

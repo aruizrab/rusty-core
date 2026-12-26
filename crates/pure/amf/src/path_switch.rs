@@ -255,7 +255,11 @@ impl Amf {
             send_ngap(gnb, &answer.into(), ctx);
             self.phones.key_is_in_use(id);
             ctx.emit(|| Event::PathSwitched { phone: id, gnb });
-            return self.resume_deliveries(id, ctx);
+            self.resume_deliveries(id, ctx);
+            if let Some(supi) = self.phones.supi(id) {
+                self.finish_activation(id, supi, ctx);
+            }
+            return;
         }
         // Without a session, a gNB cannot keep the phone, which comes back on another connection.
         // It is the same if the phone began to register from the start.
