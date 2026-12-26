@@ -3,6 +3,7 @@
 
 mod open;
 mod release;
+mod suspend;
 mod updates;
 
 use alloc::{collections::BTreeMap, vec::Vec};
@@ -91,11 +92,61 @@ enum Stage {
     Connecting {
         /// The request of the AMF, which waits for an answer.
         update: Asker,
+        /// The AMF wants to take the tunnel down already.
+        then_suspend: Option<Asker>,
     },
     /// Packets can go both ways.
     Active,
+    /// The phone lost its connection, and the UPF was asked not to use the tunnel to the gNB
+    /// any more.
+    Suspending {
+        /// The request of the AMF, which waits for an answer.
+        update: Asker,
+    },
+    /// The phone has the session, but no gNB does.
+    Suspended,
     /// The phone and the gNB have to release it.
     Releasing(Release),
+}
+
+impl Stage {
+    /// The updates of the AMF that wait for the UPF.
+    fn updates(&self) -> impl Iterator<Item = Asker> + use<> {
+        let updates = match *self {
+            Self::Connecting {
+                update,
+                then_suspend,
+            } => [Some(update), then_suspend],
+            Self::Suspending { update } => [Some(update), None],
+            _ => [None, None],
+        };
+        updates.into_iter().flatten()
+    }
+
+    /// Whether the phone has the session, as far as the SMF knows, or is getting it.
+    const fn is_offered(&self) -> bool {
+        matches!(
+            self,
+            Self::Offering(_)
+                | Self::Connecting { .. }
+                | Self::Active
+                | Self::Suspending { .. }
+                | Self::Suspended
+        )
+    }
+
+    /// Whether a gNB may have the session.
+    const fn is_at_gnb(&self) -> bool {
+        self.is_offered()
+            && !matches!(
+                self,
+                Self::Connecting {
+                    then_suspend: Some(_),
+                    ..
+                } | Self::Suspending { .. }
+                    | Self::Suspended
+            )
+    }
 }
 
 /// A session that is set up for a phone.
@@ -388,7 +439,11 @@ impl Smf {
             }
             Stage::Releasing(_) => self.release_is_late(id, ctx),
             // The UPF or the loss of its association ends these.
-            Stage::Creating { .. } | Stage::Connecting { .. } | Stage::Active => {}
+            Stage::Creating { .. }
+            | Stage::Connecting { .. }
+            | Stage::Active
+            | Stage::Suspending { .. }
+            | Stage::Suspended => {}
         }
     }
 
@@ -424,7 +479,7 @@ impl Smf {
         };
         match change {
             Change::Created(created) => self.user_plane_created(id, created, ctx),
-            Change::Modified => self.user_plane_connected(id, ctx),
+            Change::Modified => self.user_plane_modified(id, ctx),
             Change::Refused(_, cause) => self.user_plane_failed(id, refusal_by_upf(*cause), ctx),
             Change::Gone => self.user_plane_failed(id, SmCause::InsufficientResources, ctx),
         }
@@ -438,13 +493,20 @@ impl Smf {
         };
         match session.stage {
             Stage::Creating { .. } | Stage::Postponed(_) => self.reject_late(id, cause, ctx),
-            Stage::Connecting { update } => {
+            Stage::Connecting { .. } | Stage::Suspending { .. } => {
+                let stage = if session.stage.is_at_gnb() {
+                    Stage::Active
+                } else {
+                    Stage::Suspended
+                };
                 let error = nsmf::Error::UpfNotResponding;
-                answer_update(update, Err(update_error(error)), ctx);
-                self.enter(id, Stage::Active, None, ctx);
+                for update in session.stage.updates() {
+                    answer_update(update, Err(update_error(error)), ctx);
+                }
+                self.enter(id, stage, None, ctx);
                 self.release_from_network(id, SmCause::NetworkFailure, ctx);
             }
-            Stage::Offering(_) | Stage::Active => {
+            Stage::Offering(_) | Stage::Active | Stage::Suspended => {
                 self.release_from_network(id, SmCause::NetworkFailure, ctx);
             }
             // They have none.
@@ -508,11 +570,12 @@ impl Smf {
                 // This AMF never learned the name of the context.
                 end = End::ByAmf;
             }
-            Stage::Connecting { update } => {
+            stage => {
                 let error = nsmf::Error::ContextNotFound;
-                answer_update(update, Err(update_error(error)), ctx);
+                for update in stage.updates() {
+                    answer_update(update, Err(update_error(error)), ctx);
+                }
             }
-            _ => {}
         }
         // TS 29.502 §5.2.2.5.
         if end != End::ByAmf {

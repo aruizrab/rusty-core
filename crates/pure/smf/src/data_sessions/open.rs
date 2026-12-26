@@ -362,7 +362,11 @@ impl Smf {
                     answer_update(update, Err(update_error(error)), ctx);
                     return self.release_from_network(id, SmCause::NetworkFailure, ctx);
                 };
-                self.enter(id, Stage::Connecting { update }, None, ctx);
+                let stage = Stage::Connecting {
+                    update,
+                    then_suspend: None,
+                };
+                self.enter(id, stage, None, ctx);
                 if self.modify(seid, rules::towards(tunnel), ctx).is_err() {
                     self.user_plane_failed(id, SmCause::NetworkFailure, ctx);
                 }
@@ -392,11 +396,13 @@ impl Smf {
     }
 
     /// Steps 16b to 17: packets can go both ways.
-    pub(super) fn user_plane_connected(&mut self, id: SmContextRef, ctx: &mut Ctx<'_, Self>) {
+    pub(super) fn user_plane_connected(
+        &mut self,
+        id: SmContextRef,
+        update: Asker,
+        ctx: &mut Ctx<'_, Self>,
+    ) {
         let Some(session) = self.data_sessions.contexts.get_mut(&id) else {
-            return;
-        };
-        let Stage::Connecting { update } = session.stage else {
             return;
         };
         session.is_registered = true;
@@ -439,7 +445,7 @@ impl Smf {
         };
         session.is_registered = false;
         // It could be on its way out already.
-        if session.stage != Stage::Active {
+        if !session.stage.is_offered() {
             return;
         }
         let cause = match error {

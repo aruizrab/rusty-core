@@ -469,6 +469,7 @@ impl Network {
             amf_ue_id: self.id,
             ran_ue_id: self.ran_id(),
             location: None,
+            sessions: None,
             diagnostics: None,
         })
     }

@@ -9,10 +9,10 @@ use rusty_core_codec::{
     },
     sbi::{
         Request, RequestId,
-        nsmf::{self, CreateSmContext, FromGnb, ReleaseSmContext, UpdateSmContext},
+        nsmf::{self, CreateSmContext, FromGnb, ReleaseSmContext, UpdateSmContext, UserPlaneState},
     },
 };
-use rusty_core_node::Ctx;
+use rusty_core_node::{Ctx, NodeId};
 use rusty_core_types::{PduSessionId, Supi};
 
 use super::{
@@ -179,10 +179,43 @@ impl Amf {
             context: owner.context,
             nas,
             gnb,
+            user_plane: None,
         };
+        self.send_update(owner.smf, supi, session, operation, ctx);
+    }
+
+    /// Has the SMFs take down the user plane of a phone whose connection ends (TS 23.502
+    /// §4.2.6, step 5). The sessions stay. The AMF goes by what it told the gNB, so it does
+    /// not matter which sessions the gNB lists.
+    pub(crate) fn suspend_sessions(&mut self, id: AmfUeNgapId, ctx: &mut Ctx<'_, Self>) {
+        let (Some(supi), Some(radio)) = (self.phones.supi(id), self.phones.radio(id)) else {
+            return;
+        };
+        for session in radio.take() {
+            let route = self.sessions.route(supi, session);
+            if let Some(Owner { smf, context }) = route.and_then(|route| route.owner()) {
+                let operation = UpdateSmContext {
+                    context,
+                    nas: None,
+                    gnb: None,
+                    user_plane: Some(UserPlaneState::Deactivated),
+                };
+                self.send_update(smf, supi, session, operation, ctx);
+            }
+        }
+    }
+
+    fn send_update(
+        &mut self,
+        smf: NodeId,
+        supi: Supi,
+        session: PduSessionId,
+        operation: UpdateSmContext,
+        ctx: &mut Ctx<'_, Self>,
+    ) {
         let question = Question {
-            smf: owner.smf,
-            context: Some(owner.context),
+            smf,
+            context: Some(operation.context),
             supi,
             session,
         };

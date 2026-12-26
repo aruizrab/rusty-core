@@ -598,3 +598,44 @@ fn a_session_can_end_at_any_moment() {
         }
     }
 }
+
+/// TS 23.502 §4.2.6: the session stays, but no packet goes into the old tunnel.
+#[test]
+fn a_session_stays_without_a_tunnel_when_the_connection_ends() {
+    let mut network = Network::new();
+    network.open(1, None);
+    let ping = Command::Ping {
+        session: session(1),
+        to: HOST_ON_INTERNET,
+    };
+    let log = network.command(ping.clone());
+    let answer = |(from, _, message): &(NodeId, NodeId, Message)| {
+        (*from == INTERNET && matches!(message, Message::N6(_))).then(|| message.clone())
+    };
+    let packet = log.sent.iter().find_map(answer).unwrap();
+    let address = network.sessions_of_phone();
+
+    // Both ends of the radio connection notice it.
+    let (gnb, phone) = (network.gnb, network.phone);
+    let lost = Message::Downlink(gnb::Downlink::Release);
+    network.sim.send(gnb, phone, lost, &mut ());
+    network.send(phone, gnb, Message::Uplink(gnb::Uplink::Release));
+
+    assert_eq!(network.sessions_of_gnb().len(), 0);
+    network.assert_sessions_of_core(&[1]);
+    assert_eq!(network.sessions_of_phone(), address);
+    let log = network.send(INTERNET, UPF, packet);
+    let is_tunneled = |(from, _, message): &(NodeId, NodeId, Message)| {
+        *from == UPF && matches!(message, Message::N3(_))
+    };
+    assert!(!log.sent.iter().any(is_tunneled), "{:?}", log.sent);
+
+    // The phone opens another one, closes the first, and gets its number again.
+    network.open(2, None);
+    network.assert_carries_packets(2, INTERNET);
+    network.command(Command::CloseSession(session(1)));
+    network.assert_sessions(&[2]);
+    network.open(1, None);
+    network.assert_sessions(&[1, 2]);
+    network.assert_carries_packets(1, INTERNET);
+}

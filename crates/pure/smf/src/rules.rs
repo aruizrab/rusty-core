@@ -177,6 +177,20 @@ pub(crate) fn towards(gnb: Tunnel) -> SessionModificationRequest {
     }
 }
 
+/// Has the UPF drop packets for the phone, because no gNB takes them (TS 23.502 §4.2.6,
+/// step 6a).
+pub(crate) fn towards_nobody() -> SessionModificationRequest {
+    SessionModificationRequest {
+        update_fars: vec![UpdateFar {
+            id: DOWNLINK.1,
+            action: Some(ApplyAction::DROP),
+            forwarding: None,
+            bar: None,
+        }],
+        ..SessionModificationRequest::default()
+    }
+}
+
 /// What the phone is told (TS 24.501 §6.4.1.3).
 pub(crate) fn accept(
     terms: &Terms,

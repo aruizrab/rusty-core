@@ -50,12 +50,13 @@ that it names, and the phone does not open it.
 
 A phone can leave by itself (`deregister`, `switch_off`) or be removed
 (`network_deregister`), which also ends its data sessions. After that it stays away until
-it has to `register` again, with one exception below. A phone that left by itself then uses the keys that it has. One
-that was removed forgets them and is authenticated again (TS 24.501 §5.5.2.3.2), unless it
-had no connection when it was removed: the core cannot call it yet, so it does not learn
-of it. That is the exception: at its next `open_session` or `close_session`, the core tells it to
-register from the start, and it does so by itself. A `register` at the same time as a `network_deregister` wins, because the core hears
-of the removal first.
+it has to `register` again, with one exception below. A phone
+that left by itself then uses the keys that it has. One that was removed forgets them and is
+authenticated again (TS 24.501 §5.5.2.3.2), unless it had no connection when it was removed:
+the core cannot call it yet, so it does not learn of it. That is the exception: when an
+`open_session` or `close_session` makes it ask the core for a connection, the core tells it to
+register from the start, and it does so by itself. A `register` at the same time as a
+`network_deregister` wins, because the core hears of the removal first.
 
 Every slice leads to one data network, `internet`. **Only IPv4 data sessions with it
 work so far.** A phone that asks for `ipv4v6` gets an IPv4 session. The core refuses the

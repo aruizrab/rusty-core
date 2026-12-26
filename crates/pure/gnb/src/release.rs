@@ -4,6 +4,7 @@
 //! a phone go. This gNB asks again, because either message may be lost, and then forgets the
 //! phone. If the AMF has forgotten it already, it answers with an Error Indication (§10.6).
 
+use alloc::vec::Vec;
 use core::time::Duration;
 
 use rusty_core_codec::ngap::{
@@ -60,8 +61,7 @@ impl Gnb {
         let request = UeContextReleaseRequest {
             amf_ue_id,
             ran_ue_id,
-            sessions: (!sessions.is_empty())
-                .then(|| sessions.iter().copied().map(ListedSession).collect()),
+            sessions: listed(sessions),
             cause: Some(Cause::RadioNetwork(cause)),
         };
         self.send_n2(request, ctx);
@@ -85,19 +85,32 @@ impl Gnb {
     }
 
     /// Ends a connection with its data sessions, and tells the phone, if it is still there.
-    pub(crate) fn release(&mut self, id: RanUeNgapId, reason: ReleaseReason, ctx: &mut Ctx<'_>) {
-        self.sessions.remove_all(id);
+    /// Returns the sessions, also those of a phone that was lost before.
+    pub(crate) fn release(
+        &mut self,
+        id: RanUeNgapId,
+        reason: ReleaseReason,
+        ctx: &mut Ctx<'_>,
+    ) -> Vec<PduSessionId> {
+        let mut sessions = self.sessions.remove_all(id);
         let Some((Connection { phone, .. }, lost)) = self.connections.remove(id) else {
-            return;
+            return sessions;
         };
         if let Some(lost) = lost {
             ctx.cancel_timer(lost.timer);
+            sessions = lost.sessions;
         }
         if let Some(phone) = phone {
             report_release(phone, id, reason, ctx);
             ctx.send(phone, Message::Downlink(Downlink::Release));
         }
+        sessions
     }
+}
+
+/// The list of sessions in a message, which may not be empty.
+pub(crate) fn listed(sessions: &[PduSessionId]) -> Option<Vec<ListedSession>> {
+    (!sessions.is_empty()).then(|| sessions.iter().copied().map(ListedSession).collect())
 }
 
 fn report_release(phone: NodeId, ran_ue_id: RanUeNgapId, reason: ReleaseReason, ctx: &mut Ctx<'_>) {
