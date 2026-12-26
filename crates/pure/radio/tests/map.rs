@@ -139,3 +139,26 @@ fn a_phone_that_goes_to_another_cell_triggers_the_event_near_the_middle() {
     places.sort_unstable();
     assert!((400..600).contains(&places[50]), "{places:?}");
 }
+
+/// A saved run can come from a stranger, so a map in it must keep the same rules as a new one.
+#[test]
+fn a_saved_map_is_checked() {
+    let map = map(1, &[CELL]);
+    let saved = serde_json::to_string(&map).unwrap();
+    let read: RadioMap = serde_json::from_str(&saved).unwrap();
+    assert_eq!(read.rsrp(0, at(100, 0)), map.rsrp(0, at(100, 0)));
+
+    for (from, to, message) in [
+        ("\"arfcn\":632628", "\"arfcn\":4294967295", "frequency"),
+        (
+            "\"resource_blocks\":51",
+            "\"resource_blocks\":0",
+            "resource blocks",
+        ),
+        ("\"height\":25", "\"height\":0", "antenna"),
+    ] {
+        assert!(saved.contains(from), "{saved}");
+        let error = serde_json::from_str::<RadioMap>(&saved.replace(from, to)).unwrap_err();
+        assert!(error.to_string().contains(message), "{error}");
+    }
+}

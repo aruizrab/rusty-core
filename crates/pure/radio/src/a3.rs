@@ -9,6 +9,8 @@ use crate::Level;
 
 /// When a neighbor counts as better than the serving cell: event A3 of TS 38.331 §5.5.4.4, without
 /// offsets for single cells or frequencies.
+///
+/// It takes the levels as they are. Whoever wants the filter of §5.5.3.2 applies it before.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct A3Event {
     /// How much stronger the neighbor has to be.

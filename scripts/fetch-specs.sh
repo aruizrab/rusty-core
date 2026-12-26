@@ -18,9 +18,9 @@ mkdir -p "$out" docs/specs/clauses
 
 # 24.501 17.9.1 -> .../etsi_ts/124500_124599/124501/17.09.01_60/ts_124501v170901p.pdf
 url() {
-  local base=${1%-*} kind=ts number major minor patch
+  local base=${1%-*} kind='ts' number major minor patch
   # Numbers from 800 on are Technical Reports.
-  [[ ${1#*.} != [89]* ]] || kind=tr
+  [[ ${1#*.} != [89]* ]] || kind='tr'
   number=1${base/./}
   # The part of a document in several parts has two digits: 38.101-1 is 13810101.
   [[ $1 != *-* ]] || number+=$(printf '%02d' "${1#*-}")

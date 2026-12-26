@@ -1091,6 +1091,7 @@ dependencies = [
  "rusty-core-node",
  "rusty-core-types",
  "serde",
+ "serde_json",
 ]
 
 [[package]]

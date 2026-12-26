@@ -5,7 +5,7 @@ set -euo pipefail
 cd "${1:-$(dirname "$0")/..}"
 
 # The only crates of this workspace that a pure crate may depend on.
-shared='rusty-core-types rusty-core-codec rusty-core-crypto rusty-core-node rusty-core-radio'
+shared='rusty-core-types rusty-core-codec rusty-core-crypto rusty-core-node'
 # Never allowed below a pure crate, however indirectly: async runtimes, and the
 # bridge to JavaScript, which offers a clock and random numbers.
 runtimes='tokio|async_.*|futures.*|embassy_.*|embedded_io_async|smol|mio|pollster|js_sys|web_sys|wasm_bindgen.*'

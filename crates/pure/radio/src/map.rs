@@ -117,11 +117,31 @@ impl fmt::Display for InvalidCell {
 impl core::error::Error for InvalidCell {}
 
 /// All cells, and what is between them and the phones.
+///
+/// A map that is read from a file is checked in the same way as a [new](Self::new) one.
 #[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(try_from = "Unchecked")]
 pub struct RadioMap {
     seed: u64,
     environment: Environment,
     cells: Vec<Cell>,
+}
+
+/// A map as it is read, which can have cells that the model does not cover.
+#[derive(Deserialize)]
+#[serde(rename = "RadioMap")]
+struct Unchecked {
+    seed: u64,
+    environment: Environment,
+    cells: Vec<Cell>,
+}
+
+impl TryFrom<Unchecked> for RadioMap {
+    type Error = InvalidCell;
+
+    fn try_from(map: Unchecked) -> Result<Self, InvalidCell> {
+        Self::new(map.seed, map.environment, map.cells)
+    }
 }
 
 impl RadioMap {

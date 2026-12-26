@@ -33,6 +33,12 @@
 //!   that, and zero after two distances. The shadows of two cells are independent.
 //! - All cells of a frequency send at full power all the time, so [`RadioMap::sinr`] is that of a
 //!   busy network.
+//! - Cells of different channels do not disturb each other, also if their channels overlap.
+//! - Every antenna can be 10 to 150 m high. Table 7.4.1-1 gives this range only for `RMa` without
+//!   line of sight. Its other formulas are for the usual height (35, 25 or 10 m), and are used here
+//!   at every height.
+//! - The levels are not filtered (TS 38.331 §5.5.3.2). They have no noise that a filter would
+//!   have to take out.
 //! - Closer than 10 m to a cell, the path loss is that of 10 m. Beyond the distances for which
 //!   Table 7.4.1-1 is valid, its formulas go on.
 
