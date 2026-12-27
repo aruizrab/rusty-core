@@ -71,6 +71,7 @@ impl Phone {
         if switch_off {
             self.waits.switched_off();
             self.refusals.switched_off(ctx);
+            self.slices.switched_off();
         }
         let known = match state {
             State::Deregistered(mut deregistered) => {

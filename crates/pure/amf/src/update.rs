@@ -1,6 +1,8 @@
 //! Mobility registration update (TS 24.501 §5.5.1.3): a registered phone tells what changed,
 //! and stays registered.
 
+use alloc::collections::BTreeSet;
+
 use rusty_core_codec::{
     nas::{GmmCause, RegistrationRequest},
     ngap::AmfUeNgapId,
@@ -11,6 +13,7 @@ use crate::{
     Amf,
     phones::{Profile, Registration, Repaired, Request},
     registration::octets_of,
+    slices,
 };
 
 impl Amf {
@@ -43,6 +46,11 @@ impl Amf {
             };
         }
         let available = self.slices_at(id);
+        // The AMF does not know why the phone did not get other slices, so it does not name them.
+        let mut requested = update.requested_slices.clone().unwrap_or_default();
+        let in_network: BTreeSet<_> = registration.allowed_slices.iter().copied().collect();
+        requested.retain(|slice| in_network.contains(slice));
+        let refused_slices = slices::refused(&requested, &in_network, &available);
         let mut allowed_slices = registration.allowed_slices.clone();
         allowed_slices.retain(|slice| available.contains(slice));
         let default_slice = if allowed_slices.contains(&registration.default_slice) {
@@ -62,6 +70,7 @@ impl Amf {
             capability,
             old_key_set: Some(key_set),
             slices: update.requested_slices.clone().unwrap_or_default(),
+            refused_slices,
             resend: false,
             whole: octets_of(update),
             says_sessions: update.sessions.is_some(),

@@ -8,7 +8,7 @@ use alloc::{
 };
 
 use rusty_core_codec::{
-    nas::{GmmCause, KeySet, SecurityContext, UeSecurityCapability},
+    nas::{GmmCause, KeySet, RefusedSlice, SecurityContext, UeSecurityCapability},
     ngap::{self, AmfUeNgapId, Cause, CauseRadioNetwork, ChainingCount, RanUeNgapId},
     sbi::{RequestId, SupiOrSuci, nausf::Authentication},
 };
@@ -264,6 +264,8 @@ pub(crate) struct Request {
     pub old_key_set: Option<u8>,
     /// The slices that it asks for.
     pub slices: Vec<Snssai>,
+    /// Those of them that it may not use, once that is decided.
+    pub refused_slices: Vec<RefusedSlice>,
     /// Whether it has to send the request again, because this one was protected with
     /// keys that the AMF does not have.
     pub resend: bool,

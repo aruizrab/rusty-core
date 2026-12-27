@@ -473,6 +473,16 @@
           "default": "100%",
           "description": "Which share of the phones sends and gets every packet of its traffic, such as \"10%\".\nFor the others, one message stands for many packets, which is much faster. It is the\nchance of each phone, so the share of a small group can differ. All of them if absent."
         },
+        "requested_slices": {
+          "description": "The slices that the phones ask for, 1 to 8. They need not be in the subscription or\nin the network, to see how the core refuses them. If absent, the core chooses.",
+          "items": {
+            "$ref": "#/$defs/SliceText"
+          },
+          "maxItems": 8,
+          "minItems": 1,
+          "type": "array",
+          "uniqueItems": true
+        },
         "slice": {
           "$ref": "#/$defs/SliceText",
           "description": "The only slice in the subscription of these phones. If absent, they may use every\nslice of the network."
@@ -652,6 +662,16 @@
         "gnb": {
           "$ref": "#/$defs/Name",
           "description": "Name of the gNB it connects to."
+        },
+        "requested_slices": {
+          "description": "The slices that the phone asks for, 1 to 8. They need not be in the subscription or\nin the network, to see how the core refuses them. If absent, the core chooses.",
+          "items": {
+            "$ref": "#/$defs/SliceText"
+          },
+          "maxItems": 8,
+          "minItems": 1,
+          "type": "array",
+          "uniqueItems": true
         },
         "subscription": {
           "$ref": "#/$defs/Subscription",

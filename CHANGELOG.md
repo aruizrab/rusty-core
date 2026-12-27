@@ -36,6 +36,8 @@ says how a new section is made.
   `PhoneExpected`, `PhoneNotTaken`, `PhoneArrived` and `PhoneNotArrived` of a gNB, `HandedOver` and
   `NotArrived` of a phone, and the messages `HearsBetter`, `HandOver`, `Arrive` and `Arrived` on the
   radio.
+- Phones can ask for slices, with the new key [`requested_slices`](docs/scenarios.md#format) in the scenario. The
+  core tells each phone which of them it may not use and why. In the events of a run, `SlicesRefused` is new.
 
 ## [0.2.0] - 2026-12-26
 

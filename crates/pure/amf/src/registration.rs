@@ -246,6 +246,7 @@ impl Amf {
             capability: self.check_request(request)?,
             old_key_set,
             slices: request.requested_slices.clone().unwrap_or_default(),
+            refused_slices: Vec::new(),
             resend,
             whole: octets_of(request),
             says_sessions: false,
@@ -593,12 +594,17 @@ impl Amf {
     fn accept_with(
         &mut self,
         id: AmfUeNgapId,
-        request: Request,
+        mut request: Request,
         k_gnb: &KGnb,
         data: &AccessData,
         ctx: &mut Ctx<'_, Self>,
     ) {
-        let allowed_slices = slices::allowed(&request.slices, &data.slices, &self.slices_at(id));
+        let available = self.slices_at(id);
+        let allowed_slices = slices::allowed(&request.slices, &data.slices, &available);
+        let in_network: BTreeSet<_> = (data.slices.iter())
+            .filter(|slice| self.config.slices.contains(slice))
+            .collect();
+        request.refused_slices = slices::refused(&request.slices, &in_network, &available);
         let default_slice = slices::for_sessions(&allowed_slices, &data.slices);
         let Some(default_slice) = default_slice else {
             // Cause 62 is only for a phone that asked for slices (§A.1). For another,
@@ -608,7 +614,7 @@ impl Amf {
             } else {
                 GmmCause::NoNetworkSlicesAvailable
             };
-            return self.reject(id, cause, ctx);
+            return self.reject_slices(id, cause, request.refused_slices, ctx);
         };
         self.accept(id, request, (allowed_slices, default_slice), k_gnb, ctx);
     }
@@ -722,6 +728,7 @@ impl Amf {
             guti: Some(registration.guti),
             tracking_areas: Some(vec![area]),
             allowed_slices: Some(registration.allowed_slices.clone()),
+            refused_slices: request.refused_slices.clone(),
             sessions: supi.map(|supi| self.sessions.of(supi).into_iter().collect()),
             // The AMF does not watch whether phones are still there, so they need not say so.
             periodic_update_timer: Some(nas::Timer::Deactivated),

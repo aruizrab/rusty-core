@@ -217,7 +217,7 @@ fn does_what_the_cause_of_a_reject_says() {
     let mut bench = Bench::updating();
     let cause = GmmCause::UeIdentityCannotBeDerived;
     let expected = [rejected(cause), ended, gone(Departure::ToRegisterAgain)];
-    assert_eq!(bench.answer(RegistrationReject { cause }), expected);
+    assert_eq!(bench.answer(RegistrationReject::new(cause)), expected);
     let did = bench.radio(Downlink::Release);
     assert!(matches!(did[..], [Did::Connected(..)]), "{did:?}");
 
@@ -228,13 +228,13 @@ fn does_what_the_cause_of_a_reject_says() {
         dropped(1, SessionFailure::RegistrationEnded),
         gone(Departure::Removed(Some(cause))),
     ];
-    assert_eq!(bench.answer(RegistrationReject { cause }), expected);
+    assert_eq!(bench.answer(RegistrationReject::new(cause)), expected);
     assert_eq!(bench.wait(T3502), NOTHING);
 
     // It may not use this area, and has no other.
     let mut bench = Bench::updating();
     let cause = GmmCause::NoSuitableCells;
-    let did = bench.answer(RegistrationReject { cause });
+    let did = bench.answer(RegistrationReject::new(cause));
     assert_eq!(did[0], rejected(cause));
     assert!(bench.phone().is_registered());
     let session = id(1);
@@ -247,7 +247,7 @@ fn does_what_the_cause_of_a_reject_says() {
     // Not even about another session that it can close only by itself then.
     let mut bench = Bench::updating();
     bench.tell(Command::CloseSession(id(1)));
-    bench.answer(RegistrationReject { cause });
+    bench.answer(RegistrationReject::new(cause));
     assert_eq!(bench.radio(Downlink::Release), NOTHING);
     let closed = [dropped(1, SessionFailure::NoAnswer)];
     assert_eq!(bench.wait(T3502), closed);
@@ -259,7 +259,7 @@ fn does_what_the_cause_of_a_reject_says() {
         (GmmCause::NoNetworkSlicesAvailable, T3502),
     ] {
         let mut bench = Bench::updating();
-        let did = bench.answer(RegistrationReject { cause });
+        let did = bench.answer(RegistrationReject::new(cause));
         assert_eq!(did, [rejected(cause), will_retry(pause)]);
         assert_eq!(bench.radio(Downlink::Release), NOTHING);
         let did = bench.wait(pause);
@@ -284,7 +284,7 @@ fn a_phone_that_is_refused_everywhere_does_not_update() {
         let (cause, sessions) = (CAUSE, None);
         ServiceReject { cause, sessions }.into()
     };
-    let of_update: fn(&mut Bench) -> Nas = |_| RegistrationReject { cause: CAUSE }.into();
+    let of_update: fn(&mut Bench) -> Nas = |_| RegistrationReject::new(CAUSE).into();
     for refusal in [of_service, of_update] {
         let mut bench = Bench::updating_anew();
         let reject = refusal(&mut bench);
@@ -311,7 +311,7 @@ fn a_refusal_resets_the_attempts() {
         bench.wait(T3511);
     }
     let cause = GmmCause::NoSuitableCells;
-    bench.plain(RegistrationReject { cause });
+    bench.plain(RegistrationReject::new(cause));
     bench.radio(Downlink::Release);
     // T3247 expires, and then T3510.
     let did = bench.wait(T3247);
