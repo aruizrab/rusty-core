@@ -2,7 +2,7 @@
 # Start the profiles of compose.yaml and check that they work: that the core waits for radios, and
 # that a phone of UERANSIM reaches a host through it. The second needs a kernel that has SCTP.
 # Usage: scripts/check-compose.sh [profile...]
-# Needs Docker, builds the images that are missing, and removes the containers of these profiles.
+# Needs Docker, builds the images, and removes the containers of these profiles.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -29,7 +29,7 @@ trap 'compose down --timeout 5' EXIT
 
 [[ $# -gt 0 ]] || set -- core ueransim
 for profile; do
-  compose up --detach
+  compose up --build --detach
   case $profile in
     core) wait_for "the core waits for radios" logs_say core " n2        using " ;;
     ueransim)

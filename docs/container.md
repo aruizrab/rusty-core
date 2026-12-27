@@ -29,7 +29,7 @@ docker run --rm --user "$(id -u):$(id -g)" --volume "$PWD/runs:/runs" --volume "
 
 ## Connect simulators
 
-[compose.yaml](../compose.yaml) has two profiles, for Docker Compose on Linux. Ctrl+C ends them.
+[compose.yaml](../compose.yaml) has two profiles, for Docker Compose on Linux. Ctrl+C ends them. After an update of your clone, add `--build` once.
 
 | Command | Starts |
 |---|---|
@@ -50,7 +50,8 @@ The device `uesimtun0` is there once the log says that a phone has its data sess
   there are known to everybody, so use them only on your own machine. Ignore the advice of the core to run `chmod 600`,
   because its user in the container could not read them any more.
 - The addresses are in the network `10.200.53.0/24`. If you use that already, change it in all of these files.
-- A container that you start yourself in the network `rusty-core_radio` can attach too.
+- With the profile `core`, any container that you start in the network `rusty-core_radio` can attach. With `ueransim`,
+  only the radio of the profile can, because the configuration has a list.
 
 ## Radios on other machines
 
