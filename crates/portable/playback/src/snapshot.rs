@@ -1,7 +1,7 @@
 use std::fmt;
 use std::io::{self, Write};
 
-use rusty_core_dataset::VERSION;
+use rusty_core_dataset::{Parent, VERSION};
 use rusty_core_node::Observer;
 use rusty_core_setup::AnyNode;
 use serde::{Deserialize, Serialize};
@@ -9,7 +9,8 @@ use sha2::{Digest, Sha256};
 
 use crate::{Place, Playback, StartError};
 
-/// Version of the file. Every change of [`Snapshot`] needs another one.
+/// Version of the file. A release needs another one if [`Snapshot`] is not what it was in the
+/// release before.
 const FORMAT: u32 = 1;
 
 /// A place in a run, to go on from there later or more than once.
@@ -23,14 +24,18 @@ pub struct Snapshot {
     version: String,
     /// Where the run was.
     place: Place,
-    /// SHA-256 of the state of the run there.
-    state: String,
+    /// The run that this one is a fork of.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    parent: Option<Parent>,
     /// The text of the scenario.
     scenario: String,
+    /// SHA-256 of all of the above, and then of the state of the run there.
+    check: String,
 }
 
 /// All that every format of the file has in common.
 #[derive(Deserialize)]
+#[serde(expecting = "a snapshot")]
 struct AnyFormat {
     format: u32,
 }
@@ -59,7 +64,7 @@ pub enum RestoreError {
     Version(String),
     /// Its scenario cannot run.
     Start(StartError),
-    /// The run of its scenario never gets to its place, or is in another state there.
+    /// The run of its scenario never gets to its place, or its checksum does not fit.
     Changed,
     /// The state cannot be compared.
     State(SaveError),
@@ -80,8 +85,8 @@ impl fmt::Display for RestoreError {
             ),
             Self::Start(error) => write!(f, "the scenario in the snapshot cannot run: {error}"),
             Self::Changed => f.write_str(
-                "the scenario in the snapshot does not lead to the state that was saved, so \
-                 the file was changed, or another program made it",
+                "the snapshot was changed or damaged, or another program made it: its checksum does \
+                 not fit the run of its scenario",
             ),
             Self::State(error) => error.fmt(f),
         }
@@ -107,6 +112,12 @@ impl Snapshot {
         let mut json = serde_json::to_string_pretty(self).expect("numbers and text serialize");
         json.push('\n');
         json
+    }
+
+    /// SHA-256 of [the file](Snapshot::to_json) in hexadecimal, by which a fork names it.
+    #[must_use]
+    pub fn sha256(&self) -> String {
+        hexadecimal(&Sha256::digest(self.to_json()))
     }
 
     /// Reads the content of a file. The file can come from anybody.
@@ -136,37 +147,31 @@ impl Playback {
     ///
     /// Only by a mistake in this program.
     pub fn snapshot(&self) -> Result<Snapshot, SaveError> {
-        Ok(Snapshot {
+        let mut snapshot = Snapshot {
             format: FORMAT,
             version: VERSION.to_owned(),
             place: self.place(),
-            state: self.state_hash()?,
+            parent: self.parent().cloned(),
             scenario: self.yaml().to_owned(),
-        })
-    }
-
-    fn state_hash(&self) -> Result<String, SaveError> {
+            check: String::new(),
+        };
         let mut hash = Hash(Sha256::new());
+        hash.0.update(snapshot.to_json());
         // It gets many short pieces, and hashing is faster in long ones.
         let mut out = io::BufWriter::new(&mut hash);
-        serde_json::to_writer(&mut out, &self.simulation().sim).map_err(SaveError)?;
-        out.flush().expect("a hash takes everything");
+        serde_json::to_writer(&mut out, &self.simulation().sim)
+            .and_then(|()| out.flush().map_err(serde_json::Error::io))
+            .map_err(SaveError)?;
         drop(out);
-        let digits: Vec<_> = hash
-            .0
-            .finalize()
-            .iter()
-            .map(|octet| format!("{octet:02x}"))
-            .collect();
-        Ok(digits.concat())
+        snapshot.check = hexadecimal(&hash.0.finalize());
+        Ok(snapshot)
     }
 }
 
 /// A run on its way to the place of a snapshot.
 pub struct Restoring {
     playback: Playback,
-    place: Place,
-    state: String,
+    snapshot: Snapshot,
 }
 
 /// What [`Restoring::advance`] leads to.
@@ -184,10 +189,11 @@ impl Restoring {
     ///
     /// If the scenario of the snapshot cannot run.
     pub fn new(snapshot: &Snapshot) -> Result<Self, RestoreError> {
+        let mut playback = Playback::new(&snapshot.scenario).map_err(RestoreError::Start)?;
+        playback.set_parent(snapshot.parent.clone());
         Ok(Self {
-            playback: Playback::new(&snapshot.scenario).map_err(RestoreError::Start)?,
-            place: snapshot.place,
-            state: snapshot.state.clone(),
+            playback,
+            snapshot: snapshot.clone(),
         })
     }
 
@@ -225,9 +231,8 @@ impl Restoring {
         most: u64,
         observer: &mut (impl Observer<AnyNode> + ?Sized),
     ) -> Result<Restored, RestoreError> {
-        let Self {
-            playback, place, ..
-        } = &mut self;
+        let Self { playback, snapshot } = &mut self;
+        let place = snapshot.place;
         for _ in 0..most {
             if playback.place().steps >= place.steps {
                 break;
@@ -246,14 +251,19 @@ impl Restoring {
         {
             playback.settle(place.time, observer);
         }
-        if playback.place() != *place {
+        if playback.place() != place {
             return Err(RestoreError::Changed);
         }
-        if playback.state_hash().map_err(RestoreError::State)? != self.state {
+        if playback.snapshot().map_err(RestoreError::State)? != *snapshot {
             return Err(RestoreError::Changed);
         }
         Ok(Restored::Done(self.playback))
     }
+}
+
+fn hexadecimal(octets: &[u8]) -> String {
+    let digits: Vec<_> = octets.iter().map(|octet| format!("{octet:02x}")).collect();
+    digits.concat()
 }
 
 /// Hashes what is written to it.

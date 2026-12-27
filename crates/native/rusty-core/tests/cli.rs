@@ -1,6 +1,12 @@
 //! Tests of the `rusty-core` binary.
 
-use std::process::{Command, Output};
+#![expect(
+    clippy::unwrap_used,
+    reason = "clippy.toml allows it in tests, but not in what tests call"
+)]
+
+use std::io::{BufRead as _, Write as _};
+use std::process::{Command, Output, Stdio};
 
 const EXAMPLE: &str = concat!(
     env!("CARGO_MANIFEST_DIR"),
@@ -15,6 +21,11 @@ const RUNNABLE: &str = concat!(
 const REGISTRATION: &str = concat!(
     env!("CARGO_MANIFEST_DIR"),
     "/../../../scenarios/one-registration.yaml"
+);
+
+const THOUSAND_PHONES: &str = concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../../scenarios/first-dataset.yaml"
 );
 
 const PING: &str = concat!(
@@ -48,11 +59,16 @@ fn explains_itself_when_misused() {
         &["validate", "a", "b"],
         &["sim"],
         &["sim", "a", "b", "c"],
+        &["play"],
+        &["restore", "a", "b", "c"],
         &["fly"],
     ] {
         let output = run(args);
         assert_eq!(output.status.code(), Some(2), "{args:?}");
-        assert!(String::from_utf8(output.stderr).unwrap().contains("Usage:"));
+        let usage = String::from_utf8(output.stderr).unwrap();
+        assert!(usage.starts_with("Usage:\n"), "{usage}");
+        let mut commands = usage.lines().skip(1);
+        assert!(commands.all(|line| line.starts_with("  ")), "{usage}");
     }
 }
 
@@ -621,4 +637,269 @@ mod live {
         assert!(text.contains("wrong-keys.yaml:3:"), "{text}");
         assert!(!text.contains(KEY), "{text}");
     }
+}
+
+/// Runs a command that reads `input`, and returns what it printed and what it answered.
+fn enter(input: &str, args: &[&str]) -> (Option<i32>, String, String) {
+    let mut child = Command::new(env!("CARGO_BIN_EXE_rusty-core"))
+        .args(args)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("the binary should start");
+    let mut stdin = child.stdin.take().unwrap();
+    // It may refuse to start before it reads anything.
+    drop(stdin.write_all(input.as_bytes()));
+    drop(stdin);
+    let output = child.wait_with_output().unwrap();
+    let text = |octets| String::from_utf8(octets).unwrap();
+    (
+        output.status.code(),
+        text(output.stdout),
+        text(output.stderr),
+    )
+}
+
+/// A new directory for a test, and a way to name files in it.
+fn directory(name: &str) -> impl Fn(&str) -> String {
+    let directory = std::env::temp_dir().join(format!("{name}-{}", std::process::id()));
+    std::fs::create_dir(&directory).unwrap();
+    move |file| directory.join(file).to_str().unwrap().to_owned()
+}
+
+/// The last line of a run that was recorded has its checksum.
+fn checksum(printed: &str) -> &str {
+    printed.trim_end().rsplit_once("sha256:").unwrap().1
+}
+
+fn without_last_line(printed: &str) -> &str {
+    printed.trim_end().rsplit_once('\n').unwrap().0
+}
+
+#[test]
+fn plays_pauses_saves_and_restores_the_run_of_sim() {
+    let path = directory("play");
+    let sim = run(&["sim", PING, &path("sim")]);
+    let sim = String::from_utf8(sim.stdout).unwrap();
+
+    let snapshot = path("saved run.json");
+    let input = format!(
+        "step 3\nmessage\n\nto 1.5\nsave {snapshot}\nsave {snapshot}\nto 1\nfly\nplay 1000\nend\n"
+    );
+    let (code, printed, answers) = enter(&input, &["play", PING, &path("played")]);
+    assert_eq!(code, Some(0), "{answers}");
+    assert_eq!(without_last_line(&printed), without_last_line(&sim));
+    assert_eq!(checksum(&printed), checksum(&sim));
+    for answer in [
+        "paused at 0.000000000 after 3 steps. ",
+        "paused at 1.500000000 after 46 steps. The next step is at 2.000000000, ",
+        "saved in ",
+        "cannot save in ",
+        "a run cannot go back",
+        "there is no command `fly`",
+        "ended at 5.000000000 after 83 steps\n",
+    ] {
+        assert!(answers.contains(answer), "{answer} is not in {answers}");
+    }
+
+    let (code, printed, answers) = enter("end\n", &["restore", &snapshot, &path("restored")]);
+    assert_eq!(code, Some(0), "{answers}");
+    assert_eq!(checksum(&printed), checksum(&sim));
+    let first = printed.lines().nth(2).unwrap();
+    assert!(first.starts_with("2.000000000"), "{first} is not new");
+    let rest = printed.split_once("\nseed 1\n").unwrap().1;
+    assert!(sim.contains(without_last_line(rest)), "{printed}");
+}
+
+#[test]
+fn a_fork_names_its_parent() {
+    let path = directory("fork");
+    let (snapshot, second) = (path("first.json"), path("second.json"));
+    enter(&format!("to 1.5\nsave {snapshot}\n"), &["play", PING]);
+    let manifest = |name: &str| -> serde_json::Value {
+        let file = std::fs::read(path(&format!("{name}/manifest.json"))).unwrap();
+        serde_json::from_slice(&file).unwrap()
+    };
+    let sha256 = |file: &str| {
+        let octets = std::fs::read(file).unwrap();
+        rusty_core_playback::Snapshot::from_json(&octets)
+            .unwrap()
+            .sha256()
+    };
+
+    let input = format!("to 2\nsave {second}\nend\n");
+    let (code, ..) = enter(&input, &["fork", &snapshot, &path("one")]);
+    assert_eq!(code, Some(0));
+    let mut one = manifest("one");
+    let expected = serde_json::json!({
+        "snapshot": sha256(&snapshot),
+        "until": {"time_ns": 1_500_000_000, "next_event": 163},
+    });
+    assert_eq!(one["parent"], expected);
+
+    // To go on with a fork is not to fork it again.
+    enter("end\n", &["restore", &second, &path("restored")]);
+    assert_eq!(manifest("restored"), one);
+    enter("end\n", &["fork", &second, &path("two")]);
+    assert_eq!(manifest("two")["parent"]["snapshot"], sha256(&second));
+
+    run(&["sim", PING, &path("sim")]);
+    one.as_object_mut().unwrap().remove("parent");
+    assert_eq!(manifest("sim"), one, "everything else is the same");
+}
+
+#[test]
+fn a_run_that_was_stopped_says_so() {
+    let path = directory("stopped");
+    // The end of the input stops it as `quit` does.
+    for (name, input) in [("quit", "to 2\nquit\nend\n"), ("closed", "to 2\n")] {
+        let (code, printed, _) = enter(input, &["play", PING, &path(name)]);
+        assert_eq!(code, Some(0));
+        assert!(!printed.contains("  end: "), "{printed}");
+        let file = std::fs::read(path(&format!("{name}/manifest.json"))).unwrap();
+        let manifest: serde_json::Value = serde_json::from_slice(&file).unwrap();
+        assert_eq!(manifest["stopped"]["time_ns"], 2_000_000_000_u64);
+    }
+}
+
+#[test]
+fn plays_at_the_speed_of_the_clock() {
+    let started = std::time::Instant::now();
+    let (code, printed, _) = enter("play 10\n", &["play", PING]);
+    assert_eq!(code, Some(0));
+    assert!(printed.contains("5.000000000  end: 1 of 1"), "{printed}");
+    // The scenario lasts 5 s. Only a lower bound is certain on a busy machine.
+    assert!(started.elapsed() >= std::time::Duration::from_millis(500));
+}
+
+#[test]
+fn refuses_what_is_not_a_snapshot() {
+    let (code, printed, answers) = enter("end\n", &["restore", PING]);
+    assert_eq!((code, printed.as_str()), (Some(1), ""));
+    assert!(answers.contains("one-ping.yaml: this is not a whole snapshot"));
+
+    // Only its replay shows that this one was edited. Then there is no recording either.
+    let path = directory("edited");
+    let saved = path("saved.json");
+    enter(&format!("to 1.5\nsave {saved}\n"), &["play", PING]);
+    let snapshot = std::fs::read_to_string(&saved).unwrap();
+    let edited = path("edited.json");
+    let other = snapshot.replace("export_keys: true", "export_keys: false");
+    assert_ne!(other, snapshot);
+    std::fs::write(&edited, other).unwrap();
+    let recording = path("new/directories/recorded");
+    let (code, _, answers) = enter("end\n", &["restore", &edited, &recording]);
+    assert_eq!(code, Some(1));
+    assert!(answers.contains("its checksum does not fit"), "{answers}");
+    assert!(!std::path::Path::new(&path("new")).exists());
+
+    // What was there before stays, however the path gets there.
+    std::fs::create_dir(path("keep")).unwrap();
+    let recording = path("new/../keep/recorded");
+    let (code, _, _) = enter("end\n", &["restore", &edited, &recording]);
+    assert_eq!(code, Some(1));
+    assert!(std::path::Path::new(&path("keep")).exists());
+    assert!(!std::path::Path::new(&path("new")).exists());
+}
+
+/// Interrupts a run once it has said `after`, and returns its exit code.
+#[cfg(unix)]
+fn interrupt(input: &str, after: &str, args: &[&str]) -> Option<i32> {
+    let mut child = Command::new(env!("CARGO_BIN_EXE_rusty-core"))
+        .args(args)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    // It stays open, so that nothing but the signal ends the program.
+    let mut stdin = child.stdin.take().unwrap();
+    stdin.write_all(input.as_bytes()).unwrap();
+    let mut answers = std::io::BufReader::new(child.stderr.take().unwrap()).lines();
+    assert!(answers.any(|line| line.unwrap().starts_with(after)));
+    send_interrupt(&child);
+    child.wait().unwrap().code()
+}
+
+#[cfg(unix)]
+fn send_interrupt(child: &std::process::Child) {
+    let pid = child.id().to_string();
+    let killed = Command::new("kill").args(["-INT", &pid]).status();
+    assert!(killed.unwrap().success());
+}
+
+#[cfg(unix)]
+#[test]
+fn an_interrupt_keeps_the_recording() {
+    let path = directory("interrupted");
+    for (name, input, after) in [
+        ("paused", "to 2\n", "paused at 2"),
+        ("playing", "to 2\nplay 0.001\n", "playing"),
+    ] {
+        let code = interrupt(input, after, &["play", PING, &path(name)]);
+        assert_eq!(code, Some(0), "{name}");
+        let file = std::fs::read(path(&format!("{name}/manifest.json"))).unwrap();
+        let manifest: serde_json::Value = serde_json::from_slice(&file).unwrap();
+        assert!(manifest["stopped"]["time_ns"].as_u64() >= Some(2_000_000_000));
+    }
+}
+
+/// The run is not yet where somebody wanted it, so there is nothing to keep.
+#[cfg(unix)]
+#[test]
+fn an_interrupted_restore_leaves_nothing() {
+    let path = directory("interrupted-restore");
+    let (saved, recording) = (path("saved.json"), path("recorded"));
+    enter(
+        &format!("to 20\nsave {saved}\n"),
+        &["play", THOUSAND_PHONES],
+    );
+    let mut child = Command::new(env!("CARGO_BIN_EXE_rusty-core"))
+        .args(["restore", &saved, &recording])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    // Once there is an event, the replay goes on, and it takes much longer than this.
+    let events = path("recorded/events.jsonl");
+    while !std::fs::metadata(&events).is_ok_and(|file| file.len() > 0) {
+        assert_eq!(child.try_wait().unwrap(), None);
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+    send_interrupt(&child);
+    let output = child.wait_with_output().unwrap();
+    let answers = String::from_utf8(output.stderr).unwrap();
+    assert_eq!(output.status.code(), Some(1), "{answers}");
+    assert!(
+        answers.contains("interrupted before the run was where it was saved"),
+        "{answers}"
+    );
+    assert!(!std::path::Path::new(&recording).exists());
+}
+
+#[test]
+fn nothing_else_is_saved_in_a_recording() {
+    let path = directory("in-recording");
+    let recording = path("recorded");
+    let input = format!("save {recording}/manifest.json\nevent 99999\n");
+    let (code, _, answers) = enter(&input, &["play", PING, &recording]);
+    assert_eq!(code, Some(0), "{answers}");
+    assert!(answers.contains("save it somewhere else"), "{answers}");
+    assert!(answers.contains("the run ended before event 99999"));
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn output_that_cannot_be_written_does_not_lose_the_recording() {
+    let path = directory("full");
+    let status = Command::new(env!("CARGO_BIN_EXE_rusty-core"))
+        .args(["play", PING, &path("recorded")])
+        .stdin(Stdio::null())
+        .stdout(std::fs::File::create("/dev/full").unwrap())
+        .stderr(Stdio::null())
+        .status();
+    assert_eq!(status.unwrap().code(), Some(1));
+    assert!(std::path::Path::new(&path("recorded/manifest.json")).exists());
 }
