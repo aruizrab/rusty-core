@@ -71,14 +71,7 @@ pub(crate) fn run(
             keys.display()
         ));
     }
-    if parsed.gnbs.is_none() && !is_local(&parsed) {
-        warn(format_args!(
-            "every machine that reaches this one can attach as a gNB. To solve it, list yours \
-             under gnbs in {}",
-            configuration.display()
-        ));
-    }
-
+    warn_about_others(&parsed, configuration);
     if let Some(directory) = directory {
         warn(format_args!(
             "{} will show {}. If phones belong to real people, this is personal data, see \
@@ -457,6 +450,22 @@ const fn personal_data(capture: &LiveCapture) -> &'static str {
         (true, true) => {
             "who the phones are, what they sent and received, and where they were and when"
         }
+    }
+}
+
+/// Warns if other machines can do or read more than somebody may expect.
+fn warn_about_others(parsed: &Configuration, path: &Path) {
+    if parsed.gnbs.is_none() && !is_local(parsed) {
+        warn(format_args!(
+            "every machine that reaches this one can attach as a gNB. To solve it, list yours \
+             under gnbs in {}",
+            path.display()
+        ));
+    }
+    if let Some(metrics) = parsed.metrics.filter(|it| !it.ip().is_loopback()) {
+        warn(format_args!(
+            "every machine that reaches {metrics} can read the measurements, see docs/run.md"
+        ));
     }
 }
 

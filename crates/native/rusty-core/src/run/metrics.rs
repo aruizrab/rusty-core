@@ -17,7 +17,7 @@ use super::inbox::Inbox;
 const MOST: usize = 16;
 /// How long somebody can take to ask and to read the answer.
 const PATIENCE: Duration = Duration::from_secs(5);
-/// How many octets a question can have. Prometheus sends some hundred.
+/// How many octets a question can have, and how many can follow it. Prometheus sends some hundred.
 const LONGEST: usize = 8 * 1024;
 /// The format of the answer, as Prometheus knows it.
 const FORMAT: &str = "application/openmetrics-text; version=1.0.0; charset=utf-8";
@@ -77,7 +77,7 @@ impl Page {
         let clients = clients.iter().map(|client| {
             let flags = match client.state {
                 State::Answers { .. } => PollFlags::OUT,
-                State::Asks(_) | State::Leaves => PollFlags::IN,
+                State::Asks(_) | State::Leaves(_) => PollFlags::IN,
             };
             PollFd::new(&client.stream, flags)
         });
@@ -102,8 +102,8 @@ enum State {
     /// Gets this, of which so many octets are sent.
     Answers { octets: Vec<u8>, sent: usize },
     /// Has the whole answer. Closing before the other side does could take it away from there,
-    /// if something that it sent was not read (RFC 9112 §9.6).
-    Leaves,
+    /// if something that it sent was not read (RFC 9112 §9.6). It has sent so many octets more.
+    Leaves(usize),
 }
 
 /// What comes next for a client.
@@ -152,11 +152,14 @@ impl Client {
                     *sent += self.stream.write(&octets[*sent..])?;
                     if *sent == octets.len() {
                         self.stream.shutdown(Shutdown::Write)?;
-                        self.state = State::Leaves;
+                        self.state = State::Leaves(0);
                     }
                 }
-                State::Leaves => {
-                    if self.stream.read(&mut buffer)? == 0 {
+                State::Leaves(ignored) => {
+                    let read = self.stream.read(&mut buffer)?;
+                    *ignored += read;
+                    // Whoever sends without an end would keep the others waiting.
+                    if read == 0 || *ignored > LONGEST {
                         return Ok(Next::End);
                     }
                 }
@@ -167,12 +170,18 @@ impl Client {
 
 /// What somebody gets who sent this, or nothing if there has to come more.
 fn answer(received: &[u8], text: impl Fn() -> String) -> Option<Vec<u8>> {
-    let end = received.windows(4).position(|octets| octets == b"\r\n\r\n");
+    // Some end their lines without a CR, which is easy to accept (RFC 9112 §2.2).
+    let mut line_ends = (0..received.len()).filter(|&at| received[at] == b'\n');
+    let end = line_ends.find(|&at| {
+        let rest = &received[at + 1..];
+        rest.starts_with(b"\n") || rest.starts_with(b"\r\n")
+    });
     if end.unwrap_or(received.len()) > LONGEST {
         return Some(refusal("431 Request Header Fields Too Large", ""));
     }
     let head = &received[..end?];
-    let line = head.split(|&octet| octet == b'\r').next();
+    let line = head.split(|&octet| octet == b'\n').next();
+    let line = line.map(|line| line.strip_suffix(b"\r").unwrap_or(line));
     let line = line.and_then(|line| std::str::from_utf8(line).ok());
     let words: Vec<_> = line.unwrap_or_default().split(' ').collect();
     let [method, target, version] = words[..] else {
@@ -279,12 +288,30 @@ mod tests {
             (format!("GET /metrics x {end}"), Some("400")),
             ("GET /metrics HTTP/2.0\r\n\r\n".to_owned(), Some("400")),
             ("\r\n\r\n".to_owned(), Some("400")),
+            ("GET /metrics HTTP/1.1\nHost: x\n\n".to_owned(), Some("200")),
+            (
+                "GET /metrics HTTP/1.1\r\nHost: x\n\r\n".to_owned(),
+                Some("200"),
+            ),
+            ("GET /metrics HTTP/1.1\nHost: x\n".to_owned(), None),
             ("GET /metrics HTTP/1.1\r\n".to_owned(), None),
             (format!("GET /metrics HTTP/1.1\r\nx: {long}"), Some("431")),
             (format!("GET /{long} {end}"), Some("431")),
         ] {
             assert_eq!(status(&request).as_deref(), expected, "{request}");
         }
+    }
+
+    #[test]
+    fn nobody_can_send_without_an_end() {
+        with_page(|address, _| {
+            let mut stream = connect(address);
+            stream.write_all(b"GET /metrics HTTP/1.1\r\n\r\n").unwrap();
+            let start = Instant::now();
+            while stream.write_all(&[0; 1024]).is_ok() {
+                assert!(start.elapsed() < PATIENCE / 2, "it still reads");
+            }
+        });
     }
 
     #[test]
