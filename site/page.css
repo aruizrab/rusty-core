@@ -54,7 +54,8 @@ button.label:hover span { border-color: #fff; }
 .label[aria-pressed="true"] span { background: #eceef0; color: #17191c; }
 .label.plain { display: inline-flex; align-items: center; justify-content: center; pointer-events: none; }
 .label.idle span { color: var(--ink-soft); border-style: dashed; }
-.desk { padding: 14px var(--side); border-top: 1px solid #ffffff26; background: var(--plate); pointer-events: auto; }
+/* On low screens it slides over the scene, so it also lies over the names there. */
+.desk { position: relative; z-index: 1; padding: 14px var(--side); border-top: 1px solid #ffffff26; background: var(--plate); pointer-events: auto; }
 .now { height: 104px; overflow-y: auto; }
 #message { font: 500 13px/1.45 var(--mono); color: var(--ink-soft); }
 #says { margin-top: 3px; font-size: 1.12rem; font-weight: 650; line-height: 1.3; }

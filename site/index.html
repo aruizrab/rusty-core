@@ -43,16 +43,16 @@
   <div class="desk">
     <div class="now">
       <p id="message">One phone, two base stations (gNBs) and a whole core</p>
-      <p id="says" role="status">The core has not started yet.</p>
+      <p id="says" role="status">This page is loading. If it does not get further, please reload it.</p>
     </div>
     <div class="track">
       <input id="position" type="range" min="0" max="0" value="0" aria-label="Position in the run">
       <span id="clock">0.000 s</span>
     </div>
     <div class="keys">
-      <button id="back" type="button" aria-label="One message back"><svg viewBox="0 0 24 24"><path d="M17 5 8 12l9 7zM5 5h2v14H5z"/></svg></button>
-      <button id="play" class="main" type="button" aria-label="Play"><svg viewBox="0 0 24 24"><path id="play-icon" d="M7 4l13 8-13 8z"/></svg></button>
-      <button id="step" type="button" aria-label="Next message"><svg viewBox="0 0 24 24"><path d="M7 5l9 7-9 7zM17 5h2v14h-2z"/></svg></button>
+      <button id="back" type="button" aria-label="One message back" disabled><svg viewBox="0 0 24 24"><path d="M17 5 8 12l9 7zM5 5h2v14H5z"/></svg></button>
+      <button id="play" class="main" type="button" aria-label="Play" disabled><svg viewBox="0 0 24 24"><path id="play-icon" d="M7 4l13 8-13 8z"/></svg></button>
+      <button id="step" type="button" aria-label="Next message" disabled><svg viewBox="0 0 24 24"><path d="M7 5l9 7-9 7zM17 5h2v14h-2z"/></svg></button>
       <label class="speed" for="speed"><span>Speed <output id="pace" for="speed">x1</output></span>
         <input id="speed" type="range" min="0" max="100" step="1" value="59"></label>
     </div>
@@ -78,8 +78,8 @@
     <p>The same scenario, seed and version give the same bytes, on your machine and in a browser. You can check that here: the
       core in this page runs your network again, and cuts every event into a disc.</p>
     <div class="buttons">
-      <button id="again" class="main" type="button">Run it again</button>
-      <button id="other" type="button">Change the seed</button>
+      <button id="again" class="main" type="button" disabled>Run it again</button>
+      <button id="other" type="button" disabled>Change the seed</button>
     </div>
     <p id="verdict" role="status"></p>
   </div>
@@ -101,7 +101,7 @@
   </div>
   <div class="row" id="row" role="status"></div>
   <div class="take" id="take">
-    <button id="record" class="main" type="button">Record this run as a dataset</button>
+    <button id="record" class="main" type="button" disabled>Record this run as a dataset</button>
     <p id="dataset" role="status"></p>
   </div>
   <details id="file" hidden>

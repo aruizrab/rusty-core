@@ -115,6 +115,11 @@ export class Player {
       this.isStepping = false;
       this.#phase = undefined;
       this.#onChange();
-    } else this.#begin(this.played);
+    } else {
+      // With few pictures per second, the time that is left belongs to the next message.
+      const left = ((this.#phase - 1) * STEP) / this.speed;
+      this.#begin(this.played);
+      this.advance(left);
+    }
   }
 }

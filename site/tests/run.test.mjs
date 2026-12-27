@@ -210,6 +210,17 @@ test("the speed says how many messages pass in a time", () => {
   assert.deepEqual([0.1, 1, 5].map(passed), [1, 2, 8]);
 });
 
+test("few pictures per second do not make it slower", () => {
+  const passed = (pictures) => {
+    const { player } = watched();
+    player.play();
+    for (let i = 0; i < 30 * pictures; i++) player.advance(1 / pictures);
+    return player.played;
+  };
+  assert.ok(passed(60) > 15);
+  assert.equal(passed(2), passed(60));
+});
+
 test("without motion, a message is at its end at once", () => {
   const { player, drawn } = watched(true);
   player.next();

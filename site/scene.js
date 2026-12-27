@@ -387,6 +387,11 @@ export class Scene {
     Object.assign(camera, { target, far });
   }
 
+  /** Whether the device took the graphics card away, so that nothing can be drawn. */
+  get isLost() {
+    return this.#gl.isContextLost();
+  }
+
   /** Where a place of the scene is on the page, in CSS pixels. */
   project([x, y, z]) {
     const m = this.view;

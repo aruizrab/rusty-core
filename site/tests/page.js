@@ -16,8 +16,8 @@ async function until(what, isTrue) {
  * Opens a page, runs `visit` with a function that finds its elements by ID, and closes it.
  * `early` runs before the scenario is there.
  */
-async function open(address, width, visit, early = () => {}) {
-  const frame = Object.assign(document.createElement("iframe"), { width, height: 800 });
+async function open(address, width, visit, early = () => {}, height = 800) {
+  const frame = Object.assign(document.createElement("iframe"), { width, height });
   // Few points, because the processor draws them.
   frame.src = `${address}${address.includes("?") ? "&" : "?"}quality=0.1`;
   const loaded = new Promise((resolve) => (frame.onload = resolve));
@@ -162,6 +162,40 @@ await open("/site/", 1280, async (find, page) => {
 await open("/site/", 360, async (find) => {
   press(find, "try");
   await until("the page does not go to the network and play it", () => isPlaying(find));
+});
+
+// Where the network does not fit, the desk slides over it.
+await open("/site/", 320, async (find, page) => {
+  await play(find);
+  hold(find);
+  await until("the names do not appear", () => find("labels").className === "on");
+  const covered = new Set();
+  for (let down = 0; down < 500; down += 20) {
+    page.defaultView.scrollTo(0, find("top").offsetHeight + down);
+    await new Promise((resolve) => page.defaultView.requestAnimationFrame(() => page.defaultView.requestAnimationFrame(resolve)));
+    for (const id of ["position", "play", "speed", "restart", "lose"]) {
+      const { left, top, width, height } = find(id).getBoundingClientRect();
+      const node = page.elementFromPoint(left + width / 2, top + height / 2);
+      if (node?.closest(".label")) covered.add(`${node.textContent} covers ${id}`);
+    }
+  }
+  check(covered.size === 0, [...covered].join(", "));
+}, undefined, 568);
+
+await open("/site/", 800, async (find) => {
+  await play(find);
+  hold(find);
+  slide(find, "position", 0);
+  choose(find, "upf");
+  check(find("restart").textContent === "Restart it at 3 s", "a restart from the start of the run does not say when it comes");
+  slide(find, "position", 30);
+  check(find("restart").textContent === "Restart it", "a restart in the run says another time");
+  await until("the names do not appear", () => find("labels").className === "on");
+  const losing = find("scene").getContext("webgl2").getExtension("WEBGL_lose_context");
+  losing.loseContext();
+  await until("the names stay without their picture", () => find("labels").className !== "on");
+  losing.restoreContext();
+  await until("the names do not come back", () => find("labels").className === "on");
 });
 
 for (const address of ["/site/", "/without/webgl/"]) {

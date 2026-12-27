@@ -267,6 +267,9 @@ function show() {
 
   const next = selected && run && nextOn(run, played, [selected]);
   get("restart").disabled = !can || !core || !selected;
+  // At the start and at the end of a run there is nothing to break, so the restart comes later or earlier.
+  const isElsewhere = selected && run && (isOver || played === 0);
+  get("restart").textContent = isElsewhere ? `Restart it at ${Math.round(restarting(run, played, selected).at / 1e3)} s` : "Restart it";
   get("lose").disabled = !can || !core || !next;
   get("repair").disabled = !can || faults.length === 0;
   get("faults").textContent = faults.length === 0 ? "" : `Broken: ${faults.map(describe).join("; ")}.`;
@@ -537,7 +540,7 @@ function draw(now) {
   // The next part can lie over the desk.
   const desk = document.querySelector(".desk").getBoundingClientRect();
   const isWatched = Math.min(desk.bottom, innerHeight, twice.getBoundingClientRect().top) - Math.max(desk.top, 0) > 60;
-  if (isWatched) player.advance(step);
+  if (isWatched) player.advance(passed);
   if (isWatched && !hasPlayed && !isStill && player.run && scrollY > liveTop - 60) {
     hasPlayed = true;
     player.play();
@@ -562,7 +565,7 @@ function draw(now) {
   scene.morph = Math.min(Math.max(scrollY / liveTop, 0), 1);
   scene.frame(passed);
   document.documentElement.classList.add("drawn");
-  const areOn = !isEnding && scene.morph > 0.93;
+  const areOn = !scene.isLost && !isEnding && scene.morph > 0.93;
   labels.classList.toggle("on", areOn);
   if (!areOn) return;
   for (const label of labels.children) {
