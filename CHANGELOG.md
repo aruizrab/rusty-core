@@ -8,6 +8,8 @@ says how a new section is made.
 
 ## [Unreleased]
 
+- The AMF numbers its phones from 1 and not from 0, because UERANSIM cannot use 0. In the events and captures of
+  a run, the number that the AMF gives to a phone is one higher than with version 0.2.0.
 - Phones that lost their connection ask the network for it when they have something to send. In the
   events of a run, the reason `NotConnected` of `PingNotSent` and `BurstNotSent` is now
   `NotRegistered`.
