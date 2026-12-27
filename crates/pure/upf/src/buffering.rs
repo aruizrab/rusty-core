@@ -8,7 +8,7 @@ use rusty_core_codec::{
         Body, DownlinkDataReport, DownlinkDataServiceInformation, FarId, PdrId,
         ReportResponseFlags, ReportType, Seid, SessionReportRequest, delivery::Failure,
     },
-    traffic::{Amount, IpPacket},
+    traffic::IpPacket,
 };
 use rusty_core_node::Ctx;
 use rusty_core_types::Qfi;
@@ -22,6 +22,13 @@ use crate::{
 
 /// How many messages wait for one session. More are dropped. This is our choice.
 const MAX_WAITING: usize = 32;
+
+/// How much memory the packets of all sessions may take, or phones that nobody can reach would fill
+/// it. In octets, enough for the full buffers of about 1,300 phones with packets of 1,500 octets.
+const MAX_IN_TOTAL: u64 = 64 << 20;
+
+/// What a packet that waits costs besides its content, rounded up.
+const OVERHEAD: u64 = 100;
 
 /// The packets of a session that wait.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -37,6 +44,13 @@ struct Waiting {
     /// The detection rule that it matched. It is not looked for again (TS 29.244 §5.2.4.2).
     pdr: PdrId,
     packet: IpPacket,
+}
+
+impl Waiting {
+    /// In octets.
+    fn memory(&self) -> u64 {
+        self.packet.octets.len() as u64 + OVERHEAD
+    }
 }
 
 /// Each flow of a forwarding rule is reported once (TS 29.244 §5.2.3.1).
@@ -62,19 +76,23 @@ impl Upf {
         };
         let buffer = session.buffer.get_or_insert_default();
         let is_new = notifies && buffer.reported.insert(data);
-        if buffer.waiting.len() < MAX_WAITING {
+        let amount = packet.amount();
+        let memory = self.waiting + packet.octets.len() as u64 + OVERHEAD;
+        if buffer.waiting.len() >= MAX_WAITING {
+            self.drop(Some(id), DropReason::BufferFull, amount, ctx);
+        } else if memory > MAX_IN_TOTAL {
+            self.drop(Some(id), DropReason::AllBuffersFull, amount, ctx);
+        } else {
             let packet = IpPacket {
                 octets: packet.octets.to_vec(),
                 stands_for: packet.stands_for,
             };
-            let amount = amount_of(&packet);
             buffer.waiting.push(Waiting { pdr, packet });
+            self.waiting = memory;
             ctx.emit(|| Event::Buffered {
                 session: id,
                 amount,
             });
-        } else {
-            self.drop(Some(id), DropReason::BufferFull, packet.amount(), ctx);
         }
         if is_new {
             self.report(id, pdr, data, ctx);
@@ -162,6 +180,7 @@ impl Upf {
                 Err(reason) => Err(reason),
             };
             let amount = packet.amount();
+            self.waiting -= waiting.memory();
             match sent {
                 Ok(()) => self.count_forwarded(id, Way::Downlink, amount),
                 Err(reason) => self.drop(Some(id), reason, amount, ctx),
@@ -182,12 +201,10 @@ impl Upf {
         let session = self.sessions.get_mut(&id);
         let buffer: Option<&mut Box<Buffer>> = session.and_then(|it| it.buffer.as_mut());
         let waiting = buffer.map(|buffer| core::mem::take(&mut buffer.waiting));
-        for Waiting { packet, .. } in waiting.into_iter().flatten() {
-            self.drop(Some(id), DropReason::NotWanted, amount_of(&packet), ctx);
+        for waiting in waiting.into_iter().flatten() {
+            self.waiting -= waiting.memory();
+            let amount = UserPacket::from(&waiting.packet).amount();
+            self.drop(Some(id), DropReason::NotWanted, amount, ctx);
         }
     }
-}
-
-fn amount_of(packet: &IpPacket) -> Amount {
-    UserPacket::from(packet).amount()
 }

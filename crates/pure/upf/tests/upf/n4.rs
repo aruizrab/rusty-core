@@ -206,9 +206,10 @@ fn rules_for_impossible_ways_are_refused() {
             },
             failed_far(1),
         ),
-        // From one gNB to another.
+        // From one gNB to another, but only some packets.
         (
             |r| {
+                r.pdrs[0].detection.flows = vec![Qfi::new(9).unwrap()];
                 r.fars[0].action = ApplyAction::FORW;
                 r.fars[0].forwarding = Some(with(forwarding(DestinationInterface::Access), |f| {
                     f.outer_header = Some(to_gnb(9));

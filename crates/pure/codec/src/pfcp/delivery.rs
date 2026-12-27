@@ -20,17 +20,25 @@ use serde::{Deserialize, Serialize};
 
 use super::{Body, DecodeError, EncodeError, Header, Message, Received, Seid, messages};
 
-/// How long to wait for an answer before the request is sent again. This is T1, which
-/// the specification leaves to us.
-pub const ANSWER_TIMEOUT: Duration = Duration::from_secs(3);
+/// How long to wait for an answer before the request is sent again for the first time. This is T1,
+/// which the specification leaves to us. It is short because a phone can be waiting: the AMF gives
+/// up a handover after a second. Each further try waits twice as long as the one before, but not
+/// longer than [`LONGEST_PAUSE`].
+pub const ANSWER_TIMEOUT: Duration = Duration::from_millis(500);
+
+/// How long to wait at most between two tries. Our choice.
+pub const LONGEST_PAUSE: Duration = Duration::from_secs(3);
 
 /// How often a request is sent again. This is N1, our choice too.
-pub const RETRIES: u8 = 3;
+pub const RETRIES: u8 = 5;
+
+/// How long a peer can be silent until it is given up. These are the pauses after all tries: 0.5, 1
+/// and 2 seconds, and three times the longest.
+pub const GIVE_UP_AFTER: Duration = Duration::from_millis(12_500);
 
 /// How long an answer is kept for copies of its request. Our choice: twice as long as
 /// we try to deliver a request, because a peer may be more patient and the network slow.
-pub const ANSWER_LIFETIME: Duration =
-    Duration::from_secs(2 * ANSWER_TIMEOUT.as_secs() * (RETRIES as u64 + 1));
+pub const ANSWER_LIFETIME: Duration = GIVE_UP_AFTER.saturating_mul(2);
 
 /// How many octets of answers and their requests are kept for each peer. Our choice:
 /// enough for more than 10,000 common session requests. If a peer sends more, copies of
@@ -215,7 +223,8 @@ impl<P> Delivery<P> {
             request.retries += 1;
             // The same octets, as TS 29.244 §6.4 asks for.
             ctx.send(request.to, request.datagram.clone().into());
-            request.timer = ctx.set_timer(ANSWER_TIMEOUT, timer.into());
+            let pause = LONGEST_PAUSE.min(ANSWER_TIMEOUT * (1 << request.retries));
+            request.timer = ctx.set_timer(pause, timer.into());
             return None;
         }
         let request = self.requests.remove(&sequence)?;

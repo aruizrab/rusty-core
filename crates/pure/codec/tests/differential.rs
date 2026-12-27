@@ -449,6 +449,52 @@ fn target_container() -> Vec<u8> {
     })
 }
 
+/// Two bearers, one with short numbers and packets that are missing, and one with long numbers.
+fn bearer_status() -> RANStatusTransferTransparentContainer<'static> {
+    let short = |number, overflows| COUNTValueForPDCPSN12 {
+        pdcp_sn12: number,
+        hfn_pdcp_sn12: overflows,
+        ie_extensions: None,
+    };
+    let long = |number, overflows| COUNTValueForPDCPSN18 {
+        pdcp_sn18: number,
+        hfn_pdcp_sn18: overflows,
+        ie_extensions: None,
+    };
+    let missing = oxirush_ngap::aper::BitString::from([0b1010_0000, 0b0000_0001]);
+    RANStatusTransferTransparentContainer {
+        drbs_subject_to_status_transfer_list: DRBsSubjectToStatusTransferList(vec![
+            DRBsSubjectToStatusTransferItem {
+                drb_id: DRBID(1),
+                drb_status_ul: DRBStatusUL::dRBStatusUL12(DRBStatusUL12 {
+                    ul_count_value: short(4095, 1),
+                    receive_status_of_ul_pdcp_sdus: Some(missing),
+                    ie_extension: None,
+                }),
+                drb_status_dl: DRBStatusDL::dRBStatusDL12(DRBStatusDL12 {
+                    dl_count_value: short(7, 0),
+                    ie_extension: None,
+                }),
+                ie_extension: None,
+            },
+            DRBsSubjectToStatusTransferItem {
+                drb_id: DRBID(32),
+                drb_status_ul: DRBStatusUL::dRBStatusUL18(DRBStatusUL18 {
+                    ul_count_value: long(262_143, 16_383),
+                    receive_status_of_ul_pdcp_sdus: None,
+                    ie_extension: None,
+                }),
+                drb_status_dl: DRBStatusDL::dRBStatusDL18(DRBStatusDL18 {
+                    dl_count_value: long(0, 1),
+                    ie_extension: None,
+                }),
+                ie_extension: None,
+            },
+        ]),
+        ie_extensions: None,
+    }
+}
+
 /// The messages about a handover, for [`theirs`].
 #[expect(clippy::too_many_lines, reason = "a table with one entry per message")]
 fn handover() -> Vec<NGAPPDU<'static>> {
@@ -595,6 +641,18 @@ fn handover() -> Vec<NGAPPDU<'static>> {
             AMF_UE_NGAP_ID(AMF_UE_ID),
             RAN_UE_NGAP_ID(RAN_UE_ID),
             UserLocationInformation(location()),
+        ),
+        build_ngap!(
+            UplinkRANStatusTransfer,
+            AMF_UE_NGAP_ID(AMF_UE_ID),
+            RAN_UE_NGAP_ID(RAN_UE_ID),
+            RANStatusTransfer_TransparentContainer(bearer_status()),
+        ),
+        build_ngap!(
+            DownlinkRANStatusTransfer,
+            AMF_UE_NGAP_ID(AMF_UE_ID),
+            RAN_UE_NGAP_ID(RAN_UE_ID),
+            RANStatusTransfer_TransparentContainer(bearer_status()),
         ),
         build_ngap!(
             HandoverCancel,
