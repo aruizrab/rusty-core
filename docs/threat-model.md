@@ -5,7 +5,8 @@ Assessed on 2026-12-25 on commit `3a32cc6`, by reading the design and the code a
 attacks. Changes since then updated the parts that they touch. On 2026-12-27, other agents on a more capable
 model compared most of it with the code of commit `bc4df54`. Their reports on
 [#471](https://github.com/aruizrab/rusty-core/issues/471) say what they did not check.
-On the same day, all of it was read again with the command `run` in mind, before the first release with it. No outside expert has checked it. Report a weakness [in private](../SECURITY.md).
+On the same day, all of it was read again with the command `run` in mind, before the first release with it. No outside
+expert has checked it. Report a weakness [in private](../SECURITY.md).
 
 **The result:** most commands only simulate from a file, so there is little to attack. The most likely serious problem
 for their users is an attack on how the program is built and published.
@@ -13,10 +14,10 @@ for their users is an attack on how the program is built and published.
 **The command [`run`](run.md) opens network ports**, by default only for the same machine. Its keys and random numbers do
 not follow from a seed, a list says who may attach, what strangers make the core remember has a limit, and recordings
 leave out permanent identities and packets by default. Phones reach real networks only if the configuration says so, and
-then only public addresses. The most serious problems left are that nothing proves who a gNB is or encrypts what it sends
-([#311](https://github.com/aruizrab/rusty-core/issues/311)), so whoever opens the ports to others needs a tunnel, and
-that a malformed message that nobody thought of could stop the core, because only the decoders are
-fuzzed and not the functions behind them ([#302](https://github.com/aruizrab/rusty-core/issues/302)).
+then only public addresses. The most serious problem left is that nothing proves who a gNB is or encrypts what it sends
+([#311](https://github.com/aruizrab/rusty-core/issues/311)), so whoever opens the ports to others needs a tunnel.
+[Fuzzing](fuzzing.md) of the decoders, the AMF and the UPF makes it less likely that a malformed message stops the core,
+but cannot rule it out.
 
 **It is not made for a production network**, now or with these fixed. The [principles](principles.md#security) say which
 risks we accept for that reason.

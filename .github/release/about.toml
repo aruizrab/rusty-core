@@ -15,9 +15,3 @@ accepted = [
 ]
 ignore-dev-dependencies = true
 private = { ignore = true } # Our own crates: LICENSE covers them.
-
-[managed]
-accepted = ["0BSD"]
-
-[smoltcp]
-accepted = ["0BSD"]
