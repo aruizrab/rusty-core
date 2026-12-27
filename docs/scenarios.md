@@ -468,7 +468,11 @@ that usually only one of the two asks. It asks again after 5 seconds without an 
 turns the other down, they have no connection until one asks again. That is after as long as the refusal says,
 or 60 seconds. Meanwhile, phones are handed over through the AMF.
 
-Packets that reach the old gNB when the phone has just left are lost ([#433](https://github.com/aruizrab/rusty-core/issues/433)).
+Packets that reach the old gNB when the phone has just left go on to the new one, which gives them to the
+phone before those that come from the UPF (TS 38.300 §9.2.3.2.3). An end marker from the UPF says that no more
+come that way. If it is lost, the old gNB stops after 5 seconds. The new one keeps the packets of the UPF for at most
+one second, and at most 1,024 of them for a session. Then it gives them to the phone, although they may be in the wrong
+order. Without a connection over Xn, they are lost ([#433](https://github.com/aruizrab/rusty-core/issues/433)).
 
 The [event tables](datasets.md#where-phones-are) say where each phone was and what it heard. That is a row
 for each phone and measurement, so choose a longer `measure_every` for many phones.
@@ -570,7 +574,7 @@ A few things to know:
 - Messages of a procedure often happen at the same time. To hit one of them, use `skip` and `count`. For
   example, `skip: 2, count: 1` strikes only the third.
 - `drop` on `n2` or `xn` also drops what SCTP would send again, so it stands for a worse failure
-  than a lost packet.
+  than a lost packet. On `xn` it also drops packets that one gNB sends after a phone to the next.
 - If several faults strike one message, they do so in alphabetical order of their names. What
   strikes it after `duplicate` does not strike the copy, so a later `delay` can put the original
   behind its copy.

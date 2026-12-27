@@ -162,7 +162,7 @@ fn message_name(message: &Message) -> String {
             };
             format!("{name} ({} octets)", octets.len())
         }
-        Message::N3(datagram) => tunnel_packet_name(&datagram.octets),
+        Message::N3(datagram) | Message::XnU(datagram) => tunnel_packet_name(&datagram.octets),
         Message::N6(packet) => packet_name(packet),
         Message::Uplink(uplink) => uplink_name(uplink),
         Message::Downlink(downlink) => downlink_name(downlink),
@@ -782,11 +782,10 @@ fn gnb_event(event: &gnb::Event, names: &BTreeMap<NodeId, String>) -> String {
         gnb::Event::UnreadableTunnelPacket(error) => {
             format!("got a tunnel packet it cannot read: {error}")
         }
-        gnb::Event::TunnelEnded(teid) => {
-            format!("learned that nothing more comes in {}", tunnel(*teid))
-        }
+        gnb::Event::TunnelEnded(teid) => about_tunnel("learned that nothing more comes in", *teid),
+        gnb::Event::TunnelNotEnded(teid) => about_tunnel("waits no longer for the end of", *teid),
         gnb::Event::TunnelLost(teid) => {
-            format!("learned that the UPF does not know {}", tunnel(*teid))
+            about_tunnel("learned that the other end does not know", *teid)
         }
     }
 }
@@ -808,6 +807,10 @@ fn changed_slices(slices: &[Snssai]) -> String {
 
 fn all_slices(slices: &[Snssai]) -> String {
     list(slices.iter().map(|slice| format!("slice {slice}")))
+}
+
+fn about_tunnel(what: &str, teid: Teid) -> String {
+    format!("{what} {}", tunnel(teid))
 }
 
 fn refused_slices(slices: &[RefusedSlice]) -> String {
