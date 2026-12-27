@@ -61,6 +61,7 @@ const FIRST_SESSION: PduSessionId = match PduSessionId::new(1) {
 };
 
 /// A run that is ready to start.
+#[derive(Clone)]
 pub struct Simulation {
     /// The nodes, none of which has started.
     pub sim: Sim<AnyNode, Between>,
