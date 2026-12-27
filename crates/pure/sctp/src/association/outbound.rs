@@ -353,7 +353,15 @@ impl Outbound {
         let mut newest = 0;
         // Whether a path still has something on its way before the current position.
         let mut has_earlier = vec![false; gains.len()];
+        // How many that arrived before are still to come.
+        let mut arrived_before = self.arrived;
         for (position, sent) in (1..).zip(sent.iter_mut()) {
+            if position > usize::from(end) && arrived_before == 0 {
+                break;
+            }
+            if sent.fate == Fate::Arrived {
+                arrived_before -= 1;
+            }
             while runs.next_if(|run| usize::from(run.1) < position).is_some() {}
             let is_there = runs
                 .peek()
@@ -411,7 +419,8 @@ impl Outbound {
         sent.misses = 0;
         self.lost += 1;
         self.in_flight -= sent.part.payload.len();
-        self.peer_window += sent.part.payload.len();
+        // The peer names a window of up to 32 bits, which can be all that a `usize` has.
+        self.peer_window = self.peer_window.saturating_add(sent.part.payload.len());
     }
 
     /// Nothing that was sent on a path was acknowledged in time, so everything on it has to
