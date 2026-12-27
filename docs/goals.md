@@ -232,6 +232,27 @@ Phones and their apps react: they send less, try again, or give up. The core def
 - The dataset shows it: [#732](https://github.com/aruizrab/rusty-core/issues/732)
 - Ready-made settings with sources: [#733](https://github.com/aruizrab/rusty-core/issues/733)
 
+### Contracts decide speed, priority and cost
+
+**Achieved when:** Three phones watch the same video in one group, each with a contract that includes 1 GB. When it is used up, the first goes on slowly and with lower priority, the second pays for each further megabyte, and the third is stopped until it buys more. The dataset shows each change, and for each phone what it really used, what the core counted, and what it cost.
+
+A contract says how fast a phone may be, how important its traffic is, how much data it includes, and what happens after that: slower, lower priority, paying, or stopped. It belongs to a phone, a group or a profile, and it can say where the phone may not be served. Rates count for the whole phone, for each data session and for single flows, such as a video call, and they are enforced: what is too much is dropped.
+
+All of it can change during a data session: by a step of the timeline, because an allowance is used up, because a new period begins, or because somebody buys more. The phone, the gNB and the UPF learn it with real messages.
+
+A charging function (CHF) grants data in portions, knows prices and balances, and writes charging records. It can fail or answer late like any other function, and the scenario says whether phones then go on or are stopped. Prices are plain numbers. Invoices, taxes and links to billing systems are not part of Rusty Core.
+
+- Contracts of phones, groups and profiles: [#768](https://github.com/aruizrab/rusty-core/issues/768)
+- Rates that are enforced, for phones, sessions and flows: [#769](https://github.com/aruizrab/rusty-core/issues/769), [#168](https://github.com/aruizrab/rusty-core/issues/168)
+- Flows with their own priority and rate: [#770](https://github.com/aruizrab/rusty-core/issues/770), [#600](https://github.com/aruizrab/rusty-core/issues/600)
+- The UPF counts what was used: [#771](https://github.com/aruizrab/rusty-core/issues/771)
+- An allowance that is used up, starts again, or is topped up: [#772](https://github.com/aruizrab/rusty-core/issues/772)
+- A charging function with quotas, prices and records: [#773](https://github.com/aruizrab/rusty-core/issues/773)
+- Charging fails: [#774](https://github.com/aruizrab/rusty-core/issues/774)
+- Limits of a slice: [#775](https://github.com/aruizrab/rusty-core/issues/775)
+- Areas where a phone may not be served: [#776](https://github.com/aruizrab/rusty-core/issues/776)
+- The dataset shows it: [#777](https://github.com/aruizrab/rusty-core/issues/777)
+
 ### Traffic takes paths through several UPFs
 
 **Achieved when:** A phone moves away from its first UPF and keeps its data session, because a second UPF joins the way. One session sends its traffic to a nearby server through a short way and the rest to a central UPF, and the phone does not notice. Then one UPF fails, and the sessions on the others go on.
@@ -272,14 +293,13 @@ A scenario says which share of a group can do it. The radio model decides when a
 
 gRPC, REST and MCP expose read state, operator actions (config, policy, handover, scale or restart) and scenario actions (inject fault, spawn UEs, pause, step, snapshot, fork) on a live core, separated by role, policy-checked and written to a hash-chained audit log.
 
-LLM agents get MCP tools. Reinforcement learning gets a Gym-style reset/step wrapper. Language models get a corpus exporter for next-message, masked-IE, cause-prediction and RCA Q&A tasks.
+LLM agents get MCP tools. Reinforcement learning gets a Gym-style reset/step wrapper.
 
 - MCP server and tools: [#194](https://github.com/aruizrab/rusty-core/issues/194)
 - Operator actions: config, policy, handover, scale, restart, also in the timeline of a scenario and as events: [#184](https://github.com/aruizrab/rusty-core/issues/184)
 - Separated by role and policy-checked: [#195](https://github.com/aruizrab/rusty-core/issues/195)
 - Hash-chained audit log: [#196](https://github.com/aruizrab/rusty-core/issues/196), [#70](https://github.com/aruizrab/rusty-core/issues/70)
 - Gym-style wrapper: [#197](https://github.com/aruizrab/rusty-core/issues/197)
-- Corpus exporter with the four tasks: [#198](https://github.com/aruizrab/rusty-core/issues/198)
 - A scored example of an agent at work: [#199](https://github.com/aruizrab/rusty-core/issues/199)
 - `sim` runs many isolated scenarios per process: [#183](https://github.com/aruizrab/rusty-core/issues/183)
 
@@ -342,10 +362,24 @@ Design targets, not yet measured: 100k UEs and 50 gNBs register and set up a PDU
 
 - Publish the results against each target: [#213](https://github.com/aruizrab/rusty-core/issues/213)
 - Every target is met. A miss stays open here until the maintainer accepts it: [#213](https://github.com/aruizrab/rusty-core/issues/213)
-- The formats have room for roaming and 4G, checked on paper: [#760](https://github.com/aruizrab/rusty-core/issues/760)
+- The formats have room for what comes after 1.0, such as several of each function, roaming, 4G and text messages, checked on paper: [#760](https://github.com/aruizrab/rusty-core/issues/760)
 - The formats have a compatibility promise, and 1.x gets fixes while 2.0 is built: [#214](https://github.com/aruizrab/rusty-core/issues/214), [#282](https://github.com/aruizrab/rusty-core/issues/282)
 - Reference datasets for others: [#216](https://github.com/aruizrab/rusty-core/issues/216)
 - The public 3GPP security tests run: [#215](https://github.com/aruizrab/rusty-core/issues/215)
+
+### Core functions take over for each other
+
+**Achieved when:** Phones are spread over two AMFs. One fails, its phones go on with the other, and the dataset shows who had to register again and who noticed nothing. A phone moves to an area of the other AMF and keeps its data session.
+
+A scenario can have several AMFs and SMFs, as real cores do. gNBs spread phones over the AMFs by weight, and the AMF chooses an SMF for each data session. Phones can move from one AMF to another: when they register, in a handover, or because an AMF is taken out of service on purpose.
+
+When a function fails, another one takes over, as far as 3GPP allows and the scenario has set it up. So a dataset shows how a failure spreads, or doesn't.
+
+- Several AMFs in a scenario, and gNBs that choose one: [#779](https://github.com/aruizrab/rusty-core/issues/779)
+- Phones move to another AMF: [#780](https://github.com/aruizrab/rusty-core/issues/780), [#487](https://github.com/aruizrab/rusty-core/issues/487)
+- An AMF fails or is taken out of service, and others take over: [#781](https://github.com/aruizrab/rusty-core/issues/781)
+- Several SMFs, which take over for each other: [#782](https://github.com/aruizrab/rusty-core/issues/782)
+- The dataset shows it: [#783](https://github.com/aruizrab/rusty-core/issues/783)
 
 ### Recordings are checked against the 3GPP rules
 
@@ -377,11 +411,13 @@ It has limits: messages must be readable, so not encrypted, and it knows only th
 
 - Working with 4G: [#288](https://github.com/aruizrab/rusty-core/issues/288)
 
-### Phones call each other
+### Phones call and text each other
 
-**Achieved when:** Two simulated phones call each other through the core.
+**Achieved when:** Two simulated phones call each other through the core and send each other text messages, and a phone without a valid subscription makes an emergency call.
 
 - Voice calls: [#287](https://github.com/aruizrab/rusty-core/issues/287)
+- Text messages: [#784](https://github.com/aruizrab/rusty-core/issues/784)
+- Emergency calls: [#785](https://github.com/aruizrab/rusty-core/issues/785)
 
 ## Standing rules
 
@@ -461,6 +497,7 @@ it.
 |---|---|---|
 | Outside simulators | OCUDU instead of srsRAN | It is the successor of srsRAN. [#192](https://github.com/aruizrab/rusty-core/issues/192) also writes down whether srsRAN works |
 | Control API | The MCP server comes with the milestone "AI agents operate the core", not with M3 as the maintainer's original text planned | An agent first needs a live core that it can pause and change |
+| AI agents | No exporter of training text for language models (next message, masked IE, cause prediction, RCA Q&A), which the maintainer's original text planned | How signaling becomes training text depends on the model. Datasets have the messages, tables, true causes and descriptions to build it from ([#198](https://github.com/aruizrab/rusty-core/issues/198)) |
 | Real bytes | Independent oracles are weaker for NAS and PFCP today: captured messages and vectors, no second encoder | None was at hand. [#186](https://github.com/aruizrab/rusty-core/issues/186) adds one |
 
 ### Later than the rest

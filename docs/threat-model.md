@@ -80,16 +80,17 @@ risks we accept for that reason.
 | Interface | Milestone | Who can send to it | Protection |
 |---|---|---|---|
 | MCP, for AI agents | AI agents operate the core | Agents, and texts that they read | Roles, a policy and an audit log ([#194](https://github.com/aruizrab/rusty-core/issues/194), [#195](https://github.com/aruizrab/rusty-core/issues/195), [#196](https://github.com/aruizrab/rusty-core/issues/196)) |
-| Python package for reinforcement learning, and text exported for language models | AI agents operate the core | The user. The text holds what came from phones and gNBs | The same limits as for a scenario ([#300](https://github.com/aruizrab/rusty-core/issues/300)), and no keys in the text ([#198](https://github.com/aruizrab/rusty-core/issues/198)) |
+| Python package for reinforcement learning | AI agents operate the core | The user | The same limits as for a scenario ([#300](https://github.com/aruizrab/rusty-core/issues/300)) |
 | Calls between functions (HTTP/2) and N4 (UDP 8805) | The core runs on a Kubernetes cluster | Whoever reaches the port | TLS and tokens for the calls ([#209](https://github.com/aruizrab/rusty-core/issues/209), [#114](https://github.com/aruizrab/rusty-core/issues/114)), the network for N4 ([#301](https://github.com/aruizrab/rusty-core/issues/301)) |
 | Console and API of a cluster | The core runs on a Kubernetes cluster | Whoever reaches the gateway | Sign-in, and separate roles ([#72](https://github.com/aruizrab/rusty-core/issues/72)) |
 | Helm chart | The core runs on a Kubernetes cluster | Whoever installs it | Network policies ([#301](https://github.com/aruizrab/rusty-core/issues/301)), and a list of the cluster policies that it needs ([#210](https://github.com/aruizrab/rusty-core/issues/210)) |
 | N2 relay, SCTP on one side and TCP on the other | The core runs on a Kubernetes cluster | Radios, and whoever reaches the port | Encryption, and both ends prove who they are ([#189](https://github.com/aruizrab/rusty-core/issues/189)) |
 | Kubernetes operator | The core runs on a Kubernetes cluster | Whoever may change its resources in the cluster | No rights on the node, and the least that work in the cluster ([#188](https://github.com/aruizrab/rusty-core/issues/188)) |
 | NWDAF subscriptions | The core analyses its own data | Core functions | As for the other calls between functions ([#187](https://github.com/aruizrab/rusty-core/issues/187), [#209](https://github.com/aruizrab/rusty-core/issues/209)) |
+| Recordings from anywhere, for the checker | Recordings are checked against the 3GPP rules | Whoever made the file | Limits, fuzz tests, and a report without keys ([#754](https://github.com/aruizrab/rusty-core/issues/754)) |
 | Roaming: calls (N32) and user packets (N9) between operators | Phones roam into other networks | Networks of other operators, and those between them | Both ends prove who they are, encryption, and filters at the edge ([#286](https://github.com/aruizrab/rusty-core/issues/286)) |
 | A 4G network, through N26 to its MME | Phones move between 5G and 4G | The 4G network, and whoever reaches the port | Decided when it is built ([#288](https://github.com/aruizrab/rusty-core/issues/288)) |
-| Voice, if an existing IMS is attached | Phones call each other | The IMS, and whoever reaches the port | Decided when it is built ([#287](https://github.com/aruizrab/rusty-core/issues/287)) |
+| Voice, if an existing IMS is attached | Phones call and text each other | The IMS, and whoever reaches the port | Decided when it is built ([#287](https://github.com/aruizrab/rusty-core/issues/287)) |
 
 ## Threats
 

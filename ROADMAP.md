@@ -59,9 +59,10 @@ labs start to rely on them, and the maintainer decides when that is. It does not
 "Labs can rely on speed and formats" in the [list](docs/goals.md#milestones) are achieved. Those before it still change
 the formats, and that one makes the promise.
 
-The milestones after it mostly add things: a checker for recordings, roaming, 4G and calls. They come in 1.x releases,
-unless one breaks a format. Roaming and 4G bring new kinds of networks into a scenario, so before 1.0 we
-[check on paper](https://github.com/aruizrab/rusty-core/issues/760) that the formats have room for them. If that turns out wrong, they need a 2.0.
+The milestones after it mostly add things: core functions that take over for each other, a checker for recordings, roaming,
+4G, calls and text messages. They come in 1.x releases, unless one breaks a format. Some bring new kinds of networks and
+functions into a scenario, so before 1.0 we [check on paper](https://github.com/aruizrab/rusty-core/issues/760) that the
+formats have room for them. If that turns out wrong, they need a 2.0.
 
 There is no rush to 1.0, and work goes on until everything in the [goals](docs/goals.md) is there.
 
