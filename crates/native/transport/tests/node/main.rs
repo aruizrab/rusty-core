@@ -64,10 +64,12 @@ fn peers_come_and_go(name: &str, ours: &[&str], its: &[&str], has_module: bool, 
         let id = lab.connect(&its[..1]);
         lab.wait_for_line("Opened");
         lab.exchange(id, count, longest, |_| {});
+        lab.hides_aborts = true;
         lab.call(|endpoint, ctx| endpoint.shut_down(id, ctx));
         wait_for_end(&mut lab, CloseReason::Finished);
         let line = lab.wait_for_line("Closed");
         assert!(line.contains("Finished"), "{line}");
+        lab.hides_aborts = false;
     }
     lab.loss = 0;
 
