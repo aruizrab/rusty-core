@@ -99,7 +99,7 @@ cargo run --release -- batch --seeds 1-100 --record runs/many scenarios/first-da
 | `--part` | Which part of the runs to do, such as `0/50`, see [Several machines](#several-machines) | All of them |
 | `--record` | Where to make a [directory](datasets.md) for each run, such as `runs/many/one-ping-seed-7`, and [a line about it](#which-runs-there-are) | Nothing is recorded |
 
-It prints a line for each run once it and all before it are done, in the order of the list: what `sim` says at the end, and the checksum of the recording.
+It prints a line for each run once it and all before it are done, in the order of the list, or by name with `--part`: what `sim` says at the end, and the checksum of the recording.
 The last line says how many succeeded, and how fast that was. If any failed, the exit code is 1.
 
 - **Each run is the same as alone.** The runs share nothing, so neither the others nor `--jobs` change a byte. A
@@ -141,7 +141,7 @@ SELECT filename, count(*) FROM read_parquet('runs/many/*/events.parquet', filena
 
 #### Several machines
 
-Give each machine the same version, the same files and options, and another part. Parts count from 0, so with
+Give each machine the same version, the same files in any order, the same seeds, and another part. Parts count from 0, so with
 three machines they are `0/3`, `1/3` and `2/3`:
 
 ```sh

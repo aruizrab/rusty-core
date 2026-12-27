@@ -722,8 +722,13 @@ fn the_parts_of_a_batch_are_the_batch() {
     let place = directory("batch-parts");
     let (whole, parts) = (place("whole"), place("parts"));
     let batch = |directory: &str, others: &[&str]| {
-        let args = ["batch", PING, RUNNABLE, "--seeds", "1-4", "--record"];
-        let output = run(&[&args[..], &[directory], others].concat());
+        // Each part gets the files in another order, as `*.yaml` can give them.
+        let mut files = [RUNNABLE, PING];
+        if others.last().is_some_and(|part| part.starts_with('1')) {
+            files.reverse();
+        }
+        let args = ["batch", "--seeds", "1-4", "--record", directory];
+        let output = run(&[&args[..], &files, others].concat());
         let text = String::from_utf8(output.stdout).unwrap();
         assert!(output.status.success(), "{text}");
         text
@@ -741,9 +746,9 @@ fn the_parts_of_a_batch_are_the_batch() {
     let second = batch(&parts, &["--part", "1/3"]);
     let names: Vec<_> = second.lines().map(|line| line.split(':').next()).collect();
     let expected = [
-        "one-ping-seed-2",
-        "one-gnb-seed-1",
-        "one-gnb-seed-4",
+        "one-gnb-seed-2",
+        "one-ping-seed-1",
+        "one-ping-seed-4",
         "part 1/3",
     ];
     assert_eq!(names, expected.map(Some));

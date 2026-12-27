@@ -212,6 +212,10 @@ impl Batch {
             let yaml = fs::read_to_string(path).map_err(|error| error.to_string());
             sources.push(Source { name, yaml });
         }
+        if self.part.is_some() {
+            // Each machine must count alike, but `*.yaml` is not in the same order in every language.
+            sources.sort_by(|a, b| a.name.cmp(&b.name));
+        }
         Ok(sources)
     }
 

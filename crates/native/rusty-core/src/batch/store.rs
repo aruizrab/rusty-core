@@ -124,9 +124,7 @@ impl Store {
                 return Err(cannot(error));
             }
             // Whatever the reason was, only the same dataset may be there.
-            let manifest = |dataset: &Path| fs::read(dataset.join("manifest.json"));
-            let own = manifest(&unfinished).map_err(cannot)?;
-            let is_same = manifest(&directory).is_ok_and(|other| other == own);
+            let is_same = has_files_of(&directory, &unfinished).map_err(cannot)?;
             fs::remove_dir_all(&unfinished).map_err(cannot)?;
             if !is_same {
                 return Err(format!(
@@ -158,6 +156,19 @@ impl Store {
     fn record_of(&self, name: &str) -> PathBuf {
         self.directory.join(format!("{name}.json"))
     }
+}
+
+/// Whether a directory has each file of a dataset. Only `host.json` may differ, as it always does.
+fn has_files_of(directory: &Path, dataset: &Path) -> io::Result<bool> {
+    for entry in fs::read_dir(dataset)? {
+        let name = entry?.file_name();
+        let own = fs::read(dataset.join(&name))?;
+        let other = fs::read(directory.join(&name));
+        if !other.is_ok_and(|other| other == own || name == "host.json") {
+            return Ok(false);
+        }
+    }
+    Ok(true)
 }
 
 /// Waits until the files in a directory are on the disk.
@@ -342,6 +353,33 @@ mod tests {
         assert_eq!(fs::read(root.join("run/manifest.json")).unwrap(), b"a");
         assert!(first.is_written(&record));
         assert!(!second.unfinished("run").exists());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn a_damaged_dataset_is_not_taken_for_a_whole_one() {
+        let root = directory("damaged");
+        let store = Store::open(&root).unwrap();
+        for (table, host, is_same) in [("1", "x", true), ("2", "", false), ("", "", false)] {
+            let record = make(&store, "a");
+            fs::write(store.unfinished("run/table"), "1").unwrap();
+            fs::write(store.unfinished("run/host.json"), "").unwrap();
+            let there = root.join("run");
+            fs::create_dir(&there).unwrap();
+            for (name, content) in [
+                ("manifest.json", "a"),
+                ("host.json", host),
+                ("table", table),
+            ] {
+                if !(name == "table" && content.is_empty()) {
+                    fs::write(there.join(name), content).unwrap();
+                }
+            }
+            assert_eq!(store.keep(&record).is_ok(), is_same, "{table}");
+            fs::remove_dir_all(there).unwrap();
+            drop(fs::remove_file(root.join("run.json")));
+        }
+        drop(store);
         fs::remove_dir_all(root).unwrap();
     }
 
