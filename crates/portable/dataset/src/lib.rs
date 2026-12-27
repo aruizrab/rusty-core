@@ -39,6 +39,7 @@ use keys::{Authentications, KeyLog};
 use manifest::{Hashing, Manifest};
 use openmetrics::OpenMetrics;
 use private::Privacy;
+pub use tables::{Content, INTERFACES, KINDS, Row, Rows};
 use tables::{Sent, Tables};
 pub use version::VERSION;
 

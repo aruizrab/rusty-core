@@ -340,6 +340,12 @@ impl Phone {
         matches!(self.state, State::Registered(_))
     }
 
+    /// The gNB that it is connected to, or that it used last.
+    #[must_use]
+    pub const fn gnb(&self) -> NodeId {
+        self.gnb
+    }
+
     /// The data sessions that are open, by number.
     pub fn data_sessions(&self) -> impl Iterator<Item = (PduSessionId, &DataSession)> {
         let sessions = match &self.state {

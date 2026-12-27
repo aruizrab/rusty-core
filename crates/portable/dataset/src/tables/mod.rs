@@ -32,29 +32,52 @@ use crate::private::Names;
 /// the types of the program and is not covered.
 pub(crate) const SCHEMA: u32 = 2;
 
-/// One event. A field that does not apply is absent.
-#[derive(Debug)]
-struct Row<'a> {
-    id: u64,
-    cause: Option<u64>,
-    label: Option<u64>,
-    time_ns: u64,
-    node: Cow<'a, str>,
-    kind: &'static str,
-    peer: Option<Cow<'a, str>>,
-    timer: Option<u64>,
-    expires_ns: Option<u64>,
-    content: Content,
+/// Everything that [`Row::kind`] can be.
+pub const KINDS: [&str; 10] = [
+    "started",
+    "sent",
+    "received",
+    "lost",
+    "timer_set",
+    "timer_cancelled",
+    "timer_expired",
+    "reported",
+    "fault",
+    "measured",
+];
+
+/// Everything that [`Content::interface`] can be.
+pub const INTERFACES: [&str; 11] = [
+    "n1", "radio", "n2", "n3", "n4", "n6", "namf", "nausf", "nsmf", "nudm", "command",
+];
+
+/// One event, without keys. A field that does not apply is absent. `docs/datasets.md` says what
+/// each one means, under its name.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[expect(missing_docs, reason = "they are the columns of the event tables")]
+pub struct Row<'a> {
+    pub id: u64,
+    pub cause: Option<u64>,
+    pub label: Option<u64>,
+    pub time_ns: u64,
+    pub node: Cow<'a, str>,
+    pub kind: &'static str,
+    pub peer: Option<Cow<'a, str>>,
+    pub timer: Option<u64>,
+    pub expires_ns: Option<u64>,
+    /// What was sent, set or reported.
+    pub content: Content,
 }
 
 /// What was sent, set or reported.
-#[derive(Debug, Default)]
-struct Content {
-    interface: Option<&'static str>,
-    name: Option<Cow<'static, str>>,
-    octets: Option<Vec<u8>>,
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[expect(missing_docs, reason = "they are the columns of the event tables")]
+pub struct Content {
+    pub interface: Option<&'static str>,
+    pub name: Option<Cow<'static, str>>,
+    pub octets: Option<Vec<u8>>,
     /// JSON.
-    data: Option<String>,
+    pub data: Option<String>,
 }
 
 /// What a node sent, without what must not be recorded.
@@ -67,51 +90,58 @@ pub(crate) struct Sent {
 /// The interface and the name of a message.
 type Called = (Option<&'static str>, Option<Cow<'static, str>>);
 
-/// Both files.
-pub(crate) struct Tables<W: Write + Send> {
+/// Turns the events of a run into rows. It has to see all of them, from the start and in order,
+/// because rows say what earlier events led to them.
+#[derive(Clone)]
+pub struct Rows {
     /// The names of the faults of the scenario. Events have the place in this list.
     faults: Vec<String>,
     labels: Labels,
     /// What messages under way are called, by the event of sending them. To find out again
     /// when they arrive takes longer than all the rest of that row.
     under_way: BTreeMap<EventId, Called>,
-    jsonl: Lines<W>,
-    parquet: ParquetTable<W>,
 }
 
-impl<W: Write + Send> Tables<W> {
-    pub(crate) fn new(faults: Vec<String>, jsonl: W, parquet: W) -> io::Result<Self> {
-        let parquet = ParquetTable::new(parquet)?;
-        Ok(Self {
+impl Rows {
+    /// `faults` has the names of the faults, each at the place of its number.
+    #[must_use]
+    pub const fn new(faults: Vec<String>) -> Self {
+        Self {
             faults,
-            labels: Labels::default(),
+            labels: Labels::new(),
             under_way: BTreeMap::new(),
-            jsonl: Lines::new(jsonl),
-            parquet,
-        })
+        }
     }
 
-    /// `sent` is what a node sent, without what must not be recorded, if the event is that.
-    /// `identities` replaces those outside of octets.
-    pub(crate) fn add(
+    /// The row of the next event. `names` says what to call the nodes.
+    ///
+    /// # Errors
+    ///
+    /// If something in the event has no form in JSON, which is a mistake in this program.
+    pub fn next<'a>(
+        &mut self,
+        event: &RunEvent<'_, Message, Timer, Event>,
+        names: &'a BTreeMap<NodeId, String>,
+    ) -> io::Result<Row<'a>> {
+        self.next_with(event, None, names)
+    }
+
+    /// `sent` is what a node sent, without what must not be recorded, if the event is that and
+    /// somebody has it already.
+    fn next_with<'a>(
         &mut self,
         event: &RunEvent<'_, Message, Timer, Event>,
         sent: Option<Sent>,
-        names: &BTreeMap<NodeId, String>,
-        identities: Option<&mut Names>,
-    ) -> io::Result<()> {
+        names: &'a BTreeMap<NodeId, String>,
+    ) -> io::Result<Row<'a>> {
         let known = self.called(event);
         let mut row = Row::new(event, sent, known, names, &self.faults)?;
-        if let (Some(identities), Some(data)) = (identities, &mut row.content.data) {
-            *data = identities.replace_in(data);
-        }
         row.label = self.labels.next(event);
         if matches!(event.kind, EventKind::Sent { .. }) {
             let called = (row.content.interface, row.content.name.clone());
             self.under_way.insert(event.id, called);
         }
-        self.jsonl.add(&row)?;
-        self.parquet.add(&row)
+        Ok(row)
     }
 
     /// What the message is called that ends its way with this event.
@@ -137,6 +167,41 @@ impl<W: Write + Send> Tables<W> {
             _ => return None,
         };
         self.under_way.remove(&sent)
+    }
+}
+
+/// Both files.
+pub(crate) struct Tables<W: Write + Send> {
+    rows: Rows,
+    jsonl: Lines<W>,
+    parquet: ParquetTable<W>,
+}
+
+impl<W: Write + Send> Tables<W> {
+    pub(crate) fn new(faults: Vec<String>, jsonl: W, parquet: W) -> io::Result<Self> {
+        let parquet = ParquetTable::new(parquet)?;
+        Ok(Self {
+            rows: Rows::new(faults),
+            jsonl: Lines::new(jsonl),
+            parquet,
+        })
+    }
+
+    /// `sent` is what a node sent, without what must not be recorded, if the event is that.
+    /// `identities` replaces those outside of octets.
+    pub(crate) fn add(
+        &mut self,
+        event: &RunEvent<'_, Message, Timer, Event>,
+        sent: Option<Sent>,
+        names: &BTreeMap<NodeId, String>,
+        identities: Option<&mut Names>,
+    ) -> io::Result<()> {
+        let mut row = self.rows.next_with(event, sent, names)?;
+        if let (Some(identities), Some(data)) = (identities, &mut row.content.data) {
+            *data = identities.replace_in(data);
+        }
+        self.jsonl.add(&row)?;
+        self.parquet.add(&row)
     }
 
     /// Completes the files, and returns the one with JSONL first.
