@@ -642,8 +642,9 @@ A few things to know:
     learns that it is gone when it wants to use or close it, for example with a `ping`, and can then open a new one.
   - After a restart of the AMF, it is the next session that the AMF asks an SMF for, and the next phone
     that it registers at the UDM. The phones have to register again.
-  - The SMF and the UPF notice each other's restarts within seconds, because they ask each other regularly.
-    The phones are told that their sessions ended. The first session that a phone opens after a restart of the
+  - After a restart of the UPF, it is the next session that the SMF asks it for or changes, or the next time they
+    ask each other whether they still work, which they do every 60 seconds. A restarted SMF contacts the UPF
+    at once. The phones are told that their sessions ended. The first session that a phone opens after a restart of the
     UPF can be refused ([#685](https://github.com/aruizrab/rusty-core/issues/685)).
   - The UDM does not learn again who serves a phone, until the phone registers or opens a session
     ([#686](https://github.com/aruizrab/rusty-core/issues/686)).
