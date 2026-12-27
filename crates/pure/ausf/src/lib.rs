@@ -309,16 +309,17 @@ impl Ausf {
         ctx: &mut Ctx<'_, Self>,
     ) {
         let id = self.next_request();
+        let question = operation.clone();
+        let message = nudm::Message::GenerateAuthData(Request { id, operation });
+        ctx.send(self.config.udm, message.into());
         let waiting = Waiting {
             amf,
             asked,
-            question: operation.clone(),
+            question,
             questions: 1,
             timer: ctx.set_timer(UDM_TIMEOUT, Timer::UdmSilent(id)),
         };
         self.waiting.insert(id, waiting);
-        let question = nudm::Message::GenerateAuthData(Request { id, operation });
-        ctx.send(self.config.udm, question.into());
     }
 
     /// Asks the UDM again, or gives up. The first answer counts, and another one only means that
