@@ -276,7 +276,7 @@ function show() {
   // Without the scenario, there is nothing to read or save yet.
   get("file").hidden = source === undefined;
   if (get("scenario").textContent !== scenarioNow()) get("scenario").textContent = scenarioNow();
-  if (!selected) get("target").textContent = "Choose a function or a gNB in the picture to break it.";
+  if (!selected) get("target").textContent = "Choose a function or a gNB to break it.";
   else if (next) get("target").textContent = `Next for ${title(selected)}: ${next.name}.`;
   else get("target").textContent = `${title(selected)} has no message left in this run.`;
   for (const label of labels.querySelectorAll("button")) label.setAttribute("aria-pressed", label.dataset.name === selected);
