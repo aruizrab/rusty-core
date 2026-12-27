@@ -178,6 +178,15 @@ impl Upf {
                     octets,
                     stands_for: datagram.stands_for,
                 };
+                if let Some((id, there)) = self.relay_for(gnb, packet.teid) {
+                    let onward = Packet {
+                        teid: there.teid,
+                        sequence: None,
+                        ..packet
+                    };
+                    self.relay(id, there, (&onward, &packet_in_tunnel), ctx);
+                    return;
+                }
                 let flow = match packet.container {
                     Some(PduSessionContainer::Uplink(uplink)) => Some(uplink.qfi),
                     _ => None,
@@ -203,9 +212,46 @@ impl Upf {
                     ctx.emit(|| Event::Ignored);
                 }
             }
-            TunnelMessage::EchoResponse
-            | TunnelMessage::SupportedExtensionHeaders(_)
-            | TunnelMessage::EndMarker => ctx.emit(|| Event::Ignored),
+            TunnelMessage::EndMarker => match self.relay_for(gnb, packet.teid) {
+                Some((_, there)) => self.send_end_marker(there, ctx),
+                None => ctx.emit(|| Event::Ignored),
+            },
+            TunnelMessage::EchoResponse | TunnelMessage::SupportedExtensionHeaders(_) => {
+                ctx.emit(|| Event::Ignored);
+            }
+        }
+    }
+
+    /// The tunnel to another gNB for what this one sends here, and the session.
+    fn relay_for(&self, gnb: NodeId, teid: Teid) -> Option<(Seid, Tunnel)> {
+        let id = self.session_of_tunnel(teid)?;
+        let mut relays = self.sessions.get(&id)?.rules().relays();
+        let (_, there) = relays.find(|(here, _)| *here == teid)?;
+        self.may_send(gnb, id, teid).then_some((id, there))
+    }
+
+    /// Sends a packet that a phone left behind to its new gNB. It was counted when it came from
+    /// the data network.
+    fn relay(
+        &mut self,
+        id: Seid,
+        there: Tunnel,
+        (onward, packet): (&Packet<'_>, &UserPacket<'_>),
+        ctx: &mut Ctx<'_, Self>,
+    ) {
+        let gnb = there.addresses.v4();
+        let gnb = gnb.and_then(|address| self.gnb_at(address));
+        let sent = gnb.ok_or(DropReason::NoRoute).and_then(|gnb| {
+            let datagram = TunnelDatagram {
+                octets: onward.encode().map_err(|_| DropReason::TooLong)?,
+                marking: None,
+                stands_for: packet.stands_for,
+            };
+            ctx.send(gnb, Message::N3(datagram));
+            Ok(())
+        });
+        if let Err(reason) = sent {
+            self.drop(Some(id), reason, packet.amount(), ctx);
         }
     }
 
@@ -236,7 +282,7 @@ impl Upf {
             }
             return;
         };
-        if self.config.checks_senders && !self.serves(gnb, id) {
+        if !self.may_send(gnb, id, teid) {
             self.drop(Some(id), DropReason::WrongSender, packet.amount(), ctx);
             return;
         }
@@ -250,6 +296,17 @@ impl Upf {
 
     fn gnb_at(&self, address: Ipv4Addr) -> Option<NodeId> {
         self.config.gnbs.at(address, self.config.n3_address)
+    }
+
+    /// Whether packets of a session can come from this gNB in this tunnel.
+    fn may_send(&self, gnb: NodeId, id: Seid, teid: Teid) -> bool {
+        let has_left = |session: &Session| {
+            let mut gnbs = session.left_by_phone(teid);
+            gnbs.any(|address| self.gnb_at(address) == Some(gnb))
+        };
+        !self.config.checks_senders
+            || self.serves(gnb, id)
+            || self.sessions.get(&id).is_some_and(has_left)
     }
 
     /// Whether this session has a tunnel to this gNB.

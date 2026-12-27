@@ -60,7 +60,7 @@ pub(crate) fn to_phone() -> Vec<u8> {
     udp((SERVER, DNS), (PHONE, 40_000))
 }
 
-fn in_tunnel(
+pub(crate) fn in_tunnel(
     teid: Teid,
     container: Option<PduSessionContainer>,
     message: TunnelMessage<'_>,
@@ -140,7 +140,7 @@ pub(crate) struct Running {
     pub(crate) bench: Bench,
     pub(crate) id: Seid,
     /// The tunnel for packets from the phone.
-    tunnel: Teid,
+    pub(crate) tunnel: Teid,
 }
 
 /// Forwarded packets of 32 octets.
@@ -160,7 +160,7 @@ impl Running {
         Self::on(Bench::associated(), with(session(PHONE), change))
     }
 
-    fn on(mut bench: Bench, request: SessionEstablishmentRequest) -> Self {
+    pub(crate) fn on(mut bench: Bench, request: SessionEstablishmentRequest) -> Self {
         let response = bench.establish(request);
         assert_eq!(response.cause, Cause::RequestAccepted);
         Self {
@@ -171,11 +171,11 @@ impl Running {
     }
 
     /// A datagram arrives from the gNB.
-    fn n3(&mut self, octets: Vec<u8>) -> Vec<(NodeId, Message)> {
+    pub(crate) fn n3(&mut self, octets: Vec<u8>) -> Vec<(NodeId, Message)> {
         self.n3_from(GNB, octets)
     }
 
-    fn n3_from(&mut self, from: NodeId, octets: Vec<u8>) -> Vec<(NodeId, Message)> {
+    pub(crate) fn n3_from(&mut self, from: NodeId, octets: Vec<u8>) -> Vec<(NodeId, Message)> {
         let message = Message::N3(TunnelDatagram::new(octets));
         self.bench.input(Input::Message { from, message })
     }
@@ -227,7 +227,7 @@ impl Running {
 
     /// Nothing but this was reported.
     #[track_caller]
-    fn dropped(&self, session: Option<Seid>, reason: DropReason, octets: usize) {
+    pub(crate) fn dropped(&self, session: Option<Seid>, reason: DropReason, octets: usize) {
         let amount = Amount {
             packets: 1,
             octets: octets as u64,
