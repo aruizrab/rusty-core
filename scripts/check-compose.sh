@@ -6,6 +6,12 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
+shared=$(docker compose --profile "*" config --images | sort | uniq --repeated)
+if [[ -n $shared ]]; then
+  echo "error: several services build an image with the same name, which fails now and then: $shared" >&2
+  exit 1
+fi
+
 compose() { docker compose --profile "$profile" "$@"; }
 # Tries it for a minute.
 wait_for() { # what, command...

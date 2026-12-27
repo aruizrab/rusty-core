@@ -4,6 +4,9 @@
 
 name: rusty-core
 
+# The images have no name here, because services that build the same one at the same moment cannot
+# also give it the same name. Compose names each after its service.
+
 x-core: &core
   build: .
   # It gets no rights but the one for its own SCTP (docs/sctp.md).
