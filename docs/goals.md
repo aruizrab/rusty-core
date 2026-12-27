@@ -206,6 +206,10 @@ A phone can have several habits, such as mostly idle, some browsing and a little
 - Simple 5G devices: [#723](https://github.com/aruizrab/rusty-core/issues/723)
 - Priority users: [#724](https://github.com/aruizrab/rusty-core/issues/724)
 - Several data networks: [#725](https://github.com/aruizrab/rusty-core/issues/725)
+- Rules that say which app uses which data session: [#765](https://github.com/aruizrab/rusty-core/issues/765)
+- Data sessions with IPv6: [#764](https://github.com/aruizrab/rusty-core/issues/764)
+- Phones that rest while the core sees them as connected: [#763](https://github.com/aruizrab/rusty-core/issues/763)
+- Devices that are not allowed, such as stolen ones: [#766](https://github.com/aruizrab/rusty-core/issues/766)
 
 Antennas and frequency bands are not part of a profile, because they would change nothing in this simulation.
 
@@ -242,6 +246,7 @@ With an uplink classifier (ULCL), a UPF splits the traffic of one session by whe
 - A session keeps its anchor when the phone moves away: [#737](https://github.com/aruizrab/rusty-core/issues/737)
 - ULCL, added and removed during a session: [#738](https://github.com/aruizrab/rusty-core/issues/738)
 - One UPF fails, and the others go on: [#739](https://github.com/aruizrab/rusty-core/issues/739)
+- A session gets a new address on a nearer UPF: [#767](https://github.com/aruizrab/rusty-core/issues/767)
 
 ### Phones use two gNBs at once
 
