@@ -351,7 +351,6 @@ mod tests {
         assert_eq!(left, [RAND[0], 16, 17, 18, 19]);
     }
 
-    /// No phone sends such a request yet, because none asks for slices.
     #[test]
     fn the_part_of_a_request_that_is_encrypted_is_opened() {
         let (mut decrypter, [mut sender, _]) = connected();

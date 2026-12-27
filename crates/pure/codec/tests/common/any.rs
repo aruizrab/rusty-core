@@ -76,6 +76,19 @@ fn slice() -> impl Strategy<Value = Snssai> {
         .prop_map(|(sst, sd)| Snssai::new(sst, sd.map(|sd| Sd::new(sd).unwrap())))
 }
 
+fn refused_slices() -> impl Strategy<Value = Vec<nas::RefusedSlice>> {
+    let reason = select(&[
+        nas::SliceRefusal::NotInNetwork,
+        nas::SliceRefusal::NotInArea,
+        nas::SliceRefusal::NotAuthenticated,
+    ]);
+    let refused = (slice(), reason);
+    vec(
+        refused.prop_map(|(slice, reason)| nas::RefusedSlice { slice, reason }),
+        0..=8,
+    )
+}
+
 fn slices(max: usize) -> impl Strategy<Value = Vec<Snssai>> {
     vec(slice(), 1..=max)
 }
@@ -897,16 +910,26 @@ pub(crate) fn nas_message() -> impl Strategy<Value = nas::Message> {
             of(guti()),
             of(tais()),
             of(slices(8)),
+            refused_slices(),
             of(session_set()),
             of(timer())
         )
             .prop_map(
-                |(access, guti, tracking_areas, allowed_slices, sessions, timer)| {
+                |(
+                    access,
+                    guti,
+                    tracking_areas,
+                    allowed_slices,
+                    refused_slices,
+                    sessions,
+                    timer,
+                )| {
                     nas::RegistrationAccept {
                         access,
                         guti,
                         tracking_areas,
                         allowed_slices,
+                        refused_slices,
                         sessions,
                         periodic_update_timer: timer,
                     }
@@ -914,7 +937,13 @@ pub(crate) fn nas_message() -> impl Strategy<Value = nas::Message> {
                 }
             ),
         Just(nas::RegistrationComplete.into()),
-        gmm_cause().prop_map(|cause| nas::RegistrationReject { cause }.into()),
+        (gmm_cause(), refused_slices()).prop_map(|(cause, refused_slices)| {
+            nas::RegistrationReject {
+                cause,
+                refused_slices,
+            }
+            .into()
+        }),
         (any::<bool>(), left.clone(), of(key_set()), identity()).prop_map(
             |(switch_off, access, key_set, identity)| {
                 nas::DeregistrationRequest {

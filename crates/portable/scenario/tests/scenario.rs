@@ -57,6 +57,20 @@ fn reads_the_example() {
 }
 
 #[test]
+fn a_listed_phone_can_ask_for_slices() {
+    let ask = |slices| {
+        edited(
+            "    gnb: gnb-1",
+            &format!("    gnb: gnb-1\n    requested_slices: {slices}"),
+        )
+    };
+    let scenario = Scenario::parse(&ask("[2-0000FF, \"1\"]")).unwrap();
+    let expected = ["1", "2-0000FF"].map(|slice| slice.parse().unwrap());
+    assert_eq!(scenario.phones["phone-1"].requested_slices, expected);
+    rejects(&ask("[]"), &[("requested_slices:", "leave out the key")]);
+}
+
+#[test]
 fn rejects_what_it_does_not_understand() {
     let cases = [
         (
