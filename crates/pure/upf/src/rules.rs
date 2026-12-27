@@ -102,6 +102,8 @@ pub(crate) struct Changed {
     pub(crate) order: Order,
     /// The tunnels that were chosen.
     pub(crate) created: Vec<CreatedPdr>,
+    /// The tunnels to gNBs in which nothing more comes, for which the SMF wants end markers.
+    pub(crate) ended: Vec<Tunnel>,
 }
 
 /// Why a request is refused.
@@ -148,6 +150,8 @@ pub(crate) struct Change<F> {
     /// Tunnels that this request got.
     chosen: BTreeSet<Teid>,
     created: Vec<CreatedPdr>,
+    /// The tunnels that rules left which are to have an end marker.
+    left: Vec<Tunnel>,
 }
 
 impl<F: FnMut() -> Teid> Change<F> {
@@ -160,6 +164,7 @@ impl<F: FnMut() -> Teid> Change<F> {
             shared: BTreeMap::new(),
             chosen: BTreeSet::new(),
             created: Vec::new(),
+            left: Vec::new(),
         }
     }
 
@@ -267,7 +272,11 @@ impl<F: FnMut() -> Teid> Change<F> {
             let rule = FailedRuleId::Far(update.id);
             let far = self.rules.fars.get_mut(&update.id);
             let far = far.ok_or(failed(rule))?;
+            let wants_end = update.forwarding.as_ref();
+            let wants_end = wants_end.is_some_and(|it| it.flags.contains(ModificationFlags::SNDEM));
+            let before = tunnel_in_use(far).filter(|_| wants_end);
             update_far(far, update).ok_or(failed(rule))?;
+            self.left.extend(before);
             ensure(can_apply(far), rule)?;
         }
         for update in qers {
@@ -416,7 +425,17 @@ impl<F: FnMut() -> Teid> Change<F> {
         // Lower numbers come first (TS 29.244 §8.2.11).
         order.sort_by_key(|&(precedence, id, _)| (precedence, id));
         let order = order.into_iter().map(|(_, id, filters)| (id, filters));
+        // Rules can share a tunnel, and then it only ends with the last of them.
+        let mut ended: Vec<Tunnel> = Vec::new();
+        for tunnel in self.left {
+            let mut fars = self.rules.fars.values();
+            let is_used = fars.any(|far| tunnel_in_use(far) == Some(tunnel));
+            if !is_used && !ended.contains(&tunnel) {
+                ended.push(tunnel);
+            }
+        }
         Ok(Changed {
+            ended,
             order: order.collect(),
             rules: self.rules,
             created: self.created,
@@ -456,8 +475,14 @@ fn can_apply(far: &CreateFar) -> bool {
     action && forwarding.is_none_or(is_known)
 }
 
-/// `None` if the update leaves out something that the rule does not have either, or asks
-/// for an end marker, which the UPF cannot send yet.
+/// The tunnel to a gNB into which a rule sends packets at the moment.
+fn tunnel_in_use(far: &CreateFar) -> Option<Tunnel> {
+    let forwarding = far.forwarding.as_ref();
+    let forwarding = forwarding.filter(|_| far.action == ApplyAction::FORW);
+    Some(forwarding?.outer_header?.0)
+}
+
+/// `None` if the update leaves out something that the rule does not have either.
 fn update_far(far: &mut CreateFar, update: UpdateFar) -> Option<()> {
     let UpdateFar {
         id: _,
@@ -470,9 +495,6 @@ fn update_far(far: &mut CreateFar, update: UpdateFar) -> Option<()> {
     let Some(new) = forwarding else {
         return Some(());
     };
-    if new.flags.contains(ModificationFlags::SNDEM) {
-        return None;
-    }
     let old = far.forwarding.take();
     let destination = old.as_ref().map(|old| old.destination);
     let (network, outer_header, marking) = old.map_or((None, None, None), |old| {

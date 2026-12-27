@@ -13,6 +13,7 @@ use std::{cell::RefCell, collections::BTreeMap, net::Ipv4Addr, rc::Rc, time::Dur
 
 use common::{INTERNET, Network, UDM, UPF, deliver, smf_config};
 use rusty_core_codec::{
+    gtpu,
     icmp::{Echo, EchoKind},
     nas::{
         NasContainer,
@@ -43,7 +44,7 @@ use rusty_core_codec::{
         nudm::{self, Allowed, DefaultQos, SessionData},
     },
     session::{Ambr, Arp, ArpPriority, BitRate, FiveQi, SessionType, SscMode},
-    traffic::IpPacket,
+    traffic::{IpPacket, TunnelDatagram},
 };
 use rusty_core_node::NodeId;
 use rusty_core_smf::{self as smf, AddressRange, Command, DataNetwork, Event, Message, Smf};
@@ -57,6 +58,8 @@ const OPERATOR: NodeId = NodeId::new(9, 0);
 const FIRST: Ipv4Addr = Ipv4Addr::new(10, 45, 0, 2);
 const SECOND: Ipv4Addr = Ipv4Addr::new(10, 45, 0, 3);
 const GNB: Ipv4Addr = Ipv4Addr::new(192, 0, 2, 1);
+/// The tunnel of the first gNB.
+const AT_GNB: Teid = Teid(77);
 const NEW_GNB: Ipv4Addr = Ipv4Addr::new(192, 0, 2, 2);
 
 /// Of the first request of a phone and of the one to release its session.
@@ -167,7 +170,7 @@ fn set_up(address: TunnelAddress, flow: u8) -> FromGnb {
     let response = SetupResponseTransfer {
         downlink: ngap::Tunnel {
             address,
-            teid: Teid(77),
+            teid: AT_GNB,
         },
         flows: vec![Qfi::new(flow).unwrap()],
         failed_flows: vec![],
@@ -2519,6 +2522,20 @@ fn gnb_of_upf(core: &Core) -> Option<Ipv4Addr> {
     tunnel.addresses.v4()
 }
 
+/// The tunnels to gNBs of which the UPF said since the last time that nothing more comes there.
+fn ended_tunnels(core: &mut Core) -> Vec<Teid> {
+    let sent = std::mem::take(&mut core.network.user_traffic);
+    let ended = sent.into_iter().map(|(_, message)| {
+        let upf::Message::N3(TunnelDatagram { octets, .. }) = message else {
+            panic!("{message:?}");
+        };
+        let packet = gtpu::Packet::decode(&octets).unwrap();
+        assert_eq!(packet.message, gtpu::Message::EndMarker);
+        packet.teid
+    });
+    ended.collect()
+}
+
 /// The session cannot move, and the old gNB is told so.
 #[track_caller]
 fn assert_not_moved(answer: Result<Updated, UpdateError>, why: nsmf::Error) {
@@ -2551,10 +2568,12 @@ fn the_tunnel_moves_when_the_phone_is_at_the_new_gnb() {
     let command = HandoverCommandTransfer::decode(&command.0).unwrap();
     assert_eq!(command, HandoverCommandTransfer::default());
     assert_eq!(gnb_of_upf(&core), Some(GNB));
+    assert_eq!(ended_tunnels(&mut core), []);
 
     let answer = core.hand_over(context, HandoverState::Completed, None);
     assert_eq!(answer, DONE);
     assert_eq!(gnb_of_upf(&core), Some(NEW_GNB));
+    assert_eq!(ended_tunnels(&mut core), [AT_GNB]);
 
     // It is over, so it cannot be completed again.
     let answer = core.hand_over(context, HandoverState::Completed, None);
@@ -2714,6 +2733,7 @@ fn the_tunnel_follows_a_phone_that_moved() {
         (Ok(answer.clone()), vec![])
     );
     assert_eq!(gnb_of_upf(&core), Some(NEW_GNB));
+    assert_eq!(ended_tunnels(&mut core), [AT_GNB]);
 
     core.suspend(context);
     assert_eq!(core.updated().0, DONE);
@@ -2721,6 +2741,49 @@ fn the_tunnel_follows_a_phone_that_moved() {
     core.updated().0.unwrap();
     assert_eq!(core.gnb_says(context, has_moved(1)), (Ok(answer), vec![]));
     assert_eq!(gnb_of_upf(&core), Some(NEW_GNB));
+    // Nothing went anywhere in the meantime.
+    assert_eq!(ended_tunnels(&mut core), []);
+}
+
+/// TS 29.244 §5.3.2. A UPF without the feature might refuse the whole request.
+#[test]
+fn a_upf_that_cannot_send_end_markers_is_not_asked_to() {
+    let mut core = Core::new();
+    let setup = Rc::new(RefCell::new(None));
+    let seen = Rc::clone(&setup);
+    // The test answers in place of the UPF.
+    core.network.fate = Box::new(move |from, octets| {
+        if from != UPF && octets[1] == common::SETUP {
+            seen.replace(Some(octets.to_vec()));
+        }
+        let is_answer = from == UPF && octets[1] == common::SETUP + 1;
+        vec![Duration::ZERO; usize::from(!is_answer)]
+    });
+    core.network.smf_does(|smf, ctx| smf.release(UPF, ctx));
+    core.network.settle();
+    core.network.smf_does(|smf, ctx| smf.associate(UPF, ctx));
+    core.network.settle();
+    let request = pfcp::Message::decode(&setup.take().unwrap()).unwrap();
+    let answer = pfcp::Message {
+        header: request.message.header,
+        body: pfcp::AssociationSetupResponse {
+            node: pfcp::NodeId::Name("upf.example".into()),
+            cause: pfcp::Cause::RequestAccepted,
+            started: Some(pfcp::Timestamp(1)),
+            up_features: pfcp::UpFeatures::FTUP,
+            cp_features: pfcp::CpFeatures::default(),
+        }
+        .into(),
+    };
+    let answer = Datagram(answer.encode().unwrap());
+    core.network.arrive_at_smf(UPF, answer);
+    core.network.fate = Box::new(deliver);
+    core.network.settle();
+
+    let context = core.opened(1);
+    core.gnb_says(context, has_moved(1)).0.unwrap();
+    assert_eq!(gnb_of_upf(&core), Some(NEW_GNB));
+    assert_eq!(ended_tunnels(&mut core), []);
 }
 
 /// The phone moved as soon as it had the session, and what the old gNB says about that is slower.
