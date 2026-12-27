@@ -163,6 +163,10 @@ pub enum Downlink {
         to: NodeId,
         /// How that one recognizes the phone.
         identity: u16,
+        /// The sessions that do not move, because the core or the other gNB did not take them. They
+        /// stay open, but the phone has to ask for their user plane there.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        without: Vec<PduSessionId>,
     },
     /// The phone, which came from another gNB, has its connection here now. It stands for the end
     /// of the random access (TS 38.331 §5.3.5.3).

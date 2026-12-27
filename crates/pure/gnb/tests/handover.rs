@@ -89,6 +89,7 @@ fn required(history: Vec<VisitedCell>) -> Did {
         sessions: vec![SessionToMove {
             session: session(5),
             flows: flows(),
+            bearers: vec![],
         }],
         target: cell(2),
         history,
@@ -137,7 +138,10 @@ fn command(container: Transfer) -> HandoverCommand {
         amf_ue_id: amf_id(7),
         ran_ue_id: HERE,
         handover_type: HandoverType::Within5g,
-        moving: None,
+        moving: Some(vec![SessionItem {
+            session: session(5),
+            transfer: HandoverCommandTransfer::default().encode().unwrap(),
+        }]),
         released: None,
         container,
         diagnostics: None,
@@ -234,11 +238,43 @@ fn sent_away() -> Bench {
     assert_eq!(
         done,
         [
-            Did::ToPhone(PHONE, Downlink::HandOver { to, identity }),
+            Did::ToPhone(
+                PHONE,
+                Downlink::HandOver {
+                    to,
+                    identity,
+                    without: vec![]
+                }
+            ),
             Did::Reported(Event::PhoneSentAway { phone, to }),
         ]
     );
     bench
+}
+
+/// The phone learns which of its sessions have no user plane at the new gNB (§8.4.1.2).
+#[test]
+fn a_session_can_stay_behind() {
+    for moving in [&[5][..], &[]] {
+        let mut bench = with_session();
+        bench.amf(set_up(vec![good(6)]));
+        bench.phone(PHONE, BETTER);
+        let mut command = command(target_container(9));
+        if moving.is_empty() {
+            command.moving = None;
+        }
+        let without = if moving.is_empty() {
+            vec![session(5), session(6)]
+        } else {
+            vec![session(6)]
+        };
+        let downlink = Downlink::HandOver {
+            to: OTHER_GNB,
+            identity: 9,
+            without,
+        };
+        assert_eq!(bench.amf(command)[0], Did::ToPhone(PHONE, downlink));
+    }
 }
 
 #[test]
@@ -604,6 +640,7 @@ fn expecting(bench: &mut Bench) -> u16 {
         forwarding: None,
         flows: not_forwarded(),
         failed_flows: vec![],
+        bearers: vec![],
     };
     let answer = HandoverRequestAcknowledge {
         amf_ue_id: amf_id(70),
@@ -915,6 +952,7 @@ fn followed(address: [u8; 4], flows: Vec<Qfi>) -> Bench {
             teid: TO_UPF,
         }),
         flows,
+        bearers: vec![],
     };
     let mut command = command(target_container(9));
     command.moving = Some(vec![SessionItem {
@@ -980,6 +1018,7 @@ fn offered(flows: Vec<FlowToMove>) -> (Bench, HandoverAcceptedTransfer) {
         sessions: vec![SessionToMove {
             session: session(5),
             flows,
+            bearers: vec![],
         }],
         ..SourceContainer::decode(&request.container.0).unwrap()
     };
@@ -1007,6 +1046,7 @@ fn a_new_gnb_wants_what_is_offered() {
         forwarding: Some(tunnel(FORWARDED)),
         flows: flows(),
         failed_flows: vec![],
+        bearers: vec![],
     };
     assert_eq!(accepted, expected);
     let (_, accepted) = offered(not_forwarded());
