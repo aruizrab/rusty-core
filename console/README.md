@@ -1,0 +1,38 @@
+# Web console
+
+A page that shows what happened in a run, and later also operates a live core. So far it is only a frame:
+[reading a saved run](https://github.com/aruizrab/rusty-core/issues/59) comes first.
+[ADR 19](../docs/adr/0019-web-console.md) says how it is built and why, and [Style](../docs/style/README.md) how it looks.
+
+## Work on it
+
+You need [Node.js](https://nodejs.org) 22.18 or newer, but not Rust.
+
+```sh
+npm ci            # Install the packages in package-lock.json.
+npm run dev       # Serve it on http://127.0.0.1:8123/ and build after each change. Reload the page yourself.
+npm run format    # Format the code, and fix what the lints can fix.
+npm run check     # What CI checks: format, lints, types, no HTML set directly, tests.
+npm run build     # Write the page to dist/.
+```
+
+`dist/` is all that a server needs. Its addresses are relative, so it works in any directory.
+
+- `src/generated` has the messages of the [control API](../crates/portable/control/proto), made from its definition by
+  each of these commands except the first and `format`. It is not in the repository.
+- Tests are next to the code, as `*.test.ts`. Node.js runs them as they are, so types must be
+  [erasable](https://nodejs.org/api/typescript.html#type-stripping): no `enum`, no `namespace`.
+- Text from a run can come from a stranger. Show it only through Preact, which never takes it for HTML. The page also has a
+  content security policy in `src/index.html`.
+
+## Packages
+
+`npm run check-packages` holds these rules for every package in the lock file, also those that only build the console:
+
+- The file in the lock file is the one that npm has for this name and version, and is at least seven days old.
+- It has no known security hole.
+- Its license is on the list in [`deny.toml`](../deny.toml). For another one, the maintainer decides.
+
+No package may run code while it is installed, which `.npmrc` sees to. To add one, use `npm install`, and say in the pull request
+why it is worth it. Before you install a lock file that somebody else changed, delete `node_modules` and run the check,
+because an installed package could answer for it. For an update that closes a security hole and cannot wait, see `urgent` in `check-packages.mjs`.

@@ -213,9 +213,9 @@ fn told(log: &Log) -> &[AreaSlices] {
 fn an_amf_learns_what_may_be_used() {
     let mut network = Network::new();
     assert_eq!(
-        network.update(AMF, set(), &[(1, &[1, 2, 7]), (2, &[7])]),
+        network.update(AMF, set(), &[(1, &[1, 2]), (2, &[])]),
         there(&[(1, &[1, 2])]),
-        "without those that are not of the network, and areas without any"
+        "without areas that have none"
     );
     assert_eq!(network.subscribe(AMF, &[1]), Ok(there(&[(1, &[1, 2])])));
     assert_eq!(network.subscribe(AMF, &[2]), Ok(vec![]));
@@ -227,9 +227,30 @@ fn an_amf_learns_what_may_be_used() {
 }
 
 #[test]
-fn an_unknown_amf_cannot_subscribe() {
-    let subscribed = Network::new().subscribe(AMF, &[1]);
-    assert_eq!(subscribed, Err(Error::SnssaiNotSupported));
+fn an_amf_can_subscribe_before_it_says_what_it_supports() {
+    let mut network = Network::new();
+    assert_eq!(network.subscribe(AMF, &[1]), Ok(vec![]));
+    let answer = network.select(AMF, tai(1), &[2]).unwrap();
+    assert_eq!((answer.allowed, answer.amf_set), (slices(&[2]), None));
+    network.update(AMF, set(), &[(1, &[1, 2])]);
+    let log = network.withdraw(2, None);
+    assert_eq!(told(&log), there(&[(1, &[1])]));
+}
+
+/// TS 29.531 §6.2.7.3.
+#[test]
+fn a_slice_of_another_network_is_refused() {
+    let mut network = Network::with_amf();
+    let operation = UpdateAvailability {
+        amf_set: set(),
+        supported: there(&[(1, &[1]), (2, &[1, 7])]),
+    };
+    let message = nnssf::Message::UpdateAvailability(Request { id: ID, operation });
+    let (_, reported) = network.ask(AMF, message);
+    assert_eq!(reported, [Event::Refused(Error::SnssaiNotSupported)]);
+    // What it said before still counts.
+    let log = network.withdraw(1, None);
+    assert_eq!(told(&log), there(&[(1, &[2, 3])]));
 }
 
 #[test]

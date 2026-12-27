@@ -23,5 +23,7 @@
 - [Goals](goals.md) and [roadmap](../ROADMAP.md): what it is meant to become.
 - [Contributing](../CONTRIBUTING.md), [how work is tracked](tracking.md), [how it is tried](trying.md)
   and [how it is reviewed](review.md).
+- [Web console](../console/README.md): how to build it and work on it.
+- [Fuzzing](fuzzing.md): how made-up input looks for crashes, and what to do with a finding.
 - [Releasing](releasing.md): how versions and downloads are made.
 - [Style](style/README.md): colors, type and the banner.

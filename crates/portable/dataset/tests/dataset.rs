@@ -272,7 +272,7 @@ fn the_decrypted_copy_reads_like_a_run_without_encryption() {
     // The copy changes nothing else, and does not need the export of keys.
     let without = edited("  decrypted_n1: true\n", "");
     assert!(!without.contains_key("n1-decrypted.pcapng"));
-    for name in ["events.jsonl", "keys.json", "n1.pcapng", "n2.pcapng"] {
+    for name in ["events.parquet", "keys.json", "n1.pcapng", "n2.pcapng"] {
         assert_eq!(without[name], files[name], "{name}");
     }
     let without = edited("export_keys: true", "export_keys: false");
@@ -462,7 +462,6 @@ fn the_manifest_describes_every_other_file() {
     assert_eq!(
         names,
         [
-            "events.jsonl",
             "events.parquet",
             "keys.json",
             "metrics.txt",
@@ -558,7 +557,6 @@ fn a_scenario_that_captures_nothing_still_has_its_events() {
     assert_eq!(
         names,
         [
-            "events.jsonl",
             "events.parquet",
             "manifest.json",
             "metrics.txt",
@@ -567,8 +565,38 @@ fn a_scenario_that_captures_nothing_still_has_its_events() {
     );
 }
 
+/// The scenario with these formats for its events.
+fn with_tables(yaml: &str, formats: &str) -> String {
+    let changed = yaml.replace("\ncapture:", &format!("\ncapture:\n  tables: [{formats}]"));
+    assert_ne!(changed, yaml);
+    changed
+}
+
+#[test]
+fn a_scenario_can_choose_its_tables() {
+    let choose = |formats| record(&with_tables(REGISTRATION, formats), ());
+    let both = choose("jsonl, parquet");
+    let default = record(REGISTRATION, ());
+    for (formats, file, other, writer) in [
+        ("parquet", "events.parquet", "events.jsonl", true),
+        ("jsonl", "events.jsonl", "events.parquet", false),
+    ] {
+        let one = choose(formats);
+        assert_eq!(one.files[file], both.files[file]);
+        assert_eq!(one.files.len(), both.files.len() - 1);
+        assert_eq!(one.files.keys().eq(default.files.keys()), writer);
+        let manifest = json(&one, "manifest.json");
+        assert!(manifest["files"].get(file).is_some());
+        assert_eq!(manifest["files"].get(other), None);
+        assert_eq!(manifest["tables"]["schema"], 2);
+        assert_eq!(manifest["tables"].get("parquet_writer").is_some(), writer);
+        assert_eq!(one.checksum, choose(formats).checksum);
+        assert_ne!(one.checksum, both.checksum);
+    }
+}
+
 /// The rows of the JSONL file.
-fn rows(dataset: &Dataset<Vec<u8>>) -> Vec<Value> {
+fn jsonl_rows(dataset: &Dataset<Vec<u8>>) -> Vec<Value> {
     let text = std::str::from_utf8(&dataset.files["events.jsonl"]).unwrap();
     assert!(text.ends_with('\n'));
     text.lines()
@@ -577,7 +605,7 @@ fn rows(dataset: &Dataset<Vec<u8>>) -> Vec<Value> {
 }
 
 /// The rows of the Parquet file, in the form of those in the JSONL file.
-fn parquet_rows(dataset: &Dataset<Vec<u8>>) -> Vec<Value> {
+fn rows(dataset: &Dataset<Vec<u8>>) -> Vec<Value> {
     let file = Bytes::from(dataset.files["events.parquet"].clone());
     let reader = SerializedFileReader::new(file).expect("a Parquet file");
     let rows = reader.get_row_iter(None).unwrap();
@@ -627,11 +655,11 @@ impl Observer<AnyNode> for Events {
 fn both_tables_have_every_event() {
     for scenario in [PING, FAULTS, MISBEHAVIOR] {
         let mut events = Events::default();
-        let dataset = record(scenario, &mut events);
+        let dataset = record(&with_tables(scenario, "jsonl, parquet"), &mut events);
 
         let rows = rows(&dataset);
 
-        assert_eq!(parquet_rows(&dataset), rows);
+        assert_eq!(jsonl_rows(&dataset), rows);
         assert_eq!(rows.len(), events.0.len());
         for (row, (id, cause, time, kind)) in rows.iter().zip(events.0) {
             assert_eq!(row["id"], id);
@@ -888,7 +916,7 @@ fn no_file_has_a_key_unless_the_scenario_asks() {
     let mut sent = Sent::default();
     let exported = json(&record(REGISTRATION, &mut sent), "keys.json");
     let yaml = without_export().replace("\ncapture:", "\ncapture:\n  decrypted_n1: true");
-    let dataset = record(&yaml, ());
+    let dataset = record(&with_tables(&yaml, "jsonl, parquet"), ());
 
     assert!(!dataset.files.contains_key("keys.json"));
     assert!(dataset.files.contains_key("n1-decrypted.pcapng"));
@@ -924,7 +952,7 @@ fn no_file_has_a_key_unless_the_scenario_asks() {
         }
     }
     // The Parquet file is compressed, so a search in it proves nothing.
-    assert_eq!(parquet_rows(&dataset), rows(&dataset));
+    assert_eq!(rows(&dataset), jsonl_rows(&dataset));
     // The capture itself does not depend on the export.
     let with_export = record(REGISTRATION, ());
     assert_eq!(with_export.files["n2.pcapng"], dataset.files["n2.pcapng"]);
@@ -1032,14 +1060,15 @@ impl Write for Disk<'_> {
 /// Wherever the space ends, there is an error and no manifest that says otherwise.
 #[test]
 fn a_full_disk_never_leaves_a_dataset_that_looks_complete() {
-    let sizes: BTreeMap<_, _> = record(REGISTRATION, ())
+    let yaml = with_tables(REGISTRATION, "jsonl, parquet");
+    let sizes: BTreeMap<_, _> = record(&yaml, ())
         .files
         .into_iter()
         .map(|(name, file)| (name, file.len()))
         .collect();
     let needed: usize = sizes.values().sum();
     let before_manifest = needed - sizes["manifest.json"];
-    let scenario = Scenario::parse(REGISTRATION).unwrap();
+    let scenario = Scenario::parse(&yaml).unwrap();
 
     for space in (0..needed).step_by(97).chain([needed - 1, needed]) {
         let free = AtomicUsize::new(space);
@@ -1051,7 +1080,7 @@ fn a_full_disk_never_leaves_a_dataset_that_looks_complete() {
         };
         let result = Recorder::new(
             &scenario,
-            REGISTRATION,
+            &yaml,
             &simulation.names,
             &simulation.addresses,
             create,
@@ -1063,6 +1092,12 @@ fn a_full_disk_never_leaves_a_dataset_that_looks_complete() {
         });
 
         assert_eq!(result.is_ok(), space == needed, "{space}");
+        if let Err(error) = result {
+            // It says why, whichever file it was, without words of the crate that mean nothing here.
+            let text = error.to_string();
+            assert!(text.contains("no storage space"), "{space}: {text}");
+            assert!(!text.contains("External"), "{space}: {text}");
+        }
         let has_manifest = created.borrow().iter().any(|name| name == "manifest.json");
         assert_eq!(has_manifest, space >= before_manifest, "{space}");
     }
