@@ -92,7 +92,7 @@ scripts/measure-scale.sh      # After changing what a phone costs. Needs Linux, 
 
 CI also builds the documentation, checks dependencies with
 [cargo-deny](https://embarkstudios.github.io/cargo-deny/), lints the scripts and
-workflows, and runs CodeQL.
+workflows, runs the tests of SCTP for 32 bits, and runs CodeQL.
 
 ## Where code goes
 
