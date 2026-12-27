@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use rusty_core_crypto::Profile;
 use rusty_core_scenario::{
-    Access, Ciphering, Configuration, Interface, KeyFile, N6, Problem, SctpChoice,
+    Access, Ciphering, Configuration, Interface, KeyFile, N6, Problem, SctpChoice, TableFormat,
 };
 
 const SMALL: &str = "
@@ -55,6 +55,8 @@ fn a_small_configuration_serves_only_this_machine() {
     assert_eq!(found.gnbs, None);
     assert_eq!(found.capture.interfaces, []);
     assert_eq!(found.capture.measure_every, Duration::from_secs(1));
+    let every = [TableFormat::Jsonl, TableFormat::Parquet];
+    assert_eq!(found.capture.tables, every);
     assert!(!found.capture.real_identities);
     assert!(!found.capture.user_packets);
 }
@@ -70,7 +72,7 @@ n6: {access: sockets, allow: [192.168.1.0/24, 10.0.0.1]}
 gnbs:
   - {id: 000001/24, addresses: [192.0.2.10, '2001:db8::10', '::ffff:192.0.2.11']}
   - {id: 000001/22, addresses: [192.0.2.10]}
-capture: {interfaces: [n4, n2, n3], measure_every: 10s, real_identities: true}
+capture: {interfaces: [n4, n2, n3], tables: [parquet], measure_every: 10s, real_identities: true}
 ";
     let found = Configuration::parse(yaml).unwrap();
     assert_eq!(found.ciphering, Ciphering::Nea0);
@@ -88,6 +90,7 @@ capture: {interfaces: [n4, n2, n3], measure_every: 10s, real_identities: true}
         found.capture.interfaces,
         [Interface::N2, Interface::N3, Interface::N4]
     );
+    assert_eq!(found.capture.tables, [TableFormat::Parquet]);
     assert_eq!(found.capture.measure_every, Duration::from_secs(10));
     assert!(found.capture.real_identities);
     assert!(!found.capture.user_packets);
@@ -194,6 +197,9 @@ fn unknown_words_are_refused() {
         "n2: {limits: {gnbs: 0}}",
         "n2: {limits: {new_phones: -1}}",
         "capture: {export_keys: true}",
+        "capture: {tables: [csv]}",
+        "capture: {tables: []}",
+        "capture: {tables: [jsonl, jsonl]}",
     ] {
         let yaml = format!("{SMALL}{line}\n");
         assert_eq!(problems(Configuration::parse(&yaml)).len(), 1, "{line}");

@@ -154,6 +154,9 @@ pub struct Capture {
     /// Whether the dataset contains a copy of N1 without encryption.
     #[serde(skip_serializing_if = "is_off")]
     pub decrypted_n1: bool,
+    /// The formats of the event table, sorted. At least one.
+    #[serde(skip_serializing_if = "is_every_format")]
+    pub tables: Vec<TableFormat>,
     /// The length of the intervals for which measurements are computed.
     #[serde(
         serialize_with = "as_nanos",
@@ -329,6 +332,27 @@ pub enum Interface {
     N3,
     /// Between SMF and UPF.
     N4,
+}
+
+/// A format of the event table. Each has the same rows.
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, JsonSchema,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum TableFormat {
+    /// Lines of JSON.
+    Jsonl,
+    /// Apache Parquet.
+    Parquet,
+}
+
+impl TableFormat {
+    /// Every format, sorted. This is the default.
+    pub(crate) const ALL: [Self; 2] = [Self::Jsonl, Self::Parquet];
+}
+
+fn is_every_format(tables: &[TableFormat]) -> bool {
+    tables == TableFormat::ALL
 }
 
 /// Name of a gNB or phone: 1 to 63 lowercase letters, digits and hyphens.

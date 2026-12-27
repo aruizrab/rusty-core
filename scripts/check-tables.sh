@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Record a ping through the core and have DuckDB read the event tables. Needs Python with
 # the package duckdb. PYTHON names another one than python3. The directory of a recorded run
-# can be named instead.
+# that has both tables can be named instead.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 

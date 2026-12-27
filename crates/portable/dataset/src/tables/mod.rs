@@ -1,6 +1,6 @@
 //! The event tables: one row for each event of a run.
 //!
-//! `docs/datasets.md` describes the columns. Both formats have the same rows.
+//! `docs/datasets.md` describes the columns. Each format has the same rows.
 
 mod jsonl;
 mod labels;
@@ -67,7 +67,7 @@ pub(crate) struct Sent {
 /// The interface and the name of a message.
 type Called = (Option<&'static str>, Option<Cow<'static, str>>);
 
-/// Both files.
+/// The files with the events, in each format that is wanted.
 pub(crate) struct Tables<W: Write + Send> {
     /// The names of the faults of the scenario. Events have the place in this list.
     faults: Vec<String>,
@@ -75,18 +75,22 @@ pub(crate) struct Tables<W: Write + Send> {
     /// What messages under way are called, by the event of sending them. To find out again
     /// when they arrive takes longer than all the rest of that row.
     under_way: BTreeMap<EventId, Called>,
-    jsonl: Lines<W>,
-    parquet: ParquetTable<W>,
+    jsonl: Option<Lines<W>>,
+    parquet: Option<ParquetTable<W>>,
 }
 
 impl<W: Write + Send> Tables<W> {
-    pub(crate) fn new(faults: Vec<String>, jsonl: W, parquet: W) -> io::Result<Self> {
-        let parquet = ParquetTable::new(parquet)?;
+    pub(crate) fn new(
+        faults: Vec<String>,
+        jsonl: Option<W>,
+        parquet: Option<W>,
+    ) -> io::Result<Self> {
+        let parquet = parquet.map(ParquetTable::new).transpose()?;
         Ok(Self {
             faults,
             labels: Labels::default(),
             under_way: BTreeMap::new(),
-            jsonl: Lines::new(jsonl),
+            jsonl: jsonl.map(Lines::new),
             parquet,
         })
     }
@@ -110,8 +114,13 @@ impl<W: Write + Send> Tables<W> {
             let called = (row.content.interface, row.content.name.clone());
             self.under_way.insert(event.id, called);
         }
-        self.jsonl.add(&row)?;
-        self.parquet.add(&row)
+        if let Some(jsonl) = &mut self.jsonl {
+            jsonl.add(&row)?;
+        }
+        if let Some(parquet) = &mut self.parquet {
+            parquet.add(&row)?;
+        }
+        Ok(())
     }
 
     /// What the message is called that ends its way with this event.
@@ -140,8 +149,10 @@ impl<W: Write + Send> Tables<W> {
     }
 
     /// Completes the files, and returns the one with JSONL first.
-    pub(crate) fn finish(self) -> io::Result<(W, W)> {
-        Ok((self.jsonl.finish()?, self.parquet.finish()?))
+    pub(crate) fn finish(self) -> io::Result<(Option<W>, Option<W>)> {
+        let jsonl = self.jsonl.map(Lines::finish).transpose()?;
+        let parquet = self.parquet.map(ParquetTable::finish).transpose()?;
+        Ok((jsonl, parquet))
     }
 }
 

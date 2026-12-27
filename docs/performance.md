@@ -101,6 +101,29 @@ cargo build --release
 /usr/bin/time -v target/release/rusty-core sim scenarios/first-dataset.yaml runs/first-dataset >/dev/null
 ```
 
+## Recording traffic
+
+Phones that send much make a recording large, because every packet is in the event table. This is 200 cameras on
+4 gNBs for 30 s of virtual time. They exchange 0.58 million packets of up to 1,358 octets.
+
+| Recorded | Time | Events | Captures | Memory |
+|---|---|---|---|---|
+| Nothing | 2.3 to 2.6 s | | | 12 MiB |
+| Parquet | 6.1 to 6.2 s | 0.11 GB | | 42 MiB |
+| Parquet, N2, N3 and N4 | 7.9 to 8.1 s | 0.11 GB | 0.80 GB | 42 MiB |
+| JSONL, N2, N3 and N4 | 10.9 to 11.2 s | 5.09 GB | 0.80 GB | 12 MiB |
+| Both, N2, N3 and N4, the default for events | 14.5 to 15.3 s | 5.20 GB | 0.80 GB | 43 MiB |
+
+So [`tables: [parquet]`](datasets.md#events) saves 85% of the space and almost half of the time here. Every packet is in the
+events three times, because three nodes send it on its way, and JSONL has each of its octets as two digits. The data
+in simulated packets is zeros, which Parquet compresses to almost nothing. That is why it is smaller than the capture
+of N3, too.
+
+Measured on 27 December 2026 in two runs of each kind, on a shared cloud machine with 4 processors. To repeat it, change
+[`traffic.yaml`](../scenarios/traffic.yaml): four gNBs, and as its only group `count: 200`, all four in `gnbs`,
+`arrival: {start: 0s, pattern: random, within: 1s}`, `open_session_after: 500ms`, `device: camera` and
+`real_packets: "100%"`.
+
 ## Messages
 
 | Between | Messages per phone |

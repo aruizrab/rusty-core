@@ -57,6 +57,7 @@ gnbs:                        # Who may attach. Every gNB if absent.
     addresses: [127.0.0.1]   # Those that it has on N2 and N3.
 capture:
   interfaces: [n2, n3, n4]   # What to capture, if the run is recorded. Nothing if absent.
+  tables: [jsonl, parquet]   # The formats of the events, if the run is recorded. At least one.
   measure_every: 1s          # The length of the intervals for measurements.
   real_identities: false     # Record who the phones are, and not others in their place.
   user_packets: false        # Record what the phones send and receive, and not zeros.

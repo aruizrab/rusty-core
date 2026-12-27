@@ -36,6 +36,8 @@ says how a new section is made.
   `PhoneExpected`, `PhoneNotTaken`, `PhoneArrived` and `PhoneNotArrived` of a gNB, `HandedOver` and
   `NotArrived` of a phone, and the messages `HearsBetter`, `HandOver`, `Arrive` and `Arrived` on the
   radio.
+- `tables` in `capture` says whether a run writes its events as JSONL, Parquet or, as before, both. With
+  much traffic, [Parquet alone](docs/performance.md#recording-traffic) saves most of the space.
 
 ## [0.2.0] - 2026-12-26
 

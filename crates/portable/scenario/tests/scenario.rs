@@ -5,7 +5,8 @@ use std::time::Duration;
 
 use regex_lite::Regex;
 use rusty_core_scenario::{
-    Action, Interface, MisbehaviorKind, Name, Scenario, SessionType, Subscription, json_schema,
+    Action, Interface, MisbehaviorKind, Name, Scenario, SessionType, Subscription, TableFormat,
+    json_schema,
 };
 use rusty_core_types::{Dnn, PduSessionId};
 use serde_json::Value;
@@ -481,7 +482,7 @@ fn places_of_words(schema: &Value, at: &str) -> BTreeSet<String> {
 }
 
 /// Where the schema expects a word, how to get a word there in the example, and one of them.
-const WORDS: [(&str, &str, &str, &str); 14] = [
+const WORDS: [(&str, &str, &str, &str); 15] = [
     (
         "/$defs/StepFile/properties/session_type",
         "do: deregister",
@@ -499,6 +500,12 @@ const WORDS: [(&str, &str, &str, &str); 14] = [
         "[n1, n2]",
         "[n2, WORD]",
         "n1",
+    ),
+    (
+        "/$defs/CaptureFile/properties/tables/items",
+        "capture:",
+        "capture:\n  tables: [WORD]",
+        "parquet",
     ),
     (
         "/$defs/Security/properties/ciphering",
@@ -758,6 +765,29 @@ fn a_decrypted_copy_is_not_made_by_default() {
     assert_eq!(off.hash(), default.hash());
     let on = Scenario::parse(&parse(true)).unwrap();
     assert!(on.capture.decrypted_n1);
+}
+
+#[test]
+fn a_scenario_can_choose_the_formats_of_its_events() {
+    let with = |tables: &str| edited("capture:", &format!("capture:\n  tables: {tables}"));
+    let default = Scenario::parse(EXAMPLE).unwrap();
+    let every = [TableFormat::Jsonl, TableFormat::Parquet];
+    assert_eq!(default.capture.tables, every);
+    // To write it down changes nothing, in any order.
+    let spelled_out = Scenario::parse(&with("[parquet, jsonl]")).unwrap();
+    assert_eq!(spelled_out.capture.tables, every);
+    assert_eq!(spelled_out.hash(), default.hash());
+
+    let only = Scenario::parse(&with("[parquet]")).unwrap();
+    assert_eq!(only.capture.tables, [TableFormat::Parquet]);
+    let other = Scenario::parse(&with("[jsonl]")).unwrap();
+    assert_eq!(other.capture.tables, [TableFormat::Jsonl]);
+    assert_ne!(only.hash(), default.hash());
+    assert_ne!(only.hash(), other.hash());
+
+    rejects(&with("[]"), &[("tables:", "in at least one format")]);
+    let twice = with("[parquet, parquet]");
+    rejects(&twice, &[("tables:", "this format is already on line")]);
 }
 
 #[test]

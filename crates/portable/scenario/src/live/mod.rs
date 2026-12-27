@@ -12,9 +12,10 @@ use serde::{Deserialize, Deserializer};
 use serde_saphyr::Spanned;
 
 use crate::file::{
-    self, FORMAT, MIN_MEASURE_EVERY, Problems, Time, Word, check_slices, present, word,
+    self, FORMAT, MIN_MEASURE_EVERY, Problems, TablesFile, Time, Word, check_slices, check_tables,
+    present, table_formats, word,
 };
-use crate::{Ciphering, Interface, MEASURE_EVERY, Problem};
+use crate::{Ciphering, Interface, MEASURE_EVERY, Problem, TableFormat};
 
 mod keys;
 mod n6;
@@ -115,6 +116,8 @@ pub enum SctpChoice {
 pub struct LiveCapture {
     /// Interfaces to capture, sorted. Never N1, which only exists inside N2 here.
     pub interfaces: Vec<Interface>,
+    /// The formats of the event table, sorted. At least one.
+    pub tables: Vec<TableFormat>,
     /// The length of the intervals for which measurements are computed.
     pub measure_every: Duration,
     /// Whether to record the permanent identities of phones, and not others in their place.
@@ -180,6 +183,8 @@ struct CaptureFile {
     #[serde(default)]
     interfaces: Vec<Spanned<Word<Interface>>>,
     #[serde(default, deserialize_with = "present")]
+    tables: Option<TablesFile>,
+    #[serde(default, deserialize_with = "present")]
     measure_every: Option<Spanned<Time>>,
     #[serde(default)]
     real_identities: bool,
@@ -235,6 +240,7 @@ impl Configuration {
                 problems.add(interface.referenced, message);
             }
         }
+        check_tables(file.capture.tables.as_ref(), &mut problems);
         if let Some(every) = &file.capture.measure_every
             && every.value.0 < MIN_MEASURE_EVERY
         {
@@ -343,6 +349,7 @@ impl File {
             gnbs,
             capture: LiveCapture {
                 interfaces,
+                tables: table_formats(self.capture.tables),
                 measure_every: every.map_or(MEASURE_EVERY, |every| every.value.0),
                 real_identities: self.capture.real_identities,
                 user_packets: self.capture.user_packets,

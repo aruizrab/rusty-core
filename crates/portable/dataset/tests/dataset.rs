@@ -567,6 +567,31 @@ fn a_scenario_that_captures_nothing_still_has_its_events() {
     );
 }
 
+#[test]
+fn a_scenario_can_leave_out_a_table() {
+    let both = record(REGISTRATION, ());
+    let named = |tables: &str| {
+        let yaml = REGISTRATION.replace("capture:", &format!("capture:\n  tables: [{tables}]"));
+        assert_ne!(yaml, REGISTRATION);
+        record(&yaml, ())
+    };
+    for (format, file, other, writer) in [
+        ("parquet", "events.parquet", "events.jsonl", true),
+        ("jsonl", "events.jsonl", "events.parquet", false),
+    ] {
+        let one = named(format);
+        assert_eq!(one.files[file], both.files[file]);
+        assert_eq!(one.files.len(), both.files.len() - 1);
+        let manifest = json(&one, "manifest.json");
+        assert!(manifest["files"].get(file).is_some());
+        assert_eq!(manifest["files"].get(other), None);
+        assert_eq!(manifest["tables"]["schema"], 2);
+        assert_eq!(manifest["tables"].get("parquet_writer").is_some(), writer);
+        assert_eq!(one.checksum, named(format).checksum);
+        assert_ne!(one.checksum, both.checksum);
+    }
+}
+
 /// The rows of the JSONL file.
 fn rows(dataset: &Dataset<Vec<u8>>) -> Vec<Value> {
     let text = std::str::from_utf8(&dataset.files["events.jsonl"]).unwrap();

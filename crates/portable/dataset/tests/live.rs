@@ -232,3 +232,10 @@ fn user_packets_are_recorded_only_on_request() {
     let manifest: Value = serde_json::from_slice(&shown.files["manifest.json"]).unwrap();
     assert!(manifest.get("hidden_user_packets").is_none());
 }
+
+#[test]
+fn a_table_can_be_left_out() {
+    let dataset = record(", tables: [parquet]");
+    assert!(dataset.files.contains_key("events.parquet"));
+    assert!(!dataset.files.contains_key("events.jsonl"));
+}

@@ -23,7 +23,7 @@ breaks messages.
 |---|---|---|
 | `scenario.yaml` | A copy of the scenario file | By `sim` |
 | `configuration.yaml` | A copy of the [configuration](run.md#configuration), and never of the keys | By `run` |
-| `events.jsonl`, `events.parquet` | [Everything that happened](#events), as a table in two formats | Always |
+| `events.jsonl`, `events.parquet` | [Everything that happened](#events), as a table in two formats | Always, unless `tables` in `capture` names only one |
 | `metrics.txt` | The [measurements](#measurements) for Prometheus | Always |
 | `n1.pcapng` | The messages between phones and the AMF (NAS) | If `interfaces` in `capture` has `n1` |
 | `n1-decrypted.pcapng` | The same, [without encryption](#encrypted-messages) | If `decrypted_n1` in `capture` is `true` |
@@ -64,10 +64,22 @@ Parquet files also depend on the program that writes them, so its version is fix
 | `repeatable` | `false` if radios outside took part. Then `scenario` and `seed` are missing. Otherwise this key is |
 | `replaced_identities` | `true` if the permanent identities are [not the real ones](run.md#what-a-recording-says-about-people). Otherwise this key is missing |
 | `hidden_user_packets` | `true` if the packets of phones are zeros. Otherwise this key is missing |
-| `tables` | Version of the columns of the [event tables](#events) (`schema`), and what wrote the Parquet file (`parquet_writer`) |
+| `tables` | Version of the columns of the [event tables](#events) (`schema`), and what wrote the Parquet file (`parquet_writer`), if there is one |
 | `files` | Length in octets and SHA-256 of each file |
 
 ## Events
+
+A run writes its events in two formats. To save disk space and time, `capture` can name one of them:
+
+```yaml
+capture:
+  interfaces: []
+  tables: [parquet]   # Or [jsonl]. Both if absent.
+```
+
+Parquet is the one to keep for runs with much traffic. JSONL writes each octet of a message as two digits, so it takes
+many times the space, and most of the time that recording adds ([numbers](performance.md#recording-traffic)). `files` in
+the manifest says which ones a run has. There is no run without any, because every recording has its events.
 
 `events.jsonl` and `events.parquet` have the same rows, one for each event, in the order
 in which things happened. Any tool for tables reads them. With
