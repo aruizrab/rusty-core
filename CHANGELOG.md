@@ -41,7 +41,8 @@ says how a new section is made.
   the signal. See [Movement](docs/scenarios.md#movement). They report where they are in the events of
   a run as `Measured`. Its numbers can be negative, unlike all others so far.
 - Packets for a phone without a connection wait in the UPF, up to 32 messages for each session and
-  64 MiB for all of them, and reach the phone once it is back. In the events of a run, `Buffered` and `NotReported` are new.
+  64 MiB for all of them, and reach the phone once it is back. In the events of a run, `Buffered` (also for early packets of a phone that moves), `NotReported`
+  and the reason `AllBuffersFull` of `Dropped` are new.
 - The core pages a phone without a connection when packets for it arrive. New in the events of a run
   are `Paged` and `NotReached` of the AMF, `PhonePaged` of a gNB, `Paged` of a phone, and the messages
   `Listen`, `StopListening` and `Page` on the radio.

@@ -58,6 +58,12 @@ impl Smf {
                 return self.complete_handover(id, update, ctx);
             }
             (HandoverState::Cancelled, None, None) => {
+                let session = self.data_sessions.contexts.get(&id);
+                let handover = session.and_then(|session| session.handover.as_deref());
+                // Before, the tunnel is still the one of the last handover.
+                if let Some(Handover::Prepared(_)) = handover {
+                    self.relay_not_needed(id, ctx);
+                }
                 self.set_handover(id, None);
                 Ok(Updated::default())
             }

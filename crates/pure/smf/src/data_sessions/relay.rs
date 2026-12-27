@@ -46,6 +46,8 @@ enum RelayStage {
         update: Asker,
         /// The flows whose packets the new gNB wants.
         flows: Vec<Qfi>,
+        /// Whether the UPF has one from the handover before, which this one replaces.
+        has_old: bool,
     },
     Ready,
     /// The UPF was asked to remove it.
@@ -96,6 +98,7 @@ impl Smf {
             stage: RelayStage::Creating {
                 update,
                 flows: flows.to_vec(),
+                has_old,
             },
             timer: ctx.set_timer(LIFETIME, Timer::Relay(id)),
             then: None,
@@ -131,12 +134,18 @@ impl Smf {
         let (then, timer) = (asked.then.take(), asked.timer);
         let stage = core::mem::replace(&mut asked.stage, RelayStage::Ready);
         let tunnel = created.and_then(rules::relay_tunnel);
-        if tunnel.is_none() {
+        // If the UPF refuses, it still has what it had (TS 29.244 §6.3.3.3). Then the timer tries again.
+        let keeps_old = created.is_none()
+            && match stage {
+                RelayStage::Creating { has_old, .. } => has_old,
+                RelayStage::Ready | RelayStage::Removing => true,
+            };
+        if tunnel.is_none() && !keeps_old {
             *relay = None;
             ctx.cancel_timer(timer);
         }
         let seid = *user_plane;
-        if let RelayStage::Creating { update, flows } = stage {
+        if let RelayStage::Creating { update, flows, .. } = stage {
             let forwarding = tunnel.map(|tunnel| (tunnel, &flows[..]));
             // Encoding never fails with the flows that a gNB listed.
             let command = command(forwarding).or_else(|| command(None));
@@ -168,6 +177,16 @@ impl Smf {
             relay.then = Some(change);
         } else if self.modify(seid, change.request(), ctx).is_err() {
             self.user_plane_failed(id, SmCause::NetworkFailure, ctx);
+        }
+    }
+
+    /// The phone stays at the old gNB, so nobody needs the tunnel. Until it is gone, the other gNB
+    /// could send as the phone.
+    pub(super) fn relay_not_needed(&mut self, id: SmContextRef, ctx: &mut Ctx<'_, Self>) {
+        let session = self.data_sessions.contexts.get(&id);
+        if let Some(relay) = session.and_then(|session| session.relay.as_ref()) {
+            ctx.cancel_timer(relay.timer);
+            self.relay_expired(id, ctx);
         }
     }
 

@@ -739,6 +739,20 @@ fn handover_requests(amf_ue_id: AmfUeNgapId, ran_ue_id: RanUeNgapId) -> [ngap::M
     [required.into(), notify.into(), cancel.into(), status.into()]
 }
 
+/// TS 38.413 §8.4.7. An old gNB that numbers packets sends it, but this one numbers none.
+#[test]
+fn takes_the_status_of_radio_bearers_and_ignores_it() {
+    let mut bench = Bench::with_phone(7);
+    let status = |amf, ran| ngap::DownlinkRanStatusTransfer {
+        amf_ue_id: amf_id(amf),
+        ran_ue_id: RanUeNgapId(ran),
+        status: ngap::BearerStatus(vec![1]),
+    };
+    assert_eq!(bench.amf(status(7, 0)), []);
+    let done = bench.amf(status(7, 5));
+    assert_eq!(done[0], Did::ToAmf(error(Some(7), Some(5), UNKNOWN).into()));
+}
+
 /// TS 38.413 §10.4. The AMF must not wait for an answer.
 #[test]
 fn refuses_handovers_that_make_no_sense() {

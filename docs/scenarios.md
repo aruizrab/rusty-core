@@ -479,6 +479,9 @@ gNB until the phone is there. When it stops waiting, it gives the phone what it 
 order, and for 5 more seconds what still comes from the old gNB.
 More packets for a phone that is not there yet are lost.
 
+The core gives up a handover without Xn if the SMF or the UPF does not answer for a second. The phone then stays at its
+gNB, and the next measurement can start another try.
+
 The [event tables](datasets.md#where-phones-are) say where each phone was and what it heard. That is a row
 for each phone and measurement, so choose a longer `measure_every` for many phones.
 

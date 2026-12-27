@@ -2942,6 +2942,59 @@ fn a_upf_can_refuse_to_pass_packets_on() {
     assert_eq!(core.sent(), []);
 }
 
+/// It changes nothing then (TS 29.244 §6.3.3.3), so the tunnel from before is still there.
+#[test]
+fn a_upf_can_refuse_to_replace_or_remove_the_tunnel() {
+    let refusal = pfcp::Cause::RequestRejected;
+    let mut core = Core::new();
+    let context = core.opened(1);
+    core.prepare(context, wants_all());
+    core.updated().0.unwrap();
+    let first = relay_of_upf(&core);
+    assert!(first.is_some());
+    // The next handover does without.
+    let caught = core.catch(common::MODIFICATION);
+    core.prepare(context, wants_all());
+    core.upf_refuses(&caught, refusal);
+    assert_eq!(commanded(core.updated().0), NOT_FORWARDED);
+    assert_eq!(relay_of_upf(&core), first);
+    // The SMF has not forgotten it, and tries again if that is refused too.
+    let caught = core.catch(common::MODIFICATION);
+    core.network.run(SECONDS * 30);
+    core.upf_refuses(&caught, refusal);
+    core.network.fate = Box::new(deliver);
+    assert_eq!(relay_of_upf(&core), first);
+    core.network.run(SECONDS * 31);
+    assert_eq!(relay_of_upf(&core), None);
+    core.prepare(context, wants_all());
+    assert_ne!(commanded(core.updated().0), NOT_FORWARDED);
+}
+
+/// The other gNB must not be able to send as the phone for longer than needed.
+#[test]
+fn the_tunnel_goes_when_the_phone_stays() {
+    let mut core = Core::new();
+    let context = core.opened(1);
+    core.prepare(context, wants_all());
+    core.updated().0.unwrap();
+    let answer = core.hand_over(context, HandoverState::Cancelled, None);
+    assert_eq!(answer, DONE);
+    assert_eq!(relay_of_upf(&core), None);
+
+    // One of a handover that worked stays when the next one is cancelled early.
+    core.prepare(context, wants_all());
+    core.updated().0.unwrap();
+    core.hand_over(context, HandoverState::Completed, None)
+        .unwrap();
+    core.hand_over(context, HandoverState::Preparing, Some(wants_to_move()))
+        .unwrap();
+    core.hand_over(context, HandoverState::Cancelled, None)
+        .unwrap();
+    assert!(relay_of_upf(&core).is_some());
+    core.network.run(SECONDS * 31);
+    assert_eq!(relay_of_upf(&core), None);
+}
+
 /// The UPF gets one change of a session at a time, so the next one waits.
 #[test]
 fn what_comes_next_waits_for_the_upf() {
