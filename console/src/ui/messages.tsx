@@ -308,7 +308,7 @@ function Aside({ run, row, isLost }: { run: Run; row: number; isLost: boolean })
     const message = run.message[row] as number;
     return (
       <i>
-        {message === NONE ? "" : `${nameOf(run, message)} of `}
+        {message < 0 ? "" : `${nameOf(run, message)} of `}
         {node}
       </i>
     );

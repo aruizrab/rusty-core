@@ -9,7 +9,7 @@ import { openParquet } from "./parquet.ts";
 import { kindNumber, LIMIT, type Run, TableBuilder } from "./run.ts";
 import type { Source, Span } from "./source.ts";
 
-/** Only the whole run says which phone an event is about, so all of it is in memory for a while. This many events take about 2 GB. */
+/** Only the whole run says which phone an event is about, so all of it is in memory for a while, also for a part. This many events take about 2 GB. */
 const SEARCHED = 16_000_000;
 
 /** What part of a run to open. */
@@ -77,17 +77,56 @@ export async function load(
   limit = LIMIT,
   searched = SEARCHED,
 ): Promise<Loaded> {
+  const { span, phones } = part;
   const tooMany = `Phones can be looked up in up to ${searched.toLocaleString("en")} events, and this run has more. Open a span of time instead.`;
-  if (part.phones && source.isExact && source.events > searched) throw new Error(tooMany);
+  if (phones && source.isExact && source.events > searched) throw new Error(tooMany);
+  if (!span && !phones) return read(source, undefined, limit, progress);
+
+  if (source.events <= searched) {
+    const whole = await read(source, undefined, searched, progress);
+    if (!whole.isCut) {
+      if (span) return within(whole, span, source.end, limit);
+      const { found, missing } = find(whole.run, phones ?? []);
+      const names = missing.join(", ");
+      if (found.size === 0) throw new Error(`There is no phone ${names} in this run.`);
+      const notes = missing.length > 0 ? [`There is no phone ${names} in it.`] : [];
+      return { ...only(whole.run, { phones: found }, limit), notes: [...whole.notes, ...notes] };
+    }
+  }
+  if (!span) throw new Error(tooMany);
+  const loaded = await read(source, span, limit, progress);
+  if (span.from > 0) {
+    loaded.notes.push(
+      "The run is too large to look at what came before. So what began there can lack its phone and procedure, and is then missing from the list of the phone.",
+    );
+  }
+  return loaded;
+}
+
+function within({ run, notes }: Loaded, span: Span, end: number, limit: number): Loaded {
+  const part = only(run, { span }, limit);
+  if (part.run.count === 0) throw new Error(NOTHING);
+  part.run.goesOn ||= span.to < end;
+  return { ...part, notes };
+}
+
+const NOTHING = "There is no event in this part of the run.";
+
+async function read(
+  source: Source,
+  span: Span | undefined,
+  limit: number,
+  progress: (share: number) => void,
+): Promise<Loaded> {
   const table = new TableBuilder();
   const earlier = new Glimpses();
   let isCut = false;
   const { isCutShort } = await source.read(
-    part.span ?? { from: 0, to: Number.POSITIVE_INFINITY },
+    span ?? { from: 0, to: Number.POSITIVE_INFINITY },
     {
       before: (row) => earlier.see(row),
       add: (row) => {
-        if (table.count === (part.phones ? searched : limit)) {
+        if (table.count === limit) {
           isCut = true;
           return false;
         }
@@ -97,30 +136,22 @@ export async function load(
     },
     progress,
   );
-  if (table.count === 0) throw new Error("There is no event in this part of the run.");
+  if (table.count === 0) throw new Error(NOTHING);
   const notes = isCutShort ? ["The last line of the table is not complete, so the recording was cut short there."] : [];
-  const goesOn = isCut || (part.span !== undefined && part.span.to < source.end);
-  const run = derive(table.finish(), earlier, goesOn);
+  const run = derive(table.finish(), earlier, isCut || (span !== undefined && span.to < source.end));
   await nameByNumber(run, source, earlier);
-  if (!part.phones) return { run, isCut, notes };
-
-  if (isCut) throw new Error(tooMany);
-  const { phones, missing } = find(run, part.phones);
-  const names = missing.join(", ");
-  if (phones.size === 0) throw new Error(`There is no phone ${names} in this run.`);
-  if (missing.length > 0) notes.push(`There is no phone ${names} in it.`);
-  return { ...only(run, phones, limit), notes };
+  return { run, isCut, notes };
 }
 
 /** Finds phones by their names in any spelling, because the user typed them. */
-function find(run: Run, typed: string[]): { phones: Set<number>; missing: string[] } {
-  const phones = new Set<number>();
+function find(run: Run, typed: string[]): { found: Set<number>; missing: string[] } {
+  const found = new Set<number>();
   const missing = typed.filter((name) => {
-    const found = run.phones.filter(({ node }) => run.nodes[node]?.toLowerCase() === name.toLowerCase());
-    for (const { node } of found) phones.add(node);
-    return found.length === 0;
+    const same = run.phones.filter(({ node }) => run.nodes[node]?.toLowerCase() === name.toLowerCase());
+    for (const { node } of same) found.add(node);
+    return same.length === 0;
   });
-  return { phones, missing };
+  return { found, missing };
 }
 
 /** Finds the phone of reports that only say it by its number, which its first event has. */

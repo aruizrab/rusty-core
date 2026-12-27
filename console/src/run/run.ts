@@ -75,6 +75,8 @@ export interface Run extends Table {
    * arrived after the open part. For what happened to it, the row in which it was sent.
    */
   message: Int32Array;
+  /** Where the octets and `data` of an event are in the file. The table has those of a message only where it was sent or changed. */
+  content: Float64Array;
   /** 1 for messages that arrived and led to nothing. */
   idle: Uint8Array;
   /** If there is more of the run after the last row. */

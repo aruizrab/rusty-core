@@ -5,7 +5,7 @@ import { PROCEDURES } from "./derive.ts";
 import type { Dataset } from "./files.ts";
 import { load, open, type Part } from "./load.ts";
 import type { Run } from "./run.ts";
-import { effectsOf, lostBefore, neverArrived } from "./view.ts";
+import { effectsOf, lostBefore, neverArrived, show } from "./view.ts";
 
 const file = async (name: string) =>
   new File([await readFile(new URL(`../../example/${name}`, import.meta.url))], name);
@@ -31,8 +31,8 @@ describe("a run", () => {
     assert.equal(one.about.end, other.about.end);
     assert.equal(one.about.events, lines.length);
     // Only the places in the files differ.
-    const { place: places, ...run } = one.run;
-    const { place: otherPlaces, ...otherRun } = other.run;
+    const { place: places, content: _, ...run } = one.run;
+    const { place: otherPlaces, content: __, ...otherRun } = other.run;
     assert.deepEqual(run, otherRun);
     for (let row = 0; row < run.count; row++) {
       const content = await one.source.content(places[row] as number);
@@ -95,6 +95,7 @@ describe("a run", () => {
     );
     assert.ok(about("PathSwitchRequest").has("bus-1: Handover"));
     assert.deepEqual(about("HeartbeatRequest"), new Set(["undefined: Heartbeat"]));
+    assert.ok(![...about("Associate")].some((what) => /^(bus|phone)/.test(what)));
     // A handover of bus-1 makes the core notice that the session of phone-1 is lost.
     const closed = rows(
       run,
@@ -123,7 +124,8 @@ describe("a part of a run", () => {
   test("has phones that sent nothing in it", async () => {
     for (const table of [{ parquet }, { jsonl }]) {
       const { run } = await read(table, { span: { from: 30.6e9, to: 31.9e9 } });
-      assert.ok(!run.interfaces.includes("n1") && !run.interfaces.includes("radio"));
+      const used = new Set(run.interface);
+      assert.ok(!used.has(run.interfaces.indexOf("n1")) && !used.has(run.interfaces.indexOf("radio")));
       assert.deepEqual(
         run.phones.map(({ node }) => run.nodes[node]),
         ["bus-1", "bus-2"],
@@ -135,6 +137,37 @@ describe("a part of a run", () => {
     const { run, notes } = await read({ parquet }, { phones: ["Phone-1", "nobody"] });
     assert.equal(run.phones.length, 1);
     assert.deepEqual(notes, ["There is no phone nobody in it."]);
+  });
+
+  test("of time shows each phone just as the whole run does", async () => {
+    for (const table of [{ parquet }, { jsonl }]) {
+      const { source, run: whole } = await read(table);
+      for (const span of [
+        { from: 7e9, to: 20e9 },
+        { from: 20.02e9, to: 30e9 },
+        { from: 39.7e9, to: 48e9 },
+      ]) {
+        const { run, notes } = await load(source, { span }, () => {});
+        assert.deepEqual(notes, []);
+        const said = (from: Run) =>
+          rows(from, (row) => (from.time[row] as number) >= span.from && (from.time[row] as number) <= span.to).map(
+            (row) => [from.id[row], from.phone[row], from.procedure[row], from.idle[row], from.content[row]],
+          );
+        assert.deepEqual(said(run), said(whole));
+        assert.ok(rows(run, (row) => run.cause[row] === -2 && (run.phone[row] as number) >= 0).length > 0);
+        const inList = (from: Run, phone: number) => {
+          const all = { groups: new Set<never>(), procedure: undefined, routine: false };
+          const { lines } = show(from, { ...all, phone, ...span });
+          return Array.from(lines).flatMap((row) => (row < 0 ? [] : [from.id[row]]));
+        };
+        for (const { node } of run.phones) assert.deepEqual(inList(run, node), inList(whole, node));
+      }
+      // More events than can be in memory: only what is in the span is known.
+      const part = await load(source, { span: { from: 20.02e9, to: 30e9 } }, () => {}, 4000, 1000);
+      assert.match(part.notes.join(), /can lack its phone and procedure/);
+      assert.ok(part.run.content.includes(-2));
+      assert.deepEqual((await load(source, { span: { from: 0, to: 9e9 } }, () => {}, 4000, 1000)).notes, []);
+    }
   });
 
   test("shows some phones just as the whole run does", async () => {

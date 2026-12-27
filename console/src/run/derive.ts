@@ -60,6 +60,7 @@ export function derive(table: Table, earlier = new Glimpses(), goesOn = false): 
     outside: outsideOf(table),
     phone,
     message,
+    content: contentOf(table),
     idle: idleOf(table, message),
     procedure: proceduresOf(table, roles, phone),
     phones: listPhones(table, roles, phone),
@@ -160,11 +161,20 @@ function phonesOf({ count, kind, node, peer, cause, name, names }: Table, roles:
   }
   const ofNetwork = new Set(["NgSetupRequest", "XnSetupRequest", "AssociationSetupRequest", "HeartbeatRequest"]);
   const isOfNetwork = names.map((text) => ofNetwork.has(text));
+  // Nor are the timers after which they do.
+  const isForNetwork = new Uint8Array(count);
+  for (let row = 0; row < count; row++) {
+    const timer = cause[row] as number;
+    if (kind[row] !== kinds.sent || !isOfNetwork[name[row] as number]) continue;
+    if (timer < 0 || kind[timer] !== kinds.timer_expired) continue;
+    isForNetwork[timer] = 1;
+    if ((cause[timer] as number) >= 0) isForNetwork[cause[timer] as number] = 1;
+  }
   for (let row = 0; row < count; row++) {
     // A start is about the node, and a measurement about more than its cause. What nodes agree on
     // among themselves is about no phone, even if one made them notice that they have to.
     if (phone[row] !== NONE || kind[row] === kinds.started || kind[row] === kinds.measured) continue;
-    if (kind[row] === kinds.sent && isOfNetwork[name[row] as number]) continue;
+    if (isForNetwork[row] || (kind[row] === kinds.sent && isOfNetwork[name[row] as number])) continue;
     const from = cause[row] as number;
     if ((later[row] as number) >= 0) phone[row] = later[row] as number;
     else if (from >= 0) phone[row] = phone[from] as number;
@@ -228,6 +238,19 @@ function messagesOf({ count, kind, cause, name, names }: Table, goesOn: boolean)
   return message;
 }
 
+/** Where the content of each event is. For an arrival whose message was sent before the first row, nobody knows. */
+function contentOf({ count, kind, cause, name, names, place }: Table): Float64Array {
+  const content = place.slice();
+  const changed = names.indexOf("Changed");
+  for (let row = 0; row < count; row++) {
+    if (kind[row] !== kinds.received && kind[row] !== kinds.lost) continue;
+    let from = cause[row] as number;
+    while (from >= 0 && kind[from] === kinds.fault && name[from] !== changed) from = cause[from] as number;
+    if (from !== NONE) content[row] = from >= 0 ? (place[from] as number) : OUTSIDE;
+  }
+  return content;
+}
+
 function outsideOf({ nodes, node }: Table): boolean[] {
   const acts = new Uint8Array(nodes.length);
   for (const number of node) acts[number] = 1;
@@ -242,7 +265,11 @@ function idleOf({ count, kind, cause }: Table, message: Int32Array): Uint8Array 
   );
 }
 
-function listPhones({ count, kind, nodes }: Table, roles: Role[], about: Int32Array): Phone[] {
+export function listPhones(
+  { count, kind, nodes }: Pick<Table, "count" | "kind" | "nodes">,
+  roles: Role[],
+  about: Int32Array,
+): Phone[] {
   const messages = new Uint32Array(nodes.length);
   const faults = new Uint32Array(nodes.length);
   for (let row = 0; row < count; row++) {

@@ -230,23 +230,23 @@ function Effects({ run, row }: { run: Run; row: number }) {
   );
 }
 
-/** The row that has the octets and `data`. The table has them only where a message was sent or changed. */
+/** The row that has the octets and `data` of this one, or `OUTSIDE` if it is not in the open part. */
 function rowWithContent(run: Run, row: number): number {
-  if (run.kind[row] !== kinds.received && run.kind[row] !== kinds.lost) return row;
-  let from = run.cause[row] as number;
-  while (from >= 0 && run.kind[from] === kinds.fault && run.names[run.name[from] as number] !== "Changed") {
-    from = run.cause[from] as number;
-  }
-  return from === OUTSIDE || from === NONE ? row : from;
+  const place = run.content[row] as number;
+  let from = row;
+  while (from >= 0 && run.place[from] !== place) from = run.cause[from] as number;
+  return from < 0 ? OUTSIDE : from;
 }
 
 function Contents({ run, row }: { run: Run; row: number }) {
   const source = rowWithContent(run, row);
+  const place = run.content[row] as number;
   const content = useSignal<Content | { error: string } | undefined>(undefined);
   useEffect(() => {
+    if (place === OUTSIDE) return;
     let isOpen = true;
     openReader()
-      .content(run.place[source] as number)
+      .content(place)
       .catch((error: unknown) => ({ error: messageOf(error) }))
       .then((found) => {
         if (isOpen) content.value = found;
@@ -254,8 +254,9 @@ function Contents({ run, row }: { run: Run; row: number }) {
     return () => {
       isOpen = false;
     };
-  }, [run, source, content]);
+  }, [place, content]);
   const found = content.value;
+  if (place === OUTSIDE) return <p class="soft">Its content is outside of the part that is open.</p>;
   if (!found) return null;
   if ("error" in found) {
     return (
@@ -278,7 +279,11 @@ function Contents({ run, row }: { run: Run; row: number }) {
           <h3>
             {count(octets.length, "octet")} <Copy text={() => hex(octets)} />
           </h3>
-          {source !== withoutArrival(run, row) && <p class="soft">As in “{sentence(run, source)}”.</p>}
+          {source === OUTSIDE ? (
+            <p class="soft">As it was sent, before the part that is open.</p>
+          ) : (
+            source !== withoutArrival(run, row) && <p class="soft">As in “{sentence(run, source)}”.</p>
+          )}
           <pre>{dump(octets.subarray(0, MOST_OCTETS))}</pre>
           {octets.length > MOST_OCTETS && (
             <p class="soft">Only the first {MOST_OCTETS.toLocaleString("en")} are shown.</p>

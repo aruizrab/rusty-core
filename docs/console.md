@@ -46,7 +46,9 @@ If radios outside took part, as with [`run`](run.md), the table does not name th
 ## Large runs
 
 Up to 4 million events open at once. In a test, a run of 3.7 million took 4 seconds from Parquet and 13 from JSONL. For a larger one, the
-console first asks for a part of it: a span of time, or some phones over the whole run. The list of
-a phone is then the same as in the whole run, with the causes of its events and what these led to directly. To find phones, the console
-reads all of the run, which works for up to 16 million events. Where something can be outside of the open part, such as the arrival
-of a message, the details of an event say so.
+console first asks for a part of it: a span of time, or some phones over the whole run. Both show
+what the whole run would, also which phone and procedure an event belongs to. Some phones come with the causes of their events and what these
+led to directly. Where something is outside of the open part, such as the arrival of a message, the details of an event say so.
+
+For that, the console reads all of the run, which works for up to 16 million events. A larger run opens only as a span of time, and what
+began before the span can lack its phone and procedure there. The console says so above the list.
