@@ -362,8 +362,9 @@ out, give a gNB the key `xn` with those that it connects to, or `xn: []` for non
 connection, and those without the key want all. A capture of `xn` has their messages.
 
 A gNB asks the others once the core has accepted it, or a second later if its identity is higher than theirs, so
-that usually only one of the two asks. It asks again after 5 seconds without an answer. If it is turned down, it
-waits for as long as the other gNB says, or 60 seconds. Phones are not handed over that way yet, but always through the AMF ([#203](https://github.com/aruizrab/rusty-core/issues/203)).
+that usually only one of the two asks. It asks again after 5 seconds without an answer. If one of the two
+turns the other down, they have no connection until one asks again. That is after as long as the refusal says,
+or 60 seconds. Phones are not handed over that way yet, but always through the AMF ([#203](https://github.com/aruizrab/rusty-core/issues/203)).
 Packets that are still at the old gNB when the phone has left are lost.
 
 The [event tables](datasets.md#where-phones-are) say where each phone was and what it heard. That is a row

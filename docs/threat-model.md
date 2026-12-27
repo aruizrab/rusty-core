@@ -20,7 +20,7 @@ released programs leave out the command `run` until this is there ([#369](https:
 | What | Where it is | If it gets out or is changed |
 |---|---|---|
 | Subscriber keys (K, OPc) and the private key of the home network | The UDM and the simulated SIMs, `keys.json` if a scenario asks for it, and the [key file](run.md#keys) of a core in real time | Today they are test keys that anyone with the scenario can compute. Configured keys would let someone be that subscriber or read their identity |
-| Keys that follow from them, from K_AUSF to K_gNB | AUSF, AMF, phone, gNB, messages under way and saved state | Someone can read and forge the messages of a phone |
+| Keys that follow from them, from K_AUSF to K_gNB | AUSF, AMF, phone, gNB, messages under way, later also between gNBs, and saved state | Someone can read and forge the messages of a phone |
 | Identities, places and traffic of subscribers | AMF, SMF, UDM, UPF and every recording, most openly the event tables and `n1-decrypted.pcapng` | Harmless for simulated phones, personal data for real ones, which `run` [leaves out in part](run.md#what-a-recording-says-about-people) |
 | The truth of a recording | The run directory | Research and models rest on false data |
 | The computer or cluster that runs the core | | Someone else controls it or makes it useless |
@@ -54,7 +54,7 @@ released programs leave out the command `run` until this is there ([#369](https:
 | Command line | `sim`, `validate`, `schema`; text and an exit code | [scenarios.md](scenarios.md#run) |
 | Scenario file | One YAML file, read whole and checked before anything runs | [scenarios.md](scenarios.md#format) |
 | Run directory | New files with the rights that the user's system gives by default. Nothing is overwritten | [datasets.md](datasets.md) |
-| N1, N2, N3, N4 and N6 of `sim` | Real messages, but only between simulated nodes in one process. No socket is opened | [architecture.md](architecture.md#rules) |
+| N1, N2, N3, N4, N6 and Xn of `sim` | Real messages, but only between simulated nodes in one process. No socket is opened | [architecture.md](architecture.md#rules) |
 | N2 (SCTP 38412) and N3 (UDP 2152) | Only in programs that were built with `run`. Whoever reaches the ports can send to them, or only the gNBs on a list. Without a configured address, that is only the same machine | [run.md](run.md) |
 | Configuration and keys of `run` | Two YAML files, read whole and checked before a socket opens. It warns if others can read the keys | [run.md](run.md#configuration) |
 | N6 to real networks | Only in programs that were built with `run`, and only if the configuration opens it. Pings and UDP of phones, from ordinary sockets of the program, or all their IPv4 packets through a TUN device that somebody made for it | [run.md](run.md#real-networks) |

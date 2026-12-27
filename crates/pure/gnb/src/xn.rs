@@ -83,7 +83,15 @@ impl Links {
         self.by_gnb.get(&gnb).is_some_and(|link| link.is_up)
     }
 
-    /// Whether an answer of the other gNB was awaited, which has come now.
+    /// Whether the gNB may ask now, because it neither waits for an answer nor has to wait before it
+    /// asks (§8.4.1.3).
+    fn may_ask(&self, gnb: NodeId) -> bool {
+        let link = self.by_gnb.get(&gnb);
+        link.is_none_or(|link| !link.is_up && link.timer.is_none())
+    }
+
+    /// Whether an answer of the other gNB was awaited, which has come now. If both have asked, this
+    /// one decides whether they are connected (§8.4.1.4).
     fn answered(&mut self, gnb: NodeId, is_up: bool, ctx: &mut Ctx<'_>) -> bool {
         let Some(link) = self.by_gnb.get_mut(&gnb).filter(|link| link.is_asked) else {
             return false;
@@ -92,7 +100,7 @@ impl Links {
             ctx.cancel_timer(timer);
         }
         link.is_asked = false;
-        link.is_up |= is_up;
+        link.is_up = is_up;
         true
     }
 }
@@ -136,10 +144,11 @@ impl Gnb {
         peers.map(|(gnb, _)| *gnb)
     }
 
-    /// Asks all neighbors for a connection that have none yet.
+    /// Asks all neighbors for a connection that have none yet and may be asked.
     pub(crate) fn set_up_xn(&mut self, ctx: &mut Ctx<'_>) {
         let neighbors = self.config.neighbors.iter();
-        let peers = neighbors.filter(|(gnb, neighbor)| neighbor.has_xn && !self.links.is_up(**gnb));
+        let peers =
+            neighbors.filter(|(gnb, neighbor)| neighbor.has_xn && self.links.may_ask(**gnb));
         let own = self.config.id;
         let peers: Vec<_> = peers
             .map(|(gnb, neighbor)| (*gnb, own < neighbor.id))
@@ -197,6 +206,9 @@ impl Gnb {
             Ok(received) => received,
             Err(error) => {
                 if let Some(answer) = error.answer() {
+                    if matches!(answer, Xnap::XnSetupFailure(_)) {
+                        self.turned_down(gnb, ctx);
+                    }
                     send_xn(gnb, answer, ctx);
                 }
                 ctx.emit(|| Event::XnUndecodable { gnb, error });
@@ -265,6 +277,7 @@ impl Gnb {
         let amf_regions = self.links.regions();
         // §8.4.1.3 leaves the causes to us.
         let refusal = if !self.is_named(gnb, request.gnb) {
+            self.turned_down(gnb, ctx);
             Some((UNSPECIFIED, None))
         } else if amf_regions.is_empty() {
             Some((WRONG_STATE, Some(TimeToWait::Seconds10)))
@@ -302,15 +315,24 @@ impl Gnb {
         }
     }
 
-    /// Asks again, but not before the other gNB allows it (§8.4.1.3). If the other one has asked in
-    /// the meantime, the connection is there and stays.
+    /// The other gNB gets a refusal, so there is no connection, whatever it answers to a request
+    /// that is still open (§8.4.1.4). This gNB asks again later.
+    fn turned_down(&mut self, gnb: NodeId, ctx: &mut Ctx<'_>) {
+        if self.config.peer(gnb).is_some() {
+            self.ask_later(gnb, REFUSED_TIMEOUT, ctx);
+        }
+        if let Some(link) = self.links.by_gnb.get_mut(&gnb) {
+            link.is_up = false;
+            link.is_asked = false;
+        }
+    }
+
+    /// There is no connection, even if the other gNB has asked too (§8.4.1.4). Asks again, but not
+    /// before the other one allows it (§8.4.1.3).
     fn xn_refused(&mut self, gnb: NodeId, failure: &XnSetupFailure, ctx: &mut Ctx<'_>) {
         let wanted = failure.time_to_wait.and_then(duration);
-        let is_missing = !self.links.is_up(gnb);
-        let retry_after = is_missing.then(|| wanted.unwrap_or(REFUSED_TIMEOUT));
-        if let Some(delay) = retry_after {
-            self.ask_later(gnb, delay, ctx);
-        }
+        let retry_after = wanted.unwrap_or(REFUSED_TIMEOUT);
+        self.ask_later(gnb, retry_after, ctx);
         ctx.emit(|| Event::XnRefused {
             gnb,
             cause: failure.cause,

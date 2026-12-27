@@ -284,18 +284,17 @@ pub enum Event {
         /// The other gNB.
         gnb: NodeId,
     },
-    /// Another gNB does not want a connection over Xn.
+    /// Another gNB does not want a connection over Xn. If there was one, it is gone.
     XnRefused {
         /// The other gNB.
         gnb: NodeId,
         /// Why. It should say so.
         cause: Option<xnap::Cause>,
-        /// After what time the gNB asks again. If absent, the two are connected already, because the
-        /// other gNB asked too.
-        retry_after: Option<Duration>,
+        /// After what time the gNB asks again.
+        retry_after: Duration,
     },
     /// The gNB turned down the connection over Xn that another one asked for, or an answer that came
-    /// from somebody else. One that exists stays.
+    /// from somebody else. If there was a connection, it is gone.
     XnNotSetUp {
         /// The other gNB.
         gnb: NodeId,

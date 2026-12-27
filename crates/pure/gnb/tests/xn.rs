@@ -279,8 +279,9 @@ fn a_gnb_without_an_amf_wants_to_be_asked_later() {
     assert_eq!(bench.amf(setup_response())[1..], [asked()]);
 }
 
+/// TS 38.423 §8.4.1.4: both have asked, and one of them does not want the connection.
 #[test]
-fn a_late_refusal_changes_nothing() {
+fn one_refusal_is_enough_if_both_ask() {
     let mut bench = started(1);
     bench.amf(setup_response());
     send(&mut bench, OTHER_GNB, &request(2, "000002"));
@@ -288,12 +289,52 @@ fn a_late_refusal_changes_nothing() {
     let refused = Event::XnRefused {
         gnb: OTHER_GNB,
         cause: Some(UNSPECIFIED),
-        retry_after: None,
+        retry_after: Duration::from_secs(60),
     };
     assert_eq!(done, [Did::Reported(refused)]);
-    assert!(bench.gnb().has_xn_with(OTHER_GNB));
-    assert_eq!(bench.gnb().missing_xn().count(), 0);
-    assert_eq!(bench.run_until(after(100_000)), []);
+    assert_eq!(bench.gnb().missing_xn().collect::<Vec<_>>(), [OTHER_GNB]);
+    assert_eq!(bench.run_until(after(59_999)), []);
+    assert_eq!(bench.run_until(after(60_000)), [asked()]);
+
+    // Without its tracking areas, element 75.
+    let mut incomplete = request(2, "000002").encode().unwrap();
+    let at = incomplete.windows(3).position(|part| part == [0, 75, 0]);
+    incomplete[at.unwrap() + 1] = 0xFF;
+    for refused in [request(7, "000002").encode().unwrap(), incomplete] {
+        let mut bench = started(1);
+        bench.amf(setup_response());
+        let done = bench.send(OTHER_GNB, Message::Xn(refused));
+        assert!(matches!(
+            done[0],
+            Did::ToGnb(OTHER_GNB, xnap::Message::XnSetupFailure(_))
+        ));
+        let done = send(&mut bench, OTHER_GNB, &response(2, "000002"));
+        assert_eq!(done, [unexpected(OTHER_GNB)]);
+        assert!(!bench.gnb().has_xn_with(OTHER_GNB));
+        assert_eq!(bench.run_until(after(59_999)), []);
+        assert_eq!(bench.run_until(after(60_000)), [asked()]);
+    }
+}
+
+/// TS 38.423 §8.4.1.3.
+#[test]
+fn a_new_association_with_the_amf_does_not_end_the_wait() {
+    for (answer, millis) in [
+        (Some(failure(Some(TimeToWait::Seconds20))), 20_000),
+        (None, 5_000),
+    ] {
+        let mut bench = started(1);
+        bench.amf(setup_response());
+        if let Some(answer) = &answer {
+            send(&mut bench, OTHER_GNB, answer);
+        }
+        bench.send(AMF, Message::N2Lost);
+        bench.run_until(after(1_000));
+        assert_eq!(bench.amf(setup_response()).len(), 1);
+        assert_eq!(bench.run_until(after(millis - 1)), []);
+        let done = bench.run_until(after(millis));
+        assert_eq!(done.last(), Some(&asked()));
+    }
 }
 
 #[test]
@@ -304,7 +345,7 @@ fn a_refused_gnb_asks_again_when_the_other_one_says() {
         let refused = Event::XnRefused {
             gnb: OTHER_GNB,
             cause: Some(UNSPECIFIED),
-            retry_after: Some(Duration::from_secs(retry_after)),
+            retry_after: Duration::from_secs(retry_after),
         };
         let failure = failure(time_to_wait);
         let done = send(&mut bench, OTHER_GNB, &failure);
