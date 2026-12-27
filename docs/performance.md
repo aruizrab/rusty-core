@@ -234,7 +234,7 @@ One thread of the core handles the packets of all phones and all signaling. It i
 all phones share them, and more connections do not make it faster. Threads that read and write add up to 60% of another processor core.
 
 Measured on 27 December 2026 with a release build, with the radio, the phone and the host on the same machine with four processor cores
-(Intel Xeon). A real radio is much slower, so usually it sets the limit. [Recording](#recording-in-real-time) costs some of it.
+(Intel Xeon). A real radio is much slower, so usually it sets the limit. Recording needs more time for each packet and was not measured.
 
 If a phone sends much at once, the kernel drops what the socket of N3 has no room for, and a connection can fall from Gbit/s to
 less than 10 Mbit/s. So the program asks for 4 MiB, and gets at most what `net.core.rmem_max` allows. The usual 208 KiB were enough on
