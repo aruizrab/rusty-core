@@ -183,6 +183,8 @@ enum Purpose {
     Release,
     Establish(Seid),
     Modify(Seid),
+    /// Only the rules of its tunnel between two gNBs.
+    ChangeRelay(Seid),
     Delete(Seid),
 }
 
@@ -280,6 +282,7 @@ impl Smf {
             Purpose::Release => self.released(upf, ctx),
             Purpose::Establish(session) => self.establishment_answered(upf, session, result, ctx),
             Purpose::Modify(session) => self.modification_answered(upf, session, result, ctx),
+            Purpose::ChangeRelay(session) => self.relay_changed(upf, session, result, ctx),
             Purpose::Delete(session) => self.deletion_answered(upf, session, result, ctx),
         }
     }

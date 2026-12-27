@@ -2979,17 +2979,19 @@ fn the_tunnel_goes_when_the_phone_stays() {
     core.updated().0.unwrap();
     let answer = core.hand_over(context, HandoverState::Cancelled, None);
     assert_eq!(answer, DONE);
-    // The next try can take its place.
-    core.network.run(SECONDS * 4);
-    let first = relay_of_upf(&core);
-    assert!(first.is_some());
-    core.prepare(context, wants_all());
-    assert_ne!(commanded(core.updated().0), NOT_FORWARDED);
-    assert_ne!(relay_of_upf(&core), first);
-    core.hand_over(context, HandoverState::Cancelled, None)
-        .unwrap();
-    core.network.run(SECONDS * 5);
     assert_eq!(relay_of_upf(&core), None);
+
+    // Also if the UPF had not made it yet. The AMF gets both answers.
+    core.network.fate = common::lose_first(common::MODIFICATION, 1);
+    core.prepare(context, wants_all());
+    core.say_in_handover(context, HandoverState::Cancelled, None);
+    let answers = core.all_updated();
+    assert_eq!(answers.len(), 2);
+    assert_eq!(commanded(answers[0].clone()), NOT_FORWARDED);
+    assert_eq!(answers[1], DONE);
+    core.network.run(SECONDS);
+    assert_eq!(relay_of_upf(&core), None);
+    assert_eq!(core.sent(), []);
 
     // One of a handover that worked stays when the next one makes none and is cancelled.
     core.prepare(context, wants_all());
@@ -3012,23 +3014,63 @@ fn the_tunnel_goes_when_the_phone_stays() {
     assert_eq!(relay_of_upf(&core), None);
 }
 
-/// The UPF gets one change of a session at a time, so the next one waits.
+/// Our AMF gives a handover up after a second without an answer.
 #[test]
-fn what_comes_next_waits_for_the_upf() {
+fn a_slow_upf_does_not_stop_a_handover() {
+    const LATE: Duration = Duration::from_millis(1200);
+    let mut core = Core::new();
+    let context = core.opened(1);
+    core.network.fate = Box::new(|_, octets| {
+        let is_late = octets[1] == common::MODIFICATION;
+        vec![if is_late { LATE } else { Duration::ZERO }]
+    });
+    core.prepare(context, wants_all());
+    core.network.run(Duration::from_millis(699));
+    assert_eq!(core.sent(), []);
+    core.network.run(Duration::from_millis(1));
+    assert_eq!(commanded(core.updated().0), NOT_FORWARDED);
+    core.say_in_handover(context, HandoverState::Completed, None);
+    // The tunnel comes too late and goes at once.
+    core.network.run(Duration::from_millis(500));
+    assert!(relay_of_upf(&core).is_some());
+    assert_eq!(gnb_of_upf(&core), Some(GNB));
+    core.network.run(LATE);
+    assert_eq!(relay_of_upf(&core), None);
+    assert_eq!(gnb_of_upf(&core), Some(NEW_GNB));
+    assert_eq!(core.updated().0, DONE);
+
+    // The same with one from before, which the UPF does not replace.
+    core.network.fate = Box::new(deliver);
+    core.network.run(SECONDS * 5);
+    core.prepare(context, wants_all());
+    core.updated().0.unwrap();
+    let caught = core.catch(common::MODIFICATION);
+    core.prepare(context, wants_all());
+    core.network.run(Duration::from_millis(700));
+    assert_eq!(commanded(core.updated().0), NOT_FORWARDED);
+    assert!(relay_of_upf(&core).is_some());
+    core.network.fate = Box::new(deliver);
+    core.upf_refuses(&caught, pfcp::Cause::RequestRejected);
+    core.network.run(Duration::ZERO);
+    assert_eq!(relay_of_upf(&core), None);
+}
+
+/// TS 29.244 §6.4: the UPF can get several requests at once.
+#[test]
+fn nothing_else_waits_for_the_tunnel() {
     // The phone arrives, which the AMF would only say in this order after a fault.
     let mut core = Core::new();
     let context = core.opened(1);
     core.network.fate = common::lose_first(common::MODIFICATION, 1);
     core.prepare(context, wants_all());
     assert_eq!(core.sent(), []);
-    core.say_in_handover(context, HandoverState::Completed, None);
-    assert_eq!(gnb_of_upf(&core), Some(GNB));
-    core.network.run(SECONDS * 10);
-    let answers = core.all_updated();
-    assert_eq!(answers.len(), 2);
-    assert!(answers.iter().all(Result::is_ok), "{answers:?}");
-    assert!(relay_of_upf(&core).is_some());
+    let answer = core.hand_over(context, HandoverState::Completed, None);
+    assert_eq!(answer, DONE);
     assert_eq!(gnb_of_upf(&core), Some(NEW_GNB));
+    assert_eq!(relay_of_upf(&core), None);
+    core.network.run(SECONDS);
+    assert_ne!(commanded(core.all_updated().remove(0)), NOT_FORWARDED);
+    assert!(relay_of_upf(&core).is_some());
 
     // The connection ends in the same moment.
     let mut core = Core::new();
@@ -3036,10 +3078,10 @@ fn what_comes_next_waits_for_the_upf() {
     core.network.fate = common::lose_first(common::MODIFICATION, 1);
     core.prepare(context, wants_all());
     core.suspend(context);
-    core.network.run(SECONDS * 10);
-    let answers = core.all_updated();
-    assert_eq!(answers.len(), 2);
-    assert!(answers.iter().all(Result::is_ok), "{answers:?}");
+    assert_eq!(core.updated().0, DONE);
+    assert_suspended(&core);
+    core.network.run(SECONDS);
+    assert_ne!(commanded(core.all_updated().remove(0)), NOT_FORWARDED);
     assert_suspended(&core);
 
     // And while the tunnel goes.
@@ -3053,30 +3095,66 @@ fn what_comes_next_waits_for_the_upf() {
     core.network.run(SECONDS * 30);
     assert!(relay_of_upf(&core).is_some());
     core.suspend(context);
-    core.network.run(SECONDS * 10);
     assert_eq!(core.updated().0, DONE);
-    assert_eq!(relay_of_upf(&core), None);
     assert_suspended(&core);
+    core.network.run(SECONDS);
+    assert_eq!(relay_of_upf(&core), None);
 }
 
-/// The tunnel should go while the UPF still works on something else.
+/// Nor does the tunnel wait for something else.
 #[test]
-fn the_tunnel_goes_later_if_the_upf_is_busy() {
+fn the_tunnel_goes_while_the_upf_changes_something_else() {
     let mut core = Core::new();
     let context = core.opened(1);
     core.prepare(context, wants_all());
     core.updated().0.unwrap();
     core.hand_over(context, HandoverState::Completed, None)
         .unwrap();
-    core.network.run(SECONDS * 29);
-    core.network.fate = common::lose_first(common::MODIFICATION, 3);
+    core.network.run(Duration::from_millis(29_900));
+    core.network.fate = common::lose_first(common::MODIFICATION, 1);
     core.suspend(context);
-    core.network.run(SECONDS * 2);
-    assert!(relay_of_upf(&core).is_some());
-    core.network.run(SECONDS * 10);
-    assert_eq!(core.updated().0, DONE);
+    core.network.run(Duration::from_millis(200));
+    assert_eq!(core.sent(), []);
     assert_eq!(relay_of_upf(&core), None);
+    core.network.run(SECONDS);
+    assert_eq!(core.updated().0, DONE);
     assert_suspended(&core);
+}
+
+/// The answer about the tunnel can be the first sign that a UPF knows nothing of a session.
+#[test]
+fn a_upf_can_forget_a_session_before_it_makes_the_tunnel() {
+    for is_released in [false, true] {
+        let mut core = Core::new();
+        let context = core.opened(1);
+        let caught = core.catch(common::MODIFICATION);
+        core.prepare(context, wants_all());
+        core.network.run(Duration::ZERO);
+        let about_tunnel = RefCell::new(caught.borrow().clone());
+        if is_released {
+            // The deletion waits for the change that is under way.
+            core.suspend(context);
+            core.release(context);
+        }
+        core.upf_refuses(&about_tunnel, pfcp::Cause::SessionContextNotFound);
+        assert_eq!(core.network.sessions_of_smf(), []);
+        let events = core.network.smf_events;
+        let is_lost = events
+            .iter()
+            .any(|event| matches!(event, smf::Event::SessionLost(_)));
+        assert_eq!(is_lost, !is_released, "{events:?}");
+    }
+}
+
+/// A UPF that forgot the SMF gets a new association.
+#[test]
+fn a_upf_can_forget_the_smf_before_it_makes_the_tunnel() {
+    let mut core = Core::new();
+    let context = core.opened(1);
+    let caught = core.catch(common::MODIFICATION);
+    core.prepare(context, wants_all());
+    core.upf_refuses(&caught, pfcp::Cause::NoEstablishedPfcpAssociation);
+    assert_eq!(core.network.sessions_of_smf(), []);
 }
 
 #[test]

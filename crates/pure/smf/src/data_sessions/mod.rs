@@ -237,7 +237,7 @@ struct UserPlane {
 /// What became of a user plane.
 pub(crate) enum Change {
     Created(Vec<CreatedPdr>),
-    Modified(Vec<CreatedPdr>),
+    Modified,
     Refused(Operation, pfcp::Cause),
     Gone,
 }
@@ -556,17 +556,9 @@ impl Smf {
         let Some(id) = context else {
             return;
         };
-        let is_about_relay = match change {
-            Change::Modified(created) => self.relay_answered(id, Some(created), ctx),
-            Change::Refused(Operation::Modify, _) => self.relay_answered(id, None, ctx),
-            _ => false,
-        };
-        if is_about_relay {
-            return;
-        }
         match change {
             Change::Created(created) => self.user_plane_created(id, created, ctx),
-            Change::Modified(_) => self.user_plane_modified(id, ctx),
+            Change::Modified => self.user_plane_modified(id, ctx),
             Change::Refused(_, cause) => self.user_plane_failed(id, refusal_by_upf(*cause), ctx),
             Change::Gone => self.user_plane_failed(id, SmCause::InsufficientResources, ctx),
         }

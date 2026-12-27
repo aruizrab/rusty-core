@@ -20,7 +20,6 @@ use rusty_core_codec::{
     session::{Ambr, SessionType, SscMode},
 };
 use rusty_core_types::{Dnn, Qfi, Snssai};
-use serde::{Deserialize, Serialize};
 
 use crate::{NewSession, policy::Terms};
 
@@ -174,59 +173,50 @@ pub(crate) fn gnb_tunnel(
     })
 }
 
-/// Where packets for the phone go from now on.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub(crate) enum Downlink {
-    /// To a gNB.
-    Towards {
-        /// The tunnel there.
-        gnb: Tunnel,
-        /// Whether the UPF tells the gNB before that one that nothing more comes there (TS 23.501
-        /// §5.8.2.9.1).
-        ends_old: bool,
-    },
-    /// Nowhere. The UPF keeps and reports them, because no gNB takes them (TS 23.502 §4.2.6,
-    /// step 6a).
-    Nobody,
-    /// The same, but without the packets that wait already (TS 29.244 §8.2.31).
-    NothingWaits,
+/// Has the UPF send packets for the phone to the gNB. With `ends_old`, the UPF tells the gNB
+/// before that one that nothing more comes there (TS 23.501 §5.8.2.9.1).
+pub(crate) fn towards(gnb: Tunnel, ends_old: bool) -> SessionModificationRequest {
+    let flags = if ends_old {
+        ModificationFlags::SNDEM
+    } else {
+        ModificationFlags::default()
+    };
+    SessionModificationRequest {
+        update_fars: vec![UpdateFar {
+            id: DOWNLINK.1,
+            action: Some(ApplyAction::FORW),
+            forwarding: Some(UpdateForwardingParameters {
+                destination: Some(DestinationInterface::Access),
+                network: None,
+                outer_header: Some(OuterHeaderCreation(gnb)),
+                transport_level_marking: None,
+                flags,
+            }),
+            bar: None,
+        }],
+        ..SessionModificationRequest::default()
+    }
 }
 
-impl Downlink {
-    /// What the UPF is asked for.
-    pub(crate) fn request(self) -> SessionModificationRequest {
-        let (action, forwarding, flags) = match self {
-            Self::Towards { gnb, ends_old } => {
-                let flags = if ends_old {
-                    ModificationFlags::SNDEM
-                } else {
-                    ModificationFlags::default()
-                };
-                let forwarding = UpdateForwardingParameters {
-                    destination: Some(DestinationInterface::Access),
-                    network: None,
-                    outer_header: Some(OuterHeaderCreation(gnb)),
-                    transport_level_marking: None,
-                    flags,
-                };
-                (ApplyAction::FORW, Some(forwarding), None)
-            }
-            Self::Nobody => (ApplyAction::BUFF | ApplyAction::NOCP, None, None),
-            Self::NothingWaits => {
-                let flags = Some(ModificationFlags::DROBU);
-                (ApplyAction::BUFF | ApplyAction::NOCP, None, flags)
-            }
-        };
-        SessionModificationRequest {
-            update_fars: vec![UpdateFar {
-                id: DOWNLINK.1,
-                action: Some(action),
-                forwarding,
-                bar: None,
-            }],
-            flags: flags.unwrap_or_default(),
-            ..SessionModificationRequest::default()
-        }
+/// Has the UPF keep packets for the phone and report them, because no gNB takes them (TS 23.502
+/// §4.2.6, step 6a).
+pub(crate) fn towards_nobody() -> SessionModificationRequest {
+    SessionModificationRequest {
+        update_fars: vec![UpdateFar {
+            id: DOWNLINK.1,
+            action: Some(ApplyAction::BUFF | ApplyAction::NOCP),
+            forwarding: None,
+            bar: None,
+        }],
+        ..SessionModificationRequest::default()
+    }
+}
+
+/// The same, but without the packets that wait already (TS 29.244 §8.2.31).
+pub(crate) fn give_up_waiting() -> SessionModificationRequest {
+    SessionModificationRequest {
+        flags: ModificationFlags::DROBU,
+        ..towards_nobody()
     }
 }
 
