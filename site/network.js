@@ -71,7 +71,7 @@ export class Network {
 
   /**
    * @param {SVGElement} svg
-   * @param {(selection: { line?: string[], node?: string }) => void} onSelect Called with what a visitor chose.
+   * @param {() => void} onSelect Called when something else is selected.
    */
   constructor(svg, onSelect) {
     this.#svg = svg;
@@ -103,7 +103,7 @@ export class Network {
     group.setAttribute("aria-label", label);
     const select = () => {
       this.select(selection);
-      this.#onSelect(selection);
+      this.#onSelect();
     };
     group.addEventListener("click", select);
     group.addEventListener("keydown", (event) => {
@@ -170,6 +170,11 @@ export class Network {
     line.group.setAttribute("aria-label", `Choose ${line.name} between ${line.ends.map(title).join(" and ")}`);
   }
 
+  /** What is chosen: the two ends of a line, and a node. */
+  get selected() {
+    return this.#selected;
+  }
+
   /** Marks what is chosen: a line, a node, or both. */
   select(selection) {
     Object.assign(this.#selected, selection.line ? { line: [...selection.line] } : { node: selection.node });
@@ -203,7 +208,10 @@ export class Network {
     const line = this.#lines.at(-1);
     const hadLine = this.#selected.line?.includes("phone-1");
     line.ends = ["phone-1", phone.gnb];
-    if (hadLine) this.#selected.line = [...line.ends];
+    if (hadLine && !this.#selected.line.includes(phone.gnb)) {
+      this.#selected.line = [...line.ends];
+      this.#onSelect();
+    }
     for (const { ends, group } of this.#lines) {
       const color = group.classList[1];
       group.classList.toggle("down", works[color]?.(ends) === false);

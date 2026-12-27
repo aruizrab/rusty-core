@@ -22,9 +22,9 @@ button, select, .button {
   border: 1px solid var(--edge); border-radius: var(--corner); background: var(--raised); box-shadow: var(--bevel);
   color: var(--ink); font: 600 16px/1.25 var(--sans); text-decoration: none; cursor: pointer;
 }
-button:hover:not(:disabled), .button:hover { border-color: var(--ink); }
-button:active:not(:disabled), .button:active { box-shadow: none; }
-button:disabled { color: var(--ink-soft); border-color: var(--line); box-shadow: none; background: none; cursor: default; }
+button:hover:not(:disabled, [aria-disabled="true"]), .button:hover { border-color: var(--ink); }
+button:active:not(:disabled, [aria-disabled="true"]), .button:active { box-shadow: none; }
+button:disabled, button[aria-disabled="true"] { color: var(--ink-soft); border-color: var(--line); box-shadow: none; background: none; cursor: default; }
 .main { background: var(--rust-fill); border-color: var(--rust-fill); color: var(--on-rust); }
 
 /* The head: the only place with texture. */
@@ -92,6 +92,7 @@ main > #live { padding-top: clamp(40px, 4.5vw, 64px); }
 .node.broken .shape { stroke: var(--fault); stroke-width: 5; }
 .line:focus-visible, .node:focus-visible { outline: none; }
 .line:focus-visible .hit { stroke: var(--rust); stroke-opacity: 0.35; }
+.line:focus-visible rect { stroke: var(--rust); stroke-width: 3; }
 .node:focus-visible .shape { stroke: var(--rust); stroke-width: 6; }
 .packet { pointer-events: none; }
 .packet rect { fill: var(--mark); }
@@ -151,8 +152,12 @@ footer p:first-child a { display: inline-flex; align-items: center; min-height: 
   .controls { gap: 8px; }
   .controls button { padding: 8px 12px; }
   #play { flex: 1 1 130px; min-width: 0; }
-  .now { gap: 6px; padding: 12px 16px; }
+  .now { height: 220px; gap: 6px; padding: 12px 16px; }
   #says { font-size: 1.05rem; }
   dl.data > div { grid-template-columns: minmax(0, 1fr); }
   .buttons button { width: 100%; }
+}
+
+@media (scripting: none) {
+  .stage, .controls, .now, #log, .break, #origin, .plate + details, .take { display: none; }
 }

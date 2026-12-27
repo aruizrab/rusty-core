@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { openCore } from "../build/core.mjs";
 import { readEvents, readHello, readRun, runToEnd, write } from "../control.js";
-import { isBetween, losing, restarting, withFaults } from "../faults.js";
+import { isBetween, losing, nextOn, restarting, withFaults } from "../faults.js";
 import { Run } from "../run.js";
 
 const site = process.env.SITE;
@@ -14,6 +14,7 @@ const scenario = await readFile(join(site, "network.yaml"), "utf8");
 const core = await openCore(site);
 const run = async (faults = []) => new Run((await runToEnd(core, withFaults(scenario, faults))).flatMap(readEvents));
 const whole = await run();
+const lose = (from, played, line) => losing(from, nextOn(from, played, line));
 const last = (played) => played.stateAfter(played.steps.length);
 
 test("reads numbers, texts and lists, and skips what it does not know", () => {
@@ -49,29 +50,41 @@ test("every message has a name and two ends", () => {
   }
 });
 
-test("a lost message is marked, and nothing before it changes", async () => {
-  const played = whole.steps.findIndex(({ on }) => on === "n2");
-  const fault = losing(whole, played, ["gnb-1", "amf"]);
-  const broken = await run([fault]);
-  const lost = broken.steps.filter((step) => step.lost);
-  assert.equal(lost.length, 1);
-  assert.ok(isBetween(lost[0], ["gnb-1", "amf"]));
-  const early = ({ steps }) => steps.filter(({ time }) => time < fault.at * 1e6).map(({ time, name }) => [time, name]);
-  assert.deepEqual(early(broken), early(whole));
-});
+/** What was sent before a step. */
+const upTo = ({ steps }, count) => steps.slice(0, count).map(({ time, from, to, name }) => [time, from, to, name]);
 
-test("every line in use can lose a message", async () => {
+test("wherever a visitor is, the next message on a line is lost, and nothing before it changes", async () => {
   const lines = new Map();
   for (const { kind, from, to } of whole.steps) if (kind === "message") lines.set([from, to].sort().join(), [from, to]);
-  assert.ok(lines.size > 5);
+  assert.ok(lines.size > 10);
   for (const line of lines.values()) {
-    const broken = await run([losing(whole, 0, line)]);
-    assert.ok(broken.steps.some((step) => step.lost && isBetween(step, line)), `nothing was lost on ${line}`);
+    // Many of these messages have the same time.
+    const messages = new Set(whole.steps.map((_, played) => nextOn(whole, played, line)).filter(Boolean));
+    for (const next of messages) {
+      const at = whole.steps.indexOf(next);
+      const broken = await run([losing(whole, next)]);
+      assert.deepEqual(upTo(broken, at + 1), upTo(whole, at + 1));
+      assert.deepEqual(broken.steps.filter(({ lost }) => lost), [broken.steps[at]], `${line} at step ${at}`);
+    }
   }
 });
 
-test("a line that nothing uses has nothing to lose", () => {
-  assert.equal(losing(whole, 0, ["udm", "upf"]), undefined);
+test("messages can be lost one after the other", async () => {
+  const faults = [];
+  let broken = whole;
+  for (const count of [1, 2, 3]) {
+    faults.push(lose(broken, 0, ["gnb-1", "amf"]));
+    broken = await run(faults);
+    assert.equal(broken.steps.filter(({ lost }) => lost).length, count);
+  }
+});
+
+test("a line without a message to come has nothing to lose, and after the end it starts over", () => {
+  assert.equal(nextOn(whole, 0, ["udm", "upf"]), undefined);
+  const line = ["amf", "ausf"];
+  const final = whole.steps.findLastIndex((step) => isBetween(step, line));
+  assert.equal(nextOn(whole, final + 1, line), undefined);
+  assert.equal(nextOn(whole, whole.steps.length, line), whole.steps.find((step) => isBetween(step, line)));
 });
 
 test("every node can restart, during the run and after it", async () => {
@@ -84,12 +97,12 @@ test("every node can restart, during the run and after it", async () => {
 });
 
 test("the end says when the phone could not send anything", async () => {
-  const broken = await run([losing(whole, 0, ["smf", "udm"])]);
+  const broken = await run([lose(whole, 0, ["smf", "udm"])]);
   assert.equal(broken.ending, "The run is over. The phone is registered, but without a data session, and it sent no packet.");
 });
 
 test("two faults fit into one scenario", async () => {
-  const faults = [losing(whole, 0, ["gnb-1", "amf"]), restarting(whole, whole.steps.length, "upf")];
+  const faults = [lose(whole, 0, ["gnb-1", "amf"]), restarting(whole, whole.steps.length, "upf")];
   const broken = await run(faults);
   assert.ok(broken.steps.some(({ lost }) => lost) && broken.steps.some(({ kind }) => kind === "fault"));
 });

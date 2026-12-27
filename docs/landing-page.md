@@ -20,7 +20,8 @@ that others get whose browser cannot start the core. `scripts/check-site.sh` tes
 - **The core runs first, and the page plays it afterwards.** In a simulation messages take no time, so a whole
   registration happens at one moment. The page therefore shows one message after the other, at a pace for people.
 - **A fault is a line in the scenario.** Whoever breaks something changes [`network.yaml`](../site/network.yaml), and the core
-  runs all of it again. Everything before the fault stays as it was. The scenario can be saved, and
+  runs all of it again. Everything before the fault stays as it was, so the page goes on where the
+  visitor is. The scenario can be saved, and
   gives the same dataset with `rusty-core sim`.
 - **The recording** is made by the build, with the same core and scenario.
 

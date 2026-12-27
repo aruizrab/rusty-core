@@ -48,8 +48,12 @@ await open("/site/", 1280, async (find, page) => {
   await until("the core did not start", () => find("play").textContent === "Pause");
   check(/^Rusty Core \d.* runs in this page/.test(find("origin").textContent), `it says: ${find("origin").textContent}`);
   await until("nothing was played", () => Number(find("position").value) >= 3);
-  find("play").click();
-  const played = Number(find("position").value);
+  // Also while it plays, the slider goes to where it was put.
+  find("position").value = 40;
+  find("position").dispatchEvent(new Event("input"));
+  check(Number(find("position").value) === 40, "the slider does not move while the run plays");
+  check(find("play").textContent === "Play", "the slider does not pause the run");
+  const played = 40;
   find("step").click();
   check(Number(find("position").value) === played + 1, "Next does not go one message on");
   find("back").click();
@@ -57,6 +61,28 @@ await open("/site/", 1280, async (find, page) => {
   check(find("log").children.length === played, "the log does not have the messages so far");
   const whole = ends(find);
   check(whole.includes("4 of 4 packets"), `the run ends with: ${whole}`);
+
+  // The message after step 17, although many have the same time.
+  const go = (position) => {
+    find("position").value = position;
+    find("position").dispatchEvent(new Event("input"));
+  };
+  go(17);
+  const next = find("next").textContent.match(/: (.*), at/)[1];
+  find("lose").focus();
+  find("lose").click();
+  await until("the core did not run again", () => find("faults").textContent !== "" && !find("lose").disabled);
+  check(Number(find("position").value) >= 17, "a lost message goes back to earlier ones");
+  check(page.activeElement === find("lose"), "the button loses the keyboard focus");
+  if (find("play").textContent === "Pause") find("play").click();
+  ends(find);
+  const lost = [...find("log").children].map((row) => row.textContent).filter((text) => text.endsWith(", lost"));
+  check(lost.length === 1 && lost[0].includes(next), `not the next message was lost, but ${lost}`);
+  find("repair").focus();
+  find("repair").click();
+  await until("the core did not run again", () => find("faults").textContent === "" && !find("lose").disabled);
+  check(page.activeElement === find("play"), "the keyboard focus is lost with the button");
+  ends(find);
 
   find("restart").click();
   await until("the core did not run again", () => find("play").textContent === "Pause");

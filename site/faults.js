@@ -3,6 +3,9 @@
 /** The names that the scenario has for interfaces. Calls between core functions are all `sbi`. */
 const INTERFACES = { n1: "radio", radio: "radio", n2: "n2", n3: "n3", n4: "n4", n6: "n6", xn: "xn" };
 
+/** Whether an event is no message for a fault: what a gNB knows about phones that only listen. */
+const isUnseen = ({ name }) => /^(Listen|StopListening|N2Lost)$/.test(name);
+
 const milliseconds = (time) => Math.floor(time / 1e6);
 
 /** Whether a message goes over the line between two nodes. */
@@ -10,18 +13,29 @@ export const isBetween = ({ from, to }, [one, other]) =>
   (from === one && to === other) || (from === other && to === one);
 
 /**
- * The fault that loses the next message on a line. Messages of one moment cannot be told apart, so
- * it is the first one that goes the same way at that moment, even if it was played already.
+ * The next message on a line that can be lost, or nothing. After the end of the run, it is the first
+ * one from the start.
  *
  * @param {import("./run.js").Run} run
- * @param {number} played How many steps were played. If nothing comes after them, it starts again.
+ * @param {number} played How many steps were played.
  */
-export function losing(run, played, line) {
+export function nextOn(run, played, line) {
+  const isOver = played === run.steps.length;
   const fits = (step) => step.kind === "message" && !step.lost && isBetween(step, line);
-  const next = run.steps.slice(played).find(fits) ?? run.steps.find(fits);
-  if (!next) return undefined;
-  const { time, from, to, on } = next;
-  return { at: milliseconds(time), do: "drop", interface: INTERFACES[on] ?? "sbi", from, to, count: 1 };
+  return run.steps.slice(isOver ? 0 : played).find(fits);
+}
+
+/** The fault that loses the message of a step, and only that one. */
+export function losing(run, { index, time, from, to, on }) {
+  const at = milliseconds(time);
+  const nameOf = (event) => INTERFACES[event.interface] ?? "sbi";
+  const strikes = (event) =>
+    event.kind === "sent" && event.time >= at * 1e6 && event.node === from && event.peer === to &&
+    event.interface !== "command" && !isUnseen(event) && nameOf(event) === (INTERFACES[on] ?? "sbi");
+  // Often many messages have the same time, so those before it have to pass.
+  const before = run.events.slice(0, index).filter(strikes).length;
+  const skip = before > 0 ? { skip: before } : {};
+  return { at, do: "drop", interface: INTERFACES[on] ?? "sbi", from, to, ...skip, count: 1 };
 }
 
 /** The fault that restarts a node once everything of the current moment has happened. */

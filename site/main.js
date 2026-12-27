@@ -3,7 +3,7 @@
 
 import { Core } from "./core/core.js";
 import { readEvents, readHello, runToEnd } from "./control.js";
-import { losing, restarting, withFaults } from "./faults.js";
+import { losing, nextOn, restarting, withFaults } from "./faults.js";
 import { Network } from "./network.js";
 import { Player } from "./player.js";
 import { Run, title } from "./run.js";
@@ -15,13 +15,13 @@ const get = (id) => document.getElementById(id);
 const nodes = {
   play: get("play"), back: get("back"), step: get("step"), speed: get("speed"), position: get("position"),
   clock: get("clock"), says: get("says"), message: get("message"), octets: get("octets"), log: get("log"),
-  lose: get("lose"), restart: get("restart"), repair: get("repair"), faults: get("faults"),
+  lose: get("lose"), next: get("next"), restart: get("restart"), repair: get("repair"), faults: get("faults"),
   origin: get("origin"), scenario: get("scenario"), save: get("save"), record: get("record"), dataset: get("dataset"),
 };
 
-const source = await loadText("./network.yaml");
-const chosen = { line: ["gnb-1", "amf"], node: "amf" };
-const network = new Network(get("network"), choose);
+/** The scenario without faults, or nothing if it did not load yet. */
+let source = await loadText("./network.yaml").catch(() => undefined);
+const network = new Network(get("network"), () => show());
 const player = new Player(network, show);
 
 /** The core, or nothing if it has not started, or if a recording is shown instead. */
@@ -38,7 +38,7 @@ async function loadText(path) {
 
 // ---- The core ----
 
-const scenarioNow = () => withFaults(source, faults);
+const scenarioNow = () => (source === undefined ? "" : withFaults(source, faults));
 
 async function simulate(live, scenario) {
   const answers = await runToEnd(live, scenario);
@@ -77,7 +77,8 @@ async function start() {
   let live;
   let run;
   try {
-    if (new URLSearchParams(location.search).has("recorded")) throw new Error("you asked for the recording");
+    if (new URLSearchParams(location.search).has("recorded")) throw new Error("the address asks for the recording");
+    source ??= await loadText("./network.yaml");
     live = new Core();
     const started = (async () => {
       const { version } = readHello(await live.call("Hello"));
@@ -93,7 +94,7 @@ async function start() {
     live?.close();
     run = await loadRecording().catch(() => undefined);
     nodes.origin.textContent = run
-      ? `This is a recording of the same run, because the core did not start here: ${error.message}. You can play it, but not change it.`
+      ? `This is a recording of the same run, because the core did not start here (${error.message}). You can play it, but not change it.`
       : `The core did not start: ${error.message}. The recording did not load either. Please reload the page.`;
   } finally {
     waiting.end();
@@ -103,8 +104,12 @@ async function start() {
   show();
 }
 
-/** Runs the scenario with these faults, and goes on from the moment where they first differ. */
-async function change(next, time) {
+/**
+ * Runs the scenario with these faults.
+ *
+ * @param {(run: Run) => number} from After how many steps of the new run to go on.
+ */
+async function change(next, from) {
   if (isBusy) return;
   isBusy = true;
   show();
@@ -112,8 +117,7 @@ async function change(next, time) {
     const run = await simulate(core, withFaults(source, next));
     faults = next;
     forgetDataset();
-    const at = run.steps.findIndex((step) => step.time >= time);
-    player.open(run, at < 0 ? run.steps.length : at);
+    player.open(run, from(run));
     player.play();
   } catch (error) {
     nodes.origin.textContent = `The core did not run this: ${error.message}`;
@@ -131,8 +135,11 @@ async function ready() {
 
 async function add(makeFault) {
   if (!(await ready())) return;
-  const fault = makeFault(player.run, player.played);
-  if (fault) await change([...faults, fault], fault.at * 1e6);
+  const { played, isOver } = player;
+  const fault = makeFault(player.run, played);
+  // All before the fault stays as it was, so it goes on where it is.
+  const start = (run) => Math.max(run.steps.findIndex(({ time }) => time >= fault.at * 1e6), 0);
+  if (fault) await change([...faults, fault], isOver ? start : () => played);
 }
 
 // ---- What the visitor sees ----
@@ -150,13 +157,25 @@ function hex(octets) {
   return octets.length > 48 ? `${shown} … ${octets.length} bytes` : shown;
 }
 
-function choose({ line, node }) {
-  if (line) chosen.line = line;
-  if (node) chosen.node = node;
-  show();
+/**
+ * A control that lost the keyboard focus, because the browser takes it from what is disabled. It gets
+ * it back once it can be used again.
+ */
+let unfocused;
+
+function keepFocus(focused) {
+  const isGone = (control) => control.disabled || control.hidden;
+  if (Object.values(nodes).includes(focused) && isGone(focused)) unfocused = focused;
+  if (!unfocused || isBusy) return;
+  const target = isGone(unfocused) ? nodes.play : unfocused;
+  // Unless the visitor went on to something else.
+  if ([document.body, unfocused].includes(document.activeElement)) target.focus({ preventScroll: true });
+  unfocused = undefined;
 }
 
 function showButtons() {
+  const focused = document.activeElement;
+  const { line, node } = network.selected;
   const { run, isPlaying, isOver, played } = player;
   nodes.play.textContent = isBusy && !run ? "Starting…" : isPlaying ? "Pause" : isOver ? "Play again" : run ? "Play" : "Start the core";
   nodes.play.classList.toggle("runs", isPlaying);
@@ -166,13 +185,24 @@ function showButtons() {
   nodes.step.disabled = !canStep || isOver;
   nodes.position.disabled = !canStep;
   const isRecording = run !== undefined && core === undefined;
-  for (const name of ["lose", "restart", "record"]) nodes[name].disabled = isBusy || isRecording;
-  nodes.lose.textContent = `Lose the next message between ${chosen.line.map(title).join(" and ")}`;
-  nodes.restart.textContent = `Restart ${title(chosen.node)}`;
+  for (const name of ["restart", "record"]) nodes[name].disabled = isBusy || isRecording;
+  const next = run && nextOn(run, played, line);
+  nodes.lose.disabled = isBusy || isRecording || (run !== undefined && !next);
+  const ends = line.map(title).join(" and ");
+  nodes.lose.textContent = run && !next ? `No more messages between ${ends}` : `Lose the next message between ${ends}`;
+  nodes.next.textContent = next ? `Next between ${ends}: ${next.name}, at ${(next.time / 1e9).toFixed(3)} s.` : "";
+  nodes.restart.textContent = `Restart ${title(node)}`;
   nodes.repair.hidden = faults.length === 0;
   nodes.repair.disabled = isBusy;
   nodes.faults.textContent = faults.length === 0 ? "" : `Broken: ${faults.map(describe).join(", ")}.`;
+  keepFocus(focused);
 }
+
+/** Why a message has no octets. */
+const withoutOctets = ({ on }) =>
+  on === "radio"
+    ? "Between phone and gNB about their connection, without bytes in a simulation."
+    : "Between functions of the core, without bytes in a simulation.";
 
 function showStep() {
   const { run, step, played, isPlaying, isOver } = player;
@@ -191,7 +221,7 @@ function showStep() {
   nodes.message.textContent = isMessage
     ? `${title(step.from)} → ${title(step.to)}, ${nameOfLine(step.on)}: ${step.name}`
     : step ? title(step.node) : "";
-  nodes.octets.textContent = isMessage ? (step.octets?.length ? hex(step.octets) : "Between functions of the core, without bytes in a simulation.") : "";
+  nodes.octets.textContent = isMessage ? (step.octets?.length ? hex(step.octets) : withoutOctets(step)) : "";
   showLog();
 }
 
@@ -255,8 +285,11 @@ function forgetDataset() {
 }
 
 async function record() {
+  if (nodes.record.getAttribute("aria-disabled") === "true") return;
+  if (source === undefined && !(await ready())) return;
   const now = changes;
-  nodes.record.disabled = true;
+  // Not `disabled`, which would take the keyboard focus away.
+  nodes.record.setAttribute("aria-disabled", true);
   nodes.dataset.textContent = "Recording the run.";
   try {
     const { checksum, file } = await Core.record({ scenario: scenarioNow() });
@@ -270,7 +303,7 @@ async function record() {
   } catch (error) {
     if (now === changes) nodes.dataset.textContent = `The run could not be recorded: ${error.message}`;
   } finally {
-    nodes.record.disabled = false;
+    nodes.record.setAttribute("aria-disabled", false);
   }
 }
 
@@ -293,13 +326,19 @@ nodes.step.onclick = () => {
   player.goTo(player.played + 1);
 };
 nodes.position.oninput = () => {
+  // Pausing shows the position that it stopped at, in this same control.
+  const wanted = Number(nodes.position.value);
   if (player.isPlaying) player.pause();
-  player.goTo(Number(nodes.position.value));
+  player.goTo(wanted);
 };
 nodes.speed.onchange = () => (player.speed = nodes.speed.value);
-nodes.lose.onclick = () => add((run, played) => losing(run, played, chosen.line));
-nodes.restart.onclick = () => add((run, played) => restarting(run, played, chosen.node));
-nodes.repair.onclick = () => change([], 0);
+nodes.lose.onclick = () =>
+  add((run, played) => {
+    const next = nextOn(run, played, network.selected.line);
+    return next && losing(run, next);
+  });
+nodes.restart.onclick = () => add((run, played) => restarting(run, played, network.selected.node));
+nodes.repair.onclick = () => change([], () => 0);
 nodes.record.onclick = record;
 nodes.save.onclick = () => offer(nodes.save, new Blob([scenarioNow()], { type: "application/yaml" }), "network.yaml");
 
@@ -309,7 +348,7 @@ const layOut = () => {
   if (player.run && !player.isPlaying) player.goTo(player.played);
 };
 narrow.onchange = layOut;
-network.select({ line: chosen.line });
-network.select({ node: chosen.node });
+network.select({ line: ["gnb-1", "amf"] });
+network.select({ node: "amf" });
 layOut();
 show();

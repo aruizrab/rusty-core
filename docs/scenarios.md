@@ -541,6 +541,7 @@ too, which only the gNBs learn. The other four have these keys:
 | `to` | Only messages to this node | Any node |
 | `for` | How long it strikes messages | Until the end |
 | `chance` | The chance of each message, in whole percent | `"100%"` |
+| `skip` | How many messages that it would strike pass first | None |
 | `count` | The most messages that it strikes | All |
 | `by` | How much later the message of `delay` arrives, or the copy of `duplicate` | Required for `delay`. The copy arrives right after the original |
 
@@ -550,6 +551,8 @@ A few things to know:
 - A changed message is what the receiver would get if checksums of the network missed the
   change. It can have lasting effects, as on a real network. For example, the AMF can accept a gNB
   under a wrong identity, or refuse it for good.
+- Messages of a procedure often happen at the same time. To hit one of them, use `skip` and `count`. For
+  example, `skip: 2, count: 1` strikes only the third.
 - `drop` on `n2` or `xn` also drops what SCTP would send again, so it stands for a worse failure
   than a lost packet.
 - If several faults strike one message, they do so in alphabetical order of their names. What
