@@ -203,6 +203,14 @@ async fn serve(
     let _ = connection.await;
 }
 
+/// How long the path, the query and the headers of a request are.
+fn octets_of(request: &http::request::Parts) -> usize {
+    let headers = request.headers.iter();
+    let headers = headers.map(|(name, value)| name.as_str().len() + value.len());
+    let path = request.uri.path_and_query();
+    headers.sum::<usize>() + path.map_or(0, |path| path.as_str().len())
+}
+
 async fn answer(
     request: Request<Incoming>,
     server: &Server,
@@ -222,11 +230,7 @@ async fn answer(
         return fail(status);
     }
     is_trusted.store(true, Ordering::Relaxed);
-    let headers = parts.headers.iter();
-    let headers = headers.map(|(name, value)| name.as_str().len() + value.len());
-    let octets =
-        headers.sum::<usize>() + parts.uri.path_and_query().map_or(0, |it| it.as_str().len());
-    let held = match server.budget.start(calls, octets) {
+    let held = match server.budget.start(calls, octets_of(&parts)) {
         Ok(held) => held,
         Err(status) => return fail(status),
     };
@@ -272,6 +276,16 @@ mod tests {
 
     /// Runs as long as the test, whose runtime ends the tasks.
     async fn start(limits: Limits) -> std::net::SocketAddr {
+        let (address, running, _) = start_until(limits).await;
+        // It is never dropped, so the server goes on.
+        std::mem::forget(running);
+        address
+    }
+
+    /// Runs until somebody drops the sender.
+    async fn start_until(
+        limits: Limits,
+    ) -> (std::net::SocketAddr, watch::Sender<()>, JoinHandle<()>) {
         let settings = Settings {
             listen: "127.0.0.1:0".parse().unwrap(),
             names: Vec::new(),
@@ -287,12 +301,38 @@ mod tests {
                 &commands,
             );
         });
-        // Nothing is sent, and it is never dropped, so the server goes on.
         let (running, ended) = watch::channel(());
-        std::mem::forget(running);
         let server = listen(listener, Arc::new(settings), limits, core, ended);
-        let _: JoinHandle<()> = tokio::spawn(server);
-        address
+        (address, running, tokio::spawn(server))
+    }
+
+    #[test]
+    fn the_whole_head_of_a_request_counts() {
+        let request = Request::get("http://localhost/a?b=c").header("x-long", "1234");
+        let (parts, ()) = request.body(()).unwrap().into_parts();
+        assert_eq!(octets_of(&parts), "/a?b=c".len() + "x-long".len() + 4);
+    }
+
+    #[tokio::test]
+    async fn the_end_waits_for_answers_that_have_begun() {
+        let limits = Limits {
+            time_to_answer: LONG,
+            ..LIMITS
+        };
+        let (address, running, mut server) = start_until(limits).await;
+        let hello = head("GET /v1alpha1/hello", 0, TOKEN);
+        let mut client = TcpStream::connect(address).await.unwrap();
+        // The second request is still on its way.
+        client.write_all(hello.as_bytes()).await.unwrap();
+        assert_eq!(status(&mut client).await.unwrap(), "HTTP/1.1 200");
+        let half = head("POST /v1alpha1/runs", 100, TOKEN);
+        client.write_all(half.as_bytes()).await.unwrap();
+        sleep(Duration::from_millis(100)).await;
+        drop(running);
+        let early = timeout(Duration::from_millis(200), &mut server).await;
+        assert!(early.is_err(), "somebody still waits");
+        drop(client);
+        timeout(LONG, server).await.unwrap().unwrap();
     }
 
     fn head(line: &str, length: usize, token: &str) -> String {
@@ -329,7 +369,11 @@ mod tests {
         let mut wrong = TcpStream::connect(address).await.unwrap();
         let hello = head("GET /v1alpha1/hello", 0, "wrong");
         wrong.write_all(hello.as_bytes()).await.unwrap();
-        assert_eq!(status(&mut wrong).await.unwrap(), "HTTP/1.1 401");
+        let mut answer = vec![0; 1024];
+        let read = wrong.read(&mut answer).await.unwrap();
+        let answer = String::from_utf8_lossy(&answer[..read]);
+        assert!(answer.starts_with("HTTP/1.1 401"), "{answer}");
+        assert!(answer.contains("www-authenticate: Bearer"), "{answer}");
 
         // It waits until one of the others is cut off.
         let mut client = TcpStream::connect(address).await.unwrap();
@@ -443,7 +487,7 @@ mod tests {
             let answer = ask(address, CREATE, &short).await;
             assert!(answer.contains("run-1"), "{answer}");
             let play = "POST /v1alpha1/runs/run-1:play";
-            ask(address, play, "{\"until_ns\":\"9000000000\"}").await;
+            ask(address, play, "{\"until_ns\":\"3000000000\"}").await;
             while !ask(address, "GET /v1alpha1/runs/run-1", "")
                 .await
                 .contains("PAUSED")
@@ -526,7 +570,7 @@ mod tests {
     #[tokio::test]
     async fn headers_have_a_limit() {
         let mut client = TcpStream::connect(start(LIMITS).await).await.unwrap();
-        let long = format!("\r\nX-Long: {}\r\n\r\n", "x".repeat(2 * MAX_WAITING));
+        let long = format!("\r\nX-Long: {}\r\n\r\n", "x".repeat(128 << 10));
         let hello = head("GET /v1alpha1/hello", 0, TOKEN).replace("\r\n\r\n", &long);
         client.write_all(hello.as_bytes()).await.unwrap();
         assert_eq!(status(&mut client).await.unwrap(), "HTTP/1.1 431");

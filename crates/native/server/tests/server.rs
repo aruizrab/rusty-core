@@ -19,7 +19,7 @@ use rusty_core_control::v1alpha1::{
     StreamEventsRequest, StreamEventsResponse,
 };
 use rusty_core_control::{Control, DEFINITION, Limits};
-use rusty_core_server::{Server, Settings, Tls, Token};
+use rusty_core_server::{Server, Settings, Tls, TlsError, Token};
 use serde_json::{Value, json};
 use tokio::sync::oneshot;
 use tonic::client::Grpc;
@@ -327,6 +327,24 @@ fn rest_says_what_is_wrong() {
 }
 
 /// Goes through the definition, so that this also covers calls to come.
+#[test]
+fn the_end_waits_a_little_for_clients() {
+    let server = Running::start(None);
+    // Its body never comes, so the server owes it an answer.
+    let mut client = TcpStream::connect(server.address).unwrap();
+    let head = format!(
+        "POST /v1alpha1/runs HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer {TOKEN}\r\n\
+         Content-Type: application/json\r\nContent-Length: 100\r\n\r\n"
+    );
+    client.write_all(head.as_bytes()).unwrap();
+    // The server has the first request before this one ends.
+    assert_eq!(server.rest("GET /v1alpha1/hello", "").0, 200);
+    let start = Instant::now();
+    drop(server);
+    let waited = start.elapsed().as_secs();
+    assert!((2..10).contains(&waited), "it took {waited} s");
+}
+
 #[tokio::test]
 async fn nobody_gets_anything_without_the_token() {
     let server = Running::start(None);
@@ -564,8 +582,26 @@ async fn encrypted_connections_need_the_right_certificate() {
         "{answer:?}"
     );
 
-    assert!(Tls::new(b"", key.as_bytes()).is_err());
-    assert!(Tls::new(certificate.as_bytes(), b"").is_err());
+    // A page without encryption is another origin, also on the same address.
+    for (scheme, refused) in [("https", None), ("http", Some(Code::PermissionDenied))] {
+        client.ready().await.unwrap();
+        let mut request = request(Vec::new(), Some(TOKEN));
+        let origin = format!("{scheme}://{}", server.address);
+        request
+            .metadata_mut()
+            .insert("origin", origin.parse().unwrap());
+        let path = format!("/{SERVICE}/Hello").parse().unwrap();
+        let answer = client.unary(request, path, Octets).await;
+        assert_eq!(
+            answer.err().map(|status| status.code()),
+            refused,
+            "{scheme}"
+        );
+    }
+
+    let wrong = |chain: &[u8], key: &[u8]| Tls::new(chain, key).unwrap_err();
+    assert_eq!(wrong(b"", key.as_bytes()), TlsError::Certificate);
+    assert_eq!(wrong(certificate.as_bytes(), b""), TlsError::Key);
     let foreign = other.signing_key.serialize_pem();
     assert!(Tls::new(certificate.as_bytes(), foreign.as_bytes()).is_err());
 }
@@ -582,6 +618,15 @@ fn other_machines_cannot_reach_it_without_encryption() {
         let error = refused.unwrap_err();
         assert_eq!(error.kind(), std::io::ErrorKind::InvalidInput, "{listen}");
     }
+    // This machine in another form. It may not have IPv6, which is another error.
+    let opened = Server::open(Settings {
+        listen: "[::ffff:127.0.0.1]:0".parse().unwrap(),
+        names: Vec::new(),
+        token: Token::new(TOKEN.to_owned()).unwrap(),
+        tls: None,
+    });
+    let error = opened.err().map(|error| error.kind());
+    assert_ne!(error, Some(std::io::ErrorKind::InvalidInput));
 }
 
 #[test]
