@@ -250,7 +250,7 @@ fn stops_after_the_measurements_without_the_next_step() {
     let mut before = start(PING);
     before.advance(Until::Steps(measured.steps), u64::MAX, &mut ());
     let first = before.moment().next_event.as_u64();
-    assert!(before.place().time < measured.time && first < last);
+    assert!(!before.place().settled && first < last);
     for event in [first, last] {
         let mut playback = start(PING);
         playback.advance(Until::Event(event), u64::MAX, &mut ());
