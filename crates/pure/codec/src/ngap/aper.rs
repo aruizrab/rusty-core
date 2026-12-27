@@ -278,7 +278,7 @@ macro_rules! enumerated {
         $(, $(#[$addition_doc:meta])* $addition:ident)* $(,)?
     }) => {
         $(#[$doc])*
-        #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+        #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
         #[non_exhaustive]
         $vis enum $name {
             $($(#[$root_doc])* $root,)*

@@ -29,7 +29,7 @@ use rusty_core_crypto::Direction;
 use rusty_core_gnb::{Downlink, Uplink};
 use rusty_core_node::{EventKind, NodeId, Observed, Observer, RunEvent};
 use rusty_core_scenario::{Configuration, Interface, Scenario, TableFormat};
-use rusty_core_setup::{AnyNode, Event, Measurement, Message, Timer, nas_ciphering, outside_name};
+use rusty_core_setup::{AnyNode, Event, Message, Timer, nas_ciphering, outside_name};
 use rusty_core_types::Supi;
 use serde::Serialize;
 
@@ -258,7 +258,7 @@ impl<'a, W: Write + Send, F: FnMut(&str) -> io::Result<W>> Recorder<'a, W, F> {
     pub fn finish(mut self) -> io::Result<Dataset<W>> {
         std::mem::replace(&mut self.result, Ok(()))?;
         let mut metrics = Hashing::new((self.create)(METRICS)?);
-        let name = |what: Measurement| node_name(self.names, what.node()).into_owned();
+        let name = |node| node_name(self.names, node).into_owned();
         self.metrics.finish(&mut metrics, name)?;
         self.complete(METRICS, metrics)?;
         if let Some(tables) = self.tables.take() {
@@ -323,7 +323,8 @@ impl<W: Write + Send, F> Recorder<'_, W, F> {
             message = Some(hidden);
         }
         if let EventKind::Reported(Event::Measured(measured)) = event.kind {
-            self.metrics.add(event.time.as_nanos(), measured);
+            self.metrics
+                .add(event.time.as_nanos(), event.node, measured);
         }
         if let Some(tables) = &mut self.tables {
             tables.add(event, message, self.names, self.privacy.names.as_mut())?;

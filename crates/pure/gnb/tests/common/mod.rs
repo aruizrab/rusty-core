@@ -339,3 +339,11 @@ pub(crate) fn handover_request() -> HandoverRequest {
         }])),
     }
 }
+
+/// Gives an element that the receiver must understand a number that nobody uses.
+pub(crate) fn with_unknown_element(mut octets: Vec<u8>, id: u8) -> Vec<u8> {
+    let at = octets.windows(3).position(|part| part == [0, id, 0]);
+    let at = at.expect("the element is there and not optional");
+    octets[at..at + 2].copy_from_slice(&[0x7F, 0xFF]);
+    octets
+}
