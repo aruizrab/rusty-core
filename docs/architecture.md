@@ -18,7 +18,7 @@ flowchart TB
     RAN <-- "N1, N2, N3" --> NF
   end
   Runtime -- "every event" --> Bus[Event bus]
-  Bus --> Data[Dataset: pcapng, JSONL, Parquet, KPIs, labels, manifest]
+  Bus --> Data[Dataset: pcapng, Parquet, JSONL, KPIs, labels, manifest]
   Bus -- "filtered stream" --> API
 ```
 
@@ -91,7 +91,7 @@ SMF apply local policy when there is no dynamic policy.
 
 ## Datasets
 
-[datasets.md](datasets.md) describes what a run records today. In the end, a run directory holds one pcapng file per interface, event tables in JSONL and Parquet, KPIs named after
+[datasets.md](datasets.md) describes what a run records today. In the end, a run directory holds one pcapng file per interface, event tables in Parquet, JSONL or both, KPIs named after
 TS 28.552, ground-truth labels, and `manifest.json` with the scenario hash, seed, version, per-node 3GPP
 release and checksums.
 

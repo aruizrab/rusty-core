@@ -576,15 +576,18 @@ mod tests {
         assert_eq!(open.as_deref(), Some("0.0.0.0:9464"));
     }
 
+    /// The table in JSON Lines grows with each event.
+    const FLOOD: &str = "interfaces: [n3], tables: [jsonl, parquet]";
+
     #[test]
     fn a_flood_ends_a_recording_and_the_core_goes_on() {
-        ends_at_its_limit("interfaces: [n3]", 0, true);
+        ends_at_its_limit(FLOOD, 0, true);
     }
 
     /// As on a disk that is full at the end. The core goes on, and the program says it when it ends.
     #[test]
     fn a_full_recording_that_cannot_be_completed_is_an_error_at_the_end() {
-        ends_at_its_limit("interfaces: [n3]", 1, false);
+        ends_at_its_limit(FLOOD, 1, false);
     }
 
     /// They are only written at the end, but count from the start.
@@ -648,8 +651,10 @@ mod tests {
                 .sum();
             assert!((1 << 20..9 << 17).contains(&total), "{total}");
             assert!(size("manifest.json") > 0);
-            let events = fs::read_to_string(directory.join("events.jsonl")).unwrap();
-            assert!(events.ends_with("}\n"));
+            if capture == FLOOD {
+                let events = fs::read_to_string(directory.join("events.jsonl")).unwrap();
+                assert!(events.ends_with("}\n"));
+            }
             fs::remove_dir_all(&directory).unwrap();
         }
 

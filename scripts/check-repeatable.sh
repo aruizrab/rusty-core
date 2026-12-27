@@ -33,7 +33,8 @@ run 'native radio' "${radio[@]}"
 run 'wasm radio' "${radio[@]}" --target wasm32-unknown-unknown
 
 # The command records the same files as the test. sha256sum names those that differ.
-cargo run --quiet --locked -- sim scenarios/one-ping.yaml "$work/dataset" >/dev/null
+sed 's/^capture:$/&\n  tables: [parquet, jsonl]/' scenarios/one-ping.yaml >"$work/both.yaml" # As the test does.
+cargo run --quiet --locked -- sim "$work/both.yaml" "$work/dataset" >/dev/null
 sed -n 's/^file \(.*\) sha256:\(.*\)$/\2  \1/p' "$RUN_LOG" >"$work/checksums"
 (cd "$work/dataset" && sha256sum --check --strict --quiet "$work/checksums") ||
   { echo 'error: rusty-core sim records other files than the test' >&2; exit 1; }

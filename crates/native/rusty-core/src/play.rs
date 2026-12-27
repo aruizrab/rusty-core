@@ -27,7 +27,7 @@ use crate::{
 const HELP: &str = "\
 step [n]        Make n steps, or 1. In a step, one node handles one input, or a fault acts
 message [n]     Go on until n messages have arrived, or 1
-event <number>  Go on until the event with this number, as in events.jsonl
+event <number>  Go on until the event with this number, as `id` in the event table
 to <time>       Go on until everything up to this time has happened, such as 1.5, 1.5s or 1500ms
 play [speed]    Play in real time, or that many times as fast. The next line that you enter pauses it
 end             Go on until the scenario ends

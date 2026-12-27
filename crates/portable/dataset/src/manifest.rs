@@ -5,7 +5,7 @@ use std::fmt::Write as _;
 use std::io::{self, Write};
 
 use rusty_core_node::{EventId, Time};
-use rusty_core_scenario::{LiveCapture, Scenario};
+use rusty_core_scenario::{LiveCapture, Scenario, TableFormat};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
@@ -75,8 +75,10 @@ pub(crate) struct Manifest {
 struct Tables {
     /// [`tables::SCHEMA`].
     schema: u32,
-    /// The program that wrote the Parquet file. Another version of it gives other octets.
-    parquet_writer: &'static str,
+    /// The program that wrote the Parquet file, if there is one. Another version of it gives
+    /// other octets.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    parquet_writer: Option<&'static str>,
 }
 
 #[derive(Serialize)]
@@ -91,7 +93,7 @@ impl Manifest {
             scenario: Some(scenario.hash()),
             seed: Some(scenario.seed),
             repeatable: true,
-            ..Self::empty()
+            ..Self::empty(&scenario.capture.tables)
         }
     }
 
@@ -100,11 +102,12 @@ impl Manifest {
         Self {
             replaced_identities: !capture.real_identities,
             hidden_user_packets: !capture.user_packets,
-            ..Self::empty()
+            ..Self::empty(&capture.tables)
         }
     }
 
-    fn empty() -> Self {
+    /// `formats` are those of the event table.
+    fn empty(formats: &[TableFormat]) -> Self {
         Self {
             format: FORMAT,
             version: VERSION,
@@ -118,7 +121,8 @@ impl Manifest {
             stopped: None,
             tables: Tables {
                 schema: tables::SCHEMA,
-                parquet_writer: parquet::WRITER,
+                parquet_writer: (formats.contains(&TableFormat::Parquet))
+                    .then_some(parquet::WRITER),
             },
             files: BTreeMap::new(),
         }
