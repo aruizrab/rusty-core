@@ -54,7 +54,9 @@ impl Smf {
                 self.prepare_handover(id, transfer)
             }
             (HandoverState::Prepared, None, Some(FromGnb::HandoverAccepted(transfer))) => {
-                return self.handover_accepted(id, update, transfer, ctx);
+                self.handover_accepted(id, update, transfer, ctx);
+                // If it cannot go on, a change of the policy can.
+                return self.apply_policy(id, ctx);
             }
             // The phone can still move without this session. Then the AMF has it suspended.
             (HandoverState::Prepared, None, Some(FromGnb::HandoverRefused(_))) => {

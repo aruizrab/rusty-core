@@ -796,6 +796,41 @@ fn a_change_waits_for_the_end_of_a_handover() {
     assert_eq!((core.reported(), limit(&core)), (vec![changed(20, 9)], 20));
 }
 
+/// The policy changes while the new gNB is asked, which then does not take the session, or says
+/// something about it that the SMF cannot use.
+#[test]
+fn a_change_starts_when_a_handover_fails() {
+    let answers = [
+        FromGnb::HandoverRefused(ngap::Transfer(vec![])),
+        FromGnb::HandoverAccepted(ngap::Transfer(vec![])),
+        // The session does not have this flow.
+        takes_over(2),
+    ];
+    for answer in answers {
+        let (mut core, context) = Core::opened_by_policy();
+        core.hand_over(context, HandoverState::Preparing, Some(wants_to_move()))
+            .unwrap();
+        assert_eq!(core.want(context, rule(20, 9)), []);
+        core.send_update(
+            AMF,
+            UpdateSmContext {
+                context,
+                nas: None,
+                gnb: Some(answer.clone()),
+                user_plane: None,
+                handover: Some(HandoverState::Prepared),
+                release: None,
+            },
+        );
+        let (result, sent) = core.updated();
+        assert!(result.is_err(), "{answer:?}");
+        assert_eq!(sent.len(), 1, "{answer:?}");
+        assert_eq!(offers(sent[0].clone()), both(rule(20, 9)));
+        assert_eq!(core.both_change(context), []);
+        assert_eq!(limit(&core), 20);
+    }
+}
+
 /// The same between two gNBs that are connected (TS 23.502 §4.9.1.2).
 #[test]
 fn a_change_starts_again_at_the_new_gnb() {
