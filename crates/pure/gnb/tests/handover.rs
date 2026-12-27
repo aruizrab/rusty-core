@@ -18,12 +18,12 @@ use rusty_core_codec::{
     ngap::{
         Cause, CauseProtocol, CauseRadioNetwork, CellIdentity, CellSize, ChainingCount, FlowToMove,
         GlobalCell, GlobalGnbId, HandoverAcceptedTransfer, HandoverCancel,
-        HandoverCancelAcknowledge, HandoverCommand, HandoverFailure, HandoverNotify,
-        HandoverPreparationFailure, HandoverRequest, HandoverRequestAcknowledge, HandoverRequired,
-        HandoverRequiredTransfer, HandoverTarget, HandoverType, KGnb, ListedSession,
-        Message as Ngap, NasPdu, RanUeNgapId, SecurityContext, SessionItem, SessionToMove,
-        SessionToTakeOver, SetupFailureTransfer, SetupRequestTransfer, SourceContainer,
-        TargetContainer, Transfer, Tunnel, TunnelAddress, UeContextReleaseCommand,
+        HandoverCancelAcknowledge, HandoverCommand, HandoverCommandTransfer, HandoverFailure,
+        HandoverNotify, HandoverPreparationFailure, HandoverRequest, HandoverRequestAcknowledge,
+        HandoverRequired, HandoverRequiredTransfer, HandoverTarget, HandoverType, KGnb,
+        ListedSession, Message as Ngap, NasPdu, RanUeNgapId, SecurityContext, SessionItem,
+        SessionToMove, SessionToTakeOver, SetupFailureTransfer, SetupRequestTransfer,
+        SourceContainer, TargetContainer, Transfer, Tunnel, TunnelAddress, UeContextReleaseCommand,
         UeContextReleaseComplete, UeContextReleaseRequest, UeNgapIds, UeSecurityCapabilities,
         UserLocation, VisitedCell,
     },
@@ -69,7 +69,14 @@ const fn visited(cell: GlobalCell, seconds: u16) -> VisitedCell {
 fn flows() -> Vec<FlowToMove> {
     vec![FlowToMove {
         id: Qfi::new(1).unwrap(),
+        is_forwarded: true,
+    }]
+}
+
+fn not_forwarded() -> Vec<FlowToMove> {
+    vec![FlowToMove {
         is_forwarded: false,
+        ..flows()[0]
     }]
 }
 
@@ -545,7 +552,7 @@ fn expecting(bench: &mut Bench) -> u16 {
             teid: Teid(1),
         },
         forwarding: None,
-        flows: flows(),
+        flows: not_forwarded(),
         failed_flows: vec![],
     };
     let answer = HandoverRequestAcknowledge {
@@ -803,4 +810,192 @@ fn only_so_many_phones_can_be_on_their_way() {
     // The first one arrives, which leaves room for another.
     bench.phone(PHONE, Uplink::Arrive(1));
     assert_ne!(bench.amf(request), refusal);
+}
+
+// Packets that the phone left behind go through the UPF (TS 23.502 §4.9.1.3.3, step 3b).
+
+/// Tunnels: from the UPF at the old gNB, that of the UPF for what is forwarded, from the UPF at the
+/// new gNB, and there for what is forwarded.
+const FROM_UPF: Teid = Teid(1);
+const TO_UPF: Teid = Teid(0x99);
+const NEW: Teid = Teid(1);
+const FORWARDED: Teid = Teid(2);
+const NONE: [u8; 0] = [];
+const UPF_ADDRESS: [u8; 4] = [192, 0, 2, 100];
+
+fn message(teid: Teid, message: gtpu::Message<'_>) -> Message {
+    let flow = gtpu::Downlink::new(Qfi::new(1).unwrap());
+    let is_data = matches!(message, gtpu::Message::Data(_));
+    let packet = Packet {
+        teid,
+        sequence: None,
+        container: is_data.then_some(PduSessionContainer::Downlink(flow)),
+        message,
+    };
+    Message::N3(TunnelDatagram::new(packet.encode().unwrap()))
+}
+
+fn data(teid: Teid, number: u8) -> Message {
+    message(teid, gtpu::Message::Data(&[number]))
+}
+
+fn to_upf(message: Message) -> Did {
+    let Message::N3(datagram) = message else {
+        panic!("{message:?}");
+    };
+    Did::ToUpf(datagram)
+}
+
+/// The numbers of the packets that the phone gets.
+fn received(done: &[Did]) -> Vec<u8> {
+    let packets = done.iter().filter_map(|did| match did {
+        Did::ToPhone(PHONE, Downlink::Data { packet, .. }) => Some(packet.octets[0]),
+        _ => None,
+    });
+    packets.collect()
+}
+
+/// The phone was told to go, and the UPF at this address takes these flows.
+fn followed(address: [u8; 4], flows: Vec<Qfi>) -> Bench {
+    let mut bench = with_session();
+    bench.phone(PHONE, BETTER);
+    let transfer = HandoverCommandTransfer {
+        forwarding: Some(Tunnel {
+            address: TunnelAddress::V4(address.into()),
+            teid: TO_UPF,
+        }),
+        flows,
+    };
+    let mut command = command(target_container(9));
+    command.moving = Some(vec![SessionItem {
+        session: session(5),
+        transfer: transfer.encode().unwrap(),
+    }]);
+    assert_eq!(bench.amf(command).len(), 2);
+    bench.save_and_load();
+    bench
+}
+
+#[test]
+fn packets_that_come_late_go_back_to_the_upf() {
+    let one = || vec![Qfi::new(1).unwrap()];
+    let mut bench = followed(UPF_ADDRESS, one());
+    let done = bench.send(UPF, data(FROM_UPF, 1));
+    assert_eq!(done, [to_upf(data(TO_UPF, 1))]);
+    // Also after the AMF knows that the phone is there.
+    bench.amf(release_command(7, DONE));
+    let done = bench.send(UPF, data(FROM_UPF, 2));
+    assert_eq!(done, [to_upf(data(TO_UPF, 2))]);
+    let done = bench.send(UPF, message(FROM_UPF, gtpu::Message::EndMarker));
+    let end = to_upf(message(TO_UPF, gtpu::Message::EndMarker));
+    assert_eq!(done, [Did::Reported(Event::TunnelEnded(FROM_UPF)), end]);
+    assert_eq!(bench.gnb().lost_between_gnbs().count(), 0);
+    let unknown = Did::Reported(Event::PacketDropped(DropReason::UnknownTunnel));
+    assert_eq!(bench.send(UPF, data(FROM_UPF, 3))[0], unknown);
+
+    let lost = [Did::Reported(Event::PacketDropped(DropReason::BetweenGnbs))];
+    for mut bench in [
+        followed(UPF_ADDRESS, vec![]),
+        followed([203, 0, 113, 9], one()),
+    ] {
+        assert_eq!(bench.send(UPF, data(FROM_UPF, 1)), lost);
+    }
+}
+
+/// The UPF does not have the tunnel any more (TS 29.281 §7.3.1).
+#[test]
+fn a_upf_that_has_forgotten_the_tunnel_gets_no_more() {
+    let mut bench = followed(UPF_ADDRESS, vec![Qfi::new(1).unwrap()]);
+    let gone = Packet {
+        teid: Teid(0),
+        sequence: Some(0),
+        container: None,
+        message: gtpu::Message::ErrorIndication {
+            teid: TO_UPF,
+            address: std::net::IpAddr::from(UPF_ADDRESS),
+        },
+    };
+    let gone = Message::N3(TunnelDatagram::new(gone.encode().unwrap()));
+    let lost = Did::Reported(Event::TunnelLost(TO_UPF));
+    assert_eq!(bench.send(UPF, gone), [lost]);
+    let lost = Did::Reported(Event::PacketDropped(DropReason::BetweenGnbs));
+    assert_eq!(bench.send(UPF, data(FROM_UPF, 1)), [lost]);
+}
+
+/// A phone is about to come whose old gNB offers this. Returns what the gNB accepts.
+fn offered(flows: Vec<FlowToMove>) -> (Bench, HandoverAcceptedTransfer) {
+    let mut bench = Bench::ready();
+    let mut request = request(vec![to_take_over(5, &wanted())]);
+    let container = SourceContainer {
+        sessions: vec![SessionToMove {
+            session: session(5),
+            flows,
+        }],
+        ..SourceContainer::decode(&request.container.0).unwrap()
+    };
+    request.container = container.encode().unwrap();
+    let done = bench.amf(request);
+    let Did::ToAmf(Ngap::HandoverRequestAcknowledge(answer)) = &done[0] else {
+        panic!("{done:?}");
+    };
+    let transfer = &answer.admitted.as_ref().unwrap()[0].transfer;
+    (
+        bench,
+        HandoverAcceptedTransfer::decode(&transfer.0).unwrap(),
+    )
+}
+
+#[test]
+fn a_new_gnb_wants_what_is_offered() {
+    let (_, accepted) = offered(flows());
+    let tunnel = |teid| Tunnel {
+        address: TunnelAddress::V4([192, 0, 2, 1].into()),
+        teid,
+    };
+    let expected = HandoverAcceptedTransfer {
+        downlink: tunnel(NEW),
+        forwarding: Some(tunnel(FORWARDED)),
+        flows: flows(),
+        failed_flows: vec![],
+    };
+    assert_eq!(accepted, expected);
+    let (_, accepted) = offered(not_forwarded());
+    assert_eq!(
+        (accepted.forwarding, accepted.flows),
+        (None, not_forwarded())
+    );
+}
+
+/// They come through the UPF, and before what the UPF itself has.
+#[test]
+fn packets_from_the_old_gnb_come_first() {
+    let (mut bench, _) = offered(flows());
+    assert_eq!(bench.send(UPF, data(FORWARDED, 1)), []);
+    bench.save_and_load();
+    let done = bench.phone(PHONE, Uplink::Arrive(1));
+    assert_eq!(received(&done), [1]);
+    assert_eq!(bench.send(UPF, data(NEW, 4)), []);
+    assert_eq!(received(&bench.send(UPF, data(FORWARDED, 2))), [2]);
+    // Nobody else sends in this tunnel.
+    let Message::N3(datagram) = data(FORWARDED, 9) else {
+        panic!("another interface");
+    };
+    assert_eq!(
+        received(&bench.send(OTHER_GNB, Message::XnU(datagram))),
+        NONE
+    );
+    let done = bench.send(UPF, message(FORWARDED, gtpu::Message::EndMarker));
+    assert_eq!(received(&done), [4]);
+    assert_eq!(received(&bench.send(UPF, data(NEW, 5))), [5]);
+}
+
+#[test]
+fn a_phone_does_not_wait_long_for_what_the_old_gnb_has() {
+    let (mut bench, _) = offered(flows());
+    bench.phone(PHONE, Uplink::Arrive(1));
+    bench.send(UPF, data(NEW, 1));
+    assert_eq!(received(&bench.run_until(after(2))), NONE);
+    let done = bench.run_until(after(3));
+    assert!(done.contains(&Did::Reported(Event::TunnelNotEnded(FORWARDED))));
+    assert_eq!(received(&done), [1]);
 }

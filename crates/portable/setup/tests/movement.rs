@@ -349,14 +349,11 @@ fn drive(scenario: &str) -> [u32; 2] {
     assert_eq!(log.failed, []);
     assert_eq!(log.lost, []);
     assert_eq!(log.answers, 700);
-    // Each phone has one session, and no packet gets lost over Xn. After a handover through the AMF, that has the old gNB forget the
-    // phone too early (issue #433).
-    if log.paths[0] == 0 {
-        assert_eq!(log.ended_tunnels, 2 * log.done.len());
-        for (_, node) in simulation.sim.nodes() {
-            if let AnyNode::Gnb(gnb) = node {
-                assert_eq!(gnb.lost_between_gnbs().count(), 0);
-            }
+    // Each phone has one session, and no packet gets lost.
+    assert_eq!(log.ended_tunnels, 2 * log.done.len());
+    for (_, node) in simulation.sim.nodes() {
+        if let AnyNode::Gnb(gnb) = node {
+            assert_eq!(gnb.lost_between_gnbs().count(), 0);
         }
     }
     assert_eq!(known_phones(&simulation), 30);
@@ -380,10 +377,10 @@ fn a_phone_keeps_its_session_from_gnb_to_gnb() {
     assert_eq!(drive(&unconnected), [over_xn, 0]);
 }
 
-/// TS 38.300 §9.2.3.2.3: packets that reach the old gNB of a phone go on to the new one. Between gNBs
-/// that are not connected they get lost (issue #433).
+/// TS 38.300 §9.2.3.2.3: packets that reach the old gNB of a phone go on to the new one, between gNBs
+/// that are not connected through the UPF (TS 23.502 §4.9.1.3.3).
 #[test]
-fn packets_follow_the_phones_over_xn() {
+fn packets_follow_the_phones() {
     let delays = "
   far: {at: 0s, do: delay, by: 30ms, interface: n6}
   slow: {at: 0s, do: delay, by: 20ms, interface: radio}
@@ -407,7 +404,7 @@ timeline:";
                 missed += traffic.wanted.packets - traffic.received.packets;
             }
         }
-        assert_eq!(missed == 0, is_connected, "{missed}");
+        assert_eq!(missed, 0);
         assert_eq!(log.forwarded > 0, is_connected);
     }
 }

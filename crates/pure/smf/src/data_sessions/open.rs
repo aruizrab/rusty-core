@@ -26,7 +26,7 @@ use super::{
 use crate::{
     Event, NotSent, Smf, Timer,
     policy::{self, DataNetwork, Refusal, Wish},
-    rules,
+    rules::{self, Downlink},
 };
 
 /// How long the UDM may take. Our choice: shorter than a phone waits for the network
@@ -103,6 +103,7 @@ impl Smf {
             for_gnb: None,
             is_registered: false,
             handover: None,
+            relay: None,
         };
         self.data_sessions.contexts.insert(id, data);
         let of_phone = self.data_sessions.by_phone.entry(supi).or_default();
@@ -395,9 +396,8 @@ impl Smf {
         };
         self.enter(id, stage, None, ctx);
         let ends_old = way != Way::SetUp && self.sends_end_markers(seid);
-        if (self.modify(seid, rules::towards(tunnel, ends_old), ctx)).is_err() {
-            self.user_plane_failed(id, SmCause::NetworkFailure, ctx);
-        }
+        let gnb = tunnel;
+        self.change_downlink(id, seid, Downlink::Towards { gnb, ends_old }, ctx);
     }
 
     /// Steps 14 and 18: the gNB has not set the session up. The phone did not get the message
@@ -434,7 +434,7 @@ impl Smf {
         if let Some(session) = self.data_sessions.contexts.get_mut(&id) {
             session.data_waits = false;
         }
-        self.take_down(id, (update, None), rules::give_up_waiting(), ctx);
+        self.take_down(id, (update, None), Downlink::NothingWaits, ctx);
     }
 
     /// Steps 16b to 17: packets can go both ways, for the first time or again. If the phone moved

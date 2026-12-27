@@ -16,7 +16,7 @@ use super::{
     Stage,
     open::{GNB_TIMEOUT, RETRY_AFTER},
 };
-use crate::{Smf, rules};
+use crate::{Smf, rules::Downlink};
 
 /// After how long without a word of the AMF, or of the phone, the SMF asks again. Our choice. By
 /// then the AMF has given up, and a message was lost.
@@ -118,7 +118,7 @@ impl Smf {
         let session = self.data_sessions.contexts.get_mut(&id);
         if let Some(session) = session.filter(|session| session.stage == Stage::Suspended) {
             session.data_waits = false;
-            self.take_down(id, (None, None), rules::give_up_waiting(), ctx);
+            self.take_down(id, (None, None), Downlink::NothingWaits, ctx);
         }
     }
 }

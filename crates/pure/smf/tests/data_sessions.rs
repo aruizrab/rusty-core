@@ -30,8 +30,8 @@ use rusty_core_codec::{
         SetupRequestTransfer, SetupResponseTransfer, Transfer, TunnelAddress,
     },
     pfcp::{
-        self, Addresses, ApplyAction, BitRates, FarId, NetworkInstance, OuterHeaderCreation, PdrId,
-        QerId, delivery::Datagram,
+        self, Addresses, ApplyAction, BitRates, FarId, LocalTunnel, NetworkInstance,
+        OuterHeaderCreation, PdrId, QerId, delivery::Datagram,
     },
     sbi::{
         Request, RequestId, Response,
@@ -2763,6 +2763,328 @@ fn a_lost_connection_ends_a_handover() {
     core.hand_over(context, HandoverState::Completed, None)
         .unwrap_err();
     assert_eq!(gnb_of_upf(&core), Some(GNB));
+}
+
+// The new gNB can also want the packets that the phone left behind (TS 23.502 §4.9.1.3.2).
+
+/// The tunnel of the new gNB for them.
+const LEFT_BEHIND: Teid = Teid(79);
+const NOT_FORWARDED: HandoverCommandTransfer = HandoverCommandTransfer {
+    forwarding: None,
+    flows: vec![],
+};
+
+fn flow(number: u8) -> Qfi {
+    Qfi::new(number).unwrap()
+}
+
+/// Takes the session with its flow, and wants the packets of these flows in this tunnel.
+fn wants_packets(address: TunnelAddress, flows: &[u8]) -> FromGnb {
+    let taken = |id| FlowToMove {
+        id: flow(id),
+        is_forwarded: flows.contains(&id),
+    };
+    let accepted = HandoverAcceptedTransfer {
+        downlink: ngap::Tunnel {
+            address: TunnelAddress::V4(NEW_GNB),
+            teid: Teid(78),
+        },
+        forwarding: Some(ngap::Tunnel {
+            address,
+            teid: LEFT_BEHIND,
+        }),
+        flows: vec![taken(1)],
+        failed_flows: vec![],
+    };
+    FromGnb::HandoverAccepted(accepted.encode().unwrap())
+}
+
+fn wants_all() -> FromGnb {
+    wants_packets(TunnelAddress::V4(NEW_GNB), &[1])
+}
+
+/// What the old gNB is told.
+#[track_caller]
+fn commanded(answer: Result<Updated, UpdateError>) -> HandoverCommandTransfer {
+    let Ok(Updated {
+        nas: None,
+        gnb: Some(ToGnb::HandOver(command)),
+    }) = answer
+    else {
+        panic!("{answer:?}");
+    };
+    HandoverCommandTransfer::decode(&command.0).unwrap()
+}
+
+/// The tunnel between the gNBs through the UPF, and where its packets go.
+fn relay_of_upf(core: &Core) -> Option<(Teid, pfcp::Tunnel)> {
+    let rules = core.rules();
+    let pdr = rules.pdrs.get(&PdrId(3));
+    let far = rules.fars.get(&FarId(3));
+    assert_eq!(pdr.is_some(), far.is_some());
+    let tunnel = far?.forwarding.as_ref()?.outer_header.as_ref()?.0;
+    let Some(LocalTunnel::Given(here)) = pdr?.detection.tunnel else {
+        panic!("{pdr:?}");
+    };
+    Some((here.teid, tunnel))
+}
+
+impl Core {
+    /// The old gNB wants to hand the phone over, and the new one says this. The answer to that can
+    /// have to wait for the UPF.
+    fn prepare(&mut self, context: SmContextRef, said: FromGnb) {
+        self.hand_over(context, HandoverState::Preparing, Some(wants_to_move()))
+            .unwrap();
+        self.say_in_handover(context, HandoverState::Prepared, Some(said));
+    }
+
+    fn say_in_handover(&mut self, context: SmContextRef, to: HandoverState, gnb: Option<FromGnb>) {
+        let operation = UpdateSmContext {
+            context,
+            nas: None,
+            gnb,
+            user_plane: None,
+            handover: Some(to),
+        };
+        self.send_update(AMF, operation);
+    }
+}
+
+#[test]
+fn packets_that_were_left_behind_go_through_the_upf() {
+    let mut core = Core::new();
+    let context = core.opened(1);
+    core.prepare(context, wants_all());
+    let command = commanded(core.updated().0);
+    let (teid, there) = relay_of_upf(&core).unwrap();
+    assert_eq!(
+        (there.addresses.v4(), there.teid),
+        (Some(NEW_GNB), LEFT_BEHIND)
+    );
+    let expected = HandoverCommandTransfer {
+        forwarding: Some(ngap::Tunnel {
+            address: TunnelAddress::V4(Ipv4Addr::new(192, 0, 2, 5)),
+            teid,
+        }),
+        flows: vec![flow(1)],
+    };
+    assert_eq!(command, expected);
+    assert_eq!(gnb_of_upf(&core), Some(GNB));
+
+    let answer = core.hand_over(context, HandoverState::Completed, None);
+    assert_eq!(answer, DONE);
+    assert_eq!(gnb_of_upf(&core), Some(NEW_GNB));
+    core.network.run(SECONDS * 29);
+    assert_eq!(relay_of_upf(&core), Some((teid, there)));
+    core.network.run(SECONDS);
+    assert_eq!(relay_of_upf(&core), None);
+    assert_eq!(gnb_of_upf(&core), Some(NEW_GNB));
+    core.network.run(SECONDS * 300);
+    assert_eq!(core.sent(), []);
+}
+
+/// TS 38.413 §9.3.4.14: the old gNB can say that it reaches the new one.
+#[test]
+fn gnbs_that_reach_each_other_do_without_the_upf() {
+    let mut core = Core::new();
+    let context = core.opened(1);
+    let transfer = HandoverRequiredTransfer {
+        has_direct_path: true,
+    };
+    let required = FromGnb::HandoverRequired(transfer.encode().unwrap());
+    core.hand_over(context, HandoverState::Preparing, Some(required))
+        .unwrap();
+    let answer = core.hand_over(context, HandoverState::Prepared, Some(wants_all()));
+    let expected = HandoverCommandTransfer {
+        forwarding: Some(ngap::Tunnel {
+            address: TunnelAddress::V4(NEW_GNB),
+            teid: LEFT_BEHIND,
+        }),
+        flows: vec![flow(1)],
+    };
+    assert_eq!(commanded(answer), expected);
+    assert_eq!(relay_of_upf(&core), None);
+}
+
+/// The new gNB names no flow or an address that the UPF cannot use.
+#[test]
+fn a_phone_moves_without_its_packets_if_need_be() {
+    let v6 = TunnelAddress::V6(std::net::Ipv6Addr::LOCALHOST);
+    for said in [
+        wants_packets(TunnelAddress::V4(NEW_GNB), &[]),
+        wants_packets(v6, &[1]),
+    ] {
+        let mut core = Core::new();
+        let context = core.opened(1);
+        core.prepare(context, said);
+        assert_eq!(commanded(core.updated().0), NOT_FORWARDED);
+        assert_eq!(relay_of_upf(&core), None);
+        let answer = core.hand_over(context, HandoverState::Completed, None);
+        assert_eq!(answer, DONE);
+        assert_eq!(gnb_of_upf(&core), Some(NEW_GNB));
+    }
+}
+
+#[test]
+fn a_upf_can_refuse_to_pass_packets_on() {
+    let mut core = Core::new();
+    let context = core.opened(1);
+    let caught = core.catch(common::MODIFICATION);
+    core.prepare(context, wants_all());
+    core.upf_refuses(&caught, pfcp::Cause::RequestRejected);
+    assert_eq!(commanded(core.updated().0), NOT_FORWARDED);
+    // The session works on.
+    let answer = core.hand_over(context, HandoverState::Completed, None);
+    assert_eq!(answer, DONE);
+    assert_eq!(gnb_of_upf(&core), Some(NEW_GNB));
+    core.network.run(SECONDS * 300);
+    assert_eq!(core.sent(), []);
+}
+
+/// The UPF gets one change of a session at a time, so the next one waits.
+#[test]
+fn what_comes_next_waits_for_the_upf() {
+    // The phone arrives, which the AMF would only say in this order after a fault.
+    let mut core = Core::new();
+    let context = core.opened(1);
+    core.network.fate = common::lose_first(common::MODIFICATION, 1);
+    core.prepare(context, wants_all());
+    assert_eq!(core.sent(), []);
+    core.say_in_handover(context, HandoverState::Completed, None);
+    assert_eq!(gnb_of_upf(&core), Some(GNB));
+    core.network.run(SECONDS * 10);
+    let answers = core.all_updated();
+    assert_eq!(answers.len(), 2);
+    assert!(answers.iter().all(Result::is_ok), "{answers:?}");
+    assert!(relay_of_upf(&core).is_some());
+    assert_eq!(gnb_of_upf(&core), Some(NEW_GNB));
+
+    // The connection ends in the same moment.
+    let mut core = Core::new();
+    let context = core.opened(1);
+    core.network.fate = common::lose_first(common::MODIFICATION, 1);
+    core.prepare(context, wants_all());
+    core.suspend(context);
+    core.network.run(SECONDS * 10);
+    let answers = core.all_updated();
+    assert_eq!(answers.len(), 2);
+    assert!(answers.iter().all(Result::is_ok), "{answers:?}");
+    assert_suspended(&core);
+
+    // And while the tunnel goes.
+    let mut core = Core::new();
+    let context = core.opened(1);
+    core.prepare(context, wants_all());
+    core.updated().0.unwrap();
+    core.hand_over(context, HandoverState::Completed, None)
+        .unwrap();
+    core.network.fate = common::lose_first(common::MODIFICATION, 1);
+    core.network.run(SECONDS * 30);
+    assert!(relay_of_upf(&core).is_some());
+    core.suspend(context);
+    core.network.run(SECONDS * 10);
+    assert_eq!(core.updated().0, DONE);
+    assert_eq!(relay_of_upf(&core), None);
+    assert_suspended(&core);
+}
+
+/// The tunnel should go while the UPF still works on something else.
+#[test]
+fn the_tunnel_goes_later_if_the_upf_is_busy() {
+    let mut core = Core::new();
+    let context = core.opened(1);
+    core.prepare(context, wants_all());
+    core.updated().0.unwrap();
+    core.hand_over(context, HandoverState::Completed, None)
+        .unwrap();
+    core.network.run(SECONDS * 29);
+    core.network.fate = common::lose_first(common::MODIFICATION, 1);
+    core.suspend(context);
+    core.network.run(SECONDS * 2);
+    assert!(relay_of_upf(&core).is_some());
+    core.network.run(SECONDS * 10);
+    assert_eq!(core.updated().0, DONE);
+    assert_eq!(relay_of_upf(&core), None);
+    assert_suspended(&core);
+}
+
+#[test]
+fn the_next_handover_replaces_the_tunnel() {
+    let mut core = Core::new();
+    let context = core.opened(1);
+    core.prepare(context, wants_all());
+    core.updated().0.unwrap();
+    let (first, _) = relay_of_upf(&core).unwrap();
+    core.hand_over(context, HandoverState::Completed, None)
+        .unwrap();
+    core.network.run(SECONDS * 20);
+    core.prepare(context, wants_all());
+    let command = commanded(core.updated().0);
+    let (second, _) = relay_of_upf(&core).unwrap();
+    assert_ne!(first, second);
+    assert_eq!(command.forwarding.unwrap().teid, second);
+    // It has its own time.
+    core.network.run(SECONDS * 29);
+    assert!(relay_of_upf(&core).is_some());
+    core.network.run(SECONDS);
+    assert_eq!(relay_of_upf(&core), None);
+
+    // While the UPF still makes or removes one, the next handover does without.
+    core.prepare(context, wants_all());
+    core.updated().0.unwrap();
+    core.network.fate = common::lose_first(common::MODIFICATION, 1);
+    core.network.run(SECONDS * 30);
+    core.prepare(context, wants_all());
+    assert_eq!(commanded(core.updated().0), NOT_FORWARDED);
+    core.network.run(SECONDS * 10);
+    assert_eq!(relay_of_upf(&core), None);
+    assert_eq!(core.sent(), []);
+}
+
+/// The AMF still gets an answer.
+#[test]
+fn a_session_can_end_while_the_upf_makes_the_tunnel() {
+    let mut core = Core::new();
+    let context = core.opened(1);
+    let _caught = core.catch(common::MODIFICATION);
+    core.prepare(context, wants_all());
+    assert_eq!(core.sent(), []);
+    core.network.fate = Box::new(deliver);
+    core.release(context);
+    let answers = core
+        .sent()
+        .into_iter()
+        .filter_map(|(_, message)| match message {
+            Message::Nsmf(nsmf::Message::UpdateSmContextResponse(response)) => {
+                Some(response.result)
+            }
+            _ => None,
+        });
+    let answers: Vec<_> = answers.collect();
+    assert_eq!(answers.len(), 1);
+    assert_not_moved(answers[0].clone(), nsmf::Error::UpfNotResponding);
+    core.network.run(SECONDS * 300);
+    core.sent();
+    core.assert_nothing_is_left();
+}
+
+#[test]
+fn a_upf_that_stops_cannot_pass_packets_on() {
+    let mut core = Core::new();
+    let context = core.opened(1);
+    let _caught = core.catch(common::MODIFICATION);
+    core.prepare(context, wants_all());
+    core.network.fate = Box::new(deliver);
+    core.network.restart_upf(SECONDS * 5);
+    core.network.run(SECONDS * 60);
+    let sent = core.sent();
+    let answers = sent.iter().filter(|(_, message)| {
+        matches!(
+            message,
+            Message::Nsmf(nsmf::Message::UpdateSmContextResponse(_))
+        )
+    });
+    assert_eq!(answers.count(), 1, "{sent:?}");
 }
 
 /// What the new gNB says after the phone moved there without the AMF. It has a tunnel for this

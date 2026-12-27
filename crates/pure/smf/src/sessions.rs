@@ -262,9 +262,9 @@ impl Smf {
                 let created = response.created_pdrs;
                 ctx.emit(|| Event::SessionModified {
                     session: id,
-                    created,
+                    created: created.clone(),
                 });
-                self.user_plane_changed(id, &Change::Modified, ctx);
+                self.user_plane_changed(id, &Change::Modified(created), ctx);
             } else {
                 let operation = Operation::Modify;
                 self.refused(id, operation, response.cause, response.failed_rule, ctx);

@@ -1,5 +1,6 @@
 //! Passes the packets on that still reach the old gNB of a phone, to the new one (TS 38.300
-//! §9.2.3.2.3), if the two arranged the handover over Xn.
+//! §9.2.3.2.3). They go over Xn if the two arranged the handover there, or else through the UPF
+//! (TS 23.502 §4.9.1.3.3, step 3b).
 //!
 //! The new gNB says where it wants them, with one tunnel for each session. It gives the phone what
 //! comes there first, and only then what comes from the UPF, so that all packets stay in order.
@@ -13,7 +14,7 @@ use core::time::Duration;
 
 use rusty_core_codec::{
     gtpu::{self, Packet, PduSessionContainer},
-    ngap::{RanUeNgapId, Tunnel, TunnelAddress},
+    ngap::{HandoverCommandTransfer, RanUeNgapId, SessionItem, Tunnel, TunnelAddress},
     traffic::{Amount, TunnelDatagram},
     xnap::{AdmittedSession, Forwarding},
 };
@@ -21,7 +22,10 @@ use rusty_core_node::{NodeId, TimerId};
 use rusty_core_types::{PduSessionId, Qfi, Teid};
 use serde::{Deserialize, Serialize};
 
-use crate::{Ctx, DropReason, Event, Gnb, Message, Timer, user_plane::Link};
+use crate::{
+    Ctx, DropReason, Event, Gnb, HandoverPath, Timer,
+    user_plane::{Link, Sender},
+};
 
 /// How long the old gNB goes on after the phone is known to have moved, if no end marker comes from
 /// the UPF. Our choice.
@@ -29,6 +33,9 @@ const LONGEST_FORWARDING: Duration = Duration::from_secs(5);
 /// How long the new gNB waits for the end marker once the UPF sends the packets here. Our choice: it
 /// takes the way from the UPF to the two gNBs once.
 const LONGEST_WAIT: Duration = Duration::from_secs(1);
+/// The same after a handover through the AMF, from the arrival of the phone. Our choice: it leaves
+/// time for the AMF and the SMF, which tell the UPF.
+const LONGEST_WAIT_ON_N2: Duration = Duration::from_secs(3);
 /// How many packets wait for one session on each of the two ways. Our choice. Before the phone is
 /// here, more are dropped. Then, those of the UPF do not wait any longer for their turn.
 const MAX_WAITING: usize = 1024;
@@ -40,15 +47,16 @@ pub(crate) struct Forwards {
     away: BTreeMap<Teid, Away>,
     /// Those of phones that came or are about to, by the tunnel from the UPF.
     here: BTreeMap<Teid, Here>,
-    /// For each tunnel from another gNB, that from the UPF.
-    from_gnbs: BTreeMap<Teid, Teid>,
+    /// For each tunnel from another gNB, how its packets come and the tunnel from the UPF.
+    from_gnbs: BTreeMap<Teid, (Link, Teid)>,
 }
 
 /// Where the packets of a session go.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 struct Away {
     phone: NodeId,
-    gnb: NodeId,
+    /// The new gNB, or the UPF.
+    to: (Link, NodeId),
     /// The tunnel there.
     tunnel: Teid,
     flows: Vec<Qfi>,
@@ -71,8 +79,8 @@ struct Here {
     timer: Option<TimerId>,
 }
 
-/// A datagram and who sent it.
-type Waiting = (NodeId, TunnelDatagram);
+/// A datagram, and where it came from.
+type Waiting = (Link, NodeId, TunnelDatagram);
 
 impl Forwards {
     /// Whether another gNB sends packets in this tunnel.
@@ -80,8 +88,9 @@ impl Forwards {
         self.from_gnbs.contains_key(&tunnel) || self.away.contains_key(&tunnel)
     }
 
-    /// The tunnel from the UPF of the same session.
-    pub(crate) fn downlink_of(&self, tunnel: Teid) -> Option<Teid> {
+    /// For a tunnel from another gNB, how its packets come and the tunnel from the UPF of the same
+    /// session.
+    pub(crate) fn downlink_of(&self, tunnel: Teid) -> Option<(Link, Teid)> {
         self.from_gnbs.get(&tunnel).copied()
     }
 
@@ -95,9 +104,14 @@ impl Forwards {
         (self.here.get(&tunnel)).is_some_and(|here| !here.is_out_of_order)
     }
 
-    /// The other gNB does not know this tunnel. Returns whether this one used it.
-    pub(crate) fn lose_tunnel(&mut self, gnb: NodeId, tunnel: Teid, ctx: &mut Ctx<'_>) -> bool {
-        let is_lost = |away: &Away| (away.gnb, away.tunnel) == (gnb, tunnel);
+    /// The new gNB or the UPF does not know this tunnel. Returns whether this gNB used it.
+    pub(crate) fn lose_tunnel(
+        &mut self,
+        there: (Link, NodeId),
+        tunnel: Teid,
+        ctx: &mut Ctx<'_>,
+    ) -> bool {
+        let is_lost = |away: &Away| (away.to, away.tunnel) == (there, tunnel);
         let lost: Vec<_> = (self.away.extract_if(.., |_, away| is_lost(away))).collect();
         for (_, away) in &lost {
             cancel(away.timer, ctx);
@@ -113,7 +127,7 @@ fn cancel(timer: Option<TimerId>, ctx: &mut Ctx<'_>) {
 }
 
 /// The user packets in a datagram.
-fn amount((_, datagram): &Waiting) -> Amount {
+fn amount((_, _, datagram): &Waiting) -> Amount {
     let octets = match Packet::decode(&datagram.octets).map(|packet| packet.message) {
         Ok(gtpu::Message::Data(octets)) => octets.len() as u64,
         _ => return Amount::default(),
@@ -124,12 +138,12 @@ fn amount((_, datagram): &Waiting) -> Amount {
 
 impl Gnb {
     /// Makes a tunnel for what the old gNB of a phone still gets, if it offers to forward that.
-    /// `downlink` is the tunnel from the UPF.
+    /// The packets come over `link`, and `downlink` is the tunnel from the UPF.
     pub(crate) fn accept_forwarding(
         &mut self,
         offered: &[Qfi],
         flows: &[Qfi],
-        downlink: Teid,
+        (link, downlink): (Link, Teid),
     ) -> Option<Forwarding> {
         let flows = flows.iter().filter(|flow| offered.contains(flow));
         let flows: Vec<_> = flows.copied().collect();
@@ -145,7 +159,7 @@ impl Gnb {
             timer: None,
         };
         self.forwards.here.insert(downlink, here);
-        self.forwards.from_gnbs.insert(tunnel, downlink);
+        self.forwards.from_gnbs.insert(tunnel, (link, downlink));
         Some(Forwarding {
             flows,
             downlink: Some(Tunnel {
@@ -174,9 +188,40 @@ impl Gnb {
             if let Some(Tunnel { teid, .. }) = wanted.downlink {
                 let away = Away {
                     phone,
-                    gnb,
+                    to: (Link::Xn, gnb),
                     tunnel: teid,
                     flows: wanted.flows.clone(),
+                    timer: None,
+                };
+                self.forwards.away.insert(data.downlink, away);
+            }
+        }
+    }
+
+    /// Sends the packets for a phone after it, through the UPF, for the sessions of which the SMF
+    /// says where they go.
+    pub(crate) fn forward_through_upf(
+        &mut self,
+        phone: NodeId,
+        id: RanUeNgapId,
+        moving: &[SessionItem],
+    ) {
+        for (session, data) in self.sessions.of(id) {
+            let item = moving.iter().find(|item| item.session == session);
+            let command = item.and_then(|it| HandoverCommandTransfer::decode(&it.transfer.0).ok());
+            let Some(HandoverCommandTransfer {
+                forwarding: Some(Tunnel { address, teid }),
+                flows,
+            }) = command
+            else {
+                continue;
+            };
+            if let Some(upf) = self.upf_at(address) {
+                let away = Away {
+                    phone,
+                    to: (Link::N3, upf),
+                    tunnel: teid,
+                    flows,
                     timer: None,
                 };
                 self.forwards.away.insert(data.downlink, away);
@@ -187,7 +232,7 @@ impl Gnb {
     /// Keeps a datagram that came too early.
     pub(crate) fn keep(
         &mut self,
-        (link, downlink): (Link, Teid),
+        (sender, downlink): (Sender, Teid),
         waiting: Waiting,
         ctx: &mut Ctx<'_>,
     ) {
@@ -195,9 +240,9 @@ impl Gnb {
         let Some(here) = self.forwards.here.get_mut(&downlink) else {
             return;
         };
-        let queue = match link {
-            Link::N3 => &mut here.from_upf,
-            Link::Xn => &mut here.from_gnb,
+        let queue = match sender {
+            Sender::Upf => &mut here.from_upf,
+            Sender::OldGnb => &mut here.from_gnb,
         };
         if queue.len() < MAX_WAITING {
             queue.push_back(waiting);
@@ -251,18 +296,22 @@ impl Gnb {
         for downlink in self.downlinks(id) {
             let here = self.forwards.here.get_mut(&downlink);
             let waiting = here.map(|here| core::mem::take(&mut here.from_gnb));
-            for (gnb, datagram) in waiting.into_iter().flatten() {
-                self.receive_in_tunnel(Link::Xn, gnb, datagram, ctx);
+            for (link, from, datagram) in waiting.into_iter().flatten() {
+                self.receive_in_tunnel(link, from, datagram, ctx);
             }
         }
     }
 
-    /// The UPF sends the packets here now, so the end marker has to come soon.
-    pub(crate) fn expect_end(&mut self, id: RanUeNgapId, ctx: &mut Ctx<'_>) {
+    /// The UPF sends the packets here now or soon, so the end marker has to come soon.
+    pub(crate) fn expect_end(&mut self, id: RanUeNgapId, path: HandoverPath, ctx: &mut Ctx<'_>) {
+        let longest = match path {
+            HandoverPath::Xn => LONGEST_WAIT,
+            HandoverPath::N2 => LONGEST_WAIT_ON_N2,
+        };
         for downlink in self.downlinks(id) {
             if let Some(here) = self.forwards.here.get_mut(&downlink) {
                 let timer = Timer::Forwarding(here.tunnel);
-                here.timer = Some(ctx.set_timer(LONGEST_WAIT, timer));
+                here.timer = Some(ctx.set_timer(longest, timer));
             }
         }
     }
@@ -274,8 +323,8 @@ impl Gnb {
         };
         self.forwards.from_gnbs.remove(&here.tunnel);
         cancel(here.timer, ctx);
-        for (upf, datagram) in here.from_upf {
-            self.receive_in_tunnel(Link::N3, upf, datagram, ctx);
+        for (link, from, datagram) in here.from_upf {
+            self.receive_in_tunnel(link, from, datagram, ctx);
         }
     }
 
@@ -306,7 +355,8 @@ impl Gnb {
             marking: datagram.marking,
             stands_for: datagram.stands_for,
         };
-        ctx.send(away.gnb, Message::XnU(datagram));
+        let (link, to) = away.to;
+        ctx.send(to, link.message(datagram));
         None
     }
 
@@ -320,7 +370,7 @@ impl Gnb {
     /// No end marker came in this tunnel, so the gNB goes on without.
     pub(crate) fn forwarding_expired(&mut self, tunnel: Teid, ctx: &mut Ctx<'_>) {
         ctx.emit(|| Event::TunnelNotEnded(tunnel));
-        if let Some(downlink) = self.forwards.downlink_of(tunnel) {
+        if let Some((_, downlink)) = self.forwards.downlink_of(tunnel) {
             self.let_through(downlink, ctx);
         } else {
             self.forwards.away.remove(&tunnel);

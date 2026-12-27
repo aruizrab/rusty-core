@@ -3,7 +3,6 @@
 
 use rusty_core_codec::{
     nas::sm::SmCause,
-    pfcp::SessionModificationRequest,
     sbi::nsmf::{Error, SmContextRef, ToGnb, Updated},
 };
 use rusty_core_node::Ctx;
@@ -11,7 +10,7 @@ use rusty_core_node::Ctx;
 use super::{
     Asker, Stage, Way, answer_update, handover::not_switched, open::GNB_TIMEOUT, update_error,
 };
-use crate::{Smf, rules};
+use crate::{Smf, rules::Downlink};
 
 impl Smf {
     /// Steps 5 and 6a: no gNB has the session any more (TS 29.502 §5.2.2.3.2.3).
@@ -68,15 +67,15 @@ impl Smf {
         then_activate: Option<Asker>,
         ctx: &mut Ctx<'_, Self>,
     ) {
-        self.take_down(id, (update, then_activate), rules::towards_nobody(), ctx);
+        self.take_down(id, (update, then_activate), Downlink::Nobody, ctx);
     }
 
-    /// Makes these changes in the UPF, after which the session is suspended.
+    /// Makes this change in the UPF, after which the session is suspended.
     pub(super) fn take_down(
         &mut self,
         id: SmContextRef,
         (update, then_activate): (Option<Asker>, Option<Asker>),
-        changes: SessionModificationRequest,
+        change: Downlink,
         ctx: &mut Ctx<'_, Self>,
     ) {
         let session = self.data_sessions.contexts.get(&id);
@@ -86,8 +85,9 @@ impl Smf {
             then_activate,
         };
         self.enter(id, stage, None, ctx);
-        if plane.is_none_or(|seid| self.modify(seid, changes, ctx).is_err()) {
-            self.user_plane_failed(id, SmCause::NetworkFailure, ctx);
+        match plane {
+            Some(seid) => self.change_downlink(id, seid, change, ctx),
+            None => self.user_plane_failed(id, SmCause::NetworkFailure, ctx),
         }
     }
 

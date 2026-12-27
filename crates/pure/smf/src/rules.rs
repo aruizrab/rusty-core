@@ -14,12 +14,13 @@ use rusty_core_codec::{
         Addresses, ApplyAction, BitRates, CreateFar, CreatePdr, CreateQer, CreatedPdr,
         DestinationInterface, Direction, Family, FarId, ForwardingParameters, GateStatus,
         LocalTunnel, ModificationFlags, NetworkInstance, OuterHeaderCreation, OuterHeaderRemoval,
-        Pdi, PdnType, PdrId, PhoneAddress, PhoneTraffic, QerId, SessionModificationRequest,
-        SourceInterface, Tunnel, UpdateFar, UpdateForwardingParameters,
+        Pdi, PdnType, PdrId, PhoneAddress, PhoneTraffic, QerId, RemoveFar, RemovePdr,
+        SessionModificationRequest, SourceInterface, Tunnel, UpdateFar, UpdateForwardingParameters,
     },
     session::{Ambr, SessionType, SscMode},
 };
 use rusty_core_types::{Dnn, Qfi, Snssai};
+use serde::{Deserialize, Serialize};
 
 use crate::{NewSession, policy::Terms};
 
@@ -40,10 +41,12 @@ const PDR_PRECEDENCE: u32 = 255;
 const UPLINK: (PdrId, FarId) = (PdrId(1), FarId(1));
 /// Packets to the phone.
 const DOWNLINK: (PdrId, FarId) = (PdrId(2), FarId(2));
+/// Packets from the old gNB of the phone to the new one.
+const RELAY: (PdrId, FarId) = (PdrId(3), FarId(3));
 const LIMITS: QerId = QerId(1);
 
 /// The rules for the UPF (TS 23.501 §5.8.2.11). It drops packets for the phone until
-/// [`towards`] says where the gNB is.
+/// [`Downlink::Towards`] says where the gNB is.
 pub(crate) fn user_plane(address: Ipv4Addr, dnn: &Dnn, ambr: Ambr) -> NewSession {
     let data_network = NetworkInstance(dnn.as_str().as_bytes().to_vec());
     let phone = |direction| {
@@ -137,7 +140,11 @@ fn limits(ambr: Ambr) -> CreateQer {
 
 /// The tunnel that the UPF chose for packets from the phone.
 pub(crate) fn uplink_tunnel(created: &[CreatedPdr]) -> Option<ngap::Tunnel> {
-    let created = created.iter().find(|created| created.id == UPLINK.0)?;
+    chosen_tunnel(created, UPLINK.0)
+}
+
+fn chosen_tunnel(created: &[CreatedPdr], rule: PdrId) -> Option<ngap::Tunnel> {
+    let created = created.iter().find(|created| created.id == rule)?;
     let tunnel = created.tunnel?;
     Some(ngap::Tunnel {
         address: TunnelAddress::V4(tunnel.addresses.v4()?),
@@ -167,51 +174,119 @@ pub(crate) fn gnb_tunnel(
     })
 }
 
-/// Has the UPF send packets for the phone to the gNB. With `ends_old`, the UPF tells the gNB
-/// before that one that nothing more comes there (TS 23.501 §5.8.2.9.1).
-pub(crate) fn towards(gnb: Tunnel, ends_old: bool) -> SessionModificationRequest {
-    let flags = if ends_old {
-        ModificationFlags::SNDEM
+/// Where packets for the phone go from now on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) enum Downlink {
+    /// To a gNB.
+    Towards {
+        /// The tunnel there.
+        gnb: Tunnel,
+        /// Whether the UPF tells the gNB before that one that nothing more comes there (TS 23.501
+        /// §5.8.2.9.1).
+        ends_old: bool,
+    },
+    /// Nowhere. The UPF keeps and reports them, because no gNB takes them (TS 23.502 §4.2.6,
+    /// step 6a).
+    Nobody,
+    /// The same, but without the packets that wait already (TS 29.244 §8.2.31).
+    NothingWaits,
+}
+
+impl Downlink {
+    /// What the UPF is asked for.
+    pub(crate) fn request(self) -> SessionModificationRequest {
+        let (action, forwarding, flags) = match self {
+            Self::Towards { gnb, ends_old } => {
+                let flags = if ends_old {
+                    ModificationFlags::SNDEM
+                } else {
+                    ModificationFlags::default()
+                };
+                let forwarding = UpdateForwardingParameters {
+                    destination: Some(DestinationInterface::Access),
+                    network: None,
+                    outer_header: Some(OuterHeaderCreation(gnb)),
+                    transport_level_marking: None,
+                    flags,
+                };
+                (ApplyAction::FORW, Some(forwarding), None)
+            }
+            Self::Nobody => (ApplyAction::BUFF | ApplyAction::NOCP, None, None),
+            Self::NothingWaits => {
+                let flags = Some(ModificationFlags::DROBU);
+                (ApplyAction::BUFF | ApplyAction::NOCP, None, flags)
+            }
+        };
+        SessionModificationRequest {
+            update_fars: vec![UpdateFar {
+                id: DOWNLINK.1,
+                action: Some(action),
+                forwarding,
+                bar: None,
+            }],
+            flags: flags.unwrap_or_default(),
+            ..SessionModificationRequest::default()
+        }
+    }
+}
+
+/// Has the UPF choose a tunnel for packets that the phone left behind at its old gNB, and send them
+/// on to this tunnel of the new one (TS 29.244 §8.2.2). It can replace one from before.
+pub(crate) fn relay(there: Tunnel, replaces: bool) -> SessionModificationRequest {
+    let old = if replaces {
+        end_relay()
     } else {
-        ModificationFlags::default()
+        SessionModificationRequest::default()
     };
     SessionModificationRequest {
-        update_fars: vec![UpdateFar {
-            id: DOWNLINK.1,
-            action: Some(ApplyAction::FORW),
-            forwarding: Some(UpdateForwardingParameters {
-                destination: Some(DestinationInterface::Access),
+        create_pdrs: vec![CreatePdr {
+            id: RELAY.0,
+            precedence: PDR_PRECEDENCE,
+            detection: Pdi {
+                source: SourceInterface::Access,
+                tunnel: Some(LocalTunnel::Choose {
+                    family: Family::V4,
+                    same_as: None,
+                }),
                 network: None,
-                outer_header: Some(OuterHeaderCreation(gnb)),
+                phone: Vec::new(),
+                filters: Vec::new(),
+                application: None,
+                flows: Vec::new(),
+            },
+            outer_header_removal: Some(OuterHeaderRemoval::GtpUdpIpv4),
+            far: Some(RELAY.1),
+            urrs: Vec::new(),
+            qers: Vec::new(),
+            predefined_rules: Vec::new(),
+        }],
+        create_fars: vec![CreateFar {
+            id: RELAY.1,
+            action: ApplyAction::FORW,
+            forwarding: Some(ForwardingParameters {
+                destination: DestinationInterface::Access,
+                network: None,
+                outer_header: Some(OuterHeaderCreation(there)),
                 transport_level_marking: None,
-                flags,
             }),
             bar: None,
         }],
+        ..old
+    }
+}
+
+/// Has the UPF give up that tunnel.
+pub(crate) fn end_relay() -> SessionModificationRequest {
+    SessionModificationRequest {
+        remove_pdrs: vec![RemovePdr { id: RELAY.0 }],
+        remove_fars: vec![RemoveFar { id: RELAY.1 }],
         ..SessionModificationRequest::default()
     }
 }
 
-/// Has the UPF keep packets for the phone and report them, because no gNB takes them (TS 23.502
-/// §4.2.6, step 6a).
-pub(crate) fn towards_nobody() -> SessionModificationRequest {
-    SessionModificationRequest {
-        update_fars: vec![UpdateFar {
-            id: DOWNLINK.1,
-            action: Some(ApplyAction::BUFF | ApplyAction::NOCP),
-            forwarding: None,
-            bar: None,
-        }],
-        ..SessionModificationRequest::default()
-    }
-}
-
-/// The same, but without the packets that wait already (TS 29.244 §8.2.31).
-pub(crate) fn give_up_waiting() -> SessionModificationRequest {
-    SessionModificationRequest {
-        flags: ModificationFlags::DROBU,
-        ..towards_nobody()
-    }
+/// The tunnel that the UPF chose for packets from the old gNB.
+pub(crate) fn relay_tunnel(created: &[CreatedPdr]) -> Option<ngap::Tunnel> {
+    chosen_tunnel(created, RELAY.0)
 }
 
 /// What the phone is told (TS 24.501 §6.4.1.3).

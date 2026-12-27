@@ -3,6 +3,7 @@
 
 mod handover;
 mod open;
+mod relay;
 mod release;
 mod suspend;
 mod updates;
@@ -34,6 +35,7 @@ use crate::{
     pool::Pool,
 };
 use handover::Handover;
+use relay::Relay;
 use release::Release;
 
 /// All data sessions of an SMF, and what they need.
@@ -81,6 +83,9 @@ struct DataSession {
     is_registered: bool,
     /// A handover, which can only go on while the session is active.
     handover: Option<Box<Handover>>,
+    /// A tunnel through the UPF from the old gNB to the new one, during a handover and for a while
+    /// after it.
+    relay: Option<Box<Relay>>,
 }
 
 /// How far a data session is.
@@ -232,7 +237,7 @@ struct UserPlane {
 /// What became of a user plane.
 pub(crate) enum Change {
     Created(Vec<CreatedPdr>),
-    Modified,
+    Modified(Vec<CreatedPdr>),
     Refused(Operation, pfcp::Cause),
     Gone,
 }
@@ -544,15 +549,24 @@ impl Smf {
             let session = context.and_then(|id| self.data_sessions.contexts.get_mut(&id));
             if let Some(session) = session {
                 session.user_plane = None;
+                session.end_relay(ctx);
             }
         }
         // Otherwise the SMF wanted this, or could not prevent it.
         let Some(id) = context else {
             return;
         };
+        let is_about_relay = match change {
+            Change::Modified(created) => self.relay_answered(id, Some(created), ctx),
+            Change::Refused(Operation::Modify, _) => self.relay_answered(id, None, ctx),
+            _ => false,
+        };
+        if is_about_relay {
+            return;
+        }
         match change {
             Change::Created(created) => self.user_plane_created(id, created, ctx),
-            Change::Modified => self.user_plane_modified(id, ctx),
+            Change::Modified(_) => self.user_plane_modified(id, ctx),
             Change::Refused(_, cause) => self.user_plane_failed(id, refusal_by_upf(*cause), ctx),
             Change::Gone => self.user_plane_failed(id, SmCause::InsufficientResources, ctx),
         }
@@ -590,8 +604,11 @@ impl Smf {
     /// Has the UPF delete what it has for a session. The address is free again once that is
     /// done.
     fn drop_user_plane(&mut self, id: SmContextRef, ctx: &mut Ctx<'_, Self>) {
-        let session = self.data_sessions.contexts.get_mut(&id);
-        let Some(seid) = session.and_then(|session| session.user_plane.take()) else {
+        let Some(session) = self.data_sessions.contexts.get_mut(&id) else {
+            return;
+        };
+        session.end_relay(ctx);
+        let Some(seid) = session.user_plane.take() else {
             return;
         };
         if let Some(plane) = self.data_sessions.user_planes.get_mut(&seid) {

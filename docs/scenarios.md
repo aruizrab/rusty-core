@@ -469,10 +469,14 @@ turns the other down, they have no connection until one asks again. That is afte
 or 60 seconds. Meanwhile, phones are handed over through the AMF.
 
 Packets that reach the old gNB when the phone has just left go on to the new one, which gives them to the
-phone before those that come from the UPF (TS 38.300 §9.2.3.2.3). An end marker from the UPF says that no more
-come that way. If it is lost, the old gNB stops after 5 seconds. The new one keeps the packets of the UPF for at most
-one second, and at most 1,024 of them for a session. Then it gives them to the phone, although they may be in the wrong
-order. Without a connection over Xn, they are lost ([#433](https://github.com/aruizrab/rusty-core/issues/433)).
+phone before those that come from the UPF (TS 38.300 §9.2.3.2.3). Without a connection over Xn, they go there
+through the UPF (TS 23.502 §4.9.1.3.3).
+
+An end marker from the UPF says that no more come to the old gNB. If it is lost, the old gNB stops after 5 seconds.
+The new one keeps the packets of the UPF for at most one second, or three without a connection over Xn. It keeps at most
+1,024 of them for a session, and as many from the old gNB until the phone is there. When it stops waiting, it gives the
+phone what it has, although that may be in the wrong order. More packets for a phone that is not there yet are lost,
+and so are those from the old gNB that come after that.
 
 The [event tables](datasets.md#where-phones-are) say where each phone was and what it heard. That is a row
 for each phone and measurement, so choose a longer `measure_every` for many phones.
