@@ -113,6 +113,8 @@ says how a new section is made.
 - `sim` tells everything in words, also what it showed as the inside of the program before. A phone that asks for nothing
   for a minute after five requests without an answer now says so. In the events, the reason is `Pausing` and
   not `NoAnswer`, or `NoUserPlane` for pings and traffic.
+- A phone that the core tells to register again does so after 10 seconds, also if it misses the end of its connection.
+  In the events of a run, its timer `PowerOff` is now `Release`.
 
 ## [0.3.0] - 2026-12-28
 

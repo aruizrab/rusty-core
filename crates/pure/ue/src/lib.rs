@@ -67,9 +67,12 @@
 //! - If the network refuses to serve it where it is, only a phone that moves looks for another
 //!   cell, and only for one in another tracking area. Any other one stops until it is told to
 //!   register. A real one also returns to a cell that it did not trust after some minutes.
-//! - After a reject, or when it has left, it waits for the network to end the connection
-//!   without a time limit (T3540). Only a phone that is switched off has one. The same goes for
-//!   a phone that gets no slices any more and has to register again (TS 24.501 §5.4.4.3).
+//! - If it misses that the network has ended its connection, it ends the connection by itself
+//!   only if it has to register again after that (T3540), or is switched off. Else it takes
+//!   itself for connected until it has something to send. So one that says nothing does not tell
+//!   the network either that it is still there. The same goes for one that has to register again
+//!   while a data session has a user plane, because T3540 does not run then (TS 24.501
+//!   §5.3.1.3 e).
 //! - If the network wants it to register again, it does not open its data sessions again.
 //! - It ignores a time that the network sets when it makes the phone leave or does not serve
 //!   it (T3346, issue #376).
@@ -273,8 +276,9 @@ struct Deregistered {
     register_on: Option<Occasion>,
     /// Whether it registers by itself in another tracking area.
     register_elsewhere: bool,
-    /// Runs while a phone that is switched off still has a radio connection.
-    power_off: Option<TimerId>,
+    /// How long it still waits for the network to end the connection, if it does something after
+    /// that or is switched off.
+    release_due: Option<TimerId>,
 }
 
 /// What a phone waits for before it registers.
@@ -295,7 +299,7 @@ impl Deregistered {
 
     /// Whether it still needs the connection of its last gNB, until the network ends it.
     const fn waits_for_release(&self) -> bool {
-        matches!(self.register_on, Some(Occasion::Release)) || self.power_off.is_some()
+        matches!(self.register_on, Some(Occasion::Release)) || self.release_due.is_some()
     }
 
     /// Whether it would register at once in another tracking area (TS 24.501 §5.2.2.3.2 and
@@ -316,7 +320,7 @@ impl Deregistered {
 
     /// The radio connection has ended, or another one replaces it.
     fn disconnected(&mut self, ctx: &mut Ctx<'_>) {
-        if let Some(timer) = self.power_off.take() {
+        if let Some(timer) = self.release_due.take() {
             ctx.cancel_timer(timer);
         }
     }
@@ -636,20 +640,11 @@ impl Phone {
                 State::Leaving(leaving),
                 Downlink::Release | Downlink::NoConnection | Downlink::Reject { .. },
             ) => deregistration::gone(leaving.end(ctx), Departure::Wanted, ctx),
-            (
-                State::Deregistered(Deregistered {
-                    known,
-                    register_on: Some(Occasion::Release),
-                    ..
-                }),
-                Downlink::Release | Downlink::NoConnection,
-            ) => phone.register(known, ctx),
-            // The network ends the connection after it rejected the phone or let it go. Or the
-            // gNB had no connection for a phone that is switched off.
-            (
-                State::Deregistered(mut deregistered),
-                Downlink::Release | Downlink::NoConnection | Downlink::Reject { .. },
-            ) => {
+            (State::Deregistered(deregistered), Downlink::Release | Downlink::NoConnection) => {
+                phone.connection_has_ended(deregistered, ctx)
+            }
+            // The gNB had no connection for a phone that is switched off.
+            (State::Deregistered(mut deregistered), Downlink::Reject { .. }) => {
                 deregistered.disconnected(ctx);
                 State::Deregistered(deregistered)
             }
@@ -753,10 +748,13 @@ impl Phone {
                     other => other,
                 }
             }
-            (State::Deregistered(mut deregistered), Timer::PowerOff) => {
-                deregistered.power_off = None;
+            (State::Deregistered(mut deregistered), Timer::Release) => {
+                deregistered.release_due = None;
                 phone.drop_connection(ctx);
-                State::Deregistered(deregistered)
+                phone.connection_has_ended(deregistered, ctx)
+            }
+            (State::Registered(registered), Timer::Release) => {
+                phone.stop_waiting_for_release(registered, ctx)
             }
             (State::Registering(registration), Timer::Registration) => {
                 phone.give_up(registration, Failure::NoAnswer, ctx)
@@ -947,6 +945,16 @@ impl Phone {
             ctx.send(gnb, Message::Uplink(Uplink::Listen(identity)));
         }
         self.listening = wanted;
+    }
+
+    /// What a phone that is not registered does without its connection. The network ended it, or
+    /// the phone waited long enough for that.
+    fn connection_has_ended(&mut self, mut deregistered: Deregistered, ctx: &mut Ctx<'_>) -> State {
+        deregistered.disconnected(ctx);
+        if matches!(deregistered.register_on, Some(Occasion::Release)) {
+            return self.register(deregistered.known, ctx);
+        }
+        State::Deregistered(deregistered)
     }
 
     fn drop_connection(&self, ctx: &mut Ctx<'_>) {

@@ -440,7 +440,7 @@ fn keeps_the_gnb_until_it_has_ended_the_connection() {
         cause: None,
     });
     assert_eq!(did.len(), 2, "{did:?}");
-    assert_eq!(measured(&bench.wait(Duration::from_secs(10))), WEST);
+    assert_eq!(measured(&bench.wait(Duration::from_secs(9))), WEST);
     let sim = &mut bench.sim;
     sim.send(WEST, PHONE, Message::Downlink(Downlink::Release), &mut ());
     assert_eq!(connected_to(&run(sim, 0)), [EAST]);
