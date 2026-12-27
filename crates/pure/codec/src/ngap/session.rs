@@ -14,8 +14,9 @@ use serde::{Deserialize, Serialize};
 use super::{
     Cause, CauseProtocol, Criticality, CriticalityDiagnostics, EncodeError, Fault,
     HandoverAcceptedTransfer, HandoverCommandTransfer, HandoverRefusedTransfer,
-    HandoverRequiredTransfer, IeDiagnostics, NasPdu, PathNotSwitchedTransfer, PathSwitchTransfer,
-    PathSwitchedTransfer, SourceContainer, TargetContainer, TriggeringMessage,
+    HandoverRequiredTransfer, IeDiagnostics, ModifyResponseTransfer, NasPdu,
+    PathNotSwitchedTransfer, PathSwitchTransfer, PathSwitchedTransfer, SourceContainer,
+    TargetContainer, TriggeringMessage,
     aper::{Aper, Decoder, Read, Unreadable, Unwritable, Write, begin_sequence, write_list},
     elements::{encode, message_list},
     error::{Flaw, Header},
@@ -138,6 +139,7 @@ message_list! {
     SessionItem, MAX_SESSIONS;
     ListedSession, MAX_SESSIONS;
     QosFlow, MAX_FLOWS;
+    FlowToModify, MAX_FLOWS;
 }
 
 impl Aper for PduSessionId {
@@ -373,23 +375,28 @@ fn read_five_qi(from: &mut Decoder<'_>) -> Read<FiveQi> {
     })
 }
 
+/// Reads `QosFlowLevelQosParameters`.
+fn read_treatment(from: &mut Decoder<'_>, priorities: PriorityRange) -> Read<(FiveQi, Arp)> {
+    from.sequence(|from, [has_rates, reflective, more_likely]| {
+        let five_qi = read_five_qi(from)?;
+        let arp = read_arp(from, priorities)?;
+        if has_rates {
+            return Err(Unreadable::NotUnderstood);
+        }
+        for present in [reflective, more_likely] {
+            if present {
+                from.enumerated(1, 0)?;
+            }
+        }
+        Ok((five_qi, arp))
+    })
+}
+
 impl QosFlow {
     pub(crate) fn read_with(from: &mut Decoder<'_>, priorities: PriorityRange) -> Read<Self> {
         from.sequence(|from, [has_bearer]| {
             let id = Aper::read(from)?;
-            let (five_qi, arp) = from.sequence(|from, [has_rates, reflective, more_likely]| {
-                let five_qi = read_five_qi(from)?;
-                let arp = read_arp(from, priorities)?;
-                if has_rates {
-                    return Err(Unreadable::NotUnderstood);
-                }
-                for present in [reflective, more_likely] {
-                    if present {
-                        from.enumerated(1, 0)?;
-                    }
-                }
-                Ok((five_qi, arp))
-            })?;
+            let (five_qi, arp) = read_treatment(from, priorities)?;
             if has_bearer {
                 from.reader.unsigned(0, 15, true)?;
             }
@@ -399,12 +406,40 @@ impl QosFlow {
 
     pub(crate) fn write_with(self, priorities: PriorityRange, to: &mut Writer<'_>) -> Write {
         begin_sequence(to, [false]);
+        self.write_fields(priorities, to)
+    }
+
+    fn write_fields(self, priorities: PriorityRange, to: &mut Writer<'_>) -> Write {
         self.id.write(to)?;
         begin_sequence(to, [false; 3]);
         to.index(0, 3, false);
         begin_sequence(to, [false; 3]);
         to.unsigned(self.five_qi.get().into(), 0, 255, true)?;
         write_arp(self.arp, priorities, to)
+    }
+}
+
+/// `QosFlowAddOrModifyRequestItem`. The SMF can leave out how the flow is treated, to say
+/// something about it that is not implemented. That counts as not understood.
+pub(super) struct FlowToModify(pub(super) QosFlow);
+
+impl Aper for FlowToModify {
+    fn read(from: &mut Decoder<'_>) -> Read<Self> {
+        from.sequence(|from, [has_treatment, has_bearer]| {
+            let id = Aper::read(from)?;
+            let treatment = has_treatment.then(|| read_treatment(from, PRIORITIES));
+            let treatment = treatment.transpose()?;
+            if has_bearer {
+                from.reader.unsigned(0, 15, true)?;
+            }
+            let (five_qi, arp) = treatment.ok_or(Unreadable::NotUnderstood)?;
+            Ok(Self(QosFlow { id, five_qi, arp }))
+        })
+    }
+
+    fn write(&self, to: &mut Writer<'_>) -> Write {
+        begin_sequence(to, [true, false]);
+        self.0.write_fields(PRIORITIES, to)
     }
 }
 
@@ -452,8 +487,8 @@ impl TransferError {
         })
     }
 
-    /// What the gNB answers about a session whose [`SetupRequestTransfer`] has this
-    /// fault. The other sessions of the message are not affected.
+    /// What the gNB answers about a session whose [`SetupRequestTransfer`] or
+    /// [`ModifyRequestTransfer`](super::ModifyRequestTransfer) has this fault. The other sessions of the message are not affected.
     #[must_use]
     pub fn setup_failure(&self) -> SetupFailureTransfer {
         SetupFailureTransfer {
@@ -599,7 +634,7 @@ impl SetupRequestTransfer {
 }
 
 /// Longer ones than a message can be are refused unread, like messages.
-fn check_length(octets: &[u8]) -> Result<(), TransferError> {
+pub(super) fn check_length(octets: &[u8]) -> Result<(), TransferError> {
     if octets.len() > crate::MAX_MESSAGE_LEN {
         return Err(Flaw::early(Fault::TooLong).into());
     }
@@ -649,6 +684,7 @@ macro_rules! sequence_transfers {
 
 sequence_transfers! {
     SetupResponseTransfer, "If there is no flow, or more than 64 in one list.";
+    ModifyResponseTransfer, "If there are more than 64 flows in one list.";
     SetupFailureTransfer, "If there are more than 256 elements in the diagnostics.";
     ReleaseCommandTransfer, "Never, but the other parts have errors.";
     ReleaseResponseTransfer, "Never, but the other parts have errors.";
@@ -763,7 +799,8 @@ impl Aper for SetupResponseTransfer {
     }
 }
 
-/// The gNB could not set a session up (TS 38.413 §9.3.4.16).
+/// The gNB could not set a session up (TS 38.413 §9.3.4.16), or not change it (§9.3.4.17),
+/// which has the same fields.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SetupFailureTransfer {
     /// Why.

@@ -1,0 +1,132 @@
+//! Changes of the data sessions of connected phones (TS 38.413 §8.2.3).
+
+use alloc::{
+    collections::{BTreeMap, BTreeSet},
+    vec::Vec,
+};
+
+use rusty_core_codec::ngap::{
+    CauseRadioNetwork, CriticalityDiagnostics, ModifyRequestTransfer, ModifyResponseTransfer,
+    PduSessionResourceModifyRequest, PduSessionResourceModifyResponse, QosFlow, RanUeNgapId,
+    SessionItem, SessionToModify, SetupFailureTransfer,
+};
+use rusty_core_node::NodeId;
+use rusty_core_types::PduSessionId;
+
+use crate::{
+    Ctx, DataSession, Downlink, Event, Gnb, Message,
+    sessions::{failure, listed, without_rates},
+};
+
+/// Changes a session, or leaves it as it was (§8.2.3.2 and §8.2.3.4).
+fn change(
+    session: &mut DataSession,
+    request: &ModifyRequestTransfer,
+) -> Result<ModifyResponseTransfer, SetupFailureTransfer> {
+    let ids: BTreeSet<_> = request.flows.iter().map(|flow| flow.id).collect();
+    if ids.len() < request.flows.len() {
+        // Our choice, as for a new session.
+        return Err(failure(CauseRadioNetwork::MultipleQosFlowIdInstances));
+    }
+    let (flows, failed_flows) = without_rates(&request.flows);
+    if flows.is_empty() && !failed_flows.is_empty() && request.ambr.is_none() {
+        // Nothing of the request can be done, so the phone must not hear about it.
+        return Err(failure(CauseRadioNetwork::InvalidQosCombination));
+    }
+    session.ambr = request.ambr.or(session.ambr);
+    for new in &flows {
+        let earlier = session.flows.iter_mut().find(|flow| flow.id == new.id);
+        match earlier {
+            Some(flow) => *flow = *new,
+            None => session.flows.push(*new),
+        }
+    }
+    Ok(ModifyResponseTransfer {
+        flows: flows.iter().map(|flow: &QosFlow| flow.id).collect(),
+        failed_flows,
+    })
+}
+
+impl Gnb {
+    /// Changes sessions. Each change succeeds or fails on its own.
+    pub(crate) fn modify_sessions(
+        &mut self,
+        request: PduSessionResourceModifyRequest,
+        ignored: Option<CriticalityDiagnostics>,
+        ctx: &mut Ctx<'_>,
+    ) {
+        let (amf_ue_id, ran_ue_id) = (request.amf_ue_id, request.ran_ue_id);
+        let Some(connection) = self.identify(amf_ue_id, ran_ue_id, ctx) else {
+            return;
+        };
+        self.sessions_change(connection, ctx);
+        let mut times = BTreeMap::<PduSessionId, u32>::new();
+        for wanted in &request.sessions {
+            *times.entry(wanted.session).or_default() += 1;
+        }
+        let (mut modified, mut failed) = (Vec::new(), Vec::new());
+        for wanted in request.sessions {
+            let session = wanted.session;
+            let is_single = times.get(&session) == Some(&1);
+            let outcome = match connection.phone {
+                // The AMF may not know yet that the phone is gone.
+                None => Err(failure(CauseRadioNetwork::RadioConnectionWithUeLost)),
+                Some(_) if !is_single => {
+                    Err(failure(CauseRadioNetwork::MultiplePduSessionIdInstances))
+                }
+                Some(phone) => self.modify_session(phone, ran_ue_id, wanted, ctx),
+            };
+            let (list, transfer) = match outcome {
+                Ok(response) => (&mut modified, response.encode()),
+                Err(refusal) => {
+                    if let Some(phone) = connection.phone {
+                        let cause = refusal.cause;
+                        ctx.emit(|| Event::SessionNotModified {
+                            phone,
+                            session,
+                            cause,
+                        });
+                    }
+                    (&mut failed, refusal.encode())
+                }
+            };
+            match transfer {
+                Ok(transfer) => list.push(SessionItem { session, transfer }),
+                Err(error) => ctx.emit(|| Event::Unsendable(error)),
+            }
+        }
+        let response = PduSessionResourceModifyResponse {
+            amf_ue_id,
+            ran_ue_id,
+            modified: listed(modified),
+            failed: listed(failed),
+            location: Some(self.config.location()),
+            diagnostics: ignored,
+        };
+        self.send_n2(response, ctx);
+    }
+
+    fn modify_session(
+        &mut self,
+        phone: NodeId,
+        ran_ue_id: RanUeNgapId,
+        wanted: SessionToModify,
+        ctx: &mut Ctx<'_>,
+    ) -> Result<ModifyResponseTransfer, SetupFailureTransfer> {
+        let session = wanted.session;
+        if self.handovers.has_left(ran_ue_id) {
+            // The other gNB knows the session as it was.
+            return Err(failure(self.handovers.why_away(ran_ue_id)));
+        }
+        let data = (self.sessions.get_mut(ran_ue_id, session))
+            .ok_or_else(|| failure(CauseRadioNetwork::UnknownPduSessionId))?;
+        let request = ModifyRequestTransfer::decode(&wanted.transfer.0)
+            .map_err(|error| error.setup_failure())?;
+        let response = change(data, &request)?;
+        ctx.emit(|| Event::SessionModified { phone, session });
+        if let Some(nas) = wanted.nas {
+            ctx.send(phone, Message::Downlink(Downlink::Nas(nas)));
+        }
+        Ok(response)
+    }
+}

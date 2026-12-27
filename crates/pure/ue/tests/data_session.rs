@@ -21,8 +21,10 @@ use rusty_core_codec::{
         UlNasTransport,
         sm::{
             self, Body, Direction, EstablishmentAccept, EstablishmentReject, EstablishmentRequest,
-            Fault, FlowDescription, Matches, PacketFilter, PduAddress, QosRule, ReleaseCommand,
-            ReleaseComplete, ReleaseReject, ReleaseRequest, SmCause, Status, Transaction,
+            Fault, FlowChange, FlowDescription, Matches, ModificationCommand,
+            ModificationCommandReject, ModificationComplete, PacketFilter, PduAddress, QosRule,
+            ReleaseCommand, ReleaseComplete, ReleaseReject, ReleaseRequest, SmCause, Status,
+            Transaction,
         },
     },
     ngap::RrcEstablishmentCause,
@@ -831,22 +833,156 @@ fn releases_a_session_that_was_offered_with_a_fault() {
     }
 }
 
-/// Session 1 and a command of the network to change it, without what it should say.
-const MODIFICATION: [u8; 4] = [0x2E, 1, 0, 203];
+/// The network changes the rates of a session and the 5QI of its flow.
+fn change() -> ModificationCommand {
+    let rate = |bits| BitRate::new(bits).unwrap();
+    ModificationCommand {
+        cause: None,
+        ambr: Some(Ambr {
+            downlink: rate(4_000_000),
+            uplink: rate(3_000_000),
+        }),
+        flows: vec![FlowChange::Modify(described(1, 7))],
+    }
+}
+
+fn described(flow: u8, five_qi: u8) -> FlowDescription {
+    FlowDescription {
+        flow: Qfi::new(flow).unwrap(),
+        five_qi: FiveQi::new(five_qi).unwrap(),
+    }
+}
+
+fn changed(ambr: Ambr, flows: &[FlowDescription]) -> Did {
+    Did::Reported(Event::SessionChanged {
+        session: id(1),
+        ambr,
+        flows: flows.to_vec(),
+    })
+}
+
+fn not_changed(cause: SmCause) -> [Did; 2] {
+    let session = id(1);
+    [
+        said(1, 0, ModificationCommandReject { cause }),
+        Did::Reported(Event::SessionNotChanged { session, cause }),
+    ]
+}
+
+/// TS 24.501 §6.3.2.3.
+#[test]
+fn follows_a_change_of_a_session() {
+    let mut bench = Bench::open();
+    let before = bench.session().clone();
+    let (first, second) = (before.ambr, change().ambr.unwrap());
+    let done = || said(1, 0, ModificationComplete);
+
+    let did = bench.smf(1, 0, change());
+    assert_eq!(did, [changed(second, &[described(1, 7)]), done()]);
+    let expected = DataSession {
+        ambr: second,
+        flows: vec![described(1, 7)],
+        ..before
+    };
+    assert_eq!(bench.session(), &expected);
+    // The network did not get the answer. Nothing is new.
+    assert_eq!(bench.smf(1, 0, change()), [done()]);
+
+    // What a command does not name stays.
+    let only_rates = ModificationCommand {
+        ambr: Some(first),
+        flows: vec![],
+        ..change()
+    };
+    let did = bench.smf(1, 0, only_rates);
+    assert_eq!(did, [changed(first, &[described(1, 7)]), done()]);
+    let only_flow = ModificationCommand {
+        ambr: None,
+        flows: vec![FlowChange::Modify(described(1, 8))],
+        ..change()
+    };
+    let did = bench.smf(1, 0, only_flow);
+    assert_eq!(did, [changed(first, &[described(1, 8)]), done()]);
+    for flows in [vec![], vec![FlowChange::Keep(described(1, 8).flow)]] {
+        let nothing = ModificationCommand {
+            flows,
+            ..ModificationCommand::default()
+        };
+        assert_eq!(bench.smf(1, 0, nothing), [done()]);
+    }
+    assert_eq!(bench.wait(FOREVER), NOTHING);
+}
+
+/// TS 24.501 §6.3.2.4.
+#[test]
+fn refuses_a_change_that_makes_no_sense() {
+    let mut bench = Bench::open();
+    let before = bench.session().clone();
+    let unknown_flow = ModificationCommand {
+        flows: vec![FlowChange::Modify(described(2, 7))],
+        ..change()
+    };
+    let did = bench.smf(1, 0, unknown_flow);
+    assert_eq!(did, not_changed(SmCause::SemanticQosError));
+
+    // A command that cannot be read: a rule for packets (IEI 0x7A), which this phone cannot
+    // change, and an operation for a description (IEI 0x79) that does not exist.
+    let with = |rest: &[u8]| [&[0x2E, 1, 0, 203], rest].concat();
+    let did = bench.session_octets(1, with(&[0x7A, 0, 4, 1, 0b0100_0000, 0, 1]));
+    let refused = not_changed(SmCause::InsufficientResources);
+    assert_eq!(after_fault(&did, Fault::RuleChange), refused);
+    let did = bench.session_octets(1, with(&[0x79, 0, 3, 1, 0, 0]));
+    let refused = not_changed(SmCause::SyntacticalQosError);
+    assert_eq!(after_fault(&did, Fault::Qos), refused);
+    assert_eq!(bench.session(), &before);
+}
 
 #[test]
-fn does_not_change_a_session() {
-    let mut bench = Bench::open();
-    let did = bench.session_octets(1, MODIFICATION.into());
-    let refused = [told(1, 0, SmCause::MessageTypeNotImplemented)];
-    assert_eq!(after_fault(&did, Fault::UnknownType(203)), refused);
-    assert_eq!(bench.sessions(), [1]);
+fn ignores_a_change_of_a_session_that_is_not_open() {
+    let unreadable = || vec![0x2E, 1, 0, 203, 0x79, 0, 3, 1, 0, 0];
+    // TS 24.501 §6.3.2.6 a.
+    let unknown = [told(1, 0, SmCause::InvalidSessionIdentity), unexpected()];
+    let mut bench = Bench::registered();
+    assert_eq!(bench.smf(1, 0, change()), unknown);
+    let did = bench.session_octets(1, unreadable());
+    assert_eq!(after_fault(&did, Fault::Qos), unknown);
 
-    // It ignores the command while it closes the session, and goes on.
+    // The phone waits for an answer, and goes on.
+    bench.ask(1);
+    assert_eq!(bench.smf(1, 0, change()), [unexpected()]);
+    assert_eq!(bench.smf(1, 1, accept()), [opened(1, &accept())]);
+    // TS 24.501 §6.4.3.5 b: the phone wants to close the session.
     let mut bench = Bench::closing();
-    let did = bench.session_octets(1, MODIFICATION.into());
-    assert_eq!(after_fault(&did, Fault::UnknownType(203)), [unexpected()]);
+    assert_eq!(bench.smf(1, 0, change()), [unexpected()]);
+    let did = bench.session_octets(1, unreadable());
+    assert_eq!(after_fault(&did, Fault::Qos), [unexpected()]);
     assert_eq!(bench.wait(TIMER), [asked_to_close(1, 2)]);
+
+    // It asked for no change, so it knows no transaction for one (TS 24.501 §7.3.1).
+    let mut bench = Bench::open();
+    let mismatch = [told(1, 9, SmCause::PtiMismatch), unexpected()];
+    assert_eq!(bench.smf(1, 9, change()), mismatch);
+    assert_eq!(bench.session().ambr, accept().ambr);
+}
+
+/// TS 24.501 §6.3.2.3: the network that changes a session has time for the phone again.
+#[test]
+fn a_change_ends_the_wait_for_the_data_network() {
+    let waits = |changes: bool| {
+        let mut bench = Bench::open();
+        bench.ask(2);
+        let refusal = EstablishmentReject {
+            back_off: Some(BackOff::Seconds(60)),
+            ..reject(SmCause::InsufficientResources)
+        };
+        bench.smf(2, 2, refusal);
+        if changes {
+            bench.smf(1, 0, change());
+        }
+        measure(&mut bench, None)
+    };
+    assert_eq!(waits(false), Some(Duration::from_mins(1)));
+    assert_eq!(waits(true), Some(Duration::ZERO));
 }
 
 /// Session 1, transaction 0 or 2, and a message without its mandatory cause.
@@ -898,8 +1034,7 @@ fn answers_messages_with_a_fault() {
         assert_eq!(after_fault(&did, fault), expected, "{number}, {code}");
     }
     let did = Bench::open().session_octets(1, vec![0x2E, 1, 9, 203]);
-    let expected = [told(1, 9, SmCause::PtiMismatch), unexpected()];
-    assert_eq!(after_fault(&did, Fault::UnknownType(203)), expected);
+    assert_eq!(did, [told(1, 9, SmCause::PtiMismatch), unexpected()]);
     let did = bench.session_octets(1, vec![0x2E, 1]);
     assert_eq!(after_fault(&did, Fault::TooShort), NOTHING);
     assert_eq!(bench.wait(TIMER), [asked_to_close(1, 2)]);
