@@ -52,4 +52,4 @@ run_target() {
 export -f run_target
 export seconds
 cargo fuzz build --sanitizer none
-(cd fuzz && cargo fuzz list) | xargs -P 2 -I{} bash -c 'run_target "$1"' _ {}
+(cd fuzz && cargo fuzz list) | xargs -P 2 -I{} bash -c 'run_target {}'
