@@ -25,5 +25,8 @@ for name in whole part; do
   # host.json says when and where the run took place, so a browser does not write it.
   diff --recursive --brief --exclude host.json "$work/$name" "$work/browser-$name" ||
     { echo "error: the browser records other files than rusty-core for the $name run" >&2; exit 1; }
+  # The checksum of a dataset is that of its manifest.
+  [ "$(sha256sum <"$work/$name/manifest.json")" = "$(cat "$work/$name.sum")  -" ] ||
+    { echo "error: the browser gives another checksum than rusty-core for the $name run" >&2; exit 1; }
 done
 echo 'The browser records the same files as rusty-core.'

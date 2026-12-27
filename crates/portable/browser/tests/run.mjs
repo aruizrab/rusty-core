@@ -23,7 +23,6 @@ function measured(name, value) {
 const site = join(work, "site");
 let download = 0;
 for (const name of await readdir(site)) download += brotliCompressSync(await readFile(join(site, name))).length;
-measured("download_octets", download);
 
 const files = {
   "/": () => `<!doctype html><title>Test</title><script type="module" src="/page.js"></script>`,
@@ -72,5 +71,7 @@ if (error) {
   console.error(`error: ${error}`);
   process.exit(1);
 }
-for (const [name, value] of Object.entries(measurements)) measured(name, value);
+// The size of the download is measured above.
+measurements.download_octets = download;
+for (const name of Object.keys(limits)) measured(name, measurements[name]);
 process.exit(failed ? 1 : 0);

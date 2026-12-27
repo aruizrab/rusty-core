@@ -210,9 +210,10 @@ const tests = {
   async "datasets are those of the program"() {
     const [scenario, snapshot] = await Promise.all([load("/scenario.yaml"), load("/snapshot.json")]);
     const [whole, part] = await Promise.all([Core.record({ scenario }), Core.record({ snapshot })]);
-    check(/^[0-9a-f]{64}$/.test(whole.checksum), "it has a checksum");
-    await fetch("/whole.tar", { method: "POST", body: whole.file });
-    await fetch("/part.tar", { method: "POST", body: part.file });
+    for (const [name, { checksum, file }] of Object.entries({ whole, part })) {
+      await fetch(`/${name}.sum`, { method: "POST", body: checksum });
+      await fetch(`/${name}.tar`, { method: "POST", body: file });
+    }
   },
 
   async "a recording can be stopped"() {

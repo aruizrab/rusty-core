@@ -11,7 +11,7 @@ mod recording;
 use std::collections::BTreeMap;
 use std::time::Duration;
 
-use rusty_core_control::{Control, Error, Limits, Next, Subscription};
+use rusty_core_control::{Code, Control, Error, Limits, Next, Subscription};
 use wasm_bindgen::prelude::wasm_bindgen;
 
 pub use archive::tar_header;
@@ -35,6 +35,19 @@ pub struct Core {
 pub struct Failure {
     code: u8,
     message: String,
+}
+
+impl Failure {
+    #[expect(
+        clippy::needless_pass_by_value,
+        reason = "`map_err` gives the error away"
+    )]
+    fn new(code: Code, error: impl ToString) -> Self {
+        Self {
+            code: code as u8,
+            message: error.to_string(),
+        }
+    }
 }
 
 #[wasm_bindgen]
@@ -145,9 +158,6 @@ impl Core {
 
 impl From<Error> for Failure {
     fn from(error: Error) -> Self {
-        Self {
-            code: error.code as u8,
-            message: error.message,
-        }
+        Self::new(error.code, error.message)
     }
 }

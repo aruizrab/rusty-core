@@ -3,11 +3,14 @@ use std::io;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use js_sys::{Function, Uint8Array};
+use rusty_core_control::Code;
 use rusty_core_dataset::Recorder;
 use rusty_core_node::Time;
 use rusty_core_playback::{Playback, Restored, Restoring, Snapshot, Until};
 use wasm_bindgen::JsValue;
 use wasm_bindgen::prelude::wasm_bindgen;
+
+use crate::Failure;
 
 /// Steps between two moments at which files leave the memory of wasm.
 const SLICE: u64 = 1_000;
@@ -25,10 +28,10 @@ const PART: usize = 1 << 20;
 ///
 /// # Errors
 ///
-/// If the scenario is wrong. The text says how, for people. Otherwise what `take` throws.
+/// A [`Failure`] if the scenario is wrong. Otherwise what `take` throws.
 #[wasm_bindgen(js_name = recordScenario)]
 pub fn record_scenario(yaml: &str, take: &Function) -> Result<String, JsValue> {
-    let playback = Playback::new(yaml).map_err(text)?;
+    let playback = Playback::new(yaml).map_err(wrong)?;
     record(&playback.clone(), take, |recorder, files| {
         let mut playback = playback;
         while !playback.has_ended() {
@@ -43,15 +46,15 @@ pub fn record_scenario(yaml: &str, take: &Function) -> Result<String, JsValue> {
 ///
 /// # Errors
 ///
-/// If the snapshot is wrong. The text says how, for people. Otherwise what `take` throws.
+/// A [`Failure`] if the snapshot is wrong. Otherwise what `take` throws.
 #[wasm_bindgen(js_name = recordSnapshot)]
 pub fn record_snapshot(json: &str, take: &Function) -> Result<String, JsValue> {
     let restoring = Snapshot::from_json(json.as_bytes()).and_then(|saved| Restoring::new(&saved));
-    let restoring = restoring.map_err(text)?;
+    let restoring = restoring.map_err(wrong)?;
     record(&restoring.playback().clone(), take, |recorder, files| {
         let mut restoring = restoring;
         loop {
-            let restored = restoring.advance(SLICE, recorder).map_err(text)?;
+            let restored = restoring.advance(SLICE, recorder).map_err(wrong)?;
             files.hand_over(PART)?;
             match restored {
                 Restored::Done(playback) => return Ok(playback),
@@ -89,7 +92,7 @@ fn record(
         &simulation.addresses,
         create,
     )
-    .map_err(text)?;
+    .map_err(internal)?;
     let played = play(&mut recorder, &files)?;
     if let Some(parent) = played.parent() {
         recorder.forked_from(parent.clone());
@@ -97,17 +100,17 @@ fn record(
     if !played.has_ended() {
         recorder.stopped_at(played.moment());
     }
-    let dataset = recorder.finish().map_err(text)?;
+    let dataset = recorder.finish().map_err(internal)?;
     files.hand_over(0)?;
     Ok(dataset.checksum)
 }
 
-#[expect(
-    clippy::needless_pass_by_value,
-    reason = "`map_err` gives the error away"
-)]
-fn text(error: impl ToString) -> JsValue {
-    JsValue::from(error.to_string())
+fn wrong(error: impl ToString) -> JsValue {
+    JsValue::from(Failure::new(Code::InvalidArgument, error))
+}
+
+fn internal(error: impl ToString) -> JsValue {
+    JsValue::from(Failure::new(Code::Internal, error))
 }
 
 /// What was written to a file and not handed over yet. A recorder may move to another thread, so

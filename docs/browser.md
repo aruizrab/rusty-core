@@ -21,9 +21,9 @@ the code that loads it. Keep them together and serve them from the origin of the
 import { Core, CoreError } from "./core.js";
 
 const core = new Core();
-const run = Run.decode(await core.call("CreateRun", CreateRunRequest.encode({ scenario })));
-await core.call("Play", PlayRequest.encode({ run: run.run, speed: 1 }));
-for await (const answer of core.stream("StreamEvents", StreamEventsRequest.encode({ run: run.run }))) {
+const run = Run.decode(await core.call("CreateRun", CreateRunRequest.encode({ scenario }).finish()));
+await core.call("Play", PlayRequest.encode({ run: run.run, speed: 1 }).finish());
+for await (const answer of core.stream("StreamEvents", StreamEventsRequest.encode({ run: run.run }).finish())) {
   show(StreamEventsResponse.decode(answer).events);
 }
 ```
@@ -31,13 +31,14 @@ for await (const answer of core.stream("StreamEvents", StreamEventsRequest.encod
 - **It is the [control API](../crates/portable/control/proto/rusty_core/control/v1alpha1/control.proto)**, the same as
   for a core on one's own machine. `call` is for methods with one answer, and `stream` for `StreamEvents`. Both take
   and give octets of protobuf. The page brings the code for the messages, which every generator for JavaScript can
-  make from the definition.
+  make from the definition. Here it is that of ts-proto.
 - **Errors** are a `CoreError`, whose `code` is the number of a
   [gRPC status](https://grpc.io/docs/guides/status-codes/). The core goes on afterwards. If it cannot, because its
   memory is full or it has a bug, every call fails from then on, with a message that says how much memory it used.
   Then make a new one.
 - **A stream** gets its next answer when the page asks for it. Leave the loop to end it, or give `stream` an
   [`AbortSignal`](https://developer.mozilla.org/en-US/docs/Web/API/AbortSignal) as `{ signal }`, which also ends one that waits.
+  One that is dropped without either stays in the core until `close()`.
 - **`core.close()`** ends the core with all its runs.
 
 A dataset is recorded separately, by running the scenario again in another worker. It has the same bytes, because runs
@@ -55,6 +56,9 @@ that `rusty-core sim` prints. The second argument can be left out. Its `signal` 
 If the scenario has `export_keys: true`, the dataset has the keys of the simulated phones, as everywhere else. The
 control API never returns them.
 
+A recording has no limit for the phones or the length of the scenario, unlike a live core. It ends when the memory of
+WebAssembly or the storage of the browser is full, so be careful with scenarios of strangers.
+
 ## How large a run can be
 
 Measured on 27 December 2026 in headless Chromium, in a virtual machine with 4 cores, with phones that all open a data session
@@ -62,7 +66,7 @@ and use it like smartphones for up to a minute:
 
 | What | Measured | Limit in CI |
 | --- | --- | --- |
-| Download, compressed with Brotli | 1.5 MB | 1.7 MB |
+| Download, compressed with Brotli | 1.6 MB | 1.7 MB |
 | From `new Core()` to its first answer, files from the same machine | 0.07 s | 1 s |
 | 60 seconds of 2,000 phones, as fast as possible | 8 s | 30 s |
 | Slowest answer to another call meanwhile | 0.06 s | 0.3 s |

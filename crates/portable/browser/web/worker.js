@@ -80,9 +80,6 @@ function failed(id, error) {
   if (error instanceof Failure) {
     reply(id, { error: { code: error.code(), message: error.message() } });
     error.free();
-  } else if (typeof error === "string") {
-    // From a recording. 3 is INVALID_ARGUMENT.
-    reply(id, { error: { code: 3, message: error } });
   } else {
     // Wasm cannot go on after a panic, or when its memory is full, and does not say which it was.
     // 13 is INTERNAL.
