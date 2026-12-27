@@ -4,7 +4,7 @@ import { kindNumber as kinds, NONE, type Run } from "../run/run.ts";
 import { causesOf, lostBefore } from "../run/view.ts";
 import { duration, nameOf } from "../text.ts";
 import { Card } from "./card.tsx";
-import { type Point, pinch } from "./fingers.ts";
+import { Hand } from "./fingers.ts";
 import { linesNow, linksOfPhones, strikesNow } from "./lines.ts";
 import { MarkOf, Now, nameAt, Struck, Wire } from "./marks.tsx";
 import { type Link, linkKey, type Mark, type Network, network, plan } from "./network.ts";
@@ -117,54 +117,45 @@ export function NetworkCanvas({ play, phone, onFollow, chosen, onChoose, isPart 
     };
   }, []);
 
-  /** Where each finger is, or the mouse while its button is down. */
-  const pointers = useRef(new Map<number, Point>());
-  const drag = useRef<{ key: string | undefined; from: Point; isMoving: boolean } | undefined>(undefined);
-  const wasDragged = useRef(false);
-  const onPointerDown = (event: PointerEvent) => {
-    if (event.button !== 0 || pointers.current.size > 1) return;
-    const from = { x: event.clientX, y: event.clientY };
-    pointers.current.set(event.pointerId, from);
+  const hand = useRef(new Hand());
+  useLayoutEffect(() => {
+    // Wherever it is lifted: what was below a finger can be gone by then, and the mouse can be outside of the canvas.
+    const lift = (event: PointerEvent) => hand.current.up(event.pointerId);
+    addEventListener("pointerup", lift);
+    addEventListener("pointercancel", lift);
+    return () => {
+      removeEventListener("pointerup", lift);
+      removeEventListener("pointercancel", lift);
+    };
+  }, []);
+  const onPointerDown = (event: PointerEvent & { currentTarget: SVGSVGElement }) => {
+    if (event.button !== 0) return;
     const key = (event.target as Element).closest<SVGElement>("[data-mark]")?.dataset.mark;
-    // A second finger moves the view with the first one, and no mark.
-    drag.current =
-      pointers.current.size > 1 ? { key: undefined, from, isMoving: true } : { key, from, isMoving: false };
+    hand.current.down(event.pointerId, { x: event.clientX, y: event.clientY }, event.isPrimary, key);
+    // No click can come of two fingers, which would need the element below them.
+    const { pointers } = hand.current;
+    if (pointers.length > 1) for (const id of pointers) event.currentTarget.setPointerCapture(id);
   };
   const onPointerMove = (event: PointerEvent & { currentTarget: SVGSVGElement }) => {
-    const before = pointers.current.get(event.pointerId);
-    if (!drag.current || !before) return;
-    const now = { x: event.clientX, y: event.clientY };
-    const other = [...pointers.current].find(([id]) => id !== event.pointerId)?.[1];
-    if (other) {
-      pointers.current.set(event.pointerId, now);
+    // The mouse was released outside of the window.
+    if (event.buttons === 0) hand.current.up(event.pointerId);
+    const canScroll = isPart && event.pointerType === "touch";
+    const gesture = hand.current.move(event.pointerId, { x: event.clientX, y: event.clientY }, canScroll);
+    if (!gesture) return;
+    const { x, y } = gesture;
+    if (gesture.is === "pinch") {
       const { left, top } = event.currentTarget.getBoundingClientRect();
-      const { x, y, by } = pinch(other, before, now);
       pan(x, y);
-      zoom(by, (other.x + now.x) / 2 - left, (other.y + now.y) / 2 - top);
+      zoom(gesture.by, gesture.middle.x - left, gesture.middle.y - top);
       return;
     }
-    const { key, from, isMoving } = drag.current;
-    const x = now.x - from.x;
-    const y = now.y - from.y;
-    // Less than this is a click that trembled.
-    if (!isMoving && Math.hypot(x, y) < 5) return;
-    // This is about to scroll the page.
-    if (!isMoving && isPart && event.pointerType === "touch" && Math.abs(y) * 1.2 > Math.abs(x)) return;
-    if (!isMoving) event.currentTarget.setPointerCapture(event.pointerId);
-    pointers.current.set(event.pointerId, now);
-    drag.current = { key, from: now, isMoving: true };
-    if (key === undefined) pan(x, y);
-    else move(key, x, y);
-  };
-  const onPointerUp = (event: PointerEvent) => {
-    if (!pointers.current.delete(event.pointerId)) return;
-    wasDragged.current = drag.current?.isMoving ?? false;
-    const [left] = pointers.current.values();
-    // The finger that stays goes on from where it is.
-    drag.current = left && { key: undefined, from: left, isMoving: true };
+    event.currentTarget.setPointerCapture(event.pointerId);
+    if (gesture.key === undefined) pan(x, y);
+    else move(gesture.key, x, y);
   };
   const select = (key: string | undefined) => {
-    if (wasDragged.current) wasDragged.current = false;
+    // The click at the end of a movement is none.
+    if (hand.current.isMoving) hand.current.isMoving = false;
     else selected.value = selected.value === key ? undefined : key;
   };
   const onKeyDown = (event: KeyboardEvent) => {
@@ -177,7 +168,7 @@ export function NetworkCanvas({ play, phone, onFollow, chosen, onChoose, isPart 
     if (key !== undefined && (event.key === "Enter" || event.key === " ")) {
       event.preventDefault();
       event.stopPropagation();
-      wasDragged.current = false;
+      hand.current.isMoving = false;
       select(key);
       return;
     }
@@ -220,8 +211,6 @@ export function NetworkCanvas({ play, phone, onFollow, chosen, onChoose, isPart 
         aria-label="The network. Shift and the arrow keys move the view, or the mark that has the focus."
         onPointerDown={onPointerDown}
         onPointerMove={onPointerMove}
-        onPointerUp={onPointerUp}
-        onPointerCancel={onPointerUp}
         onClick={(event) => {
           if (!(event.target as Element).closest("[data-mark], [data-strike]")) select(undefined);
         }}
