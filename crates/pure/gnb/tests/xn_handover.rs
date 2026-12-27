@@ -763,6 +763,31 @@ fn a_new_request_for_a_phone_replaces_the_one_before() {
     assert_eq!(done[1], Did::Reported(Event::PhoneNotTaken { cause }));
 }
 
+/// The other gNB said that the phone is there, but that got lost.
+#[test]
+fn a_phone_can_come_back_at_once() {
+    let mut bench = sent_away();
+    let done = xn(&mut bench, THIRD_GNB, handover_request());
+    let cause = HandoverCause::Xn(radio(CauseRadioNetwork::Unspecified));
+    assert_eq!(done[1], Did::Reported(Event::PhoneNotTaken { cause }));
+
+    let done = xn(&mut bench, OTHER_GNB, handover_request());
+    let [
+        before,
+        Did::ToGnb(OTHER_GNB, xnap::Message::HandoverRequestAcknowledge(answer)),
+        Did::Reported(Event::PhoneExpected { .. }),
+    ] = &done[..]
+    else {
+        panic!("{done:?}");
+    };
+    assert_eq!(before, &released(ReleaseReason::HandedOver));
+    assert_eq!(bench.gnb().known_phones(), 1);
+    let command = answer.container.as_ref().unwrap();
+    let command = rrc::HandoverCommand::decode(&command.0).unwrap();
+    let done = bench.phone(PHONE, Uplink::Arrive(command.identity));
+    assert_eq!(done.len(), 4);
+}
+
 /// A request that is late, refused or from somebody else does not end a good try.
 #[test]
 fn only_a_newer_try_of_the_same_gnb_replaces_the_one_before() {

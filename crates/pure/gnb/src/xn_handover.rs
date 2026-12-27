@@ -381,6 +381,7 @@ impl Gnb {
         } else if self.handovers.is_full() {
             CauseRadioNetwork::NoRadioResourcesAvailableInTargetCell
         } else if self.connections.of_amf_id(amf_ue_id).is_some()
+            && !self.comes_back(amf_ue_id, gnb, ctx)
             && !self.stop_waiting_over_xn(amf_ue_id, Some(gnb), ctx)
         {
             // No two phones have the same number there. The gNB may still wait for the AMF to end
@@ -480,6 +481,21 @@ impl Gnb {
                 self.forget_unknown(id, ctx);
             }
         }
+    }
+
+    /// Whether this gNB sent the phone to the one that sends it here now. Then the phone got there,
+    /// and the message that says so was lost, so the gNB forgets the phone from before.
+    fn comes_back(&mut self, amf_ue_id: AmfUeNgapId, gnb: NodeId, ctx: &mut Ctx<'_>) -> bool {
+        let Some(Connection { ran_id, .. }) = self.connections.of_amf_id(amf_ue_id) else {
+            return false;
+        };
+        let xn = self.handovers.on_xn(ran_id);
+        let is_there = self.handovers.has_left(ran_id) && xn.is_some_and(|xn| xn.to == gnb);
+        if is_there {
+            self.handovers.end(ran_id, ctx);
+            self.release(ran_id, ReleaseReason::HandedOver, ctx);
+        }
+        is_there
     }
 
     /// Whoever sends this phone here tries it anew, so an earlier try over Xn is over. Its
