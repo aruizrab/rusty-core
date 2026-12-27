@@ -63,6 +63,7 @@ risks we accept for that reason.
 | Configuration and keys of `run` | Two YAML files, read whole and checked before a socket opens. It warns if others can read the keys | [run.md](run.md#configuration) |
 | N6 to real networks | Only in programs that were built with `run`, and only if the configuration opens it. Pings, UDP and TCP of phones, from ordinary sockets of the program, or all their IPv4 packets through a TUN device that somebody made for it | [run.md](run.md#real-networks) |
 | Measurements for Prometheus (TCP 9464) | Only in programs that were built with `run`, and only if the configuration opens it. Whoever reaches the port can read them, by default only the same machine | [run.md](run.md#prometheus) |
+| Recordings opened in the [console](console.md) | Files that the user chose, read in the page. Whoever made the recording can write anything into them | [console.md](console.md) |
 | Release files | Signed programs for Linux, published since v0.2.0 | [README.md](../README.md#download-and-verify) |
 | Core on the landing page | The page runs only its own scenario, with faults that the visitor picks, inside the browser's sandbox. It has no way to reach another server: its content security policy forbids it, and the core for a page has no network access | [landing-page.md](landing-page.md) |
 | Container image | Published with each release after v0.2.0, for `linux/amd64` and `linux/arm64`, with the signed programs of that release. It has no shell, runs as a normal user and can use only `NET_RAW`. The keys in `deploy` are public, for simulators on the same machine | [container.md](container.md) |
@@ -72,7 +73,6 @@ risks we accept for that reason.
 | Interface | Milestone | Who can send to it | Protection |
 |---|---|---|---|
 | N2 (SCTP 38412) and N3 (UDP 2152) in released programs | Outside simulators connect to the core | Whoever reaches the port, or whoever has an address on the list of gNBs | The network around it. Encryption is [left to the operator](run.md#who-may-attach) |
-| Recordings opened in the console | A saved run opens in the browser | Whoever made the recording | [#299](https://github.com/aruizrab/rusty-core/issues/299) |
 | Control API: gRPC and REST | A live core runs in the browser | Whoever reaches the port, and websites in the user's browser | Local machine only, a token for every caller, TLS beyond that machine, checks of `Host` and `Origin` ([#52](https://github.com/aruizrab/rusty-core/issues/52), [#61](https://github.com/aruizrab/rusty-core/issues/61)) |
 | MCP, for AI agents | AI agents operate the core | Agents, and texts that they read | Roles, a policy and an audit log ([#194](https://github.com/aruizrab/rusty-core/issues/194), [#195](https://github.com/aruizrab/rusty-core/issues/195), [#196](https://github.com/aruizrab/rusty-core/issues/196)) |
 | Python package for reinforcement learning, and text exported for language models | AI agents operate the core | The user. The text holds what came from phones and gNBs | The same limits as for a scenario ([#300](https://github.com/aruizrab/rusty-core/issues/300)), and no keys in the text ([#198](https://github.com/aruizrab/rusty-core/issues/198)) |
@@ -98,7 +98,7 @@ missing.
 |---|---|---|---|---|
 | A scenario crashes the program or takes over the computer | Low | High | No `unsafe` code of ours. The parser refuses unknown keys, custom tags and merged keys. Names cannot hold a path or control characters, and errors show control characters as text. Files with 2 million open brackets and 200 MB of comment were refused within a second | Fuzzing: [#83](https://github.com/aruizrab/rusty-core/issues/83) |
 | A valid scenario runs forever or fills the memory | High | Low today, **high** on the API | The user stops it | **[#300](https://github.com/aruizrab/rusty-core/issues/300)** |
-| A recording from a stranger runs a script in the console | Medium | **High** | | **[#299](https://github.com/aruizrab/rusty-core/issues/299)** |
+| A recording from a stranger runs a script in the console | Medium | **High** | The page shows what it reads as text only, which CI checks, and a [policy](../console/src/index.html) forbids scripts that are not its own. A broken table ends in a message. No test tries hostile text or Parquet files yet | **[#299](https://github.com/aruizrab/rusty-core/issues/299)** |
 | A recording was changed to mislead | Low | Medium | `manifest.json` has a checksum of each file. That finds damage, not forgery, but anyone can repeat a simulation and compare | |
 | A recording harms Wireshark or another tool | Low | Medium | Not in our hands. Keep the tool up to date | |
 
