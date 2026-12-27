@@ -88,7 +88,7 @@ fn sent_to_smfs(log: &Log) -> Vec<Sent> {
 }
 
 /// The contexts in slices that the phone lost.
-fn to_release(sent: &[Sent]) -> Vec<SmContextRef> {
+pub(crate) fn to_release(sent: &[Sent]) -> Vec<SmContextRef> {
     let requests = updates(sent).into_iter().map(|request| {
         let operation = request.operation;
         assert_eq!(operation.release, Some(ReleaseCause::SliceNotAvailable));
@@ -288,13 +288,8 @@ fn a_change_waits_for_the_one_before() {
     log.assert_silent();
 }
 
-#[test]
-fn a_phone_without_a_connection_learns_it_when_it_is_back() {
-    let (mut network, mut phone) = registered(&["1", "2"]);
-    let request = service::wish(&network, None);
-    network.leave();
-    only(&mut network, &["2"]).assert_silent();
-    let log = network.connect_in(1, phone.protect_initial(request).unwrap());
+/// What a phone is told once the network has accepted its request for a service.
+fn told_after(log: &Log, phone: &mut SecurityContext) -> ConfigurationUpdateCommand {
     let [
         ngap::Message::InitialContextSetupRequest(setup),
         ngap::Message::DownlinkNasTransport(next),
@@ -304,11 +299,21 @@ fn a_phone_without_a_connection_learns_it_when_it_is_back() {
     };
     let accept = phone.open(&setup.nas.as_ref().unwrap().0).unwrap();
     assert!(matches!(accept, nas::Message::ServiceAccept(_)));
-    let command = phone.open(&next.nas.0).unwrap();
-    assert!(matches!(
-        command,
-        nas::Message::ConfigurationUpdateCommand(_)
-    ));
+    let nas::Message::ConfigurationUpdateCommand(command) = phone.open(&next.nas.0).unwrap() else {
+        panic!("not a command");
+    };
+    command
+}
+
+#[test]
+fn a_phone_without_a_connection_learns_it_when_it_is_back() {
+    let (mut network, mut phone) = registered(&["1", "2"]);
+    let request = service::wish(&network, None);
+    network.leave();
+    only(&mut network, &["2"]).assert_silent();
+    let log = network.connect_in(1, phone.protect_initial(request).unwrap());
+    let command = told_after(&log, &mut phone);
+    assert_eq!(command.allowed_slices, Some(slices(&["2"])));
     let log = confirm(&mut network, &mut phone);
     assert_eq!(log.reported, [changed_to(&network, &["2"])]);
 }
@@ -429,6 +434,106 @@ fn a_phone_in_doubt_is_told_again() {
     assert_eq!(log.n2, []);
     let elsewhere = there(&[(1, &["1", "2"]), (2, &["2"])]);
     network.notify(elsewhere).assert_silent();
+}
+
+/// §5.4.4.6 b. The phone has the new slices or not, and nobody knows which.
+#[test]
+fn a_phone_that_goes_before_it_answers_is_told_again() {
+    let (mut network, mut phone) = registered(&["1", "2"]);
+    let request = service::wish(&network, None);
+    command(&mut phone, &only(&mut network, &["1"]));
+    network.leave();
+    // For the AMF, the phone has both already.
+    only(&mut network, &["1", "2"]).assert_silent();
+    let log = network.connect_in(1, phone.protect_initial(request.clone()).unwrap());
+    let told = told_after(&log, &mut phone);
+    assert_eq!(told.allowed_slices, Some(slices(&["1", "2"])));
+    let log = confirm(&mut network, &mut phone);
+    assert_eq!(log.reported, [changed_to(&network, &["1", "2"])]);
+
+    // Once is enough.
+    network.leave();
+    let log = network.connect_in(1, phone.protect_initial(request).unwrap());
+    assert_eq!(log.n2.len(), 1, "{:?}", log.n2);
+}
+
+/// After a loss of its radio connection that nobody reported, the AMF still has the old one.
+#[test]
+fn a_phone_that_connects_again_before_it_answers_is_told_again() {
+    let (mut network, mut phone) = registered(&["1", "2"]);
+    let request = service::wish(&network, None);
+    command(&mut phone, &only(&mut network, &["1"]));
+    only(&mut network, &["1", "2"]).assert_silent();
+    let log = network.connect_in(1, phone.protect_initial(request).unwrap());
+    let sent = log
+        .n2
+        .iter()
+        .filter(|message| !matches!(message, ngap::Message::UeContextReleaseCommand(_)));
+    let log = Log {
+        n2: sent.cloned().collect(),
+        ..log
+    };
+    let told = told_after(&log, &mut phone);
+    assert_eq!(told.allowed_slices, Some(slices(&["1", "2"])));
+}
+
+/// The update says what the phone gets, so the command before it is not repeated.
+#[test]
+fn an_update_answers_a_change_too() {
+    let (mut network, mut phone) = registered(&["1", "2"]);
+    command(&mut phone, &only(&mut network, &["1"]));
+    let request = RegistrationRequest {
+        requested_slices: Some(slices(&["1", "2"])),
+        ..changed(&network, None)
+    };
+    let log = network.uplink(protected(&mut phone, request));
+    let Ok(nas::Message::RegistrationAccept(accept)) = phone.open(log.nas()) else {
+        panic!("not accepted");
+    };
+    assert_eq!(accept.allowed_slices, Some(slices(&["1"])));
+    let log = network.uplink(protected(&mut phone, RegistrationComplete));
+    log.assert_silent();
+    network.wait(PHONE_TIMEOUT * 9).assert_silent();
+}
+
+/// The answer to an update can be lost, and the phone may ask for a service before it tries again
+/// (TS 24.501 §5.5.1.3.7).
+#[test]
+fn a_phone_that_does_not_confirm_an_update_is_told_again() {
+    type Lose = fn(&mut Network);
+    let ways: [Lose; 2] = [
+        |network| {
+            network.leave();
+        },
+        |network| {
+            let log = network.wait(PHONE_TIMEOUT * 5);
+            assert!(log.reported.contains(&Event::PhoneSilent(network.id)));
+            network.leave();
+        },
+    ];
+    for lose in ways {
+        let (mut network, mut phone) = registered(&["1", "2"]);
+        let service = service::wish(&network, None);
+        command(&mut phone, &only(&mut network, &["1"]));
+        only(&mut network, &["1", "2"]).assert_silent();
+        let update = RegistrationRequest {
+            requested_slices: Some(slices(&["1", "2"])),
+            ..changed(&network, None)
+        };
+        network.uplink(protected(&mut phone, update));
+        lose(&mut network);
+
+        let log = network.connect_in(1, phone.protect_initial(service.clone()).unwrap());
+        let told = told_after(&log, &mut phone);
+        assert_eq!(told.allowed_slices, Some(slices(&["1", "2"])));
+        // The phone may know another area.
+        assert_eq!(told.tracking_areas, Some(vec![location(1).tai]));
+        confirm(&mut network, &mut phone);
+
+        network.leave();
+        let log = network.connect_in(1, phone.protect_initial(service).unwrap());
+        assert_eq!(log.n2.len(), 1, "{:?}", log.n2);
+    }
 }
 
 /// Then there is nothing left that the network could do for it.

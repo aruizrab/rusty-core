@@ -12,8 +12,10 @@ scripts/build-site.sh target/site                         # Needs Node.js, and a
 python3 -m http.server 8123 --bind 127.0.0.1 --directory target/site
 ```
 
-Then open <http://127.0.0.1:8123>. With `?recorded` at the end of the address, the page shows the recording
-that others get whose browser cannot start the core. `scripts/check-site.sh` tests all of it.
+Then open <http://127.0.0.1:8123>. It needs Chrome or Edge 123, Firefox 120 or Safari 17.5: a little more than
+[the core itself](browser.md#browsers), because of `light-dark()` in its colors. With `?recorded` at the end of the
+address, the page shows the recording that others get whose browser cannot start the core. `scripts/check-site.sh`
+tests all of it.
 
 ## How the network works
 

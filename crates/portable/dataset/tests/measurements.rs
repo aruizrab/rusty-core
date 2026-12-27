@@ -9,7 +9,7 @@ use std::collections::BTreeMap;
 use std::time::Duration;
 
 use rusty_core_dataset::{CurrentMetrics, Recorder};
-use rusty_core_node::{Observer, RunEvent, Time};
+use rusty_core_node::{EventId, EventKind, Observer, RunEvent, Time};
 use rusty_core_scenario::Scenario;
 use rusty_core_setup::{AnyNode, Event, Message, Simulation, Timer};
 use serde_json::{Value, json};
@@ -60,7 +60,9 @@ fn run(yaml: &str) -> Run {
         pages.extend(asking.current.take_changed(names));
         assert_eq!(asking.current.take_changed(names), None);
     }
+    let waiting = asking.recorder.waiting();
     let mut files = asking.recorder.finish().unwrap().files;
+    assert_eq!(files["metrics.txt"].len() as u64, waiting);
     let jsonl = String::from_utf8(files.remove("events.jsonl").unwrap()).unwrap();
     let rows = jsonl
         .lines()
@@ -147,6 +149,41 @@ fn a_ping_is_measured() {
         *first,
         json!({ "id": first["id"], "time_ns": SECOND, "node": "smf", "kind": "measured", "name": "SM.SessionNbrMean",
             "data": { "value": 0, "interval_ns": SECOND, "slice": "1" } })
+    );
+}
+
+/// The table in Parquet has a part at its end that grows with the run.
+#[test]
+fn the_end_of_the_event_table_counts_too() {
+    let yaml = &changed(PING, "\ncapture:", "\ncapture:\n  tables: [parquet]");
+    let scenario = Scenario::parse(yaml).unwrap();
+    let simulation = Simulation::new(&scenario).unwrap();
+    let (names, addresses) = (&simulation.names, &simulation.addresses);
+    let create = |_: &str| Ok(Vec::new());
+    let mut recorder = Recorder::new(&scenario, yaml, names, addresses, create).unwrap();
+    let mut next = EventId::default();
+    for _ in 0..200_000 {
+        let id = next.take_next();
+        recorder.event(&RunEvent {
+            id,
+            cause: None,
+            time: Time::ZERO,
+            node: rusty_core_setup::AMF,
+            kind: EventKind::TimerCancelled { set: id },
+        });
+    }
+    let waiting = recorder.waiting();
+    let files = recorder.finish().unwrap().files;
+    let counted = waiting - files["metrics.txt"].len() as u64;
+    // Parquet ends with the length of this part and four letters.
+    let table = &files["events.parquet"];
+    let length = table[table.len() - 8..][..4].try_into().unwrap();
+    let length = u64::from(u32::from_le_bytes(length));
+    // The columns and the last group are not counted.
+    assert!(counted > 3000, "{counted}");
+    assert!(
+        (counted..counted + 3000).contains(&length),
+        "{counted} {length}"
     );
 }
 

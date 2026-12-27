@@ -6,7 +6,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::fs;
 use std::io::{self, Write};
-use std::net::{IpAddr, SocketAddr};
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::Path;
 use std::sync::Arc;
@@ -27,10 +27,10 @@ use rusty_core_smf as smf;
 use rusty_core_transport::{Choice, Report, Settings, Transport};
 use signal_hook::consts::{SIGINT, SIGTERM};
 
-use crate::record::Recording;
-use crate::sim::Printer;
+use crate::record::{Readers, Recording};
 use randomness::System;
 
+mod brevity;
 mod complaints;
 mod inbox;
 mod metrics;
@@ -42,6 +42,7 @@ mod n6;
 mod network;
 mod randomness;
 
+use brevity::Brief;
 use complaints::Complaints;
 use inbox::Inbox;
 use metrics::Page;
@@ -96,14 +97,7 @@ pub(crate) fn run(
     let subscribers: Vec<_> = secrets.subscribers.keys().copied().collect();
     drop(secrets);
     let transport = open_n2(&parsed)?;
-    let address = parsed.n3_address;
-    let tunnels = Tunnels::open(address).map_err(|error| {
-        format!(
-            "cannot receive packets of phones at {address}:{}: {error}",
-            n3::PORT
-        )
-    })?;
-
+    let tunnels = open_n3(parsed.n3_address)?;
     let gateway = open_n6(&parsed)?;
     let page = parsed.metrics.map(|address| {
         Page::open(address)
@@ -111,25 +105,23 @@ pub(crate) fn run(
     });
     let page = page.transpose()?;
 
-    let cannot_record = |directory: &Path, error| {
-        let directory = directory.display();
-        format!("cannot record in {directory}: {error}")
-    };
     let (names, addresses) = (core.names.clone(), core.addresses.clone());
     let start = |directory| {
         let subscribers = subscribers.iter().copied();
         let new = |create| Recorder::live(&parsed, &yaml, subscribers, &names, &addresses, create);
-        let recording = Recording::start(directory, new);
-        let recording = recording.map_err(|error| cannot_record(directory, error))?;
+        let recording = Recording::start(directory, Readers::OnlyUser, new);
+        let recording = recording.map_err(|error| cannot_record(directory, &error))?;
         Ok::<_, String>((directory, recording))
     };
     let mut observers = Observers {
-        printer: Printer::new(&names, &[], io::BufWriter::new(io::stdout().lock())),
+        printer: Brief::new(&names, io::BufWriter::new(io::stdout().lock())),
         recording: directory.map(start).transpose()?,
         gateway: gateway.as_ref(),
         page: page.as_ref().map(|page| (page, CurrentMetrics::default())),
         names: &names,
+        size_limit: parsed.capture.size_limit,
         has_warned: false,
+        failure: None,
     };
     if let Some(address) = parsed.metrics {
         let text = format!("Prometheus can ask at http://{address}/metrics");
@@ -146,24 +138,17 @@ pub(crate) fn run(
         &ends,
         &mut observers,
     );
-    let Observers {
-        printer, recording, ..
-    } = observers;
-    drop(printer);
-    let Some((directory, recording)) = recording else {
-        return result;
-    };
     // What happened before an error is worth keeping too.
-    let checksum = recording.finish();
-    let checksum = checksum.map_err(|error| cannot_record(directory, error))?;
-    let place = directory.display();
-    let printed = crate::print(format_args!("recorded in {place}, sha256:{checksum}\n"));
-    result.and(printed)
+    result.and(observers.finish())
+}
+
+fn cannot_record(directory: &Path, error: &io::Error) -> String {
+    format!("cannot record in {}: {error}", directory.display())
 }
 
 /// Everything that watches the core.
 struct Observers<'a, W> {
-    printer: Printer<'a, W>,
+    printer: Brief<'a, W>,
     /// With its directory.
     recording: Option<(&'a Path, Recording<'a>)>,
     /// Has to know which phone has which address.
@@ -171,8 +156,12 @@ struct Observers<'a, W> {
     /// What Prometheus gets, and what it is made from.
     page: Option<(&'a Page, CurrentMetrics)>,
     names: &'a BTreeMap<NodeId, String>,
+    /// How many octets the files of the recording may have.
+    size_limit: u64,
     /// Whether the user knows that recording has failed.
     has_warned: bool,
+    /// Why the recording could not be completed when it was full.
+    failure: Option<String>,
 }
 
 impl<W: Write> Observer<AnyNode> for Observers<'_, W> {
@@ -192,6 +181,7 @@ impl<W: Write> Observer<AnyNode> for Observers<'_, W> {
         }
         if let Some((_, recording)) = &mut self.recording {
             recording.observer().event(event);
+            self.end_full_recording();
         }
     }
 }
@@ -199,7 +189,8 @@ impl<W: Write> Observer<AnyNode> for Observers<'_, W> {
 impl<W: Write> Observers<'_, W> {
     /// Shows what was printed and measured. The core goes on if it cannot be recorded any more, because its
     /// radios matter more, but says so.
-    fn flush(&mut self) -> Result<(), String> {
+    fn flush(&mut self, now: Time) -> Result<(), String> {
+        self.printer.pass(now);
         if let Some((page, metrics)) = &mut self.page
             && let Some(text) = metrics.take_changed(self.names)
         {
@@ -216,6 +207,47 @@ impl<W: Write> Observers<'_, W> {
             ));
         }
         self.printer.flush().map_err(crate::cannot_write_output)
+    }
+
+    /// Completes the recording if it is as large as it may get, so that nobody can fill the disk.
+    fn end_full_recording(&mut self) {
+        let is_full = |(_, recording): &mut (&Path, Recording<'_>)| {
+            recording.problem().is_none() && recording.size() >= self.size_limit
+        };
+        let Some((place, recording)) = self.recording.take_if(is_full) else {
+            return;
+        };
+        let directory = place.display();
+        let limit = self.size_limit >> 20;
+        match recording.finish() {
+            Ok(checksum) => warn(format_args!(
+                "the recording in {directory}, sha256:{checksum}, has reached {limit} MiB and ends \
+                 here, but the core goes on. For a longer one, raise size_limit_mib"
+            )),
+            Err(error) => {
+                warn(format_args!(
+                    "nothing more is recorded in {directory}: {error}"
+                ));
+                self.failure = Some(cannot_record(place, &error));
+            }
+        }
+    }
+
+    /// Completes the recording, unless that has happened already.
+    fn finish(self) -> Result<(), String> {
+        let printed = self.printer.finish().map_err(crate::cannot_write_output);
+        if let Some(failure) = self.failure {
+            return Err(failure);
+        }
+        let Some((directory, recording)) = self.recording else {
+            return printed;
+        };
+        let checksum = recording.finish();
+        let checksum = checksum.map_err(|error| cannot_record(directory, &error))?;
+        let place = directory.display();
+        printed.and(crate::print(format_args!(
+            "recorded in {place}, sha256:{checksum}\n"
+        )))
     }
 }
 
@@ -333,7 +365,7 @@ fn serve(
             tunnels.answered();
             let news = connections.send();
             tell(sim, news, observers);
-            observers.flush()?;
+            observers.flush(sim.now())?;
         }
         Ok(())
     })
@@ -388,6 +420,24 @@ fn open_n2(configuration: &Configuration) -> Result<Transport, String> {
         config: sctp_config(),
     };
     Transport::open(settings).map_err(|error| format!("cannot listen for gNBs: {error}"))
+}
+
+/// Starts to receive packets of phones.
+fn open_n3(address: Ipv4Addr) -> Result<Tunnels, String> {
+    let tunnels = Tunnels::open(address).map_err(|error| {
+        format!(
+            "cannot receive packets of phones at {address}:{}: {error}",
+            n3::PORT
+        )
+    })?;
+    if let Some(room) = tunnels.little_room() {
+        warn(format_args!(
+            "phones may be slow, because Linux gives their packets only {} KiB to wait in. \
+             To solve it, raise net.core.rmem_max as docs/performance.md says",
+            room / 1024
+        ));
+    }
+    Ok(tunnels)
 }
 
 /// The way to real networks, if phones may go there.
@@ -494,6 +544,12 @@ fn warn(text: fmt::Arguments<'_>) {
 
 #[cfg(test)]
 mod tests {
+    use std::net::Ipv4Addr;
+    use std::process;
+
+    const KEYS: &str = "format: 1\nsubscribers: [{supi: imsi-999700000000001, \
+                        k: 00112233445566778899aabbccddeeff, opc: 63bfa50ee6523365ff14c1f45f88737d}]\n";
+
     use super::*;
 
     /// Which would have its identity until then.
@@ -534,5 +590,169 @@ mod tests {
         assert_eq!(open_page("metrics: {address: '::1'}"), None);
         let open = open_page("metrics: {address: 0.0.0.0}");
         assert_eq!(open.as_deref(), Some("0.0.0.0:9464"));
+    }
+
+    /// The table in JSON Lines grows with each event.
+    const FLOOD: &str = "interfaces: [n3], tables: [jsonl, parquet]";
+
+    #[test]
+    fn a_flood_prints_little_and_does_not_hide_the_rest() {
+        flood(false);
+    }
+
+    #[test]
+    fn what_was_not_printed_is_counted_at_the_end_too() {
+        flood(true);
+    }
+
+    fn flood(ends_soon: bool) {
+        let yaml = "format: 1\nnetwork: {plmn: 999-70, slices: [1]}\n";
+        let parsed = Configuration::parse(yaml).unwrap();
+        let secrets = KeyFile::parse(KEYS, &parsed).unwrap();
+        let mut core = LiveCore::new(&parsed, &secrets, System::default(), 0).unwrap();
+        let names = core.names.clone();
+        let mut printed = Vec::new();
+        let mut observers = Observers {
+            printer: Brief::new(&names, &mut printed),
+            recording: None,
+            gateway: None,
+            page: None,
+            names: &names,
+            size_limit: 0,
+            has_warned: false,
+            failure: None,
+        };
+        core.sim.run_until(Time::ZERO, &mut observers);
+        for sender in 0..1000_u32 {
+            // Each packet has another sender, which is easy to forge.
+            let peer = LiveCore::<System>::n3_peer(Ipv4Addr::from_bits(0xC000_0200 + sender));
+            let packet = vec![0x30, 0xff, 0, 0, 0, 0, 0, 1];
+            let message = Message::N3(TunnelDatagram::new(packet));
+            core.sim.send(peer, UPF, message, &mut observers);
+        }
+        let gnb = LiveCore::<System>::n2_peer(1);
+        core.sim
+            .send(gnb, AMF, Message::N2(vec![0; 4]), &mut observers);
+        for _ in 0..150 {
+            let note = || News::Note("someone is connected".to_owned());
+            tell(&mut core.sim, vec![note()], &mut observers);
+        }
+        if ends_soon {
+            core.sim.run_until(Time::ZERO, &mut observers);
+            observers.finish().unwrap();
+        } else {
+            let next = Time::from_nanos(1_000_000_000);
+            core.sim.run_until(next, &mut observers);
+            observers.flush(next).unwrap();
+            observers.flush(next).unwrap();
+            drop(observers);
+        }
+
+        let text = String::from_utf8(printed).unwrap();
+        let lines = |of: &str| text.lines().filter(|line| line.contains(of)).count();
+        assert!(text.lines().count() < 350, "{text}");
+        assert!(lines("  amf ") > 0, "{text}");
+        assert!(text.contains("connection-1  sends"), "{text}");
+        assert_eq!(lines("more lines"), 3, "{text}");
+        assert_eq!(lines("someone is connected"), 100, "{text}");
+        assert!(text.contains("n2        50 more lines"), "{text}");
+        assert!(
+            text.contains("senders on N3  900 more lines in one second"),
+            "{text}"
+        );
+        let of_upf = text.lines().filter(|line| line.contains("  upf "));
+        assert_eq!(of_upf.count(), 101, "{text}");
+    }
+
+    #[test]
+    fn a_flood_ends_a_recording_and_the_core_goes_on() {
+        ends_at_its_limit(FLOOD, 0, true);
+    }
+
+    /// As on a disk that is full at the end. The core goes on, and the program says it when it ends.
+    #[test]
+    fn a_full_recording_that_cannot_be_completed_is_an_error_at_the_end() {
+        ends_at_its_limit(FLOOD, 1, false);
+    }
+
+    /// They are only written at the end, but count from the start.
+    #[test]
+    fn measurements_end_a_recording_and_the_core_goes_on() {
+        ends_at_its_limit("measure_every: 1ms", 10, true);
+    }
+
+    /// Between two packets of a flood pass so many milliseconds. It cannot be completed if its
+    /// directory is gone.
+    fn ends_at_its_limit(capture: &str, pause: u64, can_complete: bool) {
+        let yaml = format!(
+            "format: 1\nnetwork: {{plmn: 999-70, slices: [1]}}\n\
+             capture: {{{capture}, size_limit_mib: 1}}\n"
+        );
+        let parsed = Configuration::parse(&yaml).unwrap();
+        let secrets = KeyFile::parse(KEYS, &parsed).unwrap();
+        let mut core = LiveCore::new(&parsed, &secrets, System::default(), 0).unwrap();
+        let (names, addresses) = (core.names.clone(), core.addresses.clone());
+        let directory =
+            std::env::temp_dir().join(format!("rusty-core-limit-{pause}-{}", process::id()));
+        let new = |create| Recorder::live(&parsed, &yaml, [], &names, &addresses, create);
+        let recording = Recording::start(&directory, Readers::OnlyUser, new).unwrap();
+        let rights = fs::metadata(&directory).unwrap().permissions().mode();
+        assert_eq!(rights & 0o777, 0o700);
+        let mut printed = Vec::new();
+        let mut observers = Observers {
+            printer: Brief::new(&names, &mut printed),
+            recording: Some((&directory, recording)),
+            gateway: None,
+            page: None,
+            names: &names,
+            size_limit: parsed.capture.size_limit,
+            has_warned: false,
+            failure: None,
+        };
+        if !can_complete {
+            fs::remove_dir_all(&directory).unwrap();
+        }
+
+        // Packets for a tunnel that does not exist, as a stranger could send them.
+        let peer = LiveCore::<System>::n3_peer(Ipv4Addr::new(192, 0, 2, 1));
+        let packet = [0x30, 0xff, 0, 0, 0, 0, 0, 1];
+        let mut sent = 0;
+        while observers.recording.is_some() {
+            sent += 1;
+            assert!(sent < 10_000);
+            let message = Message::N3(TunnelDatagram::new(packet.to_vec()));
+            core.sim.send(peer, UPF, message, &mut observers);
+            let next = core.sim.now().after(Duration::from_millis(pause));
+            core.sim.run_until(next, &mut observers);
+            observers.flush(core.sim.now()).unwrap();
+        }
+        if can_complete {
+            let size = |name| fs::metadata(directory.join(name)).unwrap().len();
+            let content = fs::read_dir(&directory).unwrap();
+            let total: u64 = content
+                .map(|file| file.unwrap().metadata().unwrap().len())
+                .sum();
+            assert!((1 << 20..9 << 17).contains(&total), "{total}");
+            assert!(size("manifest.json") > 0);
+            if capture == FLOOD {
+                let events = fs::read_to_string(directory.join("events.jsonl")).unwrap();
+                assert!(events.ends_with("}\n"));
+            }
+            fs::remove_dir_all(&directory).unwrap();
+        }
+
+        let message = Message::N3(TunnelDatagram::new(packet.to_vec()));
+        core.sim.send(peer, UPF, message, &mut observers);
+        observers.flush(core.sim.now()).unwrap();
+        assert!(!directory.exists());
+        let place = directory.display();
+        let failure = observers.finish().err();
+        let is_told = |text: String| text.starts_with(&format!("cannot record in {place}: "));
+        assert_eq!(failure.is_some_and(is_told), !can_complete);
+        assert!(
+            String::from_utf8(printed)
+                .unwrap()
+                .contains("dropped a packet")
+        );
     }
 }

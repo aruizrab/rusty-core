@@ -31,7 +31,10 @@ if [[ -z $failed ]]; then
   # shellcheck disable=SC2016 # The inner shell expands it.
   xargs -P "$FUZZ_JOBS" -I{} bash -c '
     set -o pipefail
-    cargo fuzz cmin --sanitizer none "$1" -- -max_len=4096 -timeout=5 2>&1 | sed -u "s/^/$1: /"
+    cargo fuzz cmin --sanitizer none "$1" -- -max_len=4096 -timeout=5 2>&1 | sed -u "s/^/$1: /" || {
+      echo "$1: failed"
+      exit 1
+    }
   ' _ {} <<<"$targets" >"$work/cmin" 2>&1 || failed=1
 fi
 
@@ -40,21 +43,22 @@ if [[ -z $failed && -z $(find fuzz/artifacts -type f 2>/dev/null) ]]; then
   exit
 fi
 
-# The smallest finding of each target and the end of what it printed.
+# For each target that failed, its smallest finding and the end of what it printed. The system
+# can end one without a finding, for example if there is no memory left.
 mkdir "$work/report"
 git rev-parse HEAD >"$work/report/commit"
-for log in "$work"/log "$work"/cmin*; do
-  [[ ! -e $log ]] || tail -n 40 "$log" | cut -c1-400
-done >"$work/report/log"
+touch "$work/cmin"
+for log in log cmin; do tail -n 40 "$work/$log" | cut -c1-400; done >"$work/report/log"
 for target in $targets; do
   mkdir -p "fuzz/artifacts/$target"
   # Not with head, which would end the script here if there are very many findings.
   finding=$(find "fuzz/artifacts/$target" -type f -printf '%s %p\n' | sort -n | sed -n 1p | cut -d' ' -f2-)
-  [[ -n $finding ]] || continue
+  [[ -n $finding ]] || grep -qx "$target: failed" "$work/log" "$work/cmin" || continue
   mkdir "$work/report/$target"
-  cp "$finding" "$work/report/$target/"
+  [[ -z $finding ]] || cp "$finding" "$work/report/$target/"
   # The messages about its progress would push out the panic.
-  sed -n "/^$target: #[0-9]/d; s/^$target: //p" "$work/log" | tail -n 80 | cut -c1-400 >"$work/report/$target/log"
+  sed -n "/^$target: #[0-9]/d; s/^$target: //p" "$work/log" "$work/cmin" |
+    tail -n 80 | cut -c1-400 >"$work/report/$target/log"
 done
 encrypt() { tar -C "$work/report" -cz . | age --armor --recipient "$recipient" >"$report"; }
 encrypt

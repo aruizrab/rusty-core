@@ -243,6 +243,13 @@ impl<'a, W: Write + Send, F: FnMut(&str) -> io::Result<W>> Recorder<'a, W, F> {
         self.result.as_ref().err()
     }
 
+    /// How many octets [`Recorder::finish`] will write of what grows with the run: the
+    /// measurements, because their format wants all of a kind together, and the end of the event
+    /// table in Parquet. Rows of that table that wait are not counted.
+    pub fn waiting(&self) -> u64 {
+        self.metrics.octets() + self.tables.as_ref().map_or(0, Tables::waiting)
+    }
+
     /// Says that the run is a fork of another one. The dataset then names it.
     pub fn forked_from(&mut self, parent: Parent) {
         self.manifest.parent = Some(parent);
@@ -331,8 +338,10 @@ impl<W: Write + Send, F> Recorder<'_, W, F> {
             message = Some(hidden);
         }
         if let EventKind::Reported(Event::Measured(measured)) = event.kind {
+            let node = event.node;
+            let name = node_name(self.names, node);
             self.metrics
-                .add(event.time.as_nanos(), event.node, measured);
+                .add(event.time.as_nanos(), node, &name, measured)?;
         }
         if let Some(tables) = &mut self.tables {
             tables.add(event, message, self.names, self.privacy.names.as_mut())?;

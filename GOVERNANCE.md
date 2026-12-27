@@ -35,19 +35,32 @@ The agent that merges checks each point on GitHub first and squash-merges with
 the head commit pinned, so nothing slips in after the review. It waits while the
 maintainer makes a release, as [Releasing](docs/releasing.md#official-release) says.
 
-These wait for the maintainer, who decides on the issue or pull request:
+These wait for the maintainer, who decides on the issue or pull request, except for what the
+standing permissions below allow:
 
 - every official release: no agent merges the release pull request from the branch
   `automation/release`, approves its workflow runs, or pushes a version tag;
 - the scope of the project, which includes every change to the
   [goals](docs/goals.md) and to where the plan deviates from them;
+- the [principles](docs/principles.md);
 - the roadmap;
 - the license;
 - an exception to the ban on `unsafe` code;
 - promises made in the maintainer's name, such as response times and support
   periods.
 
-Two more follow from delegating at all. Agents cannot extend their own
+The maintainer gave agents three standing permissions on 2026-12-27, which need no
+question each time. They can be taken back at any time.
+
+- **Facts:** correct an outdated fact in the roadmap or the goals, such as "planned" for
+  something that is done. What a goal asks for, its scope, the order and promises are not facts.
+- **Licenses of dependencies:** use a library under 0BSD, MIT-0 or CC0-1.0. CC0-1.0 covers no
+  patents ([ADR 13](docs/adr/0013-event-tables.md#the-license-of-tiny-keccak)), so prefer another
+  library that is as good. Any license that [`deny.toml`](deny.toml) does not list still waits.
+- **Details of the web console:** decide small questions of its design, and show the
+  maintainer a short video of each visible step. Its direction still waits.
+
+Two more decisions wait, which follows from delegating at all. Agents cannot extend their own
 authority, so a change that removes or weakens this section, the review rules or
 a required check waits for the maintainer; one that tightens them does not. And
 a pull request from a fork waits too, because its checks run the workflow files

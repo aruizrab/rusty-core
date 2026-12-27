@@ -11,6 +11,11 @@ files. The version and the changelog come from the titles of the merged pull req
 Everything after that runs by itself: tag, build, signatures and publishing. Every step
 works in a browser, also on a phone.
 
+The tag alone starts nothing. The workflow that creates it starts
+[`release.yml`](../.github/workflows/release.yml) on `main`, which first checks that the tagged commit
+is a release made from `main`. Whoever can push could tag any commit with a `release.yml` of its own, but a
+file that it signs fails the [check in the readme](../README.md#download-and-verify), which asks for a run on `main`.
+
 ## Release candidate
 
 Open [Start a release candidate](https://github.com/aruizrab/rusty-core/actions/workflows/start-candidate.yml),
@@ -72,6 +77,9 @@ or opens a new one.
   also reverts the release commit, with `git revert --no-commit`. The next release pull
   request has the version and everything in it again. If the tag stayed, the next version
   would leave out what was in this one.
+- **Only the image is missing:** open the run and tap **Re-run failed jobs**, which uploads the image that was built
+  before. GitHub keeps that for 7 days. The release itself is complete. If the script that uploads refuses, no
+  run can use a corrected one for this version, so the next release has the first image.
 - **It is already published:** never replace it. Merge the fix and make the next release. If the
   old one is harmful, say so at the top of its notes.
 
@@ -89,6 +97,10 @@ The maintainer sets these once under
   the event `pull_request_target` in public repositories by default.
 - **General**, **Pull Requests**, **Allow squash merging**: select **Pull request title** as the default
   commit message, because the title is what we check and what the changelog uses.
+- After the first release with a container image, open
+  [the package](https://github.com/users/aruizrab/packages/container/package/rusty-core), **Package settings**,
+  **Change visibility**: select **Public**. GitHub makes each new package private, and only its owner can change that.
+  Make that first release a candidate, because nothing but a release tries the upload.
 - **General**, **Releases**: select **Enable release immutability**. GitHub then refuses
   changes to the files and the tag of a published release.
 
@@ -101,10 +113,16 @@ The maintainer sets these once under
 | `SHA256SUMS` | The checksums of these files |
 | `rusty-core-<tag>.sigstore.json` | The signed provenance of all of them, for tools that do not ask GitHub |
 
-The provenance says which workflow, commit and tag a file was built from. Sigstore signs
-it for the run of the workflow, so there is no key that we could lose. GitHub keeps it
-too, together with a signature that ties each SBOM to its archive.
+The [container image](container.md) `ghcr.io/aruizrab/rusty-core:<tag>` has the programs, licenses and scenarios of
+these archives. It is uploaded after the release is published, and gets the same signatures. An official release also
+gets the name `latest`.
 
-The jobs that run code of our dependencies can neither sign nor write. That does not
-protect against a dependency that changes the binary while it is built:
-the signature says where a file was built, not that the code is good.
+The provenance says which workflow signed a file, on which branch, and the commit of `main` that the
+workflow came from. The release itself can be another commit: its first 12 digits are in
+`rusty-core --version`, and the log of the workflow run has all of them. v0.2.0 and its
+candidate were signed for their tags instead. Sigstore signs the provenance for the run of the
+workflow, so there is no key that we could lose. GitHub keeps it too, together with a signature that ties each SBOM to its archive.
+
+The jobs that run code of our dependencies can neither sign nor write, and the jobs that can do so
+never start what was built. That does not protect against a dependency that changes the binary while
+it is built: the signature says where a file was built, not that the code is good.

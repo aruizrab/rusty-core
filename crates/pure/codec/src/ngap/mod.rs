@@ -43,6 +43,7 @@ pub(crate) mod handover;
 mod hide;
 pub(crate) mod ies;
 mod messages;
+mod modification;
 mod path_switch;
 mod reset;
 pub(crate) mod session;
@@ -69,11 +70,13 @@ pub use messages::{
     HandoverRequestAcknowledge, HandoverRequired, InitialContextSetupFailure,
     InitialContextSetupRequest, InitialContextSetupResponse, InitialUeMessage, Message, NgReset,
     NgResetAcknowledge, NgSetupFailure, NgSetupRequest, NgSetupResponse, Paging, PathSwitchRequest,
-    PathSwitchRequestAcknowledge, PathSwitchRequestFailure, PduSessionResourceReleaseCommand,
+    PathSwitchRequestAcknowledge, PathSwitchRequestFailure, PduSessionResourceModifyRequest,
+    PduSessionResourceModifyResponse, PduSessionResourceReleaseCommand,
     PduSessionResourceReleaseResponse, PduSessionResourceSetupRequest,
     PduSessionResourceSetupResponse, Received, UeContextReleaseCommand, UeContextReleaseComplete,
     UeContextReleaseRequest, UplinkNasTransport,
 };
+pub use modification::{ModifyRequestTransfer, ModifyResponseTransfer, SessionToModify};
 pub use path_switch::{PathNotSwitchedTransfer, PathSwitchTransfer, PathSwitchedTransfer};
 pub use reset::{ConnectionIds, ResetType};
 pub use session::{

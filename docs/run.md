@@ -19,6 +19,15 @@ It reads a [configuration](#configuration) and a file with [keys](#keys), prints
 until it is interrupted with Ctrl+C or gets the signal TERM. With a directory at the end, it also
 [records the run](datasets.md) there. A second Ctrl+C ends it at once, and then the recording is not complete.
 
+A recording also ends when its files have 10 GiB, or the `size_limit_mib` in the configuration. It is complete then, up to
+20 MiB larger because some of it is written only at the end, and the core goes on and says so.
+
+The program prints at most 100 lines in a second about each function of the core, 100 about the sockets of each
+interface, 100 about what all gNBs send on N2 and 100 about all who send packets on N3. So a flood on N3 does not hide
+what gNBs do. After the second, or when the program ends, a line says how many more there would have been. A recording
+has all of them. If you keep what it prints in a file or a
+journal, limit the size there, because it goes on as long as the core.
+
 - A line that begins with `n2`, `n3` or `n6` is about the connections themselves, for example which [SCTP](sctp.md) it uses.
 - Each connection of a gNB has a name of its own, such as `connection-2`. A gNB that comes back gets another one.
 - Senders of packets of phones are shown by their address, because nothing in such a packet says which gNB it is.
@@ -66,6 +75,7 @@ capture:
   measure_every: 1s          # The length of the intervals for measurements, also those for Prometheus.
   real_identities: false     # Record who the phones are, and not others in their place.
   user_packets: false        # Record what the phones send and receive, and not zeros.
+  size_limit_mib: 10240      # The recording ends when its files have this size.
 ```
 
 The values are the defaults, except for the second slice, `n6`, the gNBs, `metrics` and the interfaces. With them, the core can only be reached
@@ -245,6 +255,8 @@ it. To open it to others, name an address of the machine that they reach, or `0.
 If the phones belong to real people, a recording is personal data. By default it leaves out their permanent identities and
 their packets, so that it can be given to others with less risk. `real_identities` and `user_packets` under `capture` record
 both, which is useful with simulated phones. The program says at the start what the recording will show.
+
+Only the user that runs the program, and administrators, can open the directory. `chmod 755` on it lets others read it too.
 
 | What | In a recording |
 |---|---|

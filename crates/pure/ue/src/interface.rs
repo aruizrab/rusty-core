@@ -7,10 +7,10 @@ use rusty_core_codec::{
     load::Burst,
     nas::{
         DecodeError, GmmCause, ProtectError, RefusedSlice,
-        sm::{self, PduAddress, SmCause},
+        sm::{self, FlowDescription, PduAddress, SmCause},
     },
     ngap::{NasPdu, RrcEstablishmentCause},
-    session::SessionType,
+    session::{Ambr, SessionType},
     traffic::{Amount, IpPacket},
 };
 use rusty_core_crypto::NasAlgorithm;
@@ -412,6 +412,22 @@ pub enum Event {
         session: PduSessionId,
         /// Why.
         reason: SessionFailure,
+    },
+    /// The network changed an open data session.
+    SessionChanged {
+        /// Its number.
+        session: PduSessionId,
+        /// The most that its flows without a guaranteed rate may use together now.
+        ambr: Ambr,
+        /// Its flows whose number is not their 5QI, as they are now.
+        flows: Vec<FlowDescription>,
+    },
+    /// The network wanted to change an open data session, and the phone left it as it was.
+    SessionNotChanged {
+        /// Its number.
+        session: PduSessionId,
+        /// Why.
+        cause: SmCause,
     },
     /// An open data session is gone.
     SessionClosed {

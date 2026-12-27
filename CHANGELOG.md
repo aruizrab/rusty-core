@@ -16,6 +16,7 @@ says how a new section is made.
   public addresses through the core, and no longer only a simulated host.
 - The AMF numbers its phones from 1 and not from 0, because UERANSIM cannot use 0. In the events and captures of
   a run, the number that the AMF gives to a phone is one higher than with version 0.2.0.
+- Each release has a [container image](docs/container.md), `ghcr.io/aruizrab/rusty-core`, with signed provenance.
 - The new command `play` runs a scenario step by step, message by message or in real time, and `save`
   in it writes a snapshot. `restore` goes on from one and gives the same dataset as a run that never
   stopped. `fork` does so as a new run, whose dataset names its parent. See
@@ -24,6 +25,8 @@ says how a new section is made.
   [`authentication`](docs/scenarios.md#format) of a phone or group. In the events of a run, the challenge in
   `GenerateAuthDataResponse` and `AuthenticateResponse` is now inside of `method`, also with 5G-AKA.
   `EapChallengeRefused` of a phone and the messages `ContinueEap` and `ContinueEapResponse` are new.
+- A web console shows what happened to each phone of a recorded run and why, in the browser and without a server.
+  It has to be built first. See [Web console](docs/console.md).
 - A landing page presents the project and runs a small network in the browser, in which visitors can lose
   messages and restart functions. See [Landing page](docs/landing-page.md).
 - Faults in messages have the new key [`skip`](docs/scenarios.md#faults), which lets some messages pass first. So a
@@ -89,6 +92,9 @@ says how a new section is made.
   scenario know the new interface `xn`, and the key [`xn`](docs/scenarios.md#movement) of a gNB says to
   which others it connects. New in the events of a gNB are `XnSetUp`, `XnRefused`, `XnNotSetUp`,
   `XnNotAnswered`, `XnUndecodable` and `ReportedByGnb`.
+- Releases are signed in a run on `main` instead of one for their tag. Before, whoever could push to the
+  repository could have signed a release of other code. So the command that
+  [checks a download](README.md#download-and-verify) has changed. Version 0.2.0 keeps its old one.
 
 ## [0.2.0] - 2026-12-26
 

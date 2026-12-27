@@ -241,7 +241,6 @@ pub(super) fn flows_from_wire(
 }
 
 fn read_flow(description: &wire::QosFlowDescription) -> Result<FlowDescription, Fault> {
-    use wire::QosFlowParameter::{FiveQi as Number, GfbrDl, GfbrUl, MfbrDl, MfbrUl};
     match description.op_code {
         wire::QosFlowOpCode::Create => {}
         wire::QosFlowOpCode::Modify | wire::QosFlowOpCode::Delete => {
@@ -249,6 +248,20 @@ fn read_flow(description: &wire::QosFlowDescription) -> Result<FlowDescription, 
         }
         _ => return Err(Fault::Qos),
     }
+    let flow = read_flow_id(description)?;
+    describe(flow, read_five_qi(description)?)
+}
+
+/// Reads which flow it is about. 0 is reserved.
+fn read_flow_id(description: &wire::QosFlowDescription) -> Result<Qfi, Fault> {
+    (Qfi::new(description.qfi).ok())
+        .filter(|flow| flow.get() != 0)
+        .ok_or(Fault::Qos)
+}
+
+/// Reads the 5QI, if there is one.
+fn read_five_qi(description: &wire::QosFlowDescription) -> Result<Option<u8>, Fault> {
+    use wire::QosFlowParameter::{FiveQi as Number, GfbrDl, GfbrUl, MfbrDl, MfbrUl};
     let mut number = None;
     for parameter in &description.params {
         match parameter {
@@ -257,11 +270,13 @@ fn read_flow(description: &wire::QosFlowDescription) -> Result<FlowDescription, 
             _ => {}
         }
     }
-    let flow = Qfi::new(description.qfi).map_err(|_| Fault::Qos)?;
-    // It has to be there only if it differs from the flow (§6.2.5.1.1.4). 0 is reserved
-    // for both, so this also refuses flow 0.
+    Ok(number)
+}
+
+fn describe(flow: Qfi, number: Option<u8>) -> Result<FlowDescription, Fault> {
+    // It has to be there only if it differs from the flow (§6.2.5.1.1.4).
     let five_qi = FiveQi::new(number.unwrap_or(flow.get()))
-        .filter(|five_qi| flow.get() != 0 && !five_qi.has_guaranteed_rate())
+        .filter(|five_qi| !five_qi.has_guaranteed_rate())
         .ok_or(Fault::Qos)?;
     Ok(FlowDescription { flow, five_qi })
 }
@@ -305,14 +320,7 @@ pub(super) fn flows_to_wire(
     }
     let descriptions: Vec<_> = flows
         .iter()
-        .map(|description| {
-            wire::QosFlowDescription::new(
-                description.flow.get(),
-                wire::QosFlowOpCode::Create,
-                true,
-                [wire::QosFlowParameter::FiveQi(description.five_qi.get())].to_vec(),
-            )
-        })
+        .map(|description| to_operation(wire::QosFlowOpCode::Create, *description))
         .collect();
     let wire = wire::QosFlowDescriptions::from_descriptions(&descriptions).map_err(|_| invalid)?;
     // This refuses two descriptions of one flow, and flows with a guaranteed rate.
@@ -320,4 +328,126 @@ pub(super) fn flows_to_wire(
         return Err(invalid);
     }
     Ok(Some(wire))
+}
+
+/// Writes a description that replaces all that was said about the flow before.
+fn to_operation(
+    operation: wire::QosFlowOpCode,
+    description: FlowDescription,
+) -> wire::QosFlowDescription {
+    let five_qi = wire::QosFlowParameter::FiveQi(description.five_qi.get());
+    let flow = description.flow.get();
+    wire::QosFlowDescription::new(flow, operation, true, [five_qi].to_vec())
+}
+
+/// What happens to the description of a flow when a session changes
+/// (TS 24.501 §9.11.4.12).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum FlowChange {
+    /// The flow gets a description, also if it has one already (§6.3.2.4 a, case 12).
+    Create(FlowDescription),
+    /// The description of the flow is replaced. The flow must have one.
+    Modify(FlowDescription),
+    /// Something about the flow changes that is not implemented, such as the number of a 4G
+    /// bearer. The flow must have a description, which stays as it is.
+    Keep(Qfi),
+    /// The flow has no description any more, so that its number is its 5QI.
+    Delete(Qfi),
+}
+
+/// Reads what a command changes.
+pub(super) fn changes_from_wire(
+    flows: &wire::QosFlowDescriptions,
+) -> Result<Vec<FlowChange>, Fault> {
+    let mut changes = Vec::new();
+    for description in flows.parse_descriptions() {
+        let description = description.map_err(|error| fault(error.gsm_cause()))?;
+        let flow = read_flow_id(&description)?;
+        let number = read_five_qi(&description)?;
+        changes.push(match description.op_code {
+            wire::QosFlowOpCode::Create => FlowChange::Create(describe(flow, number)?),
+            // The parameters are added to the earlier ones, which keep the 5QI.
+            wire::QosFlowOpCode::Modify if number.is_none() && !description.e_flag => {
+                FlowChange::Keep(flow)
+            }
+            wire::QosFlowOpCode::Modify => FlowChange::Modify(describe(flow, number)?),
+            wire::QosFlowOpCode::Delete => FlowChange::Delete(flow),
+            _ => return Err(Fault::Qos),
+        });
+    }
+    Ok(changes)
+}
+
+/// Writes changes. Without any, the element is left out.
+pub(super) fn changes_to_wire(
+    changes: &[FlowChange],
+) -> Result<Option<wire::QosFlowDescriptions>, EncodeError> {
+    let invalid = EncodeError::Invalid("flows");
+    if changes.is_empty() {
+        return Ok(None);
+    }
+    let operations: Vec<_> = (changes.iter())
+        .map(|change| match *change {
+            FlowChange::Create(new) => to_operation(wire::QosFlowOpCode::Create, new),
+            FlowChange::Modify(new) => to_operation(wire::QosFlowOpCode::Modify, new),
+            FlowChange::Keep(flow) => {
+                // Without any parameter it would be wrong. This one only counts for guaranteed
+                // rates, and two seconds are the default (§6.2.5.1.1.4).
+                let operation = wire::QosFlowOpCode::Modify;
+                let window = wire::QosFlowParameter::AveragingWindow(2000);
+                wire::QosFlowDescription::new(flow.get(), operation, false, [window].to_vec())
+            }
+            FlowChange::Delete(flow) => {
+                let operation = wire::QosFlowOpCode::Delete;
+                wire::QosFlowDescription::new(flow.get(), operation, false, Vec::new())
+            }
+        })
+        .collect();
+    let wire = wire::QosFlowDescriptions::from_descriptions(&operations).map_err(|_| invalid)?;
+    // This refuses flow 0, and flows with a guaranteed rate.
+    if changes_from_wire(&wire).as_deref() != Ok(changes) {
+        return Err(invalid);
+    }
+    Ok(Some(wire))
+}
+
+/// Changes descriptions as a phone does (§6.3.2.4). The error is why it refuses that.
+///
+/// In case 16, a session of unstructured data with a flow besides the default one, the phone
+/// should accept the change and ask to delete that flow. It cannot ask for a change yet (issue
+/// #158), so it refuses.
+pub(super) fn change_flows(
+    changes: &[FlowChange],
+    rules: &[QosRule],
+    flows: &[FlowDescription],
+    session_type: SessionType,
+) -> Result<Vec<FlowDescription>, SmCause> {
+    let mut flows = flows.to_vec();
+    for change in changes {
+        let place = |flow: Qfi| flows.iter().position(|earlier| earlier.flow == flow);
+        match *change {
+            FlowChange::Create(new) => match place(new.flow) {
+                Some(place) => replace(&mut flows, place, new),
+                None => flows.push(new),
+            },
+            // Case 13.
+            FlowChange::Modify(new) => {
+                let place = place(new.flow).ok_or(SmCause::SemanticQosError)?;
+                replace(&mut flows, place, new);
+            }
+            FlowChange::Keep(flow) => {
+                place(flow).ok_or(SmCause::SemanticQosError)?;
+            }
+            // Case 14 says that it is no error if there is none.
+            FlowChange::Delete(flow) => flows.retain(|earlier| earlier.flow != flow),
+        }
+    }
+    check_flows(rules, &flows, session_type).map_err(Fault::qos_cause)?;
+    Ok(flows)
+}
+
+fn replace(flows: &mut [FlowDescription], place: usize, new: FlowDescription) {
+    if let Some(description) = flows.get_mut(place) {
+        *description = new;
+    }
 }
