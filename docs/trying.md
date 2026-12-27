@@ -25,6 +25,7 @@ Dependabot, the checks and the review have to do.
    |---|---|
    | [verify](../.claude/skills/verify/SKILL.md) | `sim`, `validate`, scenarios and recordings |
    | [verify-run](../.claude/skills/verify-run/SKILL.md) | `run`, in real time with real sockets |
+   | [verify-serve](../.claude/skills/verify-serve/SKILL.md) | `serve`, the control API |
    | [verify-web](../.claude/skills/verify-web/SKILL.md) | Pages in a browser |
 
    They are plain text, for people and any agent. Claude Code finds them by itself.
