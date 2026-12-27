@@ -2,7 +2,7 @@
 # Build the binary for a target and put what a release has for it in a directory: an
 # archive with the binary, the licenses and the scenarios, and an SBOM.
 # The target has to run on this machine, because the binary is tried.
-# Needs cargo-about and cargo-cyclonedx, and rust-std for the target.
+# Needs cargo-about, cargo-cyclonedx and musl-gcc, and rust-std for the target.
 # Usage: scripts/package-release.sh <target> <directory>
 set -euo pipefail
 
@@ -39,6 +39,8 @@ grep --quiet --text --fixed-strings "$musl" \
   "$(rustc --print sysroot)/lib/rustlib/$target/lib/self-contained/libc.a" ||
   { echo "error: Rust no longer links musl $musl, so its license text needs an update" >&2; exit 1; }
 cp ".github/release/musl-$musl-COPYRIGHT.txt" "$work/$name/MUSL-LIBC.txt"
+# The crate of the memory allocator has C code from Microsoft, but ships only the license of its bindings.
+cp .github/release/mimalloc-LICENSE.txt "$work/$name/MIMALLOC.txt"
 tar --create --sort=name --mtime="@$SOURCE_DATE_EPOCH" --owner=0 --group=0 --numeric-owner \
   --mode=u=rwX,go=rX --directory "$work" "$name" | gzip --no-name --best >"$output/$name.tar.gz"
 

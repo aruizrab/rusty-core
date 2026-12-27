@@ -7,6 +7,7 @@ use std::{
 };
 
 use rusty_core_node::{NodeId, Observer, RunEvent, Time};
+use rusty_core_scenario::Scenario;
 use rusty_core_setup::{AnyNode, Event, Message, Simulation, Timer, outside_name};
 use rusty_core_types::PduSessionId;
 use rusty_core_ue::TrafficCounts;
@@ -46,6 +47,14 @@ pub(crate) fn run(
 ///
 /// If `out` cannot be written to.
 pub(crate) fn conclude(simulation: &Simulation, mut out: impl Write) -> io::Result<Vec<String>> {
+    let (totals, failed) = outcome(simulation);
+    writeln!(out, "{}  end: {totals}", simulation.sim.now())?;
+    out.flush()?;
+    Ok(failed)
+}
+
+/// What there is at the end of a run, and what is not as it should be, as in [`conclude`].
+pub(crate) fn outcome(simulation: &Simulation) -> (Totals, Vec<String>) {
     let Simulation {
         sim,
         names,
@@ -120,14 +129,18 @@ pub(crate) fn conclude(simulation: &Simulation, mut out: impl Write) -> io::Resu
         }
     }
     failed.extend(wrong_sessions(sessions_at_end, &sessions, names));
-    writeln!(out, "{}  end: {totals}", sim.now())?;
-    out.flush()?;
-    Ok(failed)
+    (totals, failed)
+}
+
+/// Whether a run in which this is `wrong` at the end failed. With faults, nobody can say what should
+/// happen. That it ends is all that is certain.
+pub(crate) fn is_failure(scenario: &Scenario, wrong: &[String]) -> bool {
+    !wrong.is_empty() && scenario.faults.is_empty()
 }
 
 /// What there is at the end of a run.
 #[derive(Default)]
-struct Totals {
+pub(crate) struct Totals {
     gnbs: u32,
     connected: u32,
     phones: u32,
@@ -271,7 +284,6 @@ fn wrong_sessions(
 
 #[cfg(test)]
 mod tests {
-    use rusty_core_scenario::Scenario;
     use rusty_core_setup::Between;
     use rusty_core_sim::Sim;
 
