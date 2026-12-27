@@ -45,6 +45,9 @@
 //!   (issue #176).
 //! - Its radio does not number packets, so it does not tell the next gNB which one is next (TS 38.413
 //!   §8.4.6), and ignores what another says about that.
+//! - It takes a Handover Command that comes after its handover was cancelled for the answer to the next
+//!   handover, if it already waits for one. Nothing in the command names its request, and N2 keeps
+//!   the order (TS 38.413 §8.4.1.3, §8.4.5), so only a fault can make one that late.
 //! - It knows how much the data sessions of a phone may use, but does not limit the rate of
 //!   packets, and treats all flows alike.
 //! - The AMF does not hear of a NAS message that did not reach a phone because that has left
@@ -350,9 +353,12 @@ impl Gnb {
     fn handle_uplink(&mut self, phone: NodeId, uplink: Uplink, ctx: &mut Ctx<'_>) {
         match uplink {
             Uplink::Connect { .. } if !self.is_ready() => reject(phone, ctx),
+            Uplink::Connect { nas, .. } if self.connections.is_copy(phone, &nas) => {
+                ctx.emit(|| Event::Unexpected { from: phone });
+            }
             Uplink::Connect { cause, s_tmsi, nas } => {
                 self.lose(phone, ReleaseReason::Reconnected, ctx);
-                let ran_ue_id = self.connections.add(phone, ctx.now());
+                let ran_ue_id = self.connections.add(phone, &nas, ctx.now());
                 let message = InitialUeMessage {
                     ran_ue_id,
                     nas,

@@ -387,6 +387,29 @@ fn a_phone_that_connects_again_gets_a_new_number() {
     assert!(matches!(did[..], [Did::ToAmf(_)]));
 }
 
+/// A radio does not repeat the message, but a fault can. Only a protected one says that it is a copy.
+#[test]
+fn a_copy_of_a_connection_request_changes_nothing() {
+    let connect_with = |octet| {
+        let mut request = connect();
+        if let Uplink::Connect { nas, .. } = &mut request {
+            // Protected, with this octet as its count.
+            *nas = rusty_core_codec::ngap::NasPdu(vec![0x7E, 1, 0, 0, 0, 0, octet, 0x7E, 0, 0x4C]);
+        }
+        request
+    };
+    let mut bench = Bench::ready();
+    bench.phone(PHONE, connect_with(1));
+    bench.amf(downlink_nas(7, 0));
+    let did = bench.phone(PHONE, connect_with(1));
+    assert_eq!(did, [Did::Reported(Event::Unexpected { from: PHONE })]);
+    let did = bench.phone(PHONE, Uplink::Nas(nas(0x57)));
+    assert!(matches!(did[..], [Did::ToAmf(_)]));
+
+    let did = bench.phone(PHONE, connect_with(2));
+    assert_eq!(did[1], released(PHONE, 0, ReleaseReason::Reconnected));
+}
+
 /// TS 38.413 §8.3.2.2 and §8.3.1.3.
 #[test]
 fn asks_the_amf_to_let_a_lost_phone_go() {

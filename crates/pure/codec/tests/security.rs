@@ -347,6 +347,31 @@ fn a_request_that_starts_a_connection_hides_only_what_it_must() {
 }
 
 #[test]
+fn knows_a_copy_of_what_it_accepted() {
+    let (mut phone, mut network) = pair(NasAlgorithm::Aes);
+    let mut protect = || phone.protect_initial(request()).unwrap();
+    let first = protect();
+    assert!(!network.has_accepted(&first), "nothing came yet");
+    network.open_initial(&first).unwrap();
+    assert!(network.has_accepted(&first));
+    let second = protect();
+    assert!(!network.has_accepted(&second), "it is new");
+
+    // Changed, or without protection.
+    let mut changed = first.clone();
+    *changed.last_mut().unwrap() ^= 1;
+    assert!(!network.has_accepted(&changed));
+    assert!(!network.has_accepted(&first[7..]));
+
+    // After 255 others, the next message has the same sequence number.
+    for _ in 0..255 {
+        assert!(network.has_accepted(&first));
+        network.open_initial(&protect()).unwrap();
+    }
+    assert!(!network.has_accepted(&first), "too old");
+}
+
+#[test]
 fn a_request_without_secrets_has_no_container() {
     let (mut phone, mut network) = pair(NasAlgorithm::Aes);
     let request = request().cleartext();

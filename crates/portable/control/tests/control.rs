@@ -554,7 +554,7 @@ fn flood() -> String {
 #[test]
 fn single_steps_do_not_get_past_the_limit_of_what_waits() {
     let limits = Limits {
-        waiting: 500,
+        waiting: 200,
         ..Limits::default()
     };
     // Where it is too much for the first time.
@@ -574,7 +574,7 @@ fn single_steps_do_not_get_past_the_limit_of_what_waits() {
             }
         };
         assert_eq!((last.state(), last.steps), (RunState::Failed, steps));
-        assert!(last.problem.contains("the limit is 500"), "{last:?}");
+        assert!(last.problem.contains("the limit is 200"), "{last:?}");
     }
 
     // A run that is restored gets there with its last step.
@@ -596,7 +596,7 @@ fn single_steps_do_not_get_past_the_limit_of_what_waits() {
 #[test]
 fn a_run_with_too_much_under_way_fails() {
     let mut control = Control::new(Limits {
-        waiting: 500,
+        waiting: 200,
         ..Limits::default()
     });
     create(&mut control, &flood()).unwrap();
@@ -605,7 +605,7 @@ fn a_run_with_too_much_under_way_fails() {
     assert_eq!(control.advance(Duration::ZERO, u32::MAX), None);
     let run = get(&mut control, "run-1").unwrap();
     assert_eq!(run.state(), RunState::Failed);
-    assert!(run.problem.contains("the limit is 500"), "{}", run.problem);
+    assert!(run.problem.contains("the limit is 200"), "{}", run.problem);
     let error = play(&mut control, "run-1", None, None).unwrap_err();
     assert_eq!(error.code, Code::FailedPrecondition);
     assert!(error.message.contains(&run.problem), "{error}");
