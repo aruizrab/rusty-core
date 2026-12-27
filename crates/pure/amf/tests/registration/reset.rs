@@ -332,6 +332,21 @@ fn a_gnb_can_only_set_up_at_first() {
     }
 }
 
+fn change_of_a_session(
+    amf_ue_id: ngap::AmfUeNgapId,
+    ran_ue_id: ngap::RanUeNgapId,
+) -> ngap::PduSessionResourceModifyRequest {
+    ngap::PduSessionResourceModifyRequest {
+        amf_ue_id,
+        ran_ue_id,
+        sessions: vec![ngap::SessionToModify {
+            session: rusty_core_types::PduSessionId::new(1).unwrap(),
+            nas: None,
+            transfer: ngap::Transfer(vec![1]),
+        }],
+    }
+}
+
 /// §10.4. Only an AMF sends these requests.
 #[test]
 fn refuses_requests_that_only_an_amf_sends() {
@@ -406,7 +421,7 @@ fn refuses_requests_that_only_an_amf_sends() {
         cause: Some(WRONG_STATE),
         diagnostics: None,
     };
-    let messages: [(ngap::Message, ngap::Message); 6] = [
+    let messages: [(ngap::Message, ngap::Message); 7] = [
         (downlink.into(), both(4)),
         (command(UeNgapIds::Pair { amf, ran }).into(), both(41)),
         (
@@ -414,6 +429,7 @@ fn refuses_requests_that_only_an_amf_sends() {
             refusal(Some(amf), None, 41),
         ),
         (sessions.into(), both(28)),
+        (change_of_a_session(amf, ran).into(), both(26)),
         (context.into(), failure.into()),
         (handover.into(), not_taken.into()),
     ];

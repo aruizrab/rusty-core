@@ -280,6 +280,23 @@ pub enum Event {
         /// Why.
         cause: Cause,
     },
+    /// The core changed a data session.
+    SessionModified {
+        /// The phone.
+        phone: NodeId,
+        /// The session.
+        session: PduSessionId,
+    },
+    /// The gNB cannot change a data session of a phone as the core wants, and told the SMF why.
+    /// The session stays as it was.
+    SessionNotModified {
+        /// The phone.
+        phone: NodeId,
+        /// The session.
+        session: PduSessionId,
+        /// Why.
+        cause: Cause,
+    },
     /// The core ended a data session.
     SessionReleased {
         /// The phone.

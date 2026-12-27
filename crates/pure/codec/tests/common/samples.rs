@@ -101,6 +101,13 @@ fn flow(number: u8) -> Qfi {
     Qfi::new(number).unwrap()
 }
 
+fn described(number: u8, five_qi: u8) -> sm::FlowDescription {
+    sm::FlowDescription {
+        flow: flow(number),
+        five_qi: FiveQi::new(five_qi).unwrap(),
+    }
+}
+
 /// Every part of a setup request, with every field set.
 pub(crate) fn setup_request_transfer() -> ngap::SetupRequestTransfer {
     let arp = |level, may_preempt, preemptable| Arp {
@@ -152,6 +159,20 @@ pub(crate) fn setup_failure_transfer() -> ngap::SetupFailureTransfer {
     ngap::SetupFailureTransfer {
         cause: ngap::Cause::Transport(ngap::CauseTransport::TransportResourceUnavailable),
         diagnostics: Some(diagnostics()),
+    }
+}
+
+pub(crate) fn modify_request_transfer() -> ngap::ModifyRequestTransfer {
+    ngap::ModifyRequestTransfer {
+        ambr: Some(ambr()),
+        flows: setup_request_transfer().flows,
+    }
+}
+
+pub(crate) fn modify_response_transfer() -> ngap::ModifyResponseTransfer {
+    ngap::ModifyResponseTransfer {
+        flows: vec![flow(1), flow(2)],
+        failed_flows: setup_response_transfer().failed_flows,
     }
 }
 
@@ -576,6 +597,32 @@ pub(crate) fn ngap() -> Vec<ngap::Message> {
             diagnostics: Some(diagnostics()),
         }
         .into(),
+        ngap::PduSessionResourceModifyRequest {
+            amf_ue_id,
+            ran_ue_id,
+            sessions: vec![
+                ngap::SessionToModify {
+                    session: session(5),
+                    nas: Some(nas.clone()),
+                    transfer: modify_request_transfer().encode().unwrap(),
+                },
+                ngap::SessionToModify {
+                    session: session(15),
+                    nas: None,
+                    transfer: modify_request_transfer().encode().unwrap(),
+                },
+            ],
+        }
+        .into(),
+        ngap::PduSessionResourceModifyResponse {
+            amf_ue_id,
+            ran_ue_id,
+            modified: Some(vec![item(5, modify_response_transfer().encode().unwrap())]),
+            failed: Some(vec![item(15, setup_failure_transfer().encode().unwrap())]),
+            location: Some(location()),
+            diagnostics: Some(diagnostics()),
+        }
+        .into(),
         ngap::PduSessionResourceReleaseCommand {
             amf_ue_id,
             ran_ue_id,
@@ -727,6 +774,22 @@ pub(crate) fn sm() -> Vec<sm::Message> {
         }
         .into(),
         sm::EstablishmentReject::new(sm::SmCause::InsufficientResources).into(),
+        sm::ModificationCommand {
+            cause: Some(sm::SmCause::RegularDeactivation),
+            ambr: Some(ambr()),
+            flows: vec![
+                sm::FlowChange::Create(described(2, 7)),
+                sm::FlowChange::Modify(described(1, 8)),
+                sm::FlowChange::Delete(flow(3)),
+            ],
+        }
+        .into(),
+        sm::ModificationCommand::default().into(),
+        sm::ModificationComplete.into(),
+        sm::ModificationCommandReject {
+            cause: sm::SmCause::SemanticQosError,
+        }
+        .into(),
         sm::ReleaseRequest {
             cause: Some(sm::SmCause::RegularDeactivation),
         }
