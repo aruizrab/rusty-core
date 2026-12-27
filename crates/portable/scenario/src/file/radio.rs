@@ -152,6 +152,12 @@ pub(super) struct MobilityFile {
     pause: Option<Spanned<Time>>,
 }
 
+impl MobilityFile {
+    pub(super) fn points(&self) -> usize {
+        self.points.as_ref().map_or(0, |points| points.value.len())
+    }
+}
+
 /// How the phones of a group move.
 #[derive(Clone, Copy, PartialEq, Eq, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]

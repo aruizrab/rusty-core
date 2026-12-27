@@ -166,7 +166,9 @@ fn a_restored_run_can_be_somewhere_between_two_steps() {
 
 #[test]
 fn a_run_can_be_restored_in_slices() {
-    let mut original = start(PING);
+    // Nothing else counts but steps, because no interval ends before.
+    let yaml = PING.replace("capture:", "capture:\n  measure_every: 1h");
+    let mut original = start(&yaml);
     original.advance(Until::Steps(70), u64::MAX, &mut ());
     let snapshot = original.snapshot().unwrap();
 
@@ -187,7 +189,7 @@ fn a_run_can_be_restored_in_slices() {
     assert_eq!(slices, 3);
     assert_eq!(restored.snapshot().unwrap(), snapshot);
     let mut expected = Log::default();
-    start(PING).advance(Until::Steps(70), u64::MAX, &mut expected);
+    start(&yaml).advance(Until::Steps(70), u64::MAX, &mut expected);
     assert_eq!(log, expected);
 }
 
@@ -238,6 +240,25 @@ fn stops_after_the_wanted_event() {
 }
 
 #[test]
+fn stops_after_the_measurements_without_the_next_step() {
+    let mut playback = start(PING);
+    playback.advance(Until::Time(seconds(1.0)), u64::MAX, &mut ());
+    let measured = playback.place();
+    let last = playback.moment().next_event.as_u64() - 1;
+
+    // All steps before the end of the interval, and then its measurements.
+    let mut before = start(PING);
+    before.advance(Until::Steps(measured.steps), u64::MAX, &mut ());
+    let first = before.moment().next_event.as_u64();
+    assert!(!before.place().settled && first < last);
+    for event in [first, last] {
+        let mut playback = start(PING);
+        playback.advance(Until::Event(event), u64::MAX, &mut ());
+        assert_eq!(playback.place(), measured, "event {event}");
+    }
+}
+
+#[test]
 fn steps_from_message_to_message() {
     let mut whole = Log::default();
     to_the_end(&mut start(PING), &mut whole);
@@ -253,6 +274,48 @@ fn steps_from_message_to_message() {
     assert!(stops > 40, "{stops}");
     assert_eq!(log, whole);
     assert!(playback.has_ended());
+}
+
+/// Whoever advances a run in slices wants to do something else in between.
+#[test]
+fn a_long_time_in_which_nothing_happens_is_not_one_slice() {
+    let yaml = REGISTRATION.replace("capture:", "capture:\n  measure_every: 1ms");
+    let mut whole = start(&yaml);
+    let mut expected = Log::default();
+    to_the_end(&mut whole, &mut expected);
+
+    for until in [
+        Until::Time(Time::MAX),
+        Until::Steps(u64::MAX),
+        Until::Message,
+    ] {
+        let mut playback = start(&yaml);
+        let mut log = Log::default();
+        loop {
+            let seen = log.events.len();
+            let progress = playback.advance(until, 10, &mut log);
+            assert!(log.events.len() - seen < 1000, "that is too much at once");
+            if progress == Progress::Ended {
+                break;
+            }
+        }
+        assert_eq!(log, expected);
+        assert_eq!(playback.snapshot().unwrap(), whole.snapshot().unwrap());
+    }
+
+    let mut log = Log::default();
+    let mut restoring = Restoring::new(&whole.snapshot().unwrap()).unwrap();
+    let restored = loop {
+        let seen = log.events.len();
+        let next = restoring.advance(10, &mut log).unwrap();
+        assert!(log.events.len() - seen < 1000, "that is too much at once");
+        match next {
+            Restored::Done(playback) => break playback,
+            Restored::Unfinished(unfinished) => restoring = unfinished,
+        }
+    };
+    assert_eq!(log, expected);
+    assert_eq!(restored.place(), whole.place());
 }
 
 #[test]

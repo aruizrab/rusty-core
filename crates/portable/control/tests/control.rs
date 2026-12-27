@@ -1,0 +1,925 @@
+//! Calls the API as a client would, through the octets of its messages.
+
+#![expect(
+    clippy::unwrap_used,
+    reason = "a test may panic, also in its helper functions"
+)]
+
+use std::collections::BTreeMap;
+use std::io;
+use std::time::Duration;
+
+use prost::Message;
+use rusty_core_control::{Code, Control, DEFINITION, Error, Limits, Next, v1alpha1::*};
+use rusty_core_dataset::Recorder;
+use rusty_core_node::Time;
+use rusty_core_scenario::Scenario;
+use rusty_core_setup::Simulation;
+use serde_json::{Value, json};
+
+const PING: &str = include_str!("../../../../scenarios/one-ping.yaml");
+const FAULTS: &str = include_str!("../../../../scenarios/faults.yaml");
+const GROUPS: &str = include_str!("../../../../scenarios/two-groups.yaml");
+const SECOND: u64 = 1_000_000_000;
+
+fn call<A: Message + Default>(
+    control: &mut Control,
+    method: &str,
+    request: &impl Message,
+) -> Result<A, Error> {
+    let answer = control.call(method, &request.encode_to_vec())?;
+    Ok(A::decode(&*answer).expect("an answer that can be read"))
+}
+
+fn create(control: &mut Control, scenario: &str) -> Result<Run, Error> {
+    let scenario = scenario.to_owned();
+    call(control, "CreateRun", &CreateRunRequest { scenario })
+}
+
+fn get(control: &mut Control, run: &str) -> Result<Run, Error> {
+    let run = run.to_owned();
+    call(control, "GetRun", &GetRunRequest { run })
+}
+
+fn play(
+    control: &mut Control,
+    run: &str,
+    speed: Option<f64>,
+    until_ns: Option<u64>,
+) -> Result<Run, Error> {
+    let run = run.to_owned();
+    let request = PlayRequest {
+        run,
+        speed,
+        until_ns,
+    };
+    call(control, "Play", &request)
+}
+
+/// Plays until no run plays any more, some inputs at a time.
+fn advance(control: &mut Control, inputs: u32) {
+    while control.advance(Duration::ZERO, inputs).is_some() {}
+}
+
+fn all(run: &str) -> StreamEventsRequest {
+    StreamEventsRequest {
+        run: run.to_owned(),
+        stop_at_newest: true,
+        ..StreamEventsRequest::default()
+    }
+}
+
+/// What a stream has until it waits or ends.
+fn read(
+    control: &Control,
+    request: &StreamEventsRequest,
+) -> Result<Vec<StreamEventsResponse>, Error> {
+    let mut stream = control.subscribe("StreamEvents", &request.encode_to_vec())?;
+    let mut answers = Vec::new();
+    while let Next::Answer(answer) = control.next(&mut stream)? {
+        answers.push(StreamEventsResponse::decode(&*answer).unwrap());
+    }
+    Ok(answers)
+}
+
+fn events(control: &Control, request: &StreamEventsRequest) -> Vec<Event> {
+    let answers = read(control, request).unwrap();
+    answers.into_iter().flat_map(|it| it.events).collect()
+}
+
+/// A run that has ended.
+fn ended(scenario: &str, limits: Limits) -> Control {
+    let mut control = Control::new(limits);
+    create(&mut control, scenario).unwrap();
+    play(&mut control, "run-1", None, None).unwrap();
+    advance(&mut control, 1000);
+    control
+}
+
+fn code<T: std::fmt::Debug>(result: Result<T, Error>) -> Code {
+    result.unwrap_err().code
+}
+
+#[test]
+fn a_first_call_says_what_the_core_can_do() {
+    let mut control = Control::default();
+    let hello: HelloResponse = call(&mut control, "Hello", &HelloRequest {}).unwrap();
+    assert_eq!(hello.version, rusty_core_dataset::VERSION);
+    assert_eq!(hello.mode(), Mode::Sim);
+    assert_eq!(hello.role(), Role::Owner);
+    let capabilities: Vec<_> = hello.capabilities().collect();
+    assert_eq!(capabilities, [Capability::CreateRuns, Capability::Play]);
+    assert_eq!(hello.limits.unwrap().runs, Limits::default().runs);
+}
+
+#[test]
+fn a_run_starts_paused_and_plays_to_its_end() {
+    let mut control = Control::default();
+    let run = create(&mut control, PING).unwrap();
+    let scenario = Scenario::parse(PING).unwrap();
+    let end_ns = u64::try_from(scenario.stop.at.as_nanos()).unwrap();
+    let expected = Run {
+        run: "run-1".to_owned(),
+        state: RunState::Paused.into(),
+        end_ns,
+        scenario_sha256: scenario.hash(),
+        seed: scenario.seed,
+        gnbs: 1,
+        phones: 1,
+        ..Run::default()
+    };
+    assert_eq!(run, expected);
+    assert_eq!(control.advance(Duration::ZERO, 1000), None);
+    assert_eq!(get(&mut control, "run-1").unwrap(), expected);
+
+    let run = play(&mut control, "run-1", None, None).unwrap();
+    assert_eq!(run.state(), RunState::Playing);
+    advance(&mut control, 1000);
+    let run = get(&mut control, "run-1").unwrap();
+    assert_eq!((run.state(), run.time_ns), (RunState::Ended, end_ns));
+    let state = [run.ready_gnbs, run.registered_phones, run.data_sessions];
+    assert_eq!(state, [1, 1, 1]);
+    assert!(run.events > 100, "{}", run.events);
+
+    let again = play(&mut control, "run-1", None, None);
+    assert_eq!(code(again), Code::FailedPrecondition);
+}
+
+/// The file `name` of the dataset of the same run.
+fn recorded_file(yaml: &str, name: &str) -> Vec<u8> {
+    let scenario = Scenario::parse(yaml).unwrap();
+    let mut simulation = Simulation::new(&scenario).unwrap();
+    let (names, addresses) = (simulation.names.clone(), simulation.addresses.clone());
+    let new = |_: &str| io::Result::Ok(Vec::new());
+    let mut recorder = Recorder::new(&scenario, yaml, &names, &addresses, new).unwrap();
+    let end = Time::ZERO.after(scenario.stop.at);
+    simulation.sim.run_until(end, &mut recorder);
+    recorder.finish().unwrap().files.remove(name).unwrap()
+}
+
+/// The rows of `events.jsonl` of the same run.
+fn recorded(yaml: &str) -> Vec<Value> {
+    let file = recorded_file(yaml, "events.jsonl");
+    let lines = file.split(|octet| *octet == b'\n');
+    let lines = lines.filter(|line| !line.is_empty());
+    lines
+        .map(|line| serde_json::from_slice(line).unwrap())
+        .collect()
+}
+
+fn hexadecimal(octets: &[u8]) -> String {
+    let digits = octets.iter().flat_map(|octet| [octet >> 4, octet & 0xF]);
+    digits
+        .filter_map(|digit| char::from_digit(digit.into(), 16))
+        .collect()
+}
+
+/// As a row of `events.jsonl`.
+fn row(event: &Event) -> Value {
+    let hex = |octets: &Vec<u8>| hexadecimal(octets);
+    let data = event.data.as_ref();
+    let mut row = json!({
+        "id": event.id, "cause": event.cause, "label": event.label, "time_ns": event.time_ns,
+        "node": event.node, "kind": event.kind, "peer": event.peer, "timer": event.timer,
+        "expires_ns": event.expires_ns, "interface": event.interface, "name": event.name,
+        "octets": event.octets.as_ref().map(hex),
+        "data": data.map(|data| serde_json::from_str::<Value>(data).unwrap()),
+    });
+    row.as_object_mut()
+        .unwrap()
+        .retain(|_, value| !value.is_null());
+    row
+}
+
+/// However the run is played.
+#[test]
+fn a_stream_has_the_rows_of_the_recording() {
+    let recorded = recorded(FAULTS);
+    let check = |control: &Control| {
+        let events = events(control, &all("run-1"));
+        let rows: Vec<_> = events.iter().map(row).collect();
+        assert_eq!(rows.len(), recorded.len());
+        for (row, recorded) in rows.iter().zip(&recorded) {
+            assert_eq!(row, recorded);
+        }
+    };
+    check(&ended(FAULTS, Limits::default()));
+
+    let mut control = Control::default();
+    create(&mut control, FAULTS).unwrap();
+    // One input at a time, with pauses at any place and moment, and at several speeds.
+    play(&mut control, "run-1", None, Some(SECOND)).unwrap();
+    advance(&mut control, 1);
+    assert_eq!(get(&mut control, "run-1").unwrap().time_ns, SECOND);
+    let mut now = Duration::ZERO;
+    for speed in [0.5, 3.0, 1000.0].into_iter().cycle().take(60) {
+        play(&mut control, "run-1", Some(speed), None).unwrap();
+        for _ in 0..5 {
+            control.advance(now, 3);
+            now += Duration::from_millis(7);
+        }
+        let request = PauseRequest {
+            run: "run-1".to_owned(),
+        };
+        let run: Run = call(&mut control, "Pause", &request).unwrap();
+        assert_eq!(run.state(), RunState::Paused);
+    }
+    play(&mut control, "run-1", None, None).unwrap();
+    advance(&mut control, 1);
+    check(&control);
+}
+
+#[test]
+fn the_speed_decides_how_the_time_passes() {
+    let mut control = Control::default();
+    create(&mut control, PING).unwrap();
+    play(&mut control, "run-1", Some(2.0), None).unwrap();
+    // The first call starts the clock, whatever it shows.
+    let started = Duration::from_secs(100);
+    let wait = control.advance(started, 1000).unwrap();
+    assert_eq!(get(&mut control, "run-1").unwrap().time_ns, 0);
+    assert!(wait <= Duration::from_millis(500), "{wait:?}");
+
+    let quarter = Duration::from_millis(250);
+    control.advance(started + quarter, 1000);
+    assert_eq!(get(&mut control, "run-1").unwrap().time_ns, SECOND / 2);
+    // Too few inputs for all that is due, so it does not wait.
+    let wait = control.advance(started + 6 * quarter, 1);
+    assert_eq!(wait, Some(Duration::ZERO));
+    // It catches up. A clock that goes back does no harm.
+    control.advance(started + 6 * quarter, 1000);
+    assert_eq!(get(&mut control, "run-1").unwrap().time_ns, 3 * SECOND);
+    control.advance(started, 1000);
+    assert_eq!(get(&mut control, "run-1").unwrap().time_ns, 3 * SECOND);
+
+    for speed in [0.0, -1.0, 0.0001, 1001.0, f64::NAN, f64::INFINITY] {
+        let result = play(&mut control, "run-1", Some(speed), None);
+        assert_eq!(code(result), Code::InvalidArgument, "{speed}");
+    }
+}
+
+/// A long time in which nothing happens but measurements, which are not late.
+#[test]
+fn the_time_also_passes_while_nothing_happens() {
+    let mut control = Control::default();
+    let long = PING.replace("at: 5s", "at: 60s");
+    assert_ne!(long, PING);
+    create(&mut control, &long).unwrap();
+    play(&mut control, "run-1", Some(1.0), None).unwrap();
+    let mut now = Duration::ZERO;
+    let mut second = 0;
+    while let Some(wait) = control.advance(now, 1000) {
+        assert!(wait <= Duration::from_secs(1), "{wait:?} at {now:?}");
+        assert!(
+            second == now.as_secs() || wait > Duration::ZERO,
+            "at {now:?}"
+        );
+        let run = get(&mut control, "run-1").unwrap();
+        assert_eq!(u128::from(run.time_ns), now.as_nanos());
+        second = now.as_secs();
+        now += wait;
+    }
+    assert_eq!(now, Duration::from_mins(1));
+}
+
+/// Whoever waits as long as told finds the run where it can go on, however its speed is rounded.
+#[test]
+fn a_run_gets_to_its_end_with_the_waits_that_it_asks_for() {
+    for speed in [0.3, 3.0, 7.3, 1000.0] {
+        let mut control = Control::default();
+        create(&mut control, PING).unwrap();
+        play(&mut control, "run-1", Some(speed), None).unwrap();
+        let mut now = Duration::ZERO;
+        let mut calls = 0;
+        while let Some(wait) = control.advance(now, 1000) {
+            now += wait;
+            calls += 1;
+            assert!(calls < 200, "it hangs at {now:?} with speed {speed}");
+        }
+        let took = now.as_secs_f64() * speed;
+        assert!((5.0..5.000_001).contains(&took), "{took} at {speed}");
+    }
+}
+
+/// The last measurements come after the last message, at the same moment.
+#[test]
+fn a_run_ends_only_after_all_that_happens_at_its_end() {
+    let whole = recorded(PING).len() as u64;
+    let mut control = Control::default();
+    create(&mut control, PING).unwrap();
+    loop {
+        play(&mut control, "run-1", None, None).unwrap();
+        control.advance(Duration::ZERO, 1);
+        let run = "run-1".to_owned();
+        let run: Run = call(&mut control, "Pause", &PauseRequest { run }).unwrap();
+        assert_eq!(run.state() == RunState::Ended, run.events == whole);
+        if run.state() == RunState::Ended {
+            break;
+        }
+    }
+}
+
+#[test]
+fn it_pauses_where_it_should() {
+    let mut control = Control::default();
+    let end = create(&mut control, PING).unwrap().end_ns;
+    play(&mut control, "run-1", None, Some(SECOND + 1)).unwrap();
+    advance(&mut control, 1000);
+    let run = get(&mut control, "run-1").unwrap();
+    assert_eq!((run.state(), run.time_ns), (RunState::Paused, SECOND + 1));
+    for until in [SECOND, end + 1, u64::MAX] {
+        let result = play(&mut control, "run-1", None, Some(until));
+        assert_eq!(code(result), Code::OutOfRange, "{until}");
+    }
+}
+
+#[test]
+fn what_cannot_run_is_refused_and_leaves_nothing_behind() {
+    let limits = Limits {
+        runs: 2,
+        phones: 300,
+        scenario_octets: 10_000,
+        ..Limits::default()
+    };
+    let mut control = Control::new(limits);
+    let error = create(&mut control, "format: 1\nseed: x\n").unwrap_err();
+    assert_eq!(error.code, Code::InvalidArgument);
+    assert!(error.message.contains("\n2:7: "), "{error}");
+    let taken = PING.replace("gnb-1", "amf");
+    assert_eq!(
+        code(create(&mut control, &taken)),
+        Code::InvalidArgument,
+        "the name of another node"
+    );
+    let error = create(&mut control, &PING.replace('\n', "\n# comment\n").repeat(9)).unwrap_err();
+    assert_eq!(error.code, Code::ResourceExhausted);
+    let more = GROUPS.replace("count: 30", "count: 281"); // And 20 others.
+    let more = more.replace("every: 100ms", "every: 1ms");
+    assert_ne!(more, GROUPS);
+    let error = create(&mut control, &more).unwrap_err();
+    assert_eq!(error.code, Code::ResourceExhausted);
+    assert!(error.message.contains("300"), "{error}");
+    let list = |control: &mut Control| -> Vec<String> {
+        let runs: ListRunsResponse = call(control, "ListRuns", &ListRunsRequest {}).unwrap();
+        runs.runs.into_iter().map(|run| run.run).collect()
+    };
+    assert_eq!(list(&mut control), [""; 0]);
+
+    create(&mut control, PING).unwrap();
+    create(&mut control, PING).unwrap();
+    assert_eq!(code(create(&mut control, PING)), Code::ResourceExhausted);
+    let delete = DeleteRunRequest {
+        run: "run-1".to_owned(),
+    };
+    let _: DeleteRunResponse = call(&mut control, "DeleteRun", &delete).unwrap();
+    // Nobody takes the new run for the old one.
+    assert_eq!(create(&mut control, PING).unwrap().run, "run-3");
+    assert_eq!(list(&mut control), ["run-2", "run-3"]);
+}
+
+/// A scenario in which 100 phones move between gNBs that all know each other.
+fn moving(gnbs: usize, mobility: &str, more: &str) -> String {
+    let names: Vec<_> = (0..gnbs).map(|number| format!("g{number}")).collect();
+    let lines = names.iter().zip(1..).map(|(name, id)| {
+        format!(
+            "  {name}: {{id: {id:06x}/24, tracking_area: '000001', position: {{x: {id}, y: 0}}}}\n"
+        )
+    });
+    format!(
+        "format: 1\nseed: 1\nnetwork: {{plmn: 999-70, slices: ['1']}}\n\
+         radio: {{environment: urban_macro}}\ngnbs:\n{}phones: {{}}\ntimeline: []\n\
+         capture: {{interfaces: []}}\nstop: {{at: 1h}}\ngroups:\n  walkers:\n    count: 100\n    \
+         first_supi: imsi-999700000000001\n    gnbs: [{}]\n    \
+         arrival: {{start: 0s, pattern: together}}\n    mobility: {{{mobility}}}\n{more}",
+        lines.collect::<String>(),
+        names.join(", ")
+    )
+}
+
+#[test]
+fn nothing_in_a_scenario_is_without_a_limit() {
+    let limits = Limits {
+        gnbs: 3,
+        faults: 2,
+        points: 4,
+        listed_gnbs: 5,
+        ..Limits::default()
+    };
+    let path = |points: usize| {
+        let points = vec!["{x: 0, y: 0}, {x: 9, y: 0}"; points / 2].join(", ");
+        format!("model: path, speed: 5km/h, points: [{points}]")
+    };
+    let place = |far: u32| {
+        format!(
+            "model: random_waypoint, speed: 500km/h, area: {{from: {{x: 0, y: 0}}, to: {{x: {far}, y: 0}}}}"
+        )
+    };
+    let faults = |count: usize| {
+        let faults =
+            (0..count).map(|number| format!("  f{number}: {{at: 1s, do: restart, node: amf}}\n"));
+        format!("faults:\n{}", faults.collect::<String>())
+    };
+    let mut control = Control::new(limits);
+    create(&mut control, &moving(3, &path(4), &faults(2))).unwrap();
+    create(&mut control, &moving(3, &place(1000), "")).unwrap();
+    for (scenario, problem) in [
+        (moving(4, &path(4), ""), "4 gNBs, and the limit is 3"),
+        (
+            moving(3, &path(6), ""),
+            "6 points on a path, and the limit is 4",
+        ),
+        (
+            moving(3, &path(4), &faults(3)),
+            "3 faults, and the limit is 2",
+        ),
+        (
+            moving(3, &path(4), "").replace("{x: 3, y: 0}", "{x: 3, y: 0}, xn: [g0, g1, g0]"),
+            "6 gNBs in lists, and the limit is 5",
+        ),
+        // It turns every few milliseconds.
+        (
+            moving(3, &place(1), ""),
+            "turns on the way of a phone, and the limit is 10000",
+        ),
+    ] {
+        let error = create(&mut control, &scenario).unwrap_err();
+        assert_eq!(error.code, Code::ResourceExhausted, "{error}");
+        assert!(error.message.contains(problem), "{error}");
+    }
+
+    // Also what is wrong in it does not get longer and longer.
+    let steps = "  - {at: 0s, phone: x, do: ping}\n".repeat(150);
+    let wrong = PING.replace("timeline:\n", &format!("timeline:\n{steps}"));
+    let error = create(&mut control, &wrong).unwrap_err();
+    assert_eq!(error.message.lines().count(), 52, "{error}");
+    assert!(error.message.ends_with("\nand 100 more"), "{error}");
+}
+
+#[test]
+fn errors_are_short_and_say_what_is_wrong() {
+    let mut control = Control::default();
+    let long = "é".repeat(1 << 20);
+    let error = get(&mut control, &long).unwrap_err();
+    assert_eq!(error.code, Code::NotFound);
+    assert!((3990..=4010).contains(&error.message.len()), "{error}");
+    assert!(error.message.ends_with("é..."), "{error}");
+    let error = control.call(&long, &[]).unwrap_err();
+    assert!(error.message.len() < 4010, "{error}");
+
+    let error = control.call("StreamEvents", &[]).unwrap_err();
+    assert!(error.message.contains("answers with a stream"), "{error}");
+    let error = control.subscribe("Hello", &[]).unwrap_err();
+    assert!(error.message.contains("no stream"), "{error}");
+    let run = create(&mut control, PING).unwrap().run;
+    let error = play(&mut control, &run, Some(5e-324), None).unwrap_err();
+    assert!(error.message.contains("a speed of 5e-324 is"), "{error}");
+}
+
+#[test]
+fn a_run_with_too_much_under_way_fails() {
+    let limits = Limits {
+        waiting: 500,
+        ..Limits::default()
+    };
+    // Every message on N2 becomes several, and so do all that they lead to.
+    let faults = (0..5).map(|number| {
+        format!("  f{number}: {{at: 0s, for: 1h, do: duplicate, by: 1us, interface: n2}}\n")
+    });
+    let scenario = format!("{PING}faults:\n{}", faults.collect::<String>());
+    let mut control = Control::new(limits);
+    create(&mut control, &scenario).unwrap();
+    play(&mut control, "run-1", None, None).unwrap();
+    // Not even one long call goes on for much longer.
+    assert_eq!(control.advance(Duration::ZERO, u32::MAX), None);
+    let run = get(&mut control, "run-1").unwrap();
+    assert_eq!(run.state(), RunState::Failed);
+    assert!(run.problem.contains("the limit is 500"), "{}", run.problem);
+    let error = play(&mut control, "run-1", None, None).unwrap_err();
+    assert_eq!(error.code, Code::FailedPrecondition);
+    assert!(error.message.contains(&run.problem), "{error}");
+    // What happened until then is still there, and a stream ends.
+    let request = StreamEventsRequest {
+        stop_at_newest: false,
+        ..all("run-1")
+    };
+    assert_eq!(events(&control, &request).len() as u64, run.events);
+    let mut stream = control
+        .subscribe("StreamEvents", &request.encode_to_vec())
+        .unwrap();
+    while let Next::Answer(_) = control.next(&mut stream).unwrap() {}
+    assert_eq!(control.next(&mut stream), Ok(Next::End));
+}
+
+/// One input can lead to thousands of packets, so the number of inputs alone says little.
+#[test]
+fn a_burst_of_packets_does_not_keep_anybody_waiting() {
+    let mut control = Control::default();
+    let traffic = "traffic: {every: 1s, uplink: {packets: 5000, octets: 100}}, real_packets: 100%";
+    let groups = format!(
+        "groups:\n  a: {{count: 20, first_supi: imsi-999700000000901, gnbs: [gnb-1], \
+         arrival: {{start: 0s, pattern: together}}, open_session_after: 100ms, {traffic}}}\n"
+    );
+    create(&mut control, &format!("{PING}{groups}")).unwrap();
+    play(&mut control, "run-1", None, Some(2 * SECOND)).unwrap();
+    let mut most = 0;
+    let mut before = 0;
+    while control.advance(Duration::ZERO, 100).is_some() {
+        let events = get(&mut control, "run-1").unwrap().events;
+        most = most.max(events - before);
+        before = events;
+    }
+    // The last input of a call may be such a burst.
+    assert!((5000..7000).contains(&most), "{most}");
+}
+
+#[test]
+fn names_of_runs_have_to_be_exact() {
+    let mut control = Control::default();
+    create(&mut control, PING).unwrap();
+    for run in ["", "1", "run-", "run-2", "run-01", "run-+1", "Run-1"] {
+        assert_eq!(code(get(&mut control, run)), Code::NotFound, "{run}");
+        assert_eq!(code(read(&control, &all(run))), Code::NotFound, "{run}");
+    }
+}
+
+#[test]
+fn a_filter_leaves_out_what_does_not_fit() {
+    let control = ended(FAULTS, Limits::default());
+    let everything = events(&control, &all("run-1"));
+    let texts = |values: &[&str]| values.iter().map(|&it| it.to_owned()).collect::<Vec<_>>();
+    let filter = EventFilter {
+        kinds: texts(&["sent", "received"]),
+        nodes: texts(&["gnb-1"]),
+        interfaces: texts(&["n2"]),
+        names: Vec::new(),
+    };
+    let fits = |event: &&Event| {
+        let nodes = [Some(&event.node), event.peer.as_ref()];
+        ["sent", "received"].contains(&event.kind.as_str())
+            && nodes.into_iter().flatten().any(|node| node == "gnb-1")
+            && event.interface.as_deref() == Some("n2")
+    };
+    let expected: Vec<_> = everything.iter().filter(fits).cloned().collect();
+    assert!(expected.iter().any(|event| event.node == "amf"));
+    let name = expected[0].name.clone().unwrap();
+    let mut request = all("run-1");
+    request.filter = Some(filter.clone());
+    assert_eq!(events(&control, &request), expected);
+
+    let names = vec![name.clone()];
+    request.filter = Some(EventFilter { names, ..filter });
+    let expected: Vec<_> = expected
+        .into_iter()
+        .filter(|event| event.name.as_ref() == Some(&name))
+        .collect();
+    assert_eq!(events(&control, &request), expected);
+
+    for filter in [
+        EventFilter {
+            kinds: texts(&["Sent"]),
+            ..EventFilter::default()
+        },
+        EventFilter {
+            interfaces: texts(&["N2"]),
+            ..EventFilter::default()
+        },
+    ] {
+        request.filter = Some(filter);
+        assert_eq!(code(read(&control, &request)), Code::InvalidArgument);
+    }
+}
+
+/// Every node or event is compared with it, while all others wait.
+#[test]
+fn long_lists_are_refused() {
+    let mut control = Control::default();
+    let run = create(&mut control, PING).unwrap().run;
+    let mut ask = |names: Vec<String>| {
+        let filter = |filter| StreamEventsRequest {
+            filter: Some(filter),
+            ..all(&run)
+        };
+        let nodes = ListNodesRequest {
+            run: run.clone(),
+            names: names.clone(),
+            ..ListNodesRequest::default()
+        };
+        let nodes: Result<ListNodesResponse, _> = call(&mut control, "ListNodes", &nodes);
+        let by_node = filter(EventFilter {
+            nodes: names.clone(),
+            ..EventFilter::default()
+        });
+        let by_name = filter(EventFilter {
+            names,
+            ..EventFilter::default()
+        });
+        let subscribe = |request: StreamEventsRequest| {
+            let stream = control.subscribe("StreamEvents", &request.encode_to_vec());
+            stream.map(|_| ())
+        };
+        [nodes.map(|_| ()), subscribe(by_node), subscribe(by_name)]
+    };
+    let names = |count, length| (0..count).map(|it| format!("{it:0length$}")).collect();
+    assert_eq!(ask(names(1000, 256)), [Ok(()), Ok(()), Ok(())]);
+    for refused in [names(1001, 4), names(1, 257)] {
+        assert_eq!(ask(refused).map(code), [Code::InvalidArgument; 3]);
+    }
+}
+
+#[test]
+fn a_list_of_kinds_is_not_long() {
+    let mut control = Control::default();
+    let run = create(&mut control, PING).unwrap().run;
+    let mut ask = |count| {
+        let request = ListNodesRequest {
+            run: run.clone(),
+            kinds: vec![NodeKind::Amf.into(); count],
+            ..ListNodesRequest::default()
+        };
+        let nodes: Result<ListNodesResponse, _> = call(&mut control, "ListNodes", &request);
+        nodes
+    };
+    assert_eq!(ask(1000).unwrap().nodes.len(), 1);
+    assert_eq!(code(ask(1001)), Code::InvalidArgument);
+}
+
+/// Measurements are not inputs, but there can be millions of them while nothing else happens.
+/// Whoever wants to pause such a run must not have to wait until they are done.
+#[test]
+fn a_run_that_only_measures_does_not_keep_anybody_waiting() {
+    let yaml = PING.replace("capture:", "capture:\n  measure_every: 1ms");
+    let yaml = yaml.replace("at: 5s", "at: 5000h");
+    for speed in [None, Some(1000.0)] {
+        let mut control = Control::default();
+        let run = create(&mut control, &yaml).unwrap().run;
+        play(&mut control, &run, speed, None).unwrap();
+        // The second time, the clock has jumped.
+        for now in [Duration::ZERO, Duration::from_secs(3600)] {
+            let before = get(&mut control, &run).unwrap().events;
+            control.advance(now, 100);
+            let after = get(&mut control, &run).unwrap().events;
+            assert!(after - before < 10_000, "{after} events");
+        }
+        let later = get(&mut control, &run).unwrap();
+        assert!(later.events > 0);
+        assert_eq!(later.state(), RunState::Playing);
+        let pause = PauseRequest { run };
+        let paused: Run = call(&mut control, "Pause", &pause).unwrap();
+        assert_eq!(paused.state(), RunState::Paused);
+    }
+}
+
+#[test]
+fn a_stream_goes_on_from_its_cursor() {
+    let mut control = Control::default();
+    create(&mut control, PING).unwrap();
+    play(&mut control, "run-1", None, Some(SECOND)).unwrap();
+    advance(&mut control, 1000);
+    let mut request = all("run-1");
+    let mut got = events(&control, &request);
+    request.after = get(&mut control, "run-1").unwrap().events;
+    assert_eq!(request.after, got.len() as u64);
+    assert_eq!(read(&control, &request).unwrap(), []);
+
+    // Without `stop_at_newest`, it waits.
+    request.stop_at_newest = false;
+    let mut stream = control
+        .subscribe("StreamEvents", &request.encode_to_vec())
+        .unwrap();
+    assert_eq!(control.next(&mut stream), Ok(Next::Wait));
+    play(&mut control, "run-1", None, None).unwrap();
+    advance(&mut control, 1000);
+    while let Next::Answer(answer) = control.next(&mut stream).unwrap() {
+        let answer = StreamEventsResponse::decode(&*answer).unwrap();
+        assert_eq!(answer.dropped, 0);
+        got.extend(answer.events);
+        assert_eq!(answer.cursor, got.len() as u64);
+    }
+    assert_eq!(control.next(&mut stream), Ok(Next::End));
+    assert_eq!(got, events(&control, &all("run-1")));
+
+    request.after = got.len() as u64 + 1;
+    assert_eq!(code(read(&control, &request)), Code::OutOfRange);
+
+    let run = "run-1".to_owned();
+    let _: DeleteRunResponse = call(&mut control, "DeleteRun", &DeleteRunRequest { run }).unwrap();
+    assert_eq!(code(control.next(&mut stream)), Code::NotFound);
+}
+
+#[test]
+fn a_reader_learns_how_many_events_it_missed() {
+    let everything = events(&ended(PING, Limits::default()), &all("run-1"));
+    let limits = Limits {
+        event_octets: 20_000,
+        ..Limits::default()
+    };
+    let control = ended(PING, limits);
+    let answers = read(&control, &all("run-1")).unwrap();
+    let dropped = usize::try_from(answers[0].dropped).unwrap();
+    assert!(dropped > 0);
+    let kept: Vec<_> = answers.iter().flat_map(|it| &it.events).cloned().collect();
+    assert!(kept.len() > 10, "{}", kept.len());
+    assert_eq!(kept, everything[dropped..]);
+    assert!(answers[1..].iter().all(|answer| answer.dropped == 0));
+
+    // Only those after its cursor.
+    let mut request = all("run-1");
+    request.after = dropped as u64 - 3;
+    assert_eq!(read(&control, &request).unwrap()[0].dropped, 3);
+    request.after = dropped as u64;
+    assert_eq!(read(&control, &request).unwrap()[0].dropped, 0);
+
+    // It hears of them also if no event fits.
+    request.after = 0;
+    let nodes = vec!["nobody".to_owned()];
+    request.filter = Some(EventFilter {
+        nodes,
+        ..EventFilter::default()
+    });
+    let answers = read(&control, &request).unwrap();
+    assert_eq!(answers[0].dropped, dropped as u64);
+    let last = answers.last().unwrap();
+    assert_eq!(last.cursor, everything.len() as u64);
+}
+
+/// Otherwise clients would have to raise their limit.
+#[test]
+fn long_streams_come_in_answers_of_limited_size() {
+    let control = ended(GROUPS, Limits::default());
+    let answers = read(&control, &all("run-1")).unwrap();
+    assert!(answers.len() > 1, "{}", answers.len());
+    let longest = answers.iter().map(Message::encoded_len).max().unwrap();
+    assert!(longest < 1 << 20, "{longest}");
+}
+
+#[test]
+fn nodes_show_their_state_page_by_page() {
+    let mut control = ended(PING, Limits::default());
+    let list = |control: &mut Control, request: &ListNodesRequest| {
+        call::<ListNodesResponse>(control, "ListNodes", request)
+    };
+    let mut request = ListNodesRequest {
+        run: "run-1".to_owned(),
+        ..ListNodesRequest::default()
+    };
+    let all = list(&mut control, &request).unwrap();
+    assert_eq!(all.next_page_token, "");
+    let nodes: BTreeMap<_, _> = all.nodes.iter().map(|it| (&*it.name, it)).collect();
+    assert_eq!(nodes.len(), 9, "{nodes:?}");
+    let amf = AmfState {
+        registered_phones: 1,
+        connected_phones: 1,
+    };
+    assert_eq!(nodes["amf"].state, Some(node::State::Amf(amf)));
+    let upf = UpfState { data_sessions: 1 };
+    assert_eq!(nodes["upf"].state, Some(node::State::Upf(upf)));
+    let gnb = GnbState {
+        ready: true,
+        phones: 1,
+    };
+    assert_eq!(nodes["gnb-1"].state, Some(node::State::Gnb(gnb)));
+    assert_eq!(nodes["gnb-1"].address, "10.128.0.1");
+    let phone = PhoneState {
+        registered: true,
+        gnb: "gnb-1".to_owned(),
+        data_sessions: vec![DataSession {
+            number: 1,
+            address: "10.0.0.1".to_owned(),
+            data_network: "internet".to_owned(),
+        }],
+        answered_pings: 2,
+        ..PhoneState::default()
+    };
+    assert_eq!(nodes["phone-1"].state, Some(node::State::Phone(phone)));
+
+    let mut paged = Vec::new();
+    request.page_size = 2;
+    loop {
+        let page = list(&mut control, &request).unwrap();
+        assert!(page.nodes.len() <= 2);
+        paged.extend(page.nodes);
+        request.page_token = page.next_page_token;
+        if request.page_token.is_empty() {
+            break;
+        }
+    }
+    assert_eq!(paged, all.nodes);
+
+    request.kinds = vec![NodeKind::Gnb.into(), NodeKind::Amf.into()];
+    let names = |answer: ListNodesResponse| -> Vec<_> {
+        answer.nodes.into_iter().map(|node| node.name).collect()
+    };
+    let found = names(list(&mut control, &request).unwrap());
+    assert_eq!(found, ["amf", "gnb-1"]);
+    request.names = vec!["gnb-1".to_owned(), "phone-1".to_owned()];
+    let found = names(list(&mut control, &request).unwrap());
+    assert_eq!(found, ["gnb-1"]);
+
+    request.kinds = vec![99];
+    let result = list(&mut control, &request);
+    assert_eq!(code(result), Code::InvalidArgument);
+    request.kinds.clear();
+    request.page_token = "x".to_owned();
+    let result = list(&mut control, &request);
+    assert_eq!(code(result), Code::InvalidArgument);
+}
+
+/// Every key in a part of `keys.json`. RAND is not one, and messages carry it.
+fn exported(value: &Value, keys: &mut Vec<Vec<u8>>) {
+    match value {
+        Value::Array(values) => values.iter().for_each(|value| exported(value, keys)),
+        Value::Object(entries) => {
+            for (_, value) in entries.iter().filter(|(name, _)| *name != "rand") {
+                exported(value, keys);
+            }
+        }
+        Value::String(text) if text.len() >= 32 => {
+            let octets = (0..text.len()).step_by(2);
+            let octets = octets.map(|at| u8::from_str_radix(&text[at..at + 2], 16).unwrap());
+            keys.push(octets.collect());
+        }
+        _ => {}
+    }
+}
+
+#[test]
+fn no_answer_has_a_key() {
+    let eap = PING.replace("supi:", "authentication: eap_aka_prime\n    supi:");
+    assert_ne!(eap, PING);
+    for yaml in [PING, &eap] {
+        let mut control = ended(yaml, Limits::default());
+        let mut keys = Vec::new();
+        let file = recorded_file(yaml, "keys.json");
+        exported(&serde_json::from_slice(&file).unwrap(), &mut keys);
+        assert!(keys.len() >= 7, "only {} keys", keys.len());
+
+        let mut answers = Vec::new();
+        let run = ListNodesRequest {
+            run: "run-1".to_owned(),
+            ..ListNodesRequest::default()
+        };
+        answers.extend(control.call("ListNodes", &run.encode_to_vec()).unwrap());
+        answers.extend(control.call("ListRuns", &[]).unwrap());
+        for answer in read(&control, &all("run-1")).unwrap() {
+            answers.extend(answer.encode_to_vec());
+        }
+        for key in keys {
+            let list = serde_json::to_vec(&key).unwrap();
+            let hex = hexadecimal(&key);
+            for form in [key, list, hex.into_bytes()] {
+                assert!(!answers.windows(form.len()).any(|it| it == form));
+            }
+        }
+    }
+}
+
+#[test]
+fn every_call_of_the_definition_is_answered() {
+    let files = prost_types::FileDescriptorSet::decode(DEFINITION).unwrap();
+    let services = files.file.iter().flat_map(|file| &file.service);
+    let methods: Vec<_> = services.flat_map(|service| &service.method).collect();
+    assert_eq!(methods.len(), 9);
+    let mut control = Control::default();
+    for method in methods {
+        assert!(!method.client_streaming());
+        assert_eq!(Control::is_stream(method.name()), method.server_streaming());
+        let result = if method.server_streaming() {
+            control.subscribe(method.name(), &[]).map(|_| ())
+        } else {
+            control.call(method.name(), &[]).map(|_| ())
+        };
+        let is_missing = result.is_err_and(|error| error.code == Code::Unimplemented);
+        assert!(!is_missing, "{}", method.name());
+    }
+}
+
+#[test]
+fn octets_that_make_no_sense_are_refused() {
+    let mut control = Control::default();
+    create(&mut control, PING).unwrap();
+    let nonsense = [0xFF; 9];
+    for method in ["Hello", "CreateRun", "ListRuns", "GetRun", "Play"] {
+        let result = control.call(method, &nonsense);
+        assert_eq!(code(result), Code::InvalidArgument, "{method}");
+    }
+    let result = control.subscribe("StreamEvents", &nonsense);
+    assert_eq!(code(result), Code::InvalidArgument);
+    for method in ["", "hello", "StreamEvents", "Fork"] {
+        assert_eq!(code(control.call(method, &[])), Code::Unimplemented);
+    }
+    let result = control.subscribe("Hello", &[]);
+    assert_eq!(code(result), Code::Unimplemented);
+}
+
+#[test]
+fn runs_do_not_influence_each_other() {
+    let alone = events(&ended(PING, Limits::default()), &all("run-1"));
+    let mut control = Control::default();
+    for scenario in [FAULTS, PING] {
+        create(&mut control, scenario).unwrap();
+    }
+    play(&mut control, "run-1", None, None).unwrap();
+    play(&mut control, "run-2", None, None).unwrap();
+    advance(&mut control, 7);
+    assert_eq!(events(&control, &all("run-2")), alone);
+}
