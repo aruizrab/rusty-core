@@ -91,7 +91,8 @@ impl RadioSessions {
     }
 
     /// Records an answer of the gNB. Returns who wants to know it, or `None` if the gNB was
-    /// not told to do this.
+    /// not told to do this. Nobody wants to know how a setup went if the gNB was told since to
+    /// release the session and set it up again.
     pub(crate) fn answered(
         &mut self,
         session: PduSessionId,
@@ -107,9 +108,14 @@ impl RadioSessions {
             Task::SetUp => radio.is_there |= succeeded,
             Task::Release => radio.is_there = false,
         }
+        let is_repeated = task == Task::SetUp && radio.pending.iter().any(|it| it.task == task);
         if radio.pending.is_empty() && !radio.is_there {
             self.0.remove(&session);
         }
-        Some(told.client)
+        Some(if is_repeated {
+            Client::Amf
+        } else {
+            told.client
+        })
     }
 }

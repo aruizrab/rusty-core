@@ -29,13 +29,23 @@ pub(crate) struct Activation {
     /// update of its registration. Then it gets no answer.
     wish: Option<Wish>,
     /// The questions that no SMF has answered yet.
-    questions: Vec<(RequestId, PduSessionId)>,
+    questions: Vec<Asked>,
+}
+
+/// A question to an SMF for the user plane of a session.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+struct Asked {
+    question: RequestId,
+    session: PduSessionId,
+    /// Whether the gNB has said since how an earlier setup of the session went. Then nothing was
+    /// lost, and to set it up again would take away the tunnel that the SMF hears of now.
+    is_settled: bool,
 }
 
 impl Activation {
     /// The sessions whose SMF has not answered.
     pub(super) fn waiting(&self) -> impl Iterator<Item = PduSessionId> {
-        self.questions.iter().map(|(_, session)| *session)
+        self.questions.iter().map(|asked| asked.session)
     }
 }
 
@@ -63,11 +73,15 @@ impl Amf {
         let wanted = wanted.into_iter().flatten().map(|session| (session, true));
         let called = called.iter().map(|session| (session, false));
         for (&session, is_wanted) in wanted.chain(called) {
-            let is_asked = questions.iter().any(|(_, other)| *other == session);
+            let is_asked = questions.iter().any(|asked| asked.session == session);
             if !is_asked && (is_wanted || self.is_missing(id, session)) {
                 let to = UserPlaneState::Activating;
                 let question = self.change_user_plane(supi, session, to, ctx);
-                questions.extend(question.map(|question| (question, session)));
+                questions.extend(question.map(|question| Asked {
+                    question,
+                    session,
+                    is_settled: false,
+                }));
             }
         }
         if questions.is_empty() {
@@ -79,11 +93,22 @@ impl Amf {
         None
     }
 
-    /// Whether the phone waits for the answer to this question on its present connection.
-    pub(super) fn is_activating(&mut self, supi: Supi, question: RequestId) -> bool {
+    /// Whether the gNB still needs to set a session up because of this question.
+    pub(super) fn needs_set_up(&mut self, supi: Supi, question: RequestId) -> bool {
         let id = self.phones.id_of(supi);
         let activation = id.and_then(|id| self.phones.activation(id)?.as_ref());
-        activation.is_some_and(|it| it.questions.iter().any(|(other, _)| *other == question))
+        let asked =
+            activation.and_then(|it| it.questions.iter().find(|it| it.question == question));
+        asked.is_some_and(|asked| !asked.is_settled)
+    }
+
+    /// The gNB says how the setup of a session went, and its SMF gets to know.
+    pub(super) fn set_up_settled(&mut self, id: AmfUeNgapId, session: PduSessionId) {
+        if let Some(Some(activation)) = self.phones.activation(id) {
+            for asked in &mut activation.questions {
+                asked.is_settled |= asked.session == session;
+            }
+        }
     }
 
     /// An SMF has answered.
@@ -97,7 +122,9 @@ impl Amf {
             return;
         };
         if let Some(Some(activation)) = self.phones.activation(id) {
-            activation.questions.retain(|(other, _)| *other != question);
+            activation
+                .questions
+                .retain(|asked| asked.question != question);
         }
         self.finish_activation(id, supi, ctx);
     }

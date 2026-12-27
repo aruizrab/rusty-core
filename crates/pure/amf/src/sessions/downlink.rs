@@ -146,9 +146,9 @@ impl Amf {
         // The handover ended since.
         let (Ok(Updated { gnb, .. }) | Err(UpdateError { gnb, .. })) = &mut result;
         gnb.take_if(|command| is_about_move(command));
-        // The SMF was told since that the connection ended for which this gNB information was.
+        // The connection for which this was can have ended since, or the gNB has the session.
         if let Ok(Updated { gnb, .. }) = &mut result
-            && !self.is_activating(supi, response.id)
+            && !self.needs_set_up(supi, response.id)
         {
             gnb.take_if(|command| matches!(command, ToGnb::SetUp(_)));
         }

@@ -166,10 +166,13 @@ impl Amf {
         match (client, self.phones.supi(id)) {
             (Some(Client::Smf(owner)), Some(supi)) => {
                 if self.sessions.is_current(supi, session, owner) {
+                    if task == Task::SetUp {
+                        self.set_up_settled(id, session);
+                    }
                     self.update(owner, supi, session, None, Some(answer), ctx);
                 }
             }
-            // The AMF had the session released on its own.
+            // The AMF had the session released on its own, or set up again since.
             (Some(Client::Amf), _) => {}
             _ => ctx.emit(|| Event::Ignored),
         }
