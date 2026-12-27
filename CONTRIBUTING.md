@@ -80,6 +80,8 @@ scripts/check-dataset.sh      # The same. Needs tshark, jq, promtool and Python 
 scripts/check-quick-start.sh  # The same. Needs tshark and the client of DuckDB.
 scripts/fuzz.sh               # After changing the codec or SCTP. Needs cargo-fuzz.
 scripts/check-sctp.sh         # After changing SCTP or `run`. Needs Ubuntu, QEMU and what the script lists.
+scripts/check-image.sh        # After changing the Dockerfile. Needs Docker.
+scripts/check-compose.sh      # After changing it, compose.yaml or deploy. Needs Docker and a kernel with SCTP.
 scripts/measure-scale.sh      # After changing what a phone costs. Needs Linux, jq and valgrind.
 ```
 
@@ -126,6 +128,11 @@ say why a new dependency is worth it. It must come from crates.io, have a licens
 allowed in [`deny.toml`](deny.toml) and have no open advisory. Versions are
 locked in `Cargo.lock`, GitHub Actions are pinned by commit, and Dependabot
 proposes updates weekly.
+
+If the license is not on that list, the maintainer decides. Before you ask, add the
+dependency on your branch and run `cargo deny --all-features check licenses`, so that
+one question covers everything it brings along. For `fuzz/`, add
+`--manifest-path fuzz/Cargo.toml` after `cargo deny`.
 
 ## Sign-off
 
