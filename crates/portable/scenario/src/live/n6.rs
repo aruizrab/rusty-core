@@ -58,6 +58,12 @@ impl Block {
         }
     }
 
+    /// Whether it is an address alone.
+    #[must_use]
+    pub const fn is_one(self) -> bool {
+        self.length == 32
+    }
+
     /// The block that starts at this address. `None` if there is none with this length.
     #[must_use]
     pub const fn new(first: Ipv4Addr, length: u8) -> Option<Self> {

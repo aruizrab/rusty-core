@@ -21,6 +21,7 @@ mod tcp;
 mod tun;
 
 use closed::Doorkeeper;
+pub(super) use closed::can_open;
 use sockets::Sockets;
 use tun::Device;
 

@@ -530,8 +530,9 @@ fn what_phones_reach(configuration: &Configuration) -> Option<String> {
         return None;
     }
     let mut reach = "every public address".to_owned();
-    if !n6.allow.is_empty() {
-        let allow: Vec<_> = n6.allow.iter().map(ToString::to_string).collect();
+    let opening = n6.allow.iter().filter(|entry| n6::can_open(**entry));
+    let allow: Vec<_> = opening.map(ToString::to_string).collect();
+    if !allow.is_empty() {
         reach += " and what n6.allow opens: ";
         reach += &allow.join(", ");
     }
@@ -627,6 +628,10 @@ mod tests {
         let more = "{access: sockets, allow: [192.168.1.0/24, 10.0.0.1]}";
         let expected = format!("{public} and what n6.allow opens: 192.168.1.0/24, 10.0.0.1/32");
         assert_eq!(reach(more), Some(expected));
+        let too_wide = "{access: sockets, allow: [0.0.0.0/0, 192.0.0.0/8]}";
+        assert_eq!(reach(too_wide).as_deref(), Some(public));
+        let own = "{access: sockets, allow: [100.0.0.1]}";
+        assert!(reach(own).is_some_and(|it| it.ends_with(": 100.0.0.1/32")));
     }
 
     /// The table in JSON Lines grows with each event.
