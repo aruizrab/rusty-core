@@ -49,7 +49,7 @@ three.
   steps that follow. Only `gap` is different: a queue is over when its last one has begun, so a longer queue takes
   longer.
 - **A step with `each_after` has no common start.** For steps that name it, it begins when the step before it begins,
-  plus `wait`, and is over when that one is over, plus `wait`, `over` and `for`.
+  plus `wait`, and is over when that one is over, plus `wait`, `over`, all rounds and `for`.
 - **`when` describes a row of the [event tables](../datasets.md#events)** with the names of their columns: `kind`
   (`sent`, `received` or `reported`), `name`, `node`, `peer` and `interface`. Who sees something in a dataset can wait
   for it in the next run. `node` and `peer` can also name a group, which means any of its members. What the tables
@@ -117,7 +117,8 @@ three.
   gNB that loses its link sets it up again by itself. With `for`, `disconnect` keeps the link away for that time.
   `fail` is the word for a node that stays away.
 - **`undo` ends another step** as `for` does, but at a moment of its own, such as when something happens. Whoever has
-  not begun that step yet does not do it any more, and it does not repeat again.
+  not begun that step yet does not do it any more, and it does not repeat again. What `for` can't undo, such as a
+  `register`, stays.
 - **`fault` says whether the step is a fault**, `true` or `false`. If absent, the word decides: `fail`, `restart`,
   `disconnect`, `weaken`, the four words for links and the misbehavior of phones are faults, and others are not. So a
   planned restart need not count as one, and a wrong setting can. [Below](#what-the-recording-says) is what that
@@ -134,14 +135,14 @@ three.
 | `over` | each at a random time of its own before this much has passed |
 | `gap` | one after the other in the order of their numbers, with this time in between |
 | `stages` | in parts: `[{share: "1%"}, {share: "10%", wait: 1h}, {share: "100%", wait: 1h}]`. `share` or `count` says how many have done it by then, so it has to rise. `wait` is the time since the stage before began. Each stage can spread by `over` or `gap` |
-| `every`, `times` | again and again: the whole step repeats after this time, so often or until the run ends. The range of the start, `over` or the whole queue of `gap`, and `for` together may not be longer than `every`, so that rounds don't overlap |
+| `every`, `times` | again and again: the whole step repeats after this time, so often or until the run ends. `over`, or the whole queue of `gap`, and `for` together may not be longer than `every`, so that rounds don't overlap |
 
 `stages` and `every` exclude each other, and a change of an average has only `every`, for example each day.
 `each_after` works with `over` and `every`, but not with `gap` and `stages`, because everyone has a start of their
 own.
 
-A phone that misbehaves sends one message in each round. As today, it reports that once and not in each round, and a
-later step that makes it `register`, `deregister`, `switch_off` or misbehave in another way ends its rounds.
+A phone that misbehaves sends one message in each round. As today, it is told so once, and then does all rounds by
+itself. A later step that makes it `register`, `deregister`, `switch_off` or misbehave in another way ends its rounds.
 
 ### Averages
 
@@ -164,9 +165,12 @@ gNBs.
   follows: `stay × (1 − share) ÷ share`. So the count moves around the average as by chance, and nothing has to count.
 - **A share keeps members independent.** A number is a share of `count`, so changing `count` changes what all members
   do.
-- **A change does not wait for `stay`.** At the moment of the change, or along the `ramp`, the seed picks as many as
-  are too many, who leave, or as are missing, who come. Without a `ramp`, they all do so at once.
-- **The newest average counts** until the end of the run. `average: "0%"` sends everybody away.
+- **A change does not wait for `stay`.** When the share falls from `a` to `b`, each one who is there leaves at once
+  with the chance `(a − b) ÷ a`. When it rises, each one who is away comes with the chance `(b − a) ÷ (1 − a)`. Before
+  the first average, `a` is 0. With a `ramp`, this happens little by little along the line. So the new average holds
+  at once, and still each member decides by itself.
+- **The newest average counts** until the end of the run. `average: "0%"` sends everybody away, and with `"100%"`
+  nobody leaves.
 - **A phone can still misbehave.** After that, it registers again, because its average wants it there.
 - **A gNB that fails by `abrupt` is labelled as a fault**, each time, although `keep_online` is none. A phone that
   vanishes is not, because that is everyday life.
@@ -176,8 +180,9 @@ gNBs.
 ### Random values
 
 `at`, `wait`, `for`, `average` and `by` can be a value or a range, `{from: 1m, to: 5m}`. The value is drawn once for
-the step and is the same for everybody in it. With `every`, each round draws anew, so `at: {from: 7h, to: 9h}, every:
-24h` is another time on each morning. What differs between members is `over`. This is about ranges in steps.
+the step and is the same for everybody in it. With `every`, this is so for `at` and `wait`: they say when the first
+round begins, and each other one follows after exactly `every`. `for`, `average` and `by` are drawn anew for each
+round, and so are the random times of `over`. What differs between members is `over`. This is about ranges in steps.
 Elsewhere, whatever a range describes decides who shares its value.
 
 ### Repeating a run
@@ -195,16 +200,19 @@ Elsewhere, whatever a range describes decides who shares its value.
 
 - **A row of a new kind, `step`**, says when a step `Began`, when it was `Undone`, or that it `NeverBegan`. It has the
   name of the step, whether it is a fault, the values that were drawn and the event that it waited for. Each further
-  round and stage has such a row too, `NextRound` or `NextStage`, with what was drawn for it. What the members do has
-  the newest of these rows as its cause.
-- **These rows have no cause themselves.** Otherwise, everything that waits for a fault, such as the way home of the
-  audience, would get the label of that fault, although only the file wanted it.
+  round and stage has such a row too, `NextRound` or `NextStage`, with what was drawn for it. What a member does has
+  the row of its round or stage as its cause. The rounds of a phone that misbehaves have no such rows: everything it
+  sends follows from its one `Misbehaves` row, as today, and so has its label.
+- **`Began`, `NextRound`, `NextStage` and `Undone` have no cause themselves.** Otherwise, everything that waits for a
+  fault, such as the way home of the audience, would get the label of that fault, although only the file wanted it.
 - **Labels still come from causes alone** ([ADR 13](0013-event-tables.md)), but the file has a say in where they
-  begin. A label leads to one of three kinds of rows:
+  begin. A label leads to one of these rows:
   - the `fault` row of what a fault did to a message or node, as today. Each abrupt failure of a gNB with an average
     writes one too
   - the `Misbehaves` row of a phone, as today, unless its step has `fault: false`
-  - the `step` row of any other step that is a fault, such as a wrong setting
+  - the `step` row of any other step that is a fault, such as a wrong setting, also that of a round or stage
+  - the `Undone` row of any step that is a fault. So the label is also on what follows when a gNB starts again after a
+    `fail` with `for`
 - **With `fault: false`, no row of kind `fault` is written.** What the step does to a message or node, such as
   `Restarted`, is then a row of kind `step`, with the same `name`, `data` and `cause`. It starts no label, but passes
   on the one that its cause has.
