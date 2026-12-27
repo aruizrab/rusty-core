@@ -9,9 +9,9 @@ use core::net::Ipv4Addr;
 use rusty_core_codec::pfcp::{
     Addresses, ApplyAction, BarId, Cause, CreateBar, CreateFar, CreatePdr, CreateQer, CreatedPdr,
     DestinationInterface, Direction, FailedRuleId, Family, FarId, ForwardingParameters,
-    LocalTunnel, ModificationFlags, OuterHeaderRemoval, Pdi, PdrId, PhoneAddress, PhoneTraffic,
-    QerId, RemoveBar, RemoveFar, RemovePdr, RemoveQer, SourceInterface, Tunnel, UpdateBar,
-    UpdateFar, UpdatePdr, UpdateQer, UrrId,
+    LocalTunnel, ModificationFlags, OuterHeaderCreation, OuterHeaderRemoval, Pdi, PdrId,
+    PhoneAddress, PhoneTraffic, QerId, RemoveBar, RemoveFar, RemovePdr, RemoveQer, SourceInterface,
+    Tunnel, UpdateBar, UpdateFar, UpdatePdr, UpdateQer, UrrId,
 };
 use rusty_core_types::{SmallMap, Teid};
 use serde::{Deserialize, Serialize};
@@ -98,6 +98,14 @@ impl Rules {
             .filter(|phone| phone.direction == Direction::Destination)
             .filter_map(given_address)
             .collect()
+    }
+
+    /// The addresses of all gNBs that a tunnel of the session leads to: those above, also while they
+    /// get nothing, and that of the next gNB in a handover.
+    pub(crate) fn all_gnbs(&self) -> impl Iterator<Item = Ipv4Addr> {
+        let forwarding = self.fars.values().filter_map(|far| far.forwarding.as_ref());
+        let headers = forwarding.filter_map(|forwarding| forwarding.outer_header);
+        headers.filter_map(|OuterHeaderCreation(tunnel)| tunnel.addresses.v4())
     }
 
     /// Whether the detection rule and its forwarding rule fit together. A packet from the

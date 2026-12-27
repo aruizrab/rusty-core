@@ -141,6 +141,15 @@ impl Handovers {
         self.leaving.get(&id)?.xn
     }
 
+    /// What the core is told if it wants something for a phone that has left.
+    pub(crate) fn why_away(&self, id: RanUeNgapId) -> CauseRadioNetwork {
+        if self.on_xn(id).is_some() {
+            CauseRadioNetwork::XnHandoverTriggered
+        } else {
+            CauseRadioNetwork::NgIntraSystemHandoverTriggered
+        }
+    }
+
     /// How far a handover through the AMF is.
     fn stage_on_n2(&self, id: RanUeNgapId) -> Option<Stage> {
         self.stage(id).filter(|_| self.on_xn(id).is_none())

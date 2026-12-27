@@ -98,8 +98,10 @@ pub struct Config {
     /// The gNBs that it can send to.
     pub gnbs: Gnbs,
     /// Whether to drop what does not come from the gNB to which the packets for that phone go.
-    /// This keeps strangers out. What a phone sends before the UPF knows its gNB waits up to a
-    /// second, but only a few packets, so this is only for where strangers can be.
+    /// This keeps strangers out, and only a gNB with a session is told that a tunnel does not
+    /// exist, so that others cannot find out which ones do. What a phone sends before the UPF knows
+    /// its gNB waits up to a second, but only a few packets, so this is only for where strangers can
+    /// be.
     pub checks_senders: bool,
     /// The data networks that it is connected to, by the name that rules use. A rule
     /// that names none means the only one, and sends nothing if there are several.
@@ -172,6 +174,8 @@ pub struct Upf {
     tunnels: BTreeMap<Teid, Seid>,
     /// The sessions that packets to each address of a phone may belong to.
     phones: BTreeSet<(Ipv4Addr, Seid)>,
+    /// The sessions with a tunnel to each gNB.
+    served: BTreeSet<(NodeId, Seid)>,
     next_session: u64,
     /// How many octets of memory the packets take that wait for phones.
     waiting: u64,
@@ -193,6 +197,7 @@ impl Upf {
             sessions: BTreeMap::new(),
             tunnels: BTreeMap::new(),
             phones: BTreeSet::new(),
+            served: BTreeSet::new(),
             next_session: 0,
             waiting: 0,
             early: BTreeMap::new(),

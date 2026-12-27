@@ -1688,8 +1688,10 @@ fn a_faulty_message_is_first_checked_for_its_transaction() {
         core.update_from(AMF, context, Some(nas), None);
         let (answer, sent) = core.updated();
         assert_eq!(sent, []);
-        let nas = answer.unwrap_err().nas;
-        nas.map(|nas| read_about(session, &nas))
+        match answer {
+            Ok(updated) => Ok(updated.nas.map(|nas| read_about(session, &nas))),
+            Err(error) => Err(error.nas.map(|nas| read_about(session, &nas))),
+        }
     };
     let status = |transaction, cause| Some((transaction, Status { cause }.into()));
 
@@ -1697,9 +1699,17 @@ fn a_faulty_message_is_first_checked_for_its_transaction() {
     let mut core = Core::new();
     let context = core.opened(1);
     for transaction in [None, OPENING, other] {
-        for (code, rest) in [(212, &UNKNOWN_ELEMENT[..]), (204, &[]), (205, &[])] {
+        // For the AMF, only a message that cannot be read is an error, such as a refusal without a
+        // cause.
+        for (code, rest, is_readable) in [
+            (212, &UNKNOWN_ELEMENT[..], false),
+            (204, &[], true),
+            (205, &[83], true),
+            (205, &[], false),
+        ] {
             let nas = nas(transaction, code, rest);
-            let expected = status(transaction, SmCause::PtiMismatch);
+            let status = status(transaction, SmCause::PtiMismatch);
+            let expected = if is_readable { Ok(status) } else { Err(status) };
             assert_eq!(answer(&mut core, context, nas), expected, "{code}");
         }
     }
@@ -1707,7 +1717,7 @@ fn a_faulty_message_is_first_checked_for_its_transaction() {
     for rest in [&[][..], &UNKNOWN_ELEMENT] {
         let mut nas = nas(OPENING, 209, rest);
         nas.0[1] = 0;
-        assert_eq!(answer(&mut core, context, nas), Some(release_reject()));
+        assert_eq!(answer(&mut core, context, nas), Err(Some(release_reject())));
     }
 
     // Now one is, and only its transaction gets as far as the content.
@@ -1720,7 +1730,7 @@ fn a_faulty_message_is_first_checked_for_its_transaction() {
     ] {
         let nas = nas(transaction, 212, &UNKNOWN_ELEMENT);
         let expected = status(transaction, cause);
-        assert_eq!(answer(&mut core, context, nas), expected);
+        assert_eq!(answer(&mut core, context, nas), Err(expected));
     }
 }
 

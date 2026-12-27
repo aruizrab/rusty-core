@@ -457,6 +457,26 @@ fn a_phone_that_goes_before_it_answers_is_told_again() {
     assert_eq!(log.n2.len(), 1, "{:?}", log.n2);
 }
 
+/// After a loss of its radio connection that nobody reported, the AMF still has the old one.
+#[test]
+fn a_phone_that_connects_again_before_it_answers_is_told_again() {
+    let (mut network, mut phone) = registered(&["1", "2"]);
+    let request = service::wish(&network, None);
+    command(&mut phone, &only(&mut network, &["1"]));
+    only(&mut network, &["1", "2"]).assert_silent();
+    let log = network.connect_in(1, phone.protect_initial(request).unwrap());
+    let sent = log
+        .n2
+        .iter()
+        .filter(|message| !matches!(message, ngap::Message::UeContextReleaseCommand(_)));
+    let log = Log {
+        n2: sent.cloned().collect(),
+        ..log
+    };
+    let told = told_after(&log, &mut phone);
+    assert_eq!(told.allowed_slices, Some(slices(&["1", "2"])));
+}
+
 /// The update says what the phone gets, so the command before it is not repeated.
 #[test]
 fn an_update_answers_a_change_too() {

@@ -793,6 +793,22 @@ fn strangers_cannot_send_as_a_phone() {
     assert_eq!(upf.traffic().uplink, packets(1));
 }
 
+/// Or strangers could try numbers until they find one.
+#[test]
+fn strangers_cannot_find_out_which_tunnels_exist() {
+    let mut upf = Running::on(careful(), session(PHONE));
+    upf.bench.now = upf.bench.now.after(SILENCE);
+    let to = |tunnel| in_tunnel(tunnel, Some(uplink_flow(9)), TunnelMessage::Data(&[1; 20]));
+    let (exists, unknown) = (upf.tunnel, Teid(upf.tunnel.0 ^ 1));
+    assert_eq!(upf.n3_from(STRANGER, to(exists)), []);
+    assert_eq!(upf.n3_from(STRANGER, to(unknown)), []);
+    // The gNB of a session has to know (TS 29.281 §7.3.1).
+    assert_eq!(upf.n3_from(GNB, to(unknown)), [error_indication(unknown)]);
+
+    upf.bench.ask(SMF, Some(upf.id), SessionDeletionRequest {});
+    assert_eq!(upf.n3_from(GNB, to(exists)), []);
+}
+
 #[test]
 fn only_the_gnb_itself_reports_a_lost_tunnel() {
     let lost = |address| {

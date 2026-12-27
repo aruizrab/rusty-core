@@ -125,38 +125,53 @@ fn tunnel(address: &[u8], teid: [u8; 4]) -> UPTransportLayerInformation<'static>
     })
 }
 
+/// The flows of [`samples::setup_request_transfer`].
+fn flow_parameters(dropped: bool) -> [(u64, QosFlowLevelQosParameters); 2] {
+    use PreEmptionCapability::{may_trigger_pre_emption, shall_not_trigger_pre_emption};
+    use PreEmptionVulnerability::{not_pre_emptable, pre_emptable};
+    let parameters = |five_qi, level, capability, vulnerability| QosFlowLevelQosParameters {
+        qos_characteristics: QosCharacteristics::nonDynamic5QI(NonDynamic5QIDescriptor {
+            five_qi: FiveQI(five_qi),
+            priority_level_qos: dropped.then_some(PriorityLevelQos(127)),
+            averaging_window: dropped.then_some(AveragingWindow(2000)),
+            maximum_data_burst_volume: dropped.then_some(MaximumDataBurstVolume(4095)),
+            ie_extensions: None,
+        }),
+        allocation_and_retention_priority: AllocationAndRetentionPriority {
+            priority_level_arp: PriorityLevelARP(level),
+            pre_emption_capability: capability,
+            pre_emption_vulnerability: vulnerability,
+            ie_extensions: None,
+        },
+        gbr_qos_information: None,
+        reflective_qos_attribute: dropped.then_some(ReflectiveQosAttribute::subject_to),
+        additional_qos_flow_information: dropped
+            .then_some(AdditionalQosFlowInformation::more_likely),
+        ie_extensions: None,
+    };
+    [
+        (
+            1,
+            parameters(9, 15, shall_not_trigger_pre_emption, pre_emptable),
+        ),
+        (
+            63,
+            parameters(254, 1, may_trigger_pre_emption, not_pre_emptable),
+        ),
+    ]
+}
+
 /// The part of [`samples::setup_request_transfer`], on request with everything set that
 /// is dropped.
 fn setup_request_transfer(dropped: bool) -> Vec<u8> {
-    use PreEmptionCapability::{may_trigger_pre_emption, shall_not_trigger_pre_emption};
-    use PreEmptionVulnerability::{not_pre_emptable, pre_emptable};
     type Transfer = PDUSessionResourceSetupRequestTransfer<'static>;
 
-    let flow = |id, five_qi, level, capability, vulnerability| QosFlowSetupRequestItem {
+    let flows = flow_parameters(dropped).map(|(id, parameters)| QosFlowSetupRequestItem {
         qos_flow_identifier: QosFlowIdentifier(id),
-        qos_flow_level_qos_parameters: QosFlowLevelQosParameters {
-            qos_characteristics: QosCharacteristics::nonDynamic5QI(NonDynamic5QIDescriptor {
-                five_qi: FiveQI(five_qi),
-                priority_level_qos: dropped.then_some(PriorityLevelQos(127)),
-                averaging_window: dropped.then_some(AveragingWindow(2000)),
-                maximum_data_burst_volume: dropped.then_some(MaximumDataBurstVolume(4095)),
-                ie_extensions: None,
-            }),
-            allocation_and_retention_priority: AllocationAndRetentionPriority {
-                priority_level_arp: PriorityLevelARP(level),
-                pre_emption_capability: capability,
-                pre_emption_vulnerability: vulnerability,
-                ie_extensions: None,
-            },
-            gbr_qos_information: None,
-            reflective_qos_attribute: dropped.then_some(ReflectiveQosAttribute::subject_to),
-            additional_qos_flow_information: dropped
-                .then_some(AdditionalQosFlowInformation::more_likely),
-            ie_extensions: None,
-        },
+        qos_flow_level_qos_parameters: parameters,
         e_rab_id: dropped.then_some(ERABID(15)),
         ie_extensions: None,
-    };
+    });
     let [downlink, uplink] = rates();
     let ambr = PDUSessionAggregateMaximumBitRate {
         pdu_session_aggregate_maximum_bit_rate_dl: downlink,
@@ -165,10 +180,7 @@ fn setup_request_transfer(dropped: bool) -> Vec<u8> {
     };
     let v4 = [192, 0, 2, 1];
     let v6 = [0x20, 1, 0x0D, 0xB8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1];
-    let flows = QosFlowSetupRequestList(vec![
-        flow(1, 9, 15, shall_not_trigger_pre_emption, pre_emptable),
-        flow(63, 254, 1, may_trigger_pre_emption, not_pre_emptable),
-    ]);
+    let flows = QosFlowSetupRequestList(flows.into());
     let elements = [
         ie::PDUSessionAggregateMaximumBitRate::field_of::<Transfer>(ambr),
         ie::UL_NGU_UP_TNLInformation::field_of::<Transfer>(tunnel(
@@ -213,6 +225,59 @@ fn setup_response_transfer(dropped: bool) -> Vec<u8> {
     .unwrap()
 }
 
+/// The part of [`samples::modify_request_transfer`], on request with everything set that is
+/// dropped.
+fn modify_request_transfer(dropped: bool) -> Vec<u8> {
+    type Transfer = PDUSessionResourceModifyRequestTransfer<'static>;
+
+    let flows = flow_parameters(dropped).map(|(id, parameters)| QosFlowAddOrModifyRequestItem {
+        qos_flow_identifier: QosFlowIdentifier(id),
+        qos_flow_level_qos_parameters: Some(parameters),
+        e_rab_id: dropped.then_some(ERABID(15)),
+        ie_extensions: None,
+    });
+    let [downlink, uplink] = rates();
+    let ambr = PDUSessionAggregateMaximumBitRate {
+        pdu_session_aggregate_maximum_bit_rate_dl: downlink,
+        pdu_session_aggregate_maximum_bit_rate_ul: uplink,
+        ie_extensions: None,
+    };
+    let elements = [
+        ie::PDUSessionAggregateMaximumBitRate::field_of::<Transfer>(ambr),
+        ie::QosFlowAddOrModifyRequestList::field_of::<Transfer>(QosFlowAddOrModifyRequestList(
+            flows.into(),
+        )),
+    ];
+    let transfer = PDUSessionResourceModifyRequestTransfer {
+        protocol_ies: ProtocolIEContainer(elements.map(Result::unwrap).into()),
+    };
+    oxirush_ngap::encode(&transfer).unwrap()
+}
+
+fn modify_response_transfer() -> Vec<u8> {
+    let modified = |id| QosFlowAddOrModifyResponseItem {
+        qos_flow_identifier: QosFlowIdentifier(id),
+        ie_extensions: None,
+    };
+    let failed = QosFlowWithCauseItem {
+        qos_flow_identifier: QosFlowIdentifier(63),
+        cause: Cause::radioNetwork(CauseRadioNetwork::not_supported_5QI_value),
+        ie_extensions: None,
+    };
+    oxirush_ngap::encode(&PDUSessionResourceModifyResponseTransfer {
+        dl_ngu_up_tnl_information: None,
+        ul_ngu_up_tnl_information: None,
+        qos_flow_add_or_modify_response_list: Some(QosFlowAddOrModifyResponseList(vec![
+            modified(1),
+            modified(2),
+        ])),
+        additional_dl_qos_flow_per_tnl_information: None,
+        qos_flow_failed_to_add_or_modify_list: Some(QosFlowListWithCause(vec![failed])),
+        ie_extensions: None,
+    })
+    .unwrap()
+}
+
 fn setup_failure_transfer() -> Vec<u8> {
     oxirush_ngap::encode(&PDUSessionResourceSetupUnsuccessfulTransfer {
         cause: Cause::transport(CauseTransport::transport_resource_unavailable),
@@ -247,6 +312,15 @@ fn to_set_up(
         pdu_session_nas_pdu: nas.map(|nas| NASPDU(nas.into())),
         s_nssai,
         pdu_session_resource_setup_request_transfer: setup_request_transfer(false).into(),
+        ie_extensions: None,
+    }
+}
+
+fn to_modify(session: u8, nas: Option<Vec<u8>>) -> PDUSessionResourceModifyItemModReq<'static> {
+    PDUSessionResourceModifyItemModReq {
+        pdu_session_id: PDUSessionID(session),
+        nas_pdu: nas.map(|nas| NASPDU(nas.into())),
+        pdu_session_resource_modify_request_transfer: modify_request_transfer(false).into(),
         ie_extensions: None,
     }
 }
@@ -879,6 +953,38 @@ fn theirs() -> Vec<NGAPPDU<'static>> {
             CriticalityDiagnostics(diagnostics()),
         ),
         build_ngap!(
+            PDUSessionResourceModifyRequest,
+            AMF_UE_NGAP_ID(AMF_UE_ID),
+            RAN_UE_NGAP_ID(RAN_UE_ID),
+            PDUSessionResourceModifyListModReq(PDUSessionResourceModifyListModReq(vec![
+                to_modify(5, Some(NAS.to_vec())),
+                to_modify(15, None),
+            ])),
+        ),
+        build_ngap!(
+            PDUSessionResourceModifyResponse,
+            AMF_UE_NGAP_ID(AMF_UE_ID),
+            RAN_UE_NGAP_ID(RAN_UE_ID),
+            PDUSessionResourceModifyListModRes(PDUSessionResourceModifyListModRes(vec![
+                PDUSessionResourceModifyItemModRes {
+                    pdu_session_id: PDUSessionID(5),
+                    pdu_session_resource_modify_response_transfer: modify_response_transfer()
+                        .into(),
+                    ie_extensions: None,
+                }
+            ])),
+            PDUSessionResourceFailedToModifyListModRes(PDUSessionResourceFailedToModifyListModRes(
+                vec![PDUSessionResourceFailedToModifyItemModRes {
+                    pdu_session_id: PDUSessionID(15),
+                    pdu_session_resource_modify_unsuccessful_transfer: setup_failure_transfer()
+                        .into(),
+                    ie_extensions: None,
+                }]
+            )),
+            UserLocationInformation(location()),
+            CriticalityDiagnostics(diagnostics()),
+        ),
+        build_ngap!(
             PDUSessionResourceReleaseCommand,
             AMF_UE_NGAP_ID(AMF_UE_ID),
             RAN_UE_NGAP_ID(RAN_UE_ID),
@@ -1113,6 +1219,11 @@ fn dropped_parts_of_flows_change_nothing() {
     let request = ours::SetupRequestTransfer::decode(&octets).unwrap();
     assert_eq!(request, samples::setup_request_transfer());
 
+    let octets = modify_request_transfer(true);
+    assert_ne!(octets, modify_request_transfer(false));
+    let request = ours::ModifyRequestTransfer::decode(&octets).unwrap();
+    assert_eq!(request, samples::modify_request_transfer());
+
     let octets = setup_response_transfer(true);
     assert_ne!(octets, setup_response_transfer(false));
     let response = ours::SetupResponseTransfer::decode(&octets).unwrap();
@@ -1141,6 +1252,8 @@ proptest! {
         request in common::any::setup_request_transfer(),
         response in common::any::setup_response_transfer(),
         failure in common::any::setup_failure_transfer(),
+        change in common::any::modify_request_transfer(),
+        changed in common::any::modify_response_transfer(),
         accepted in common::any::handover_accepted_transfer(),
         container in common::any::source_container(),
         cause in common::any::cause(),
@@ -1159,6 +1272,13 @@ proptest! {
         check!(request, PDUSessionResourceSetupRequestTransfer);
         check!(response, PDUSessionResourceSetupResponseTransfer);
         check!(failure, PDUSessionResourceSetupUnsuccessfulTransfer);
+        // It has the same fields.
+        check!(failure, PDUSessionResourceModifyUnsuccessfulTransfer);
+        let octets = change.encode().unwrap().0;
+        let deviations = PDUSessionResourceModifyRequestTransfer::check(&octets).unwrap();
+        prop_assert!(deviations.is_empty());
+        check!(change, PDUSessionResourceModifyRequestTransfer);
+        check!(changed, PDUSessionResourceModifyResponseTransfer);
         check!(accepted, HandoverRequestAcknowledgeTransfer);
         check!(container, SourceNGRANNodeToTargetNGRANNodeTransparentContainer);
         let command = ours::ReleaseCommandTransfer { cause };

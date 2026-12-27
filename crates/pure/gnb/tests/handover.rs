@@ -21,11 +21,12 @@ use rusty_core_codec::{
         HandoverCancelAcknowledge, HandoverCommand, HandoverCommandTransfer, HandoverFailure,
         HandoverNotify, HandoverPreparationFailure, HandoverRequest, HandoverRequestAcknowledge,
         HandoverRequired, HandoverRequiredTransfer, HandoverTarget, HandoverType, KGnb,
-        ListedSession, Message as Ngap, NasPdu, RanUeNgapId, SecurityContext, SessionItem,
-        SessionToMove, SessionToTakeOver, SetupFailureTransfer, SetupRequestTransfer,
-        SourceContainer, TargetContainer, Transfer, Tunnel, TunnelAddress, UeContextReleaseCommand,
-        UeContextReleaseComplete, UeContextReleaseRequest, UeNgapIds, UeSecurityCapabilities,
-        UserLocation, VisitedCell,
+        ListedSession, Message as Ngap, ModifyRequestTransfer, NasPdu,
+        PduSessionResourceModifyRequest, RanUeNgapId, SecurityContext, SessionItem,
+        SessionToModify, SessionToMove, SessionToTakeOver, SetupFailureTransfer,
+        SetupRequestTransfer, SourceContainer, TargetContainer, Transfer, Tunnel, TunnelAddress,
+        UeContextReleaseCommand, UeContextReleaseComplete, UeContextReleaseRequest, UeNgapIds,
+        UeSecurityCapabilities, UserLocation, VisitedCell,
     },
     rrc,
     session::{Ambr, BitRate},
@@ -441,6 +442,55 @@ fn a_change_of_the_sessions_stops_the_preparation() {
     bench.phone(PHONE, BETTER);
     assert_eq!(bench.amf(release(&[5]))[..2], [cancel(cause), stays(cause)]);
     assert_eq!(bench.run_until(after(60)), []);
+
+    // A change of a session does the same.
+    let mut bench = with_session();
+    bench.phone(PHONE, BETTER);
+    let did = bench.amf(faster(5));
+    assert_eq!(did[..2], [cancel(cause), stays(cause)]);
+    assert!(matches!(
+        did[2..],
+        [Did::Reported(Event::SessionModified { .. }), Did::ToAmf(_)]
+    ));
+}
+
+/// Session changes to a rate.
+fn faster(number: u8) -> PduSessionResourceModifyRequest {
+    let transfer = ModifyRequestTransfer {
+        ambr: common::wanted().ambr,
+        flows: vec![],
+    };
+    PduSessionResourceModifyRequest {
+        amf_ue_id: amf_id(7),
+        ran_ue_id: RanUeNgapId(0),
+        sessions: vec![SessionToModify {
+            session: session(number),
+            nas: None,
+            transfer: transfer.encode().unwrap(),
+        }],
+    }
+}
+
+/// The core has to change it at the other gNB (TS 38.413 §8.2.3.2, on interactions).
+#[test]
+fn a_session_does_not_change_while_its_phone_moves() {
+    let mut bench = sent_away();
+    let did = bench.amf(faster(5));
+    let cause = failed(CauseRadioNetwork::NgIntraSystemHandoverTriggered);
+    let [
+        Did::Reported(Event::SessionNotModified {
+            phone: PHONE,
+            session: number,
+            cause: reported,
+        }),
+        Did::ToAmf(Ngap::PduSessionResourceModifyResponse(response)),
+    ] = &did[..]
+    else {
+        panic!("unexpected {did:?}");
+    };
+    assert_eq!((*number, *reported), (session(5), cause));
+    assert_eq!(response.modified, None);
+    assert_eq!(response.failed.as_ref().unwrap().len(), 1);
 }
 
 #[test]

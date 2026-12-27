@@ -370,6 +370,11 @@ impl Upf {
         for phone in session.rules.phones() {
             self.phones.insert((phone, id));
         }
+        for address in session.rules.all_gnbs() {
+            if let Some(gnb) = self.gnb_at(address) {
+                self.served.insert((gnb, id));
+            }
+        }
         self.sessions.insert(id, session);
     }
 
@@ -382,6 +387,11 @@ impl Upf {
             }
             for phone in old.rules.phones() {
                 self.phones.remove(&(phone, id));
+            }
+            for address in old.rules.all_gnbs() {
+                if let Some(gnb) = self.gnb_at(address) {
+                    self.served.remove(&(gnb, id));
+                }
             }
         }
     }

@@ -4,8 +4,9 @@ use rusty_core_codec::ngap::{
     self, AmfUeNgapId, Cause, CauseMisc, CauseNas, CauseProtocol, CauseRadioNetwork,
     CriticalityDiagnostics, DownlinkNasTransport, DownlinkRanStatusTransfer, ErrorIndication,
     HandoverFailure, InitialContextSetupFailure, InitialUeMessage, NasPdu, NgReset,
-    PathSwitchRequest, PduSessionResourceReleaseCommand, PduSessionResourceSetupRequest,
-    RanUeNgapId, TriggeringMessage, UeContextReleaseCommand, UeNgapIds, UplinkNasTransport,
+    PathSwitchRequest, PduSessionResourceModifyRequest, PduSessionResourceReleaseCommand,
+    PduSessionResourceSetupRequest, RanUeNgapId, TriggeringMessage, UeContextReleaseCommand,
+    UeNgapIds, UplinkNasTransport,
 };
 use rusty_core_node::{Ctx, NodeId};
 
@@ -429,6 +430,11 @@ fn refuse(gnb: NodeId, message: &ngap::Message, ctx: &mut Ctx<'_, Amf>) {
         }
         ngap::Message::PduSessionResourceSetupRequest(request) => (
             PduSessionResourceSetupRequest::PROCEDURE_CODE,
+            Some(request.amf_ue_id),
+            Some(request.ran_ue_id),
+        ),
+        ngap::Message::PduSessionResourceModifyRequest(request) => (
+            PduSessionResourceModifyRequest::PROCEDURE_CODE,
             Some(request.amf_ue_id),
             Some(request.ran_ue_id),
         ),
