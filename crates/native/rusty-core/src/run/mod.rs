@@ -262,7 +262,11 @@ impl<W: Write> Observers<'_, W> {
     }
 
     /// Completes the recording, unless that has happened already.
-    fn finish(self) -> Result<(), String> {
+    fn finish(mut self) -> Result<(), String> {
+        if let Some((_, recording)) = &mut self.recording {
+            recording.catch_up();
+        }
+        self.end_full_recording();
         let printed = self.printer.finish().map_err(crate::cannot_write_output);
         if let Some(failure) = self.failure {
             return Err(failure);
@@ -696,7 +700,17 @@ mod tests {
     #[test]
     fn a_flood_ends_a_recording_and_the_core_goes_on() {
         for beside in [None, Some(Queue::live(false)), Some(Queue::live(true))] {
-            ends_at_its_limit(FLOOD, 0, true, beside);
+            ends_at_its_limit(FLOOD, 0, true, beside, false);
+        }
+    }
+
+    /// Ctrl+C ends the core while so much waits to be recorded that it reaches the limit.
+    #[test]
+    fn a_recording_can_be_full_at_the_end() {
+        for can_complete in [true, false] {
+            for beside in [None, Some(Queue::live(false)), Some(Queue::live(true))] {
+                ends_at_its_limit(FLOOD, 2, can_complete, beside, true);
+            }
         }
     }
 
@@ -704,7 +718,7 @@ mod tests {
     #[test]
     fn a_full_recording_that_cannot_be_completed_is_an_error_at_the_end() {
         for beside in [None, Some(Queue::live(false)), Some(Queue::live(true))] {
-            ends_at_its_limit(FLOOD, 1, false, beside);
+            ends_at_its_limit(FLOOD, 1, false, beside, false);
         }
     }
 
@@ -712,13 +726,19 @@ mod tests {
     #[test]
     fn measurements_end_a_recording_and_the_core_goes_on() {
         for beside in [None, Some(Queue::live(false)), Some(Queue::live(true))] {
-            ends_at_its_limit("measure_every: 1ms", 10, true, beside);
+            ends_at_its_limit("measure_every: 1ms", 10, true, beside, false);
         }
     }
 
     /// Between two packets of a flood pass so many milliseconds. It cannot be completed if its
     /// directory is gone.
-    fn ends_at_its_limit(capture: &str, pause: u64, can_complete: bool, beside: Option<Queue>) {
+    fn ends_at_its_limit(
+        capture: &str,
+        pause: u64,
+        can_complete: bool,
+        beside: Option<Queue>,
+        is_interrupted: bool,
+    ) {
         let yaml = format!(
             "format: 1\nnetwork: {{plmn: 999-70, slices: [1]}}\n\
              capture: {{{capture}, size_limit_mib: 1}}\n"
@@ -762,7 +782,7 @@ mod tests {
         let peer = LiveCore::<System>::n3_peer(Ipv4Addr::new(192, 0, 2, 1));
         let packet = [0x30, 0xff, 0, 0, 0, 0, 0, 1];
         let mut sent = 0;
-        while observers.recording.is_some() {
+        while observers.recording.is_some() && !(is_interrupted && sent == 9_999) {
             sent += 1;
             // On its own thread, it can take longer until it is full.
             assert!(sent < 10_000 || beside.is_some() && sent < 1_000_000);
@@ -770,7 +790,19 @@ mod tests {
             core.sim.send(peer, UPF, message, &mut observers);
             let next = core.sim.now().after(Duration::from_millis(pause));
             core.sim.run_until(next, &mut observers);
-            observers.flush(core.sim.now()).unwrap();
+            if !is_interrupted {
+                observers.flush(core.sim.now()).unwrap();
+            }
+        }
+        if is_interrupted {
+            assert!(observers.recording.is_some());
+            let result = observers.finish();
+            assert_eq!(result.is_ok(), can_complete, "{result:?}");
+            assert_eq!(directory.join("manifest.json").exists(), can_complete);
+            if can_complete {
+                fs::remove_dir_all(&directory).unwrap();
+            }
+            return;
         }
         if can_complete {
             let size = |name| fs::metadata(directory.join(name)).unwrap().len();

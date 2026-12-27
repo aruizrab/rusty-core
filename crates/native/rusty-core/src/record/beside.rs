@@ -158,8 +158,9 @@ impl Beside {
                 self.batch.push(Item::Missing(*gap));
                 self.gap = None;
             }
-            // Once the thread has ended, nothing is missing.
-            None if self.batch.is_empty() && waiting >= self.room && !self.thread.is_finished() => {
+            // There was room when the batch began, unless it only has what was measured. Once the
+            // thread has ended, nothing is missing.
+            None if waiting >= self.room && !self.thread.is_finished() => {
                 self.gap = Some(Missing::new(event));
             }
             None => {}
@@ -175,8 +176,7 @@ impl Beside {
     }
 
     fn hand_over(&mut self) {
-        // What is measured in a gap can wait here. Otherwise there is room, because a batch only
-        // begins if there is.
+        // Only what is measured can be here if there is no room, and it can wait.
         if self.behind == Behind::Skip && self.waiting.load(Ordering::Relaxed) >= self.room {
             return;
         }
@@ -381,6 +381,49 @@ mod tests {
         for directory in [whole, gap] {
             fs::remove_dir_all(directory).unwrap();
         }
+    }
+
+    /// Leaves no room from the first measurement on.
+    struct FullWhenMeasured<'a> {
+        recording: &'a mut Recording,
+        is_full: bool,
+    }
+
+    impl Observer<AnyNode> for FullWhenMeasured<'_> {
+        fn event(&mut self, event: &RunEvent<'_, Message, Timer, Event>) {
+            let is_measured = matches!(event.kind, EventKind::Reported(Event::Measured(_)));
+            if is_measured && !self.is_full {
+                self.is_full = true;
+                let beside = beside(self.recording);
+                beside.hand_over();
+                beside.waiting.fetch_add(beside.room, Ordering::Relaxed);
+            }
+            self.recording.observer().event(event);
+        }
+    }
+
+    /// Otherwise everything after it would wait in memory while the disk is busy.
+    #[test]
+    fn a_gap_can_begin_after_a_measurement() {
+        let directory = directory("measured");
+        let (mut simulation, mut recording) = start(&directory, Some(Queue::live(true)));
+        let mut full = FullWhenMeasured {
+            recording: &mut recording,
+            is_full: false,
+        };
+        simulation.sim.run_until(seconds(10), &mut full);
+        assert!(full.is_full);
+        assert!(recording.has_gaps);
+        let waits = beside(&mut recording).batch.iter();
+        let is_measured = |item: &Item| match item {
+            Item::Event(event) => {
+                matches!(event.get().kind, EventKind::Reported(Event::Measured(_)))
+            }
+            Item::Missing(_) => false,
+        };
+        assert!(waits.clone().all(is_measured));
+        recording.finish().unwrap();
+        fs::remove_dir_all(directory).unwrap();
     }
 
     /// Lets the thread catch up after so many events.

@@ -316,6 +316,12 @@ impl Recording {
         }
     }
 
+    /// Waits until everything is recorded that was seen so far, which can make it full.
+    #[cfg(target_os = "linux")]
+    pub(crate) fn catch_up(&mut self) {
+        self.keeper();
+    }
+
     /// The recorder, to tell it about the run once that has ended.
     pub(crate) fn recorder(&mut self) -> Option<&mut FileRecorder> {
         self.keeper()?.recorder.as_mut()
