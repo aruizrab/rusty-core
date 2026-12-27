@@ -20,7 +20,8 @@ follow() { # file, heading, option for each verification...
   local block
   block=$(awk -v heading="## $2" '$0 == heading {found = 1} found && /^```$/ {exit} inside; found && /^```sh$/ {inside = 1}' "$work/$1")
   [[ $block == *"gh attestation verify "* ]] || { echo "error: $1 does not say how to verify" >&2; exit 1; }
-  block=$(sed -E "s/^tag=v[^ ]*/tag=$tag/; s/(rusty-core:)v[^ ]*/\1$tag/; s/x86_64/$arch/; s/^gh attestation verify /&${3:-} /" <<<"$block")
+  block=$(sed -E "s/^tag=v[^ ]*/tag=$tag/; s/(rusty-core:)v[^ ]*/\1$tag/; s/x86_64/$arch/" <<<"$block")
+  block=${block/attestation verify/attestation verify ${3:-}}
   echo "$block"
   (cd "$work" && bash -euo pipefail -c "$block")
 }
