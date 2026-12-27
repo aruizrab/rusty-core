@@ -188,6 +188,28 @@ fn a_change_can_overtake_the_answer_to_a_new_session() {
     assert_eq!(run.limits(), [(50_000, 100_000); 7]);
 }
 
+/// TS 29.512 §4.2.7.1. A phone closes its session and opens another one with the same number, before
+/// the PCF is asked about the first.
+#[test]
+fn a_late_request_does_not_replace_a_newer_session() {
+    let (before, after) = EXAMPLE.split_once("phones: {}").unwrap();
+    let after = after.replacen(
+        "timeline: []",
+        "timeline:
+  - {at: 1s, phone: p1, do: register}
+  - {at: 1100ms, phone: p1, do: open_session, slice: \"2\"}
+  - {at: 1300ms, phone: p1, do: register}
+  - {at: 1400ms, phone: p1, do: open_session, slice: \"2\"}
+faults:
+  late: {at: 1050ms, do: delay, by: 400ms, interface: sbi, from: smf, to: pcf, count: 1}",
+        1,
+    );
+    let phone = "phones: {p1: {supi: imsi-999700000000201, gnb: gnb-1}}";
+    let mut run = Run::new(&format!("{before}{phone}{after}"));
+    run.until(10);
+    assert_eq!(run.changes_of("p1"), [DURING, BEFORE]);
+}
+
 #[test]
 fn a_pcf_that_restarts_forgets_nothing() {
     let restart = "\nfaults: {again: {at: 5s, do: restart, node: pcf}}\n";

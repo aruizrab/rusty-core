@@ -6,6 +6,8 @@
     reason = "clippy.toml allows it in tests, but not in what tests call"
 )]
 
+use core::time::Duration;
+
 use rusty_core_codec::{
     sbi::{
         Request, RequestId, Response,
@@ -107,6 +109,20 @@ impl Network {
 
     /// The SMF names a session of a phone after both.
     fn create_from(&mut self, smf: NodeId, phone: u32, number: u8, sst: u8) -> SmPolicy {
+        let (result, reported) = self.ask(smf, phone, number, sst, 0);
+        assert_eq!(reported, []);
+        result.unwrap()
+    }
+
+    /// The SMF asked at this second.
+    fn ask(
+        &mut self,
+        smf: NodeId,
+        phone: u32,
+        number: u8,
+        sst: u8,
+        second: u64,
+    ) -> (Result<SmPolicy, Error>, Vec<Event>) {
         let operation = CreateSmPolicy {
             supi: supi(phone),
             session: session(number),
@@ -116,14 +132,14 @@ impl Network {
             plmn: "999-70".parse().unwrap(),
             subscribed: subscribed(),
             notify: context(phone, number),
+            originated: Duration::from_secs(second),
         };
         let request = npcf::Message::CreateSmPolicy(Request { id: ID, operation });
         let log = self.send(smf, request);
-        assert_eq!(log.reported, []);
         match &log.sent[..] {
             [(to, npcf::Message::CreateSmPolicyResponse(response))] => {
                 assert_eq!((*to, response.id), (smf, ID));
-                response.result.unwrap()
+                (response.result, log.reported)
             }
             other => panic!("unexpected {other:?}"),
         }
@@ -416,6 +432,25 @@ fn a_restart_changes_nothing() {
     let mut after = Pcf::new();
     rusty_core_node::Node::restart_after(&mut after, &before);
     assert_eq!(after, before);
+}
+
+/// TS 29.512 §4.2.7.1. The request for the session before arrives after the one for this session.
+#[test]
+fn a_late_request_does_not_replace_a_newer_session() {
+    let mut network = Network::new();
+    let open = network.ask(SMF, 1, 1, 1, 4).0.unwrap();
+    let error = Error::LateOverlappingRequest;
+    let refused = (Err(error), vec![Event::Refused(error)]);
+    assert_eq!(network.ask(OTHER_SMF, 1, 1, 1, 2), refused);
+    // It says nothing about other sessions.
+    network.ask(OTHER_SMF, 1, 2, 2, 2).0.unwrap();
+    let notices = network.change(1, SLOW);
+    assert_eq!(notices.len(), 1);
+    assert_eq!(notices[0].1.operation.policy, open.reference);
+    // A newer one does, also in the same moment.
+    let newer = network.ask(OTHER_SMF, 1, 1, 1, 4).0.unwrap();
+    assert_ne!(newer.reference, open.reference);
+    assert_eq!(network.sessions(), 2);
 }
 
 /// The answer may have been lost, or the request arrived twice.

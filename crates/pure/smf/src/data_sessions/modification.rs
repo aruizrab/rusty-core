@@ -20,7 +20,7 @@ use rusty_core_codec::{
     },
     session::SessionType,
 };
-use rusty_core_node::{Ctx, NodeId};
+use rusty_core_node::{Ctx, NodeId, Time};
 use serde::{Deserialize, Serialize};
 
 use super::{Asker, DataSession, Stage, answer_update};
@@ -118,6 +118,7 @@ impl Smf {
                 default_qos: terms.qos,
             },
             notify: id,
+            originated: ctx.now().since(Time::ZERO),
         };
         let request = |id| npcf::Message::CreateSmPolicy(Request { id, operation }).into();
         self.ask(id, pcf, request, ctx);

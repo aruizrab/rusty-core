@@ -31,7 +31,7 @@
 extern crate alloc;
 
 use alloc::{collections::BTreeMap, vec::Vec};
-use core::fmt;
+use core::{fmt, time::Duration};
 
 use rusty_core_codec::{
     sbi::{
@@ -195,6 +195,8 @@ struct Association {
     context: SmContextRef,
     slice: Snssai,
     subscribed: SessionRule,
+    /// When the SMF asked.
+    originated: Duration,
     /// The last notice about it, if that has no answer yet.
     notice: Option<u64>,
 }
@@ -223,18 +225,23 @@ impl Pcf {
         change.apply(subscribed)
     }
 
-    /// Decides what a new session may do (TS 29.512 §4.2.2.2).
-    fn create(&mut self, from: NodeId, request: &CreateSmPolicy) -> SmPolicy {
+    /// Decides what a new session may do (TS 29.512 §4.2.2.2). It refuses a request that is older
+    /// than the one for the session that it knows with this number (§4.2.7.1).
+    fn create(&mut self, from: NodeId, request: &CreateSmPolicy) -> Result<SmPolicy, Error> {
         let &CreateSmPolicy {
             supi,
             session,
             slice,
             subscribed,
             notify,
+            originated,
             ..
         } = request;
         let sessions = self.associations.entry(supi).or_default();
         let known = sessions.get(&session);
+        if known.is_some_and(|known| known.originated > originated) {
+            return Err(Error::LateOverlappingRequest);
+        }
         // The same request again means the same session, so the answer is the same.
         let repeated = known.filter(|known| (known.smf, known.context) == (from, notify));
         let number = repeated.map_or(self.next_association, |known| known.number);
@@ -247,6 +254,7 @@ impl Pcf {
             context: notify,
             slice,
             subscribed,
+            originated,
             notice: None,
         };
         // A phone has only one session with this number, so an old one is gone.
@@ -254,14 +262,14 @@ impl Pcf {
         if let Some(notice) = old.and_then(|old| old.notice) {
             self.notices.remove(&notice);
         }
-        SmPolicy {
+        Ok(SmPolicy {
             reference: SmPolicyRef {
                 supi,
                 session,
                 number,
             },
             decision: self.decide(slice, subscribed),
-        }
+        })
     }
 
     /// Forgets a session (TS 29.512 §4.2.5.2).
@@ -384,8 +392,11 @@ impl Pcf {
     fn receive(&mut self, from: NodeId, message: npcf::Message, ctx: &mut Ctx<'_, Self>) {
         let answer = match message {
             npcf::Message::CreateSmPolicy(request) => {
-                let policy = self.create(from, &request.operation);
-                npcf::Message::CreateSmPolicyResponse(request.respond(Ok(policy)))
+                let result = self.create(from, &request.operation);
+                if let Err(error) = result {
+                    ctx.emit(|| Event::Refused(error));
+                }
+                npcf::Message::CreateSmPolicyResponse(request.respond(result))
             }
             npcf::Message::DeleteSmPolicy(request) => {
                 let DeleteSmPolicy { policy } = request.operation;

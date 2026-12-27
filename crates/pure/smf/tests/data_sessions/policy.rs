@@ -5,6 +5,7 @@ use rusty_core_codec::{
         self, CreateSmPolicy, DeleteSmPolicy, SessionRule, SmPolicy, SmPolicyRef, UpdateNotify,
     },
 };
+use rusty_core_node::Time;
 use rusty_core_smf::ChangeFailure;
 
 use super::*;
@@ -251,6 +252,7 @@ fn the_pcf_decides_what_a_new_session_may_do() {
         plmn,
         subscribed,
         notify,
+        originated,
     } = &request.operation;
     assert_eq!((*of, *session), (supi(1), number()));
     assert_eq!(*session_type, SessionType::Ipv4);
@@ -258,6 +260,7 @@ fn the_pcf_decides_what_a_new_session_may_do() {
     assert_eq!(*dnn, "internet".parse().unwrap());
     assert_eq!(*plmn, "999-70".parse().unwrap());
     assert_eq!(*subscribed, rule(100, 9));
+    assert_eq!(*originated, core.network.now.since(Time::ZERO));
 
     core.decide(&request, Ok(rule(20, 8)));
     let mut sent = core.sent().into_iter().map(|(_, message)| message);

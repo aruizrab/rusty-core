@@ -150,8 +150,9 @@ impl Refusal {
                 nsmf::Error::SystemFailure,
                 SmCause::RequestRejectedUnspecified,
             ),
-            // Not answers to this question.
-            npcf::Error::RulePermanentError
+            // TS 29.524 names no cause for the first. The others are not answers to this question.
+            npcf::Error::LateOverlappingRequest
+            | npcf::Error::RulePermanentError
             | npcf::Error::PolicyAssociationNotFound
             | npcf::Error::ResourceContextNotFound => Self::unusable_policy(),
         }

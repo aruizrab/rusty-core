@@ -1,6 +1,8 @@
 //! What the SMF asks the policy control function about a data session, and what that tells the
 //! SMF when the policy changes: `Npcf_SMPolicyControl` (TS 29.512).
 
+use core::time::Duration;
+
 use rusty_core_node::HideKeys;
 use rusty_core_types::{Dnn, PduSessionId, Plmn, Snssai, Supi};
 use serde::{Deserialize, Serialize};
@@ -42,6 +44,7 @@ impl HideKeys for Message {
                         plmn: _,
                         subscribed: _,
                         notify: _,
+                        originated: _,
                     },
             })
             | Self::CreateSmPolicyResponse(Response {
@@ -120,6 +123,9 @@ pub struct CreateSmPolicy {
     pub subscribed: SessionRule,
     /// `notificationUri`: how the SMF wants the session to be named in an [`UpdateNotify`].
     pub notify: SmContextRef,
+    /// `3gpp-Sbi-Origination-Timestamp`: when it asked, counted from the start of the run. An AMF
+    /// sets it in the standard (TS 29.512 §4.2.7.1), but the one here does not.
+    pub originated: Duration,
 }
 
 impl Operation for CreateSmPolicy {
@@ -179,6 +185,8 @@ pub enum Error {
     ErrorInitialParameters,
     /// `POLICY_CONTEXT_DENIED`: the operator does not want this session.
     PolicyContextDenied,
+    /// `LATE_OVERLAPPING_REQUEST`: the phone has a newer session with this number.
+    LateOverlappingRequest,
     /// `RULE_PERMANENT_ERROR`: the SMF cannot do what the PCF wants.
     RulePermanentError,
     /// `POLICY_ASSOCIATION_NOT_FOUND`: the PCF does not know this policy, or not any more. The
