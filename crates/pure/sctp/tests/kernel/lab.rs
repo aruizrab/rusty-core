@@ -183,6 +183,17 @@ impl Lab {
         self.packets.iter().any(|line| line.ends_with(&end))
     }
 
+    /// Whether one of the latest packets got lost and had data in it.
+    pub(crate) fn has_lost_data(&self) -> bool {
+        let is_it = |line: &String| line.contains("DATA ") && line.ends_with(LOST);
+        self.packets.iter().any(is_it)
+    }
+
+    /// So that only later packets count as the latest ones.
+    pub(crate) fn forget_packets(&mut self) {
+        self.packets.clear();
+    }
+
     /// Lets everything go on until something is true.
     pub(crate) fn wait_until(&mut self, what: &str, mut is_done: impl FnMut(&Self) -> bool) {
         let end = Instant::now() + Duration::from_secs(40);

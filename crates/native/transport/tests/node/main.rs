@@ -106,7 +106,12 @@ fn peers_come_and_go(name: &str, ours: &[&str], its: &[&str], has_module: bool, 
     let line = lab.wait_for_line("PathChanged");
     assert!(line.contains("reachable: true"), "{line}");
 
-    // And then disappears.
+    // And then disappears, while the core waits for an acknowledgement. Without one to wait for, it
+    // would only notice after many heartbeats.
+    lab.deaf_to.extend(its.iter().map(|address| ip(address)));
+    lab.forget_packets();
+    lab.waiting.push_back((id, message(0, b"the last one")));
+    lab.wait_until("an answer that gets lost", Lab::has_lost_data);
     lab.down.extend(ours.iter().map(|address| ip(address)));
     let line = lab.wait_for_line("Closed");
     assert!(line.contains("Unreachable"), "{line}");
