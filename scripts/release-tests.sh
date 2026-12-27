@@ -117,9 +117,9 @@ expect "a change under it is noticed" fail "$(
   git checkout -q main)"
 expect "a change in it is noticed" fail "$(policy "$changed" 'github-actions[bot]' automation/release)"
 
-expect "a candidate is tagged and built" "workflow run release.yml --ref main --field tag=v0.2.0-rc.1" \
+expect "a candidate is tagged and built" "workflow run release.yml --ref refs/heads/main --field tag=v0.2.0-rc.1" \
   "$(run start-candidate.sh | tail -n 1)"
-expect "candidates are numbered" "workflow run release.yml --ref main --field tag=v0.2.0-rc.2" "$(run start-candidate.sh | tail -n 1)"
+expect "candidates are numbered" "workflow run release.yml --ref refs/heads/main --field tag=v0.2.0-rc.2" "$(run start-candidate.sh | tail -n 1)"
 expect "a candidate is what the scripts make" pass "$(prepared v0.2.0-rc.1)"
 expect "a candidate knows its version" 0.2.0-rc.1 "$(git show v0.2.0-rc.1:Cargo.toml | versions)"
 candidate=$(git rev-parse v0.2.0-rc.1)
@@ -158,9 +158,10 @@ land 'chore: release 0.2.0 (#7)'
 touch "$CALLS.broken"
 expect "a build that does not start is noticed" failed "$(run update-release.sh | head -n 1)"
 rm "$CALLS.broken"
-expect "a merged release is tagged, and built on the next try" "workflow run release.yml --ref main --field tag=v0.2.0" \
+expect "a merged release is tagged, and built on the next try" "workflow run release.yml --ref refs/heads/main --field tag=v0.2.0" \
   "$(run update-release.sh | tail -n 1)"
 expect "a merged release can be released from main" pass "$(released v0.2.0 'v0.2.0^{commit}')"
+expect "after that, its candidates cannot" "v0.2.0 is released, so it needs no more candidates" "$(released v0.2.0-rc.1 "$candidate")"
 expect "a changed one cannot" "$changed is not on main" "$(released v0.2.0 "$changed")"
 echo v0.2.0 >"$CALLS.published"
 expect "its tag is on main" "$(git rev-parse HEAD)" "$(git rev-parse 'v0.2.0^{commit}')"

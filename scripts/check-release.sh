@@ -20,6 +20,8 @@ tested=$commit
 [[ $version != *-* ]] || tested=$(git rev-parse --verify "$commit^")
 # In full, because a tag named origin/main would come first.
 git merge-base --is-ancestor "$tested" refs/remotes/origin/main || fail "$tested is not on main"
+[[ $version != *-* ]] || ! git rev-parse --verify --quiet "refs/tags/v${version%-*}" >/dev/null ||
+  fail "v${version%-*} is released, so it needs no more candidates"
 
 scripts/check-prepared.sh "$commit"
 changelog=$(mktemp)

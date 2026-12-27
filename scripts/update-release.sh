@@ -20,9 +20,9 @@ if [[ $version =~ ^[0-9.]+$ ]]; then
   fi
   if [[ $tagged == "$(git rev-parse HEAD)" ]]; then
     published=$(gh release list --exclude-drafts --limit 100 --json tagName --jq '.[].tagName')
-    # A tag that a workflow creates starts no other workflow. An earlier try may have
-    # failed after it created the tag.
-    grep -qxF "$tag" <<<"$published" || gh workflow run release.yml --ref main --field "tag=$tag"
+    # A tag starts nothing. An earlier try may have failed after it created the tag. The
+    # name is in full, because a tag could be called main.
+    grep -qxF "$tag" <<<"$published" || gh workflow run release.yml --ref refs/heads/main --field "tag=$tag"
     exit
   fi
 fi

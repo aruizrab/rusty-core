@@ -79,8 +79,9 @@ Before you run it, check that it was built from this repository. This needs the
 [GitHub CLI](https://cli.github.com), signed in to any account:
 
 ```sh
-tag=v0.3.0 # The release that you downloaded.
-ref=refs/heads/main # Only for v0.2.0, use refs/tags/v0.2.0 here.
+tag=v0.2.0 # The release that you downloaded.
+ref=refs/heads/main
+[ "$tag" != v0.2.0 ] || ref=refs/tags/v0.2.0 # It was signed for its tag, unlike later ones.
 file=rusty-core-$tag-x86_64-unknown-linux-musl.tar.gz
 gh attestation verify "$file" --repo aruizrab/rusty-core \
   --signer-workflow aruizrab/rusty-core/.github/workflows/release.yml \
@@ -90,8 +91,8 @@ gh attestation verify "$file" --repo aruizrab/rusty-core \
 It fails if someone changed the file, or if anything but the release workflow on our protected
 branch `main` made it. It does not notice an older release under a new name, but
 `./rusty-core --version` in the archive says which one it is. Add
-`--predicate-type https://cyclonedx.org/bom` to check the signed list of the crates in it (SBOM). `sha256sum --check --ignore-missing SHA256SUMS` finds a broken
-download, but does not show who made it.
+`--predicate-type https://cyclonedx.org/bom` to check the signed list of the crates in it (SBOM).
+`sha256sum --check --ignore-missing SHA256SUMS` finds a broken download, but does not show who made it.
 
 ## Documentation
 
