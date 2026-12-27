@@ -235,8 +235,8 @@ impl Control {
         Ok(Next::Wait)
     }
 
-    /// Lets every run that plays go on, by at most `inputs` events that its nodes handle, so that
-    /// calls do not have to wait long. `now` is the time that has passed since any moment, always
+    /// Lets every run that plays go on, by at most `inputs` events that its nodes handle or
+    /// intervals that it measures, so that calls do not have to wait long. `now` is the time that has passed since any moment, always
     /// the same one.
     ///
     /// Returns how long nothing has to be done if no call comes, or nothing if no run plays.

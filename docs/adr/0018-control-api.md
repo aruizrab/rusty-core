@@ -19,8 +19,9 @@ answered, so both are costly to change.
   the octets of a request, and returns those of the answer. It has no socket, thread or clock. A server and a Web
   Worker only carry octets, so a new call changes neither, and all callers get the same answers.
 - **Whoever owns it calls `advance` with the time that has passed**, and answers calls in between. Each time, only a
-  limited number of inputs is handled, so that a call does not wait for a long run. This works on the one thread of a
-  browser, and with an ordinary thread in a server.
+  limited number of inputs is handled and of intervals measured, so that a call does not wait for a long run. This works on
+  the one thread of a browser, and with an ordinary thread in a server. The runs are those of `rusty-core-playback`
+  ([ADR 17](0017-snapshots.md)), so the API has no rules of its own about time.
 - **It holds several runs**, because a fork is a run of its own. Each has a name that is never used again.
 - **Streams are pulled.** Each run keeps its newest events, up to a limit of memory. A stream is only a filter and a
   cursor, so a slow reader costs nothing. If it falls too far behind, it learns how many events it missed.

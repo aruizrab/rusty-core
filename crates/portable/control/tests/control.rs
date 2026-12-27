@@ -424,6 +424,49 @@ fn long_lists_are_refused() {
 }
 
 #[test]
+fn a_list_of_kinds_is_not_long() {
+    let mut control = Control::default();
+    let run = create(&mut control, PING).unwrap().run;
+    let mut ask = |count| {
+        let request = ListNodesRequest {
+            run: run.clone(),
+            kinds: vec![NodeKind::Amf.into(); count],
+            ..ListNodesRequest::default()
+        };
+        let nodes: Result<ListNodesResponse, _> = call(&mut control, "ListNodes", &request);
+        nodes
+    };
+    assert_eq!(ask(1000).unwrap().nodes.len(), 1);
+    assert_eq!(code(ask(1001)), Code::InvalidArgument);
+}
+
+/// Measurements are not inputs, but there can be millions of them while nothing else happens.
+/// Whoever wants to pause such a run must not have to wait until they are done.
+#[test]
+fn a_run_that_only_measures_does_not_keep_anybody_waiting() {
+    let yaml = PING.replace("capture:", "capture:\n  measure_every: 1ms");
+    let yaml = yaml.replace("at: 5s", "at: 5000h");
+    for speed in [None, Some(1000.0)] {
+        let mut control = Control::default();
+        let run = create(&mut control, &yaml).unwrap().run;
+        play(&mut control, &run, speed, None).unwrap();
+        // The second time, the clock has jumped.
+        for now in [Duration::ZERO, Duration::from_secs(3600)] {
+            let before = get(&mut control, &run).unwrap().events;
+            control.advance(now, 100);
+            let after = get(&mut control, &run).unwrap().events;
+            assert!(after - before < 10_000, "{after} events");
+        }
+        let later = get(&mut control, &run).unwrap();
+        assert!(later.events > 0);
+        assert_eq!(later.state(), RunState::Playing);
+        let pause = PauseRequest { run };
+        let paused: Run = call(&mut control, "Pause", &pause).unwrap();
+        assert_eq!(paused.state(), RunState::Paused);
+    }
+}
+
+#[test]
 fn a_stream_goes_on_from_its_cursor() {
     let mut control = Control::default();
     create(&mut control, PING).unwrap();

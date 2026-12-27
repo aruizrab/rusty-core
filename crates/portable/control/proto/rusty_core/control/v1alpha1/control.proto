@@ -153,7 +153,7 @@ message PauseRequest {
 
 message ListNodesRequest {
   string run = 1;
-  // Only nodes of these kinds. If empty, of all.
+  // Only nodes of these kinds. If empty, of all. At most 1000.
   repeated NodeKind kinds = 2;
   // Only nodes with these names. If empty, all. At most 1000, of at most 256 octets each.
   repeated string names = 3;

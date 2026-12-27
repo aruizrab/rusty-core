@@ -13,6 +13,7 @@ prost = "0.14.6"
 rusty-core-codec = { path = "../../pure/codec" }
 rusty-core-dataset = { path = "../dataset" }
 rusty-core-node.workspace = true
+rusty-core-playback = { path = "../playback" }
 rusty-core-scenario = { path = "../scenario" }
 rusty-core-setup = { path = "../setup" }
 rusty-core-ue = { path = "../../pure/ue" }

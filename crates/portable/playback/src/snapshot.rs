@@ -215,7 +215,7 @@ impl Restoring {
         }
     }
 
-    /// The same, but makes at most `most` steps.
+    /// The same, but makes at most `most` steps, as in [`Playback::advance`].
     ///
     /// # Errors
     ///
@@ -229,25 +229,27 @@ impl Restoring {
             playback, place, ..
         } = &mut self;
         for _ in 0..most {
-            if playback.place().steps >= place.steps {
+            let now = playback.place();
+            if now == *place {
                 break;
             }
-            if playback.next_step().is_none_or(|time| time > place.time) {
+            // Without another step, it can still measure until the time of the place.
+            let quiet = playback.next_step().is_none_or(|time| time > place.time);
+            if now.steps < place.steps && !quiet {
+                playback.step(observer);
+            } else if now.steps == place.steps
+                && quiet
+                && place.settled
+                && now.time <= place.time
+                && place.time <= playback.end()
+            {
+                playback.settle_towards(place.time, observer);
+            } else {
                 return Err(RestoreError::Changed);
             }
-            playback.step(observer);
-        }
-        if playback.place().steps < place.steps {
-            return Ok(Restored::Unfinished(self));
-        }
-        if place.settled
-            && place.time <= playback.end()
-            && playback.next_step().is_none_or(|time| time > place.time)
-        {
-            playback.settle(place.time, observer);
         }
         if playback.place() != *place {
-            return Err(RestoreError::Changed);
+            return Ok(Restored::Unfinished(self));
         }
         if playback.state_hash().map_err(RestoreError::State)? != self.state {
             return Err(RestoreError::Changed);

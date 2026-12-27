@@ -166,7 +166,9 @@ fn a_restored_run_can_be_somewhere_between_two_steps() {
 
 #[test]
 fn a_run_can_be_restored_in_slices() {
-    let mut original = start(PING);
+    // Nothing else counts but steps, because no interval ends before.
+    let yaml = PING.replace("capture:", "capture:\n  measure_every: 1h");
+    let mut original = start(&yaml);
     original.advance(Until::Steps(70), u64::MAX, &mut ());
     let snapshot = original.snapshot().unwrap();
 
@@ -187,7 +189,7 @@ fn a_run_can_be_restored_in_slices() {
     assert_eq!(slices, 3);
     assert_eq!(restored.snapshot().unwrap(), snapshot);
     let mut expected = Log::default();
-    start(PING).advance(Until::Steps(70), u64::MAX, &mut expected);
+    start(&yaml).advance(Until::Steps(70), u64::MAX, &mut expected);
     assert_eq!(log, expected);
 }
 
@@ -269,6 +271,48 @@ fn steps_from_message_to_message() {
     assert!(stops > 40, "{stops}");
     assert_eq!(log, whole);
     assert!(playback.has_ended());
+}
+
+/// Whoever advances a run in slices wants to do something else in between.
+#[test]
+fn a_long_time_in_which_nothing_happens_is_not_one_slice() {
+    let yaml = REGISTRATION.replace("capture:", "capture:\n  measure_every: 1ms");
+    let mut whole = start(&yaml);
+    let mut expected = Log::default();
+    to_the_end(&mut whole, &mut expected);
+
+    for until in [
+        Until::Time(Time::MAX),
+        Until::Steps(u64::MAX),
+        Until::Message,
+    ] {
+        let mut playback = start(&yaml);
+        let mut log = Log::default();
+        loop {
+            let seen = log.events.len();
+            let progress = playback.advance(until, 10, &mut log);
+            assert!(log.events.len() - seen < 1000, "that is too much at once");
+            if progress == Progress::Ended {
+                break;
+            }
+        }
+        assert_eq!(log, expected);
+        assert_eq!(playback.snapshot().unwrap(), whole.snapshot().unwrap());
+    }
+
+    let mut log = Log::default();
+    let mut restoring = Restoring::new(&whole.snapshot().unwrap()).unwrap();
+    let restored = loop {
+        let seen = log.events.len();
+        let next = restoring.advance(10, &mut log).unwrap();
+        assert!(log.events.len() - seen < 1000, "that is too much at once");
+        match next {
+            Restored::Done(playback) => break playback,
+            Restored::Unfinished(unfinished) => restoring = unfinished,
+        }
+    };
+    assert_eq!(log, expected);
+    assert_eq!(restored.place(), whole.place());
 }
 
 #[test]

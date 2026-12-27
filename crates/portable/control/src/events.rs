@@ -20,8 +20,11 @@ const MAX_SEEN: usize = 4096;
 const MAX_OCTETS: usize = 256 << 10;
 
 /// The newest events of a run.
+#[derive(Clone)]
 pub(crate) struct Events {
     rows: Rows,
+    /// The names of the nodes of the run.
+    names: BTreeMap<NodeId, String>,
     kept: VecDeque<api::Event>,
     /// How many there were before the first one that is kept.
     dropped: u64,
@@ -33,9 +36,14 @@ pub(crate) struct Events {
 }
 
 impl Events {
-    pub(crate) const fn new(faults: Vec<String>, max_octets: usize) -> Self {
+    pub(crate) const fn new(
+        faults: Vec<String>,
+        names: BTreeMap<NodeId, String>,
+        max_octets: usize,
+    ) -> Self {
         Self {
             rows: Rows::new(faults),
+            names,
             kept: VecDeque::new(),
             dropped: 0,
             octets: 0,
@@ -82,12 +90,9 @@ impl Events {
         }
     }
 
-    /// Watches a run whose nodes have these names.
-    pub(crate) const fn watch<'a>(&'a mut self, names: &'a BTreeMap<NodeId, String>) -> Watch<'a> {
-        Watch {
-            events: self,
-            names,
-        }
+    /// Watches the run.
+    pub(crate) const fn watch(&mut self) -> Watch<'_> {
+        Watch(self)
     }
 
     fn keep(&mut self, event: api::Event) {
@@ -107,19 +112,20 @@ fn size(event: &api::Event) -> usize {
 }
 
 /// Keeps what happens in a run.
-pub(crate) struct Watch<'a> {
-    events: &'a mut Events,
-    names: &'a BTreeMap<NodeId, String>,
-}
+pub(crate) struct Watch<'a>(&'a mut Events);
 
 impl Observer<AnyNode> for Watch<'_> {
     fn event(&mut self, event: &RunEvent<'_, Message, Timer, Event>) {
-        if self.events.problem.is_some() {
+        let Self(events) = self;
+        if events.problem.is_some() {
             return;
         }
-        match self.events.rows.next(event, self.names) {
-            Ok(row) => self.events.keep(row.into()),
-            Err(error) => self.events.problem = Some(cannot_show(event, &error)),
+        match events.rows.next(event, &events.names) {
+            Ok(row) => {
+                let row = row.into();
+                events.keep(row);
+            }
+            Err(error) => events.problem = Some(cannot_show(event, &error)),
         }
     }
 }

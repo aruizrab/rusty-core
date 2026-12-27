@@ -12,11 +12,17 @@ use crate::{Error, v1alpha1 as api};
 
 const DEFAULT_PAGE: u32 = 100;
 const MAX_PAGE: u32 = 1000;
+/// Also in `control.proto`. There are far fewer.
+const MAX_KINDS: usize = 1000;
 
 pub(crate) fn list(
     simulation: &Simulation,
     request: api::ListNodesRequest,
 ) -> Result<api::ListNodesResponse, Error> {
+    if request.kinds.len() > MAX_KINDS {
+        let message = format!("this asks for more than {MAX_KINDS} kinds of nodes");
+        return Err(Error::invalid(message));
+    }
     let kinds: BTreeSet<_> = request.kinds.into_iter().collect();
     for &kind in &kinds {
         if matches!(

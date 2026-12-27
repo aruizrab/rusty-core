@@ -3,6 +3,7 @@ use std::fmt;
 use rusty_core_node::{EventId, EventKind, Input, Observer, RunEvent, Time};
 use rusty_core_scenario::{Problem, Scenario};
 use rusty_core_setup::{AnyNode, Event, Message, SetupError, Simulation, Timer};
+use rusty_core_sim::Hook as _;
 use serde::{Deserialize, Serialize};
 
 /// One simulated run, which stands still unless somebody advances it.
@@ -48,7 +49,7 @@ pub enum Until {
 pub enum Progress {
     /// The run is where it should go, or was already past it.
     Reached,
-    /// It made as many steps as it was allowed to, and is not there yet.
+    /// It did as much as it was allowed to, and is not there yet.
     Limited,
     /// The scenario has ended.
     Ended,
@@ -142,7 +143,9 @@ impl Playback {
         next.filter(|time| *time <= self.end())
     }
 
-    /// Goes on until the run is where it should be, but makes at most `most` steps.
+    /// Goes on until the run is where it should be, but makes at most `most` steps. Each interval
+    /// that is measured counts as one too, because a long time in which nothing happens can have
+    /// millions of them.
     ///
     /// How often it stops in between changes nothing about the run.
     pub fn advance(
@@ -154,6 +157,7 @@ impl Playback {
         let end = self.end();
         let first = self.steps;
         let mut arrived = false;
+        let mut done = 0;
         loop {
             if self.has_ended() {
                 return Progress::Ended;
@@ -164,42 +168,60 @@ impl Playback {
                 Until::Steps(steps) => made >= steps,
                 Until::Message => arrived,
                 Until::Event(event) => self.simulation.sim.next_event() > event,
-                Until::Time(time) if time < end && next.is_none_or(|next| next > time) => {
-                    // It may be past that already, and time never goes back.
-                    if time >= self.simulation.sim.now() {
-                        self.settle(time, observer);
-                    }
-                    true
+                // It may be past that already, and time never goes back.
+                Until::Time(time) => {
+                    let now = self.simulation.sim.now();
+                    now > time || (now == time && self.settled)
                 }
-                Until::Time(_) => false,
             };
             if is_there {
                 return Progress::Reached;
             }
-            if next.is_none() {
-                // Nothing is left to do, but the run still measures until its end.
-                self.settle(end, observer);
-                return Progress::Ended;
-            }
-            if made >= most {
+            if done >= most {
                 return Progress::Limited;
             }
-            let mut watcher = Arrival(false);
-            self.step(&mut (&mut *observer, &mut watcher));
-            arrived = watcher.0;
+            done += 1;
+            // Nothing may be left to do, but the run still measures until its end.
+            let quiet = match until {
+                Until::Time(time) => time.min(end),
+                Until::Steps(_) | Until::Message | Until::Event(_) => end,
+            };
+            if next.is_none_or(|next| next > quiet) {
+                self.settle_towards(quiet, observer);
+                arrived = false;
+            } else {
+                let mut watcher = Arrival(false);
+                self.step(&mut (&mut *observer, &mut watcher));
+                arrived = watcher.0;
+            }
         }
     }
 
-    /// Makes one step. There has to be one.
+    /// Makes the next step, or ends an interval that is measured before it. There has to be a
+    /// step.
     pub(crate) fn step(&mut self, observer: &mut (impl Observer<AnyNode> + ?Sized)) {
-        self.simulation.sim.step(observer);
+        let sim = &mut self.simulation.sim;
+        if let Some(next) = sim.next_time()
+            && let Some(report) = sim.hook().next_report().filter(|report| *report < next)
+        {
+            self.settle_towards(report, observer);
+            return;
+        }
+        sim.step(observer);
         self.steps += 1;
         self.settled = false;
     }
 
-    /// Moves the time to `time`, before which no step may be left.
-    pub(crate) fn settle(&mut self, time: Time, observer: &mut (impl Observer<AnyNode> + ?Sized)) {
-        self.simulation.sim.run_until(time, observer);
+    /// Moves the time to `time`, before which no step may be left, or only to the end of the next
+    /// interval that is measured.
+    pub(crate) fn settle_towards(
+        &mut self,
+        time: Time,
+        observer: &mut (impl Observer<AnyNode> + ?Sized),
+    ) {
+        let sim = &mut self.simulation.sim;
+        let report = sim.hook().next_report().map(|report| report.max(sim.now()));
+        sim.run_until(report.map_or(time, |report| report.min(time)), observer);
         self.settled = true;
     }
 }
