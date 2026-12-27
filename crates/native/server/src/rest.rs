@@ -257,7 +257,13 @@ async fn try_answer(
     core: Core,
 ) -> Result<Response<Body>, Failure> {
     let held = Arc::clone(&body.held);
-    let (route, fields) = routes.find(&request.method, request.uri.path())?;
+    let path = request.uri.path();
+    if !is_well_encoded(path) {
+        let reason =
+            "the path has a % without the two digits of an octet, or text that is not UTF-8";
+        return Err(Status::invalid_argument(reason).into());
+    }
+    let (route, fields) = routes.find(&request.method, path)?;
     let query = request.uri.query().unwrap_or_default().to_owned();
     if route.has_body && !query.is_empty() {
         let reason = "the fields of this call belong in the body, not in the query";
@@ -310,11 +316,12 @@ async fn try_answer(
     Ok(respond_with(StatusCode::OK, LINES, body))
 }
 
-/// Whether a query can be read as it was meant. The parser replaces what it cannot read.
-fn is_well_encoded(query: &str) -> bool {
-    let mut encoded = query.split('%').skip(1).map(str::as_bytes);
+/// Whether a path or a query can be read as it was meant. The parsers replace what they cannot read,
+/// or leave it as it is.
+fn is_well_encoded(text: &str) -> bool {
+    let mut encoded = text.split('%').skip(1).map(str::as_bytes);
     encoded.all(|it| matches!(it, [a, b, ..] if a.is_ascii_hexdigit() && b.is_ascii_hexdigit()))
-        && percent_decode_str(query).decode_utf8().is_ok()
+        && percent_decode_str(text).decode_utf8().is_ok()
 }
 
 /// Makes the message of a call from what is in the body, the query and the path.

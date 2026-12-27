@@ -58,6 +58,11 @@ An event has the columns of the [event tables](datasets.md) of a recording, with
 has a `cursor`. If the connection breaks, go on with `after=<cursor>`. A reader that is too slow misses events, and
 `dropped` says how many. An answer without events only says how far the stream is.
 
+A run without a `speed` waits up to 10 ms in each turn for those who read its events, so it takes up to twice as long, and they
+usually miss nothing. That is no promise: with many readers, or a slow one, the run goes on without them. If you need every
+event, play in steps with `until_ns`, and after each read on from the last `cursor`, with `stop_at_newest=true`. Or record the run with
+[`sim`](datasets.md).
+
 ### REST
 
 - With `GET` and `DELETE`, fields are in the query: `page_size=10`, `filter.kinds=sent`. Repeat a name for a list.

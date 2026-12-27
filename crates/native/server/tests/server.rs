@@ -259,7 +259,6 @@ fn rest_says_what_is_wrong() {
         "GET /v1alpha1/runs/run-1/nodes/x",
         "GET /v1alpha1/runs/run-2",
         "GET /v1alpha1/runs/run-2/events",
-        "GET /v1alpha1/runs/%ff",
         "POST /v1alpha1/runs/run-1:stop",
         "POST /v1alpha1/runs/:play",
     ] {
@@ -288,6 +287,9 @@ fn rest_says_what_is_wrong() {
     ] {
         let line = format!("GET /v1alpha1/runs/run-1/{query}");
         is_error(&line, "", 400, "INVALID_ARGUMENT");
+    }
+    for line in ["GET /v1alpha1/runs/%ff", "GET /v1alpha1/runs/%zz"] {
+        is_error(line, "", 400, "INVALID_ARGUMENT");
     }
     let line = "GET /v1alpha1/runs/run-1/events?after=1";
     is_error(line, "", 400, "OUT_OF_RANGE");
