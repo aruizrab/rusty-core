@@ -56,7 +56,7 @@ The ping takes no time because nothing in this network is slow, until you
 |---|---|
 | `n1.pcapng`, `n2.pcapng`, `n3.pcapng`, `n4.pcapng` | Captures: the signaling between phone and core (N1), and between gNB and core (N2), the packets of phones (N3), and how the core controls its packet gateway, the UPF (N4) |
 | `n1-decrypted.pcapng` | A copy of N1 without encryption, because this scenario asks for it |
-| `events.parquet`, `events.jsonl` | Everything that happened, as a table in two formats |
+| `events.parquet` | Everything that happened, as a table. A scenario can [ask for JSONL](datasets.md#events) too, or instead |
 | `metrics.txt` | What was measured every second, for Prometheus |
 | `scenario.yaml`, `manifest.json` | What ran, and a checksum of each file |
 | `keys.json` | The test keys of the phone, because this scenario exports them |
