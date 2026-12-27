@@ -76,9 +76,10 @@ Two things change the time:
 - **How phones hide their identity.** This is about half of the work. With `profile_a`,
   the default, 100,000 phones take 19 s. Without it (`none`), they take 10 s, and with
   `profile_b` 47 s.
-- **The build.** The static binaries of a release use another memory allocator (musl). With
-  it, two runs took a third longer, and the memory was 0.99 GiB. That was before the changes
-  below.
+- **The build.** The static binaries of a release are built with musl. Its memory allocator lets only one
+  thread at a time allocate, so these binaries use [mimalloc](https://github.com/microsoft/mimalloc) instead.
+  On another machine than above, 100,000 phones took 29 s and 0.94 GiB with it, and 35 s and 0.96 GiB
+  without it.
 
 ## A run with everything
 
@@ -99,6 +100,31 @@ multiply it. The run has 332,000 events, 332 for each phone. Repeat it with GNU 
 ```sh
 cargo build --release
 /usr/bin/time -v target/release/rusty-core sim scenarios/first-dataset.yaml runs/first-dataset >/dev/null
+```
+
+## Many runs at once
+
+[`batch`](scenarios.md#many-at-once) runs scenarios side by side, one on each processor. These are 24 runs of
+[`first-dataset.yaml`](../scenarios/first-dataset.yaml) with different seeds, and 12 when recorded. Each has 1,000 phones
+for 60 s of virtual time:
+
+| At a time | Nothing recorded | Everything recorded |
+|---|---|---|
+| 1 | 8.5 to 9.0 s, 165 times real time | 11.9 to 12.4 s, 60 times real time |
+| 2 | 4.4 to 5.2 s, 300 times real time | 6.4 s, 113 times real time |
+| 4 | 2.3 to 2.7 s, 570 times real time | 3.3 to 3.4 s, 216 times real time |
+
+So four processors do three and a half times the work of one, and the memory grows with the runs that go on at the same time,
+here by about 35 MiB for each recorded one. With the allocator of [a release](#per-phone), the 24 runs took 2.9 s on four processors. With
+that of musl they took 15.5 s, more than on one.
+
+Measured on 27 December 2026 on a shared cloud machine with 4 processors, an Intel Xeon at 2.1 GHz. To
+repeat it:
+
+```sh
+cargo build --release
+target/release/rusty-core batch --seeds 1-24 --jobs 4 scenarios/first-dataset.yaml | tail -n 1
+target/release/rusty-core batch --seeds 1-12 --jobs 4 --record runs/many scenarios/first-dataset.yaml | tail -n 1
 ```
 
 ## Messages

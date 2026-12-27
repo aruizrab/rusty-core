@@ -51,7 +51,7 @@ impl Vm {
         std::fs::create_dir_all(&directory).unwrap();
         let (sender, output) = channel();
         let mut qemu = Command::new("qemu-system-x86_64");
-        // Half of the memory is for its files, among them the program and its tests.
+        // Its files have to fit in half of the memory, and the programs of `rusty-core` are most of them.
         qemu.args(["-accel", "kvm", "-accel", "tcg", "-cpu", "max", "-m", "512"])
             .args(["-nodefaults", "-no-user-config", "-display", "none"])
             .args(["-no-reboot", "-kernel"])
