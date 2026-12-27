@@ -131,7 +131,24 @@ pub struct LiveCapture {
     pub real_identities: bool,
     /// Whether to record the packets of phones, and not zeros in their place.
     pub user_packets: bool,
+    /// How many octets the files of a recording may have. It ends there.
+    pub size_limit: u64,
 }
+
+/// A size in a configuration.
+#[derive(Clone, Copy)]
+struct Mebibytes(u32);
+
+impl<'de> Deserialize<'de> for Mebibytes {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let why = "a size in MiB has to be a number from 1 to 4294967295";
+        let size = u32::deserialize(deserializer);
+        size.map(Self).map_err(|_| D::Error::custom(why))
+    }
+}
+
+/// How large a recording gets if the configuration does not say it.
+const SIZE_LIMIT_MIB: u32 = 10 * 1024;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -216,6 +233,8 @@ struct CaptureFile {
     real_identities: bool,
     #[serde(default)]
     user_packets: bool,
+    #[serde(default, deserialize_with = "present")]
+    size_limit_mib: Option<Spanned<Mebibytes>>,
 }
 
 impl Configuration {
@@ -279,6 +298,12 @@ impl Configuration {
         {
             let message = "`measure_every` has to be at least `1ms`".to_owned();
             problems.add(every.referenced, message);
+        }
+        if let Some(limit) = &file.capture.size_limit_mib
+            && limit.value.0 == 0
+        {
+            let message = "`size_limit_mib` has to be at least 1".to_owned();
+            problems.add(limit.referenced, message);
         }
         problems.into_result()?;
         Ok(file.into_configuration())
@@ -381,6 +406,7 @@ impl File {
             gnbs.collect()
         });
         let every = self.capture.measure_every;
+        let limit = self.capture.size_limit_mib;
         Configuration {
             plmn: self.network.plmn,
             slices,
@@ -403,6 +429,7 @@ impl File {
                 measure_every: every.map_or(MEASURE_EVERY, |every| every.value.0),
                 real_identities: self.capture.real_identities,
                 user_packets: self.capture.user_packets,
+                size_limit: u64::from(limit.map_or(SIZE_LIMIT_MIB, |limit| limit.value.0)) << 20,
             },
         }
     }

@@ -236,13 +236,8 @@ jobs:
         with:
           persist-credentials: false
       # Building UERANSIM takes over two minutes and gives the same each time, because its Dockerfile
-      # names a commit. So its layers are kept, and Docker finds them in check-simulators.sh. Only this
-      # image store, the default of new installations of Docker, can write them to a directory.
-      - run: |
-          sudo touch /etc/docker/daemon.json
-          settings=$(jq --slurp '(.[0] // {}) * {features: {"containerd-snapshotter": true}}' /etc/docker/daemon.json)
-          sudo tee /etc/docker/daemon.json <<<"$settings"
-          sudo systemctl restart docker
+      # names a commit. So its layers are kept, and Docker finds them in check-simulators.sh.
+      - run: scripts/use-containerd-images.sh
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         id: ueransim
         with:

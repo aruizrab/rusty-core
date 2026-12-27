@@ -12,9 +12,10 @@ when a release opens its first network port**, with the command [`run`](run.md).
 follow from a seed, a list says who may attach, what strangers make the core remember has a limit, and recordings leave out permanent
 identities and packets by default. Phones reach real networks only
 if the configuration says so, and then only public addresses. Released programs still leave out the command `run`, until
-what [#369](https://github.com/aruizrab/rusty-core/issues/369) lists is done. Fuzzing of the functions behind the decoders is missing too ([#302](https://github.com/aruizrab/rusty-core/issues/302)). Whoever builds it reads that first.
+what [#369](https://github.com/aruizrab/rusty-core/issues/369) lists is done. Whoever builds it reads that first.
 
-**It is not made for a production network**, now or with these fixed.
+**It is not made for a production network**, now or with these fixed. The [principles](principles.md#security) say which
+risks we accept for that reason.
 
 ## What is worth protecting
 
@@ -35,7 +36,7 @@ what [#369](https://github.com/aruizrab/rusty-core/issues/369) lists is done. Fu
 | Phone | Registers, opens data sessions, sends packets | No, not even after it has proved who it is |
 | gNB | Attaches to the AMF, passes on messages, carries packets to the UPF | With the phones that it serves. It can also take over any other phone, by saying that it moved there ([see below](#the-network-of-the-core)) |
 | Data network | Answers the packets of phones | No |
-| Another user or program on the same machine | Sends to the ports of `run`, also when only this machine reaches them. Reads recordings, if the user's system lets others read new files | No. `run` does not warn about it, except when others can read the file with keys ([#518](https://github.com/aruizrab/rusty-core/issues/518)) |
+| Another user or program on the same machine | Sends to the ports of `run`, also when only this machine reaches them. Reads recordings of simulations, if the user's system lets others read new files | No. Only the user can open a recording of `run`, and `run` warns if others can read the file with keys |
 | Another network (planned): another operator, 4G or voice | Serves our phones, or sends us theirs | No. It may act only for itself, after it proved who it is |
 | Core function | Serves the other functions | Yes in one process. Between processes only after it proved who it is (planned) |
 | Person or AI agent on the control API (planned) | Reads state, operates the core, changes the experiment | As far as their role goes |
@@ -64,7 +65,7 @@ what [#369](https://github.com/aruizrab/rusty-core/issues/369) lists is done. Fu
 | Measurements for Prometheus (TCP 9464) | Only in programs that were built with `run`, and only if the configuration opens it. Whoever reaches the port can read them, by default only the same machine | [run.md](run.md#prometheus) |
 | Release files | Signed programs for Linux, published since v0.2.0 | [README.md](../README.md#download-and-verify) |
 | Core on the landing page | The page runs only its own scenario, with faults that the visitor picks, inside the browser's sandbox. It has no way to reach another server: its content security policy forbids it, and the core for a page has no network access | [landing-page.md](landing-page.md) |
-| Container image | Only built by users themselves. It has no shell, runs as a normal user and can use only `NET_RAW`. The keys in `deploy` are public, for simulators on the same machine | [container.md](container.md) |
+| Container image | Published with each release after v0.2.0, for `linux/amd64` and `linux/arm64`, with the signed programs of that release. It has no shell, runs as a normal user and can use only `NET_RAW`. The keys in `deploy` are public, for simulators on the same machine | [container.md](container.md) |
 
 ### Planned
 
@@ -72,7 +73,6 @@ what [#369](https://github.com/aruizrab/rusty-core/issues/369) lists is done. Fu
 |---|---|---|---|
 | N2 (SCTP 38412) and N3 (UDP 2152) in released programs | Outside simulators connect to the core | Whoever reaches the port, or whoever has an address on the list of gNBs | The network around it. Encryption is [left to the operator](run.md#who-may-attach) |
 | Recordings opened in the console | A saved run opens in the browser | Whoever made the recording | [#299](https://github.com/aruizrab/rusty-core/issues/299) |
-| Published container image | Outside simulators connect to the core | | Signed provenance ([#460](https://github.com/aruizrab/rusty-core/issues/460)) |
 | Control API: gRPC and REST | A live core runs in the browser | Whoever reaches the port, and websites in the user's browser | Local machine only, a token for every caller, TLS beyond that machine, checks of `Host` and `Origin` ([#52](https://github.com/aruizrab/rusty-core/issues/52), [#61](https://github.com/aruizrab/rusty-core/issues/61)) |
 | MCP, for AI agents | AI agents operate the core | Agents, and texts that they read | Roles, a policy and an audit log ([#194](https://github.com/aruizrab/rusty-core/issues/194), [#195](https://github.com/aruizrab/rusty-core/issues/195), [#196](https://github.com/aruizrab/rusty-core/issues/196)) |
 | Python package for reinforcement learning, and text exported for language models | AI agents operate the core | The user. The text holds what came from phones and gNBs | The same limits as for a scenario ([#300](https://github.com/aruizrab/rusty-core/issues/300)), and no keys in the text ([#198](https://github.com/aruizrab/rusty-core/issues/198)) |
@@ -106,7 +106,7 @@ missing.
 
 | Threat | Likely | Damage | What stands in the way | Missing |
 |---|---|---|---|---|
-| A malformed message stops the core | High | **High** | Decoders return errors, set limits before they reserve memory and are [fuzzed](fuzzing.md) on each pull request and for hours every night. Scenarios can send damaged and random messages | **[#302](https://github.com/aruizrab/rusty-core/issues/302)** |
+| A malformed message stops the core | High | **High** | Decoders return errors, set limits before they reserve memory and are [fuzzed](fuzzing.md) on each pull request and for hours every night. So are the AMF on N2 and the UPF on N3 and N4, in the middle of a run with phones, which also shows whether they remember too much after a flood. Scenarios can send damaged and random messages | |
 | A phone claims to be another one | Medium | **High** | 5G-AKA or EAP-AKA'. A new connection replaces the old one only after the phone has proved who it is. Answers are compared in constant time. After a handover, the simulated gNB does not check who arrives, and no simulated phone abuses that | **[#494](https://github.com/aruizrab/rusty-core/issues/494)** |
 | Someone changes or repeats the signaling of a phone | Medium | **High** | Integrity protection is always on (128-NIA2), a count is accepted once, and new keys come before the counts run out (TS 33.501 §6.4.3.2, TS 24.501 §4.4.3.5) | Other algorithms: **[#41](https://github.com/aruizrab/rusty-core/issues/41)** |
 | Someone follows a phone by its identity | Medium | Medium | SUCI with both profiles, on by default. Temporary identities are random and change with each registration (TS 33.501 §6.12.2 and §6.12.3) | In `run`, they come from the operating system |
@@ -125,7 +125,7 @@ missing.
 | Someone opens many connections on N2 | Medium | Medium | There are at most 1024, and fewer accepted gNBs. Each can fill its buffers, which are 1.25 MiB, so all together can take more than a gigabyte. If answers for a gNB that takes nothing pile up, its connection ends at about 4 MiB. If there are 64 MiB for all, the one ends for which most is waiting, which can be a working gNB with a large burst (#504). Without a list of gNBs, whoever sets up as many as are accepted, 256 by default, keeps the others out | |
 | A stranger attaches as a gNB and gets the K_gNB of phones | Medium | **High** | Without configured addresses, only the same machine reaches the core, and it warns if others can attach. A [list](run.md#who-may-attach) limits addresses and identities. An identity in use is refused, and so are numbers of another gNB's phones, except in a Path Switch Request: with it, any accepted gNB can say that a phone moved there. Then it gets the packets for the phone and a key for its next move, and the phone loses its connection. The numbers count up, so they are easy to guess, and TS 38.413 has nothing against this. Nothing proves who a gNB is: one on the list can take the identity of another that is not connected, and an address can be forged unless a tunnel protects it | **[#311](https://github.com/aruizrab/rusty-core/issues/311)** |
 | Someone injects packets into tunnels, or closes them | Medium | **High** | Tunnel numbers are random, but the UPF answers only for those that are not in use, so whoever gets its answers can find the others by trying: everybody who reaches N3, or only the gNBs on a list. In `run`, the UPF drops packets that do not come from the address of the phone's gNB, and nothing on N3 closes a tunnel. An address over UDP is easy to forge, unless a tunnel protects it | **[#311](https://github.com/aruizrab/rusty-core/issues/311)**, **[#492](https://github.com/aruizrab/rusty-core/issues/492)** |
-| Someone floods N3 | Medium | Medium | What waits for the core has a limit, so the memory does too. But each packet, also for a tunnel that does not exist, is printed, and written to the recording if there is one: about 1 kB on disk for each. With a list of gNBs, packets from other addresses are only counted, but an address is easy to forge | [#480](https://github.com/aruizrab/rusty-core/issues/480) |
+| Someone floods N3 | Medium | Medium | What waits for the core has a limit, so the memory does too. But each packet, also for a tunnel that does not exist, is printed, and written to the recording if there is one: about 1 kB on disk for each. The recording ends at a [size](run.md#configuration), 10 GiB if the configuration does not say another, but what is printed has no limit. With a list of gNBs, packets from other addresses are only counted, but an address is easy to forge | [#531](https://github.com/aruizrab/rusty-core/issues/531) |
 | A gNB makes the UPF flood somebody with the packets of a phone | Medium | Medium | They never go to the N3 address of the core or to several machines at once, and to 127.0.0.1 only if N3 is on such an address itself. With a list, only to those on it. Without one, a gNB can name the address of a stranger, as in any 5G core | |
 | Someone reads N2, N3 or N4 | Medium | **High** | Nothing in the program. TS 33.501 §9.2, §9.3 and §9.9 ask for IPsec, unless the place is physically secure. [run.md](run.md#who-may-attach) says so, and shows a tunnel | **[#301](https://github.com/aruizrab/rusty-core/issues/301)**, **[#311](https://github.com/aruizrab/rusty-core/issues/311)** |
 | A stranger controls the UPF over N4 | Medium | **High** | The UPF accepts only SMFs from its configuration, and each only for its own sessions. An address over UDP is easy to forge | **[#301](https://github.com/aruizrab/rusty-core/issues/301)** |
@@ -168,7 +168,7 @@ missing.
 | Someone takes over the maintainer's account | Low | **High** | Nobody can push to `main` without a pull request and passing checks. Published releases cannot be changed. An owner of the account can still switch both off | |
 | A pull request steals a secret or poisons a release | Medium | **High** | The repository has no stored secrets. Forks get a token that can only read, and a release uses no cache | |
 | Something unreviewed gets into a release | Low | **High** | A release commit changes only the version and the changelog, and a check with the scripts of `main` makes it again and compares. If a person or an agent pushes to it, a workflow of `main` closes it. CI must have passed on the code. The job that makes it has the token of its run, no stored secret. Only a run of the release workflow on `main` makes files that pass the check in the readme. It refuses a tag whose commit does not come from `main`, before anything of that commit runs. An agent could merge the release pull request against the [rules](../GOVERNANCE.md#merging), but its checks start only after someone with write access approves them | |
-| A download was replaced | Low | **High** | Each file has signed provenance, which [the readme](../README.md#download-and-verify) shows how to check. Nobody is forced to | Container image: [#460](https://github.com/aruizrab/rusty-core/issues/460) |
+| A download was replaced | Low | **High** | Each file has signed provenance, which [the readme](../README.md#download-and-verify) shows how to check. The [container image](container.md#verify) has it too. Nobody is forced to | |
 
 ## What remains
 
@@ -178,8 +178,9 @@ Nothing is planned against these, so far:
   request. The workflow that closes it does not start for such a push. Its checks still wait for an approval, and
   the changed files show in it.
 - **A release that we did not make.** Someone with write access can push a version tag with a workflow of its own, and
-  publish other files on the releases page. They fail the check in the readme, but not the one that the
-  readme of v0.2.0 shows, and not everybody checks.
+  publish other files on the releases page, or another container image under our name. They fail the checks that the
+  readme and [container.md](container.md#verify) show, but files do not fail the one that the readme of v0.2.0 shows,
+  and not everybody checks.
 - **An old release under a new name.** The check in the readme says that a file was made from `main`, not which release it
   is, so older files with known holes pass under a new name. `rusty-core --version` shows what they are. Someone with
   write access can also tag a candidate on an old commit of `main`, and choose its number with other version tags.
