@@ -514,6 +514,7 @@ fn create_phone(
         k,
         opc,
         concealment_key,
+        slices: phone.requested_slices.clone(),
         movement,
     })?)
 }

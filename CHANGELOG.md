@@ -42,6 +42,8 @@ says how a new section is made.
   `PathSwitched`, and `HandedOver` and `PathNotSwitched` as the `reason` of `PhoneReleased`.
 - The last line of a run says how many packets were lost because a phone had just left for another
   gNB. A run does not fail because of them.
+- Phones can ask for slices, with the new key [`requested_slices`](docs/scenarios.md#format) in the scenario. The
+  core tells each phone which of them it may not use and why. In the events of a run, `SlicesRefused` is new.
 - gNBs whose phones can move between them connect to each other over Xn. `capture` and `faults` in a
   scenario know the new interface `xn`, and the key [`xn`](docs/scenarios.md#movement) of a gNB says to
   which others it connects. New in the events of a gNB are `XnSetUp`, `XnRefused`, `XnNotSetUp`,

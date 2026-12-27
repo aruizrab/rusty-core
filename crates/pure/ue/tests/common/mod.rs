@@ -90,6 +90,7 @@ pub(crate) fn config() -> Config {
         k: K::from_bytes([1; 16]),
         opc: Opc::from_bytes([2; 16]),
         concealment_key: None,
+        slices: Vec::new(),
         movement: None,
     }
 }
@@ -333,6 +334,7 @@ pub(crate) fn accept() -> RegistrationAccept {
         guti: Some(guti()),
         tracking_areas: None,
         allowed_slices: None,
+        refused_slices: Vec::new(),
         sessions: None,
         periodic_update_timer: None,
     }

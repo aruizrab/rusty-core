@@ -60,6 +60,7 @@ pub(crate) fn radio(
         k: keys.subscribers[&supi].k.clone(),
         opc: keys.subscribers[&supi].opc.clone(),
         concealment_key,
+        slices: vec![],
         movement: None,
     });
     let phone = AnyNode::Phone(Box::new(phone.unwrap()));
