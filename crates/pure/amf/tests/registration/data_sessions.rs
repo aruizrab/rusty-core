@@ -503,7 +503,7 @@ fn several_sessions_do_not_disturb_each_other() {
 }
 
 /// An SMF says that a session is gone. Returns what the AMF answers.
-fn notify(
+pub(crate) fn notify(
     network: &mut Network,
     smf: NodeId,
     number: u8,

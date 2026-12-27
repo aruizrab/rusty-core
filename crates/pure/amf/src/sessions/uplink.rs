@@ -417,7 +417,7 @@ impl Amf {
 
     /// Has the gNB let go of a session that it has, or may have. Without this, it would refuse
     /// another one with the same number (TS 38.413 §8.2.1.4).
-    pub(super) fn release_at_gnb(
+    pub(crate) fn release_at_gnb(
         &mut self,
         id: AmfUeNgapId,
         session: PduSessionId,

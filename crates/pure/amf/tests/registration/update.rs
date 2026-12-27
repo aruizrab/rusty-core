@@ -4,16 +4,19 @@ use std::collections::BTreeSet;
 
 use rusty_core_codec::{
     nas::{
-        self, GmmCause, RefusedSlice, RegistrationAccept, RegistrationComplete, RegistrationKind,
-        RegistrationReject, RegistrationRequest, SecurityContext, SliceRefusal,
+        self, GmmCause, NasContainer, RefusedSlice, RegistrationAccept, RegistrationComplete,
+        RegistrationKind, RegistrationReject, RegistrationRequest, SecurityContext, SliceRefusal,
         UeSecurityCapability,
     },
     ngap,
+    sbi::nsmf::Updated,
 };
 use rusty_core_types::PduSessionId;
 
 use crate::{
-    data_sessions::{FIRST, SECOND, answer, later, releases, say, session, update, with_sessions},
+    data_sessions::{
+        FIRST, SECOND, answer, answer_update, later, releases, say, session, update, with_sessions,
+    },
     network::*,
     recovery::{PHONE_TIMEOUT, protected},
 };
@@ -77,6 +80,24 @@ fn ends_the_sessions_that_the_phone_does_not_have() {
         assert_eq!(Some(after.guti), accept.guti);
         assert_ne!(after.guti, before.guti);
     }
+}
+
+/// What an SMF answers the phone waits until the phone has confirmed the update. Nobody would send
+/// it again.
+#[test]
+fn an_answer_of_an_smf_waits_for_the_update() {
+    let (mut network, mut phone) = with_sessions();
+    let asked = say(&mut network, &mut phone, later(5, 0xD1));
+    let request = changed(&network, None);
+    let log = network.uplink(protected(&mut phone, request));
+    accept(&mut phone, &log);
+    let answer = Updated {
+        nas: Some(NasContainer(vec![0x2E, 0xD3])),
+        gnb: None,
+    };
+    answer_update(&mut network, update(&asked.smf), Ok(answer)).assert_silent();
+    let log = network.uplink(protected(&mut phone, RegistrationComplete));
+    assert_eq!(log.n2.len(), 1, "{:?}", log.n2);
 }
 
 #[test]
