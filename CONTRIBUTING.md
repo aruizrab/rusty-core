@@ -79,11 +79,12 @@ scripts/check-tables.sh       # The same. Needs Python with duckdb.
 scripts/check-metrics.sh      # The same. Needs promtool, which is part of Prometheus.
 scripts/check-dataset.sh      # The same. Needs tshark, jq, promtool and Python with duckdb.
 scripts/check-quick-start.sh  # The same. Needs tshark and the client of DuckDB.
-scripts/fuzz.sh               # After changing the codec or SCTP. Needs cargo-fuzz.
+scripts/fuzz.sh               # After changing the codec or SCTP. Needs cargo-fuzz. See docs/fuzzing.md.
 scripts/check-sctp.sh         # After changing SCTP or `run`. Needs Ubuntu, QEMU and what the script lists.
 scripts/check-image.sh        # After changing the Dockerfile. Needs Docker.
 scripts/check-compose.sh      # After changing it or compose.yaml. Needs Docker.
 scripts/check-simulators.sh   # After changing it, compose.yaml or deploy. Needs Docker and a kernel with SCTP.
+(cd console && npm run check)  # After changing the console or the control API. Needs Node.js.
 scripts/measure-scale.sh      # After changing what a phone costs. Needs Linux, jq and valgrind.
 ```
 
@@ -101,6 +102,8 @@ The directory of a crate decides its rules, and CI enforces them.
 | `crates/pure` | Functions, simulated nodes, codecs, crypto, the scheduler | `no_std`. No I/O, clock, random source, async, global state or unordered map. Only [listed](crates/pure/allowed-dependencies.txt) external crates |
 | `crates/portable` | Code that needs the standard library and runs in the browser | Compiles to `wasm32-unknown-unknown`. No files, sockets, threads, clock, environment or unordered map; a test that needs one says why with `#[expect]` |
 | `crates/native` | The binary, sockets | None beyond the workspace lints |
+
+The web console is in `console`, in TypeScript. [Its readme](console/README.md) says how to work on it.
 
 A new crate copies the manifest of a neighbor. In a pure crate, use `alloc` for
 `Vec`, `String` and `BTreeMap`, `SmallMap` from `types` for the few things that each
@@ -129,7 +132,8 @@ Prefer the standard library, then a well-maintained crate. In the pull request,
 say why a new dependency is worth it. It must come from crates.io, have a license
 allowed in [`deny.toml`](deny.toml) and have no open advisory. Versions are
 locked in `Cargo.lock`, GitHub Actions are pinned by commit, and Dependabot
-proposes updates weekly.
+proposes updates weekly. Packages from npm follow the same rules, with
+`console/package-lock.json` and [checks of their own](console/README.md#packages).
 
 If the license is not on that list, the maintainer decides. Before you ask, add the
 dependency on your branch and run `cargo deny --all-features check licenses`, so that

@@ -1,6 +1,6 @@
 //! The event tables: one row for each event of a run.
 //!
-//! `docs/datasets.md` describes the columns. Both formats have the same rows.
+//! `docs/datasets.md` describes the columns. Each format has the same rows.
 
 mod jsonl;
 mod labels;
@@ -179,19 +179,23 @@ impl Rows {
     }
 }
 
-/// Both files.
+/// The files with the events, in each format that is wanted.
 pub(crate) struct Tables<W: Write + Send> {
     rows: Rows,
-    jsonl: Lines<W>,
-    parquet: ParquetTable<W>,
+    jsonl: Option<Lines<W>>,
+    parquet: Option<ParquetTable<W>>,
 }
 
 impl<W: Write + Send> Tables<W> {
-    pub(crate) fn new(faults: Vec<String>, jsonl: W, parquet: W) -> io::Result<Self> {
-        let parquet = ParquetTable::new(parquet)?;
+    pub(crate) fn new(
+        faults: Vec<String>,
+        jsonl: Option<W>,
+        parquet: Option<W>,
+    ) -> io::Result<Self> {
+        let parquet = parquet.map(ParquetTable::new).transpose()?;
         Ok(Self {
             rows: Rows::new(faults),
-            jsonl: Lines::new(jsonl),
+            jsonl: jsonl.map(Lines::new),
             parquet,
         })
     }
@@ -209,13 +213,20 @@ impl<W: Write + Send> Tables<W> {
         if let (Some(identities), Some(data)) = (identities, &mut row.content.data) {
             *data = identities.replace_in(data);
         }
-        self.jsonl.add(&row)?;
-        self.parquet.add(&row)
+        if let Some(jsonl) = &mut self.jsonl {
+            jsonl.add(&row)?;
+        }
+        if let Some(parquet) = &mut self.parquet {
+            parquet.add(&row)?;
+        }
+        Ok(())
     }
 
     /// Completes the files, and returns the one with JSONL first.
-    pub(crate) fn finish(self) -> io::Result<(W, W)> {
-        Ok((self.jsonl.finish()?, self.parquet.finish()?))
+    pub(crate) fn finish(self) -> io::Result<(Option<W>, Option<W>)> {
+        let jsonl = self.jsonl.map(Lines::finish).transpose()?;
+        let parquet = self.parquet.map(ParquetTable::finish).transpose()?;
+        Ok((jsonl, parquet))
     }
 }
 
@@ -599,6 +610,8 @@ fn measured_content(
         Part::Whole => {}
         Part::Slice(only) => slice = json!(only),
         Part::Cause(only) => cause = json!(only),
+        Part::NotPrepared(only) => cause = json!(only),
+        Part::Ended(only) => cause = json!(only),
     }
     Ok(Content {
         name: Some(what.name().into()),

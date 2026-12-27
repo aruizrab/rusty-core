@@ -20,14 +20,19 @@ if grep -q '^faults:' "$work/no-faults.yaml"; then
   echo "error: the faults are still in the scenario" >&2
   exit 1
 fi
+# By default there is only the Parquet file, so another run has both, to compare them.
+sed 's/^capture:$/&\n  tables: [parquet, jsonl]/' "$scenario" >"$work/both.yaml"
 cargo build --quiet --locked # Once, before the runs, which go on at the same time.
 record "$scenario" "$run" & first=$!
 record "$scenario" "$work/again" & second=$!
 record "$work/no-faults.yaml" "$work/no-faults" & third=$!
+record "$work/both.yaml" "$work/both" & fourth=$!
 wait "$first"
 wait "$second"
 wait "$third" || { tail -n 2 "$work/no-faults.txt" >&2; exit 1; }
+wait "$fourth"
 cmp "$run/manifest.json" "$work/again/manifest.json"
+cmp "$run/events.parquet" "$work/both/events.parquet"
 
 # The manifest has the right checksum of every other file, except host.json.
 jq -r '.files | to_entries[] | "\(.value.sha256)  \(.key)"' "$run/manifest.json" >"$work/sums"
@@ -35,7 +40,7 @@ jq -r '.files | to_entries[] | "\(.value.sha256)  \(.key)"' "$run/manifest.json"
 diff <(jq -r '.files | keys[]' "$run/manifest.json" | LC_ALL=C sort) \
   <(find "$run" -type f ! -name host.json ! -name manifest.json -printf '%f\n' | LC_ALL=C sort)
 
-scripts/check-tables.sh "$run"
+scripts/check-tables.sh "$work/both"
 scripts/check-metrics.sh "$run"
 
 "${PYTHON:-python3}" - "$run" "$work" <<'END'

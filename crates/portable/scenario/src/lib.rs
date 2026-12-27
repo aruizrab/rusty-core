@@ -197,6 +197,9 @@ pub struct Capture {
     /// Whether the dataset contains a copy of N1 without encryption.
     #[serde(skip_serializing_if = "is_off")]
     pub decrypted_n1: bool,
+    /// The formats of the event table, sorted. At least one.
+    #[serde(skip_serializing_if = "is_only_parquet")]
+    pub tables: Vec<TableFormat>,
     /// The length of the intervals for which measurements are computed.
     #[serde(
         serialize_with = "as_nanos",
@@ -415,6 +418,27 @@ pub struct Size {
     pub points: usize,
     /// Roughly how often a phone turns until the scenario ends, at most.
     pub turns: u64,
+}
+
+/// A format of the event table. Each has the same rows.
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, JsonSchema,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum TableFormat {
+    /// Lines of JSON.
+    Jsonl,
+    /// Apache Parquet.
+    Parquet,
+}
+
+impl TableFormat {
+    /// What a run writes without being asked.
+    pub(crate) const DEFAULT: [Self; 1] = [Self::Parquet];
+}
+
+fn is_only_parquet(tables: &[TableFormat]) -> bool {
+    tables == TableFormat::DEFAULT
 }
 
 /// Name of a gNB or phone: 1 to 63 lowercase letters, digits and hyphens.
