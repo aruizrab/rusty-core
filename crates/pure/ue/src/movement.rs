@@ -111,6 +111,12 @@ impl Phone {
         self.stop_arriving(ctx);
     }
 
+    /// Whether the phone waits for the gNB to which it was handed over.
+    pub(crate) fn is_arriving(&self) -> bool {
+        let moving = self.moving.as_ref();
+        moving.is_some_and(|moving| moving.arrival.is_some())
+    }
+
     /// The gNB of the phone answered, or the phone does not wait for that any more.
     pub(crate) fn stop_arriving(&mut self, ctx: &mut Ctx<'_>) {
         let timer = self

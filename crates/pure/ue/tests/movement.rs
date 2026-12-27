@@ -282,6 +282,26 @@ fn gives_up_a_new_gnb_that_does_not_answer() {
     assert_eq!(run(sim, 5).sent, []);
 }
 
+/// A packet can overtake the phone on its way to the new gNB, which does not know it then.
+#[test]
+fn a_phone_that_arrives_waits_for_the_answer_to_that() {
+    let to = EAST;
+    let command = Downlink::HandOver { to, identity: 7 };
+    let mut bench = Bench::registered_with(moving_config());
+    let sim = &mut bench.sim;
+    sim.send(WEST, PHONE, Message::Downlink(command), &mut ());
+    run(sim, 0);
+    let unknown = Message::Downlink(Downlink::NoConnection);
+    sim.send(EAST, PHONE, unknown.clone(), &mut ());
+    assert_eq!(run(sim, 0).sent, []);
+    sim.send(EAST, PHONE, Message::Downlink(Downlink::Arrived), &mut ());
+    assert_eq!(run(sim, 5).sent, []);
+    // Now it means the phone.
+    sim.send(EAST, PHONE, unknown, &mut ());
+    let sent = run(sim, 0).sent;
+    assert!(matches!(sent[..], [(EAST, Uplink::Listen(_))]), "{sent:?}");
+}
+
 /// Only its new gNB still talks to it.
 #[test]
 fn listens_to_its_new_gnb_after_a_handover() {

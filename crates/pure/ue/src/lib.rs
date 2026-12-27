@@ -505,6 +505,11 @@ impl Phone {
     }
 
     fn handle_downlink(&mut self, downlink: Downlink, ctx: &mut Ctx<'_>) {
+        // The answer to a packet that overtook the phone. The gNB refuses the phone itself with a
+        // release.
+        if downlink == Downlink::NoConnection && self.is_arriving() {
+            return;
+        }
         // Whatever it says, its gNB knows it.
         self.stop_arriving(ctx);
         if let Downlink::Data { session, packet } = downlink {

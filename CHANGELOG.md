@@ -71,6 +71,7 @@ says how a new section is made.
   `TunnelNotEnded` of a gNB and the message `XnU` are new.
 - gNBs without a connection over Xn pass such packets on through the UPF. A phone that is handed over through
   the AMF therefore loses none either, and the session of the UPF has a third pair of rules for up to 30 seconds.
+- A phone that missed that its gNB let it go no longer sends into nothing. The gNB tells it with the first packet.
 - Messages of a handover that name radio bearers are understood. Recordings of them keep everything but the keys, instead
   of only zeros.
 - With `run`, what a phone sends right after it moved or opened a session is no longer lost. It waits in the UPF until
