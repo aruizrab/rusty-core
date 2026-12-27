@@ -9,7 +9,7 @@ use rusty_core_codec::ngap::{
     InitialContextSetupResponse, InitialUeMessage, Message as Ngap, NgReset, NgSetupFailure,
     NgSetupResponse, Paging, RanUeNgapId, Received, TimeToWait, TriggeringMessage,
     UeContextReleaseCommand, UeContextReleaseComplete, UeContextReleaseRequest, UeNgapIds,
-    UplinkNasTransport,
+    UplinkNasTransport, UplinkRanStatusTransfer,
 };
 
 use crate::{
@@ -91,6 +91,16 @@ impl Gnb {
                 self.path_not_switched(&failure, ctx);
                 self.report_ignored(ids, ignored, ctx);
             }
+            // The gNB does not number packets, so it has no use for the status (TS 38.413 §8.4.7).
+            Ngap::DownlinkRanStatusTransfer(status) => {
+                let ids = (Some(status.amf_ue_id), Some(status.ran_ue_id));
+                if self
+                    .identify(status.amf_ue_id, status.ran_ue_id, ctx)
+                    .is_some()
+                {
+                    self.report_ignored(ids, ignored, ctx);
+                }
+            }
             Ngap::HandoverRequest(request) => self.expect_phone(&request, ignored, ctx),
             Ngap::HandoverCancelAcknowledge(answer) => {
                 let ids = (Some(answer.amf_ue_id), Some(answer.ran_ue_id));
@@ -137,6 +147,10 @@ impl Gnb {
             Ngap::HandoverNotify(message) => {
                 let ids = (Some(message.amf_ue_id), Some(message.ran_ue_id));
                 self.refuse(HandoverNotify::PROCEDURE_CODE, ids, ctx);
+            }
+            Ngap::UplinkRanStatusTransfer(message) => {
+                let ids = (Some(message.amf_ue_id), Some(message.ran_ue_id));
+                self.refuse(UplinkRanStatusTransfer::PROCEDURE_CODE, ids, ctx);
             }
             Ngap::HandoverCancel(message) => {
                 let ids = (Some(message.amf_ue_id), Some(message.ran_ue_id));
