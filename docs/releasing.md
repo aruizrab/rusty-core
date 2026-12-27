@@ -11,6 +11,11 @@ files. The version and the changelog come from the titles of the merged pull req
 Everything after that runs by itself: tag, build, signatures and publishing. Every step
 works in a browser, also on a phone.
 
+The tag alone starts nothing. The workflow that creates it starts
+[`release.yml`](../.github/workflows/release.yml) on `main`, which first checks that the tagged commit
+is a release made from `main`. Whoever can push could tag any commit with a `release.yml` of its own, but a
+file that it signs fails the [check in the readme](../README.md#download-and-verify), which asks for a run on `main`.
+
 ## Release candidate
 
 Open [Start a release candidate](https://github.com/aruizrab/rusty-core/actions/workflows/start-candidate.yml),
@@ -101,9 +106,11 @@ The maintainer sets these once under
 | `SHA256SUMS` | The checksums of these files |
 | `rusty-core-<tag>.sigstore.json` | The signed provenance of all of them, for tools that do not ask GitHub |
 
-The provenance says which workflow, commit and tag a file was built from. Sigstore signs
-it for the run of the workflow, so there is no key that we could lose. GitHub keeps it
-too, together with a signature that ties each SBOM to its archive.
+The provenance says which workflow signed a file, on which branch, and the commit of `main` that the
+workflow came from. The release itself can be another commit: its first 12 digits are in
+`rusty-core --version`, and the log of the workflow run has all of them. v0.2.0 and its
+candidate were signed for their tags instead. Sigstore signs the provenance for the run of the
+workflow, so there is no key that we could lose. GitHub keeps it too, together with a signature that ties each SBOM to its archive.
 
 The jobs that run code of our dependencies can neither sign nor write. That does not
 protect against a dependency that changes the binary while it is built:

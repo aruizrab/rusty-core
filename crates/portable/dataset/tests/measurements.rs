@@ -60,7 +60,9 @@ fn run(yaml: &str) -> Run {
         pages.extend(asking.current.take_changed(names));
         assert_eq!(asking.current.take_changed(names), None);
     }
+    let waiting = asking.recorder.waiting();
     let mut files = asking.recorder.finish().unwrap().files;
+    assert_eq!(files["metrics.txt"].len() as u64, waiting);
     let jsonl = String::from_utf8(files.remove("events.jsonl").unwrap()).unwrap();
     let rows = jsonl
         .lines()
@@ -395,12 +397,12 @@ fn handovers_are_measured_at_each_gnb() {
 #[test]
 fn a_failed_handover_says_why() {
     // The other gNB never answers.
-    let refused = run(&changed(
+    let unanswered = run(&changed(
         CAR,
         "at: 0s, do: delay, by: 50ms",
         "at: 5s, do: drop, from: east",
     ));
-    let west = refused.handovers("west");
+    let west = unanswered.handovers("west");
     let cause = r#"MM.HoPrepInterFail {"Xn":{"RadioNetwork":"TxnRelocPrepExpiry"}}"#;
     assert!(west[cause] > 0);
     // The last one still waits when the run ends.
@@ -408,7 +410,7 @@ fn a_failed_handover_says_why() {
     assert_eq!(west["MM.HoPrepInterSucc"], 0);
     let line = "fivegs_nrcellcu_mm_hoprepinterfail_total\
         {node=\"west\",cause=\"Xn(RadioNetwork(TxnRelocPrepExpiry))\"} ";
-    assert!(refused.metrics.contains(line), "{}", refused.metrics);
+    assert!(unanswered.metrics.contains(line), "{}", unanswered.metrics);
 }
 
 /// Counts everything again, from the rows of the events.

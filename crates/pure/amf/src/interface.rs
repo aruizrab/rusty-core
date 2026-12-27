@@ -202,8 +202,8 @@ pub enum Event {
         /// The slices.
         allowed: Vec<Snssai>,
     },
-    /// A phone did not confirm such a change, although it was told several times. It counts with
-    /// the slices that it had.
+    /// A phone did not confirm such a change, although it was told several times. It loses the
+    /// slices that went away, but gets no new ones before it is told again.
     SlicesNotConfirmed(AmfUeNgapId),
     /// Another set of AMFs has all slices of a phone. This AMF serves the phone all the same,
     /// with those that it has.

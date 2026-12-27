@@ -293,8 +293,10 @@ struct Handovers {
     lost: Vec<gnb::ReleaseReason>,
     /// How often a gNB asked for a handover on each path.
     paths: [u32; 2],
-    /// How often a gNB heard that nothing more comes in a tunnel.
+    /// How often a gNB heard that nothing more comes in a tunnel. Over Xn, both gNBs do.
     ended_tunnels: usize,
+    /// Packets and end markers that went from one gNB to another.
+    forwarded: u32,
     answers: u32,
 }
 
@@ -323,6 +325,10 @@ impl Observer<AnyNode> for Handovers {
                 _ => {}
             },
             EventKind::Reported(Event::Phone(ue::Event::PingAnswered { .. })) => self.answers += 1,
+            EventKind::Sent { message, .. } => {
+                let is_forwarded = matches!(message.with_keys(), Message::XnU(_));
+                self.forwarded += u32::from(is_forwarded);
+            }
             _ => {}
         }
     }
@@ -343,10 +349,15 @@ fn drive(scenario: &str) -> [u32; 2] {
     assert_eq!(log.failed, []);
     assert_eq!(log.lost, []);
     assert_eq!(log.answers, 700);
-    // Each phone has one session. After a handover through the AMF, that has the old gNB forget the
+    // Each phone has one session, and no packet gets lost over Xn. After a handover through the AMF, that has the old gNB forget the
     // phone too early (issue #433).
     if log.paths[0] == 0 {
-        assert_eq!(log.ended_tunnels, log.done.len());
+        assert_eq!(log.ended_tunnels, 2 * log.done.len());
+        for (_, node) in simulation.sim.nodes() {
+            if let AnyNode::Gnb(gnb) = node {
+                assert_eq!(gnb.lost_between_gnbs().count(), 0);
+            }
+        }
     }
     assert_eq!(known_phones(&simulation), 30);
     log.paths
@@ -367,6 +378,38 @@ fn a_phone_keeps_its_session_from_gnb_to_gnb() {
     assert_eq!(over_n2, 0);
     let unconnected = EXAMPLE.replace("    tracking_area", "    xn: []\n    tracking_area");
     assert_eq!(drive(&unconnected), [over_xn, 0]);
+}
+
+/// TS 38.300 §9.2.3.2.3: packets that reach the old gNB of a phone go on to the new one. Between gNBs
+/// that are not connected they get lost (issue #433).
+#[test]
+fn packets_follow_the_phones_over_xn() {
+    let delays = "
+  far: {at: 0s, do: delay, by: 30ms, interface: n6}
+  slow: {at: 0s, do: delay, by: 20ms, interface: radio}
+  slower: {at: 0s, do: delay, by: 5ms, interface: xn}
+timeline:";
+    let traffic = "traffic: {every: 40ms, timing: steady, \
+                   uplink: {packets: 1, octets: 60}, downlink: {packets: 3, octets: 200}}";
+    let busy = EXAMPLE.replacen("timeline:", &format!("faults:{delays}"), 1);
+    let busy = busy.replace("device: smartphone", traffic);
+    let unconnected = busy.replace("    tracking_area", "    xn: []\n    tracking_area");
+    for (yaml, is_connected) in [(busy, true), (unconnected, false)] {
+        let scenario = Scenario::parse(&yaml).expect("a valid scenario");
+        let mut simulation = Simulation::new(&scenario).expect("a scenario that can run");
+        let mut log = Handovers::default();
+        let end = Time::ZERO.after(scenario.stop.at);
+        simulation.sim.run_until(end, &mut log);
+        let mut missed = 0;
+        for (_, node) in simulation.sim.nodes() {
+            if let AnyNode::Phone(phone) = node {
+                let traffic = phone.traffic();
+                missed += traffic.wanted.packets - traffic.received.packets;
+            }
+        }
+        assert_eq!(missed == 0, is_connected, "{missed}");
+        assert_eq!(log.forwarded > 0, is_connected);
+    }
 }
 
 /// Whatever gets lost between the gNBs, the phone stays or comes back, and nobody waits for it

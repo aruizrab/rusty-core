@@ -719,5 +719,6 @@ impl Gnb {
         for session in sessions {
             ctx.emit(|| Event::SessionSetUp { phone, session });
         }
+        self.deliver_forwarded(ran_ue_id, ctx);
     }
 }

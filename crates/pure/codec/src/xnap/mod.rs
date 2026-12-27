@@ -18,8 +18,8 @@
 //! these types do not have is true here too, and many elements are types of that module. Some of
 //! those are encoded in another way here, such as the algorithms that a phone supports.
 //!
-//! Not implemented are the packets that the old gNB still has, which it could number and forward
-//! (SN Status Transfer, #433), lists of the cells that a gNB serves, restrictions on where a phone
+//! Not implemented are the numbers of the packets that the old gNB still has (SN Status Transfer,
+//! #433), lists of the cells that a gNB serves, restrictions on where a phone
 //! may go, orders to report its place, and rules for the protection of its traffic (#451).
 
 mod cause;
@@ -30,8 +30,8 @@ mod messages;
 
 pub use cause::{Cause, CauseMisc, CauseRadioNetwork};
 pub use elements::{
-    AdmittedSession, AmfRegion, History, RefusedSession, Sender, SessionToSetUp, TrackingAreas,
-    UeContext, UeXnapId,
+    AdmittedSession, AmfRegion, Forwarding, History, RefusedSession, Sender, SessionToSetUp,
+    TrackingAreas, UeContext, UeXnapId,
 };
 pub use error::DecodeError;
 pub use hide::without_keys;

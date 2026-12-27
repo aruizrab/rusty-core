@@ -60,6 +60,7 @@ fn a_small_configuration_serves_only_this_machine() {
     assert_eq!(found.capture.tables, [TableFormat::Parquet]);
     assert!(!found.capture.real_identities);
     assert!(!found.capture.user_packets);
+    assert_eq!(found.capture.size_limit, 10 << 30);
 }
 
 #[test]
@@ -73,7 +74,7 @@ n6: {access: sockets, allow: [192.168.1.0/24, 10.0.0.1]}
 gnbs:
   - {id: 000001/24, addresses: [192.0.2.10, '2001:db8::10', '::ffff:192.0.2.11']}
   - {id: 000001/22, addresses: [192.0.2.10]}
-capture: {interfaces: [n4, n2, n3], tables: [parquet], measure_every: 10s, real_identities: true}
+capture: {interfaces: [n4, n2, n3], tables: [parquet], measure_every: 10s, real_identities: true, size_limit_mib: 3}
 ";
     let found = Configuration::parse(yaml).unwrap();
     assert_eq!(found.ciphering, Ciphering::Nea0);
@@ -93,6 +94,7 @@ capture: {interfaces: [n4, n2, n3], tables: [parquet], measure_every: 10s, real_
     );
     assert_eq!(found.capture.tables, [TableFormat::Parquet]);
     assert_eq!(found.capture.measure_every, Duration::from_secs(10));
+    assert_eq!(found.capture.size_limit, 3 << 20);
     assert!(found.capture.real_identities);
     assert!(!found.capture.user_packets);
     let packets = yaml.replace("real_identities", "user_packets");
@@ -164,7 +166,7 @@ network: {plmn: 001-01, slices: [1, 1]}
 n2: {addresses: [0.0.0.0, 192.0.2.1, '::ffff:192.0.2.1']}
 n3: {address: 224.0.0.1}
 n6: {allow: [10.0.0.0/8]}
-capture: {interfaces: [n1, n2, n2, xn], measure_every: 1us}
+capture: {interfaces: [n1, n2, n2, xn], measure_every: 1us, size_limit_mib: 0}
 ";
     let expected = [
         "2:9: format 2 is not supported, this version reads format 1",
@@ -177,6 +179,7 @@ capture: {interfaces: [n1, n2, n2, xn], measure_every: 1us}
         "7:32: this interface is already on line 7",
         "7:36: gNBs outside do not send Xn to the core",
         "7:56: `measure_every` has to be at least `1ms`",
+        "7:77: `size_limit_mib` has to be at least 1",
     ];
     assert_eq!(problems(Configuration::parse(yaml)), expected);
     let written_as_ipv6 = "n2: {addresses: [\"::ffff:0.0.0.0\", \"::ffff:224.0.0.1\"]}\n";
@@ -185,6 +188,11 @@ capture: {interfaces: [n1, n2, n2, xn], measure_every: 1us}
     let none = SMALL.to_owned() + "n2: {addresses: []}\n";
     let expected = ["6:17: N2 needs at least one address"];
     assert_eq!(problems(Configuration::parse(&none)), expected);
+    for size in ["10GiB", "-1", "1.5", "4294967296"] {
+        let wrong = format!("{SMALL}capture: {{size_limit_mib: {size}}}\n");
+        let expected = ["6:27: a size in MiB has to be a number from 1 to 4294967295"];
+        assert_eq!(problems(Configuration::parse(&wrong)), expected, "{size}");
+    }
 }
 
 #[test]
