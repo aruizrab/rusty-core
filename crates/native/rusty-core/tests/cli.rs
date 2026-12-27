@@ -542,9 +542,9 @@ fn a_note_that_nobody_reads_does_not_stop_the_run() {
     assert_eq!(output.stdout, run(&["sim", REGISTRATION]).stdout);
 }
 
-#[cfg(not(all(feature = "run", target_os = "linux")))]
+#[cfg(not(target_os = "linux"))]
 #[test]
-fn says_that_run_is_left_out() {
+fn says_that_run_needs_linux() {
     let output = run(&["run", "core.yaml", "keys.yaml"]);
 
     assert_eq!(output.status.code(), Some(1));
@@ -552,7 +552,7 @@ fn says_that_run_is_left_out() {
     assert!(text.contains("docs/run.md"), "{text}");
 }
 
-#[cfg(all(feature = "run", target_os = "linux"))]
+#[cfg(target_os = "linux")]
 mod live {
     use std::os::unix::fs::PermissionsExt;
     use std::path::{Path, PathBuf};

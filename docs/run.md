@@ -4,13 +4,13 @@
 outside. [UERANSIM](https://github.com/aligungr/UERANSIM) and
 [PacketRusher](https://github.com/HewlettPackard/PacketRusher) use it on every pull request.
 
-**It is not in released programs yet** ([#369](https://github.com/aruizrab/rusty-core/issues/369)), because its
-security has to be read through once more as a whole. Until then, build it yourself, on Linux, and keep it on your own machine or in a network that only you use:
+It needs Linux, and [a released program](../README.md#download-and-verify) or one that you built. **It is made for
+experiments, not for a production network.** Nothing on the way to the radios is encrypted, so keep it on your own
+machine or in a network that only you use, or read [who may attach](#who-may-attach) first.
 
 ```sh
-cargo build --release --features run
-sudo setcap cap_net_raw+p target/release/rusty-core    # Not needed as root, or if the kernel has SCTP.
-target/release/rusty-core run core.yaml keys.yaml runs/first
+sudo setcap cap_net_raw+p rusty-core    # Not needed as root, or if the kernel has SCTP. See docs/sctp.md.
+./rusty-core run core.yaml keys.yaml runs/first
 ```
 
 It also runs [in a container](container.md), where one command starts it with either of the two.

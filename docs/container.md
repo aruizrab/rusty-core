@@ -13,10 +13,8 @@ docker pull ghcr.io/aruizrab/rusty-core:latest
 docker tag ghcr.io/aruizrab/rusty-core:latest rusty-core # The name that the rest of this page uses.
 ```
 
-**Published images leave out the command [`run`](run.md)**, as all released programs do
-([#369](https://github.com/aruizrab/rusty-core/issues/369)). To [connect simulators](#connect-simulators), build the
-image yourself, with Docker and a clone of this repository. That takes some minutes. Read
-[what `run` means](run.md#who-may-attach) before others can reach it.
+To build it yourself instead, you need Docker and a clone of this repository, and some minutes. Read
+[who may attach](run.md#who-may-attach) before others can reach the command [`run`](run.md) in it.
 
 ```sh
 docker build --tag rusty-core .
