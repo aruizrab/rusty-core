@@ -354,6 +354,17 @@ fn with_real_network(access: &str) -> String {
     format!("{CONFIGURATION}n6: {{{access}, allow: [198.51.100.1, 192.0.2.0/24]}}\n")
 }
 
+/// The unit test needs the rights of root.
+#[test]
+#[ignore = "needs a virtual machine"]
+fn an_error_that_may_pass_does_not_break_off() {
+    let mut lab = Lab::new("run-error", &OUR_V4, GNB_PORT, false);
+    lab.vm.run("ip link set lo up");
+    lab.vm
+        .run("unit-tests an_error_that_may_pass_does_not_break_off --ignored 2>&1");
+    lab.wait_for_line("test result: ok. 1 passed");
+}
+
 /// The host there sees the phone as `phone`.
 fn only_one_address_answers(run: &mut Run, phone: &str) {
     run.repeat(&Command::Register, Phone::is_registered);
