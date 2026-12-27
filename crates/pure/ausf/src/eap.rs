@@ -52,6 +52,9 @@ pub(crate) enum Verdict {
     Notify(Packet),
     /// The phone needs a challenge with another sequence number.
     Correct(Resynchronization),
+    /// This is not the answer to the last request, such as a copy of an older one. The one that
+    /// counts can still come.
+    Discard,
 }
 
 impl Conversation {
@@ -128,12 +131,18 @@ impl Conversation {
 
     /// Reads a response.
     pub(crate) fn judge(&mut self, packet: &Packet) -> Verdict {
-        let Stage::Challenged { rand, xres, k_aut } = &self.stage else {
+        // RFC 3748 §4.1.
+        if !packet.is_response_to(self.identifier) {
+            return Verdict::Discard;
+        }
+        let (rand, xres, k_aut) = match &self.stage {
+            Stage::Challenged { rand, xres, k_aut } => (rand, xres, k_aut),
+            // The last request has its answer, and the next one was not sent yet.
+            Stage::Correcting => return Verdict::Discard,
             // Whatever the phone says to a notification, this comes next (RFC 4187 §6.1).
-            return Verdict::Failure;
+            Stage::Failed => return Verdict::Failure,
         };
-        let message = Message::read(packet).ok();
-        match message.filter(|_| packet.identifier() == self.identifier) {
+        match Message::read(packet).ok() {
             // Both compare in constant time.
             Some(Message::ChallengeResponse { res, kdfs })
                 if packet.is_authentic(k_aut) && res == *xres && fits_offer(&kdfs) =>

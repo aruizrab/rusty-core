@@ -142,8 +142,14 @@ impl Packet {
     /// (RFC 3748 §2.3 and §4.1).
     #[must_use]
     pub fn answers(&self, request: &Self) -> bool {
+        self.is_response_to(request.identifier())
+    }
+
+    /// Like [`Packet::answers`], for the request with this number.
+    #[must_use]
+    pub fn is_response_to(&self, number: u8) -> bool {
         let (code, identifier, _) = self.parts();
-        code == RESPONSE && identifier == request.identifier()
+        code == RESPONSE && identifier == number
     }
 
     /// Whether the code in `AT_MAC` was made with this key (RFC 4187 §10.15). `false` if there

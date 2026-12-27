@@ -24,7 +24,7 @@
 //!
 //! If the sequence number does not fit the phone, the phone says so to the AUSF, which gets
 //! another challenge from the UDM. If the phone gives a wrong answer, it is told so with one
-//! more request before the failure.
+//! more request before the failure. Anything but the answer to the last request is dropped.
 //!
 //! `K_AUSF` is not kept afterwards, because nothing that needs it is implemented.
 
@@ -309,7 +309,8 @@ impl Ausf {
         })
     }
 
-    /// Reads what the phone said with EAP. `None` if the UDM has to answer first.
+    /// Reads what the phone said with EAP. `None` if the UDM has to answer first, or if this
+    /// needs no answer.
     fn continue_eap(
         &mut self,
         amf: NodeId,
@@ -361,6 +362,11 @@ impl Ausf {
                     resynchronization: Some(resynchronization),
                 };
                 self.ask_udm(amf, operation, Asked::Correct(request.clone()), ctx);
+                return None;
+            }
+            // An error would end the authentication in the AMF.
+            Verdict::Discard => {
+                ctx.emit(|| Event::Ignored);
                 return None;
             }
         }))

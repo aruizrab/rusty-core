@@ -330,8 +330,15 @@ impl Core {
     }
 
     fn send(&mut self, from: NodeId, message: impl Into<Message>) -> Log {
+        self.send_all(from, [message])
+    }
+
+    /// Sends messages that arrive at the same moment.
+    fn send_all<const N: usize>(&mut self, from: NodeId, messages: [impl Into<Message>; N]) -> Log {
         let mut log = Log::default();
-        self.sim.send(from, AUSF, message.into(), &mut log);
+        for message in messages {
+            self.sim.send(from, AUSF, message.into(), &mut log);
+        }
         self.sim.run_until(self.sim.now(), &mut log);
         self.written += &log.written;
         log
@@ -790,7 +797,7 @@ fn a_phone_like_that_of_ueransim_is_authenticated() {
 
 #[test]
 fn a_wrong_answer_with_eap_is_rejected_after_a_notification() {
-    let wrong: [fn(&Packet, EapAnswered) -> Packet; 9] = [
+    let wrong: [fn(&Packet, EapAnswered) -> Packet; 7] = [
         // Another RES, but the right code.
         |request, it| {
             let mut res = *it.res.as_bytes();
@@ -803,12 +810,6 @@ fn a_wrong_answer_with_eap_is_rejected_after_a_notification() {
             *octets.last_mut().unwrap() ^= 1;
             octets.try_into().unwrap()
         },
-        // Another number.
-        |request, it| {
-            eap::challenge_response(request.identifier().wrapping_add(1), &it.res, &it.k_aut)
-        },
-        // The request itself.
-        |request, _| request.clone(),
         |request, _| eap::nak(request.identifier()),
         |request, _| eap::notification_response(request.identifier()),
         // A function that was not offered.
@@ -830,6 +831,86 @@ fn a_wrong_answer_with_eap_is_rejected_after_a_notification() {
         assert_eq!(notification.identifier(), next);
         is_over(&mut core, started.context, &notification);
     }
+}
+
+/// The phone says something that is no answer to the last request, and nothing follows.
+fn is_dropped(core: &mut Core, context: AuthCtxId, packet: Packet) {
+    let recorded = core.recorded();
+    let request = core.request(ContinueEap {
+        context,
+        packet: Some(packet),
+    });
+    let log = core.send(AMF, nausf::Message::ContinueEap(request));
+    assert_eq!(log.received, []);
+    assert_eq!(log.reported, [Event::Ignored]);
+    assert_eq!(core.recorded(), recorded);
+}
+
+/// RFC 3748 §4.1.
+#[test]
+fn what_does_not_answer_the_last_eap_request_is_dropped() {
+    let mut core = Core::with_eap();
+    let started = core.start(suci(), "999-70").unwrap();
+    let request = eap_request(&started);
+    let answered = Phone::new(1).answer_eap(request).unwrap();
+    let (first, next) = (request.identifier(), request.identifier().wrapping_add(1));
+    let context = started.context;
+
+    // The phone has a challenge.
+    let other = eap::challenge_response(next, &answered.res, &answered.k_aut);
+    is_dropped(&mut core, context, other);
+    is_dropped(&mut core, context, eap::authentication_reject(next));
+    is_dropped(&mut core, context, request.clone());
+    is_dropped(&mut core, context, eap::success(first));
+    let saved = serde_json::to_string(&core.sim).unwrap();
+    let step = core.go_on(context, Some(answered.response));
+    assert!(matches!(step, Ok(EapStep::Success { .. })), "{step:?}");
+
+    // The other course from there: the phone is told that it failed.
+    core.sim = serde_json::from_str(&saved).unwrap();
+    let wrong = eap::nak(first);
+    let step = core.go_on(context, Some(wrong.clone()));
+    let Ok(EapStep::Request(notification)) = step else {
+        panic!("{step:?}");
+    };
+    is_dropped(&mut core, context, wrong);
+    is_dropped(&mut core, context, notification.clone());
+    is_over(&mut core, context, &notification);
+}
+
+/// An SBI message can arrive twice.
+#[test]
+fn a_repeated_request_does_not_disturb_the_udm_while_it_corrects_the_number() {
+    let mut core = Core::with_eap();
+    let mut phone = Phone::new(1);
+    let started = core.start(suci(), "999-70").unwrap();
+    let first = eap_request(&started);
+    let Ok(eap::Message::ChallengeRequest(challenge)) = eap::Message::read(first) else {
+        panic!("no challenge in {first:?}");
+    };
+    let auts = phone.synchronize(&challenge.rand, 5_000 << 5);
+    let refusal = eap::synchronization_failure(first.identifier(), auts, &[eap::KDF]);
+    let request = core.request(ContinueEap {
+        context: started.context,
+        packet: Some(refusal.clone()),
+    });
+    let question = nausf::Message::ContinueEap(request);
+    let both = [question.clone(), question];
+    let log = core.send_all(AMF, both);
+    let [nausf::Message::ContinueEapResponse(response)] = &log.received[..] else {
+        panic!("{:?}", log.received);
+    };
+    let Ok(EapStep::Request(second)) = &response.result else {
+        panic!("{response:?}");
+    };
+    assert_eq!(log.reported, [Event::Ignored]);
+    assert_eq!(core.recorded(), None);
+    // Now it has an older number.
+    is_dropped(&mut core, started.context, refusal);
+
+    let answered = phone.answer_eap(second).unwrap();
+    let step = core.go_on(started.context, Some(answered.response));
+    assert!(matches!(step, Ok(EapStep::Success { .. })), "{step:?}");
 }
 
 #[test]
