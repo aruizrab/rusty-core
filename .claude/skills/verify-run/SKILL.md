@@ -8,10 +8,10 @@ the command.
 
 ## 1. Build and start
 
-`run` needs Linux and a feature that is off by default. A build without it replaces the program:
+`run` needs Linux:
 
 ```sh
-cargo build --release --features run
+cargo build --release
 core=$PWD/target/release/rusty-core
 out=$(mktemp -d)
 cat >"$out/core.yaml" <<'END'
