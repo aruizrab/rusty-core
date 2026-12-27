@@ -444,6 +444,96 @@ fn a_packet_full_of_questions_gets_few_answers() {
 }
 
 #[test]
+fn a_packet_full_of_goodbyes_gets_few_answers() {
+    let mut script = Script::open(Config::default());
+    let cumulative = script.amf_first.wrapping_sub(1);
+    let goodbyes = vec![Chunk::Shutdown { cumulative }; 1000];
+    let answer = script.send(&goodbyes);
+    assert_eq!(names(&answer[..1]), ["SHUTDOWN ACK"]);
+    assert!(answer.len() <= 5);
+    assert!(script.send(&goodbyes).len() <= 5);
+}
+
+#[test]
+fn a_peer_that_keeps_saying_goodbye_is_given_up() {
+    let mut script = Script::open(Config::default());
+    let cumulative = script.amf_first.wrapping_sub(1);
+    // More often than the timer for SHUTDOWN ACK (RFC 9260 §9.2) goes off.
+    for _ in 0..2_000 {
+        let answer = script.send(&[Chunk::Shutdown { cumulative }]);
+        assert_eq!(names(&answer), ["SHUTDOWN ACK"]);
+        script.wait(millis(500));
+        if script.amf.closed().is_some() {
+            break;
+        }
+    }
+    assert_eq!(script.amf.closed(), Some(CloseReason::Unreachable));
+}
+
+#[test]
+fn only_one_acknowledgement_of_a_packet_counts() {
+    let mut script = Script::open(Config::default());
+    let id = script.amf.opened().unwrap();
+    for text in [b"a", b"b"] {
+        let sent = script
+            .amf
+            .call(script.now, |amf, ctx| amf.send(id, message(0, text), ctx));
+        sent.0.unwrap();
+    }
+    let first = script.amf_first;
+    // The second one breaks the protocol, which would end the association.
+    let never_sent = sack(first.wrapping_add(100), 100_000, &[]);
+    script.send(&[sack(first, 100_000, &[]), never_sent.clone()]);
+    assert_eq!(script.amf.closed(), None);
+    script.send(&[never_sent]);
+    assert_eq!(script.amf.closed(), Some(CloseReason::BrokenByPeer));
+}
+
+#[test]
+fn a_peer_can_take_back_what_it_acknowledged_far_behind() {
+    let mut script = Script::open(Config::default());
+    let id = script.amf.opened().unwrap();
+    for _ in 0..4 {
+        let sent = script
+            .amf
+            .call(script.now, |amf, ctx| amf.send(id, message(0, b"x"), ctx));
+        sent.0.unwrap();
+    }
+    let before = script.amf_first.wrapping_sub(1);
+    script.send(&[sack(before, 100_000, &[(2, 2), (4, 4)])]);
+    // The run ends before the fourth, which is now missing again (RFC 9260 §6.2.1).
+    script.send(&[sack(before, 100_000, &[(2, 2)])]);
+    let repeated = script.wait(Duration::from_secs(2));
+    let numbers: Vec<_> = chunks(&repeated)
+        .filter_map(|chunk| match chunk {
+            Chunk::Data(data) => Some(data.number.wrapping_sub(before)),
+            _ => None,
+        })
+        .collect();
+    assert!([1, 3, 4].iter().all(|number| numbers.contains(number)));
+    assert!(!numbers.contains(&2));
+}
+
+/// Fails only where a `usize` has 32 bits.
+#[test]
+fn the_window_of_a_peer_can_have_32_bits() {
+    let mut script = Script::open(Config::default());
+    let id = script.amf.opened().unwrap();
+    for text in [&[7; 100][..], b"y"] {
+        let sent = script
+            .amf
+            .call(script.now, |amf, ctx| amf.send(id, message(0, text), ctx));
+        sent.0.unwrap();
+    }
+    let before = script.amf_first.wrapping_sub(1);
+    // The last one takes the first message back, which then counts as lost.
+    for run in [(1, 1), (2, 2), (1, 1), (2, 2)] {
+        script.send(&[sack(before, u32::MAX, &[run])]);
+    }
+    assert_eq!(script.amf.closed(), None);
+}
+
+#[test]
 fn a_peer_cannot_make_us_store_more_than_the_window() {
     let config = Config {
         receive_window: 10_000,
@@ -847,6 +937,14 @@ fn our_own_numbers_can_pass_their_end() {
         assert_eq!((next.number, next.sequence), (number, sequence));
         script.send(&[sack(number, 100_000, &[])]);
     }
+}
+
+#[test]
+fn an_address_that_is_there_twice_is_refused() {
+    let mut rng = ChaCha8Rng::seed_from_u64(1);
+    let own = ip("192.0.2.2");
+    let endpoint = Endpoint::new(vec![own, own], AMF_PORT, Config::default(), &mut rng);
+    assert_eq!(endpoint.err(), Some(InvalidConfig::Address));
 }
 
 #[test]

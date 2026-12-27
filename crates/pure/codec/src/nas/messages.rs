@@ -12,16 +12,17 @@ use wire::GmmMessage as Wire;
 
 use super::{
     AccessType, Algorithm, DecodeError, EncodeError, GmmCause, IdentityType, KeySet,
-    MobileIdentity, NasContainer, RegistrationKind, RequestType, ServiceType, Timer,
+    MobileIdentity, NasContainer, RefusedSlice, RegistrationKind, RequestType, ServiceType, Timer,
     UeSecurityCapability,
     convert::{
         access_from_wire, access_to_wire, areas_from_wire, areas_to_wire, capability_from_wire,
         capability_to_wire, cause_from_wire, cause_to_wire, dnn_from_wire, dnn_to_wire,
         identity_from_wire, identity_to_wire, identity_type_from_wire, identity_type_to_wire,
         key_set_from_wire, key_set_to_wire, kind_from_wire, kind_to_wire, left_access_from_wire,
-        left_access_to_wire, request_from_wire, request_to_wire, s_tmsi_from_wire, s_tmsi_to_wire,
-        service_from_wire, service_to_wire, sessions_from_wire, sessions_to_wire, slice_from_wire,
-        slice_to_wire, slices_from_wire, slices_to_wire, timer_from_wire, timer_to_wire,
+        left_access_to_wire, refused_from_wire, refused_to_wire, request_from_wire,
+        request_to_wire, s_tmsi_from_wire, s_tmsi_to_wire, service_from_wire, service_to_wire,
+        sessions_from_wire, sessions_to_wire, slice_from_wire, slice_to_wire, slices_from_wire,
+        slices_to_wire, timer_from_wire, timer_to_wire,
     },
     envelope::Pdu,
     sm::{back_off_from_wire, back_off_to_wire},
@@ -273,6 +274,8 @@ pub struct RegistrationAccept {
     pub tracking_areas: Option<Vec<Tai>>,
     /// The slices it may use, 1 to 8.
     pub allowed_slices: Option<Vec<Snssai>>,
+    /// The slices that it asked for and may not use, up to 8.
+    pub refused_slices: Vec<RefusedSlice>,
     /// The sessions that the network has. If they are named, the phone drops all others.
     pub sessions: Option<BTreeSet<PduSessionId>>,
     /// How often it has to say that it is still there, T3512.
@@ -301,6 +304,7 @@ impl Convert for RegistrationAccept {
             },
             tracking_areas: wire.tai_list.as_ref().and_then(areas_from_wire),
             allowed_slices: wire.allowed_nssai.as_ref().and_then(slices_from_wire),
+            refused_slices: (wire.rejected_nssai.as_ref()).map_or_else(Vec::new, refused_from_wire),
             sessions: status_from_wire(wire.pdu_session_status),
             periodic_update_timer: wire.t3512_value.as_ref().and_then(timer_from_wire),
         })
@@ -318,8 +322,46 @@ impl Convert for RegistrationAccept {
         wire.allowed_nssai = (self.allowed_slices.as_ref())
             .map(|slices| slices_to_wire(slices, "allowed_slices"))
             .transpose()?;
+        wire.rejected_nssai = refused_to_wire(&self.refused_slices)?;
         wire.pdu_session_status = status_to_wire(self.sessions.as_ref())?;
         wire.t3512_value = self.periodic_update_timer.map(timer_to_wire).transpose()?;
+        Ok(wire)
+    }
+}
+
+/// The network refuses a phone (TS 24.501 §8.2.9).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RegistrationReject {
+    /// Why.
+    pub cause: GmmCause,
+    /// The slices that it asked for and may not use, up to 8.
+    pub refused_slices: Vec<RefusedSlice>,
+}
+
+impl RegistrationReject {
+    /// A refusal that is not about slices.
+    #[must_use]
+    pub const fn new(cause: GmmCause) -> Self {
+        Self {
+            cause,
+            refused_slices: Vec::new(),
+        }
+    }
+}
+
+impl Convert for RegistrationReject {
+    type Wire = wire::RegistrationReject;
+
+    fn from_wire(wire: Self::Wire) -> Result<Self, DecodeError> {
+        Ok(Self {
+            cause: cause_from_wire(wire.fgmm_cause),
+            refused_slices: (wire.rejected_nssai.as_ref()).map_or_else(Vec::new, refused_from_wire),
+        })
+    }
+
+    fn to_wire(&self) -> Result<Self::Wire, EncodeError> {
+        let mut wire = Self::Wire::new(cause_to_wire(self.cause));
+        wire.rejected_nssai = refused_to_wire(&self.refused_slices)?;
         Ok(wire)
     }
 }
@@ -381,8 +423,6 @@ macro_rules! cause_messages {
 }
 
 cause_messages! {
-    /// The network refuses a phone (TS 24.501 §8.2.9).
-    RegistrationReject,
     /// The phone refuses the security mode (TS 24.501 §8.2.27).
     SecurityModeReject,
     /// Reports an error (TS 24.501 §8.2.29).

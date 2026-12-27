@@ -369,7 +369,12 @@ impl Association {
         let mut messages = Vec::new();
         let mut flow = Continue(());
         let before = ctx.actions.len();
+        let mut has_sack = false;
         for chunk in packet.chunks() {
+            // Each costs a walk over what was sent, and nobody has a reason to send two.
+            if matches!(chunk, Chunk::Sack(_)) && core::mem::replace(&mut has_sack, true) {
+                continue;
+            }
             let answers = ctx.actions.len() < before + MAX_ANSWERS;
             flow = self.take(&chunk, path, answers, &mut messages, local, ctx);
             let stops = matches!(chunk, Chunk::Unknown { kind, .. } if kind & 0x80 == 0);
@@ -426,7 +431,7 @@ impl Association {
                 return self.note_arrival(arrived, local, ctx);
             }
             Chunk::Shutdown { cumulative } => {
-                return self.take_shutdown(*cumulative, path, local, ctx);
+                return self.take_shutdown(*cumulative, path, answers, local, ctx);
             }
             Chunk::Heartbeat(info) => {
                 // RFC 9260 §8.3.
@@ -709,6 +714,7 @@ impl Association {
         &mut self,
         cumulative: u32,
         path: usize,
+        answers: bool,
         local: &Local,
         ctx: &mut Ctx<'_>,
     ) -> Flow {
@@ -722,8 +728,15 @@ impl Association {
                     .acknowledge(cumulative, paths, &local.config, ctx.now);
                 self.note_arrival(arrived, local, ctx)
             }
-            Phase::ShutdownSent { .. } | Phase::ShutdownAckSent { .. } => {
+            Phase::ShutdownSent { .. } => {
                 self.acknowledge_shutdown(path, local, ctx);
+                Continue(())
+            }
+            Phase::ShutdownAckSent { .. } => {
+                // The timer goes on, because the number of repeats has a limit.
+                if answers {
+                    self.send_chunk(&Chunk::ShutdownAck, self.answer_path(path), local, ctx);
+                }
                 Continue(())
             }
         }
