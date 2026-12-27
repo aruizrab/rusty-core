@@ -257,12 +257,17 @@ mod tests {
     #[derive(Default)]
     struct Fake {
         room: Cell<usize>,
+        /// Whether the associations are closing.
+        closing: bool,
         sent: RefCell<Vec<(AssociationId, Message)>>,
         aborted: RefCell<Vec<AssociationId>>,
     }
 
     impl Carrier for &Fake {
         fn send(&self, association: AssociationId, message: Message) -> Result<(), SendError> {
+            if self.closing {
+                return Err(SendError::NotOpen);
+            }
             let room = self.room.get().checked_sub(1).ok_or(SendError::Full)?;
             self.room.set(room);
             self.sent.borrow_mut().push((association, message));
@@ -396,6 +401,21 @@ mod tests {
             connections.add(1, vec![1; length]);
             assert_eq!(lost(&connections.send()), [1]);
             assert_eq!(*carrier.aborted.borrow(), [GNB]);
+            assert!(!connections.is_waiting());
+        }
+    }
+
+    #[test]
+    fn a_closing_connection_keeps_nothing() {
+        let carrier = Fake {
+            closing: true,
+            ..Fake::default()
+        };
+        let mut connections = Connections::new(&carrier, None);
+        connections.handle(opened());
+        for _ in 0..3 {
+            connections.add(1, vec![1; ROOM / 2]);
+            assert_eq!(connections.send(), []);
             assert!(!connections.is_waiting());
         }
     }
