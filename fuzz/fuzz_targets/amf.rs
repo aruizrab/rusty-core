@@ -9,8 +9,9 @@ use rusty_core_setup::{AMF, AnyNode};
 
 mod attack;
 
-/// How much the AMF can remember of a few phones and as many strangers as it allows here,
-/// written as text. That is about 5,000 without an attack, and a flood is 1000 messages.
+/// How much the AMF can remember of a few phones some time after the attack, written as text. That
+/// is about 5,000, and a flood is 1000 messages. The strangers that it allows below would need more,
+/// but by then it has given them up.
 const MAX_STATE: usize = 10_000;
 
 /// How many connected phones the AMF lets in that never proved who they are.
