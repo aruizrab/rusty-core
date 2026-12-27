@@ -52,7 +52,7 @@ They are in the order in which we prefer to work, but [not a queue](../ROADMAP.m
 
 **Achieved when:** A population of phones opens data sessions while faults are injected, and the run produces events, KPIs, ground-truth labels and a manifest.
 
-Every run gives a pcapng per interface that Wireshark decodes, event tables in JSONL and Parquet, KPIs named after TS 28.552, Prometheus metrics, ground-truth label tables for faults and misbehaving UEs, and a manifest with scenario hash, seed, commit and checksums. The same scenario, seed and version give the same bytes, every time. One event bus per scenario carries every message on N1, N2, N3, N4 and SBI, every state transition, timer, KPI tick, fault and agent action as a typed event with causal links, to the dataset and to whoever is watching. Hooks can observe, mutate, delay or drop.
+Every run gives a pcapng per interface that Wireshark decodes, event tables in Parquet, JSONL or both as the scenario chooses, by default Parquet ([as decided on 2026-12-27](https://github.com/aruizrab/rusty-core/issues/453#issuecomment-8116224977)), KPIs named after TS 28.552, Prometheus metrics, ground-truth label tables for faults and misbehaving UEs, and a manifest with scenario hash, seed, commit and checksums. The same scenario, seed and version give the same bytes, every time. One event bus per scenario carries every message on N1, N2, N3, N4 and SBI, every state transition, timer, KPI tick, fault and agent action as a typed event with causal links, to the dataset and to whoever is watching. Hooks can observe, mutate, delay or drop.
 
 A schema-validated YAML document describes topology, UE populations, a timeline of events, faults and config changes, capture settings, a stop condition and the seed. Scenario plus seed plus version is the whole experiment.
 
@@ -63,7 +63,7 @@ Some of this comes with later milestones: agent actions and changes of the confi
 - UE profiles: device class, slice, traffic, and real GTP-U for a sampled subset of phones: [#46](https://github.com/aruizrab/rusty-core/issues/46)
 - UE profiles: misbehaviour: [#47](https://github.com/aruizrab/rusty-core/issues/47), [#271](https://github.com/aruizrab/rusty-core/issues/271)
 - Faults in the timeline, hooks that mutate, delay and drop, malformed input, and ground-truth labels: [#47](https://github.com/aruizrab/rusty-core/issues/47)
-- State transitions, KPI ticks and faults as events, in JSONL and Parquet: [#48](https://github.com/aruizrab/rusty-core/issues/48), [#49](https://github.com/aruizrab/rusty-core/issues/49), [#47](https://github.com/aruizrab/rusty-core/issues/47)
+- State transitions, KPI ticks and faults as events, in Parquet, JSONL or both: [#48](https://github.com/aruizrab/rusty-core/issues/48), [#49](https://github.com/aruizrab/rusty-core/issues/49), [#47](https://github.com/aruizrab/rusty-core/issues/47), [#453](https://github.com/aruizrab/rusty-core/issues/453)
 - KPIs named after TS 28.552, and Prometheus metrics: [#49](https://github.com/aruizrab/rusty-core/issues/49)
 - Capture of N1, N3 and N4: [#180](https://github.com/aruizrab/rusty-core/issues/180), [#131](https://github.com/aruizrab/rusty-core/issues/131)
 - A decrypted copy of the messages of phones, next to the real capture: [#290](https://github.com/aruizrab/rusty-core/issues/290)
@@ -99,7 +99,7 @@ A usable and aesthetic web console monitors runs, interacts with a live core and
 
 This milestone is the first part: monitoring and visualizing runs that are finished.
 
-- Open, read and visualize a saved run, also one from a stranger: [#57](https://github.com/aruizrab/rusty-core/issues/57), [#58](https://github.com/aruizrab/rusty-core/issues/58), [#59](https://github.com/aruizrab/rusty-core/issues/59), [#60](https://github.com/aruizrab/rusty-core/issues/60), [#299](https://github.com/aruizrab/rusty-core/issues/299)
+- Open, read and visualize a saved run, also one from a stranger: [#57](https://github.com/aruizrab/rusty-core/issues/57), [#58](https://github.com/aruizrab/rusty-core/issues/58), [#59](https://github.com/aruizrab/rusty-core/issues/59), [#60](https://github.com/aruizrab/rusty-core/issues/60), [#572](https://github.com/aruizrab/rusty-core/issues/572), [#299](https://github.com/aruizrab/rusty-core/issues/299)
 
 ### A live core runs in the browser
 
@@ -114,11 +114,11 @@ The web console interacts with a live core, on the user's machine or in the brow
 - The core packaged for a browser. CI already runs it as wasm: [#50](https://github.com/aruizrab/rusty-core/issues/50)
 - Landing page with a live core: [#53](https://github.com/aruizrab/rusty-core/issues/53)
 - Pause, step, snapshot, fork and restore. A saved run continues with the same bytes: [#51](https://github.com/aruizrab/rusty-core/issues/51), [#464](https://github.com/aruizrab/rusty-core/issues/464)
-- Play our own phones and gNBs in real time, then pause and step message by message: [#51](https://github.com/aruizrab/rusty-core/issues/51), [#64](https://github.com/aruizrab/rusty-core/issues/64)
+- Play our own phones and gNBs in real time, then pause and step message by message: [#51](https://github.com/aruizrab/rusty-core/issues/51), [#64](https://github.com/aruizrab/rusty-core/issues/64), [#558](https://github.com/aruizrab/rusty-core/issues/558)
 - Compare a fork with its parent: [#66](https://github.com/aruizrab/rusty-core/issues/66)
 - gRPC and REST, and reading state: [#52](https://github.com/aruizrab/rusty-core/issues/52)
 - Scenario actions: inject fault, spawn UEs: [#182](https://github.com/aruizrab/rusty-core/issues/182)
-- Follow and act on a live core in the console, and see its network map: [#64](https://github.com/aruizrab/rusty-core/issues/64), [#65](https://github.com/aruizrab/rusty-core/issues/65), [#66](https://github.com/aruizrab/rusty-core/issues/66), [#67](https://github.com/aruizrab/rusty-core/issues/67)
+- Follow and act on a live core in the console, and see its network map: [#64](https://github.com/aruizrab/rusty-core/issues/64), [#65](https://github.com/aruizrab/rusty-core/issues/65), [#66](https://github.com/aruizrab/rusty-core/issues/66), [#67](https://github.com/aruizrab/rusty-core/issues/67), [#556](https://github.com/aruizrab/rusty-core/issues/556), [#557](https://github.com/aruizrab/rusty-core/issues/557), [#559](https://github.com/aruizrab/rusty-core/issues/559)
 - A live session exports as a scenario: [#65](https://github.com/aruizrab/rusty-core/issues/65)
 - A core on the user's machine, with the command `serve`: [#61](https://github.com/aruizrab/rusty-core/issues/61)
 - A core in the browser: [#63](https://github.com/aruizrab/rusty-core/issues/63)
@@ -256,7 +256,7 @@ Genuine NAS (TS 24.501), NGAP with ASN.1 APER (TS 38.413), PFCP (TS 29.244), GTP
 No unsafe, every parser fuzzed, dependency and advisory checks, constant-time MAC and RES compares, zeroized keys, and secrets redacted from datasets and logs. Malformed input is a dataset feature, never a crash.
 
 - No unsafe, and dependency and advisory checks: [#1](https://github.com/aruizrab/rusty-core/issues/1), [#10](https://github.com/aruizrab/rusty-core/issues/10)
-- Every parser fuzzed: NAS, NGAP, PFCP, GTP-U and SCTP are, scenarios are not yet. Longer fuzzing, and of the functions too: [#13](https://github.com/aruizrab/rusty-core/issues/13), [#89](https://github.com/aruizrab/rusty-core/issues/89), [#85](https://github.com/aruizrab/rusty-core/issues/85), [#83](https://github.com/aruizrab/rusty-core/issues/83), [#302](https://github.com/aruizrab/rusty-core/issues/302)
+- Every parser fuzzed: NAS, NGAP, PFCP, GTP-U and SCTP are, scenarios are not yet. Longer fuzzing, and of the functions too: [#565](https://github.com/aruizrab/rusty-core/issues/565), [#13](https://github.com/aruizrab/rusty-core/issues/13), [#89](https://github.com/aruizrab/rusty-core/issues/89), [#85](https://github.com/aruizrab/rusty-core/issues/85), [#83](https://github.com/aruizrab/rusty-core/issues/83), [#302](https://github.com/aruizrab/rusty-core/issues/302)
 - Constant-time compares and zeroized keys: [#15](https://github.com/aruizrab/rusty-core/issues/15), [#93](https://github.com/aruizrab/rusty-core/issues/93)
 - Secrets redacted from events and the N2 capture: [#95](https://github.com/aruizrab/rusty-core/issues/95), [#117](https://github.com/aruizrab/rusty-core/issues/117), [#44](https://github.com/aruizrab/rusty-core/issues/44)
 - Secrets redacted from every other output: tables, captures, API responses, logs: [#48](https://github.com/aruizrab/rusty-core/issues/48), [#180](https://github.com/aruizrab/rusty-core/issues/180), [#185](https://github.com/aruizrab/rusty-core/issues/185), [#52](https://github.com/aruizrab/rusty-core/issues/52), [#191](https://github.com/aruizrab/rusty-core/issues/191), [#295](https://github.com/aruizrab/rusty-core/issues/295), [#298](https://github.com/aruizrab/rusty-core/issues/298)

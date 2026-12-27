@@ -132,6 +132,38 @@ impl Smf {
         self.send_release(id, messages, ctx);
     }
 
+    /// The AMF wants a session to end that the phone may have (TS 29.502 §5.2.2.3.12). The answer
+    /// says what to tell the phone and the gNB (TS 23.502 §4.3.4.2, step 3d).
+    pub(super) fn release_for_amf(
+        &mut self,
+        id: SmContextRef,
+        update: Asker,
+        ctx: &mut Ctx<'_, Self>,
+    ) {
+        let session = self.data_sessions.contexts.get(&id);
+        let is_offered = session.is_some_and(|session| session.stage.is_offered());
+        if is_offered {
+            // Which cause the phone gets is our choice (TS 24.501 §6.3.3.2). It learns from the
+            // AMF that it lost the slice.
+            return self.release_requested(id, update, None, ctx);
+        }
+        answer_update(update, Ok(Updated::default()), ctx);
+        self.end_unless_released(id, SmCause::RequestRejectedUnspecified, ctx);
+    }
+
+    /// Ends a session that the phone does not have yet, unless it ends already.
+    fn end_unless_released(&mut self, id: SmContextRef, cause: SmCause, ctx: &mut Ctx<'_, Self>) {
+        let session = self.data_sessions.contexts.get(&id);
+        match session.map(|session| &session.stage) {
+            Some(Stage::Checking { .. }) => {
+                let error = nsmf::Error::SystemFailure;
+                self.refuse(id, Refusal::new(error, cause), ctx);
+            }
+            Some(Stage::Creating { .. } | Stage::Postponed(_)) => self.reject_late(id, cause, ctx),
+            _ => {}
+        }
+    }
+
     /// The operator wants a session to end, whatever the phone does with it.
     pub(crate) fn commanded(&mut self, command: Command, ctx: &mut Ctx<'_, Self>) {
         let Command::ReleaseSession {
@@ -151,15 +183,10 @@ impl Smf {
         } else {
             cause
         };
-        match data.stage {
-            Stage::Checking { .. } => {
-                let error = nsmf::Error::SystemFailure;
-                self.refuse(id, Refusal::new(error, refusal), ctx);
-            }
-            Stage::Creating { .. } | Stage::Postponed(_) => self.reject_late(id, refusal, ctx),
-            // It ends already.
-            Stage::Releasing(_) => {}
-            _ => self.release_from_network(id, cause, ctx),
+        if data.stage.is_offered() {
+            self.release_from_network(id, cause, ctx);
+        } else {
+            self.end_unless_released(id, refusal, ctx);
         }
     }
 

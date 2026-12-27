@@ -88,8 +88,9 @@ fn told(sent: &[Sent]) -> Vec<(u64, HandoverState, Option<FromGnb>)> {
             gnb,
             user_plane,
             handover,
+            release,
         } = request.operation.clone();
-        assert_eq!((nas, user_plane), (None, None));
+        assert_eq!((nas, user_plane, release), (None, None, None));
         (context.0, handover.unwrap(), gnb)
     };
     updates(sent).iter().map(about).collect()
@@ -157,7 +158,7 @@ fn accepted(id: AmfUeNgapId, admitted: &[u8], failed: &[u8]) -> HandoverRequestA
 }
 
 /// The phone was told to go to the new gNB, with all sessions. Returns its number there.
-fn commanded(network: &mut Network) -> AmfUeNgapId {
+pub(crate) fn commanded(network: &mut Network) -> AmfUeNgapId {
     let id = prepare(network).amf_ue_id;
     let asked = network.n2_from(OTHER_GNB, accepted(id, &[5, 6], &[]));
     let answers = [5, 6].map(|octet| for_gnb(ToGnb::HandOver(Transfer(vec![octet]))));
@@ -166,7 +167,7 @@ fn commanded(network: &mut Network) -> AmfUeNgapId {
     id
 }
 
-fn arrived(id: AmfUeNgapId) -> HandoverNotify {
+pub(crate) fn arrived(id: AmfUeNgapId) -> HandoverNotify {
     HandoverNotify {
         amf_ue_id: id,
         ran_ue_id: NEW_RAN_ID,

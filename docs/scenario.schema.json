@@ -195,6 +195,18 @@
           "$ref": "#/$defs/Time",
           "default": "1s",
           "description": "The length of the intervals for which measurements are computed, such as the number\nof registrations. At least `1ms`."
+        },
+        "tables": {
+          "default": [
+            "parquet"
+          ],
+          "description": "The formats in which the table of events is written: `parquet`, `jsonl` or both. They have\nthe same rows, but `jsonl` takes many times the space of `parquet`.",
+          "items": {
+            "$ref": "#/$defs/TableFormat"
+          },
+          "minItems": 1,
+          "type": "array",
+          "uniqueItems": true
         }
       },
       "required": [
@@ -360,6 +372,12 @@
         "node": {
           "$ref": "#/$defs/Name",
           "description": "The node of `restart`: `amf`, `ausf`, `udm`, `smf`, `upf`, `nssf` or a gNB. The gNB\nof `disconnect`."
+        },
+        "skip": {
+          "description": "How many messages it lets pass that it would strike otherwise, before it strikes the\nfirst. None if absent.",
+          "format": "uint32",
+          "minimum": 1,
+          "type": "integer"
         },
         "to": {
           "$ref": "#/$defs/Name",
@@ -985,6 +1003,21 @@
         {
           "const": "unknown",
           "description": "The core does not know this phone.",
+          "type": "string"
+        }
+      ]
+    },
+    "TableFormat": {
+      "description": "A format of the event table. Each has the same rows.",
+      "oneOf": [
+        {
+          "const": "jsonl",
+          "description": "Lines of JSON.",
+          "type": "string"
+        },
+        {
+          "const": "parquet",
+          "description": "Apache Parquet.",
           "type": "string"
         }
       ]

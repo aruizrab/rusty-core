@@ -31,6 +31,9 @@ use crate::{eap, sbi::Challenge};
 
 /// Octets that ABBA has at least (TS 24.501 §9.11.3.10).
 const MIN_ABBA_LEN: usize = 2;
+/// The bits of the Configuration update indication (TS 24.501 §9.11.3.18).
+const ACKNOWLEDGE: u8 = 0b01;
+const REGISTER: u8 = 0b10;
 
 /// One message, between our type and that of the crate that knows the octets.
 trait Convert: Sized {
@@ -109,6 +112,8 @@ messages! {
     GmmStatus is FiveGmmStatus,
     UlNasTransport is UlNasTransport,
     DlNasTransport is DlNasTransport,
+    ConfigurationUpdateCommand is ConfigurationUpdateCommand,
+    ConfigurationUpdateComplete is ConfigurationUpdateComplete,
 }
 
 impl Message {
@@ -367,6 +372,52 @@ impl Convert for RegistrationReject {
     }
 }
 
+/// The network changes what a registered phone was told (TS 24.501 §8.2.19).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ConfigurationUpdateCommand {
+    /// Whether the phone has to say that it took this over.
+    pub acknowledge: bool,
+    /// Whether the phone has to register again.
+    pub register: bool,
+    /// Its new registration area, 1 to 16.
+    pub tracking_areas: Option<Vec<Tai>>,
+    /// The slices it may use from now on, 1 to 8.
+    pub allowed_slices: Option<Vec<Snssai>>,
+    /// The slices that it may not use, up to 8.
+    pub refused_slices: Vec<RefusedSlice>,
+}
+
+impl Convert for ConfigurationUpdateCommand {
+    type Wire = wire::ConfigurationUpdateCommand;
+
+    fn from_wire(wire: Self::Wire) -> Result<Self, DecodeError> {
+        let indication = wire.configuration_update_indication;
+        let is_set = |bit: u8| indication.as_ref().is_some_and(|it| it.value & bit != 0);
+        Ok(Self {
+            acknowledge: is_set(ACKNOWLEDGE),
+            register: is_set(REGISTER),
+            tracking_areas: wire.tai_list.as_ref().and_then(areas_from_wire),
+            allowed_slices: wire.allowed_nssai.as_ref().and_then(slices_from_wire),
+            refused_slices: (wire.rejected_nssai.as_ref()).map_or_else(Vec::new, refused_from_wire),
+        })
+    }
+
+    fn to_wire(&self) -> Result<Self::Wire, EncodeError> {
+        let mut wire = Self::Wire::new();
+        wire.configuration_update_indication = (self.acknowledge || self.register).then(|| {
+            wire::ConfigurationUpdateIndication::from_flags(self.acknowledge, self.register)
+        });
+        wire.tai_list = (self.tracking_areas.as_ref())
+            .map(|areas| areas_to_wire(areas))
+            .transpose()?;
+        wire.allowed_nssai = (self.allowed_slices.as_ref())
+            .map(|slices| slices_to_wire(slices, "allowed_slices"))
+            .transpose()?;
+        wire.rejected_nssai = refused_to_wire(&self.refused_slices)?;
+        Ok(wire)
+    }
+}
+
 /// Defines a message that has no elements which are implemented.
 macro_rules! empty_messages {
     ($($(#[$doc:meta])* $name:ident is $wire:ident,)*) => {$(
@@ -395,6 +446,8 @@ empty_messages! {
     DeregistrationAccept is DeregistrationAcceptUeOriginating,
     /// The phone goes because the network told it to (TS 24.501 §8.2.15).
     NetworkDeregistrationAccept is DeregistrationAcceptUeTerminated,
+    /// The phone took over what the network changed (TS 24.501 §8.2.20).
+    ConfigurationUpdateComplete is ConfigurationUpdateComplete,
 }
 
 /// Defines a message that has a cause and nothing else that is implemented.

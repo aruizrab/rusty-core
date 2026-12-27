@@ -2,7 +2,8 @@
 #
 # A network slice selection function (NSSF) decides which slices phones get. Slice 2 is away for
 # four seconds, and slice 3 is away in the tracking area of the second gNB. Phones that register
-# before, during and after that get different slices.
+# before, during and after that get different slices, and those that are registered learn what
+# changes. The meters have their data sessions in slice 2, so they lose them.
 # The format is described in docs/scenarios.md.
 format: 1
 seed: 1
@@ -31,6 +32,13 @@ groups:
     first_supi: imsi-999700000000001
     gnbs: [gnb-1, gnb-2]
     requested_slices: ["1", "2", "3"]
+    arrival: {start: 1s, pattern: steady, every: 1s}
+    open_session_after: 500ms
+  meters: # Both before the outage.
+    count: 2
+    first_supi: imsi-999700000000101
+    gnbs: [gnb-1]
+    requested_slices: ["2", "3"]
     arrival: {start: 1s, pattern: steady, every: 1s}
     open_session_after: 500ms
 

@@ -38,6 +38,8 @@ struct OnMessages {
     end: Time,
     /// In percent.
     chance: u8,
+    /// How many messages it still lets pass before it strikes one.
+    skip: u32,
     /// How many messages it can still strike. Any number if absent.
     left: Option<u32>,
     effect: Effect,
@@ -189,6 +191,7 @@ impl OnMessages {
             start,
             end: Time::ZERO.after(fault.until),
             chance: fault.chance,
+            skip: fault.skip.unwrap_or(0),
             left: fault.count,
             effect: match fault.effect {
                 MessageEffect::Drop => Effect::Drop,
@@ -214,6 +217,10 @@ impl OnMessages {
             && self.chances.below(100) < u64::from(self.chance)
             && (!matches!(self.effect, Effect::Change)
                 || octets(&mut sending.message.clone()).is_some());
+        if strikes && self.skip > 0 {
+            self.skip -= 1;
+            return false;
+        }
         if strikes && let Some(left) = &mut self.left {
             *left -= 1;
         }
@@ -296,7 +303,7 @@ const fn interface(message: &Message) -> Option<FaultInterface> {
         Message::Uplink(_) | Message::Downlink(_) => FaultInterface::Radio,
         Message::N2(_) => FaultInterface::N2,
         Message::N3(_) => FaultInterface::N3,
-        Message::Xn(_) => FaultInterface::Xn,
+        Message::Xn(_) | Message::XnU(_) => FaultInterface::Xn,
         Message::N4(_) => FaultInterface::N4,
         Message::N6(_) => FaultInterface::N6,
         Message::Namf(_)
@@ -319,7 +326,7 @@ const fn interface(message: &Message) -> Option<FaultInterface> {
 const fn octets(message: &mut Message) -> Option<&mut Vec<u8>> {
     match message {
         Message::N2(octets) | Message::Xn(octets) => Some(octets),
-        Message::N3(datagram) => Some(&mut datagram.octets),
+        Message::N3(datagram) | Message::XnU(datagram) => Some(&mut datagram.octets),
         Message::N4(datagram) => Some(&mut datagram.0),
         Message::N6(packet)
         | Message::Uplink(Uplink::Data { packet, .. })

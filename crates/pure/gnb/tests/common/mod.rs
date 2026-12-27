@@ -7,6 +7,8 @@
     reason = "not every test uses everything"
 )]
 
+pub(crate) mod xn;
+
 use rusty_core_codec::{
     ngap::{
         self, AmfUeNgapId, Cause, CauseNas, CellIdentity, CellSize, GlobalCell, KGnb, NasPdu,
@@ -53,6 +55,8 @@ pub(crate) enum Did {
     ToPhone(NodeId, Downlink),
     ToUpf(TunnelDatagram),
     ToGnb(NodeId, xnap::Message),
+    /// In a tunnel to another gNB, or about one.
+    Forwarded(NodeId, TunnelDatagram),
     Reported(Event),
 }
 
@@ -79,6 +83,7 @@ impl Observer<Gnb> for Recorder {
                     let received = xnap::Message::decode(octets).expect("a valid message");
                     Did::ToGnb(to, received.message)
                 }
+                Message::XnU(datagram) => Did::Forwarded(to, datagram.clone()),
                 Message::N2Lost | Message::Uplink(_) => panic!("a gNB sent {message:?}"),
             },
             EventKind::Reported(event) => Did::Reported(event.clone()),
@@ -326,6 +331,7 @@ pub(crate) fn handover_request() -> HandoverRequest {
                 uplink,
                 session_type,
                 flows,
+                forwarding: vec![Qfi::new(1).unwrap()],
             }],
             rrc: Transfer(rrc::HANDOVER_PREPARATION.to_vec()),
         },
@@ -338,4 +344,12 @@ pub(crate) fn handover_request() -> HandoverRequest {
             seconds: 10,
         }])),
     }
+}
+
+/// Gives an element that the receiver must understand a number that nobody uses.
+pub(crate) fn with_unknown_element(mut octets: Vec<u8>, id: u8) -> Vec<u8> {
+    let at = octets.windows(3).position(|part| part == [0, id, 0]);
+    let at = at.expect("the element is there and not optional");
+    octets[at..at + 2].copy_from_slice(&[0x7F, 0xFF]);
+    octets
 }

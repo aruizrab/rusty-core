@@ -10,7 +10,7 @@ The directory must not exist yet, so a run never overwrites another.
 
 [`first-dataset.yaml`](../scenarios/first-dataset.yaml) is a complete example: 1,000 phones with data
 sessions and traffic, six faults and four phones that misbehave. Record it with
-`cargo run --release`, which writes about 130 MB. Eleven phones never open
+`cargo run --release`, which writes about 24 MB. Eleven phones never open
 a session: nine that faults keep from registering before the run ends, and two that misbehave and are not told to
 open one.
 
@@ -23,7 +23,8 @@ breaks messages.
 |---|---|---|
 | `scenario.yaml` | A copy of the scenario file | By `sim` |
 | `configuration.yaml` | A copy of the [configuration](run.md#configuration), and never of the keys | By `run` |
-| `events.jsonl`, `events.parquet` | [Everything that happened](#events), as a table in two formats | Always |
+| `events.parquet` | [Everything that happened](#events), as a table | Always, unless `tables` in `capture` leaves it out |
+| `events.jsonl` | The same table as lines of JSON | If `tables` in `capture` has `jsonl` |
 | `metrics.txt` | The [measurements](#measurements) for Prometheus | Always |
 | `n1.pcapng` | The messages between phones and the AMF (NAS) | If `interfaces` in `capture` has `n1` |
 | `n1-decrypted.pcapng` | The same, [without encryption](#encrypted-messages) | If `decrypted_n1` in `capture` is `true` |
@@ -31,6 +32,7 @@ breaks messages.
 | `n3.pcapng` | The packets of phones in tunnels (GTP-U) between gNBs and the UPF | If `interfaces` has `n3` |
 | `n4.pcapng` | The messages between SMF and UPF (PFCP) | If `interfaces` has `n4` |
 | `xn.pcapng` | The messages between gNBs that [moving phones](scenarios.md#movement) share (XnAP) | If `interfaces` has `xn` |
+| `xn-u.pcapng` | The packets that go from the old gNB of a phone to the new one, in tunnels (GTP-U) | If `interfaces` has `xn` |
 | `keys.json` | The test keys of the phones | If `export_keys` in `capture` is `true` |
 | `manifest.json` | What ran, and a checksum of each file above | Always, last |
 | `host.json` | When the run started, how long it took and on what kind of machine | Always |
@@ -67,12 +69,24 @@ Parquet files also depend on the program that writes them, so its version is fix
 | `hidden_user_packets` | `true` if the packets of phones are zeros. Otherwise this key is missing |
 | `parent` | Only of a [fork](playing.md#fork): `snapshot`, the SHA-256 of the snapshot that it comes from, as `save` wrote it, and `until`, up to when both runs are the same: the time (`time_ns`) and the number of the first event that can differ (`next_event`) |
 | `stopped` | Only if somebody [stopped the run](playing.md) before its scenario ended: the time (`time_ns`), and the number that the next event would have had (`next_event`). `sim` runs further, so it gives another dataset |
-| `tables` | Version of the columns of the [event tables](#events) (`schema`), and what wrote the Parquet file (`parquet_writer`) |
+| `tables` | Version of the columns of the [event tables](#events) (`schema`), and what wrote the Parquet file (`parquet_writer`), if there is one |
 | `files` | Length in octets and SHA-256 of each file |
 
 ## Events
 
-`events.jsonl` and `events.parquet` have the same rows, one for each event, in the order
+A run writes its events as Parquet. `capture` can ask for lines of JSON (JSONL) instead, or for both:
+
+```yaml
+capture:
+  interfaces: []
+  tables: [parquet, jsonl]   # Or only one of them. Without this line, [parquet].
+```
+
+JSONL is easy to read with any text tool. But it writes each octet of a message as two digits, so with much traffic it
+takes many times the space, and most of the time that recording adds ([numbers](performance.md#recording-traffic)). `files` in
+the manifest says which ones a run has. There is no run without any, because every recording has its events.
+
+Both formats have the same rows, one for each event, in the order
 in which things happened. Any tool for tables reads them. With
 [DuckDB](https://duckdb.org), this shows what the nodes reported:
 
@@ -135,7 +149,7 @@ is the number of the node, as in its `started` row.
 |---|---|---|
 | `n1` | Phone and gNB, for the AMF | The NAS message in `octets`. One that its header calls encrypted has no `name`, also with `nea0` |
 | `radio` | Phone and gNB | Everything else on the radio, which is not encoded. User packets are in `octets` |
-| `n2`, `n3`, `n4`, `xn` | As in the [captures](#capture) | The NGAP, GTP-U, PFCP or XnAP message in `octets`. It has no `name` if it cannot be read |
+| `n2`, `n3`, `n4`, `xn` | As in the [captures](#capture) | The NGAP, GTP-U, PFCP or XnAP message in `octets`. On `xn` there is also GTP-U. It has no `name` if it cannot be read |
 | `n6` | UPF and data network | The IP packet in `octets` |
 | `namf`, `nausf`, `nnssf`, `nsmf`, `nudm` | Core functions, by the service that they use | The request or response in `data`, because it is not encoded. Octets in it are lists of numbers |
 | `command` | The timeline and a phone, the AMF, an SMF or the NSSF | What the [step](scenarios.md#steps) or [outage](scenarios.md#slices) makes it do |
@@ -219,7 +233,7 @@ At the end of each, the [table](#events) gets a row for each measurement:
 | `cause` | The last event that changed the value. For a maximum, the one that reached it |
 | `data` | `value`, the length of the interval as `interval_ns`, and for some `slice` or `cause` |
 
-The Parquet file is much faster to read for this than the JSONL file. This gives the registered phones
+The Parquet file is much faster to read for this than a JSONL file. This gives the registered phones
 over time:
 
 ```sql
@@ -240,12 +254,23 @@ FROM 'runs/first/events.parquet' WHERE name = 'RM.RegisteredSubNbrMean' ORDER BY
 | `SM.PduSessionTimeMean`, `SM.PduSessionTimeMax` | §5.3.1.11, §5.3.1.12 | Milliseconds from the request of the AMF until the SMF hears that the gNB is ready, by `slice` |
 | `GTP.InDataPktN3UPF`, `GTP.InDataOctN3UPF` | §5.4.1.1, §5.4.1.3 | User packets that the UPF got from gNBs, and their octets with the GTP-U header |
 | `GTP.OutDataPktN3UPF`, `GTP.OutDataOctN3UPF` | §5.4.1.2, §5.4.1.4 | The same from the UPF to gNBs |
+| `MM.HoPrepInterReq` | §5.1.1.6.1.1 | [Handovers](scenarios.md#movement) that this gNB asked for, over Xn or N2 |
+| `MM.HoPrepInterSucc` | §5.1.1.6.1.2 | Those that the other gNB agreed to |
+| `MM.HoPrepInterFail` | §5.1.1.6.1.3 | Those that were refused or given up before the phone left, by `cause` |
+| `MM.HoResAlloInterReq` | §5.1.1.6.1.4 | Handovers to this gNB that another one asked for |
+| `MM.HoResAlloInterSucc` | §5.1.1.6.1.5 | Those that this gNB agreed to |
+| `MM.HoResAlloInterFail` | §5.1.1.6.1.6 | Those that it refused, by `cause` |
+| `MM.HoExeInterReq` | §5.1.1.6.1.7 | Phones that this gNB told to go to another one |
+| `MM.HoExeInterSucc` | §5.1.1.6.1.8 | Those that arrived there, as the other gNB or the AMF said |
+| `MM.HoExeInterFail` | §5.1.1.6.1.9 | Those whose connection ended here for another reason, by `cause` |
+| `MM.HoExeInterReq.TimeMean`, `MM.HoExeInterReq.TimeMax` | §5.1.1.6.1.10, §5.1.1.6.1.11 | Milliseconds from telling the phone to go until this gNB hears that it arrived |
 
 What happens at the end of an interval still belongs to it, and not to the next one. What happens at
 the start of the run belongs to the first. The last interval ends with the run and can be shorter.
 
 A time has no row if nothing was timed in the interval, and a failure has none before the first with
-its cause. Everything else has a row for each interval, also if it is 0.
+its cause. The rows of a gNB begin with its first handover. Everything else has a row for each interval,
+also if it is 0.
 
 What differs from TS 28.552, or is easy to misread:
 
@@ -253,16 +278,39 @@ What differs from TS 28.552, or is easy to misread:
   as it stood, and then the mean is rounded.
 - **Times are virtual.** Nodes and messages take no time unless a [fault](scenarios.md#faults)
   delays them, so times are often 0.
-- **Not everything is split.** What the AMF and the UPF do is not split by slice, and requests for
-  sessions are not split by their type, because all of them are initial ones. A slice is in `data`
-  and not at the end of the name.
+- **Not everything is split.** What the AMF, the UPF and gNBs do is not split by slice, handovers are
+  not split by the other gNB, and requests for sessions are not split by their type, because all of
+  them are initial ones. A slice is in `data` and not at the end of the name.
 - **A session can fail after it was created.** The SMF agrees before the UPF and the gNB are
   ready. If they fail, no measurement counts that as a failure, but the session is never open.
-- **A request that arrives twice counts twice**, for example because of a fault.
+- **Every failed handover counts.** The document only counts a failed preparation when a message says
+  so, and a failed execution in four cases. Here they also count if a gNB gives up by itself, or the
+  connection of the phone ends meanwhile. If nobody said why, `cause` is absent. A gNB that restarts
+  forgets the phones that it was sending away.
+- **All reasons of a failed handover are in `cause`.** For an execution, the document has names
+  instead, such as `MM.HoExeInterFail.HoExeSupTimer`. The next table compares them.
+- **A copy of a request can count too.** If a fault repeats a request for a handover, the new gNB
+  counts it twice if it came through the AMF. Over Xn, the gNB drops the copy without an answer, and
+  it counts once. A request that comes after its own cancellation is dropped there too, and does not
+  count at the new gNB.
 - **All user packets on N3 count**, also those that the UPF then drops. One that
   [stands for many](scenarios.md#traffic) counts as all of them.
 - **A function that restarts** has nothing registered or open any more. What it counted in the
   interval so far stays.
+
+The `cause` of a handover that failed is one of these:
+
+| `cause` | Means | Name for an execution in §5.1.1.6.1.9 |
+| --- | --- | --- |
+| `{"N2": …}`, `{"Xn": …}` | What the message said that refused it or gave it up. A gNB that gives up by itself has a cause of this kind too | |
+| `{"Command": …}` | The AMF ended the connection, and said why | `UeCtxtRelCmd.cause` |
+| `"HandoverExpired"` | Nobody said in time that the phone arrived | `HoExeSupTimer` |
+| `"Reconnected"` | The phone connected to the old gNB again | `RrcReestabReq` is the closest one |
+| `"AmfLost"`, `"Reset"`, `"Mismatch"`, `"PhoneLost"` | The connection ended for a reason that has nothing to do with the handover | None |
+
+In `metrics.txt` the same cause is text, such as `Xn(RadioNetwork(TxnRelocPrepExpiry))` for
+`{"Xn":{"RadioNetwork":"TxnRelocPrepExpiry"}}`. There is no `RetrUeCtxtReq`, because a
+simulated phone that connects anew to another gNB does not ask for its old connection.
 
 ### Prometheus
 

@@ -8,6 +8,10 @@ says how a new section is made.
 
 ## [Unreleased]
 
+- **Breaking:** a run writes its events only as `events.parquet`, and no longer as `events.jsonl` too, because JSONL
+  took most of the space and time of a recording. To get it back, add
+  [`tables: [parquet, jsonl]`](docs/datasets.md#events) to `capture` in the scenario, or in the configuration of
+  `run`. `[jsonl]` alone works as well.
 - `compose.yaml` has a profile with PacketRusher too. With it and with the one of UERANSIM, phones now reach a server and
   public addresses through the core, and no longer only a simulated host.
 - The AMF numbers its phones from 1 and not from 0, because UERANSIM cannot use 0. In the events and captures of
@@ -20,6 +24,12 @@ says how a new section is made.
   [`authentication`](docs/scenarios.md#format) of a phone or group. In the events of a run, the challenge in
   `GenerateAuthDataResponse` and `AuthenticateResponse` is now inside of `method`, also with 5G-AKA.
   `EapChallengeRefused` of a phone and the messages `ContinueEap` and `ContinueEapResponse` are new.
+- A landing page presents the project and runs a small network in the browser, in which visitors can lose
+  messages and restart functions. See [Landing page](docs/landing-page.md).
+- Faults in messages have the new key [`skip`](docs/scenarios.md#faults), which lets some messages pass first. So a
+  fault can hit one message of a procedure whose messages all happen at the same time.
+- The core can be built for a browser, where it runs in a Web Worker, answers the control API and
+  records datasets. See [Browser](docs/browser.md).
 - Phones that lost their connection ask the network for it when they have something to send. In the
   events of a run, the reason `NotConnected` of `PingNotSent` and `BurstNotSent` is now
   `NotRegistered`.
@@ -52,6 +62,15 @@ says how a new section is made.
 - gNBs that are connected over Xn hand phones over directly, and the core hears of it afterwards.
   `HandoverRequested` of a gNB says in `path` whether it asked over `Xn` or `N2`. New are its event
   `PathSwitched`, and `HandedOver` and `PathNotSwitched` as the `reason` of `PhoneReleased`.
+- Packets that reach the old gNB of a phone go on to the new one if the two are connected over Xn, so none get
+  lost there. The new capture `xn-u.pcapng` holds them, and in the events of a run they are on `xn`.
+  `TunnelNotEnded` of a gNB and the message `XnU` are new.
+- A dataset says for each interval and gNB how many handovers were prepared, agreed to and carried out, why
+  others failed, and how long phones were on their way, with the names of
+  [TS 28.552](docs/datasets.md#measurements).
+- After a handover, the UPF tells the old gNB with a GTP-U end marker that no more packets come there. In the
+  events of a run, `TunnelEnded` of a gNB is new. A gNB that has already forgotten the phone reports
+  nothing. Before, a UPF refused a request for an end marker.
 - The last line of a run says how many packets were lost because a phone had just left for another
   gNB. A run does not fail because of them.
 - The new command [`batch`](docs/scenarios.md#many-at-once) runs many scenarios and seeds side by side, on all
@@ -63,6 +82,9 @@ says how a new section is made.
   [`nssf`](docs/scenarios.md#slices-that-go-away) in the scenario, slices go away and come back during a run. In the
   events of a run, the interface `nnssf`, the node `nssf` and the events `SlicesAvailable` and `BetterServedBy` of the
   AMF are new.
+- When a slice goes away or comes back, the core tells the registered phones, and their data sessions in a slice that
+  went away end. In the events of a run, `SlicesChanged` of a phone, and `SlicesChanged` and `SlicesNotConfirmed` of
+  the AMF are new.
 - gNBs whose phones can move between them connect to each other over Xn. `capture` and `faults` in a
   scenario know the new interface `xn`, and the key [`xn`](docs/scenarios.md#movement) of a gNB says to
   which others it connects. New in the events of a gNB are `XnSetUp`, `XnRefused`, `XnNotSetUp`,

@@ -968,6 +968,25 @@ pub(crate) fn nas_message() -> impl Strategy<Value = nas::Message> {
             }
             .into()
         }),
+        (
+            any::<[bool; 2]>(),
+            of(tais()),
+            of(slices(8)),
+            refused_slices()
+        )
+            .prop_map(
+                |([acknowledge, register], tracking_areas, allowed_slices, refused_slices)| {
+                    nas::ConfigurationUpdateCommand {
+                        acknowledge,
+                        register,
+                        tracking_areas,
+                        allowed_slices,
+                        refused_slices,
+                    }
+                    .into()
+                }
+            ),
+        Just(nas::ConfigurationUpdateComplete.into()),
         (any::<bool>(), left.clone(), of(key_set()), identity()).prop_map(
             |(switch_off, access, key_set, identity)| {
                 nas::DeregistrationRequest {
@@ -1283,17 +1302,23 @@ fn xnap_id() -> impl Strategy<Value = xnap::UeXnapId> {
 }
 
 fn xnap_context() -> impl Strategy<Value = xnap::UeContext> {
-    let session =
-        (session(), slice(), setup_request_transfer()).prop_map(|(session, slice, transfer)| {
-            xnap::SessionToSetUp {
-                session,
-                slice,
-                ambr: transfer.ambr,
-                uplink: transfer.uplink,
-                session_type: transfer.session_type,
-                flows: transfer.flows,
-            }
-        });
+    let session = (
+        session(),
+        slice(),
+        setup_request_transfer(),
+        vec(flow(0), 0..=64),
+    );
+    let session = session.prop_map(
+        |(session, slice, transfer, forwarding)| xnap::SessionToSetUp {
+            session,
+            slice,
+            ambr: transfer.ambr,
+            uplink: transfer.uplink,
+            session_type: transfer.session_type,
+            flows: transfer.flows,
+            forwarding,
+        },
+    );
     let algorithms = any::<[u16; 4]>().prop_map(
         |[
             nr_encryption,
@@ -1346,16 +1371,22 @@ fn xnap_handover() -> impl Strategy<Value = xnap::Message> {
             }
             .into()
         });
+    let forwarding = (vec(flow(0), 1..=64), of(tunnel()))
+        .prop_map(|(flows, downlink)| xnap::Forwarding { flows, downlink });
     let admitted = (
         session(),
         vec(flow(0), 1..=64),
         vec((flow(0), of(xnap_cause())), 0..=64),
+        of(forwarding),
     )
-        .prop_map(|(session, flows, failed_flows)| xnap::AdmittedSession {
-            session,
-            flows,
-            failed_flows,
-        });
+        .prop_map(
+            |(session, flows, failed_flows, forwarding)| xnap::AdmittedSession {
+                session,
+                flows,
+                failed_flows,
+                forwarding,
+            },
+        );
     let refused = (session(), of(xnap_cause()))
         .prop_map(|(session, cause)| xnap::RefusedSession { session, cause });
     let acknowledge = (

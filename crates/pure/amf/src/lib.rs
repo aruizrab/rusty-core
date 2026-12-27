@@ -176,8 +176,8 @@
 //! - If a phone moved while the AMF brings back its user planes, the AMF refuses the path switch.
 //!   The phone loses its connection and has to ask again.
 //! - A phone without any session cannot be handed over, because the messages for it name at
-//!   least one (TS 38.413 §9.2.3.4). Nothing forwards the packets that the old gNB
-//!   still has (issue #433). If the new gNB takes a session and its SMF then does
+//!   least one (TS 38.413 §9.2.3.4). In a handover over N2, nothing forwards the
+//!   packets that the old gNB still has (issue #433). If the new gNB takes a session and its SMF then does
 //!   not, the gNB is not told (issue #438).
 //! - Sessions for emergencies, over several accesses, or from another access or 4G.
 //! - It has the SMFs take the user plane down before it lets the gNB release a phone, but
@@ -186,11 +186,12 @@
 //!   give them the cause and the location of the phone (issue #381).
 //! - If another AMF could serve a phone better, the AMF only reports it. It cannot pass the phone
 //!   on (TS 23.502 §4.2.2.2.3, issue #487).
-//! - When the NSSF takes a slice away, a phone that is registered keeps it until it updates its
-//!   registration, and its sessions stay (issue #205).
 //! - If a message between the AMF and the NSSF about which slices there are in the areas is lost, the
-//!   AMF does not ask again, and can refuse a slice for another reason than the right one. The
-//!   slices of a phone that registers still come from the NSSF.
+//!   AMF does not ask again. Registered phones then learn nothing, and a slice can be refused for
+//!   another reason than the right one. The slices of a phone that registers still come from the NSSF.
+//! - If it loses its last gNB, it does not have the NSSF forget what it supports (TS 29.531
+//!   §5.3.2.6). There are no phones then, and the next gNB replaces that.
+//! - It does not tell the gNB that a phone gets other slices, before the phone connects again.
 //! - There are no periodic registrations, so the AMF does not notice that a phone is gone
 //!   unless the gNB says so (issue #120).
 //! - When a phone updates its registration, the AMF does not bring back the user planes that
@@ -221,6 +222,7 @@ extern crate std;
 
 mod authentication;
 mod availability;
+mod configuration;
 mod deregistration;
 mod handover;
 mod interface;

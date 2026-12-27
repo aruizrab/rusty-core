@@ -13,7 +13,7 @@ use rusty_core_codec::{
     },
 };
 use rusty_core_node::{HideKeys, NodeId};
-use rusty_core_types::{AmfSet, Guti, PduSessionId, Supi};
+use rusty_core_types::{AmfSet, Guti, PduSessionId, Snssai, Supi};
 use serde::{Deserialize, Serialize};
 
 /// What an operator tells the AMF.
@@ -95,6 +95,8 @@ pub enum Timer {
     Removal(AmfUeNgapId),
     /// The AUSF, the UDM or the NSSF has to answer.
     Function(AmfUeNgapId),
+    /// T3555: the phone has to confirm other slices.
+    Configuration(AmfUeNgapId),
     /// The gNB has to let the phone go.
     Release(AmfUeNgapId),
     /// T3513: a phone without a connection has to answer when it is called.
@@ -192,6 +194,17 @@ pub enum Event {
     /// The NSSF says that from now on these slices may be used, and in which areas. An area
     /// without any is absent.
     SlicesAvailable(Vec<AreaSlices>),
+    /// A registered phone confirmed that it may use only these slices from now on. If there are
+    /// none, it registers again.
+    SlicesChanged {
+        /// The phone.
+        phone: AmfUeNgapId,
+        /// The slices.
+        allowed: Vec<Snssai>,
+    },
+    /// A phone did not confirm such a change, although it was told several times. It counts with
+    /// the slices that it had.
+    SlicesNotConfirmed(AmfUeNgapId),
     /// Another set of AMFs has all slices of a phone. This AMF serves the phone all the same,
     /// with those that it has.
     BetterServedBy {

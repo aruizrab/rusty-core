@@ -28,8 +28,8 @@ use std::net::Ipv4Addr;
 use rusty_core_crypto::Direction;
 use rusty_core_gnb::{Downlink, Uplink};
 use rusty_core_node::{EventKind, NodeId, Observed, Observer, RunEvent};
-use rusty_core_scenario::{Configuration, Interface, Scenario};
-use rusty_core_setup::{AnyNode, Event, Measurement, Message, Timer, nas_ciphering, outside_name};
+use rusty_core_scenario::{Configuration, Interface, Scenario, TableFormat};
+use rusty_core_setup::{AnyNode, Event, Message, Timer, nas_ciphering, outside_name};
 use rusty_core_types::Supi;
 use serde::Serialize;
 
@@ -54,6 +54,7 @@ const N2: &str = "n2.pcapng";
 const N3: &str = "n3.pcapng";
 const N4: &str = "n4.pcapng";
 const XN: &str = "xn.pcapng";
+const XN_U: &str = "xn-u.pcapng";
 const KEYS: &str = "keys.json";
 const JSONL: &str = "events.jsonl";
 const PARQUET: &str = "events.parquet";
@@ -85,6 +86,7 @@ pub struct Recorder<'a, W: Write + Send, F> {
     n3: Option<UdpCapture<Hashing<W>>>,
     n4: Option<UdpCapture<Hashing<W>>>,
     xn: Option<SctpCapture<Hashing<W>>>,
+    xn_u: Option<UdpCapture<Hashing<W>>>,
     /// Only if something needs the keys.
     authentications: Option<Authentications>,
     keys: Option<KeyLog<Hashing<W>>>,
@@ -120,7 +122,8 @@ impl<'a, W: Write + Send, F: FnMut(&str) -> io::Result<W>> Recorder<'a, W, F> {
     ) -> io::Result<Self> {
         let faults = scenario.faults.keys().map(ToString::to_string).collect();
         let manifest = Manifest::new(scenario);
-        let mut recorder = Self::start(faults, manifest, names, addresses, create)?;
+        let tables = &scenario.capture.tables;
+        let mut recorder = Self::start(faults, tables, manifest, names, addresses, create)?;
         recorder.write(SCENARIO, yaml.as_bytes())?;
         if scenario.capture.export_keys {
             let file = Hashing::new((recorder.create)(KEYS)?);
@@ -157,23 +160,32 @@ impl<'a, W: Write + Send, F: FnMut(&str) -> io::Result<W>> Recorder<'a, W, F> {
     ) -> io::Result<Self> {
         let capture = &configuration.capture;
         let manifest = Manifest::live(capture);
-        let mut recorder = Self::start(Vec::new(), manifest, names, addresses, create)?;
+        let faults = Vec::new();
+        let tables = &capture.tables;
+        let mut recorder = Self::start(faults, tables, manifest, names, addresses, create)?;
         recorder.privacy = Privacy::new(capture, configuration.plmn, subscribers);
         recorder.write(CONFIGURATION, yaml.as_bytes())?;
         recorder.capture_all(&capture.interfaces)?;
         Ok(recorder)
     }
 
-    /// With the files that every dataset has. `faults` has their names.
+    /// With the files that every dataset has. `faults` has their names, and `formats` those of
+    /// the event table.
     fn start(
         faults: Vec<String>,
+        formats: &[TableFormat],
         manifest: Manifest,
         names: &'a BTreeMap<NodeId, String>,
         addresses: &'a BTreeMap<NodeId, Ipv4Addr>,
         mut create: F,
     ) -> io::Result<Self> {
-        let jsonl = Hashing::new(create(JSONL)?);
-        let tables = Tables::new(faults, jsonl, Hashing::new(create(PARQUET)?))?;
+        let mut table = |format, name| {
+            let wanted = formats.contains(&format);
+            wanted.then(|| create(name).map(Hashing::new)).transpose()
+        };
+        let jsonl = table(TableFormat::Jsonl, JSONL)?;
+        let parquet = table(TableFormat::Parquet, PARQUET)?;
+        let tables = Tables::new(faults, jsonl, parquet)?;
         Ok(Self {
             create,
             names,
@@ -188,6 +200,7 @@ impl<'a, W: Write + Send, F: FnMut(&str) -> io::Result<W>> Recorder<'a, W, F> {
             n3: None,
             n4: None,
             xn: None,
+            xn_u: None,
             authentications: None,
             keys: None,
             privacy: Privacy::default(),
@@ -213,6 +226,8 @@ impl<'a, W: Write + Send, F: FnMut(&str) -> io::Result<W>> Recorder<'a, W, F> {
                 Interface::Xn => {
                     let file = Hashing::new((self.create)(XN)?);
                     self.xn = Some(SctpCapture::new(file, "xn", Protocol::XNAP)?);
+                    let file = Hashing::new((self.create)(XN_U)?);
+                    self.xn_u = Some(UdpCapture::new(file, "xn-u", GTP_U_PORT)?);
                 }
                 Interface::N1 => {
                     let file = Hashing::new((self.create)(N1)?);
@@ -248,13 +263,16 @@ impl<'a, W: Write + Send, F: FnMut(&str) -> io::Result<W>> Recorder<'a, W, F> {
     pub fn finish(mut self) -> io::Result<Dataset<W>> {
         std::mem::replace(&mut self.result, Ok(()))?;
         let mut metrics = Hashing::new((self.create)(METRICS)?);
-        let name = |what: Measurement| node_name(self.names, what.node()).into_owned();
+        let name = |node| node_name(self.names, node).into_owned();
         self.metrics.finish(&mut metrics, name)?;
         self.complete(METRICS, metrics)?;
         if let Some(tables) = self.tables.take() {
             let (jsonl, parquet) = tables.finish()?;
-            self.complete(JSONL, jsonl)?;
-            self.complete(PARQUET, parquet)?;
+            for (name, table) in [(JSONL, jsonl), (PARQUET, parquet)] {
+                if let Some(table) = table {
+                    self.complete(name, table)?;
+                }
+            }
         }
         if let Some(n1) = self.n1.take() {
             self.complete(N1, n1.into_inner())?;
@@ -273,6 +291,9 @@ impl<'a, W: Write + Send, F: FnMut(&str) -> io::Result<W>> Recorder<'a, W, F> {
         }
         if let Some(xn) = self.xn.take() {
             self.complete(XN, xn.into_inner())?;
+        }
+        if let Some(xn_u) = self.xn_u.take() {
+            self.complete(XN_U, xn_u.into_inner())?;
         }
         if let Some(keys) = self.keys.take() {
             self.complete(KEYS, keys.finish()?)?;
@@ -310,7 +331,8 @@ impl<W: Write + Send, F> Recorder<'_, W, F> {
             message = Some(hidden);
         }
         if let EventKind::Reported(Event::Measured(measured)) = event.kind {
-            self.metrics.add(event.time.as_nanos(), measured);
+            self.metrics
+                .add(event.time.as_nanos(), event.node, measured);
         }
         if let Some(tables) = &mut self.tables {
             tables.add(event, message, self.names, self.privacy.names.as_mut())?;
@@ -369,6 +391,11 @@ impl<W: Write + Send, F> Recorder<'_, W, F> {
             Message::Xn(octets) => {
                 if let Some(xn) = &mut self.xn {
                     xn.sent(when, nodes, (octets, hidden.stream()), name)?;
+                }
+            }
+            Message::XnU(datagram) => {
+                if let Some(xn_u) = &mut self.xn_u {
+                    xn_u.sent(when, nodes, datagram.into(), self.addresses, name)?;
                 }
             }
             Message::N3(datagram) => {

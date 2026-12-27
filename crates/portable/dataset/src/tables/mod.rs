@@ -1,6 +1,6 @@
 //! The event tables: one row for each event of a run.
 //!
-//! `docs/datasets.md` describes the columns. Both formats have the same rows.
+//! `docs/datasets.md` describes the columns. Each format has the same rows.
 
 mod jsonl;
 mod labels;
@@ -179,19 +179,23 @@ impl Rows {
     }
 }
 
-/// Both files.
+/// The files with the events, in each format that is wanted.
 pub(crate) struct Tables<W: Write + Send> {
     rows: Rows,
-    jsonl: Lines<W>,
-    parquet: ParquetTable<W>,
+    jsonl: Option<Lines<W>>,
+    parquet: Option<ParquetTable<W>>,
 }
 
 impl<W: Write + Send> Tables<W> {
-    pub(crate) fn new(faults: Vec<String>, jsonl: W, parquet: W) -> io::Result<Self> {
-        let parquet = ParquetTable::new(parquet)?;
+    pub(crate) fn new(
+        faults: Vec<String>,
+        jsonl: Option<W>,
+        parquet: Option<W>,
+    ) -> io::Result<Self> {
+        let parquet = parquet.map(ParquetTable::new).transpose()?;
         Ok(Self {
             rows: Rows::new(faults),
-            jsonl: Lines::new(jsonl),
+            jsonl: jsonl.map(Lines::new),
             parquet,
         })
     }
@@ -209,13 +213,20 @@ impl<W: Write + Send> Tables<W> {
         if let (Some(identities), Some(data)) = (identities, &mut row.content.data) {
             *data = identities.replace_in(data);
         }
-        self.jsonl.add(&row)?;
-        self.parquet.add(&row)
+        if let Some(jsonl) = &mut self.jsonl {
+            jsonl.add(&row)?;
+        }
+        if let Some(parquet) = &mut self.parquet {
+            parquet.add(&row)?;
+        }
+        Ok(())
     }
 
     /// Completes the files, and returns the one with JSONL first.
-    pub(crate) fn finish(self) -> io::Result<(W, W)> {
-        Ok((self.jsonl.finish()?, self.parquet.finish()?))
+    pub(crate) fn finish(self) -> io::Result<(Option<W>, Option<W>)> {
+        let jsonl = self.jsonl.map(Lines::finish).transpose()?;
+        let parquet = self.parquet.map(ParquetTable::finish).transpose()?;
+        Ok((jsonl, parquet))
     }
 }
 
@@ -425,19 +436,8 @@ impl Sent {
             Message::Xn(octets) => on_wire("xn", name, octets),
             // There is no such message. It tells both ends that the association is lost.
             Message::N2Lost => in_words("n2", tagged(&Message::N2Lost)?),
-            Message::N3(TunnelDatagram {
-                octets,
-                marking,
-                stands_for,
-            }) => {
-                let name = gtpu::Packet::decode(&octets).map(|packet| packet.message.name());
-                let mut content = on_wire("n3", name.ok(), octets);
-                content.data = present([
-                    ("marking", json!(marking)),
-                    ("stands_for", json!(stands_for)),
-                ])?;
-                content
-            }
+            Message::N3(datagram) => in_tunnel("n3", datagram)?,
+            Message::XnU(datagram) => in_tunnel("xn", datagram)?,
             Message::N4(Datagram(octets)) => {
                 let name =
                     pfcp::Message::decode(&octets).map(|received| received.message.body.name());
@@ -545,6 +545,21 @@ fn on_wire(interface: &'static str, name: Option<&'static str>, octets: Vec<u8>)
     }
 }
 
+fn in_tunnel(interface: &'static str, datagram: TunnelDatagram) -> io::Result<Content> {
+    let TunnelDatagram {
+        octets,
+        marking,
+        stands_for,
+    } = datagram;
+    let name = gtpu::Packet::decode(&octets).map(|packet| packet.message.name());
+    let mut content = on_wire(interface, name.ok(), octets);
+    content.data = present([
+        ("marking", json!(marking)),
+        ("stands_for", json!(stands_for)),
+    ])?;
+    Ok(content)
+}
+
 fn in_words(interface: &'static str, content: Content) -> Content {
     Content {
         interface: Some(interface),
@@ -599,6 +614,8 @@ fn measured_content(
         Part::Whole => {}
         Part::Slice(only) => slice = json!(only),
         Part::Cause(only) => cause = json!(only),
+        Part::NotPrepared(only) => cause = json!(only),
+        Part::Ended(only) => cause = json!(only),
     }
     Ok(Content {
         name: Some(what.name().into()),
@@ -793,7 +810,7 @@ mod tests {
             ("n2", Message::N2(octets.clone())),
             ("n3", Message::N3(TunnelDatagram::new(octets.clone()))),
             ("n4", Message::N4(Datagram(octets.clone()))),
-            ("xn", Message::Xn(octets)),
+            ("xn", Message::Xn(octets.clone())),
         ];
         for (interface, message) in messages {
             let row = sent(&message);

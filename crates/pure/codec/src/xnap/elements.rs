@@ -284,7 +284,7 @@ impl Aper for UeContext {
 ///
 /// Rules for the protection of its traffic are not implemented and count as not understood. These
 /// are dropped, because the gNB may do without them: the tunnel to the old gNB, the part of the
-/// network that the UPF is in, and the offer to forward packets (§8.2.1.2).
+/// network that the UPF is in, and which bearers of the old gNB the flows use (§8.2.1.2).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SessionToSetUp {
     /// The session.
@@ -299,6 +299,8 @@ pub struct SessionToSetUp {
     pub session_type: SessionType,
     /// Its flows, 1 to 64.
     pub flows: Vec<QosFlow>,
+    /// Those whose packets to the phone the old gNB would forward (§9.2.1.17), at most 64.
+    pub forwarding: Vec<Qfi>,
 }
 
 /// `QoSFlowsToBeSetup-Item`.
@@ -314,23 +316,40 @@ impl Aper for Flow {
     }
 }
 
-/// Reads past `DataforwardingandOffloadingInfofromSource` (TS 38.423 §9.2.1.17).
-fn skip_forwarding_offer(from: &mut Decoder<'_>) -> Read<()> {
+/// `QoSFLowsToBeForwarded-Item`: a flow whose packets the old gNB would forward.
+struct OfferedFlow(Qfi);
+
+impl Aper for OfferedFlow {
+    fn read(from: &mut Decoder<'_>) -> Read<Self> {
+        from.sequence(|from, []| {
+            let flow = Aper::read(from)?;
+            // What goes to the phone, and what comes from it, which is ignored (§9.2.1.17). Each can
+            // only be "proposed".
+            from.enumerated(1, 0)?;
+            from.enumerated(1, 0)?;
+            Ok(Self(flow))
+        })
+    }
+
+    fn write(&self, to: &mut Writer<'_>) -> Write {
+        begin_sequence(to, []);
+        self.0.write(to)?;
+        to.index(0, 1, true);
+        to.index(0, 1, true);
+        Ok(())
+    }
+}
+
+/// Reads `DataforwardingandOffloadingInfofromSource` (TS 38.423 §9.2.1.17).
+fn read_forwarding_offer(from: &mut Decoder<'_>) -> Read<Vec<Qfi>> {
     from.sequence(|from, [has_mapping]| {
-        for _ in 0..from.reader.size(1, MAX_FLOWS)? {
-            from.sequence(|from, []| {
-                Qfi::read(from)?;
-                // What goes to the phone and what comes from it, which can only be "proposed".
-                from.enumerated(1, 0)?;
-                from.enumerated(1, 0)
-            })?;
-        }
+        let flows = from.list(MAX_FLOWS)?.into_iter();
         if has_mapping {
             for _ in 0..from.reader.size(1, MAX_BEARERS)? {
                 skip_bearer(from)?;
             }
         }
-        Ok(())
+        Ok(flows.map(|OfferedFlow(flow)| flow).collect())
     })
 }
 
@@ -378,9 +397,11 @@ impl Aper for SessionToSetUp {
                     from.reader.unsigned(1, 256, true)?;
                 }
                 let flows = from.list(MAX_FLOWS)?.into_iter();
-                if has_forwarding {
-                    skip_forwarding_offer(from)?;
-                }
+                let forwarding = if has_forwarding {
+                    read_forwarding_offer(from)?
+                } else {
+                    Vec::new()
+                };
                 Ok(Self {
                     session,
                     slice,
@@ -388,27 +409,84 @@ impl Aper for SessionToSetUp {
                     uplink,
                     session_type,
                     flows: flows.map(|Flow(flow)| flow).collect(),
+                    forwarding,
                 })
             },
         )
     }
 
     fn write(&self, to: &mut Writer<'_>) -> Write {
-        begin_sequence(to, [self.ambr.is_some(), false, false, false, false]);
+        let has_forwarding = !self.forwarding.is_empty();
+        begin_sequence(
+            to,
+            [self.ambr.is_some(), false, false, false, has_forwarding],
+        );
         self.session.write(to)?;
         self.slice.write(to)?;
         self.ambr.iter().try_for_each(|ambr| ambr.write(to))?;
         self.uplink.write(to)?;
         self.session_type.write(to)?;
         let flows: Vec<_> = self.flows.iter().copied().map(Flow).collect();
-        write_list(&flows, MAX_FLOWS, to)
+        write_list(&flows, MAX_FLOWS, to)?;
+        if !has_forwarding {
+            return Ok(());
+        }
+        begin_sequence(to, [false]);
+        let offered: Vec<_> = self.forwarding.iter().copied().map(OfferedFlow).collect();
+        write_list(&offered, MAX_FLOWS, to)
     }
+}
+
+/// Where the new gNB wants the packets to a phone that still reach the old one (TS 38.423
+/// §9.2.1.16).
+///
+/// It drops the tunnels for what the phone sent and for single bearers, because
+/// [`SessionToSetUp`] does not offer those.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Forwarding {
+    /// The flows whose packets it wants, 1 to 64.
+    pub flows: Vec<Qfi>,
+    /// The tunnel for the packets of all these flows, as the UPF sends them. Without it, the old gNB
+    /// cannot forward any.
+    pub downlink: Option<Tunnel>,
+}
+
+impl Aper for Forwarding {
+    fn read(from: &mut Decoder<'_>) -> Read<Self> {
+        from.sequence(|from, [has_downlink, has_uplink, has_bearers]| {
+            let flows = read_listed_flows(from)?;
+            let downlink = from.optional(has_downlink)?;
+            from.optional::<Tunnel>(has_uplink)?;
+            if has_bearers {
+                for _ in 0..from.reader.size(1, MAX_BEARERS)? {
+                    skip_bearer_tunnels(from)?;
+                }
+            }
+            Ok(Self { flows, downlink })
+        })
+    }
+
+    fn write(&self, to: &mut Writer<'_>) -> Write {
+        begin_sequence(to, [self.downlink.is_some(), false, false]);
+        write_listed_flows(&self.flows, to)?;
+        self.downlink.iter().try_for_each(|tunnel| tunnel.write(to))
+    }
+}
+
+/// Reads past `DataForwardingResponseDRBItem`: a bearer and its tunnels.
+fn skip_bearer_tunnels(from: &mut Decoder<'_>) -> Read<()> {
+    from.sequence(|from, [has_downlink, has_uplink]| {
+        from.reader.unsigned(1, 32, true)?;
+        from.optional::<Tunnel>(has_downlink)?;
+        from.optional::<Tunnel>(has_uplink)?;
+        Ok(())
+    })
 }
 
 /// A session that the new gNB takes over (TS 38.423 §9.2.1.2).
 ///
-/// Whether it keeps the tunnel of the old gNB and where it wants packets forwarded answer offers
-/// that [`SessionToSetUp`] cannot make. They count as not understood.
+/// Whether it keeps the tunnel of the old gNB answers an offer that [`SessionToSetUp`] cannot make.
+/// It counts as not understood.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AdmittedSession {
     /// The session.
@@ -417,6 +495,8 @@ pub struct AdmittedSession {
     pub flows: Vec<Qfi>,
     /// Those that it does not, and why, at most 64.
     pub failed_flows: Vec<(Qfi, Option<Cause>)>,
+    /// Which packets the old gNB forwards, and where to.
+    pub forwarding: Option<Forwarding>,
 }
 
 /// `QoSFlowwithCause-Item`.
@@ -448,9 +528,7 @@ impl Aper for AdmittedSession {
                 } else {
                     Vec::new()
                 };
-                if has_forwarding {
-                    return Err(Unreadable::NotUnderstood);
-                }
+                let forwarding = from.optional(has_forwarding)?;
                 let failed = failed.into_iter();
                 Ok(Self {
                     session,
@@ -458,6 +536,7 @@ impl Aper for AdmittedSession {
                     failed_flows: failed
                         .map(|FailedFlow(flow, cause)| (flow, cause))
                         .collect(),
+                    forwarding,
                 })
             })
         })
@@ -467,14 +546,14 @@ impl Aper for AdmittedSession {
         begin_sequence(to, []);
         self.session.write(to)?;
         let has_failed = !self.failed_flows.is_empty();
-        begin_sequence(to, [false, has_failed, false]);
+        begin_sequence(to, [false, has_failed, self.forwarding.is_some()]);
         write_listed_flows(&self.flows, to)?;
-        if !has_failed {
-            return Ok(());
+        if has_failed {
+            let failed = self.failed_flows.iter();
+            let failed: Vec<_> = (failed.map(|(flow, cause)| FailedFlow(*flow, *cause))).collect();
+            write_list(&failed, MAX_FLOWS, to)?;
         }
-        let failed = self.failed_flows.iter();
-        let failed: Vec<_> = (failed.map(|(flow, cause)| FailedFlow(*flow, *cause))).collect();
-        write_list(&failed, MAX_FLOWS, to)
+        (self.forwarding.iter()).try_for_each(|forwarding| forwarding.write(to))
     }
 }
 

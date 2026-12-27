@@ -157,9 +157,10 @@ fn recorded_file(yaml: &str, name: &str) -> Vec<u8> {
     recorder.finish().unwrap().files.remove(name).unwrap()
 }
 
-/// The rows of `events.jsonl` of the same run.
+/// The rows of the event table of the same run, as `events.jsonl` has them.
 fn recorded(yaml: &str) -> Vec<Value> {
-    let file = recorded_file(yaml, "events.jsonl");
+    let yaml = yaml.replace("\ncapture:", "\ncapture:\n  tables: [jsonl]");
+    let file = recorded_file(&yaml, "events.jsonl");
     let lines = file.split(|octet| *octet == b'\n');
     let lines = lines.filter(|line| !line.is_empty());
     lines

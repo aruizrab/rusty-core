@@ -11,7 +11,7 @@ use crate::ngap::{
 /// The reason for an event (TS 38.423 §9.2.3.2).
 ///
 /// The causes of the transport layer and of the protocol are the same as in NGAP.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub enum Cause {
     /// Radio network layer.
     RadioNetwork(CauseRadioNetwork),

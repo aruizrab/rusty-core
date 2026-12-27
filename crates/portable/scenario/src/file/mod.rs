@@ -15,7 +15,7 @@ use serde_saphyr::{Budget, Location, Spanned, UserMessageFormatter};
 use crate::{
     Action, Authentication, Capture, Gnb, Interface, MEASURE_EVERY, Misbehavior, MisbehaviorKind,
     Name, Network, OpenSession, Phone, Problem, Scenario, Security, SessionType, Size, Step, Stop,
-    Subscription,
+    Subscription, TableFormat,
 };
 
 mod faults;
@@ -276,12 +276,24 @@ struct CaptureFile {
     /// was sent. It needs no keys to be read, and has none.
     #[serde(default)]
     decrypted_n1: bool,
+    /// The formats in which the table of events is written: `parquet`, `jsonl` or both. They have
+    /// the same rows, but `jsonl` takes many times the space of `parquet`.
+    #[serde(default, deserialize_with = "present")]
+    #[schemars(
+        with = "Vec<TableFormat>",
+        length(min = 1),
+        extend("uniqueItems" = true, "default" = ["parquet"])
+    )]
+    tables: Option<TablesFile>,
     /// The length of the intervals for which measurements are computed, such as the number
     /// of registrations. At least `1ms`.
     #[serde(default, deserialize_with = "present")]
     #[schemars(with = "Time", extend("default" = "1s"))]
     measure_every: Option<Spanned<Time>>,
 }
+
+/// The formats of the event table, as a file lists them.
+pub(crate) type TablesFile = Spanned<Vec<Spanned<Word<TableFormat>>>>;
 
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -403,6 +415,34 @@ where
     D: Deserializer<'de>,
 {
     T::deserialize(deserializer).map(Some)
+}
+
+/// Reports a list that has no format, or one twice.
+pub(crate) fn check_tables(tables: Option<&TablesFile>, problems: &mut Problems) {
+    let Some(tables) = tables else { return };
+    if tables.value.is_empty() {
+        let message = "a recorded run needs its events in at least one format. Leave `tables` out \
+                       to write Parquet";
+        problems.add(tables.referenced, message.to_owned());
+    }
+    let formats = tables.value.iter();
+    problems.repeats(
+        formats
+            .map(|format| (format.referenced, format.value.0))
+            .collect(),
+        |_, line| format!("this format is already on line {line}"),
+    );
+}
+
+/// The listed formats, sorted. Parquet without a list.
+pub(crate) fn table_formats(tables: Option<TablesFile>) -> Vec<TableFormat> {
+    let Some(tables) = tables else {
+        return TableFormat::DEFAULT.to_vec();
+    };
+    let formats = tables.value.into_iter();
+    let mut formats: Vec<_> = formats.map(|format| format.value.0).collect();
+    formats.sort();
+    formats
 }
 
 pub(crate) fn parse(yaml: &str) -> Result<Scenario, Vec<Problem>> {
@@ -789,6 +829,7 @@ impl File {
                 .collect(),
             |_, line| format!("this interface is already on line {line}"),
         );
+        check_tables(self.capture.tables.as_ref(), &mut problems);
 
         let plmn = self.network.plmn;
         for phone in self.phones.values() {
@@ -976,6 +1017,7 @@ impl File {
                 interfaces,
                 export_keys: self.capture.export_keys,
                 decrypted_n1: self.capture.decrypted_n1,
+                tables: table_formats(self.capture.tables),
                 measure_every: (self.capture.measure_every)
                     .map_or(MEASURE_EVERY, |every| every.value.0),
             },

@@ -488,6 +488,7 @@ impl Amf {
         }
         let cause = Cause::RadioNetwork(CauseRadioNetwork::SuccessfulHandover);
         self.release(id, cause, ctx);
+        self.follow_slice_change(new_id, ctx);
         self.resume_deliveries(new_id, ctx);
     }
 
@@ -543,6 +544,7 @@ impl Amf {
         cause: Cause,
         ctx: &mut Ctx<'_, Self>,
     ) {
+        self.stop_slice_change(id, ctx);
         self.end_switch(id, ctx);
         if let Some(old) = self.phones.moves_to(id) {
             self.phones.forget_target(id);
@@ -620,6 +622,7 @@ impl Amf {
     pub(crate) fn resume_deliveries(&mut self, id: AmfUeNgapId, ctx: &mut Ctx<'_, Self>) {
         let held = self.phones.take_held(id);
         self.deliver_held(held, ctx);
+        self.update_slices(id, ctx);
         self.renew_keys_if_needed(id, ctx);
     }
 

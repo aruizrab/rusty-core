@@ -1,0 +1,52 @@
+@import "../../docs/style/tokens.css";
+
+* {
+  box-sizing: border-box;
+}
+
+body {
+  margin: 0;
+  background: var(--ground);
+  color: var(--ink);
+  font: 16px / 1.5 var(--sans);
+}
+
+a {
+  color: var(--rust);
+}
+
+:focus-visible {
+  outline: 2px solid var(--rust);
+  outline-offset: 2px;
+}
+
+.bar {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 10px 16px;
+  background: var(--plate);
+  box-shadow: var(--bevel);
+}
+
+.bar h1 {
+  margin: 0;
+  font-size: 18px;
+  font-weight: 750;
+  font-stretch: 112%;
+}
+
+.empty {
+  max-width: 60ch;
+  margin: 15vh auto 0;
+  padding: 0 16px;
+}
+
+.empty h2 {
+  margin: 0;
+  font-size: 24px;
+}
+
+.empty p {
+  color: var(--ink-soft);
+}

@@ -118,7 +118,7 @@ groups:
     arrival: {{start: 1s, pattern: random, within: {arrivals}s}}
     open_session_after: 500ms
 timeline: []
-capture: {{interfaces: [{interfaces}], export_keys: {capture}}}
+capture: {{interfaces: [{interfaces}], export_keys: {capture}, tables: [parquet, jsonl]}}
 stop: {{at: {SECONDS}s}}
 "
     )
@@ -306,7 +306,7 @@ const fn kind(message: &Message) -> Option<&'static str> {
         Message::N4(_) => "N4",
         Message::N3(_) => "N3",
         Message::N6(_) => "N6",
-        Message::Xn(_) => "Xn",
+        Message::Xn(_) | Message::XnU(_) => "Xn",
         Message::Uplink(_) => "radio, uplink",
         Message::Downlink(_) => "radio, downlink",
         Message::N2Lost

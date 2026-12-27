@@ -42,6 +42,8 @@ struct Run {
 }
 
 fn run(yaml: &str) -> Run {
+    // Lines of JSON are easier to read here.
+    let yaml = &changed(yaml, "\ncapture:", "\ncapture:\n  tables: [jsonl]");
     let scenario = Scenario::parse(yaml).expect("a valid scenario");
     let mut simulation = Simulation::new(&scenario).expect("a scenario that can run");
     let (names, addresses) = (&simulation.names, &simulation.addresses);
@@ -286,6 +288,127 @@ capture:";
         run.values("SM.SessionNbrMean")[2..],
         [(3, 1), (4, 1), (5, 1)]
     );
+}
+
+/// A car drives from one gNB to the other and back.
+const CAR: &str = "
+format: 1
+seed: 1
+network: {plmn: 999-70, slices: [\"1\"]}
+radio: {environment: urban_macro}
+gnbs:
+  west: {id: 000001/24, tracking_area: \"000001\", position: {x: 0, y: 0}}
+  east: {id: 000002/24, tracking_area: \"000001\", position: {x: 600, y: 0}}
+phones: {}
+groups:
+  car:
+    count: 1
+    first_supi: imsi-999700000000001
+    gnbs: [west, east]
+    arrival: {start: 1s, pattern: together}
+    open_session_after: 1s
+    mobility: {model: path, points: [{x: 0, y: 30}, {x: 600, y: 30}], speed: 200km/h}
+timeline: []
+faults:
+  slow: {at: 0s, do: delay, by: 50ms, interface: xn}
+capture:
+  interfaces: [xn]
+stop: {at: 30s}
+";
+
+impl Run {
+    /// Everything that was measured about handovers of one gNB: the name with the cause, and the sum.
+    fn handovers(&self, gnb: &str) -> BTreeMap<String, u64> {
+        let mut sums = BTreeMap::new();
+        for row in self.measured.iter().filter(|row| row["node"] == gnb) {
+            let name = row["name"].as_str().unwrap();
+            let cause = row["data"].get("cause").map(Value::to_string);
+            let key = format!("{name} {}", cause.unwrap_or_default());
+            *sums.entry(key.trim().to_owned()).or_default() +=
+                row["data"]["value"].as_u64().unwrap();
+        }
+        sums
+    }
+
+    /// How often this gNB sent (`sent`) or got (`received`) a message over Xn or N2.
+    fn messages(&self, gnb: &str, kind: &str, name: &str) -> u64 {
+        let rows = self.events.iter();
+        let rows = rows.filter(|row| row["node"] == gnb && row["kind"] == kind);
+        rows.filter(|row| row["name"] == name).count() as u64
+    }
+}
+
+/// The counts are those of the messages that TS 28.552 names.
+#[test]
+fn handovers_are_measured_at_each_gnb() {
+    let through_the_core = changed(CAR, "{id: 000001/24,", "{id: 000001/24, xn: [],");
+    let through_the_core = changed(
+        &through_the_core,
+        "50ms, interface: xn",
+        "50ms, interface: n2",
+    );
+    // On N2, the new gNB tells the AMF, which tells the old one.
+    for (yaml, asks, agrees, arrived, time) in [
+        (
+            CAR,
+            "HandoverRequest",
+            "HandoverRequestAcknowledge",
+            "UeContextRelease",
+            50,
+        ),
+        (
+            &through_the_core,
+            "HandoverRequired",
+            "HandoverCommand",
+            "UeContextReleaseCommand",
+            100,
+        ),
+    ] {
+        let run = run(yaml);
+        for (gnb, other) in [("west", "east"), ("east", "west")] {
+            let requests = run.messages(gnb, "sent", asks);
+            assert!(requests > 0, "{gnb} sends nobody away");
+            let expected = [
+                ("MM.HoPrepInterReq", requests),
+                ("MM.HoPrepInterSucc", run.messages(gnb, "received", agrees)),
+                (
+                    "MM.HoResAlloInterReq",
+                    run.messages(gnb, "received", "HandoverRequest"),
+                ),
+                (
+                    "MM.HoResAlloInterSucc",
+                    run.messages(gnb, "sent", "HandoverRequestAcknowledge"),
+                ),
+                ("MM.HoExeInterReq", run.messages(gnb, "received", agrees)),
+                ("MM.HoExeInterSucc", run.messages(gnb, "received", arrived)),
+            ];
+            let mut found = run.handovers(gnb);
+            for name in ["MM.HoExeInterReq.TimeMean", "MM.HoExeInterReq.TimeMax"] {
+                assert_eq!(found.remove(name), Some(time * requests), "{name}");
+            }
+            let expected = expected.map(|(name, count)| (name.to_owned(), count));
+            assert_eq!(found, BTreeMap::from(expected), "{gnb} to {other}");
+        }
+    }
+}
+
+#[test]
+fn a_failed_handover_says_why() {
+    // The other gNB never answers.
+    let unanswered = run(&changed(
+        CAR,
+        "at: 0s, do: delay, by: 50ms",
+        "at: 5s, do: drop, from: east",
+    ));
+    let west = unanswered.handovers("west");
+    let cause = r#"MM.HoPrepInterFail {"Xn":{"RadioNetwork":"TxnRelocPrepExpiry"}}"#;
+    assert!(west[cause] > 0);
+    // The last one still waits when the run ends.
+    assert_eq!(west[cause] + 1, west["MM.HoPrepInterReq"]);
+    assert_eq!(west["MM.HoPrepInterSucc"], 0);
+    let line = "fivegs_nrcellcu_mm_hoprepinterfail_total\
+        {node=\"west\",cause=\"Xn(RadioNetwork(TxnRelocPrepExpiry))\"} ";
+    assert!(unanswered.metrics.contains(line), "{}", unanswered.metrics);
 }
 
 /// Counts everything again, from the rows of the events.

@@ -23,7 +23,7 @@ use rusty_core_node::{NodeId, TimerId};
 use rusty_core_types::Guami;
 use serde::{Deserialize, Serialize};
 
-use crate::{Config, Ctx, Event, Gnb, Message, Neighbor, Timer, n2::duration};
+use crate::{Config, Ctx, Event, Gnb, HandoverCause, Message, Neighbor, Timer, n2::duration};
 
 /// How long another gNB may take to answer. Our choice, the same as for the AMF.
 const SETUP_TIMEOUT: Duration = Duration::from_secs(5);
@@ -220,9 +220,10 @@ impl Gnb {
             Ok(received) => received,
             Err(error) => {
                 let answer = error.answer();
-                let refusal = match &answer {
-                    Some(Xnap::XnSetupFailure(failure)) => failure.cause,
-                    _ => None,
+                let (refusal, not_taken) = match &answer {
+                    Some(Xnap::XnSetupFailure(failure)) => (failure.cause, None),
+                    Some(Xnap::HandoverPreparationFailure(failure)) => (None, failure.cause),
+                    _ => (None, None),
                 };
                 if let Some(answer) = answer {
                     send_xn(gnb, answer, ctx);
@@ -231,6 +232,10 @@ impl Gnb {
                 if let Some(cause) = refusal {
                     self.turned_down(gnb, ctx);
                     ctx.emit(|| Event::XnNotSetUp { gnb, cause });
+                }
+                if let Some(cause) = not_taken {
+                    let cause = HandoverCause::Xn(cause);
+                    ctx.emit(|| Event::PhoneNotTaken { cause });
                 }
                 return;
             }
