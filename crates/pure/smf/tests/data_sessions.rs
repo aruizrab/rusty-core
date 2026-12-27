@@ -3698,6 +3698,28 @@ fn an_smf_that_restarted_can_be_told_from_its_former_life() {
     }
 }
 
+/// A UPF that does not answer when the SMF deletes a session that it does not know may still have it.
+/// The next association makes sure that it does not.
+#[test]
+fn an_unknown_session_that_cannot_be_deleted_ends_with_the_association() {
+    let mut core = Core::new();
+    core.network.fate = Box::new(|from, octets| match octets[1] {
+        50 => vec![SECONDS * 2],
+        54 => vec![],
+        _ => deliver(from, octets),
+    });
+    core.create(1);
+    core.answer_question(Ok(subscription()));
+    core.sent();
+    core.network.restart_smf(config(), SECONDS);
+    core.network.run(SECONDS * 2);
+    assert_eq!(core.network.sessions_of_upf().len(), 1);
+    core.network.run(SECONDS * 30);
+    assert_eq!(core.network.sessions_of_upf(), []);
+    core.network.fate = Box::new(deliver);
+    core.assert_nothing_is_left();
+}
+
 /// The former SMF asked the UPF for a session, which hears of it, also twice, after it associated
 /// with the new one. Nobody else would ever delete that session.
 #[test]
