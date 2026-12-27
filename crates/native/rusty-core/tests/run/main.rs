@@ -445,7 +445,5 @@ fn over_the_sctp_of_the_kernel_nobody_pretends_to_be_on_the_list() {
     let commands = ["echo 1 >/proc/sys/net/sctp/addip_enable"];
     let mut run = Run::prepared("run-pretends", true, &list, &commands);
     run.lab.pretend("192.0.2.9", "192.0.2.7");
-    run.wait_for_note(
-        "another address than their own, see docs/sctp.md: 1, the last for 192.0.2.7",
-    );
+    run.wait_for_note("not shown to be theirs, see docs/sctp.md: 1, the last for 192.0.2.7");
 }
