@@ -359,6 +359,11 @@ better" means, for example `handover: {offset: 3, hysteresis: 1, time_to_trigger
 | `hysteresis` | How much further it has to go beyond that, in dB. From 0 to 15 | 1 |
 | `time_to_trigger` | How long that has to last. At most `5120ms` | `320ms` |
 
+If the phone cannot go there, for example because the other gNB does not answer, it stays. Its gNB asks the
+same gNB again after 1 second at the earliest, and after each further failure waits twice as long, up to a
+minute. So a phone can stay for up to a minute after the other gNB works again. The wait ends early if a data
+session of the phone is opened or closed.
+
 The gNBs always talk through the AMF, not to each other over Xn
 ([#203](https://github.com/aruizrab/rusty-core/issues/203)). Packets that are still at the old gNB when the
 phone has left are lost.

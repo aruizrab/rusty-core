@@ -331,6 +331,10 @@ fn amf_event(event: &amf::Event, names: &BTreeMap<NodeId, String>) -> String {
         amf::Event::PhoneSilent(phone) => {
             format!("got no answer from phone {} and gives up", phone.get())
         }
+        amf::Event::HandoverUnderWay(phone) => {
+            let phone = phone.get();
+            format!("is asked again to hand phone {phone} over, which it is doing already")
+        }
         amf::Event::HandoverStarted { phone, gnb } => format!(
             "is asked to have phone {} handed over to {}",
             phone.get(),
