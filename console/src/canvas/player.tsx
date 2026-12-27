@@ -51,7 +51,6 @@ export function Player({ play }: { play: Play }) {
   useClock(play);
   const { run } = play;
   const steps = play.steps.value;
-  const isMissing = useSignal(false);
   const until = useSignal<Until & string>("trouble");
   const isPlaying = play.isPlaying.value;
   const moving = useComputed(() => play.moving.value?.row).value;
@@ -112,7 +111,7 @@ export function Player({ play }: { play: Play }) {
         <button
           type="button"
           onClick={() => {
-            isMissing.value = !play.runUntil(until.value);
+            play.runUntil(until.value);
           }}
         >
           Run until
@@ -122,7 +121,6 @@ export function Player({ play }: { play: Play }) {
           value={until.value}
           onChange={({ currentTarget }) => {
             until.value = UNTIL.find(([value]) => value === currentTarget.value)?.[0] ?? "trouble";
-            isMissing.value = false;
           }}
         >
           {UNTIL.map(([value, words]) => (
@@ -148,7 +146,7 @@ export function Player({ play }: { play: Play }) {
       </div>
       <p class="now" aria-live={isPlaying ? "off" : "polite"}>
         <span class="mono">{row === NONE ? "" : `${seconds(run.time[row] as number)} s`}</span>{" "}
-        {isMissing.value && !isMoving ? "Nothing like that comes after this. " : ""}
+        {play.missing.value === until.value ? "Nothing like that comes after this. " : ""}
         {now}
       </p>
     </section>

@@ -216,6 +216,7 @@ export function NetworkCanvas({ play, phone, onFollow, chosen, onChoose, isPart 
               isSelected={mark.key === selected.value}
               isLive={isLive(at)}
               isLit={lit?.marks.has(at) ?? false}
+              isFar={isFar}
               onSelect={() => select(mark.key)}
             />
           ))}

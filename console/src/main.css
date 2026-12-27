@@ -109,7 +109,7 @@ input[type="radio"] {
 code,
 pre {
   font-family: var(--mono);
-  font-size: 0.875em;
+  font-size: max(0.875em, 13px);
 }
 
 .unseen {

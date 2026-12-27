@@ -74,11 +74,10 @@ describe("the places of faults", () => {
 
   test("move to the gNBs when there are too many, and none is lost", () => {
     const { net, mark } = large(24);
-    const strikes = new Map<string, Strike>();
+    const last = linkKey(mark("j"), mark("gnb-24"));
+    const strikes = new Map<string, Strike>([[last, { count: 1, row: 9000 }]]);
     for (const [at, { key }] of net.links.entries()) strikes.set(key, { count: 2, row: at });
     strikes.set(String(mark("upf")), { count: 1, row: 5000 });
-    const last = linkKey(mark("j"), mark("gnb-24"));
-    strikes.set(last, { count: 1, row: 9000 });
     assert.ok(strikes.size > MOST_STRIKES);
     const merged = strikesNow(net.marks, strikes);
     assert.ok(merged.size <= MOST_STRIKES);

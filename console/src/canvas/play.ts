@@ -53,6 +53,13 @@ export class Play {
     return last;
   });
 
+  /** For what `runUntil` found nothing, as long as that is still true: from there on, and with these steps. */
+  readonly missing = computed(() => {
+    const none = this.#none.value;
+    return none && none.steps === this.steps.value && this.#place() >= none.from ? none.until : undefined;
+  });
+  readonly #none = signal<{ until: Until; from: number; steps: Int32Array } | undefined>(undefined);
+
   /** The lines can have `NONE` for silences between them. */
   constructor(run: Run, lines: ReadonlySignal<Int32Array>, start: ReadonlySignal<number> = signal(run.time[0] ?? 0)) {
     this.run = run;
@@ -116,21 +123,20 @@ export class Play {
     });
   }
 
-  /** Goes to the next step that fits, and lets only that one play. Tells if there is one. */
-  runUntil(until: Until): boolean {
+  /** Goes to the next step that fits, and lets only that one play. Without one, everything goes on, and `missing` says so. */
+  runUntil(until: Until): void {
     const { value: steps } = this.steps;
     const fits = matcher(this.run, until);
-    const from = this.moving.value ? stepBefore(steps, this.moving.value.row) + 2 : this.at.value + 1;
-    let at = until === "end" ? steps.length - 1 : from;
-    if (at < from) return false;
+    const from = stepBefore(steps, this.#place() + 1) + 1;
+    let at = until === "end" ? Math.max(steps.length - 1, from) : from;
     while (at < steps.length && !fits(steps[at] as number)) at += 1;
     const row = steps[at];
-    if (row === undefined) return false;
     batch(() => {
+      this.#none.value = row === undefined ? { until, from: this.#place(), steps } : undefined;
+      if (row === undefined) return;
       this.goTo(steps[at - 1] ?? NONE);
       this.moving.value = { is: "event", row, share: 0 };
     });
-    return true;
   }
 
   /** Lets this many milliseconds pass. */
@@ -151,6 +157,12 @@ export class Play {
         else this.#finish(moving.row);
       }
     });
+  }
+
+  /** The last event that happened or is happening. What a silence leads to is still to come. */
+  #place(): number {
+    const moving = this.moving.value;
+    return moving?.is === "event" ? moving.row : this.row.value;
   }
 
   #begin(step: number): void {

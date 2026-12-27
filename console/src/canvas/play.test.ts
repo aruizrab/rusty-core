@@ -3,10 +3,10 @@ import { readFile } from "node:fs/promises";
 import { beforeEach, describe, test } from "node:test";
 import { computed, signal } from "@preact/signals";
 import { load, open } from "../run/load.ts";
-import { NONE } from "../run/run.ts";
+import { kindNumber, NONE } from "../run/run.ts";
 import { type Filter, show } from "../run/view.ts";
 import { sentence } from "../text.ts";
-import { Play } from "./play.ts";
+import { Play, type Until } from "./play.ts";
 
 const parquet = new File([await readFile(new URL("../../example/events.parquet", import.meta.url))], "events.parquet");
 const { source } = await open({ name: "example", parquet });
@@ -33,6 +33,12 @@ describe("a playback", () => {
       assert.ok(ticks < 10_000);
       play.tick(100);
     }
+  };
+  /** If it finds something. */
+  const runs = (until: Until) => {
+    play.runUntil(until);
+    assert.ok(play.missing.value === undefined || play.missing.value === until);
+    return play.missing.value === undefined;
   };
   beforeEach(() => {
     filter.value = phone1;
@@ -133,24 +139,24 @@ describe("a playback", () => {
   });
 
   test("runs until something happens", () => {
-    assert.ok(play.runUntil("trouble"));
+    assert.ok(runs("trouble"));
     assert.equal(play.isPlaying.value, false);
     finish();
     assert.equal(now(), "amf sends DownlinkNasTransport to west");
-    assert.ok(play.runUntil("timer"));
+    assert.ok(runs("timer"));
     finish();
     assert.equal(now(), "The timer Authentication of amf runs out");
-    assert.ok(play.runUntil({ nodes: new Set([node("smf")]) }));
+    assert.ok(runs({ nodes: new Set([node("smf")]) }));
     finish();
     assert.match(now(), /smf/);
-    assert.ok(play.runUntil("report"));
+    assert.ok(runs("report"));
     finish();
     assert.match(now(), /reports/);
-    assert.ok(play.runUntil("end"));
+    assert.ok(runs("end"));
     finish();
     assert.equal(play.isAtEnd.value, true);
-    assert.equal(play.runUntil("report"), false);
-    assert.equal(play.runUntil("end"), false);
+    assert.equal(runs("report"), false);
+    assert.equal(runs("end"), false);
     assert.equal(play.isAtEnd.value, true);
   });
 
@@ -159,8 +165,55 @@ describe("a playback", () => {
     play.goTo(first as number);
     play.stepOn();
     assert.equal(play.moving.value?.row, second);
-    assert.ok(play.runUntil({ nodes: new Set(run.nodes.keys()) }));
+    assert.ok(runs({ nodes: new Set(run.nodes.keys()) }));
     assert.equal(play.moving.value?.row, third);
+  });
+
+  test("runs until what a silence leads to", () => {
+    const { value: steps } = play.steps;
+    for (const [until, now] of [
+      ["timer", "timer_expired"],
+      ["end", undefined],
+    ] as const) {
+      const at = now ? steps.findIndex((row) => run.kind[row] === kindNumber[now]) : steps.length - 1;
+      play.goTo(steps[at - 1] as number);
+      play.play();
+      while (play.moving.value?.is === "event" && play.moving.value.row < (steps[at] as number)) play.tick(10);
+      if (now) assert.equal(play.moving.value?.is, "silent");
+      play.moving.value = { is: "silent", row: steps[at] as number, length: 1e9, share: 0.5 };
+      assert.ok(runs(until));
+      assert.deepEqual([play.moving.value.is, play.moving.value.row], ["event", steps[at]]);
+      assert.equal(runs("end"), now !== undefined, "while the last one moves, nothing is after it");
+    }
+  });
+
+  test("says that nothing was found only as long as it is true", () => {
+    play.goTo(play.steps.value.at(-1) as number);
+    assert.equal(runs("trouble"), false);
+    play.stepBack();
+    assert.equal(play.missing.value, undefined);
+    play.stepOn();
+    assert.equal(play.missing.value, "trouble");
+    play.goTo(NONE);
+    assert.equal(play.missing.value, undefined);
+    play.goTo(play.steps.value.at(-1) as number);
+    filter.value = { ...phone1, routine: true };
+    assert.equal(play.missing.value, undefined, "other steps can have what was missing");
+    play.goTo(play.steps.value.at(-1) as number);
+    assert.equal(runs("trouble"), false);
+    play.goTo(NONE);
+    assert.ok(runs("trouble"));
+    finish();
+    play.goTo(play.steps.value.at(-1) as number);
+    assert.equal(play.missing.value, undefined, "what was found since then ends it");
+  });
+
+  test("ends a playback with the step that moves", () => {
+    play.goTo(play.steps.value[0] as number);
+    play.play();
+    const row = play.moving.value?.row;
+    play.stepOn();
+    assert.deepEqual([play.row.value, play.moving.value, play.isPlaying.value], [row, undefined, false]);
   });
 
   test("goes on from an event that the filters hide", () => {
@@ -185,7 +238,7 @@ describe("a playback", () => {
     play.stepBack();
     assert.equal(play.isPlaying.value, false);
     assert.equal(play.moving.value, undefined);
-    assert.equal(play.runUntil("end"), false);
+    assert.equal(runs("end"), false);
   });
 
   test("shows what happened at the same moment as the last step, but nothing that is still to come", () => {

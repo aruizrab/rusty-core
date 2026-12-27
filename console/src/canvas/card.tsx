@@ -1,5 +1,5 @@
 import { useSignal } from "@preact/signals";
-import { useEffect, useRef } from "preact/hooks";
+import { useEffect, useMemo, useRef } from "preact/hooks";
 import type { Run } from "../run/run.ts";
 import { count } from "../text.ts";
 import type { Mark } from "./network.ts";
@@ -23,7 +23,7 @@ export function Card(props: {
   const { run, mark, past, status, followed, play, onPick, onClose } = props;
   const { nodes, role, isGroup } = mark;
   const search = useSignal("");
-  const isMissing = useSignal(false);
+  const all = useMemo(() => ({ nodes: new Set(nodes) }), [nodes]);
   const words = search.value.trim().toLowerCase();
   const found = isGroup ? nodes.filter((node) => (run.nodes[node] as string).toLowerCase().includes(words)) : [];
   const own = nodes[0];
@@ -60,13 +60,13 @@ export function Card(props: {
         <button
           type="button"
           onClick={() => {
-            isMissing.value = !play.runUntil({ nodes: new Set(nodes) });
+            play.runUntil(all);
           }}
         >
           Run until its next message
         </button>
       </div>
-      {isMissing.value && <p role="status">None comes after this, or the filters hide it.</p>}
+      {play.missing.value === all && <p role="status">None comes after this, or the filters hide it.</p>}
       {isGroup && nodes.length > 8 && (
         <input
           type="search"

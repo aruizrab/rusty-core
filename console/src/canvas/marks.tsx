@@ -40,12 +40,14 @@ export function MarkOf(props: {
   isSelected: boolean;
   isLive: boolean;
   isLit: boolean;
+  /** Without room next to the name, and without the status, the count of a group stands below. */
+  isFar: boolean;
   onSelect: () => void;
 }) {
-  const { mark, status, isSelected, isLive, isLit, onSelect } = props;
+  const { mark, status, isSelected, isLive, isLit, isFar, onSelect } = props;
   const { role, name, nodes, isGroup } = mark;
   const isCore = role === "function";
-  const isInside = isCore && name.length < 7;
+  const isInside = isCore && !isGroup && name.length < 7;
   const short = name.length > 14 ? `${name.slice(0, 13)}…` : name;
   const label = isGroup ? `${name}, ${count(nodes.length, "node")}` : name;
   return (
@@ -73,13 +75,13 @@ export function MarkOf(props: {
         </>
       )}
       <Body role={role} name="body" />
-      {isGroup && (
-        <text class="amount" y={isInside ? 16 : 0}>
-          {nodes.length > 9999 ? `${Math.round(nodes.length / 1000)}k` : nodes.length}
-        </text>
-      )}
       <text class={isInside ? "name inside" : "name"} y={isInside ? 0 : isCore ? 50 : role === "gnb" ? 41 : 34}>
         {short}
+        {isGroup && (
+          <tspan class="amount" {...(isFar ? { x: 0, dy: "1.1em" } : {})}>
+            {` × ${nodes.length.toLocaleString("en")}`}
+          </tspan>
+        )}
       </text>
       {status.words && (
         <text class={`status ${status.is}`} y={role === "gnb" ? 41 : 34} dy="1.25em">

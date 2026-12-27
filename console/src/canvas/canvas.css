@@ -148,8 +148,7 @@
 }
 
 .node .amount {
-  font-family: var(--mono);
-  font-size: 12px;
+  font-weight: 400;
 }
 
 .node .status {
@@ -514,5 +513,20 @@
 @media (prefers-reduced-motion: no-preference) {
   .sheet .wire {
     transition: opacity 0.15s;
+  }
+}
+
+.card small {
+  font-size: 13px;
+}
+
+@media (pointer: coarse) {
+  .canvas button,
+  .player :is(button, select, input) {
+    min-height: 44px;
+  }
+
+  .tools button {
+    width: 44px;
   }
 }
