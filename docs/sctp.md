@@ -39,6 +39,8 @@ For a normal user, the program file needs the capability as `cap_net_raw+p`:
 setcap cap_net_raw+p rusty-core
 ```
 
+The [container image](container.md) already has it.
+
 The core puts it into effect itself, and only while it opens the sockets. (As root, it is always in effect.) With the more common `+ep`, the container does
 not start at all where `NET_RAW` is not granted. This also works with `allowPrivilegeEscalation: false`, but only if
 the runtime starts the program directly: that setting makes Linux ignore the file's capability when a shell or
