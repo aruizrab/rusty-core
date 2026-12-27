@@ -26,8 +26,8 @@ seconds=${1:-60}
   echo 'sctp 06000008000c0004'
   # Steps of a peer: messages out of order, an acknowledgement, a pause and a goodbye.
   echo 'sctp_association 0060080001000000010010 6008000000000000 0010 0c0400000100 04040001ffff 0a020400 0600 0e00'
-  # A message of ours, then two acknowledgements and a pile of goodbyes in one packet each.
-  echo 'sctp_association 00 0c0400000064 0c0400000064 1f2003000010ffffffff000040000000000003000010ffffffff0000400000000000 1f1807000008ffffffff07000008ffffffff07000008ffffffff'
+  # Two messages of ours, then a packet full of acknowledgements and two full of goodbyes.
+  echo 'sctp_association 00 0c0400000064 0c0400000064 3f1403000014ffffffff000040000001000000020002 3f080700000800000001 3f080700000800000001'
   # A peer that refuses, then opens an association with one more address, and is silent.
   # The second time, that address answers a test, and gets data that was lost.
   address='01 0f0406000004 8908 00050008c0020000 0800 0a02ffff'

@@ -32,6 +32,9 @@ const MAX_MESSAGE: usize = 5000;
 /// How many packets one packet can cause at most: some answers, and a burst for each of the
 /// 8 addresses that a peer can have.
 const MAX_SENT: usize = 8 + 8 * 4;
+/// How often a packet with several chunks has them. More than [`MAX_SENT`], so that a limit is
+/// needed for every chunk that gets an answer.
+const REPEATS: usize = 50;
 
 struct Run {
     endpoint: Endpoint,
@@ -180,9 +183,19 @@ impl Run {
             _ => {
                 let packet = packet_of::packet_of(content);
                 let packet = Packet::decode(&packet).expect("the checksum is right");
-                let chunks: Vec<_> = packet.chunks().collect();
+                let mut chunks: Vec<_> = packet.chunks().collect();
                 if kind & 0x10 != 0 {
-                    self.receive_together(&chunks, from);
+                    // Numbers count from the first one of the endpoint, or none would fit.
+                    for chunk in &mut chunks {
+                        if let Chunk::Sack(Sack { cumulative, .. })
+                        | Chunk::Shutdown { cumulative } = chunk
+                        {
+                            *cumulative = cumulative.wrapping_add(own_first);
+                        }
+                    }
+                    // A step is short, so only repeated chunks can be more than the limit.
+                    let count = if kind & 0x20 != 0 { REPEATS } else { 1 };
+                    self.receive_together(&vec![chunks; count].concat(), from);
                 } else {
                     for chunk in &chunks {
                         self.receive(chunk, from);

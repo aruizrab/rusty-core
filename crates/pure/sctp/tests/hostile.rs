@@ -514,6 +514,25 @@ fn a_peer_can_take_back_what_it_acknowledged_far_behind() {
     assert!(!numbers.contains(&2));
 }
 
+/// Fails only where a `usize` has 32 bits.
+#[test]
+fn the_window_of_a_peer_can_have_32_bits() {
+    let mut script = Script::open(Config::default());
+    let id = script.amf.opened().unwrap();
+    for text in [&[7; 100][..], b"y"] {
+        let sent = script
+            .amf
+            .call(script.now, |amf, ctx| amf.send(id, message(0, text), ctx));
+        sent.0.unwrap();
+    }
+    let before = script.amf_first.wrapping_sub(1);
+    // The last one takes the first message back, which then counts as lost.
+    for run in [(1, 1), (2, 2), (1, 1), (2, 2)] {
+        script.send(&[sack(before, u32::MAX, &[run])]);
+    }
+    assert_eq!(script.amf.closed(), None);
+}
+
 #[test]
 fn a_peer_cannot_make_us_store_more_than_the_window() {
     let config = Config {
