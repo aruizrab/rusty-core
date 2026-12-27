@@ -48,25 +48,8 @@ jobs:
         env:
           RUSTDOCFLAGS: -D warnings
 
-  layers:
-    name: Architecture rules
-    runs-on: ubuntu-24.04
-    timeout-minutes: 15
-    permissions:
-      contents: read
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - run: rustup toolchain install # Reads rust-toolchain.toml.
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          save-if: ${{ github.ref == 'refs/heads/main' }}
-      - run: scripts/check-layers.sh
-      - run: scripts/check-layers-tests.sh
-
   codec:
-    name: Wireshark, DuckDB and Prometheus
+    name: Wireshark, DuckDB, Prometheus and fuzzing
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     permissions:
@@ -78,6 +61,9 @@ jobs:
       - run: rustup toolchain install # Reads rust-toolchain.toml.
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
+          workspaces: |
+            .
+            fuzz
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: sudo apt-get update && sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends tshark
       - run: scripts/check-wireshark.sh
@@ -98,24 +84,6 @@ jobs:
             "${file%.tar.gz}/promtool"
       - run: PROMTOOL=$RUNNER_TEMP/promtool scripts/check-metrics.sh
       - run: PROMTOOL=$RUNNER_TEMP/promtool scripts/check-dataset.sh
-
-  fuzz:
-    name: Fuzzing
-    runs-on: ubuntu-24.04
-    timeout-minutes: 20
-    permissions:
-      contents: read
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - run: rustup toolchain install # Reads rust-toolchain.toml.
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          workspaces: |
-            .
-            fuzz
-          save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: cargo install cargo-fuzz --version 0.13.2 --locked
       - run: scripts/fuzz.sh 30
 
@@ -209,9 +177,9 @@ jobs:
           overwrite: true # If someone runs the job again.
 
   unused:
-    name: Unused dependencies and files
+    name: Architecture rules, unused dependencies and files
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
+    timeout-minutes: 15
     permissions:
       contents: read
     steps:
@@ -219,6 +187,11 @@ jobs:
         with:
           persist-credentials: false
       - run: rustup toolchain install # Reads rust-toolchain.toml.
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - run: scripts/check-layers.sh
+      - run: scripts/check-layers-tests.sh
       - run: cargo install cargo-shear --version 1.14.1 --locked
       - run: cargo shear --deny-warnings --locked
       - run: cargo shear --deny-warnings --locked
@@ -261,7 +234,7 @@ jobs:
   ci:
     name: ci
     if: always()
-    needs: [rust, layers, codec, fuzz, sctp, repeatable, scale, unused, dependencies, workflows]
+    needs: [rust, codec, sctp, repeatable, scale, unused, dependencies, workflows]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions: {}

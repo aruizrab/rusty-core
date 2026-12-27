@@ -42,7 +42,14 @@ done
 
 # No sanitizer: they need a nightly compiler, and without unsafe code they find
 # little. The targets themselves measure the memory that decoding takes.
-for target in $(cd fuzz && cargo fuzz list); do
-  cargo fuzz run --sanitizer none "$target" -- \
-    -max_total_time="$seconds" -max_len=4096 -timeout=5 -print_final_stats=1
-done
+# Two targets run at a time, because each uses one processor. A failure of one does not stop
+# the others, and still fails the script.
+run_target() {
+  set -o pipefail
+  cargo fuzz run --sanitizer none "$1" -- \
+    -max_total_time="$seconds" -max_len=4096 -timeout=5 -print_final_stats=1 2>&1 | sed -u "s/^/$1: /"
+}
+export -f run_target
+export seconds
+cargo fuzz build --sanitizer none
+(cd fuzz && cargo fuzz list) | xargs -P 2 -I{} bash -c 'run_target "$1"' _ {}
