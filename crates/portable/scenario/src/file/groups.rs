@@ -30,7 +30,7 @@ const MAX_PHONES: u32 = 500_000;
 pub(super) struct GroupFile {
     /// How many phones the group has. All groups together have at most 500000.
     #[schemars(with = "u32", range(min = 1, max = MAX_PHONES))]
-    count: Spanned<u32>,
+    pub(super) count: Spanned<u32>,
     /// Permanent identity of the first phone: "imsi-" and up to 15 digits that start with
     /// the PLMN of the network. Each other phone is one higher than the one before.
     #[schemars(with = "String", regex(pattern = r"^imsi-[0-9]{5,15}$"))]
@@ -307,6 +307,26 @@ impl GroupFile {
             traffic,
             mobility: (self.mobility).and_then(|mobility| mobility.value.mobility()),
         }
+    }
+}
+
+impl GroupFile {
+    /// How many gNBs its phones can use, with those that are there twice by mistake.
+    pub(super) const fn listed_gnbs(&self) -> usize {
+        self.gnbs.value.len()
+    }
+
+    /// Roughly how often each of its phones turns in this time.
+    pub(super) fn turns(&self, during: Duration) -> u64 {
+        let mobility = self.mobility.as_ref();
+        let mobility = mobility.and_then(|mobility| mobility.value.mobility());
+        mobility.map_or(0, |mobility| mobility.turns(during))
+    }
+
+    /// How many points its phones pass on their way.
+    pub(super) fn points(&self) -> usize {
+        let mobility = self.mobility.as_ref();
+        mobility.map_or(0, |mobility| mobility.value.points())
     }
 }
 
