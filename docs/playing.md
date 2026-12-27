@@ -22,7 +22,8 @@ Without a directory, nothing is recorded. Enter commands, one on each line:
 | `quit` | Stops here |
 
 `step` and `message` do one without a number, and an empty line repeats the last of them. The program ends with the
-scenario, or when standard input does, unless it is playing: then it plays to the end.
+scenario, or when standard input does, unless it is playing: then it plays to the end. Ctrl+C stops it like `quit`, and
+a second one ends it at once, without completing the recording.
 
 Messages take no time in a simulation, unless a fault delays them. So a phone registers in a single moment, also in real
 time. Use `message` to watch how.
@@ -46,8 +47,9 @@ same as that of a run that never stopped, to the last byte.
 - **Only the same version** of Rusty Core, built from the same commit, restores a snapshot. Another one refuses it. Builds without
   Git, or of changed source, cannot always be told apart ([ADR 17](adr/0017-snapshots.md)).
 - **A snapshot is as secret as its scenario.** It holds the seed, from which all test keys of the run follow.
-- **It can come from a stranger.** A damaged or changed one is refused, and it can do no more than a scenario can: also
-  run for long or need much memory. Only the name of its parent, if it has one, is not checked.
+- **It can come from a stranger.** It can do no more than a scenario can, which includes to run for long or
+  to need much memory. A damaged one, or one that somebody edited, is refused. But the checksum does not say who made it:
+  whoever knows how can change the scenario or the named parent, and make a checksum that fits.
 
 ## Fork
 

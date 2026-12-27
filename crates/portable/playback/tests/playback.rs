@@ -350,9 +350,20 @@ fn refuses_a_changed_snapshot() {
     let original = file();
     let time = original["place"]["time"].as_u64().unwrap();
     let wrong = [
-        ("state", "0".repeat(64).into()),
-        ("state", "".into()),
+        ("check", "0".repeat(64).into()),
+        ("check", "".into()),
         ("scenario", PING.replace("seed: 1", "seed: 2").into()),
+        // These do not change the state.
+        ("scenario", format!("{PING}# The end.\n").into()),
+        (
+            "scenario",
+            PING.replace("export_keys: true", "export_keys: false")
+                .into(),
+        ),
+        (
+            "parent",
+            serde_json::json!({"snapshot": "", "until": {"time_ns": 0, "next_event": 0}}),
+        ),
         // Another place, also one that does not exist.
         ("place", place(49, time, false)),
         ("place", place(50, time + 1, false)),

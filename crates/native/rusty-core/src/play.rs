@@ -6,7 +6,11 @@
 use std::fs::{self, File};
 use std::io::{self, BufWriter, StdoutLock, Write};
 use std::path::Path;
-use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, Ordering},
+    mpsc::{self, Receiver, RecvTimeoutError},
+};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -35,6 +39,9 @@ An empty line repeats the last step or message.";
 
 /// Steps between two looks at what somebody enters.
 const SLICE: u64 = 1_000;
+
+/// How long an interrupt can go unnoticed while nobody enters anything.
+const WAIT: Duration = Duration::from_millis(50);
 
 /// The longest time in which a playing run shows nothing of what is due.
 const FRAME: Duration = Duration::from_millis(20);
@@ -115,17 +122,18 @@ fn session(path: &Path, origin: Origin, directory: Option<&Path>) -> Result<(), 
 
     let playback = origin.arrive(recording.as_mut());
     let playback = playback.map_err(|error| format!("{}: {error}", path.display()))?;
-    print(format_args!("{}\n", identity(&scenario)))?;
     let out = BufWriter::new(io::stdout().lock());
     let mut session = Session {
         playback,
         printer: Printer::new(&names, &faults, out),
         recording,
+        directory,
         input: lines(),
+        interrupted: interrupts()?,
         again: Command::Step(1),
     };
-    session.tell_place();
-    let ended = session.serve();
+    // From here on, whatever happens, what was recorded is worth keeping.
+    let ended = print(format_args!("{}\n", identity(&scenario))).and_then(|()| session.serve());
     let Session {
         playback,
         printer,
@@ -175,7 +183,11 @@ struct Session<'a> {
     playback: Playback,
     printer: Printer<'a, BufWriter<StdoutLock<'static>>>,
     recording: Option<Recording<'a>>,
+    /// Where it is recorded.
+    directory: Option<&'a Path>,
     input: Receiver<String>,
+    /// Somebody wants the program to end.
+    interrupted: Arc<AtomicBool>,
     /// What an empty line does.
     again: Command,
 }
@@ -183,9 +195,10 @@ struct Session<'a> {
 impl Session<'_> {
     /// Returns once the run has ended, or somebody wants to stop.
     fn serve(&mut self) -> Result<(), String> {
+        self.tell_place();
         let mut next = None;
         while !self.playback.has_ended() {
-            let Some(line) = next.take().or_else(|| self.input.recv().ok()) else {
+            let Some(line) = next.take().or_else(|| self.wait()) else {
                 break;
             };
             let command = match Command::parse(&line) {
@@ -202,7 +215,8 @@ impl Session<'_> {
                 Command::Step(steps) => self.go(Until::Steps(steps))?,
                 Command::Message(messages) => {
                     for _ in 0..messages {
-                        if self.advance(Until::Message, u64::MAX)? == Progress::Ended {
+                        self.go(Until::Message)?;
+                        if self.is_over() {
                             break;
                         }
                     }
@@ -212,6 +226,11 @@ impl Session<'_> {
                         tell(&format!("event {number} has already happened"));
                     } else {
                         self.go(Until::Event(number))?;
+                        if self.playback.moment().next_event.as_u64() <= number
+                            && self.playback.has_ended()
+                        {
+                            tell(&format!("the run ended before event {number}"));
+                        }
                     }
                 }
                 Command::To(time) => {
@@ -242,8 +261,41 @@ impl Session<'_> {
         Ok(())
     }
 
+    fn is_interrupted(&self) -> bool {
+        self.interrupted.load(Ordering::Relaxed)
+    }
+
+    fn is_over(&self) -> bool {
+        self.playback.has_ended() || self.is_interrupted()
+    }
+
+    /// The next line, or `None` if there will be none or somebody interrupts the program.
+    fn wait(&self) -> Option<String> {
+        while !self.is_interrupted() {
+            match self.input.recv_timeout(WAIT) {
+                Ok(line) => return Some(line),
+                Err(RecvTimeoutError::Timeout) => {}
+                Err(RecvTimeoutError::Disconnected) => return None,
+            }
+        }
+        None
+    }
+
+    /// Goes there as fast as it can, unless somebody interrupts the program.
     fn go(&mut self, until: Until) -> Result<(), String> {
-        self.advance(until, u64::MAX).map(drop)
+        // In slices, the steps have to be counted here.
+        let goal = match until {
+            Until::Steps(steps) => Some(self.playback.place().steps.saturating_add(steps)),
+            Until::Message | Until::Event(_) | Until::Time(_) => None,
+        };
+        loop {
+            let until = goal.map_or(until, |goal| {
+                Until::Steps(goal.saturating_sub(self.playback.place().steps))
+            });
+            if self.advance(until, SLICE)? != Progress::Limited || self.is_interrupted() {
+                return Ok(());
+            }
+        }
     }
 
     /// Goes on, and shows and records what happens.
@@ -281,6 +333,9 @@ impl Session<'_> {
                         .min(FRAME)
                 }
             };
+            if self.is_interrupted() {
+                return Ok(None);
+            }
             if !is_attended {
                 thread::sleep(wait);
                 continue;
@@ -295,6 +350,10 @@ impl Session<'_> {
 
     /// Writes a snapshot, and never over another file.
     fn save(&self, path: &Path) {
+        if self.is_in_recording(path) {
+            tell("only the recording can write in its directory, so save it somewhere else");
+            return;
+        }
         let write = |json: String| File::create_new(path)?.write_all(json.as_bytes());
         let file = path.display();
         let told = match self.playback.snapshot() {
@@ -305,6 +364,18 @@ impl Session<'_> {
             Err(error) => error.to_string(),
         };
         tell(&told);
+    }
+
+    fn is_in_recording(&self, path: &Path) -> bool {
+        let Some(directory) = self.directory.and_then(|path| path.canonicalize().ok()) else {
+            return false;
+        };
+        let parent = match path.parent() {
+            Some(parent) if parent != Path::new("") => parent,
+            _ => Path::new("."),
+        };
+        let parent = parent.canonicalize();
+        parent.is_ok_and(|parent| parent.starts_with(directory))
     }
 
     fn tell_place(&self) {
@@ -343,7 +414,7 @@ impl Command {
             "step" => Self::Step(count()?),
             "message" => Self::Message(count()?),
             "event" if !rest.is_empty() => Self::Event(count()?),
-            "to" => Self::To(time(rest).ok_or_else(|| {
+            "to" if !rest.is_empty() => Self::To(time(rest).ok_or_else(|| {
                 format!("`{rest}` is not a time, so use it like `to 1.5` or `to 1500ms`")
             })?),
             "play" if rest.is_empty() => Self::Play(Speed::REAL_TIME),
@@ -361,6 +432,7 @@ impl Command {
             "where" => Self::Where,
             "help" => Self::Help,
             "quit" => Self::Quit,
+            "to" => return Err("use it like `to 1.5` or `to 1500ms`".to_owned()),
             "event" => return Err("use it like `event 100`".to_owned()),
             "save" => return Err("use it like `save here.json`".to_owned()),
             _ => return Err(format!("there is no command `{word}`, see `help`")),
@@ -392,6 +464,28 @@ fn tell(text: &str) {
         reason = "the run matters more than an answer that nobody can read"
     )]
     let _ = writeln!(io::stderr(), "{text}");
+}
+
+/// Becomes true when somebody interrupts or terminates the program. The second time ends it at once.
+#[cfg(unix)]
+fn interrupts() -> Result<Arc<AtomicBool>, String> {
+    use signal_hook::consts::{SIGINT, SIGTERM};
+    use signal_hook::flag;
+
+    let interrupted = Arc::new(AtomicBool::new(false));
+    for signal in [SIGINT, SIGTERM] {
+        flag::register_conditional_shutdown(signal, 1, Arc::clone(&interrupted))
+            .and_then(|_| flag::register(signal, Arc::clone(&interrupted)))
+            .map_err(|error| format!("cannot wait for signals: {error}"))?;
+    }
+    Ok(interrupted)
+}
+
+/// Elsewhere, an interrupt ends the program at once.
+#[cfg(not(unix))]
+#[expect(clippy::unnecessary_wraps, reason = "it can fail elsewhere")]
+fn interrupts() -> Result<Arc<AtomicBool>, String> {
+    Ok(Arc::default())
 }
 
 /// The lines of standard input. They come from a thread, so that a run can play meanwhile.

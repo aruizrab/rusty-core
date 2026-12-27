@@ -20,7 +20,7 @@ metrics, and it has a half-written Parquet file. A dataset that starts in the mi
 
 - **A snapshot holds the scenario and a place in its run**: how many steps were made, the virtual time, and
   whether everything that belongs to that time has happened. It also has the version of the program and a
-  SHA-256 of the state.
+  SHA-256 of all of that together with the state.
 - **Restoring runs the scenario again** up to that place, and compares the hash. If it differs, the file was
   changed or another program made it, and it is refused.
 - **Only the same version restores it.** The [version](../datasets.md#repeat-a-run) has the commit, and the promise of

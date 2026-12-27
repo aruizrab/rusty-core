@@ -5,7 +5,7 @@
     reason = "clippy.toml allows it in tests, but not in what tests call"
 )]
 
-use std::io::Write as _;
+use std::io::{BufRead as _, Write as _};
 use std::process::{Command, Output, Stdio};
 
 const EXAMPLE: &str = concat!(
@@ -773,4 +773,66 @@ fn refuses_what_is_not_a_snapshot() {
     let (code, printed, answers) = enter("end\n", &["restore", PING]);
     assert_eq!((code, printed.as_str()), (Some(1), ""));
     assert!(answers.contains("one-ping.yaml: this is not a whole snapshot"));
+}
+
+/// Interrupts a run once it has said `after`, and returns its exit code.
+#[cfg(unix)]
+fn interrupt(input: &str, after: &str, args: &[&str]) -> Option<i32> {
+    let mut child = Command::new(env!("CARGO_BIN_EXE_rusty-core"))
+        .args(args)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    // It stays open, so that nothing but the signal ends the program.
+    let mut stdin = child.stdin.take().unwrap();
+    stdin.write_all(input.as_bytes()).unwrap();
+    let mut answers = std::io::BufReader::new(child.stderr.take().unwrap()).lines();
+    assert!(answers.any(|line| line.unwrap().starts_with(after)));
+    let pid = child.id().to_string();
+    let killed = Command::new("kill").args(["-INT", &pid]).status();
+    assert!(killed.unwrap().success());
+    child.wait().unwrap().code()
+}
+
+#[cfg(unix)]
+#[test]
+fn an_interrupt_keeps_the_recording() {
+    let path = directory("interrupted");
+    for (name, input, after) in [
+        ("paused", "to 2\n", "paused at 2"),
+        ("playing", "to 2\nplay 0.001\n", "playing"),
+    ] {
+        let code = interrupt(input, after, &["play", PING, &path(name)]);
+        assert_eq!(code, Some(0), "{name}");
+        let file = std::fs::read(path(&format!("{name}/manifest.json"))).unwrap();
+        let manifest: serde_json::Value = serde_json::from_slice(&file).unwrap();
+        assert!(manifest["stopped"]["time_ns"].as_u64() >= Some(2_000_000_000));
+    }
+}
+
+#[test]
+fn nothing_else_is_saved_in_a_recording() {
+    let path = directory("in-recording");
+    let recording = path("recorded");
+    let input = format!("save {recording}/manifest.json\nevent 99999\n");
+    let (code, _, answers) = enter(&input, &["play", PING, &recording]);
+    assert_eq!(code, Some(0), "{answers}");
+    assert!(answers.contains("save it somewhere else"), "{answers}");
+    assert!(answers.contains("the run ended before event 99999"));
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn output_that_cannot_be_written_does_not_lose_the_recording() {
+    let path = directory("full");
+    let status = Command::new(env!("CARGO_BIN_EXE_rusty-core"))
+        .args(["play", PING, &path("recorded")])
+        .stdin(Stdio::null())
+        .stdout(std::fs::File::create("/dev/full").unwrap())
+        .stderr(Stdio::null())
+        .status();
+    assert_eq!(status.unwrap().code(), Some(1));
+    assert!(std::path::Path::new(&path("recorded/manifest.json")).exists());
 }
