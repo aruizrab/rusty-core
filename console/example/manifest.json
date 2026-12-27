@@ -1,7 +1,7 @@
 {
   "format": 1,
-  "version": "0.2.0+df328442f5d5.modified",
-  "commit": "df328442f5d508222f7a39c8cc4a9b7ea4880d19",
+  "version": "0.2.0+6c290d1c3356",
+  "commit": "6c290d1c3356238d47ce8987be571c8d95a44cfa",
   "scenario": "ebcf9f85e33e224cfa7f6ad41b5df817e5ae95568179e3eb6e19ec8edaeb3763",
   "seed": 7,
   "tables": {
