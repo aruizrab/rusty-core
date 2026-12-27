@@ -235,12 +235,25 @@ await open("/site/", 740, async (find, page) => {
   losing.loseContext();
   await until("the page does not go on without its picture", isFlat);
   await stays("without the picture");
+  // Now the visitor turns the phone.
   [frame.width, frame.height] = [360, 740];
-  await pause(300);
-  find("live").scrollIntoView();
+  await stays("after a turn");
   losing.restoreContext();
   await until("the page does not go back to its picture", () => !isFlat());
   await stays("with the picture again");
+  [frame.width, frame.height] = [740, 360];
+  await stays("after another turn");
+
+  // Also between the first screen and the network.
+  page.defaultView.scrollTo(0, 300);
+  await pause(300);
+  losing.loseContext();
+  await until("the page does not go on without its picture", isFlat);
+  await pause(300);
+  losing.restoreContext();
+  await until("the page does not go back to its picture", () => !isFlat());
+  await pause(300);
+  check(Math.abs(page.defaultView.scrollY - 300) < 2, `between two parts, the page goes from 300 px to ${page.defaultView.scrollY} px`);
 }, undefined, 360);
 
 for (const address of ["/site/", "/without/webgl/"]) {
@@ -331,8 +344,10 @@ await open("/held/", 800, async (find) => {
 }, async (find) => {
   press(find, "record");
   await until("a recording that waits cannot be stopped", () => find("dataset").querySelector("button"));
+  find("dataset").querySelector("button").focus();
   find("dataset").querySelector("button").click();
   await until("it does not say that it stopped", () => find("dataset").textContent.startsWith("Stopped"));
+  check(find("record").ownerDocument.activeElement === find("record"), "the keyboard focus is lost with the button for stopping");
   press(find, "record");
 });
 
