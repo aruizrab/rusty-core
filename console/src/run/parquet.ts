@@ -1,0 +1,140 @@
+import { type FileMetaData, parquetMetadataAsync, parquetRead } from "hyparquet";
+import type { Content, Source } from "./source.ts";
+
+const COLUMNS = ["id", "cause", "label", "time_ns", "node", "peer", "kind", "interface", "name"];
+/** The columns that say what a node is. */
+const EARLIER = ["node", "peer", "kind", "interface", "name"];
+
+// Without these, hyparquet takes octets for text and rounds the numbers in `data`.
+const AS_WRITTEN = { utf8: false, parsers: { jsonFromBytes: (bytes: Uint8Array) => new TextDecoder().decode(bytes) } };
+
+export async function openParquet(file: File): Promise<Source> {
+  const buffer = {
+    byteLength: file.size,
+    slice: (start: number, end?: number) => file.slice(start, end).arrayBuffer(),
+  };
+  const metadata = await parquetMetadataAsync(buffer);
+  const events = Number(metadata.num_rows);
+  const rows = async (columns: string[], rowStart: number, rowEnd: number): Promise<unknown[][]> => {
+    let found: unknown[][] = [];
+    await parquetRead({
+      file: buffer,
+      metadata,
+      columns,
+      rowStart,
+      rowEnd,
+      ...AS_WRITTEN,
+      onComplete: (complete) => {
+        found = complete;
+      },
+    });
+    return found;
+  };
+  const last = events > 0 ? await rows(["time_ns"], events - 1, events) : [];
+  const schema = metadata.key_value_metadata?.find(({ key }) => key === "rusty_core.schema")?.value;
+  return {
+    format: "Parquet",
+    ...(schema !== undefined && { schema: Number(schema) }),
+    events,
+    isExact: true,
+    end: Number(last[0]?.[0] ?? 0),
+    async read(span, take, progress) {
+      let start = 0;
+      for (const group of metadata.row_groups) {
+        const end = start + Number(group.num_rows);
+        const times = timesOf(group);
+        if (times && times.from > span.to) break;
+        let place = start;
+        if (times && times.to < span.from) {
+          for (const [node, peer, kind, on, name] of await rows(EARLIER, start, end)) {
+            take.before({ ...texts(node, peer, kind, on, name), place: place++ });
+          }
+        } else {
+          for (const [id, cause, label, time, node, peer, kind, on, name] of await rows(COLUMNS, start, end)) {
+            const row = {
+              id: Number(id),
+              cause: number(cause),
+              label: number(label),
+              time: Number(time),
+              ...texts(node, peer, kind, on, name),
+              place: place++,
+            };
+            if (row.time > span.to) return { isCutShort: false };
+            if (row.time < span.from) take.before(row);
+            else if (!take.add(row)) return { isCutShort: false };
+          }
+        }
+        start = end;
+        progress(end / events);
+      }
+      return { isCutShort: false };
+    },
+    async data(places) {
+      const found: (string | undefined)[] = [];
+      let start = 0;
+      let next = 0;
+      for (const group of metadata.row_groups) {
+        const end = start + Number(group.num_rows);
+        let last = next;
+        while (last < places.length && (places[last] as number) < end) last++;
+        if (last > next) {
+          const first = places[next] as number;
+          const some = await rows(["data"], first, (places[last - 1] as number) + 1);
+          for (; next < last; next++) {
+            const value = some[(places[next] as number) - first]?.[0];
+            found.push(typeof value === "string" ? value : undefined);
+          }
+        }
+        start = end;
+      }
+      return found;
+    },
+    async content(place) {
+      const columns = ["id", "cause", "label", "timer", "expires_ns", "octets", "data"];
+      const [row] = await rows(columns, place, place + 1);
+      if (!row) throw new Error("This event is not in the file any more.");
+      return contentOf(row);
+    },
+  };
+}
+
+function texts(node: unknown, peer: unknown, kind: unknown, on: unknown, name: unknown) {
+  return {
+    node: node as string,
+    peer: peer as string | null,
+    kind: kind as string,
+    interface: on as string | null,
+    name: name as string | null,
+  };
+}
+
+function number(value: unknown): number | null {
+  return value === null || value === undefined ? null : Number(value);
+}
+
+/** From when to when a group of rows is, if the file says so. */
+function timesOf(group: FileMetaData["row_groups"][number]): { from: number; to: number } | undefined {
+  const about = group.columns.find((column) => column.meta_data?.path_in_schema[0] === "time_ns")?.meta_data
+    ?.statistics;
+  const from = about?.min_value ?? about?.min;
+  const to = about?.max_value ?? about?.max;
+  return typeof from === "bigint" && typeof to === "bigint" ? { from: Number(from), to: Number(to) } : undefined;
+}
+
+function contentOf([id, cause, label, timer, expires, octets, data]: unknown[]): Content {
+  const text = (key: string, value: unknown) =>
+    value === null || value === undefined ? {} : { [key]: unsigned(value) };
+  return {
+    id: unsigned(id),
+    ...text("cause", cause),
+    ...text("label", label),
+    ...text("timer", timer),
+    ...text("expires", expires),
+    ...(octets instanceof Uint8Array && { octets }),
+    ...(typeof data === "string" && { data }),
+  };
+}
+
+function unsigned(value: unknown): string {
+  return typeof value === "bigint" ? BigInt.asUintN(64, value).toString() : String(value);
+}

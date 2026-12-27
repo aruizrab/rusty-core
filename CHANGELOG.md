@@ -25,6 +25,8 @@ says how a new section is made.
   [`authentication`](docs/scenarios.md#format) of a phone or group. In the events of a run, the challenge in
   `GenerateAuthDataResponse` and `AuthenticateResponse` is now inside of `method`, also with 5G-AKA.
   `EapChallengeRefused` of a phone and the messages `ContinueEap` and `ContinueEapResponse` are new.
+- A web console shows what happened to each phone of a recorded run and why, in the browser and without a server.
+  It has to be built first. See [Web console](docs/console.md).
 - A landing page presents the project and runs a small network in the browser, in which visitors can lose
   messages and restart functions. See [Landing page](docs/landing-page.md).
 - Faults in messages have the new key [`skip`](docs/scenarios.md#faults), which lets some messages pass first. So a
