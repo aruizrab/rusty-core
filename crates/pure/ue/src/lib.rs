@@ -516,8 +516,13 @@ impl Phone {
             self.receive_packet(session, &packet, ctx);
             return;
         }
-        if let Downlink::HandOver { to, identity } = downlink {
-            self.hand_over(to, identity, ctx);
+        if let Downlink::HandOver {
+            to,
+            identity,
+            without,
+        } = downlink
+        {
+            self.hand_over(to, identity, &without, ctx);
             return;
         }
         if downlink == Downlink::Arrived {

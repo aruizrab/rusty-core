@@ -423,9 +423,24 @@ impl Gnb {
         self.forward_through_upf(phone, ran_ue_id, moving);
         self.deliver_before_leaving(ran_ue_id, ctx);
         self.handovers.enter(ran_ue_id, Stage::Left, ctx);
-        let downlink = Downlink::HandOver { to, identity };
+        let without = self.stay_behind(ran_ue_id, |id| moving.iter().any(|it| it.session == id));
+        let downlink = Downlink::HandOver {
+            to,
+            identity,
+            without,
+        };
         ctx.send(phone, Message::Downlink(downlink));
         ctx.emit(|| Event::PhoneSentAway { phone, to });
+    }
+
+    /// The sessions of a phone that do not go to its new gNB.
+    pub(crate) fn stay_behind(
+        &self,
+        id: RanUeNgapId,
+        moves: impl Fn(PduSessionId) -> bool,
+    ) -> Vec<PduSessionId> {
+        let sessions = self.sessions.of(id).map(|(session, _)| session);
+        sessions.filter(|session| !moves(*session)).collect()
     }
 
     /// The phone cannot go, and stays (§8.4.1.3).

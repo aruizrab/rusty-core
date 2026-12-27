@@ -251,7 +251,11 @@ fn tells_its_gnb_when_another_one_is_better_and_goes_when_told() {
     assert!(reports.iter().all(|sent| *sent == better), "{reports:?}");
 
     let to = EAST;
-    let command = Downlink::HandOver { to, identity: 7 };
+    let command = Downlink::HandOver {
+        to,
+        identity: 7,
+        without: vec![],
+    };
     sim.send(WEST, PHONE, Message::Downlink(command), &mut ());
     assert_eq!(run(sim, 0).sent, [(EAST, Uplink::Arrive(7))]);
     sim.send(EAST, PHONE, Message::Downlink(Downlink::Arrived), &mut ());
@@ -260,11 +264,44 @@ fn tells_its_gnb_when_another_one_is_better_and_goes_when_told() {
     assert_eq!(log.measured[0].2, EAST);
 }
 
+/// TS 24.501 §5.6.1.1, case d: the new gNB did not take the session, so the phone asks for it.
+#[test]
+fn asks_for_a_session_that_did_not_move_with_it() {
+    for without in [vec![], vec![id(1)]] {
+        let mut bench = Bench::registered_with(moving_config());
+        bench.open(1, 1, online::accept());
+        let sim = &mut bench.sim;
+        let command = Downlink::HandOver {
+            to: EAST,
+            identity: 7,
+            without: without.clone(),
+        };
+        sim.send(WEST, PHONE, Message::Downlink(command), &mut ());
+        sim.send(EAST, PHONE, Message::Downlink(Downlink::Arrived), &mut ());
+        run(sim, 0);
+        let ping = Command::Ping {
+            session: id(1),
+            to: online::HOST,
+        };
+        let sent = tell(sim, ping).sent;
+        let is_right = match &sent[..] {
+            [(EAST, Uplink::Data { .. })] => without.is_empty(),
+            [(EAST, Uplink::Nas(_))] => !without.is_empty(),
+            _ => false,
+        };
+        assert!(is_right, "{sent:?}");
+    }
+}
+
 /// T304 (TS 38.331 §5.3.5.8.3).
 #[test]
 fn gives_up_a_new_gnb_that_does_not_answer() {
     let to = EAST;
-    let command = Message::Downlink(Downlink::HandOver { to, identity: 7 });
+    let command = Message::Downlink(Downlink::HandOver {
+        to,
+        identity: 7,
+        without: vec![],
+    });
     let mut bench = Bench::registered_with(moving_config());
     let sim = &mut bench.sim;
     sim.send(WEST, PHONE, command.clone(), &mut ());
@@ -286,7 +323,11 @@ fn gives_up_a_new_gnb_that_does_not_answer() {
 #[test]
 fn a_phone_that_arrives_waits_for_the_answer_to_that() {
     let to = EAST;
-    let command = Downlink::HandOver { to, identity: 7 };
+    let command = Downlink::HandOver {
+        to,
+        identity: 7,
+        without: vec![],
+    };
     let mut bench = Bench::registered_with(moving_config());
     let sim = &mut bench.sim;
     sim.send(WEST, PHONE, Message::Downlink(command), &mut ());
@@ -310,6 +351,7 @@ fn listens_to_its_new_gnb_after_a_handover() {
     let to = Downlink::HandOver {
         to: EAST,
         identity: 7,
+        without: vec![],
     };
     sim.send(WEST, PHONE, Message::Downlink(to.clone()), &mut ());
     assert_eq!(run(sim, 0).sent, [(EAST, Uplink::Arrive(7))]);
@@ -323,6 +365,7 @@ fn listens_to_its_new_gnb_after_a_handover() {
     let to = Downlink::HandOver {
         to: WEST,
         identity: 8,
+        without: vec![],
     };
     sim.send(EAST, PHONE, Message::Downlink(to), &mut ());
     let sent = run(sim, 0).sent;
