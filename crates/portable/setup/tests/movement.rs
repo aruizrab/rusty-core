@@ -293,6 +293,8 @@ struct Handovers {
     lost: Vec<gnb::ReleaseReason>,
     /// How often a gNB asked for a handover on each path.
     paths: [u32; 2],
+    /// How often a gNB heard that nothing more comes in a tunnel.
+    ended_tunnels: usize,
     answers: u32,
 }
 
@@ -304,6 +306,7 @@ impl Observer<AnyNode> for Handovers {
                 gnb::Event::HandoverRequested { path, .. } => {
                     self.paths[usize::from(*path == gnb::HandoverPath::Xn)] += 1;
                 }
+                gnb::Event::TunnelEnded(_) => self.ended_tunnels += 1,
                 gnb::Event::PhoneArrived { phone, .. } => self.done.push((*phone, event.node)),
                 gnb::Event::HandoverFailed { .. }
                 | gnb::Event::PhoneNotTaken { .. }
@@ -340,6 +343,11 @@ fn drive(scenario: &str) -> [u32; 2] {
     assert_eq!(log.failed, []);
     assert_eq!(log.lost, []);
     assert_eq!(log.answers, 700);
+    // Each phone has one session. After a handover through the AMF, that has the old gNB forget the
+    // phone too early (issue #433).
+    if log.paths[0] == 0 {
+        assert_eq!(log.ended_tunnels, log.done.len());
+    }
     assert_eq!(known_phones(&simulation), 30);
     log.paths
 }

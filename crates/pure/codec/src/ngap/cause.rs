@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 use super::aper::{Aper, Decoder, Read, Unreadable, Write, enumerated};
 
 /// The reason for an event (TS 38.413 §9.3.1.2).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub enum Cause {
     /// Radio network layer.
     RadioNetwork(CauseRadioNetwork),

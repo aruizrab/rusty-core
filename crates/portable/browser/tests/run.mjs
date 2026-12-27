@@ -1,0 +1,41 @@
+// Opens page.js in a headless browser and waits for what it reports. scripts/check-browser.sh
+// starts it with a directory that has the built core in `site`, and `snapshot.json`.
+import { readFile, readdir, writeFile } from "node:fs/promises";
+import { join } from "node:path";
+import { brotliCompressSync } from "node:zlib";
+import { openPage } from "./browser.mjs";
+
+const work = process.argv[2];
+const here = import.meta.dirname;
+const limits = JSON.parse(await readFile(join(here, "limits.json"), "utf8"));
+
+let failed = false;
+function measured(name, value) {
+  const isOver = !(value <= limits[name]);
+  failed ||= isOver;
+  console.log(`${isOver ? "error: " : ""}${name}: ${Math.round(value)}, limit ${limits[name]}`);
+}
+
+const site = join(work, "site");
+let download = 0;
+for (const name of await readdir(site)) download += brotliCompressSync(await readFile(join(site, name))).length;
+
+const files = {
+  "/": () => `<!doctype html><title>Test</title><script type="module" src="/page.js"></script>`,
+  "/page.js": () => readFile(join(here, "page.js")),
+  "/scenario.yaml": () => readFile(join(here, "../../../../scenarios/first-dataset.yaml")),
+  "/snapshot.json": () => readFile(join(work, "snapshot.json")),
+};
+const { error, measurements = {} } = await openPage({
+  file: (path) => (files[path] ?? (() => readFile(join(site, path))))(),
+  keep: (path, content) => writeFile(join(work, path), content),
+  profile: join(work, "profile"),
+});
+if (error) {
+  console.error(`error: ${error}`);
+  process.exit(1);
+}
+// The size of the download is measured above.
+measurements.download_octets = download;
+for (const name of Object.keys(limits)) measured(name, measurements[name]);
+process.exit(failed ? 1 : 0);

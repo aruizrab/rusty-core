@@ -51,7 +51,7 @@ fn reads_faults_in_messages() {
     let found = faults(&[
         "a: {at: 1s, do: drop, interface: n2}",
         "b: {at: 2s, do: delay, by: 5ms, interface: radio, from: sensors-7, to: gnb-1, \
-         for: 3s, chance: \"5%\", count: 4}",
+         for: 3s, chance: \"5%\", skip: 3, count: 4}",
         "c: {at: 2s, do: change, interface: n6, from: internet, for: 1000s}",
         "d: {at: 0s, do: duplicate, interface: sbi, from: amf, to: ausf}",
         "e: {at: 0s, do: duplicate, by: 1s, interface: n4}",
@@ -67,7 +67,10 @@ fn reads_faults_in_messages() {
     assert_eq!(a.effect, MessageEffect::Drop);
     assert_eq!(a.interface, FaultInterface::N2);
     assert_eq!((a.from, a.to), (None, None));
-    assert_eq!((a.until, a.chance, a.count), (stop, 100, None));
+    assert_eq!(
+        (a.until, a.chance, a.skip, a.count),
+        (stop, 100, None, None)
+    );
 
     let b = messages("b");
     assert_eq!(b.effect, MessageEffect::Delay(Duration::from_millis(5)));
@@ -75,7 +78,8 @@ fn reads_faults_in_messages() {
     assert_eq!(b.from, Some(name("sensors-7")));
     assert_eq!(b.to, Some(name("gnb-1")));
     let until = Duration::from_secs(5);
-    assert_eq!((b.until, b.chance, b.count), (until, 5, Some(4)));
+    assert_eq!((b.until, b.chance), (until, 5));
+    assert_eq!((b.skip, b.count), (Some(3), Some(4)));
 
     let c = messages("c");
     assert_eq!(c.effect, MessageEffect::Change);
@@ -187,6 +191,11 @@ fn rejects_faults_that_never_happen() {
             &format!("`{key}` has to be more than zero, or nothing happens"),
         );
     }
+    rejects(
+        "at: 1s, do: drop, interface: n2, skip: 0",
+        "0",
+        "`skip` has to be more than zero. Leave it out to let none pass",
+    );
 }
 
 #[test]

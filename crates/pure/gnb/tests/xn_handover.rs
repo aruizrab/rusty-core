@@ -10,6 +10,7 @@ use core::time::Duration;
 use common::{
     AMF, Bench, Did, GNB, OTHER_GNB, PHONE, THIRD_GNB, amf_id, config, connect, downlink_nas, good,
     handover_request, neighbor, session, set_up, setup_response, uplink, wanted,
+    with_unknown_element,
 };
 use rusty_core_codec::{
     ngap::{
@@ -1116,6 +1117,26 @@ fn refused(bench: &mut Bench, request: HandoverRequest) -> Cause {
         &Did::Reported(Event::PhoneNotTaken { cause: reported })
     );
     cause
+}
+
+#[test]
+fn a_request_that_cannot_be_understood_is_a_refusal() {
+    const GUAMI: u8 = 15;
+    let mut bench = connected();
+    let octets = xnap::Message::from(handover_request()).encode().unwrap();
+    let octets = with_unknown_element(octets, GUAMI);
+    let done = bench.send(OTHER_GNB, Message::Xn(octets));
+    let cause = Cause::Protocol(CauseProtocol::AbstractSyntaxErrorReject);
+    let [
+        Did::ToGnb(OTHER_GNB, xnap::Message::HandoverPreparationFailure(failure)),
+        Did::Reported(Event::XnUndecodable { .. }),
+        Did::Reported(Event::PhoneNotTaken { cause: reported }),
+    ] = &done[..]
+    else {
+        panic!("{done:?}");
+    };
+    assert_eq!(failure.cause, Some(cause));
+    assert_eq!(*reported, HandoverCause::Xn(cause));
 }
 
 #[test]

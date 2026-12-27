@@ -328,9 +328,9 @@ impl Simulation {
         Ok(())
     }
 
-    /// A phone cannot register while none of its slices is there. Nobody can say here whether
-    /// that happens to one whose slices all go away at some time: those that it asks for, and
-    /// its default.
+    /// A phone loses its data sessions when their slice goes away, and cannot register while none
+    /// of its slices is there. Nobody can say here when that happens. If the slice in which the
+    /// phone opens sessions never goes away, neither happens.
     fn expect_outages(&mut self, network: &Network, phones: &BTreeMap<Name, PhoneSection>) {
         let outages = network.nssf.iter().flat_map(|nssf| &nssf.outages);
         let affected: BTreeSet<_> = outages.map(|outage| outage.slice).collect();
@@ -340,10 +340,15 @@ impl Simulation {
         for phone in phones.values() {
             let subscribed = phone.slice.as_ref().map(slice::from_ref);
             let subscribed = subscribed.unwrap_or(&network.slices);
+            let default = subscribed.first();
             let requested = phone.requested_slices.iter();
             let requested = requested.filter(|slice| subscribed.contains(slice));
-            let mut possible = requested.chain(subscribed.first());
-            if possible.all(|slice| affected.contains(slice)) {
+            // The default one if the phone gets it, or else the lowest one.
+            let first = requested.min_by_key(|slice| (default != Some(slice), **slice));
+            if first
+                .or(default)
+                .is_some_and(|slice| affected.contains(slice))
+            {
                 let node = phone_node(phone.supi);
                 self.expect_anything(node);
                 self.uncounted_pings.insert(node);

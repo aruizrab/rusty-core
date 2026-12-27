@@ -110,9 +110,15 @@ impl Gnb {
                 send_about_tunnels(upf, &answer, ctx);
             }
             gtpu::Message::ErrorIndication { teid, .. } => ctx.emit(|| Event::TunnelLost(teid)),
-            gtpu::Message::EchoResponse
-            | gtpu::Message::SupportedExtensionHeaders(_)
-            | gtpu::Message::EndMarker => ctx.emit(|| Event::Unexpected { from: upf }),
+            // Ignored if the tunnel is gone (TS 29.281 §7.3.2.1).
+            gtpu::Message::EndMarker => {
+                if self.sessions.of_tunnel(packet.teid).is_some() {
+                    ctx.emit(|| Event::TunnelEnded(packet.teid));
+                }
+            }
+            gtpu::Message::EchoResponse | gtpu::Message::SupportedExtensionHeaders(_) => {
+                ctx.emit(|| Event::Unexpected { from: upf });
+            }
         }
     }
 

@@ -49,7 +49,7 @@ impl Amf {
     pub(crate) fn gnb_lost(&mut self, gnb: NodeId, ctx: &mut Ctx<'_, Self>) {
         if self.gnbs.contains_key(&gnb) {
             ctx.emit(|| Event::GnbLost(gnb));
-            self.forget_gnb(gnb, ctx);
+            self.lose_gnb(gnb, ctx);
         } else {
             ctx.emit(|| Event::Ignored);
         }
@@ -57,9 +57,19 @@ impl Amf {
 
     /// Erases an earlier setup of a gNB. A new one replaces what was agreed on, and
     /// ends the connections of all phones there (§8.7.1.1).
-    pub(crate) fn forget_gnb(&mut self, gnb: NodeId, ctx: &mut Ctx<'_, Self>) {
-        self.gnbs.remove(&gnb);
+    ///
+    /// Tells whether there was one.
+    pub(crate) fn forget_gnb(&mut self, gnb: NodeId, ctx: &mut Ctx<'_, Self>) -> bool {
+        let was_known = self.gnbs.remove(&gnb).is_some();
         self.forget_phones(gnb, ctx);
+        was_known
+    }
+
+    /// The same for a gNB that does not come back at once, so there may be fewer slices now.
+    pub(crate) fn lose_gnb(&mut self, gnb: NodeId, ctx: &mut Ctx<'_, Self>) {
+        if self.forget_gnb(gnb, ctx) {
+            self.report_slices(ctx);
+        }
     }
 
     /// Ends the connections of all phones at a gNB. The gNB dropped them as well, so it is

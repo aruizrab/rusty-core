@@ -6,7 +6,7 @@ use rusty_core_codec::{
     pfcp::{
         Addresses, Cause, CreatedPdr, FSeid, FailedRuleId, Ignored, ModificationFlags, PdnType,
         Seid, SessionDeletionResponse, SessionEstablishmentRequest, SessionEstablishmentResponse,
-        SessionModificationRequest, SessionModificationResponse, delivery::ReplyTo,
+        SessionModificationRequest, SessionModificationResponse, Tunnel, delivery::ReplyTo,
     },
     traffic::Amount,
 };
@@ -194,9 +194,11 @@ impl Upf {
         let gives_up = request.flags.contains(ModificationFlags::DROBU);
         let result = self.modify(smf, id, request, whole, ctx);
         let is_changed = result.is_ok();
+        let mut ended = Vec::new();
         let (cause, created_pdrs, failed_rule) = match result {
-            Ok(created) => {
+            Ok((created, tunnels)) => {
                 ctx.emit(|| Event::SessionModified(id));
+                ended = tunnels;
                 (Cause::RequestAccepted, created, None)
             }
             Err(refusal) => {
@@ -214,6 +216,9 @@ impl Upf {
         };
         let remote = self.session_of(smf, id).map(Session::remote);
         self.answer(reply, Some(remote.unwrap_or_default()), response, ctx);
+        for tunnel in ended {
+            self.send_end_marker(tunnel, ctx);
+        }
         if is_changed {
             if gives_up {
                 self.give_up_buffered(id, ctx);
@@ -222,7 +227,8 @@ impl Upf {
         }
     }
 
-    /// Makes all changes or none (TS 29.244 §6.3.3.3).
+    /// Makes all changes or none (TS 29.244 §6.3.3.3). Returns the tunnels that it chose, and those
+    /// to gNBs that get an end marker.
     fn modify(
         &mut self,
         smf: NodeId,
@@ -230,7 +236,7 @@ impl Upf {
         request: SessionModificationRequest,
         whole: bool,
         ctx: &mut Ctx<'_, Self>,
-    ) -> Result<Vec<CreatedPdr>, Refusal> {
+    ) -> Result<(Vec<CreatedPdr>, Vec<Tunnel>), Refusal> {
         let mut session = self.find(smf, id)?.clone();
         if !whole || request.inactivity_timer.is_some() {
             return Err(Cause::ServiceNotSupported.into());
@@ -264,11 +270,12 @@ impl Upf {
             rules,
             order,
             created,
+            ended,
         } = change.finish()?;
         (session.rules, session.order) = (rules, order);
         session.remote = request.cp_seid.unwrap_or(session.remote);
         self.store(id, session);
-        Ok(created)
+        Ok((created, ended))
     }
 
     pub(crate) fn deletion_requested(

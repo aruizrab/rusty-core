@@ -206,3 +206,81 @@ echo '[[ $2 != create ]] || git -C origin update-ref refs/tags/v1.0.0 '"$moved" 
 expect "nor one that moves during the upload" "refused
 $(head -n 1 <<<"$created")" "$(draft v1.0.0 '[]')"
 expect "which it did" "$moved" "$(git -C origin rev-parse v1.0.0)"
+
+# The nightly fuzzing, with a cargo whose target "b" finds what is in $repo/finding, and an
+# age that only marks what it would encrypt.
+mkdir -p fuzz crates/pure/codec/tests/fixtures
+for name in ngap nas sm pfcp; do printf 'a\t00\t00\t00\n' >"crates/pure/codec/tests/fixtures/$name.tsv"; done
+cat >bin/cargo <<'EOF'
+#!/usr/bin/env bash
+case "$1 $2" in
+  'fuzz list') printf '%s\n' a b ;;
+  'fuzz run')
+    echo 'stat::number_of_executed_units: 21'
+    if [[ $5 == b && -s finding ]]; then
+      echo 'panicked at secret'
+      mkdir -p fuzz/artifacts/b
+      cp finding fuzz/artifacts/b/crash-1
+      # More names than a pipe holds.
+      if [[ -e many ]]; then (cd fuzz/artifacts/b && seq -f 'crash-%0100g' 5000 | xargs touch); fi
+      exit 1
+    fi ;;
+  'fuzz cmin')
+    echo 'INFO: secret'
+    [[ ! -e broken ]] ;;
+esac
+EOF
+printf '#!/usr/bin/env bash\necho ENCRYPTED; base64 -w 0\n' >bin/age
+chmod +x bin/cargo bin/age
+night() { # writes the log to $repo/log, and prints whether it worked and wrote a report
+  rm -rf fuzz/artifacts report
+  PATH=$repo/bin:$PATH scripts/fuzz-night.sh 1 report >log 2>&1 || echo failed
+  if [[ -e report ]]; then echo report; fi
+}
+inside() { tail -n +2 report | base64 -d | tar -xzO "./$1"; }
+expect "a night without a finding writes no report" "" "$(night)"
+expect "it says how much it tried" "Nothing found with 42 inputs." "$(cat log)"
+echo octets >finding
+expect "a finding makes a report" report "$(night)"
+expect "the log says no more than that" "Something was found." "$(cat log)"
+expect "the report has the finding" octets "$(inside b/crash-1)"
+expect "the report has what the target printed" 1 "$(inside b/log | grep -c 'panicked at secret')"
+expect "older findings are not mixed in" failed \
+  "$(PATH=$repo/bin:$PATH scripts/fuzz-night.sh 1 again >/dev/null 2>&1 || echo failed)"
+touch many
+expect "very many findings make a report too" report "$(night)"
+rm many
+head -c 60000 /dev/urandom >finding
+expect "a finding that is too long is left out" report "$(night)"
+expect "the report then fits into an issue" yes "$( (($(wc -c <report) < 60000)) && echo yes)"
+expect "the report says what was left out" 1 "$(inside log | grep -c '^b: left out')"
+rm finding
+touch broken
+expect "a failure without a finding is reported too" report "$(night)"
+expect "the log does not show it either" "Something was found." "$(cat log)"
+
+# A gh that knows the open issues in $repo/issues and notes what it is asked to write.
+cat >bin/gh <<'EOF'
+#!/usr/bin/env bash
+if [[ $3 == --jq && $2 == *'?state=open&creator=github-actions%5Bbot%5D&'* ]]; then jq -c "$4" issues; else { echo "$*"; cat; } >calls; fi
+EOF
+echo SECRET >report
+announce() { # open issues
+  echo "$1" >issues
+  : >calls
+  PATH=$repo/bin:$PATH GH_REPO=o/r scripts/report-fuzzing.sh report https://example.com/run >log </dev/null
+  head -n 1 calls
+}
+written() { tail -n +2 calls | jq -r "$1"; }
+title='Nightly fuzzing found a problem'
+create='api --silent -X POST repos/o/r/issues --input -'
+expect "a report opens an issue" "$create" "$(announce '[]')"
+# shellcheck disable=SC2016 # The backquotes belong to the text.
+expect "the issue has the report and a status" "true status:triage" \
+  "$(written '"\(.body | contains("```text\nSECRET\n```")) \(.labels[1])"')"
+expect "another issue does not count" "$create" "$(announce '[{"number": 4, "title": "Other", "body": ""}]')"
+expect "a later report goes into the issue that is open" "api --silent -X PATCH repos/o/r/issues/5 --input -" \
+  "$(announce "$(jq -nc --arg title "$title" '[{number: 5, $title, body: "First"}]')")"
+expect "it keeps the first one" true "$(written '.body | startswith("First\n") and contains("SECRET")')"
+expect "an issue that is full stays as it is" "" \
+  "$(announce "$(jq -nc --arg title "$title" '[{number: 5, $title, body: ("x" * 65000)}]')")"

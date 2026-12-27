@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Fuzz every target of fuzz/ for some seconds, 60 by default, starting from the
 # messages that the tests use. Needs cargo-fuzz. Usage: scripts/fuzz.sh [seconds]
+# FUZZ_JOBS says how many run at a time, 2 by default.
 #
 # A finding ends up in fuzz/artifacts. Add its octets to a test when you fix it.
 set -euo pipefail
@@ -50,7 +51,7 @@ done
 
 # No sanitizer: they need a nightly compiler, and without unsafe code they find
 # little. The targets themselves measure the memory that decoding takes.
-# Two targets run at a time, because each uses one processor. A failure of one does not stop
+# Each target uses one processor. A failure of one does not stop
 # the others, and still fails the script.
 run_target() {
   set -o pipefail
@@ -60,4 +61,4 @@ run_target() {
 export -f run_target
 export seconds
 cargo fuzz build --sanitizer none
-(cd fuzz && cargo fuzz list) | xargs -P 2 -I{} bash -c 'run_target {}'
+(cd fuzz && cargo fuzz list) | xargs -P "${FUZZ_JOBS:-2}" -I{} bash -c 'run_target {}'

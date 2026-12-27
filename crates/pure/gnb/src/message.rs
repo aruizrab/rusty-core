@@ -408,6 +408,8 @@ pub enum Event {
     /// A UPF sent a packet that cannot be read. It was answered if the specification asks
     /// for that.
     UnreadableTunnelPacket(gtpu::DecodeError),
+    /// The UPF sends nothing more in this tunnel, because the phone has moved to another gNB.
+    TunnelEnded(Teid),
     /// The UPF does not know this tunnel, in which the gNB sent it a packet.
     TunnelLost(Teid),
 }
@@ -422,7 +424,7 @@ pub enum HandoverPath {
 }
 
 /// Why a handover does not happen.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub enum HandoverCause {
     /// The AMF or this gNB said so on N2.
     N2(Cause),
@@ -448,7 +450,7 @@ pub enum DropReason {
 }
 
 /// Why a phone is no longer connected.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub enum ReleaseReason {
     /// The AMF asked for it. It should say why.
     Command(Option<Cause>),

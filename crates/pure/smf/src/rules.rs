@@ -167,8 +167,14 @@ pub(crate) fn gnb_tunnel(
     })
 }
 
-/// Has the UPF send packets for the phone to the gNB.
-pub(crate) fn towards(gnb: Tunnel) -> SessionModificationRequest {
+/// Has the UPF send packets for the phone to the gNB. With `ends_old`, the UPF tells the gNB
+/// before that one that nothing more comes there (TS 23.501 §5.8.2.9.1).
+pub(crate) fn towards(gnb: Tunnel, ends_old: bool) -> SessionModificationRequest {
+    let flags = if ends_old {
+        ModificationFlags::SNDEM
+    } else {
+        ModificationFlags::default()
+    };
     SessionModificationRequest {
         update_fars: vec![UpdateFar {
             id: DOWNLINK.1,
@@ -178,7 +184,7 @@ pub(crate) fn towards(gnb: Tunnel) -> SessionModificationRequest {
                 network: None,
                 outer_header: Some(OuterHeaderCreation(gnb)),
                 transport_level_marking: None,
-                flags: ModificationFlags::default(),
+                flags,
             }),
             bar: None,
         }],

@@ -827,6 +827,21 @@ pub(crate) fn nas() -> Vec<nas::Message> {
             refused_slices: refused_slices(),
         }
         .into(),
+        nas::ConfigurationUpdateCommand {
+            acknowledge: true,
+            register: false,
+            tracking_areas: Some(vec![tai("999-70", 2)]),
+            allowed_slices: Some(vec![Snssai::new(1, None)]),
+            refused_slices: refused_slices(),
+        }
+        .into(),
+        nas::ConfigurationUpdateCommand {
+            acknowledge: true,
+            register: true,
+            ..nas::ConfigurationUpdateCommand::default()
+        }
+        .into(),
+        nas::ConfigurationUpdateComplete.into(),
         nas::DeregistrationRequest {
             switch_off: true,
             access: nas::AccessType::ThreeGpp,
