@@ -35,7 +35,8 @@ The agent that merges checks each point on GitHub first and squash-merges with
 the head commit pinned, so nothing slips in after the review. It waits while the
 maintainer makes a release, as [Releasing](docs/releasing.md#official-release) says.
 
-These wait for the maintainer, who decides on the issue or pull request:
+These wait for the maintainer, who decides on the issue or pull request, except for what the
+standing permissions below allow:
 
 - every official release: no agent merges the release pull request from the branch
   `automation/release`, approves its workflow runs, or pushes a version tag;
@@ -52,8 +53,9 @@ question each time. They can be taken back at any time.
 
 - **Facts:** correct an outdated fact in the roadmap or the goals, such as "planned" for
   something that is done. What a goal asks for, its scope, the order and promises are not facts.
-- **Licenses of dependencies:** use a library under 0BSD, MIT-0 or CC0-1.0. Any license that
-  [`deny.toml`](deny.toml) does not list still waits.
+- **Licenses of dependencies:** use a library under 0BSD, MIT-0 or CC0-1.0. CC0-1.0 covers no
+  patents ([ADR 13](docs/adr/0013-event-tables.md#the-license-of-tiny-keccak)), so prefer another
+  library that is as good. Any license that [`deny.toml`](deny.toml) does not list still waits.
 - **Details of the web console:** decide small questions of its design, and show the
   maintainer a short video of each visible step. Its direction still waits.
 
