@@ -94,6 +94,13 @@ impl RadioSessions {
         }
     }
 
+    /// The gNB has this session, although it was not told to set it up.
+    pub(crate) fn is_at_gnb(&mut self, session: PduSessionId) {
+        let mut radio = self.sessions.remove(&session).unwrap_or_default();
+        radio.is_there = true;
+        self.sessions.insert(session, radio);
+    }
+
     /// Records that the gNB was told to do something.
     pub(crate) fn told(&mut self, session: PduSessionId, task: Task, client: Client, now: Time) {
         let mut radio = self.sessions.remove(&session).unwrap_or_default();

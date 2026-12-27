@@ -39,6 +39,7 @@ use crate::{
     network::*,
     recovery::{age, offer_new_keys, protected},
     service,
+    update::changed,
 };
 
 const UNSPECIFIED: Cause = Cause::RadioNetwork(CauseRadioNetwork::Unspecified);
@@ -129,13 +130,7 @@ fn assert_refused(log: &Log, network: &Network, sessions: &[SessionItem]) {
 /// The phone says something at its new gNB, which reaches the SMF of a session.
 #[track_caller]
 fn assert_is_there(network: &mut Network, phone: &mut SecurityContext) {
-    let message = ngap::UplinkNasTransport {
-        amf_ue_id: network.id,
-        ran_ue_id: NEW_RAN_ID,
-        nas: ngap::NasPdu(phone.protect(&later(5, 0xD1).into()).unwrap()),
-        location: Some(location(2)),
-    };
-    let log = network.n2_from(OTHER_GNB, message);
+    let log = network.n2_from(OTHER_GNB, says(network, phone, later(5, 0xD1)));
     assert_eq!(update(&log.smf).operation.context, FIRST);
 }
 
@@ -505,6 +500,20 @@ fn a_message_that_missed_the_phone_is_not_sent_again_while_it_changes_its_keys()
     assert_eq!(log.n2, []);
 }
 
+/// The phone says something at its new gNB.
+pub(crate) fn says(
+    network: &Network,
+    phone: &mut SecurityContext,
+    message: impl Into<Message>,
+) -> ngap::UplinkNasTransport {
+    ngap::UplinkNasTransport {
+        amf_ue_id: network.id,
+        ran_ue_id: NEW_RAN_ID,
+        nas: ngap::NasPdu(protected(phone, message)),
+        location: Some(location(2)),
+    }
+}
+
 /// The phone asks at its new gNB for the user plane of a session that did not move with it. That
 /// gNB hears of it after the path switch, and the phone after that.
 #[test]
@@ -515,13 +524,7 @@ fn a_service_request_waits_for_the_path_switch() {
         uplink_data: Some([session(6)].into()),
         ..service::wish(&network, Some(&[5, 6]))
     };
-    let message = ngap::UplinkNasTransport {
-        amf_ue_id: network.id,
-        ran_ue_id: NEW_RAN_ID,
-        nas: ngap::NasPdu(protected(&mut phone, request)),
-        location: Some(location(2)),
-    };
-    let log = network.n2_from(OTHER_GNB, message);
+    let log = network.n2_from(OTHER_GNB, says(&network, &mut phone, request));
     let up = Some(UserPlaneState::Activating);
     assert_eq!(asked(&log), [(SECOND, None, up)]);
     let set_up = for_gnb(ToGnb::SetUp(Transfer(vec![4])));
@@ -541,6 +544,72 @@ fn a_service_request_waits_for_the_path_switch() {
         panic!("unexpected {answer:?}");
     };
     assert_eq!(accept.not_reactivated, Some([].into()));
+}
+
+/// The phone moves on, or its gNB repeats the request, while a service request waits as well.
+#[test]
+fn a_service_request_survives_another_path_switch() {
+    for (gnb, ran_ue_id) in [(GNB, RAN_ID), (OTHER_GNB, NEW_RAN_ID)] {
+        for answers_first in [true, false] {
+            let (mut network, mut phone) = with_sessions();
+            network.n2_from(OTHER_GNB, moved(&network, &[5], &[]));
+            let request = ServiceRequest {
+                uplink_data: Some([session(6)].into()),
+                ..service::wish(&network, Some(&[5, 6]))
+            };
+            let activation = network.n2_from(OTHER_GNB, says(&network, &mut phone, request));
+            let set_up = || [for_gnb(ToGnb::SetUp(Transfer(vec![4])))];
+            if answers_first {
+                answer_all(&mut network, &activation, set_up()).assert_silent();
+            }
+            let again = PathSwitchRequest {
+                ran_ue_id,
+                ..moved(&network, &[5], &[])
+            };
+            let second = network.n2_from(gnb, again);
+            assert_eq!((&second.n2[..], &second.reported[..]), (&[][..], &[][..]));
+            if !answers_first {
+                answer_all(&mut network, &activation, set_up()).assert_silent();
+            }
+            let log = answer_all(&mut network, &second, [done(1)]);
+            let [
+                ngap::Message::PathSwitchRequestAcknowledge(_),
+                ngap::Message::PduSessionResourceSetupRequest(request),
+                ngap::Message::DownlinkNasTransport(_),
+            ] = &log.n2[..]
+            else {
+                panic!("unexpected {:?}", log.n2);
+            };
+            assert_eq!(request.ran_ue_id, ran_ue_id);
+        }
+    }
+}
+
+/// The phone is in another tracking area, and says so before the SMFs have answered. What they have
+/// for it goes out once it has confirmed the update.
+#[test]
+fn what_an_smf_has_waits_for_an_update_during_the_path_switch() {
+    let (mut network, mut phone) = with_sessions();
+    // Another gNB, but where the phone has its slices.
+    let mut request = moved(&network, &[5, 6], &[]);
+    request.location = Some(location(1));
+    let first = network.n2_from(OTHER_GNB, request);
+    let release = ToGnb::Release(Transfer(vec![3]));
+    transfer(&mut network, SMF, 5, release).assert_silent();
+    let mut update = says(&network, &mut phone, changed(&network, None));
+    update.location = Some(location(1));
+    network.n2_from(OTHER_GNB, update);
+    let log = answer_all(&mut network, &first, [done(1), done(2)]);
+    acknowledged(&log);
+    assert_eq!((log.n2.len(), &log.smf[..]), (1, &[][..]));
+    let mut confirmed = says(&network, &mut phone, RegistrationComplete);
+    confirmed.location = Some(location(1));
+    let log = network.n2_from(OTHER_GNB, confirmed);
+    let [ngap::Message::PduSessionResourceReleaseCommand(command)] = &log.n2[..] else {
+        panic!("unexpected {:?}", log.n2);
+    };
+    assert_eq!(command.ran_ue_id, NEW_RAN_ID);
+    assert_eq!(log.smf, transferred(Ok(Transferred::Initiated)));
 }
 
 /// The old gNB asked the AMF for a handover, and did not wait for it. What an SMF has for the phone
