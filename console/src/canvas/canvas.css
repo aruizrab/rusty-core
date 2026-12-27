@@ -38,8 +38,33 @@
   height: 100%;
 }
 
-.network .canvas {
+:where(.network) .canvas {
   flex: 1;
+}
+
+/* What the console sets for its whole page. */
+.network {
+  background: var(--ground);
+  color: var(--ink);
+  font: 14px / 1.5 var(--sans);
+}
+
+:where(.network) :is(button, select, input[type="search"]) {
+  min-height: 32px;
+  padding: 2px 12px;
+  border: 1px solid var(--edge);
+  border-radius: var(--corner);
+  background: var(--raised);
+  color: var(--ink);
+  font: inherit;
+}
+
+:where(.network) button:disabled {
+  opacity: 0.5;
+}
+
+.network .mono {
+  font-family: var(--mono);
 }
 
 .canvas {
@@ -152,6 +177,11 @@
 .node[aria-pressed="true"] .body {
   stroke: var(--rust);
   stroke-width: 3;
+}
+
+/* On a small screen, only names fit in a size that can be read. */
+.far :is(.status, .wire:not(.live, .on) text) {
+  display: none;
 }
 
 /* While the causes of an event are lit, the rest steps back. */
@@ -271,6 +301,10 @@
   gap: 4px;
 }
 
+.tools.aside {
+  right: 288px;
+}
+
 .tools button {
   display: grid;
   width: 34px;
@@ -279,22 +313,32 @@
   place-items: center;
 }
 
+/* A single line above the network, where nothing else is. */
 .card {
   position: absolute;
-  top: 10px;
-  right: 10px;
+  top: 6px;
+  right: 6px;
   display: flex;
-  flex-direction: column;
-  gap: 6px;
-  width: 268px;
-  max-width: calc(100% - 20px);
-  max-height: calc(100% - 20px);
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 10px;
+  max-width: calc(100% - 12px);
+  max-height: calc(100% - 12px);
   overflow-y: auto;
-  padding: 10px 12px;
+  padding: 4px 6px 4px 12px;
   border: 1px solid var(--edge);
   border-radius: var(--corner);
   background: var(--plate);
   box-shadow: 0 4px 14px #0003;
+}
+
+.card.list {
+  flex-direction: column;
+  flex-wrap: nowrap;
+  align-items: stretch;
+  gap: 6px;
+  width: 272px;
+  padding: 10px 12px;
 }
 
 .card :is(h2, p, ul) {
@@ -304,6 +348,14 @@
 }
 
 .card header {
+  display: contents;
+}
+
+.card header button {
+  order: 1;
+}
+
+.card.list header {
   display: flex;
   align-items: start;
   justify-content: space-between;
@@ -383,6 +435,11 @@
 
 .speed input[type="range"] {
   width: 96px;
+}
+
+.until {
+  display: flex;
+  gap: 4px;
 }
 
 .track {

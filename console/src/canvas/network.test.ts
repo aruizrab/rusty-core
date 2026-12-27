@@ -72,6 +72,22 @@ describe("the network", () => {
     assert.deepEqual([group?.x, group?.y], [phones[2]?.x, phones[2]?.y], "the group stays where it is");
   });
 
+  test("does not take phones that never do anything for functions of the core", () => {
+    const table = new TableBuilder();
+    for (const [id, node] of ["nssf", ...named("idle", 30)].entries()) {
+      table.add({ id, time: 0, node, kind: "started", place: 0 });
+    }
+    const many = derive(table.finish());
+    const { marks } = network(many, plan(many), new Set());
+    assert.deepEqual(
+      marks.map(({ name, role, nodes }) => [name, role, nodes.length]),
+      [
+        ["idle", "phone", 30],
+        ["nssf", "function", 1],
+      ],
+    );
+  });
+
   test("never has more marks and lines than can be drawn one by one", () => {
     const names = Array.from({ length: 40 }, (_, at) => named(`family${String.fromCharCode(97 + (at % 26))}${at}x`, 3));
     for (const gnbs of [1, 24, 25, 60]) {

@@ -52,6 +52,7 @@ export function Player({ play }: { play: Play }) {
   const { run } = play;
   const steps = play.steps.value;
   const isMissing = useSignal(false);
+  const until = useSignal<Until & string>("trouble");
   const isPlaying = play.isPlaying.value;
   const moving = useComputed(() => play.moving.value?.row).value;
   const isMoving = moving !== undefined;
@@ -107,23 +108,30 @@ export function Player({ play }: { play: Play }) {
           }}
         />
       </label>
-      <select
-        aria-label="Run until"
-        value=""
-        onChange={({ currentTarget }) => {
-          const [until] = UNTIL.find(([value]) => value === currentTarget.value) ?? [];
-          currentTarget.value = "";
-          if (until === undefined) return;
-          isMissing.value = !play.runUntil(until);
-        }}
-      >
-        <option value="">Run until…</option>
-        {UNTIL.map(([value, words]) => (
-          <option key={value} value={value}>
-            {words}
-          </option>
-        ))}
-      </select>
+      <div class="until">
+        <button
+          type="button"
+          onClick={() => {
+            isMissing.value = !play.runUntil(until.value);
+          }}
+        >
+          Run until
+        </button>
+        <select
+          aria-label="Until what it runs"
+          value={until.value}
+          onChange={({ currentTarget }) => {
+            until.value = UNTIL.find(([value]) => value === currentTarget.value)?.[0] ?? "trouble";
+            isMissing.value = false;
+          }}
+        >
+          {UNTIL.map(([value, words]) => (
+            <option key={value} value={value}>
+              {words}
+            </option>
+          ))}
+        </select>
+      </div>
       <div class="track">
         <Troubles run={run} steps={steps} />
         <input

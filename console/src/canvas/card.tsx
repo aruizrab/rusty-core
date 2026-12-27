@@ -33,7 +33,7 @@ export function Card(props: {
   return (
     <section
       ref={card}
-      class="card"
+      class={isGroup ? "card list" : "card"}
       aria-label={mark.name}
       tabIndex={-1}
       onKeyDown={(event) => {

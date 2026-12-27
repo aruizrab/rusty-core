@@ -82,12 +82,14 @@ export class Play {
     });
   }
 
+  /** Each call is one step, so what still moves arrives at once. While it plays, this ends with the step that moves. */
   stepOn(): void {
     batch(() => {
+      const wasPlaying = this.isPlaying.value;
       this.isPlaying.value = false;
       const moving = this.moving.value;
       if (moving) this.#finish(moving.row);
-      else if (!this.isAtEnd.value) this.#begin(this.at.value + 1);
+      if (!(moving && wasPlaying) && !this.isAtEnd.value) this.#begin(this.at.value + 1);
     });
   }
 

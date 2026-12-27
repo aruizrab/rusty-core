@@ -48,11 +48,8 @@ export const play = computed(() => {
 });
 const linesShown = computed(() => shown.value.lines);
 
-/** The event that the list and the details are at: the one that plays, or the one that was chosen. */
-export const current = computed(() => {
-  const player = play.value;
-  return player?.isPlaying.value ? (player.moving.value?.row ?? player.row.value) : chosen.value;
-});
+/** The event that the list and the details are at: the one that happens now, or the one that was chosen. */
+export const current = computed(() => play.value?.moving.value?.row ?? chosen.value);
 
 // What is chosen is also the place of the playback, whichever of the two changes.
 effect(() => {

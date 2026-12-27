@@ -127,6 +127,8 @@ export function network(run: Run, { bundles, pairs }: Plan, apart: ReadonlySet<n
     marks.push({ ...bundle, isGroup, x, y });
   };
   const places = placesOf(bundles);
+  const ownColumn =
+    Math.min(...bundles.flatMap(({ role }, at) => (role === "gnb" ? [(places[at] as Place)[0]] : [])), GNBS) - 125;
   for (const [at, bundle] of bundles.entries()) {
     const place = places[at] as Place;
     const isGroup = bundle.nodes.length > 1;
@@ -140,8 +142,9 @@ export function network(run: Run, { bundles, pairs }: Plan, apart: ReadonlySet<n
     for (const [nth, node] of own.entries()) {
       const name = run.nodes[node] as string;
       add({ key: `node ${name}`, role: bundle.role, name, nodes: [node] }, false, [
-        place[0] + 92,
-        place[1] - 62 - nth * 74,
+        bundle.role === "gnb" ? place[0] + 92 : ownColumn,
+        // Between the rows of the others, so that their names have room.
+        place[1] - 88 - nth * 74,
       ]);
     }
   }
@@ -172,6 +175,7 @@ export function linkKey(a: number, b: number): string {
 type Place = [x: number, y: number];
 
 const MIDDLE = 215;
+const GNBS = 260;
 /** Signaling is above, and packets of phones go to the right below it. The AMF and the UPF are above each other, so that no line of a gNB passes behind one of them. */
 const HOME: Record<string, Place> = {
   ausf: [480, 65],
@@ -187,9 +191,9 @@ const HOME: Record<string, Place> = {
 function placesOf(bundles: Bundle[]): Place[] {
   const gnbs = bundles.filter(({ role }) => role === "gnb");
   const phones = bundles.filter(({ role }) => role === "phone");
-  const ofGnbs = columns(gnbs.length, 280, 110);
-  const left = Math.min(280, ...ofGnbs.map(([x]) => x));
-  const ofPhones = columns(phones.length, left - 200, 190);
+  const ofGnbs = columns(gnbs.length, GNBS, 110);
+  const left = Math.min(GNBS, ...ofGnbs.map(([x]) => x));
+  const ofPhones = columns(phones.length, left - 265, 150);
   const taken = new Set<string>();
   let extra = 0;
   return bundles.map(({ role, name }) => {

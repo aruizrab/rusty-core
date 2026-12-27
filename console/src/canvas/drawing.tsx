@@ -65,7 +65,14 @@ export function NetworkCanvas({ play, phone, onFollow, chosen, onChoose, isPart 
   }, [size]);
   /** Undefined shows everything, whatever the size of the window. */
   const chosenView = useSignal<View | undefined>(undefined);
-  const view = chosenView.value ?? fit(net.marks, marks, size.value);
+  const active = marks.find(({ key }) => key === selected.value);
+  // The list of a group stands next to the network, if there is room.
+  const hasList = active?.isGroup === true && size.value.width > 560;
+  // What is known about a single mark stands above the network.
+  const above = active && !active.isGroup && size.value.width > 560 ? 40 : 0;
+  const room = { width: size.value.width - (hasList ? 285 : 0), height: size.value.height - above };
+  const fitting = fit(net.marks, marks, room);
+  const view = chosenView.value ?? { ...fitting, y: fitting.y + above };
 
   const zoom = (by: number, x = size.value.width / 2, y = size.value.height / 2) => {
     const now = chosenView.value ?? view;
@@ -163,16 +170,17 @@ export function NetworkCanvas({ play, phone, onFollow, chosen, onChoose, isPart 
   const live = ends && ends[0] !== ends[1] ? linkKey(...ends) : undefined;
   const links = linksNow(net, phoneLinks, live, lit?.links);
   const isLive = (at: number) => ends?.includes(at) ?? false;
-  const active = marks.find(({ key }) => key === selected.value);
   // Words keep their size when the whole network is small, up to where they would cover each other.
-  const words = 13 / Math.min(Math.max(view.zoom, 0.62), 1);
+  const words = 13 / Math.min(view.zoom, 1);
+  // Too small for all words, so only names stay.
+  const isFar = view.zoom < 0.6;
 
   return (
     <section class="canvas" aria-label="Network">
       {/* biome-ignore lint/a11y/useSemanticElements: There is no fieldset in SVG. */}
       <svg
         ref={box}
-        class={lit ? "sheet lit" : "sheet"}
+        class={`sheet${lit ? " lit" : ""}${isFar ? " far" : ""}`}
         style={{ "--words": `${words}px` }}
         tabindex={0}
         role="group"
@@ -219,11 +227,19 @@ export function NetworkCanvas({ play, phone, onFollow, chosen, onChoose, isPart 
               choose={onChoose && (() => onChoose(strike.row))}
             />
           )).slice(0, 60)}
-          {ends && <Now play={play} marks={marks} ends={ends} />}
+          {ends && (
+            <Now
+              play={play}
+              marks={marks}
+              ends={ends}
+              sight={[-view.x / view.zoom, (size.value.width - view.x) / view.zoom]}
+              size={words}
+            />
+          )}
         </g>
       </svg>
       {silence !== undefined && <p class="quiet">{duration(silence)} pass, and nothing of what is shown happens</p>}
-      <div class="tools">
+      <div class={hasList ? "tools aside" : "tools"}>
         <button type="button" aria-label="Zoom in" title="Zoom in" onClick={() => zoom(1.25)}>
           <Sign d="M8 3V13M3 8H13" />
         </button>
@@ -326,7 +342,7 @@ function fit(home: Mark[], marks: Mark[], { width, height }: { width: number; he
   const left = Math.min(...all.map(({ x }) => x)) - 80;
   const right = Math.max(...all.map(({ x }) => x)) + 80;
   const top = Math.min(...all.map(({ y }) => y)) - 68; // Room for the words above a mark.
-  const bottom = Math.max(...all.map(({ y }) => y)) + 72;
+  const bottom = Math.max(...all.map(({ y }) => y)) + 86;
   // The buttons are at the right edge.
   const wide = Math.max(width - 50, 1);
   const zoom = Math.min(1.4, wide / (right - left), height / (bottom - top)) || 1;

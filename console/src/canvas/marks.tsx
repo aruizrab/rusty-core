@@ -12,11 +12,13 @@ export function Wire(props: { link: Link; from: Mark; to: Mark; isLive: boolean;
   const { link, from, to, isLive, isLit } = props;
   const name = link.on.join(", ");
   const [x, y] = nameAt(from, to, link.on);
+  // The phone that is followed stands so close to its gNB that this would lie on the name of its group's line.
+  const hasRoom = Math.hypot(from.x - to.x, from.y - to.y) > 170;
   const ends = { x1: from.x, y1: from.y, x2: to.x, y2: to.y };
   return (
     <g class={`wire${isLive ? " live" : ""}${isLit ? " on" : ""}`} data-group={link.on[0]}>
       <line {...ends} />
-      {name && (
+      {name && (hasRoom || !link.on.includes("N1")) && (
         <text x={x} y={y}>
           {name}
         </text>
@@ -122,7 +124,16 @@ export function Struck(props: {
 }
 
 /** What happens right now: a message on its way, or a word at the node where it happens. */
-export function Now({ play, marks, ends }: { play: Play; marks: Mark[]; ends: [number, number] }) {
+export function Now(props: {
+  play: Play;
+  marks: Mark[];
+  ends: [number, number];
+  /** What is in sight, from left to right. */
+  sight: [number, number];
+  /** The size of words. */
+  size: number;
+}) {
+  const { play, marks, ends, sight, size } = props;
   const { run } = play;
   const moving = play.moving.value;
   if (moving?.is !== "event") return null;
@@ -131,7 +142,16 @@ export function Now({ play, marks, ends }: { play: Play; marks: Mark[]; ends: [n
   const kind = run.kind[row];
   if (kind === kinds.fault || from === to || run.interface[row] === NONE) {
     const middle = { x: (from.x + to.x) / 2, y: (from.y + to.y) / 2 };
-    return <Bubble x={middle.x} y={middle.y - 50} words={wordsOf(run, row)} isBad={kind === kinds.fault} />;
+    return (
+      <Bubble
+        sight={sight}
+        size={size}
+        x={middle.x}
+        y={middle.y - 50}
+        words={wordsOf(run, row)}
+        isBad={kind === kinds.fault}
+      />
+    );
   }
   const isLost = kind === kinds.lost || neverArrived(run, row);
   const arrival = kind === kinds.sent ? (run.message[row] as number) : NONE;
@@ -150,7 +170,14 @@ export function Now({ play, marks, ends }: { play: Play; marks: Mark[]; ends: [n
         <rect x="-14" y="-10" width="28" height="20" rx="2" />
         <path d={isBroken ? "M-6-5 6 5M6-5-6 5" : "M-13-9 0 2 13-9"} />
       </g>
-      <Bubble x={x} y={y - 30} words={`${wordsOf(run, row)}${isBroken ? " never arrives" : late}`} isBad={isBroken} />
+      <Bubble
+        sight={sight}
+        size={size}
+        x={x}
+        y={y - 30}
+        words={`${wordsOf(run, row)}${isBroken ? " never arrives" : late}`}
+        isBad={isBroken}
+      />
     </>
   );
 }
@@ -164,22 +191,28 @@ function wordsOf(run: Run, row: number): string {
   return on !== undefined && groupOf(on) === "N6" ? "IP packet" : name;
 }
 
-function Bubble({ x, y, words, isBad }: { x: number; y: number; words: string; isBad: boolean }) {
+function Bubble(props: { x: number; y: number; words: string; isBad: boolean; sight: [number, number]; size: number }) {
+  const { x, y, words, isBad, sight, size } = props;
   const text = words.length > 60 ? `${words.slice(0, 59)}…` : words;
   // Nearly the width of the words. SVG cannot measure them before they are drawn.
   const width = text.length * 0.56;
+  const half = (width / 2 + 0.9) * size;
+  const inSight = Math.max(Math.min(x, sight[1] - half), sight[0] + half);
   return (
-    <g class={isBad ? "bubble bad" : "bubble"} transform={`translate(${x} ${y})`}>
+    <g class={isBad ? "bubble bad" : "bubble"} transform={`translate(${inSight} ${y})`}>
       <rect x={`${-width / 2 - 0.7}em`} y="-0.95em" width={`${width + 1.4}em`} height="1.9em" rx="4" />
       <text>{text}</text>
     </g>
   );
 }
 
-/** Where the name of a line is. Lines that cross do so in the middle, so it is nearer to one end. */
+/** Where the name of a line is. Lines that cross do so in the middle, and names in a column would cover each other. */
 export function nameAt(from: Mark, to: Mark, on: Link["on"]): [number, number] {
-  const near =
-    from.role === to.role ? 0.5 : from.role === "phone" || to.role === "phone" ? 0.6 : on.includes("N3") ? 0.46 : 0.36;
-  const place = to.role === "phone" || (to.role === "gnb" && from.role === "function") ? 1 - near : near;
-  return [from.x + (to.x - from.x) * place, from.y + (to.y - from.y) * place];
+  if (from.role !== "gnb" && to.role === "gnb") return nameAt(to, from, on);
+  let share = 0.5;
+  if (from.role === "gnb" && to.role === "gnb") share = from.y < to.y ? 0.68 : 0.32;
+  else if (from.role === "gnb" && to.role === "function") share = on.includes("N3") ? 0.55 : 0.3;
+  // Near the gNB, because the phone that is followed stands in the middle.
+  else if (from.role === "gnb") share = Math.min(62 / Math.max(from.x - to.x, 1), 0.5);
+  return [from.x + (to.x - from.x) * share, from.y + (to.y - from.y) * share];
 }

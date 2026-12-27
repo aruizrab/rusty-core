@@ -25,7 +25,7 @@ the two all the room.
   The slider next to it sets the speed, from a tenth to 20 times.
 - **One step** on or back is also → and ←. The strip next to the buttons goes to any place, and the red marks above it say where
   a fault struck or a message got lost.
-- **Run until** goes straight to the next fault or lost message, timer that runs out, or report, and plays only that. Choose
+- **Run until** goes straight to what is chosen next to it, such as a fault or a lost message, and plays only that. Choose
   a mark on the canvas to run until its next message.
 - **What glows** happens now. While nothing plays, the causes of the chosen event are lit, back to the first.
 - **Many phones** of the same name, such as `meters-1` to `meters-900`, are one mark. Choose it to search in them. The phone

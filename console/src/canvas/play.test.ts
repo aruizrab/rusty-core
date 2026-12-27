@@ -90,13 +90,15 @@ describe("a playback", () => {
     finish();
     assert.equal(now(), "timeline sends Register to phone-1");
     play.stepOn();
-    // The second press does not wait for the first.
+    play.stepBack();
+    assert.equal(now(), "timeline sends Register to phone-1", "back takes away what was on its way");
+    play.stepOn();
+    // The second press does not wait for the first, and both count.
     play.stepOn();
     assert.equal(now(), "phone-1 sends RegistrationRequest to west");
-    assert.equal(play.moving.value, undefined);
-    play.stepOn();
+    finish();
+    assert.equal(now(), "west sends InitialUeMessage to amf");
     play.stepBack();
-    assert.equal(now(), "phone-1 sends RegistrationRequest to west", "back takes away what was on its way");
     play.stepBack();
     play.stepBack();
     play.stepBack();
