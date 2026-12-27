@@ -119,7 +119,8 @@ export class Run {
     /**
      * What is played one after the other. Each step has the `index` of its event, `time`, `says`
      * and `trouble`, and a `kind`: a "message", with `from`, `to`, `on`, `name` and `lost`, a
-     * "fault" or a "report" at a `node`.
+     * "fault" or a "report" at a `node`. What went wrong at the moment of a message is in `wrong`, with its
+     * `node` and `text`.
      */
     this.steps = [];
     const byId = new Map(events.map((event) => [event.id, event]));
@@ -159,7 +160,7 @@ export class Run {
         if (!last || time > last.time) this.steps.push({ kind: "report", index, time, node, says: [text], trouble });
         else if (!last.says.includes(text)) {
           last.says.push(text);
-          last.trouble ||= trouble;
+          if (trouble) Object.assign(last, { trouble, wrong: [...(last.wrong ?? []), { node, text }] });
         }
       }
     }

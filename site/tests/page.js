@@ -124,6 +124,9 @@ await open("/site/", 1280, async (find, page) => {
   check(marked.length > 0, "the log does not mark what goes wrong");
   const arrived = marked.filter((text) => text.includes(" → ") && !text.endsWith(", lost"));
   check(arrived.length === 0, `the log marks messages that arrived: ${arrived}`);
+  // At 22 s it comes with a message that arrives, and later alone.
+  const missing = [22, 32, 42].filter((time) => !marked.includes(`${time}.000phoneThe phone wants to send a packet, but cannot.`));
+  check(missing.length === 0, `the log does not say what went wrong at ${missing}`);
 });
 
 const hasFile = (find) => !find("file").hidden;
@@ -131,6 +134,11 @@ await open("/late/", 800, (find) => check(hasFile(find), "the scenario came, but
   check(!hasFile(find), "a scenario that is not there can be saved");
   check(!find("play").disabled, "the core cannot be started before the scenario is there");
   await fetch("/late", { method: "POST" });
+});
+
+await open("/refused/", 800, (find) => check(hasFile(find), "the scenario of the dataset cannot be saved"), async (find) => {
+  find("record").click();
+  await until("no dataset was recorded", () => find("dataset").querySelector("a"));
 });
 
 await open("/without/resolvers/", 800, async (find) => {

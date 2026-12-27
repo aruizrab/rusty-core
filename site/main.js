@@ -248,15 +248,21 @@ function lastSaid() {
   return said?.says ?? ["The core has run the scenario. Now watch what happened, message by message."];
 }
 
-function row(step) {
-  const cells = [`${(step.time / 1e9).toFixed(3)}`];
-  if (step.kind === "message") cells.push(`${title(step.from)} → ${title(step.to)}`, step.lost ? `${step.name}, lost` : step.name);
-  else cells.push(title(step.node), step.says.join(" "));
+/** A row of the log: a time, and what happened. */
+function row(step, texts, isTrouble) {
   const item = document.createElement("li");
-  // A message can come at the same moment as trouble that is not its own.
-  item.classList.toggle("trouble", step.kind === "message" ? Boolean(step.lost) : Boolean(step.trouble));
+  item.classList.toggle("trouble", isTrouble);
+  const cells = [(step.time / 1e9).toFixed(3), ...texts];
   item.append(...cells.map((text) => Object.assign(document.createElement("span"), { textContent: text })));
   return item;
+}
+
+function rowsOf(step) {
+  if (step.kind !== "message") return [row(step, [title(step.node), step.says.join(" ")], Boolean(step.trouble))];
+  const isLost = Boolean(step.lost);
+  const message = row(step, [`${title(step.from)} → ${title(step.to)}`, isLost ? `${step.name}, lost` : step.name], isLost);
+  // Trouble can come at the same moment as a message that arrived.
+  return [message, ...(step.wrong ?? []).map(({ node, text }) => row(step, [title(node), text], true))];
 }
 
 /** The rows that the log has, and the run that they are from. */
@@ -268,7 +274,7 @@ function showLog() {
     nodes.log.replaceChildren();
     logged = { run, count: 0 };
   }
-  nodes.log.append(...run.steps.slice(logged.count, played).map(row));
+  nodes.log.append(...run.steps.slice(logged.count, played).flatMap(rowsOf));
   logged.count = played;
   nodes.log.scrollTop = nodes.log.scrollHeight;
 }
@@ -309,6 +315,7 @@ async function record() {
   nodes.dataset.textContent = "Recording the run.";
   try {
     await load();
+    show(); // The scenario may have come only now.
     now = changes;
     const { checksum, file } = await Core.record({ scenario: scenarioNow() });
     if (now !== changes) return;

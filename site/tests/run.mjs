@@ -33,14 +33,16 @@ for (const [, target] of html.matchAll(/(?:href|src|srcset)="([^"]+)"/g)) {
 let letCome;
 const late = new Promise((resolve) => (letCome = resolve));
 
+let refusals = 0;
 const isMissing = new Set();
 const { error, failures = [] } = await openPage({
   file: async (path) => {
     if (path === "/") return `<!doctype html><title>Test</title><script type="module" src="/page.js"></script>`;
     if (path === "/page.js") return readFile(join(here, "page.js"));
     // Below /without/ is the same page, but without a file of the core, or in a browser without `Promise.withResolvers`.
-    const [, missing, name] = path.match(/^\/(?:site|late|without\/([^/]+))\/(.*)$/) ?? [];
+    const [, missing, name] = path.match(/^\/(?:site|late|refused|without\/([^/]+))\/(.*)$/) ?? [];
     if (path === "/late/network.yaml") await late;
+    if (path === "/refused/network.yaml" && refusals++ === 0) throw new Error("not the first time");
     if (missing === "resolvers" && name === "main.js") {
       return `delete Promise.withResolvers;\n${await readFile(join(site, name), "utf8")}`;
     }

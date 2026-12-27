@@ -50,6 +50,7 @@ for await (const answer of core.stream("StreamEvents", StreamEventsRequest.encod
   [gRPC status](https://grpc.io/docs/guides/status-codes/). The core goes on afterwards. If it cannot, because its
   memory is full or it has a bug, every call fails from then on, with a message that says how much memory it used.
   Then make a new one. Code 14 and "the core cannot start" say that a file of it is missing or damaged.
+  An empty `worker.js` is a program that does nothing, so the calls wait for it without an error.
 - **A stream** gets its next answer when the page asks for it. Leave the loop to end it, or give `stream` an
   [`AbortSignal`](https://developer.mozilla.org/en-US/docs/Web/API/AbortSignal) as `{ signal }`, which also ends one that waits.
   One that is dropped without either stays in the core until `close()`.
