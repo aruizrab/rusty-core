@@ -476,6 +476,46 @@ fn an_update_answers_a_change_too() {
     network.wait(PHONE_TIMEOUT * 9).assert_silent();
 }
 
+/// The answer to an update can be lost, and the phone may ask for a service before it tries again
+/// (TS 24.501 §5.5.1.3.7).
+#[test]
+fn a_phone_that_does_not_confirm_an_update_is_told_again() {
+    type Lose = fn(&mut Network);
+    let ways: [Lose; 2] = [
+        |network| {
+            network.leave();
+        },
+        |network| {
+            let log = network.wait(PHONE_TIMEOUT * 5);
+            assert!(log.reported.contains(&Event::PhoneSilent(network.id)));
+            network.leave();
+        },
+    ];
+    for lose in ways {
+        let (mut network, mut phone) = registered(&["1", "2"]);
+        let service = service::wish(&network, None);
+        command(&mut phone, &only(&mut network, &["1"]));
+        only(&mut network, &["1", "2"]).assert_silent();
+        let update = RegistrationRequest {
+            requested_slices: Some(slices(&["1", "2"])),
+            ..changed(&network, None)
+        };
+        network.uplink(protected(&mut phone, update));
+        lose(&mut network);
+
+        let log = network.connect_in(1, phone.protect_initial(service.clone()).unwrap());
+        let told = told_after(&log, &mut phone);
+        assert_eq!(told.allowed_slices, Some(slices(&["1", "2"])));
+        // The phone may know another area.
+        assert_eq!(told.tracking_areas, Some(vec![location(1).tai]));
+        confirm(&mut network, &mut phone);
+
+        network.leave();
+        let log = network.connect_in(1, phone.protect_initial(service).unwrap());
+        assert_eq!(log.n2.len(), 1, "{:?}", log.n2);
+    }
+}
+
 /// Then there is nothing left that the network could do for it.
 #[test]
 fn a_silent_phone_without_any_slice_loses_its_connection() {

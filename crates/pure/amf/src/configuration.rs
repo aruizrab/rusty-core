@@ -24,18 +24,20 @@ pub(crate) struct Entitlement {
     pub requested: Vec<Snssai>,
     /// Those that it may use.
     pub subscribed: SubscribedSlices,
-    /// Its registration area, as far as it knows.
+    /// Its registration area, as the network told it last.
     pub area: Tai,
-    /// Whether the phone may have taken over other slices, because its answer never came.
+    /// Whether the phone may have other slices or another area than it was told last, because it
+    /// has not confirmed them.
     pub is_in_doubt: bool,
 }
 
 /// Other slices for a phone.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 struct NewSlices {
-    /// Where the phone is. A handover can have taken it out of its registration area.
+    /// Where the phone is.
     area: Tai,
-    moved: bool,
+    /// Whether that can be outside of what the phone knows as its registration area.
+    names_area: bool,
     /// Empty if the AMF has none for the phone, which has to register again then.
     allowed: Vec<Snssai>,
     refused: Vec<RefusedSlice>,
@@ -65,7 +67,7 @@ impl NewSlices {
             register: false,
             // Without this, the phone would relate the refusals to the area that it left (TS 24.501
             // §4.6.2.2).
-            tracking_areas: self.moved.then(|| vec![self.area]),
+            tracking_areas: self.names_area.then(|| vec![self.area]),
             allowed_slices: Some(self.allowed.clone()),
             refused_slices: self.refused.clone(),
         }
@@ -130,8 +132,8 @@ impl Amf {
             area: known_area,
             is_in_doubt,
         } = entitlement;
-        let moved = *known_area != area;
         let is_in_doubt = *is_in_doubt;
+        let names_area = is_in_doubt || *known_area != area;
         let allowed = subscribed.select(requested, &available);
         let refused = slices::refused(
             requested,
@@ -145,7 +147,7 @@ impl Amf {
         let is_same = allowed.iter().copied().collect::<BTreeSet<_>>() == has;
         (!is_same || is_in_doubt).then_some(NewSlices {
             area,
-            moved,
+            names_area,
             allowed,
             refused,
         })
@@ -218,6 +220,13 @@ impl Amf {
         self.change_slices(id, supi, allowed, ctx);
         // The slices can have changed again since the command.
         self.update_slices(id, ctx);
+    }
+
+    /// The phone has the answer to its registration, and so the slices and the area in it.
+    pub(crate) fn slices_confirmed(&mut self, id: AmfUeNgapId) {
+        if let Some(entitlement) = self.phones.entitlement(id) {
+            entitlement.is_in_doubt = false;
+        }
     }
 
     /// The phone does not say that it has the new slices. What it lost is gone all the same, and it

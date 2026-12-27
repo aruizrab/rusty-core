@@ -50,7 +50,8 @@ impl Activation {
 }
 
 impl Amf {
-    /// Whether the phone may use a slice where it is. Without a registration, nobody knows better.
+    /// Whether the phone may use a slice where it is. While it comes back with a service request,
+    /// this knows only the slices that are away (issue #605).
     fn may_use(&mut self, id: AmfUeNgapId, slice: Snssai) -> bool {
         let registration = self.phones.registration_at(id);
         registration.is_none_or(|it| it.allowed_slices.contains(&slice))

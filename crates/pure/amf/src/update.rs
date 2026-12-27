@@ -100,7 +100,8 @@ impl Amf {
         if let Some(entitlement) = self.phones.entitlement(id) {
             entitlement.requested = requested.to_vec();
             entitlement.area = area.unwrap_or(entitlement.area);
-            entitlement.is_in_doubt = false;
+            // Until the phone confirms the answer, which can be lost.
+            entitlement.is_in_doubt = true;
             let subscribed = &entitlement.subscribed;
             let allowed = subscribed.select(requested, available);
             let in_network = slices::in_network(subscribed, &self.config.slices);
