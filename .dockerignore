@@ -2,3 +2,5 @@
 /target
 /fuzz/target
 /runs
+/console/dist
+/console/node_modules
