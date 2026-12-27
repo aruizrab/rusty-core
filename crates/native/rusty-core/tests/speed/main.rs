@@ -11,6 +11,7 @@ use std::io::{Read, Write};
 use std::net::{IpAddr, Ipv4Addr, SocketAddrV4, TcpListener, UdpSocket};
 use std::os::fd::OwnedFd;
 use std::os::unix::fs::OpenOptionsExt;
+use std::path::Path;
 use std::process::{Child, Command, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -247,10 +248,16 @@ fn measure(
     let host = (IpAddress::from(*host.ip()), host.port());
     let socket = sockets.get_mut::<Socket<'_>>(handle);
     socket.connect(stack.context(), host, port).unwrap();
-    let mut octets = 0;
+    let (mut octets, mut was_open) = (0, false);
     while started.elapsed() < LONG {
         stack.poll(now(), tunnel, &mut sockets);
-        let done = work(sockets.get_mut(handle));
+        let socket = sockets.get_mut::<Socket<'_>>(handle);
+        was_open |= socket.may_send();
+        assert!(
+            was_open || started.elapsed() < LONG / 2,
+            "the phone does not reach the host"
+        );
+        let done = work(socket);
         octets += done;
         if done == 0 {
             thread::yield_now();
@@ -275,7 +282,7 @@ gnbs: [{{id: 000001/24, addresses: [{RADIO}]}}]
 n6: {{{access}, allow: [{host}]}}
 "
     );
-    let directory = std::env::temp_dir().join(format!("rusty-core-speed-{}", std::process::id()));
+    let directory = Path::new(env!("CARGO_TARGET_TMPDIR")).join("speed");
     std::fs::create_dir_all(&directory).unwrap();
     std::fs::write(directory.join("core.yaml"), &configuration).unwrap();
     let mut private = std::fs::OpenOptions::new();
@@ -313,46 +320,47 @@ n6: {{{access}, allow: [{host}]}}
     let listener = TcpListener::bind((host, 0)).unwrap();
     let to = SocketAddrV4::new(host, listener.local_addr().unwrap().port());
     let data = vec![7; 1_000_000];
-    thread::scope(|scope| {
-        scope.spawn(|| {
+    // Not in a scope, which would wait for it also after a panic.
+    thread::spawn({
+        let data = data.clone();
+        move || {
             let mut buffer = vec![0; 1_000_000];
             let (mut upload, _) = listener.accept().unwrap();
             while upload.read(&mut buffer).is_ok_and(|length| length > 0) {}
             let (mut download, _) = listener.accept().unwrap();
             while download.write(&data).is_ok() {}
-        });
-        let before = processor_time(&core);
-        let up = measure(&mut tunnel, address, to, |socket| {
-            if socket.may_send() {
-                socket.send_slice(&data).unwrap()
-            } else {
-                0
-            }
-        });
-        let between = processor_time(&core);
-        let down = measure(&mut tunnel, address, to, |socket| {
-            let mut octets = 0;
-            while socket.can_recv() {
-                octets += socket.recv(|data| (data.len(), data.len())).unwrap();
-            }
-            octets
-        });
-        let after = processor_time(&core);
-        let share = |from: Duration, to| {
-            let time = Duration::saturating_sub(to, from);
-            100.0 * time.as_secs_f64() / LONG.as_secs_f64()
-        };
-        println!("{access}");
-        println!(
-            "from the phone: {up:.0} Mbit/s, processor {:.0}%",
-            share(before, between)
-        );
-        println!(
-            "to the phone: {down:.0} Mbit/s, processor {:.0}%",
-            share(between, after)
-        );
+        }
     });
-    std::fs::remove_dir_all(directory).unwrap();
+    let before = processor_time(&core);
+    let up = measure(&mut tunnel, address, to, |socket| {
+        if socket.may_send() {
+            socket.send_slice(&data).unwrap()
+        } else {
+            0
+        }
+    });
+    let between = processor_time(&core);
+    let down = measure(&mut tunnel, address, to, |socket| {
+        let mut octets = 0;
+        while socket.can_recv() {
+            octets += socket.recv(|data| (data.len(), data.len())).unwrap();
+        }
+        octets
+    });
+    let after = processor_time(&core);
+    let share = |from: Duration, to| {
+        let time = Duration::saturating_sub(to, from);
+        100.0 * time.as_secs_f64() / LONG.as_secs_f64()
+    };
+    println!("{access}");
+    println!(
+        "from the phone: {up:.0} Mbit/s, processor {:.0}%",
+        share(before, between)
+    );
+    println!(
+        "to the phone: {down:.0} Mbit/s, processor {:.0}%",
+        share(between, after)
+    );
 }
 
 /// How long the core has used processors, of which there are more than one.
