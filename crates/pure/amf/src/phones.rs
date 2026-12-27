@@ -1316,6 +1316,12 @@ impl Phones {
         (security.key_set == key_set).then_some(security)
     }
 
+    /// Whether the phone with this connection sent this message before, under its keys.
+    pub(crate) fn has_accepted(&self, id: AmfUeNgapId, octets: &[u8]) -> bool {
+        let security = self.by_id.get(&id).and_then(|it| it.security.as_ref());
+        security.is_some_and(|it| it.context.has_accepted(octets))
+    }
+
     /// The connection of the phone that uses this temporary number.
     pub(crate) fn connected_with(&self, tmsi: Tmsi) -> Option<AmfUeNgapId> {
         let supi = self.by_tmsi.get(&tmsi)?;
