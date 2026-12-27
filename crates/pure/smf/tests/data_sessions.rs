@@ -2700,6 +2700,26 @@ fn the_tunnel_follows_a_phone_that_moved() {
     assert_eq!(gnb_of_upf(&core), Some(NEW_GNB));
 }
 
+/// The phone moved as soon as it had the session, and what the old gNB says about that is slower.
+#[test]
+fn a_phone_can_move_before_its_session_is_open() {
+    let mut core = Core::new();
+    let (context, transfer) = core.offered(1);
+    core.answer_transfer(&transfer, Ok(Transferred::Initiated));
+    core.reported();
+    let (answer, sent) = core.gnb_says(context, has_moved(1));
+    let gnb = answer.unwrap().gnb;
+    assert!(matches!(gnb, Some(ToGnb::PathSwitched(_))), "{gnb:?}");
+    assert!(
+        matches!(sent[..], [Message::Nudm(nudm::Message::RegisterSmf(_))]),
+        "{sent:?}"
+    );
+    let reported = core.reported();
+    let is_open = |event: &Event| matches!(event, Event::DataSessionOpened { .. });
+    assert!(reported.iter().any(is_open), "{reported:?}");
+    assert_eq!(gnb_of_upf(&core), Some(NEW_GNB));
+}
+
 /// The phone moves on, or the request comes twice, before the UPF has answered. The latest request
 /// counts, and what waited before it is over.
 #[test]
