@@ -1,4 +1,5 @@
-"""Renders the banner and the social preview: a steel plate that rusts from the left.
+"""Renders the banner, the social preview and the head of the landing page: a steel plate that rusts
+from the left.
 
     pip install numpy pillow scipy
     python3 docs/style/render.py Archivo.ttf
@@ -227,6 +228,11 @@ def main():
     banner.save(out / "banner.webp", quality=86, method=6)
     social = Image.fromarray(Plate(1280, 640, font).render(["RUSTY", "C*RE"], 270, 1.3))
     social.save(out / "social-preview.jpg", quality=88)
+    # The head of the landing page fills the width of the window, so it has no corners.
+    wide = Image.fromarray(Plate(2880, 760, font).render(["RUSTY C*RE"], 320))
+    wide.save(out / "head-wide.webp", quality=82, method=6)
+    narrow = Image.fromarray(Plate(1080, 720, font).render(["RUSTY", "C*RE"], 235, 1.3))
+    narrow.save(out / "head-narrow.webp", quality=82, method=6)
 
 
 if __name__ == "__main__":

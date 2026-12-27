@@ -12,7 +12,7 @@ echo "Visibility, merge and sign-off settings"
 gh api --silent -X PATCH "$repo" --input - <<'JSON'
 {
   "visibility": "public",
-  "description": "A 5G Core network in Rust, built against the 3GPP specifications",
+  "description": "A 3GPP 5G core, built in Rust for R&D and machine learning. Simulate the core, base stations and 100,000 phones in under 1 GiB of memory, inject faults, and get labeled, reproducible datasets. Real protocols, no kernel module. Not for production.",
   "has_wiki": false,
   "has_projects": false,
   "allow_squash_merge": true,
@@ -27,7 +27,10 @@ gh api --silent -X PATCH "$repo" --input - <<'JSON'
 }
 JSON
 gh api --silent -X PUT "$repo/topics" --input - <<'JSON'
-{"names": ["3gpp", "5g", "5g-core", "rust", "telecom"]}
+{"names": [
+  "3gpp", "5g", "5g-core", "5gc", "dataset-generation", "machine-learning", "network-simulation",
+  "reproducible-research", "rust", "simulator", "telecom", "wireshark"
+]}
 JSON
 
 echo "Security features"

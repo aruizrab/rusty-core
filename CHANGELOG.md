@@ -24,6 +24,10 @@ says how a new section is made.
   [`authentication`](docs/scenarios.md#format) of a phone or group. In the events of a run, the challenge in
   `GenerateAuthDataResponse` and `AuthenticateResponse` is now inside of `method`, also with 5G-AKA.
   `EapChallengeRefused` of a phone and the messages `ContinueEap` and `ContinueEapResponse` are new.
+- A landing page presents the project and runs a small network in the browser, in which visitors can lose
+  messages and restart functions. See [Landing page](docs/landing-page.md).
+- Faults in messages have the new key [`skip`](docs/scenarios.md#faults), which lets some messages pass first. So a
+  fault can hit one message of a procedure whose messages all happen at the same time.
 - The core can be built for a browser, where it runs in a Web Worker, answers the control API and
   records datasets. See [Browser](docs/browser.md).
 - Phones that lost their connection ask the network for it when they have something to send. In the

@@ -73,6 +73,7 @@ scripts/release-tests.sh      # After changing how versions and changelogs are m
 scripts/version-tests.sh      # After changing crates/portable/dataset/build.rs.
 scripts/check-repeatable.sh   # Needs Node.js and wasm-bindgen-cli.
 scripts/check-browser.sh      # The same, and Chrome or Chromium.
+scripts/check-site.sh         # After changing the landing page. Needs the same.
 scripts/check-wireshark.sh    # After changing the codec. Needs tshark.
 scripts/check-capture.sh      # After changing what a run records. Needs tshark.
 scripts/check-tables.sh       # The same. Needs Python with duckdb.
