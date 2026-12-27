@@ -1,5 +1,6 @@
-# Keys of the simulated phones in deploy/ueransim/phone.yaml. Everybody can read them here, so
-# never use them in a network that others can reach. docs/run.md says how to make your own.
+# Keys of the simulated phones in deploy/ueransim (1 and 2) and deploy/packetrusher
+# (3 and 4). Everybody can read them here, so never use them in a network that others can reach.
+# docs/run.md says how to make your own.
 # The core advises `chmod 600`, but then the user of the container could not read this file.
 format: 1
 subscribers:
@@ -8,3 +9,5 @@ subscribers:
     k: 465B5CE8B199B49FAA5F0A2EE238A6BC
     opc: E8ED289DEBA952E4283B54E88E6183CA
     authentication: eap_aka_prime # The other one uses 5G-AKA.
+  - {supi: imsi-999700000000003, k: 465B5CE8B199B49FAA5F0A2EE238A6BC, opc: E8ED289DEBA952E4283B54E88E6183CA}
+  - {supi: imsi-999700000000004, k: 465B5CE8B199B49FAA5F0A2EE238A6BC, opc: E8ED289DEBA952E4283B54E88E6183CA}
