@@ -8,7 +8,8 @@ use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use rusty_core_dataset::Recorder;
 use rusty_core_node::Observer;
-use rusty_core_setup::AnyNode;
+use rusty_core_scenario::Scenario;
+use rusty_core_setup::{AnyNode, Simulation};
 use serde::Serialize;
 
 /// A run that is being recorded.
@@ -44,13 +45,11 @@ pub(crate) type Create = Box<dyn FnMut(&str) -> io::Result<BufWriter<File>>>;
 /// Creates a directory, which must not exist yet, and those above it that are missing. Returns
 /// these, from the outside to the inside.
 fn create(directory: &Path) -> io::Result<Vec<PathBuf>> {
-    let parents = || directory.ancestors().skip(1);
-    let parents = || parents().filter(|parent| !parent.as_os_str().is_empty());
     let mut attempts = 0;
     loop {
         let mut above = Vec::new();
         let mut result = Ok(());
-        for parent in parents().collect::<Vec<_>>().into_iter().rev() {
+        for parent in parents(directory) {
             // Only what this program made itself may ever be removed.
             match fs::create_dir(parent) {
                 Ok(()) => above.push(parent.to_owned()),
@@ -80,6 +79,31 @@ fn remove_empty(directories: &[PathBuf]) {
             break;
         }
     }
+}
+
+/// Records a simulation in a new directory while `run` runs it, and returns what that returned
+/// and the checksum. `yaml` is the text of the scenario.
+pub(crate) fn record<T>(
+    directory: &Path,
+    scenario: &Scenario,
+    yaml: &str,
+    simulation: &mut Simulation,
+    run: impl FnOnce(&mut Simulation, &mut Recording<'_>) -> T,
+) -> Result<(T, String), String> {
+    let cannot_record = |error| format!("cannot record in {}: {error}", directory.display());
+    let (names, addresses) = (simulation.names.clone(), simulation.addresses.clone());
+    let new = |create| Recorder::new(scenario, yaml, &names, &addresses, create);
+    let mut recording = Recording::start(directory, new).map_err(cannot_record)?;
+    let result = run(simulation, &mut recording);
+    let checksum = recording.finish().map_err(cannot_record)?;
+    Ok((result, checksum))
+}
+
+/// The directories above this one, from the outside to the inside.
+fn parents(directory: &Path) -> impl Iterator<Item = &Path> {
+    let parents: Vec<_> = directory.ancestors().skip(1).collect();
+    let parents = parents.into_iter().rev();
+    parents.filter(|parent| !parent.as_os_str().is_empty())
 }
 
 impl<'a> Recording<'a> {
