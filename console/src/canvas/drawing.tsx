@@ -326,7 +326,7 @@ function fit(home: Mark[], marks: Mark[], { width, height }: { width: number; he
   const all = marks.length > 0 ? [...marks, ...home] : [{ x: 0, y: 0 }];
   const left = Math.min(...all.map(({ x }) => x)) - 80;
   const right = Math.max(...all.map(({ x }) => x)) + 80;
-  const top = Math.min(...all.map(({ y }) => y)) - 48;
+  const top = Math.min(...all.map(({ y }) => y)) - 68; // Room for the words above a mark.
   const bottom = Math.max(...all.map(({ y }) => y)) + 72;
   // The buttons are at the right edge.
   const wide = Math.max(width - 50, 1);
