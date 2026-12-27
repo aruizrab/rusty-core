@@ -8,6 +8,8 @@ says how a new section is made.
 
 ## [Unreleased]
 
+- `compose.yaml` has a profile with PacketRusher too. With it and with the one of UERANSIM, phones now reach a server and
+  public addresses through the core, and no longer only a simulated host.
 - The AMF numbers its phones from 1 and not from 0, because UERANSIM cannot use 0. In the events and captures of
   a run, the number that the AMF gives to a phone is one higher than with version 0.2.0.
 - The new command `play` runs a scenario step by step, message by message or in real time, and `save`
