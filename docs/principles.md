@@ -6,6 +6,8 @@ principle leads to a bad result, say so in an issue instead of working around it
 
 ## Product
 
+Rusty Core makes simulations and datasets. Training models is one use of the datasets, not something that it does.
+
 1. **A run must be right before it is fast.** A wrong or unrepeatable run is worth nothing. What the core cannot
    do, it refuses and says so. It never pretends.
 2. **The user decides what happens in a run.** Topology, phones, timing and faults come from the scenario. What the
