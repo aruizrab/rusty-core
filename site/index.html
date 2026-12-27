@@ -58,10 +58,11 @@
       <p id="octets" class="data"></p>
     </div>
     <ol id="log" class="data" tabindex="0" aria-label="Messages so far"></ol>
-    <div class="break">
+    <div class="break" id="break">
       <h3>Break something</h3>
       <p>Select a line or a function in the picture. The core then runs again with that fault. A function
-        restarts once all messages of the current moment are through.</p>
+        restarts after the messages of the current moment. At the start and the end of the run it restarts at three
+        seconds, when the phone has its data session.</p>
       <p id="next"></p>
       <div class="buttons">
         <button id="lose" type="button">Lose the next message</button>
@@ -82,7 +83,7 @@
       run it on your own machine with <code>rusty-core sim network.yaml</code>.</p>
     <pre id="scenario" class="data" tabindex="0" aria-label="Scenario file"></pre>
   </details>
-  <div class="take">
+  <div class="take" id="take">
     <button id="record" type="button">Record this run as a dataset</button>
     <p id="dataset" role="status"></p>
   </div>

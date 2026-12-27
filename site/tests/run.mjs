@@ -34,9 +34,9 @@ const { error, failures = [] } = await openPage({
   file: async (path) => {
     if (path === "/") return `<!doctype html><title>Test</title><script type="module" src="/page.js"></script>`;
     if (path === "/page.js") return readFile(join(here, "page.js"));
-    // Below /damaged/ is the same page, but without the core.
-    const [, from, name] = path.match(/^\/(site|damaged)\/(.*)$/) ?? [];
-    if (from === "damaged" && name.endsWith(".wasm")) throw new Error("left out");
+    // Below /without/ is the same page, but without a file of the core.
+    const [, missing, name] = path.match(/^\/(?:site|without\/([^/]+))\/(.*)$/) ?? [];
+    if (missing && name.endsWith({ wasm: ".wasm", script: "core/core.js" }[missing])) throw new Error("left out");
     try {
       return await readFile(join(site, name || "index.html"));
     } catch (error) {

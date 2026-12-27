@@ -109,12 +109,12 @@ await open("/site/", 360, async (find) => {
   await until("the core did not start", () => find("play").textContent === "Pause");
 });
 
-for (const address of ["/site/?recorded", "/damaged/"]) {
+for (const address of ["/site/?recorded", "/without/wasm/", "/without/script/"]) {
   await open(address, 800, async (find) => {
     find("play").click();
     await until("no recording came", () => find("play").textContent === "Pause");
     check(find("origin").textContent.startsWith("This is a recording"), `it says: ${find("origin").textContent}`);
-    check(find("restart").disabled && find("lose").disabled && find("record").disabled, "a recording can be changed");
+    check(find("break").hidden && find("take").hidden, "a recording can be changed");
     find("play").click();
     check(ends(find).includes("4 of 4 packets"), "the recording is another run");
   });

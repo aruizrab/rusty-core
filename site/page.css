@@ -147,6 +147,8 @@ footer p:first-child a { display: inline-flex; align-items: center; min-height: 
 @media (max-width: 700px) {
   body { font-size: 16px; }
   .stage { padding: 4px; }
+  /* 44 px for a finger, on a picture that is a little smaller than its units. */
+  .line .hit { stroke-width: 52; }
   .stage svg { max-width: 460px; margin: auto; }
   .controls { padding: 12px; }
   .controls { gap: 8px; }

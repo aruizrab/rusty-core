@@ -35,7 +35,9 @@ export function losing(run, { index, time, from, to, on }) {
   // Often many messages have the same time, so those before it have to pass.
   const before = run.events.slice(0, index).filter(strikes).length;
   const skip = before > 0 ? { skip: before } : {};
-  return { at, do: "drop", interface: INTERFACES[on] ?? "sbi", from, to, ...skip, count: 1 };
+  // For one millisecond only, so that it does not wait for another message if a fault before it
+  // leads to another run.
+  return { at, for: "1ms", do: "drop", interface: INTERFACES[on] ?? "sbi", from, to, ...skip, count: 1 };
 }
 
 /** The fault that restarts a node once everything of the current moment has happened. */
@@ -46,12 +48,21 @@ export function restarting(run, played, node) {
   return { at: milliseconds(time) + 1, do: "restart", node };
 }
 
+/** The step that a fault struck, by its place among the faults, or nothing if it met no message. */
+export function struckBy(run, index) {
+  const is = ({ kind, data }) => kind === "fault" && data?.fault === nameOfFault(index);
+  const { cause, id } = run.events.find(is) ?? {};
+  return id === undefined ? undefined : run.steps.find((step) => step.id === cause);
+}
+
+const nameOfFault = (index) => `fault-${index + 1}`;
+
 /** The scenario with faults, whose text otherwise stays as it is. */
 export function withFaults(scenario, faults) {
   if (faults.length === 0) return scenario;
   const lines = faults.map((fault, index) => {
     const keys = Object.entries({ ...fault, at: `${fault.at}ms` }).map(([key, value]) => `${key}: ${value}`);
-    return `  fault-${index + 1}: {${keys.join(", ")}}\n`;
+    return `  ${nameOfFault(index)}: {${keys.join(", ")}}\n`;
   });
   return scenario.replace(/^capture:/m, `faults:\n${lines.join("")}\ncapture:`);
 }

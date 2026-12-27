@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { openCore } from "../build/core.mjs";
 import { readEvents, readHello, readRun, runToEnd, write } from "../control.js";
-import { isBetween, losing, nextOn, restarting, withFaults } from "../faults.js";
+import { isBetween, losing, nextOn, restarting, struckBy, withFaults } from "../faults.js";
 import { Run } from "../run.js";
 
 const site = process.env.SITE;
@@ -76,7 +76,17 @@ test("messages can be lost one after the other", async () => {
     faults.push(lose(broken, 0, ["gnb-1", "amf"]));
     broken = await run(faults);
     assert.equal(broken.steps.filter(({ lost }) => lost).length, count);
+    for (const index of faults.keys()) assert.ok(struckBy(broken, index).lost);
   }
+});
+
+test("a fault whose message is gone does not wait for another one", async () => {
+  // Without a data session at 12 s, the packet of that time does not come.
+  const packet = lose(whole, 10, ["gnb-1", "upf"]);
+  const broken = await run([packet, lose(whole, 10, ["amf", "smf"])]);
+  assert.equal(struckBy(broken, 0), undefined);
+  assert.equal(struckBy(broken, 1).name, "Create SM context");
+  assert.equal(broken.steps.filter(({ lost }) => lost).length, 1);
 });
 
 test("a line without a message to come has nothing to lose, and after the end it starts over", () => {

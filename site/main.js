@@ -1,9 +1,8 @@
 // The live network on the landing page: starts the core, plays what it did, and runs it again with
 // what the visitor breaks. The core comes from docs/browser.md.
 
-import { Core } from "./core/core.js";
 import { readEvents, readHello, runToEnd } from "./control.js";
-import { losing, nextOn, restarting, withFaults } from "./faults.js";
+import { losing, nextOn, restarting, struckBy, withFaults } from "./faults.js";
 import { Network } from "./network.js";
 import { Player } from "./player.js";
 import { Run, title } from "./run.js";
@@ -24,6 +23,8 @@ let source = await loadText("./network.yaml").catch(() => undefined);
 const network = new Network(get("network"), () => show());
 const player = new Player(network, show);
 
+/** What core.js gives, once it has loaded. Without it, the page still has its recording. */
+let Core;
 /** The core, or nothing if it has not started, or if a recording is shown instead. */
 let core;
 let faults = [];
@@ -60,6 +61,11 @@ async function loadRecording() {
   return new Run(events);
 }
 
+async function load() {
+  source ??= await loadText("./network.yaml");
+  ({ Core } = await import("./core/core.js"));
+}
+
 /** Resolves once the visitor gives up waiting for the core. */
 function givenUp() {
   const { promise, resolve } = Promise.withResolvers();
@@ -78,7 +84,7 @@ async function start() {
   let run;
   try {
     if (new URLSearchParams(location.search).has("recorded")) throw new Error("the address asks for the recording");
-    source ??= await loadText("./network.yaml");
+    await load();
     live = new Core();
     const started = (async () => {
       const { version } = readHello(await live.call("Hello"));
@@ -138,16 +144,24 @@ async function add(makeFault) {
   const { played, isOver } = player;
   const fault = makeFault(player.run, played);
   // All before the fault stays as it was, so it goes on where it is.
+  // Pressed again at the same moment, a restart would be the same one.
+  if (faults.some((other) => fault?.do === "restart" && other.at === fault.at && other.node === fault.node)) return;
   const start = (run) => Math.max(run.steps.findIndex(({ time }) => time >= fault.at * 1e6), 0);
   if (fault) await change([...faults, fault], isOver ? start : () => played);
 }
 
 // ---- What the visitor sees ----
 
-const describe = (fault) =>
-  fault.do === "restart"
-    ? `${title(fault.node)} restarts at ${(fault.at / 1e3).toFixed(3)} s`
-    : `a message from ${title(fault.from)} to ${title(fault.to)} is lost at ${(fault.at / 1e3).toFixed(3)} s`;
+/** What a fault does in this run. One that comes later in the run can miss its message because of another. */
+function describe(fault, index) {
+  const time = `${(fault.at / 1e3).toFixed(3)} s`;
+  if (fault.do === "restart") return `${title(fault.node)} restarts at ${time}`;
+  const ends = `from ${title(fault.from)} to ${title(fault.to)}`;
+  const struck = struckBy(player.run, index);
+  return struck
+    ? `“${struck.name}” ${ends} is lost at ${time}`
+    : `no message ${ends} is lost at ${time} any more, because the run is another one now`;
+}
 
 const LINE_NAMES = { n1: "N1", radio: "Radio", n2: "N2", n3: "N3", n4: "N4", n6: "N6", xn: "Xn" };
 const nameOfLine = (on) => LINE_NAMES[on] ?? on[0].toUpperCase() + on.slice(1);
@@ -185,16 +199,17 @@ function showButtons() {
   nodes.step.disabled = !canStep || isOver;
   nodes.position.disabled = !canStep;
   const isRecording = run !== undefined && core === undefined;
-  for (const name of ["restart", "record"]) nodes[name].disabled = isBusy || isRecording;
+  for (const name of ["break", "take"]) get(name).hidden = isRecording;
+  for (const name of ["restart", "record"]) nodes[name].disabled = isBusy;
   const next = run && nextOn(run, played, line);
-  nodes.lose.disabled = isBusy || isRecording || (run !== undefined && !next);
+  nodes.lose.disabled = isBusy || (run !== undefined && !next);
   const ends = line.map(title).join(" and ");
   nodes.lose.textContent = run && !next ? `No more messages between ${ends}` : `Lose the next message between ${ends}`;
   nodes.next.textContent = next ? `Next between ${ends}: ${next.name}, at ${(next.time / 1e9).toFixed(3)} s.` : "";
   nodes.restart.textContent = `Restart ${title(node)}`;
   nodes.repair.hidden = faults.length === 0;
   nodes.repair.disabled = isBusy;
-  nodes.faults.textContent = faults.length === 0 ? "" : `Broken: ${faults.map(describe).join(", ")}.`;
+  nodes.faults.textContent = faults.length === 0 ? "" : `Broken: ${faults.map(describe).join("; ")}.`;
   keepFocus(focused);
 }
 
@@ -286,12 +301,13 @@ function forgetDataset() {
 
 async function record() {
   if (nodes.record.getAttribute("aria-disabled") === "true") return;
-  if (source === undefined && !(await ready())) return;
-  const now = changes;
+  let now = changes;
   // Not `disabled`, which would take the keyboard focus away.
   nodes.record.setAttribute("aria-disabled", true);
   nodes.dataset.textContent = "Recording the run.";
   try {
+    await load();
+    now = changes;
     const { checksum, file } = await Core.record({ scenario: scenarioNow() });
     if (now !== changes) return;
     const link = document.createElement("a");
