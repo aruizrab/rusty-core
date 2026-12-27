@@ -260,6 +260,7 @@ mod tests {
 
     use super::*;
     use crate::Token;
+    use crate::budget::CALL;
     use crate::core::{connect, run};
 
     const TOKEN: &str = "a-token-of-32-characters-or-more";
@@ -646,18 +647,23 @@ mod tests {
         assert_eq!(limits.next().unwrap()[2..], 100_u32.to_be_bytes());
     }
 
-    #[tokio::test]
-    async fn an_answer_does_not_wait_forever_for_its_client() {
-        let mut client = TcpStream::connect(start(LIMITS).await).await.unwrap();
-        // SETTINGS_INITIAL_WINDOW_SIZE is 0, so the server may not send a body.
-        let settings = [0, 0, 6, 4, 0, 0, 0, 0, 0, 0, 4, 0, 0, 0, 0];
-        let mut hello = [&b"PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n"[..], &settings].concat();
+    /// The start of a connection of HTTP/2, on which the server may send this many octets of each
+    /// answer.
+    fn start_of_http2(window: u32) -> Vec<u8> {
+        // SETTINGS_INITIAL_WINDOW_SIZE. The connection has a window of its own.
+        let settings = [0, 0, 6, 4, 0, 0, 0, 0, 0, 0, 4];
+        let window = window.to_be_bytes();
+        [&b"PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n"[..], &settings, &window].concat()
+    }
+
+    /// Asks for the first answer of the API.
+    fn hello_of_http2(stream: u32, token: &str) -> Vec<u8> {
         // GET and http, from the static table of HPACK, and then fields as text.
         let mut fields = vec![0x82, 0x86];
         for (name, value) in [
             (":path", "/v1alpha1/hello"),
             (":authority", "localhost"),
-            ("authorization", &format!("Bearer {TOKEN}")),
+            ("authorization", &format!("Bearer {token}")),
         ] {
             fields.push(0);
             for text in [name, value] {
@@ -665,9 +671,101 @@ mod tests {
                 fields.extend(text.as_bytes());
             }
         }
-        // HEADERS on the stream 1, which end the request.
-        hello.extend([0, 0, u8::try_from(fields.len()).unwrap(), 1, 5, 0, 0, 0, 1]);
-        hello.extend(fields);
+        // HEADERS, which end the request.
+        let mut frame = vec![0, 0, u8::try_from(fields.len()).unwrap(), 1, 5];
+        frame.extend(stream.to_be_bytes());
+        frame.extend(fields);
+        frame
+    }
+
+    /// A server for one client, between which hardly anything fits.
+    fn serve_one(octets: usize) -> (tokio::io::DuplexStream, Arc<Server>, watch::Sender<()>) {
+        let (core, commands) = connect();
+        std::thread::spawn(move || {
+            run(
+                Control::new(rusty_core_control::Limits::default()),
+                &commands,
+            );
+        });
+        let settings = Settings {
+            listen: "127.0.0.1:0".parse().unwrap(),
+            names: Vec::new(),
+            token: Token::new(TOKEN.to_owned()).unwrap(),
+            tls: None,
+        };
+        let limits = Limits {
+            octets,
+            time_to_answer: LONG,
+            ..LIMITS
+        };
+        let server = Arc::new(Server {
+            settings: Arc::new(settings),
+            limits,
+            core,
+            routes: Routes::new(limits.long_calls, limits.long_streams),
+            budget: Budget::new(limits.octets),
+        });
+        let (client, connection) = tokio::io::duplex(64);
+        let (running, ended) = watch::channel(());
+        let serving = serve(connection, Arc::clone(&server), Arc::default(), ended);
+        let _: JoinHandle<()> = tokio::spawn(serving);
+        (client, server, running)
+    }
+
+    #[tokio::test]
+    async fn answers_over_http2_count_until_they_are_sent() {
+        let (mut client, server, _running) = serve_one(3 * CALL);
+        let busy = Arc::default();
+        let _other = server.budget.start(&busy, 0).unwrap();
+        client.write_all(&start_of_http2(60_000)).await.unwrap();
+        for stream in [1, 3] {
+            let hello = hello_of_http2(stream, TOKEN);
+            client.write_all(&hello).await.unwrap();
+        }
+        let is_full = || server.budget.start(&busy, 0).is_err();
+        let filled = timeout(LONG, async {
+            while !is_full() {
+                sleep(Duration::from_millis(1)).await;
+            }
+        });
+        filled.await.expect("both are answered");
+        // There is a window for all answers, so the connection has taken them long ago.
+        sleep(Duration::from_millis(200)).await;
+        assert!(is_full(), "nobody has read them");
+        drop(client);
+        let emptied = timeout(LONG, async {
+            while is_full() {
+                sleep(Duration::from_millis(1)).await;
+            }
+        });
+        emptied.await.expect("nobody waits for them any more");
+    }
+
+    /// Not even those that count nowhere, because their client has not shown the token.
+    #[tokio::test]
+    async fn refusals_do_not_pile_up() {
+        let (mut client, _server, _running) = serve_one(1 << 20);
+        client.write_all(&start_of_http2(60_000)).await.unwrap();
+        let mut sent = 0;
+        let sending = async {
+            for number in 0..5000 {
+                let hello = hello_of_http2(2 * number + 1, "wrong");
+                if client.write_all(&hello).await.is_err() {
+                    break;
+                }
+                sent += 1;
+            }
+        };
+        // The server stops to read, or hangs up.
+        let ended = timeout(Duration::from_secs(2), sending).await;
+        assert!((100..2000).contains(&sent), "{sent}, {ended:?}");
+    }
+
+    #[tokio::test]
+    async fn an_answer_does_not_wait_forever_for_its_client() {
+        let mut client = TcpStream::connect(start(LIMITS).await).await.unwrap();
+        // The server may not send a body.
+        let hello = [start_of_http2(0), hello_of_http2(1, TOKEN)].concat();
         client.write_all(&hello).await.unwrap();
         let mut frames = Vec::new();
         let read = timeout(LONG, client.read_to_end(&mut frames)).await;
