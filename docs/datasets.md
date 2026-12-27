@@ -87,7 +87,7 @@ takes many times the space, and most of the time that recording adds ([numbers](
 the manifest says which ones a run has. There is no run without any, because every recording has its events.
 
 Both formats have the same rows, one for each event, in the order
-in which things happened. Any tool for tables reads them. With
+in which things happened. Any tool for tables reads them, and the [web console](console.md) shows them. With
 [DuckDB](https://duckdb.org), this shows what the nodes reported:
 
 ```sql
@@ -97,7 +97,7 @@ FROM 'runs/first/events.parquet' WHERE kind = 'reported' ORDER BY id;
 
 | Column | Type | Holds |
 |---|---|---|
-| `id` | 64-bit number | The number of the event. It rises, and some numbers are missing |
+| `id` | 64-bit number | The number of the event. Some numbers are missing. It rises, except that the `fault` row of a message comes right after the message and can have a higher number than the rows that follow |
 | `cause` | 64-bit number | The `id` of the event that led to this one |
 | `label` | 64-bit number | The `id` of the fault or misbehavior behind this event, see [Labels](#labels) |
 | `time_ns` | 64-bit number | Virtual time in nanoseconds since the start |
@@ -147,7 +147,7 @@ is the number of the node, as in its `started` row.
 
 | `interface` | Between | Content |
 |---|---|---|
-| `n1` | Phone and gNB, for the AMF | The NAS message in `octets`. One that its header calls encrypted has no `name`, also with `nea0` |
+| `n1` | Phone and gNB, for the AMF | The NAS message in `octets`. One that its header calls encrypted has no `name`, also with `nea0`, and neither has one that cannot be read |
 | `radio` | Phone and gNB | Everything else on the radio, which is not encoded. User packets are in `octets` |
 | `n2`, `n3`, `n4`, `xn` | As in the [captures](#capture) | The NGAP, GTP-U, PFCP or XnAP message in `octets`. On `xn` there is also GTP-U. It has no `name` if it cannot be read |
 | `n6` | UPF and data network | The IP packet in `octets` |

@@ -151,8 +151,13 @@ impl<C: Carrier> Connections<C> {
     }
 
     fn open(&mut self, association: AssociationId, peer: SocketAddr, streams: u16) -> News {
-        let number = self.next;
-        self.next = self.next.wrapping_add(1);
+        // After about four billion connections the numbers start again, and an old connection
+        // may still have its number.
+        let mut number = self.next;
+        while self.open.contains_key(&number) {
+            number = number.wrapping_add(1);
+        }
+        self.next = number.wrapping_add(1);
         self.numbers.insert(association, number);
         let connection = Connection {
             association,
@@ -336,6 +341,26 @@ mod tests {
         };
         assert_eq!(lost(&connections.handle(closed.clone())), [2]);
         assert_eq!(connections.handle(closed), []);
+    }
+
+    #[test]
+    fn a_number_in_use_is_not_given_again() {
+        let carrier = Fake::default();
+        let mut connections = Connections::new(&carrier, None);
+        let open = |association| Event::Opened {
+            association: AssociationId::from_number(association),
+            peer: "192.0.2.1".parse().unwrap(),
+            peer_port: 9487,
+            streams: 2,
+        };
+        connections.handle(open(1));
+        connections.next = u32::MAX;
+        for association in 2..=4 {
+            connections.handle(open(association));
+        }
+        let numbers: Vec<_> = connections.numbers.values().copied().collect();
+        assert_eq!(numbers, [1, u32::MAX, 0, 2]);
+        assert_eq!(connections.open.len(), 4);
     }
 
     #[test]

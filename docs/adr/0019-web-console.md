@@ -32,7 +32,8 @@ each event.
 - **A worker holds the events**, as typed arrays with one column each. It reads Parquet with
   [hyparquet](https://github.com/hyparam/hyparquet) if the dataset has it, and JSONL otherwise. Octets and `data` of a
   saved run are read from the file when an event is chosen. For JSONL, the worker remembers where each line starts.
-  Of a live run, it keeps them itself, packed one after the other.
+  Of a live run, it keeps them itself, packed one after the other. The columns of a saved run go to the page once they are
+  complete, because it filters them faster than it could ask the worker.
 - **The store has a limit**, about 4 million events, and one for the octets and `data` of a live run. Of a larger saved
   run, the user opens a part, such as a span of time or some phones
   ([#59](https://github.com/aruizrab/rusty-core/issues/59)). With a live core, the oldest events go, and the view shows
