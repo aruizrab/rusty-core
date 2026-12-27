@@ -197,6 +197,10 @@ impl Phone {
         if !is_needed || registered.is_asking() || registered.may_not_update() {
             return State::Registered(registered);
         }
+        // In another area than before, this is no periodic update, also if T3512 is why the phone
+        // connects (§5.5.1.3.2).
+        self.updates_first(&mut registered, ctx);
+        let is_periodic = registered.only_periodic;
         let (Some(guti), Some(key_set)) = (
             registered.guti,
             registered.session.keys().map(|keys| keys.key_set),
@@ -204,7 +208,7 @@ impl Phone {
             return self.registers_anew(registered, ctx);
         };
         let request = RegistrationRequest {
-            kind: if registered.only_periodic {
+            kind: if is_periodic {
                 RegistrationKind::PeriodicUpdate
             } else {
                 RegistrationKind::MobilityUpdate
@@ -212,8 +216,9 @@ impl Phone {
             follow_on: false,
             key_set: KeySet::native(key_set),
             identity: MobileIdentity::Guti(guti),
-            security_capability: Some(CAPABILITY),
-            requested_slices: self.slices.requested(),
+            // A periodic update names neither (§8.2.6.4 and §8.2.6.5).
+            security_capability: (!is_periodic).then_some(CAPABILITY),
+            requested_slices: self.slices.requested().filter(|_| !is_periodic),
             sessions: Some(registered.sessions.numbers()),
             container: None,
         };

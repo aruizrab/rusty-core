@@ -31,6 +31,7 @@ fn assert_says_it(bench: &mut Bench, did: &[Did]) {
     let network = bench.network.as_mut().unwrap();
     let expected = RegistrationRequest {
         kind: RegistrationKind::PeriodicUpdate,
+        security_capability: None,
         ..update(&[])
     };
     let request = network.open_initial(octets).unwrap();
@@ -59,6 +60,18 @@ fn a_phone_says_that_it_is_still_there() {
         assert_says_it(&mut bench, &did);
         accept_and_release(&mut bench, None);
     }
+}
+
+/// §8.2.6.5: it does not name the slices that it wants.
+#[test]
+fn a_phone_that_asks_for_slices_does_not_repeat_them() {
+    let mut bench = Bench::registered_with(rusty_core_ue::Config {
+        slices: vec![rusty_core_types::Snssai::new(1, None)],
+        ..config()
+    });
+    bench.radio(Downlink::Release);
+    let did = bench.wait(MINUTE * 54);
+    assert_says_it(&mut bench, &did);
 }
 
 /// §5.5.1.3.4: the last value that the network named counts.

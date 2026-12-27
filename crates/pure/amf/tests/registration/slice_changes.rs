@@ -7,8 +7,8 @@ use rusty_core_amf::{Event, Message as Sent};
 use rusty_core_codec::{
     nas::{
         self, ConfigurationUpdateCommand, ConfigurationUpdateComplete, GmmCause,
-        RegistrationComplete, RegistrationReject, RegistrationRequest, SecurityContext,
-        SliceRefusal, UlNasTransport,
+        RegistrationComplete, RegistrationKind, RegistrationReject, RegistrationRequest,
+        SecurityContext, SliceRefusal, UlNasTransport,
     },
     ngap::{self, Cause, CauseNas},
     sbi::{
@@ -219,6 +219,24 @@ fn an_update_can_give_a_slice_back() {
     // From now on, this is what the phone wants.
     let command = command(&mut phone, &only(&mut network, &["1", "3"]));
     assert_eq!(command.allowed_slices, Some(slices(&["1"])));
+}
+
+/// TS 24.501 §8.2.6.5: a periodic update names no slices. The phone still wants the same.
+#[test]
+fn a_periodic_update_changes_no_slices() {
+    let (mut network, mut phone) = registered(&["2", "3"]);
+    let request = RegistrationRequest {
+        kind: RegistrationKind::PeriodicUpdate,
+        ..changed(&network, None)
+    };
+    network.disconnect();
+    // Not even if one of them went away meanwhile.
+    only(&mut network, &["1", "3"]).assert_silent();
+    let log = network.connect_in(1, phone.protect_initial(request).unwrap());
+    let accept = open_accept(&mut phone, &log);
+    assert_eq!(accept.allowed_slices, Some(slices(&["3"])));
+    let expected = [refused("2", SliceRefusal::NotInArea)];
+    assert_eq!(accept.refused_slices, expected);
 }
 
 /// A session in a slice that an update took from the phone ends too.

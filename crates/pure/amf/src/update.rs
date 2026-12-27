@@ -4,7 +4,7 @@
 use alloc::{collections::BTreeSet, vec::Vec};
 
 use rusty_core_codec::{
-    nas::{GmmCause, RefusedSlice, RegistrationRequest},
+    nas::{GmmCause, RefusedSlice, RegistrationKind, RegistrationRequest},
     ngap::AmfUeNgapId,
 };
 use rusty_core_node::Ctx;
@@ -51,7 +51,13 @@ impl Amf {
         }
         // The phone learns its slices from the answer to this instead.
         self.stop_slice_change(id, ctx);
-        let requested = update.requested_slices.clone().unwrap_or_default();
+        let requested = if update.kind == RegistrationKind::PeriodicUpdate {
+            // It names no slices (§8.2.6.5), so the phone still wants the same.
+            let entitlement = self.phones.entitlement(id);
+            entitlement.map_or_else(Vec::new, |it| it.requested.clone())
+        } else {
+            update.requested_slices.clone().unwrap_or_default()
+        };
         let available = self.slices_at(id);
         let slices = self.slices_after_update(id, &registration, &requested, &available);
         let AfterUpdate {

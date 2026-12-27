@@ -102,17 +102,19 @@ fn a_phone_that_comes_to_another_area_says_so() {
     assert_updates(&mut bench, &did, &[]);
 }
 
-/// TS 24.501 §5.5.1.3.2: only a phone that has nothing else to say names the periodic update.
+/// TS 24.501 §5.5.1.3.2: only a phone that has nothing else to say names the periodic update. It
+/// looks where it is before that, because its last measurement can be long ago.
 #[test]
 fn a_phone_that_has_moved_too_does_not_only_say_that_it_is_there() {
-    let mut bench = Bench::registering_with(two_area_config(10)).secure();
-    bench.protected(RegistrationAccept {
-        periodic_update_timer: Some(nas::Timer::Seconds(40)),
-        ..accept_in(1, accept())
-    });
-    bench.radio(Downlink::Release);
-    let (seconds, did) = until_it_connects(&mut bench);
-    assert_eq!(seconds, 40);
+    let idle = |measure_every, update_every| {
+        let mut bench = Bench::registering_with(two_area_config(measure_every)).secure();
+        bench.protected(RegistrationAccept {
+            periodic_update_timer: Some(nas::Timer::Seconds(update_every)),
+            ..accept_in(1, accept())
+        });
+        bench.radio(Downlink::Release);
+        bench
+    };
     let kind = |bench: &mut Bench, did: &[Did]| {
         let Some(Did::Connected(_, _, octets)) =
             did.iter().find(|did| matches!(did, Did::Connected(..)))
@@ -125,11 +127,21 @@ fn a_phone_that_has_moved_too_does_not_only_say_that_it_is_there() {
             other => panic!("unexpected {other:?}"),
         }
     };
-    assert_eq!(kind(&mut bench, &did), RegistrationKind::PeriodicUpdate);
-    // It tries again 10 s later, but in the east.
-    bench.wait(Duration::from_secs(5));
-    bench.radio(Downlink::Reject);
-    let (_, did) = until_it_connects(&mut bench);
+    for measure_every in [10, 1000] {
+        let mut bench = idle(measure_every, 40);
+        let (seconds, did) = until_it_connects(&mut bench);
+        assert_eq!(seconds, 40);
+        assert_eq!(kind(&mut bench, &did), RegistrationKind::PeriodicUpdate);
+        // It tries again 10 s later, but in the east.
+        bench.wait(Duration::from_secs(5));
+        bench.radio(Downlink::Reject);
+        let (_, did) = until_it_connects(&mut bench);
+        assert_eq!(kind(&mut bench, &did), RegistrationKind::MobilityUpdate);
+    }
+    // It is in the east already.
+    let mut bench = idle(1000, 60);
+    let (seconds, did) = until_it_connects(&mut bench);
+    assert_eq!(seconds, 60);
     assert_eq!(kind(&mut bench, &did), RegistrationKind::MobilityUpdate);
 }
 

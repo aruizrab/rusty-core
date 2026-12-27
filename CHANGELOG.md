@@ -86,6 +86,9 @@ says how a new section is made.
 - A moving phone that is rejected in one tracking area tries again in the next, and then keeps away from the first for
   12 hours. Before, it stayed silent for good.
 - The last line of `sim` no longer counts phones as registered that the core has given up.
+- Runs with many moving phones are about four times faster.
+- `NotForwarded` of the SMF has the new reason `Unusable`: the new gNB or the UPF gave an address for forwarding that
+  nobody can use.
 - A phone that missed that its gNB let it go no longer sends into nothing. The gNB tells it with the first packet.
 - Messages of a handover that name radio bearers are understood. Recordings of them keep everything but the keys, instead
   of only zeros.
