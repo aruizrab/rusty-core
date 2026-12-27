@@ -13,14 +13,14 @@ server=10.200.53.30
 compose() { docker compose --profile "$simulator" "$@"; }
 capture=rusty-core-capture-$$
 remove() {
-  docker rm --force "$capture" >/dev/null || true
+  docker rm --force "$capture" >/dev/null 2>&1 || true
   compose down --timeout 5
 }
 finish() {
   local status=$?
   if ((status != 0)); then
     compose logs --no-color >"$kept/log.txt" 2>&1 || true
-    docker cp --quiet "$capture:/tmp/core.pcap" "$kept" || true
+    docker cp --quiet "$capture:/tmp/core.pcap" "$kept" 2>/dev/null || true
     tail -n 100 "$kept/log.txt" >&2
     echo "error: $simulator: $step failed. More is in $kept" >&2
   fi
@@ -160,10 +160,8 @@ for simulator; do
   for phone in "$first" "$second"; do
     wait_for "$phone registers, opens a session and pings" pings "$phone"
   done
-  if [[ $simulator == ueransim ]]; then
-    guide "ping -c"
-    guide "curl"
-  fi
+  guide "ping -c"
+  [[ $simulator != ueransim ]] || guide "curl"
   uses_tcp "$first"
   uses_tcp "$second"
   "check_$simulator"

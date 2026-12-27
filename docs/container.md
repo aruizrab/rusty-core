@@ -51,9 +51,11 @@ through the core. `nr-cli` of UERANSIM controls them:
 docker compose --profile ueransim exec phones nr-cli imsi-999700000000001 -e "deregister disable-5g"
 ```
 
-With PacketRusher, the container is `packetrusher`, the first device `val0000000003`, and this lets that phone leave:
+With PacketRusher, the container is `packetrusher` and the device of the first phone `gtp00000000003`. The second command
+lets that phone leave:
 
 ```sh
+docker compose --profile packetrusher exec packetrusher ping -c 3 -I gtp00000000003 10.200.53.30
 docker compose --profile packetrusher exec packetrusher packetrusher control --socket /tmp/control --ue 1 --action deregister
 ```
 
@@ -61,8 +63,9 @@ docker compose --profile packetrusher exec packetrusher packetrusher control --s
 
 - Both simulators use the SCTP of the kernel, so these profiles need a kernel that has it. Ubuntu's loads it when a program
   asks. Otherwise `sudo modprobe sctp` does. The core alone needs none.
-- If you restart the core, restart the phones of UERANSIM too. They come back by themselves, but keep a data session that
-  the core no longer knows.
+- If you restart the core, restart the simulated phones too, with `restart phones` or `restart packetrusher` in place of
+  `up`. Those of UERANSIM come back by themselves, but keep a data session that the core no longer knows. Those of
+  PacketRusher stay stopped.
 - The configurations are in [deploy](../deploy), and [run.md](run.md#configuration) describes that of the core. The keys
   there are known to everybody, so use them only on your own machine. Ignore the advice of the core to run `chmod 600`,
   because its user in the container could not read them any more.
