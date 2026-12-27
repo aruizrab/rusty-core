@@ -27,9 +27,10 @@ use rusty_core_codec::{
     nas::{
         self, Algorithm, AuthenticationFailure, AuthenticationReject, AuthenticationResponse,
         GmmCause, GmmStatus, IdentityRequest, IdentityResponse, IdentityType, KeySet,
-        MobileIdentity, NasContainer, RegistrationComplete, RegistrationKind, RegistrationReject,
-        RegistrationRequest, SecurityContext, SecurityHeader, SecurityModeCommand,
-        SecurityModeComplete, SecurityModeReject, Side, UeSecurityCapability,
+        MobileIdentity, NasContainer, RefusedSlice, RegistrationComplete, RegistrationKind,
+        RegistrationReject, RegistrationRequest, SecurityContext, SecurityHeader,
+        SecurityModeCommand, SecurityModeComplete, SecurityModeReject, Side, SliceRefusal,
+        UeSecurityCapability,
     },
     ngap::{
         self, Cause, CauseNas, CauseRadioNetwork, ErrorIndication, InitialContextSetupFailure,
@@ -49,7 +50,9 @@ use rusty_core_crypto::{
 use rusty_core_node::HideKeys;
 use rusty_core_sim::Sim;
 
+use data_sessions::answer;
 use network::*;
+use recovery::PHONE_TIMEOUT;
 
 #[test]
 fn registers_a_phone() {
@@ -165,7 +168,7 @@ fn refuses_a_phone_that_does_not_say_who_it_is() {
         });
         let log = network.say(IdentityResponse { identity });
         let cause = GmmCause::UeIdentityCannotBeDerived;
-        assert_eq!(log.plain(), RegistrationReject { cause }.into());
+        assert_eq!(log.plain(), RegistrationReject::new(cause).into());
         network.assert_released();
     }
 }
@@ -205,7 +208,7 @@ fn a_request_that_cannot_be_checked_has_to_be_sent_again() {
     let cause = GmmCause::InvalidMandatoryInformation;
     assert_eq!(
         phone.open(log.nas()),
-        Ok(RegistrationReject { cause }.into())
+        Ok(RegistrationReject::new(cause).into())
     );
     network.assert_released();
 }
@@ -279,7 +282,7 @@ fn a_phone_that_cannot_be_authenticated_is_rejected_with_the_cause() {
         };
         let answer = nausf::Message::AuthenticateResponse(question.respond(Err(error)));
         let log = network.send(AUSF, Sent::Nausf(answer));
-        assert_eq!(log.plain(), RegistrationReject { cause }.into());
+        assert_eq!(log.plain(), RegistrationReject::new(cause).into());
         assert_eq!(log.failure(), Failure::Rejected(cause));
         assert_eq!(log.release_cause(), Cause::Nas(CauseNas::NormalRelease));
         network.assert_released();
@@ -291,7 +294,7 @@ fn a_phone_that_cannot_be_authenticated_is_rejected_with_the_cause() {
     let asked = network.respond();
     let log = network.confirm(&asked, Err(nausf::Error::ContextNotFound));
     let cause = GmmCause::ProtocolErrorUnspecified;
-    assert_eq!(log.plain(), RegistrationReject { cause }.into());
+    assert_eq!(log.plain(), RegistrationReject::new(cause).into());
 }
 
 #[test]
@@ -329,7 +332,7 @@ fn refuses_requests_that_it_cannot_serve() {
     ] {
         let mut network = Network::new();
         let log = network.connect(request);
-        assert_eq!(log.plain(), RegistrationReject { cause }.into());
+        assert_eq!(log.plain(), RegistrationReject::new(cause).into());
         assert_eq!(log.ausf, []);
         network.assert_released();
     }
@@ -337,7 +340,7 @@ fn refuses_requests_that_it_cannot_serve() {
 
 #[test]
 fn refuses_a_first_message_that_is_no_valid_request() {
-    let rejected = |cause| Some(nas::Message::from(RegistrationReject { cause }));
+    let rejected = |cause| Some(nas::Message::from(RegistrationReject::new(cause)));
     let status = |cause| Some(nas::Message::from(GmmStatus { cause }));
     let mut broken = encoded(request());
     broken.truncate(6);
@@ -415,7 +418,7 @@ fn a_whole_request_that_is_not_valid_is_refused() {
         let log = network.uplink(phone.protect(&complete).unwrap());
         assert_eq!(
             phone.open(log.nas()),
-            Ok(RegistrationReject { cause }.into())
+            Ok(RegistrationReject::new(cause).into())
         );
         assert_eq!(log.udm, []);
         network.assert_released();
@@ -438,7 +441,7 @@ fn a_phone_that_the_udm_does_not_serve_is_rejected() {
         let cause = GmmCause::IllegalUe;
         assert_eq!(
             phone.open(log.nas()),
-            Ok(RegistrationReject { cause }.into())
+            Ok(RegistrationReject::new(cause).into())
         );
         network.assert_released();
     }
@@ -447,15 +450,28 @@ fn a_phone_that_the_udm_does_not_serve_is_rejected() {
 #[test]
 fn a_phone_only_gets_slices_that_the_area_has() {
     // In area 2 the gNB supports only slice 2, which is not a default slice.
-    for (area, asked_for, expected) in [
-        (1, &["4", "3"][..], Ok(&["3"][..])),
-        (1, &["4"], Ok(&["1"])),
-        (1, &["9"], Ok(&["1"])),
-        (2, &["2"], Ok(&["2"])),
-        (2, &["3"], Err(GmmCause::NoNetworkSlicesAvailable)),
-        (2, &[], Err(GmmCause::NoSuitableCells)),
-        (3, &["1"], Err(GmmCause::NoNetworkSlicesAvailable)),
+    let none = GmmCause::NoNetworkSlicesAvailable;
+    let (network_wide, here) = (SliceRefusal::NotInNetwork, SliceRefusal::NotInArea);
+    for (area, asked_for, expected, refused) in [
+        (1, &["4", "3"][..], Ok(&["3"][..]), &[("4", here)][..]),
+        (1, &["4"], Ok(&["1"]), &[("4", here)]),
+        (1, &["9"], Ok(&["1"]), &[("9", network_wide)]),
+        (2, &["2"], Ok(&["2"]), &[]),
+        (2, &["2", "3"], Ok(&["2"]), &[("3", here)]),
+        (
+            2,
+            &["3", "9"],
+            Err(none),
+            &[("3", here), ("9", network_wide)],
+        ),
+        (2, &[], Err(GmmCause::NoSuitableCells), &[]),
+        (3, &["1"], Err(none), &[("1", here)]),
     ] {
+        let refused_slices = refused.iter().map(|(slice, reason)| RefusedSlice {
+            slice: slice.parse().unwrap(),
+            reason: *reason,
+        });
+        let refused_slices: Vec<_> = refused_slices.collect();
         let mut network = Network::new();
         let asked = network.connect_in(area, encoded(request()));
         let log = network.authenticate(&asked);
@@ -471,10 +487,17 @@ fn a_phone_only_gets_slices_that_the_area_has() {
             Ok(allowed) => {
                 let accept = open_accept(&mut phone, &log);
                 assert_eq!(accept.allowed_slices, Some(slices(allowed)));
+                assert_eq!(accept.refused_slices, refused_slices);
+                // The phone does not answer, so the AMF says it again.
+                let log = network.wait(PHONE_TIMEOUT);
+                assert_eq!(answer(&mut phone, &log), accept.into());
             }
             Err(cause) => {
-                let reject = RegistrationReject { cause }.into();
-                assert_eq!(phone.open(log.nas()), Ok(reject));
+                let reject = RegistrationReject {
+                    cause,
+                    refused_slices,
+                };
+                assert_eq!(phone.open(log.nas()), Ok(reject.into()));
                 network.assert_released();
             }
         }
@@ -841,7 +864,7 @@ fn a_known_phone_is_rejected_under_protection() {
     };
     let log = network.connect_in(1, phone.protect_initial(faulty.clone()).unwrap());
     let cause = GmmCause::UeIdentityCannotBeDerived;
-    let reject = RegistrationReject { cause }.into();
+    let reject = RegistrationReject::new(cause).into();
     assert_eq!(phone.open(log.nas()), Ok(reject));
     network.assert_released();
     // It has to start from the beginning.

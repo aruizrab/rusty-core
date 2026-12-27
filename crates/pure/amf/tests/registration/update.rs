@@ -4,8 +4,9 @@ use std::collections::BTreeSet;
 
 use rusty_core_codec::{
     nas::{
-        self, GmmCause, RegistrationAccept, RegistrationComplete, RegistrationKind,
-        RegistrationReject, RegistrationRequest, SecurityContext, UeSecurityCapability,
+        self, GmmCause, RefusedSlice, RegistrationAccept, RegistrationComplete, RegistrationKind,
+        RegistrationReject, RegistrationRequest, SecurityContext, SliceRefusal,
+        UeSecurityCapability,
     },
     ngap,
 };
@@ -87,6 +88,35 @@ fn keeps_all_sessions_if_the_phone_does_not_name_any() {
     assert_eq!(accept(&mut phone, &log).sessions, None);
 }
 
+/// A slice that the phone never got is not named, because the AMF does not know why any more.
+#[test]
+fn says_which_slices_are_not_there_any_more() {
+    let (mut network, mut phone) = with_sessions();
+    let before = network.amf().registration(supi()).unwrap();
+    let [gone, kept @ ..] = &before.allowed_slices.clone()[..] else {
+        panic!("the phone has no slices");
+    };
+    assert_ne!(kept, []);
+    let request = RegistrationRequest {
+        requested_slices: Some([&[*gone], kept, &slices(&["9"])].concat()),
+        ..changed(&network, None)
+    };
+    network.leave();
+    let mut gnb = setup(1, "999-70");
+    for area in &mut gnb.tracking_areas {
+        area.plmns[0].slices = kept.to_vec();
+    }
+    network.n2(gnb);
+    let log = network.connect_in(1, phone.protect_initial(request).unwrap());
+    let accept = open_accept(&mut phone, &log);
+    assert_eq!(accept.allowed_slices.as_deref(), Some(kept));
+    let refused = RefusedSlice {
+        slice: *gone,
+        reason: SliceRefusal::NotInArea,
+    };
+    assert_eq!(accept.refused_slices, [refused]);
+}
+
 /// §5.5.1.3.8: the accept is lost, and the request or T3550 brings it back.
 #[test]
 fn says_it_again_if_the_accept_is_lost() {
@@ -104,7 +134,7 @@ fn says_it_again_if_the_accept_is_lost() {
 #[test]
 fn a_phone_that_cannot_be_served_any_more_registers_from_the_start() {
     let refused = |log: &Log, phone: &mut SecurityContext, cause| {
-        let reject = RegistrationReject { cause }.into();
+        let reject = RegistrationReject::new(cause).into();
         assert_eq!(phone.open(log.nas()), Ok(reject));
         log.release_cause();
     };

@@ -34,7 +34,7 @@ part of the checksum of a run, and a run of 100,000 phones has
 - **Prometheus gets a file in the OpenMetrics format** with the virtual time of each value. A simulated
   minute takes less than a second, so a server that asks every few seconds would miss nearly all of it.
   Prometheus can import such a file with its own tool, which CI does. A core that runs in real
-  time will need a page to ask as well
+  time also has a page to ask, with the values of the last interval
   ([#310](https://github.com/aruizrab/rusty-core/issues/310)).
 - **Names for Prometheus are built as in Open5GS**, a core that many people know. It has some of the
   same measurements, so what is made for those works here with little change.
