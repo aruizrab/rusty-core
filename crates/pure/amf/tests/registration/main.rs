@@ -574,7 +574,7 @@ fn a_phone_that_registers_from_the_start_replaces_its_older_connection() {
 fn a_gnb_can_only_speak_for_its_own_phones() {
     let (mut network, _) = Network::registered();
     let message = |ran_ue_id| UplinkNasTransport {
-        amf_ue_id: 0.try_into().unwrap(),
+        amf_ue_id: 1.try_into().unwrap(),
         ran_ue_id,
         nas: NasPdu(encoded(RegistrationComplete)),
         location: Some(location(1)),

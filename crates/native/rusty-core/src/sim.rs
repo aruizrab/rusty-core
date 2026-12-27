@@ -14,13 +14,8 @@ use rusty_core_ue::TrafficCounts;
 
 use crate::describe::describe;
 
-/// Runs until `end` and writes what happens to `out`, while `observer` watches too.
-///
-/// The list says what is not as it should be at the end: a gNB that is not
-/// connected to the core, a phone or data session that is not registered or open and
-/// should be, or the other way around, a phone that got more or fewer answers to its
-/// pings than it should, or one that did not get all the traffic that it asked for, except what was
-/// lost while it went to another gNB. If it is empty, the run was a success.
+/// Runs until `end` and writes what happens to `out`, while `observer` watches too. Then does
+/// what [`conclude`] says.
 ///
 /// # Errors
 ///
@@ -31,6 +26,28 @@ pub(crate) fn run(
     out: impl Write,
     observer: impl Observer<AnyNode>,
 ) -> io::Result<Vec<String>> {
+    let printer = Printer::new(&simulation.names, &simulation.faults, out);
+    let mut observers = (printer, observer);
+    simulation.sim.run_until(end, &mut observers);
+    let Printer {
+        mut out, result, ..
+    } = observers.0;
+    result?;
+    conclude(simulation, &mut out)
+}
+
+/// Writes a summary of a run that has ended.
+///
+/// The list says what is not as it should be at the end: a gNB that is not
+/// connected to the core, a phone or data session that is not registered or open and
+/// should be, or the other way around, a phone that got more or fewer answers to its
+/// pings than it should, or one that did not get all the traffic that it asked for, except what was
+/// lost while it went to another gNB. If it is empty, the run was a success.
+///
+/// # Errors
+///
+/// If `out` cannot be written to.
+pub(crate) fn conclude(simulation: &Simulation, mut out: impl Write) -> io::Result<Vec<String>> {
     let Simulation {
         sim,
         names,
@@ -39,17 +56,8 @@ pub(crate) fn run(
         answered_pings: expected_answers,
         unpredictable,
         uncounted_pings,
-        faults,
         ..
     } = simulation;
-    let printer = Printer::new(names, faults, out);
-    let mut observers = (printer, observer);
-    sim.run_until(end, &mut observers);
-    let Printer {
-        mut out, result, ..
-    } = observers.0;
-    result?;
-
     let mut totals = Totals::default();
     let mut sessions = BTreeSet::new();
     let mut failed = Vec::new();
@@ -126,7 +134,7 @@ pub(crate) fn run(
         }
     }
     failed.extend(wrong_sessions(sessions_at_end, &sessions, names));
-    writeln!(out, "{end}  end: {totals}")?;
+    writeln!(out, "{}  end: {totals}", sim.now())?;
     out.flush()?;
     Ok(failed)
 }
@@ -239,7 +247,6 @@ impl<'a, W: Write> Printer<'a, W> {
     }
 
     /// Makes sure that everything is printed.
-    #[cfg(all(feature = "run", target_os = "linux"))]
     pub(crate) fn flush(&mut self) -> io::Result<()> {
         std::mem::replace(&mut self.result, Ok(()))?;
         self.out.flush()

@@ -27,6 +27,8 @@ A run fails if, at the end:
 - a phone in a group did not get all the [traffic](#traffic) that it asked for, apart from packets that
   were lost while it went to another gNB. The last line says how many these were.
 
+[`play`](playing.md) runs a scenario step by step or in real time instead.
+
 With [faults](#faults), nobody can say what should happen. So the run succeeds even then,
 and its last line names what would be wrong without faults.
 
