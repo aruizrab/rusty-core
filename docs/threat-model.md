@@ -61,9 +61,10 @@ risks we accept for that reason.
 
 | Interface | What goes in and out | Described in |
 |---|---|---|
-| Command line | `sim`, `play`, `restore`, `fork`, `validate`, `schema`; text and an exit code | [scenarios.md](scenarios.md#run), [playing.md](playing.md) |
+| Command line | `sim`, `batch`, `play`, `restore`, `fork`, `validate`, `schema`; text and an exit code | [scenarios.md](scenarios.md#run), [playing.md](playing.md) |
 | Scenario file | One YAML file, read whole and checked before anything runs | [scenarios.md](scenarios.md#format) |
-| Run directory | New files with the rights that the user's system gives by default. Nothing is overwritten | [datasets.md](datasets.md) |
+| Run directory | New files with the rights that the user's system gives by default. Nothing is overwritten. `batch` deletes only what one of its processes left unfinished there, and with `--then-delete` what a program of the user took | [datasets.md](datasets.md) |
+| Program of the user | Only if `batch --then` names one. It is started without a shell, with the user's rights and the path of a recording. No scenario or recording can name it | [scenarios.md](scenarios.md#a-program-of-your-own) |
 | Saved runs | One JSON file, from `play` or the control API, which holds a scenario, what was added to its run and a place in it, but no state of nodes. It can come from anybody, and can do no more than a scenario. All test keys follow from the seed in it, so it is as secret as its scenario | [playing.md](playing.md#save-and-restore) |
 | N1, N2, N3, N4, N6 and Xn of `sim`, also the tunnels between gNBs | Real messages, but only between simulated nodes in one process. No socket is opened | [architecture.md](architecture.md#rules) |
 | N2 (SCTP 38412) and N3 (UDP 2152) | Only `run` opens them, on Linux. Whoever reaches the ports can send to them, or only the gNBs on a list. Without a configured address, that is only the same machine | [run.md](run.md) |

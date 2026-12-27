@@ -51,6 +51,8 @@ pub(super) struct Record {
     pub(super) result: String,
     /// The checksum of the manifest of the dataset.
     pub(super) sha256: String,
+    /// Whether the program of the user got the dataset, and succeeded.
+    handed_over: bool,
 }
 
 impl Record {
@@ -69,6 +71,7 @@ impl Record {
             succeeded,
             result,
             sha256,
+            handed_over: false,
         }
     }
 }
@@ -178,6 +181,39 @@ impl Store {
         let file = new.open(&path).or_else(|_| open_to_lock(&path));
         let locked = file.and_then(|file| file.lock().map(|()| file));
         locked.map_err(|error| format!("cannot lock {}: {error}", path.display()))
+    }
+
+    /// Lets `take` have a dataset, unless something had it before, and then deletes it if `delete`
+    /// says so. If `take` fails, the dataset stays, and the next batch tries again.
+    pub(super) fn hand_over(
+        &self,
+        name: &str,
+        scenario: &Scenario,
+        delete: bool,
+        take: impl FnOnce(&Path) -> Result<(), String>,
+    ) -> Result<(), String> {
+        let path = self.record_of(name);
+        let cannot = |error| format!("cannot lock {}: {error}", path.display());
+        // Another process may do the same now, and only replaces this file while it has this lock.
+        let lock = open_to_lock(&path).map_err(cannot)?;
+        lock.lock().map_err(cannot)?;
+        let found = self.find(name, scenario)?;
+        let mut record = found.ok_or_else(|| cannot(ErrorKind::NotFound.into()))?;
+        let dataset = self.directory.join(name);
+        // If it is gone, somebody took it, maybe this very program before it was cut short.
+        if !record.handed_over && dataset.exists() {
+            take(&dataset)?;
+        }
+        if !record.handed_over {
+            record.handed_over = true;
+            self.write(&record)
+                .map_err(|error| format!("cannot write {}: {error}", path.display()))?;
+        }
+        if delete {
+            remove(&dataset)
+                .map_err(|error| format!("cannot delete {}: {error}", dataset.display()))?;
+        }
+        Ok(())
     }
 
     fn write(&self, record: &Record) -> io::Result<()> {
@@ -380,6 +416,7 @@ mod tests {
             succeeded: true,
             result: String::new(),
             sha256: manifest.to_owned(),
+            handed_over: false,
         }
     }
 
