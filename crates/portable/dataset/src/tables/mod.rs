@@ -436,19 +436,8 @@ impl Sent {
             Message::Xn(octets) => on_wire("xn", name, octets),
             // There is no such message. It tells both ends that the association is lost.
             Message::N2Lost => in_words("n2", tagged(&Message::N2Lost)?),
-            Message::N3(TunnelDatagram {
-                octets,
-                marking,
-                stands_for,
-            }) => {
-                let name = gtpu::Packet::decode(&octets).map(|packet| packet.message.name());
-                let mut content = on_wire("n3", name.ok(), octets);
-                content.data = present([
-                    ("marking", json!(marking)),
-                    ("stands_for", json!(stands_for)),
-                ])?;
-                content
-            }
+            Message::N3(datagram) => in_tunnel("n3", datagram)?,
+            Message::XnU(datagram) => in_tunnel("xn", datagram)?,
             Message::N4(Datagram(octets)) => {
                 let name =
                     pfcp::Message::decode(&octets).map(|received| received.message.body.name());
@@ -554,6 +543,21 @@ fn on_wire(interface: &'static str, name: Option<&'static str>, octets: Vec<u8>)
         octets: Some(octets),
         data: None,
     }
+}
+
+fn in_tunnel(interface: &'static str, datagram: TunnelDatagram) -> io::Result<Content> {
+    let TunnelDatagram {
+        octets,
+        marking,
+        stands_for,
+    } = datagram;
+    let name = gtpu::Packet::decode(&octets).map(|packet| packet.message.name());
+    let mut content = on_wire(interface, name.ok(), octets);
+    content.data = present([
+        ("marking", json!(marking)),
+        ("stands_for", json!(stands_for)),
+    ])?;
+    Ok(content)
 }
 
 fn in_words(interface: &'static str, content: Content) -> Content {
@@ -806,7 +810,7 @@ mod tests {
             ("n2", Message::N2(octets.clone())),
             ("n3", Message::N3(TunnelDatagram::new(octets.clone()))),
             ("n4", Message::N4(Datagram(octets.clone()))),
-            ("xn", Message::Xn(octets)),
+            ("xn", Message::Xn(octets.clone())),
         ];
         for (interface, message) in messages {
             let row = sent(&message);

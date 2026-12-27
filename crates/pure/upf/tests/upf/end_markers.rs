@@ -63,9 +63,9 @@ fn the_old_tunnel_ends_when_the_packets_go_elsewhere() {
     upf.forwards_downlink(to_phone(), AT_GNB, 9);
 }
 
-/// Then the gNB does not wait for more.
+/// Packets waited in the UPF before the change, so the old gNB does not wait for more.
 #[test]
-fn a_tunnel_that_was_not_used_does_not_end() {
+fn a_tunnel_to_which_nothing_went_any_more_does_not_end() {
     let mut upf = Running::waiting(ApplyAction::BUFF);
     assert_eq!(upf.downlink(to_phone()), []);
     let request = switches(vec![switch(

@@ -13,11 +13,12 @@ use rusty_core_codec::{
     MAX_MESSAGE_LEN,
     ngap::{IeDiagnostics, IeError, KGnb},
     xnap::{
-        Cause, CauseProtocol, Criticality, DecodeError, EncodeError, ErrorIndication, Fault,
-        HandoverRequest, HandoverRequestAcknowledge, Message, UeXnapId, XnSetupRequest,
-        without_keys,
+        AdmittedSession, Cause, CauseProtocol, Criticality, DecodeError, EncodeError,
+        ErrorIndication, Fault, Forwarding, HandoverRequest, HandoverRequestAcknowledge, Message,
+        UeXnapId, XnSetupRequest, without_keys,
     },
 };
+use rusty_core_types::{PduSessionId, Qfi};
 
 const REJECT: Cause = Cause::Protocol(CauseProtocol::AbstractSyntaxErrorReject);
 
@@ -152,9 +153,9 @@ fn algorithms_are_one_bit_further_than_in_ngap() {
 }
 
 /// The old gNB may offer its tunnel, to forward packets, and what it knows about the bearers. The
-/// new one does not have to accept (§8.2.1.2). Wireshark reads these octets without a note.
+/// new one only needs the second (§8.2.1.2). Wireshark reads these octets without a note.
 #[test]
-fn an_offer_to_forward_packets_is_dropped() {
+fn an_offer_to_forward_packets_is_read() {
     let octets = octets(
         "00000080DA000006004900020001000700020040004E00090099F9071234567890000F00070099F9 \
      07010041005300808E000207C0C00002030E00030002000080003333333333333333333333333333 \
@@ -165,9 +166,36 @@ fn an_offer_to_forward_packets_is_dropped() {
     );
     let mut expected = handover_request();
     expected.context.sessions.remove(0);
+    expected.context.sessions[0].forwarding = vec![Qfi::new(1).unwrap()];
     let received = Message::decode(&octets).unwrap();
     assert_eq!(received.message, expected.into());
     assert_eq!(received.ignored, None);
+}
+
+/// Tunnels for what the phone sent and for a bearer answer offers that were not made, so the old gNB
+/// does not use them (§9.2.1.16). Wireshark reads these octets without a note.
+#[test]
+fn only_the_tunnel_of_the_whole_session_is_read() {
+    let octets = octets(
+        "20000041000004004940020001004F40020002002A4028000005100013000101F0C0000201000000 \
+     01030003E0C00002010000000201F0C000020100000003004D40020101",
+    );
+    let received = Message::decode(&octets).unwrap();
+    assert_eq!(received.ignored, None);
+    let Message::HandoverRequestAcknowledge(answer) = received.message else {
+        panic!("another message");
+    };
+    let flows = vec![Qfi::new(1).unwrap()];
+    let expected = AdmittedSession {
+        session: PduSessionId::new(5).unwrap(),
+        flows: flows.clone(),
+        failed_flows: Vec::new(),
+        forwarding: Some(Forwarding {
+            flows,
+            downlink: None,
+        }),
+    };
+    assert_eq!(answer.admitted, Some(vec![expected]));
 }
 
 /// The priority of a flow counts from 0, and can be extended (§9.2.3.7).
