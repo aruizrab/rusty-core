@@ -175,7 +175,8 @@ message Run {
   string problem = 13;
   // How many steps it has made. In each, one node handles one input, or a fault acts.
   uint64 steps = 14;
-  // The run that this one is a fork of. It may be deleted. Empty if this is no fork.
+  // The run that this one is a fork of. It may be deleted. Empty if this is no fork, and
+  // also if this run was restored, because a saved run knows no names.
   string parent = 15;
 }
 

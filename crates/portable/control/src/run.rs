@@ -13,6 +13,7 @@ use crate::events::{Events, Watch};
 use crate::{Code, Error, Limits, v1alpha1 as api};
 
 pub(crate) struct Run {
+    playback: Playback,
     stage: Stage,
     events: Events,
     /// Hash of the scenario.
@@ -27,12 +28,10 @@ pub(crate) struct Run {
 
 enum Stage {
     /// It goes to the place where it was saved.
-    Restoring(Box<Restoring>),
-    Ready {
-        run: Box<Playback>,
-        /// Only while it plays.
-        play: Option<Play>,
-    },
+    Restoring(Restoring),
+    /// It is where somebody wants it.
+    Paused,
+    Playing(Play),
 }
 
 struct Play {
@@ -62,10 +61,11 @@ const MAX_PROBLEMS: usize = 50;
 impl Run {
     pub(crate) fn new(yaml: &str, limits: &Limits) -> Result<Self, Error> {
         let scenario = check(yaml, limits)?.hash();
-        let run = Box::new(Playback::new(yaml).map_err(|error| cannot_start(&error))?);
+        let playback = Playback::new(yaml).map_err(|error| cannot_start(&error))?;
         Ok(Self {
-            events: events(&run, limits),
-            stage: Stage::Ready { run, play: None },
+            events: events(&playback, limits),
+            playback,
+            stage: Stage::Paused,
             scenario,
             max_waiting: limits.waiting as usize,
             problem: None,
@@ -78,13 +78,14 @@ impl Run {
         let snapshot = Snapshot::from_json(snapshot.as_bytes())
             .map_err(|error| Error::invalid(error.to_string()))?;
         let scenario = check(snapshot.scenario(), limits)?.hash();
-        let restoring = Restoring::new(&snapshot).map_err(|error| match error {
+        let (playback, restoring) = Restoring::start(snapshot).map_err(|error| match error {
             RestoreError::Start(error) => cannot_start(&error),
             error => Error::invalid(error.to_string()),
         })?;
         Ok(Self {
-            events: events(restoring.playback(), limits),
-            stage: Stage::Restoring(Box::new(restoring)),
+            events: events(&playback, limits),
+            playback,
+            stage: Stage::Restoring(restoring),
             scenario,
             max_waiting: limits.waiting as usize,
             problem: None,
@@ -95,10 +96,11 @@ impl Run {
     /// Another run that is in the same place and has the same past. It is paused. This one has the
     /// name.
     pub(crate) fn fork(&self, name: &str) -> Result<Self, Error> {
-        let run = self.ready()?.fork();
-        let run = Box::new(run.map_err(|error| Error::new(Code::Internal, error.to_string()))?);
+        let playback = self.ready()?.fork();
+        let playback = playback.map_err(|error| Error::new(Code::Internal, error.to_string()))?;
         Ok(Self {
-            stage: Stage::Ready { run, play: None },
+            playback,
+            stage: Stage::Paused,
             events: self.events.clone(),
             scenario: self.scenario.clone(),
             max_waiting: self.max_waiting,
@@ -113,17 +115,10 @@ impl Run {
         Ok(snapshot.to_json())
     }
 
-    fn playback(&self) -> &Playback {
-        match &self.stage {
-            Stage::Restoring(restoring) => restoring.playback(),
-            Stage::Ready { run, .. } => run,
-        }
-    }
-
     /// The run, if it is where somebody wants it and can go on.
     fn ready(&self) -> Result<&Playback, Error> {
         let message = match (&self.problem, &self.stage) {
-            (None, Stage::Ready { run, .. }) => return Ok(run),
+            (None, Stage::Paused | Stage::Playing(_)) => return Ok(&self.playback),
             (None, Stage::Restoring(_)) => {
                 "the run is still on its way to where it was saved".to_owned()
             }
@@ -133,7 +128,7 @@ impl Run {
     }
 
     pub(crate) fn simulation(&self) -> &Simulation {
-        self.playback().simulation()
+        self.playback.simulation()
     }
 
     pub(crate) const fn events(&self) -> &Events {
@@ -142,11 +137,8 @@ impl Run {
 
     /// Whether nothing can happen in it any more.
     pub(crate) fn has_ended(&self) -> bool {
-        let is_at_end = match &self.stage {
-            Stage::Ready { run, .. } => run.has_ended(),
-            Stage::Restoring(_) => false,
-        };
-        is_at_end || self.problem.is_some()
+        let is_restored = !matches!(self.stage, Stage::Restoring(_));
+        (is_restored && self.playback.has_ended()) || self.problem.is_some()
     }
 
     /// Starts to play, or changes how it does.
@@ -205,29 +197,25 @@ impl Run {
             let message = "the run has ended".to_owned();
             return Err(Error::new(Code::FailedPrecondition, message));
         }
-        if let Stage::Ready { play, .. } = &mut self.stage {
-            let pace = None;
-            *play = Some(Play { goal, speed, pace });
-        }
+        let pace = None;
+        self.stage = Stage::Playing(Play { goal, speed, pace });
         Ok(())
     }
 
     pub(crate) fn pause(&mut self) -> Result<(), Error> {
         self.ready()?;
-        if let Stage::Ready { play, .. } = &mut self.stage {
-            *play = None;
-        }
+        self.stage = Stage::Paused;
         Ok(())
     }
 
     pub(crate) fn describe(&self, name: String) -> api::Run {
-        let run = self.playback();
+        let run = &self.playback;
         let state = match &self.stage {
             _ if self.problem.is_some() => api::RunState::Failed,
             Stage::Restoring(_) => api::RunState::Restoring,
-            Stage::Ready { run, .. } if run.has_ended() => api::RunState::Ended,
-            Stage::Ready { play: Some(_), .. } => api::RunState::Playing,
-            Stage::Ready { play: None, .. } => api::RunState::Paused,
+            _ if run.has_ended() => api::RunState::Ended,
+            Stage::Playing(_) => api::RunState::Playing,
+            Stage::Paused => api::RunState::Paused,
         };
         let mut described = api::Run {
             run: name,
@@ -286,28 +274,20 @@ impl Run {
     fn make_step(&mut self, now: Duration) -> Result<Option<Duration>, String> {
         let mut events = self.events.watch();
         let pause = match &mut self.stage {
-            Stage::Ready { run, play } => {
-                let pause = (play.as_mut()).and_then(|it| it.make_step(run, now, &mut events));
-                if pause.is_none() {
-                    *play = None;
-                }
-                pause
-            }
+            Stage::Paused => return Ok(None),
+            Stage::Playing(play) => play.make_step(&mut self.playback, now, &mut events),
             Stage::Restoring(restoring) => {
-                if restoring
-                    .advance(1, &mut events)
-                    .map_err(|error| error.to_string())?
-                {
-                    let run = Box::new(restoring.playback().clone());
-                    self.stage = Stage::Ready { run, play: None };
-                    None
-                } else {
-                    Some(Duration::ZERO)
-                }
+                let is_there = restoring.advance(&mut self.playback, 1, &mut events);
+                let is_there = is_there.map_err(|error| error.to_string())?;
+                (!is_there).then_some(Duration::ZERO)
             }
         };
+        if pause.is_none() {
+            self.stage = Stage::Paused;
+        }
+        // Also when it pauses, or many single steps would lead to any number of them.
         let waiting = self.simulation().sim.waiting();
-        if pause.is_some() && waiting > self.max_waiting {
+        if waiting > self.max_waiting {
             return Err(format!(
                 "{waiting} messages and timers wait, and the limit is {}",
                 self.max_waiting

@@ -484,19 +484,63 @@ fn errors_are_short_and_say_what_is_wrong() {
     assert!(error.message.contains("a speed of 5e-324 is"), "{error}");
 }
 
+/// Every message on N2 becomes several, and so do all that they lead to.
+fn flood() -> String {
+    let faults = (0..5).map(|number| {
+        format!("  f{number}: {{at: 0s, for: 1h, do: duplicate, by: 1us, interface: n2}}\n")
+    });
+    format!("{PING}faults:\n{}", faults.collect::<String>())
+}
+
 #[test]
-fn a_run_with_too_much_under_way_fails() {
+fn single_steps_do_not_get_past_the_limit_of_what_waits() {
     let limits = Limits {
         waiting: 500,
         ..Limits::default()
     };
-    // Every message on N2 becomes several, and so do all that they lead to.
-    let faults = (0..5).map(|number| {
-        format!("  f{number}: {{at: 0s, for: 1h, do: duplicate, by: 1us, interface: n2}}\n")
-    });
-    let scenario = format!("{PING}faults:\n{}", faults.collect::<String>());
+    // Where it is too much for the first time.
     let mut control = Control::new(limits);
-    create(&mut control, &scenario).unwrap();
+    create(&mut control, &flood()).unwrap();
+    play(&mut control, "run-1", None, None).unwrap();
+    control.advance(Duration::ZERO, u32::MAX);
+    let steps = get(&mut control, "run-1").unwrap().steps;
+
+    for to in [None, Some(step_request::To::NextMessage(true))] {
+        let mut control = Control::new(limits);
+        create(&mut control, &flood()).unwrap();
+        let last = loop {
+            let run = step(&mut control, "run-1", to).unwrap();
+            if run.state() != RunState::Paused {
+                break run;
+            }
+        };
+        assert_eq!((last.state(), last.steps), (RunState::Failed, steps));
+        assert!(last.problem.contains("the limit is 500"), "{last:?}");
+    }
+
+    // A run that is restored gets there with its last step.
+    let mut control = Control::default();
+    create(&mut control, &flood()).unwrap();
+    step(&mut control, "run-1", Some(step_request::To::Steps(steps))).unwrap();
+    advance(&mut control, 1000);
+    let snapshot = save(&mut control, "run-1").unwrap();
+    let mut control = Control::new(limits);
+    restore(&mut control, snapshot).unwrap();
+    advance(&mut control, 1000);
+    let restored = get(&mut control, "run-1").unwrap();
+    assert_eq!(
+        (restored.state(), restored.steps),
+        (RunState::Failed, steps)
+    );
+}
+
+#[test]
+fn a_run_with_too_much_under_way_fails() {
+    let mut control = Control::new(Limits {
+        waiting: 500,
+        ..Limits::default()
+    });
+    create(&mut control, &flood()).unwrap();
     play(&mut control, "run-1", None, None).unwrap();
     // Not even one long call goes on for much longer.
     assert_eq!(control.advance(Duration::ZERO, u32::MAX), None);
@@ -1133,6 +1177,7 @@ fn forks_and_restored_runs_have_the_same_events() {
     let mut control = Control::default();
     let first = create(&mut control, FAULTS).unwrap().run;
     step(&mut control, &first, Some(step_request::To::Steps(200))).unwrap();
+    advance(&mut control, 150);
     let snapshot = save(&mut control, &first).unwrap();
 
     let forked = fork(&mut control, &first).unwrap();

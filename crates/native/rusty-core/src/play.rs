@@ -57,9 +57,14 @@ pub(crate) fn play(path: &Path, directory: Option<&Path>) -> Result<(), String> 
 /// Goes on from a snapshot. As a fork, the run names the saved one as its parent.
 pub(crate) fn restore(path: &Path, directory: Option<&Path>, is_fork: bool) -> Result<(), String> {
     let json = fs::read(path).map_err(|error| format!("{}: {error}", path.display()))?;
-    let restoring = Snapshot::from_json(&json).and_then(|snapshot| Restoring::new(&snapshot));
-    let restoring = restoring.map_err(|error| format!("{}: {error}", path.display()))?;
-    session(path, Origin::Snapshot { restoring, is_fork }, directory)
+    let started = Snapshot::from_json(&json).and_then(Restoring::start);
+    let (playback, restoring) = started.map_err(|error| format!("{}: {error}", path.display()))?;
+    let origin = Origin::Snapshot {
+        playback,
+        restoring,
+        is_fork,
+    };
+    session(path, origin, directory)
 }
 
 /// Where a run comes from.
@@ -67,14 +72,17 @@ enum Origin {
     /// It has not started yet.
     Start(Playback),
     /// It has to get to where it was first.
-    Snapshot { restoring: Restoring, is_fork: bool },
+    Snapshot {
+        playback: Playback,
+        restoring: Restoring,
+        is_fork: bool,
+    },
 }
 
 impl Origin {
     const fn playback(&self) -> &Playback {
         match self {
-            Self::Start(playback) => playback,
-            Self::Snapshot { restoring, .. } => restoring.playback(),
+            Self::Start(playback) | Self::Snapshot { playback, .. } => playback,
         }
     }
 
@@ -84,14 +92,20 @@ impl Origin {
         mut recording: Option<&mut Recording<'_>>,
         interrupted: &AtomicBool,
     ) -> Result<Playback, String> {
-        let (mut restoring, is_fork) = match self {
+        let (mut playback, restoring, is_fork) = match self {
             Self::Start(playback) => return Ok(playback),
-            Self::Snapshot { restoring, is_fork } => (restoring, is_fork),
+            Self::Snapshot {
+                playback,
+                restoring,
+                is_fork,
+            } => (playback, restoring, is_fork),
         };
         loop {
             let is_there = match &mut recording {
-                Some(recording) => restoring.advance(SLICE, &mut recording.observer()),
-                None => restoring.advance(SLICE, &mut ()),
+                Some(recording) => {
+                    restoring.advance(&mut playback, SLICE, &mut recording.observer())
+                }
+                None => restoring.advance(&mut playback, SLICE, &mut ()),
             };
             if is_there.map_err(|error| error.to_string())? {
                 break;
@@ -100,11 +114,10 @@ impl Origin {
                 return Err("interrupted before the run was where it was saved".to_owned());
             }
         }
-        let playback = restoring.playback();
         if is_fork {
             playback.fork().map_err(|error| error.to_string())
         } else {
-            Ok(playback.clone())
+            Ok(playback)
         }
     }
 }

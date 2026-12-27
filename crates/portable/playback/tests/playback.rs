@@ -56,8 +56,12 @@ fn to_the_end(playback: &mut Playback, observer: &mut impl Observer<AnyNode>) {
 /// Restores a snapshot from its file.
 fn restore(snapshot: &Snapshot, observer: &mut impl Observer<AnyNode>) -> Playback {
     let snapshot = Snapshot::from_json(snapshot.to_json().as_bytes()).unwrap();
-    let restoring = Restoring::new(&snapshot).unwrap();
-    restoring.finish(observer).unwrap()
+    let (mut playback, restoring) = Restoring::start(snapshot).unwrap();
+    while !restoring
+        .advance(&mut playback, u64::MAX, observer)
+        .unwrap()
+    {}
+    playback
 }
 
 /// Records a run while `play` plays it.
@@ -119,9 +123,9 @@ fn a_restored_run_gives_the_same_dataset_as_one_that_never_stopped() {
             assert_eq!(snapshot.scenario(), yaml);
 
             let snapshot = Snapshot::from_json(snapshot.to_json().as_bytes()).unwrap();
-            let restoring = Restoring::new(&snapshot).unwrap();
-            let dataset = record(&restoring.playback().clone(), |mut recorder| {
-                let mut restored = restoring.finish(&mut recorder).unwrap();
+            let (beginning, _) = Restoring::start(snapshot.clone()).unwrap();
+            let dataset = record(&beginning, |mut recorder| {
+                let mut restored = restore(&snapshot, &mut recorder);
                 assert_eq!(restored.place(), original.place());
                 assert_eq!(restored.snapshot().unwrap(), snapshot);
                 to_the_end(&mut restored, &mut recorder);
@@ -173,17 +177,16 @@ fn a_run_can_be_restored_in_slices() {
     original.advance(Until::Steps(70), u64::MAX, &mut ());
     let snapshot = original.snapshot().unwrap();
 
-    let mut restoring = Restoring::new(&snapshot).unwrap();
+    let (mut restored, restoring) = Restoring::start(snapshot.clone()).unwrap();
     let mut log = Log::default();
     let mut slices = 0;
     loop {
         slices += 1;
-        if restoring.advance(30, &mut log).unwrap() {
+        if restoring.advance(&mut restored, 30, &mut log).unwrap() {
             break;
         }
-        assert_eq!(restoring.playback().place().steps, slices * 30);
+        assert_eq!(restored.place().steps, slices * 30);
     }
-    let restored = restoring.playback().clone();
 
     assert_eq!(slices, 3);
     assert_eq!(restored.snapshot().unwrap(), snapshot);
@@ -303,15 +306,15 @@ fn a_long_time_in_which_nothing_happens_is_not_one_slice() {
     }
 
     let mut log = Log::default();
-    let mut restoring = Restoring::new(&whole.snapshot().unwrap()).unwrap();
-    let restored = loop {
+    let (mut restored, restoring) = Restoring::start(whole.snapshot().unwrap()).unwrap();
+    loop {
         let seen = log.events.len();
-        let is_there = restoring.advance(10, &mut log).unwrap();
+        let is_there = restoring.advance(&mut restored, 10, &mut log).unwrap();
         assert!(log.events.len() - seen < 1000, "that is too much at once");
         if is_there {
-            break restoring.playback();
+            break;
         }
-    };
+    }
     assert_eq!(log, expected);
     assert_eq!(restored.place(), whole.place());
 }
@@ -368,9 +371,9 @@ fn file() -> serde_json::Value {
 
 fn error(file: &[u8]) -> RestoreError {
     let restored = Snapshot::from_json(file)
-        .and_then(|snapshot| Restoring::new(&snapshot))
-        .and_then(|restoring| restoring.finish(&mut ()));
-    restored.err().expect("the file is wrong")
+        .and_then(Restoring::start)
+        .and_then(|(mut playback, way)| way.advance(&mut playback, u64::MAX, &mut ()));
+    restored.expect_err("the file is wrong")
 }
 
 #[test]

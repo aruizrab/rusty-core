@@ -119,8 +119,9 @@ impl Unary {
     }
 }
 
-/// How many steps a run may make while somebody waits for the answer to a call.
-const STEPS: u32 = 1000;
+/// How many steps a run may make while somebody waits for the answer to a call. Usually, they take
+/// well below a millisecond.
+const STEPS: u32 = 100;
 
 /// The only call with a stream of answers.
 const STREAM_EVENTS: &str = "StreamEvents";

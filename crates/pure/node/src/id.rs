@@ -57,12 +57,6 @@ impl fmt::Display for NodeId {
 pub struct EventId(u64);
 
 impl EventId {
-    /// The event with this number, which may never happen.
-    #[must_use]
-    pub const fn from_u64(number: u64) -> Self {
-        Self(number)
-    }
-
     /// The number of the event.
     #[must_use]
     pub const fn as_u64(self) -> u64 {

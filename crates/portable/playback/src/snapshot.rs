@@ -174,58 +174,42 @@ impl Playback {
     }
 }
 
-/// A run on its way to the place of a snapshot.
+/// The way of a run to the place of a snapshot.
+///
+/// The run is separate, so that it stays where it is when it is there. Copying one that is far takes
+/// as much memory again.
 pub struct Restoring {
-    playback: Playback,
     snapshot: Snapshot,
 }
 
 impl Restoring {
-    /// Starts the run from its beginning.
+    /// Returns a run at its beginning, and its way to the place of the snapshot.
+    ///
+    /// The run is only sure to be the one that was saved once [`Restoring::advance`] says so. A
+    /// recorder needs its scenario and its names before that.
     ///
     /// # Errors
     ///
     /// If the scenario of the snapshot cannot run.
-    pub fn new(snapshot: &Snapshot) -> Result<Self, RestoreError> {
+    pub fn start(snapshot: Snapshot) -> Result<(Playback, Self), RestoreError> {
         let mut playback = Playback::new(&snapshot.scenario).map_err(RestoreError::Start)?;
         playback.set_parent(snapshot.parent.clone());
-        Ok(Self {
-            playback,
-            snapshot: snapshot.clone(),
-        })
+        Ok((playback, Self { snapshot }))
     }
 
-    /// The run as far as it is. It is only sure to be the one that was saved once
-    /// [`Restoring::advance`] says so. A recorder needs its scenario and its names.
-    #[must_use]
-    pub const fn playback(&self) -> &Playback {
-        &self.playback
-    }
-
-    /// Goes to the place of the snapshot. `observer` sees everything that happened before it.
+    /// Makes at most `most` steps, as in [`Playback::advance`], of the run that [`Restoring::start`]
+    /// returned. Returns whether it is there now. `observer` sees everything that happens.
     ///
     /// # Errors
     ///
-    /// If the run never gets there, or is in another state there.
-    pub fn finish(
-        mut self,
-        observer: &mut (impl Observer<AnyNode> + ?Sized),
-    ) -> Result<Playback, RestoreError> {
-        while !self.advance(u64::MAX, observer)? {}
-        Ok(self.playback)
-    }
-
-    /// The same, but makes at most `most` steps, as in [`Playback::advance`]. Returns whether the run is there now.
-    ///
-    /// # Errors
-    ///
-    /// Those of [`Restoring::finish`]. The run stays where it is then.
+    /// If the run never gets there, or is in another state there. It stays where it is then.
     pub fn advance(
-        &mut self,
+        &self,
+        playback: &mut Playback,
         most: u64,
         observer: &mut (impl Observer<AnyNode> + ?Sized),
     ) -> Result<bool, RestoreError> {
-        let Self { playback, snapshot } = self;
+        let Self { snapshot } = self;
         let place = snapshot.place;
         for _ in 0..most {
             let now = playback.place();

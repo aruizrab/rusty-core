@@ -49,16 +49,17 @@ pub fn record_scenario(yaml: &str, take: &Function) -> Result<String, JsValue> {
 /// A [`Failure`] if the snapshot is wrong. Otherwise what `take` throws.
 #[wasm_bindgen(js_name = recordSnapshot)]
 pub fn record_snapshot(json: &str, take: &Function) -> Result<String, JsValue> {
-    let restoring = Snapshot::from_json(json.as_bytes()).and_then(|saved| Restoring::new(&saved));
-    let restoring = restoring.map_err(wrong)?;
-    record(&restoring.playback().clone(), take, |recorder, files| {
-        let mut restoring = restoring;
-        while !restoring.advance(SLICE, recorder).map_err(wrong)? {
+    let started = Snapshot::from_json(json.as_bytes()).and_then(Restoring::start);
+    let (mut playback, restoring) = started.map_err(wrong)?;
+    record(&playback.clone(), take, |recorder, files| {
+        while !restoring
+            .advance(&mut playback, SLICE, recorder)
+            .map_err(wrong)?
+        {
             files.hand_over(PART)?;
         }
         files.hand_over(PART)?;
-        // It is there, so this makes no more steps.
-        restoring.finish(recorder).map_err(wrong)
+        Ok(playback)
     })
 }
 
