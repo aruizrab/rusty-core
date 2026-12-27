@@ -12,6 +12,7 @@ use rusty_core_codec::{
     pfcp::delivery::Datagram,
     sbi::{namf, nausf, nsmf, nudm},
     traffic::{IpPacket, TunnelDatagram},
+    xnap,
 };
 use rusty_core_data_network::{self as data_network, DataNetwork};
 use rusty_core_gnb::{self as gnb, Downlink, Gnb, Uplink};
@@ -77,6 +78,8 @@ pub enum Message {
     N4(Datagram),
     /// The octets of one GTP-U packet, between a gNB and a UPF.
     N3(TunnelDatagram),
+    /// The octets of one `XnAP` message, between two gNBs.
+    Xn(Vec<u8>),
     /// One IP packet, between a UPF and a data network.
     N6(IpPacket),
     /// From a phone to a gNB.
@@ -101,6 +104,7 @@ impl HideKeys for Message {
             Self::Nudm(message) => Self::Nudm(message.without_keys()),
             Self::N4(datagram) => Self::N4(datagram.without_keys()),
             Self::N3(datagram) => Self::N3(datagram.without_keys()),
+            Self::Xn(octets) => Self::Xn(xnap::without_keys(octets)),
             Self::N6(packet) => Self::N6(packet.without_keys()),
             Self::Uplink(uplink) => Self::Uplink(uplink.without_keys()),
             Self::Downlink(downlink) => Self::Downlink(downlink.without_keys()),
@@ -126,7 +130,7 @@ impl HideKeys for Message {
     }
 }
 
-/// Leaves out the octets of N2, because some messages there carry a key. The messages
+/// Leaves out the octets of N2 and Xn, because some messages there carry a key. The messages
 /// between core functions hide their keys themselves.
 impl std::fmt::Debug for Message {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -139,6 +143,7 @@ impl std::fmt::Debug for Message {
             Self::Nudm(message) => message.fmt(f),
             Self::N4(datagram) => datagram.fmt(f),
             Self::N3(datagram) => datagram.fmt(f),
+            Self::Xn(octets) => write!(f, "Xn({} octets)", octets.len()),
             Self::N6(packet) => packet.fmt(f),
             Self::Uplink(uplink) => uplink.fmt(f),
             Self::Downlink(downlink) => downlink.fmt(f),
@@ -292,7 +297,8 @@ fn to_amf(message: Message) -> Option<amf::Message> {
         Message::Nsmf(message) => Some(amf::Message::Nsmf(message)),
         Message::Nudm(message) => Some(amf::Message::Nudm(message)),
         Message::AmfCommand(command) => Some(amf::Message::Command(command)),
-        Message::N4(_)
+        Message::Xn(_)
+        | Message::N4(_)
         | Message::N3(_)
         | Message::N6(_)
         | Message::Uplink(_)
@@ -308,6 +314,7 @@ fn to_ausf(message: Message) -> Option<ausf::Message> {
         Message::Nudm(message) => Some(ausf::Message::Nudm(message)),
         Message::N2(_)
         | Message::N2Lost
+        | Message::Xn(_)
         | Message::Namf(_)
         | Message::Nsmf(_)
         | Message::N4(_)
@@ -326,6 +333,7 @@ fn to_udm(message: Message) -> Option<udm::Message> {
         Message::Nudm(message) => Some(message),
         Message::N2(_)
         | Message::N2Lost
+        | Message::Xn(_)
         | Message::Namf(_)
         | Message::Nausf(_)
         | Message::Nsmf(_)
@@ -349,6 +357,7 @@ fn to_smf(message: Message) -> Option<smf::Message> {
         Message::SmfCommand(command) => Some(smf::Message::Command(command)),
         Message::N2(_)
         | Message::N2Lost
+        | Message::Xn(_)
         | Message::Nausf(_)
         | Message::N3(_)
         | Message::N6(_)
@@ -366,6 +375,7 @@ fn to_upf(message: Message) -> Option<upf::Message> {
         Message::N6(packet) => Some(upf::Message::N6(packet)),
         Message::N2(_)
         | Message::N2Lost
+        | Message::Xn(_)
         | Message::Namf(_)
         | Message::Nausf(_)
         | Message::Nsmf(_)
@@ -383,6 +393,7 @@ fn to_data_network(message: Message) -> Option<IpPacket> {
         Message::N6(packet) => Some(packet),
         Message::N2(_)
         | Message::N2Lost
+        | Message::Xn(_)
         | Message::Namf(_)
         | Message::Nausf(_)
         | Message::Nsmf(_)
@@ -402,6 +413,7 @@ fn to_gnb(message: Message) -> Option<gnb::Message> {
         Message::N2(octets) => Some(gnb::Message::N2(octets)),
         Message::N2Lost => Some(gnb::Message::N2Lost),
         Message::N3(datagram) => Some(gnb::Message::N3(datagram)),
+        Message::Xn(octets) => Some(gnb::Message::Xn(octets)),
         Message::Uplink(uplink) => Some(gnb::Message::Uplink(uplink)),
         Message::Downlink(downlink) => Some(gnb::Message::Downlink(downlink)),
         Message::Namf(_)
@@ -422,6 +434,7 @@ fn to_phone(message: Message) -> Option<ue::Message> {
         Message::Command(command) => Some(ue::Message::Command(command)),
         Message::N2(_)
         | Message::N2Lost
+        | Message::Xn(_)
         | Message::Namf(_)
         | Message::Nausf(_)
         | Message::Nsmf(_)
@@ -630,6 +643,7 @@ impl From<gnb::Message> for Message {
             gnb::Message::N2(octets) => Self::N2(octets),
             gnb::Message::N2Lost => Self::N2Lost,
             gnb::Message::N3(datagram) => Self::N3(datagram),
+            gnb::Message::Xn(octets) => Self::Xn(octets),
             gnb::Message::Uplink(uplink) => Self::Uplink(uplink),
             gnb::Message::Downlink(downlink) => Self::Downlink(downlink),
         }

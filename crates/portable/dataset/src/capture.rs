@@ -5,7 +5,6 @@ use std::io::{self, Write};
 use std::net::Ipv4Addr;
 
 use rusty_core_codec::{
-    ngap,
     pfcp::{Dscp, delivery::Datagram},
     traffic::{Amount, TunnelDatagram},
 };
@@ -13,7 +12,7 @@ use rusty_core_node::{EventId, NodeId, Time};
 use rusty_core_setup::outside_address;
 
 use crate::pcapng::{LinkType, PcapngWriter};
-use crate::sctp::{Associations, Stream, address};
+use crate::sctp::{Associations, Protocol, Stream, address};
 use crate::udp;
 
 /// Writes every message between phones and the AMF once, when it crosses the radio.
@@ -85,30 +84,29 @@ impl<W: Write> N1Capture<W> {
     }
 }
 
-/// Writes every NGAP message once, when it is sent.
-pub(crate) struct N2Capture<W> {
+/// Writes every message of an interface over SCTP once, when it is sent.
+pub(crate) struct SctpCapture<W> {
     file: PcapngWriter<W>,
     associations: Associations,
     /// The nodes whose names are in the file.
     named: BTreeSet<NodeId>,
 }
 
-impl<W: Write> N2Capture<W> {
-    pub(crate) fn new(out: W) -> io::Result<Self> {
+impl<W: Write> SctpCapture<W> {
+    pub(crate) fn new(out: W, interface: &str, protocol: Protocol) -> io::Result<Self> {
         Ok(Self {
-            file: PcapngWriter::new(out, "n2", LinkType::Ipv6, None)?,
-            associations: Associations::default(),
+            file: PcapngWriter::new(out, interface, LinkType::Ipv6, None)?,
+            associations: Associations::new(protocol),
             named: BTreeSet::new(),
         })
     }
 
-    /// Adds a message. `octets` must hold no keys. With them comes what they say, if they can be
-    /// read.
+    /// Adds a message. `octets` must hold no keys.
     pub(crate) fn sent(
         &mut self,
         (time, event): (Time, EventId),
         [from, to]: [NodeId; 2],
-        (octets, message): (&[u8], Option<&ngap::Message>),
+        (octets, stream): (&[u8], Stream),
         name: impl Fn(NodeId) -> String,
     ) -> io::Result<()> {
         for node in [from, to] {
@@ -116,11 +114,6 @@ impl<W: Write> N2Capture<W> {
                 self.file.name(address(node).into(), &name(node))?;
             }
         }
-        let stream = if message.is_some_and(ngap::Message::is_ue_associated) {
-            Stream::Phones
-        } else {
-            Stream::Common
-        };
         let packets = self.associations.packets(from, to, stream, octets);
         // A message in several packets has its number at the first.
         let numbers = std::iter::once(Some(event)).chain(std::iter::repeat(None));
@@ -227,14 +220,16 @@ mod tests {
     /// A packet identifier must not repeat, but every packet has the time.
     #[test]
     fn only_the_first_packet_of_a_split_message_names_its_event() {
-        let mut capture = N2Capture::new(Vec::new()).unwrap();
+        let mut capture = SctpCapture::new(Vec::new(), "n2", Protocol::NGAP).unwrap();
         let nodes = [NodeId::new(1, 0), NodeId::new(2, 0)];
         let event = EventId::default();
         let octets = vec![0xAB; 2 * usize::from(u16::MAX)];
 
         let when = (Time::ZERO, event);
         capture
-            .sent(when, nodes, (&octets, None), |_| "node".to_owned())
+            .sent(when, nodes, (&octets, Stream::Common), |_| {
+                "node".to_owned()
+            })
             .unwrap();
 
         // The option epb_packetid: its code, its length and the number.

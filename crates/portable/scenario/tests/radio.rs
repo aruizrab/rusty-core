@@ -121,6 +121,8 @@ fn a_changed_radio_changes_the_hash() {
         ("{x: 500, y: 0}", "{x: 501, y: 0}"),
         ("50km/h", "51km/h"),
         ("pause: 10s", "pause: 11s"),
+        ("height: 40", "xn: [west]"),
+        ("height: 40", "height: 40\n    xn: []"),
     ] {
         assert_ne!(parse(&edited(from, to)).hash(), hash, "{to}");
     }
@@ -129,6 +131,7 @@ fn a_changed_radio_changes_the_hash() {
         ("urban_macro", "urban_macro\n  handover: {offset: 3}"),
         ("{x: 500, y: 0}", "{x: 500, y: 0}\n    height: 25"),
         ("pause: 10s", "pause: 10000ms"),
+        ("height: 40", "height: 40\n    xn: [middle, west]"),
     ] {
         assert_eq!(parse(&edited(from, to)).hash(), hash, "{to}");
     }
@@ -219,12 +222,44 @@ fn rejects_what_cannot_be() {
         ),
         ("{x: 700, y: 30}", "{x: 0, y: 30}", &["the same point"]),
     ] {
-        let problems = Scenario::parse(&edited(from, to)).expect_err(to);
-        let found: Vec<_> = problems.iter().map(Problem::to_string).collect();
-        assert_eq!(found.len(), messages.len(), "{to}: {found:?}");
-        for (found, message) in found.iter().zip(messages) {
-            assert!(found.contains(message), "{to}: {found}");
-        }
+        rejects(from, to, messages);
+    }
+}
+
+#[test]
+fn rejects_connections_that_cannot_be() {
+    for (from, to, messages) in [
+        (
+            "height: 40",
+            "xn: [west, east, west, north]",
+            &[
+                "a gNB has no connection to itself",
+                "west is already on line 29",
+                "there is no gNB named north",
+            ][..],
+        ),
+        (
+            "{x: 500, y: 0}",
+            "{x: 500, y: 0}\n    xn: []\n  other:\n    id: 000004/24\n    tracking_area: \"000001\"\n    position: {x: 9, y: 0}\n    xn: [middle]",
+            &["both gNBs have to want the connection, but middle does not name other"],
+        ),
+        (
+            "{x: 500, y: 0}",
+            "{x: 500, y: 0}\n  other:\n    id: 000004/24\n    tracking_area: \"000001\"\n    position: {x: 9, y: 0}\n    xn: [middle]",
+            &["no group with `mobility` has both other and middle, so they need no connection"],
+        ),
+    ] {
+        rejects(from, to, messages);
+    }
+}
+
+/// Expects a problem with each of these messages in the example with this change.
+fn rejects(from: &str, to: &str, messages: &[&str]) {
+    let problems = Scenario::parse(&edited(from, to)).expect_err(to);
+    let found: Vec<_> = problems.iter().map(Problem::to_string).collect();
+    assert_eq!(found.len(), messages.len(), "{to}: {found:?}");
+    for (found, message) in found.iter().zip(messages) {
+        assert!(found.contains(message), "{to}: {found}");
     }
 }
 
@@ -237,4 +272,63 @@ fn an_area_can_be_one_point_for_phones_that_stay() {
     );
     let place = Position { x: 700, y: 700 };
     assert_eq!(places(&parse(&yaml), "sensors-1")[0], place);
+}
+
+#[test]
+fn gnbs_that_share_moving_phones_are_neighbors() {
+    let neighbors = |yaml: &str, name: &str| {
+        let scenario = parse(yaml);
+        let name = name.parse().expect("a name");
+        let neighbors = scenario.neighbors(&name);
+        neighbors
+            .map(|(other, has_xn)| (other.to_string(), has_xn))
+            .collect::<Vec<_>>()
+    };
+    let named = |name: &str, has_xn| (name.to_owned(), has_xn);
+    let expected = [named("east", true), named("west", true)];
+    assert_eq!(neighbors(EXAMPLE, "middle"), expected);
+    // One that does not want it is enough.
+    let some = edited("height: 40", "xn: [middle]");
+    assert_eq!(
+        neighbors(&some, "west"),
+        [named("east", false), named("middle", true)]
+    );
+    let two = EXAMPLE.replace("gnbs: [west, middle, east]", "gnbs: [west, middle]");
+    assert_eq!(neighbors(&two, "west"), [named("middle", true)]);
+    assert_eq!(neighbors(&two, "east"), []);
+}
+
+#[test]
+fn xn_needs_a_radio() {
+    let yaml = include_str!("../../../../scenarios/two-groups.yaml");
+    let fault = "\nfaults:\n  a: {at: 1s, do: drop, interface: xn}\n";
+    let yaml = yaml.replacen("gnb-1:\n", "gnb-1:\n    xn: []\n", 1) + fault;
+    let problems = Scenario::parse(&yaml).expect_err("no radio");
+    let found: Vec<_> = problems.iter().map(|it| it.message.as_str()).collect();
+    assert_eq!(
+        found,
+        ["`xn` needs the section `radio`, because only moving phones need it"; 2]
+    );
+}
+
+#[test]
+fn faults_on_xn_are_between_two_gnbs() {
+    let parse = |ends: &str| {
+        let fault = format!("faults:\n  a: {{at: 1s, do: drop, interface: xn{ends}}}\ntimeline:");
+        Scenario::parse(&edited("timeline:", &fault))
+    };
+    for ends in ["", ", from: west", ", from: west, to: middle"] {
+        parse(ends).expect(ends);
+    }
+    for (ends, message) in [
+        (
+            ", from: west, to: west",
+            "no message goes from such a node to another one here",
+        ),
+        (", to: amf", "amf is not on this interface"),
+    ] {
+        let problems = parse(ends).expect_err(ends);
+        assert_eq!(problems.len(), 1, "{problems:?}");
+        assert_eq!(problems[0].message, message);
+    }
 }

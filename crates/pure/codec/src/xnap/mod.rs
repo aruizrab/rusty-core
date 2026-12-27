@@ -25,6 +25,7 @@
 mod cause;
 mod elements;
 mod error;
+mod hide;
 mod messages;
 
 pub use cause::{Cause, CauseMisc, CauseRadioNetwork};
@@ -33,6 +34,7 @@ pub use elements::{
     UeContext, UeXnapId,
 };
 pub use error::DecodeError;
+pub use hide::without_keys;
 pub use messages::{
     ErrorIndication, HandoverCancel, HandoverPreparationFailure, HandoverRequest,
     HandoverRequestAcknowledge, Message, Received, UeContextRelease, XnSetupFailure,
