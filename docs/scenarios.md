@@ -342,8 +342,9 @@ also looks for a better one at each measurement. The other gNBs of the
 scenario still disturb it. No message is lost because the signal is weak.
 
 A phone with a connection and a data session is handed over: it tells its gNB when it hears another one of
-its group clearly better, and the gNBs and the core move it there with its sessions (TS 23.502 §4.9.1.3).
-Without a data session it keeps its gNB until the connection ends. The key `handover` says what "clearly
+its group clearly better, and the gNBs and the core move it there with its sessions. If the two gNBs are
+connected over [Xn](#xn), they arrange that between them, and the core hears of it afterwards (TS 23.502
+§4.9.1.2). Otherwise the AMF arranges it (§4.9.1.3). Without a data session it keeps its gNB until the connection ends. The key `handover` says what "clearly
 better" means, for example `handover: {offset: 3, hysteresis: 1, time_to_trigger: 320ms}`:
 
 | Key of `handover` | Says | If absent |
@@ -357,6 +358,8 @@ same gNB again after 1 second at the earliest, and after each further failure wa
 minute. So a phone can stay for up to a minute after the other gNB works again. The wait ends early if a data
 session of the phone is opened or closed.
 
+<a id="xn"></a>
+
 gNBs connect to each other over Xn if a group with `mobility` uses both. To leave some of these connections
 out, give a gNB the key `xn` with those that it connects to, or `xn: []` for none. Both gNBs have to want the
 connection, and those without the key want all. A capture of `xn` has their messages.
@@ -364,8 +367,9 @@ connection, and those without the key want all. A capture of `xn` has their mess
 A gNB asks the others once the core has accepted it, or a second later if its identity is higher than theirs, so
 that usually only one of the two asks. It asks again after 5 seconds without an answer. If one of the two
 turns the other down, they have no connection until one asks again. That is after as long as the refusal says,
-or 60 seconds. Phones are not handed over that way yet, but always through the AMF ([#203](https://github.com/aruizrab/rusty-core/issues/203)).
-Packets that are still at the old gNB when the phone has left are lost.
+or 60 seconds. Meanwhile, phones are handed over through the AMF.
+
+Packets that are still at the old gNB when the phone has left are lost ([#433](https://github.com/aruizrab/rusty-core/issues/433)).
 
 The [event tables](datasets.md#where-phones-are) say where each phone was and what it heard. That is a row
 for each phone and measurement, so choose a longer `measure_every` for many phones.

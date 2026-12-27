@@ -41,6 +41,9 @@ says how a new section is made.
   scenario know the new interface `xn`, and the key [`xn`](docs/scenarios.md#movement) of a gNB says to
   which others it connects. New in the events of a gNB are `XnSetUp`, `XnRefused`, `XnNotSetUp`,
   `XnNotAnswered`, `XnUndecodable` and `ReportedByGnb`.
+- gNBs that are connected over Xn hand phones over directly, and the core hears of it afterwards.
+  `HandoverRequested` of a gNB says in `path` whether it asked over `Xn` or `N2`. New are its event
+  `PathSwitched`, and `HandedOver` and `PathNotSwitched` as the `reason` of `PhoneReleased`.
 
 ## [0.2.0] - 2026-12-26
 

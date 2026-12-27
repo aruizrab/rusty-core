@@ -7,8 +7,11 @@
 use alloc::vec::Vec;
 use core::time::Duration;
 
-use rusty_core_codec::ngap::{
-    AmfUeNgapId, Cause, CauseRadioNetwork, ListedSession, RanUeNgapId, UeContextReleaseRequest,
+use rusty_core_codec::{
+    ngap::{
+        AmfUeNgapId, Cause, CauseRadioNetwork, ListedSession, RanUeNgapId, UeContextReleaseRequest,
+    },
+    xnap::CauseRadioNetwork as OnXnCause,
 };
 use rusty_core_node::NodeId;
 use rusty_core_types::PduSessionId;
@@ -31,11 +34,23 @@ impl Gnb {
             return false;
         };
         let ran_ue_id = connection.ran_id;
+        let on_xn = self.handovers.end(ran_ue_id, ctx);
+        if let Some(on_xn) = on_xn {
+            let cause = match reason {
+                ReleaseReason::HandoverExpired => OnXnCause::TxnRelocOverallExpiry,
+                _ => OnXnCause::RadioConnectionWithUeLost,
+            };
+            on_xn.cancel(cause, ctx);
+        }
         self.handovers.forget(ran_ue_id, ctx);
         let sessions = self.sessions.remove_all(ran_ue_id);
         if let Some(amf_ue_id) = connection.amf_id {
             // The numbers stay in use until the AMF answers (§10.6).
             let cause = match reason {
+                // TS 38.423 §8.2.7.4.
+                ReleaseReason::HandoverExpired if on_xn.is_some() => {
+                    CauseRadioNetwork::TxnRelocOverallExpiry
+                }
                 ReleaseReason::HandoverExpired => CauseRadioNetwork::TngRelocOverallExpiry,
                 _ => CauseRadioNetwork::RadioConnectionWithUeLost,
             };
@@ -74,7 +89,13 @@ impl Gnb {
 
     /// The AMF did not answer the request to let a phone go.
     pub(crate) fn release_expired(&mut self, id: RanUeNgapId, ctx: &mut Ctx<'_>) {
+        let is_from_xn = self.handovers.is_from_xn(id);
         if self.handovers.stop_expecting(id) {
+            if is_from_xn {
+                self.forget_unknown(id, ctx);
+                ctx.emit(|| Event::PhoneNotArrived { ran_ue_id: id });
+                return;
+            }
             // From now on, it is like a phone that is gone.
             self.handovers.forget(id, ctx);
             let sessions = self.sessions.remove_all(id);
@@ -129,6 +150,10 @@ impl Gnb {
             return;
         }
         ctx.set_timer(limit, Timer::Inactivity(id));
+        if self.handovers.has_left(id) || self.handovers.is_from_xn(id) {
+            // It belongs to another gNB, or the AMF does not know yet that it is here.
+            return;
+        }
         let connection = self.connections.of_ran_id(id);
         // Before its first answer, the AMF has no number for the phone.
         if let Some(amf_ue_id) = connection.and_then(|connection| connection.amf_id) {
@@ -149,8 +174,8 @@ impl Gnb {
         // A phone that is at its new gNB does not listen here any more. For any other reason, it
         // may still be here, because it did not get the command to go.
         let success = Cause::RadioNetwork(CauseRadioNetwork::SuccessfulHandover);
-        let has_moved =
-            self.handovers.has_left(id) && reason == ReleaseReason::Command(Some(success));
+        let has_moved = reason == ReleaseReason::HandedOver
+            || (self.handovers.has_left(id) && reason == ReleaseReason::Command(Some(success)));
         let is_expected = self.handovers.stop_expecting(id);
         self.handovers.forget(id, ctx);
         let mut sessions = self.sessions.remove_all(id);

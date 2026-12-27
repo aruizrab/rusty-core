@@ -9,10 +9,10 @@ use rusty_core_codec::{
     traffic::{Amount, TunnelDatagram},
 };
 use rusty_core_node::{EventId, NodeId, Time};
-use rusty_core_setup::outside_address;
+use rusty_core_setup::{outside_address, signaling_address as address};
 
 use crate::pcapng::{LinkType, PcapngWriter};
-use crate::sctp::{Associations, Protocol, Stream, address};
+use crate::sctp::{Associations, Protocol, Stream};
 use crate::udp;
 
 /// Writes every message between phones and the AMF once, when it crosses the radio.

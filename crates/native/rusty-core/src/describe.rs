@@ -626,11 +626,16 @@ fn gnb_event(event: &gnb::Event, names: &BTreeMap<NodeId, String>) -> String {
         gnb::Event::SessionReleased { phone, session } => {
             format!("released data session {session} of {}", name(phone))
         }
-        gnb::Event::HandoverRequested { phone, to } => {
-            format!("wants to hand {} over to {}", name(phone), name(to))
+        gnb::Event::HandoverRequested { phone, to, path } => {
+            format!(
+                "wants to hand {} over to {} over {path:?}",
+                name(phone),
+                name(to)
+            )
         }
         gnb::Event::HandoverFailed { phone, cause } => {
-            format!("keeps {}: {}", name(phone), reason(*cause))
+            let cause = cause.map_or_else(|| reason(None), why_not);
+            format!("keeps {}: {cause}", name(phone))
         }
         gnb::Event::PhoneSentAway { phone, to } => {
             format!("sent {} to {}", name(phone), name(to))
@@ -639,10 +644,13 @@ fn gnb_event(event: &gnb::Event, names: &BTreeMap<NodeId, String>) -> String {
             format!("expects phone {} from another gNB", ran_ue_id.0)
         }
         gnb::Event::PhoneNotTaken { cause } => {
-            format!("cannot take a phone from another gNB: {cause:?}")
+            format!("cannot take a phone from another gNB: {}", why_not(*cause))
         }
         gnb::Event::PhoneArrived { phone, ran_ue_id } => {
             format!("took over {} as phone {}", name(phone), ran_ue_id.0)
+        }
+        gnb::Event::PathSwitched { phone } => {
+            format!("gets the packets for {} from the core now", name(phone))
         }
         gnb::Event::PhoneNotArrived { ran_ue_id } => {
             format!("waited in vain for phone {}", ran_ue_id.0)
@@ -831,6 +839,13 @@ fn reason(cause: Option<ngap::Cause>) -> String {
 
 fn xn_reason(cause: Option<xnap::Cause>) -> String {
     given(cause)
+}
+
+fn why_not(cause: gnb::HandoverCause) -> String {
+    match cause {
+        gnb::HandoverCause::N2(cause) => format!("{cause:?}"),
+        gnb::HandoverCause::Xn(cause) => format!("{cause:?}"),
+    }
 }
 
 fn given(cause: Option<impl fmt::Debug>) -> String {

@@ -204,6 +204,8 @@ pub enum Timer {
     Inactivity(RanUeNgapId),
     /// The phone with this number should have moved to another gNB.
     Handover(RanUeNgapId),
+    /// Ask the AMF again to switch the path of the phone with this number.
+    PathSwitch(RanUeNgapId),
     /// Ask this gNB again for a connection over Xn.
     XnSetup(NodeId),
 }
@@ -294,8 +296,8 @@ pub enum Event {
         /// After what time the gNB asks again.
         retry_after: Duration,
     },
-    /// The gNB turned down the connection over Xn that another one asked for, or an answer that came
-    /// from somebody else. If there was a connection, it is gone.
+    /// The gNB turned down the connection over Xn that another one asked for, or an answer that
+    /// came from somebody else. If there was a connection, it is gone.
     XnNotSetUp {
         /// The other gNB.
         gnb: NodeId,
@@ -330,19 +332,21 @@ pub enum Event {
         /// Why.
         reason: ReleaseReason,
     },
-    /// The gNB asked the AMF to have another gNB take over a phone.
+    /// The gNB asked another one to take over a phone, or the AMF to arrange that.
     HandoverRequested {
         /// The phone.
         phone: NodeId,
         /// The other gNB.
         to: NodeId,
+        /// Whom it asked.
+        path: HandoverPath,
     },
     /// The other gNB does not take over the phone, which stays.
     HandoverFailed {
         /// The phone.
         phone: NodeId,
-        /// Why, if the AMF said so.
-        cause: Option<Cause>,
+        /// Why, if whoever was asked said so.
+        cause: Option<HandoverCause>,
     },
     /// The other gNB is ready, and the gNB told the phone to go there.
     PhoneSentAway {
@@ -359,7 +363,7 @@ pub enum Event {
     /// The gNB cannot take over a phone from another one.
     PhoneNotTaken {
         /// Why.
-        cause: Cause,
+        cause: HandoverCause,
     },
     /// A phone came from another gNB.
     PhoneArrived {
@@ -368,7 +372,14 @@ pub enum Event {
         /// The number that the gNB gave it.
         ran_ue_id: RanUeNgapId,
     },
-    /// A phone did not come from another gNB in time, and the gNB asks the AMF to let it go.
+    /// The core sends the packets for a phone here now. It came over Xn, and the old gNB was told
+    /// that it can forget the phone.
+    PathSwitched {
+        /// The phone.
+        phone: NodeId,
+    },
+    /// A phone did not come from another gNB in time. The gNB asks the AMF to let it go, unless it
+    /// would have come over Xn, because then the AMF does not know about that.
     PhoneNotArrived {
         /// The number that the gNB gave it.
         ran_ue_id: RanUeNgapId,
@@ -399,6 +410,25 @@ pub enum Event {
     UnreadableTunnelPacket(gtpu::DecodeError),
     /// The UPF does not know this tunnel, in which the gNB sent it a packet.
     TunnelLost(Teid),
+}
+
+/// How two gNBs arrange a handover.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+pub enum HandoverPath {
+    /// Through the AMF.
+    N2,
+    /// Between them.
+    Xn,
+}
+
+/// Why a handover does not happen.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(untagged)]
+pub enum HandoverCause {
+    /// The AMF or this gNB said so on N2.
+    N2(Cause),
+    /// One of the two gNBs said so on Xn.
+    Xn(xnap::Cause),
 }
 
 /// Why a packet was dropped.
@@ -435,6 +465,10 @@ pub enum ReleaseReason {
     Reset,
     /// The association with the AMF is lost.
     AmfLost,
-    /// It was sent to another gNB, and the AMF did not say in time that it arrived.
+    /// It was sent to another gNB, and neither the AMF nor that one said in time that it arrived.
     HandoverExpired,
+    /// It is at another gNB, which said so over Xn.
+    HandedOver,
+    /// It came over Xn, but the core did not send its packets here.
+    PathNotSwitched,
 }
