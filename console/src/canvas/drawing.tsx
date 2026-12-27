@@ -149,7 +149,7 @@ export function NetworkCanvas({ play, phone, onFollow, chosen, onChoose, isPart 
     // Less than this is a click that trembled.
     if (!isMoving && Math.hypot(x, y) < 5) return;
     // This is about to scroll the page.
-    if (!isMoving && isPart && event.pointerType === "touch" && Math.abs(y) > Math.abs(x)) return;
+    if (!isMoving && isPart && event.pointerType === "touch" && Math.abs(y) * 1.2 > Math.abs(x)) return;
     if (!isMoving) event.currentTarget.setPointerCapture(event.pointerId);
     pointers.current.set(event.pointerId, now);
     drag.current = { key, from: now, isMoving: true };
