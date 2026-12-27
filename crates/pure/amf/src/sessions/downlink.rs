@@ -396,6 +396,8 @@ impl Amf {
         let (amf_ue_id, ran_ue_id) = (id, connection.ran_id);
         let (task, message): (_, ngap::Message) = match command {
             ToGnb::SetUp(transfer) => {
+                // The SMF does not know that the gNB has it, or may have it.
+                self.release_at_gnb(id, session, ctx);
                 let request = PduSessionResourceSetupRequest {
                     amf_ue_id,
                     ran_ue_id,

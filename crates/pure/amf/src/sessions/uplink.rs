@@ -365,9 +365,14 @@ impl Amf {
         ctx.send(owner.smf, Message::Nsmf(message));
     }
 
-    /// Without this, the gNB would refuse another session with the same number
-    /// (TS 38.413 §8.2.1.4).
-    fn release_at_gnb(&mut self, id: AmfUeNgapId, session: PduSessionId, ctx: &mut Ctx<'_, Self>) {
+    /// Has the gNB let go of a session that it has, or may have. Without this, it would refuse
+    /// another one with the same number (TS 38.413 §8.2.1.4).
+    pub(super) fn release_at_gnb(
+        &mut self,
+        id: AmfUeNgapId,
+        session: PduSessionId,
+        ctx: &mut Ctx<'_, Self>,
+    ) {
         let connection = self.phones.connection(id);
         let radio = self.phones.radio(id);
         let radio = radio.filter(|radio| radio.is_set_up(session));

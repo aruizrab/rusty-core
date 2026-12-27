@@ -175,10 +175,12 @@ pub(crate) fn transferred(result: Result<Transferred, namf::Error>) -> [Sent; 1]
 pub(crate) fn offer(network: &mut Network, number: u8) {
     let log = transfer(network, SMF, number, ToGnb::SetUp(Transfer(vec![1])));
     assert_eq!(log.smf, transferred(Ok(Transferred::Initiated)));
+    let (last, before) = log.n2.split_last().unwrap();
     assert!(matches!(
-        log.n2[..],
-        [ngap::Message::PduSessionResourceSetupRequest(_)]
+        last,
+        ngap::Message::PduSessionResourceSetupRequest(_)
     ));
+    assert!(before.is_empty() || before == [own_release(network, number)]);
 }
 
 pub(crate) fn items(numbers: &[u8]) -> Option<Vec<SessionItem>> {
@@ -605,20 +607,31 @@ fn a_late_answer_of_the_gnb_is_not_taken_for_one_about_the_new_session() {
     assert_eq!(log.reported, [Event::Ignored, Event::Ignored]);
 }
 
-/// The gNB refuses a session that it has already, and keeps the one that it has
-/// (TS 38.413 §8.2.1.4).
+/// The gNB would refuse a session that it has already (TS 38.413 §8.2.1.4). If its answer was lost,
+/// the SMF does not know that it has it.
 #[test]
-fn a_session_that_the_gnb_refuses_to_set_up_again_is_still_released() {
+fn a_session_that_the_gnb_may_have_is_released_first() {
     let (mut network, mut phone) = registered();
     open(&mut network, &mut phone, 5, FIRST);
-    offer(&mut network, 5);
-    gnb_set_up(&mut network, &[5], &[]);
-    offer(&mut network, 5);
+    let release = own_release(&network, 5);
+    let set_up = ToGnb::SetUp(Transfer(vec![1]));
+    let log = transfer(&mut network, SMF, 5, set_up.clone());
+    assert_eq!(log.n2.len(), 1);
+    for is_answered in [false, true] {
+        if is_answered {
+            gnb_released(&mut network, &[5]).assert_silent();
+            gnb_set_up(&mut network, &[5], &[]);
+        }
+        let log = transfer(&mut network, SMF, 5, set_up.clone());
+        assert_eq!(log.n2.len(), 2);
+        assert_eq!(log.n2[0], release);
+    }
+    gnb_released(&mut network, &[5]).assert_silent();
     gnb_set_up(&mut network, &[], &[5]);
 
+    // It does not have it now.
     let log = say(&mut network, &mut phone, wish(5));
-
-    assert_eq!(log.n2, [own_release(&network, 5)]);
+    assert_eq!(log.n2, []);
 }
 
 /// An answer that the gNB left out does not hold up the later ones.
@@ -1185,9 +1198,10 @@ fn an_answer_for_the_connection_before_does_not_reach_the_new_gnb() {
     }
 }
 
-/// A connected phone can miss a user plane too, and does not lose the one that it has.
+/// A connected phone can miss a user plane too. It does not ask for one that it has, so a message
+/// was lost if the gNB has it (TS 24.501 §5.6.1.1).
 #[test]
-fn a_connected_phone_gets_only_what_it_misses() {
+fn a_connected_phone_gets_what_it_misses() {
     let (mut network, mut phone, asked) = waiting();
     // It asks again before all is done.
     let request = wants_to_send(&network);
@@ -1199,11 +1213,14 @@ fn a_connected_phone_gets_only_what_it_misses() {
 
     let log = say_to_amf(&mut network, &mut phone, request);
     let asked = activations(&log.smf);
-    let [asked] = &asked[..] else {
-        panic!("unexpected {asked:?}");
+    assert_eq!(asked.len(), 2);
+    let log = answer_update(&mut network, &asked[0], Ok(activated(5)));
+    let [released, set_up] = &log.n2[..] else {
+        panic!("unexpected {:?}", log.n2);
     };
-    assert_eq!(asked.operation.context, SECOND);
-    let log = answer_update(&mut network, asked, Ok(activated(6)));
+    assert_eq!(released, &own_release(&network, 5));
+    assert_set_up_again(set_up, 5);
+    let log = answer_update(&mut network, &asked[1], Ok(activated(6)));
     assert_set_up_again(&log.n2[0], 6);
     assert_eq!(answer(&mut phone, &log), accept(&[9]));
 }

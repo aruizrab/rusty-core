@@ -40,10 +40,12 @@ impl Activation {
 }
 
 impl Amf {
-    /// Asks the SMFs for the user planes that the gNB does not have (steps 4 and 11). Each
-    /// one goes to the gNB as soon as its SMF has answered, but the phone gets its answer after
-    /// all SMFs (step 12). The same goes for the sessions for which the phone was `called`.
-    /// Returns the answer if there is nothing to wait for, and the phone has a `wish`.
+    /// Asks the SMFs for the user planes that the phone wants, and for those that the gNB does not
+    /// have of the sessions for which the phone was `called` (steps 4 and 11). A phone that has a
+    /// user plane does not ask for it, so if the gNB should have it, a message was lost.
+    ///
+    /// Each one goes to the gNB as soon as its SMF has answered, but the phone gets its answer after
+    /// all SMFs (step 12). Returns the answer if there is nothing to wait for, and the phone has a `wish`.
     pub(crate) fn activate_sessions(
         &mut self,
         id: AmfUeNgapId,
@@ -58,9 +60,11 @@ impl Amf {
             earlier.map_or_else(Default::default, |it| (it.wish, it.questions));
         let wish = wish.or(earlier_wish);
         let wanted = wish.as_ref().and_then(|wish| wish.uplink_data.as_ref());
-        for &session in wanted.into_iter().flatten().chain(called) {
+        let wanted = wanted.into_iter().flatten().map(|session| (session, true));
+        let called = called.iter().map(|session| (session, false));
+        for (&session, is_wanted) in wanted.chain(called) {
             let is_asked = questions.iter().any(|(_, other)| *other == session);
-            if !is_asked && self.is_missing(id, session) {
+            if !is_asked && (is_wanted || self.is_missing(id, session)) {
                 let to = UserPlaneState::Activating;
                 let question = self.change_user_plane(supi, session, to, ctx);
                 questions.extend(question.map(|question| (question, session)));
