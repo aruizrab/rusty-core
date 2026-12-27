@@ -37,6 +37,10 @@ async function visit() {
     await until("the run did not start", () => button("Play"));
     button("One step on").click();
     await until("the first step did not happen", () => /sends Register to/.test(now()));
+    for (const line of page.querySelectorAll(".line")) {
+      const [outer, inner] = [line, line.querySelector(".name")].map((part) => part.getBoundingClientRect());
+      if (inner.top < outer.top || inner.bottom > outer.bottom) failures.push(`${line.title} is not on its line of the list`);
+    }
     button("Play").click();
     await until("it does not play", () => button("Pause") && /RegistrationRequest|InitialUeMessage/.test(now()));
     button("Pause").click();
