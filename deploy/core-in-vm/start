@@ -11,13 +11,16 @@ cp "$3" "$files/keys.yaml"
 
 address=$(ip -4 -brief address show dev eth0 | awk '{ print $3 }')
 ip address flush dev eth0
+# It takes over the hardware address too, because others may already have looked it up.
+hardware=$(cat /sys/class/net/eth0/address)
+ip link set eth0 address 02:00:00:00:00:01
 ip link add br0 type bridge
 ip tuntap add tap0 mode tap
 for device in eth0 tap0; do ip link set "$device" master br0 up; done
 ip link set br0 up
 
-# Without KVM it works too, but takes longer.
+# Without KVM it works too, but takes longer. Docker then needs compose.yaml without /dev/kvm.
 exec qemu-system-x86_64 -accel kvm -accel tcg -cpu max -smp 2 -m 512 -nodefaults -no-reboot -display none \
   -kernel /vmlinuz -initrd /tmp/files -append "console=hvc0 quiet panic=-1 address=$address" \
   -device virtio-serial -chardev stdio,id=out,signal=off -device virtconsole,chardev=out \
-  -nic tap,ifname=tap0,script=no,downscript=no,model=virtio-net-pci
+  -nic tap,ifname=tap0,script=no,downscript=no,model=virtio-net-pci,mac="$hardware"
