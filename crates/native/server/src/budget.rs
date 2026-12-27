@@ -139,8 +139,21 @@ pub(crate) struct Kept {
     body: tonic::body::Body,
     /// What is left of a piece of the body.
     rest: Bytes,
+    held: Arc<Held>,
+}
+
+/// A piece of an answer. Over HTTP/2, the connection may take many of them long before it can send
+/// them, so each counts until it is gone and not only until the connection has it.
+struct Piece {
+    octets: Bytes,
     #[expect(dead_code, reason = "it counts for as long as it is here")]
     held: Arc<Held>,
+}
+
+impl AsRef<[u8]> for Piece {
+    fn as_ref(&self) -> &[u8] {
+        &self.octets
+    }
 }
 
 impl Kept {
@@ -160,7 +173,7 @@ impl Body for Kept {
         self: Pin<&mut Self>,
         context: &mut Context<'_>,
     ) -> Poll<Option<Result<Frame<Bytes>, Status>>> {
-        let Self { body, rest, .. } = self.get_mut();
+        let Self { body, rest, held } = self.get_mut();
         if rest.is_empty() {
             match ready!(Pin::new(body).poll_frame(context)) {
                 Some(Ok(frame)) => match frame.into_data() {
@@ -170,8 +183,11 @@ impl Body for Kept {
                 end => return Poll::Ready(end),
             }
         }
-        let piece = rest.split_to(rest.len().min(PIECE));
-        Poll::Ready(Some(Ok(Frame::data(piece))))
+        let piece = Piece {
+            octets: rest.split_to(rest.len().min(PIECE)),
+            held: Arc::clone(held),
+        };
+        Poll::Ready(Some(Ok(Frame::data(Bytes::from_owner(piece)))))
     }
 
     fn is_end_stream(&self) -> bool {
@@ -229,15 +245,20 @@ mod tests {
         let body = tonic::body::Body::new(Full::new(Bytes::from(vec![7; 2 * PIECE])));
         let mut body = Kept::new(body, held);
         assert_eq!(body.size_hint().exact(), Some(2 * PIECE as u64));
+        let mut pieces = Vec::new();
         for left in [PIECE, 0] {
             let refused = budget.start(&connection, 0).unwrap_err();
             assert_eq!(refused.code(), Code::ResourceExhausted);
             let piece = body.frame().await.unwrap().unwrap().into_data().unwrap();
             assert_eq!(piece, vec![7; PIECE]);
             assert_eq!(body.size_hint().exact(), Some(left as u64));
+            pieces.push(piece);
         }
         assert!(body.is_end_stream());
         drop(body);
+        // The connection has it all, but nothing is on its way yet.
+        budget.start(&connection, 0).unwrap_err();
+        drop(pieces);
         // Headers are a part of it.
         assert_eq!(budget.start(&connection, 5).unwrap().octets(), CALL + 5);
         drop(other);

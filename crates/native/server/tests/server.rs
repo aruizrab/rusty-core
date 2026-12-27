@@ -326,7 +326,6 @@ fn rest_says_what_is_wrong() {
     assert_eq!(status, 400);
 }
 
-/// Goes through the definition, so that this also covers calls to come.
 #[test]
 fn the_end_waits_a_little_for_clients() {
     let server = Running::start(None);
@@ -345,6 +344,7 @@ fn the_end_waits_a_little_for_clients() {
     assert!((2..10).contains(&waited), "it took {waited} s");
 }
 
+/// Goes through the definition, so that this also covers calls to come.
 #[tokio::test]
 async fn nobody_gets_anything_without_the_token() {
     let server = Running::start(None);
