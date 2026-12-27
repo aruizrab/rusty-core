@@ -47,7 +47,17 @@ These wait for the maintainer, who decides on the issue or pull request:
 - promises made in the maintainer's name, such as response times and support
   periods.
 
-Two more follow from delegating at all. Agents cannot extend their own
+The maintainer gave agents three standing permissions on 2026-12-27, which need no
+question each time. They can be taken back at any time.
+
+- **Facts:** correct an outdated fact in the roadmap or the goals, such as "planned" for
+  something that is done. What a goal asks for, its scope, the order and promises are not facts.
+- **Licenses of dependencies:** use a library under 0BSD, MIT-0 or CC0-1.0. Any license that
+  [`deny.toml`](deny.toml) does not list still waits.
+- **Details of the web console:** decide small questions of its design, and show the
+  maintainer a short video of each visible step. Its direction still waits.
+
+Two more decisions wait, which follows from delegating at all. Agents cannot extend their own
 authority, so a change that removes or weakens this section, the review rules or
 a required check waits for the maintainer; one that tightens them does not. And
 a pull request from a fork waits too, because its checks run the workflow files

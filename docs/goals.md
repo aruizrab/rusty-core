@@ -5,7 +5,8 @@ nothing in them is lost or drifts. "Achieved when", the requirements and notes o
 worked out from those words.
 
 **Only the maintainer changes a goal.** Narrowing, postponing, rewording or dropping one waits for them, and so
-does adding to the [deviations](#where-the-plan-deviates) below. Anyone can propose it in an issue.
+does adding to the [deviations](#where-the-plan-deviates) below. Anyone can propose it in an issue. Only an
+outdated fact [needs no question](../GOVERNANCE.md#merging).
 
 - **[Milestones](#milestones)** are the goals that we reach. Each is also a
   [milestone on GitHub](https://github.com/aruizrab/rusty-core/milestones), which shows how far it is. Its description

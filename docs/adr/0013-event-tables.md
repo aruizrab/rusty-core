@@ -68,6 +68,6 @@ We consider the risk here close to zero:
 - Nothing of it is in what that build makes, and the native build does not use it at all.
 - MIT, which we accept, does not mention patents either.
 
-The maintainer allowed it on 2026-12-25, for this crate only. `deny.toml` names the crate, so
-any other one under CC0-1.0 still fails the check and needs a decision of its own. Decide again
-if something that we ship ever contains `tiny-keccak`.
+The maintainer allowed it on 2026-12-25 for this crate only, and on 2026-12-27 for every library
+([governance](../../GOVERNANCE.md#merging)). As it covers no patents, prefer another library if
+there is one as good.
