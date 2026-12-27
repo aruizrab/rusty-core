@@ -51,6 +51,16 @@ expect "it sees no token in that of a process" no "grep --text --quiet '$GH_TOKE
 expect "it sees the environment of each process" yes "cat /proc/[0-9]*/environ >/dev/null"
 expect "it inherits no open file" no "cat <&9"
 expect "it inherits no input" no "read -r"
+for output in 1 2; do
+  # The program script gives it a terminal, and types what is in the file.
+  heard=$(script --quiet --command "scripts/isolated.sh bash -c 'echo started; read -t 5 -r line <&$output; echo \"heard \$line\"'" \
+    /dev/null <"$outside/file")
+  if [[ $heard != *started* || $heard == *"heard secret"* ]]; then
+    printf 'FAIL it does not hear what is typed, through output %s\n%s\n' "$output" "$heard" >&2
+    exit 1
+  fi
+  echo "ok   it does not hear what is typed, through output $output"
+done
 expect "it sees no process of outside" no "[[ -e /proc/$server ]]"
 expect "it reads no other file" no "cat '$outside/file'"
 expect "it reaches no socket file" no "$(connect AF_UNIX "\"$outside/socket\"")"

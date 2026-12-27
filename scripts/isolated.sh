@@ -26,6 +26,9 @@ mkdir -p target/isolated
 # Of Cargo's directory only what builds need, because its access tokens are there too.
 # The command would inherit what the caller has open, which can be a connection.
 exec </dev/null
+# A terminal can be read through the output too, and gives what somebody types.
+[[ ! -t 1 ]] || exec > >(cat)
+[[ ! -t 2 ]] || exec 2> >(cat >&2)
 for file in "/proc/$$/fd/"*; do
   number=${file##*/}
   ((number <= 2)) || exec {number}>&-
