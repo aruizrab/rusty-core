@@ -80,10 +80,10 @@ scripts/check-tables.sh       # The same. Needs Python with duckdb.
 scripts/check-metrics.sh      # The same. Needs promtool, which is part of Prometheus.
 scripts/check-dataset.sh      # The same. Needs tshark, jq, promtool and Python with duckdb.
 scripts/check-quick-start.sh  # The same. Needs tshark and the client of DuckDB.
-scripts/fuzz.sh               # After changing the codec or SCTP. Needs cargo-fuzz. See docs/fuzzing.md.
+scripts/fuzz.sh               # After changing the codec, SCTP, the AMF or the UPF. Needs cargo-fuzz. See docs/fuzzing.md.
 scripts/check-sctp.sh         # After changing SCTP or `run`. Needs Ubuntu, QEMU and what the script lists.
 scripts/check-image.sh        # After changing the Dockerfile. Needs Docker.
-scripts/check-compose.sh      # After changing it or compose.yaml. Needs Docker.
+scripts/check-compose.sh      # After changing it, compose.yaml or deploy/core. Needs Docker.
 scripts/check-simulators.sh   # After changing it, compose.yaml or deploy. Needs Docker and a kernel with SCTP.
 (cd console && npm run check)  # After changing the console or the control API. Needs Node.js.
 scripts/measure-scale.sh      # After changing what a phone costs. Needs Linux, jq and valgrind.

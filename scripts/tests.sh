@@ -171,11 +171,20 @@ if [[ $1 == api && $2 == --paginate ]]; then cat releases; else echo "$*" >>call
 EOF
 chmod +x "$repo/bin/gh"
 printf '%s\n' '## [1.0.0-rc.1] - 2027-01-01' '- One' '## [1.0.0] - 2027-01-02' '- Two' >CHANGELOG.md
+git add CHANGELOG.md
+git commit -q -m release
+release=$(git rev-parse HEAD)
+git init -q --bare origin
+git remote add origin origin
+git tag v1.0.0-rc.1 # One tag is an object of its own, and one is not.
+git tag --annotate --message release v1.0.0
+git push -q origin v1.0.0 v1.0.0-rc.1
+: >CHANGELOG.md # The notes come from the commit, and not from here.
 touch bundle files/a
 draft() { # tag, releases that exist
   echo "$2" >releases
   : >calls
-  PATH=$repo/bin:$PATH GITHUB_REPOSITORY=o/r scripts/publish-release.sh "$1" files bundle 2>/dev/null || echo refused
+  PATH=$repo/bin:$PATH GITHUB_REPOSITORY=o/r scripts/publish-release.sh "$1" "$release" files bundle 2>/dev/null || echo refused
   sed -E 's/ --notes-file [^ ]+//' calls
 }
 created='release create v1.0.0 files/a files/rusty-core-v1.0.0.sigstore.json --draft --verify-tag --title Rusty Core v1.0.0 --repo o/r
@@ -186,6 +195,18 @@ $created" "$(draft v1.0.0 '[{"id": 2, "tag_name": "v1.0.0", "draft": true}]')"
 expect "a published release stays as it is" refused "$(draft v1.0.0 '[{"id": 2, "tag_name": "v1.0.0", "draft": false}]')"
 rm files/*.json
 expect "a release candidate is a prerelease" 1 "$(draft v1.0.0-rc.1 '[]' | grep -c -- ' --draft .* --prerelease')"
+rm files/*.json
+git commit -q --allow-empty -m other
+git tag --force v1.0.0 >/dev/null
+git push -q --force origin v1.0.0
+expect "a tag that moved is not published" refused "$(draft v1.0.0 '[]')"
+git push -q --force origin "$release:refs/tags/v1.0.0"
+moved=$(git rev-parse HEAD)
+# shellcheck disable=SC2016 # The fake gh expands it.
+echo '[[ $2 != create ]] || git -C origin update-ref refs/tags/v1.0.0 '"$moved" >>"$repo/bin/gh"
+expect "nor one that moves during the upload" "refused
+$(head -n 1 <<<"$created")" "$(draft v1.0.0 '[]')"
+expect "which it did" "$moved" "$(git -C origin rev-parse v1.0.0)"
 
 # The nightly fuzzing, with a cargo whose target "b" finds what is in $repo/finding, and an
 # age that only marks what it would encrypt.
@@ -197,6 +218,7 @@ case "$1 $2" in
   'fuzz list') printf '%s\n' a b ;;
   'fuzz run')
     echo 'stat::number_of_executed_units: 21'
+    if [[ $5 == a && -e killed ]]; then exit 1; fi
     if [[ $5 == b && -s finding ]]; then
       echo 'panicked at secret'
       mkdir -p fuzz/artifacts/b
@@ -207,22 +229,25 @@ case "$1 $2" in
     fi ;;
   'fuzz cmin')
     echo 'INFO: secret'
+    touch merged
     [[ ! -e broken ]] ;;
 esac
 EOF
 printf '#!/usr/bin/env bash\necho ENCRYPTED; base64 -w 0\n' >bin/age
 chmod +x bin/cargo bin/age
 night() { # writes the log to $repo/log, and prints whether it worked and wrote a report
-  rm -rf fuzz/artifacts report
+  rm -rf fuzz/artifacts report merged
   PATH=$repo/bin:$PATH scripts/fuzz-night.sh 1 report >log 2>&1 || echo failed
   if [[ -e report ]]; then echo report; fi
 }
 inside() { tail -n +2 report | base64 -d | tar -xzO "./$1"; }
 expect "a night without a finding writes no report" "" "$(night)"
+expect "it merges the inputs" yes "$([[ -e merged ]] && echo yes)"
 expect "it says how much it tried" "Nothing found with 42 inputs." "$(cat log)"
 echo octets >finding
 expect "a finding makes a report" report "$(night)"
 expect "the log says no more than that" "Something was found." "$(cat log)"
+expect "it keeps all inputs" "" "$([[ ! -e merged ]] || echo merged)"
 expect "the report has the finding" octets "$(inside b/crash-1)"
 expect "the report has what the target printed" 1 "$(inside b/log | grep -c 'panicked at secret')"
 expect "older findings are not mixed in" failed \
@@ -235,9 +260,13 @@ expect "a finding that is too long is left out" report "$(night)"
 expect "the report then fits into an issue" yes "$( (($(wc -c <report) < 60000)) && echo yes)"
 expect "the report says what was left out" 1 "$(inside log | grep -c '^b: left out')"
 rm finding
-touch broken
-expect "a failure without a finding is reported too" report "$(night)"
-expect "the log does not show it either" "Something was found." "$(cat log)"
+for failure in killed broken; do # while it looks for findings, and while it merges the inputs
+  touch "$failure"
+  expect "a target that is $failure without a finding is reported too" report "$(night)"
+  expect "the report names the target that is $failure" "a: failed" "a: $(inside a/log | grep -x failed)"
+  expect "the log does not show that it is $failure" "Something was found." "$(cat log)"
+  rm "$failure"
+done
 
 # A gh that knows the open issues in $repo/issues and notes what it is asked to write.
 cat >bin/gh <<'EOF'
@@ -264,3 +293,7 @@ expect "a later report goes into the issue that is open" "api --silent -X PATCH 
 expect "it keeps the first one" true "$(written '.body | startswith("First\n") and contains("SECRET")')"
 expect "an issue that is full stays as it is" "" \
   "$(announce "$(jq -nc --arg title "$title" '[{number: 5, $title, body: ("x" * 65000)}]')")"
+for line in '```' 'Do this' 'SECRET!'; do
+  printf '%s\n' SECRET "$line" >report
+  expect "a report with the line $line is refused" "" "$(announce '[]' 2>/dev/null || true)"
+done

@@ -3,29 +3,26 @@ yanked = "deny"
 
 [licenses]
 # Permissive licenses that are compatible with distributing under Apache-2.0.
+# The maintainer added 0BSD, MIT-0 and CC0-1.0 on 2026-12-27. CC0-1.0 says that it covers no
+# patents (ADR 13), so prefer another library if there is one as good.
 allow = [
+  "0BSD",
   "Apache-2.0",
   "Apache-2.0 WITH LLVM-exception",
   "BSD-2-Clause",
   "BSD-3-Clause",
+  "CC0-1.0",
   "ISC",
   "MIT",
+  "MIT-0",
   "Unicode-3.0",
   "Zlib",
 ]
 unused-allowed-license = "allow"
 # libFuzzer itself, whose license is permissive too. Only fuzz/ uses it, and
 # nothing of that is shipped.
-# tiny-keccak is part of a macro that draws a number while the browser build of the
-# `parquet` crate compiles. Nothing of it is in what that build makes. ADR 13 says why
-# the maintainer allowed it, for this crate only.
-# smoltcp is the TCP for phones (ADR 16), and managed is a part of it. The maintainer
-# allowed it for these two crates only.
 exceptions = [
   { crate = "libfuzzer-sys", allow = ["NCSA"] },
-  { crate = "managed", allow = ["0BSD"] },
-  { crate = "smoltcp", allow = ["0BSD"] },
-  { crate = "tiny-keccak", allow = ["CC0-1.0"] },
 ]
 
 [bans]
