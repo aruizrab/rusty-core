@@ -143,7 +143,8 @@ opens many connections for that can use up these too. A request can have 4 MiB, 
 connection 100 calls at once. A client has 60 seconds to send a request, and 60 to read the answer, or else its
 connection ends. Only streams can take as long as they want. If many read the events of a large run at once, they share
 the work of two threads for JSON, and other calls do not wait for them. Streams are not part of the 64 MiB. Each holds one
-answer until its client reads it, which was 100 MB for 256 clients that do not read, with the events of a large run.
+answer until its client reads it, and a connection over HTTP/2 can take more of it ahead. With the events of a large run,
+256 clients that do not read took up to about 300 MB.
 Refusals because of this limit are not part of it either, nor do they have to be read in time. But each connection can
 have only 100 answers on their way, refusals included. 40,000 on 400 connections that read nothing took 130 MB.
 A client that has not shown the token 10 seconds after it connected is disconnected. Others on the network can still keep

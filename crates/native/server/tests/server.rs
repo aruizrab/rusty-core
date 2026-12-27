@@ -63,8 +63,8 @@ impl Running {
         }
     }
 
-    /// Sends a request of HTTP/1.1 as it is, and returns the status and the body.
-    fn send(&self, line: &str, headers: &[&str], body: &str) -> (u16, String) {
+    /// Sends a request of HTTP/1.1 as it is, and returns the whole answer.
+    fn exchange(&self, line: &str, headers: &[&str], body: &str) -> String {
         let mut connection = TcpStream::connect(self.address).unwrap();
         let length = body.len();
         let head = format!(
@@ -77,7 +77,12 @@ impl Running {
         let mut answer = Vec::new();
         let read = connection.read_to_end(&mut answer);
         assert!(sent.is_ok() && read.is_ok() || !answer.is_empty());
-        let answer = String::from_utf8(answer).unwrap();
+        String::from_utf8(answer).unwrap()
+    }
+
+    /// The same, but returns the status and the body.
+    fn send(&self, line: &str, headers: &[&str], body: &str) -> (u16, String) {
+        let answer = self.exchange(line, headers, body);
         let (head, body) = answer.split_once("\r\n\r\n").unwrap();
         let status = head.split(' ').nth(1).unwrap().parse().unwrap();
         (status, body.to_owned())
@@ -275,6 +280,7 @@ fn rest_says_what_is_wrong() {
         "nodes?size=1",
         "nodes?page_size=1&page_size=2",
         "nodes?page_size=-1",
+        "nodes?page_size.x=5",
         "nodes?run=run-2",
         "events?filter=x",
         "events?filter.kinds.x=x",
@@ -324,6 +330,13 @@ fn rest_says_what_is_wrong() {
     let headers = ["Host: localhost", &token, "Content-Type: text/plain"];
     let (status, _) = server.send("POST /v1alpha1/runs", &headers, &body(PING));
     assert_eq!(status, 400);
+    // Many clients add the encoding.
+    let content = "Content-Type: Application/JSON; charset=utf-8";
+    let headers = ["Host: localhost", &token, content];
+    let (status, _) = server.send("POST /v1alpha1/runs", &headers, &body(PING));
+    assert_eq!(status, 200);
+    let refused = server.exchange("DELETE /v1alpha1/runs", &headers, "");
+    assert!(refused.contains("\r\nallow: POST, GET\r\n"), "{refused}");
 }
 
 #[test]
@@ -443,6 +456,7 @@ fn websites_cannot_call_even_with_the_token() {
     // A request can also name the core in its first line. HTTP/2 always does.
     for (name, host, status) in [
         ("localhost", "Host: localhost", 200),
+        ("localhost", "Host: LocalHost", 200),
         ("localhost", "Host: evil.example", 403),
         ("evil.example", "Host: localhost", 403),
         ("evil.example", "Host: evil.example", 403),
