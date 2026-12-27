@@ -1,11 +1,12 @@
 //! What a phone exchanges with others and reports about itself.
 
+use alloc::vec::Vec;
 use core::{fmt, net::Ipv4Addr, time::Duration};
 
 use rusty_core_codec::{
     load::Burst,
     nas::{
-        DecodeError, GmmCause, ProtectError,
+        DecodeError, GmmCause, ProtectError, RefusedSlice,
         sm::{self, PduAddress, SmCause},
     },
     ngap::{NasPdu, RrcEstablishmentCause},
@@ -319,6 +320,17 @@ pub enum Timer {
     PowerOff,
 }
 
+/// Why a phone refuses a challenge that comes with EAP (TS 24.501 §5.4.1.2.2.4).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+pub enum EapRefusal {
+    /// Its home network did not make it, or not for this network.
+    NotAccepted,
+    /// The sequence number does not fit.
+    WrongSequenceNumber,
+    /// It cannot be read, or its code is wrong.
+    Unusable,
+}
+
 /// What a phone reports about itself.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub enum Event {
@@ -328,6 +340,8 @@ pub enum Event {
     NetworkAuthenticated,
     /// The phone refused a challenge.
     ChallengeRefused(GmmCause),
+    /// The phone refused a challenge that came with EAP.
+    EapChallengeRefused(EapRefusal),
     /// Messages are protected from now on.
     Secured {
         /// How they are encrypted.
@@ -340,6 +354,8 @@ pub enum Event {
         /// The temporary identity that it got.
         guti: Option<Guti>,
     },
+    /// The phone may not use these slices, for which it asked.
+    SlicesRefused(Vec<RefusedSlice>),
     /// The registration ended without success.
     RegistrationFailed(Failure),
     /// The phone will register again by itself.

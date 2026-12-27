@@ -3,7 +3,7 @@
 use std::collections::BTreeMap;
 use std::net::Ipv4Addr;
 
-use rusty_core_codec::ngap::NodeName;
+use rusty_core_codec::ngap::{NodeName, TunnelAddress};
 use rusty_core_crypto::Profile;
 use rusty_core_gnb::{self as gnb, Gnb};
 use rusty_core_node::{NodeId, Time};
@@ -30,6 +30,11 @@ pub(crate) fn radio(
     radio.open_group(UPF.group());
     let gnb = Gnb::new(gnb::Config {
         amf: AMF,
+        amf_address: TunnelAddress::V4(Ipv4Addr::LOCALHOST),
+        cell: gnb::Cell {
+            pci: 0,
+            arfcn: 632_628,
+        },
         name: NodeName::try_from("gnb-1").unwrap(),
         id: "000001/24".parse().unwrap(),
         plmn: configuration.plmn,
@@ -55,6 +60,7 @@ pub(crate) fn radio(
         k: keys.subscribers[&supi].k.clone(),
         opc: keys.subscribers[&supi].opc.clone(),
         concealment_key,
+        slices: vec![],
         movement: None,
     });
     let phone = AnyNode::Phone(Box::new(phone.unwrap()));

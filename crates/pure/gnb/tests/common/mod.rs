@@ -9,15 +9,17 @@
 
 use rusty_core_codec::{
     ngap::{
-        self, AmfUeNgapId, Cause, CauseNas, NasPdu, PduSessionResourceReleaseCommand,
-        PduSessionResourceSetupRequest, QosFlow, RanUeNgapId, ReleaseCommandTransfer,
-        RrcEstablishmentCause, SessionItem, SessionToSetUp, SetupRequestTransfer, Transfer, Tunnel,
-        TunnelAddress,
+        self, AmfUeNgapId, Cause, CauseNas, CellIdentity, CellSize, GlobalCell, KGnb, NasPdu,
+        PduSessionResourceReleaseCommand, PduSessionResourceSetupRequest, QosFlow, RanUeNgapId,
+        ReleaseCommandTransfer, RrcEstablishmentCause, SessionItem, SessionToSetUp,
+        SetupRequestTransfer, Transfer, Tunnel, TunnelAddress, UeSecurityCapabilities, VisitedCell,
     },
+    rrc,
     session::{Ambr, Arp, ArpPriority, BitRate, FiveQi, SessionType},
     traffic::TunnelDatagram,
+    xnap::{self, CauseRadioNetwork, HandoverRequest, History, UeContext},
 };
-use rusty_core_gnb::{Config, Downlink, Event, Gnb, Message, Neighbor, Timer, Uplink};
+use rusty_core_gnb::{Cell, Config, Downlink, Event, Gnb, Message, Neighbor, Timer, Uplink};
 use rusty_core_node::{EventKind, NodeId, Observer, RunEvent, Time};
 use rusty_core_sim::Sim;
 use rusty_core_types::{GnbId, PduSessionId, Qfi, Teid};
@@ -35,7 +37,12 @@ pub(crate) fn neighbor() -> Neighbor {
     Neighbor {
         plmn: "999-70".parse().expect("a valid network"),
         id: GnbId::new(2, 24).expect("a valid identity"),
+        cell: Cell {
+            pci: 2,
+            arfcn: 632_628,
+        },
         tracking_area: "000002".parse().expect("a valid area"),
+        has_xn: false,
     }
 }
 
@@ -45,6 +52,7 @@ pub(crate) enum Did {
     ToAmf(ngap::Message),
     ToPhone(NodeId, Downlink),
     ToUpf(TunnelDatagram),
+    ToGnb(NodeId, xnap::Message),
     Reported(Event),
 }
 
@@ -67,6 +75,10 @@ impl Observer<Gnb> for Recorder {
                     Did::ToUpf(datagram.clone())
                 }
                 Message::Downlink(downlink) => Did::ToPhone(to, downlink.clone()),
+                Message::Xn(octets) => {
+                    let received = xnap::Message::decode(octets).expect("a valid message");
+                    Did::ToGnb(to, received.message)
+                }
                 Message::N2Lost | Message::Uplink(_) => panic!("a gNB sent {message:?}"),
             },
             EventKind::Reported(event) => Did::Reported(event.clone()),
@@ -84,6 +96,11 @@ pub(crate) fn decode(octets: &[u8]) -> ngap::Message {
 pub(crate) fn config() -> Config {
     Config {
         amf: AMF,
+        amf_address: TunnelAddress::V4([192, 0, 2, 3].into()),
+        cell: Cell {
+            pci: 1,
+            arfcn: 632_628,
+        },
         name: "gnb-1".try_into().expect("a valid name"),
         id: GnbId::new(1, 24).expect("a valid identity"),
         plmn: "999-70".parse().expect("a valid network"),
@@ -270,5 +287,55 @@ pub(crate) fn release(numbers: &[u8]) -> PduSessionResourceReleaseCommand {
         ran_ue_id: RanUeNgapId(0),
         nas: Some(nas(0xD3)),
         sessions: numbers.iter().map(item).collect(),
+    }
+}
+
+/// Another gNB asks this one to take over a phone with session 5.
+pub(crate) fn handover_request() -> HandoverRequest {
+    let SetupRequestTransfer {
+        ambr,
+        uplink,
+        session_type,
+        flows,
+    } = wanted();
+    let algorithms = 0xC000;
+    HandoverRequest {
+        source_id: xnap::UeXnapId(9),
+        cause: xnap::Cause::RadioNetwork(CauseRadioNetwork::HandoverDesirableForRadioReasons),
+        target: GlobalCell {
+            plmn: config().plmn,
+            cell: CellIdentity::new(config().id, 1).unwrap(),
+        },
+        guami: "999-70-010041".parse().unwrap(),
+        context: UeContext {
+            amf_ue_id: amf_id(7),
+            amf_address: TunnelAddress::V4([192, 0, 2, 3].into()),
+            security_capabilities: UeSecurityCapabilities {
+                nr_encryption: algorithms,
+                nr_integrity: algorithms,
+                eutra_encryption: 0,
+                eutra_integrity: 0,
+            },
+            key: KGnb::from_bytes([0xAB; 32]),
+            chaining_count: 0.try_into().unwrap(),
+            ambr: ambr.unwrap(),
+            sessions: vec![xnap::SessionToSetUp {
+                session: session(5),
+                slice: config().slices[0],
+                ambr,
+                uplink,
+                session_type,
+                flows,
+            }],
+            rrc: Transfer(rrc::HANDOVER_PREPARATION.to_vec()),
+        },
+        history: Some(History(vec![VisitedCell {
+            cell: GlobalCell {
+                plmn: config().plmn,
+                cell: CellIdentity::new(config().id, 1).unwrap(),
+            },
+            size: CellSize::Large,
+            seconds: 10,
+        }])),
     }
 }

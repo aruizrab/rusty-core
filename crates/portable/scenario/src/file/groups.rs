@@ -10,10 +10,13 @@ use serde::Deserialize;
 use serde_saphyr::{Location, Spanned};
 
 use super::radio::MobilityFile;
-use super::{File, Percent, Problems, SliceText, Time, Word, present, without_default, word};
+use super::{
+    File, MAX_REQUESTED_SLICES, Percent, Problems, SliceText, Time, Word, check_requested_slices,
+    present, requested_slices, without_default, word,
+};
 use crate::{
-    Arrival, ArrivalPattern, Device, Group, GroupTraffic, Name, Subscription, Timing,
-    groups::LAST_ANSWERS,
+    Arrival, ArrivalPattern, Authentication, Device, Group, GroupTraffic, Name, Subscription,
+    Timing, groups::LAST_ANSWERS,
 };
 
 /// The most phones that all groups can have together. This is our choice: so many can have
@@ -27,7 +30,7 @@ const MAX_PHONES: u32 = 500_000;
 pub(super) struct GroupFile {
     /// How many phones the group has. All groups together have at most 500000.
     #[schemars(with = "u32", range(min = 1, max = MAX_PHONES))]
-    count: Spanned<u32>,
+    pub(super) count: Spanned<u32>,
     /// Permanent identity of the first phone: "imsi-" and up to 15 digits that start with
     /// the PLMN of the network. Each other phone is one higher than the one before.
     #[schemars(with = "String", regex(pattern = r"^imsi-[0-9]{5,15}$"))]
@@ -40,11 +43,24 @@ pub(super) struct GroupFile {
     /// What the core knows about these phones.
     #[serde(default, deserialize_with = "word")]
     subscription: Subscription,
+    /// How these phones and the core authenticate each other.
+    #[serde(default, deserialize_with = "word")]
+    authentication: Authentication,
     /// The only slice in the subscription of these phones. If absent, they may use every
     /// slice of the network.
     #[serde(default, deserialize_with = "present")]
     #[schemars(with = "SliceText", transform = without_default)]
     slice: Option<Spanned<Snssai>>,
+    /// The slices that the phones ask for, 1 to 8. They need not be in the subscription or
+    /// in the network, to see how the core refuses them. If absent, the core chooses.
+    #[serde(default, deserialize_with = "present")]
+    #[schemars(
+        with = "Vec<SliceText>",
+        length(min = 1, max = MAX_REQUESTED_SLICES),
+        extend("uniqueItems" = true),
+        transform = without_default
+    )]
+    requested_slices: Option<Spanned<Vec<Spanned<Snssai>>>>,
     /// When the phones register.
     arrival: ArrivalFile,
     /// How long after it starts to register each phone opens an IPv4 data session, such as
@@ -279,7 +295,9 @@ impl GroupFile {
             first_supi: self.first_supi.value,
             gnbs: (self.gnbs.value.into_iter()).map(|gnb| gnb.value).collect(),
             subscription: self.subscription,
+            authentication: self.authentication,
             slice: self.slice.map(|slice| slice.value),
+            requested_slices: requested_slices(self.requested_slices),
             arrival: Arrival {
                 start: self.arrival.start.value.0,
                 pattern: self.arrival.pattern(),
@@ -292,7 +310,35 @@ impl GroupFile {
     }
 }
 
+impl GroupFile {
+    /// How many gNBs its phones can use, with those that are there twice by mistake.
+    pub(super) const fn listed_gnbs(&self) -> usize {
+        self.gnbs.value.len()
+    }
+
+    /// Roughly how often each of its phones turns in this time.
+    pub(super) fn turns(&self, during: Duration) -> u64 {
+        let mobility = self.mobility.as_ref();
+        let mobility = mobility.and_then(|mobility| mobility.value.mobility());
+        mobility.map_or(0, |mobility| mobility.turns(during))
+    }
+
+    /// How many points its phones pass on their way.
+    pub(super) fn points(&self) -> usize {
+        let mobility = self.mobility.as_ref();
+        mobility.map_or(0, |mobility| mobility.value.points())
+    }
+}
+
 impl File {
+    /// Whether phones can go from one gNB to the other.
+    pub(super) fn share_moving_phones(&self, one: &Name, other: &Name) -> bool {
+        self.groups.values().any(|group| {
+            let has = |name: &Name| group.gnbs.value.iter().any(|gnb| gnb.value == *name);
+            group.mobility.is_some() && has(one) && has(other)
+        })
+    }
+
     pub(super) fn check_groups(&self, problems: &mut Problems) {
         for (name, group) in &self.groups {
             self.check_group(name, group, problems);
@@ -380,6 +426,10 @@ impl File {
                     format!("the network has no slice {}", slice.value),
                 );
             }
+        }
+
+        if let Some(requested) = &group.requested_slices {
+            check_requested_slices(requested, problems);
         }
 
         group.arrival.check_keys(problems);

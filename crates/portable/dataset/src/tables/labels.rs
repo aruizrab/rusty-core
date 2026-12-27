@@ -11,7 +11,7 @@ use rusty_core_ue as ue;
 /// The label of an event is the number of the last event behind it that was injected: a fault, or
 /// the report of a phone that it misbehaves. That one can have a label too. It only comes from
 /// causes, and never from what an event looks like.
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(super) struct Labels {
     /// The input that a node handles now, and the label of what the node does next.
     current: Option<(u64, Option<u64>)>,
@@ -23,6 +23,7 @@ pub(super) struct Labels {
     ending: Vec<u64>,
 }
 
+#[derive(Clone)]
 struct Pending {
     label: u64,
     /// For a timer and the start of a node, whose it is. It is gone if that node restarts.
@@ -30,6 +31,14 @@ struct Pending {
 }
 
 impl Labels {
+    pub(super) const fn new() -> Self {
+        Self {
+            current: None,
+            pending: BTreeMap::new(),
+            ending: Vec::new(),
+        }
+    }
+
     /// The label of the next event. Has to see every event of a run, in their order.
     pub(super) fn next(&mut self, event: &RunEvent<'_, Message, Timer, Event>) -> Option<u64> {
         let id = event.id.as_u64();

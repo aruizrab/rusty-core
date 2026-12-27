@@ -39,6 +39,7 @@ network: {plmn: 999-70, slices: [1]}
 n2: {addresses: [192.0.2.2, 198.51.100.2]}
 n3: {address: 192.0.2.2}
 gnbs: [{id: 000001/24, addresses: [192.0.2.1]}]
+metrics: {}
 capture: {interfaces: [n2, n3, n4]}
 ";
 const K: &str = "00112233445566778899aabbccddeeff";
@@ -79,7 +80,8 @@ subscribers: [{{supi: {SUPI}, k: {K}, opc: {OPC}}}]
         // Linux lets nobody send pings by default. This is the group of the core.
         lab.vm
             .run("echo 1000 1000 >/proc/sys/net/ipv4/ping_group_range");
-        lab.vm.run("mkdir /run; mount -t tmpfs tmpfs /run");
+        lab.vm
+            .run("ip link set lo up; mkdir /run; mount -t tmpfs tmpfs /run");
         for command in commands {
             lab.vm.run(command);
         }
@@ -255,8 +257,14 @@ fn a_phone_outside_reaches_the_data_network(name: &str, has_module: bool) {
     run.repeat(&open_session(), |phone| phone.data_sessions().count() == 1);
     run.repeat(&ping(), |phone| phone.answered_pings() >= 3);
 
-    // It ends in order, and leaves a whole recording.
+    // Prometheus sees that too, once the interval is over.
     let lab = &mut run.lab;
+    lab.vm.run(
+        "sleep 1.5; wget -qO- http://127.0.0.5:9464/metrics | sed -n 's/.*reginitsucc_total/shown/p'",
+    );
+    lab.wait_for_line("shown{node=\"amf\"} 1");
+
+    // It ends in order, and leaves a whole recording.
     lab.vm.run("killall -TERM rusty-core");
     lab.wait_for_line("recorded in out, sha256:");
     lab.vm
@@ -352,6 +360,17 @@ fn over_our_own_sctp_through_a_tun_device() {
 
 fn with_real_network(access: &str) -> String {
     format!("{CONFIGURATION}n6: {{{access}, allow: [198.51.100.1, 192.0.2.0/24]}}\n")
+}
+
+/// The unit test needs the rights of root.
+#[test]
+#[ignore = "needs a virtual machine"]
+fn an_error_that_may_pass_does_not_break_off() {
+    let mut lab = Lab::new("run-error", &OUR_V4, GNB_PORT, false);
+    lab.vm.run("ip link set lo up");
+    lab.vm
+        .run("unit-tests an_error_that_may_pass_does_not_break_off --ignored 2>&1");
+    lab.wait_for_line("test result: ok. 1 passed");
 }
 
 /// The host there sees the phone as `phone`.

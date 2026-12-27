@@ -10,6 +10,9 @@
 //!                                             └─ NextHop
 //! ```
 //!
+//! With EAP-AKA' instead of 5G-AKA, `KAusf` follows from CK' and IK', and [`EapKeys`] has
+//! it. Everything below it is the same.
+//!
 //! The first `NextHop` also depends on the `KGnb`, and each later one on the one before.
 //! When a phone moves, the key of the next gNB follows from
 //! [`NextHop`](key::NextHop) or from the current [`KGnb`](key::KGnb), and
@@ -41,12 +44,14 @@ extern crate std;
 
 mod concealment;
 mod cookie;
+mod eap;
 mod kdf;
 pub mod key;
 mod milenage;
 mod nas;
 
 pub use concealment::{HomeNetworkPublicKey, InvalidPublicKey, NotRevealed, Profile};
+pub use eap::EapKeys;
 pub use kdf::{InputTooLong, InvalidCell, NasAlgorithm, TargetCell};
 pub use milenage::Milenage;
 pub use nas::{Direction, NasCount};

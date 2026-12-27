@@ -13,8 +13,9 @@ use serde_saphyr::options::MergeKeyPolicy;
 use serde_saphyr::{Budget, Location, Spanned, UserMessageFormatter};
 
 use crate::{
-    Action, Capture, Gnb, Interface, MEASURE_EVERY, Misbehavior, MisbehaviorKind, Name, Network,
-    OpenSession, Phone, Problem, Scenario, Security, SessionType, Step, Stop, Subscription,
+    Action, Authentication, Capture, Gnb, Interface, MEASURE_EVERY, Misbehavior, MisbehaviorKind,
+    Name, Network, OpenSession, Phone, Problem, Scenario, Security, SessionType, Size, Step, Stop,
+    Subscription,
 };
 
 mod faults;
@@ -29,6 +30,8 @@ pub(crate) const FORMAT: u32 = 1;
 /// The most slices that the subscription of one phone can have. This is our
 /// choice: TS 23.501 §5.15.3 only limits how many the UDM sends to an AMF.
 pub(crate) const MAX_SLICES: usize = 16;
+/// The most slices that a phone can ask for (TS 24.501 §9.11.3.37).
+const MAX_REQUESTED_SLICES: usize = 8;
 /// The data session that a step is about if it does not say which, and the one of the
 /// phones in a group.
 pub(crate) const DEFAULT_SESSION: PduSessionId = match PduSessionId::new(1) {
@@ -53,7 +56,8 @@ pub(crate) struct File {
     format: Spanned<u32>,
     /// Start of every random stream. The same scenario, seed and version give
     /// the same bytes.
-    seed: u64,
+    #[schemars(with = "u64")]
+    seed: Spanned<u64>,
     /// The core network.
     network: NetworkFile,
     /// How well phones hear the gNBs. Needed for groups that move.
@@ -112,6 +116,12 @@ struct GnbFile {
     #[serde(default, deserialize_with = "present")]
     #[schemars(with = "Time", transform = without_default)]
     inactivity_timer: Option<Spanned<Time>>,
+    /// The gNBs to which it is connected over Xn, so that they can hand phones over to each other
+    /// without the AMF. Both have to want that. If absent, all gNBs that share a group of moving
+    /// phones with it. Needs the section `radio`.
+    #[serde(default, deserialize_with = "present")]
+    #[schemars(with = "Vec<Name>", extend("uniqueItems" = true), transform = without_default)]
+    xn: Option<Spanned<Vec<Spanned<Name>>>>,
     /// Where its antenna is. Needed with the section `radio`, and only possible then.
     #[serde(default, deserialize_with = "present")]
     #[schemars(with = "PositionFile", transform = without_default)]
@@ -136,6 +146,19 @@ struct PhoneFile {
     /// What the core knows about this phone.
     #[serde(default, deserialize_with = "word")]
     subscription: Subscription,
+    /// The slices that the phone asks for, 1 to 8. They need not be in the subscription or
+    /// in the network, to see how the core refuses them. If absent, the core chooses.
+    #[serde(default, deserialize_with = "present")]
+    #[schemars(
+        with = "Vec<SliceText>",
+        length(min = 1, max = MAX_REQUESTED_SLICES),
+        extend("uniqueItems" = true),
+        transform = without_default
+    )]
+    requested_slices: Option<Spanned<Vec<Spanned<Snssai>>>>,
+    /// How this phone and the core authenticate each other.
+    #[serde(default, deserialize_with = "word")]
+    authentication: Authentication,
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -379,6 +402,59 @@ pub(crate) fn parse(yaml: &str) -> Result<Scenario, Vec<Problem>> {
     read::<File>(yaml).map_err(|problem| vec![problem])?.check()
 }
 
+pub(crate) fn size(yaml: &str) -> Result<Size, Problem> {
+    let file: File = read(yaml)?;
+    let in_groups = file
+        .groups
+        .values()
+        .map(|group| u64::from(group.count.value));
+    let xn = file.gnbs.values().filter_map(|gnb| gnb.xn.as_ref());
+    let in_gnbs = xn.map(|others| others.value.len());
+    let of_groups = file.groups.values().map(groups::GroupFile::listed_gnbs);
+    let points = file.groups.values().map(groups::GroupFile::points);
+    let turns = file
+        .groups
+        .values()
+        .map(|group| group.turns(file.stop.at.0));
+    Ok(Size {
+        phones: file.phones.len() as u64 + in_groups.sum::<u64>(),
+        gnbs: file.gnbs.len(),
+        faults: file.faults.len(),
+        listed_gnbs: in_gnbs.chain(of_groups).sum(),
+        points: points.max().unwrap_or(0),
+        turns: turns.max().unwrap_or(0),
+    })
+}
+
+/// Reads a scenario with another seed. The text is the same file with this seed in it.
+pub(crate) fn parse_with_seed(yaml: &str, seed: u64) -> Result<(String, Scenario), Vec<Problem>> {
+    let file = read::<File>(yaml).map_err(|problem| vec![problem])?;
+    let at = file.seed.referenced;
+    let mut scenario = file.check()?;
+    scenario.seed = seed;
+    let changed = replace(yaml, at, &seed.to_string());
+    // With an alias or an anchor, there would be more to change than this number.
+    let is_right = |changed: &String| parse(changed).is_ok_and(|found| found == scenario);
+    if let Some(changed) = changed.filter(is_right) {
+        return Ok((changed, scenario));
+    }
+    let message = "another seed cannot be put here. Write it as a plain number";
+    Err(vec![Problem {
+        line: at.line().max(1),
+        column: at.column().max(1),
+        message: message.to_owned(),
+    }])
+}
+
+/// The text with something else at one place.
+fn replace(text: &str, at: Location, with: &str) -> Option<String> {
+    let start = usize::try_from(at.span().byte_offset()?).ok()?;
+    let length = usize::try_from(at.span().byte_len()?).ok()?;
+    let before = text.get(..start)?;
+    let after = text.get(start.checked_add(length)?..)?;
+    Some([before, with, after].concat())
+}
+
 /// Reads a file without looking for contradictions. Fails at the first thing that it does not
 /// understand.
 pub(crate) fn read<T: DeserializeOwned>(yaml: &str) -> Result<T, Problem> {
@@ -556,6 +632,27 @@ impl StepFile {
     }
 }
 
+/// Reports what is wrong with the slices that a phone asks for.
+fn check_requested_slices(slices: &Spanned<Vec<Spanned<Snssai>>>, problems: &mut Problems) {
+    if slices.value.is_empty() {
+        let message = "without a slice, leave out the key `requested_slices`".to_owned();
+        problems.add(slices.referenced, message);
+    }
+    if slices.value.len() > MAX_REQUESTED_SLICES {
+        let message = format!("a phone can ask for at most {MAX_REQUESTED_SLICES} slices");
+        problems.add(slices.referenced, message);
+    }
+    check_repeated_slices(slices, problems);
+}
+
+/// The slices that a phone asks for, sorted.
+fn requested_slices(slices: Option<Spanned<Vec<Spanned<Snssai>>>>) -> Vec<Snssai> {
+    let slices = slices.into_iter().flat_map(|slices| slices.value);
+    let mut slices: Vec<_> = slices.map(|slice| slice.value).collect();
+    slices.sort();
+    slices
+}
+
 /// Reports what is wrong with the slices of a network.
 pub(crate) fn check_slices(slices: &Spanned<Vec<Spanned<Snssai>>>, problems: &mut Problems) {
     if slices.value.is_empty() {
@@ -571,6 +668,10 @@ pub(crate) fn check_slices(slices: &Spanned<Vec<Spanned<Snssai>>>, problems: &mu
         );
     }
 
+    check_repeated_slices(slices, problems);
+}
+
+fn check_repeated_slices(slices: &Spanned<Vec<Spanned<Snssai>>>, problems: &mut Problems) {
     let each = slices.value.iter();
     problems.repeats(
         each.map(|slice| (slice.referenced, &slice.value)).collect(),
@@ -579,6 +680,62 @@ pub(crate) fn check_slices(slices: &Spanned<Vec<Spanned<Snssai>>>, problems: &mu
 }
 
 impl File {
+    /// What each gNB says about its connections, where that is not the default, which can also be
+    /// spelled out.
+    fn chosen_xn(&self) -> BTreeMap<Name, BTreeSet<Name>> {
+        let chosen = self.gnbs.iter().filter_map(|(name, gnb)| {
+            let others = gnb.xn.as_ref()?.value.iter();
+            let others: BTreeSet<_> = others.map(|other| other.value.clone()).collect();
+            let mut all = self.gnbs.keys().filter(|other| *other != name);
+            let is_default =
+                all.all(|other| others.contains(other) || !self.share_moving_phones(name, other));
+            (!is_default).then(|| (name.clone(), others))
+        });
+        chosen.collect()
+    }
+
+    /// Reports gNBs that cannot be connected as they say.
+    fn check_xn(&self, problems: &mut Problems) {
+        for (name, gnb) in &self.gnbs {
+            let Some(others) = &gnb.xn else { continue };
+            if self.radio.is_none() {
+                let message = "`xn` needs the section `radio`, because only moving phones need it";
+                problems.add(others.referenced, message.to_owned());
+            }
+            let others = others.value.iter();
+            problems.repeats(
+                others
+                    .clone()
+                    .map(|other| (other.referenced, &other.value))
+                    .collect(),
+                |other, line| format!("{other} is already on line {line}"),
+            );
+            for other in others {
+                let message = if other.value == *name {
+                    "a gNB has no connection to itself".to_owned()
+                } else if let Some(peer) = self.gnbs.get(&other.value) {
+                    let wanted = peer.xn.as_ref().map(|xn| &xn.value);
+                    if wanted.is_some_and(|xn| xn.iter().all(|it| it.value != *name)) {
+                        format!(
+                            "both gNBs have to want the connection, but {} does not name {name}",
+                            other.value
+                        )
+                    } else if self.radio.is_none() || self.share_moving_phones(name, &other.value) {
+                        continue;
+                    } else {
+                        format!(
+                            "no group with `mobility` has both {name} and {}, so they need no connection",
+                            other.value
+                        )
+                    }
+                } else {
+                    no_gnb(&other.value)
+                };
+                problems.add(other.referenced, message);
+            }
+        }
+    }
+
     fn check(self) -> Result<Scenario, Vec<Problem>> {
         let mut problems = Problems::default();
 
@@ -610,6 +767,7 @@ impl File {
                 problems.add(timer.referenced, message);
             }
         }
+        self.check_xn(&mut problems);
         let phones = self.phones.values();
         problems.repeats(
             phones
@@ -633,6 +791,9 @@ impl File {
             }
             if !self.gnbs.contains_key(&phone.gnb.value) {
                 problems.add(phone.gnb.referenced, no_gnb(&phone.gnb.value));
+            }
+            if let Some(requested) = &phone.requested_slices {
+                check_requested_slices(requested, &mut problems);
             }
         }
         self.check_groups(&mut problems);
@@ -739,6 +900,7 @@ impl File {
     }
 
     fn into_scenario(self) -> Scenario {
+        let mut xn = self.chosen_xn();
         let mut slices: Vec<_> = self
             .network
             .slices
@@ -757,6 +919,7 @@ impl File {
         let radio = self.radio.as_ref().map(RadioFile::radio);
         let gnbs = self.gnbs.into_iter().map(|(name, gnb)| {
             let gnb = Gnb {
+                xn: xn.remove(&name),
                 inactivity_timer: gnb.inactivity_timer.as_ref().map(|time| time.value.0),
                 site: gnb.site(radio.as_ref()),
                 id: gnb.id.value,
@@ -769,7 +932,9 @@ impl File {
                 supi: phone.supi.value,
                 gnb: phone.gnb.value,
                 subscription: phone.subscription,
+                authentication: phone.authentication,
                 slice: None,
+                requested_slices: requested_slices(phone.requested_slices),
                 movement: None,
             };
             (name, phone)
@@ -786,7 +951,7 @@ impl File {
         let faults = faults.filter_map(|(name, fault)| Some((name, fault.into_fault(stop)?)));
         Scenario {
             format: self.format.value,
-            seed: self.seed,
+            seed: self.seed.value,
             network: Network {
                 plmn: self.network.plmn,
                 slices,

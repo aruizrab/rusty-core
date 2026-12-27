@@ -3,7 +3,7 @@
 use core::time::Duration;
 
 use rusty_core_codec::ngap::{
-    AmfUeNgapId, Cause, CauseProtocol, CauseRadioNetwork, CriticalityDiagnostics,
+    AmfUeNgapId, Cause, CauseProtocol, CauseRadioNetwork, ChainingCount, CriticalityDiagnostics,
     DownlinkNasTransport, ErrorIndication, HandoverCancel, HandoverNotify,
     HandoverPreparationFailure, InitialContextSetupFailure, InitialContextSetupRequest,
     InitialContextSetupResponse, InitialUeMessage, Message as Ngap, NgReset, NgSetupFailure,
@@ -14,7 +14,7 @@ use rusty_core_codec::ngap::{
 
 use crate::{
     Ctx, Downlink, Event, Gnb, Message, ReleaseReason, Setup, connections::Connection,
-    release::listed,
+    context::Context, release::listed,
 };
 
 /// The numbers of a phone, as far as a message has them.
@@ -67,6 +67,16 @@ impl Gnb {
             Ngap::HandoverPreparationFailure(failure) => {
                 let ids = (Some(failure.amf_ue_id), Some(failure.ran_ue_id));
                 self.handover_refused(&failure, ctx);
+                self.report_ignored(ids, ignored, ctx);
+            }
+            Ngap::PathSwitchRequestAcknowledge(answer) => {
+                let ids = (Some(answer.amf_ue_id), Some(answer.ran_ue_id));
+                self.path_switched(&answer, ctx);
+                self.report_ignored(ids, ignored, ctx);
+            }
+            Ngap::PathSwitchRequestFailure(failure) => {
+                let ids = (Some(failure.amf_ue_id), Some(failure.ran_ue_id));
+                self.path_not_switched(&failure, ctx);
                 self.report_ignored(ids, ignored, ctx);
             }
             Ngap::HandoverRequest(request) => self.expect_phone(&request, ignored, ctx),
@@ -188,7 +198,9 @@ impl Gnb {
     fn accepted(&mut self, response: NgSetupResponse, ctx: &mut Ctx<'_>) {
         self.setup = Setup::Complete;
         self.stop_setup_timer(ctx);
+        self.links.belongs_to(&response.served_guamis);
         ctx.emit(|| Event::SetupComplete { amf: response.name });
+        self.set_up_xn(ctx);
     }
 
     /// Tries again only if the AMF says when (§8.7.1.3). Otherwise the
@@ -223,7 +235,7 @@ impl Gnb {
         self.report_ignored((Some(amf_id), Some(ran_id)), ignored, ctx);
     }
 
-    /// Drops the key, because the radio is not encrypted.
+    /// The radio is not encrypted, so the gNB only keeps the key for other gNBs.
     fn set_up_context(
         &mut self,
         request: InitialContextSetupRequest,
@@ -246,6 +258,16 @@ impl Gnb {
             self.send_n2(failure, ctx);
             return;
         };
+        if self.config.has_xn() {
+            let context = Context::new(
+                request.guami,
+                request.security_capabilities,
+                None,
+                &request.key,
+                ChainingCount::default(),
+            );
+            self.handovers.contexts.insert(ran_ue_id, context);
+        }
         if let Some(nas) = request.nas {
             ctx.send(phone, Message::Downlink(Downlink::Nas(nas)));
         }
@@ -379,7 +401,7 @@ impl Gnb {
 }
 
 /// `None` for a value of a later release, which the codec does not produce.
-fn duration(time: TimeToWait) -> Option<Duration> {
+pub(crate) fn duration(time: TimeToWait) -> Option<Duration> {
     let seconds = match time {
         TimeToWait::Seconds1 => 1,
         TimeToWait::Seconds2 => 2,

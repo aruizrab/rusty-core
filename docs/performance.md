@@ -76,9 +76,10 @@ Two things change the time:
 - **How phones hide their identity.** This is about half of the work. With `profile_a`,
   the default, 100,000 phones take 19 s. Without it (`none`), they take 10 s, and with
   `profile_b` 47 s.
-- **The build.** The static binaries of a release use another memory allocator (musl). With
-  it, two runs took a third longer, and the memory was 0.99 GiB. That was before the changes
-  below.
+- **The build.** The static binaries of a release are built with musl. Its memory allocator lets only one
+  thread at a time allocate, so these binaries use [mimalloc](https://github.com/microsoft/mimalloc) instead.
+  On another machine than above, 100,000 phones took 29 s and 0.94 GiB with it, and 35 s and 0.96 GiB
+  without it.
 
 ## A run with everything
 
@@ -99,6 +100,31 @@ multiply it. The run has 332,000 events, 332 for each phone. Repeat it with GNU 
 ```sh
 cargo build --release
 /usr/bin/time -v target/release/rusty-core sim scenarios/first-dataset.yaml runs/first-dataset >/dev/null
+```
+
+## Many runs at once
+
+[`batch`](scenarios.md#many-at-once) runs scenarios side by side, one on each processor. These are 24 runs of
+[`first-dataset.yaml`](../scenarios/first-dataset.yaml) with different seeds, and 12 when recorded. Each has 1,000 phones
+for 60 s of virtual time:
+
+| At a time | Nothing recorded | Everything recorded |
+|---|---|---|
+| 1 | 8.5 to 9.0 s, 165 times real time | 11.9 to 12.4 s, 60 times real time |
+| 2 | 4.4 to 5.2 s, 300 times real time | 6.4 s, 113 times real time |
+| 4 | 2.3 to 2.7 s, 570 times real time | 3.3 to 3.4 s, 216 times real time |
+
+So four processors do three and a half times the work of one, and the memory grows with the runs that go on at the same time,
+here by about 35 MiB for each recorded one. With the allocator of [a release](#per-phone), the 24 runs took 2.9 s on four processors. With
+that of musl they took 15.5 s, more than on one.
+
+Measured on 27 December 2026 on a shared cloud machine with 4 processors, an Intel Xeon at 2.1 GHz. To
+repeat it:
+
+```sh
+cargo build --release
+target/release/rusty-core batch --seeds 1-24 --jobs 4 scenarios/first-dataset.yaml | tail -n 1
+target/release/rusty-core batch --seeds 1-12 --jobs 4 --record runs/many scenarios/first-dataset.yaml | tail -n 1
 ```
 
 ## Messages
@@ -149,3 +175,43 @@ to 0.92 GiB.
 
 An enum is as large as its largest variant. The one for all kinds of nodes was as large as the AMF,
 for each phone too. Now the large ones have memory of their own, which saves 0.9 KiB per phone.
+
+## Packets of phones in real networks
+
+With [`run`](run.md#real-networks), one TCP connection of a phone, through the tunnel of the gNB, the core and N6 to a host:
+
+| Way | From the phone | To the phone |
+|---|---|---|
+| Ordinary sockets | 1.9 Gbit/s | 1.9 to 2.2 Gbit/s |
+| A TUN device | 2.8 Gbit/s | 2.1 Gbit/s |
+
+One thread of the core handles the packets of all phones and all signaling. It is busy nearly all the time at these speeds, so
+all phones share them, and more connections do not make it faster. Threads that read and write add up to 60% of another processor core.
+
+Measured on 27 December 2026 with a release build, with the radio, the phone and the host on the same machine with four processor cores
+(Intel Xeon). A real radio is much slower, so usually it sets the limit. Recording needs more time for each packet and was not measured.
+
+If a phone sends much at once, the kernel drops what the socket of N3 has no room for, and a connection can fall from Gbit/s to
+less than 10 Mbit/s. So the program asks for 4 MiB, and gets at most what `net.core.rmem_max` allows. The usual 208 KiB were enough on
+this machine, because Linux gives twice of what is asked for. With 64 KiB they were not. If a phone is far slower than you expect,
+allow more:
+
+```sh
+sudo sysctl net.core.rmem_max=4194304
+```
+
+To repeat it, on a machine whose kernel has no SCTP loaded:
+
+```sh
+cargo test --release -p rusty-core --features run --test speed --no-run     # Prints the name of the program.
+sudo target/release/build/.../speed-... --ignored --nocapture
+
+# With a TUN device, and a host at an address of this machine:
+sudo ip tuntap add rusty0 mode tun
+sudo ip link set rusty0 up
+sudo ip route add 10.0.0.0/9 dev rusty0
+sudo ip address add 192.0.2.9/32 dev lo
+sudo ACCESS="access: tun, device: rusty0" HOST=192.0.2.9 target/release/build/.../speed-... --ignored --nocapture
+sudo ip link delete rusty0
+sudo ip address delete 192.0.2.9/32 dev lo
+```

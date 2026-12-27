@@ -93,6 +93,12 @@ secrets! {
     Ck: 16;
     /// IK, the integrity key of an authentication.
     Ik: 16;
+    /// CK', which is CK bound to the serving network for EAP-AKA'.
+    CkPrime: 16;
+    /// IK', which is IK bound to the serving network for EAP-AKA'.
+    IkPrime: 16;
+    /// `K_aut`, which protects the integrity of the messages of EAP-AKA'.
+    KAut: 32;
     /// AK, which hides the sequence number of an authentication.
     Ak: 6;
     /// MAC-A or MAC-S, which authenticates a challenge or a resynchronization.

@@ -147,7 +147,7 @@ impl Amf {
     fn stop_challenge(&mut self, id: AmfUeNgapId, ctx: &mut Ctx<'_, Self>) {
         match self.phones.take_step(id) {
             Some(Step::Answer { authentication, .. }) => {
-                self.deny(id, authentication.context, ctx);
+                self.deny(id, &authentication, ctx);
             }
             Some(step) => self.phones.set_step(id, step),
             None => {}

@@ -11,10 +11,11 @@ use common::{any::xnap_message, octets, samples};
 use proptest::prelude::*;
 use rusty_core_codec::{
     MAX_MESSAGE_LEN,
-    ngap::{IeDiagnostics, IeError},
+    ngap::{IeDiagnostics, IeError, KGnb},
     xnap::{
         Cause, CauseProtocol, Criticality, DecodeError, EncodeError, ErrorIndication, Fault,
         HandoverRequest, HandoverRequestAcknowledge, Message, UeXnapId, XnSetupRequest,
+        without_keys,
     },
 };
 
@@ -314,4 +315,23 @@ fn debug_does_not_show_the_key() {
 fn procedure_codes() {
     assert_eq!(HandoverRequest::PROCEDURE_CODE, 0);
     assert_eq!(XnSetupRequest::PROCEDURE_CODE, 17);
+}
+
+#[test]
+fn only_what_can_have_a_key_becomes_zero() {
+    for message in samples::xnap() {
+        let octets = message.encode().unwrap();
+        let expected = match message {
+            Message::HandoverRequest(mut request) => {
+                request.context.key = KGnb::from_bytes([0; 32]);
+                request.context.rrc.0.fill(0);
+                Message::from(request).encode().unwrap()
+            }
+            _ => octets.clone(),
+        };
+        assert_eq!(without_keys(&octets), expected);
+        // What cannot be read may have a key anywhere.
+        let cut = &octets[..octets.len() - 1];
+        assert_eq!(without_keys(cut), vec![0; cut.len()]);
+    }
 }

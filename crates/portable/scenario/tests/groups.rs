@@ -3,7 +3,9 @@
 use std::collections::BTreeSet;
 use std::time::Duration;
 
-use rusty_core_scenario::{Action, Name, Phone, Problem, Scenario, Step, Subscription};
+use rusty_core_scenario::{
+    Action, Authentication, Name, Phone, Problem, Scenario, Step, Subscription,
+};
 use rusty_core_types::PduSessionId;
 
 const EXAMPLE: &str = include_str!("../../../../scenarios/two-groups.yaml");
@@ -82,12 +84,26 @@ fn a_group_stands_for_its_phones() {
         assert_eq!(found.gnb.as_str(), gnb, "{phone}");
         assert_eq!(found.slice, Some(slice.parse().unwrap()), "{phone}");
         assert_eq!(found.subscription, Subscription::Valid, "{phone}");
+        assert_eq!(found.authentication, Authentication::FiveGAka, "{phone}");
     }
 
-    let yaml = edited("    slice: \"3\"\n", "    subscription: unknown\n");
+    let yaml = edited(
+        "    slice: \"3\"\n",
+        "    subscription: unknown\n    authentication: eap_aka_prime\n",
+    );
     let sensor = &parse(&yaml).every_phone()["sensors-1"];
     assert_eq!(sensor.slice, None);
     assert_eq!(sensor.subscription, Subscription::Unknown);
+    assert_eq!(sensor.authentication, Authentication::EapAkaPrime);
+}
+
+#[test]
+fn phones_ask_for_the_slices_of_their_group() {
+    let yaml = edited("slice: \"3\"", "requested_slices: [\"9\", 3]");
+    let phones = parse(&yaml).every_phone();
+    let expected = ["3", "9"].map(|slice| slice.parse().unwrap());
+    assert_eq!(phones["sensors-30"].requested_slices, expected);
+    assert_eq!(phones["people-1"].requested_slices, []);
 }
 
 #[test]
@@ -229,6 +245,10 @@ fn hash_covers_groups() {
         ("[gnb-1, gnb-2]", "[gnb-2, gnb-1]"),
         ("    slice: \"3\"", "    slice: \"1\""),
         ("    slice: \"3\"\n", ""),
+        (
+            "    slice: \"3\"\n",
+            "    slice: \"3\"\n    requested_slices: [\"3\"]\n",
+        ),
         ("start: 2s", "start: 3s"),
         ("every: 100ms", "every: 101ms"),
         ("steady\n      every: 100ms", "together"),
@@ -237,6 +257,7 @@ fn hash_covers_groups() {
         ("open_session_after: 1s", "open_session_after: 2s"),
         ("    open_session_after: 1s\n", ""),
         ("count: 30", "subscription: wrong_key\n    count: 30"),
+        ("count: 30", "authentication: eap_aka_prime\n    count: 30"),
     ] {
         assert_ne!(parse(&edited(from, to)).hash(), original, "{to}");
     }
@@ -293,6 +314,24 @@ fn rejects_groups_that_cannot_be() {
         ),
         ("slice: \"3\"", "slice: \"2\"", "slice: \"2\"", "no slice 2"),
         ("slice: \"3\"", "slice:", "slice:", ""),
+        (
+            "slice: \"3\"",
+            "requested_slices: []",
+            "requested_slices:",
+            "leave out the key",
+        ),
+        (
+            "slice: \"3\"",
+            "requested_slices: [1, 2, 3, 4, 5, 6, 7, 8, 9]",
+            "requested_slices:",
+            "at most 8 slices",
+        ),
+        (
+            "slice: \"3\"",
+            "requested_slices: [9, 1, 9]",
+            "requested_slices:",
+            "slice 9 is already on",
+        ),
         (
             "      every: 100ms\n",
             "",

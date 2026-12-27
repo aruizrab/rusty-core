@@ -1,0 +1,22 @@
+[package]
+name = "rusty-core-playback"
+description = "Pause, step, save and fork a simulated run"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+rusty-core-dataset = { path = "../dataset" }
+rusty-core-node.workspace = true
+rusty-core-scenario = { path = "../scenario" }
+rusty-core-setup = { path = "../setup" }
+rusty-core-sim = { path = "../../pure/sim" }
+serde.workspace = true
+serde_json.workspace = true
+sha2 = "0.11"
+
+[lints]
+workspace = true

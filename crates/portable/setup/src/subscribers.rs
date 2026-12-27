@@ -1,9 +1,11 @@
 use std::collections::BTreeMap;
 use std::slice;
 
-use rusty_core_scenario::{Phone, Scenario, Subscription};
+use rusty_core_scenario::{self as scenario, Phone, Scenario, Subscription};
 use rusty_core_types::Supi;
-use rusty_core_udm::{Authentication, InvalidSlices, SequenceNumber, SubscribedSlices, Subscriber};
+use rusty_core_udm::{
+    Authentication, InvalidSlices, Method, SequenceNumber, SubscribedSlices, Subscriber,
+};
 
 use crate::{
     keys::{SimKeys, wrong_k},
@@ -48,8 +50,17 @@ fn authentication(seed: u64, phone: &Phone) -> Option<Authentication> {
         Subscription::Unknown => return None,
     };
     Some(Authentication {
+        method: method(phone.authentication),
         k,
         opc,
         sqn: SequenceNumber::default(),
     })
+}
+
+/// What the UDM calls this way to authenticate a phone.
+pub(crate) const fn method(authentication: scenario::Authentication) -> Method {
+    match authentication {
+        scenario::Authentication::FiveGAka => Method::FiveGAka,
+        scenario::Authentication::EapAkaPrime => Method::EapAkaPrime,
+    }
 }

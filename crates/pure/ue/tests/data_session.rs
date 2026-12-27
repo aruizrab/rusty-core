@@ -1469,7 +1469,10 @@ fn a_service_request_can_need_an_authentication() {
         ..challenge
     };
     let mut forged = challenge.clone();
-    forged.autn[15] ^= 1;
+    let nas::AuthenticationChallenge::FiveGAka(content) = &mut forged.challenge else {
+        panic!()
+    };
+    content.autn[15] ^= 1;
     bench.protected(forged);
     bench.wait(Duration::from_secs(14));
     bench.protected(challenge);
@@ -1522,7 +1525,7 @@ fn the_sessions_end_with_the_registration() {
     assert_eq!(bench.sessions(), NONE);
 
     let mut bench = several();
-    let did = bench.protected(AuthenticationReject);
+    let did = bench.protected(AuthenticationReject::default());
     let deregistered = Event::Deregistered(Departure::AuthenticationRejected);
     for expected in [
         dropped(1, ended),
@@ -1591,7 +1594,7 @@ fn authenticate_and_accept(bench: &mut Bench) -> Vec<Did> {
 fn waits_while_the_phone_doubts_a_refusal() {
     let mut bench = Bench::registering();
     let cause = GmmCause::IllegalUe;
-    let did = bench.plain(RegistrationReject { cause });
+    let did = bench.plain(RegistrationReject::new(cause));
     let Some(Did::Reported(Event::WillRetry { after })) = did.last() else {
         panic!("the phone does not try again: {did:?}")
     };
@@ -1666,7 +1669,7 @@ fn stops_waiting_if_the_phone_will_not_register() {
     // The network may say this for good, because the message is protected.
     let mut refused = waiting();
     assert_eq!(
-        not_opened_in(refused.protected(AuthenticationReject)),
+        not_opened_in(refused.protected(AuthenticationReject::default())),
         ended
     );
     assert_eq!(refused.wait(FOREVER), NOTHING);

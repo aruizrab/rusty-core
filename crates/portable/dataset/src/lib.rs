@@ -33,12 +33,16 @@ use rusty_core_setup::{AnyNode, Event, Measurement, Message, Timer, nas_cipherin
 use rusty_core_types::Supi;
 use serde::Serialize;
 
-use capture::{N1Capture, N2Capture, UdpCapture};
+use capture::{N1Capture, SctpCapture, UdpCapture};
 use decrypt::{Copy, Decrypter};
 use keys::{Authentications, KeyLog};
 use manifest::{Hashing, Manifest};
+pub use manifest::{Moment, Parent};
+pub use openmetrics::CurrentMetrics;
 use openmetrics::OpenMetrics;
 use private::Privacy;
+use sctp::Protocol;
+pub use tables::{Content, INTERFACES, KINDS, Row, Rows};
 use tables::{Sent, Tables};
 pub use version::VERSION;
 
@@ -49,6 +53,7 @@ const N1_DECRYPTED: &str = "n1-decrypted.pcapng";
 const N2: &str = "n2.pcapng";
 const N3: &str = "n3.pcapng";
 const N4: &str = "n4.pcapng";
+const XN: &str = "xn.pcapng";
 const KEYS: &str = "keys.json";
 const JSONL: &str = "events.jsonl";
 const PARQUET: &str = "events.parquet";
@@ -76,9 +81,10 @@ pub struct Recorder<'a, W: Write + Send, F> {
     metrics: OpenMetrics,
     n1: Option<N1Capture<Hashing<W>>>,
     decrypted: Option<(Decrypter, N1Capture<Hashing<W>>)>,
-    n2: Option<N2Capture<Hashing<W>>>,
+    n2: Option<SctpCapture<Hashing<W>>>,
     n3: Option<UdpCapture<Hashing<W>>>,
     n4: Option<UdpCapture<Hashing<W>>>,
+    xn: Option<SctpCapture<Hashing<W>>>,
     /// Only if something needs the keys.
     authentications: Option<Authentications>,
     keys: Option<KeyLog<Hashing<W>>>,
@@ -181,6 +187,7 @@ impl<'a, W: Write + Send, F: FnMut(&str) -> io::Result<W>> Recorder<'a, W, F> {
             n2: None,
             n3: None,
             n4: None,
+            xn: None,
             authentications: None,
             keys: None,
             privacy: Privacy::default(),
@@ -193,7 +200,7 @@ impl<'a, W: Write + Send, F: FnMut(&str) -> io::Result<W>> Recorder<'a, W, F> {
             match interface {
                 Interface::N2 => {
                     let file = Hashing::new((self.create)(N2)?);
-                    self.n2 = Some(N2Capture::new(file)?);
+                    self.n2 = Some(SctpCapture::new(file, "n2", Protocol::NGAP)?);
                 }
                 Interface::N3 => {
                     let file = Hashing::new((self.create)(N3)?);
@@ -202,6 +209,10 @@ impl<'a, W: Write + Send, F: FnMut(&str) -> io::Result<W>> Recorder<'a, W, F> {
                 Interface::N4 => {
                     let file = Hashing::new((self.create)(N4)?);
                     self.n4 = Some(UdpCapture::new(file, "n4", PFCP_PORT)?);
+                }
+                Interface::Xn => {
+                    let file = Hashing::new((self.create)(XN)?);
+                    self.xn = Some(SctpCapture::new(file, "xn", Protocol::XNAP)?);
                 }
                 Interface::N1 => {
                     let file = Hashing::new((self.create)(N1)?);
@@ -215,6 +226,17 @@ impl<'a, W: Write + Send, F: FnMut(&str) -> io::Result<W>> Recorder<'a, W, F> {
     /// What went wrong, if anything did. Nothing is recorded after that.
     pub fn problem(&self) -> Option<&io::Error> {
         self.result.as_ref().err()
+    }
+
+    /// Says that the run is a fork of another one. The dataset then names it.
+    pub fn forked_from(&mut self, parent: Parent) {
+        self.manifest.parent = Some(parent);
+    }
+
+    /// Says that the run does not go on until the end of its scenario. The dataset then says so,
+    /// because a whole run of the scenario gives another one.
+    pub fn stopped_at(&mut self, moment: Moment) {
+        self.manifest.stopped = Some(moment);
     }
 
     /// Completes the dataset. The manifest comes last, so a dataset without a whole
@@ -248,6 +270,9 @@ impl<'a, W: Write + Send, F: FnMut(&str) -> io::Result<W>> Recorder<'a, W, F> {
         }
         if let Some(n4) = self.n4.take() {
             self.complete(N4, n4.into_inner())?;
+        }
+        if let Some(xn) = self.xn.take() {
+            self.complete(XN, xn.into_inner())?;
         }
         if let Some(keys) = self.keys.take() {
             self.complete(KEYS, keys.finish()?)?;
@@ -338,8 +363,12 @@ impl<W: Write + Send, F> Recorder<'_, W, F> {
             }
             Message::N2(octets) => {
                 if let Some(n2) = &mut self.n2 {
-                    let received = hidden.on_n2.as_ref().map(|received| &received.message);
-                    n2.sent(when, nodes, (octets, received), name)?;
+                    n2.sent(when, nodes, (octets, hidden.stream()), name)?;
+                }
+            }
+            Message::Xn(octets) => {
+                if let Some(xn) = &mut self.xn {
+                    xn.sent(when, nodes, (octets, hidden.stream()), name)?;
                 }
             }
             Message::N3(datagram) => {

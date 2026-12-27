@@ -6,19 +6,17 @@ use std::{
     io::{self, Write},
 };
 
+use rusty_core_codec::traffic::Amount;
 use rusty_core_node::{NodeId, Observer, RunEvent, Time};
+use rusty_core_scenario::Scenario;
 use rusty_core_setup::{AnyNode, Event, Message, Simulation, Timer, outside_name};
 use rusty_core_types::PduSessionId;
 use rusty_core_ue::TrafficCounts;
 
 use crate::describe::describe;
 
-/// Runs until `end` and writes what happens to `out`, while `observer` watches too.
-///
-/// The list says what is not as it should be at the end: a gNB that is not
-/// connected to the core, a phone or data session that is not registered or open and
-/// should be, or the other way around, a phone that got more or fewer answers to its
-/// pings than it should, or one that did not get all the traffic that it asked for. If it is empty, the run was a success.
+/// Runs until `end` and writes what happens to `out`, while `observer` watches too. Then does
+/// what [`conclude`] says.
 ///
 /// # Errors
 ///
@@ -29,6 +27,36 @@ pub(crate) fn run(
     out: impl Write,
     observer: impl Observer<AnyNode>,
 ) -> io::Result<Vec<String>> {
+    let printer = Printer::new(&simulation.names, &simulation.faults, out);
+    let mut observers = (printer, observer);
+    simulation.sim.run_until(end, &mut observers);
+    let Printer {
+        mut out, result, ..
+    } = observers.0;
+    result?;
+    conclude(simulation, &mut out)
+}
+
+/// Writes a summary of a run that has ended.
+///
+/// The list says what is not as it should be at the end: a gNB that is not
+/// connected to the core, a phone or data session that is not registered or open and
+/// should be, or the other way around, a phone that got more or fewer answers to its
+/// pings than it should, or one that did not get all the traffic that it asked for, except what was
+/// lost while it went to another gNB. If it is empty, the run was a success.
+///
+/// # Errors
+///
+/// If `out` cannot be written to.
+pub(crate) fn conclude(simulation: &Simulation, mut out: impl Write) -> io::Result<Vec<String>> {
+    let (totals, failed) = outcome(simulation);
+    writeln!(out, "{}  end: {totals}", simulation.sim.now())?;
+    out.flush()?;
+    Ok(failed)
+}
+
+/// What there is at the end of a run, and what is not as it should be, as in [`conclude`].
+pub(crate) fn outcome(simulation: &Simulation) -> (Totals, Vec<String>) {
     let Simulation {
         sim,
         names,
@@ -37,20 +65,21 @@ pub(crate) fn run(
         answered_pings: expected_answers,
         unpredictable,
         uncounted_pings,
-        faults,
         ..
     } = simulation;
-    let printer = Printer::new(names, faults, out);
-    let mut observers = (printer, observer);
-    sim.run_until(end, &mut observers);
-    let Printer {
-        mut out, result, ..
-    } = observers.0;
-    result?;
-
     let mut totals = Totals::default();
     let mut sessions = BTreeSet::new();
     let mut failed = Vec::new();
+    let mut lost = BTreeMap::<NodeId, Amount>::new();
+    for (_, node) in sim.nodes() {
+        if let AnyNode::Gnb(gnb) = node {
+            for (phone, amount) in gnb.lost_between_gnbs() {
+                let of_phone = lost.entry(phone).or_default();
+                *of_phone = of_phone.plus(amount);
+                totals.lost += amount.packets;
+            }
+        }
+    }
     for (id, node) in sim.nodes() {
         let name = || name(names, id);
         match node {
@@ -59,6 +88,12 @@ pub(crate) fn run(
                 totals.connected += u32::from(gnb.is_ready());
                 if !gnb.is_ready() {
                     failed.push(format!("{} is not connected to the core", name()));
+                }
+                let missing = gnb.missing_xn().map(|other| self::name(names, other));
+                let missing: Vec<_> = missing.collect();
+                if !missing.is_empty() {
+                    let others = missing.join(", ");
+                    failed.push(format!("{} is not connected over Xn to {others}", name()));
                 }
             }
             AnyNode::Phone(phone) => {
@@ -88,8 +123,10 @@ pub(crate) fn run(
                 }
                 let traffic = phone.traffic();
                 totals.add_traffic(&traffic);
-                if traffic.received != traffic.wanted {
-                    let (name, got, all) = (name(), traffic.received, traffic.wanted);
+                let (got, all) = (traffic.received, traffic.wanted);
+                let lost = lost.get(&id).copied().unwrap_or_default();
+                if got != all && got.plus(lost) != all {
+                    let name = name();
                     failed.push(format!(
                         "{name} got {} of {} packets of the traffic that it asked for",
                         got.packets, all.packets
@@ -106,14 +143,18 @@ pub(crate) fn run(
         }
     }
     failed.extend(wrong_sessions(sessions_at_end, &sessions, names));
-    writeln!(out, "{end}  end: {totals}")?;
-    out.flush()?;
-    Ok(failed)
+    (totals, failed)
+}
+
+/// Whether a run in which this is `wrong` at the end failed. With faults, nobody can say what should
+/// happen. That it ends is all that is certain.
+pub(crate) fn is_failure(scenario: &Scenario, wrong: &[String]) -> bool {
+    !wrong.is_empty() && scenario.faults.is_empty()
 }
 
 /// What there is at the end of a run.
 #[derive(Default)]
-struct Totals {
+pub(crate) struct Totals {
     gnbs: u32,
     connected: u32,
     phones: u32,
@@ -123,6 +164,8 @@ struct Totals {
     /// Packets of traffic.
     sent: u64,
     received: u64,
+    /// Packets for phones that had just left for another gNB.
+    lost: u64,
     bursts_not_sent: u64,
 }
 
@@ -145,6 +188,7 @@ impl fmt::Display for Totals {
             answers,
             sent,
             received,
+            lost,
             bursts_not_sent,
         } = self;
         write!(f, "{connected} of {gnbs} gNBs connected")?;
@@ -162,6 +206,9 @@ impl fmt::Display for Totals {
                 f,
                 ", {sent} packets of traffic sent and {received} received"
             )?;
+        }
+        if *lost > 0 {
+            write!(f, ", {lost} packets lost in handovers")?;
         }
         if *bursts_not_sent > 0 {
             write!(f, ", {bursts_not_sent} bursts not sent")?;
@@ -213,7 +260,6 @@ impl<'a, W: Write> Printer<'a, W> {
     }
 
     /// Makes sure that everything is printed.
-    #[cfg(all(feature = "run", target_os = "linux"))]
     pub(crate) fn flush(&mut self) -> io::Result<()> {
         std::mem::replace(&mut self.result, Ok(()))?;
         self.out.flush()
@@ -258,7 +304,6 @@ fn wrong_sessions(
 
 #[cfg(test)]
 mod tests {
-    use rusty_core_scenario::Scenario;
     use rusty_core_setup::Between;
     use rusty_core_sim::Sim;
 
@@ -270,6 +315,23 @@ mod tests {
     fn example() -> Simulation {
         let scenario = Scenario::parse(EXAMPLE).expect("a valid scenario");
         Simulation::new(&scenario).expect("a scenario that can run")
+    }
+
+    #[test]
+    fn names_gnbs_that_do_not_find_each_other() {
+        let example = include_str!("../../../../scenarios/moving-phones.yaml");
+        let fault = "faults:\n  f: {at: 0s, do: drop, interface: xn, from: west}\ntimeline:";
+        let scenario = Scenario::parse(&example.replacen("timeline:", fault, 1));
+        let mut simulation = Simulation::new(&scenario.unwrap()).unwrap();
+        let end = Time::from_nanos(500_000_000);
+        let failed = run(&mut simulation, end, Vec::new(), ()).unwrap();
+        let of_gnbs = failed.iter().filter(|it| it.contains("over Xn"));
+        let expected = [
+            "west is not connected over Xn to middle, east",
+            "middle is not connected over Xn to west",
+            "east is not connected over Xn to west",
+        ];
+        assert_eq!(of_gnbs.collect::<Vec<_>>(), expected);
     }
 
     /// No scenario leads to this, so the test removes the AMF by hand.
@@ -375,6 +437,26 @@ mod tests {
         let failed = run(&mut simulation, end, Vec::new(), ()).unwrap();
         let expected = "cameras-1 got 0 of 5 packets of the traffic that it asked for".to_owned();
         assert!(failed.contains(&expected), "{failed:?}");
+    }
+
+    /// An answer from the data network arrives just when the phone has left.
+    #[test]
+    fn a_packet_that_a_handover_lost_is_no_failure() {
+        let moving = include_str!("../../../../scenarios/moving-phones.yaml");
+        let steady = "traffic: {every: 100ms, timing: steady, uplink: {packets: 1, octets: 100}, downlink: {packets: 1, octets: 100}}\n    mobility:\n      model: path";
+        let yaml = moving.replace("mobility:\n      model: path", steady);
+        let mut simulation = Simulation::new(&Scenario::parse(&yaml).unwrap()).unwrap();
+        let mut out = Vec::new();
+        let failed = run(
+            &mut simulation,
+            Time::from_nanos(30_000_000_000),
+            &mut out,
+            (),
+        );
+        assert_eq!(failed.unwrap(), Vec::<String>::new());
+        let text = String::from_utf8(out).unwrap();
+        let last = text.lines().last().unwrap();
+        assert!(last.contains(" packets lost in handovers"), "{last}");
     }
 
     /// The SMF only has IPv4.

@@ -73,6 +73,8 @@ jobs:
         with:
           persist-credentials: false
       - run: rustup toolchain install && rustup target add "$TARGET"
+      # The compiler for the memory allocator, which is C.
+      - run: sudo apt-get update && sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends musl-tools
       - run: cargo install cargo-about --version 0.9.3 --features cli --locked
       - run: cargo install cargo-cyclonedx --version 0.5.10 --locked
       - run: scripts/package-release.sh "$TARGET" dist

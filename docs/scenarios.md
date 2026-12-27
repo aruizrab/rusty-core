@@ -15,7 +15,7 @@ shows only the name and length, because some messages carry keys. The exit code
 is 0 if the run did what it should, 2 if the command is wrong, and 1 otherwise.
 A run fails if, at the end:
 
-- a gNB is not connected to the core;
+- a gNB is not connected to the core, or not over [Xn](#movement) to another gNB, although it should be;
 - a phone is not registered, although the timeline makes it register, does not make it
   leave after that, and its `subscription` is `valid`;
 - a phone is registered, although the core should not know it or has a wrong key, or
@@ -24,7 +24,10 @@ A run fails if, at the end:
   makes it open and does not close, or a phone has any other data session;
 - a phone with a `valid` subscription did not get an answer to each `ping` in a data
   session that is open before that moment and that no step ends at that moment, or a phone got any other answer;
-- a phone in a group did not get all the [traffic](#traffic) that it asked for.
+- a phone in a group did not get all the [traffic](#traffic) that it asked for, apart from packets that
+  were lost while it went to another gNB. The last line says how many these were.
+
+[`play`](playing.md) runs a scenario step by step or in real time instead.
 
 With [faults](#faults), nobody can say what should happen. So the run succeeds even then,
 and its last line names what would be wrong without faults.
@@ -81,6 +84,34 @@ cargo run -- validate scenarios/one-phone.yaml
 
 This prints the hash, or each problem with its line and column.
 
+### Many at once
+
+`batch` runs a list of scenarios side by side in one process, each file with each of the seeds:
+
+```sh
+cargo run --release -- batch --seeds 1-100 --record runs/many scenarios/first-dataset.yaml scenarios/one-ping.yaml
+```
+
+| Option | Says | If absent |
+|---|---|---|
+| `--seeds` | The first and the last seed, or only one | Each file runs once, with its own seed |
+| `--jobs` | How many runs go on at the same time | As many as there are processors |
+| `--record` | Where to make a [directory](datasets.md) for each run, such as `runs/many/one-ping-seed-7` | Nothing is recorded |
+
+It prints a line for each run once it and all before it are done, in the order of the list: what `sim` says at the end, and the checksum of the recording.
+The last line says how many succeeded, and how fast that was. If any failed, the exit code is 1.
+
+- **Each run is the same as alone.** The runs share nothing, so neither the others nor `--jobs` change a byte. A
+  recording has the scenario with the seed that was used, and `sim` makes the same recording from it. For that,
+  `seed` has to be a plain number in the file.
+- **A run that fails does not stop the others.** That is also true for a file that cannot be read or is not
+  valid, and for a bug that ends a run. But the system ends all of them if the memory runs out. Each run needs as much
+  [memory](performance.md) as alone, so use `--jobs` if they are large.
+- **Nothing is overwritten.** A run whose directory exists already fails. So the same `--record` with other
+  seeds adds to what is there. After an interrupt, delete the directories without a `manifest.json`, which were cut
+  short, before you run the rest again.
+- **Runs are called like their files**, so two files in one list need different names.
+
 ## Format
 
 Start from [`one-phone.yaml`](../scenarios/one-phone.yaml).
@@ -115,6 +146,18 @@ on something that this version ignores.
 Subscriber keys are not in the file. They are generated from the seed. Every
 phone may use all slices of the network, at most 16, unless its group has a `slice`. The
 lowest one is its default, which it gets when it does not ask for a slice.
+
+A phone asks for the slices in `requested_slices`, a key of `phones` and `groups`, for example `["1", "2"]`.
+It gets those that it may use, or else its default one. The core tells it which it may not use and
+why, and the phone reports them as `SlicesRefused` in the events of a run. It does not ask for a refused
+slice again before it is switched off with `switch_off`. If only its area lacks the slice, it may also ask again
+in another area or after it left the network. [`slices.yaml`](../scenarios/slices.yaml) shows this. Its data
+session goes to the default slice if it got that one, and otherwise to the lowest one that it got.
+
+A phone or group can have `authentication: eap_aka_prime`. The core then asks these phones to prove who they
+are with EAP-AKA' instead of 5G-AKA, `5g_aka`, the default (TS 33.501 §6.1.3.1). The home network makes that choice for each
+subscriber. Of EAP-AKA', fast re-authentication, protected result indications and asking for an
+identity are left out, because the core never uses them.
 
 A scenario must also make sense as a whole. For example, a phone must connect to
 a gNB that exists, and no step may come after the end of the run. After each
@@ -257,7 +300,9 @@ groups:
 | `first_supi` | Permanent identity of the first phone. Each other one is one higher than the one before | Required |
 | `gnbs` | The gNBs that the phones connect to, in turn. With `mobility`, each phone can use all of them and takes the one that it hears best | Required |
 | `subscription` | What the core knows about the phones, as in `phones` | `valid` |
+| `authentication` | How they prove who they are, as in `phones` | `5g_aka` |
 | `slice` | The only slice in their subscription | All slices of the network |
+| `requested_slices` | The slices that each phone asks for, up to 8. They need not be in the subscription or the network | The core chooses |
 | `arrival` | When they register: from `start` on, in a `pattern` | Required |
 | `open_session_after` | Time from when a phone starts to register until it opens data session 1, with IPv4. More than zero. If it is not registered by then, it opens the session as soon as it is | No data session |
 | `device` | Kind of [device](#traffic), which decides what the phones send | No kind |
@@ -342,8 +387,9 @@ also looks for a better one at each measurement. The other gNBs of the
 scenario still disturb it. No message is lost because the signal is weak.
 
 A phone with a connection and a data session is handed over: it tells its gNB when it hears another one of
-its group clearly better, and the gNBs and the core move it there with its sessions (TS 23.502 §4.9.1.3).
-Without a data session it keeps its gNB until the connection ends. The key `handover` says what "clearly
+its group clearly better, and the gNBs and the core move it there with its sessions. If the two gNBs are
+connected over [Xn](#xn), they arrange that between them, and the core hears of it afterwards (TS 23.502
+§4.9.1.2). Otherwise the AMF arranges it (§4.9.1.3). Without a data session it keeps its gNB until the connection ends. The key `handover` says what "clearly
 better" means, for example `handover: {offset: 3, hysteresis: 1, time_to_trigger: 320ms}`:
 
 | Key of `handover` | Says | If absent |
@@ -357,9 +403,18 @@ same gNB again after 1 second at the earliest, and after each further failure wa
 minute. So a phone can stay for up to a minute after the other gNB works again. The wait ends early if a data
 session of the phone is opened or closed.
 
-The gNBs always talk through the AMF, not to each other over Xn
-([#203](https://github.com/aruizrab/rusty-core/issues/203)). Packets that are still at the old gNB when the
-phone has left are lost.
+<a id="xn"></a>
+
+gNBs connect to each other over Xn if a group with `mobility` uses both. To leave some of these connections
+out, give a gNB the key `xn` with those that it connects to, or `xn: []` for none. Both gNBs have to want the
+connection, and those without the key want all. A capture of `xn` has their messages.
+
+A gNB asks the others once the core has accepted it, or a second later if its identity is higher than theirs, so
+that usually only one of the two asks. It asks again after 5 seconds without an answer. If one of the two
+turns the other down, they have no connection until one asks again. That is after as long as the refusal says,
+or 60 seconds. Meanwhile, phones are handed over through the AMF.
+
+Packets that reach the old gNB when the phone has just left are lost ([#433](https://github.com/aruizrab/rusty-core/issues/433)).
 
 The [event tables](datasets.md#where-phones-are) say where each phone was and what it heard. That is a row
 for each phone and measurement, so choose a longer `measure_every` for many phones.
@@ -443,7 +498,7 @@ too, which only the gNBs learn. The other four have these keys:
 
 | Key | Says | If absent |
 |---|---|---|
-| `interface` | Which messages it strikes: those on the `radio`, `n2`, `n3`, `n4` or `n6`, or between the core functions (`sbi`) | Required |
+| `interface` | Which messages it strikes: those on the `radio`, `n2`, `n3`, `n4`, `n6` or `xn`, or between the core functions (`sbi`) | Required |
 | `from` | Only messages from this node: a gNB, a phone, also one of a group, a core function or `internet` | Any node |
 | `to` | Only messages to this node | Any node |
 | `for` | How long it strikes messages | Until the end |
@@ -457,7 +512,7 @@ A few things to know:
 - A changed message is what the receiver would get if checksums of the network missed the
   change. It can have lasting effects, as on a real network. For example, the AMF can accept a gNB
   under a wrong identity, or refuse it for good.
-- `drop` on `n2` also drops what SCTP would send again, so it stands for a worse failure
+- `drop` on `n2` or `xn` also drops what SCTP would send again, so it stands for a worse failure
   than a lost packet.
 - If several faults strike one message, they do so in alphabetical order of their names. What
   strikes it after `duplicate` does not strike the copy, so a later `delay` can put the original

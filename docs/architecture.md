@@ -44,13 +44,17 @@ paused and stepped.
 Snapshots stop at `sim` because a peer outside the process keeps its own state and timers, which we
 cannot save or rewind.
 
+`crates/portable/playback` owns a run that can be paused, stepped, saved and forked. It has no clock and no thread, so the
+command line, the control API and a page in a browser use the same one. A snapshot is a place in a run, and restoring it
+replays the run up to there ([ADR 17](adr/0017-snapshots.md)).
+
 ## Functions
 
 | Function | State |
 |---|---|
 | AMF, AUSF, UDM/UDR, simulated gNB and phone | Built |
 | SMF, UPF | Built |
-| Radio model: path loss, shadows, signal strength and A3 events, in the style of TR 38.901 | Built in `crates/pure/radio`. Phones of a group can move by it and choose their gNB, also with a handover over N2. Handover over Xn is not there yet, see milestone "Phones move between cells" |
+| Radio model: path loss, shadows, signal strength and A3 events, in the style of TR 38.901 | Built in `crates/pure/radio`. Phones of a group can move by it and choose their gNB, also with a handover over N2 or Xn |
 | PCF, NSSF | Milestone "Slices and policies change during a run". Until then policy and slice selection come from the scenario |
 | NRF | Milestone "The core runs on a Kubernetes cluster", when functions first need to find each other |
 | NWDAF subset | Milestone "The core analyses its own data", after all others |
@@ -65,12 +69,13 @@ SMF apply local policy when there is no dynamic policy.
 2. **Reproducible arithmetic.** Rust documents the precision of functions such as `ln` and `powf` as
    [varying by platform](https://doc.rust-lang.org/nightly/std/primitive.f64.html). State machines use
    integers. The radio model uses one bundled math library on every platform.
-3. **Real bytes.** N1, N2, N3 and N4 messages are always encoded and decoded, never passed as structures.
+3. **Real bytes.** N1, N2, N3, N4 and Xn messages are always encoded and decoded, never passed as structures.
    Calls between functions are passed directly by default. Once
    `distributed` exists, a capture renders them as HTTP/2, a test
    keeps that rendering equal to what `distributed` mode sends, and a setting makes `sim` and `run` exchange real
    HTTP/2 instead.
-4. **State can be saved.** All state serializes, including random generators and pending timers.
+4. **State can be saved.** All state serializes, including random generators and pending timers. A run is copied to fork
+   it, and hashed to check that a restored one is the same.
 5. **No required kernel features.** See
    [ADR 4](adr/0004-no-kernel-dependencies.md) and, for SCTP, [ADR 7](adr/0007-sctp-backends.md). Optional accelerators may exist, but every feature works
    without them.
@@ -99,8 +104,9 @@ release and checksums.
 
 ## Control API
 
-- One protobuf definition is the source for gRPC, REST and MCP. The browser build exposes the same calls
-  over messages to a Web Worker.
+- [One protobuf definition](../crates/portable/control/proto/rusty_core/control/v1alpha1/control.proto) is the source
+  for gRPC, REST and MCP. The browser build exposes the same calls over messages to a Web Worker.
+  [ADR 18](adr/0018-control-api.md) says how it is answered. So far, no program offers it.
 - Only unary and server-streaming calls, because browsers cannot do bidirectional gRPC.
 - A first call returns the mode, role and capabilities, so clients hide what a core cannot do.
 - Streams are filtered on the server, resume from a cursor and report what they dropped.

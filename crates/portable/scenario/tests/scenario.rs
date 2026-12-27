@@ -57,6 +57,20 @@ fn reads_the_example() {
 }
 
 #[test]
+fn a_listed_phone_can_ask_for_slices() {
+    let ask = |slices| {
+        edited(
+            "    gnb: gnb-1",
+            &format!("    gnb: gnb-1\n    requested_slices: {slices}"),
+        )
+    };
+    let scenario = Scenario::parse(&ask("[2-0000FF, \"1\"]")).unwrap();
+    let expected = ["1", "2-0000FF"].map(|slice| slice.parse().unwrap());
+    assert_eq!(scenario.phones["phone-1"].requested_slices, expected);
+    rejects(&ask("[]"), &[("requested_slices:", "leave out the key")]);
+}
+
+#[test]
 fn rejects_what_it_does_not_understand() {
     let cases = [
         (
@@ -481,7 +495,7 @@ fn places_of_words(schema: &Value, at: &str) -> BTreeSet<String> {
 }
 
 /// Where the schema expects a word, how to get a word there in the example, and one of them.
-const WORDS: [(&str, &str, &str, &str); 14] = [
+const WORDS: [(&str, &str, &str, &str); 16] = [
     (
         "/$defs/StepFile/properties/session_type",
         "do: deregister",
@@ -524,6 +538,19 @@ const WORDS: [(&str, &str, &str, &str); 14] = [
         "groups:\n  a: {subscription: WORD, count: 1, first_supi: imsi-999700000000002, \
              gnbs: [gnb-1], arrival: {start: 1s, pattern: together}}\ntimeline:",
         "wrong_key",
+    ),
+    (
+        "/$defs/PhoneFile/properties/authentication",
+        "supi:",
+        "authentication: WORD\n    supi:",
+        "eap_aka_prime",
+    ),
+    (
+        "/$defs/GroupFile/properties/authentication",
+        "timeline:",
+        "groups:\n  a: {authentication: WORD, count: 1, first_supi: imsi-999700000000002, \
+             gnbs: [gnb-1], arrival: {start: 1s, pattern: together}}\ntimeline:",
+        "5g_aka",
     ),
     (
         "/$defs/ArrivalFile/properties/pattern",
@@ -761,6 +788,42 @@ fn a_decrypted_copy_is_not_made_by_default() {
 }
 
 #[test]
+fn a_scenario_can_get_another_seed() {
+    let original = Scenario::parse(EXAMPLE).unwrap();
+    for seed in [0, 1, 7, u64::MAX] {
+        let (yaml, scenario) = Scenario::parse_with_seed(EXAMPLE, seed).unwrap();
+        assert_eq!(scenario.seed, seed);
+        assert_eq!(scenario.hash(), original.hash());
+        assert_eq!(yaml, edited("seed: 1", &format!("seed: {seed}")));
+        assert_eq!(Scenario::parse(&yaml).unwrap(), scenario);
+    }
+    // Wherever it is and however it is written, only the number changes.
+    for (written, expected) in [
+        ("seed: 0x1F # Ü", "seed: 5 # Ü"),
+        ("# Ünïcode\nseed:   12", "# Ünïcode\nseed:   5"),
+        ("\"seed\":\n  3", "\"seed\":\n  5"),
+    ] {
+        let (yaml, _) = Scenario::parse_with_seed(&edited("seed: 1", written), 5).unwrap();
+        assert_eq!(yaml, edited("seed: 1", expected));
+    }
+    let flow = "{seed: 1, format: 1,";
+    let rest = "network: {plmn: 999-70, slices: [1]}, gnbs: {}, phones: {}, timeline: [], \
+                capture: {interfaces: []}, stop: {at: 1s}}";
+    let (yaml, _) = Scenario::parse_with_seed(&format!("{flow}{rest}"), 23).unwrap();
+    assert_eq!(yaml, format!("{{seed: 23, format: 1,{rest}"));
+
+    let problems = |yaml: &str| Scenario::parse_with_seed(yaml, 5).unwrap_err();
+    // Here another number would change more than the seed.
+    let shared = edited("seed: 1", "seed: &one 1").replace("format: 1", "format: *one");
+    let shared = shared.replacen("format: *one", "", 1) + "\nformat: *one\n";
+    let [problem] = &problems(&shared)[..] else {
+        panic!("one problem");
+    };
+    assert!(problem.message.contains("plain number"), "{problem}");
+    assert_eq!(problems("seed: 1"), Scenario::parse("seed: 1").unwrap_err());
+}
+
+#[test]
 fn hash_ignores_how_the_file_is_written() {
     let phone = "phone-2: {gnb: gnb-1, supi: imsi-999700000000002}\n  ";
     let hash = |yaml: &str| Scenario::parse(yaml).unwrap().hash();
@@ -772,7 +835,7 @@ fn hash_ignores_how_the_file_is_written() {
          "capture": {"export_keys": true, "interfaces": ["n2", "n1"]},
          "timeline": [{"do": "register", "phone": "phone-1", "at": "1s"},
                       {"do": "deregister", "phone": "phone-1", "at": "6000000us"}],
-         "phones": {"phone-1": {"gnb": "gnb-1", "supi": "imsi-999700000000001", "subscription": "valid"},
+         "phones": {"phone-1": {"gnb": "gnb-1", "supi": "imsi-999700000000001", "subscription": "valid", "authentication": "5g_aka"},
                     "phone-2": {"gnb": "gnb-1", "supi": "imsi-999700000000002"}},
          "gnbs": {"gnb-1": {"tracking_area": "000001", "id": "000001/24"}}, # A comment.
          "network": {"security": {"ciphering": "nea2"}, "slices": ["1"], "plmn": "999-70"},
@@ -803,6 +866,10 @@ fn hash_changes_with_the_meaning() {
         ("\"000001\"", "\"000002\""),
         ("supi: imsi-999700000000001", "supi: imsi-999700000000002"),
         ("gnb: gnb-1", "gnb: gnb-1\n    subscription: wrong_key"),
+        (
+            "gnb: gnb-1",
+            "gnb: gnb-1\n    authentication: eap_aka_prime",
+        ),
         ("at: 1s", "at: 2s"),
         ("do: deregister", "do: switch_off"),
         ("[n1, n2]", "[n2]"),

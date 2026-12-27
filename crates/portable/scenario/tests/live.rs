@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use rusty_core_crypto::Profile;
 use rusty_core_scenario::{
-    Access, Ciphering, Configuration, Interface, KeyFile, N6, Problem, SctpChoice,
+    Access, Authentication, Ciphering, Configuration, Interface, KeyFile, N6, Problem, SctpChoice,
 };
 
 const SMALL: &str = "
@@ -53,6 +53,7 @@ fn a_small_configuration_serves_only_this_machine() {
     assert_eq!(found.n6, N6::default());
     assert_eq!(found.n6.access, Access::Simulated);
     assert_eq!(found.gnbs, None);
+    assert_eq!(found.metrics, None);
     assert_eq!(found.capture.interfaces, []);
     assert_eq!(found.capture.measure_every, Duration::from_secs(1));
     assert!(!found.capture.real_identities);
@@ -107,6 +108,35 @@ capture: {interfaces: [n4, n2, n3], measure_every: 10s, real_identities: true}
 }
 
 #[test]
+fn prometheus_can_ask_only_where_the_configuration_says() {
+    let parse = |metrics: &str| Configuration::parse(&format!("{SMALL}metrics: {metrics}\n"));
+    for (metrics, expected) in [
+        ("{}", "127.0.0.5:9464"),
+        ("{port: 80}", "127.0.0.5:80"),
+        ("{address: 0.0.0.0}", "0.0.0.0:9464"),
+        ("{address: '::1', port: 9091}", "[::1]:9091"),
+        ("{address: '::ffff:192.0.2.1'}", "192.0.2.1:9464"),
+    ] {
+        let found = parse(metrics).unwrap().metrics.unwrap();
+        assert_eq!(found.to_string(), expected);
+    }
+    let expected = [
+        "6:20: 224.0.0.1 is not the address of one machine",
+        "6:37: Prometheus needs to know the port, so 0 is not possible",
+    ];
+    assert_eq!(problems(parse("{address: 224.0.0.1, port: 0}")), expected);
+    for wrong in [
+        "",
+        "9464",
+        "{port: 65536}",
+        "{address: localhost}",
+        "{path: /x}",
+    ] {
+        assert_eq!(problems(parse(wrong)).len(), 1, "{wrong}");
+    }
+}
+
+#[test]
 fn mistakes_in_the_list_of_gnbs_are_reported() {
     let of = |gnbs: &str| problems(Configuration::parse(&format!("{SMALL}gnbs: {gnbs}\n")));
     let nobody = "6:7: no gNB could attach. Leave `gnbs` out to accept all";
@@ -131,7 +161,7 @@ network: {plmn: 001-01, slices: [1, 1]}
 n2: {addresses: [0.0.0.0, 192.0.2.1, '::ffff:192.0.2.1']}
 n3: {address: 224.0.0.1}
 n6: {allow: [10.0.0.0/8]}
-capture: {interfaces: [n1, n2, n2], measure_every: 1us}
+capture: {interfaces: [n1, n2, n2, xn], measure_every: 1us}
 ";
     let expected = [
         "2:9: format 2 is not supported, this version reads format 1",
@@ -142,7 +172,8 @@ capture: {interfaces: [n1, n2, n2], measure_every: 1us}
         "6:14: phones reach only a simulated host. Set `access` to `sockets` or `tun` too",
         "7:24: phones outside send N1 inside N2, so capture `n2`",
         "7:32: this interface is already on line 7",
-        "7:52: `measure_every` has to be at least `1ms`",
+        "7:36: gNBs outside do not send Xn to the core",
+        "7:56: `measure_every` has to be at least `1ms`",
     ];
     assert_eq!(problems(Configuration::parse(yaml)), expected);
     let written_as_ipv6 = "n2: {addresses: [\"::ffff:0.0.0.0\", \"::ffff:224.0.0.1\"]}\n";
@@ -254,6 +285,22 @@ fn a_subscriber_can_have_some_slices() {
 }
 
 #[test]
+fn a_subscriber_can_have_another_method() {
+    let method = |yaml: &str| {
+        let found = KeyFile::parse(yaml, &configuration()).unwrap();
+        found.subscribers.values().next().unwrap().authentication
+    };
+    assert_eq!(method(&good_keys()), Authentication::FiveGAka);
+    for (written, expected) in [
+        ("5g_aka", Authentication::FiveGAka),
+        ("eap_aka_prime", Authentication::EapAkaPrime),
+    ] {
+        let line = format!("authentication: {written}, opc:");
+        assert_eq!(method(&good_keys().replace("opc:", &line)), expected);
+    }
+}
+
+#[test]
 fn mistakes_in_the_keys_are_reported_together() {
     let home_network = format!(
         "
@@ -268,7 +315,7 @@ fn mistakes_in_the_keys_are_reported_together() {
   - {{supi: 1, k: 1, opc: {OPC}0}}
   - {{supi: imsi-999700000000001, k: {K}, opc: {OPC}, slices: [1, 3, 1]}}
   - {{supi: imsi-999700000000001, k: {K}, opc: {OPC}, slices: []}}
-  - {{supi: imsi-001010000000001, k: {K}, opc: {OPC}}}"
+  - {{supi: imsi-001010000000001, k: {K}, opc: {OPC}, authentication: aka}}"
     );
     let found = problems(KeyFile::parse(
         &keys(&home_network, &subscribers),
@@ -294,6 +341,7 @@ fn mistakes_in_the_keys_are_reported_together() {
         "10 this subscriber is already on line 9",
         "10 a subscriber needs at least one slice. Without `slices`, it may use all",
         "11 this SUPI does not belong to network 999-70, and roaming is not supported",
+        "11 this has to be `5g_aka` or `eap_aka_prime`",
     ];
     assert_eq!(found, expected);
 }
@@ -315,6 +363,7 @@ fn no_error_and_no_debug_output_shows_a_key() {
         whole.replace("subscribers:", &format!("subscribers: &{K}")),
         whole.replace("opc:", &format!("slices: [{K}], opc:")),
         whole.replace("opc:", &format!("slices: {K}, opc:")),
+        whole.replace("opc:", &format!("authentication: {K}, opc:")),
     ];
     for (at, _) in whole.char_indices() {
         for new in ["", "\"", "{", "]", ": ", "\n", "0", "*", "!"] {
@@ -349,7 +398,7 @@ fn the_documented_files_are_valid() {
     let blocks = blocks
         .iter()
         .map(|block| block.split("```").next().unwrap());
-    let [small, whole, keys] = blocks.collect::<Vec<_>>()[..] else {
+    let [small, whole, prometheus, keys] = blocks.collect::<Vec<_>>()[..] else {
         panic!("there are other examples now");
     };
     let small = Configuration::parse(small).unwrap();
@@ -358,6 +407,9 @@ fn the_documented_files_are_valid() {
     let keys = keys.replacen("...", OPC, 1);
     assert_eq!(KeyFile::parse(&keys, &whole).unwrap().subscribers.len(), 1);
     // What the longer one spells out are the defaults.
+    let metrics = whole.metrics.take().unwrap().to_string();
+    assert_eq!(metrics, "127.0.0.5:9464");
+    assert!(prometheus.contains(&metrics));
     whole.slices.pop();
     whole.capture.interfaces.clear();
     assert_eq!(whole.n6.access, Access::Sockets);

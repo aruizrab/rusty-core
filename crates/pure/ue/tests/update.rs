@@ -15,12 +15,12 @@ use common::{Bench, Did, UPDATED, accept_update, guti, update, updates};
 use online::{HOST, accept, id};
 use rusty_core_codec::{
     nas::{
-        GmmCause, InitialMessage, Message as Nas, RegistrationAccept, RegistrationComplete,
-        RegistrationReject, ServiceAccept, ServiceReject,
+        GmmCause, InitialMessage, Message as Nas, RefusedSlice, RegistrationAccept,
+        RegistrationComplete, RegistrationReject, ServiceAccept, ServiceReject, SliceRefusal,
     },
     ngap::RrcEstablishmentCause,
 };
-use rusty_core_types::PduSessionId;
+use rusty_core_types::{PduSessionId, Snssai};
 use rusty_core_ue::{
     Command, Departure, Downlink, Event, Failure, SendFailure, SessionEnd, SessionFailure,
 };
@@ -217,7 +217,7 @@ fn does_what_the_cause_of_a_reject_says() {
     let mut bench = Bench::updating();
     let cause = GmmCause::UeIdentityCannotBeDerived;
     let expected = [rejected(cause), ended, gone(Departure::ToRegisterAgain)];
-    assert_eq!(bench.answer(RegistrationReject { cause }), expected);
+    assert_eq!(bench.answer(RegistrationReject::new(cause)), expected);
     let did = bench.radio(Downlink::Release);
     assert!(matches!(did[..], [Did::Connected(..)]), "{did:?}");
 
@@ -228,13 +228,13 @@ fn does_what_the_cause_of_a_reject_says() {
         dropped(1, SessionFailure::RegistrationEnded),
         gone(Departure::Removed(Some(cause))),
     ];
-    assert_eq!(bench.answer(RegistrationReject { cause }), expected);
+    assert_eq!(bench.answer(RegistrationReject::new(cause)), expected);
     assert_eq!(bench.wait(T3502), NOTHING);
 
     // It may not use this area, and has no other.
     let mut bench = Bench::updating();
     let cause = GmmCause::NoSuitableCells;
-    let did = bench.answer(RegistrationReject { cause });
+    let did = bench.answer(RegistrationReject::new(cause));
     assert_eq!(did[0], rejected(cause));
     assert!(bench.phone().is_registered());
     let session = id(1);
@@ -247,7 +247,7 @@ fn does_what_the_cause_of_a_reject_says() {
     // Not even about another session that it can close only by itself then.
     let mut bench = Bench::updating();
     bench.tell(Command::CloseSession(id(1)));
-    bench.answer(RegistrationReject { cause });
+    bench.answer(RegistrationReject::new(cause));
     assert_eq!(bench.radio(Downlink::Release), NOTHING);
     let closed = [dropped(1, SessionFailure::NoAnswer)];
     assert_eq!(bench.wait(T3502), closed);
@@ -259,7 +259,7 @@ fn does_what_the_cause_of_a_reject_says() {
         (GmmCause::NoNetworkSlicesAvailable, T3502),
     ] {
         let mut bench = Bench::updating();
-        let did = bench.answer(RegistrationReject { cause });
+        let did = bench.answer(RegistrationReject::new(cause));
         assert_eq!(did, [rejected(cause), will_retry(pause)]);
         assert_eq!(bench.radio(Downlink::Release), NOTHING);
         let did = bench.wait(pause);
@@ -284,7 +284,7 @@ fn a_phone_that_is_refused_everywhere_does_not_update() {
         let (cause, sessions) = (CAUSE, None);
         ServiceReject { cause, sessions }.into()
     };
-    let of_update: fn(&mut Bench) -> Nas = |_| RegistrationReject { cause: CAUSE }.into();
+    let of_update: fn(&mut Bench) -> Nas = |_| RegistrationReject::new(CAUSE).into();
     for refusal in [of_service, of_update] {
         let mut bench = Bench::updating_anew();
         let reject = refusal(&mut bench);
@@ -311,7 +311,7 @@ fn a_refusal_resets_the_attempts() {
         bench.wait(T3511);
     }
     let cause = GmmCause::NoSuitableCells;
-    bench.plain(RegistrationReject { cause });
+    bench.plain(RegistrationReject::new(cause));
     bench.radio(Downlink::Release);
     // T3247 expires, and then T3510.
     let did = bench.wait(T3247);
@@ -401,4 +401,95 @@ fn a_saved_phone_goes_on_with_its_update() {
     let saved = serde_json::to_string(&bench.sim).unwrap();
     bench.sim = serde_json::from_str(&saved).unwrap();
     assert_eq!(bench.answer(accept_update()), [UPDATED]);
+}
+
+/// The slices that a phone asks for in an update that it just sent.
+fn asked_for(bench: &mut Bench, did: &[Did]) -> Vec<Snssai> {
+    let Some(Did::Connected(_, _, octets)) = did.last() else {
+        panic!("unexpected {did:?}");
+    };
+    let network = bench.network.as_mut().unwrap();
+    let Ok(InitialMessage::Registration(request)) = network.open_initial(octets) else {
+        panic!("not an update");
+    };
+    request.requested_slices.unwrap()
+}
+
+fn wanted() -> Vec<Snssai> {
+    vec![Snssai::new(1, None), Snssai::new(2, None)]
+}
+
+/// A phone that wants two slices sends an update without a connection.
+fn updating_with_slices() -> Bench {
+    let mut bench = Bench::registered_with(rusty_core_ue::Config {
+        slices: wanted(),
+        ..common::config()
+    });
+    bench.open(1, 1, accept());
+    bench.open(2, 2, accept());
+    bench.tell(Command::CloseSession(id(2)));
+    for _ in 0..4 {
+        bench.wait(T3582);
+    }
+    assert_eq!(bench.radio(Downlink::Release), NOTHING);
+    let did = bench.wait(T3582);
+    assert_eq!(asked_for(&mut bench, &did), wanted());
+    bench
+}
+
+/// The network rejects the update and slice 1, with or without protection. Gives what the
+/// phone does and which slices it asks for next.
+fn slices_after_a_reject(is_protected: bool) -> (Vec<Did>, Vec<Snssai>) {
+    let mut bench = updating_with_slices();
+    let reject = RegistrationReject {
+        cause: GmmCause::Congestion,
+        refused_slices: vec![refused_slice()],
+    };
+    let answer = if is_protected {
+        bench.protected(reject)
+    } else {
+        bench.plain(reject)
+    };
+    bench.radio(Downlink::Release);
+    let did = bench.wait(T3511);
+    let next = asked_for(&mut bench, &did);
+    (answer, next)
+}
+
+fn refused_slice() -> RefusedSlice {
+    RefusedSlice {
+        slice: Snssai::new(1, None),
+        reason: SliceRefusal::NotInNetwork,
+    }
+}
+
+#[test]
+fn a_reject_of_an_update_takes_slices() {
+    let (did, next) = slices_after_a_reject(true);
+    let refused = Event::SlicesRefused(vec![refused_slice()]);
+    // The first is the protection itself.
+    assert_eq!(did[1], Did::Reported(refused));
+    assert_eq!(next, [Snssai::new(2, None)]);
+}
+
+#[test]
+fn a_reject_of_an_update_without_protection_takes_no_slices() {
+    let (did, next) = slices_after_a_reject(false);
+    let rejected = Failure::Rejected(GmmCause::Congestion);
+    assert_eq!(did[..2], [failed(rejected), will_retry(T3511)]);
+    assert_eq!(next, wanted());
+}
+
+/// §4.6.2.2 c: the phone is not registered any more, and the cause is not about slices.
+#[test]
+fn a_reject_that_ends_the_registration_ends_the_refusals() {
+    let mut bench = updating_with_slices();
+    bench.protected(RegistrationReject {
+        cause: GmmCause::ImplicitlyDeregistered,
+        refused_slices: vec![refused_slice()],
+    });
+    assert!(!bench.phone().is_registered());
+    // It registers again by itself when the connection ends.
+    let did = bench.radio(Downlink::Release);
+    assert_eq!(asked_for(&mut bench, &did), wanted());
 }

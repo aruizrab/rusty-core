@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Record a ping through the core and have Wireshark read the captures. Needs tshark 4.2
+# Record a ping through the core, and gNBs that connect to each other, and have Wireshark read the captures. Needs tshark 4.2
 # or later.
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -14,6 +14,7 @@ declare -A good=(
   [n2]='ngap && sctp.checksum.status == 1'
   [n3]='gtp && icmp && all ip.checksum.status == 1 && all udp.checksum.status == 1 && all icmp.checksum.status == 1'
   [n4]='pfcp && ip.checksum.status == 1 && udp.checksum.status == 1'
+  [xn]='xnap && sctp.checksum.status == 1'
 )
 
 # Fails, and says why, unless Wireshark finds this many messages and nothing wrong.
@@ -38,6 +39,7 @@ count() { # interface, directory
     n2) messages='(amf|gnb-1) +sends [A-Z].* octets\) to (amf|gnb-1)$' ;;
     n3) messages='(gnb-1|upf) +sends tunnel .* octets\) to (gnb-1|upf)$' ;;
     n4) messages='(smf|upf) +sends .* octets\) to (smf|upf)$' ;;
+    xn) messages='(west|middle|east) +sends .* octets\) to (west|middle|east)$' ;;
   esac
   grep -Ec "$messages" "$2.txt" || true # Zero is a number too, and an error later.
 }
@@ -55,6 +57,11 @@ for interface in n1 n2 n3 n4; do
   total=$((total + sent))
 done
 
+# Only gNBs whose phones can move are connected to each other.
+record scenarios/moving-phones.yaml "$work/moving"
+between_gnbs=$(count xn "$work/moving")
+dissect xn "$work/moving/xn.pcapng" "$between_gnbs"
+
 # Without encryption, Wireshark also sees what the phone and the core say.
 sed 's/^  security:$/&\n    ciphering: nea0/' "$scenario" >"$work/nea0.yaml"
 record "$work/nea0.yaml" "$work/readable"
@@ -71,6 +78,16 @@ for type in 0x5e 0x42 0x43; do
       -Y "nas-5gs.mm.message_type == $type" 2>/dev/null | grep . >/dev/null ||
       { echo "error: no NAS message of type $type can be read on $interface" >&2; exit 1; }
   done
+done
+
+# With EAP-AKA', a request, a response and a success cross N1 and N2.
+sed 's/^    gnb: gnb-1$/&\n    authentication: eap_aka_prime/' "$scenario" >"$work/eap.yaml"
+record "$work/eap.yaml" "$work/eap"
+for interface in n1 n2; do
+  dissect "$interface" "$work/eap/$interface.pcapng" "$(count "$interface" "$work/eap")"
+  codes=$(tshark -r "$work/eap/$interface.pcapng" -Y eap -T fields -e eap.code 2>/dev/null | xargs)
+  [[ $codes == '1 2 3' ]] ||
+    { echo "error: Wireshark finds EAP packets with the codes '$codes' on $interface" >&2; exit 1; }
 done
 
 # The decrypted copy needs neither keys nor an option. The severity of a comment is 0x100000. Every
@@ -92,24 +109,26 @@ for file in n1 n1-decrypted; do
 done
 
 # Make sure that this finds faults. On N1, another protocol is one. The others are in a message,
-# where a change makes a checksum wrong: the name of the gNB, the data of a ping and the name of
-# the data network.
-while read -r interface from to; do
-  LC_ALL=C sed "s/$from/$to/g" "$work/encrypted/$interface.pcapng" >"$work/damaged.pcapng"
-  if cmp -s "$work/encrypted/$interface.pcapng" "$work/damaged.pcapng"; then
+# where a change makes a checksum wrong: the name of the gNB, the data of a ping, the name of
+# the data network and the network.
+while read -r interface run from to; do
+  LC_ALL=C sed "s/$from/$to/g" "$work/$run/$interface.pcapng" >"$work/damaged.pcapng"
+  if cmp -s "$work/$run/$interface.pcapng" "$work/damaged.pcapng"; then
     echo "error: $interface.pcapng has no $from to change" >&2
     exit 1
   fi
-  sent=$(count "$interface" "$work/encrypted")
+  sent=$(count "$interface" "$work/$run")
   if dissect "$interface" "$work/damaged.pcapng" "$sent" 2>/dev/null; then
     echo "error: Wireshark did not notice a changed message in $interface.pcapng" >&2
     exit 1
   fi
 done <<'END'
-n1 nas-5gs nas-eps
-n2 gnb-1 gnb-2
-n3 \xA5\xA5 \xA5\xA6
-n4 internet Internet
+n1 encrypted nas-5gs nas-eps
+n2 encrypted gnb-1 gnb-2
+n3 encrypted \xA5\xA5 \xA5\xA6
+n4 encrypted internet Internet
+xn moving \x99\xF9\x07 \x99\xF9\x08
 END
 
-echo "Wireshark understands all $total messages of a ping on N1, N2, N3 and N4"
+echo "Wireshark understands all $total messages of a ping on N1, N2, N3 and N4,"
+echo "and all $between_gnbs between gNBs on Xn"

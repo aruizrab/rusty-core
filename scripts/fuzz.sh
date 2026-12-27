@@ -17,6 +17,12 @@ seconds=${1:-60}
   # The transfers of a setup request and its response, from two of those messages.
   echo 'session 0000040082000a0c3b9aca00303b9aca00008b000a01f07f000007000066a600860001000088000700010000091c40'
   echo 'session 0003e07f000001000000010001'
+  # EAP-AKA': a challenge, its answer, a wrong sequence number and a notification.
+  zeros=00000000000000000000000000000000
+  echo "eap 01070000 32010000 01050000$zeros 02050000$zeros 18010001 17020003 61626300 0b050000$zeros"
+  echo "eap 02070000 32010000 03030040 0000000000000000 0b050000$zeros 18010001"
+  echo 'eap 02070000 32040000 0404 0000000000000000000000000000 18010001'
+  echo 'eap 01080000 320c0000 0c014000'
   cargo run --quiet --locked -p rusty-core-codec --example user_traffic_samples
   # Chunks of SCTP: INIT with two addresses, DATA, SACK with a run and a duplicate, and
   # ABORT with a cause.
@@ -26,6 +32,8 @@ seconds=${1:-60}
   echo 'sctp 06000008000c0004'
   # Steps of a peer: messages out of order, an acknowledgement, a pause and a goodbye.
   echo 'sctp_association 0060080001000000010010 6008000000000000 0010 0c0400000100 04040001ffff 0a020400 0600 0e00'
+  # Two messages of ours, then a packet full of acknowledgements and two full of goodbyes.
+  echo 'sctp_association 00 0c0400000064 0c0400000064 3f1403000014ffffffff000040000001000000020002 3f080700000800000001 3f080700000800000001'
   # A peer that refuses, then opens an association with one more address, and is silent.
   # The second time, that address answers a test, and gets data that was lost.
   address='01 0f0406000004 8908 00050008c0020000 0800 0a02ffff'
@@ -42,7 +50,14 @@ done
 
 # No sanitizer: they need a nightly compiler, and without unsafe code they find
 # little. The targets themselves measure the memory that decoding takes.
-for target in $(cd fuzz && cargo fuzz list); do
-  cargo fuzz run --sanitizer none "$target" -- \
-    -max_total_time="$seconds" -max_len=4096 -timeout=5 -print_final_stats=1
-done
+# Two targets run at a time, because each uses one processor. A failure of one does not stop
+# the others, and still fails the script.
+run_target() {
+  set -o pipefail
+  cargo fuzz run --sanitizer none "$1" -- \
+    -max_total_time="$seconds" -max_len=4096 -timeout=5 -print_final_stats=1 2>&1 | sed -u "s/^/$1: /"
+}
+export -f run_target
+export seconds
+cargo fuzz build --sanitizer none
+(cd fuzz && cargo fuzz list) | xargs -P 2 -I{} bash -c 'run_target {}'

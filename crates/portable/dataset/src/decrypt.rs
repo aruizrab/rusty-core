@@ -2,7 +2,10 @@
 
 use std::collections::BTreeMap;
 
-use rusty_core_codec::nas::{Message, NasContainer, Pdu, ProtectedMessage, SecurityHeader};
+use rusty_core_codec::{
+    eap,
+    nas::{AuthenticationChallenge, Message, NasContainer, Pdu, ProtectedMessage, SecurityHeader},
+};
 use rusty_core_crypto::{
     Direction, NasAlgorithm, NasCount,
     key::{KNasEnc, KNasInt, NasMac},
@@ -186,7 +189,8 @@ impl Decrypter {
     /// Gives a phone the keys of the challenge that it gets, if the message is one.
     fn challenge(&mut self, phone: NodeId, message: &[u8]) {
         if let Ok(Message::AuthenticationRequest(request)) = Message::decode(message)
-            && let Some(keys) = self.challenges.remove(&request.rand)
+            && let Some(rand) = rand(&request.challenge)
+            && let Some(keys) = self.challenges.remove(&rand)
         {
             let all = self.phones.entry(phone).or_default();
             all.push(keys);
@@ -194,6 +198,18 @@ impl Decrypter {
             let forgotten = unused.nth(MAX_UNUSED).map(|keys| keys.challenge);
             all.retain(|keys| Some(keys.challenge) != forgotten);
         }
+    }
+}
+
+/// What tells a challenge from all others. `None` if this is not one, but something else that EAP
+/// has to say.
+fn rand(challenge: &AuthenticationChallenge) -> Option<[u8; 16]> {
+    match challenge {
+        AuthenticationChallenge::FiveGAka(challenge) => Some(challenge.rand),
+        AuthenticationChallenge::Eap(packet) => match eap::Message::read(packet) {
+            Ok(eap::Message::ChallengeRequest(challenge)) => Some(challenge.rand),
+            _ => None,
+        },
     }
 }
 
@@ -236,6 +252,7 @@ mod tests {
         RegistrationKind, RegistrationRequest, SecurityContext, SecurityModeCommand, Side,
         UeSecurityCapability,
     };
+    use rusty_core_codec::sbi::Challenge;
     use rusty_core_crypto::key::KAmf;
     use rusty_core_node::NodeId;
 
@@ -259,8 +276,10 @@ mod tests {
         let request = AuthenticationRequest {
             key_set: KeySet::native(0).unwrap(),
             abba: vec![0; 2],
-            rand,
-            autn: [0; 16],
+            challenge: AuthenticationChallenge::FiveGAka(Challenge {
+                rand,
+                autn: [0; 16],
+            }),
         };
         request.into()
     }
@@ -351,7 +370,6 @@ mod tests {
         assert_eq!(left, [RAND[0], 16, 17, 18, 19]);
     }
 
-    /// No phone sends such a request yet, because none asks for slices.
     #[test]
     fn the_part_of_a_request_that_is_encrypted_is_opened() {
         let (mut decrypter, [mut sender, _]) = connected();
@@ -402,6 +420,7 @@ mod tests {
             key_set: KeySet::native(0).unwrap(),
             replayed_capability: UeSecurityCapability::nr(0xA0, 0x20),
             resend_request: false,
+            eap: None,
         };
         let messages = [
             (

@@ -1,7 +1,10 @@
 //! How the AMF refuses a phone, and with which cause (TS 24.501 §5.5.1.2.5).
 
+use alloc::vec::Vec;
+
 use rusty_core_codec::{
-    nas::{AuthenticationReject, GmmCause, RegistrationReject},
+    eap,
+    nas::{AuthenticationReject, GmmCause, RefusedSlice, RegistrationReject},
     ngap::{AmfUeNgapId, Cause, CauseNas},
     sbi::{nausf, nudm},
 };
@@ -13,7 +16,22 @@ impl Amf {
     /// Ends a registration with a Registration Reject (§5.5.1.2.5). The phone has to
     /// start from the beginning.
     pub(crate) fn reject(&mut self, id: AmfUeNgapId, cause: GmmCause, ctx: &mut Ctx<'_, Self>) {
-        self.send(id, RegistrationReject { cause }, ctx);
+        self.reject_slices(id, cause, Vec::new(), ctx);
+    }
+
+    /// Like [`Self::reject`], and tells the phone which slices it may not use.
+    pub(crate) fn reject_slices(
+        &mut self,
+        id: AmfUeNgapId,
+        cause: GmmCause,
+        refused_slices: Vec<RefusedSlice>,
+        ctx: &mut Ctx<'_, Self>,
+    ) {
+        let reject = RegistrationReject {
+            cause,
+            refused_slices,
+        };
+        self.send(id, reject, ctx);
         let reason = Failure::Rejected(cause);
         ctx.emit(|| Event::NotRegistered { phone: id, reason });
         self.phones.forget_keys(id);
@@ -42,9 +60,14 @@ impl Amf {
     }
 
     /// Refuses a phone that did not prove who it is, with an Authentication Reject
-    /// (§5.4.1.3.5).
-    pub(crate) fn reject_authentication(&mut self, id: AmfUeNgapId, ctx: &mut Ctx<'_, Self>) {
-        self.send(id, AuthenticationReject, ctx);
+    /// (§5.4.1.2.3A and §5.4.1.3.5). `eap` is what the home network says about it with EAP.
+    pub(crate) fn reject_authentication(
+        &mut self,
+        id: AmfUeNgapId,
+        eap: Option<eap::Packet>,
+        ctx: &mut Ctx<'_, Self>,
+    ) {
+        self.send(id, AuthenticationReject { eap }, ctx);
         let reason = Failure::Authentication;
         ctx.emit(|| Event::NotRegistered { phone: id, reason });
         self.phones.forget_keys(id);

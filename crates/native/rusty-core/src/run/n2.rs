@@ -8,6 +8,7 @@ use rusty_core_sctp::{AssociationId, Event, Message, SendError};
 use rusty_core_transport::Transport;
 
 use super::complaints::Strangers;
+use super::inbox::COST;
 
 /// The port on which an AMF listens (TS 38.412 §7).
 pub(super) const PORT: u16 = 38412;
@@ -17,9 +18,11 @@ const PROTOCOL: u32 = 60;
 const COMMON: u16 = 0;
 /// For everything about phones.
 const PHONES: u16 = 1;
-/// How many messages may wait for a gNB. One that takes them more slowly than they come is of
-/// no use to its phones.
-const MAX_WAITING: usize = 10_000;
+/// How many octets may wait for a gNB. One that takes them more slowly than they come is of no
+/// use to its phones.
+const ROOM: usize = 4 * 1024 * 1024;
+/// How many octets may wait for all gNBs together.
+const ROOM_FOR_ALL: usize = 64 * 1024 * 1024;
 
 /// What carries the associations.
 pub(super) trait Carrier {
@@ -55,6 +58,13 @@ struct Connection {
     streams: u16,
     /// Messages for which there is no room yet.
     waiting: VecDeque<Message>,
+    /// How many octets they take.
+    size: usize,
+}
+
+/// What a message takes until it is sent.
+const fn size(message: &Message) -> usize {
+    COST + message.payload.len()
 }
 
 /// What the core has to know of an event.
@@ -149,6 +159,7 @@ impl<C: Carrier> Connections<C> {
             peer,
             streams,
             waiting: VecDeque::new(),
+            size: 0,
         };
         self.open.insert(number, connection);
         News::Note(format!("{peer} is connected, as connection-{number}"))
@@ -169,19 +180,20 @@ impl<C: Carrier> Connections<C> {
             } else {
                 COMMON
             };
-            connection.waiting.push_back(Message {
+            let message = Message {
                 stream,
                 protocol: PROTOCOL,
                 unordered: false,
                 payload,
-            });
+            };
+            connection.size += size(&message);
+            connection.waiting.push_back(message);
         }
     }
 
     /// Sends as much as there is room for, and ends connections that are too slow.
     pub(super) fn send(&mut self) -> Vec<News> {
         let mut news = Vec::new();
-        let mut stuck = Vec::new();
         for (&number, connection) in &mut self.open {
             while let Some(message) = connection.waiting.front() {
                 match self.carrier.send(connection.association, message.clone()) {
@@ -190,19 +202,18 @@ impl<C: Carrier> Connections<C> {
                     // If it is closing, the transport says when it is over.
                     Err(SendError::NotOpen) => {
                         connection.waiting.clear();
+                        connection.size = 0;
                         break;
                     }
                     Err(error) => news.push(News::Note(format!(
                         "a message to connection-{number} was not sent: {error}"
                     ))),
                 }
+                connection.size -= size(message);
                 connection.waiting.pop_front();
             }
-            if connection.waiting.len() > MAX_WAITING {
-                stuck.push(connection.association);
-            }
         }
-        for association in stuck {
+        while let Some(association) = self.too_slow() {
             self.carrier.abort(association);
             if let Some((number, old)) = self.forget(association) {
                 let note = format!("ended the connection with {}, which is too slow", old.peer);
@@ -210,6 +221,13 @@ impl<C: Carrier> Connections<C> {
             }
         }
         news
+    }
+
+    /// The one for which most is waiting, if that is too much.
+    fn too_slow(&self) -> Option<AssociationId> {
+        let slowest = self.open.values().max_by_key(|it| it.size)?;
+        let all: usize = self.open.values().map(|it| it.size).sum();
+        (slowest.size > ROOM || all > ROOM_FOR_ALL).then_some(slowest.association)
     }
 
     /// Whether messages wait for room.
@@ -239,12 +257,17 @@ mod tests {
     #[derive(Default)]
     struct Fake {
         room: Cell<usize>,
+        /// Whether the associations are closing.
+        closing: bool,
         sent: RefCell<Vec<(AssociationId, Message)>>,
         aborted: RefCell<Vec<AssociationId>>,
     }
 
     impl Carrier for &Fake {
         fn send(&self, association: AssociationId, message: Message) -> Result<(), SendError> {
+            if self.closing {
+                return Err(SendError::NotOpen);
+            }
             let room = self.room.get().checked_sub(1).ok_or(SendError::Full)?;
             self.room.set(room);
             self.sent.borrow_mut().push((association, message));
@@ -365,15 +388,71 @@ mod tests {
 
     #[test]
     fn a_gnb_that_takes_nothing_is_disconnected() {
-        let carrier = Fake::default();
+        for length in [1, 100_000] {
+            let carrier = Fake::default();
+            let mut connections = Connections::new(&carrier, None);
+            connections.handle(opened());
+            // What was sent does not count.
+            carrier.room.set(5);
+            for _ in 0..5 + ROOM / (COST + length) {
+                connections.add(1, vec![1; length]);
+                assert_eq!(connections.send(), []);
+            }
+            connections.add(1, vec![1; length]);
+            assert_eq!(lost(&connections.send()), [1]);
+            assert_eq!(*carrier.aborted.borrow(), [GNB]);
+            assert!(!connections.is_waiting());
+        }
+    }
+
+    #[test]
+    fn a_closing_connection_keeps_nothing() {
+        let carrier = Fake {
+            closing: true,
+            ..Fake::default()
+        };
         let mut connections = Connections::new(&carrier, None);
         connections.handle(opened());
-        for _ in 0..=MAX_WAITING {
+        for _ in 0..3 {
+            connections.add(1, vec![1; ROOM / 2]);
             assert_eq!(connections.send(), []);
-            connections.add(1, vec![1]);
+            assert!(!connections.is_waiting());
         }
-        assert_eq!(lost(&connections.send()), [1]);
-        assert_eq!(*carrier.aborted.borrow(), [GNB]);
-        assert!(!connections.is_waiting());
+    }
+
+    #[test]
+    fn if_all_are_slow_the_slowest_is_disconnected() {
+        let carrier = Fake::default();
+        let mut connections = Connections::new(&carrier, None);
+        let length = ROOM - 2 * COST;
+        for number in 1..=17 {
+            let mut event = opened();
+            if let Event::Opened { association, .. } = &mut event {
+                *association = AssociationId::from_number(number.into());
+            }
+            connections.handle(event);
+            assert_eq!(connections.send(), []);
+            // The third one is the slowest.
+            connections.add(number, vec![1; length + usize::from(number == 3)]);
+        }
+        assert_eq!(lost(&connections.send()), [3]);
+        assert_eq!(connections.send(), []);
+    }
+
+    #[test]
+    fn as_many_are_disconnected_as_it_takes() {
+        let carrier = Fake::default();
+        let mut connections = Connections::new(&carrier, None);
+        for number in 1..=40 {
+            let mut event = opened();
+            if let Event::Opened { association, .. } = &mut event {
+                *association = AssociationId::from_number(number.into());
+            }
+            connections.handle(event);
+            connections.add(number, vec![1; ROOM - 2 * COST]);
+        }
+        // Sixteen of them take a little less than 64 MiB.
+        assert_eq!(lost(&connections.send()).len(), 24);
+        assert_eq!(connections.send(), []);
     }
 }

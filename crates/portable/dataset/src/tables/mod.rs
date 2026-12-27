@@ -17,6 +17,7 @@ use rusty_core_codec::{
     ngap,
     pfcp::{self, delivery::Datagram},
     traffic::{IpPacket, TunnelDatagram},
+    xnap,
 };
 use rusty_core_gnb::{Downlink, Uplink};
 use rusty_core_node::{EventId, EventKind, FaultEffect, Input, NodeId, Observed, RunEvent};
@@ -27,91 +28,129 @@ use serde_json::{Map, Value, json};
 use self::{jsonl::Lines, labels::Labels, parquet::ParquetTable};
 use crate::node_name;
 use crate::private::Names;
+use crate::sctp::Stream;
 
 /// Version of the columns and of what they mean. What is in `name` and `data` follows
 /// the types of the program and is not covered.
 pub(crate) const SCHEMA: u32 = 2;
 
-/// One event. A field that does not apply is absent.
-#[derive(Debug)]
-struct Row<'a> {
-    id: u64,
-    cause: Option<u64>,
-    label: Option<u64>,
-    time_ns: u64,
-    node: Cow<'a, str>,
-    kind: &'static str,
-    peer: Option<Cow<'a, str>>,
-    timer: Option<u64>,
-    expires_ns: Option<u64>,
-    content: Content,
+/// Everything that [`Row::kind`] can be.
+pub const KINDS: [&str; 10] = [
+    "started",
+    "sent",
+    "received",
+    "lost",
+    "timer_set",
+    "timer_cancelled",
+    "timer_expired",
+    "reported",
+    "fault",
+    "measured",
+];
+
+/// Everything that [`Content::interface`] can be.
+pub const INTERFACES: [&str; 12] = [
+    "n1", "radio", "n2", "n3", "n4", "n6", "xn", "namf", "nausf", "nsmf", "nudm", "command",
+];
+
+/// One event, without keys. A field that does not apply is absent. `docs/datasets.md` says what
+/// each one means, under its name.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[expect(missing_docs, reason = "they are the columns of the event tables")]
+pub struct Row<'a> {
+    pub id: u64,
+    pub cause: Option<u64>,
+    pub label: Option<u64>,
+    pub time_ns: u64,
+    pub node: Cow<'a, str>,
+    pub kind: &'static str,
+    pub peer: Option<Cow<'a, str>>,
+    pub timer: Option<u64>,
+    pub expires_ns: Option<u64>,
+    /// What was sent, set or reported.
+    pub content: Content,
 }
 
 /// What was sent, set or reported.
-#[derive(Debug, Default)]
-struct Content {
-    interface: Option<&'static str>,
-    name: Option<Cow<'static, str>>,
-    octets: Option<Vec<u8>>,
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[expect(missing_docs, reason = "they are the columns of the event tables")]
+pub struct Content {
+    pub interface: Option<&'static str>,
+    pub name: Option<Cow<'static, str>>,
+    pub octets: Option<Vec<u8>>,
     /// JSON.
-    data: Option<String>,
+    pub data: Option<String>,
 }
 
 /// What a node sent, without what must not be recorded.
 pub(crate) struct Sent {
     pub message: Message,
-    /// The same, if it is a message on N2 that can be read.
-    pub on_n2: Option<ngap::Received>,
+    /// What it says, if it is on N2 or Xn and can be read.
+    says: Option<Says>,
+}
+
+/// A message between nodes that are connected over SCTP.
+#[derive(Clone, Copy)]
+struct Says {
+    name: &'static str,
+    is_about_phone: bool,
 }
 
 /// The interface and the name of a message.
 type Called = (Option<&'static str>, Option<Cow<'static, str>>);
 
-/// Both files.
-pub(crate) struct Tables<W: Write + Send> {
+/// Turns the events of a run into rows. It has to see all of them, from the start and in order,
+/// because rows say what earlier events led to them.
+#[derive(Clone)]
+pub struct Rows {
     /// The names of the faults of the scenario. Events have the place in this list.
     faults: Vec<String>,
     labels: Labels,
     /// What messages under way are called, by the event of sending them. To find out again
     /// when they arrive takes longer than all the rest of that row.
     under_way: BTreeMap<EventId, Called>,
-    jsonl: Lines<W>,
-    parquet: ParquetTable<W>,
 }
 
-impl<W: Write + Send> Tables<W> {
-    pub(crate) fn new(faults: Vec<String>, jsonl: W, parquet: W) -> io::Result<Self> {
-        let parquet = ParquetTable::new(parquet)?;
-        Ok(Self {
+impl Rows {
+    /// `faults` has the names of the faults, each at the place of its number.
+    #[must_use]
+    pub const fn new(faults: Vec<String>) -> Self {
+        Self {
             faults,
-            labels: Labels::default(),
+            labels: Labels::new(),
             under_way: BTreeMap::new(),
-            jsonl: Lines::new(jsonl),
-            parquet,
-        })
+        }
     }
 
-    /// `sent` is what a node sent, without what must not be recorded, if the event is that.
-    /// `identities` replaces those outside of octets.
-    pub(crate) fn add(
+    /// The row of the next event. `names` says what to call the nodes.
+    ///
+    /// # Errors
+    ///
+    /// If something in the event has no form in JSON, which is a mistake in this program.
+    pub fn next<'a>(
+        &mut self,
+        event: &RunEvent<'_, Message, Timer, Event>,
+        names: &'a BTreeMap<NodeId, String>,
+    ) -> io::Result<Row<'a>> {
+        self.next_with(event, None, names)
+    }
+
+    /// `sent` is what a node sent, without what must not be recorded, if the event is that and
+    /// somebody has it already.
+    fn next_with<'a>(
         &mut self,
         event: &RunEvent<'_, Message, Timer, Event>,
         sent: Option<Sent>,
-        names: &BTreeMap<NodeId, String>,
-        identities: Option<&mut Names>,
-    ) -> io::Result<()> {
+        names: &'a BTreeMap<NodeId, String>,
+    ) -> io::Result<Row<'a>> {
         let known = self.called(event);
         let mut row = Row::new(event, sent, known, names, &self.faults)?;
-        if let (Some(identities), Some(data)) = (identities, &mut row.content.data) {
-            *data = identities.replace_in(data);
-        }
         row.label = self.labels.next(event);
         if matches!(event.kind, EventKind::Sent { .. }) {
             let called = (row.content.interface, row.content.name.clone());
             self.under_way.insert(event.id, called);
         }
-        self.jsonl.add(&row)?;
-        self.parquet.add(&row)
+        Ok(row)
     }
 
     /// What the message is called that ends its way with this event.
@@ -137,6 +176,41 @@ impl<W: Write + Send> Tables<W> {
             _ => return None,
         };
         self.under_way.remove(&sent)
+    }
+}
+
+/// Both files.
+pub(crate) struct Tables<W: Write + Send> {
+    rows: Rows,
+    jsonl: Lines<W>,
+    parquet: ParquetTable<W>,
+}
+
+impl<W: Write + Send> Tables<W> {
+    pub(crate) fn new(faults: Vec<String>, jsonl: W, parquet: W) -> io::Result<Self> {
+        let parquet = ParquetTable::new(parquet)?;
+        Ok(Self {
+            rows: Rows::new(faults),
+            jsonl: Lines::new(jsonl),
+            parquet,
+        })
+    }
+
+    /// `sent` is what a node sent, without what must not be recorded, if the event is that.
+    /// `identities` replaces those outside of octets.
+    pub(crate) fn add(
+        &mut self,
+        event: &RunEvent<'_, Message, Timer, Event>,
+        sent: Option<Sent>,
+        names: &BTreeMap<NodeId, String>,
+        identities: Option<&mut Names>,
+    ) -> io::Result<()> {
+        let mut row = self.rows.next_with(event, sent, names)?;
+        if let (Some(identities), Some(data)) = (identities, &mut row.content.data) {
+            *data = identities.replace_in(data);
+        }
+        self.jsonl.add(&row)?;
+        self.parquet.add(&row)
     }
 
     /// Completes the files, and returns the one with JSONL first.
@@ -314,20 +388,41 @@ impl<'a> Row<'a> {
 impl Sent {
     /// `message` is already without what must not be recorded.
     pub(crate) fn new(message: Message) -> Self {
-        let on_n2 = match &message {
-            Message::N2(octets) => ngap::Message::decode(octets).ok(),
+        let says = match &message {
+            Message::N2(octets) => {
+                let received = ngap::Message::decode(octets).ok();
+                received.map(|ngap::Received { message, .. }| Says {
+                    name: message.name(),
+                    is_about_phone: message.is_ue_associated(),
+                })
+            }
+            Message::Xn(octets) => {
+                let received = xnap::Message::decode(octets).ok();
+                received.map(|xnap::Received { message, .. }| Says {
+                    name: message.name(),
+                    is_about_phone: message.is_ue_associated(),
+                })
+            }
             _ => None,
         };
-        Self { message, on_n2 }
+        Self { message, says }
+    }
+
+    /// Where the message belongs in its association. One that cannot be read may be about anything.
+    pub(crate) fn stream(&self) -> Stream {
+        if self.says.is_some_and(|says| says.is_about_phone) {
+            Stream::Phones
+        } else {
+            Stream::Common
+        }
     }
 
     fn content(self) -> io::Result<Content> {
-        let Self { message, on_n2 } = self;
+        let Self { message, says } = self;
+        let name = says.map(|says| says.name);
         Ok(match message {
-            Message::N2(octets) => {
-                let name = on_n2.map(|received| received.message.name());
-                on_wire("n2", name, octets)
-            }
+            Message::N2(octets) => on_wire("n2", name, octets),
+            Message::Xn(octets) => on_wire("xn", name, octets),
             // There is no such message. It tells both ends that the association is lost.
             Message::N2Lost => in_words("n2", tagged(&Message::N2Lost)?),
             Message::N3(TunnelDatagram {
@@ -571,6 +666,13 @@ mod tests {
         };
         let names = BTreeMap::from([(NODE, "node".to_owned()), (PEER, "peer".to_owned())]);
         let row = Row::new(&event, None, None, &names, &["cut".to_owned()]).unwrap();
+        assert!(KINDS.contains(&row.kind), "{} is not in KINDS", row.kind);
+        if let Some(interface) = row.content.interface {
+            assert!(
+                INTERFACES.contains(&interface),
+                "{interface} is not in INTERFACES"
+            );
+        }
         let mut lines = Lines::new(Vec::new());
         lines.add(&row).unwrap();
         serde_json::from_slice(&lines.finish().unwrap()).unwrap()
@@ -687,14 +789,15 @@ mod tests {
             ("n1", Message::Uplink(Uplink::Nas(nas))),
             ("n2", Message::N2(octets.clone())),
             ("n3", Message::N3(TunnelDatagram::new(octets.clone()))),
-            ("n4", Message::N4(Datagram(octets))),
+            ("n4", Message::N4(Datagram(octets.clone()))),
+            ("xn", Message::Xn(octets)),
         ];
         for (interface, message) in messages {
             let row = sent(&message);
             assert_eq!(row["interface"], interface);
             assert_eq!(row.get("name"), None, "{interface}");
-            // Nobody knows where a key would be in N2, so all of it is hidden.
-            let shown = if interface == "n2" {
+            // Nobody knows where a key would be in these, so all of it is hidden.
+            let shown = if ["n2", "xn"].contains(&interface) {
                 "000000"
             } else {
                 "ffffff"

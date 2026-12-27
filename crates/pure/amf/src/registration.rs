@@ -14,7 +14,7 @@ use rusty_core_codec::{
     ngap::{self, AmfUeNgapId, Cause, CauseNas, InitialContextSetupRequest},
     sbi::{
         self, SupiOrSuci,
-        nausf::{self, Confirmation},
+        nausf::{self, Authentication, Confirmation, EapStep, Method},
         nudm::{self, AccessData, GetAccessData, RegisterAmf},
     },
 };
@@ -246,6 +246,7 @@ impl Amf {
             capability: self.check_request(request)?,
             old_key_set,
             slices: request.requested_slices.clone().unwrap_or_default(),
+            refused_slices: Vec::new(),
             resend,
             whole: octets_of(request),
             says_sessions: false,
@@ -312,8 +313,8 @@ impl Amf {
                 self.phones.set_step(id, Step::Release);
                 ctx.emit(|| Event::UnexpectedNas(id));
             }
-            Some(Step::SecurityMode { request, new }) if uses_new_keys(octets) => {
-                self.receive_security_mode(id, octets, request, new, ctx);
+            Some(Step::SecurityMode { request, new, eap }) if uses_new_keys(octets) => {
+                self.receive_security_mode(id, octets, request, new, eap, ctx);
             }
             Some(step) => match self.read(id, octets, ctx) {
                 Some((nas::Message::RegistrationRequest(request), was_protected)) => {
@@ -347,11 +348,11 @@ impl Amf {
             (
                 Step::Answer {
                     request,
+                    identity,
                     authentication,
-                    ..
                 },
                 nas::Message::AuthenticationResponse(response),
-            ) => self.receive_answer(id, &response, request, &authentication, ctx),
+            ) => self.receive_answer(id, response, identity, request, authentication, ctx),
             (
                 Step::Answer {
                     request,
@@ -428,23 +429,56 @@ impl Amf {
                     return;
                 };
                 match (step, response.result) {
-                    (Step::Confirmation(request), Ok(Confirmation::Success { k_seaf, supi })) => {
-                        match supi.or_else(|| self.phones.supi(id)) {
-                            Some(supi) => self.secure(id, request, &k_seaf, supi, ctx),
-                            // Without a SUPI there is no key, although the AMF sent a SUCI.
-                            None => self.reject(id, GmmCause::ProtocolErrorUnspecified, ctx),
-                        }
+                    (
+                        Step::Confirmation { request, .. },
+                        Ok(Confirmation::Success { k_seaf, supi }),
+                    ) => self.authenticated(id, request, &k_seaf, supi, None, ctx),
+                    (Step::Confirmation { .. }, Ok(Confirmation::Failure)) => {
+                        self.reject_authentication(id, None, ctx);
                     }
-                    (Step::Confirmation(_), Ok(Confirmation::Failure)) => {
-                        self.reject_authentication(id, ctx);
-                    }
-                    (step @ Step::Confirmation(_), Err(error)) => {
+                    (step @ Step::Confirmation { .. }, Err(error)) => {
                         self.refuse(id, &step, refusal_by_ausf(error), ctx);
                     }
                     (step, _) => self.wrong_answer(id, step, ctx),
                 }
             }
-            nausf::Message::Authenticate(_) | nausf::Message::Confirm(_) => {
+            nausf::Message::ContinueEapResponse(response) => {
+                let Some((id, step)) = self.answered(response.id, ctx) else {
+                    return;
+                };
+                match (step, response.result) {
+                    (
+                        Step::Confirmation {
+                            request,
+                            identity,
+                            context,
+                        },
+                        Ok(EapStep::Request(packet)),
+                    ) => {
+                        let method = Method::Eap(packet);
+                        let authentication = Authentication { context, method };
+                        self.challenge(id, identity, request, authentication, ctx);
+                    }
+                    (
+                        Step::Confirmation { request, .. },
+                        Ok(EapStep::Success {
+                            packet,
+                            k_seaf,
+                            supi,
+                        }),
+                    ) => self.authenticated(id, request, &k_seaf, supi, Some(packet), ctx),
+                    (Step::Confirmation { .. }, Ok(EapStep::Failure(packet))) => {
+                        self.reject_authentication(id, packet, ctx);
+                    }
+                    (step @ Step::Confirmation { .. }, Err(error)) => {
+                        self.refuse(id, &step, refusal_by_ausf(error), ctx);
+                    }
+                    (step, _) => self.wrong_answer(id, step, ctx),
+                }
+            }
+            nausf::Message::Authenticate(_)
+            | nausf::Message::Confirm(_)
+            | nausf::Message::ContinueEap(_) => {
                 ctx.emit(|| Event::Ignored);
             }
         }
@@ -593,22 +627,27 @@ impl Amf {
     fn accept_with(
         &mut self,
         id: AmfUeNgapId,
-        request: Request,
+        mut request: Request,
         k_gnb: &KGnb,
         data: &AccessData,
         ctx: &mut Ctx<'_, Self>,
     ) {
-        let allowed_slices = slices::allowed(&request.slices, &data.slices, &self.slices_at(id));
+        let available = self.slices_at(id);
+        let allowed_slices = slices::allowed(&request.slices, &data.slices, &available);
+        let in_network: BTreeSet<_> = (data.slices.iter())
+            .filter(|slice| self.config.slices.contains(slice))
+            .collect();
+        request.refused_slices = slices::refused(&request.slices, &in_network, &available);
         let default_slice = slices::for_sessions(&allowed_slices, &data.slices);
         let Some(default_slice) = default_slice else {
-            // Cause 62 is only for a phone that asked for slices (§A.1). For another,
+            // Cause 62 is only for a phone that asked for slices (§A.3). For another,
             // we choose the cause that makes it look for a better area.
             let cause = if request.slices.is_empty() {
                 GmmCause::NoSuitableCells
             } else {
                 GmmCause::NoNetworkSlicesAvailable
             };
-            return self.reject(id, cause, ctx);
+            return self.reject_slices(id, cause, request.refused_slices, ctx);
         };
         self.accept(id, request, (allowed_slices, default_slice), k_gnb, ctx);
     }
@@ -722,6 +761,7 @@ impl Amf {
             guti: Some(registration.guti),
             tracking_areas: Some(vec![area]),
             allowed_slices: Some(registration.allowed_slices.clone()),
+            refused_slices: request.refused_slices.clone(),
             sessions: supi.map(|supi| self.sessions.of(supi).into_iter().collect()),
             // The AMF does not watch whether phones are still there, so they need not say so.
             periodic_update_timer: Some(nas::Timer::Deactivated),

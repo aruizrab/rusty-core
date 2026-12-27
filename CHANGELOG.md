@@ -8,6 +8,16 @@ says how a new section is made.
 
 ## [Unreleased]
 
+- The AMF numbers its phones from 1 and not from 0, because UERANSIM cannot use 0. In the events and captures of
+  a run, the number that the AMF gives to a phone is one higher than with version 0.2.0.
+- The new command `play` runs a scenario step by step, message by message or in real time, and `save`
+  in it writes a snapshot. `restore` goes on from one and gives the same dataset as a run that never
+  stopped. `fork` does so as a new run, whose dataset names its parent. See
+  [Playing](docs/playing.md).
+- Phones can prove who they are with EAP-AKA' instead of 5G-AKA, with the new key
+  [`authentication`](docs/scenarios.md#format) of a phone or group. In the events of a run, the challenge in
+  `GenerateAuthDataResponse` and `AuthenticateResponse` is now inside of `method`, also with 5G-AKA.
+  `EapChallengeRefused` of a phone and the messages `ContinueEap` and `ContinueEapResponse` are new.
 - Phones that lost their connection ask the network for it when they have something to send. In the
   events of a run, the reason `NotConnected` of `PingNotSent` and `BurstNotSent` is now
   `NotRegistered`.
@@ -37,6 +47,20 @@ says how a new section is made.
   `PhoneExpected`, `PhoneNotTaken`, `PhoneArrived` and `PhoneNotArrived` of a gNB, `HandedOver` and
   `NotArrived` of a phone, and the messages `HearsBetter`, `HandOver`, `Arrive` and `Arrived` on the
   radio.
+- gNBs that are connected over Xn hand phones over directly, and the core hears of it afterwards.
+  `HandoverRequested` of a gNB says in `path` whether it asked over `Xn` or `N2`. New are its event
+  `PathSwitched`, and `HandedOver` and `PathNotSwitched` as the `reason` of `PhoneReleased`.
+- The last line of a run says how many packets were lost because a phone had just left for another
+  gNB. A run does not fail because of them.
+- The new command [`batch`](docs/scenarios.md#many-at-once) runs many scenarios and seeds side by side, on all
+  processors. The released binaries use the memory allocator mimalloc, so that they gain from more
+  processors too.
+- Phones can ask for slices, with the new key [`requested_slices`](docs/scenarios.md#format) in the scenario. The
+  core tells each phone which of them it may not use and why. In the events of a run, `SlicesRefused` is new.
+- gNBs whose phones can move between them connect to each other over Xn. `capture` and `faults` in a
+  scenario know the new interface `xn`, and the key [`xn`](docs/scenarios.md#movement) of a gNB says to
+  which others it connects. New in the events of a gNB are `XnSetUp`, `XnRefused`, `XnNotSetUp`,
+  `XnNotAnswered`, `XnUndecodable` and `ReportedByGnb`.
 
 ## [0.2.0] - 2026-12-26
 

@@ -1,7 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::mem;
-use std::net::Ipv4Addr;
+use std::net::{Ipv4Addr, Ipv6Addr};
 use std::num::NonZeroU8;
 use std::sync::Arc;
 use std::time::Duration;
@@ -9,7 +9,7 @@ use std::time::Duration;
 use rusty_core_amf as amf;
 use rusty_core_codec::{
     nas::{GmmCause, sm::SmCause},
-    ngap::{EncodeError, InvalidElement, NodeName},
+    ngap::{EncodeError, InvalidElement, NodeName, TunnelAddress},
     session::SessionType,
 };
 use rusty_core_gnb::{self as gnb, Gnb};
@@ -61,6 +61,7 @@ const FIRST_SESSION: PduSessionId = match PduSessionId::new(1) {
 };
 
 /// A run that is ready to start.
+#[derive(Clone)]
 pub struct Simulation {
     /// The nodes, none of which has started.
     pub sim: Sim<AnyNode, Between>,
@@ -134,18 +135,22 @@ impl Simulation {
             simulation.add(id, name, node)?;
         }
 
-        let neighbor = |gnb: &GnbSection| gnb::Neighbor {
-            plmn: network.plmn,
-            id: gnb.id,
-            tracking_area: gnb.tracking_area,
-        };
-        // Without a radio model, phones never move.
-        let moves = scenario.radio.is_some();
         for ((name, gnb), number) in scenario.gnbs.iter().zip(0..) {
-            let others = scenario.gnbs.values().filter(|other| other.id != gnb.id);
-            let others = others.map(|other| (gnb_node(other.id), neighbor(other)));
+            let neighbors = scenario.neighbors(name).filter_map(|(other, has_xn)| {
+                let gnb = scenario.gnbs.get(other)?;
+                let neighbor = gnb::Neighbor {
+                    plmn: network.plmn,
+                    id: gnb.id,
+                    cell: cell(scenario, other),
+                    tracking_area: gnb.tracking_area,
+                    has_xn,
+                };
+                Some((gnb_node(gnb.id), neighbor))
+            });
             let node = Gnb::new(gnb::Config {
                 amf: AMF,
+                amf_address: TunnelAddress::V6(signaling_address(AMF)),
+                cell: cell(scenario, name),
                 name: NodeName::try_from(name.as_str())?,
                 id: gnb.id,
                 plmn: network.plmn,
@@ -154,7 +159,7 @@ impl Simulation {
                 n3_address: gnb_address(number),
                 upfs: BTreeMap::from([(UPF_ADDRESS, UPF)]),
                 inactivity_timer: gnb.inactivity_timer,
-                neighbors: others.filter(|_| moves).collect(),
+                neighbors: neighbors.collect(),
             })?;
             let id = gnb_node(gnb.id);
             simulation.add(id, name.as_str(), AnyNode::Gnb(Box::new(node)))?;
@@ -450,6 +455,27 @@ const fn session_type(session_type: scenario::SessionType) -> SessionType {
     }
 }
 
+/// The address of a node where captures show signaling: its identifier in the range that is
+/// reserved for documentation (RFC 3849), so that it belongs to nobody.
+#[must_use]
+pub fn signaling_address(node: NodeId) -> Ipv6Addr {
+    const PREFIX: u128 = 0x2001_0db8 << 96;
+    Ipv6Addr::from_bits(PREFIX | u128::from(node.as_u64()))
+}
+
+/// What the keys of phones depend on. Cells are numbered in the order of the gNBs.
+fn cell(scenario: &Scenario, gnb: &Name) -> gnb::Cell {
+    /// How many identities there are (TS 38.331 §6.3.2).
+    const IDENTITIES: usize = 1008;
+    let number = scenario.gnbs.keys().position(|other| other == gnb);
+    let pci = number.unwrap_or_default() % IDENTITIES;
+    gnb::Cell {
+        pci: u16::try_from(pci).unwrap_or_default(),
+        // Without a radio model, no phone moves.
+        arfcn: scenario.radio.as_ref().map_or(0, |radio| radio.channel),
+    }
+}
+
 /// The address on N3 of the gNB with this position. It is private, and nothing else in a
 /// run has an address from 10.128.0.0 on.
 fn gnb_address(number: u32) -> Ipv4Addr {
@@ -488,6 +514,7 @@ fn create_phone(
         k,
         opc,
         concealment_key,
+        slices: phone.requested_slices.clone(),
         movement,
     })?)
 }

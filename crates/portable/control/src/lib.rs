@@ -1,0 +1,359 @@
+//! The control API of a live core, without a network.
+//!
+//! [`Control`] holds runs and answers calls about them. Calls and answers are the octets of the
+//! messages in `proto/`, so whoever carries them, a server or the worker of a browser, does not
+//! have to know them. ADR 18 has the reasons.
+//!
+//! It has no clock and no thread. Whoever owns it calls [`Control::advance`] again and again, and
+//! answers calls in between.
+
+mod error;
+mod events;
+mod nodes;
+mod run;
+mod words;
+
+/// The messages of the API, made from its definition in `proto/`.
+#[expect(
+    clippy::pedantic,
+    missing_docs,
+    reason = "generated code, whose documentation is in the definition"
+)]
+pub mod v1alpha1 {
+    include!(concat!(env!("OUT_DIR"), "/rusty_core.control.v1alpha1.rs"));
+}
+
+/// The definition of the API as a `google.protobuf.FileDescriptorSet`, for programs that learn
+/// from it which calls and messages there are.
+pub const DEFINITION: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/definition.binpb"));
+
+use std::collections::BTreeMap;
+use std::time::Duration;
+
+use prost::Message;
+use rusty_core_dataset::VERSION;
+
+pub use error::{Code, Error};
+use events::Filter;
+use run::Run;
+use v1alpha1 as api;
+
+/// What a core refuses to go beyond.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Limits {
+    /// Runs at the same time.
+    pub runs: u32,
+    /// Phones in one run.
+    pub phones: u32,
+    /// gNBs in one run. Each can have a connection to every other one.
+    pub gnbs: u32,
+    /// Faults in one run. Each looks at every message, or keeps a copy of the node that it restarts.
+    pub faults: u32,
+    /// Points on the way of a phone. Each phone keeps all of its way.
+    pub points: u32,
+    /// Entries in all lists of gNBs, those of groups and those for Xn. To find out which gNBs are
+    /// neighbors takes as long as gNBs times entries.
+    pub listed_gnbs: u32,
+    /// How often a phone turns in a whole run, roughly. If nobody has asked for long where it is,
+    /// it makes up for all of its turns in one step.
+    pub turns: u32,
+    /// Messages and timers of one run that wait for their time.
+    pub waiting: u32,
+    /// The length of a scenario file.
+    pub scenario_octets: usize,
+    /// The memory for the events of one run, roughly. It can be up to twice as much.
+    pub event_octets: usize,
+}
+
+impl Default for Limits {
+    fn default() -> Self {
+        Self {
+            runs: 8,
+            phones: 10_000,
+            gnbs: 200,
+            faults: 50,
+            points: 1000,
+            listed_gnbs: 5000,
+            turns: 10_000,
+            waiting: 200_000,
+            scenario_octets: 1 << 20,
+            event_octets: 64 << 20,
+        }
+    }
+}
+
+/// The calls that have one answer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Unary {
+    Hello,
+    CreateRun,
+    ListRuns,
+    GetRun,
+    DeleteRun,
+    Play,
+    Pause,
+    ListNodes,
+}
+
+impl Unary {
+    fn named(method: &str) -> Option<Self> {
+        Some(match method {
+            "Hello" => Self::Hello,
+            "CreateRun" => Self::CreateRun,
+            "ListRuns" => Self::ListRuns,
+            "GetRun" => Self::GetRun,
+            "DeleteRun" => Self::DeleteRun,
+            "Play" => Self::Play,
+            "Pause" => Self::Pause,
+            "ListNodes" => Self::ListNodes,
+            _ => return None,
+        })
+    }
+}
+
+/// The only call with a stream of answers.
+const STREAM_EVENTS: &str = "StreamEvents";
+
+/// All runs of a core, and the API to them.
+#[derive(Default)]
+pub struct Control {
+    limits: Limits,
+    /// By the number in their names, which is never used again.
+    runs: BTreeMap<u64, Run>,
+    last_run: u64,
+}
+
+/// A stream of answers that somebody reads.
+#[derive(Clone, Debug)]
+pub struct Subscription {
+    run: String,
+    filter: Filter,
+    /// How many events of the run it is past.
+    cursor: u64,
+    stop_at_newest: bool,
+}
+
+/// What a stream has at the moment.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Next {
+    /// An answer. There can be another one right away.
+    Answer(Vec<u8>),
+    /// Nothing until the run goes on.
+    Wait,
+    /// It is over.
+    End,
+}
+
+impl Control {
+    /// Without any run.
+    #[must_use]
+    pub fn new(limits: Limits) -> Self {
+        Self {
+            limits,
+            ..Self::default()
+        }
+    }
+
+    /// Answers a call that is not a stream. `method` is its name in the definition.
+    ///
+    /// # Errors
+    ///
+    /// If the call is wrong or cannot be done. Then it has changed nothing.
+    pub fn call(&mut self, method: &str, request: &[u8]) -> Result<Vec<u8>, Error> {
+        let method = Unary::named(method).ok_or_else(|| unknown_method(method))?;
+        match method {
+            Unary::Hello => {
+                let _: api::HelloRequest = decode(request)?;
+                Ok(self.hello().encode_to_vec())
+            }
+            Unary::CreateRun => self.create_run(&decode(request)?),
+            Unary::ListRuns => {
+                let _: api::ListRunsRequest = decode(request)?;
+                let runs = self.runs.iter();
+                let runs = runs.map(|(&number, run)| run.describe(name(number)));
+                let runs = runs.collect();
+                Ok(api::ListRunsResponse { runs }.encode_to_vec())
+            }
+            Unary::GetRun => {
+                let api::GetRunRequest { run } = decode(request)?;
+                let described = self.run(&run)?.describe(run);
+                Ok(described.encode_to_vec())
+            }
+            Unary::DeleteRun => {
+                let api::DeleteRunRequest { run } = decode(request)?;
+                let number = number(&run).filter(|number| self.runs.contains_key(number));
+                let number = number.ok_or_else(|| no_such_run(&run))?;
+                self.runs.remove(&number);
+                Ok(api::DeleteRunResponse {}.encode_to_vec())
+            }
+            Unary::Play => {
+                let request: api::PlayRequest = decode(request)?;
+                let run = self.run_mut(&request.run)?;
+                run.play(request.speed, request.until_ns)?;
+                Ok(run.describe(request.run).encode_to_vec())
+            }
+            Unary::Pause => {
+                let request: api::PauseRequest = decode(request)?;
+                let run = self.run_mut(&request.run)?;
+                run.pause();
+                Ok(run.describe(request.run).encode_to_vec())
+            }
+            Unary::ListNodes => {
+                let request: api::ListNodesRequest = decode(request)?;
+                let run = self.run(&request.run)?;
+                Ok(nodes::list(run.simulation(), request)?.encode_to_vec())
+            }
+        }
+    }
+
+    /// Whether [`Control::subscribe`] is for this method, and not [`Control::call`].
+    #[must_use]
+    pub fn is_stream(method: &str) -> bool {
+        method == STREAM_EVENTS
+    }
+
+    /// Starts a stream of answers, which [`Control::next`] reads.
+    ///
+    /// # Errors
+    ///
+    /// If the call is wrong.
+    pub fn subscribe(&self, method: &str, request: &[u8]) -> Result<Subscription, Error> {
+        if !Self::is_stream(method) {
+            return Err(unknown_method(method));
+        }
+        let request: api::StreamEventsRequest = decode(request)?;
+        let newest = self.run(&request.run)?.events().count();
+        if request.after > newest {
+            let after = request.after;
+            let message = format!("there is no cursor {after} yet, the newest is {newest}");
+            return Err(Error::new(Code::OutOfRange, message));
+        }
+        Ok(Subscription {
+            filter: Filter::new(request.filter.unwrap_or_default())?,
+            run: request.run,
+            cursor: request.after,
+            stop_at_newest: request.stop_at_newest,
+        })
+    }
+
+    /// The next answer of a stream. It is kept nowhere, so read only when somebody takes it. If
+    /// that takes too long, the stream says how many events it missed.
+    ///
+    /// # Errors
+    ///
+    /// If the run is gone. The stream is over then.
+    pub fn next(&self, stream: &mut Subscription) -> Result<Next, Error> {
+        let run = self.run(&stream.run)?;
+        let events = run.events();
+        if let Some(answer) = events.read(stream.cursor, &stream.filter)? {
+            stream.cursor = answer.cursor;
+            return Ok(Next::Answer(answer.encode_to_vec()));
+        }
+        if stream.stop_at_newest || run.has_ended() {
+            return Ok(Next::End);
+        }
+        Ok(Next::Wait)
+    }
+
+    /// Lets every run that plays go on, by at most `inputs` events that its nodes handle or
+    /// intervals that it measures, so that calls do not have to wait long. It is less if they
+    /// lead to many other events. `now` is the time that has passed since any moment, always the
+    /// same one.
+    ///
+    /// Returns how long nothing has to be done if no call comes, or nothing if no run plays.
+    pub fn advance(&mut self, now: Duration, inputs: u32) -> Option<Duration> {
+        let runs = self.runs.values_mut();
+        runs.filter_map(|run| run.advance(now, inputs)).min()
+    }
+
+    fn hello(&self) -> api::HelloResponse {
+        let capabilities = [api::Capability::CreateRuns, api::Capability::Play];
+        let Limits {
+            runs,
+            phones,
+            gnbs,
+            faults,
+            points,
+            listed_gnbs,
+            turns,
+            waiting,
+            scenario_octets,
+            event_octets,
+        } = self.limits;
+        api::HelloResponse {
+            version: VERSION.to_owned(),
+            mode: api::Mode::Sim.into(),
+            role: api::Role::Owner.into(),
+            capabilities: capabilities.map(Into::into).to_vec(),
+            limits: Some(api::Limits {
+                runs,
+                phones,
+                gnbs,
+                faults,
+                points,
+                listed_gnbs,
+                turns,
+                waiting,
+                scenario_octets: scenario_octets as u64,
+                event_octets: event_octets as u64,
+            }),
+        }
+    }
+
+    fn create_run(&mut self, request: &api::CreateRunRequest) -> Result<Vec<u8>, Error> {
+        if self.runs.len() >= self.limits.runs as usize {
+            let message = format!(
+                "there are {} runs already, which is the limit. Delete one first",
+                self.runs.len()
+            );
+            return Err(Error::new(Code::ResourceExhausted, message));
+        }
+        let run = Run::new(&request.scenario, &self.limits)?;
+        self.last_run += 1;
+        let described = run.describe(name(self.last_run));
+        self.runs.insert(self.last_run, run);
+        Ok(described.encode_to_vec())
+    }
+
+    fn run(&self, name: &str) -> Result<&Run, Error> {
+        let run = number(name).and_then(|number| self.runs.get(&number));
+        run.ok_or_else(|| no_such_run(name))
+    }
+
+    fn run_mut(&mut self, name: &str) -> Result<&mut Run, Error> {
+        let run = number(name).and_then(|number| self.runs.get_mut(&number));
+        run.ok_or_else(|| no_such_run(name))
+    }
+}
+
+/// What the start of the name of a run is, before its number.
+const RUN: &str = "run-";
+
+fn name(number: u64) -> String {
+    format!("{RUN}{number}")
+}
+
+fn number(run: &str) -> Option<u64> {
+    let number = run.strip_prefix(RUN)?.parse().ok()?;
+    // Only one way to write it.
+    (name(number) == run).then_some(number)
+}
+
+fn decode<M: Message + Default>(request: &[u8]) -> Result<M, Error> {
+    M::decode(request).map_err(|error| Error::invalid(format!("cannot read the request: {error}")))
+}
+
+fn unknown_method(method: &str) -> Error {
+    let message = if Control::is_stream(method) {
+        format!("{method} answers with a stream, so it needs another kind of call")
+    } else if Unary::named(method).is_some() {
+        format!("{method} has one answer and no stream, so it needs another kind of call")
+    } else {
+        format!("there is no method {method:?}")
+    };
+    Error::new(Code::Unimplemented, message)
+}
+
+fn no_such_run(run: &str) -> Error {
+    Error::new(Code::NotFound, format!("there is no run {run:?}"))
+}

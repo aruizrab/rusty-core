@@ -12,20 +12,22 @@ use wire::GmmMessage as Wire;
 
 use super::{
     AccessType, Algorithm, DecodeError, EncodeError, GmmCause, IdentityType, KeySet,
-    MobileIdentity, NasContainer, RegistrationKind, RequestType, ServiceType, Timer,
+    MobileIdentity, NasContainer, RefusedSlice, RegistrationKind, RequestType, ServiceType, Timer,
     UeSecurityCapability,
     convert::{
         access_from_wire, access_to_wire, areas_from_wire, areas_to_wire, capability_from_wire,
         capability_to_wire, cause_from_wire, cause_to_wire, dnn_from_wire, dnn_to_wire,
         identity_from_wire, identity_to_wire, identity_type_from_wire, identity_type_to_wire,
         key_set_from_wire, key_set_to_wire, kind_from_wire, kind_to_wire, left_access_from_wire,
-        left_access_to_wire, request_from_wire, request_to_wire, s_tmsi_from_wire, s_tmsi_to_wire,
-        service_from_wire, service_to_wire, sessions_from_wire, sessions_to_wire, slice_from_wire,
-        slice_to_wire, slices_from_wire, slices_to_wire, timer_from_wire, timer_to_wire,
+        left_access_to_wire, refused_from_wire, refused_to_wire, request_from_wire,
+        request_to_wire, s_tmsi_from_wire, s_tmsi_to_wire, service_from_wire, service_to_wire,
+        sessions_from_wire, sessions_to_wire, slice_from_wire, slice_to_wire, slices_from_wire,
+        slices_to_wire, timer_from_wire, timer_to_wire,
     },
     envelope::Pdu,
     sm::{back_off_from_wire, back_off_to_wire},
 };
+use crate::{eap, sbi::Challenge};
 
 /// Octets that ABBA has at least (TS 24.501 §9.11.3.10).
 const MIN_ABBA_LEN: usize = 2;
@@ -273,6 +275,8 @@ pub struct RegistrationAccept {
     pub tracking_areas: Option<Vec<Tai>>,
     /// The slices it may use, 1 to 8.
     pub allowed_slices: Option<Vec<Snssai>>,
+    /// The slices that it asked for and may not use, up to 8.
+    pub refused_slices: Vec<RefusedSlice>,
     /// The sessions that the network has. If they are named, the phone drops all others.
     pub sessions: Option<BTreeSet<PduSessionId>>,
     /// How often it has to say that it is still there, T3512.
@@ -301,6 +305,7 @@ impl Convert for RegistrationAccept {
             },
             tracking_areas: wire.tai_list.as_ref().and_then(areas_from_wire),
             allowed_slices: wire.allowed_nssai.as_ref().and_then(slices_from_wire),
+            refused_slices: (wire.rejected_nssai.as_ref()).map_or_else(Vec::new, refused_from_wire),
             sessions: status_from_wire(wire.pdu_session_status),
             periodic_update_timer: wire.t3512_value.as_ref().and_then(timer_from_wire),
         })
@@ -318,8 +323,46 @@ impl Convert for RegistrationAccept {
         wire.allowed_nssai = (self.allowed_slices.as_ref())
             .map(|slices| slices_to_wire(slices, "allowed_slices"))
             .transpose()?;
+        wire.rejected_nssai = refused_to_wire(&self.refused_slices)?;
         wire.pdu_session_status = status_to_wire(self.sessions.as_ref())?;
         wire.t3512_value = self.periodic_update_timer.map(timer_to_wire).transpose()?;
+        Ok(wire)
+    }
+}
+
+/// The network refuses a phone (TS 24.501 §8.2.9).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RegistrationReject {
+    /// Why.
+    pub cause: GmmCause,
+    /// The slices that it asked for and may not use, up to 8.
+    pub refused_slices: Vec<RefusedSlice>,
+}
+
+impl RegistrationReject {
+    /// A refusal that is not about slices.
+    #[must_use]
+    pub const fn new(cause: GmmCause) -> Self {
+        Self {
+            cause,
+            refused_slices: Vec::new(),
+        }
+    }
+}
+
+impl Convert for RegistrationReject {
+    type Wire = wire::RegistrationReject;
+
+    fn from_wire(wire: Self::Wire) -> Result<Self, DecodeError> {
+        Ok(Self {
+            cause: cause_from_wire(wire.fgmm_cause),
+            refused_slices: (wire.rejected_nssai.as_ref()).map_or_else(Vec::new, refused_from_wire),
+        })
+    }
+
+    fn to_wire(&self) -> Result<Self::Wire, EncodeError> {
+        let mut wire = Self::Wire::new(cause_to_wire(self.cause));
+        wire.rejected_nssai = refused_to_wire(&self.refused_slices)?;
         Ok(wire)
     }
 }
@@ -348,8 +391,6 @@ macro_rules! empty_messages {
 empty_messages! {
     /// The phone took over what the network assigned (TS 24.501 §8.2.8).
     RegistrationComplete is RegistrationComplete,
-    /// The network does not believe the phone (TS 24.501 §8.2.5).
-    AuthenticationReject is AuthenticationReject,
     /// The network lets a phone go that asked for it (TS 24.501 §8.2.13).
     DeregistrationAccept is DeregistrationAcceptUeOriginating,
     /// The phone goes because the network told it to (TS 24.501 §8.2.15).
@@ -381,8 +422,6 @@ macro_rules! cause_messages {
 }
 
 cause_messages! {
-    /// The network refuses a phone (TS 24.501 §8.2.9).
-    RegistrationReject,
     /// The phone refuses the security mode (TS 24.501 §8.2.27).
     SecurityModeReject,
     /// Reports an error (TS 24.501 §8.2.29).
@@ -616,7 +655,7 @@ fn deregistration_type(access: AccessType) -> wire::DeRegistrationType {
     wire::DeRegistrationType::new(left_access_to_wire(access).into())
 }
 
-/// The network challenges a phone with 5G AKA (TS 24.501 §8.2.1).
+/// The network challenges a phone (TS 24.501 §8.2.1).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AuthenticationRequest {
     /// The number of the keys that this will make.
@@ -624,55 +663,88 @@ pub struct AuthenticationRequest {
     /// ABBA, which binds the keys to the features of the network
     /// (TS 33.501 §A.7.1). At least 2 octets.
     pub abba: Vec<u8>,
-    /// RAND.
-    pub rand: [u8; 16],
-    /// AUTN.
-    pub autn: [u8; 16],
+    /// What the phone has to answer.
+    pub challenge: AuthenticationChallenge,
+}
+
+/// What a phone has to answer. Which of the two it is tells it the method.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum AuthenticationChallenge {
+    /// 5G-AKA.
+    FiveGAka(Challenge),
+    /// A request of EAP (§8.2.1.5).
+    Eap(eap::Packet),
 }
 
 impl Convert for AuthenticationRequest {
     type Wire = wire::AuthenticationRequest;
 
     fn from_wire(wire: Self::Wire) -> Result<Self, DecodeError> {
-        let abba = wire.abba.value.to_vec();
-        if abba.len() < MIN_ABBA_LEN {
-            return Err(DecodeError::InvalidMandatory);
-        }
-        let rand = wire.authentication_parameter_rand;
-        let autn = wire.authentication_parameter_autn;
+        let abba = abba_from_wire(&wire.abba).ok_or(DecodeError::InvalidMandatory)?;
+        // One or the other is there (§8.2.1.2, §8.2.1.3 and §8.2.1.5).
+        let challenge = if let Some(packet) = wire.eap_message {
+            AuthenticationChallenge::Eap(eap_from_wire(&packet)?)
+        } else {
+            let rand = wire.authentication_parameter_rand;
+            let autn = wire.authentication_parameter_autn;
+            AuthenticationChallenge::FiveGAka(Challenge {
+                rand: (rand.as_ref().and_then(|rand| rand.rand().copied()))
+                    .ok_or(DecodeError::Conditional)?,
+                autn: (autn.as_ref().and_then(|autn| autn.autn().copied()))
+                    .ok_or(DecodeError::Conditional)?,
+            })
+        };
         Ok(Self {
             key_set: key_set_from_wire(wire.ngksi).ok_or(DecodeError::InvalidMandatory)?,
             abba,
-            // Both are there unless the network uses EAP (§8.2.1.2, §8.2.1.3),
-            // which is not implemented.
-            rand: (rand.as_ref().and_then(|rand| rand.rand().copied()))
-                .ok_or(DecodeError::Conditional)?,
-            autn: (autn.as_ref().and_then(|autn| autn.autn().copied()))
-                .ok_or(DecodeError::Conditional)?,
+            challenge,
         })
     }
 
     fn to_wire(&self) -> Result<Self::Wire, EncodeError> {
-        if !(MIN_ABBA_LEN..=255).contains(&self.abba.len()) {
-            return Err(EncodeError::Invalid("abba"));
-        }
-        let abba = wire::Abba::new(self.abba.clone());
+        let abba = abba_to_wire(&self.abba)?;
         let mut wire = Self::Wire::new(key_set_to_wire(Some(self.key_set)), abba);
-        wire.authentication_parameter_rand =
-            Some(wire::AuthenticationParameterRand::from_rand(self.rand));
-        wire.authentication_parameter_autn =
-            Some(wire::AuthenticationParameterAutn::from_autn(self.autn));
+        match &self.challenge {
+            AuthenticationChallenge::FiveGAka(Challenge { rand, autn }) => {
+                wire.authentication_parameter_rand =
+                    Some(wire::AuthenticationParameterRand::from_rand(*rand));
+                wire.authentication_parameter_autn =
+                    Some(wire::AuthenticationParameterAutn::from_autn(*autn));
+            }
+            AuthenticationChallenge::Eap(packet) => wire.eap_message = Some(eap_to_wire(packet)),
+        }
         Ok(wire)
     }
+}
+
+fn abba_from_wire(abba: &wire::Abba) -> Option<Vec<u8>> {
+    (abba.value.len() >= MIN_ABBA_LEN).then(|| abba.value.to_vec())
+}
+
+fn abba_to_wire(abba: &[u8]) -> Result<wire::Abba, EncodeError> {
+    if !(MIN_ABBA_LEN..=255).contains(&abba.len()) {
+        return Err(EncodeError::Invalid("abba"));
+    }
+    Ok(wire::Abba::new(abba.to_vec()))
+}
+
+fn eap_from_wire(packet: &wire::EapMessage) -> Result<eap::Packet, DecodeError> {
+    (packet.value.to_vec().try_into()).map_err(|_| DecodeError::Conditional)
+}
+
+fn eap_to_wire(packet: &eap::Packet) -> wire::EapMessage {
+    wire::EapMessage::new(packet.octets().to_vec())
 }
 
 /// The phone answers the challenge (TS 24.501 §8.2.2).
 ///
 /// `Debug` does not show the answer.
 #[derive(Clone, PartialEq, Eq)]
-pub struct AuthenticationResponse {
-    /// RES*.
-    pub res_star: [u8; 16],
+pub enum AuthenticationResponse {
+    /// RES*, for 5G-AKA.
+    ResStar([u8; 16]),
+    /// A response of EAP. It can also say that the phone does not accept the challenge.
+    Eap(eap::Packet),
 }
 
 impl fmt::Debug for AuthenticationResponse {
@@ -685,18 +757,48 @@ impl Convert for AuthenticationResponse {
     type Wire = wire::AuthenticationResponse;
 
     fn from_wire(wire: Self::Wire) -> Result<Self, DecodeError> {
+        if let Some(packet) = wire.eap_message {
+            return eap_from_wire(&packet).map(Self::Eap);
+        }
         let parameter = wire.authentication_response_parameter;
-        Ok(Self {
-            res_star: (parameter.as_ref().and_then(|p| p.res_star().copied()))
-                .ok_or(DecodeError::Conditional)?,
-        })
+        (parameter.as_ref().and_then(|p| p.res_star().copied()))
+            .map(Self::ResStar)
+            .ok_or(DecodeError::Conditional)
     }
 
     fn to_wire(&self) -> Result<Self::Wire, EncodeError> {
         let mut wire = Self::Wire::new();
-        wire.authentication_response_parameter = Some(
-            wire::AuthenticationResponseParameter::from_res_star(self.res_star),
-        );
+        match self {
+            Self::ResStar(res_star) => {
+                wire.authentication_response_parameter = Some(
+                    wire::AuthenticationResponseParameter::from_res_star(*res_star),
+                );
+            }
+            Self::Eap(packet) => wire.eap_message = Some(eap_to_wire(packet)),
+        }
+        Ok(wire)
+    }
+}
+
+/// The network does not believe the phone (TS 24.501 §8.2.5).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct AuthenticationReject {
+    /// What EAP says about that, if the network used it.
+    pub eap: Option<eap::Packet>,
+}
+
+impl Convert for AuthenticationReject {
+    type Wire = wire::AuthenticationReject;
+
+    fn from_wire(wire: Self::Wire) -> Result<Self, DecodeError> {
+        // What is no EAP packet counts as absent (§7.7.1).
+        let eap = wire.eap_message.and_then(|it| eap_from_wire(&it).ok());
+        Ok(Self { eap })
+    }
+
+    fn to_wire(&self) -> Result<Self::Wire, EncodeError> {
+        let mut wire = Self::Wire::new();
+        wire.eap_message = self.eap.as_ref().map(eap_to_wire);
         Ok(wire)
     }
 }
@@ -801,6 +903,17 @@ pub struct SecurityModeCommand {
     /// Whether the phone has to send its whole request again, because the network
     /// got only a part or could not check it (RINMR, TS 24.501 §9.11.3.12).
     pub resend_request: bool,
+    /// Says that EAP succeeded, if the keys come from it.
+    pub eap: Option<EapSuccess>,
+}
+
+/// What a Security Mode Command adds if the keys come from EAP.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EapSuccess {
+    /// The packet that says it (§8.2.25.6).
+    pub packet: eap::Packet,
+    /// The same ABBA as in the challenge (§8.2.25.7).
+    pub abba: Vec<u8>,
 }
 
 impl Convert for SecurityModeCommand {
@@ -812,6 +925,13 @@ impl Convert for SecurityModeCommand {
         // (TS 24.007 §11.4.2).
         let algorithm =
             |number| Algorithm::from_number(number).ok_or(DecodeError::InvalidMandatory);
+        // What is no EAP packet counts as absent (§7.7.1).
+        let packet = wire.eap_message.and_then(|it| eap_from_wire(&it).ok());
+        let eap = packet.map(|packet| {
+            let abba = wire.abba.as_ref().and_then(abba_from_wire);
+            let abba = abba.ok_or(DecodeError::Conditional)?;
+            Ok(EapSuccess { packet, abba })
+        });
         Ok(Self {
             ciphering: algorithm(algorithms >> 4)?,
             integrity: algorithm(algorithms & 0x0F)?,
@@ -820,6 +940,7 @@ impl Convert for SecurityModeCommand {
                 .ok_or(DecodeError::InvalidMandatory)?,
             resend_request: (wire.additional_5g_security_information)
                 .is_some_and(|information| information.rinmr()),
+            eap: eap.transpose()?,
         })
     }
 
@@ -832,6 +953,10 @@ impl Convert for SecurityModeCommand {
         );
         wire.additional_5g_security_information = (self.resend_request)
             .then(|| wire::Additional5gSecurityInformation::from_flags(true, false));
+        if let Some(EapSuccess { packet, abba }) = &self.eap {
+            wire.eap_message = Some(eap_to_wire(packet));
+            wire.abba = Some(abba_to_wire(abba)?);
+        }
         Ok(wire)
     }
 }

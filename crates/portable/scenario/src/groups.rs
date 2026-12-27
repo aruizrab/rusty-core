@@ -11,8 +11,8 @@ use serde::Serialize;
 use sha2::{Digest, Sha256};
 
 use crate::{
-    Action, Device, GroupTraffic, Movement, Name, OpenSession, Phone, Scenario, SessionType, Step,
-    Subscription, Traffic, as_nanos, file::DEFAULT_SESSION,
+    Action, Authentication, Device, GroupTraffic, Movement, Name, OpenSession, Phone, Scenario,
+    SessionType, Step, Subscription, Traffic, as_nanos, file::DEFAULT_SESSION,
 };
 
 /// Phones that have the same configuration.
@@ -32,10 +32,17 @@ pub struct Group {
     pub gnbs: Vec<Name>,
     /// What the core knows about its phones.
     pub subscription: Subscription,
+    /// How its phones and the core authenticate each other.
+    #[serde(skip_serializing_if = "Authentication::is_default")]
+    pub authentication: Authentication,
     /// The only slice in their subscription. If absent, they may use every slice of the
     /// network.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub slice: Option<Snssai>,
+    /// The slices that its phones ask for, up to 8. If absent, they ask for none, and the core
+    /// gives them the default one.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub requested_slices: Vec<Snssai>,
     /// When its phones register.
     pub arrival: Arrival,
     /// How long after it starts to register each phone opens a data session, or later once it is
@@ -133,7 +140,9 @@ impl Scenario {
                     supi: group.supi(index),
                     gnb: gnb.clone(),
                     subscription: group.subscription,
+                    authentication: group.authentication,
                     slice: group.slice,
+                    requested_slices: group.requested_slices.clone(),
                     movement: group.movement(self.seed, index, &all),
                 };
                 (group_name.of_phone(index), phone)

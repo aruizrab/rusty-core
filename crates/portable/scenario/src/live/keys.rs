@@ -13,8 +13,8 @@ use serde::Deserialize;
 use serde_saphyr::{Location, Spanned};
 
 use super::{Configuration, check_format};
-use crate::Problem;
 use crate::file::{self, Problems};
+use crate::{Authentication, Problem};
 
 /// The subscribers of a core in real time, and the keys that reveal concealed identities.
 ///
@@ -46,6 +46,8 @@ pub struct SubscriberSection {
     pub k: K,
     /// The operator's part of Milenage, bound to `k`.
     pub opc: Opc,
+    /// How the phone and the core authenticate each other.
+    pub authentication: Authentication,
     /// The slices that the phone may use, sorted: some of the network, or all.
     pub slices: Vec<Snssai>,
 }
@@ -74,6 +76,8 @@ struct SubscriberFile {
     supi: Spanned<String>,
     k: Spanned<String>,
     opc: Spanned<String>,
+    #[serde(default, deserialize_with = "file::present")]
+    authentication: Option<Spanned<String>>,
     #[serde(default, deserialize_with = "file::present")]
     slices: Option<Spanned<Vec<Spanned<String>>>>,
 }
@@ -156,11 +160,13 @@ impl KeyFile {
             let what = "a key of 32 hexadecimal digits";
             let k = expect(&subscriber.k, what, &mut problems, octets);
             let opc = expect(&subscriber.opc, what, &mut problems, octets);
+            let authentication = subscriber.authentication(&mut problems);
             let slices = subscriber.slices(configuration, &mut problems);
             if let (Some(supi), Some(k), Some(opc)) = (supi, k, opc) {
                 let subscriber = SubscriberSection {
                     k: K::from_bytes(k),
                     opc: Opc::from_bytes(opc),
+                    authentication,
                     slices,
                 };
                 subscribers.insert(supi, subscriber);
@@ -179,6 +185,18 @@ impl KeyFile {
 }
 
 impl SubscriberFile {
+    fn authentication(&self, problems: &mut Problems) -> Authentication {
+        let method = self.authentication.as_ref().and_then(|method| {
+            let what = "`5g_aka` or `eap_aka_prime`";
+            expect(method, what, problems, |text| match text {
+                "5g_aka" => Some(Authentication::FiveGAka),
+                "eap_aka_prime" => Some(Authentication::EapAkaPrime),
+                _ => None,
+            })
+        });
+        method.unwrap_or_default()
+    }
+
     fn slices(&self, configuration: &Configuration, problems: &mut Problems) -> Vec<Snssai> {
         let Some(slices) = &self.slices else {
             return configuration.slices.clone();

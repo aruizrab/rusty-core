@@ -4,14 +4,15 @@
 outside, such as [UERANSIM](https://github.com/aligungr/UERANSIM).
 
 **It is not in released programs yet** ([#369](https://github.com/aruizrab/rusty-core/issues/369)), because it is not complete:
-phones can use TCP only through a [TUN device](#a-tun-device), and no outside simulator was tried. Until then, build it yourself,
-on Linux, and keep it on your own machine or in a network that only you use:
+no outside simulator was tried. Until then, build it yourself, on Linux, and keep it on your own machine or in a network that only you use:
 
 ```sh
 cargo build --release --features run
 sudo setcap cap_net_raw+p target/release/rusty-core    # Not needed as root, or if the kernel has SCTP.
 target/release/rusty-core run core.yaml keys.yaml runs/first
 ```
+
+It also runs [in a container](container.md), where one command starts it with UERANSIM.
 
 It reads a [configuration](#configuration) and a file with [keys](#keys), prints what happens as `sim` does, and goes on
 until it is interrupted with Ctrl+C or gets the signal TERM. With a directory at the end, it also
@@ -55,14 +56,17 @@ n6:
 gnbs:                        # Who may attach. Every gNB if absent.
   - id: 000001/24            # The number in hexadecimal, and its size in bits.
     addresses: [127.0.0.1]   # Those that it has on N2 and N3.
+metrics:                     # Prometheus can ask for measurements. Not at all if absent.
+  address: 127.0.0.5         # Where it asks.
+  port: 9464
 capture:
   interfaces: [n2, n3, n4]   # What to capture, if the run is recorded. Nothing if absent.
-  measure_every: 1s          # The length of the intervals for measurements.
+  measure_every: 1s          # The length of the intervals for measurements, also those for Prometheus.
   real_identities: false     # Record who the phones are, and not others in their place.
   user_packets: false        # Record what the phones send and receive, and not zeros.
 ```
 
-The values are the defaults, except for the second slice, `n6`, the gNBs and the interfaces. With them, the core can only be reached
+The values are the defaults, except for the second slice, `n6`, the gNBs, `metrics` and the interfaces. With them, the core can only be reached
 from its own machine. A simulator there usually takes `127.0.0.1` for itself, so the core has another address.
 
 gNBs are told the addresses, so each has to be one that the machine has, and "any address" is not possible. Before you
@@ -96,16 +100,25 @@ What works and what does not:
 |---|---|---|
 | Ping | If Linux lets the program send them. If not, the program says so at the start | Yes |
 | UDP, for example DNS | Yes, but hosts cannot write first, and answers of more than 65,463 octets get lost | Yes |
-| TCP | Not yet ([#29](https://github.com/aruizrab/rusty-core/issues/29)) | Yes |
+| TCP | Yes, but hosts cannot connect to phones | Yes |
 | Everything else in IPv4, packets in fragments | No | Yes, but no packets with IPv4 options |
 | IPv6 | No | No |
 
 A phone does not hear that an address is closed. It only gets no answer. With sockets, the same happens if a host cannot
-be reached ([#393](https://github.com/aruizrab/rusty-core/issues/393)). The program says once a second how many packets
+be reached by a ping or UDP ([#393](https://github.com/aruizrab/rusty-core/issues/393)). With TCP, the phone hears that the
+connection was refused. The program says once a second how many packets
 it refused.
 
 With sockets, a phone can have 64 conversations at once, in all of its data sessions together, and all phones 512. For one more, it gives
-up the one in which it was silent for longest. If all phones together have too many, one of those with the most does. A conversation also ends when the phone sends nothing for five minutes, or for pings one minute.
+up the one in which it was silent for longest. If all phones together have too many, one of those with the most does. A conversation also ends when the phone sends nothing for five minutes, for pings one minute, and for TCP two hours and four
+minutes. A phone does not hear of it until it sends something in a connection that ended this way.
+
+With sockets, a TCP connection of a phone consists of two: the core answers the phone in the name of the host, and has a
+connection of its own to that host. The phone is only connected once the host has answered. But the host gets a little later
+what the phone knows to have arrived, and it does not see how the TCP of the phone behaves. To test that, use a TUN device. Up to
+128 KiB wait in the core for each direction, so with all 512 connections full they take 128 MiB of memory.
+
+[How fast it is](performance.md#packets-of-phones-in-real-networks), and which setting of Linux it needs for that, is on another page.
 
 Sockets carry pings only if Linux lets normal users send them. That is a setting, with the lowest and the highest number of their group. Docker
 usually opens it for its containers. Elsewhere, for example for everybody:
@@ -143,6 +156,7 @@ undo that, except for `ip_forward`. If nothing else on the machine needs it, suc
   packets, as Docker sets it, needs a rule for the device.
 - If your own network has addresses in `10.0.0.0/9`, the route takes them away from the machine. Use a container or
   another network namespace then.
+- Phones can write to each other through the kernel if `allow` opens their addresses, for example with `10.0.0.0/8`.
 - There is no limit on conversations. With `masquerade`, the kernel remembers each of them, and has one limit for those of
   all phones and of the machine itself (`net.netfilter.nf_conntrack_max`). So a phone that opens very many can disturb
   the others and the machine.
@@ -200,6 +214,30 @@ for `n2` and `n3`, and `192.168.99.2` in the list of gNBs. WireGuard lets that a
 machine with this key, and the firewall rule drops packets that claim it outside of the tunnel. Without the rule, a
 machine in the same network could still send them.
 
+## Prometheus
+
+With `metrics` in the configuration, Prometheus can ask the running core for its [measurements](datasets.md#measurements).
+`metrics: {}` is enough on the same machine. They have the names, labels and values that a recording has. In the
+configuration of Prometheus:
+
+```yaml
+scrape_configs:
+  - job_name: rusty-core
+    scrape_interval: 1s # The same as `measure_every`.
+    static_configs:
+      - targets: ["127.0.0.5:9464"]
+```
+
+- It gets the values of the last interval that ended. If it asks less often than `measure_every`, it misses what the
+  others had, except in the totals, whose names end in `_total`. So give both the same length, for example 15 seconds.
+- Until the first interval ends, there is nothing. A mean or longest time is missing if nothing was timed in the interval.
+- Totals start at 0 with the core.
+
+**Whoever reaches the port can read the measurements**, without a password or encryption. They say how many phones and
+sessions there are, by slice, and how much traffic, but not who the phones are. By default only the same machine reaches
+it. To open it to others, name an address of the machine that they reach, or `0.0.0.0` for all, and let a firewall or a
+[tunnel](#who-may-attach) decide who gets there. At most 16 can ask at the same time.
+
 ## What a recording says about people
 
 If the phones belong to real people, a recording is personal data. By default it leaves out their permanent identities and
@@ -244,6 +282,7 @@ subscribers:
   - supi: imsi-999700000000001
     k: ...                   # 32 hexadecimal digits, as in the SIM.
     opc: ...                 # The same. OPc, not OP.
+    authentication: 5g_aka   # Or eap_aka_prime. 5g_aka if absent.
     slices: [1]              # Some of the network. All if absent. The lowest is the default.
 ```
 

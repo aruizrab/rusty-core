@@ -1,21 +1,37 @@
 //! Puts messages into SCTP packets over IPv6, as they would cross a network.
 //!
-//! A simulation has no transport below N2, so this makes up what the packets
+//! A simulation has no transport below N2 and Xn, so this makes up what the packets
 //! need: addresses, tags and numbers. It adds no packets of its own, so there is no
 //! handshake and no acknowledgement. The capture looks like one that began when the
 //! associations were already up.
 
 use std::collections::BTreeMap;
-use std::net::Ipv6Addr;
 
 use rusty_core_node::NodeId;
 use rusty_core_sctp::packet::{Builder, COMMON_HEADER_LEN, Chunk, Data};
+use rusty_core_setup::signaling_address as address;
 
-/// The port on which an AMF listens (TS 38.412 §7). A gNB can send from any port, and
-/// here it uses the same.
-const NGAP_PORT: u16 = 38412;
-/// The payload protocol identifier of NGAP (TS 38.412 §7).
-const NGAP_PROTOCOL: u32 = 60;
+/// What an interface carries in its associations.
+#[derive(Clone, Copy)]
+pub(crate) struct Protocol {
+    /// Where it listens. It can come from any port, and here it uses the same.
+    port: u16,
+    /// Its payload protocol identifier.
+    identifier: u32,
+}
+
+impl Protocol {
+    /// Between gNB and AMF (TS 38.412 §7).
+    pub(crate) const NGAP: Self = Self {
+        port: 38412,
+        identifier: 60,
+    };
+    /// Between two gNBs (TS 38.422 §7).
+    pub(crate) const XNAP: Self = Self {
+        port: 38422,
+        identifier: 61,
+    };
+}
 
 const IPV6_HEADER: usize = 40;
 /// The most that fits in one packet. Only a longer message is split, so that nearly
@@ -29,15 +45,15 @@ const MAX_PART: usize = {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Stream {
     /// For what concerns no single phone. It needs a stream of its own
-    /// (TS 38.412 §7).
+    /// (TS 38.412 §7, TS 38.422 §7).
     Common,
     /// For everything about phones.
     Phones,
 }
 
-/// All associations of a run.
-#[derive(Default)]
+/// All associations of an interface.
 pub(crate) struct Associations {
+    protocol: Protocol,
     /// By sender and receiver.
     directions: BTreeMap<(NodeId, NodeId), Direction>,
 }
@@ -53,6 +69,13 @@ struct Direction {
 }
 
 impl Associations {
+    pub(crate) const fn new(protocol: Protocol) -> Self {
+        Self {
+            protocol,
+            directions: BTreeMap::new(),
+        }
+    }
+
     /// The packets that carry a message. There is one, unless the message is longer
     /// than a packet can be, or is empty, which SCTP cannot carry.
     pub(crate) fn packets(
@@ -81,11 +104,11 @@ impl Associations {
                 number: direction.transmission_number,
                 stream: stream as u16,
                 sequence: *sequence_number,
-                protocol: NGAP_PROTOCOL,
+                protocol: self.protocol.identifier,
                 payload: part,
             };
             direction.transmission_number = direction.transmission_number.wrapping_add(1);
-            packet(from, to, direction.verification_tag, chunk)
+            packet(self.protocol, [from, to], direction.verification_tag, chunk)
         });
         let packets = packets.collect();
         *sequence_number = sequence_number.wrapping_add(1);
@@ -93,15 +116,13 @@ impl Associations {
     }
 }
 
-/// The address of a node: its identifier in the range that is reserved for
-/// documentation (RFC 3849), so that it belongs to nobody.
-pub(crate) fn address(node: NodeId) -> Ipv6Addr {
-    const PREFIX: u128 = 0x2001_0db8 << 96;
-    Ipv6Addr::from_bits(PREFIX | u128::from(node.as_u64()))
-}
-
-fn packet(from: NodeId, to: NodeId, verification_tag: u32, chunk: Data<'_>) -> Vec<u8> {
-    let sctp = Builder::new(NGAP_PORT, NGAP_PORT, verification_tag).with(&Chunk::Data(chunk));
+fn packet(
+    Protocol { port, .. }: Protocol,
+    [from, to]: [NodeId; 2],
+    verification_tag: u32,
+    chunk: Data<'_>,
+) -> Vec<u8> {
+    let sctp = Builder::new(port, port, verification_tag).with(&Chunk::Data(chunk));
     let sctp = sctp.finish();
     let length = u16::try_from(sctp.len()).expect("a part is at most MAX_PART long");
     let mut packet = Vec::with_capacity(IPV6_HEADER + sctp.len());
@@ -125,7 +146,7 @@ mod tests {
 
     #[test]
     fn a_packet_has_every_field_in_its_place() {
-        let packets = Associations::default().packets(A, B, Stream::Phones, &[0xAA; 5]);
+        let packets = Associations::new(Protocol::NGAP).packets(A, B, Stream::Phones, &[0xAA; 5]);
         let [packet] = &packets[..] else {
             panic!("{packets:?}")
         };
@@ -153,7 +174,7 @@ mod tests {
 
     #[test]
     fn each_direction_and_stream_counts_by_itself() {
-        let mut associations = Associations::default();
+        let mut associations = Associations::new(Protocol::NGAP);
         let mut send = |from, to, stream| {
             let packets = associations.packets(from, to, stream, &[1]);
             numbers(&packets[0])
@@ -167,7 +188,7 @@ mod tests {
 
     #[test]
     fn a_message_longer_than_a_packet_is_split() {
-        let mut associations = Associations::default();
+        let mut associations = Associations::new(Protocol::NGAP);
         let message: Vec<u8> = (0..=u8::MAX).cycle().take(2 * MAX_PART + 1).collect();
 
         let packets = associations.packets(A, B, Stream::Common, &message);
