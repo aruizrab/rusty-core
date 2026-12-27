@@ -169,8 +169,10 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      # Uses the Node.js of the runner. Comes before the packages, which could put another `node` in its way.
-      - run: npm run check-packages
+      # Uses the Node.js of the runner. Comes before the packages and without `npm run`, because a package
+      # could put another `node` in its way.
+      - run: node check-packages.mjs
+      - run: npm audit
       - run: npm ci # .npmrc keeps packages from running code.
       - run: npm run check
       - run: npm run build

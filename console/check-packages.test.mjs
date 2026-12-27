@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { test } from "node:test";
-import { allowedLicenses, isAllowed, nameOf, packageProblems } from "./check-packages.mjs";
+import { allowedLicenses, isAllowed, nameOf, otherLockFiles, packageProblems } from "./check-packages.mjs";
 
 const allowed = allowedLicenses(await readFile("../deny.toml", "utf8"));
 const now = Date.parse("2026-12-27T12:00:00Z");
@@ -53,6 +53,10 @@ test("another package under the name of one is found", () => {
   assert.equal(nameOf("node_modules/b/node_modules/@c/a"), "@c/a");
   assert.deepEqual(packageProblems(path, { ...entry, name: "a" }, registry, allowed, now), []);
   assert.deepEqual(packageProblems(path, { ...entry, name: "chalk" }, registry, allowed, now), ["is really chalk"]);
+});
+
+test("a file that npm prefers to the lock file is found", () => {
+  assert.deepEqual(otherLockFiles(["package-lock.json", "npm-shrinkwrap.json"]), ["npm-shrinkwrap.json"]);
 });
 
 test("a new version, and one that the registry does not know, are found", () => {

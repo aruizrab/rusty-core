@@ -1,7 +1,9 @@
 // Checks every package in the lock file, also those that only build the console: the file that
 // npm installs is the one that the registry has for this name and version, it is at least seven
 // days old, and has a license that deny.toml allows for our crates. cargo-deny does not see npm.
-import { readFile } from "node:fs/promises";
+// This is against hostile packages. A hostile change of this repository could remove the check
+// itself, so that is for the review.
+import { readdir, readFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 
 const days = 7;
@@ -22,6 +24,11 @@ export function isAllowed(license, allowed) {
   if (/[()]/.test(words) || (words.includes(" OR ") && words.includes(" AND "))) return false;
   if (words.includes(" OR ")) return words.split(" OR ").some((one) => allowed.has(one));
   return words.split(" AND ").every((one) => allowed.has(one));
+}
+
+/** Files that npm would install from instead of the one that this checks. */
+export function otherLockFiles(files) {
+  return files.filter((file) => file === "npm-shrinkwrap.json");
 }
 
 /** The name under which our code finds the package at a path of the lock file. */
@@ -58,6 +65,7 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
   const { packages } = JSON.parse(await readFile("package-lock.json", "utf8"));
   const entries = Object.entries(packages).filter(([path]) => path !== "");
   const problems = (await Promise.all(entries.map(([path, entry]) => check(path, entry, allowed)))).flat();
+  for (const file of otherLockFiles(await readdir("."))) problems.push(`npm uses ${file} instead of package-lock.json`);
   for (const problem of problems) console.error(problem);
   console.log(`${entries.length} packages, ${problems.length} problems`);
   process.exitCode = problems.length || !entries.length ? 1 : 0;
