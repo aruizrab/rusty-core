@@ -87,14 +87,14 @@ const SAYINGS = {
   "gnb PhoneRejected": ({ node }) => `${node} turns the phone away, because it has no AMF.`,
   "smf Associated": () => "The SMF controls the UPF.",
   "amf RegistrationRequested": () => "The phone asks to register. The AMF first checks who it is.",
-  "amf PathSwitched": ({ address }) => address && "The core now sends the packets of the phone to the new gNB.",
+  "amf PathSwitched": ({ address }) => address && "The core now sends the packets of the phone to the new gNB. It keeps its data session.",
   "phone NetworkAuthenticated": () => "The phone has checked that the network is real, and now proves who it is.",
   "phone Secured": () => "From now on, messages of the phone are protected against changes.",
   "phone Registered": () => "The phone is registered.",
   "phone SessionOpened": ({ data }) => `The phone has a data session, with the address ${data?.address?.V4}.`,
   "phone BurstSent": () => "The phone sends a packet to a host on the internet.",
   "phone TrafficReceived": () => "The answer is back at the phone.",
-  "phone HandedOver": ({ address }) => `The phone moves to the other gNB${address ? " and keeps its data session" : ""}.`,
+  "phone HandedOver": () => "The phone moves to the other gNB.",
   "phone ServiceAccepted": () => "The phone is connected again.",
 };
 
@@ -119,7 +119,8 @@ export class Run {
     /**
      * What is played one after the other. Each step has the `index` of its event, `time`, `says`
      * and `trouble`, and a `kind`: a "message", with `from`, `to`, `on`, `name` and `lost`, a
-     * "fault" or a "report" at a `node`.
+     * "fault" or a "report" at a `node`. What went wrong at the moment of a message is in `wrong`, with its
+     * `node` and `text`.
      */
     this.steps = [];
     const byId = new Map(events.map((event) => [event.id, event]));
@@ -159,7 +160,7 @@ export class Run {
         if (!last || time > last.time) this.steps.push({ kind: "report", index, time, node, says: [text], trouble });
         else if (!last.says.includes(text)) {
           last.says.push(text);
-          last.trouble ||= trouble;
+          if (trouble) Object.assign(last, { trouble, wrong: [...(last.wrong ?? []), { node, text }] });
         }
       }
     }
