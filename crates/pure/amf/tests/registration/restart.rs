@@ -5,7 +5,7 @@ use std::time::Duration;
 use rusty_core_amf::{Event, Message as Sent};
 use rusty_core_codec::{
     nas::{self, SecurityContext, UlNasTransport},
-    ngap::{self, AmfUeNgapId, Cause, CauseNas, HandoverCancel, Transfer},
+    ngap::{self, AmfUeNgapId, Cause, CauseNas, HandoverCancel, NasPdu, Transfer},
     sbi::{
         RecoveryTime, Request, nausf,
         nsmf::{
@@ -270,4 +270,29 @@ fn an_amf_that_restarted_counts_on() {
         assert!(!ids.contains(&id));
         ids.push(id);
     }
+}
+
+/// A question about a new session can still have an answer, and so can one to another SMF.
+#[test]
+fn a_restart_leaves_other_questions_open() {
+    let (mut network, mut phone) = with_two_smfs();
+    let creation_open = say(&mut network, &mut phone, wish(8));
+    let other_open = say(&mut network, &mut phone, later(7, 0xD1));
+    let asked = say(&mut network, &mut phone, later(5, 0xD1));
+    let log = answer_update(&mut network, update(&asked.smf), lost());
+    let expected = [Event::PeerRestarted(SMF), released(5), released(6)];
+    assert_eq!(log.reported, expected);
+
+    let asked = creation(&creation_open.smf);
+    answer_creation_in(&mut network, asked, Ok(FIRST), RESTARTED).assert_silent();
+    assert_eq!(known(&network), [7, 8].map(session));
+    let content = Updated {
+        nas: Some(container(0xD3)),
+        gnb: None,
+    };
+    let answer = update(&other_open.other_smf).respond(Ok(content));
+    let answer = nsmf::Message::UpdateSmContextResponse(answer);
+    let log = network.send(OTHER_SMF, Sent::Nsmf(answer));
+    let nas = read(&mut phone, &NasPdu(log.nas().to_vec()));
+    assert_eq!((nas.session, nas.payload), (session(7), container(0xD3)));
 }
