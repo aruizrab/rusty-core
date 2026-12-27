@@ -42,6 +42,40 @@ pub enum Mobility {
     },
 }
 
+impl Mobility {
+    /// Roughly how often a phone turns in this time. For each turn that a phone made since it
+    /// last looked where it is, [`Route::position`] has something to do.
+    #[must_use]
+    pub fn turns(&self, during: Duration) -> u64 {
+        let leg = |centimeters: u64, speed: u32| {
+            let nanos = (u128::from(centimeters) * 10_000_000_000).checked_div(speed.into());
+            let nanos = nanos.and_then(|nanos| u64::try_from(nanos).ok());
+            Duration::from_nanos(nanos.unwrap_or(u64::MAX)).max(SHORTEST_LEG)
+        };
+        let (time, turns) = match self {
+            Self::Still(_) => return 0,
+            Self::Path { places, speed } => {
+                let legs = places.windows(2).map(|ends| match ends {
+                    [from, to] => leg(from.distance(*to), *speed),
+                    _ => Duration::ZERO,
+                });
+                let time = legs.fold(Duration::ZERO, Duration::saturating_add);
+                (time, places.len().saturating_sub(1).max(1) as u64)
+            }
+            // Two random places are about half as far from each other as the edges are long, and
+            // never on average less than a third of the longest way.
+            Self::RandomWaypoint { area, speed, pause } => {
+                let far = leg(area.from.distance(area.to) / 3, *speed);
+                (far.saturating_add(*pause), 1)
+            }
+        };
+        let rounds = during.as_nanos() / time.max(SHORTEST_LEG).as_nanos();
+        u64::try_from(rounds)
+            .unwrap_or(u64::MAX)
+            .saturating_mul(turns)
+    }
+}
+
 /// The way of one phone. It follows from the key alone, whatever else happens.
 ///
 /// Whole numbers are enough for this, so it is the same on every platform.
@@ -170,6 +204,45 @@ impl Area {
 mod tests {
     use super::*;
     use std::vec;
+
+    /// Counts the turns of phones, and compares that with the estimate.
+    #[test]
+    fn the_number_of_turns_is_about_right() {
+        const HOUR: Duration = Duration::from_secs(3600);
+        let line = |x| Area {
+            from: Position::default(),
+            to: Position { x, y: 0 },
+        };
+        let waypoint = |area, pause| Mobility::RandomWaypoint {
+            area,
+            speed: 10_000,
+            pause: Duration::from_secs(pause),
+        };
+        let path = |places: &[i32]| Mobility::Path {
+            places: places.iter().map(|x| Position { x: *x, y: 0 }).collect(),
+            speed: 10_000,
+        };
+        for mobility in [
+            waypoint(SQUARE, 0),
+            waypoint(SQUARE, 5),
+            waypoint(line(10_000), 0),
+            waypoint(line(0), 1),
+            path(&[0, 1000]),
+            path(&[0, 1000, 1000, 5000]),
+        ] {
+            let mut route = Route::new(mobility.clone(), 7, START);
+            route.position(START.after(HOUR));
+            let (found, estimate) = (route.turns, mobility.turns(HOUR));
+            assert!(
+                found < 2 * estimate && estimate < 2 * found,
+                "{found} and {estimate}: {mobility:?}"
+            );
+        }
+        assert_eq!(Mobility::Still(SQUARE).turns(HOUR), 0);
+        assert_eq!(waypoint(line(0), 0).turns(HOUR), 3_600_000);
+        assert_eq!(path(&[0, 0]).turns(HOUR), 3_600_000);
+        assert_eq!(waypoint(line(0), 0).turns(Duration::MAX), u64::MAX);
+    }
 
     const START: Time = Time::from_nanos(5_000_000_000);
     const SQUARE: Area = Area {

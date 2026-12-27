@@ -48,10 +48,18 @@ impl Pace {
             .after(duration(elapsed.as_secs_f64() * self.speed.0))
     }
 
-    /// How long after it started to play the run should be at `time`.
+    /// How long after it started to play the run should be at `time`. It is [due](Pace::due) then,
+    /// not a nanosecond later.
     #[must_use]
     pub fn until(&self, time: Time) -> Duration {
-        duration(time.since(self.from).as_secs_f64() / self.speed.0)
+        let mut elapsed = duration(time.since(self.from).as_secs_f64() / self.speed.0);
+        // The result is rounded, and so is what is due then.
+        let mut more = Duration::from_nanos(1);
+        while self.due(elapsed) < time && elapsed < Duration::MAX {
+            elapsed = elapsed.saturating_add(more);
+            more = more.saturating_mul(2);
+        }
+        elapsed
     }
 }
 
@@ -88,6 +96,21 @@ mod tests {
             assert_eq!(due, from.after(after_a_second));
             assert_eq!(pace.until(due), SECOND);
             assert_eq!(pace.until(Time::ZERO), Duration::ZERO, "it is past that");
+        }
+    }
+
+    #[test]
+    fn a_run_is_due_after_the_time_that_it_takes() {
+        for speed in [0.001, 0.3, 1.0, 3.0, 7.0, 7.3, 1000.0] {
+            let pace = Pace::new(Time::from_nanos(17), Speed::new(speed).unwrap());
+            for nanos in [18, 1_000_000_000, 4_000_000_003, 1 << 50, 1 << 62] {
+                let time = Time::from_nanos(nanos);
+                let wait = pace.until(time);
+                assert!(pace.due(wait) >= time, "{nanos} at {speed}");
+                let exact = Duration::from_nanos(nanos - 17).as_secs_f64() / speed;
+                let too_long = wait.as_secs_f64() - exact;
+                assert!(too_long <= 2e-9 + exact * 1e-15, "{nanos} at {speed}");
+            }
         }
     }
 
