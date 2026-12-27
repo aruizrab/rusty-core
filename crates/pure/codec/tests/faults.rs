@@ -14,9 +14,9 @@ use rusty_core_codec::{
     ngap::{
         AmfUeNgapId, BearerForwarding, BearerId, Cause, CauseMisc, CauseProtocol, ConnectionIds,
         Criticality, CriticalityDiagnostics, EncodeError, Fault, HandoverCommandTransfer,
-        IeDiagnostics, IeError, KGnb, Message, NasPdu, NgReset, ResetType, SetupFailureTransfer,
-        SetupRequestTransfer, SetupResponseTransfer, Transfer, TransferError, TriggeringMessage,
-        without_keys,
+        IeDiagnostics, IeError, KGnb, Message, NasPdu, NgReset, PathNotSwitchedTransfer,
+        RanUeNgapId, ResetType, SessionItem, SetupFailureTransfer, SetupRequestTransfer,
+        SetupResponseTransfer, Transfer, TransferError, TriggeringMessage, without_keys,
     },
     session::{BitRate, FiveQi},
 };
@@ -147,6 +147,58 @@ fn missing_element() {
         let error = Message::decode(&ngap(procedure, ids)).unwrap_err();
         assert!(matches!(error.answer(), Some(Message::ErrorIndication(_))));
     }
+}
+
+/// The failure lists the sessions (TS 38.413 §9.2.3.10), and the number of the AMF has another
+/// identifier in the request (§9.2.3.8).
+#[test]
+fn a_path_switch_request_that_is_not_understood() {
+    const SWITCH: [u8; 3] = [0, 25, 0];
+    const SOURCE_AMF_ID: (u16, u8, &str) = (100, 0, "0002");
+    // The sessions 5 and 6, each with one octet for the SMF.
+    const SESSIONS: (u16, u8, &str) = (76, 0, "01 0005 01AA 0006 01BB");
+    const UNKNOWN: (u16, u8, &str) = (999, 0, "00");
+
+    let whole = [RAN_ID, SOURCE_AMF_ID, SESSIONS, UNKNOWN];
+    let error = Message::decode(&ngap(SWITCH, &whole)).unwrap_err();
+    let unknown = element(999, Criticality::Reject, IeError::NotUnderstood);
+    assert_eq!(error.elements(), [unknown]);
+    let Some(Message::PathSwitchRequestFailure(answer)) = error.answer() else {
+        panic!("{error:?}");
+    };
+    assert_eq!((answer.amf_ue_id.get(), answer.ran_ue_id.0), (2, 1));
+    let transfer = PathNotSwitchedTransfer { cause: REJECT }.encode().unwrap();
+    let released = [5, 6].map(|number| SessionItem {
+        session: PduSessionId::new(number).unwrap(),
+        transfer: transfer.clone(),
+    });
+    assert_eq!(answer.released.as_deref(), Some(&released[..]));
+    assert_eq!(answer.diagnostics.as_ref().unwrap().elements, [unknown]);
+    Message::from(answer).encode().unwrap();
+
+    // Without what the failure needs, an Error Indication names the phone as far as possible.
+    for (elements, amf, ran) in [
+        (&[RAN_ID, SOURCE_AMF_ID, UNKNOWN][..], Some(2), Some(1)),
+        (&[RAN_ID, SESSIONS, UNKNOWN], None, Some(1)),
+        (&[SOURCE_AMF_ID, SESSIONS, UNKNOWN], Some(2), None),
+        // Another message calls the number of the AMF so.
+        (&[RAN_ID, AMF_ID, SESSIONS], None, Some(1)),
+    ] {
+        let error = Message::decode(&ngap(SWITCH, elements)).unwrap_err();
+        let Some(Message::ErrorIndication(answer)) = error.answer() else {
+            panic!("{error:?}");
+        };
+        let ids = (answer.amf_ue_id.map(AmfUeNgapId::get), answer.ran_ue_id);
+        assert_eq!(ids, (amf, ran.map(RanUeNgapId)), "{elements:?}");
+        assert_eq!(answer.cause, Some(REJECT));
+    }
+
+    // In another message, the numbers of these elements mean nothing.
+    let error = Message::decode(&ngap(DOWNLINK, &[RAN_ID, SOURCE_AMF_ID])).unwrap_err();
+    let Some(Message::ErrorIndication(answer)) = error.answer() else {
+        panic!("{error:?}");
+    };
+    assert_eq!(answer.amf_ue_id, None);
 }
 
 /// The receiver carries on without a mandatory element whose criticality is
