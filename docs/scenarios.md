@@ -15,7 +15,7 @@ shows only the name and length, because some messages carry keys. The exit code
 is 0 if the run did what it should, 2 if the command is wrong, and 1 otherwise.
 A run fails if, at the end:
 
-- a gNB is not connected to the core;
+- a gNB is not connected to the core, or not over [Xn](#movement) to another gNB, although it should be;
 - a phone is not registered, although the timeline makes it register, does not make it
   leave after that, and its `subscription` is `valid`;
 - a phone is registered, although the core should not know it or has a wrong key, or
@@ -357,9 +357,15 @@ same gNB again after 1 second at the earliest, and after each further failure wa
 minute. So a phone can stay for up to a minute after the other gNB works again. The wait ends early if a data
 session of the phone is opened or closed.
 
-The gNBs always talk through the AMF, not to each other over Xn
-([#203](https://github.com/aruizrab/rusty-core/issues/203)). Packets that are still at the old gNB when the
-phone has left are lost.
+gNBs connect to each other over Xn if a group with `mobility` uses both. To leave some of these connections
+out, give a gNB the key `xn` with those that it connects to, or `xn: []` for none. Both gNBs have to want the
+connection, and those without the key want all. A capture of `xn` has their messages.
+
+A gNB asks the others once the core has accepted it, or a second later if its identity is higher than theirs, so
+that usually only one of the two asks. It asks again after 5 seconds without an answer. If one of the two
+turns the other down, they have no connection until one asks again. That is after as long as the refusal says,
+or 60 seconds. Phones are not handed over that way yet, but always through the AMF ([#203](https://github.com/aruizrab/rusty-core/issues/203)).
+Packets that are still at the old gNB when the phone has left are lost.
 
 The [event tables](datasets.md#where-phones-are) say where each phone was and what it heard. That is a row
 for each phone and measurement, so choose a longer `measure_every` for many phones.
@@ -443,7 +449,7 @@ too, which only the gNBs learn. The other four have these keys:
 
 | Key | Says | If absent |
 |---|---|---|
-| `interface` | Which messages it strikes: those on the `radio`, `n2`, `n3`, `n4` or `n6`, or between the core functions (`sbi`) | Required |
+| `interface` | Which messages it strikes: those on the `radio`, `n2`, `n3`, `n4`, `n6` or `xn`, or between the core functions (`sbi`) | Required |
 | `from` | Only messages from this node: a gNB, a phone, also one of a group, a core function or `internet` | Any node |
 | `to` | Only messages to this node | Any node |
 | `for` | How long it strikes messages | Until the end |
@@ -457,7 +463,7 @@ A few things to know:
 - A changed message is what the receiver would get if checksums of the network missed the
   change. It can have lasting effects, as on a real network. For example, the AMF can accept a gNB
   under a wrong identity, or refuse it for good.
-- `drop` on `n2` also drops what SCTP would send again, so it stands for a worse failure
+- `drop` on `n2` or `xn` also drops what SCTP would send again, so it stands for a worse failure
   than a lost packet.
 - If several faults strike one message, they do so in alphabetical order of their names. What
   strikes it after `duplicate` does not strike the copy, so a later `delay` can put the original

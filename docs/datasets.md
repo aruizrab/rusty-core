@@ -30,6 +30,7 @@ breaks messages.
 | `n2.pcapng` | The messages between gNBs and the AMF, with those of phones inside | If `interfaces` has `n2` |
 | `n3.pcapng` | The packets of phones in tunnels (GTP-U) between gNBs and the UPF | If `interfaces` has `n3` |
 | `n4.pcapng` | The messages between SMF and UPF (PFCP) | If `interfaces` has `n4` |
+| `xn.pcapng` | The messages between gNBs that [moving phones](scenarios.md#movement) share (XnAP) | If `interfaces` has `xn` |
 | `keys.json` | The test keys of the phones | If `export_keys` in `capture` is `true` |
 | `manifest.json` | What ran, and a checksum of each file above | Always, last |
 | `host.json` | When the run started, how long it took and on what kind of machine | Always |
@@ -122,7 +123,7 @@ is the number of the node, as in its `started` row.
 |---|---|
 | `Dropped` | The message never arrives |
 | `Delayed` | It arrives later, by `by_ns` in `data` |
-| `Changed` | It arrives as in `octets` of this row. These are all zeros if it is an N2 message that cannot be read any more, because nobody can tell where a key is |
+| `Changed` | It arrives as in `octets` of this row. These are all zeros if it is an N2 or Xn message that cannot be read any more, because nobody can tell where a key is |
 | `Duplicated` | A copy arrives too, `after_ns` later. This row is the cause of the copy only |
 | `Restarted` | The node lost its state and starts again |
 | `Disconnected` | The node and `peer` lost their association. Both get an `N2Lost`, which is no real message, except an AMF that restarts at that moment |
@@ -132,7 +133,7 @@ is the number of the node, as in its `started` row.
 |---|---|---|
 | `n1` | Phone and gNB, for the AMF | The NAS message in `octets`. One that its header calls encrypted has no `name`, also with `nea0` |
 | `radio` | Phone and gNB | Everything else on the radio, which is not encoded. User packets are in `octets` |
-| `n2`, `n3`, `n4` | As in the [captures](#capture) | The NGAP, GTP-U or PFCP message in `octets`. It has no `name` if it cannot be read |
+| `n2`, `n3`, `n4`, `xn` | As in the [captures](#capture) | The NGAP, GTP-U, PFCP or XnAP message in `octets`. It has no `name` if it cannot be read |
 | `n6` | UPF and data network | The IP packet in `octets` |
 | `namf`, `nausf`, `nsmf`, `nudm` | Core functions, by the service that they use | The request or response in `data`, because it is not encoded. Octets in it are lists of numbers |
 | `command` | The timeline and a phone, the AMF or an SMF | What the [step](scenarios.md#steps) makes it do |
@@ -291,10 +292,10 @@ so some of what it shows is made up:
 
 - **Time** is virtual and starts at 0, which Wireshark shows as 1 January 1970.
 - **Packets** have correct checksums, and there is one for each message. On N1 there is no packet
-  around the message, only a header that tells Wireshark what it is. On N2 they are
+  around the message, only a header that tells Wireshark what it is. On N2 and Xn they are
   SCTP over IPv6, without a handshake or acknowledgements, as if the capture began
   later. On N3 and N4 they are UDP over IPv4.
-- **Addresses** on N1 and N2 come from the range for documentation. On N3 and N4 they are
+- **Addresses** on N1, N2 and Xn come from the range for documentation. On N3 and N4 they are
   [those that the nodes use](scenarios.md#run). The file has the name of each.
 - **A comment** such as "stands for 100 packets with 135800 octets" marks a packet on N3 that is
   sent in place of others, see [`real_packets`](scenarios.md#traffic).
@@ -308,7 +309,7 @@ Every message is recorded once, when it is sent, even if nobody gets it. So
 [faults](scenarios.md#faults) do not show in a capture: a changed message is there as it was
 before, and a copy is missing. The [event tables](#events) have both.
 
-K_gNB, the key that the AMF gives a gNB, is always replaced by zeros. If a message
+K_gNB, the key that the AMF gives a gNB, and the one that a gNB gives another are always replaced by zeros. If a message
 cannot be decoded, nobody can say where it holds a key, so all of it is zeros. N3 and N4
 carry no keys.
 

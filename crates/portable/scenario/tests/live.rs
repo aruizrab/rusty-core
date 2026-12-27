@@ -161,7 +161,7 @@ network: {plmn: 001-01, slices: [1, 1]}
 n2: {addresses: [0.0.0.0, 192.0.2.1, '::ffff:192.0.2.1']}
 n3: {address: 224.0.0.1}
 n6: {allow: [10.0.0.0/8]}
-capture: {interfaces: [n1, n2, n2], measure_every: 1us}
+capture: {interfaces: [n1, n2, n2, xn], measure_every: 1us}
 ";
     let expected = [
         "2:9: format 2 is not supported, this version reads format 1",
@@ -172,7 +172,8 @@ capture: {interfaces: [n1, n2, n2], measure_every: 1us}
         "6:14: phones reach only a simulated host. Set `access` to `sockets` or `tun` too",
         "7:24: phones outside send N1 inside N2, so capture `n2`",
         "7:32: this interface is already on line 7",
-        "7:52: `measure_every` has to be at least `1ms`",
+        "7:36: gNBs outside do not send Xn to the core",
+        "7:56: `measure_every` has to be at least `1ms`",
     ];
     assert_eq!(problems(Configuration::parse(yaml)), expected);
     let written_as_ipv6 = "n2: {addresses: [\"::ffff:0.0.0.0\", \"::ffff:224.0.0.1\"]}\n";
