@@ -199,9 +199,10 @@ fn a_phone_that_comes_and_goes_leaves_nothing_behind() {
         let position = WAYS_TO_LEAVE.iter().position(|other| other == way);
         states[position.unwrap()].push(network.state());
     }
-    // The first round is different, because nobody has registered before.
+    // The first two rounds are different: nobody has registered before, and the core remembers
+    // the requests of a minute.
     for states in &mut states {
-        states.remove(0);
+        states.drain(..2);
         states.dedup();
         assert_eq!(states.len(), 1);
     }

@@ -22,6 +22,7 @@
 //!
 //! [`HideKeys`]: rusty_core_node::HideKeys
 
+mod answered;
 pub mod namf;
 pub mod nausf;
 pub mod nnssf;
@@ -32,6 +33,7 @@ mod slices;
 
 use core::fmt;
 
+pub use answered::{AnsweredRequests, Arrival};
 use rusty_core_types::{Suci, Supi};
 use serde::{Deserialize, Serialize};
 pub use slices::{InvalidSlices, SubscribedSlices};
@@ -46,7 +48,8 @@ pub trait Operation {
 }
 
 /// Tells the requests of one function apart. It has a meaning only for that
-/// function, which must not use it again while an answer can still arrive.
+/// function, which must not use it again while an answer can still arrive, except to repeat the same
+/// request.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(transparent)]
 pub struct RequestId(pub u64);

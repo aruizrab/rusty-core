@@ -597,7 +597,9 @@ fn gives_up_on_a_udm_that_does_not_answer() {
     let log = core.send(AMF, nausf::Message::Authenticate(request));
     assert_eq!(log.received, []);
 
-    let log = core.wait(Duration::from_secs(5));
+    let log = core.wait(Duration::from_millis(4999));
+    assert_eq!(log.received, []);
+    let log = core.wait(Duration::from_millis(1));
     let result = Err(Error::UpstreamServerError);
     let expected = nausf::Message::AuthenticateResponse(Response { id, result });
     assert_eq!(log.received, [expected]);
@@ -611,6 +613,75 @@ fn gives_up_on_a_udm_that_does_not_answer() {
     let log = core.send(UDM, late);
     assert_eq!(log.received, []);
     assert_eq!(log.reported, [Event::Ignored]);
+}
+
+#[test]
+fn asks_a_udm_again_that_did_not_answer() {
+    let mut core = Core::without_udm();
+    let request = core.request(Authenticate {
+        identity: suci(),
+        serving_network: network("999-70"),
+        resynchronization: None,
+    });
+    let log = core.send(AMF, nausf::Message::Authenticate(request));
+    assert_eq!(log.received, []);
+    let udm = Home::Udm(Core::new().udm().clone());
+    core.sim.insert(UDM, udm, core.sim.now()).unwrap();
+
+    let log = core.wait(Duration::from_secs(1));
+
+    let [nausf::Message::AuthenticateResponse(response)] = &log.received[..] else {
+        panic!("{:?}", log.received);
+    };
+    let answered = Phone::new(1).answer(response.result.as_ref().unwrap(), NAME);
+    assert!(answered.is_some());
+    // It does not ask a third time.
+    let log = core.wait(Duration::from_secs(10));
+    assert_eq!(log.received, []);
+    assert_eq!(log.reported, []);
+}
+
+/// The AMF asks again if no answer comes, and faults can copy a message. A copy gets the same
+/// answer, and does not replace the authentication or look for one that is over.
+#[test]
+fn a_copy_of_a_request_gets_the_same_answer() {
+    for mut core in [Core::new(), Core::with_eap()] {
+        let mut phone = Phone::new(1);
+        let request = core.request(Authenticate {
+            identity: suci(),
+            serving_network: network("999-70"),
+            resynchronization: None,
+        });
+        let question = nausf::Message::Authenticate(request);
+        // The UDM has not answered yet when the second one arrives.
+        let first = core.send_all(AMF, [question.clone(), question.clone()]);
+        assert!(first.reported.contains(&Event::Ignored));
+        core.wait(Duration::from_secs(2));
+        let again = core.send(AMF, question);
+        assert_eq!(first.received.len(), 1);
+        assert_eq!(again.received, first.received);
+        assert_eq!(again.reported, []);
+
+        let nausf::Message::AuthenticateResponse(response) = &first.received[0] else {
+            panic!("{:?}", first.received);
+        };
+        let started = response.result.clone().unwrap();
+        let context = started.context;
+        let question = if let Method::Eap(packet) = &started.method {
+            let packet = Some(phone.answer_eap(packet).unwrap().response);
+            nausf::Message::ContinueEap(core.request(ContinueEap { context, packet }))
+        } else {
+            let answer = Answer::ResStar(phone.answer(&started, NAME).unwrap().res_star);
+            nausf::Message::Confirm(core.request(Confirm { context, answer }))
+        };
+        let first = core.send(AMF, question.clone());
+        assert_eq!(first.reported, [Event::Authenticated(context)]);
+        let again = core.send(AMF, question);
+        assert_eq!(first.received.len(), 1);
+        assert_eq!(again.received, first.received);
+        assert_eq!(again.reported, []);
+        assert!(core.ausf().is_idle());
+    }
 }
 
 #[test]

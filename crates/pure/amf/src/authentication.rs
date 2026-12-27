@@ -63,11 +63,8 @@ impl Amf {
             resynchronization,
         };
         self.enter(id, Step::Challenge { request, identity }, ctx);
-        let question = sbi::Request {
-            id: self.phones.ask(id),
-            operation,
-        };
-        self.ask_ausf(nausf::Message::Authenticate(question), ctx);
+        let question = |id| nausf::Message::Authenticate(sbi::Request { id, operation }).into();
+        self.ask(id, self.config.ausf, question, ctx);
     }
 
     /// Passes the challenge, or whatever else the home network says with EAP, on to the phone
@@ -226,19 +223,13 @@ impl Amf {
     }
 
     fn continue_eap(&mut self, id: AmfUeNgapId, operation: ContinueEap, ctx: &mut Ctx<'_, Self>) {
-        let question = sbi::Request {
-            id: self.phones.ask(id),
-            operation,
-        };
-        self.ask_ausf(nausf::Message::ContinueEap(question), ctx);
+        let question = |id| nausf::Message::ContinueEap(sbi::Request { id, operation }).into();
+        self.ask(id, self.config.ausf, question, ctx);
     }
 
     fn confirm(&mut self, id: AmfUeNgapId, operation: Confirm, ctx: &mut Ctx<'_, Self>) {
-        let question = sbi::Request {
-            id: self.phones.ask(id),
-            operation,
-        };
-        self.ask_ausf(nausf::Message::Confirm(question), ctx);
+        let question = |id| nausf::Message::Confirm(sbi::Request { id, operation }).into();
+        self.ask(id, self.config.ausf, question, ctx);
     }
 
     /// Starts to protect the messages of a phone that proved who it is

@@ -19,7 +19,7 @@ use rusty_core_codec::{
     },
 };
 use rusty_core_crypto::key::KGnb;
-use rusty_core_node::Ctx;
+use rusty_core_node::{Ctx, NodeId};
 use rusty_core_types::{Guti, Snssai, Tmsi};
 
 use crate::{
@@ -28,7 +28,7 @@ use crate::{
     deregistration::leaves_this_access,
     n2::send_ngap,
     nas_transport::{FirstRequest, first_request, read_unverified, uses_new_keys},
-    phones::{Registration, Repaired, Request, Step},
+    phones::{Question, Registration, Repaired, Request, Step},
     refusal::{no_slices, refusal_by_ausf, refusal_by_udm},
     slices,
 };
@@ -594,11 +594,8 @@ impl Amf {
             supi,
             guami: self.config.guami,
         };
-        let question = sbi::Request {
-            id: self.phones.ask(id),
-            operation,
-        };
-        self.ask_udm(nudm::Message::RegisterAmf(question), ctx);
+        let question = |id| nudm::Message::RegisterAmf(sbi::Request { id, operation }).into();
+        self.ask(id, self.config.udm, question, ctx);
     }
 
     /// Asks the UDM what the phone may do (step 14b).
@@ -613,11 +610,9 @@ impl Amf {
             return;
         };
         self.enter(id, Step::AccessData { request, k_gnb }, ctx);
-        let question = sbi::Request {
-            id: self.phones.ask(id),
-            operation: GetAccessData { supi },
-        };
-        self.ask_udm(nudm::Message::GetAccessData(question), ctx);
+        let operation = GetAccessData { supi };
+        let question = |id| nudm::Message::GetAccessData(sbi::Request { id, operation }).into();
+        self.ask(id, self.config.udm, question, ctx);
     }
 
     /// The slices that both the AMF and the gNB support where the phone is, and that may be
@@ -812,12 +807,19 @@ impl Amf {
         })
     }
 
-    pub(crate) fn ask_ausf(&self, message: nausf::Message, ctx: &mut Ctx<'_, Self>) {
-        ctx.send(self.config.ausf, Message::Nausf(message));
-    }
-
-    pub(crate) fn ask_udm(&self, message: nudm::Message, ctx: &mut Ctx<'_, Self>) {
-        ctx.send(self.config.udm, Message::Nudm(message));
+    /// Asks another function something that the phone waits for. It is asked again if it does not
+    /// answer.
+    pub(crate) fn ask(
+        &mut self,
+        phone: AmfUeNgapId,
+        to: NodeId,
+        question: impl FnOnce(sbi::RequestId) -> Message,
+        ctx: &mut Ctx<'_, Self>,
+    ) {
+        let id = self.phones.new_question();
+        let message = question(id);
+        ctx.send(to, message.clone());
+        self.phones.ask(phone, Question { id, to, message });
     }
 }
 

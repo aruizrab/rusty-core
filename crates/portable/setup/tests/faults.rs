@@ -243,6 +243,81 @@ fn faults_on_the_sbi_pass() {
     strikes("sbi");
 }
 
+/// When one phone is registered with a fault in one message between the core functions, and
+/// whether the fault struck. There is an NSSF, so that the AMF asks all that it can.
+fn registered_despite(method: &str, seed: u64, fault: &str) -> (Option<Time>, bool) {
+    let yaml = format!(
+        "format: 1
+seed: {seed}
+network: {{plmn: 999-70, slices: [\"1\"], nssf: {{}}}}
+gnbs:
+  gnb-1: {{id: 000001/24, tracking_area: \"000001\"}}
+phones:
+  phone-1: {{supi: imsi-999700000000001, gnb: gnb-1, authentication: {method}}}
+timeline:
+  - {{at: 1s, phone: phone-1, do: register}}
+faults:
+  fault: {{at: 1s, interface: sbi, count: 1, {fault}}}
+capture: {{interfaces: []}}
+stop: {{at: 100s}}
+"
+    );
+    let scenario = Scenario::parse(&yaml).unwrap_or_else(|problems| panic!("{problems:?}"));
+    let mut simulation = Simulation::new(&scenario).unwrap();
+    let phone = id(&simulation, "phone-1");
+    let mut log = Log::default();
+    let mut registered = None;
+    for second in 1..=100 {
+        simulation.sim.run_until(millis(second * 1000), &mut log);
+        let Some(AnyNode::Phone(phone)) = simulation.sim.node(phone) else {
+            panic!("no phone");
+        };
+        if !phone.is_registered() {
+            registered = None;
+        } else if registered.is_none() {
+            registered = Some(millis(second * 1000));
+        }
+    }
+    (registered, !log.struck.is_empty())
+}
+
+/// The function asks again, long before the phone gives up. Without that, the phone waits for
+/// 12 minutes. A message that comes late, after its copy, does not undo anything.
+#[test]
+fn one_fault_between_core_functions_does_not_keep_a_phone_away() {
+    for method in ["5g_aka", "eap_aka_prime"] {
+        for effect in [
+            "do: drop",
+            "do: delay, by: 3s",
+            "do: delay, by: 17s",
+            "do: duplicate",
+        ] {
+            let mut messages = 0;
+            loop {
+                let skip = if messages > 0 {
+                    format!("skip: {messages}, ")
+                } else {
+                    String::new()
+                };
+                let fault = format!("{skip}{effect}");
+                let (registered, struck) = registered_despite(method, 1, &fault);
+                if !struck {
+                    break;
+                }
+                messages += 1;
+                let registered = registered.unwrap_or_else(|| panic!("{method}, {fault}"));
+                assert!(
+                    registered <= millis(4000),
+                    "{method}, {fault}: {registered:?}"
+                );
+            }
+            // Six questions with their answers. Those about slices and to the UDM about the
+            // result come on top.
+            assert!(messages >= 12, "{messages}");
+        }
+    }
+}
+
 /// The first try of every phone to register is lost, so they are told to open their data
 /// sessions long before they can.
 #[test]

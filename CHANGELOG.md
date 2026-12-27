@@ -120,6 +120,9 @@ says how a new section is made.
 - Releases are signed in a run on `main` instead of one for their tag. Before, whoever could push to the
   repository could have signed a release of other code. So the command that
   [checks a download](README.md#download-and-verify) has changed. Version 0.2.0 keeps its old one.
+- The core repeats a request to the AUSF, the UDM or the NSSF that nobody answers during a registration.
+  So one lost message between them delays a phone by 1 or 2 seconds, where it kept it away for 12
+  minutes. A scenario with such faults gives another run.
 
 ## [0.2.0] - 2026-12-26
 

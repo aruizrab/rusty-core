@@ -422,13 +422,14 @@ fn tells_the_amf_what_a_phone_may_do_and_remembers_the_amf() {
 fn forgets_the_amf_only_for_that_amf() {
     let mut network = Network::new(subscriber(0));
     let stranger = "imsi-999700000000002".parse().unwrap();
-    let register = |supi| {
-        let guami = "999-70-010041".parse().unwrap();
-        let operation = RegisterAmf { supi, guami };
-        Message::RegisterAmf(Request { id: ID, operation })
-    };
+    let mut ids = (0..).map(RequestId);
     let mut leave = |supi, guami: &str| {
-        network.send(register(self::supi()));
+        let operation = RegisterAmf {
+            supi: self::supi(),
+            guami: "999-70-010041".parse().unwrap(),
+        };
+        let id = ids.next().unwrap();
+        network.send(Message::RegisterAmf(Request { id, operation }));
         let guami = guami.parse().unwrap();
         let operation = DeregisterAmf { supi, guami };
         let request = Request { id: ID, operation };
@@ -457,6 +458,33 @@ fn forgets_the_amf_only_for_that_amf() {
             assert!(serves, "{guami}");
         }
     }
+}
+
+/// The AMF asks again if no answer comes, and both can arrive. The later one does not bring
+/// back an AMF that has left the phone since.
+#[test]
+fn a_repeated_registration_of_an_amf_counts_once() {
+    let mut network = Network::new(subscriber(0));
+    let guami = "999-70-010041".parse().unwrap();
+    let operation = RegisterAmf {
+        supi: supi(),
+        guami,
+    };
+    let register = Message::RegisterAmf(Request { id: ID, operation });
+    let first = network.send(register.clone());
+    assert_eq!(first.reported.len(), 1);
+    let operation = DeregisterAmf {
+        supi: supi(),
+        guami,
+    };
+    let id = RequestId(ID.0 + 1);
+    network.send(Message::DeregisterAmf(Request { id, operation }));
+
+    let copy = network.send(register);
+
+    assert_eq!(copy.sent, first.sent);
+    assert_eq!(copy.reported, []);
+    assert_eq!(network.udm().serving_amf(supi()), None);
 }
 
 /// Two SMFs, of which the second takes a session over from the first.

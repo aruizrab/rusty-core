@@ -28,7 +28,7 @@ use alloc::collections::BTreeMap;
 use core::num::NonZeroU8;
 
 use rusty_core_codec::sbi::{
-    SupiOrSuci,
+    AnsweredRequests, Arrival, SupiOrSuci,
     nudm::{
         AccessData, AuthData, AuthEvent, DeregisterAmf, DeregisterSmf, Error, GenerateAuthData,
         GetAccessData, GetSessionData, RegisterAmf, RegisterSmf, SessionData,
@@ -60,6 +60,9 @@ pub struct Udm {
     /// The SMF that serves each data session of a phone. A phone without any has no
     /// entry.
     serving_smfs: BTreeMap<Supi, SmallMap<PduSessionId, ServingSmf>>,
+    /// How AMFs registered, because a late copy would undo that one has left a phone. A copy of
+    /// anything else that is repeated does no harm.
+    amf_requests: AnsweredRequests<Message>,
 }
 
 /// An SMF that serves a data session, and what it said about that.
@@ -136,6 +139,7 @@ impl Udm {
             auth_events: BTreeMap::new(),
             serving_amfs: BTreeMap::new(),
             serving_smfs: BTreeMap::new(),
+            amf_requests: AnsweredRequests::default(),
         }
     }
 
@@ -346,9 +350,18 @@ impl Node for Udm {
                 result.err()
             }
             Message::RegisterAmf(request) => {
+                let id = request.id;
+                let question = Message::RegisterAmf(request.clone());
+                let arrival = self.amf_requests.receive(from, id, &question, ctx.now());
+                if let Arrival::Answered(answer) = arrival {
+                    ctx.send(from, answer);
+                    return;
+                }
                 let result = self.register_amf(&request.operation, ctx);
                 let response = request.respond(result);
-                ctx.send(from, Message::RegisterAmfResponse(response));
+                let response = Message::RegisterAmfResponse(response);
+                self.amf_requests.answer(from, id, &response);
+                ctx.send(from, response);
                 result.err()
             }
             Message::DeregisterAmf(request) => {

@@ -183,7 +183,10 @@ impl Amf {
             };
             let id = self.phones.new_question();
             let request = sbi::Request { id, operation };
-            self.ask_udm(nudm::Message::DeregisterAmf(request), ctx);
+            ctx.send(
+                self.config.udm,
+                nudm::Message::DeregisterAmf(request).into(),
+            );
         }
     }
 }

@@ -447,7 +447,9 @@ fn an_ausf_that_fails_does_not_cost_the_last_counts() {
         network.send(AUSF, Sent::Nausf(error))
     }
     fn never_answers(network: &mut Network, _: &Log) -> Log {
-        network.wait(Duration::from_secs(11))
+        // It is asked again meanwhile.
+        network.wait(Duration::from_millis(9999));
+        network.wait(Duration::from_secs(1))
     }
     for fail in [answers_with_error, never_answers] {
         let (mut network, mut old, mut asked) = needing_new_keys();

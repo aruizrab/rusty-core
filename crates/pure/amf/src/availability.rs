@@ -200,12 +200,9 @@ impl Amf {
             subscribed,
         };
         self.enter(id, step, ctx);
-        let question = sbi::Request {
-            id: self.phones.ask(id),
-            operation,
-        };
-        let question = nnssf::Message::SelectSlices(question);
-        ctx.send(nssf, Message::Nnssf(question));
+        let question =
+            |id| Message::Nnssf(nnssf::Message::SelectSlices(sbi::Request { id, operation }));
+        self.ask(id, nssf, question, ctx);
     }
 
     /// Accepts the phone with the slices that the NSSF chose for it.
