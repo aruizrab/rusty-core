@@ -203,6 +203,44 @@ fn a_phone_in_another_area_waits_for_the_update() {
     );
 }
 
+/// TS 24.501 §5.6.1.1: also if it comes back to its old area, whether it measures there or not, and
+/// if the update fails there too.
+#[test]
+fn a_phone_that_comes_back_updates_before_it_asks_for_a_service() {
+    let open = |number| {
+        Message::Command(Command::OpenSession {
+            session: id(number),
+            session_type: SessionType::Ipv4,
+            dnn: None,
+        })
+    };
+    for measure_every in [10, 70] {
+        let mut bench = two_areas(measure_every);
+        bench.radio(Downlink::Release);
+        until_it_connects(&mut bench);
+        for _ in 0..4 {
+            bench.send(EAST, Message::Downlink(Downlink::Reject));
+            until_it_connects(&mut bench);
+        }
+        // From now on, it waits for twelve minutes, and wants something meanwhile.
+        bench.send(EAST, Message::Downlink(Downlink::Reject));
+        assert_eq!(bench.send(USER, open(1)), []);
+        let (_, did) = until_it_connects(&mut bench);
+        assert_updates(&mut bench, &did, &[]);
+        let did = bench.radio(Downlink::Reject);
+        assert!(did.contains(&Did::Reported(Event::WillRetry {
+            after: Duration::from_secs(10)
+        })));
+        assert_eq!(bench.send(USER, open(2)), []);
+        let (seconds, did) = until_it_connects(&mut bench);
+        assert_eq!(seconds, 10);
+        assert_updates(&mut bench, &did, &[]);
+        let did = bench.protected(accept_in(1, accept_update()));
+        let requests = did.iter().filter(|did| matches!(did, Did::Said(_)));
+        assert_eq!(requests.count(), 2, "{did:?}");
+    }
+}
+
 /// TS 24.501 §5.5.1.3.2 i: the network may have a slice there that it refused in the other area.
 #[test]
 fn a_phone_asks_for_a_refused_slice_in_another_area() {

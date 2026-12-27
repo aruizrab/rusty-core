@@ -325,8 +325,7 @@ impl Phone {
     }
 
     /// A registered phone notes that it has to update its registration if it is in another area.
-    /// Returns whether it is.
-    fn enters_area(&mut self, registered: &mut Registered, ctx: &mut Ctx<'_>) -> bool {
+    fn enters_area(&mut self, registered: &mut Registered, ctx: &mut Ctx<'_>) {
         let is_elsewhere = registered.is_put_off() && self.is_elsewhere();
         if is_elsewhere {
             registered.has_left_bar();
@@ -334,27 +333,26 @@ impl Phone {
             self.reset_attempts(ctx);
             self.slices.left();
         }
-        let has_left = is_elsewhere || self.has_left_area();
-        if has_left {
+        if is_elsewhere || self.has_left_area() {
+            registered.is_outdated = true;
             registered.needs_update();
         }
-        has_left
     }
 
     /// The same for a phone that is about to connect. Its last measurement can be long ago.
     /// Returns whether it has to update its registration before it asks for anything else, also if
-    /// it has to wait for the next attempt (TS 24.501 §5.2.3.2.3 a). If the network calls it, it does not
-    /// wait, and the update is the answer (TS 24.501 §5.2.3.2.3 g).
+    /// it has to wait for the next attempt (TS 24.501 §5.2.3.2.3 a). If the network calls it, it
+    /// does not wait, and the update is the answer (TS 24.501 §5.2.3.2.3 g).
     pub(crate) fn updates_first(&mut self, registered: &mut Registered, ctx: &mut Ctx<'_>) -> bool {
         if registered.has_radio() {
             return false;
         }
         self.choose_gnb(ctx.now());
-        let has_left = self.enters_area(registered, ctx);
-        if has_left && registered.answers_call() {
+        self.enters_area(registered, ctx);
+        if registered.is_outdated && registered.answers_call() {
             registered.end_pause(ctx);
         }
-        has_left
+        registered.is_outdated
     }
 
     /// Whether the phone has a connection, or is about to.

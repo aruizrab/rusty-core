@@ -257,6 +257,7 @@ impl Phone {
         update.stop(ctx);
         self.reset_attempts(ctx);
         registered.connected = true;
+        registered.is_outdated = false;
         ctx.emit(|| Event::RegistrationUpdated);
         let can_ask = self.slices.accepted(accept, ctx);
         self.area_accepted(accept);

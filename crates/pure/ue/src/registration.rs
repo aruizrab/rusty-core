@@ -282,6 +282,7 @@ impl Phone {
             service: None,
             update: None,
             only_periodic: false,
+            is_outdated: false,
             periodic: None,
         };
         if can_ask {
