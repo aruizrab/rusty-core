@@ -1,10 +1,31 @@
 // Opens a page in a headless browser and waits for its report, without packages from npm.
 import { spawn } from "node:child_process";
-import { existsSync } from "node:fs";
+import { existsSync, realpathSync, statSync } from "node:fs";
+import { readFile, readdir } from "node:fs/promises";
 import { createServer } from "node:http";
-import { extname } from "node:path";
+import { dirname, extname, join } from "node:path";
 
 const TYPES = { "": "text/html", ".css": "text/css", ".html": "text/html", ".js": "text/javascript", ".svg": "image/svg+xml", ".wasm": "application/wasm" };
+
+/**
+ * Reads the browser once, so that it is in memory. The first read of its files can take seconds on
+ * a new machine, and that may be why a page sometimes froze in CI (#610).
+ */
+async function readBrowser(chrome) {
+  // CHROME can also be a name on the PATH, or a script that starts a browser from elsewhere.
+  const directory = existsSync(chrome) && dirname(realpathSync(chrome));
+  if (!directory || !existsSync(join(directory, "resources.pak"))) {
+    console.log(`did not read the browser first, because its files are not next to ${chrome}`);
+    return;
+  }
+  const started = performance.now();
+  let octets = 0;
+  for (const name of await readdir(directory, { recursive: true })) {
+    const path = join(directory, name);
+    if (statSync(path, { throwIfNoEntry: false })?.isFile()) octets += (await readFile(path)).length;
+  }
+  console.log(`read ${Math.round(octets / 1e6)} MB of the browser in ${Math.round(performance.now() - started)} ms`);
+}
 
 /**
  * Opens `/` and returns what the page posts to `/report` as JSON, or `{ error }`.
@@ -18,6 +39,7 @@ const TYPES = { "": "text/html", ".css": "text/css", ".html": "text/html", ".js"
 export async function openPage({ file, keep, profile, flags = [] }) {
   const chrome = process.env.CHROME ?? ["/usr/bin/google-chrome", "/usr/bin/chromium", "/opt/pw-browsers/chromium"].find(existsSync);
   if (!chrome) throw new Error("found no browser, so say in CHROME where it is");
+  await readBrowser(chrome);
 
   let report;
   const reported = new Promise((resolve) => (report = resolve));

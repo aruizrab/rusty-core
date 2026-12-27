@@ -42,6 +42,8 @@ pub(crate) struct Bench {
     pub(crate) events: Vec<Event>,
     /// The timers that it set with the last input.
     pub(crate) timers: Vec<Timer>,
+    /// Whether it saves and reads the UPF after each input. That takes long if much waits.
+    pub(crate) saves: bool,
 }
 
 impl Bench {
@@ -72,6 +74,7 @@ impl Bench {
             sequence: 0,
             events: Vec::new(),
             timers: Vec::new(),
+            saves: true,
         };
         assert_eq!(bench.input(Input::Start), []);
         bench
@@ -114,8 +117,10 @@ impl Bench {
         let (random, next_id) = (&mut self.random, &mut self.next_id);
         let mut ctx = Ctx::new(self.now, UPF, random, next_id, &mut effects, true);
         self.upf.handle(input, &mut ctx);
-        let saved = serde_json::to_string(&self.upf).unwrap();
-        assert_eq!(serde_json::from_str::<Upf>(&saved).unwrap(), self.upf);
+        if self.saves {
+            let saved = serde_json::to_string(&self.upf).unwrap();
+            assert_eq!(serde_json::from_str::<Upf>(&saved).unwrap(), self.upf);
+        }
         self.events.clear();
         self.timers.clear();
         let mut sent = Vec::new();
