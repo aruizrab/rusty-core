@@ -267,7 +267,11 @@ mod tests {
 
     /// A simulation, and a recording of it.
     fn start(directory: &Path, beside: Option<Queue>) -> (Simulation, Recording) {
-        let scenario = Scenario::parse(TRAFFIC).unwrap();
+        start_with(TRAFFIC, directory, beside)
+    }
+
+    fn start_with(yaml: &str, directory: &Path, beside: Option<Queue>) -> (Simulation, Recording) {
+        let scenario = Scenario::parse(yaml).unwrap();
         let simulation = Simulation::new(&scenario).unwrap();
         let (names, addresses) = (simulation.names.clone(), simulation.addresses.clone());
         let options = Options {
@@ -275,9 +279,16 @@ mod tests {
             limit: None,
             beside,
         };
-        let new = |create| Recorder::new(&scenario, TRAFFIC, names, addresses, create);
+        let new = |create| Recorder::new(&scenario, yaml, names, addresses, create);
         let recording = Recording::start(directory, &options, new).unwrap();
         (simulation, recording)
+    }
+
+    fn beside(recording: &mut Recording) -> &mut Beside {
+        match &mut recording.place {
+            Some(Place::Beside(beside)) => beside,
+            _ => panic!("it records on this thread"),
+        }
     }
 
     const fn seconds(seconds: u64) -> Time {
@@ -337,12 +348,10 @@ mod tests {
             .sim
             .run_until(seconds(4), &mut recording.observer());
         // As if the disk had stopped for three seconds.
-        let Some(Place::Beside(beside)) = &mut recording.place else {
-            panic!("it records on this thread");
-        };
-        beside.hand_over();
-        let waiting = Arc::clone(&beside.waiting);
-        let room = beside.room;
+        let beside_it = beside(&mut recording);
+        beside_it.hand_over();
+        let waiting = Arc::clone(&beside_it.waiting);
+        let room = beside_it.room;
         waiting.fetch_add(room, Ordering::Relaxed);
         assert!(!recording.has_gaps);
         let mut count = Count::default();
@@ -350,6 +359,11 @@ mod tests {
             .sim
             .run_until(seconds(7), &mut (&mut count, recording.observer()));
         assert!(recording.has_gaps);
+        // What was measured waits here, because handing it over could take until the disk goes on.
+        let beside = beside(&mut recording);
+        let held = beside.batch.len();
+        beside.hand_over();
+        assert!(held > 0 && beside.batch.len() == held);
         waiting.fetch_sub(room, Ordering::Relaxed);
         simulation
             .sim
@@ -369,13 +383,98 @@ mod tests {
         }
     }
 
+    /// Lets the thread catch up after so many events.
+    struct CatchesUp {
+        after: usize,
+        waiting: Arc<AtomicUsize>,
+        room: usize,
+    }
+
+    impl Observer<AnyNode> for CatchesUp {
+        fn event(&mut self, _: &RunEvent<'_, Message, Timer, Event>) {
+            if self.after == 0 {
+                self.waiting.fetch_sub(self.room, Ordering::Relaxed);
+            }
+            self.after = self.after.wrapping_sub(1);
+        }
+    }
+
+    /// Messages can be under way when a gap ends. What is recorded of them is still right.
+    #[test]
+    fn everything_after_a_gap_is_as_without_one() {
+        let yaml = TRAFFIC.replace("\ncapture:", "\ncapture:\n  tables: [jsonl]");
+        let rows = |directory: &Path| {
+            let rows = fs::read_to_string(directory.join("events.jsonl")).unwrap();
+            fs::remove_dir_all(directory).unwrap();
+            rows
+        };
+        let whole = directory("rows");
+        let (mut simulation, mut recording) = start_with(&yaml, &whole, None);
+        simulation
+            .sim
+            .run_until(seconds(5), &mut recording.observer());
+        recording.finish().unwrap();
+        let whole = rows(&whole);
+        let whole: std::collections::HashSet<_> = whole.lines().collect();
+        for after in 100..130 {
+            let gap = directory("rows-gap");
+            let queue = Some(Queue::live(true));
+            let (mut simulation, mut recording) = start_with(&yaml, &gap, queue);
+            let beside = beside(&mut recording);
+            beside.waiting.fetch_add(beside.room, Ordering::Relaxed);
+            let catches_up = CatchesUp {
+                after,
+                waiting: Arc::clone(&beside.waiting),
+                room: beside.room,
+            };
+            simulation
+                .sim
+                .run_until(seconds(5), &mut (catches_up, recording.observer()));
+            assert!(recording.has_gaps);
+            recording.finish().unwrap();
+            let rows = rows(&gap);
+            assert!(rows.lines().count() > 100);
+            let wrong = rows.lines().find(|row| !whole.contains(row));
+            assert_eq!(wrong, None, "after {after} events");
+        }
+    }
+
+    #[test]
+    fn a_gap_can_last_until_the_end() {
+        let directory = directory("open-gap");
+        let (mut simulation, mut recording) = start(&directory, Some(Queue::live(true)));
+        let beside = beside(&mut recording);
+        beside.waiting.fetch_add(beside.room, Ordering::Relaxed);
+        let mut count = Count::default();
+        simulation
+            .sim
+            .run_until(seconds(4), &mut (&mut count, recording.observer()));
+        recording.finish().unwrap();
+        let manifest = fs::read(directory.join("manifest.json")).unwrap();
+        let manifest: Value = serde_json::from_slice(&manifest).unwrap();
+        assert_eq!(manifest["missing"][0]["events"], count.others);
+        fs::remove_dir_all(directory).unwrap();
+    }
+
+    /// Otherwise a queue of large packets could take much memory.
+    #[test]
+    fn few_events_with_many_octets_are_handed_over_too() {
+        let directory = directory("octets");
+        let (mut simulation, mut recording) = start(&directory, Some(Queue::live(false)));
+        beside(&mut recording).octets = OCTETS;
+        simulation
+            .sim
+            .run_until(Time::ZERO, &mut recording.observer());
+        assert!(beside(&mut recording).octets < OCTETS);
+        recording.finish().unwrap();
+        fs::remove_dir_all(directory).unwrap();
+    }
+
     #[test]
     fn a_run_waits_if_gaps_are_not_allowed() {
         let whole = directory("complete");
         let (mut simulation, mut recording) = start(&whole, Some(Queue::live(false)));
-        let Some(Place::Beside(beside)) = &mut recording.place else {
-            panic!("it records on this thread");
-        };
+        let beside = beside(&mut recording);
         beside.waiting.fetch_add(beside.room, Ordering::Relaxed);
         simulation
             .sim
@@ -416,5 +515,28 @@ mod tests {
             .sim
             .run_until(seconds(1), &mut recording.observer());
         recording.finish().unwrap_err();
+    }
+
+    #[test]
+    fn nothing_is_missing_once_the_recording_has_failed() {
+        let directory = directory("failed");
+        let (mut simulation, mut recording) = start(&directory, Some(Queue::live(true)));
+        fs::remove_dir_all(&directory).unwrap();
+        // The thread notices it when it completes a file, or as here, when it is told to end.
+        let ended = beside(&mut recording);
+        let (batches, _) = sync_channel(1);
+        ended.batches = batches;
+        while !ended.has_ended() {
+            thread::yield_now();
+        }
+        ended.waiting.fetch_add(ended.room, Ordering::Relaxed);
+        simulation
+            .sim
+            .run_until(seconds(10), &mut recording.observer());
+        assert!(!recording.has_gaps);
+        let ended = beside(&mut recording);
+        ended.waiting.store(0, Ordering::Relaxed);
+        ended.hand_over();
+        assert!(!ended.wants_events());
     }
 }
