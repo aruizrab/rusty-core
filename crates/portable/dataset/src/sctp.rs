@@ -6,10 +6,10 @@
 //! associations were already up.
 
 use std::collections::BTreeMap;
-use std::net::Ipv6Addr;
 
 use rusty_core_node::NodeId;
 use rusty_core_sctp::packet::{Builder, COMMON_HEADER_LEN, Chunk, Data};
+use rusty_core_setup::signaling_address as address;
 
 /// What an interface carries in its associations.
 #[derive(Clone, Copy)]
@@ -114,13 +114,6 @@ impl Associations {
         *sequence_number = sequence_number.wrapping_add(1);
         packets
     }
-}
-
-/// The address of a node: its identifier in the range that is reserved for
-/// documentation (RFC 3849), so that it belongs to nobody.
-pub(crate) fn address(node: NodeId) -> Ipv6Addr {
-    const PREFIX: u128 = 0x2001_0db8 << 96;
-    Ipv6Addr::from_bits(PREFIX | u128::from(node.as_u64()))
 }
 
 fn packet(
