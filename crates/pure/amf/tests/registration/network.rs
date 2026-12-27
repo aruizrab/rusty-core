@@ -48,7 +48,7 @@ pub(crate) const CHALLENGE: Challenge = Challenge {
 };
 pub(crate) const RES_STAR: [u8; 16] = [3; 16];
 pub(crate) const K_SEAF: [u8; 32] = [4; 32];
-/// What the second authentication of a phone gives.
+/// What an authentication gives after [`genuine_again`].
 pub(crate) const NEW_K_SEAF: [u8; 32] = [5; 32];
 pub(crate) const CONTEXT: AuthCtxId = AuthCtxId(9);
 pub(crate) const UNKNOWN_TYPE: [u8; 4] = [0x7E, 0, 0xFF, 0];
@@ -498,7 +498,7 @@ pub(crate) fn genuine() -> Confirmation {
     success(K_SEAF)
 }
 
-/// The second time.
+/// Like [`genuine`], but with another key, as each authentication gives in a real network.
 pub(crate) fn genuine_again() -> Confirmation {
     success(NEW_K_SEAF)
 }
@@ -514,7 +514,7 @@ pub(crate) fn k_amf() -> KAmf {
     derived(K_SEAF)
 }
 
-/// The key after a phone got new ones. Each authentication gives another `K_SEAF`.
+/// The key after [`genuine_again`].
 pub(crate) fn new_k_amf() -> KAmf {
     derived(NEW_K_SEAF)
 }

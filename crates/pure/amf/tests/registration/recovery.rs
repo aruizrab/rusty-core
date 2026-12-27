@@ -10,14 +10,14 @@ use rusty_core_codec::{
         IdentityRequest, IdentityType, KeySet, MobileIdentity, RegistrationComplete,
         RegistrationReject, RegistrationRequest, SecurityContext, SecurityModeComplete,
     },
-    ngap::{Cause, CauseNas, CauseRadioNetwork, ErrorIndication, UeContextReleaseRequest},
+    ngap::{self, Cause, CauseNas, CauseRadioNetwork, ErrorIndication, UeContextReleaseRequest},
     sbi::{
         Resynchronization, SupiOrSuci,
         nausf::{self, Answer, Confirmation},
         nudm,
     },
 };
-use rusty_core_crypto::NasAlgorithm;
+use rusty_core_crypto::{NasAlgorithm, key::KGnb};
 use rusty_core_sim::Sim;
 use rusty_core_types::Guti;
 
@@ -573,8 +573,8 @@ fn a_gnb_can_ask_to_let_a_phone_go() {
     assert!(is_recognized(&log));
 }
 
-/// Plays the phone from a new challenge to the use of the new keys, which are the same
-/// as before here, but with new counters.
+/// Plays the phone from a new challenge to the use of the new keys, which follow from
+/// [`new_k_amf`] and have new counters.
 fn renew(network: &mut Network, old: &mut SecurityContext, asked: &Log) -> (SecurityContext, Log) {
     let mut new = offer_new_keys(network, old, asked);
     let complete = protected(&mut new, SecurityModeComplete::default());
@@ -655,6 +655,12 @@ fn a_returning_phone_gets_new_keys_before_its_counters_wrap_around() {
     let asked = network.answer_registration(&asked, Ok(()));
     let log = network.answer_access_data(&asked);
     open_accept(&mut new, &log);
+    let [ngap::Message::InitialContextSetupRequest(setup)] = &log.n2[..] else {
+        panic!("unexpected {:?}", log.n2);
+    };
+    // The new Security Mode Complete had the count 0.
+    let k_gnb = KGnb::derive(&new_k_amf(), 0);
+    assert_eq!(setup.key.as_bytes(), k_gnb.as_bytes());
 }
 
 /// TS 24.501 §4.4.3.5: nothing can be sent any more, so the connection ends and the
