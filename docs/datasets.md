@@ -32,6 +32,7 @@ breaks messages.
 | `n3.pcapng` | The packets of phones in tunnels (GTP-U) between gNBs and the UPF | If `interfaces` has `n3` |
 | `n4.pcapng` | The messages between SMF and UPF (PFCP) | If `interfaces` has `n4` |
 | `xn.pcapng` | The messages between gNBs that [moving phones](scenarios.md#movement) share (XnAP) | If `interfaces` has `xn` |
+| `xn-u.pcapng` | The packets that go from the old gNB of a phone to the new one, in tunnels (GTP-U) | If `interfaces` has `xn` |
 | `keys.json` | The test keys of the phones | If `export_keys` in `capture` is `true` |
 | `manifest.json` | What ran, and a checksum of each file above | Always, last |
 | `host.json` | When the run started, how long it took and on what kind of machine | Always |
@@ -148,7 +149,7 @@ is the number of the node, as in its `started` row.
 |---|---|---|
 | `n1` | Phone and gNB, for the AMF | The NAS message in `octets`. One that its header calls encrypted has no `name`, also with `nea0` |
 | `radio` | Phone and gNB | Everything else on the radio, which is not encoded. User packets are in `octets` |
-| `n2`, `n3`, `n4`, `xn` | As in the [captures](#capture) | The NGAP, GTP-U, PFCP or XnAP message in `octets`. It has no `name` if it cannot be read |
+| `n2`, `n3`, `n4`, `xn` | As in the [captures](#capture) | The NGAP, GTP-U, PFCP or XnAP message in `octets`. On `xn` there is also GTP-U. It has no `name` if it cannot be read |
 | `n6` | UPF and data network | The IP packet in `octets` |
 | `namf`, `nausf`, `nnssf`, `nsmf`, `nudm` | Core functions, by the service that they use | The request or response in `data`, because it is not encoded. Octets in it are lists of numbers |
 | `command` | The timeline and a phone, the AMF, an SMF or the NSSF | What the [step](scenarios.md#steps) or [outage](scenarios.md#slices) makes it do |

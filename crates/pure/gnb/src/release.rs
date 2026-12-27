@@ -43,7 +43,7 @@ impl Gnb {
             on_xn.cancel(cause, ctx);
         }
         self.handovers.forget(ran_ue_id, ctx);
-        let sessions = self.sessions.remove_all(ran_ue_id);
+        let sessions = self.remove_sessions(ran_ue_id, false, ctx);
         if let Some(amf_ue_id) = connection.amf_id {
             // The numbers stay in use until the AMF answers (§10.6).
             let cause = match reason {
@@ -98,7 +98,7 @@ impl Gnb {
             }
             // From now on, it is like a phone that is gone.
             self.handovers.forget(id, ctx);
-            let sessions = self.sessions.remove_all(id);
+            let sessions = self.remove_sessions(id, false, ctx);
             if let Some((_, lost)) = self.connections.lost(id) {
                 lost.sessions = sessions;
             }
@@ -178,7 +178,7 @@ impl Gnb {
             || (self.handovers.has_left(id) && reason == ReleaseReason::Command(Some(success)));
         let is_expected = self.handovers.stop_expecting(id);
         self.handovers.forget(id, ctx);
-        let mut sessions = self.sessions.remove_all(id);
+        let mut sessions = self.remove_sessions(id, has_moved, ctx);
         let Some((Connection { phone, .. }, lost)) = self.connections.remove(id) else {
             return sessions;
         };

@@ -998,11 +998,13 @@ fn xnap_handover_request() -> xnap::HandoverRequest {
         uplink,
         session_type,
         flows,
+        forwarding: vec![flow(1), flow(63)],
     };
     let second = xnap::SessionToSetUp {
         session: session(15),
         slice: slices()[0],
         ambr: None,
+        forwarding: Vec::new(),
         ..first.clone()
     };
     xnap::HandoverRequest {
@@ -1053,6 +1055,10 @@ fn xnap_about_a_phone() -> Vec<xnap::Message> {
                         Some(Cause::Transport(CauseTransport::Unspecified)),
                     ),
                 ],
+                forwarding: Some(xnap::Forwarding {
+                    flows: vec![flow(1), flow(2)],
+                    downlink: Some(setup_request_transfer().uplink),
+                }),
             }]),
             not_admitted: Some(vec![
                 refused(1, None),
