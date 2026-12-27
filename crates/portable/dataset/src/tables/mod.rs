@@ -599,6 +599,8 @@ fn measured_content(
         Part::Whole => {}
         Part::Slice(only) => slice = json!(only),
         Part::Cause(only) => cause = json!(only),
+        Part::NotPrepared(only) => cause = json!(only),
+        Part::Ended(only) => cause = json!(only),
     }
     Ok(Content {
         name: Some(what.name().into()),
