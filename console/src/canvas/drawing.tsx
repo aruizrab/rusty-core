@@ -1,20 +1,23 @@
 import { useSignal } from "@preact/signals";
 import { useLayoutEffect, useMemo, useRef } from "preact/hooks";
+import type { Capture, Messages } from "../run/capture.ts";
 import { kindNumber as kinds, NONE, type Run } from "../run/run.ts";
 import { causesOf, lostBefore } from "../run/view.ts";
 import { duration, nameOf } from "../text.ts";
+import { keyOf, type Open, opened } from "./between.ts";
 import { Card } from "./card.tsx";
 import { Hand } from "./fingers.ts";
 import { fitWithWords, roomFor, type View, wordsAt } from "./fit.ts";
 import { useFrom } from "./follow.ts";
 import { linesNow, linksOfPhones, strikesNow } from "./lines.ts";
 import { Aside, Away, Coverage, Crowd, Legend } from "./map.tsx";
-import { MarkOf, Now, nameAt, STILL, Struck, Wire } from "./marks.tsx";
+import { Grips, MarkOf, Now, nameAt, STILL, Struck, Wire } from "./marks.tsx";
 import { type Link, linkKey, type Mark, type Network, network, plan } from "./network.ts";
 import { changesOf, Past, type Status, statusOf } from "./past.ts";
 import type { Play } from "./play.ts";
 import { Sign } from "./sign.tsx";
 import { phonesOnMap } from "./where.ts";
+import { Windows } from "./windows.tsx";
 
 export interface NetworkProps {
   play: Play;
@@ -26,12 +29,23 @@ export interface NetworkProps {
   onChoose?: (row: number) => void;
   /** Goes to the first event of a procedure and shows the rest of it, if the page has a list for that. */
   onProcedure?: (row: number) => void;
+  /** Makes a file of messages. Without it, the lines do not open. */
+  onSave?: (messages: Messages) => Promise<Capture>;
   /** On a page with more than this, the wheel and a finger that goes up or down scroll the page. */
   isPart?: boolean;
 }
 
 /** The network of a run: where messages travel, what each node is doing, and where something went wrong. */
-export function NetworkCanvas({ play, phone, onFollow, chosen, onChoose, onProcedure, isPart = false }: NetworkProps) {
+export function NetworkCanvas({
+  play,
+  phone,
+  onFollow,
+  chosen,
+  onChoose,
+  onProcedure,
+  onSave,
+  isPart = false,
+}: NetworkProps) {
   const { run } = play;
   const plans = useMemo(() => plan(run), [run]);
   const changes = useMemo(() => changesOf(run), [run]);
@@ -235,6 +249,14 @@ export function NetworkCanvas({ play, phone, onFollow, chosen, onChoose, onProce
     const nearest = phones.reduce((one, other) => (far(other) < far(one) ? other : one));
     pick(nearest.node);
   };
+  const windows = useSignal<Open[]>([]);
+  const openLine = ({ a, b }: Link) => {
+    if (hand.current.isMoving) {
+      hand.current.isMoving = false;
+      return;
+    }
+    windows.value = opened(windows.value, marks[a] as Mark, marks[b] as Mark);
+  };
   const pick = (node: number) => {
     if (run.roles[node] === "gnb") apartGnb.value = node;
     else onFollow(node);
@@ -271,6 +293,7 @@ export function NetworkCanvas({ play, phone, onFollow, chosen, onChoose, onProce
         <g transform={`translate(${view.x} ${view.y}) scale(${view.zoom})`}>
           {net.plot && <Coverage plot={net.plot} />}
           {net.plot && <Aside marks={marks} words={words} />}
+          {onChoose && onSave && <Grips links={links} marks={marks} onOpen={openLine} />}
           <Crowd phones={phones} net={net} past={past} onPick={pickNear} />
           {next.map(({ key, from, to }) => (
             <line key={key} class="next" x1={from.x} y1={from.y} x2={to.x} y2={to.y} />
@@ -363,6 +386,22 @@ export function NetworkCanvas({ play, phone, onFollow, chosen, onChoose, onProce
           onClose={() => {
             selected.value = undefined;
             box.current?.querySelector<SVGElement>(`[data-mark="${CSS.escape(active.key)}"]`)?.focus();
+          }}
+        />
+      )}
+      {onChoose && onSave && (
+        <Windows
+          open={windows}
+          run={run}
+          seen={seen}
+          current={moving ?? play.row.value}
+          phone={phone}
+          room={size.value}
+          onChoose={onChoose}
+          onSave={onSave}
+          onClosed={({ key }) => {
+            const line = links.find(({ a, b }) => keyOf(marks[a] as Mark, marks[b] as Mark) === key);
+            box.current?.querySelector<SVGElement>(line ? `[data-line="${line.key}"]` : ".grip")?.focus();
           }}
         />
       )}

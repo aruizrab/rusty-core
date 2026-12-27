@@ -52,13 +52,20 @@ the two all the room.
   the old gNB until the phone goes to the new one. Choose the phone to read from where to where it went, on which way and why, or what went wrong. *Show how*
   goes to its first message and lists only the messages of handovers. Of a group, only the phone that you follow and the one that does something
   now have the dashed line.
+- **Choose a line** to open a window with the messages that went over it until now. It goes on with the playback. With a phone that you
+  follow, it starts with the messages of that phone only. Choose a message in it to see its content and why it was sent: the playback goes to it, and the
+  window keeps the later ones in gray. Several windows can be open.
+- **Save a window** with the button next to its name, to open its messages in [Wireshark](https://www.wireshark.org). What core functions ask
+  each other is not encoded, so there is nothing to save. The addresses in the file are made up, because the table has none, but each has the name
+  of its node. For whole interfaces as they would look on a network, ask the run for a [capture](datasets.md#capture).
 - **⚡ on a line or a mark** says that faults struck there until now. Choose it to see the last one.
   If they struck at more than 64 places, those on lines are counted at the gNB.
 - **A large network** can have more lines than anybody can read. Then those of the core stay, those of the most phones come next,
   and the canvas says how many it leaves out.
 - **Words below a mark** are what a phone or gNB last said about itself. In a part of a run, they stay away until it says something.
 - **Move** the canvas or a mark by dragging, or with Shift and the arrow keys. The wheel zooms, as do two fingers and the buttons at the right.
-  The last of them puts everything back.
+  The last of them puts everything back. A window moves by its title, by dragging or with the arrow keys, and Escape closes it. Tab leads to the lines
+  of the network, and the arrow keys from one to the next.
 
 The canvas plays what the filters let through, and nothing else.
 

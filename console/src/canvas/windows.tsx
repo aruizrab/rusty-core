@@ -1,0 +1,333 @@
+import { type Signal, useSignal } from "@preact/signals";
+import { useEffect, useLayoutEffect, useMemo, useRef } from "preact/hooks";
+import { type Capture, canCapture, endsOfMessage, type Messages, messagesOf } from "../run/capture.ts";
+import { messageOf } from "../run/load.ts";
+import { NONE, type Run } from "../run/run.ts";
+import { groupOf, neverArrived } from "../run/view.ts";
+import { count, nameOf, seconds, sentence } from "../text.ts";
+import { countUntil, inside, messagesBetween, type Open } from "./between.ts";
+import { Sign } from "./sign.tsx";
+
+const HEIGHT = 28;
+/** Browsers stop at about 17 million pixels. */
+const MOST = 500_000;
+
+interface Shared {
+  run: Run;
+  /** The last row that has happened. */
+  seen: number;
+  /** The row that the playback is at. Others that happened at the same moment can come after it. */
+  current: number;
+  /** The phone that is followed. */
+  phone: number | undefined;
+  /** The size of the canvas. */
+  room: { width: number; height: number };
+  onChoose: (row: number) => void;
+  onSave: (messages: Messages) => Promise<Capture>;
+}
+
+/** The messages of lines on the canvas, each in a window. */
+export function Windows({
+  open,
+  onClosed,
+  ...shared
+}: Shared & { open: Signal<Open[]>; onClosed: (window: Open) => void }) {
+  const inFront = open.value.at(-1)?.key;
+  // Moving one in the page would take the focus and the pointer from it, so only their depth changes.
+  const inOrder = [...open.value].sort((a, b) => (a.key < b.key ? -1 : 1));
+  const raise = (window: Open) => {
+    if (window.key !== inFront) open.value = [...open.value.filter(({ key }) => key !== window.key), window];
+  };
+  return (
+    <>
+      {inOrder.map((window) => (
+        <MessageWindow
+          key={window.key}
+          window={window}
+          depth={open.value.indexOf(window)}
+          isInFront={window.key === inFront}
+          onRaise={() => raise(window)}
+          onMove={(x, y) => {
+            open.value = open.value.map((other) => (other.key === window.key ? { ...other, x, y } : other));
+          }}
+          onClose={() => {
+            open.value = open.value.filter(({ key }) => key !== window.key);
+            onClosed(window);
+          }}
+          {...shared}
+        />
+      ))}
+    </>
+  );
+}
+
+function MessageWindow(
+  props: Shared & {
+    window: Open;
+    depth: number;
+    isInFront: boolean;
+    onRaise: () => void;
+    onMove: (x: number, y: number) => void;
+    onClose: () => void;
+  },
+) {
+  const { run, seen, current, phone, room, window, depth, isInFront, onRaise, onMove, onClose, onChoose, onSave } =
+    props;
+  const isOnly = useSignal(true);
+  const all = useMemo(() => messagesBetween(run, window), [run, window.key]);
+  const ofPhone = useMemo(() => all.filter((row) => run.phone[row] === phone), [run, all, phone]);
+  // The end can be the phone itself, and then there is nothing to choose.
+  const hasChoice = phone !== undefined && ofPhone.length > 0 && ofPhone.length < all.length;
+  const rows = hasChoice && isOnly.value ? ofPhone : all;
+
+  /** The message that was chosen here, and how far the list went then. It stays that long, to go on in it. */
+  const picked = useSignal<{ row: number; until: number } | undefined>(undefined);
+  const until = picked.value?.row === current ? Math.max(picked.value.until, seen) : seen;
+  const shown = countUntil(rows, until);
+  const choose = (row: number) => {
+    picked.value = { row, until };
+    onChoose(row);
+  };
+
+  const element = useRef<HTMLElement>(null);
+  useEffect(() => {
+    if (!isInFront || element.current?.contains(document.activeElement)) return;
+    element.current?.querySelector<HTMLElement>("[role=listbox]")?.focus({ preventScroll: true });
+  }, [isInFront]);
+
+  const x = inside(window.x, room.width, 120);
+  const y = inside(window.y, room.height, 44);
+  const grip = useRef<{ x: number; y: number } | undefined>(undefined);
+  const onKeyDown = (event: KeyboardEvent) => {
+    if (event.key !== "Escape") return;
+    event.preventDefault();
+    event.stopPropagation();
+    onClose();
+  };
+  const moveByKey = (event: KeyboardEvent) => {
+    const way = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] }[event.key];
+    if (!way) return;
+    event.preventDefault();
+    event.stopPropagation();
+    onMove(inside(x + (way[0] as number) * 20, room.width, 120), inside(y + (way[1] as number) * 20, room.height, 44));
+  };
+  const title = window.names.join(" – ");
+  return (
+    <section
+      ref={element}
+      class="window"
+      aria-label={`Messages between ${window.names.join(" and ")}`}
+      style={{ left: `${x}px`, top: `${y}px`, zIndex: depth + 1 }}
+      onKeyDown={onKeyDown}
+      onPointerDown={onRaise}
+      onFocusIn={onRaise}
+    >
+      <header
+        onPointerDown={(event) => {
+          if (event.button !== 0 || (event.target as Element).closest(".acts")) return;
+          grip.current = { x: event.clientX - x, y: event.clientY - y };
+          event.currentTarget.setPointerCapture(event.pointerId);
+        }}
+        onPointerMove={(event) => {
+          if (!grip.current || event.buttons === 0) return;
+          onMove(
+            inside(event.clientX - grip.current.x, room.width, 120),
+            inside(event.clientY - grip.current.y, room.height, 44),
+          );
+        }}
+        onLostPointerCapture={() => {
+          grip.current = undefined;
+        }}
+      >
+        <button type="button" class="title" title="Drag it, or use the arrow keys" onKeyDown={moveByKey}>
+          <b>{title}</b>
+        </button>
+        <span class="acts">
+          <Save run={run} rows={rows.subarray(0, shown)} name={window.names.join("-")} onSave={onSave} />
+          <button type="button" aria-label="Close" onClick={onClose}>
+            ✕
+          </button>
+        </span>
+      </header>
+      <List run={run} rows={rows} shown={shown} seen={seen} current={current} title={title} onChoose={choose} />
+      <footer>
+        <span>
+          {shown === rows.length
+            ? count(shown, "message")
+            : `${shown.toLocaleString("en")} of ${count(rows.length, "message")}`}
+        </span>
+        {hasChoice && (
+          <label>
+            <input
+              type="checkbox"
+              checked={isOnly.value}
+              onChange={({ currentTarget }) => {
+                isOnly.value = currentTarget.checked;
+              }}
+            />
+            Only {run.nodes[phone as number]}
+          </label>
+        )}
+      </footer>
+    </section>
+  );
+}
+
+function List(props: {
+  run: Run;
+  rows: Int32Array;
+  /** How many of the rows the list has. */
+  shown: number;
+  seen: number;
+  current: number;
+  title: string;
+  onChoose: (row: number) => void;
+}) {
+  const { run, rows, shown, seen, current, title, onChoose } = props;
+  const box = useRef<HTMLDivElement>(null);
+  const top = useSignal(0);
+  const high = useSignal(200);
+  // The last ones of a very long list, because they are what happens now.
+  const skipped = Math.max(shown - MOST, 0);
+  const lines = shown - skipped;
+  const at = countUntil(rows, current) - 1;
+  const isNow = rows[at] === current;
+  const now = isNow ? at : countUntil(rows, seen) - 1;
+  useLayoutEffect(() => {
+    const element = box.current;
+    if (!element) return;
+    const observer = new ResizeObserver(() => {
+      high.value = element.clientHeight;
+    });
+    observer.observe(element);
+    return () => observer.disconnect();
+  }, [high]);
+  // The last message that has happened stays in sight.
+  useLayoutEffect(() => {
+    const element = box.current;
+    if (!element) return;
+    const place = Math.max(now - skipped, 0) * HEIGHT;
+    if (place < element.scrollTop) element.scrollTop = place;
+    else if (place + HEIGHT > element.scrollTop + element.clientHeight)
+      element.scrollTop = place + HEIGHT - element.clientHeight;
+    top.value = element.scrollTop;
+  }, [now, rows, skipped, high.value]);
+  const first = Math.max(Math.floor(top.value / HEIGHT) - 3, 0);
+  const last = Math.min(Math.ceil((top.value + high.value) / HEIGHT) + 3, lines);
+  const id = `messages ${title}`.replace(/\s/g, "-");
+  const onKeyDown = (event: KeyboardEvent) => {
+    const page = Math.max(Math.floor(high.value / HEIGHT) - 1, 1);
+    const by = {
+      ArrowUp: isNow ? -1 : 0,
+      ArrowDown: 1,
+      PageUp: -page,
+      PageDown: page,
+      Home: -rows.length,
+      End: rows.length,
+    }[event.key];
+    if (by === undefined || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+    event.preventDefault();
+    event.stopPropagation();
+    const row = rows[Math.min(Math.max(now + by, 0), shown - 1)];
+    if (row !== undefined) onChoose(row);
+  };
+  return (
+    <div
+      ref={box}
+      class="rows"
+      role="listbox"
+      tabIndex={0}
+      aria-label={`Messages, ${title}`}
+      aria-activedescendant={isNow ? `${id}-${now}` : undefined}
+      onKeyDown={onKeyDown}
+      onScroll={({ currentTarget }) => {
+        top.value = currentTarget.scrollTop;
+      }}
+    >
+      {lines === 0 && <p>None until now.</p>}
+      <div style={{ height: `${lines * HEIGHT}px` }}>
+        <div style={{ transform: `translateY(${first * HEIGHT}px)` }}>
+          {Array.from({ length: Math.max(last - first, 0) }, (_, nth) => {
+            const line = skipped + first + nth;
+            const row = rows[line] as number;
+            const [from, to] = endsOfMessage(run, row);
+            return (
+              // biome-ignore lint/a11y/useKeyWithClickEvents: The list has the focus and takes the keys.
+              <div
+                key={line}
+                id={`${id}-${line}`}
+                class={row > seen ? "row later" : "row"}
+                role="option"
+                tabIndex={-1}
+                aria-selected={row === current}
+                aria-posinset={line + 1}
+                aria-setsize={shown}
+                data-group={groupOf(run.interfaces[run.interface[row] as number])}
+                title={sentence(run, row)}
+                onClick={() => onChoose(row)}
+              >
+                <span class="mono">{seconds(run.time[row] as number)}</span>
+                <span class="what">{nameOf(run, row)}</span>
+                {neverArrived(run, row) && <span class="bad">✕ lost</span>}
+                <span class="who">
+                  {run.nodes[from]} → {to === NONE ? "nobody" : run.nodes[to]}
+                </span>
+              </div>
+            );
+          })}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function Save(props: { run: Run; rows: Int32Array; name: string; onSave: Shared["onSave"] }) {
+  const { run, rows, name, onSave } = props;
+  const says = useSignal<string | undefined>(undefined);
+  const isBusy = useSignal(false);
+  const interfaces = useMemo(() => run.interfaces.map(canCapture), [run]);
+  // Between functions of the core there are no octets.
+  const hasSome = useMemo(
+    () => rows.some((row) => interfaces[run.interface[row] as number]),
+    [rows.length, run, interfaces],
+  );
+  if (!hasSome) return null;
+  const save = async () => {
+    isBusy.value = true;
+    says.value = undefined;
+    try {
+      const { file, messages } = await onSave(messagesOf(run, rows));
+      if (messages === 0) {
+        says.value = "The run has no bytes of these";
+        return;
+      }
+      const link = document.createElement("a");
+      link.href = URL.createObjectURL(file);
+      link.download = `${name.replace(/[^\w.-]+/g, "-")}.pcapng`;
+      link.click();
+      // Later, because the browser reads it after the click.
+      setTimeout(() => URL.revokeObjectURL(link.href), 60_000);
+      if (messages < rows.length) says.value = `Saved ${messages.toLocaleString("en")}. The others have no bytes.`;
+    } catch (error) {
+      says.value = messageOf(error);
+    } finally {
+      isBusy.value = false;
+    }
+  };
+  return (
+    <>
+      <button
+        type="button"
+        title="Save these messages as a capture file for Wireshark"
+        aria-label="Save for Wireshark"
+        disabled={isBusy.value}
+        onClick={save}
+      >
+        <Sign d="M8 2V10M4.5 7 8 10.5 11.5 7M2.5 13.5H13.5" />
+      </button>
+      <span class="says" role="status">
+        {says.value}
+      </span>
+    </>
+  );
+}

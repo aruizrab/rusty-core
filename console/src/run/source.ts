@@ -45,4 +45,6 @@ export interface Source {
   content(place: number): Promise<Content>;
   /** Only `data` of many events, whose places have to rise. */
   data(places: number[]): Promise<(string | undefined)[]>;
+  /** The same for `octets`. */
+  octets(places: number[]): Promise<(Uint8Array | undefined)[]>;
 }

@@ -36,6 +36,7 @@ says how a new section is made.
 - A web console plays a recorded run on a drawing of its network, message by message, and shows what happened to each
   phone and why, in the browser and without a server. gNBs with a position and moving phones are on a map, with the average signal
   around each gNB and the handovers of the phone that is followed. For that, the `started` row of such a gNB now has [its `antenna`](docs/datasets.md#where-phones-are).
+  A line of the network opens a window with its messages, which can be saved for Wireshark.
   It also runs scenarios itself, on a core in the browser that plays, pauses and steps with it. It is published
   [below the landing page](https://aruizrab.github.io/rusty-core/console/). See [Web console](docs/console.md).
 - A landing page presents the project and runs a small network in the browser, in which visitors can lose

@@ -5,7 +5,7 @@ import { Player, playerKey } from "../canvas/player.tsx";
 import type { About, Loaded, Part } from "../run/load.ts";
 import { LIMIT } from "../run/run.ts";
 import { spanOf } from "../run/view.ts";
-import { choose, chosen, follow, layout, phone, play, problem, screen, showProcedure } from "../state.ts";
+import { choose, chosen, follow, layout, openReader, phone, play, problem, screen, showProcedure } from "../state.ts";
 import { duration, seconds } from "../text.ts";
 import { Copy, Detail } from "./detail.tsx";
 import { Filters } from "./filters.tsx";
@@ -68,6 +68,7 @@ export function OpenRun({ about, run, part, isCut, notes: problems }: { about: A
               chosen={chosen.value}
               onChoose={choose}
               onProcedure={showProcedure}
+              onSave={(messages) => openReader().capture(messages)}
             />
           )}
           {player && hasPlayer && <Player play={player} />}
