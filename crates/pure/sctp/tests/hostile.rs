@@ -606,7 +606,11 @@ fn acknowledgements_wait_for_a_second_packet_or_a_moment() {
 
 #[test]
 fn a_peer_without_room_is_tested_until_it_has_some() {
-    let mut script = Script::open(Config::default());
+    // Hardly any heartbeat, whose answer would hide that the tests count as failures.
+    let mut script = Script::open(Config {
+        heartbeat_interval: Duration::from_hours(3),
+        ..Config::default()
+    });
     let id = script.amf.opened().unwrap();
     let send = |script: &mut Script, payload: &[u8]| {
         let next = message(0, payload);
@@ -637,8 +641,89 @@ fn a_peer_without_room_is_tested_until_it_has_some() {
         assert_eq!(names(&script.send(&[sack(first, 0, &[])])), [""; 0]);
     }
     assert_eq!(script.amf.closed(), None);
+    assert_eq!(script.amf.path_changes(), []);
     let answer = script.send(&[sack(first.wrapping_add(1), 50_000, &[])]);
     assert_eq!(names(&answer), ["DATA"]);
+}
+
+/// Sends messages of 1,000 octets to the peer, and returns the number of the first.
+fn send_to_peer(script: &mut Script, count: u8) -> u32 {
+    let id = script.amf.opened().expect("it is open");
+    for i in 0..count {
+        let next = message(0, &[i; 1000]);
+        let call = script
+            .amf
+            .call(script.now, |amf, ctx| amf.send(id, next, ctx));
+        call.0.expect("there is room");
+    }
+    script.amf_first
+}
+
+/// The peer had room when we sent, but not when it arrived.
+#[test]
+fn a_peer_that_ran_out_of_room_is_tested_for_as_long_as_it_takes() {
+    let mut script = Script::open(Config {
+        heartbeat_interval: Duration::from_hours(10),
+        ..Config::default()
+    });
+    let first = send_to_peer(&mut script, 2);
+    script.send(&[sack(first, 0, &[])]);
+    // Less and less often, up to once in a minute.
+    let pauses = [1, 2, 4, 8, 16, 32].into_iter().chain([60; 200]);
+    for seconds in pauses {
+        assert_eq!(names(&script.wait(millis(seconds * 1000 - 1))), [""; 0]);
+        assert_eq!(names(&script.wait(millis(1))), ["DATA"]);
+        script.send(&[sack(first, 0, &[])]);
+    }
+    assert_eq!(script.amf.closed(), None);
+    assert_eq!(script.amf.path_changes(), []);
+}
+
+/// It says that it has no room, and then nothing.
+#[test]
+fn a_peer_without_room_that_falls_silent_is_given_up() {
+    let mut script = Script::open(Config::default());
+    let first = send_to_peer(&mut script, 2);
+    script.send(&[sack(first, 0, &[])]);
+    script.wait(Duration::from_mins(20));
+    assert_eq!(script.amf.closed(), Some(CloseReason::Unreachable));
+}
+
+/// Once the peer has room again, what it does not acknowledge got lost.
+#[test]
+fn a_peer_with_room_again_has_to_take_what_we_send() {
+    let mut script = Script::open(Config {
+        heartbeat_interval: Duration::from_hours(3),
+        ..Config::default()
+    });
+    let first = send_to_peer(&mut script, 2);
+    script.send(&[sack(first, 0, &[])]);
+    for _ in 0..200 {
+        script.send(&[sack(first, 1000, &[])]); // Just enough.
+        script.wait(Duration::from_mins(1));
+    }
+    assert_eq!(script.amf.closed(), Some(CloseReason::Unreachable));
+}
+
+#[test]
+fn a_window_smaller_than_a_packet_still_has_room() {
+    let mut script = Script::open(Config {
+        max_packet: 9000,
+        max_message: 1000,
+        receive_window: 4000,
+        ..Config::default()
+    });
+    let window = |answer: &[Datagram]| match chunks(answer).next() {
+        Some(Chunk::Sack(sack)) => sack.window,
+        other => panic!("{other:?}"),
+    };
+    let answer = script.send(&[Chunk::Data(data(FIRST, 0, &[1; 1000]))]);
+    assert_eq!(window(&answer), 4000);
+    // The next one never comes, so these wait. Each takes 1,064 octets, with overhead.
+    let answer = script.send(&[Chunk::Data(data(FIRST + 2, 2, &[1; 1000]))]);
+    assert_eq!(window(&answer), 2936);
+    let answer = script.send(&[Chunk::Data(data(FIRST + 3, 3, &[1; 1000]))]);
+    assert_eq!(window(&answer), 0, "less than half");
 }
 
 #[test]
