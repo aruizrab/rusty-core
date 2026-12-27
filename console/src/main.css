@@ -511,6 +511,8 @@ input.seconds {
 }
 
 .line {
+  /* Without a row of this height, the drawing takes the 150 px that an SVG has by default. */
+  grid-template-rows: 100%;
   height: var(--line-high);
   cursor: pointer;
 }
