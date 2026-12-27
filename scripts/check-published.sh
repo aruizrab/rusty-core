@@ -46,4 +46,9 @@ follow container.md Verify
 follow container.md Verify "--predicate-type https://cyclonedx.org/bom"
 [[ $(docker run --rm "$image" --version) == "$version" ]] || { echo "error: the image has another program" >&2; exit 1; }
 docker run --rm "$image" sim scenarios/one-ping.yaml | tail -n 1
+latest=$(gh api repos/aruizrab/rusty-core/releases/latest --jq .tag_name)
+if [[ $tag == "$latest" ]]; then # The newest official one.
+  docker pull "${image%:*}:latest"
+  [[ $(docker run --rm "${image%:*}:latest" --version) == "$version" ]] || { echo "error: the image latest is another version" >&2; exit 1; }
+fi
 echo "$tag works as its documentation says, on $arch"

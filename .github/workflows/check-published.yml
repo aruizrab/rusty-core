@@ -17,6 +17,7 @@ on:
         type: string
   pull_request:
     paths:
+      - .github/duckdb.txt
       - .github/workflows/check-published.yml
       - scripts/check-published.sh
       - scripts/check-quick-start.sh
