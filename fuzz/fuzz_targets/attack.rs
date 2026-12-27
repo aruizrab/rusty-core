@@ -38,10 +38,9 @@ pub(crate) struct Core {
 
 #[derive(Clone, Serialize, Deserialize)]
 pub(crate) struct Attacker {
-    /// Not all of them at once: the first octet of the input decides, where there is a choice.
     interface: Interface,
     target: NodeId,
-    /// What is left of the input.
+    /// What is left of the input, the next octet last.
     steps: Vec<u8>,
     flooded: bool,
 }

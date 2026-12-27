@@ -11,7 +11,7 @@ mod attack;
 
 /// How much the UPF can remember of a few phones, written as text. That is about 4,000 without an
 /// attack, and a flood is 1000 messages.
-const MAX_STATE: usize = 30_000;
+const MAX_STATE: usize = 20_000;
 
 static CORE: LazyLock<Core> = LazyLock::new(|| Core::new(|node| node));
 

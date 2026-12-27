@@ -46,9 +46,14 @@ timeline:
   - {at: 2s, phone: phone-1, do: open_session}
   - {at: 2s, phone: phone-2, do: open_session}
   - {at: 3s, phone: phone-1, do: ping}
+  - {at: 3s, phone: phone-2, do: ping}
+  - {at: 3500ms, phone: phone-1, do: ping}
   - {at: 4s, phone: phone-2, do: close_session}
   - {at: 5s, phone: phone-2, do: deregister}
   - {at: 6s, phone: phone-2, do: register}
+  - {at: 7s, phone: phone-2, do: open_session}
+  - {at: 8s, phone: phone-2, do: ping}
+  - {at: 9s, phone: phone-1, do: ping}
   - {at: 30s, phone: phone-1, do: ping}
   - {at: 40s, phone: phone-1, do: network_close_session}
   - {at: 41s, phone: phone-1, do: deregister}
