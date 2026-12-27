@@ -18,8 +18,8 @@ seen how it was done.
    the project can be the reviewer.
 3. **The reviewer runs on Claude Opus 5.6**, also when that model wrote the change.
    If it is not available, use Claude Fable 5.2. The maintainer chose this order on
-   2026-12-27, to have the most capable model for every review. What it costs is
-   [below](#what-this-does-not-give).
+   2026-12-27, because they judge Opus 5.6 to be the most capable and it uses less of the
+   limit. What it costs is [below](#what-this-does-not-give).
 4. **The reviewer gets a pull request number and nothing else.** Its
    instructions are [reviewer-prompt.md](reviewer-prompt.md) as it stands on
    `main`. The author must not add context, hints or a summary. Context a
@@ -27,7 +27,8 @@ seen how it was done.
 5. **The reviewer posts its own review** on the pull request, unedited by the
    author.
 
-If neither model is available, the review waits. A review names the model it ran on
+Whoever falls back to Fable 5.2 says why on the pull request. If neither model is
+available, the review waits. A review names the model it ran on
 and that of the author, so everybody can see when they are the same.
 
 ## Before you ask for one
