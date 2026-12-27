@@ -21,11 +21,13 @@ use crate::{
 mod faults;
 mod groups;
 mod nssf;
+mod pcf;
 mod radio;
 
 use faults::FaultFile;
 use groups::GroupFile;
 use nssf::NssfFile;
+use pcf::PcfFile;
 use radio::{PositionFile, RadioFile};
 
 pub(crate) const FORMAT: u32 = 1;
@@ -99,6 +101,11 @@ struct NetworkFile {
     #[serde(default, deserialize_with = "present")]
     #[schemars(with = "NssfFile", transform = without_default)]
     nssf: Option<NssfFile>,
+    /// The policy control function (PCF). If absent, the network has none, and data sessions stay
+    /// as they were opened.
+    #[serde(default, deserialize_with = "present")]
+    #[schemars(with = "PcfFile", transform = without_default)]
+    pcf: Option<PcfFile>,
     /// How signaling is protected.
     #[serde(default)]
     security: Security,
@@ -845,6 +852,7 @@ impl File {
             }
         }
         self.check_nssf(&mut problems);
+        self.check_pcf(&mut problems);
         self.check_groups(&mut problems);
         self.check_radio(&mut problems);
         self.check_timeline(&mut problems);
@@ -1005,6 +1013,7 @@ impl File {
                 plmn: self.network.plmn,
                 slices,
                 nssf: self.network.nssf.map(NssfFile::into_nssf),
+                pcf: self.network.pcf.map(PcfFile::into_pcf),
                 security: self.network.security,
             },
             gnbs: gnbs.collect(),

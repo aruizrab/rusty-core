@@ -465,7 +465,8 @@ fn rejects_yaml_that_hides_its_meaning() {
 /// Whether a schema allows a fixed set of words.
 fn has_words(schema: &Value) -> bool {
     let choices = schema["oneOf"].as_array().into_iter().flatten();
-    schema["enum"].is_array()
+    let mut values = schema["enum"].as_array().into_iter().flatten();
+    values.any(Value::is_string)
         || choices
             .into_iter()
             .any(|choice| choice["const"].is_string())
