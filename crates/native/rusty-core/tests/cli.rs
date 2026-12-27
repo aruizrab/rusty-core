@@ -773,6 +773,21 @@ fn refuses_what_is_not_a_snapshot() {
     let (code, printed, answers) = enter("end\n", &["restore", PING]);
     assert_eq!((code, printed.as_str()), (Some(1), ""));
     assert!(answers.contains("one-ping.yaml: this is not a whole snapshot"));
+
+    // Only its replay shows that this one was edited. Then there is no recording either.
+    let path = directory("edited");
+    let saved = path("saved.json");
+    enter(&format!("to 1.5\nsave {saved}\n"), &["play", PING]);
+    let snapshot = std::fs::read_to_string(&saved).unwrap();
+    let edited = path("edited.json");
+    let other = snapshot.replace("export_keys: true", "export_keys: false");
+    assert_ne!(other, snapshot);
+    std::fs::write(&edited, other).unwrap();
+    let recording = path("recorded");
+    let (code, _, answers) = enter("end\n", &["restore", &edited, &recording]);
+    assert_eq!(code, Some(1));
+    assert!(answers.contains("its checksum does not fit"), "{answers}");
+    assert!(!std::path::Path::new(&recording).exists());
 }
 
 /// Interrupts a run once it has said `after`, and returns its exit code.

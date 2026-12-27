@@ -78,6 +78,17 @@ impl<'a> Recording<'a> {
         self.recorder.problem()
     }
 
+    /// Removes the directory, which has nothing but what was recorded.
+    pub(crate) fn abandon(self) -> io::Result<()> {
+        let Self {
+            recorder,
+            directory,
+            ..
+        } = self;
+        drop(recorder);
+        fs::remove_dir_all(directory)
+    }
+
     /// Completes the directory and returns the checksum of the dataset.
     pub(crate) fn finish(self) -> io::Result<String> {
         let since_1970 = self.started_at.duration_since(UNIX_EPOCH);

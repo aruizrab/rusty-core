@@ -42,7 +42,8 @@ cargo run -- restore run.json runs/restored
 `restore` takes the same commands as `play`. A snapshot holds the scenario and the place in its run. To
 restore it, the program runs the scenario again up to that place, as fast as it can, and
 compares the state with a checksum. It prints only what comes after, but records everything. So the dataset is the
-same as that of a run that never stopped, to the last byte.
+same as that of a run that never stopped, to the last byte. If it cannot get to that place, or is interrupted before,
+nothing is recorded and there is no directory.
 
 - **Only the same version** of Rusty Core, built from the same commit, restores a snapshot. Another one refuses it. Builds without
   Git, or of changed source, cannot always be told apart ([ADR 17](adr/0017-snapshots.md)).

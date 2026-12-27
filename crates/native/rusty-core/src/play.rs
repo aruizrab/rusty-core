@@ -16,7 +16,7 @@ use std::time::{Duration, Instant};
 
 use rusty_core_dataset::Recorder;
 use rusty_core_node::Time;
-use rusty_core_playback::{Pace, Playback, Progress, Restoring, Snapshot, Speed, Until};
+use rusty_core_playback::{Pace, Playback, Progress, Restored, Restoring, Snapshot, Speed, Until};
 
 use crate::{
     cannot_write_output, identity, judge, load, note_nothing_is_recorded, print,
@@ -79,16 +79,28 @@ impl Origin {
     }
 
     /// The run, where it should be. The recording gets everything that happened before.
-    fn arrive(self, recording: Option<&mut Recording<'_>>) -> Result<Playback, String> {
-        let (restoring, is_fork) = match self {
+    fn arrive(
+        self,
+        mut recording: Option<&mut Recording<'_>>,
+        interrupted: &AtomicBool,
+    ) -> Result<Playback, String> {
+        let (mut restoring, is_fork) = match self {
             Self::Start(playback) => return Ok(playback),
             Self::Snapshot { restoring, is_fork } => (restoring, is_fork),
         };
-        let restored = match recording {
-            Some(recording) => restoring.finish(&mut recording.observer()),
-            None => restoring.finish(&mut ()),
+        let playback = loop {
+            let restored = match &mut recording {
+                Some(recording) => restoring.advance(SLICE, &mut recording.observer()),
+                None => restoring.advance(SLICE, &mut ()),
+            };
+            match restored.map_err(|error| error.to_string())? {
+                Restored::Done(playback) => break playback,
+                Restored::Unfinished(_) if interrupted.load(Ordering::Relaxed) => {
+                    return Err("interrupted before the run was where it was saved".to_owned());
+                }
+                Restored::Unfinished(unfinished) => restoring = unfinished,
+            }
         };
-        let playback = restored.map_err(|error| error.to_string())?;
         if is_fork {
             playback.fork().map_err(|error| error.to_string())
         } else {
@@ -120,8 +132,16 @@ fn session(path: &Path, origin: Origin, directory: Option<&Path>) -> Result<(), 
         note_nothing_is_recorded(&scenario);
     }
 
-    let playback = origin.arrive(recording.as_mut());
-    let playback = playback.map_err(|error| format!("{}: {error}", path.display()))?;
+    let interrupted = interrupts()?;
+    let playback = match origin.arrive(recording.as_mut(), &interrupted) {
+        Ok(playback) => playback,
+        Err(error) => {
+            // There is no run that anybody could want to keep.
+            let abandoned = recording.map_or(Ok(()), Recording::abandon);
+            abandoned.map_err(cannot_record)?;
+            return Err(format!("{}: {error}", path.display()));
+        }
+    };
     let out = BufWriter::new(io::stdout().lock());
     let mut session = Session {
         playback,
@@ -129,7 +149,7 @@ fn session(path: &Path, origin: Origin, directory: Option<&Path>) -> Result<(), 
         recording,
         directory,
         input: lines(),
-        interrupted: interrupts()?,
+        interrupted,
         again: Command::Step(1),
     };
     // From here on, whatever happens, what was recorded is worth keeping.

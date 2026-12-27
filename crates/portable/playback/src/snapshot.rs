@@ -9,7 +9,8 @@ use sha2::{Digest, Sha256};
 
 use crate::{Place, Playback, StartError};
 
-/// Version of the file. Every change of [`Snapshot`] needs another one.
+/// Version of the file. A release needs another one if [`Snapshot`] is not what it was in the
+/// release before.
 const FORMAT: u32 = 1;
 
 /// A place in a run, to go on from there later or more than once.
@@ -113,7 +114,7 @@ impl Snapshot {
         json
     }
 
-    /// SHA-256 of the file in hexadecimal, by which a fork names it.
+    /// SHA-256 of [the file](Snapshot::to_json) in hexadecimal, by which a fork names it.
     #[must_use]
     pub fn sha256(&self) -> String {
         hexadecimal(&Sha256::digest(self.to_json()))
