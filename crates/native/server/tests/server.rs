@@ -559,6 +559,8 @@ async fn encrypted_connections_need_the_right_certificate() {
     let certificate = certified.cert.pem();
     let key = certified.signing_key.serialize_pem();
     let tls = Tls::new(certificate.as_bytes(), key.as_bytes()).unwrap();
+    // It does not show the key.
+    assert_eq!(format!("{tls:?}"), "Tls(..)");
     let server = Running::start(Some(tls));
 
     let endpoint = |trusted: &str| {
