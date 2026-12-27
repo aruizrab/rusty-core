@@ -5,7 +5,7 @@ use std::net::{IpAddr, SocketAddr};
 
 use rusty_core_codec::ngap;
 use rusty_core_sctp::{AssociationId, Event, Message, SendError};
-use rusty_core_transport::Transport;
+use rusty_core_transport::{Report, Transport};
 
 use super::complaints::Strangers;
 use super::inbox::COST;
@@ -50,6 +50,8 @@ pub(super) struct Connections<C> {
     allowed: Option<BTreeSet<IpAddr>>,
     /// Who else tried.
     pub(super) strangers: Strangers,
+    /// Addresses of which those who tried did not show that they have them.
+    pub(super) unproven: Strangers,
 }
 
 struct Connection {
@@ -87,10 +89,22 @@ impl<C: Carrier> Connections<C> {
             next: 1,
             allowed,
             strangers: Strangers::default(),
+            unproven: Strangers::default(),
         }
     }
 
-    pub(super) fn handle(&mut self, event: Event) -> Vec<News> {
+    pub(super) fn take(&mut self, report: Report) -> Vec<News> {
+        match report {
+            Report::Status(status) => vec![News::Note(status.to_string())],
+            Report::Event(event) => self.handle(event),
+            Report::Unproven(address) => {
+                self.unproven.add(address);
+                Vec::new()
+            }
+        }
+    }
+
+    fn handle(&mut self, event: Event) -> Vec<News> {
         match event {
             Event::Opened {
                 association, peer, ..
