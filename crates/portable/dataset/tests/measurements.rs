@@ -347,7 +347,7 @@ fn handovers_are_measured_at_each_gnb() {
         "50ms, interface: xn",
         "50ms, interface: n2",
     );
-    // On N2, the new gNB tells the AMF, which tells the old one.
+    // On N2, the new gNB tells the AMF, which tells the old one a second later.
     for (yaml, asks, agrees, arrived, time) in [
         (
             CAR,
@@ -361,7 +361,7 @@ fn handovers_are_measured_at_each_gnb() {
             "HandoverRequired",
             "HandoverCommand",
             "UeContextReleaseCommand",
-            100,
+            1100,
         ),
     ] {
         let run = run(yaml);

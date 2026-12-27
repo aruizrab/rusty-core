@@ -263,7 +263,7 @@ FROM 'runs/first/events.parquet' WHERE name = 'RM.RegisteredSubNbrMean' ORDER BY
 | `MM.HoExeInterReq` | §5.1.1.6.1.7 | Phones that this gNB told to go to another one |
 | `MM.HoExeInterSucc` | §5.1.1.6.1.8 | Those that arrived there, as the other gNB or the AMF said |
 | `MM.HoExeInterFail` | §5.1.1.6.1.9 | Those whose connection ended here for another reason, by `cause` |
-| `MM.HoExeInterReq.TimeMean`, `MM.HoExeInterReq.TimeMax` | §5.1.1.6.1.10, §5.1.1.6.1.11 | Milliseconds from telling the phone to go until this gNB hears that it arrived |
+| `MM.HoExeInterReq.TimeMean`, `MM.HoExeInterReq.TimeMax` | §5.1.1.6.1.10, §5.1.1.6.1.11 | Milliseconds from telling the phone to go until this gNB may forget it. After a handover through the AMF, that is a second after the phone arrived, so that no packet gets lost |
 
 What happens at the end of an interval still belongs to it, and not to the next one. What happens at
 the start of the run belongs to the first. The last interval ends with the run and can be shorter.

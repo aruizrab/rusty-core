@@ -67,6 +67,8 @@ says how a new section is made.
   `TunnelNotEnded` of a gNB and the message `XnU` are new.
 - gNBs without a connection over Xn pass such packets on through the UPF. A phone that is handed over through
   the AMF therefore loses none either, and the session of the UPF has a third pair of rules for up to 30 seconds.
+- After a handover, the AMF lets the old gNB forget the phone a second later than before, so that the last packets get
+  through. `UeContextReleaseCommand` and `PhoneReleased` come later in the events of a run.
 - During a handover, the AMF passes on how far the old gNB got with the packets of a phone (RAN Status Transfer). Our own gNBs do not
   send that.
 - A dataset says for each interval and gNB how many handovers were prepared, agreed to and carried out, why

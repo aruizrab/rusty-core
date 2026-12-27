@@ -36,6 +36,10 @@ pub(crate) const SMF_TIMEOUT: Duration = Duration::from_secs(1);
 /// so that this only matters if its messages are lost.
 pub(crate) const TIMEOUT: Duration = Duration::from_secs(10);
 
+/// How long the old gNB keeps a phone that has arrived at the new one. Our choice: longer than a
+/// packet takes from the data network, and shorter than a gNB waits for the end of a handover.
+pub(crate) const TIME_TO_FORWARD: Duration = Duration::from_secs(1);
+
 pub(crate) const FAILED: Cause =
     Cause::RadioNetwork(CauseRadioNetwork::HoFailureInTarget5gcNgranNodeOrTargetSystem);
 
@@ -508,10 +512,20 @@ impl Amf {
         for session in left {
             self.change_user_plane(supi, session, UserPlaneState::Deactivated, ctx);
         }
-        let cause = Cause::RadioNetwork(CauseRadioNetwork::SuccessfulHandover);
-        self.release(id, cause, ctx);
+        self.release_later(id, ctx);
         self.follow_slice_change(new_id, ctx);
         self.resume_deliveries(new_id, ctx);
+    }
+
+    /// Execution, steps 6a and 14a: lets the old gNB forget the phone once the last packets have had
+    /// time to get there. What a gNB still forwards after that is up to it.
+    fn release_later(&mut self, id: AmfUeNgapId, ctx: &mut Ctx<'_, Self>) {
+        let cause = Cause::RadioNetwork(CauseRadioNetwork::SuccessfulHandover);
+        self.phones.let_go(id, cause);
+        let timer = ctx.set_timer(TIME_TO_FORWARD, Timer::Release(id));
+        if let Some(old) = self.phones.set_deadline(id, Some(timer)) {
+            ctx.cancel_timer(old);
+        }
     }
 
     /// The old gNB does not want the phone to move any more (TS 38.413 §8.4.5).

@@ -10,7 +10,7 @@ use rusty_core_codec::ngap::{
 use rusty_core_node::{Ctx, NodeId};
 
 use crate::{
-    Amf, Event, Failure, Message,
+    Amf, Event, Failure, Message, Timer,
     phones::{Connection, Step},
 };
 
@@ -280,6 +280,9 @@ impl Amf {
         let is_quiet = cause == Some(Cause::RadioNetwork(CauseRadioNetwork::UserInactivity));
         if is_quiet && self.phones.holds_something(id) {
             return;
+        }
+        if self.phones.is_left(id) {
+            return self.expired(Timer::Release(id), ctx);
         }
         self.abort(id, Failure::ConnectionLost(cause), ctx);
         let unspecified = Cause::RadioNetwork(CauseRadioNetwork::Unspecified);
