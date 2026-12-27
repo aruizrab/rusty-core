@@ -305,10 +305,76 @@ impl Step {
 /// What a gNB was told about how much all sessions of a phone may use together.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct ToldLimit {
-    pub now: Option<Ambr>,
-    /// What it was told before, until it says that it follows the change. If the phone moves on in
-    /// the meantime, the next gNB may only know this.
-    pub before: Option<Ambr>,
+    now: Option<Ambr>,
+    certainty: Certainty,
+}
+
+/// Whether the gNB goes by the last limit that it was told. If the phone moves on before that, the
+/// next gNB may only know an older one.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+enum Certainty {
+    #[default]
+    Certain,
+    /// It has not answered the only change.
+    Asked,
+    /// Several changes are on their way, and no answer says which of them it is about.
+    AskedAgain,
+    /// The phone moved before it was certain, so its gNB has to be told again.
+    Lost,
+}
+
+impl ToldLimit {
+    /// The gNB got it together with the phone.
+    pub(crate) const fn new(now: Option<Ambr>) -> Self {
+        Self {
+            now,
+            certainty: Certainty::Certain,
+        }
+    }
+
+    pub(crate) const fn is_none(&self) -> bool {
+        self.now.is_none()
+    }
+
+    /// Notes a limit that a request for a change tells the gNB, or returns `false` if it needs none.
+    pub(crate) fn change(&mut self, limit: Ambr) -> bool {
+        let is_needed = self.now != Some(limit) || self.certainty == Certainty::Lost;
+        if is_needed {
+            self.now = Some(limit);
+            self.certainty = match self.certainty {
+                Certainty::Certain | Certainty::Lost => Certainty::Asked,
+                Certainty::Asked | Certainty::AskedAgain => Certainty::AskedAgain,
+            };
+        }
+        is_needed
+    }
+
+    /// The same for a request to set a session up. Without the first of these, a gNB has no session
+    /// of the phone, with which that could move on. The answers to later ones are not followed.
+    pub(crate) fn set_up(&mut self, limit: Ambr) -> bool {
+        let is_first = self.now.is_none();
+        let is_needed = self.change(limit);
+        if is_first {
+            self.certainty = Certainty::Certain;
+        } else if is_needed {
+            self.certainty = Certainty::AskedAgain;
+        }
+        is_needed
+    }
+
+    pub(crate) fn confirm(&mut self) {
+        if self.certainty == Certainty::Asked {
+            self.certainty = Certainty::Certain;
+        }
+    }
+
+    /// The phone moved without the AMF. Its gNB before may have refused a change because of that,
+    /// or told the new one nothing of it.
+    pub(crate) fn moved(&mut self) {
+        if self.certainty != Certainty::Certain {
+            self.certainty = Certainty::Lost;
+        }
+    }
 }
 
 /// What a phone asked for, as far as it is needed later.

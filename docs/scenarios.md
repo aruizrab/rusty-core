@@ -647,9 +647,9 @@ A few things to know:
   does not change that, unless they change which messages there are. A message that another
   fault dropped counts, but nothing more happens to it.
 - A restarted function has the configuration and subscribers that it started with.
-  The NSSF also remembers the outages. The PCF also remembers the changes and which data sessions are open. Messages that
-  were on their way still reach it, except on an association that is lost. A phone only learns that its gNB restarted when it uses its
-  connection the next time.
+  The NSSF also remembers the outages. The PCF also remembers the changes and limits, the registered phones and which
+  data sessions are open. Messages that were on their way still reach it, except on an association that is lost. A phone
+  only learns that its gNB restarted when it uses its connection the next time.
 
 ## Protection of signaling
 

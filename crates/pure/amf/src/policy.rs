@@ -264,7 +264,7 @@ impl Amf {
     pub(crate) fn limit_for_session(&mut self, id: AmfUeNgapId) -> Option<Ambr> {
         let limit = self.limit_of(id)?;
         let told = self.phones.told_limit(id)?;
-        (told.now.replace(limit) != Some(limit)).then_some(limit)
+        told.set_up(limit).then_some(limit)
     }
 
     /// Tells the gNB of a connected phone if it has another limit (TS 38.413 §8.3.4). A gNB that
@@ -281,27 +281,15 @@ impl Amf {
         let Some(told) = self.phones.told_limit(id) else {
             return;
         };
-        if told.now.is_none_or(|now| now == limit) {
+        if told.is_none() || !told.change(limit) {
             return;
         }
-        told.before = told.before.or(told.now);
-        told.now = Some(limit);
         let request = UeContextModificationRequest {
             amf_ue_id: id,
             ran_ue_id: connection.ran_id,
             ue_ambr: Some(limit),
         };
         send_ngap(connection.gnb, &request.into(), ctx);
-    }
-
-    /// The phone moved without the AMF. Its gNB before may have refused a change because of that, or
-    /// told the new one nothing of it.
-    pub(crate) fn doubt_limit(&mut self, id: AmfUeNgapId) {
-        if let Some(told) = self.phones.told_limit(id)
-            && let Some(before) = told.before.take()
-        {
-            told.now = Some(before);
-        }
     }
 
     /// The gNB goes by the new limit (TS 38.413 §8.3.4.2).
@@ -314,7 +302,7 @@ impl Amf {
         let phone = response.amf_ue_id;
         if self.identify(gnb, phone, response.ran_ue_id, ctx) {
             if let Some(told) = self.phones.told_limit(phone) {
-                told.before = None;
+                told.confirm();
             }
             ctx.emit(|| Event::LimitChanged(phone));
         }

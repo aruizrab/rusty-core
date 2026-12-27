@@ -26,7 +26,11 @@ use rusty_core_node::{Ctx, NodeId, TimerId};
 use rusty_core_types::{PduSessionId, Supi, Tai};
 use serde::{Deserialize, Serialize};
 
-use crate::{Amf, Event, Timer, n2::send_ngap, phones::Connection};
+use crate::{
+    Amf, Event, Timer,
+    n2::send_ngap,
+    phones::{Connection, ToldLimit},
+};
 
 /// How long the SMFs may take each time, before the phone moves without the sessions of those that
 /// did not answer (TS 23.502 §4.9.1.3.2, step 8). Our choice: short, because a gNB does not wait
@@ -522,7 +526,7 @@ impl Amf {
         self.release_later(id, ctx);
         self.follow_slice_change(new_id, ctx);
         if let Some(told) = self.phones.told_limit(new_id) {
-            told.now = handover.limit;
+            *told = ToldLimit::new(handover.limit);
         }
         self.resume_deliveries(new_id, ctx);
     }

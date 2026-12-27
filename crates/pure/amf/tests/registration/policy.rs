@@ -10,8 +10,9 @@ use rusty_core_codec::{
         ServiceRequest,
     },
     ngap::{
-        self, AmfUeNgapId, Cause, CauseRadioNetwork, HandoverRequestAcknowledge,
-        UeContextModificationFailure, UeContextModificationRequest, UeContextModificationResponse,
+        self, AmfUeNgapId, Cause, CauseRadioNetwork, HandoverCancel, HandoverRequestAcknowledge,
+        RanUeNgapId, UeContextModificationFailure, UeContextModificationRequest,
+        UeContextModificationResponse,
     },
     sbi::{
         Request, RequestId, Response,
@@ -23,6 +24,8 @@ use rusty_core_codec::{
     },
     session::{Ambr, BitRate},
 };
+
+use rusty_core_node::NodeId;
 
 use crate::{
     data_sessions::{self, FIRST, SECOND, activations, answer_update, open, transfer},
@@ -343,6 +346,31 @@ fn a_phone_that_moves_keeps_its_limit() {
 /// What the old gNB does, what the PCF wants in the meantime, and what the new gNB is told.
 type Case<'a> = (&'a dyn Fn(&mut Network), Option<u64>, Option<u64>);
 
+fn confirm(network: &mut Network, gnb: NodeId, ran_ue_id: RanUeNgapId) {
+    let answer = UeContextModificationResponse {
+        amf_ue_id: network.id,
+        ran_ue_id,
+        location: None,
+        diagnostics: None,
+    };
+    let log = network.n2_from(gnb, answer);
+    assert_eq!(log.reported, [Event::LimitChanged(network.id)]);
+}
+
+/// The new gNB gets this limit after the path switch.
+fn move_over_xn(network: &mut Network, sessions: &[u8], expected: Option<u64>) {
+    let moved = moved(network, sessions, &[]);
+    let asked = network.n2_from(OTHER_GNB, moved);
+    let log = answer_all(network, &asked, [done(1)]);
+    let expected = expected.map(|rate| UeContextModificationRequest {
+        amf_ue_id: network.id,
+        ran_ue_id: NEW_RAN_ID,
+        ue_ambr: Some(limit(rate)),
+    });
+    let expected: Vec<_> = expected.into_iter().map(ngap::Message::from).collect();
+    assert_eq!(log.n2[1..], expected);
+}
+
 /// The old gNB passes the limit on. The new one hears of a change that the old one did not confirm.
 #[test]
 fn a_phone_that_moved_over_xn_gets_the_change() {
@@ -368,7 +396,8 @@ fn a_phone_that_moved_over_xn_gets_the_change() {
         (&refused, None, Some(20)),
         (&silent, None, Some(20)),
         (&confirmed, Some(30), Some(30)),
-        (&silent, Some(50), None),
+        // The old one may have followed, and only its answer is missing.
+        (&silent, Some(50), Some(50)),
     ];
     for (answer, meanwhile, expected) in cases {
         let (mut network, _) = with_first_session();
@@ -388,6 +417,47 @@ fn a_phone_that_moved_over_xn_gets_the_change() {
         let expected: Vec<_> = expected.into_iter().map(ngap::Message::from).collect();
         assert_eq!(log.n2[1..], expected);
     }
+}
+
+/// The gNB confirms the first of two changes, and hears of the second when the phone has left.
+#[test]
+fn an_answer_to_the_first_of_two_changes_says_nothing_about_the_second() {
+    let (mut network, _) = with_first_session();
+    assert_eq!(change(&mut network, 20), told(&network, 20));
+    assert_eq!(change(&mut network, 30), told(&network, 30));
+    let ran_id = network.ran_id();
+    confirm(&mut network, GNB, ran_id);
+    move_over_xn(&mut network, &[5], Some(30));
+
+    // It confirms that one, so the next gNB needs nothing.
+    confirm(&mut network, OTHER_GNB, NEW_RAN_ID);
+    let again = network.n2_from(GNB, moved(&network, &[5], &[]));
+    let log = answer_all(&mut network, &again, [done(1)]);
+    assert_eq!(log.n2.len(), 1);
+}
+
+/// A session waits for the end of a handover, and its set-up brings a limit that changed meanwhile.
+/// The phone may leave before that arrives.
+#[test]
+fn a_limit_that_came_with_a_later_session_is_told_again() {
+    let (mut network, mut phone) = with_first_session();
+    open(&mut network, &mut phone, 6, SECOND);
+    prepare(&mut network);
+    assert_eq!(change(&mut network, 20), []);
+    let set_up = ToGnb::SetUp(ngap::Transfer(vec![1]));
+    assert_eq!(transfer(&mut network, SMF, 6, set_up).n2, []);
+    let log = network.n2(HandoverCancel {
+        amf_ue_id: network.id,
+        ran_ue_id: network.ran_id(),
+        cause: Some(Cause::RadioNetwork(CauseRadioNetwork::HandoverCancelled)),
+    });
+    let limits = log.n2.iter().filter_map(|message| match message {
+        ngap::Message::PduSessionResourceSetupRequest(request) => Some(request.ue_ambr),
+        _ => None,
+    });
+    assert_eq!(limits.collect::<Vec<_>>(), [Some(limit(20))]);
+    data_sessions::gnb_set_up(&mut network, &[], &[6]);
+    move_over_xn(&mut network, &[5], Some(20));
 }
 
 #[test]
