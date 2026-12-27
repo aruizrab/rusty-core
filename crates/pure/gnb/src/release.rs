@@ -42,6 +42,7 @@ impl Gnb {
             };
             on_xn.cancel(cause, ctx);
         }
+        self.tell_old_gnb(ran_ue_id, reason, ctx);
         self.handovers.forget(ran_ue_id, ctx);
         let sessions = self.remove_sessions(ran_ue_id, false, ctx);
         if let Some(amf_ue_id) = connection.amf_id {
@@ -177,6 +178,7 @@ impl Gnb {
         let has_moved = reason == ReleaseReason::HandedOver
             || (self.handovers.has_left(id) && reason == ReleaseReason::Command(Some(success)));
         let is_expected = self.handovers.stop_expecting(id);
+        self.tell_old_gnb(id, reason, ctx);
         self.handovers.forget(id, ctx);
         let mut sessions = self.remove_sessions(id, has_moved, ctx);
         let Some((Connection { phone, .. }, lost)) = self.connections.remove(id) else {
