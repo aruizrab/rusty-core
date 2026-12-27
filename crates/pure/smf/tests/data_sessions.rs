@@ -24,10 +24,11 @@ use rusty_core_codec::{
         },
     },
     ngap::{
-        self, Cause, CauseNas, CauseRadioNetwork, FlowToMove, HandoverAcceptedTransfer,
-        HandoverCommandTransfer, HandoverRefusedTransfer, HandoverRequiredTransfer,
-        PathNotSwitchedTransfer, PathSwitchTransfer, PathSwitchedTransfer, ReleaseCommandTransfer,
-        SetupRequestTransfer, SetupResponseTransfer, Transfer, TunnelAddress,
+        self, BearerForwarding, Cause, CauseNas, CauseRadioNetwork, FlowToMove,
+        HandoverAcceptedTransfer, HandoverCommandTransfer, HandoverRefusedTransfer,
+        HandoverRequiredTransfer, PathNotSwitchedTransfer, PathSwitchTransfer,
+        PathSwitchedTransfer, ReleaseCommandTransfer, SetupRequestTransfer, SetupResponseTransfer,
+        Transfer, TunnelAddress,
     },
     pfcp::{
         self, Addresses, ApplyAction, BitRates, FarId, LocalTunnel, NetworkInstance,
@@ -2592,6 +2593,7 @@ fn takes_over(flow: u8) -> FromGnb {
             is_forwarded: false,
         }],
         failed_flows: vec![],
+        bearers: vec![],
     };
     FromGnb::HandoverAccepted(accepted.encode().unwrap())
 }
@@ -2782,6 +2784,7 @@ const LEFT_BEHIND: Teid = Teid(79);
 const NOT_FORWARDED: HandoverCommandTransfer = HandoverCommandTransfer {
     forwarding: None,
     flows: vec![],
+    bearers: vec![],
 };
 
 fn flow(number: u8) -> Qfi {
@@ -2805,6 +2808,7 @@ fn wants_packets(address: TunnelAddress, flows: &[u8]) -> FromGnb {
         }),
         flows: vec![taken(1)],
         failed_flows: vec![],
+        bearers: vec![],
     };
     FromGnb::HandoverAccepted(accepted.encode().unwrap())
 }
@@ -2878,6 +2882,7 @@ fn packets_that_were_left_behind_go_through_the_upf() {
             teid,
         }),
         flows: vec![flow(1)],
+        bearers: vec![],
     };
     assert_eq!(command, expected);
     assert_eq!(gnb_of_upf(&core), Some(GNB));
@@ -2912,9 +2917,43 @@ fn gnbs_that_reach_each_other_do_without_the_upf() {
             teid: LEFT_BEHIND,
         }),
         flows: vec![flow(1)],
+        bearers: vec![],
     };
     assert_eq!(commanded(answer), expected);
     assert_eq!(relay_of_upf(&core), None);
+}
+
+/// A radio bearer can have a tunnel of its own (TS 38.413 §9.3.1.77), also if no flow has one.
+#[test]
+fn tunnels_of_bearers_are_only_for_gnbs_that_reach_each_other() {
+    for has_direct_path in [true, false] {
+        let mut core = Core::new();
+        let context = core.opened(1);
+        let transfer = HandoverRequiredTransfer { has_direct_path };
+        let required = FromGnb::HandoverRequired(transfer.encode().unwrap());
+        core.hand_over(context, HandoverState::Preparing, Some(required))
+            .unwrap();
+        let FromGnb::HandoverAccepted(transfer) = takes_over(1) else {
+            panic!("the new gNB takes the session");
+        };
+        let mut accepted = HandoverAcceptedTransfer::decode(&transfer.0).unwrap();
+        accepted.bearers = vec![BearerForwarding {
+            id: 1.try_into().unwrap(),
+            downlink: Some(accepted.downlink),
+            uplink: None,
+        }];
+        let said = FromGnb::HandoverAccepted(accepted.encode().unwrap());
+        let answer = core.hand_over(context, HandoverState::Prepared, Some(said));
+        let expected = HandoverCommandTransfer {
+            bearers: if has_direct_path {
+                accepted.bearers
+            } else {
+                vec![]
+            },
+            ..NOT_FORWARDED
+        };
+        assert_eq!(commanded(answer), expected);
+    }
 }
 
 /// The new gNB names no flow or an address that the UPF cannot use.

@@ -89,6 +89,7 @@ fn required(history: Vec<VisitedCell>) -> Did {
         sessions: vec![SessionToMove {
             session: session(5),
             flows: flows(),
+            bearers: vec![],
         }],
         target: cell(2),
         history,
@@ -604,6 +605,7 @@ fn expecting(bench: &mut Bench) -> u16 {
         forwarding: None,
         flows: not_forwarded(),
         failed_flows: vec![],
+        bearers: vec![],
     };
     let answer = HandoverRequestAcknowledge {
         amf_ue_id: amf_id(70),
@@ -915,6 +917,7 @@ fn followed(address: [u8; 4], flows: Vec<Qfi>) -> Bench {
             teid: TO_UPF,
         }),
         flows,
+        bearers: vec![],
     };
     let mut command = command(target_container(9));
     command.moving = Some(vec![SessionItem {
@@ -980,6 +983,7 @@ fn offered(flows: Vec<FlowToMove>) -> (Bench, HandoverAcceptedTransfer) {
         sessions: vec![SessionToMove {
             session: session(5),
             flows,
+            bearers: vec![],
         }],
         ..SourceContainer::decode(&request.container.0).unwrap()
     };
@@ -1007,6 +1011,7 @@ fn a_new_gnb_wants_what_is_offered() {
         forwarding: Some(tunnel(FORWARDED)),
         flows: flows(),
         failed_flows: vec![],
+        bearers: vec![],
     };
     assert_eq!(accepted, expected);
     let (_, accepted) = offered(not_forwarded());

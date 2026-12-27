@@ -342,6 +342,7 @@ impl Gnb {
             SessionToMove {
                 session,
                 flows: flows.collect(),
+                bearers: Vec::new(),
             }
         });
         let HandoverTarget { gnb, .. } = neighbor.target();
@@ -702,6 +703,7 @@ impl Gnb {
                         flows: flows.collect(),
                         forwarding: forwarding.and_then(|it| it.downlink),
                         failed_flows: admitted_session.failed_flows,
+                        bearers: Vec::new(),
                     };
                     (&mut admitted, accepted.encode())
                 }

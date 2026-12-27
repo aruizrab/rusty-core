@@ -8,9 +8,9 @@ use alloc::{boxed::Box, vec::Vec};
 use core::time::Duration;
 
 use rusty_core_codec::{
-    ngap::{self, HandoverCommandTransfer, Transfer},
+    ngap::{self, HandoverCommandTransfer},
     pfcp::{CreatedPdr, Seid, Tunnel},
-    sbi::nsmf::{Error, SmContextRef, ToGnb, Updated},
+    sbi::nsmf::{Error, SmContextRef, ToGnb, UpdateError, Updated},
 };
 use rusty_core_node::{Ctx, TimerId};
 use rusty_core_types::Qfi;
@@ -49,16 +49,15 @@ enum RelayStage {
     Removing,
 }
 
-/// What the old gNB is told: where the packets go of which flows, if anywhere.
-pub(super) fn command(forwarding: Option<(ngap::Tunnel, &[Qfi])>) -> Option<Transfer> {
-    let command = match forwarding {
-        Some((tunnel, flows)) => HandoverCommandTransfer {
-            forwarding: Some(tunnel),
-            flows: flows.to_vec(),
-        },
-        None => HandoverCommandTransfer::default(),
-    };
-    command.encode().ok()
+/// The answer with what the old gNB is told. Encoding it never fails with what a gNB listed.
+pub(super) fn commanded(command: &HandoverCommandTransfer) -> Result<Updated, UpdateError> {
+    let command = command
+        .encode()
+        .map_err(|_| refused(Error::SystemFailure))?;
+    Ok(Updated {
+        nas: None,
+        gnb: Some(ToGnb::HandOver(command)),
+    })
 }
 
 /// Tells the AMF how the phone can move.
@@ -67,15 +66,12 @@ fn answer(
     tunnel: Option<ngap::Tunnel>,
     ctx: &mut Ctx<'_, Smf>,
 ) {
-    let forwarding = tunnel.map(|tunnel| (tunnel, &flows[..]));
-    // Encoding never fails with the flows that a gNB listed.
-    let command = command(forwarding).or_else(|| command(None));
-    let result = command.map(|command| Updated {
-        nas: None,
-        gnb: Some(ToGnb::HandOver(command)),
-    });
-    let result = result.ok_or_else(|| refused(Error::SystemFailure));
-    answer_update(update, result, ctx);
+    let command = HandoverCommandTransfer {
+        forwarding: tunnel,
+        flows: tunnel.map_or_default(|_| flows),
+        bearers: Vec::new(),
+    };
+    answer_update(update, commanded(&command), ctx);
 }
 
 impl Smf {

@@ -7,10 +7,12 @@ use rusty_core_types::{PduSessionId, Plmn, Qfi, Snssai, Tai};
 use serde::{Deserialize, Serialize};
 
 use super::{
-    Cause, CellIdentity, GlobalGnbId, KGnb, NasPdu, Transfer, Tunnel,
+    BearerForwarding, BearerToMove, Cause, CellIdentity, GlobalGnbId, KGnb, NasPdu, Transfer,
+    Tunnel,
     aper::{
         Aper, Decoder, Read, Unreadable, Unwritable, Write, begin_sequence, enumerated, write_list,
     },
+    bearers::{read_bearers, skip_4g_bearers, write_bearers},
     elements::{InvalidElement, message_list},
     session::{MAX_FLOWS, MAX_SESSIONS, read_failed_flows, write_failed_flows},
 };
@@ -289,8 +291,8 @@ impl Aper for HandoverRequiredTransfer {
 
 /// The new gNB can take over a session (TS 38.413 §9.3.4.11).
 ///
-/// A report about the protection of user traffic, a second tunnel, and what is said per radio
-/// bearer answer requests that these types cannot make. They count as not understood.
+/// A report about the protection of user traffic and a second tunnel answer requests that these
+/// types cannot make. They count as not understood.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct HandoverAcceptedTransfer {
     /// Where the UPF sends what goes to the phone, once the phone is there.
@@ -301,14 +303,16 @@ pub struct HandoverAcceptedTransfer {
     pub flows: Vec<FlowToMove>,
     /// The flows that it does not, and why, at most 64.
     pub failed_flows: Vec<(Qfi, Cause)>,
+    /// Where packets of radio bearers go, if some have a tunnel of their own. At most 32.
+    pub bearers: Vec<BearerForwarding>,
 }
 
 impl Aper for HandoverAcceptedTransfer {
     fn read(from: &mut Decoder<'_>) -> Read<Self> {
-        from.sequence(|from, [is_forwarded, security, has_failed, bearers]| {
+        from.sequence(|from, [is_forwarded, security, has_failed, has_bearers]| {
             let downlink = Aper::read(from)?;
             let forwarding = from.optional(is_forwarded)?;
-            if security || bearers {
+            if security {
                 return Err(Unreadable::NotUnderstood);
             }
             Ok(Self {
@@ -316,56 +320,62 @@ impl Aper for HandoverAcceptedTransfer {
                 forwarding,
                 flows: from.list(MAX_FLOWS)?,
                 failed_flows: read_failed_flows(from, has_failed)?,
+                bearers: read_bearers(from, has_bearers)?,
             })
         })
     }
 
     fn write(&self, to: &mut Writer<'_>) -> Write {
         let has_failed = !self.failed_flows.is_empty();
-        begin_sequence(to, [self.forwarding.is_some(), false, has_failed, false]);
+        let has_bearers = !self.bearers.is_empty();
+        let present = [self.forwarding.is_some(), false, has_failed, has_bearers];
+        begin_sequence(to, present);
         self.downlink.write(to)?;
         (self.forwarding.iter()).try_for_each(|tunnel| tunnel.write(to))?;
         write_list(&self.flows, MAX_FLOWS, to)?;
-        write_failed_flows(&self.failed_flows, to)
+        write_failed_flows(&self.failed_flows, to)?;
+        write_bearers(&self.bearers, to)
     }
 }
 
 /// The SMF tells the old gNB what to do with the packets of a session that it still has
 /// (TS 38.413 §9.3.4.10).
-///
-/// What is said per radio bearer counts as not understood.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct HandoverCommandTransfer {
     /// Where they go. If absent, the gNB drops them.
     pub forwarding: Option<Tunnel>,
     /// The flows whose packets are forwarded, at most 64.
     pub flows: Vec<Qfi>,
+    /// Where packets of radio bearers go, if some have a tunnel of their own. At most 32.
+    pub bearers: Vec<BearerForwarding>,
 }
 
 impl Aper for HandoverCommandTransfer {
     fn read(from: &mut Decoder<'_>) -> Read<Self> {
-        from.sequence(|from, [is_forwarded, has_flows, bearers]| {
+        from.sequence(|from, [is_forwarded, has_flows, has_bearers]| {
             let forwarding = from.optional(is_forwarded)?;
             let flows = if has_flows {
                 read_listed_flows(from)?
             } else {
                 Vec::new()
             };
-            if bearers {
-                return Err(Unreadable::NotUnderstood);
-            }
-            Ok(Self { forwarding, flows })
+            Ok(Self {
+                forwarding,
+                flows,
+                bearers: read_bearers(from, has_bearers)?,
+            })
         })
     }
 
     fn write(&self, to: &mut Writer<'_>) -> Write {
         let has_flows = !self.flows.is_empty();
-        begin_sequence(to, [self.forwarding.is_some(), has_flows, false]);
+        let has_bearers = !self.bearers.is_empty();
+        begin_sequence(to, [self.forwarding.is_some(), has_flows, has_bearers]);
         (self.forwarding.iter()).try_for_each(|tunnel| tunnel.write(to))?;
-        if !has_flows {
-            return Ok(());
+        if has_flows {
+            write_listed_flows(&self.flows, to)?;
         }
-        write_listed_flows(&self.flows, to)
+        write_bearers(&self.bearers, to)
     }
 }
 
@@ -517,31 +527,33 @@ pub struct SessionToMove {
     pub session: PduSessionId,
     /// Its flows, 1 to 64.
     pub flows: Vec<FlowToMove>,
+    /// The radio bearers that carry them, at most 32. A gNB can leave them out.
+    pub bearers: Vec<BearerToMove>,
 }
 
 impl Aper for SessionToMove {
     fn read(from: &mut Decoder<'_>) -> Read<Self> {
-        from.sequence(|from, [bearers]| {
-            let session = Aper::read(from)?;
-            let flows = from.list(MAX_FLOWS)?;
-            if bearers {
-                return Err(Unreadable::NotUnderstood);
-            }
-            Ok(Self { session, flows })
+        from.sequence(|from, [has_bearers]| {
+            Ok(Self {
+                session: Aper::read(from)?,
+                flows: from.list(MAX_FLOWS)?,
+                bearers: read_bearers(from, has_bearers)?,
+            })
         })
     }
 
     fn write(&self, to: &mut Writer<'_>) -> Write {
-        begin_sequence(to, [false]);
+        begin_sequence(to, [!self.bearers.is_empty()]);
         self.session.write(to)?;
-        write_list(&self.flows, MAX_FLOWS, to)
+        write_list(&self.flows, MAX_FLOWS, to)?;
+        write_bearers(&self.bearers, to)
     }
 }
 
 /// What the old gNB tells the new one through the AMF (TS 38.413 §9.3.1.29).
 ///
 /// The bearers of 4G and the way to treat the phone when it chooses a frequency are not
-/// implemented. Decoding fails if the first are there, and drops the second.
+/// implemented. Decoding drops them.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SourceContainer {
     /// `HandoverPreparationInformation` (TS 38.331 §11.2.2), with the capabilities of the phone
@@ -557,15 +569,15 @@ pub struct SourceContainer {
 
 impl Aper for SourceContainer {
     fn read(from: &mut Decoder<'_>) -> Read<Self> {
-        from.sequence(|from, [has_sessions, bearers, has_index]| {
+        from.sequence(|from, [has_sessions, has_4g_bearers, has_index]| {
             let rrc = Aper::read(from)?;
             let sessions = if has_sessions {
                 from.list(MAX_SESSIONS)?
             } else {
                 Vec::new()
             };
-            if bearers {
-                return Err(Unreadable::NotUnderstood);
+            if has_4g_bearers {
+                skip_4g_bearers(from)?;
             }
             let target = Aper::read(from)?;
             if has_index {
