@@ -127,12 +127,13 @@ fn session(path: &Path, origin: Origin, directory: Option<&Path>) -> Result<(), 
         let new = |create| Recorder::new(&scenario, &yaml, &names, &addresses, create);
         Recording::start(directory, new)
     };
+    // Before there is a directory, which has to go if somebody interrupts.
+    let interrupted = interrupts()?;
     let mut recording = directory.map(start).transpose().map_err(cannot_record)?;
     if recording.is_none() {
         note_nothing_is_recorded(&scenario);
     }
 
-    let interrupted = interrupts()?;
     let playback = match origin.arrive(recording.as_mut(), &interrupted) {
         Ok(playback) => playback,
         Err(error) => {
