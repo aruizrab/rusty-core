@@ -81,8 +81,8 @@ Real radio hardware and phones have an open issue ([#289](https://github.com/aru
 `run` is real time, all in one, on the wall clock with real N2 (SCTP 38412) and N3 (GTP-U UDP 2152).
 
 - `run`, with real N2 and N3: [#191](https://github.com/aruizrab/rusty-core/issues/191), [#85](https://github.com/aruizrab/rusty-core/issues/85), [#86](https://github.com/aruizrab/rusty-core/issues/86)
-- UERANSIM: [#24](https://github.com/aruizrab/rusty-core/issues/24), [#33](https://github.com/aruizrab/rusty-core/issues/33)
-- PacketRusher: [#33](https://github.com/aruizrab/rusty-core/issues/33)
+- UERANSIM: [#24](https://github.com/aruizrab/rusty-core/issues/24), [#33](https://github.com/aruizrab/rusty-core/issues/33), [#544](https://github.com/aruizrab/rusty-core/issues/544), [#545](https://github.com/aruizrab/rusty-core/issues/545)
+- PacketRusher: [#33](https://github.com/aruizrab/rusty-core/issues/33), [#544](https://github.com/aruizrab/rusty-core/issues/544), [#545](https://github.com/aruizrab/rusty-core/issues/545)
 - srsRAN, through its successor OCUDU: [#192](https://github.com/aruizrab/rusty-core/issues/192)
 - Phones reach real networks without privileges: [#29](https://github.com/aruizrab/rusty-core/issues/29)
 - Distroless image of at most 60 MB, and Compose profiles: [#181](https://github.com/aruizrab/rusty-core/issues/181), [#460](https://github.com/aruizrab/rusty-core/issues/460)
