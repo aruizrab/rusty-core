@@ -24,8 +24,17 @@ done
 mkdir -p target/isolated
 
 # Of Cargo's directory only what builds need, because its access tokens are there too.
+# The command would inherit what the caller has open, which can be a connection.
+exec </dev/null
+for file in "/proc/$$/fd/"*; do
+  number=${file##*/}
+  ((number <= 2)) || exec {number}>&-
+done
+
+# bwrap itself stays inside as process 1, where the command can read its environment. So bwrap
+# must not get ours, and --clearenv is not enough.
 # Without --cap-drop and --remount-ro, root could change settings of the kernel, which is shared.
-exec bwrap --cap-drop ALL --unshare-all --unshare-user --disable-userns --die-with-parent --new-session \
+exec env -i "PATH=$PATH" bwrap --cap-drop ALL --unshare-all --unshare-user --disable-userns --die-with-parent --new-session \
   --clearenv \
   --setenv PATH "$cargo/bin:$PATH" --setenv HOME /tmp/home --setenv TERM "${TERM:-dumb}" \
   --setenv CARGO_HOME "$cargo" --setenv RUSTUP_HOME "$rustup" \

@@ -24,7 +24,7 @@ echo secret >"$outside/file"
 
 expect() { # name, yes or no, command
   local got=no output
-  if output=$(scripts/isolated.sh bash -c "echo started; $3" 2>&1); then got=yes; fi
+  if output=$(scripts/isolated.sh bash -c "echo started; $3" <"$outside/file" 2>&1); then got=yes; fi
   # Otherwise everything that should not work would pass if the script itself failed.
   if [[ $output != started* ]]; then
     printf 'FAIL %s: it did not start\n%s\n' "$1" "$output" >&2
@@ -40,12 +40,17 @@ connect() { # family, address
   echo "python3 -c 'import socket; socket.socket(socket.$1).connect($2)'"
 }
 export GH_TOKEN=not-a-real-token
+exec 9<"$outside/file"
 
 # First that the test itself would notice: outside, all of this works.
 bash -c "$(connect AF_UNIX "\"$outside/socket\"")"
 bash -c "$(connect AF_INET "(\"127.0.0.1\", $port)")"
 
 expect "it sees no token in its environment" no "[[ -v GH_TOKEN ]]"
+expect "it sees no token in that of a process" no "grep --text --quiet '$GH_TOKEN' /proc/[0-9]*/environ"
+expect "it sees the environment of each process" yes "cat /proc/[0-9]*/environ >/dev/null"
+expect "it inherits no open file" no "cat <&9"
+expect "it inherits no input" no "read -r"
 expect "it sees no process of outside" no "[[ -e /proc/$server ]]"
 expect "it reads no other file" no "cat '$outside/file'"
 expect "it reaches no socket file" no "$(connect AF_UNIX "\"$outside/socket\"")"

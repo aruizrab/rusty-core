@@ -45,7 +45,8 @@ It uses [bubblewrap](https://github.com/containers/bubblewrap), which works only
 `bubblewrap`. First it downloads the dependencies, which runs none of their code. Then the command runs
 
 - without network, except to itself;
-- with an environment of its own, so without access tokens;
+- with an environment of its own, so without access tokens, without input, and without files that the caller has
+  open;
 - without seeing other processes, their sockets, or files in your home directory other than the Rust tools, the downloaded
   dependencies and the repository;
 - without the special rights of root, also when root starts the script;
