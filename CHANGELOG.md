@@ -37,6 +37,9 @@ says how a new section is made.
   `PhoneExpected`, `PhoneNotTaken`, `PhoneArrived` and `PhoneNotArrived` of a gNB, `HandedOver` and
   `NotArrived` of a phone, and the messages `HearsBetter`, `HandOver`, `Arrive` and `Arrived` on the
   radio.
+- The new command [`batch`](docs/scenarios.md#many-at-once) runs many scenarios and seeds side by side, on all
+  processors. The released binaries use the memory allocator mimalloc, so that they gain from more
+  processors too.
 
 ## [0.2.0] - 2026-12-26
 

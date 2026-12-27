@@ -761,6 +761,42 @@ fn a_decrypted_copy_is_not_made_by_default() {
 }
 
 #[test]
+fn a_scenario_can_get_another_seed() {
+    let original = Scenario::parse(EXAMPLE).unwrap();
+    for seed in [0, 1, 7, u64::MAX] {
+        let (yaml, scenario) = Scenario::parse_with_seed(EXAMPLE, seed).unwrap();
+        assert_eq!(scenario.seed, seed);
+        assert_eq!(scenario.hash(), original.hash());
+        assert_eq!(yaml, edited("seed: 1", &format!("seed: {seed}")));
+        assert_eq!(Scenario::parse(&yaml).unwrap(), scenario);
+    }
+    // Wherever it is and however it is written, only the number changes.
+    for (written, expected) in [
+        ("seed: 0x1F # Ü", "seed: 5 # Ü"),
+        ("# Ünïcode\nseed:   12", "# Ünïcode\nseed:   5"),
+        ("\"seed\":\n  3", "\"seed\":\n  5"),
+    ] {
+        let (yaml, _) = Scenario::parse_with_seed(&edited("seed: 1", written), 5).unwrap();
+        assert_eq!(yaml, edited("seed: 1", expected));
+    }
+    let flow = "{seed: 1, format: 1,";
+    let rest = "network: {plmn: 999-70, slices: [1]}, gnbs: {}, phones: {}, timeline: [], \
+                capture: {interfaces: []}, stop: {at: 1s}}";
+    let (yaml, _) = Scenario::parse_with_seed(&format!("{flow}{rest}"), 23).unwrap();
+    assert_eq!(yaml, format!("{{seed: 23, format: 1,{rest}"));
+
+    let problems = |yaml: &str| Scenario::parse_with_seed(yaml, 5).unwrap_err();
+    // Here another number would change more than the seed.
+    let shared = edited("seed: 1", "seed: &one 1").replace("format: 1", "format: *one");
+    let shared = shared.replacen("format: *one", "", 1) + "\nformat: *one\n";
+    let [problem] = &problems(&shared)[..] else {
+        panic!("one problem");
+    };
+    assert!(problem.message.contains("plain number"), "{problem}");
+    assert_eq!(problems("seed: 1"), Scenario::parse("seed: 1").unwrap_err());
+}
+
+#[test]
 fn hash_ignores_how_the_file_is_written() {
     let phone = "phone-2: {gnb: gnb-1, supi: imsi-999700000000002}\n  ";
     let hash = |yaml: &str| Scenario::parse(yaml).unwrap().hash();

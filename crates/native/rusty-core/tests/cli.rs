@@ -469,7 +469,7 @@ fn records_a_run_in_a_new_directory() {
 fn output_that_nobody_reads_is_an_error_and_not_a_panic() {
     let directory = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("unread");
     if directory.exists() {
-        std::fs::remove_dir_all(&directory).unwrap();
+        std::fs::remove_dir_all(&directory).expect("it is ours");
     }
     let (reader, writer) = std::io::pipe().unwrap();
     drop(reader);
@@ -621,4 +621,120 @@ mod live {
         assert!(text.contains("wrong-keys.yaml:3:"), "{text}");
         assert!(!text.contains(KEY), "{text}");
     }
+}
+
+/// A directory for one test, without what an earlier run left there.
+fn empty_directory(name: &str) -> std::path::PathBuf {
+    let directory = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join(name);
+    if directory.exists() {
+        std::fs::remove_dir_all(&directory).expect("it is ours");
+    }
+    std::fs::create_dir(&directory).expect("a new directory");
+    directory
+}
+
+/// The first run is recorded alone from what the batch says that it ran.
+#[test]
+fn each_run_of_a_batch_is_the_same_as_alone() {
+    let directory = empty_directory("batch");
+    let place = |name: &str| directory.join(name).to_str().unwrap().to_owned();
+    let batch = place("runs");
+
+    let args = ["--jobs", "3", "--seeds", "1-3", "--record", &batch];
+    let output = run(&[&["batch", PING, RUNNABLE][..], &args].concat());
+
+    assert_eq!(output.stderr, b"");
+    assert!(output.status.success());
+    let text = String::from_utf8(output.stdout).unwrap();
+    let lines: Vec<_> = text.lines().collect();
+    assert_eq!(lines.len(), 7, "{text}");
+    let mut checksums = std::collections::BTreeSet::new();
+    for (index, line) in lines[..6].iter().enumerate() {
+        let (file, name) = [(PING, "one-ping"), (RUNNABLE, "one-gnb")][index / 3];
+        let name = format!("{name}-seed-{}", index % 3 + 1);
+        let start = format!("{name}: 1 of 1 gNBs connected");
+        assert!(line.starts_with(&start), "{line}");
+        let (_, checksum) = line.split_once("sha256:").expect("a checksum");
+        assert!(checksums.insert(checksum.to_owned()), "{line}");
+
+        let alone = place(&format!("alone-{index}"));
+        let scenario = format!("{batch}/{name}/scenario.yaml");
+        let output = run(&["sim", &scenario, &alone]);
+        assert!(output.status.success());
+        let text = String::from_utf8(output.stdout).unwrap();
+        assert!(text.ends_with(&format!("sha256:{checksum}\n")), "{text}");
+        for entry in std::fs::read_dir(&alone).unwrap() {
+            let file = entry.unwrap().file_name();
+            if file != "host.json" {
+                let in_batch = std::path::Path::new(&batch).join(&name).join(&file);
+                let alone = std::path::Path::new(&alone).join(&file);
+                let same = std::fs::read(in_batch).unwrap() == std::fs::read(alone).unwrap();
+                assert!(same, "{}", file.display());
+            }
+        }
+        if index % 3 == 0 {
+            // The file has this seed already, so nothing in it changes.
+            let original = std::fs::read(file).unwrap();
+            assert_eq!(std::fs::read(scenario).unwrap(), original);
+        }
+    }
+    assert!(
+        lines[6].starts_with("6 of 6 runs succeeded, "),
+        "{}",
+        lines[6]
+    );
+
+    // Recording again overwrites nothing, and the run that is new is done.
+    let args = ["--seeds", "3-4", "--record", &batch];
+    let output = run(&[&["batch", RUNNABLE][..], &args].concat());
+    assert_eq!(output.status.code(), Some(1));
+    let text = String::from_utf8(output.stdout).unwrap();
+    assert!(
+        text.starts_with("one-gnb-seed-3: failed: cannot record in "),
+        "{text}"
+    );
+    assert!(text.contains("\none-gnb-seed-4: 1 of 1 gNBs"), "{text}");
+}
+
+#[test]
+fn a_run_that_fails_does_not_stop_the_others() {
+    let directory = empty_directory("batch-failures");
+    let example = std::fs::read_to_string(REGISTRATION).unwrap();
+    let write = |name: &str, yaml: &str| {
+        let path = directory.join(name);
+        std::fs::write(&path, yaml).unwrap();
+        path.to_str().unwrap().to_owned()
+    };
+    let broken = write("broken.yaml", &example.replace("gnb: gnb-1", "gnb: gnb-9"));
+    let open =
+        "do: register\n  - {at: 1500ms, phone: phone-1, do: open_session, session_type: ipv6}";
+    let wrong = write("wrong.yaml", &example.replace("do: register", open));
+
+    let output = run(&["batch", &broken, "missing.yaml", &wrong, REGISTRATION]);
+
+    assert_eq!(output.status.code(), Some(1));
+    assert_eq!(output.stderr, b"3 of 4 runs failed\n");
+    let text = String::from_utf8(output.stdout).unwrap();
+    let lines: Vec<_> = text.lines().collect();
+    for (line, expected) in lines.iter().zip([
+        "broken: failed: 22:10: ",
+        "missing: failed: ",
+        "wrong: failed: phone-1 does not have data session 1",
+        "one-registration: 1 of 1 gNBs connected, 1 of 1 phones registered",
+        "1 of 4 runs succeeded, ",
+    ]) {
+        assert!(line.starts_with(expected), "{line}");
+    }
+    assert_eq!(lines.len(), 5);
+}
+
+#[test]
+fn a_batch_needs_a_name_for_each_run() {
+    for args in [&["batch"][..], &["batch", "--seeds", "x", PING]] {
+        assert_eq!(run(args).status.code(), Some(2), "{args:?}");
+    }
+    let output = run(&["batch", PING, PING]);
+    assert_eq!(output.status.code(), Some(1));
+    let text = String::from_utf8(output.stderr).unwrap();
+    assert!(text.contains("would both be called one-ping"), "{text}");
 }

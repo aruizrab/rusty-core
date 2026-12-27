@@ -30,16 +30,8 @@ pub(crate) fn run(
     observer: impl Observer<AnyNode>,
 ) -> io::Result<Vec<String>> {
     let Simulation {
-        sim,
-        names,
-        registered_at_end,
-        sessions_at_end,
-        answered_pings: expected_answers,
-        unpredictable,
-        uncounted_pings,
-        faults,
-        ..
-    } = simulation;
+        sim, names, faults, ..
+    } = &mut *simulation;
     let printer = Printer::new(names, faults, out);
     let mut observers = (printer, observer);
     sim.run_until(end, &mut observers);
@@ -47,7 +39,24 @@ pub(crate) fn run(
         mut out, result, ..
     } = observers.0;
     result?;
+    let (totals, failed) = outcome(simulation);
+    writeln!(out, "{end}  end: {totals}")?;
+    out.flush()?;
+    Ok(failed)
+}
 
+/// What there is at the end of a run, and what is not as it should be, as in [`run`].
+pub(crate) fn outcome(simulation: &Simulation) -> (Totals, Vec<String>) {
+    let Simulation {
+        sim,
+        names,
+        registered_at_end,
+        sessions_at_end,
+        answered_pings: expected_answers,
+        unpredictable,
+        uncounted_pings,
+        ..
+    } = simulation;
     let mut totals = Totals::default();
     let mut sessions = BTreeSet::new();
     let mut failed = Vec::new();
@@ -106,14 +115,12 @@ pub(crate) fn run(
         }
     }
     failed.extend(wrong_sessions(sessions_at_end, &sessions, names));
-    writeln!(out, "{end}  end: {totals}")?;
-    out.flush()?;
-    Ok(failed)
+    (totals, failed)
 }
 
 /// What there is at the end of a run.
 #[derive(Default)]
-struct Totals {
+pub(crate) struct Totals {
     gnbs: u32,
     connected: u32,
     phones: u32,

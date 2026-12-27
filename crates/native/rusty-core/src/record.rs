@@ -8,7 +8,8 @@ use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use rusty_core_dataset::Recorder;
 use rusty_core_node::Observer;
-use rusty_core_setup::AnyNode;
+use rusty_core_scenario::Scenario;
+use rusty_core_setup::{AnyNode, Simulation};
 use serde::Serialize;
 
 /// A run that is being recorded.
@@ -35,6 +36,24 @@ const BUFFER: usize = 1 << 16;
 
 /// Creates a file of a dataset.
 pub(crate) type Create = Box<dyn FnMut(&str) -> io::Result<BufWriter<File>>>;
+
+/// Records a simulation in a new directory while `run` runs it, and returns what that returned
+/// and the checksum. `yaml` is the text of the scenario.
+pub(crate) fn record<T>(
+    directory: &Path,
+    scenario: &Scenario,
+    yaml: &str,
+    simulation: &mut Simulation,
+    run: impl FnOnce(&mut Simulation, &mut Recording<'_>) -> T,
+) -> Result<(T, String), String> {
+    let cannot_record = |error| format!("cannot record in {}: {error}", directory.display());
+    let (names, addresses) = (simulation.names.clone(), simulation.addresses.clone());
+    let new = |create| Recorder::new(scenario, yaml, &names, &addresses, create);
+    let mut recording = Recording::start(directory, new).map_err(cannot_record)?;
+    let result = run(simulation, &mut recording);
+    let checksum = recording.finish().map_err(cannot_record)?;
+    Ok((result, checksum))
+}
 
 impl<'a> Recording<'a> {
     /// Creates the directory, which must not exist yet, so that no run is ever
