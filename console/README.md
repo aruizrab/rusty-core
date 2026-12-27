@@ -1,7 +1,6 @@
 # Web console
 
-A page that shows what happened in a run, and later also operates a live core. So far it is only a frame:
-[reading a saved run](https://github.com/aruizrab/rusty-core/issues/59) comes first.
+A page that shows what happened in a run, and later also operates a live core. [How to use it](../docs/console.md) is on another page.
 [ADR 19](../docs/adr/0019-web-console.md) says how it is built and why, and [Style](../docs/style/README.md) how it looks.
 
 ## Work on it
@@ -18,6 +17,10 @@ npm run build     # Write the page to dist/.
 
 `dist/` is all that a server needs. Its addresses are relative, so it works in any directory.
 
+- `src/run` reads a run and answers questions about it. It knows nothing of the page. `src/state.ts` holds what is on the screen, and `src/ui`
+  draws it. The files are read in a worker, which hands the columns over to the page.
+- `example` is a small run that the page offers and the tests read. After a change of the tables, record it again and copy
+  `events.parquet`, `events.jsonl` and `manifest.json`: `cargo run -- sim console/example/scenario.yaml runs/example`.
 - `src/generated` has the messages of the [control API](../crates/portable/control/proto), made from its definition by
   each of these commands except the first and `format`. It is not in the repository.
 - Tests are next to the code, as `*.test.ts`. Node.js runs them as they are, so types must be

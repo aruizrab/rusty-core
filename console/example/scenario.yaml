@@ -1,0 +1,61 @@
+# The run that the console offers as an example, and that its tests read. README.md says how to record it again.
+format: 1
+seed: 7
+
+network:
+  plmn: 999-70 # Country code 999 is for internal use, so it matches no operator.
+  slices: ["1"]
+
+radio:
+  environment: urban_macro
+
+gnbs:
+  west:
+    id: 000001/24
+    tracking_area: "000001"
+    position: { x: 0, y: 0 }
+  east:
+    id: 000002/24
+    tracking_area: "000001"
+    position: { x: 600, y: 0 }
+
+phones:
+  phone-1:
+    supi: imsi-999700000000001
+    gnb: west
+
+groups:
+  bus: # Drives from one gNB to the other, so its phones are handed over.
+    count: 2
+    first_supi: imsi-999700000001001
+    gnbs: [west, east]
+    arrival: { start: 2s, pattern: steady, every: 500ms }
+    open_session_after: 1s
+    traffic:
+      every: 10s
+      uplink: { packets: 2, octets: 200 }
+      downlink: { packets: 1, octets: 60 }
+    mobility:
+      model: path
+      points: [{ x: 0, y: 30 }, { x: 600, y: 30 }]
+      speed: 80km/h
+
+timeline:
+  - { at: 1s, phone: phone-1, do: register }
+  - { at: 20s, phone: phone-1, do: open_session }
+  - { at: 21s, phone: phone-1, do: ping }
+  - { at: 45s, phone: phone-1, do: deregister }
+
+faults:
+  # The first answer to phone-1 gets lost, so it has to try again.
+  lost-answer: { at: 1s, do: drop, interface: n2, from: amf, to: west, count: 1 }
+  slow-n4: { at: 19s, for: 5s, do: delay, by: 50ms, interface: n4 }
+  noise: { at: 21s, do: change, interface: n3, chance: "50%" }
+  crash: { at: 32s, do: restart, node: upf }
+
+stop:
+  at: 48s
+
+capture:
+  interfaces: []
+  tables: [parquet, jsonl]

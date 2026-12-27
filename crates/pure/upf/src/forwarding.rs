@@ -220,8 +220,10 @@ impl Upf {
         let Some(id) = self.session_of_tunnel(teid) else {
             self.drop(None, DropReason::UnknownTunnel, packet.amount(), ctx);
             // Silent if the packet names no tunnel (TS 29.281 §7.3.1), and for a while
-            // after the start (TS 23.527 §4.3.2).
-            if teid != Teid(0) && ctx.now() >= self.silent_until {
+            // after the start (TS 23.527 §4.3.2). Neither clause has an exception
+            // for strangers, but the answers would tell them which tunnels exist.
+            let is_stranger = self.config.checks_senders && !self.serves_any(gnb);
+            if teid != Teid(0) && ctx.now() >= self.silent_until && !is_stranger {
                 let answer = Packet {
                     teid: Teid(0),
                     // It means nothing here (TS 29.281 §4.3.1), but has to be there.
@@ -248,19 +250,19 @@ impl Upf {
         self.forward(&[id], &Origin::Tunnel(teid, flow), packet, ctx);
     }
 
-    fn gnb_at(&self, address: Ipv4Addr) -> Option<NodeId> {
+    pub(crate) fn gnb_at(&self, address: Ipv4Addr) -> Option<NodeId> {
         self.config.gnbs.at(address, self.config.n3_address)
     }
 
     /// Whether this session has a tunnel to this gNB.
     fn serves(&self, gnb: NodeId, session: Seid) -> bool {
-        let session = self.sessions.get(&session);
-        let fars = session.into_iter().flat_map(|it| it.rules().fars.values());
-        let mut tunnels = fars.filter_map(|far| far.forwarding.as_ref()?.outer_header);
-        tunnels.any(|OuterHeaderCreation(tunnel)| {
-            let address = tunnel.addresses.v4();
-            address.and_then(|address| self.gnb_at(address)) == Some(gnb)
-        })
+        self.served.contains(&(gnb, session))
+    }
+
+    /// Whether any session has a tunnel to this gNB.
+    fn serves_any(&self, gnb: NodeId) -> bool {
+        let sessions = (gnb, Seid(0))..=(gnb, Seid(u64::MAX));
+        self.served.range(sessions).next().is_some()
     }
 
     /// A packet arrived on N6.

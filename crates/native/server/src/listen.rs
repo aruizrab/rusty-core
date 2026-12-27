@@ -272,6 +272,7 @@ mod tests {
         time_to_prove: Duration::from_millis(300),
         time_to_answer: Duration::from_millis(300),
     };
+    const JSON: &str = "application/json";
     /// Much longer than the limits, so that a slow machine does not matter.
     const LONG: Duration = Duration::from_secs(20);
 
@@ -657,13 +658,14 @@ mod tests {
     }
 
     /// Asks for the first answer of the API.
-    fn hello_of_http2(stream: u32, token: &str) -> Vec<u8> {
+    fn hello_of_http2(stream: u32, token: &str, content: &str) -> Vec<u8> {
         // GET and http, from the static table of HPACK, and then fields as text.
         let mut fields = vec![0x82, 0x86];
         for (name, value) in [
             (":path", "/v1alpha1/hello"),
             (":authority", "localhost"),
             ("authorization", &format!("Bearer {token}")),
+            ("content-type", content),
         ] {
             fields.push(0);
             for text in [name, value] {
@@ -719,7 +721,7 @@ mod tests {
         let _other = server.budget.start(&busy, 0).unwrap();
         client.write_all(&start_of_http2(60_000)).await.unwrap();
         for stream in [1, 3] {
-            let hello = hello_of_http2(stream, TOKEN);
+            let hello = hello_of_http2(stream, TOKEN, JSON);
             client.write_all(&hello).await.unwrap();
         }
         let is_full = || server.budget.start(&busy, 0).is_err();
@@ -744,28 +746,31 @@ mod tests {
     /// Not even those that count nowhere, because their client has not shown the token.
     #[tokio::test]
     async fn refusals_do_not_pile_up() {
-        let (mut client, _server, _running) = serve_one(1 << 20);
-        client.write_all(&start_of_http2(60_000)).await.unwrap();
-        let mut sent = 0;
-        let sending = async {
-            for number in 0..5000 {
-                let hello = hello_of_http2(2 * number + 1, "wrong");
-                if client.write_all(&hello).await.is_err() {
-                    break;
+        // An answer over gRPC is only headers.
+        for content in [JSON, "application/grpc"] {
+            let (mut client, _server, _running) = serve_one(1 << 20);
+            client.write_all(&start_of_http2(60_000)).await.unwrap();
+            let mut sent = 0;
+            let sending = async {
+                for number in 0..5000 {
+                    let hello = hello_of_http2(2 * number + 1, "wrong", content);
+                    if client.write_all(&hello).await.is_err() {
+                        break;
+                    }
+                    sent += 1;
                 }
-                sent += 1;
-            }
-        };
-        // The server stops to read, or hangs up.
-        let ended = timeout(Duration::from_secs(2), sending).await;
-        assert!((100..2000).contains(&sent), "{sent}, {ended:?}");
+            };
+            // The server stops to read, or hangs up.
+            let ended = timeout(Duration::from_secs(2), sending).await;
+            assert!((100..2000).contains(&sent), "{content}: {sent}, {ended:?}");
+        }
     }
 
     #[tokio::test]
     async fn an_answer_does_not_wait_forever_for_its_client() {
         let mut client = TcpStream::connect(start(LIMITS).await).await.unwrap();
         // The server may not send a body.
-        let hello = [start_of_http2(0), hello_of_http2(1, TOKEN)].concat();
+        let hello = [start_of_http2(0), hello_of_http2(1, TOKEN, JSON)].concat();
         client.write_all(&hello).await.unwrap();
         let mut frames = Vec::new();
         let read = timeout(LONG, client.read_to_end(&mut frames)).await;
