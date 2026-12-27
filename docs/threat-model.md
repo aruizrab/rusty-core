@@ -14,7 +14,8 @@ identities and packets by default. Phones reach real networks only
 if the configuration says so, and then only public addresses. Released programs still leave out the command `run`, until
 what [#369](https://github.com/aruizrab/rusty-core/issues/369) lists is done. Whoever builds it reads that first.
 
-**It is not made for a production network**, now or with these fixed.
+**It is not made for a production network**, now or with these fixed. The [principles](principles.md#security) say which
+risks we accept for that reason.
 
 ## What is worth protecting
 

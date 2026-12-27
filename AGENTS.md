@@ -8,6 +8,8 @@ access to your conversation must be able to continue from the issue alone.
   against them. Never narrow, reword, postpone or drop one: propose it
   in an issue, which waits for the maintainer. Only outdated facts there
   [need no question](GOVERNANCE.md#merging).
+- Where the goals leave a choice open, decide by [docs/principles.md](docs/principles.md).
+  It also says which security risks do not matter here.
 - Before starting, read the issue and its comments, set `status:in-progress` and
   comment with your approach. If no issue exists, create one.
 - Comment when the plan changes, when you are blocked, and before you stop with
