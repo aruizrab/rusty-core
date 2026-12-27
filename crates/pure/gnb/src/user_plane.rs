@@ -129,7 +129,7 @@ impl Gnb {
         if receiver.is_some_and(|(id, _)| phone.is_none() || self.handovers.has_left(id)) {
             if let Some(phone) = phone {
                 let lost = self.lost_between_gnbs.entry(phone).or_default();
-                *lost = lost.saturating_add(packet.amount().packets);
+                *lost = lost.plus(packet.amount());
             }
             ctx.emit(|| Event::PacketDropped(DropReason::BetweenGnbs));
             return;

@@ -763,6 +763,50 @@ fn a_new_request_for_a_phone_replaces_the_one_before() {
     assert_eq!(done[1], Did::Reported(Event::PhoneNotTaken { cause }));
 }
 
+/// A request that is late, refused or from somebody else does not end a good try.
+#[test]
+fn only_a_newer_try_of_the_same_gnb_replaces_the_one_before() {
+    let mut bench = connected();
+    let other_try = |source_id| HandoverRequest {
+        source_id: UeXnapId(source_id),
+        ..handover_request()
+    };
+    // The gNB hears of the end of a try before it hears of the try.
+    let cancel = HandoverCancel {
+        source_id: UeXnapId(8),
+        target_id: None,
+        cause: Some(radio(CauseRadioNetwork::TxnRelocPrepExpiry)),
+    };
+    assert_eq!(xn(&mut bench, OTHER_GNB, cancel), []);
+    bench.save_and_load();
+    let identity = accept(&mut bench);
+    let late = xn(&mut bench, OTHER_GNB, other_try(8));
+    assert_eq!(late, [unexpected(OTHER_GNB)]);
+
+    let mut elsewhere = other_try(10);
+    elsewhere.target.cell = ngap::CellIdentity::new(GnbId::new(2, 24).unwrap(), 1).unwrap();
+    for (from, request, cause) in [
+        (OTHER_GNB, elsewhere, CauseRadioNetwork::CellNotAvailable),
+        (THIRD_GNB, other_try(1), CauseRadioNetwork::Unspecified),
+    ] {
+        let done = xn(&mut bench, from, request);
+        let cause = HandoverCause::Xn(radio(cause));
+        assert_eq!(done[1], Did::Reported(Event::PhoneNotTaken { cause }));
+    }
+    assert_eq!(bench.phone(PHONE, Uplink::Arrive(identity)).len(), 4);
+}
+
+/// Only the setup makes sure that the other gNB is who it says.
+#[test]
+fn a_gnb_takes_no_phone_from_one_that_is_not_connected() {
+    let mut bench = Bench::ready();
+    let done = xn(&mut bench, OTHER_GNB, handover_request());
+    let cause = Cause::Protocol(CauseProtocol::MessageNotCompatibleWithReceiverState);
+    let cause = HandoverCause::Xn(cause);
+    assert_eq!(done[1], Did::Reported(Event::PhoneNotTaken { cause }));
+    assert_eq!(bench.gnb().known_phones(), 0);
+}
+
 /// The gNB does not take the phone, and says why.
 fn refused(bench: &mut Bench, request: HandoverRequest) -> Cause {
     let done = xn(bench, OTHER_GNB, request);

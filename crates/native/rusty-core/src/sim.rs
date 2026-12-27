@@ -6,6 +6,7 @@ use std::{
     io::{self, Write},
 };
 
+use rusty_core_codec::traffic::Amount;
 use rusty_core_node::{NodeId, Observer, RunEvent, Time};
 use rusty_core_setup::{AnyNode, Event, Message, Simulation, Timer, outside_name};
 use rusty_core_types::PduSessionId;
@@ -52,12 +53,13 @@ pub(crate) fn run(
     let mut totals = Totals::default();
     let mut sessions = BTreeSet::new();
     let mut failed = Vec::new();
-    let mut lost = BTreeMap::<NodeId, u64>::new();
+    let mut lost = BTreeMap::<NodeId, Amount>::new();
     for (_, node) in sim.nodes() {
         if let AnyNode::Gnb(gnb) = node {
-            for (phone, packets) in gnb.lost_between_gnbs() {
-                *lost.entry(phone).or_default() += packets;
-                totals.lost += packets;
+            for (phone, amount) in gnb.lost_between_gnbs() {
+                let of_phone = lost.entry(phone).or_default();
+                *of_phone = of_phone.plus(amount);
+                totals.lost += amount.packets;
             }
         }
     }
@@ -105,8 +107,8 @@ pub(crate) fn run(
                 let traffic = phone.traffic();
                 totals.add_traffic(&traffic);
                 let (got, all) = (traffic.received, traffic.wanted);
-                let lost = lost.get(&id).copied().unwrap_or(0);
-                if got != all && got.packets + lost != all.packets {
+                let lost = lost.get(&id).copied().unwrap_or_default();
+                if got != all && got.plus(lost) != all {
                     let name = name();
                     failed.push(format!(
                         "{name} got {} of {} packets of the traffic that it asked for",

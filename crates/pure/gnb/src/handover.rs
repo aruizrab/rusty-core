@@ -68,6 +68,8 @@ pub(crate) struct Handovers {
     pub(crate) from_xn: BTreeMap<RanUeNgapId, FromXn>,
     /// The same, by the gNB that they come from and their numbers there.
     pub(crate) named_by_others: BTreeMap<NodeId, BTreeMap<UeXnapId, RanUeNgapId>>,
+    /// The tries that other gNBs cancelled before their requests arrived, the latest last.
+    pub(crate) cancelled_by_others: BTreeMap<NodeId, Vec<UeXnapId>>,
     /// What other gNBs have to know about each phone, if there are any on Xn.
     pub(crate) contexts: BTreeMap<RanUeNgapId, Context>,
     /// Where phones were that came from another gNB or are on their way, the latest cell first.
@@ -532,15 +534,16 @@ impl Gnb {
         ctx: &mut Ctx<'_>,
     ) {
         let amf_ue_id = request.amf_ue_id;
-        self.stop_waiting_over_xn(amf_ue_id, ctx);
         let refusal = if self.setup != Setup::Complete {
             Some(WRONG_STATE)
-        } else if self.connections.of_amf_id(amf_ue_id).is_some() {
-            // No two phones have the same number there (§10.6).
-            let cause = CauseRadioNetwork::InconsistentRemoteUeNgapId;
-            Some(Cause::RadioNetwork(cause))
         } else if self.handovers.is_full() {
             let cause = CauseRadioNetwork::NoRadioResourcesAvailableInTargetCell;
+            Some(Cause::RadioNetwork(cause))
+        } else if self.connections.of_amf_id(amf_ue_id).is_some()
+            && !self.stop_waiting_over_xn(amf_ue_id, None, ctx)
+        {
+            // No two phones have the same number there (§10.6).
+            let cause = CauseRadioNetwork::InconsistentRemoteUeNgapId;
             Some(Cause::RadioNetwork(cause))
         } else {
             None

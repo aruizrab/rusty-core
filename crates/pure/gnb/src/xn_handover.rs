@@ -40,6 +40,8 @@ use crate::{
 const SWITCH_TIMEOUT: Duration = Duration::from_secs(3);
 /// How often it asks. Our choice.
 const SWITCH_TRIES: u8 = 3;
+/// How many cancellations of unknown tries the gNB remembers for each other gNB. Our choice.
+const MAX_CANCELLED: usize = 16;
 
 /// A phone goes to another gNB that was asked over Xn.
 #[derive(Clone, Copy, Debug, Serialize, Deserialize)]
@@ -104,6 +106,26 @@ impl Handovers {
     /// The phone that another gNB sends or has sent with this number.
     fn named_by(&self, gnb: NodeId, source_id: UeXnapId) -> Option<RanUeNgapId> {
         self.named_by_others.get(&gnb)?.get(&source_id).copied()
+    }
+
+    /// Notes that the other gNB cancelled a try of which this one does not know yet.
+    fn note_cancelled(&mut self, gnb: NodeId, source_id: UeXnapId) {
+        let cancelled = self.cancelled_by_others.entry(gnb).or_default();
+        if cancelled.len() >= MAX_CANCELLED {
+            cancelled.remove(0);
+        }
+        cancelled.push(source_id);
+    }
+
+    /// Whether the other gNB cancelled this try before it asked. It counts only once, because the
+    /// other gNB may use the number again.
+    fn was_cancelled(&mut self, gnb: NodeId, source_id: UeXnapId) -> bool {
+        let Some(cancelled) = self.cancelled_by_others.get_mut(&gnb) else {
+            return false;
+        };
+        let before = cancelled.len();
+        cancelled.retain(|other| *other != source_id);
+        cancelled.len() < before
     }
 
     /// Whether the phone came over Xn or is on its way, and the AMF has not switched the path.
@@ -284,8 +306,12 @@ impl Gnb {
             ctx.emit(|| Event::Unexpected { from: gnb });
             return;
         }
-        self.stop_waiting_over_xn(request.context.amf_ue_id, ctx);
-        if let Err(cause) = self.can_take(&request) {
+        if self.handovers.was_cancelled(gnb, source_id) {
+            // The cancellation was faster.
+            ctx.emit(|| Event::Unexpected { from: gnb });
+            return;
+        }
+        if let Err(cause) = self.can_take(gnb, &request, ctx) {
             refuse(gnb, source_id, cause, ignored, ctx);
             return;
         }
@@ -338,20 +364,28 @@ impl Gnb {
     }
 
     /// Why the gNB cannot take the phone. The specification leaves the causes to us.
-    fn can_take(&self, request: &HandoverRequest) -> Result<(), Cause> {
+    fn can_take(
+        &mut self,
+        gnb: NodeId,
+        request: &HandoverRequest,
+        ctx: &mut Ctx<'_>,
+    ) -> Result<(), Cause> {
         let here = self.config.location();
-        let cause = if self.setup != Setup::Complete {
+        let amf_ue_id = request.context.amf_ue_id;
+        let cause = if self.setup != Setup::Complete || !self.links.is_up(gnb) {
             return Err(WRONG_STATE);
         } else if !self.links.belongs_to_group_of(&request.guami) {
             CauseRadioNetwork::UnknownGuami
         } else if (request.target.plmn, request.target.cell) != (here.cell_plmn, here.cell) {
             CauseRadioNetwork::CellNotAvailable
-        } else if (self.connections.of_amf_id(request.context.amf_ue_id)).is_some() {
-            // No two phones have the same number there. The gNB may still wait for the AMF to end
-            // an older connection of this one.
-            CauseRadioNetwork::Unspecified
         } else if self.handovers.is_full() {
             CauseRadioNetwork::NoRadioResourcesAvailableInTargetCell
+        } else if self.connections.of_amf_id(amf_ue_id).is_some()
+            && !self.stop_waiting_over_xn(amf_ue_id, Some(gnb), ctx)
+        {
+            // No two phones have the same number there. The gNB may still wait for the AMF to end
+            // an older connection of this one, or for this one to come from another gNB.
+            CauseRadioNetwork::Unspecified
         } else {
             return Ok(());
         };
@@ -429,6 +463,8 @@ impl Gnb {
             && self.handovers.stop_expecting(id)
         {
             self.forget_unknown(id, ctx);
+        } else if named.is_none() && self.links.is_up(gnb) {
+            self.handovers.note_cancelled(gnb, cancel.source_id);
         }
     }
 
@@ -438,6 +474,7 @@ impl Gnb {
         let ids = (self.handovers.from_xn.iter()).filter(|(_, from)| from.gnb == gnb);
         let ids: Vec<_> = ids.map(|(id, _)| *id).collect();
         self.handovers.named_by_others.remove(&gnb);
+        self.handovers.cancelled_by_others.remove(&gnb);
         for id in ids {
             if self.handovers.stop_expecting(id) {
                 self.forget_unknown(id, ctx);
@@ -445,15 +482,25 @@ impl Gnb {
         }
     }
 
-    /// Somebody wants to send this phone here, so an earlier try over Xn to do that is over. The
-    /// cancellation of that got lost, or came before the request.
-    pub(crate) fn stop_waiting_over_xn(&mut self, amf_ue_id: AmfUeNgapId, ctx: &mut Ctx<'_>) {
-        if let Some(Connection { ran_id, .. }) = self.connections.of_amf_id(amf_ue_id)
-            && self.handovers.is_from_xn(ran_id)
-            && self.handovers.stop_expecting(ran_id)
-        {
+    /// Whoever sends this phone here tries it anew, so an earlier try over Xn is over. Its
+    /// cancellation got lost. Another gNB than the one that asked cannot end it, but the AMF can,
+    /// which knows where the phone is. Returns whether the gNB waited for such a try.
+    pub(crate) fn stop_waiting_over_xn(
+        &mut self,
+        amf_ue_id: AmfUeNgapId,
+        from: Option<NodeId>,
+        ctx: &mut Ctx<'_>,
+    ) -> bool {
+        let Some(Connection { ran_id, .. }) = self.connections.of_amf_id(amf_ue_id) else {
+            return false;
+        };
+        let before = self.handovers.from_xn.get(&ran_id);
+        let may_end = before.is_some_and(|it| from.is_none_or(|gnb| gnb == it.gnb));
+        let is_over = may_end && self.handovers.stop_expecting(ran_id);
+        if is_over {
             self.forget_unknown(ran_id, ctx);
         }
+        is_over
     }
 
     /// Forgets a phone that did not come, and of which the AMF does not know.

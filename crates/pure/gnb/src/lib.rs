@@ -72,9 +72,12 @@ pub use sessions::DataSession;
 use alloc::{collections::BTreeMap, vec::Vec};
 use core::{net::Ipv4Addr, time::Duration};
 
-use rusty_core_codec::ngap::{
-    self, CellIdentity, EncodeError, GlobalGnbId, HandoverTarget, InitialUeMessage, NgSetupRequest,
-    NodeName, PagingDrx, TunnelAddress, UplinkNasTransport, UserLocation,
+use rusty_core_codec::{
+    ngap::{
+        self, CellIdentity, EncodeError, GlobalGnbId, HandoverTarget, InitialUeMessage,
+        NgSetupRequest, NodeName, PagingDrx, TunnelAddress, UplinkNasTransport, UserLocation,
+    },
+    traffic::Amount,
 };
 use rusty_core_node::{Input, Node, NodeId, TimerId};
 use rusty_core_types::{GnbId, PduSessionId, Plmn, Snssai, Tac, Tai};
@@ -225,8 +228,8 @@ pub struct Gnb {
     listeners: Listeners,
     handovers: Handovers,
     links: Links,
-    /// How many packets for each phone were lost because it was on its way.
-    lost_between_gnbs: BTreeMap<NodeId, u64>,
+    /// What was lost of the packets for each phone, because it was on its way.
+    lost_between_gnbs: BTreeMap<NodeId, Amount>,
 }
 
 impl Gnb {
@@ -274,11 +277,11 @@ impl Gnb {
     }
 
     /// The phones that did not get all packets because they had just left for another gNB, with how
-    /// many each one missed.
-    pub fn lost_between_gnbs(&self) -> impl Iterator<Item = (NodeId, u64)> {
+    /// much each one missed.
+    pub fn lost_between_gnbs(&self) -> impl Iterator<Item = (NodeId, Amount)> {
         self.lost_between_gnbs
             .iter()
-            .map(|(phone, packets)| (*phone, *packets))
+            .map(|(phone, amount)| (*phone, *amount))
     }
 
     fn request_setup(&mut self, ctx: &mut Ctx<'_>) {

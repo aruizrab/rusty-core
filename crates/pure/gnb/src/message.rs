@@ -423,7 +423,6 @@ pub enum HandoverPath {
 
 /// Why a handover does not happen.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
-#[serde(untagged)]
 pub enum HandoverCause {
     /// The AMF or this gNB said so on N2.
     N2(Cause),
