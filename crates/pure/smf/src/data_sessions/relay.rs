@@ -28,6 +28,10 @@ use crate::{
 const LIFETIME: Duration = Duration::from_secs(30);
 /// How long to wait if the UPF is busy with the session when the tunnel should go. Our choice.
 const AGAIN: Duration = Duration::from_secs(1);
+/// How long the UPF keeps the tunnel of a handover that was given up. Our choice: usually the phone
+/// tries again within this time, and the next tunnel takes the place of this one. While the UPF removes
+/// one, the phone could only go without its packets.
+const UNUSED: Duration = Duration::from_secs(5);
 
 /// The tunnel of a session from its old gNB to the new one.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -180,13 +184,13 @@ impl Smf {
         }
     }
 
-    /// The phone stays at the old gNB, so nobody needs the tunnel. Until it is gone, the other gNB
-    /// could send as the phone.
+    /// The phone stays at the old gNB, so nobody needs the tunnel for now. It does not stay long, because
+    /// with it, the other gNB can send as the phone.
     pub(super) fn relay_not_needed(&mut self, id: SmContextRef, ctx: &mut Ctx<'_, Self>) {
-        let session = self.data_sessions.contexts.get(&id);
-        if let Some(relay) = session.and_then(|session| session.relay.as_ref()) {
+        let session = self.data_sessions.contexts.get_mut(&id);
+        if let Some(relay) = session.and_then(|session| session.relay.as_mut()) {
             ctx.cancel_timer(relay.timer);
-            self.relay_expired(id, ctx);
+            relay.timer = ctx.set_timer(UNUSED, Timer::Relay(id));
         }
     }
 

@@ -363,6 +363,11 @@ fn the_new_gnb_learns_how_far_the_old_one_got() {
         );
     };
     ignored(&network.n2(reached.clone()));
+    let (mut early, _) = with_sessions();
+    let new = prepare(&mut early).amf_ue_id;
+    ignored(&early.n2(reached.clone()));
+    early.n2_from(OTHER_GNB, accepted(new, &[5, 6], &[]));
+    ignored(&early.n2(reached.clone()));
     let new = commanded(&mut network);
     let log = network.n2(reached.clone());
     let passed_on = DownlinkRanStatusTransfer {

@@ -28,8 +28,12 @@ pub(super) enum Handover {
         /// Whether the old one can send packets there without the UPF.
         has_direct_path: bool,
     },
-    /// The new gNB has this tunnel for packets to the phone.
-    Prepared(Tunnel),
+    Prepared {
+        /// That of the new gNB for packets to the phone.
+        tunnel: Tunnel,
+        /// Whether the UPF was asked for one between the gNBs.
+        has_relay: bool,
+    },
 }
 
 impl Smf {
@@ -60,8 +64,11 @@ impl Smf {
             (HandoverState::Cancelled, None, None) => {
                 let session = self.data_sessions.contexts.get(&id);
                 let handover = session.and_then(|session| session.handover.as_deref());
-                // Before, the tunnel is still the one of the last handover.
-                if let Some(Handover::Prepared(_)) = handover {
+                // Without its own, there can still be the one of the last handover.
+                if let Some(Handover::Prepared {
+                    has_relay: true, ..
+                }) = handover
+                {
                     self.relay_not_needed(id, ctx);
                 }
                 self.set_handover(id, None);
@@ -126,7 +133,8 @@ impl Smf {
             let flows = accepted.flows.iter().map(|flow| flow.id);
             rules::gnb_tunnel(accepted.downlink, flows)
         });
-        self.set_handover(id, tunnel.map(Handover::Prepared));
+        let prepared = |has_relay| tunnel.map(|tunnel| Handover::Prepared { tunnel, has_relay });
+        self.set_handover(id, prepared(false));
         let (Some(accepted), Some(_)) = (accepted, tunnel) else {
             return answer_update(update, Err(refused(Error::N2SmError)), ctx);
         };
@@ -139,6 +147,7 @@ impl Smf {
             && let Some(there) = usable
             && self.relay(id, update, (there, &flows), ctx)
         {
+            self.set_handover(id, prepared(true));
             return;
         }
         let result = match command(direct.map(|there| (there, &flows[..]))) {
@@ -155,7 +164,7 @@ impl Smf {
     fn complete_handover(&mut self, id: SmContextRef, update: Asker, ctx: &mut Ctx<'_, Self>) {
         let session = self.data_sessions.contexts.get(&id);
         let prepared = session.and_then(|session| Some((session.user_plane?, session)));
-        let Some((seid, Some(Handover::Prepared(tunnel)))) =
+        let Some((seid, Some(Handover::Prepared { tunnel, .. }))) =
             prepared.map(|(seid, session)| (seid, session.handover.as_deref().copied()))
         else {
             self.set_handover(id, None);
