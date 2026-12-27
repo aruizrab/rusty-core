@@ -1,5 +1,6 @@
 //! Radio conditions, where the gNBs are, and how phones move.
 
+use std::collections::BTreeSet;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -107,5 +108,19 @@ impl Scenario {
         let cells = self.gnbs.values().map(cell).collect();
         let map = RadioMap::new(self.seed, radio.environment, cells);
         Some(map.expect("a valid scenario only has cells that the model covers"))
+    }
+
+    /// The gNBs to which phones can go from this one, and whether the two are connected over Xn. Phones
+    /// only go to the gNBs of their group.
+    pub fn neighbors(&self, name: &Name) -> impl Iterator<Item = (&Name, bool)> {
+        let groups = self.groups.values();
+        let moving = groups.filter(|group| group.mobility.is_some() && group.gnbs.contains(name));
+        let others: BTreeSet<&Name> = moving.flat_map(|group| &group.gnbs).collect();
+        let wants = |one: &Name, other: &Name| {
+            let wanted = self.gnbs.get(one).and_then(|gnb| gnb.xn.as_ref());
+            wanted.is_none_or(|wanted| wanted.contains(other))
+        };
+        let others = others.into_iter().filter(move |other| *other != name);
+        others.map(move |other| (other, wants(name, other) && wants(other, name)))
     }
 }

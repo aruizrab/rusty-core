@@ -17,6 +17,7 @@ use rusty_core_codec::{
     ngap,
     pfcp::{self, delivery::Datagram},
     traffic::{IpPacket, TunnelDatagram},
+    xnap,
 };
 use rusty_core_gnb::{Downlink, Uplink};
 use rusty_core_node::{EventId, EventKind, FaultEffect, Input, NodeId, Observed, RunEvent};
@@ -27,6 +28,7 @@ use serde_json::{Map, Value, json};
 use self::{jsonl::Lines, labels::Labels, parquet::ParquetTable};
 use crate::node_name;
 use crate::private::Names;
+use crate::sctp::Stream;
 
 /// Version of the columns and of what they mean. What is in `name` and `data` follows
 /// the types of the program and is not covered.
@@ -47,8 +49,8 @@ pub const KINDS: [&str; 10] = [
 ];
 
 /// Everything that [`Content::interface`] can be.
-pub const INTERFACES: [&str; 11] = [
-    "n1", "radio", "n2", "n3", "n4", "n6", "namf", "nausf", "nsmf", "nudm", "command",
+pub const INTERFACES: [&str; 12] = [
+    "n1", "radio", "n2", "n3", "n4", "n6", "xn", "namf", "nausf", "nsmf", "nudm", "command",
 ];
 
 /// One event, without keys. A field that does not apply is absent. `docs/datasets.md` says what
@@ -83,8 +85,15 @@ pub struct Content {
 /// What a node sent, without what must not be recorded.
 pub(crate) struct Sent {
     pub message: Message,
-    /// The same, if it is a message on N2 that can be read.
-    pub on_n2: Option<ngap::Received>,
+    /// What it says, if it is on N2 or Xn and can be read.
+    says: Option<Says>,
+}
+
+/// A message between nodes that are connected over SCTP.
+#[derive(Clone, Copy)]
+struct Says {
+    name: &'static str,
+    is_about_phone: bool,
 }
 
 /// The interface and the name of a message.
@@ -379,20 +388,41 @@ impl<'a> Row<'a> {
 impl Sent {
     /// `message` is already without what must not be recorded.
     pub(crate) fn new(message: Message) -> Self {
-        let on_n2 = match &message {
-            Message::N2(octets) => ngap::Message::decode(octets).ok(),
+        let says = match &message {
+            Message::N2(octets) => {
+                let received = ngap::Message::decode(octets).ok();
+                received.map(|ngap::Received { message, .. }| Says {
+                    name: message.name(),
+                    is_about_phone: message.is_ue_associated(),
+                })
+            }
+            Message::Xn(octets) => {
+                let received = xnap::Message::decode(octets).ok();
+                received.map(|xnap::Received { message, .. }| Says {
+                    name: message.name(),
+                    is_about_phone: message.is_ue_associated(),
+                })
+            }
             _ => None,
         };
-        Self { message, on_n2 }
+        Self { message, says }
+    }
+
+    /// Where the message belongs in its association. One that cannot be read may be about anything.
+    pub(crate) fn stream(&self) -> Stream {
+        if self.says.is_some_and(|says| says.is_about_phone) {
+            Stream::Phones
+        } else {
+            Stream::Common
+        }
     }
 
     fn content(self) -> io::Result<Content> {
-        let Self { message, on_n2 } = self;
+        let Self { message, says } = self;
+        let name = says.map(|says| says.name);
         Ok(match message {
-            Message::N2(octets) => {
-                let name = on_n2.map(|received| received.message.name());
-                on_wire("n2", name, octets)
-            }
+            Message::N2(octets) => on_wire("n2", name, octets),
+            Message::Xn(octets) => on_wire("xn", name, octets),
             // There is no such message. It tells both ends that the association is lost.
             Message::N2Lost => in_words("n2", tagged(&Message::N2Lost)?),
             Message::N3(TunnelDatagram {
@@ -636,6 +666,13 @@ mod tests {
         };
         let names = BTreeMap::from([(NODE, "node".to_owned()), (PEER, "peer".to_owned())]);
         let row = Row::new(&event, None, None, &names, &["cut".to_owned()]).unwrap();
+        assert!(KINDS.contains(&row.kind), "{} is not in KINDS", row.kind);
+        if let Some(interface) = row.content.interface {
+            assert!(
+                INTERFACES.contains(&interface),
+                "{interface} is not in INTERFACES"
+            );
+        }
         let mut lines = Lines::new(Vec::new());
         lines.add(&row).unwrap();
         serde_json::from_slice(&lines.finish().unwrap()).unwrap()
@@ -752,14 +789,15 @@ mod tests {
             ("n1", Message::Uplink(Uplink::Nas(nas))),
             ("n2", Message::N2(octets.clone())),
             ("n3", Message::N3(TunnelDatagram::new(octets.clone()))),
-            ("n4", Message::N4(Datagram(octets))),
+            ("n4", Message::N4(Datagram(octets.clone()))),
+            ("xn", Message::Xn(octets)),
         ];
         for (interface, message) in messages {
             let row = sent(&message);
             assert_eq!(row["interface"], interface);
             assert_eq!(row.get("name"), None, "{interface}");
-            // Nobody knows where a key would be in N2, so all of it is hidden.
-            let shown = if interface == "n2" {
+            // Nobody knows where a key would be in these, so all of it is hidden.
+            let shown = if ["n2", "xn"].contains(&interface) {
                 "000000"
             } else {
                 "ffffff"

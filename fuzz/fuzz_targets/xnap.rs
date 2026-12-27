@@ -2,10 +2,12 @@
 #![no_main]
 
 use libfuzzer_sys::fuzz_target;
-use rusty_core_codec::xnap::{EncodeError, Message};
+use rusty_core_codec::xnap::{EncodeError, Message, without_keys};
 use rusty_core_fuzz::bounded;
 
 fuzz_target!(|octets: &[u8]| {
+    let hidden = bounded(64, octets, without_keys);
+    assert_eq!(hidden.len(), octets.len());
     match bounded(64, octets, Message::decode) {
         Ok(received) => match received.message.encode() {
             Ok(again) => {
