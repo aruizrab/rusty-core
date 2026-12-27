@@ -3,7 +3,7 @@
 //! The keys are in a [file of their own](KeyFile). So this one can be shown and recorded.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::net::{IpAddr, Ipv4Addr};
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::time::Duration;
 
 use rusty_core_types::{GnbId, Plmn, Snssai};
@@ -25,6 +25,9 @@ pub use n6::{Access, Block, InvalidBlock, N6};
 /// Only this machine reaches it. It is not `127.0.0.1`, so that a simulator on the same machine
 /// can have that address, with the same port.
 const LOCAL: Ipv4Addr = Ipv4Addr::new(127, 0, 0, 5);
+/// The usual port of a program that Prometheus asks through OpenTelemetry. That of Prometheus
+/// itself, 9090, is taken at every address of a machine that has one.
+const METRICS_PORT: u16 = 9464;
 
 /// A validated configuration.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -45,6 +48,8 @@ pub struct Configuration {
     /// The gNBs that may attach, with the addresses that they have on N2 and N3. Without a
     /// list, every gNB may.
     pub gnbs: Option<BTreeMap<GnbId, BTreeSet<IpAddr>>>,
+    /// Where Prometheus can ask for measurements. Without an address, it cannot.
+    pub metrics: Option<SocketAddr>,
     /// What to record, if anything is recorded.
     pub capture: LiveCapture,
 }
@@ -115,7 +120,8 @@ pub enum SctpChoice {
 pub struct LiveCapture {
     /// Interfaces to capture, sorted. Never N1, which only exists inside N2 here.
     pub interfaces: Vec<Interface>,
-    /// The length of the intervals for which measurements are computed.
+    /// The length of the intervals for which measurements are computed, also if nothing is
+    /// recorded.
     pub measure_every: Duration,
     /// Whether to record the permanent identities of phones, and not others in their place.
     pub real_identities: bool,
@@ -136,6 +142,8 @@ struct File {
     n6: n6::N6File,
     #[serde(default, deserialize_with = "present")]
     gnbs: Option<Spanned<Vec<GnbFile>>>,
+    #[serde(default, deserialize_with = "present")]
+    metrics: Option<MetricsFile>,
     #[serde(default)]
     capture: CaptureFile,
 }
@@ -172,6 +180,23 @@ struct N3File {
 struct GnbFile {
     id: Spanned<GnbId>,
     addresses: Spanned<Vec<Spanned<IpAddr>>>,
+}
+
+#[derive(Deserialize)]
+#[serde(default, deny_unknown_fields)]
+struct MetricsFile {
+    address: Spanned<IpAddr>,
+    port: Spanned<u16>,
+}
+
+impl Default for MetricsFile {
+    fn default() -> Self {
+        let nowhere = serde_saphyr::Location::UNKNOWN;
+        Self {
+            address: Spanned::new(LOCAL.into(), nowhere, nowhere),
+            port: Spanned::new(METRICS_PORT, nowhere, nowhere),
+        }
+    }
 }
 
 #[derive(Default, Deserialize)]
@@ -220,6 +245,9 @@ impl Configuration {
         if let Some(gnbs) = &file.gnbs {
             let core = file.n3.address.as_ref();
             check_gnbs(gnbs, core.map_or(LOCAL, |it| it.value), &mut problems);
+        }
+        if let Some(metrics) = &file.metrics {
+            check_metrics(metrics, &mut problems);
         }
         let interfaces = file.capture.interfaces.iter();
         problems.repeats(
@@ -300,6 +328,19 @@ fn check_gnbs(gnbs: &Spanned<Vec<GnbFile>>, core: Ipv4Addr, problems: &mut Probl
     }
 }
 
+/// Unlike gNBs, nobody is told this address, so "any" is possible.
+fn check_metrics(metrics: &MetricsFile, problems: &mut Problems) {
+    let address = metrics.address.value.to_canonical();
+    if !address.is_unspecified() && !is_one_machine(address) {
+        let message = format!("{address} is not the address of one machine");
+        problems.add(metrics.address.referenced, message);
+    }
+    if metrics.port.value == 0 {
+        let message = "Prometheus needs to know the port, so 0 is not possible".to_owned();
+        problems.add(metrics.port.referenced, message);
+    }
+}
+
 fn is_one_machine(address: IpAddr) -> bool {
     !address.is_unspecified()
         && !address.is_multicast()
@@ -341,6 +382,10 @@ impl File {
             n3_address: self.n3.address.map_or(LOCAL, |address| address.value),
             n6: self.n6.into(),
             gnbs,
+            metrics: self.metrics.map(|metrics| {
+                let address = metrics.address.value.to_canonical();
+                SocketAddr::new(address, metrics.port.value)
+            }),
             capture: LiveCapture {
                 interfaces,
                 measure_every: every.map_or(MEASURE_EVERY, |every| every.value.0),

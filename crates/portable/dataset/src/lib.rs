@@ -37,6 +37,7 @@ use capture::{N1Capture, N2Capture, UdpCapture};
 use decrypt::{Copy, Decrypter};
 use keys::{Authentications, KeyLog};
 use manifest::{Hashing, Manifest};
+pub use openmetrics::CurrentMetrics;
 use openmetrics::OpenMetrics;
 use private::Privacy;
 use tables::{Sent, Tables};
