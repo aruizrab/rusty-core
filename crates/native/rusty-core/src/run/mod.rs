@@ -15,8 +15,8 @@ use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use rusty_core_codec::traffic::{IpPacket, TunnelDatagram};
-use rusty_core_dataset::Recorder;
-use rusty_core_node::{EventKind, Observer, RunEvent, Time};
+use rusty_core_dataset::{CurrentMetrics, Recorder};
+use rusty_core_node::{EventKind, NodeId, Observer, RunEvent, Time};
 use rusty_core_scenario::{Access, Configuration, KeyFile, LiveCapture, Problem, SctpChoice};
 use rusty_core_sctp::Config;
 use rusty_core_setup::{
@@ -33,6 +33,7 @@ use randomness::System;
 
 mod complaints;
 mod inbox;
+mod metrics;
 mod n2;
 mod n3;
 mod n6;
@@ -43,6 +44,7 @@ mod randomness;
 
 use complaints::Complaints;
 use inbox::Inbox;
+use metrics::Page;
 use n2::{Connections, News};
 use n3::Tunnels;
 use n6::{Gateway, Refusal};
@@ -110,6 +112,11 @@ pub(crate) fn run(
     })?;
 
     let gateway = open_n6(&parsed)?;
+    let page = parsed.metrics.map(|address| {
+        Page::open(address)
+            .map_err(|error| format!("cannot wait for Prometheus at {address}: {error}"))
+    });
+    let page = page.transpose()?;
 
     let cannot_record = |directory: &Path, error| {
         let directory = directory.display();
@@ -127,8 +134,14 @@ pub(crate) fn run(
         printer: Printer::new(&names, &[], io::BufWriter::new(io::stdout().lock())),
         recording: directory.map(start).transpose()?,
         gateway: gateway.as_ref(),
+        page: page.as_ref().map(|page| (page, CurrentMetrics::default())),
+        names: &names,
         has_warned: false,
     };
+    if let Some(address) = parsed.metrics {
+        let text = format!("Prometheus can ask at http://{address}/metrics");
+        observers.printer.note("metrics", &text, core.sim.now());
+    }
     let allowed = parsed.gnbs.as_ref();
     let allowed = allowed.map(|gnbs| gnbs.values().flatten().copied().collect());
     let result = serve(
@@ -162,6 +175,9 @@ struct Observers<'a, W> {
     recording: Option<(&'a Path, Recording<'a>)>,
     /// Has to know which phone has which address.
     gateway: Option<&'a Gateway>,
+    /// What Prometheus gets, and what it is made from.
+    page: Option<(&'a Page, CurrentMetrics)>,
+    names: &'a BTreeMap<NodeId, String>,
     /// Whether the user knows that recording has failed.
     has_warned: bool,
 }
@@ -178,6 +194,9 @@ impl<W: Write> Observer<AnyNode> for Observers<'_, W> {
         {
             gateway.opened(*supi, *session, *address);
         }
+        if let Some((_, metrics)) = &mut self.page {
+            metrics.event(event);
+        }
         if let Some((_, recording)) = &mut self.recording {
             recording.observer().event(event);
         }
@@ -185,9 +204,14 @@ impl<W: Write> Observer<AnyNode> for Observers<'_, W> {
 }
 
 impl<W: Write> Observers<'_, W> {
-    /// Shows what was printed. The core goes on if it cannot be recorded any more, because its
+    /// Shows what was printed and measured. The core goes on if it cannot be recorded any more, because its
     /// radios matter more, but says so.
     fn flush(&mut self) -> Result<(), String> {
+        if let Some((page, metrics)) = &mut self.page
+            && let Some(text) = metrics.take_changed(self.names)
+        {
+            page.show(text);
+        }
         if !self.has_warned
             && let Some((directory, recording)) = &self.recording
             && let Some(problem) = recording.problem()
@@ -232,6 +256,13 @@ fn serve(
         if let Some(gateway) = gateway {
             new("n6")
                 .spawn_scoped(scope, move || gateway.read(inbox, || started.elapsed()))
+                .map_err(cannot_start)?;
+        }
+
+        if let Some((page, _)) = &observers.page {
+            let page = *page;
+            new("metrics")
+                .spawn_scoped(scope, move || page.serve(inbox))
                 .map_err(cannot_start)?;
         }
 

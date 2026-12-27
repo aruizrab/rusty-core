@@ -56,14 +56,17 @@ n6:
 gnbs:                        # Who may attach. Every gNB if absent.
   - id: 000001/24            # The number in hexadecimal, and its size in bits.
     addresses: [127.0.0.1]   # Those that it has on N2 and N3.
+metrics:                     # Prometheus can ask for measurements. Not at all if absent.
+  address: 127.0.0.5         # Where it asks.
+  port: 9464
 capture:
   interfaces: [n2, n3, n4]   # What to capture, if the run is recorded. Nothing if absent.
-  measure_every: 1s          # The length of the intervals for measurements.
+  measure_every: 1s          # The length of the intervals for measurements, also those for Prometheus.
   real_identities: false     # Record who the phones are, and not others in their place.
   user_packets: false        # Record what the phones send and receive, and not zeros.
 ```
 
-The values are the defaults, except for the second slice, `n6`, the gNBs and the interfaces. With them, the core can only be reached
+The values are the defaults, except for the second slice, `n6`, the gNBs, `metrics` and the interfaces. With them, the core can only be reached
 from its own machine. A simulator there usually takes `127.0.0.1` for itself, so the core has another address.
 
 gNBs are told the addresses, so each has to be one that the machine has, and "any address" is not possible. Before you
@@ -208,6 +211,30 @@ Make the keys with `wg genkey`, start both with `wg-quick up wg0`, and use only 
 for `n2` and `n3`, and `192.168.99.2` in the list of gNBs. WireGuard lets that address out of the tunnel only for the
 machine with this key, and the firewall rule drops packets that claim it outside of the tunnel. Without the rule, a
 machine in the same network could still send them.
+
+## Prometheus
+
+With `metrics` in the configuration, Prometheus can ask the running core for its [measurements](datasets.md#measurements).
+`metrics: {}` is enough on the same machine. They have the names, labels and values that a recording has. In the
+configuration of Prometheus:
+
+```yaml
+scrape_configs:
+  - job_name: rusty-core
+    scrape_interval: 1s # The same as `measure_every`.
+    static_configs:
+      - targets: ["127.0.0.5:9464"]
+```
+
+- It gets the values of the last interval that ended. If it asks less often than `measure_every`, it misses what the
+  others had, except in the totals, whose names end in `_total`. So give both the same length, for example 15 seconds.
+- Until the first interval ends, there is nothing. A mean or longest time is missing if nothing was timed in the interval.
+- Totals start at 0 with the core.
+
+**Whoever reaches the port can read the measurements**, without a password or encryption. They say how many phones and
+sessions there are, by slice, and how much traffic, but not who the phones are. By default only the same machine reaches
+it. To open it to others, name an address of the machine that they reach, or `0.0.0.0` for all, and let a firewall or a
+[tunnel](#who-may-attach) decide who gets there. At most 16 can ask at the same time.
 
 ## What a recording says about people
 
