@@ -14,6 +14,7 @@ use rusty_core_scenario::{Scenario, json_schema};
 use rusty_core_setup::{AnyNode, Simulation};
 
 mod describe;
+mod play;
 mod record;
 #[cfg(all(feature = "run", target_os = "linux"))]
 mod run;
@@ -24,8 +25,7 @@ use record::Recording;
 #[cfg(all(feature = "run", target_os = "linux"))]
 macro_rules! usage_of_run {
     () => {
-        "\
-  rusty-core run <configuration> <keys> [<directory>]
+        "  rusty-core run <configuration> <keys> [<directory>]
                                        Run a core for radios outside until it is
                                        interrupted, and record it in a new directory
 "
@@ -45,8 +45,14 @@ Usage:
                                        it in a new directory
 ",
     usage_of_run!(),
-    "\
-  rusty-core validate <file>           Check a scenario without running it
+    "  rusty-core play <file> [<directory>] Run a scenario step by step or in real time,
+                                       with commands from standard input
+  rusty-core restore <snapshot> [<directory>]
+                                       Go on from where `save` in `play` saved a run
+  rusty-core fork <snapshot> [<directory>]
+                                       The same, as a new run that names the saved one
+",
+    "  rusty-core validate <file>           Check a scenario without running it
   rusty-core schema                    Print the JSON Schema of scenario files
   rusty-core --version                 Print the version"
 );
@@ -66,6 +72,14 @@ fn main() -> ExitCode {
     let result = match words[..] {
         [Some("sim"), _] => simulate(Path::new(&args[1]), None),
         [Some("sim"), _, _] => simulate(Path::new(&args[1]), Some(Path::new(&args[2]))),
+        [Some("play"), _] => play::play(Path::new(&args[1]), None),
+        [Some("play"), _, _] => play::play(Path::new(&args[1]), Some(Path::new(&args[2]))),
+        [Some("restore"), _] => play::restore(Path::new(&args[1]), None, false),
+        [Some("restore"), _, _] => {
+            play::restore(Path::new(&args[1]), Some(Path::new(&args[2])), false)
+        }
+        [Some("fork"), _] => play::restore(Path::new(&args[1]), None, true),
+        [Some("fork"), _, _] => play::restore(Path::new(&args[1]), Some(Path::new(&args[2])), true),
         #[cfg(all(feature = "run", target_os = "linux"))]
         [Some("run"), _, _] => run::run(Path::new(&args[1]), Path::new(&args[2]), None),
         #[cfg(all(feature = "run", target_os = "linux"))]
@@ -115,15 +129,7 @@ fn simulate(path: &Path, directory: Option<&Path>) -> Result<(), String> {
     let new = Simulation::new(&scenario);
     let mut simulation = new.map_err(|error| format!("{}: {error}", path.display()))?;
     let Some(directory) = directory else {
-        let capture = &scenario.capture;
-        if capture.export_keys || capture.decrypted_n1 || !capture.interfaces.is_empty() {
-            let note = "note: nothing is recorded, because no directory was given";
-            #[expect(
-                clippy::let_underscore_must_use,
-                reason = "the run matters more than the note, so it goes on if nobody can read it"
-            )]
-            let _ = writeln!(io::stderr(), "{note}");
-        }
+        note_nothing_is_recorded(&scenario);
         return print_run(path, &scenario, &mut simulation, ());
     };
 
@@ -139,6 +145,19 @@ fn simulate(path: &Path, directory: Option<&Path>) -> Result<(), String> {
     result.and(printed)
 }
 
+/// Reminds somebody whose scenario says what to record that nothing is.
+fn note_nothing_is_recorded(scenario: &Scenario) {
+    let capture = &scenario.capture;
+    if capture.export_keys || capture.decrypted_n1 || !capture.interfaces.is_empty() {
+        let note = "note: nothing is recorded, because no directory was given";
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "the run matters more than the note, so it goes on if nobody can read it"
+        )]
+        let _ = writeln!(io::stderr(), "{note}");
+    }
+}
+
 /// Runs a scenario and prints what happens. Fails if it does not end as it should.
 fn print_run(
     path: &Path,
@@ -151,6 +170,11 @@ fn print_run(
     let failed = writeln!(out, "{}", identity(scenario))
         .and_then(|()| sim::run(simulation, end, out, observer))
         .map_err(cannot_write_output)?;
+    judge(path, scenario, &failed)
+}
+
+/// Says whether a run ended as it should. `failed` lists what was not as it should be.
+fn judge(path: &Path, scenario: &Scenario, failed: &[String]) -> Result<(), String> {
     if failed.is_empty() {
         Ok(())
     } else if !scenario.faults.is_empty() {
