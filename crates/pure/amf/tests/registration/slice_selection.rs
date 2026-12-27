@@ -171,6 +171,20 @@ fn asks_which_slices_a_phone_gets() {
     assert!(matches!(log.reported[..], [Event::Registered { .. }]));
 }
 
+#[test]
+fn only_its_own_nssf_chooses_slices() {
+    let (mut network, mut phone) = network().secure();
+    let asked = network.ask_for(&mut phone, &["2"]);
+    let answer = question(&asked).respond(Ok(selected(&["1"])));
+    let answer = nnssf::Message::SelectSlicesResponse(answer);
+    let log = network.send(UDM, Sent::Nnssf(answer));
+    log.assert_silent();
+    assert_eq!(log.reported, [Event::Ignored]);
+    let log = network.select(&asked, Ok(selected(&["2"])));
+    let accept = open_accept(&mut phone, &log);
+    assert_eq!(accept.allowed_slices, Some(slices(&["2"])));
+}
+
 /// The gNB has no slice 4, but another set of AMFs might.
 #[test]
 fn a_phone_gets_no_slice_that_the_gnb_does_not_have() {

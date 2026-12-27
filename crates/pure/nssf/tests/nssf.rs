@@ -425,3 +425,18 @@ fn state_survives_saving() {
     let saved = serde_json::to_string(before).unwrap();
     assert_eq!(&serde_json::from_str::<Nssf>(&saved).unwrap(), before);
 }
+
+#[test]
+fn a_message_is_shown_as_what_it_carries() {
+    let (slice, areas) = (slice(1), None);
+    let command = Command::Withdraw { slice, areas };
+    let shown = format!("{command:?}");
+    assert_eq!(format!("{:?}", Message::Command(command)), shown);
+    assert!(shown.starts_with("Withdraw"), "{shown}");
+    let response = nnssf::Message::NotifyResponse(Response {
+        id: ID,
+        result: Ok(()),
+    });
+    let shown = format!("{response:?}");
+    assert_eq!(format!("{:?}", Message::Nnssf(response)), shown);
+}
