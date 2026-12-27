@@ -601,8 +601,8 @@ pub(crate) fn offer_new_keys(
     }
     let answer = nas::AuthenticationResponse::ResStar(RES_STAR);
     let asked = network.uplink(protected(old, answer));
-    let log = network.confirm(&asked, Ok(genuine()));
-    let mut new = phone(NasAlgorithm::Aes);
+    let log = network.confirm(&asked, Ok(genuine_again()));
+    let mut new = phone_with(&new_k_amf(), NasAlgorithm::Aes);
     new.open(log.nas()).unwrap();
     new
 }
