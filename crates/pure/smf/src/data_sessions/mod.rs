@@ -4,6 +4,7 @@
 mod handover;
 mod modification;
 mod open;
+mod quiet;
 mod relay;
 mod release;
 mod suspend;
@@ -76,6 +77,9 @@ struct DataSession {
     question: Option<RequestId>,
     /// Whether packets for the phone wait in the UPF, as far as the SMF knows.
     data_waits: bool,
+    /// Whether nothing went through an active session for so long that it can do without its user
+    /// plane.
+    is_quiet: bool,
     /// The last request to call the phone for them that has no answer yet.
     call: Option<RequestId>,
     user_plane: Option<Seid>,
@@ -137,14 +141,16 @@ enum Stage {
     },
     /// Packets can go both ways.
     Active,
-    /// The phone lost its connection, and the UPF was asked not to use the tunnel to the gNB
-    /// any more.
+    /// The phone lost its connection, or the session is quiet, and the UPF was asked not to use the
+    /// tunnel to the gNB any more.
     Suspending {
         /// The request of the AMF, which waits for an answer. It is absent if the AMF asked
-        /// for a new tunnel at once.
+        /// for a new tunnel at once, or did not ask.
         update: Option<Asker>,
         /// The AMF wants a tunnel to another gNB already.
         then_activate: Option<Asker>,
+        /// Whether the gNB has the session and has to be told.
+        tells_gnb: bool,
     },
     /// The phone has the session, but no gNB does.
     Suspended,
@@ -182,6 +188,7 @@ impl Stage {
             Self::Suspending {
                 update,
                 then_activate,
+                tells_gnb: _,
             } => [update, then_activate, None, None],
             _ => [None; 4],
         };
@@ -209,8 +216,10 @@ impl Stage {
                 Self::Connecting {
                     then_suspend: Some(_),
                     ..
-                } | Self::Suspending { .. }
-                    | Self::Suspended
+                } | Self::Suspending {
+                    tells_gnb: false,
+                    ..
+                } | Self::Suspended
             )
     }
 }
@@ -496,6 +505,7 @@ impl Smf {
         if let Some(session) = self.data_sessions.contexts.get_mut(&id) {
             // The UPF sends to the gNB what waited.
             session.data_waits &= stage != Stage::Active;
+            session.is_quiet &= stage == Stage::Active;
             // A late answer to a call must not count for the next time that the phone sleeps.
             if stage != Stage::Suspended
                 && let Some(call) = session.call.take()

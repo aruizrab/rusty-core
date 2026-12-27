@@ -105,6 +105,11 @@ struct NetworkFile {
     #[serde(default, deserialize_with = "present")]
     #[schemars(with = "Time", transform = without_default)]
     periodic_update: Option<Spanned<Time>>,
+    /// After how long without a packet a data session gives its radio back, although the phone is
+    /// connected: whole seconds. If absent, never.
+    #[serde(default, deserialize_with = "present")]
+    #[schemars(with = "Time", transform = without_default)]
+    session_inactivity_timer: Option<Spanned<Time>>,
     /// The policy control function (PCF), as `{}`. If absent, the network has none, and data
     /// sessions stay as they were opened.
     #[serde(default, deserialize_with = "present")]
@@ -565,6 +570,20 @@ pub(crate) fn check_periodic_update(every: Option<&Spanned<Time>>, problems: &mu
     }
 }
 
+/// The SMF tells the UPF this time in 32 bits of seconds, where 0 means never (TS 29.244 §8.2.83).
+fn check_session_inactivity(time: Option<&Spanned<Time>>, problems: &mut Problems) {
+    let Some(time) = time else {
+        return;
+    };
+    let Time(length) = time.value;
+    let is_whole = length.subsec_nanos() == 0;
+    if !is_whole || !(1..=u64::from(u32::MAX)).contains(&length.as_secs()) {
+        let message = "`session_inactivity_timer` has to be a number of whole seconds, at least \
+                       `1s`, because the UPF is told seconds";
+        problems.add(time.referenced, message.to_owned());
+    }
+}
+
 /// The time in which phones say that they are there, or `None` if it is the usual one, so that it
 /// makes no difference whether a file spells that out.
 pub(crate) fn other_than_usual(every: Option<Spanned<Time>>) -> Option<Duration> {
@@ -660,6 +679,10 @@ impl File {
 
         check_slices(&self.network.slices, &mut problems);
         check_periodic_update(self.network.periodic_update.as_ref(), &mut problems);
+        check_session_inactivity(
+            self.network.session_inactivity_timer.as_ref(),
+            &mut problems,
+        );
         let gnbs = self.gnbs.values();
         problems.repeats(
             gnbs.map(|gnb| (gnb.id.referenced, gnb.id.value)).collect(),
@@ -826,6 +849,10 @@ impl File {
                 slices,
                 nssf: self.network.nssf.map(|NssfFile {}| Nssf {}),
                 periodic_update: other_than_usual(self.network.periodic_update),
+                session_inactivity_timer: self
+                    .network
+                    .session_inactivity_timer
+                    .map(|it| it.value.0),
                 pcf: self.network.pcf.map(|PcfFile {}| Pcf {}),
                 security: self.network.security,
             },

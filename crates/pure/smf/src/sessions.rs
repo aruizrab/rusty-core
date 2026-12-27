@@ -81,7 +81,7 @@ impl Smf {
             qers,
             bar: None,
             pdn_type: Some(pdn_type),
-            inactivity_timer: None,
+            inactivity_timer: self.inactivity_timer(),
         };
         // The UPF has not chosen a name yet (TS 29.244 §7.2.2.4.2).
         let session = Some(Seid(0));
@@ -147,7 +147,25 @@ impl Smf {
             then_change.push(change);
             return Ok(());
         }
-        self.modify(id, change.into(), ctx)
+        self.modify(id, self.changes_for(change), ctx)
+    }
+
+    /// What to ask of the UPF. With a new tunnel, it waits for the whole time again before it reports
+    /// that nothing comes, even if it did so already.
+    fn changes_for(&self, change: PlaneChange) -> SessionModificationRequest {
+        let changes = SessionModificationRequest::from(change);
+        let is_new_tunnel = matches!(change, PlaneChange::Towards(..));
+        SessionModificationRequest {
+            inactivity_timer: self.inactivity_timer().filter(|_| is_new_tunnel),
+            ..changes
+        }
+    }
+
+    /// In seconds (TS 29.244 §8.2.83).
+    fn inactivity_timer(&self) -> Option<u32> {
+        let time = self.config.inactivity_timer?;
+        let seconds = time.as_secs() + u64::from(time.subsec_nanos() > 0);
+        Some(seconds.try_into().unwrap_or(u32::MAX))
     }
 
     /// Asks the UPF to change the rules of the tunnel between two gNBs. That does not wait for other
@@ -479,12 +497,16 @@ impl Smf {
         self.answer(reply, Some(remote.unwrap_or_default()), response, ctx);
         if cause.is_accepted() {
             let has_data = report.kind.contains(ReportType::DLDR);
+            let is_quiet = report.kind.contains(ReportType::UPIR);
             ctx.emit(|| Event::SessionReport {
                 session: id,
                 report,
             });
             if has_data {
                 self.downlink_data_waits(id, ctx);
+            }
+            if is_quiet {
+                self.nothing_was_sent(id, ctx);
             }
         }
     }

@@ -245,6 +245,14 @@ pub enum Event {
         /// Why.
         reason: ChangeFailure,
     },
+    /// Nothing went through a data session for a while, so it does without a tunnel to a gNB until
+    /// there is something to send.
+    DataSessionQuiet {
+        /// The phone.
+        supi: Supi,
+        /// The session, as the phone numbers it.
+        session: PduSessionId,
+    },
     /// A phone does not get a data session.
     DataSessionRefused {
         /// The phone.

@@ -36,6 +36,9 @@ says how a new section is made.
   `uplink` and `downlink` is at least 40 and no longer 32.
 - A phone that left, was refused or should register again ends its connection by itself after 10 seconds, if it misses
   that the network has ended it. In the events of a run, its timer `PowerOff` is now `Release`.
+- A data session through which nothing goes can give its radio back while its phone stays connected, with the new key
+  [`session_inactivity_timer`](docs/scenarios.md#quiet-phones) of `network`.
+- The UPF can count the traffic and time of a session for an SMF, and stop a session at a quota.
 
 ## [0.3.0] - 2026-12-28
 

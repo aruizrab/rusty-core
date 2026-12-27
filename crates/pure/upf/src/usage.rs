@@ -574,8 +574,10 @@ impl Upf {
                 meter.period_timer = Some(ctx.set_timer(period, Timer::Period(id, meter.id)));
             }
         }
+        // One that was reported already waits for a packet, unless the SMF asks anew.
         if let Some(silence) = &mut usage.silence
             && silence.timer.is_none()
+            && silence.since == ctx.now()
         {
             silence.timer = Some(ctx.set_timer(silence.limit, Timer::Silence(id)));
         }

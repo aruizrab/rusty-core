@@ -598,6 +598,12 @@ impl Phone {
                 registered.sessions.activate(session);
                 State::Registered(registered)
             }
+            (State::Registered(mut registered), Downlink::SessionReleased { session })
+                if registered.has_radio() =>
+            {
+                registered.sessions.deactivate(&[session]);
+                State::Registered(registered)
+            }
             // §5.6.1.7 l.
             (State::Registered(mut registered), Downlink::Reject)
                 if registered.is_asking() || registered.is_updating() =>
@@ -641,6 +647,7 @@ impl Phone {
                 state,
                 Downlink::Nas(_)
                 | Downlink::SessionReady { .. }
+                | Downlink::SessionReleased { .. }
                 | Downlink::Reject
                 | Downlink::HandOver { .. }
                 | Downlink::NewKey(_)

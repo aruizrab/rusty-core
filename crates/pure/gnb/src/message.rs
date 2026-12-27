@@ -165,6 +165,13 @@ pub enum Downlink {
         /// The session.
         session: PduSessionId,
     },
+    /// A session has no radio any more, but stays open, and the phone can ask for it again. This
+    /// stands for the RRC message that releases the radio for it (TS 38.331 §5.3.5.6.4). If the
+    /// session ends, a NAS message says so.
+    SessionReleased {
+        /// The session.
+        session: PduSessionId,
+    },
     /// The phone has to go to another gNB, with its sessions. It stands for a reconfiguration
     /// with sync (TS 38.331 §5.3.5.5.2).
     HandOver {
@@ -201,6 +208,7 @@ impl HideKeys for Downlink {
             Self::Reject
             | Self::Nas(NasPdu(_))
             | Self::SessionReady { .. }
+            | Self::SessionReleased { .. }
             | Self::HandOver { .. }
             | Self::NewKey(_)
             | Self::Arrived

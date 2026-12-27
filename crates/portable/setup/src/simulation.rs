@@ -124,6 +124,7 @@ impl Simulation {
             has_pcf: network.pcf.is_some(),
             ciphering: nas_ciphering(scenario),
             periodic_update: network.periodic_update,
+            session_inactivity_timer: network.session_inactivity_timer,
             subscribers: subscribers(scenario)?,
             home_network_keys: home_network_key.into_iter().collect(),
             allowed_gnbs: None,

@@ -362,6 +362,7 @@ fn downlink_name(downlink: &gnb::Downlink) -> String {
         gnb::Downlink::Nas(_) => "NAS message",
         gnb::Downlink::Data { packet, .. } => return packet_name(packet),
         gnb::Downlink::SessionReady { .. } => "radio setup of a session",
+        gnb::Downlink::SessionReleased { .. } => "radio release of a session",
         gnb::Downlink::HandOver { .. } => "command to go to another gNB",
         gnb::Downlink::NewKey(_) => "command to use its new keys",
         gnb::Downlink::Arrived => "welcome from the new gNB",
@@ -782,6 +783,9 @@ fn smf_event(event: &smf::Event, names: &BTreeMap<NodeId, String>) -> String {
             let five_qi = five_qi.get();
             format!("changed session {session} of a phone to {up} up, {down} down, 5QI {five_qi}")
         }
+        smf::Event::DataSessionQuiet { session, .. } => {
+            format!("gives the radio of session {session} of a phone back, because nothing comes")
+        }
         smf::Event::DataSessionNotChanged {
             session, reason, ..
         } => {
@@ -830,6 +834,9 @@ fn upf_event(event: &upf::Event, names: &BTreeMap<NodeId, String>) -> String {
         upf::Event::SessionEstablished(session) => format!("created session {:#x}", session.0),
         upf::Event::SessionModified(session) => format!("changed session {:#x}", session.0),
         upf::Event::SessionDeleted(session) => format!("deleted session {:#x}", session.0),
+        upf::Event::SessionInactive(session) => {
+            format!("noticed that nothing comes in session {:#x}", session.0)
+        }
         upf::Event::Dropped {
             session, reason, ..
         } => {
@@ -1439,6 +1446,10 @@ mod tests {
             (
                 smf::Event::DataSessionReleased { supi, session },
                 "ended session 1 of a phone",
+            ),
+            (
+                smf::Event::DataSessionQuiet { supi, session },
+                "gives the radio of session 1 of a phone back, because nothing comes",
             ),
             (
                 smf::Event::NothingToRelease { supi, session },

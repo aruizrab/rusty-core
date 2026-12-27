@@ -438,6 +438,17 @@ tracking area, and the UPF keeps the packet meanwhile. A host in the data networ
 [sends on its own](#what-a-host-sends-on-its-own) makes this happen. Without an `inactivity_timer`, a phone stays
 connected until it leaves.
 
+The core can do something similar for a single data session, while the phone stays connected. In the section `network`,
+`session_inactivity_timer` says after how many seconds without a packet a session gives its radio back (TS 23.502
+§4.3.7). It comes back when the phone or somebody else sends something in it. Without it, a session keeps its radio as long as the phone is connected.
+
+```yaml
+network:
+  plmn: "999-70"
+  slices: ["1"]
+  session_inactivity_timer: 5s
+```
+
 A phone that moves tells the core when it comes to a gNB in another tracking area, asleep or not. It connects for that
 and updates its registration, so that the core knows where to call it. Until the core has accepted that, a
 phone without a connection sends nothing else, also if it takes several attempts or the phone goes back.
@@ -448,7 +459,7 @@ hours (TS 24.501 §5.3.13), also not in a handover. If its group has no gNB in a
 or until it is told to `register`. A phone with `requested_slices` gets another answer from the core, and [may come
 back](#slices-that-go-away) to the area at any time.
 
-What a phone sends at the very moment when the gNB lets it go is lost. It repeats a request to open or close
+What a phone sends at the very moment when the gNB lets it go, or one of its sessions, is lost. It repeats a request to open or close
 a data session at once, on a new connection. A packet is gone. A phone that was leaving has left, but the core
 takes it for registered until it comes back or was silent for too long.
 

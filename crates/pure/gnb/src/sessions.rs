@@ -369,6 +369,7 @@ impl Gnb {
             return;
         };
         self.sessions_change(connection, ctx);
+        let has_nas = command.nas.is_some();
         if let (Some(phone), Some(nas)) = (connection.phone, command.nas) {
             ctx.send(phone, Message::Downlink(Downlink::Nas(nas)));
         }
@@ -382,6 +383,12 @@ impl Gnb {
             let was_there = self.remove_session(ran_ue_id, session, ctx);
             if let (true, Some(phone)) = (was_there, connection.phone) {
                 ctx.emit(|| Event::SessionReleased { phone, session });
+                if !has_nas {
+                    ctx.send(
+                        phone,
+                        Message::Downlink(Downlink::SessionReleased { session }),
+                    );
+                }
             }
             match ReleaseResponseTransfer.encode() {
                 Ok(transfer) => released.push(SessionItem { session, transfer }),

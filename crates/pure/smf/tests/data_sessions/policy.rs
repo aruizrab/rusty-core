@@ -16,13 +16,18 @@ const PCF: NodeId = NodeId::new(7, 0);
 const PHONE_TIMEOUT: Duration = Duration::from_secs(16);
 
 fn with_pcf() -> Core {
+    with_pcf_and(None)
+}
+
+fn with_pcf_and(inactivity_timer: Option<Duration>) -> Core {
     Core::with(smf::Config {
         pcf: Some(PCF),
+        inactivity_timer,
         ..config()
     })
 }
 
-fn rule(megabits: u64, five_qi: u8) -> SessionRule {
+pub(crate) fn rule(megabits: u64, five_qi: u8) -> SessionRule {
     SessionRule {
         ambr: ambr(megabits),
         default_qos: qos(five_qi),
@@ -59,7 +64,7 @@ fn refused(error: nsmf::Error, cause: SmCause) -> (nsmf::Error, (Option<Transact
     (error, reject(cause))
 }
 
-fn gnb_changed() -> FromGnb {
+pub(crate) fn gnb_changed() -> FromGnb {
     let response = ModifyResponseTransfer {
         flows: vec![Qfi::new(1).unwrap()],
         failed_flows: vec![],
@@ -84,7 +89,7 @@ fn limit(core: &Core) -> u64 {
 
 /// What a message for the phone and the gNB changes the session to.
 #[track_caller]
-fn offers(sent: Message) -> (Option<SessionRule>, Option<SessionRule>) {
+pub(crate) fn offers(sent: Message) -> (Option<SessionRule>, Option<SessionRule>) {
     let transfer = transfer_in(sent).operation;
     assert!(transfer.skip_if_idle);
     let rule = |ambr: Option<Ambr>, five_qi: FiveQi| SessionRule {
@@ -118,7 +123,7 @@ fn offers(sent: Message) -> (Option<SessionRule>, Option<SessionRule>) {
 }
 
 /// Both are told the same.
-fn both(rule: SessionRule) -> (Option<SessionRule>, Option<SessionRule>) {
+pub(crate) fn both(rule: SessionRule) -> (Option<SessionRule>, Option<SessionRule>) {
     (Some(rule), Some(rule))
 }
 
@@ -150,7 +155,12 @@ impl Core {
 
     /// A session that works, with 100 megabits and 5QI 9.
     fn opened_by_policy() -> (Self, SmContextRef) {
-        let mut core = with_pcf();
+        Self::opened_by_policy_with(None)
+    }
+
+    /// The same, and it rests when nothing comes for this long.
+    pub(crate) fn opened_by_policy_with(timer: Option<Duration>) -> (Self, SmContextRef) {
+        let mut core = with_pcf_and(timer);
         let request = core.asked();
         core.decide(&request, Ok(rule(100, 9)));
         let mut sent = core.sent().into_iter().map(|(_, message)| message);
@@ -194,7 +204,7 @@ impl Core {
     }
 
     /// It wants this, which the SMF can do.
-    fn want(&mut self, context: SmContextRef, decision: SessionRule) -> Vec<Message> {
+    pub(crate) fn want(&mut self, context: SmContextRef, decision: SessionRule) -> Vec<Message> {
         let policy = reference();
         let (answer, sent) = self.notify(UpdateNotify {
             policy,
@@ -218,7 +228,7 @@ impl Core {
         sent
     }
 
-    fn gnb_answers(&mut self, context: SmContextRef, what: FromGnb) -> Vec<Message> {
+    pub(crate) fn gnb_answers(&mut self, context: SmContextRef, what: FromGnb) -> Vec<Message> {
         let (answer, sent) = self.gnb_says(context, what);
         assert_eq!(answer, DONE);
         sent

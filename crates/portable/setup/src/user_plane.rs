@@ -81,6 +81,7 @@ pub(crate) fn smf(
     upf: NodeId,
     udm: NodeId,
     pcf: Option<NodeId>,
+    inactivity_timer: Option<Duration>,
     epoch: Timestamp,
 ) -> Smf {
     let networks = slices.iter().zip(0..).map(|(slice, number)| {
@@ -110,6 +111,7 @@ pub(crate) fn smf(
         udm,
         pcf,
         networks: networks.collect(),
+        inactivity_timer,
         epoch,
     })
     .expect("each slice has addresses of its own")

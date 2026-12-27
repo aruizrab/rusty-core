@@ -57,6 +57,8 @@ pub(crate) struct Core<'a> {
     pub(crate) ciphering: NasAlgorithm,
     /// How often phones say that they are still there, if not as often as usual.
     pub(crate) periodic_update: Option<Duration>,
+    /// After how long without a packet a data session gives its radio back, if at all.
+    pub(crate) session_inactivity_timer: Option<Duration>,
     pub(crate) subscribers: BTreeMap<Supi, Subscriber>,
     pub(crate) home_network_keys: BTreeMap<NonZeroU8, HomeNetworkKey>,
     /// The gNBs that may attach, or all.
@@ -83,6 +85,7 @@ impl Core<'_> {
             has_pcf,
             ciphering,
             periodic_update,
+            session_inactivity_timer,
             subscribers,
             home_network_keys,
             allowed_gnbs,
@@ -120,6 +123,7 @@ impl Core<'_> {
             UPF,
             UDM,
             has_pcf.then_some(PCF),
+            session_inactivity_timer,
             epoch,
         );
         let upf = Upf::new(user_plane::upf(
