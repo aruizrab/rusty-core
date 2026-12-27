@@ -52,7 +52,7 @@ fn record(yaml: &str) -> Dataset<Vec<u8>> {
     let mut recorder = Recorder::new(&scenario, yaml, names, addresses, create).unwrap();
     let end = Time::ZERO.after(scenario.stop.at);
     simulation.sim.run_until(end, &mut recorder);
-    recorder.finish().unwrap()
+    recorder.finish(Some(&simulation)).unwrap()
 }
 
 /// How often the host is in a file.

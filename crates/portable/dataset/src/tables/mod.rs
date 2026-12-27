@@ -208,7 +208,7 @@ impl<W: Write + Send> Tables<W> {
         sent: Option<Sent>,
         names: &BTreeMap<NodeId, String>,
         identities: Option<&mut Names>,
-    ) -> io::Result<()> {
+    ) -> io::Result<Option<&'static str>> {
         let mut row = self.rows.next_with(event, sent, names)?;
         if let (Some(identities), Some(data)) = (identities, &mut row.content.data) {
             *data = identities.replace_in(data);
@@ -219,7 +219,7 @@ impl<W: Write + Send> Tables<W> {
         if let Some(parquet) = &mut self.parquet {
             parquet.add(&row)?;
         }
-        Ok(())
+        Ok(row.content.interface)
     }
 
     /// How many octets the files get only at the end, besides rows that wait.

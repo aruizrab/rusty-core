@@ -18,6 +18,7 @@ mod private;
 mod sctp;
 mod tables;
 mod udp;
+mod validation;
 mod version;
 
 use std::borrow::Cow;
@@ -29,7 +30,7 @@ use rusty_core_crypto::Direction;
 use rusty_core_gnb::{Downlink, Uplink};
 use rusty_core_node::{EventKind, NodeId, Observed, Observer, RunEvent};
 use rusty_core_scenario::{Configuration, Interface, Scenario, TableFormat};
-use rusty_core_setup::{AnyNode, Event, Message, Timer, nas_ciphering, outside_name};
+use rusty_core_setup::{AnyNode, Event, Message, Simulation, Timer, nas_ciphering, outside_name};
 use rusty_core_types::Supi;
 use serde::Serialize;
 
@@ -44,6 +45,7 @@ use private::Privacy;
 use sctp::Protocol;
 pub use tables::{Content, INTERFACES, KINDS, Row, Rows};
 use tables::{Sent, Tables};
+use validation::{Captured, Seen};
 pub use version::VERSION;
 
 const SCENARIO: &str = "scenario.yaml";
@@ -59,6 +61,7 @@ const KEYS: &str = "keys.json";
 const JSONL: &str = "events.jsonl";
 const PARQUET: &str = "events.parquet";
 const METRICS: &str = "metrics.txt";
+const VALIDATION: &str = "validation.json";
 const MANIFEST: &str = "manifest.json";
 
 /// Where a node receives GTP-U packets (TS 29.281 §4.4.2).
@@ -91,6 +94,8 @@ pub struct Recorder<'a, W: Write + Send, F> {
     authentications: Option<Authentications>,
     keys: Option<KeyLog<Hashing<W>>>,
     privacy: Privacy,
+    /// What the run did, to judge at the end whether the dataset is valid.
+    seen: Seen,
     /// The first error. Nothing is written after it.
     result: io::Result<()>,
 }
@@ -103,6 +108,8 @@ pub struct Dataset<W> {
     /// SHA-256 of the manifest, in hexadecimal. The manifest has the checksums of
     /// all other files, so two datasets with the same value are the same.
     pub checksum: String,
+    /// Why the dataset is not valid, as `validation.json` says. Empty if it is.
+    pub problems: Vec<String>,
 }
 
 impl<'a, W: Write + Send, F: FnMut(&str) -> io::Result<W>> Recorder<'a, W, F> {
@@ -204,6 +211,7 @@ impl<'a, W: Write + Send, F: FnMut(&str) -> io::Result<W>> Recorder<'a, W, F> {
             authentications: None,
             keys: None,
             privacy: Privacy::default(),
+            seen: Seen::default(),
             result: Ok(()),
         })
     }
@@ -261,14 +269,18 @@ impl<'a, W: Write + Send, F: FnMut(&str) -> io::Result<W>> Recorder<'a, W, F> {
         self.manifest.stopped = Some(moment);
     }
 
-    /// Completes the dataset. The manifest comes last, so a dataset without a whole
+    /// Completes the dataset. `end` is the simulation that was recorded, as it is now. A core
+    /// for radios outside has none, so much less is checked. The manifest comes last, so a dataset without a whole
     /// one is not complete.
     ///
     /// # Errors
     ///
     /// If anything could not be written, now or during the run.
-    pub fn finish(mut self) -> io::Result<Dataset<W>> {
+    pub fn finish(mut self, end: Option<&Simulation>) -> io::Result<Dataset<W>> {
         std::mem::replace(&mut self.result, Ok(()))?;
+        let report = self
+            .seen
+            .judge(&self.captured(), self.manifest.stopped, end, self.names);
         let mut metrics = Hashing::new((self.create)(METRICS)?);
         let name = |node| node_name(self.names, node).into_owned();
         self.metrics.finish(&mut metrics, name)?;
@@ -305,6 +317,7 @@ impl<'a, W: Write + Send, F: FnMut(&str) -> io::Result<W>> Recorder<'a, W, F> {
         if let Some(keys) = self.keys.take() {
             self.complete(KEYS, keys.finish()?)?;
         }
+        self.write(VALIDATION, &json(&report)?)?;
         let mut manifest = Hashing::new((self.create)(MANIFEST)?);
         manifest.write_all(&json(&self.manifest)?)?;
         let (file, entry) = manifest.finish()?;
@@ -312,7 +325,31 @@ impl<'a, W: Write + Send, F: FnMut(&str) -> io::Result<W>> Recorder<'a, W, F> {
         Ok(Dataset {
             files: self.files,
             checksum: entry.into_sha256(),
+            problems: report.problems(),
         })
+    }
+
+    /// How many messages each capture has.
+    fn captured(&self) -> Vec<Captured> {
+        let n1 = self.n1.as_ref().map(|it| (N1, "n1", it.messages()));
+        let decrypted = self.decrypted.as_ref();
+        let decrypted = decrypted.map(|(_, it)| (N1_DECRYPTED, "n1", it.messages()));
+        let n2 = self.n2.as_ref().map(|it| (N2, "n2", it.messages()));
+        let n3 = self.n3.as_ref().map(|it| (N3, "n3", it.messages()));
+        let n4 = self.n4.as_ref().map(|it| (N4, "n4", it.messages()));
+        // Both files of Xn are on the same interface.
+        let xn = self.xn.as_ref().zip(self.xn_u.as_ref());
+        let xn = xn.map(|(xn, xn_u)| {
+            let both = "xn.pcapng and xn-u.pcapng";
+            (both, "xn", xn.messages() + xn_u.messages())
+        });
+        let all = [n1, decrypted, n2, n3, n4, xn].into_iter().flatten();
+        all.map(|(file, interface, messages)| Captured {
+            file,
+            interface,
+            messages,
+        })
+        .collect()
     }
 
     fn write(&mut self, name: &'static str, content: &[u8]) -> io::Result<()> {
@@ -343,8 +380,16 @@ impl<W: Write + Send, F> Recorder<'_, W, F> {
             self.metrics
                 .add(event.time.as_nanos(), node, &name, measured)?;
         }
+        self.seen.event(event);
         if let Some(tables) = &mut self.tables {
-            tables.add(event, message, self.names, self.privacy.names.as_mut())?;
+            let names = self.privacy.names.as_mut();
+            let interface = tables.add(event, message, self.names, names)?;
+            // What tells of a lost association is no real message, so no capture has it.
+            if let EventKind::Sent { message, .. } = event.kind
+                && !matches!(message.with_keys(), Message::N2Lost)
+            {
+                self.seen.sent(interface);
+            }
         }
         Ok(())
     }

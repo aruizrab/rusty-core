@@ -32,6 +32,9 @@ A run fails if, at the end:
 With [faults](#faults), nobody can say what should happen. So the run succeeds even then,
 and its last line names what would be wrong without faults.
 
+A recording says in [`validation.json`](datasets.md#is-the-dataset-valid) whether the dataset is valid, which
+is more than whether the run failed.
+
 **Not everything can be simulated so far.** `sim` refuses the following, rather
 than leave it out:
 
@@ -100,6 +103,8 @@ cargo run --release -- batch --seeds 1-100 --record runs/many scenarios/first-da
 
 It prints a line for each run once it and all before it are done, in the order of the list: what `sim` says at the end, and the checksum of the recording.
 The last line says how many succeeded, and how fast that was. If any failed, the exit code is 1.
+With `--record`, one more line names the [invalid datasets](datasets.md#is-the-dataset-valid), if there are any.
+The exit code does not depend on them.
 
 - **Each run is the same as alone.** The runs share nothing, so neither the others nor `--jobs` change a byte. A
   recording has the scenario with the seed that was used, and `sim` makes the same recording from it. For that,

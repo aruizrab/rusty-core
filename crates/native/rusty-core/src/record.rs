@@ -113,22 +113,30 @@ fn remove_empty(directories: &[PathBuf]) {
     }
 }
 
+/// What there is to say about a complete recording.
+pub(crate) struct Completed {
+    /// SHA-256 of the manifest.
+    pub(crate) checksum: String,
+    /// Why the dataset is not valid. Empty if it is.
+    pub(crate) problems: Vec<String>,
+}
+
 /// Records a simulation in a new directory while `run` runs it, and returns what that returned
-/// and the checksum. `yaml` is the text of the scenario.
+/// and what there is to say about the recording. `yaml` is the text of the scenario.
 pub(crate) fn record<T>(
     directory: &Path,
     scenario: &Scenario,
     yaml: &str,
     simulation: &mut Simulation,
     run: impl FnOnce(&mut Simulation, &mut Recording<'_>) -> T,
-) -> Result<(T, String), String> {
+) -> Result<(T, Completed), String> {
     let cannot_record = |error| format!("cannot record in {}: {error}", directory.display());
     let (names, addresses) = (simulation.names.clone(), simulation.addresses.clone());
     let new = |create| Recorder::new(scenario, yaml, &names, &addresses, create);
     let mut recording = Recording::start(directory, Readers::Usual, new).map_err(cannot_record)?;
     let result = run(simulation, &mut recording);
-    let checksum = recording.finish().map_err(cannot_record)?;
-    Ok((result, checksum))
+    let completed = recording.finish(Some(simulation)).map_err(cannot_record)?;
+    Ok((result, completed))
 }
 
 /// Who can read a recording.
@@ -246,7 +254,7 @@ impl<'a> Recording<'a> {
     }
 
     /// Completes the directory and returns the checksum of the dataset.
-    pub(crate) fn finish(self) -> io::Result<String> {
+    pub(crate) fn finish(self, end: Option<&Simulation>) -> io::Result<Completed> {
         let since_1970 = self.started_at.duration_since(UNIX_EPOCH);
         let host = Host {
             started_at: since_1970.map_or(0, |time| time.as_secs()),
@@ -256,7 +264,11 @@ impl<'a> Recording<'a> {
         };
         let host = serde_json::to_string_pretty(&host)? + "\n";
         fs::write(self.directory.join("host.json"), host)?;
-        Ok(self.recorder.finish()?.checksum)
+        let dataset = self.recorder.finish(end)?;
+        Ok(Completed {
+            checksum: dataset.checksum,
+            problems: dataset.problems,
+        })
     }
 }
 

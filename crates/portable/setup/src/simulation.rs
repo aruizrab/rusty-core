@@ -30,7 +30,7 @@ use rusty_core_ue::{self as ue, Command, ConcealmentKey, Phone, WrongNetwork};
 use rusty_core_upf::Gnbs;
 
 use crate::{
-    AnyNode, Between, Faults, SimKeys,
+    AnyNode, Between, Faults, Message, SimKeys,
     core::{
         AMF, AMF_NAME, AUSF_NAME, Core, NSSF, NSSF_NAME, PCF, PCF_NAME, SMF, SMF_NAME, UDM_NAME,
         UPF, UPF_NAME,
@@ -43,7 +43,7 @@ use crate::{
 };
 
 /// What makes the steps of the scenario happen.
-const TIMELINE: NodeId = NodeId::new(0, 0);
+pub const TIMELINE: NodeId = NodeId::new(0, 0);
 const TIMELINE_NAME: &str = "timeline";
 
 /// Why the network removes a phone. The phone then stays away until it is told to register
@@ -91,6 +91,8 @@ pub struct Simulation {
     /// The phones of which nobody can say how many pings are answered, because they sent some
     /// in such a state, because of their slices, or at the very moment when they started to misbehave.
     pub uncounted_pings: BTreeSet<NodeId>,
+    /// The phones that the core should not serve, because their subscription is not valid.
+    pub refused: BTreeSet<NodeId>,
     /// The names of the faults, each at the place of its number.
     pub faults: Vec<String>,
 }
@@ -117,6 +119,7 @@ impl Simulation {
             answered_pings: BTreeMap::new(),
             unpredictable: BTreeSet::new(),
             uncounted_pings: BTreeSet::new(),
+            refused: refused(&phones),
             faults: scenario.faults.keys().map(ToString::to_string).collect(),
         };
 
@@ -427,6 +430,16 @@ impl Simulation {
         }
     }
 
+    /// The steps of the timeline, and of the operators of core functions: when each is due, who
+    /// is told, and what.
+    pub fn steps(&self) -> impl Iterator<Item = (Time, NodeId, &Message)> {
+        let timeline = match self.sim.node(TIMELINE) {
+            Some(AnyNode::Timeline(timeline)) => Some(timeline),
+            _ => None,
+        };
+        timeline.into_iter().flat_map(Timeline::steps)
+    }
+
     fn add(&mut self, id: NodeId, name: &str, node: AnyNode) -> Result<(), DuplicateNode> {
         self.sim.insert(id, node, Time::ZERO)?;
         self.names.insert(id, name.to_owned());
@@ -443,6 +456,13 @@ struct LastSteps {
     closings: BTreeMap<(NodeId, PduSessionId), Duration>,
     /// How many pings of this moment should be answered.
     pings: BTreeMap<(NodeId, PduSessionId), u64>,
+}
+
+/// The nodes of the phones that the core should not serve.
+fn refused(phones: &BTreeMap<Name, PhoneSection>) -> BTreeSet<NodeId> {
+    let phones = phones.values();
+    let refused = phones.filter(|phone| phone.subscription != Subscription::Valid);
+    refused.map(|phone| phone_node(phone.supi)).collect()
 }
 
 /// What the operator of the NSSF does.

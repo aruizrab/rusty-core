@@ -2,7 +2,7 @@
 
 use std::time::Duration;
 
-use rusty_core_node::{Ctx, Input, Node, NodeId};
+use rusty_core_node::{Ctx, Input, Node, NodeId, Time};
 use serde::{Deserialize, Serialize};
 
 use crate::Message;
@@ -37,6 +37,11 @@ impl Timeline {
     /// The node has to start at time zero.
     pub(crate) const fn new(steps: Vec<Step>) -> Self {
         Self { steps }
+    }
+
+    pub(crate) fn steps(&self) -> impl Iterator<Item = (Time, NodeId, &Message)> {
+        let steps = self.steps.iter();
+        steps.map(|step| (Time::ZERO.after(step.at), step.node, &step.command))
     }
 }
 

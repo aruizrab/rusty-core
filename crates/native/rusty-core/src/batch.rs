@@ -50,6 +50,8 @@ struct Ended {
     text: String,
     /// Whether it ended as it should.
     is_right: bool,
+    /// Whether its dataset is valid, if it was recorded.
+    is_valid: bool,
     simulated: Duration,
 }
 
@@ -113,6 +115,7 @@ impl Batch {
 
         let started = Instant::now();
         let mut failed = 0_usize;
+        let mut invalid = Vec::new();
         let mut simulated = Duration::ZERO;
         let mut out = io::stdout().lock();
         let threads = side_by_side(
@@ -124,6 +127,9 @@ impl Batch {
                 let (text, is_right) = match result {
                     Ok(ended) => {
                         simulated = simulated.saturating_add(ended.simulated);
+                        if !ended.is_valid {
+                            invalid.push(name.clone());
+                        }
                         (ended.text, ended.is_right)
                     }
                     Err(problem) => (problem, false),
@@ -143,6 +149,14 @@ impl Batch {
             out,
             "{done} of {count} runs succeeded, {speed}, {threads} at a time"
         )
+        .and_then(|()| match &invalid[..] {
+            [] => Ok(()),
+            [one] => writeln!(out, "1 dataset is invalid: {one}"),
+            all => {
+                let (number, names) = (all.len(), all.join(", "));
+                writeln!(out, "{number} datasets are invalid: {names}")
+            }
+        })
         .and_then(|()| out.flush())
         .map_err(cannot_write_output)?;
         if failed > 0 {
@@ -209,23 +223,31 @@ impl Batch {
         let (yaml, scenario) = parsed.map_err(|problems| problems_in(&problems, "", "; "))?;
         let mut simulation = Simulation::new(&scenario).map_err(|error| error.to_string())?;
         let end = Time::ZERO.after(scenario.stop.at);
-        let checksum = match &self.directory {
+        let completed = match &self.directory {
             None => {
                 simulation.sim.run_until(end, &mut ());
                 None
             }
             Some(directory) => {
                 let directory = directory.join(self.name(sources, index));
-                let ((), checksum) =
+                let ((), completed) =
                     record::record(&directory, &scenario, &yaml, &mut simulation, |it, seen| {
                         it.sim.run_until(end, &mut seen.observer());
                     })?;
-                Some(checksum)
+                Some(completed)
             }
         };
-        let (totals, wrong) = sim::outcome(&simulation);
+        let (totals, wrong) = simulation.outcome();
         let is_right = !sim::is_failure(&scenario, &wrong);
-        let checksum = checksum.map(|checksum| format!(", sha256:{checksum}"));
+        let is_valid = completed.as_ref().is_none_or(|it| it.problems.is_empty());
+        let checksum = completed.map(|it| {
+            let invalid = if it.problems.is_empty() {
+                ""
+            } else {
+                ", invalid dataset"
+            };
+            format!("{invalid}, sha256:{}", it.checksum)
+        });
         let checksum = checksum.unwrap_or_default();
         let wrong = match &wrong[..] {
             [] => String::new(),
@@ -242,6 +264,7 @@ impl Batch {
         Ok(Ended {
             text,
             is_right,
+            is_valid,
             simulated: scenario.stop.at,
         })
     }

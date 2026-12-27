@@ -167,6 +167,30 @@ impl HideKeys for Message {
 
 /// Leaves out the octets of N2 and Xn, because some messages there carry a key. The messages
 /// between core functions hide their keys themselves.
+impl Message {
+    /// What a scenario calls the step that sends this command.
+    #[must_use]
+    pub const fn step_name(&self) -> &'static str {
+        match self {
+            Self::Command(command) => match command {
+                Command::Register => "register",
+                Command::Deregister => "deregister",
+                Command::SwitchOff => "switch_off",
+                Command::OpenSession { .. } => "open_session",
+                Command::CloseSession(_) => "close_session",
+                Command::Ping { .. } => "ping",
+                Command::StartTraffic { .. } => "traffic",
+                Command::Misbehave { .. } => "misbehave",
+            },
+            Self::AmfCommand(amf::Command::Deregister { .. }) => "network_deregister",
+            Self::SmfCommand(_) => "network_close_session",
+            Self::NssfCommand(_) => "outage",
+            Self::PcfCommand(_) => "policy change",
+            _ => "message",
+        }
+    }
+}
+
 impl std::fmt::Debug for Message {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {

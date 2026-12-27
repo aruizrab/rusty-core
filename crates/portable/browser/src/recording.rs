@@ -100,7 +100,9 @@ fn record(
     if !played.has_ended() {
         recorder.stopped_at(played.moment());
     }
-    let dataset = recorder.finish().map_err(internal)?;
+    let dataset = recorder
+        .finish(Some(played.simulation()))
+        .map_err(internal)?;
     files.hand_over(0)?;
     Ok(dataset.checksum)
 }

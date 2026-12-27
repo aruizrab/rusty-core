@@ -270,7 +270,7 @@ fn a_phone_outside_reaches_the_data_network(name: &str, has_module: bool) {
     lab.vm
         .run("ls out | tr '\\n' ' '; echo; grep repeatable out/manifest.json");
     let files = "configuration.yaml events.jsonl events.parquet host.json manifest.json \
-                 metrics.txt n2.pcapng n3.pcapng n4.pcapng";
+                 metrics.txt n2.pcapng n3.pcapng n4.pcapng validation.json";
     lab.wait_for_line(files);
     lab.wait_for_line("  \"repeatable\": false,");
 

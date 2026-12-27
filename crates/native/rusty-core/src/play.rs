@@ -19,7 +19,7 @@ use rusty_core_node::Time;
 use rusty_core_playback::{Pace, Playback, Progress, Restored, Restoring, Snapshot, Speed, Until};
 
 use crate::{
-    cannot_write_output, identity, judge, load, note_nothing_is_recorded, print,
+    cannot_write_output, identity, judge, load, note_nothing_is_recorded, print, print_recorded,
     record::{Readers, Recording},
     sim::{Printer, conclude},
 };
@@ -179,9 +179,9 @@ fn session(path: &Path, origin: Origin, directory: Option<&Path>) -> Result<(), 
         recording.recorder().stopped_at(playback.moment());
     }
     // A run that did not end as it should is worth keeping too.
-    let checksum = recording.finish().map_err(cannot_record)?;
-    let place = directory.display();
-    let printed = print(format_args!("recorded in {place}, sha256:{checksum}\n"));
+    let end = Some(playback.simulation());
+    let completed = recording.finish(end).map_err(cannot_record)?;
+    let printed = print_recorded(directory, &completed);
     result.and(printed)
 }
 
