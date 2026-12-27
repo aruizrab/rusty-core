@@ -27,6 +27,8 @@ export type Until = "trouble" | "timer" | "report" | "end" | { nodes: ReadonlySe
 
 export class Play {
   readonly run: Run;
+  /** From when on the lines say what happens. A silence before that would be made up. */
+  readonly #start: ReadonlySignal<number>;
   /** The rows to play, in order. */
   readonly steps: ReadonlySignal<Int32Array>;
   /** The last event that happened, or `NONE` before the first. It does not have to be a step. */
@@ -52,8 +54,9 @@ export class Play {
   });
 
   /** The lines can have `NONE` for silences between them. */
-  constructor(run: Run, lines: ReadonlySignal<Int32Array>) {
+  constructor(run: Run, lines: ReadonlySignal<Int32Array>, start: ReadonlySignal<number> = signal(run.time[0] ?? 0)) {
     this.run = run;
+    this.#start = start;
     this.steps = computed(() => lines.value.filter((row) => row !== NONE));
   }
 
@@ -154,7 +157,7 @@ export class Play {
     const row = this.steps.value[step] as number;
     const before = this.steps.value[step - 1];
     const { time } = this.run;
-    const length = (time[row] as number) - (before === undefined ? 0 : (time[before] as number));
+    const length = (time[row] as number) - (before === undefined ? this.#start.value : (time[before] as number));
     this.moving.value = length >= NAMED ? { is: "silent", row, length, share: 0 } : { is: "event", row, share: 0 };
   }
 

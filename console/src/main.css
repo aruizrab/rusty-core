@@ -268,24 +268,6 @@ body:has(.run) {
   margin: 4px 8px;
 }
 
-.entry {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  width: 100%;
-  padding: 2px 8px;
-  border-color: transparent;
-  background: none;
-  text-align: left;
-}
-
-.entry .name {
-  overflow: hidden;
-  flex: 1;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
 .entry .number,
 .entry .struck {
   color: var(--ink-soft);

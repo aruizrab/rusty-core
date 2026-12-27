@@ -4,8 +4,9 @@ import { describe, test } from "node:test";
 import { derive } from "../run/derive.ts";
 import { load, open } from "../run/load.ts";
 import { NONE, TableBuilder } from "../run/run.ts";
-import { type Link, MOST, network, plan } from "./network.ts";
-import { changesOf, Past, stateOf, statusOf } from "./past.ts";
+import { MOST_STRIKES } from "./lines.ts";
+import { type Link, network, plan } from "./network.ts";
+import { changesOf, Past, stateOf, statusOf, statusOfNode } from "./past.ts";
 
 const parquet = new File([await readFile(new URL("../../example/events.parquet", import.meta.url))], "events.parquet");
 const { source } = await open({ name: "example", parquet });
@@ -88,6 +89,27 @@ describe("the network", () => {
     );
   });
 
+  test("draws functions of any name", () => {
+    for (const name of ["constructor", "toString", "__proto__", "hasOwnProperty", ""]) {
+      const table = new TableBuilder();
+      const at = { time: 0, kind: "sent", interface: "nudm", name, place: 0 };
+      table.add({ ...at, id: 0, node: name, peer: "ausf" });
+      table.add({ ...at, id: 1, node: "ausf", peer: name });
+      const strange = derive(table.finish());
+      const { marks } = network(strange, plan(strange), new Set());
+      assert.equal(marks.length, 2);
+      assert.ok(marks.every(({ x, y }) => Number.isFinite(x) && Number.isFinite(y)));
+      changesOf(strange);
+    }
+  });
+
+  test("does not draw a timeline that did nothing", () => {
+    const table = new TableBuilder();
+    table.add({ id: 0, time: 0, node: "timeline", kind: "started", place: 0 });
+    const empty = derive(table.finish());
+    assert.deepEqual(network(empty, plan(empty), new Set()).marks, []);
+  });
+
   test("calls phones other phones only next to a group", () => {
     const names = (more: string[]) => {
       const table = new TableBuilder();
@@ -104,7 +126,12 @@ describe("the network", () => {
     const names = Array.from({ length: 40 }, (_, at) => named(`family${String.fromCharCode(97 + (at % 26))}${at}x`, 3));
     for (const gnbs of [1, 24, 25, 60]) {
       const { marks } = network(large(names.flat(), gnbs), plan(large(names.flat(), gnbs)), new Set([0]));
-      assert.ok(marks.length < MOST / 4, `${marks.length} marks`);
+      assert.ok(marks.length < MOST_STRIKES, `${marks.length} marks`);
+      assert.equal(
+        marks.filter(({ role }) => role === "gnb").length,
+        gnbs > 24 ? 2 : gnbs,
+        "all in one mark, and one apart",
+      );
     }
   });
 
@@ -190,5 +217,67 @@ describe("what nodes are doing", () => {
     const whole = new Past(run, changes, net, undefined);
     whole.seek(rowAt(30));
     assert.equal(statusOf(whole, { ...group, role: "phone", x: 0, y: 0 }).words, "3 registered");
+  });
+
+  describe("in a run made for it", () => {
+    /** What `phone-1` and `phone-2` say, one event after the other. */
+    const say = (events: [node: string, name: string][], cause?: number) => {
+      const table = new TableBuilder();
+      const at = { time: 0, place: 0 };
+      table.add({
+        ...at,
+        id: 10,
+        node: "gnb-1",
+        peer: "amf",
+        kind: "sent",
+        interface: "n2",
+        name: "NgSetupRequest",
+        cause,
+      });
+      for (const [nth, [from, name]] of events.entries()) {
+        const id = 11 + nth;
+        if (name === "RegistrationRequest")
+          table.add({ ...at, id, node: from, peer: "gnb-1", kind: "sent", interface: "n1", name });
+        else table.add({ ...at, id, node: from, kind: "reported", name });
+      }
+      // Without a message, nothing tells that these are phones.
+      for (const [nth, from] of ["phone-1", "phone-2"].entries())
+        table.add({ ...at, id: 100 + nth, node: from, peer: "gnb-1", kind: "sent", interface: "n1", name: "Other" });
+      const made = derive(table.finish());
+      const past = new Past(made, changesOf(made), network(made, plan(made), new Set()), undefined);
+      past.seek(made.count - 1);
+      return { past, nodes: ["phone-1", "phone-2"].map((name) => made.nodes.indexOf(name)) };
+    };
+    const one = (events: string[], cause?: number) => {
+      const { past, nodes } = say(
+        events.map((name) => ["phone-1", name]),
+        cause,
+      );
+      return statusOfNode(past, nodes[0] as number, "phone").words;
+    };
+
+    test("a registered phone stays registered when it asks again", () => {
+      assert.equal(one(["RegistrationRequest"]), "… registering");
+      assert.equal(one(["RegistrationRequest", "Registered", "RegistrationRequest"]), "✓ registered");
+    });
+
+    test("leaving the network ends the sessions", () => {
+      assert.equal(one(["Registered", "SessionOpened"]), "✓ in a session");
+      assert.equal(one(["Registered", "SessionOpened", "Deregistered", "Registered"]), "✓ registered");
+    });
+
+    test("in a part of a run, a request alone does not say that a phone is new", () => {
+      assert.equal(one(["RegistrationRequest"], 3), "");
+      assert.equal(one(["Deregistered", "RegistrationRequest"], 3), "… registering");
+    });
+
+    test("a group says first how many were refused", () => {
+      const { past, nodes } = say([
+        ["phone-1", "Registered"],
+        ["phone-2", "RegistrationFailed"],
+      ]);
+      const group = { key: "", role: "phone", name: "phone", nodes, isGroup: true, x: 0, y: 0 } as const;
+      assert.deepEqual(statusOf(past, group), { is: "bad", words: "✕ 1 refused" });
+    });
   });
 });

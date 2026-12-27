@@ -4,8 +4,9 @@ import { kindNumber as kinds, NONE, type Run } from "../run/run.ts";
 import { causesOf, lostBefore } from "../run/view.ts";
 import { duration, nameOf } from "../text.ts";
 import { Card } from "./card.tsx";
+import { linesNow, linksOfPhones, strikesNow } from "./lines.ts";
 import { MarkOf, Now, nameAt, Struck, Wire } from "./marks.tsx";
-import { type Link, linkKey, type Mark, MOST, type Network, network, plan } from "./network.ts";
+import { type Link, linkKey, type Mark, type Network, network, plan } from "./network.ts";
 import { changesOf, Past, type Status, statusOf } from "./past.ts";
 import type { Play } from "./play.ts";
 import { Sign } from "./sign.tsx";
@@ -42,7 +43,7 @@ export function NetworkCanvas({ play, phone, onFollow, chosen, onChoose, isPart 
   const seen = play.seen.value;
   past.seek(seen);
   const statuses = useMemo(() => net.marks.map((mark) => statusOf(past, mark)), [net, past, seen]);
-  const phoneLinks = useMemo(() => linksOfPhones(net, past), [net, past, seen]);
+  const phoneLinks = useMemo(() => linksOfPhones(net, past.cell), [net, past, seen]);
 
   const selected = useSignal<string | undefined>(undefined);
   /** Where people moved marks to, by their keys. */
@@ -168,7 +169,7 @@ export function NetworkCanvas({ play, phone, onFollow, chosen, onChoose, isPart 
   );
   const ends = row === undefined ? undefined : endsOf(run, net, row);
   const live = ends && ends[0] !== ends[1] ? linkKey(...ends) : undefined;
-  const links = linksNow(net, phoneLinks, live, lit?.links);
+  const { lines: links, left } = linesNow(net, phoneLinks, live, lit?.links);
   const isLive = (at: number) => ends?.includes(at) ?? false;
   // Words keep their size when the whole network is small, up to where they would cover each other.
   const words = 13 / Math.min(view.zoom, 1);
@@ -218,7 +219,7 @@ export function NetworkCanvas({ play, phone, onFollow, chosen, onChoose, isPart 
               onSelect={() => select(mark.key)}
             />
           ))}
-          {Array.from(past.strikes, ([key, strike]) => (
+          {Array.from(strikesNow(net.marks, past.strikes), ([key, strike]) => (
             <Struck
               key={key}
               at={placeOfStrike(marks, links, key)}
@@ -226,7 +227,7 @@ export function NetworkCanvas({ play, phone, onFollow, chosen, onChoose, isPart 
               name={nameOf(run, strike.row)}
               choose={onChoose && (() => onChoose(strike.row))}
             />
-          )).slice(0, 60)}
+          ))}
           {ends && (
             <Now
               play={play}
@@ -239,6 +240,7 @@ export function NetworkCanvas({ play, phone, onFollow, chosen, onChoose, isPart 
         </g>
       </svg>
       {silence !== undefined && <p class="quiet">{duration(silence)} pass, and nothing of what is shown happens</p>}
+      {left > 0 && <p class="left">{left.toLocaleString("en")} more lines do not fit</p>}
       <div class={hasList ? "tools aside" : "tools"}>
         <button type="button" aria-label="Zoom in" title="Zoom in" onClick={() => zoom(1.25)}>
           <Sign d="M8 3V13M3 8H13" />
@@ -306,35 +308,6 @@ function chainOf(run: Run, net: Network, chosen: number): { marks: Set<number>; 
     if (ends[0] !== ends[1]) links.add(linkKey(...ends));
   }
   return { marks, links };
-}
-
-/** The lines from phones to the gNBs that they use now. */
-function linksOfPhones({ marks, markOf }: Network, past: Past): Link[] {
-  const found = new Map<string, Link>();
-  for (const [a, { role, nodes }] of marks.entries()) {
-    if (role !== "phone") continue;
-    for (const cell of new Set(nodes.map((node) => past.cell[node] as number))) {
-      const b = cell === NONE ? NONE : (markOf[cell] as number);
-      if (b !== NONE) found.set(linkKey(a, b), { key: linkKey(a, b), a, b, on: ["N1"] });
-    }
-  }
-  return [...found.values()];
-}
-
-/** The lines to draw. First those that show something now, because not all fit in a large network. */
-function linksNow({ marks, links }: Network, ofPhones: Link[], live: string | undefined, lit: Set<string> | undefined) {
-  const known = new Map([...links, ...ofPhones].map((link) => [link.key, link]));
-  const now = [...(live ? [live] : []), ...(lit ?? [])].map((key): Link => {
-    const [a, b] = key.split(" ").map(Number) as [number, number];
-    // A phone can have used another gNB before.
-    return known.get(key) ?? { key, a, b, on: groupsBetween(marks[a] as Mark, marks[b] as Mark) };
-  });
-  const all = new Map([...now, ...ofPhones, ...links].map((link) => [link.key, link]));
-  return [...all.values()].slice(0, MOST - marks.length);
-}
-
-function groupsBetween(a: Mark, b: Mark): Link["on"] {
-  return a.role === "phone" || b.role === "phone" ? ["N1"] : [];
 }
 
 function fit(home: Mark[], marks: Mark[], { width, height }: { width: number; height: number }): View {

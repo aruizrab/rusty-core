@@ -34,7 +34,7 @@ export interface Network {
   marks: Mark[];
   /** The mark of each node, or `NONE` for the timeline, which is not a part of the network. */
   markOf: Int32Array;
-  /** The lines that are always there, the important ones first. Those of phones depend on where they are. */
+  /** The lines that are always there. Those of phones depend on where they are. */
   links: Link[];
 }
 
@@ -180,16 +180,16 @@ type Place = [x: number, y: number];
 const MIDDLE = 215;
 const GNBS = 260;
 /** Signaling is above, and packets of phones go to the right below it. The AMF and the UPF are above each other, so that no line of a gNB passes behind one of them. */
-const HOME: Record<string, Place> = {
-  ausf: [480, 65],
-  udm: [670, 65],
-  pcf: [860, 65],
-  amf: [480, MIDDLE],
-  smf: [670, MIDDLE],
-  nssf: [860, MIDDLE],
-  upf: [480, 365],
-  internet: [670, 365],
-};
+const HOME = new Map<string, Place>([
+  ["ausf", [480, 65]],
+  ["udm", [670, 65]],
+  ["pcf", [860, 65]],
+  ["amf", [480, MIDDLE]],
+  ["smf", [670, MIDDLE]],
+  ["nssf", [860, MIDDLE]],
+  ["upf", [480, 365]],
+  ["internet", [670, 365]],
+]);
 
 function placesOf(bundles: Bundle[]): Place[] {
   const gnbs = bundles.filter(({ role }) => role === "gnb");
@@ -202,7 +202,7 @@ function placesOf(bundles: Bundle[]): Place[] {
   return bundles.map(({ role, name }) => {
     if (role === "gnb") return ofGnbs.shift() as Place;
     if (role === "phone") return ofPhones.shift() as Place;
-    const home = HOME[name];
+    const home = HOME.get(name);
     if (home && !taken.has(name)) {
       taken.add(name);
       return home;

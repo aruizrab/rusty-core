@@ -72,6 +72,21 @@ describe("a playback", () => {
     assert.deepEqual([play.moving.value?.is, play.moving.value?.row], ["event", first.row]);
   });
 
+  test("names no silence from before what is open", () => {
+    const from = signal(0.4e9);
+    const part = new Play(
+      run,
+      computed(() => show(run, phone1).lines),
+      from,
+    );
+    part.play();
+    assert.equal(part.moving.value?.is === "silent" && part.moving.value.length, 0.6e9);
+    part.stop();
+    from.value = 1e9;
+    part.play();
+    assert.equal(part.moving.value?.is, "event");
+  });
+
   test("goes faster with more speed", () => {
     play.goTo(play.steps.value[0] as number);
     play.speed.value = 20;
@@ -137,6 +152,15 @@ describe("a playback", () => {
     assert.equal(play.runUntil("report"), false);
     assert.equal(play.runUntil("end"), false);
     assert.equal(play.isAtEnd.value, true);
+  });
+
+  test("runs on from what moves", () => {
+    const [first, second, third] = play.steps.value;
+    play.goTo(first as number);
+    play.stepOn();
+    assert.equal(play.moving.value?.row, second);
+    assert.ok(play.runUntil({ nodes: new Set(run.nodes.keys()) }));
+    assert.equal(play.moving.value?.row, third);
   });
 
   test("goes on from an event that the filters hide", () => {

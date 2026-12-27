@@ -31,6 +31,9 @@ the two all the room.
 - **Many phones** of the same name, such as `meters-1` to `meters-900`, are one mark. Choose it to search in them. The phone
   that you follow has its own mark next to them. In a large network, gNBs are one mark too.
 - **⚡ on a line or a mark** says that faults struck there until now. Choose it to see the last one.
+  If they struck at more than 64 places, those on lines are counted at the gNB.
+- **A large network** can have more lines than anybody can read. Then those of the core stay, those of the most phones come next,
+  and the canvas says how many it leaves out.
 - **Words below a mark** are what a phone or gNB last said about itself. In a part of a run, they stay away until it says something.
 - **Move** the canvas or a mark by dragging, or with Shift and the arrow keys. The wheel zooms, as do the buttons at the right.
   The last of them puts everything back.

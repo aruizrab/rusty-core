@@ -1,5 +1,5 @@
 // What the page knows, in one place. Everything on the screen follows from these signals.
-import { computed, effect, signal } from "@preact/signals";
+import { batch, computed, effect, signal } from "@preact/signals";
 import { Play } from "./canvas/play.ts";
 import type { Dataset } from "./run/files.ts";
 import { type About, type Loaded, messageOf, type Part } from "./run/load.ts";
@@ -44,9 +44,10 @@ export const shown = computed(() =>
 /** What the network canvas plays: the lines of the list, so the filters count for both. */
 export const play = computed(() => {
   const now = screen.value;
-  return now.is === "run" ? new Play(now.run, linesShown) : undefined;
+  return now.is === "run" ? new Play(now.run, linesShown, startShown) : undefined;
 });
 const linesShown = computed(() => shown.value.lines);
+const startShown = computed(() => span.value.from);
 
 /** The event that the list and the details are at: the one that happens now, or the one that was chosen. */
 export const current = computed(() => play.value?.moving.value?.row ?? chosen.value);
@@ -56,7 +57,9 @@ effect(() => {
   const player = play.value;
   if (!player || player.isPlaying.value || player.moving.value) return;
   const row = player.row.value;
-  if (row >= 0 && row !== chosen.peek()) choose(row);
+  if (row >= 0) choose(row);
+  else if (chosen.peek() !== undefined) trail.value = [];
+
 });
 effect(() => {
   const row = chosen.value;
@@ -143,6 +146,11 @@ export function follow(node: number | undefined): void {
   procedure.value = undefined;
 }
 
+/** Opens an event and goes there, also if it is the one that was open before a playback went on. */
 export function choose(row: number): void {
-  if (chosen.value !== row) trail.value = [...trail.peek().slice(-99), row];
+  batch(() => {
+    const player = play.peek();
+    if (player && (player.row.peek() !== row || player.moving.peek())) player.goTo(row);
+    if (chosen.peek() !== row) trail.value = [...trail.peek().slice(-99), row];
+  });
 }

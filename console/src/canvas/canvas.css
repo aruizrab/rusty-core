@@ -280,6 +280,19 @@
   fill: var(--fault);
 }
 
+:where(.network, .network *) {
+  box-sizing: border-box;
+}
+
+.left {
+  position: absolute;
+  bottom: 8px;
+  left: 12px;
+  margin: 0;
+  color: var(--ink-soft);
+  font-size: 13px;
+}
+
 .quiet {
   position: absolute;
   top: 10px;
@@ -370,6 +383,25 @@
   display: flex;
   flex-wrap: wrap;
   gap: 6px;
+}
+
+/* Also in the list of all phones. */
+.entry {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 2px 8px;
+  border-color: transparent;
+  background: none;
+  text-align: left;
+}
+
+.entry .name {
+  overflow: hidden;
+  flex: 1;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .card ul {
