@@ -14,7 +14,7 @@ use serde_saphyr::{Budget, Location, Spanned, UserMessageFormatter};
 
 use crate::{
     Action, Authentication, Capture, Gnb, Interface, MEASURE_EVERY, Misbehavior, MisbehaviorKind,
-    Name, Network, OpenSession, Phone, Problem, Scenario, Security, SessionType, Step, Stop,
+    Name, Network, OpenSession, Phone, Problem, Scenario, Security, SessionType, Size, Step, Stop,
     Subscription,
 };
 
@@ -400,6 +400,30 @@ where
 
 pub(crate) fn parse(yaml: &str) -> Result<Scenario, Vec<Problem>> {
     read::<File>(yaml).map_err(|problem| vec![problem])?.check()
+}
+
+pub(crate) fn size(yaml: &str) -> Result<Size, Problem> {
+    let file: File = read(yaml)?;
+    let in_groups = file
+        .groups
+        .values()
+        .map(|group| u64::from(group.count.value));
+    let xn = file.gnbs.values().filter_map(|gnb| gnb.xn.as_ref());
+    let in_gnbs = xn.map(|others| others.value.len());
+    let of_groups = file.groups.values().map(groups::GroupFile::listed_gnbs);
+    let points = file.groups.values().map(groups::GroupFile::points);
+    let turns = file
+        .groups
+        .values()
+        .map(|group| group.turns(file.stop.at.0));
+    Ok(Size {
+        phones: file.phones.len() as u64 + in_groups.sum::<u64>(),
+        gnbs: file.gnbs.len(),
+        faults: file.faults.len(),
+        listed_gnbs: in_gnbs.chain(of_groups).sum(),
+        points: points.max().unwrap_or(0),
+        turns: turns.max().unwrap_or(0),
+    })
 }
 
 /// Reads a scenario with another seed. The text is the same file with this seed in it.
