@@ -24,3 +24,15 @@ updates:
     groups:
       actions:
         patterns: ["*"]
+  - package-ecosystem: docker
+    directories: [/, /deploy/ueransim]
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7
+    commit-message:
+      prefix: build
+    labels: ["type:chore", "area:ops"]
+    groups:
+      images:
+        patterns: ["*"]
