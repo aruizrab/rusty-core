@@ -57,12 +57,7 @@ impl Slices {
     /// The network accepted a registration or an update of it.
     pub(crate) fn accepted(&mut self, accept: &RegistrationAccept, ctx: &mut Ctx<'_>) {
         if let Some(known) = &mut self.0 {
-            if let Some(area) = &accept.tracking_areas
-                && *area != known.area
-            {
-                known.area.clone_from(area);
-                known.forget(SliceRefusal::NotInArea);
-            }
+            known.enter(accept.tracking_areas.as_ref());
             if let Some(allowed) = &accept.allowed_slices {
                 known.allow(allowed);
             }
@@ -82,6 +77,7 @@ impl Slices {
                 known.allowed.clear();
                 known.refused.clear();
             }
+            known.enter(command.tracking_areas.as_ref());
             if command.allowed_slices.is_some() {
                 known.allow(allowed);
             }
@@ -130,6 +126,16 @@ impl Slices {
 }
 
 impl Known {
+    /// In another registration area, what the last one lacked does not count any more.
+    fn enter(&mut self, area: Option<&Vec<Tai>>) {
+        if let Some(area) = area
+            && *area != self.area
+        {
+            self.area.clone_from(area);
+            self.forget(SliceRefusal::NotInArea);
+        }
+    }
+
     fn allow(&mut self, allowed: &[Snssai]) {
         self.allowed = allowed.to_vec();
         (self.refused).retain(|refused| !allowed.contains(&refused.slice));

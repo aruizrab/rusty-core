@@ -3,7 +3,7 @@
 //!
 //! A phone without a connection learns it when it comes back.
 
-use alloc::{boxed::Box, collections::BTreeSet, vec::Vec};
+use alloc::{boxed::Box, collections::BTreeSet, vec, vec::Vec};
 
 use rusty_core_codec::{
     nas::{ConfigurationUpdateCommand, RefusedSlice},
@@ -24,13 +24,16 @@ pub(crate) struct Entitlement {
     pub requested: Vec<Snssai>,
     /// Those that it may use.
     pub subscribed: SubscribedSlices,
-    /// Where that was. In another area it asks again by itself.
+    /// Its registration area, as far as it knows.
     pub area: Tai,
 }
 
 /// Other slices for a phone.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 struct NewSlices {
+    /// Where the phone is. A handover can have taken it out of its registration area.
+    area: Tai,
+    moved: bool,
     /// None if the AMF has none for the phone, which has to register again then.
     allowed: Vec<Snssai>,
     refused: Vec<RefusedSlice>,
@@ -58,6 +61,9 @@ impl NewSlices {
         ConfigurationUpdateCommand {
             acknowledge: true,
             register: false,
+            // Without this, the phone would relate the refusals to the area that it left (TS 24.501
+            // §4.6.2.2).
+            tracking_areas: self.moved.then(|| vec![self.area]),
             allowed_slices: Some(self.allowed.clone()),
             refused_slices: self.refused.clone(),
         }
@@ -112,14 +118,12 @@ impl Amf {
         let available = self.slices_at(id);
         let in_network = &self.config.slices;
         let entitlement = self.phones.entitlement(id)?;
-        if entitlement.area != area {
-            return None;
-        }
         let Entitlement {
             requested,
             subscribed,
-            ..
+            area: known_area,
         } = entitlement;
+        let moved = *known_area != area;
         let allowed = subscribed.select(requested, &available);
         let refused = slices::refused(
             requested,
@@ -131,7 +135,12 @@ impl Amf {
             .copied()
             .collect();
         let is_same = allowed.iter().copied().collect::<BTreeSet<_>>() == has;
-        (!is_same).then_some(NewSlices { allowed, refused })
+        (!is_same).then_some(NewSlices {
+            area,
+            moved,
+            allowed,
+            refused,
+        })
     }
 
     /// T3555 expired, so the command or the answer may be lost.
@@ -185,7 +194,10 @@ impl Amf {
             phone: id,
             allowed: allowed.clone(),
         });
-        let subscribed = (self.phones.entitlement(id)).map(|it| it.subscribed.clone());
+        let subscribed = self.phones.entitlement(id).map(|it| {
+            it.area = change.slices.area;
+            it.subscribed.clone()
+        });
         let default = subscribed.and_then(|it| slices::for_sessions(&allowed, &it));
         let Some(default_slice) = default else {
             // The phone registers again without a connection. It learns from the answer to that

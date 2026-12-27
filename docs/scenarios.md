@@ -205,9 +205,14 @@ another one. This is what happens to phones:
   a slice that goes away end. It does not open them again by itself. In the events of a run, this is `SlicesChanged`
   of the phone and the AMF.
 - One without a connection learns it when it connects again, and one that is being handed over learns it after that.
+  A handover into another tracking area can change its slices too.
 - A registered phone that loses all its slices also loses its connection. It registers again at once, and the core
   rejects that as long as there is no slice for it. A phone with `requested_slices` tries again after 12 minutes, and
-  others wait until they are told to `register`.
+  others wait until they are told to `register`. Meanwhile the core does not know the phone, but the phone counts as
+  registered at the end of the run, also with the data sessions that the core ended. The rejection does not tell it
+  more (TS 24.501 §5.5.1.3.5, cause 62).
+
+Each outage is a change of its own, also if two begin at the same moment. A phone can then learn of one after the other.
 
 A phone opens its data sessions in one slice: its default if it gets that one, or else the lowest one that it asks for.
 If this slice has an outage at any time, a run does not fail because the phone is not registered, has no data session,

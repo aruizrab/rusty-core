@@ -246,6 +246,7 @@ fn change(allowed: &[u8], others: &[RefusedSlice]) -> ConfigurationUpdateCommand
     ConfigurationUpdateCommand {
         acknowledge: true,
         register: false,
+        tracking_areas: None,
         allowed_slices: Some(slices(allowed)),
         refused_slices: others.to_vec(),
     }
@@ -282,6 +283,28 @@ fn takes_the_slices_that_the_network_changes() {
     let did = bench.protected(change(&[1], &gone));
     assert_eq!(did.last(), Some(&confirmed()));
     assert_eq!(asks_for(&mut bench), Some(slices(&[1])));
+}
+
+/// §5.4.4.3: the new list of areas counts, so what the old area lacked does not (§4.6.2.2).
+#[test]
+fn a_change_can_come_with_another_area() {
+    let mut bench = registered([
+        refused(2, SliceRefusal::NotInNetwork),
+        refused(3, SliceRefusal::NotInArea),
+    ]);
+    let here = ConfigurationUpdateCommand {
+        tracking_areas: Some(area("000001")),
+        ..change(&[1], &[])
+    };
+    bench.protected(here);
+    assert_eq!(asks_for(&mut bench), Some(slices(&[1])));
+    bench.protected(accept_with(&[1], &[]));
+    let there = ConfigurationUpdateCommand {
+        tracking_areas: Some(area("000002")),
+        ..change(&[1], &[])
+    };
+    bench.protected(there);
+    assert_eq!(asks_for(&mut bench), Some(slices(&[1, 3])));
 }
 
 /// A network can also tell the phone its name or the time, or not want an answer.

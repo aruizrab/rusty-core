@@ -107,6 +107,7 @@ fn a_phone_and_its_sessions_follow_the_slices() {
     let expected = ConfigurationUpdateCommand {
         acknowledge: true,
         register: false,
+        tracking_areas: None,
         allowed_slices: Some(slices(&["2", "3"])),
         refused_slices: vec![refused("1", SliceRefusal::NotInArea)],
     };
@@ -415,7 +416,9 @@ fn movable() -> (Network, SecurityContext) {
 #[test]
 fn a_change_follows_the_phone_to_another_gnb() {
     let (mut network, mut phone) = movable();
-    let first = command(&mut phone, &only(&mut network, &["1"]));
+    let log = network.notify(there(&[(1, &["1"]), (2, &["1"])]));
+    let first = command(&mut phone, &log);
+    assert_eq!(first.tracking_areas, None);
     network.wait(PHONE_TIMEOUT / 2);
     let new = commanded(&mut network);
     network.n2_from(OTHER_GNB, arrived(new));
@@ -440,9 +443,59 @@ fn a_change_follows_the_phone_to_another_gnb() {
         allowed: slices(&["1"]),
     };
     assert_eq!(log.reported, [changed]);
-    // In the other area it asks for its slices by itself.
-    let everywhere = there(&[(1, &["1", "2"]), (2, &["1", "2"])]);
-    network.notify(everywhere).assert_silent();
+}
+
+fn told_there(log: &Log, phone: &mut SecurityContext) -> ConfigurationUpdateCommand {
+    let told = log.n2.iter().find_map(|message| match message {
+        ngap::Message::DownlinkNasTransport(transport) => Some(&transport.nas.0),
+        _ => None,
+    });
+    match phone.open(told.unwrap()) {
+        Ok(nas::Message::ConfigurationUpdateCommand(command)) => command,
+        other => panic!("unexpected {other:?}"),
+    }
+}
+
+/// The phone may not know that it left its registration area (issue #404), so it does not ask.
+#[test]
+fn a_phone_that_moved_hears_of_the_slices_of_its_new_area() {
+    let (mut network, mut phone) = movable();
+    let mut setup = setup(2, "999-70");
+    setup.tracking_areas[1].plmns[0].slices = slices(&["1", "2"]);
+    network.n2_from(OTHER_GNB, setup);
+    let areas = |second| there(&[(1, &["1", "2"]), (2, second)]);
+    network.notify(areas(&["2"])).assert_silent();
+    let new = commanded(&mut network);
+    let log = network.n2_from(OTHER_GNB, arrived(new));
+    let expected = ConfigurationUpdateCommand {
+        acknowledge: true,
+        register: false,
+        tracking_areas: Some(vec![location(2).tai]),
+        allowed_slices: Some(slices(&["2"])),
+        refused_slices: vec![refused("1", SliceRefusal::NotInArea)],
+    };
+    assert_eq!(told_there(&log, &mut phone), expected);
+    let confirm = |network: &mut Network, phone: &mut SecurityContext| {
+        let answer = ngap::UplinkNasTransport {
+            amf_ue_id: new,
+            ran_ue_id: arrived(new).ran_ue_id,
+            nas: ngap::NasPdu(protected(phone, ConfigurationUpdateComplete)),
+            location: Some(location(2)),
+        };
+        network.n2_from(OTHER_GNB, answer)
+    };
+    let log = confirm(&mut network, &mut phone);
+    assert_eq!(to_release(&log.smf), [FIRST, SECOND]);
+
+    // The phone knows the area now.
+    let log = network.notify(areas(&["1", "2"]));
+    let expected = ConfigurationUpdateCommand {
+        tracking_areas: None,
+        allowed_slices: Some(slices(&["1", "2"])),
+        refused_slices: vec![],
+        ..expected
+    };
+    assert_eq!(told_there(&log, &mut phone), expected);
 }
 
 #[test]

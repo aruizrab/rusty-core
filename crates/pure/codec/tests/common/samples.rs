@@ -830,6 +830,7 @@ pub(crate) fn nas() -> Vec<nas::Message> {
         nas::ConfigurationUpdateCommand {
             acknowledge: true,
             register: false,
+            tracking_areas: Some(vec![tai("999-70", 2)]),
             allowed_slices: Some(vec![Snssai::new(1, None)]),
             refused_slices: refused_slices(),
         }

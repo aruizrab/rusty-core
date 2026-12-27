@@ -379,6 +379,8 @@ pub struct ConfigurationUpdateCommand {
     pub acknowledge: bool,
     /// Whether the phone has to register again.
     pub register: bool,
+    /// Its new registration area, 1 to 16.
+    pub tracking_areas: Option<Vec<Tai>>,
     /// The slices it may use from now on, 1 to 8.
     pub allowed_slices: Option<Vec<Snssai>>,
     /// The slices that it may not use, up to 8.
@@ -394,6 +396,7 @@ impl Convert for ConfigurationUpdateCommand {
         Ok(Self {
             acknowledge: is_set(ACKNOWLEDGE),
             register: is_set(REGISTER),
+            tracking_areas: wire.tai_list.as_ref().and_then(areas_from_wire),
             allowed_slices: wire.allowed_nssai.as_ref().and_then(slices_from_wire),
             refused_slices: (wire.rejected_nssai.as_ref()).map_or_else(Vec::new, refused_from_wire),
         })
@@ -404,6 +407,9 @@ impl Convert for ConfigurationUpdateCommand {
         wire.configuration_update_indication = (self.acknowledge || self.register).then(|| {
             wire::ConfigurationUpdateIndication::from_flags(self.acknowledge, self.register)
         });
+        wire.tai_list = (self.tracking_areas.as_ref())
+            .map(|areas| areas_to_wire(areas))
+            .transpose()?;
         wire.allowed_nssai = (self.allowed_slices.as_ref())
             .map(|slices| slices_to_wire(slices, "allowed_slices"))
             .transpose()?;
