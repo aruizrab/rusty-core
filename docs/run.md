@@ -118,6 +118,8 @@ connection of its own to that host. The phone is only connected once the host ha
 what the phone knows to have arrived, and it does not see how the TCP of the phone behaves. To test that, use a TUN device. Up to
 128 KiB wait in the core for each direction, so with all 512 connections full they take 128 MiB of memory.
 
+[How fast it is](performance.md#packets-of-phones-in-real-networks), and which setting of Linux it needs for that, is on another page.
+
 Sockets carry pings only if Linux lets normal users send them. That is a setting, with the lowest and the highest number of their group. Docker
 usually opens it for its containers. Elsewhere, for example for everybody:
 

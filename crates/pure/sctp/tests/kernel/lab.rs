@@ -39,6 +39,10 @@ pub(crate) struct Lab {
     pub(crate) down: Vec<IpAddr>,
     /// Addresses of the machine from which nothing arrives. What we send there does.
     pub(crate) deaf_to: Vec<IpAddr>,
+    /// Whether every ABORT of ours gets lost. After a shutdown, it can only be the answer to a packet
+    /// that comes too late, such as a heartbeat over another link (RFC 9260 §8.4). It has no cause,
+    /// and can overtake our SHUTDOWN COMPLETE.
+    pub(crate) hides_aborts: bool,
     /// Whether to return each message.
     pub(crate) echoes: bool,
     /// Messages that wait until there is room for them.
@@ -63,6 +67,7 @@ impl Lab {
             loss: 0,
             down: Vec::new(),
             deaf_to: Vec::new(),
+            hides_aborts: false,
             echoes: false,
             waiting: VecDeque::new(),
             seen: 0,
@@ -100,7 +105,8 @@ impl Lab {
             to,
             octets: datagram.octets,
         };
-        if self.arrives(&packet) {
+        let is_hidden = self.hides_aborts && describe(&packet.octets) == "ABORT";
+        if !is_hidden && self.arrives(&packet) {
             self.vm.send(&packet);
         }
     }
@@ -204,13 +210,14 @@ impl Lab {
         }
     }
 
-    /// Connects to the kernel.
+    /// Connects to the kernel. If the other side ends the association at once, that can arrive
+    /// before the news that it was open, because they can take different paths.
     pub(crate) fn connect(&mut self, peer: &[&str]) -> AssociationId {
         let peers: Vec<_> = peer.iter().map(|text| ip(text)).collect();
         let id = self.call(|endpoint, ctx| endpoint.connect(&peers, AMF_PORT, ctx));
         let id = id.unwrap();
-        let is_open = |event: &Event| matches!(event, Event::Opened { association, .. } if *association == id);
-        self.wait_until("open", |lab| lab.host.events.iter().any(is_open));
+        let is_decided = |event: &Event| matches!(event, Event::Opened { association, .. } | Event::Closed { association, .. } if *association == id);
+        self.wait_until("open", |lab| lab.host.events.iter().any(is_decided));
         id
     }
 

@@ -84,12 +84,14 @@ impl Probe {
             return;
         };
         // It cannot confirm what was not sent, and an older packet can come late.
-        let before = self.heard.as_ref().map(|heard| heard.confirmed);
-        if self.sent.is_none_or(|sent| heard.confirmed > sent)
-            || before.is_some_and(|before| heard.confirmed < before)
-        {
+        let is_older = self.heard.as_ref().is_some_and(|before| {
+            heard.confirmed < before.confirmed
+                || heard.confirmed == before.confirmed && heard.next < before.next
+        });
+        if self.sent.is_none_or(|sent| heard.confirmed > sent) || is_older {
             return;
         }
+        let before = self.heard.as_ref().map(|heard| heard.confirmed);
         let is_more = before != Some(heard.confirmed);
         if is_more {
             self.tries = 0;
