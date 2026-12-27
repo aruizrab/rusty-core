@@ -138,7 +138,9 @@ export class Tape {
       }
       time = step.time;
       this.#xs.push(x);
-      const color = step.trouble ? "var(--fault)" : colorOf(step.on);
+      // Trouble can come at the same moment as a message that arrived. It is a mark at its node.
+      const diamond = (node, color) => draw("path", { d: `M${x} ${laneOf(node) - 8}l8 8-8 8-8-8z`, color });
+      const color = step.lost ? "var(--fault)" : colorOf(step.on);
       if (step.kind === "message") {
         const [a, b] = [laneOf(step.from), laneOf(step.to)];
         const way = Math.sign(b - a);
@@ -146,9 +148,8 @@ export class Tape {
         parts.push(draw("line", { x1: x, x2: x, y1: a, y2: end - way * 6, color }));
         if (step.lost) parts.push(draw("path", { d: `M${x - 5} ${end - 5}l10 10m0-10l-10 10`, "stroke-width": 2.5, open: true, color }));
         else parts.push(draw("path", { d: `M${x - 5} ${b - way * 8}h10L${x} ${b}z`, color }));
-      } else {
-        parts.push(draw("path", { d: `M${x} ${laneOf(step.node) - 8}l8 8-8 8-8-8z`, color: step.trouble ? color : "var(--ink)" }));
-      }
+        for (const { node } of step.wrong ?? []) parts.push(diamond(node, "var(--fault)"));
+      } else parts.push(diamond(step.node, step.trouble ? "var(--fault)" : "var(--ink)"));
       x += WIDE;
     }
     const wide = Math.max(x, free) + 20;
@@ -170,7 +171,7 @@ export class Tape {
     const isMessage = step.kind === "message";
     const name = document.createElement("b");
     name.textContent = isMessage ? step.name + (step.lost ? " (lost)" : "") : step.says[0];
-    name.classList.toggle("trouble", Boolean(step.trouble));
+    name.classList.toggle("trouble", Boolean(isMessage ? step.lost : step.trouble));
     const where = document.createElement("div");
     const ends = isMessage ? `${this.#title(step.from)} to ${this.#title(step.to)}, ${step.on}` : this.#title(step.node);
     where.textContent = `${(step.time / 1e9).toFixed(3)} s, ${ends}`;
@@ -179,7 +180,9 @@ export class Tape {
     const shown = hex(bytes.slice(0, 36)).join(" ");
     if (bytes.length > 0) octets.textContent = `${shown}${bytes.length > 36 ? " …" : ""} (${bytes.length} bytes)`;
     else if (isMessage) octets.textContent = "No bytes: the radio and calls between core functions are not encoded yet.";
-    this.#row.replaceChildren(name, where, octets);
+    const wrong = (step.wrong ?? []).map(({ node, text }) =>
+      Object.assign(document.createElement("div"), { className: "trouble", textContent: `At the same moment, ${this.#title(node)}: ${text}` }));
+    this.#row.replaceChildren(name, where, octets, ...wrong);
   }
 }
 

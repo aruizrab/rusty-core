@@ -23,9 +23,12 @@ tests all of it.
   registration happens at one moment. The page therefore shows one message after the other, at a pace for people.
 - **A fault is a line in the scenario.** Whoever breaks something changes [`network.yaml`](../site/network.yaml), and the core
   runs all of it again. Everything before the fault stays as it was, so the page goes on where the
-  visitor is. The scenario can be saved, and
-  gives the same dataset with `rusty-core sim`.
+  visitor is. The scenario can be saved, and gives the same dataset with `rusty-core sim`.
 - **The recording** is made by the build, with the same core and scenario.
+
+- **Nothing depends on the 3D scene.** Without WebGL 2, the page has a picture at the top, and the parts of the network
+  are buttons in a row. It draws only while something of it can be seen, and not while it measures how fast the core is.
+- **The core starts by itself**, but not if the browser asks to save data. Then it starts with the first press of play.
 
 | File | Does |
 |---|---|
@@ -33,27 +36,17 @@ tests all of it.
 | `control.js` | Reads and writes the few messages of the control API that the page needs |
 | `run.js` | Turns events into steps, and says what they mean |
 | `faults.js` | Turns what a visitor breaks into faults of the scenario |
-| `network.js`, `player.js` | Draw the network, and play the steps |
-
-The look comes from [`docs/style`](style/README.md). The numbers on the page are copies of those in
-[Speed and memory](performance.md). What works is what `main` can do, so it can be ahead of the last release and of the
-goals that are complete. Change both when they change.
-
-## The second design
-
-`site-forge/` is another design of the same page, for the maintainer to compare. It is not published. The name of the project
-is a plate of metal in 3D whose O is the core, and it opens into the live network. Build it with
-`scripts/build-site-forge.sh <directory>`, and open it in the same way. It uses `control.js`, `run.js`, `faults.js` and
-`network.yaml` of `site/`.
-
-| File | Does |
-|---|---|
-| `main.js`, `play.js` | Connect the parts with the buttons, and play the steps |
+| `player.js` | Plays the steps |
 | `scene.js`, `meshes.js`, `shaders.js` | Draw the 3D scene with WebGL 2, without a library |
-| `pictures.js` | Draws the discs, the tape of messages and the 100,000 dots |
+| `pictures.js` | Draws the two discs, the tape of messages and the 100,000 dots |
 | `letters.js`, `build/letters.py` | The letters of the name as triangles, and what makes them |
 
-`?quality=1` draws one point per pixel. Without it, the page draws as many as the device can do.
+A slow device gets fewer points in the scene. `?quality=1` at the end of the address draws one per pixel, and
+`?quality=0.5` half as many in each direction.
+
+The look comes from [`docs/style`](style/README.md#the-landing-page). The numbers on the page are copies of those in
+[Speed and memory](performance.md). What works is what `main` can do, so it can be ahead of the last release and of the
+goals that are complete. Change both when they change.
 
 ## Publish it
 

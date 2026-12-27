@@ -13,137 +13,139 @@
 <meta property="og:url" content="https://aruizrab.github.io/rusty-core/">
 <meta property="og:image" content="https://aruizrab.github.io/rusty-core/style/social-preview.jpg">
 <link rel="canonical" href="https://aruizrab.github.io/rusty-core/">
+<meta name="color-scheme" content="dark">
+<meta name="theme-color" content="#0d0c0c">
 <link rel="icon" href="style/mark.svg" type="image/svg+xml">
-<link rel="preload" href="style/fonts/archivo.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="preload" href="style/fonts/archivo-black.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="stylesheet" href="style/tokens.css">
 <link rel="stylesheet" href="page.css">
 <script type="module" src="main.js"></script>
 </head>
 <body>
-<header>
-  <h1><picture>
-    <source media="(max-width: 700px)" srcset="style/head-narrow.webp" width="1080" height="720">
-    <img src="style/head-wide.webp" width="2880" height="760" alt="Rusty Core" fetchpriority="high">
-  </picture></h1>
+<canvas id="scene" aria-hidden="true"></canvas>
+
+<header id="top">
+  <h1>Rusty Core</h1>
   <div class="hook">
     <p class="line">A 3GPP 5G core, built in Rust for R&amp;D and machine learning.</p>
-    <p>Write a scenario, get a labeled dataset, and repeat it byte for byte.</p>
+    <p id="proof" role="status">It runs in this page too.</p>
     <p class="actions">
       <a class="button main" id="try" href="#live">Try it in your browser</a>
       <a class="button" href="https://github.com/aruizrab/rusty-core">Source on GitHub</a>
     </p>
   </div>
 </header>
+<noscript><p>The live parts of this page need JavaScript. The rest does not.</p></noscript>
 
 <main>
 <section id="live" aria-labelledby="live-title">
-  <h2 id="live-title">A 5G network, running in this page</h2>
-  <p class="lead">One phone, two base stations (gNBs) and a whole core. This is the real program, compiled for your browser.
-    Start it, and follow each message.</p>
-  <div class="plate">
-    <div class="stage">
-      <svg id="network" role="group" aria-label="The network"></svg>
-    </div>
-    <div class="controls">
-      <button id="play" class="main" type="button">Start the core</button>
-      <button id="back" type="button">Back</button>
-      <button id="step" type="button">Next</button>
-      <label>Speed <select id="speed"><option value="slow">Slow</option><option value="normal" selected>Normal</option><option value="fast">Fast</option></select></label>
-      <input id="position" type="range" min="0" max="0" value="0" aria-label="Position in the run">
-      <span id="clock" class="data">0.000 s</span>
-    </div>
+  <div class="stage" id="stage"><h2 id="live-title">Inside the core</h2><div id="labels"></div></div>
+  <div class="desk">
     <div class="now">
-      <p id="says" role="status">Press “Start the core”. It downloads a few megabytes.</p>
-      <p id="message"></p>
-      <p id="octets" class="data"></p>
+      <p id="message">One phone, two base stations (gNBs) and a whole core</p>
+      <p id="says" role="status">The core has not started yet.</p>
     </div>
-    <ol id="log" class="data" tabindex="0" aria-label="Messages so far"></ol>
+    <div class="track">
+      <input id="position" type="range" min="0" max="0" value="0" aria-label="Position in the run">
+      <span id="clock">0.000 s</span>
+    </div>
+    <div class="keys">
+      <button id="back" type="button" aria-label="One message back"><svg viewBox="0 0 24 24"><path d="M17 5 8 12l9 7zM5 5h2v14H5z"/></svg></button>
+      <button id="play" class="main" type="button" aria-label="Play"><svg viewBox="0 0 24 24"><path id="play-icon" d="M7 4l13 8-13 8z"/></svg></button>
+      <button id="step" type="button" aria-label="Next message"><svg viewBox="0 0 24 24"><path d="M7 5l9 7-9 7zM17 5h2v14h-2z"/></svg></button>
+      <label class="speed" for="speed"><span>Speed <output id="pace" for="speed">x1</output></span>
+        <input id="speed" type="range" min="0" max="100" step="1" value="59"></label>
+    </div>
     <div class="break" id="break">
-      <h3>Break something</h3>
-      <p>Select a line or a function in the picture. The core then runs again with that fault. A function
-        restarts after the messages of the current moment. At the start and the end of the run it restarts at three
-        seconds, when the phone has its data session.</p>
-      <p id="next"></p>
+      <p id="target">Choose a function or a gNB in the picture to break it.</p>
       <div class="buttons">
-        <button id="lose" type="button">Lose the next message</button>
-        <button id="restart" type="button">Restart</button>
-        <button id="repair" type="button" hidden>Repair everything</button>
+        <button id="restart" type="button" disabled>Restart it</button>
+        <button id="lose" type="button" disabled>Lose its next message</button>
+        <button id="repair" type="button" disabled>Repair</button>
       </div>
       <p id="faults" class="trouble"></p>
     </div>
     <div class="origin">
-      <p id="origin">The core has not started yet.</p>
+      <p id="origin">The real program, compiled for your browser.</p>
       <button id="give-up" type="button" hidden>Watch a recording instead</button>
-      <noscript><p>This part needs JavaScript. The rest of the page does not.</p></noscript>
     </div>
+  </div>
+</section>
+
+<section id="twice" aria-labelledby="twice-title">
+  <div class="words">
+    <h2 id="twice-title">The same run, byte for byte</h2>
+    <p>The same scenario, seed and version give the same bytes, on your machine and in a browser. You can check that here: the
+      core in this page runs your network again, and cuts every event into a disc.</p>
+    <div class="buttons">
+      <button id="again" class="main" type="button">Run it again</button>
+      <button id="other" type="button">Change the seed</button>
+    </div>
+    <p id="verdict" role="status"></p>
+  </div>
+  <div class="discs">
+    <figure><canvas id="disc-one" role="img" aria-label="All events of the first run, as marks on a disc"></canvas><figcaption id="hash-one">First run</figcaption></figure>
+    <figure><canvas id="disc-two" role="img" aria-label="All events of the second run, as marks on a disc"></canvas><figcaption id="hash-two">Second run</figcaption></figure>
+  </div>
+</section>
+
+<section id="data" aria-labelledby="data-title">
+  <div class="words">
+    <h2 id="data-title">Every message becomes data</h2>
+    <p>This is the run from above. Each line is a message between two parts of the network, and what you broke is in it too.
+      Faults and phones that misbehave are put in on purpose, so the data says what caused what.</p>
+  </div>
+  <div class="tape">
+    <div class="lanes" id="lanes" aria-hidden="true"></div>
+    <div class="reel" id="reel" tabindex="0" role="group" aria-label="All messages in order. Use the arrow keys to go through them."></div>
+  </div>
+  <div class="row" id="row" role="status"></div>
+  <div class="take" id="take">
+    <button id="record" class="main" type="button">Record this run as a dataset</button>
+    <p id="dataset" role="status"></p>
   </div>
   <details id="file" hidden>
     <summary>The scenario file of this run</summary>
-    <p>This file is the whole experiment. What you break is added to it. <a id="save" href="#live">Save the file</a> and
+    <p>This file is the whole experiment. What you break is added to it. <a id="save" href="#data">Save the file</a> and
       run it on your own machine with <code>rusty-core sim network.yaml</code>.</p>
-    <pre id="scenario" class="data" tabindex="0" aria-label="Scenario file"></pre>
+    <pre id="scenario" tabindex="0" aria-label="Scenario file"></pre>
   </details>
-  <div class="take" id="take">
-    <button id="record" type="button">Record this run as a dataset</button>
-    <p id="dataset" role="status"></p>
-  </div>
+  <dl class="files">
+    <div><dt>events.parquet</dt><dd>everything that happened, with its cause and label</dd></div>
+    <div><dt>n1, n2, n3, n4, xn .pcapng</dt><dd>the bytes of each interface, for Wireshark</dd></div>
+    <div><dt>metrics.txt</dt><dd>measurements, for Prometheus</dd></div>
+    <div><dt>manifest.json</dt><dd>scenario, seed, version and checksums</dd></div>
+  </dl>
+  <p class="more"><a href="https://github.com/aruizrab/rusty-core/blob/main/docs/datasets.md">What a dataset has</a></p>
 </section>
 
-<section aria-labelledby="why-title">
-  <h2 id="why-title">Why another 5G core?</h2>
-  <p class="lead">A production core has to keep phones online. An experiment needs something else: to set the conditions, to
-    see everything that happens, and to do it again. Rusty Core is built for that.</p>
-
-  <div class="point">
-    <h3>Runs become datasets</h3>
-    <p>Every message, timer and state change is a row in a table. Faults and misbehaving phones are injected on purpose, so
-      the data says what caused what. <a href="https://github.com/aruizrab/rusty-core/blob/main/docs/datasets.md">What a dataset has</a></p>
-    <dl class="data">
-      <div><dt>events.parquet</dt><dd>everything that happened, with its cause and label</dd></div>
-      <div><dt>n1, n2, n3, n4, xn .pcapng</dt><dd>the bytes of each interface, for Wireshark</dd></div>
-      <div><dt>metrics.txt</dt><dd>measurements, for Prometheus</dd></div>
-      <div><dt>manifest.json</dt><dd>scenario, seed, version and checksums</dd></div>
-    </dl>
+<section id="scale" aria-labelledby="scale-title">
+  <div class="words">
+    <h2 id="scale-title"><span id="count">100,000</span> phones on one processor core</h2>
+    <p>Each dot is one phone. They light up as fast as phones registered and opened their data sessions in our
+      fastest measured run.</p>
   </div>
+  <canvas id="dots" role="img" aria-label="100,000 dots, one for each phone"></canvas>
+  <dl class="numbers">
+    <div><dt>for all of them</dt><dd>19 to 31 s</dd></div>
+    <div><dt>of memory</dt><dd>0.88 GiB</dd></div>
+    <div><dt>kernel modules, databases or clusters to set up</dt><dd>0</dd></div>
+  </dl>
+  <p class="more">Measured on 25 and 26 December 2026 on a shared cloud machine, without traffic and with nothing recorded.
+    Recording everything takes about twice as long. The dots are an illustration, not a live run.
+    <a href="https://github.com/aruizrab/rusty-core/blob/main/docs/performance.md">How it was measured</a></p>
+</section>
 
-  <div class="point">
-    <h3>The same run every time</h3>
-    <p>The same scenario, seed and version give the same bytes, on your machine and in a browser. A test compares both for every
-      change. <a href="https://github.com/aruizrab/rusty-core/blob/main/docs/datasets.md#repeat-a-run">How to repeat a run</a></p>
-  </div>
-
-  <div class="point numbers">
-    <h3>Large experiments on small machines</h3>
-    <dl>
-      <div><dt>Phones that register and open a data session</dt><dd>100,000</dd></div>
-      <div><dt>Time, on one processor core</dt><dd>19 to 31 s</dd></div>
-      <div><dt>Memory</dt><dd>0.88 GiB</dd></div>
-    </dl>
-    <p>Measured on 25 and 26 December 2026 on a shared cloud machine, without traffic and with nothing recorded. Recording
-      everything takes about twice as long. <a href="https://github.com/aruizrab/rusty-core/blob/main/docs/performance.md">How it was measured</a></p>
-  </div>
-
-  <div class="point">
-    <h3>Real protocols, checked by others</h3>
-    <p>The bytes are those that 3GPP specifies. Wireshark reads what the core records, and two simulators that others
-      wrote, UERANSIM and PacketRusher, connect to it in tests of every change.
+<section id="today" aria-labelledby="today-title">
+  <div class="words">
+    <h2 id="today-title">Real protocols, checked by others</h2>
+    <p>The bytes are those that 3GPP specifies. Wireshark reads what the core records. Two simulators that others wrote, UERANSIM
+      and PacketRusher, connect to it in tests of every change.
       <a href="https://github.com/aruizrab/rusty-core/blob/main/docs/run.md">Connect a simulator</a></p>
   </div>
-
-  <div class="point">
-    <h3>A whole network in one program</h3>
-    <p>One command starts the core, the gNBs and the phones. There is no kernel module, no database and no cluster to
-      set up. <a href="https://github.com/aruizrab/rusty-core/blob/main/docs/architecture.md">How it is built</a></p>
-  </div>
-</section>
-
-<section aria-labelledby="today-title">
-  <h2 id="today-title">What works today</h2>
-  <p class="warning"><strong>Not for production.</strong> Rusty Core is pre-alpha and made for labs. Do not give it real
-    subscribers. File formats still change between versions.</p>
   <div class="columns">
     <div>
-      <h3>Works</h3>
+      <h3>Works today</h3>
       <ul>
         <li>AMF, SMF, UPF, AUSF, UDM and NSSF</li>
         <li>Registration with 5G-AKA or EAP-AKA′, and encrypted identities</li>
@@ -153,7 +155,7 @@
         <li>Outside simulators, if you build it yourself</li>
       </ul>
     </div>
-    <div>
+    <div class="later">
       <h3>Planned, not there yet</h3>
       <ul>
         <li>A web console for saved and live runs</li>
@@ -164,19 +166,25 @@
       <p><a href="https://github.com/aruizrab/rusty-core/blob/main/docs/goals.md">All goals</a></p>
     </div>
   </div>
-</section>
-
-<section aria-labelledby="own-title">
-  <h2 id="own-title">Run it on your machine</h2>
-  <p>You need Git, <a href="https://rustup.rs">rustup</a> and a C linker.</p>
-  <pre class="data" tabindex="0" aria-label="Commands"><code>git clone https://github.com/aruizrab/rusty-core.git
-cd rusty-core
-cargo run -- sim scenarios/one-ping.yaml runs/first</code></pre>
-  <p>A phone registers, opens a data session and pings a host. The dataset is then in <code>runs/first</code>. The
-    <a href="https://github.com/aruizrab/rusty-core/blob/main/docs/quick-start.md">quick start</a> opens it in Wireshark and
-    queries it as a table.</p>
+  <p class="warning"><strong>Not for production.</strong> Rusty Core is pre-alpha and made for labs. Do not give it real
+    subscribers. File formats still change between versions.</p>
 </section>
 </main>
+
+<section id="own" aria-labelledby="own-title">
+  <div class="words">
+    <h2 id="own-title">Light your own</h2>
+    <p>One command starts the core, the gNBs and the phones. You need Git, <a href="https://rustup.rs">rustup</a> and a C linker.</p>
+    <pre tabindex="0" aria-label="Commands"><code id="commands">git clone https://github.com/aruizrab/rusty-core.git
+cd rusty-core
+cargo run -- sim scenarios/one-ping.yaml runs/first</code></pre>
+    <p class="actions">
+      <button id="copy" type="button">Copy the commands</button>
+      <a class="button" href="https://github.com/aruizrab/rusty-core/blob/main/docs/quick-start.md">Read the quick start</a>
+    </p>
+  </div>
+  <div class="window"></div>
+</section>
 
 <footer>
   <p><a href="https://github.com/aruizrab/rusty-core/blob/main/docs/README.md">Documentation</a>

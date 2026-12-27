@@ -25,6 +25,8 @@ const PLACES = {
   amf: [-1, 1.732], ausf: [-1, -1.732], udm: [1, -1.732], smf: [2, 0], upf: [1, 1.732], nssf: [-2, 0],
   "gnb-1": [-2.1, 5.3], "gnb-2": [2.1, 5.3], internet: [3.3, 2.7],
 };
+/** Everything with a name in the picture. */
+export const NODES = [...Object.keys(PLACES), "phone-1"];
 const HEIGHTS = { amf: 1.28, ausf: 0.95, udm: 1.42, smf: 1.12, upf: 0.98, nssf: 0.78 };
 const FUNCTIONS = Object.keys(HEIGHTS);
 const BLOCK = 0.68;
@@ -394,6 +396,7 @@ export class Scene {
 
   /** The place on the ground below a point of the page. */
   #ground(px, py) {
+    if (!this.axes) return undefined; // Nothing is drawn yet.
     const [x, y] = [((px / this.#size[0]) * 2 - 1) * FOV * (this.#size[0] / this.#size[1]), (1 - (py / this.#size[1]) * 2) * FOV];
     const { f, r, u } = this.axes;
     const d = f.map((v, k) => v + r[k] * x + u[k] * y);
@@ -443,10 +446,6 @@ export class Scene {
   }
 
   // ---- The network ----
-
-  names() {
-    return [...Object.keys(PLACES), "phone-1"];
-  }
 
   /** The place for the name of a node: on its front, or above it. */
   over(name) {
