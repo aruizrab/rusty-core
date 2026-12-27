@@ -7,5 +7,6 @@
 
 mod bench;
 mod buffering;
+mod end_markers;
 mod forwarding;
 mod n4;

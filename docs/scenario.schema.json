@@ -373,6 +373,12 @@
           "$ref": "#/$defs/Name",
           "description": "The node of `restart`: `amf`, `ausf`, `udm`, `smf`, `upf`, `nssf` or a gNB. The gNB\nof `disconnect`."
         },
+        "skip": {
+          "description": "How many messages it lets pass that it would strike otherwise, before it strikes the\nfirst. None if absent.",
+          "format": "uint32",
+          "minimum": 1,
+          "type": "integer"
+        },
         "to": {
           "$ref": "#/$defs/Name",
           "description": "Only messages to this node. Any if absent."

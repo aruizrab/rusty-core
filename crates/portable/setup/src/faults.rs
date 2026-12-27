@@ -38,6 +38,8 @@ struct OnMessages {
     end: Time,
     /// In percent.
     chance: u8,
+    /// How many messages it still lets pass before it strikes one.
+    skip: u32,
     /// How many messages it can still strike. Any number if absent.
     left: Option<u32>,
     effect: Effect,
@@ -189,6 +191,7 @@ impl OnMessages {
             start,
             end: Time::ZERO.after(fault.until),
             chance: fault.chance,
+            skip: fault.skip.unwrap_or(0),
             left: fault.count,
             effect: match fault.effect {
                 MessageEffect::Drop => Effect::Drop,
@@ -214,6 +217,10 @@ impl OnMessages {
             && self.chances.below(100) < u64::from(self.chance)
             && (!matches!(self.effect, Effect::Change)
                 || octets(&mut sending.message.clone()).is_some());
+        if strikes && self.skip > 0 {
+            self.skip -= 1;
+            return false;
+        }
         if strikes && let Some(left) = &mut self.left {
             *left -= 1;
         }

@@ -65,14 +65,14 @@ fn report(pdr: u16, flow: u8) -> SessionReportRequest {
 
 impl Running {
     /// The gNB does not serve the phone any more.
-    fn waiting(action: ApplyAction) -> Self {
+    pub(crate) fn waiting(action: ApplyAction) -> Self {
         let mut upf = Self::with(|_| {});
         assert_eq!(upf.change(wait(action)), []);
         upf
     }
 
     /// Returns what the UPF sends after the answer to the request.
-    fn change(&mut self, request: SessionModificationRequest) -> Vec<(NodeId, Message)> {
+    pub(crate) fn change(&mut self, request: SessionModificationRequest) -> Vec<(NodeId, Message)> {
         let octets = self.bench.encoded(Some(self.id), request);
         let mut sent = self.n4(octets);
         let (to, Message::N4(answer)) = sent.remove(0) else {

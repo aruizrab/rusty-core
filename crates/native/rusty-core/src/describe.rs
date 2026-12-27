@@ -782,6 +782,9 @@ fn gnb_event(event: &gnb::Event, names: &BTreeMap<NodeId, String>) -> String {
         gnb::Event::UnreadableTunnelPacket(error) => {
             format!("got a tunnel packet it cannot read: {error}")
         }
+        gnb::Event::TunnelEnded(teid) => {
+            format!("learned that nothing more comes in {}", tunnel(*teid))
+        }
         gnb::Event::TunnelLost(teid) => {
             format!("learned that the UPF does not know {}", tunnel(*teid))
         }

@@ -3,10 +3,16 @@ name: verify-web
 description: "Check a change to a page of Rusty Core, such as the web console or the landing page, by opening it in a browser, looking at it and clicking through it. Use for any change to what a page shows or does, but not for docs, tests or CI alone."
 ---
 
-Do this as [verify](../verify/SKILL.md) says, with these differences. The web console is in `console`: run
-`npm ci` and `npm run build` there, and serve `console/dist`. [Its readme](../../../console/README.md) says more.
-Whoever adds another page writes here how to build and serve it. `scripts/build-browser.sh <directory>` builds the core
-for pages, `docs/browser.md` says how a page uses it, and `scripts/check-browser.sh` tests it.
+Do this as [verify](../verify/SKILL.md) says, with these differences.
+
+- **Landing page:** `scripts/build-site.sh <new directory>` builds it, `docs/landing-page.md` says how it works, and
+  `scripts/check-site.sh` tests it.
+- **Web console:** in `console`, run `npm ci` and `npm run build`, and serve `console/dist`.
+  [Its readme](../../../console/README.md) says more.
+- **The core for pages:** `scripts/build-browser.sh <directory>` builds only this, `docs/browser.md` says how a page
+  uses it, and `scripts/check-browser.sh` tests it.
+
+Whoever adds another page writes here how to build and serve it.
 
 ## 1. Open it
 
