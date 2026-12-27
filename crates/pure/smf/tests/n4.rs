@@ -17,7 +17,7 @@ use rusty_core_codec::{
         AssociationUpdateFlags, AssociationUpdateRequest, Body, Cause, FailedRuleId, FarId,
         HeartbeatRequest, LocalTunnel, Message, NodeId as Name, PdrId, ReleaseRequest, RemoveFar,
         ReportType, Seid, SessionReportRequest, Timer, Timestamp,
-        delivery::{ANSWER_LIFETIME, ANSWER_TIMEOUT, Datagram, Failure, RETRIES},
+        delivery::{ANSWER_LIFETIME, Datagram, Failure, GIVE_UP_AFTER, RETRIES},
     },
     traffic::{IpPacket, TunnelDatagram},
 };
@@ -327,11 +327,33 @@ fn a_restart_of_the_smf_removes_its_sessions() {
     assert_eq!(network.sessions_of_upf(), []);
 }
 
+/// The first time soon, and then after longer pauses, but not after more than 3 seconds.
+#[test]
+fn a_request_is_repeated_less_and_less_often() {
+    let (mut network, session) = with_session();
+    network.settle();
+    let before = count(&network, MODIFICATION);
+    network.fate = Box::new(|_, _| Vec::new());
+    modify(&mut network, session, 77).unwrap();
+    let half = Duration::from_millis(500);
+    let mut tries = Vec::new();
+    for _ in 0..26 {
+        network.run(half);
+        tries.push(count(&network, MODIFICATION) - before);
+    }
+    // After 0.5, 1.5, 3.5, 6.5 and 9.5 seconds.
+    let times: Vec<_> = (1..=6)
+        .map(|n| tries.iter().position(|it| *it == n))
+        .collect();
+    assert_eq!(times, [None, Some(0), Some(2), Some(6), Some(12), Some(18)]);
+    assert_eq!(tries.last(), Some(&6));
+}
+
 #[test]
 fn a_peer_that_stays_silent_is_given_up() {
     let (mut network, session) = with_session();
     network.fate = Box::new(|_, _| Vec::new());
-    let failed = MINUTE + ANSWER_TIMEOUT * (u32::from(RETRIES) + 1);
+    let failed = MINUTE + GIVE_UP_AFTER;
     let (smf, upf) = network.after(failed);
     let reason = Loss::Failed(Failure::Silence);
     let expected = [

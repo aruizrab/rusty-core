@@ -30,8 +30,8 @@ Dependabot, the checks and the review have to do.
 
    They are plain text, for people and any agent. Claude Code finds them by itself.
 2. **Then a tester does**, once the branch is pushed, while the pull request is still a draft. That is a fresh agent
-   that did not work on the change. It may run on any model. The author changes nothing in the checkout until it is
-   done.
+   that did not work on the change. Its model follows from the list in
+   [AGENTS.md](../AGENTS.md). The author changes nothing in the checkout until it is done.
 3. **The author fixes what it found**, or answers why not, and tries those cases again. A bug gets a test. Another
    tester is needed only if the fixes changed the behavior beyond them.
 

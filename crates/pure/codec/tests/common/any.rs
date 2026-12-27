@@ -330,15 +330,41 @@ fn moved_flows() -> impl Strategy<Value = Vec<ngap::FlowToMove>> {
     )
 }
 
+fn bearer() -> impl Strategy<Value = ngap::BearerId> {
+    (1..=32_u8).prop_map(|id| id.try_into().unwrap())
+}
+
+fn bearer_forwarding() -> impl Strategy<Value = Vec<ngap::BearerForwarding>> {
+    let one = (bearer(), of(tunnel()), of(tunnel()));
+    let one = one.prop_map(|(id, downlink, uplink)| ngap::BearerForwarding {
+        id,
+        downlink,
+        uplink,
+    });
+    vec(one, 0..=32)
+}
+
+pub(crate) fn handover_command_transfer() -> impl Strategy<Value = ngap::HandoverCommandTransfer> {
+    (of(tunnel()), vec(flow(0), 0..=64), bearer_forwarding()).prop_map(
+        |(forwarding, flows, bearers)| ngap::HandoverCommandTransfer {
+            forwarding,
+            flows,
+            bearers,
+        },
+    )
+}
+
 pub(crate) fn handover_accepted_transfer() -> impl Strategy<Value = ngap::HandoverAcceptedTransfer>
 {
     let failed = vec((flow(0), cause()), 0..=64);
-    (tunnel(), of(tunnel()), moved_flows(), failed).prop_map(
-        |(downlink, forwarding, flows, failed_flows)| ngap::HandoverAcceptedTransfer {
+    let bearers = bearer_forwarding();
+    (tunnel(), of(tunnel()), moved_flows(), failed, bearers).prop_map(
+        |(downlink, forwarding, flows, failed_flows, bearers)| ngap::HandoverAcceptedTransfer {
             downlink,
             forwarding,
             flows,
             failed_flows,
+            bearers,
         },
     )
 }
@@ -350,8 +376,14 @@ pub(crate) fn source_container() -> impl Strategy<Value = ngap::SourceContainer>
             cell: there.cell,
         })
     };
-    let to_move = (session(), moved_flows())
-        .prop_map(|(session, flows)| ngap::SessionToMove { session, flows });
+    let bearer = (bearer(), vec(flow(0), 1..=64));
+    let bearer = bearer.prop_map(|(id, flows)| ngap::BearerToMove { id, flows });
+    let to_move = (session(), moved_flows(), vec(bearer, 0..=32));
+    let to_move = to_move.prop_map(|(session, flows, bearers)| ngap::SessionToMove {
+        session,
+        flows,
+        bearers,
+    });
     let visited =
         (cell(), select(ngap::CellSize::ALL), 0..=4095_u16).prop_map(|(cell, size, seconds)| {
             ngap::VisitedCell {

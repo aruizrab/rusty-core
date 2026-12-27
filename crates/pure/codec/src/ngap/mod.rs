@@ -36,6 +36,7 @@
 //! The same goes for what one gNB tells another during a handover (§9.3.1.20 and §9.3.1.21).
 
 pub(crate) mod aper;
+mod bearers;
 mod cause;
 pub(crate) mod elements;
 pub(crate) mod error;
@@ -49,6 +50,7 @@ mod reset;
 pub(crate) mod session;
 pub(crate) mod table;
 
+pub use bearers::{BearerForwarding, BearerId, BearerToMove};
 pub use cause::{Cause, CauseMisc, CauseNas, CauseProtocol, CauseRadioNetwork, CauseTransport};
 pub use elements::{
     AmfUeNgapId, CellIdentity, Criticality, CriticalityDiagnostics, GlobalGnbId, IeDiagnostics,
@@ -58,23 +60,24 @@ pub use elements::{
 };
 pub use error::{DecodeError, EncodeError, Fault};
 pub use handover::{
-    CellSize, ChainingCount, FlowToMove, GlobalCell, HandoverAcceptedTransfer,
+    BearerStatus, CellSize, ChainingCount, FlowToMove, GlobalCell, HandoverAcceptedTransfer,
     HandoverCommandTransfer, HandoverRefusedTransfer, HandoverRequiredTransfer, HandoverTarget,
     HandoverType, SecurityContext, SessionToMove, SessionToTakeOver, SourceContainer,
     TargetContainer, VisitedCell,
 };
 pub use hide::{with_other_identities, without_keys};
 pub use messages::{
-    DownlinkNasTransport, ErrorIndication, HandoverCancel, HandoverCancelAcknowledge,
-    HandoverCommand, HandoverFailure, HandoverNotify, HandoverPreparationFailure, HandoverRequest,
-    HandoverRequestAcknowledge, HandoverRequired, InitialContextSetupFailure,
-    InitialContextSetupRequest, InitialContextSetupResponse, InitialUeMessage, Message, NgReset,
-    NgResetAcknowledge, NgSetupFailure, NgSetupRequest, NgSetupResponse, Paging, PathSwitchRequest,
-    PathSwitchRequestAcknowledge, PathSwitchRequestFailure, PduSessionResourceModifyRequest,
-    PduSessionResourceModifyResponse, PduSessionResourceReleaseCommand,
-    PduSessionResourceReleaseResponse, PduSessionResourceSetupRequest,
-    PduSessionResourceSetupResponse, Received, UeContextReleaseCommand, UeContextReleaseComplete,
-    UeContextReleaseRequest, UplinkNasTransport,
+    DownlinkNasTransport, DownlinkRanStatusTransfer, ErrorIndication, HandoverCancel,
+    HandoverCancelAcknowledge, HandoverCommand, HandoverFailure, HandoverNotify,
+    HandoverPreparationFailure, HandoverRequest, HandoverRequestAcknowledge, HandoverRequired,
+    InitialContextSetupFailure, InitialContextSetupRequest, InitialContextSetupResponse,
+    InitialUeMessage, Message, NgReset, NgResetAcknowledge, NgSetupFailure, NgSetupRequest,
+    NgSetupResponse, Paging, PathSwitchRequest, PathSwitchRequestAcknowledge,
+    PathSwitchRequestFailure, PduSessionResourceModifyRequest, PduSessionResourceModifyResponse,
+    PduSessionResourceReleaseCommand, PduSessionResourceReleaseResponse,
+    PduSessionResourceSetupRequest, PduSessionResourceSetupResponse, Received,
+    UeContextReleaseCommand, UeContextReleaseComplete, UeContextReleaseRequest, UplinkNasTransport,
+    UplinkRanStatusTransfer,
 };
 pub use modification::{ModifyRequestTransfer, ModifyResponseTransfer, SessionToModify};
 pub use path_switch::{PathNotSwitchedTransfer, PathSwitchTransfer, PathSwitchedTransfer};

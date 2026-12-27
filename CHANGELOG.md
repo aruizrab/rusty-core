@@ -16,6 +16,9 @@ says how a new section is made.
   public addresses through the core, and no longer only a simulated host.
 - The AMF numbers its phones from 1 and not from 0, because UERANSIM cannot use 0. In the events and captures of
   a run, the number that the AMF gives to a phone is one higher than with version 0.2.0.
+- The new command `run` runs the core in real time for radios and phones outside, such as UERANSIM and
+  PacketRusher, on Linux. Before others can reach it, read
+  [who may attach](docs/run.md#who-may-attach).
 - Each release has a [container image](docs/container.md), `ghcr.io/aruizrab/rusty-core`, with signed provenance.
 - The new command `play` runs a scenario step by step, message by message or in real time, and `save`
   in it writes a snapshot. `restore` goes on from one and gives the same dataset as a run that never
@@ -29,7 +32,8 @@ says how a new section is made.
   [`authentication`](docs/scenarios.md#format) of a phone or group. In the events of a run, the challenge in
   `GenerateAuthDataResponse` and `AuthenticateResponse` is now inside of `method`, also with 5G-AKA.
   `EapChallengeRefused` of a phone and the messages `ContinueEap` and `ContinueEapResponse` are new.
-- A web console shows what happened to each phone of a recorded run and why, in the browser and without a server.
+- A web console plays a recorded run on a drawing of its network, message by message, and shows what happened to each
+  phone and why, in the browser and without a server.
   It has to be built first. See [Web console](docs/console.md).
 - A landing page presents the project and runs a small network in the browser, in which visitors can lose
   messages and restart functions. See [Landing page](docs/landing-page.md).
@@ -47,8 +51,9 @@ says how a new section is made.
 - The phones of a group can stay at a place, follow a path or walk around, and choose their gNB by
   the signal. See [Movement](docs/scenarios.md#movement). They report where they are in the events of
   a run as `Measured`. Its numbers can be negative, unlike all others so far.
-- Packets for a phone without a connection wait in the UPF, up to 32 messages for each session, and
-  reach the phone once it is back. In the events of a run, `Buffered` and `NotReported` are new.
+- Packets for a phone without a connection wait in the UPF, up to 32 messages for each session and
+  64 MiB for all of them, and reach the phone once it is back. In the events of a run, `Buffered` (also for early packets of a phone that moves), `NotReported`
+  and the reason `AllBuffersFull` of `Dropped` are new.
 - The core pages a phone without a connection when packets for it arrive. New in the events of a run
   are `Paged` and `NotReached` of the AMF, `PhonePaged` of a gNB, `Paged` of a phone, and the messages
   `Listen`, `StopListening` and `Page` on the radio.
@@ -72,6 +77,22 @@ says how a new section is made.
 - Packets that reach the old gNB of a phone go on to the new one if the two are connected over Xn, so none get
   lost there. The new capture `xn-u.pcapng` holds them, and in the events of a run they are on `xn`.
   `TunnelNotEnded` of a gNB and the message `XnU` are new.
+- gNBs without a connection over Xn pass such packets on through the UPF. A phone that is handed over through
+  the AMF therefore loses none either, and the session of the UPF has a third pair of rules for up to 30 seconds.
+  If the UPF is too slow for that, `NotForwarded` of the SMF says so.
+- If a data session does not move with a phone to its new gNB, the phone now asks for its user plane when it needs it,
+  instead of sending into nothing. The events name such sessions with `without`.
+- A phone that missed that its gNB let it go no longer sends into nothing. The gNB tells it with the first packet.
+- Messages of a handover that name radio bearers are understood. Recordings of them keep everything but the keys, instead
+  of only zeros.
+- With `run`, what a phone sends right after it moved or opened a session is no longer lost. It waits in the UPF until
+  the SMF has said at which gNB the phone is.
+- SMF and UPF repeat a message over PFCP after half a second without an answer, then after longer pauses of up to
+  3 seconds. Before, it was always 3 seconds, so a single lost message made a handover fail.
+- After a handover, the AMF lets the old gNB forget the phone a second later than before, so that the last packets get
+  through. `UeContextReleaseCommand` and `PhoneReleased` come later in the events of a run.
+- During a handover, the AMF passes on how far the old gNB got with the packets of a phone (RAN Status Transfer). Our own gNBs do not
+  send that.
 - A dataset says for each interval and gNB how many handovers were prepared, agreed to and carried out, why
   others failed, and how long phones were on their way, with the names of
   [TS 28.552](docs/datasets.md#measurements).

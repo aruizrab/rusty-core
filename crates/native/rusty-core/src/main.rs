@@ -16,7 +16,7 @@ mod batch;
 mod describe;
 mod play;
 mod record;
-#[cfg(all(feature = "run", target_os = "linux"))]
+#[cfg(target_os = "linux")]
 mod run;
 mod serve;
 mod sim;
@@ -29,7 +29,7 @@ use batch::Batch;
 #[global_allocator]
 static ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
-#[cfg(all(feature = "run", target_os = "linux"))]
+#[cfg(target_os = "linux")]
 macro_rules! usage_of_run {
     () => {
         "  rusty-core run <configuration> <keys> [<directory>]
@@ -38,7 +38,7 @@ macro_rules! usage_of_run {
 "
     };
 }
-#[cfg(not(all(feature = "run", target_os = "linux")))]
+#[cfg(not(target_os = "linux"))]
 macro_rules! usage_of_run {
     () => {
         ""
@@ -71,9 +71,9 @@ Usage:
   rusty-core --version                 Print the version"
 );
 
-#[cfg(not(all(feature = "run", target_os = "linux")))]
+#[cfg(not(target_os = "linux"))]
 const NO_RUN: &str = "\
-this program cannot run a core for radios outside. That is not complete enough to be released, \
+only the program for Linux can run a core for radios outside, \
 see https://github.com/aruizrab/rusty-core/blob/main/docs/run.md";
 
 fn main() -> ExitCode {
@@ -95,14 +95,14 @@ fn main() -> ExitCode {
         }
         [Some("fork"), _] => play::restore(Path::new(&args[1]), None, true),
         [Some("fork"), _, _] => play::restore(Path::new(&args[1]), Some(Path::new(&args[2])), true),
-        #[cfg(all(feature = "run", target_os = "linux"))]
+        #[cfg(target_os = "linux")]
         [Some("run"), _, _] => run::run(Path::new(&args[1]), Path::new(&args[2]), None),
-        #[cfg(all(feature = "run", target_os = "linux"))]
+        #[cfg(target_os = "linux")]
         [Some("run"), _, _, _] => {
             let directory = Some(Path::new(&args[3]));
             run::run(Path::new(&args[1]), Path::new(&args[2]), directory)
         }
-        #[cfg(not(all(feature = "run", target_os = "linux")))]
+        #[cfg(not(target_os = "linux"))]
         [Some("run"), ..] => Err(NO_RUN.to_owned()),
         [Some("serve")] => serve::serve(None),
         [Some("serve"), _] => serve::serve(Some(Path::new(&args[1]))),

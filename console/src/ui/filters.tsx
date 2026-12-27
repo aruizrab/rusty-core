@@ -3,18 +3,51 @@ import { useMemo } from "preact/hooks";
 import { PROCEDURES } from "../run/derive.ts";
 import type { Run } from "../run/run.ts";
 import { type Group, groupsIn, histogram, proceduresIn, spanOf } from "../run/view.ts";
-import { filter, groups, phone, procedure, routine, shown, span } from "../state.ts";
+import { filter, groups, layout, phone, procedure, routine, shown, span } from "../state.ts";
 import { count, seconds } from "../text.ts";
 
 export function Filters({ run }: { run: Run }) {
   const about = phone.value;
   const possible = useMemo(() => groupsIn(run, about), [run, about]);
   const procedures = useMemo(() => proceduresIn(run, about), [run, about]);
+  const isOpen = useSignal(false);
   const toggle = (group: Group) => {
     const next = new Set(groups.value);
     if (!next.delete(group)) next.add(group);
     groups.value = next;
   };
+  const { from, to } = span.value;
+  const { start, end } = spanOf(run);
+  const active = [
+    ...groups.value,
+    ...(procedure.value === undefined ? [] : [PROCEDURES[procedure.value]]),
+    ...(from > start || to < end ? [`${seconds(from)} s to ${seconds(to)} s`] : []),
+    ...(routine.value ? ["with routine events"] : []),
+  ];
+  const isFolded = layout.value !== "messages" && !isOpen.value;
+  const fold = layout.value !== "messages" && (
+    <button
+      type="button"
+      aria-expanded={isOpen.value}
+      onClick={() => {
+        isOpen.value = !isOpen.value;
+      }}
+    >
+      Filters
+    </button>
+  );
+  const amount = <output class="soft">{count(shown.value.events, "event")}</output>;
+  if (isFolded) {
+    return (
+      <section class="filters" aria-label="Filters">
+        {fold}
+        <span class="active">
+          {active.length > 0 ? `Only ${active.join(", ")}`.replace("Only with", "With") : "All but routine events"}
+        </span>
+        {amount}
+      </section>
+    );
+  }
   return (
     <section class="filters" aria-label="Filters">
       <Times run={run} />
@@ -69,7 +102,8 @@ export function Filters({ run }: { run: Run }) {
         />{" "}
         Show routine events
       </label>
-      <output class="soft">{count(shown.value.events, "event")}</output>
+      {fold}
+      {amount}
     </section>
   );
 }
