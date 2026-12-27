@@ -793,6 +793,14 @@ fn refuses_what_is_not_a_snapshot() {
     assert_eq!(code, Some(1));
     assert!(answers.contains("its checksum does not fit"), "{answers}");
     assert!(!std::path::Path::new(&path("new")).exists());
+
+    // What was there before stays, however the path gets there.
+    std::fs::create_dir(path("keep")).unwrap();
+    let recording = path("new/../keep/recorded");
+    let (code, _, _) = enter("end\n", &["restore", &edited, &recording]);
+    assert_eq!(code, Some(1));
+    assert!(std::path::Path::new(&path("keep")).exists());
+    assert!(!std::path::Path::new(&path("new")).exists());
 }
 
 /// Interrupts a run once it has said `after`, and returns its exit code.

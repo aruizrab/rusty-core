@@ -14,7 +14,7 @@ use serde::Serialize;
 /// A run that is being recorded.
 pub(crate) struct Recording<'a> {
     directory: PathBuf,
-    /// The directories above it that did not exist before, from the inside to the outside.
+    /// The directories above it that were made for it, from the outside to the inside.
     above: Vec<PathBuf>,
     recorder: Recorder<'a, BufWriter<File>, Create>,
     started_at: SystemTime,
@@ -38,6 +38,13 @@ const BUFFER: usize = 1 << 16;
 /// Creates a file of a dataset.
 pub(crate) type Create = Box<dyn FnMut(&str) -> io::Result<BufWriter<File>>>;
 
+/// The directories above this one, from the outside to the inside.
+fn parents(directory: &Path) -> impl Iterator<Item = &Path> {
+    let parents: Vec<_> = directory.ancestors().skip(1).collect();
+    let parents = parents.into_iter().rev();
+    parents.filter(|parent| !parent.as_os_str().is_empty())
+}
+
 impl<'a> Recording<'a> {
     /// Creates the directory, which must not exist yet, so that no run is ever
     /// overwritten or mixed with another.
@@ -47,11 +54,14 @@ impl<'a> Recording<'a> {
         directory: &Path,
         new: impl FnOnce(Create) -> io::Result<Recorder<'a, BufWriter<File>, Create>>,
     ) -> io::Result<Self> {
-        let missing = |path: &&Path| !path.as_os_str().is_empty() && !path.exists();
-        let above = directory.ancestors().skip(1).take_while(missing);
-        let above = above.map(Path::to_owned).collect();
-        if let Some(parent) = directory.parent() {
-            fs::create_dir_all(parent)?;
+        let mut above = Vec::new();
+        for parent in parents(directory) {
+            // Only what this program made itself may ever be removed.
+            match fs::create_dir(parent) {
+                Ok(()) => above.push(parent.to_owned()),
+                Err(_) if parent.is_dir() => {}
+                Err(error) => return Err(error),
+            }
         }
         fs::create_dir(directory)?;
         let directory = directory.to_owned();
@@ -95,7 +105,7 @@ impl<'a> Recording<'a> {
         } = self;
         drop(recorder);
         fs::remove_dir_all(directory)?;
-        for directory in above {
+        for directory in above.iter().rev() {
             // Somebody else may use it by now.
             if fs::remove_dir(directory).is_err() {
                 break;
