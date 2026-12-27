@@ -314,6 +314,22 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn long_headers_use_up_what_calls_share() {
+        let limits = Limits {
+            octets: 40 << 10,
+            ..LIMITS
+        };
+        let address = start(limits).await;
+        for (length, expected) in [(1, "HTTP/1.1 400"), (60 << 10, "HTTP/1.1 429")] {
+            let mut client = TcpStream::connect(address).await.unwrap();
+            let long = format!("\r\nX-Long: {}\r\n\r\n{{}}", "x".repeat(length));
+            let create = head("POST /v1alpha1/runs", 2, TOKEN).replace("\r\n\r\n", &long);
+            client.write_all(create.as_bytes()).await.unwrap();
+            assert_eq!(status(&mut client).await.unwrap(), expected);
+        }
+    }
+
+    #[tokio::test]
     async fn the_end_waits_for_answers_that_have_begun() {
         let limits = Limits {
             time_to_answer: LONG,
