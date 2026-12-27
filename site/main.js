@@ -12,7 +12,7 @@ const PATIENCE = 8_000;
 
 const get = (id) => document.getElementById(id);
 const nodes = {
-  play: get("play"), back: get("back"), step: get("step"), speed: get("speed"), position: get("position"),
+  play: get("play"), back: get("back"), step: get("step"), speed: get("speed"), times: get("times"), position: get("position"),
   clock: get("clock"), says: get("says"), message: get("message"), octets: get("octets"), log: get("log"),
   lose: get("lose"), next: get("next"), restart: get("restart"), repair: get("repair"), faults: get("faults"),
   origin: get("origin"), scenario: get("scenario"), file: get("file"), save: get("save"), record: get("record"), dataset: get("dataset"),
@@ -240,18 +240,17 @@ const withoutOctets = ({ on }) =>
     : "Between functions of the core, without bytes in a simulation.";
 
 function showStep() {
-  const { run, step, played, isPlaying, isOver } = player;
+  const { run, step, played, isOver } = player;
   nodes.position.max = run?.steps.length ?? 0;
   nodes.position.value = played;
   nodes.position.setAttribute("aria-valuetext", `Message ${played} of ${run?.steps.length ?? 0}`);
   nodes.clock.textContent = `${((step?.time ?? 0) / 1e9).toFixed(3)} s`;
   if (!run) return;
-  const isEnd = isOver && !isPlaying;
-  const says = isEnd ? [run.ending] : lastSaid();
+  const says = isOver ? [run.ending] : lastSaid();
   const text = says.join(" ");
   // Screen readers say it when it changes, and only then.
   if (nodes.says.textContent !== text) nodes.says.textContent = text;
-  nodes.says.classList.toggle("trouble", !isEnd && Boolean(step?.trouble));
+  nodes.says.classList.toggle("trouble", !isOver && Boolean(step?.trouble));
   const isMessage = step?.kind === "message";
   nodes.message.textContent = isMessage
     ? `${title(step.from)} → ${title(step.to)}, ${nameOfLine(step.on)}: ${step.name}`
@@ -301,7 +300,7 @@ function showLog() {
 }
 
 function show() {
-  network.isRunning = player.isPlaying;
+  network.isRunning = player.isMoving;
   showButtons();
   showStep();
   nodes.scenario.textContent = scenarioNow();
@@ -362,21 +361,22 @@ nodes.play.onclick = async () => {
 get("try").onclick = () => {
   if (!player.run && !isBusy) nodes.play.click();
 };
-nodes.back.onclick = () => {
-  if (player.isPlaying) player.pause();
-  player.goTo(player.played - 1);
-};
-nodes.step.onclick = () => {
-  if (player.isPlaying) player.pause();
-  player.goTo(player.played + 1);
-};
+nodes.back.onclick = () => player.back();
+nodes.step.onclick = () => player.next();
 nodes.position.oninput = () => {
   // Pausing shows the position that it stopped at, in this same control.
   const wanted = Number(nodes.position.value);
   if (player.isPlaying) player.pause();
   player.goTo(wanted);
 };
-nodes.speed.onchange = () => (player.speed = nodes.speed.value);
+// Each step of the slider makes it faster by the same factor, from ×0.1 to ×5.
+const setSpeed = () => {
+  player.speed = Number((10 ** nodes.speed.value).toPrecision(2));
+  nodes.times.textContent = `×${player.speed}`;
+  nodes.speed.setAttribute("aria-valuetext", nodes.times.textContent);
+};
+nodes.speed.oninput = setSpeed;
+setSpeed(); // A browser can keep the place of the slider when the page loads again.
 nodes.lose.onclick = () =>
   add((run, played) => {
     const next = nextOn(run, played, network.selected.line);

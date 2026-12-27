@@ -28,7 +28,7 @@ says how a new section is made.
 - A web console shows what happened to each phone of a recorded run and why, in the browser and without a server.
   It has to be built first. See [Web console](docs/console.md).
 - A landing page presents the project and runs a small network in the browser, in which visitors can lose
-  messages and restart functions. See [Landing page](docs/landing-page.md).
+  messages and restart functions, at the speed they choose. See [Landing page](docs/landing-page.md).
 - Faults in messages have the new key [`skip`](docs/scenarios.md#faults), which lets some messages pass first. So a
   fault can hit one message of a procedure whose messages all happen at the same time.
 - The core can be built for a browser, where it runs in a Web Worker, answers the control API and

@@ -64,6 +64,43 @@ await open("/site/", 1280, async (find, page) => {
   find("back").click();
   check(Number(find("position").value) === played, "Back does not go one message back");
   check(find("log").children.length === played, "the log does not have the messages so far");
+
+  // One step moves its message as playing does, and a pause stops it on its way.
+  const packet = page.querySelector("#network .packet");
+  const place = () => packet.getAttribute("transform");
+  const moves = async () => {
+    const before = place();
+    await pause(300);
+    return place() !== before;
+  };
+  const speed = (value) => {
+    find("speed").value = value;
+    find("speed").dispatchEvent(new Event("input"));
+  };
+  speed(-1);
+  check(find("times").textContent === "×0.1", `the slowest speed is ${find("times").textContent}`);
+  for (const button of ["step", "back"]) {
+    find(button).click();
+    check(await moves(), `the message stands still after ${button}`);
+  }
+  find("play").click();
+  check(await moves(), "the message stands still while the run plays");
+  find("play").click();
+  check(!(await moves()), "the message moves on during a pause");
+  speed(0.7);
+  check(find("times").textContent === "×5", `the highest speed is ${find("times").textContent}`);
+  find("step").click();
+  await until("a single step does not end", () => !find("network").classList.contains("running"));
+  check(find("play").textContent === "Play", "a single step goes on to the next");
+  speed(-1);
+  find("position").value = find("position").max - 1;
+  find("position").dispatchEvent(new Event("input"));
+  find("step").click();
+  find("play").click();
+  find("play").click();
+  check(find("play").textContent === "Play", "the run is over while its last message is on its way");
+  speed(0);
+
   const whole = ends(find);
   check(whole.includes("4 of 4 packets"), `the run ends with: ${whole}`);
 

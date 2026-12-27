@@ -48,7 +48,7 @@
       <button id="play" class="main" type="button">Start the core</button>
       <button id="back" type="button">Back</button>
       <button id="step" type="button">Next</button>
-      <label>Speed <select id="speed"><option value="slow">Slow</option><option value="normal" selected>Normal</option><option value="fast">Fast</option></select></label>
+      <label class="speed">Speed <input id="speed" type="range" min="-1" max="0.7" step="0.05" value="0"> <output id="times" for="speed" class="data">×1</output></label>
       <input id="position" type="range" min="0" max="0" value="0" aria-label="Position in the run">
       <span id="clock" class="data">0.000 s</span>
     </div>

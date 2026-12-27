@@ -53,6 +53,8 @@ main > #live { padding-top: clamp(40px, 4.5vw, 64px); }
 /* No text is dark or light enough on --heat, so only the edge has it. */
 #play.runs { background: var(--raised); border: 2px solid var(--heat); color: var(--ink); box-shadow: 0 0 14px var(--glow); }
 .controls label { display: inline-flex; align-items: center; gap: 8px; }
+#speed { width: 110px; height: 44px; margin: 0; accent-color: var(--ink-soft); }
+#times { min-width: 5ch; }
 #position { flex: 1 1 160px; min-width: 120px; height: 44px; margin: 0; accent-color: var(--ink-soft); }
 #clock { min-width: 8ch; text-align: right; }
 .now { grid-area: now; display: flex; flex-direction: column; gap: 10px; min-height: 236px; padding: 16px; border-bottom: 1px solid var(--line); }
@@ -162,6 +164,8 @@ footer p:first-child a { display: inline-flex; align-items: center; min-height: 
   .controls { gap: 8px; }
   .controls button { padding: 8px 12px; }
   #play { flex: 1 1 130px; min-width: 0; }
+  .speed { flex: 1 1 100%; }
+  #speed { flex: 1; }
   .now { height: 220px; gap: 6px; padding: 12px 16px; }
   #says { font-size: 1.05rem; }
   dl.data > div { grid-template-columns: minmax(0, 1fr); }
