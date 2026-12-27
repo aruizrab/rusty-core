@@ -106,6 +106,34 @@ test("every node can restart, during the run and after it", async () => {
   }
 });
 
+test("a node sends something again only if it does, and not when it gives up", async () => {
+  const says = async (line, isWanted) => {
+    const next = whole.steps.find((step) => isBetween(step, line) && isWanted(step));
+    const broken = await run([losing(whole, next)]);
+    return broken.steps.filter(({ says }) => says.some((text) => text.includes("sends this again"))).map(({ name }) => name);
+  };
+  const named = (name) => (step) => step.name === name;
+  assert.deepEqual(await says(["gnb-1", "phone-1"], named("Authentication request")), ["Downlink NAS transport"]);
+  assert.deepEqual(await says(["gnb-1", "amf"], named("NG setup request")), [
+    "NG setup request",
+    // The gNB had turned the phone away meanwhile.
+    "Registration request",
+  ]);
+  assert.deepEqual(await says(["smf", "upf"], named("Session establishment request")), ["Session establishment request"]);
+  // The AMF turns the phone away, and ends the switch to the other gNB.
+  assert.deepEqual(await says(["amf", "ausf"], named("Confirm")), []);
+  const { time } = whole.steps.find(named("Path switch request"));
+  const late = (step) => step.name === "Session modification request" && step.time >= time;
+  assert.ok(!(await says(["smf", "upf"], late)).includes("Update SM context"));
+});
+
+test("a phone without a data session does not keep one in a handover", async () => {
+  const next = whole.steps.find(({ name }) => name === "DL NAS transport");
+  const { steps } = await run([losing(whole, next)]);
+  const moved = steps.flatMap(({ says }) => says).find((text) => text.startsWith("The phone moves"));
+  assert.equal(moved, "The phone moves to the other gNB.");
+});
+
 test("the end says when the phone could not send anything", async () => {
   const broken = await run([lose(whole, 0, ["smf", "udm"])]);
   assert.equal(broken.ending, "The run is over. The phone is registered, but without a data session, and it sent no packet.");

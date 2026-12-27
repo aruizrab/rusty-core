@@ -52,13 +52,33 @@ function nameOf({ interface: on, name, octets }) {
   if (on === "n3" && name === "Data") return "User packet in a tunnel";
   if (on === "n6") return "User packet";
   if (name) return words(name);
-  // Six octets protect the message, and a header of three comes before its type (TS 24.501 §9.1.1).
+  // Seven octets protect the message, and inside are two more before its type (TS 24.501 §9.1.1).
   return NAS[octets?.[9]] ?? "Protected message";
 }
 
+/**
+ * What a node sends again when one of its timers runs out, by the name of the timer. With the others,
+ * and with other messages, it gives up instead. `Unanswered` repeats any message on N4.
+ */
+const REPEATS = {
+  RetrySetup: "NG setup request",
+  XnSetup: "Xn setup request",
+  PathSwitch: "Path switch request",
+  Identity: "Downlink NAS transport",
+  Authentication: "Downlink NAS transport",
+  Accept: "Downlink NAS transport",
+  Removal: "Downlink NAS transport",
+  Release: "UE context release command",
+  SessionAnswer: "UL NAS transport",
+  ShortPause: "Registration request",
+};
+
+const isRepeating = (timer, message) =>
+  timer?.kind === "timer_expired" && (timer.name === "Unanswered" || REPEATS[timer.name] === message);
+
 const seconds = (time) => `${(time / 1e9).toFixed(1)} s`;
 
-/** What to say when a node reports something: a text, or nothing. */
+/** What to say when a node reports something: a text, or nothing. `address` is that of the phone, if it has one. */
 const SAYINGS = {
   "gnb SetupComplete": ({ node }) => `${node} is connected to the AMF.`,
   "gnb XnSetUp": () => "The two gNBs are connected to each other.",
@@ -67,14 +87,14 @@ const SAYINGS = {
   "gnb PhoneRejected": ({ node }) => `${node} turns the phone away, because it has no AMF.`,
   "smf Associated": () => "The SMF controls the UPF.",
   "amf RegistrationRequested": () => "The phone asks to register. The AMF first checks who it is.",
-  "amf PathSwitched": () => "The core now sends the packets of the phone to the new gNB.",
+  "amf PathSwitched": ({ address }) => address && "The core now sends the packets of the phone to the new gNB.",
   "phone NetworkAuthenticated": () => "The phone has checked that the network is real, and now proves who it is.",
   "phone Secured": () => "From now on, messages of the phone are protected against changes.",
   "phone Registered": () => "The phone is registered.",
   "phone SessionOpened": ({ data }) => `The phone has a data session, with the address ${data?.address?.V4}.`,
   "phone BurstSent": () => "The phone sends a packet to a host on the internet.",
   "phone TrafficReceived": () => "The answer is back at the phone.",
-  "phone HandedOver": () => "The phone moves to the other gNB and keeps its data session.",
+  "phone HandedOver": ({ address }) => `The phone moves to the other gNB${address ? " and keeps its data session" : ""}.`,
   "phone ServiceAccepted": () => "The phone is connected again.",
 };
 
@@ -106,6 +126,7 @@ export class Run {
     const isDropped = ({ kind, name }) => kind === "fault" && name === "Dropped";
     const dropped = new Set(events.filter(isDropped).map(({ cause }) => cause));
     const sent = new Set();
+    let address;
     for (const [index, event] of events.entries()) {
       const { kind, time, node, name } = event;
       const last = this.steps.at(-1);
@@ -115,7 +136,7 @@ export class Run {
         const step = { kind: "message", index, time, from: node, to: event.peer, on: event.interface };
         Object.assign(step, { name: nameOf(event), octets: event.octets, says: [], id: event.id });
         const same = [node, event.peer, step.name].join();
-        const isRepeated = byId.get(event.cause)?.kind === "timer_expired" && sent.has(same);
+        const isRepeated = isRepeating(byId.get(event.cause), step.name) && sent.has(same);
         if (isRepeated && event.interface !== "radio") {
           step.says.push(`${subject(node)} waited long enough, and sends this again.`);
         }
@@ -129,7 +150,9 @@ export class Run {
         if (step && !step.lost) Object.assign(step, { lost: true, trouble: true, says: ["This message is lost."] });
       } else if (kind === "reported") {
         const key = `${kindOf(node)} ${name}`;
-        const text = (SAYINGS[key] ?? TROUBLES[key])?.(event);
+        if (key === "phone SessionOpened") address = event.data?.address?.V4;
+        if (key === "phone SessionClosed") address = undefined;
+        const text = (SAYINGS[key] ?? TROUBLES[key])?.({ ...event, address });
         if (!text) continue;
         const trouble = key in TROUBLES;
         // Without a message at that moment, it is a step of its own.

@@ -33,8 +33,9 @@ that others get whose browser cannot start the core. `scripts/check-site.sh` tes
 | `faults.js` | Turns what a visitor breaks into faults of the scenario |
 | `network.js`, `player.js` | Draw the network, and play the steps |
 
-The look comes from [`docs/style`](style/README.md). Numbers and claims on the page are copies, so change them there when
-[Speed and memory](performance.md), the README or what works changes.
+The look comes from [`docs/style`](style/README.md). The numbers on the page are copies of those in
+[Speed and memory](performance.md). What works is what `main` can do, so it can be ahead of the last release and of the
+goals that are complete. Change both when they change.
 
 ## Publish it
 

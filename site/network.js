@@ -205,13 +205,7 @@ export class Network {
       n3: ([gnb]) => phone.address !== undefined && phone.gnb === gnb,
       n1: () => phone.state === "registered",
     };
-    const line = this.#lines.at(-1);
-    const hadLine = this.#selected.line?.includes("phone-1");
-    line.ends = ["phone-1", phone.gnb];
-    if (hadLine && !this.#selected.line.includes(phone.gnb)) {
-      this.#selected.line = [...line.ends];
-      this.#onSelect();
-    }
+    this.#connect(phone.gnb);
     for (const { ends, group } of this.#lines) {
       const color = group.classList[1];
       group.classList.toggle("down", works[color]?.(ends) === false);
@@ -219,6 +213,18 @@ export class Network {
     this.#nodes.get("phone-1").group.classList.toggle("ok", phone.state === "registered");
     this.placePhone(phone.place);
     this.#showSelected();
+  }
+
+  /** Lets the line of the phone lead to this gNB. If it is chosen, the choice follows. */
+  #connect(gnb) {
+    const line = this.#lines.at(-1);
+    if (line.ends[1] === gnb) return;
+    const isChosen = this.#selected.line?.includes("phone-1");
+    line.ends = ["phone-1", gnb];
+    this.#move(line);
+    if (!isChosen) return;
+    this.#selected.line = [...line.ends];
+    this.#onSelect();
   }
 
   /** Puts the phone on its way: 0 is at the first gNB, and 1 at the second. */
@@ -235,6 +241,8 @@ export class Network {
   /** Shows a message, with `part` of its way behind it. A step without one lights its node. */
   showStep(step, part) {
     const ends = step.kind === "message" ? [step.from, step.to] : [step.node];
+    // The last message of a gNB can come when the phone has left it already.
+    if (ends.includes("phone-1") && ends.length === 2) this.#connect(ends.find((name) => name !== "phone-1"));
     for (const { group, name } of this.#nodes.values()) {
       group.classList.toggle("live", ends.includes(name) && step.kind === "message");
       group.classList.toggle("broken", step.kind === "fault" && ends.includes(name));

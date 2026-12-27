@@ -135,6 +135,14 @@ footer p + p { max-width: 75ch; margin-top: 12px; }
 footer p:first-child { display: flex; flex-wrap: wrap; gap: 4px 24px; }
 footer p:first-child a { display: inline-flex; align-items: center; min-height: 44px; }
 
+/* The icon of trouble, next to the word. Screen readers get only the word, where the browser can say so. */
+#says.trouble::before, #faults:not(:empty)::before, #log .trouble span:last-child::before, .warning strong::before {
+  content: "!";
+  content: "!" / "";
+  display: inline-grid; place-items: center; width: 1.25em; height: 1.25em; margin-right: 0.45em;
+  border: 1.5px solid; border-radius: 50%; font-size: 0.85em; font-weight: 700; line-height: 1;
+}
+
 @media (max-width: 1000px) {
   .plate { grid-template-columns: minmax(0, 1fr); grid-template-rows: none; grid-template-areas: "stage" "now" "controls" "break" "log" "origin"; }
   .stage, .controls, .break { border-right: 0; }
