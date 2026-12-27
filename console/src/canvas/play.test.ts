@@ -1,0 +1,174 @@
+import assert from "node:assert/strict";
+import { readFile } from "node:fs/promises";
+import { beforeEach, describe, test } from "node:test";
+import { computed, signal } from "@preact/signals";
+import { load, open } from "../run/load.ts";
+import { NONE } from "../run/run.ts";
+import { type Filter, show } from "../run/view.ts";
+import { sentence } from "../text.ts";
+import { Play } from "./play.ts";
+
+const parquet = new File([await readFile(new URL("../../example/events.parquet", import.meta.url))], "events.parquet");
+const { source } = await open({ name: "example", parquet });
+const { run } = await load(source, {}, () => {});
+const node = (name: string) => run.nodes.indexOf(name);
+const phone1: Filter = {
+  phone: node("phone-1"),
+  groups: new Set(),
+  procedure: undefined,
+  from: 0,
+  to: Number.POSITIVE_INFINITY,
+  routine: false,
+};
+
+describe("a playback", () => {
+  const filter = signal(phone1);
+  let play = new Play(
+    run,
+    computed(() => show(run, filter.value).lines),
+  );
+  const now = () => (play.row.value === NONE ? "" : sentence(run, play.row.value));
+  const finish = () => {
+    for (let ticks = 0; play.moving.value; ticks++) {
+      assert.ok(ticks < 10_000);
+      play.tick(100);
+    }
+  };
+  beforeEach(() => {
+    filter.value = phone1;
+    play = new Play(
+      run,
+      computed(() => show(run, filter.value).lines),
+    );
+  });
+
+  test("plays every line of the list, in order, and stops at the end", () => {
+    const { lines } = show(run, phone1);
+    const seen: number[] = [];
+    play.play();
+    while (play.moving.value) {
+      const { row, is } = play.moving.value;
+      if (is === "event" && seen.at(-1) !== row) seen.push(row);
+      play.tick(50);
+    }
+    assert.deepEqual(
+      seen,
+      Array.from(lines).filter((row) => row !== NONE),
+    );
+    assert.equal(play.isPlaying.value, false);
+    assert.equal(play.isAtEnd.value, true);
+    play.play();
+    assert.equal(play.row.value, NONE);
+  });
+
+  test("names a silence before what comes after it", () => {
+    play.play();
+    const first = play.moving.value;
+    assert.ok(first?.is === "silent");
+    assert.equal(first.length, 1e9);
+    play.tick(899);
+    assert.deepEqual([play.moving.value?.is, play.moving.value?.row], ["silent", first.row]);
+    play.tick(2);
+    assert.deepEqual([play.moving.value?.is, play.moving.value?.row], ["event", first.row]);
+  });
+
+  test("goes faster with more speed", () => {
+    play.goTo(play.steps.value[0] as number);
+    play.speed.value = 20;
+    play.play();
+    play.tick(760 * 3);
+    const fast = play.at.value;
+    play.goTo(play.steps.value[0] as number);
+    play.speed.value = 1;
+    play.play();
+    play.tick(760 * 3);
+    assert.ok(fast > play.at.value * 5, `${fast} steps and ${play.at.value}`);
+  });
+
+  test("goes one step on and back", () => {
+    play.stepOn();
+    finish();
+    assert.equal(now(), "timeline sends Register to phone-1");
+    play.stepOn();
+    // The second press does not wait for the first.
+    play.stepOn();
+    assert.equal(now(), "phone-1 sends RegistrationRequest to west");
+    assert.equal(play.moving.value, undefined);
+    play.stepOn();
+    play.stepBack();
+    assert.equal(now(), "phone-1 sends RegistrationRequest to west", "back takes away what was on its way");
+    play.stepBack();
+    play.stepBack();
+    play.stepBack();
+    assert.equal(play.row.value, NONE);
+  });
+
+  test("pauses after the message that is on its way, and at once in a silence", () => {
+    play.play();
+    play.pause();
+    assert.equal(play.row.value, NONE);
+    assert.equal(play.moving.value, undefined);
+    play.play();
+    play.tick(1000);
+    play.pause();
+    finish();
+    assert.equal(now(), "timeline sends Register to phone-1");
+  });
+
+  test("runs until something happens", () => {
+    assert.ok(play.runUntil("trouble"));
+    assert.equal(play.isPlaying.value, false);
+    finish();
+    assert.equal(now(), "amf sends DownlinkNasTransport to west");
+    assert.ok(play.runUntil("timer"));
+    finish();
+    assert.equal(now(), "The timer Authentication of amf runs out");
+    assert.ok(play.runUntil({ nodes: new Set([node("smf")]) }));
+    finish();
+    assert.match(now(), /smf/);
+    assert.ok(play.runUntil("report"));
+    finish();
+    assert.match(now(), /reports/);
+    assert.ok(play.runUntil("end"));
+    finish();
+    assert.equal(play.isAtEnd.value, true);
+    assert.equal(play.runUntil("report"), false);
+    assert.equal(play.runUntil("end"), false);
+    assert.equal(play.isAtEnd.value, true);
+  });
+
+  test("goes on from an event that the filters hide", () => {
+    play.goTo(play.steps.value[10] as number);
+    const row = play.row.value;
+    filter.value = { ...phone1, groups: new Set(["N2"]) };
+    assert.equal(play.row.value, row);
+    play.stepOn();
+    finish();
+    assert.ok(play.row.value > row);
+    assert.equal(run.interfaces[run.interface[play.row.value] as number], "n2");
+    play.goTo(row);
+    play.stepBack();
+    assert.ok(play.row.value < row);
+    assert.equal(run.interfaces[run.interface[play.row.value] as number], "n2");
+  });
+
+  test("does nothing without lines", () => {
+    filter.value = { ...phone1, from: 1, to: 0 };
+    play.play();
+    play.stepOn();
+    play.stepBack();
+    assert.equal(play.isPlaying.value, false);
+    assert.equal(play.moving.value, undefined);
+    assert.equal(play.runUntil("end"), false);
+  });
+
+  test("shows what happened at the same moment as the last step, but nothing that is still to come", () => {
+    for (const step of [0, 5, 20]) {
+      const row = play.steps.value[step] as number;
+      play.goTo(row);
+      const { value: seen } = play.seen;
+      assert.ok(seen >= row && seen < (play.steps.value[step + 1] as number));
+      assert.equal(run.time[seen], run.time[row]);
+    }
+  });
+});

@@ -1,0 +1,199 @@
+// Playing a run: which event comes next, what moves now, and how far it is. It knows nothing of a page,
+// and gets the time that passes from outside.
+import { batch, computed, type ReadonlySignal, signal } from "@preact/signals";
+import { kindNumber as kinds, NONE, type Run } from "../run/run.ts";
+import { neverArrived } from "../run/view.ts";
+
+/** How long a message takes to cross the canvas at normal speed, in milliseconds, and how long any other event stays. */
+const MESSAGE = 760;
+const OTHER = 620;
+/** How long a silence is shown, whatever its length is in the run. */
+const SILENT = 900;
+/** Silence from this length on, in nanoseconds, is shown. */
+const NAMED = 1e8;
+
+export const SPEEDS = [0.5, 1, 2, 5, 20] as const;
+
+/** What the canvas shows between two events. */
+export type Moving =
+  /** Nothing happens for this many nanoseconds before the row. */
+  | { is: "silent"; row: number; length: number; share: number }
+  /** The row happens. The share goes from 0 to 1. */
+  | { is: "event"; row: number; share: number };
+
+export type Until = "trouble" | "timer" | "report" | "end" | { nodes: ReadonlySet<number> };
+
+export class Play {
+  readonly run: Run;
+  /** The rows to play, in order. */
+  readonly steps: ReadonlySignal<Int32Array>;
+  /** The last event that happened, or `NONE` before the first. It does not have to be a step. */
+  readonly row = signal(NONE);
+  readonly moving = signal<Moving | undefined>(undefined);
+  readonly isPlaying = signal(false);
+  readonly speed = signal<number>(1);
+
+  /** The last step that happened, or `NONE`. */
+  readonly at = computed(() => stepBefore(this.steps.value, this.row.value + 1));
+  readonly isAtEnd = computed(() => this.at.value === this.steps.value.length - 1);
+  /** The last row of which everybody can see that it happened: with the last step, also all until the next one at the same moment. */
+  readonly seen = computed(() => {
+    const moving = this.moving.value;
+    if (moving?.is === "event") return moving.row;
+    const row = this.row.value;
+    if (row === NONE) return NONE;
+    const { time, count } = this.run;
+    const end = this.steps.value[this.at.value + 1] ?? count;
+    let last = row;
+    while (last + 1 < end && time[last + 1] === time[row]) last += 1;
+    return last;
+  });
+
+  /** The lines can have `NONE` for silences between them. */
+  constructor(run: Run, lines: ReadonlySignal<Int32Array>) {
+    this.run = run;
+    this.steps = computed(() => lines.value.filter((row) => row !== NONE));
+  }
+
+  play(): void {
+    if (this.steps.value.length === 0) return;
+    batch(() => {
+      if (this.isAtEnd.value && !this.moving.value) this.row.value = NONE;
+      this.isPlaying.value = true;
+      if (!this.moving.value) this.#begin(this.at.value + 1);
+    });
+  }
+
+  /** What moves now comes to its end first. */
+  pause(): void {
+    batch(() => {
+      this.isPlaying.value = false;
+      if (this.moving.value?.is === "silent") this.moving.value = undefined;
+    });
+  }
+
+  /** Stops here, before what moves now has happened. */
+  stop(): void {
+    batch(() => {
+      this.isPlaying.value = false;
+      this.moving.value = undefined;
+    });
+  }
+
+  stepOn(): void {
+    batch(() => {
+      this.isPlaying.value = false;
+      const moving = this.moving.value;
+      if (moving) this.#finish(moving.row);
+      else if (!this.isAtEnd.value) this.#begin(this.at.value + 1);
+    });
+  }
+
+  stepBack(): void {
+    batch(() => {
+      const wasMoving = this.moving.value !== undefined;
+      this.stop();
+      if (wasMoving) return;
+      const { value: at } = this.at;
+      // From an event that the filters hide, back leads to the step before it.
+      const isStep = this.steps.value[at] === this.row.value;
+      this.row.value = this.steps.value[isStep ? at - 1 : at] ?? NONE;
+    });
+  }
+
+  /** Everything up to this row has happened. */
+  goTo(row: number): void {
+    batch(() => {
+      this.stop();
+      this.row.value = row;
+    });
+  }
+
+  /** Goes to the next step that fits, and lets only that one play. Tells if there is one. */
+  runUntil(until: Until): boolean {
+    const { value: steps } = this.steps;
+    const fits = matcher(this.run, until);
+    const from = this.moving.value ? stepBefore(steps, this.moving.value.row) + 2 : this.at.value + 1;
+    let at = until === "end" ? steps.length - 1 : from;
+    if (at < from) return false;
+    while (at < steps.length && !fits(steps[at] as number)) at += 1;
+    const row = steps[at];
+    if (row === undefined) return false;
+    batch(() => {
+      this.goTo(steps[at - 1] ?? NONE);
+      this.moving.value = { is: "event", row, share: 0 };
+    });
+    return true;
+  }
+
+  /** Lets this many milliseconds pass. */
+  tick(milliseconds: number): void {
+    batch(() => {
+      let left = milliseconds * this.speed.value;
+      while (left > 0) {
+        const moving = this.moving.value;
+        if (!moving) return;
+        const length = moving.is === "silent" ? SILENT : this.run.kind[moving.row] === kinds.sent ? MESSAGE : OTHER;
+        const rest = (1 - moving.share) * length;
+        if (left < rest) {
+          this.moving.value = { ...moving, share: moving.share + left / length };
+          return;
+        }
+        left -= rest;
+        if (moving.is === "silent") this.moving.value = { is: "event", row: moving.row, share: 0 };
+        else this.#finish(moving.row);
+      }
+    });
+  }
+
+  #begin(step: number): void {
+    const row = this.steps.value[step] as number;
+    const before = this.steps.value[step - 1];
+    const { time } = this.run;
+    const length = (time[row] as number) - (before === undefined ? 0 : (time[before] as number));
+    this.moving.value = length >= NAMED ? { is: "silent", row, length, share: 0 } : { is: "event", row, share: 0 };
+  }
+
+  #finish(row: number): void {
+    this.row.value = row;
+    this.moving.value = undefined;
+    if (!this.isPlaying.value) return;
+    if (this.isAtEnd.value) this.isPlaying.value = false;
+    else this.#begin(this.at.value + 1);
+  }
+}
+
+/** The last step before a row, or `NONE`. */
+export function stepBefore(steps: Int32Array, row: number): number {
+  let low = 0;
+  let high = steps.length;
+  while (low < high) {
+    const middle = (low + high) >> 1;
+    if ((steps[middle] as number) < row) low = middle + 1;
+    else high = middle;
+  }
+  return low - 1;
+}
+
+/** If something goes wrong in this row that somebody looks for: a fault, or a message that does not arrive. */
+export function isTrouble(run: Run, row: number): boolean {
+  return run.kind[row] === kinds.fault || run.kind[row] === kinds.lost || neverArrived(run, row);
+}
+
+function matcher(run: Run, until: Until): (row: number) => boolean {
+  if (typeof until === "object") {
+    const { nodes } = until;
+    return (row) =>
+      run.interface[row] !== NONE && (nodes.has(run.node[row] as number) || nodes.has(run.peer[row] as number));
+  }
+  switch (until) {
+    case "trouble":
+      return (row) => isTrouble(run, row);
+    case "timer":
+      return (row) => run.kind[row] === kinds.timer_expired;
+    case "report":
+      return (row) => run.kind[row] === kinds.reported;
+    case "end":
+      return () => true;
+  }
+}

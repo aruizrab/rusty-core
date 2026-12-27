@@ -1,7 +1,7 @@
 # Web console
 
-The console is a page that shows what happened in a [recorded run](datasets.md): to one phone, message by message,
-and why. It reads the files from your disk in the page itself and sends them nowhere. Later it will also
+The console is a page that plays a [recorded run](datasets.md) on a drawing of its network, message by message, and shows
+what happened to one phone and why. It reads the files from your disk in the page itself and sends them nowhere. Later it will also
 [show a live core](goals.md#a-live-core-runs-in-the-browser).
 
 It is not published yet. To use it, you need [Node.js](https://nodejs.org) 22.18 or newer:
@@ -14,6 +14,27 @@ npm run dev       # Serves it on http://127.0.0.1:8123/
 
 Then choose the directory of a run, or drop it on the page. It takes `events.parquet` if it is there, which is several times
 faster, and otherwise `events.jsonl`. A small example comes with the page.
+
+## Play a run
+
+The network is above, and the same events are below it as a list. At first both follow one phone. *Network* and *Messages* at the top give one of
+the two all the room.
+
+- **Play** (or the space bar) shows one message after the other. In a simulation, they all take no time, so the console gives each
+  the same time to be seen. If nothing happens for 0.1 seconds or more, it names the length and goes on.
+- **One step** on or back is also → and ←. The strip next to the buttons goes to any place, and the red marks above it say where
+  a fault struck or a message got lost.
+- **Run until** goes straight to the next fault or lost message, timer that runs out, or report, and plays only that. Choose
+  a mark on the canvas to run until its next message.
+- **What glows** happens now. While nothing plays, the causes of the chosen event are lit, back to the first.
+- **Many phones** of the same name, such as `meters-1` to `meters-900`, are one mark. Choose it to search in them. The phone
+  that you follow has its own mark next to them. In a large network, gNBs are one mark too.
+- **⚡ on a line or a mark** says that faults struck there until now. Choose it to see the last one.
+- **Words below a mark** are what a phone or gNB last said about itself. In a part of a run, they stay away until it says something.
+- **Move** the canvas or a mark by dragging, or with Shift and the arrow keys. The wheel zooms, as do the buttons at the right.
+  The last of them puts everything back.
+
+The canvas plays what the filters let through, and nothing else.
 
 ## Find your way
 

@@ -1,9 +1,10 @@
 // What the page knows, in one place. Everything on the screen follows from these signals.
-import { computed, signal } from "@preact/signals";
+import { computed, effect, signal } from "@preact/signals";
+import { Play } from "./canvas/play.ts";
 import type { Dataset } from "./run/files.ts";
 import { type About, type Loaded, messageOf, type Part } from "./run/load.ts";
 import { Reader } from "./run/reader.ts";
-import { LIMIT } from "./run/run.ts";
+import { LIMIT, NONE } from "./run/run.ts";
 import { type Filter, type Group, show, spanOf } from "./run/view.ts";
 
 export type Screen =
@@ -39,6 +40,35 @@ export const shown = computed(() =>
     ? show(screen.value.run, filter.value)
     : { lines: new Int32Array(), hidden: new Int32Array(), events: 0 },
 );
+
+/** What the network canvas plays: the lines of the list, so the filters count for both. */
+export const play = computed(() => {
+  const now = screen.value;
+  return now.is === "run" ? new Play(now.run, linesShown) : undefined;
+});
+const linesShown = computed(() => shown.value.lines);
+
+/** The event that the list and the details are at: the one that plays, or the one that was chosen. */
+export const current = computed(() => {
+  const player = play.value;
+  return player?.isPlaying.value ? (player.moving.value?.row ?? player.row.value) : chosen.value;
+});
+
+// What is chosen is also the place of the playback, whichever of the two changes.
+effect(() => {
+  const player = play.value;
+  if (!player || player.isPlaying.value || player.moving.value) return;
+  const row = player.row.value;
+  if (row >= 0 && row !== chosen.peek()) choose(row);
+});
+effect(() => {
+  const row = chosen.value;
+  const player = play.peek();
+  if (row !== undefined && player && row !== player.row.peek()) player.goTo(row);
+});
+
+/** Which parts of an open run are on the screen. */
+export const layout = signal<"network" | "both" | "messages">("both");
 
 let reader: Reader | undefined;
 
@@ -107,11 +137,15 @@ export async function openPart(about: About, part: Part): Promise<void> {
 
 export function follow(node: number | undefined): void {
   phone.value = node;
+  const player = play.value;
+  player?.stop();
+  // The place in the run stays, but why something happened to another phone is not the question any more.
+  if (node !== undefined && player && player.run.phone[chosen.value ?? NONE] !== node) trail.value = [];
   // The new phone may have nothing that these let through.
   groups.value = new Set();
   procedure.value = undefined;
 }
 
 export function choose(row: number): void {
-  if (chosen.value !== row) trail.value = [...trail.value.slice(-99), row];
+  if (chosen.value !== row) trail.value = [...trail.peek().slice(-99), row];
 }

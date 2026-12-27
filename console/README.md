@@ -19,6 +19,8 @@ npm run build     # Write the page to dist/.
 
 - `src/run` reads a run and answers questions about it. It knows nothing of the page. `src/state.ts` holds what is on the screen, and `src/ui`
   draws it. The files are read in a worker, which hands the columns over to the page.
+- `src/canvas` is the network with its playback. It takes only a run, so another page can show it alone: `showNetwork` in
+  `network.js`, with `network.css`, `worker.js` and the tokens of [Style](../docs/style/README.md).
 - `example` is a small run that the page offers and the tests read. After a change of the tables, record it again and copy
   `events.parquet`, `events.jsonl` and `manifest.json`: `cargo run -- sim console/example/scenario.yaml runs/example`.
 - `src/generated` has the messages of the [control API](../crates/portable/control/proto), made from its definition by
