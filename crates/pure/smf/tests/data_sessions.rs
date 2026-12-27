@@ -2180,6 +2180,29 @@ fn a_session_stays_if_its_tunnel_does_not_come_back() {
     assert_eq!(core.rules().fars[&FarId(2)].action, ApplyAction::FORW);
 }
 
+/// What the gNB says about the new tunnel gets lost. The next packet for the phone starts all over.
+#[test]
+fn a_session_does_not_wait_forever_for_its_tunnel() {
+    let (mut core, context, transfer) = suspended();
+    core.activate(context);
+    assert_eq!(core.updated().0, Ok(again(&transfer)));
+    core.network.after(Duration::ZERO);
+    let changes = core.network.after(SECONDS * 59).1;
+    assert_eq!(changes, []);
+    let changes = core.network.after(SECONDS).1;
+    assert_eq!(changes.len(), 1);
+    assert_suspended(&core);
+    assert_eq!(core.sent(), []);
+    // The answer comes after all.
+    let (late, sent) = core.gnb_says(context, gnb_is_ready());
+    assert_eq!(late.unwrap_err().error, nsmf::Error::SystemFailure);
+    assert_eq!(sent, []);
+    core.activate(context);
+    assert_eq!(core.updated().0, Ok(again(&transfer)));
+    core.gnb_says(context, gnb_is_ready()).0.unwrap();
+    assert_tunnel(&core, Ipv4Addr::new(192, 0, 2, 1));
+}
+
 /// The AMF does not wait for the UPF between its requests.
 #[test]
 fn a_new_tunnel_waits_for_the_end_of_the_old_one() {

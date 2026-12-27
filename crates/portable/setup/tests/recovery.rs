@@ -5,13 +5,15 @@
     reason = "clippy.toml allows it in tests, but not in what tests call"
 )]
 
+use std::{net::Ipv4Addr, time::Duration};
+
 use rusty_core_amf as amf;
-use rusty_core_codec::nas::GmmCause;
+use rusty_core_codec::{nas::GmmCause, session::SessionType};
 use rusty_core_node::{EventKind, NodeId, Observer, RunEvent, Time};
 use rusty_core_scenario::Scenario;
 use rusty_core_setup::{AnyNode, Between, Event, Message, Simulation, Timer};
 use rusty_core_sim::Sim;
-use rusty_core_types::Supi;
+use rusty_core_types::{PduSessionId, Supi};
 use rusty_core_udm as udm;
 use rusty_core_ue as ue;
 use serde_json::Value;
@@ -273,4 +275,47 @@ fn nothing_happens_once_everyone_is_registered() {
     run.until(1);
     assert_eq!(run.until(3600).0, []);
     run.assert_registered();
+}
+
+/// A phone comes back after a pause, and the first messages of one node get lost. It pings all the
+/// time, and gets answers again in the end.
+#[test]
+fn a_session_gets_its_user_plane_back_after_lost_messages() {
+    let gnb = "tracking_area: \"000001\"";
+    for (interface, from) in [("radio", "gnb-1"), ("n2", "gnb-1"), ("n2", "amf")] {
+        for count in 1..=5 {
+            let fault = format!(
+                "faults:\n  loss: {{at: 19s, do: drop, interface: {interface}, from: {from}, count: {count}}}\ntimeline:"
+            );
+            let scenario = ONE_REGISTRATION
+                .replacen("timeline:", &fault, 1)
+                .replace(gnb, &format!("{gnb}\n    inactivity_timer: 5s"))
+                .replace("at: 2s", "at: 1h");
+            let scenario = Scenario::parse(&scenario).unwrap();
+            let Simulation { mut sim, names, .. } = Simulation::new(&scenario).unwrap();
+            let phone = *names.iter().find(|(_, name)| *name == "phone-1").unwrap().0;
+            let session = PduSessionId::new(1).unwrap();
+            sim.run_until(second(2), &mut ());
+            let open = ue::Command::OpenSession {
+                session,
+                dnn: None,
+                session_type: SessionType::Ipv4,
+            };
+            sim.send(phone, phone, open.into(), &mut ());
+            let mut log = Log::default();
+            // After five tries without an answer, the phone waits a minute (TS 24.501 §5.6.1.7).
+            for at in 20..200 {
+                sim.run_until(second(at), &mut ());
+                let to = Ipv4Addr::new(198, 51, 100, 1);
+                let ping = ue::Command::Ping { session, to };
+                sim.send(phone, phone, ping.into(), &mut ());
+                if at >= 190 {
+                    sim.run_until(second(at).after(Duration::from_millis(1)), &mut log);
+                }
+            }
+            let is_answer =
+                |event: &Event| matches!(event, Event::Phone(ue::Event::PingAnswered { .. }));
+            assert_eq!(log.count(is_answer), 10, "{interface} from {from}, {count}");
+        }
+    }
 }

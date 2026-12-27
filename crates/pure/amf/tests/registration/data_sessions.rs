@@ -1,6 +1,9 @@
 //! Which SMF gets what a phone and its gNB say about sessions, and what goes back. The
 //! contents are made up, because the AMF does not read them.
 
+use std::collections::VecDeque;
+use std::time::Duration;
+
 use rusty_core_amf::{Event, Message as Sent};
 use rusty_core_codec::{
     nas::{
@@ -37,6 +40,9 @@ pub(crate) const SECOND: SmContextRef = SmContextRef(2);
 pub(crate) fn session(number: u8) -> PduSessionId {
     PduSessionId::new(number).unwrap()
 }
+
+/// After this time, the AMF takes an answer of the gNB for lost.
+const ANSWER_TIMEOUT: Duration = Duration::from_secs(5);
 
 fn container(octet: u8) -> NasContainer {
     NasContainer(vec![0x2E, octet])
@@ -171,7 +177,7 @@ pub(crate) fn transferred(result: Result<Transferred, namf::Error>) -> [Sent; 1]
     [Sent::Namf(response)]
 }
 
-/// Has the gNB set the session up, which it has not answered yet.
+/// Has the gNB set the session up, which it does not have. It has not answered yet.
 pub(crate) fn offer(network: &mut Network, number: u8) {
     let log = transfer(network, SMF, number, ToGnb::SetUp(Transfer(vec![1])));
     assert_eq!(log.smf, transferred(Ok(Transferred::Initiated)));
@@ -607,20 +613,192 @@ fn a_late_answer_of_the_gnb_is_not_taken_for_one_about_the_new_session() {
     assert_eq!(log.reported, [Event::Ignored, Event::Ignored]);
 }
 
-/// The gNB refuses a session that it has already, and keeps the one that it has
-/// (TS 38.413 §8.2.1.4).
+/// The gNB would refuse a session that it has already (TS 38.413 §8.2.1.4). If its answer was lost,
+/// the SMF does not know that it has it.
 #[test]
-fn a_session_that_the_gnb_refuses_to_set_up_again_is_still_released() {
+fn a_session_that_the_gnb_may_have_is_released_first() {
+    let (mut network, mut phone) = registered();
+    open(&mut network, &mut phone, 5, FIRST);
+    offer(&mut network, 5);
+    let release = own_release(&network, 5);
+    for is_answered in [false, true] {
+        let log = transfer(&mut network, SMF, 5, ToGnb::SetUp(Transfer(vec![5])));
+        assert_eq!(log.n2, std::slice::from_ref(&release));
+        // The SMF does not have to wait for that.
+        assert_eq!(log.smf, transferred(Ok(Transferred::Initiated)));
+        if !is_answered {
+            // Nobody wants to know any more how the first setup went.
+            gnb_set_up(&mut network, &[5], &[]).assert_silent();
+        }
+        let log = gnb_released(&mut network, &[5]);
+        assert_eq!(log.smf, []);
+        assert!(matches!(
+            log.n2[..],
+            [ngap::Message::PduSessionResourceSetupRequest(_)]
+        ));
+        let log = gnb_set_up(&mut network, &[5], &[]);
+        assert_eq!(update(&log.smf).operation.context, FIRST);
+    }
+}
+
+/// If the session ends or has to go in the meantime, nothing comes after the release.
+#[test]
+fn a_session_that_ends_is_not_set_up_again() {
+    for is_replaced in [false, true] {
+        let (mut network, mut phone) = registered();
+        open(&mut network, &mut phone, 5, FIRST);
+        offer(&mut network, 5);
+        transfer(&mut network, SMF, 5, ToGnb::SetUp(Transfer(vec![1])));
+        if is_replaced {
+            open(&mut network, &mut phone, 5, SECOND);
+        } else {
+            let log = transfer(&mut network, SMF, 5, ToGnb::Release(Transfer(vec![2])));
+            assert_eq!(log.n2.len(), 1);
+        }
+        let log = gnb_released(&mut network, &[5]);
+        log.assert_silent();
+        assert_eq!(log.reported, []);
+    }
+}
+
+/// Only the answer to the release is lost.
+#[test]
+fn a_new_session_does_not_need_the_answer_to_the_release() {
     let (mut network, mut phone) = registered();
     open(&mut network, &mut phone, 5, FIRST);
     offer(&mut network, 5);
     gnb_set_up(&mut network, &[5], &[]);
+    open(&mut network, &mut phone, 5, SECOND);
     offer(&mut network, 5);
-    gnb_set_up(&mut network, &[], &[5]);
+    let log = gnb_set_up(&mut network, &[5], &[]);
+    assert_eq!(update(&log.smf).operation.context, SECOND);
+}
 
-    let log = say(&mut network, &mut phone, wish(5));
+/// A gNB behind two lines that keep the order of the messages, but can be slow or lose some.
+#[derive(Default)]
+struct SlowGnb {
+    /// The tunnel of the session. Each setup makes another one.
+    tunnel: Option<u8>,
+    tunnels: u8,
+    to_gnb: VecDeque<ngap::Message>,
+    to_amf: VecDeque<Answer>,
+}
 
-    assert_eq!(log.n2, [own_release(&network, 5)]);
+#[derive(Debug)]
+enum Answer {
+    SetUp(u8),
+    Refused,
+    Released,
+}
+
+impl SlowGnb {
+    /// The SMF wants the session set up, for the first time or again.
+    fn ask(&mut self, network: &mut Network) {
+        let log = transfer(network, SMF, 5, ToGnb::SetUp(Transfer(vec![1])));
+        assert_eq!(log.smf, transferred(Ok(Transferred::Initiated)));
+        self.to_gnb.extend(log.n2);
+    }
+
+    /// The gNB gets the next message, and answers it.
+    fn work(&mut self) {
+        let answer = match self.to_gnb.pop_front() {
+            Some(ngap::Message::PduSessionResourceSetupRequest(_)) => {
+                if self.tunnel.is_none() {
+                    self.tunnels += 1;
+                    self.tunnel = Some(self.tunnels);
+                    Answer::SetUp(self.tunnels)
+                } else {
+                    Answer::Refused
+                }
+            }
+            Some(ngap::Message::PduSessionResourceReleaseCommand(_)) => {
+                self.tunnel = None;
+                Answer::Released
+            }
+            None => return,
+            other => panic!("unexpected {other:?}"),
+        };
+        self.to_amf.push_back(answer);
+    }
+
+    /// The AMF gets the next answer. Returns the tunnel of which the SMF hears then.
+    fn answer(&mut self, network: &mut Network) -> Option<u8> {
+        let log = match self.to_amf.pop_front()? {
+            Answer::SetUp(tunnel) => {
+                let transfer = Transfer(vec![tunnel]);
+                let session = session(5);
+                network.n2(PduSessionResourceSetupResponse {
+                    amf_ue_id: network.id,
+                    ran_ue_id: network.ran_id(),
+                    set_up: Some(vec![SessionItem { session, transfer }]),
+                    failed: None,
+                    diagnostics: None,
+                })
+            }
+            Answer::Refused => gnb_set_up(network, &[], &[5]),
+            Answer::Released => gnb_released(network, &[5]),
+        };
+        self.to_gnb.extend(log.n2);
+        if log.smf.is_empty() {
+            return None;
+        }
+        match &update(&log.smf).operation.gnb {
+            Some(FromGnb::SetUp(Transfer(tunnel))) => Some(tunnel[0]),
+            other => panic!("unexpected {other:?}"),
+        }
+    }
+}
+
+/// Whatever is slow or lost, the SMF only hears of the tunnel that the gNB has, and is not left
+/// without one for good.
+#[test]
+fn the_smf_only_hears_of_the_tunnel_that_the_gnb_has() {
+    let mut random: u32 = 1;
+    let mut heard = [0, 0];
+    for _ in 0..500 {
+        let (mut network, mut phone) = registered();
+        open(&mut network, &mut phone, 5, FIRST);
+        let mut gnb = SlowGnb::default();
+        gnb.ask(&mut network);
+        for step in 0..30 {
+            random = random.wrapping_mul(1_103_515_245).wrapping_add(12_345);
+            let loses = (random >> 16).is_multiple_of(4);
+            // It goes well in the end.
+            let is_last = step >= 20;
+            if step == 20 {
+                network.wait(Duration::from_secs(30));
+                (gnb.to_gnb, gnb.to_amf) = Default::default();
+                gnb.ask(&mut network);
+            }
+            match (random >> 20) % 5 {
+                0 if !is_last => gnb.ask(&mut network),
+                1 if !is_last => {
+                    network.wait(Duration::from_secs(1));
+                }
+                2 if loses && !is_last => {
+                    gnb.to_gnb.pop_front();
+                }
+                3 if loses && !is_last => {
+                    gnb.to_amf.pop_front();
+                }
+                choice => {
+                    if is_last || choice % 2 == 0 {
+                        gnb.work();
+                    }
+                    if (is_last || choice % 2 == 1)
+                        && let Some(tunnel) = gnb.answer(&mut network)
+                    {
+                        assert_eq!(Some(tunnel), gnb.tunnel);
+                        assert_eq!(gnb.to_gnb, [], "it is about to change");
+                        heard[usize::from(is_last)] += 1;
+                    }
+                }
+            }
+        }
+    }
+    let [before, after] = heard;
+    assert!(before > 100, "{before}");
+    assert_eq!(after, 500);
 }
 
 /// An answer that the gNB left out does not hold up the later ones.
@@ -1189,9 +1367,10 @@ fn an_answer_for_the_connection_before_does_not_reach_the_new_gnb() {
     }
 }
 
-/// A connected phone can miss a user plane too, and does not lose the one that it has.
+/// A connected phone can miss a user plane too. It does not ask for one that it has, so a message
+/// was lost if the gNB has it (TS 24.501 §5.6.1.1).
 #[test]
-fn a_connected_phone_gets_only_what_it_misses() {
+fn a_connected_phone_gets_what_it_misses() {
     let (mut network, mut phone, asked) = waiting();
     // It asks again before all is done.
     let request = wants_to_send(&network);
@@ -1201,15 +1380,55 @@ fn a_connected_phone_gets_only_what_it_misses() {
     let log = answer_update(&mut network, &asked[1], REFUSED);
     assert_eq!(answer(&mut phone, &log), accept(&[6, 9]));
 
+    // The gNB still works on the first one, and then it is late.
+    network.wait(Duration::from_millis(4999));
+    let log = say_to_amf(&mut network, &mut phone, request.clone());
+    let asked = activations(&log.smf);
+    assert_eq!(asked.len(), 1);
+    assert_eq!(asked[0].operation.context, SECOND);
+    let log = answer_update(&mut network, &asked[0], REFUSED);
+    assert_eq!(answer(&mut phone, &log), accept(&[6, 9]));
+    network.wait(Duration::from_millis(1));
     let log = say_to_amf(&mut network, &mut phone, request);
     let asked = activations(&log.smf);
-    let [asked] = &asked[..] else {
-        panic!("unexpected {asked:?}");
-    };
-    assert_eq!(asked.operation.context, SECOND);
-    let log = answer_update(&mut network, asked, Ok(activated(6)));
+    assert_eq!(asked.len(), 2);
+    let log = answer_update(&mut network, &asked[0], Ok(activated(5)));
+    assert_eq!(log.n2, [own_release(&network, 5)]);
+    assert_set_up_again(&gnb_released(&mut network, &[5]).n2[0], 5);
+    let log = answer_update(&mut network, &asked[1], Ok(activated(6)));
     assert_set_up_again(&log.n2[0], 6);
     assert_eq!(answer(&mut phone, &log), accept(&[9]));
+}
+
+/// The phone asks for its sessions again after the gNB took long to set them up. Returns the new questions, of
+/// which the SMF has answered the one about session 6.
+fn asking_again() -> (Network, SecurityContext, Vec<Request<UpdateSmContext>>) {
+    let (mut network, mut phone, asked) = waiting();
+    for (asked, number) in asked.iter().zip([5, 6]) {
+        answer_update(&mut network, asked, Ok(activated(number)));
+    }
+    network.wait(ANSWER_TIMEOUT);
+    let request = wants_to_send(&network);
+    let asked = activations(&say_to_amf(&mut network, &mut phone, request).smf);
+    assert_eq!(asked.len(), 2);
+    let log = answer_update(&mut network, &asked[1], Ok(activated(6)));
+    assert_eq!(log.n2, [own_release(&network, 6)]);
+    (network, phone, asked)
+}
+
+/// The request of the phone and the answer of the gNB crossed, so nothing was lost.
+#[test]
+fn a_session_is_not_set_up_again_if_the_gnb_answers_first() {
+    for succeeds in [true, false] {
+        let (mut network, mut phone, asked) = asking_again();
+        let (set_up, failed): (&[u8], &[u8]) = if succeeds { (&[5], &[]) } else { (&[], &[5]) };
+        let log = gnb_set_up(&mut network, set_up, failed);
+        assert_eq!(update(&log.smf).operation.context, FIRST);
+        let log = answer_update(&mut network, &asked[0], Ok(activated(5)));
+        assert_eq!(log.n2.len(), 1, "only the answer to the phone");
+        let without = if succeeds { &[9][..] } else { &[5, 9] };
+        assert_eq!(answer(&mut phone, &log), accept(without));
+    }
 }
 
 fn say_to_amf(
