@@ -153,8 +153,9 @@ impl Smf {
         };
         let session = self.data_sessions.contexts.get_mut(&id);
         match session.map(|session| (&mut session.stage, session.user_plane)) {
-            // If the old gNB was setting it up again, its answer comes later or never.
-            Some((Stage::Active | Stage::Activating, Some(seid))) => {
+            // If the old gNB was setting it up, for the first time or again, its answer comes later or
+            // never. It did so before it sent the phone away, or the new one would not have the session.
+            Some((Stage::Active | Stage::Activating | Stage::Offering(_), Some(seid))) => {
                 self.connect(id, seid, tunnel, (update, true), ctx);
             }
             // The UPF is still busy with the tunnel before.

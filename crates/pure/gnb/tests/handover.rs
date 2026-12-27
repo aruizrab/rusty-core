@@ -31,7 +31,9 @@ use rusty_core_codec::{
     session::{Ambr, BitRate},
     traffic::TunnelDatagram,
 };
-use rusty_core_gnb::{Downlink, DropReason, Event, Message, ReleaseReason, Uplink};
+use rusty_core_gnb::{
+    Downlink, DropReason, Event, HandoverCause, HandoverPath, Message, ReleaseReason, Uplink,
+};
 use rusty_core_node::Time;
 use rusty_core_types::{Qfi, Tai, Teid};
 
@@ -142,14 +144,18 @@ fn cancel(cause: Cause) -> Did {
 }
 
 fn stays(cause: Cause) -> Did {
-    let cause = Some(cause);
+    let cause = Some(HandoverCause::N2(cause));
     let phone = PHONE;
     Did::Reported(Event::HandoverFailed { phone, cause })
 }
 
 fn requested() -> Did {
     let (phone, to) = (PHONE, OTHER_GNB);
-    Did::Reported(Event::HandoverRequested { phone, to })
+    Did::Reported(Event::HandoverRequested {
+        phone,
+        to,
+        path: HandoverPath::N2,
+    })
 }
 
 const fn unexpected(from: rusty_core_node::NodeId) -> Did {
@@ -243,6 +249,9 @@ fn a_phone_that_hears_another_gnb_better_goes_there() {
         bench.send(UPF, packet(1)),
         [Did::Reported(Event::PacketDropped(DropReason::BetweenGnbs))]
     );
+    let lost: Vec<_> = bench.gnb().lost_between_gnbs().collect();
+    assert_eq!(lost.len(), 1);
+    assert_eq!((lost[0].0, lost[0].1.packets), (PHONE, 1));
     // The phone hears nothing more.
     let reason = ReleaseReason::Command(Some(DONE));
     assert_eq!(
@@ -689,7 +698,9 @@ fn a_phone_without_a_session_that_works_is_refused() {
         };
         [
             Did::ToAmf(failure.into()),
-            Did::Reported(Event::PhoneNotTaken { cause }),
+            Did::Reported(Event::PhoneNotTaken {
+                cause: HandoverCause::N2(cause),
+            }),
         ]
     };
     let none = failed(CauseRadioNetwork::HoFailureInTarget5gcNgranNodeOrTargetSystem);
@@ -762,7 +773,9 @@ fn only_so_many_phones_can_be_on_their_way() {
     };
     let refusal = [
         Did::ToAmf(failure.into()),
-        Did::Reported(Event::PhoneNotTaken { cause }),
+        Did::Reported(Event::PhoneNotTaken {
+            cause: HandoverCause::N2(cause),
+        }),
     ];
     assert_eq!(bench.amf(request.clone()), refusal);
 

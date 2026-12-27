@@ -809,7 +809,7 @@ impl Aper for UserLocation {
 ///
 /// The highest bit of each number stands for algorithm 1, such as 128-NEA1, the
 /// next one for algorithm 2, and so on. Algorithm 0 has no bit.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct UeSecurityCapabilities {
     /// Ciphering on NR.
     pub nr_encryption: u16,

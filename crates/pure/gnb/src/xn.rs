@@ -15,9 +15,8 @@ use core::time::Duration;
 use rusty_core_codec::{
     ngap::{CriticalityDiagnostics, PlmnSupport, ServedGuami, SupportedTa, TimeToWait},
     xnap::{
-        self, AmfRegion, Cause, CauseMisc, CauseProtocol, ErrorIndication,
-        HandoverPreparationFailure, Message as Xnap, Sender, TrackingAreas, XnSetupFailure,
-        XnSetupRequest, XnSetupResponse,
+        self, AmfRegion, Cause, CauseMisc, CauseProtocol, ErrorIndication, Message as Xnap, Sender,
+        TrackingAreas, XnSetupFailure, XnSetupRequest, XnSetupResponse,
     },
 };
 use rusty_core_node::{NodeId, TimerId};
@@ -38,7 +37,8 @@ const PRECEDENCE: Duration = Duration::from_secs(1);
 const MAX_AMF_REGIONS: usize = 16;
 
 const UNSPECIFIED: Cause = Cause::Misc(CauseMisc::Unspecified);
-const WRONG_STATE: Cause = Cause::Protocol(CauseProtocol::MessageNotCompatibleWithReceiverState);
+pub(crate) const WRONG_STATE: Cause =
+    Cause::Protocol(CauseProtocol::MessageNotCompatibleWithReceiverState);
 
 /// What the gNB knows about its connections to other gNBs.
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -69,6 +69,12 @@ impl Links {
                 self.amfs.push(*guami);
             }
         }
+    }
+
+    /// Whether the gNB is connected to an AMF of the same group as this one.
+    pub(crate) fn belongs_to_group_of(&self, amf: &Guami) -> bool {
+        let group = |it: &Guami| (it.plmn, it.amf.region());
+        self.amfs.iter().any(|own| group(own) == group(amf))
     }
 
     fn regions(&self) -> Vec<AmfRegion> {
@@ -123,11 +129,17 @@ impl Config {
     }
 }
 
-/// Sends a message to another gNB.
-fn send_xn(gnb: NodeId, message: impl Into<Xnap>, ctx: &mut Ctx<'_>) {
+/// Sends a message to another gNB. Returns whether it could be encoded.
+pub(crate) fn send_xn(gnb: NodeId, message: impl Into<Xnap>, ctx: &mut Ctx<'_>) -> bool {
     match message.into().encode() {
-        Ok(octets) => ctx.send(gnb, Message::Xn(octets)),
-        Err(error) => ctx.emit(|| Event::Unsendable(error)),
+        Ok(octets) => {
+            ctx.send(gnb, Message::Xn(octets));
+            true
+        }
+        Err(error) => {
+            ctx.emit(|| Event::Unsendable(error));
+            false
+        }
     }
 }
 
@@ -255,15 +267,22 @@ impl Gnb {
                 gnb,
                 cause: error.cause,
             }),
-            // Phones do not move over Xn yet (issue #203).
-            Xnap::HandoverRequest(request) => {
-                let failure = HandoverPreparationFailure {
-                    source_id: request.source_id,
-                    cause: Some(WRONG_STATE),
-                    diagnostics: ignored,
-                };
-                send_xn(gnb, failure, ctx);
-                ctx.emit(|| Event::Unexpected { from: gnb });
+            Xnap::HandoverRequest(request) => self.expect_over_xn(gnb, request, ignored, ctx),
+            Xnap::HandoverRequestAcknowledge(answer) => {
+                self.taken_over_xn(gnb, &answer, ctx);
+                report_ignored(gnb, ignored, ctx);
+            }
+            Xnap::HandoverPreparationFailure(failure) => {
+                self.refused_over_xn(gnb, &failure, ctx);
+                report_ignored(gnb, ignored, ctx);
+            }
+            Xnap::HandoverCancel(cancel) => {
+                self.cancelled_over_xn(gnb, &cancel, ctx);
+                report_ignored(gnb, ignored, ctx);
+            }
+            Xnap::UeContextRelease(release) => {
+                self.phone_moved(gnb, &release, ctx);
+                report_ignored(gnb, ignored, ctx);
             }
             _ => ctx.emit(|| Event::Unexpected { from: gnb }),
         }
@@ -321,6 +340,7 @@ impl Gnb {
                 ctx.cancel_timer(timer);
             }
         }
+        self.forget_those_from(gnb, ctx);
         if is_new {
             ctx.emit(|| Event::XnSetUp { gnb });
         }

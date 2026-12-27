@@ -84,8 +84,16 @@ impl DataSessions {
         self.by_phone.entry(phone).or_default().insert(id, session);
     }
 
+    /// The UPF gets the packets of the phone somewhere else now.
+    pub(crate) fn change_uplink(&mut self, phone: RanUeNgapId, id: PduSessionId, uplink: Tunnel) {
+        let sessions = self.by_phone.get_mut(&phone);
+        if let Some(session) = sessions.and_then(|sessions| sessions.get_mut(&id)) {
+            session.uplink = uplink;
+        }
+    }
+
     /// Returns whether the phone had the session.
-    fn remove(&mut self, phone: RanUeNgapId, id: PduSessionId) -> bool {
+    pub(crate) fn remove(&mut self, phone: RanUeNgapId, id: PduSessionId) -> bool {
         let Some(sessions) = self.by_phone.get_mut(&phone) else {
             return false;
         };
@@ -165,9 +173,7 @@ pub(crate) const fn failure(cause: CauseRadioNetwork) -> SetupFailureTransfer {
 
 /// Checks whether the gNB can do what the SMF asks (§8.2.1.4). The clause leaves the
 /// causes to us.
-fn check(transfer: &Transfer) -> Result<Accepted, SetupFailureTransfer> {
-    let request = SetupRequestTransfer::decode(&transfer.0);
-    let request = request.map_err(|error| error.setup_failure())?;
+fn check(request: SetupRequestTransfer) -> Result<Accepted, SetupFailureTransfer> {
     if matches!(request.uplink.address, TunnelAddress::V6(_)) {
         // This gNB only has an IPv4 address.
         let cause = Cause::Transport(CauseTransport::TransportResourceUnavailable);
@@ -214,6 +220,11 @@ impl Gnb {
             return;
         };
         self.sessions_change(connection, ctx);
+        if let (Some(ambr), Some(context)) =
+            (request.ue_ambr, self.handovers.contexts.get_mut(&ran_ue_id))
+        {
+            context.ambr = Some(ambr);
+        }
         // The phone gets this one also if no session can be set up.
         if let (Some(phone), Some(nas)) = (connection.phone, request.nas) {
             ctx.send(phone, Message::Downlink(Downlink::Nas(nas)));
@@ -229,6 +240,14 @@ impl Gnb {
             let outcome = match connection.phone {
                 // The AMF may not know yet that the phone is gone.
                 None => Err(failure(CauseRadioNetwork::RadioConnectionWithUeLost)),
+                Some(_) if self.handovers.has_left(ran_ue_id) => {
+                    let is_on_xn = self.handovers.on_xn(ran_ue_id).is_some();
+                    Err(failure(if is_on_xn {
+                        CauseRadioNetwork::XnHandoverTriggered
+                    } else {
+                        CauseRadioNetwork::NgIntraSystemHandoverTriggered
+                    }))
+                }
                 Some(_) if !is_single || self.sessions.has(ran_ue_id, session) => {
                     Err(failure(CauseRadioNetwork::MultiplePduSessionIdInstances))
                 }
@@ -271,7 +290,7 @@ impl Gnb {
         ctx: &mut Ctx<'_>,
     ) -> Result<SetupResponseTransfer, SetupFailureTransfer> {
         let session = wanted.session;
-        let admitted = self.admit(ran_ue_id, session, wanted.slice, &wanted.transfer)?;
+        let admitted = self.admit_transfer(ran_ue_id, session, wanted.slice, &wanted.transfer)?;
         ctx.emit(|| Event::SessionSetUp { phone, session });
         let downlink = (wanted.nas).map_or(Downlink::SessionReady { session }, Downlink::Nas);
         ctx.send(phone, Message::Downlink(downlink));
@@ -282,19 +301,32 @@ impl Gnb {
         })
     }
 
-    /// Sets up a session that the phone does not have here, if the gNB can do what the SMF asks.
-    pub(crate) fn admit(
+    /// The same as [`Self::admit`], with what the SMF sent.
+    pub(crate) fn admit_transfer(
         &mut self,
         ran_ue_id: RanUeNgapId,
         session: PduSessionId,
         slice: Snssai,
         transfer: &Transfer,
     ) -> Result<Admitted, SetupFailureTransfer> {
+        let request = SetupRequestTransfer::decode(&transfer.0);
+        let request = request.map_err(|error| error.setup_failure())?;
+        self.admit(ran_ue_id, session, slice, request)
+    }
+
+    /// Sets up a session that the phone does not have here, if the gNB can do what the SMF asks.
+    pub(crate) fn admit(
+        &mut self,
+        ran_ue_id: RanUeNgapId,
+        session: PduSessionId,
+        slice: Snssai,
+        wanted: SetupRequestTransfer,
+    ) -> Result<Admitted, SetupFailureTransfer> {
         let Accepted {
             request,
             flows,
             failed_flows,
-        } = check(transfer)?;
+        } = check(wanted)?;
         let downlink = self.sessions.new_tunnel();
         let admitted = Admitted {
             downlink: Tunnel {
