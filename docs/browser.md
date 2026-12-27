@@ -15,6 +15,19 @@ The directory then has all that a page needs: `core.js`, which the page imports,
 the code that loads it. Keep them together and serve them from the origin of the page, with the type
 `application/wasm` for the file that ends in `.wasm`.
 
+## Browsers
+
+| Browser | Oldest version |
+| --- | --- |
+| Chrome, Edge, and Chrome for Android | 119 |
+| Firefox, also for Android | 121 |
+| Safari, also on iPhones and iPads | 17.4 |
+
+These are the oldest versions that have everything that the core uses, according to version 8.1.14 of MDN's
+[browser-compat-data](https://github.com/mdn/browser-compat-data). The newest part is
+[`Promise.withResolvers`](https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/Promise/withResolvers).
+In older ones it stops before it starts. CI uses the current Chrome, and Firefox 162 was tried by hand. Safari was not tried.
+
 ## Use it
 
 ```js

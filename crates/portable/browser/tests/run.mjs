@@ -26,8 +26,18 @@ const files = {
   "/scenario.yaml": () => readFile(join(here, "../../../../scenarios/first-dataset.yaml")),
   "/snapshot.json": () => readFile(join(work, "snapshot.json")),
 };
+/** The files of the core. Below some paths, one of them is missing or damaged. */
+function fileOfCore(path) {
+  const [, state, kind, name] = path.match(/^\/(?:(without|damaged)-(wasm|worker)\/)?(.*)$/);
+  if (state && name.endsWith({ wasm: ".wasm", worker: "worker.js" }[kind])) {
+    if (state === "without") throw new Error("left out");
+    return "not what it should be";
+  }
+  return readFile(join(site, name));
+}
+
 const { error, measurements = {} } = await openPage({
-  file: (path) => (files[path] ?? (() => readFile(join(site, path))))(),
+  file: (path) => (files[path] ?? (() => fileOfCore(path)))(),
   keep: (path, content) => writeFile(join(work, path), content),
   profile: join(work, "profile"),
 });

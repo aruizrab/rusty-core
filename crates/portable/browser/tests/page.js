@@ -135,6 +135,14 @@ const tests = {
     await fails(core.call("Hello"), 1, "the core was closed");
   },
 
+  async "a missing or damaged file is an error at the start"() {
+    for (const path of ["without-wasm", "damaged-wasm", "without-worker"]) {
+      const { Core } = await import(`/${path}/core.js`);
+      const error = await new Core().call("Hello").catch((error) => error);
+      check(error.code === 14 && error.message.startsWith("the core cannot start: "), `${path}: ${error}`);
+    }
+  },
+
   async "errors come back, and the core goes on"() {
     const core = new Core();
     await fails(core.call("Fly"), 12, "Fly");
