@@ -226,8 +226,9 @@ impl<W: Write> Observers<'_, W> {
             if !self.has_warned_of_gap && recording.has_gaps() {
                 self.has_warned_of_gap = true;
                 warn(format_args!(
-                    "events are missing in {directory}, because this machine cannot record them as \
-                     fast as they come. The core goes on, and the manifest says which"
+                    "events are left out of {directory}, because this machine cannot record them \
+                     as fast as they come. The core goes on. If the recording does not end before \
+                     them, `missing` in its manifest says which"
                 ));
             }
         }

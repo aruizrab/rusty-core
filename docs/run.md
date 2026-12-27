@@ -28,9 +28,11 @@ configuration decides:
 
 - `false`: the core waits, so the recording is complete, but phones notice the wait.
 - `true`: the core goes on, and events are missing in the recording. The program says so once, and
-  [`missing`](datasets.md#repeat-a-run) in the manifest says which. Measurements are never missing.
+  [`missing`](datasets.md#repeat-a-run) in the manifest says which. Measurements are never missing. The core still waits
+  if what it prints goes to a file on a disk that is busy.
 
-With one processor, or if the system allows no more threads, the core records by itself. Then it always waits.
+With one processor, or if the system does not let the program start this thread, the core records by itself. Then it
+always waits. Its sockets need threads too, and without those it does not start.
 
 The program prints at most 100 lines in a second about each function of the core, 100 about the sockets of each
 interface, 100 about what all gNBs send on N2 and 100 about all who send packets on N3. So a flood on N3 does not hide
