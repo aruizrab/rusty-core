@@ -183,7 +183,7 @@ jobs:
           overwrite: true # If someone runs the job again.
 
   container:
-    name: Container image, also with UERANSIM
+    name: Container image, also with outside simulators
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     permissions:
@@ -193,7 +193,7 @@ jobs:
         with:
           persist-credentials: false
       # Building UERANSIM takes over two minutes and gives the same each time, because its Dockerfile
-      # names a commit. So its layers are kept, and Docker finds them in check-compose.sh. Only this
+      # names a commit. So its layers are kept, and Docker finds them in check-simulators.sh. Only this
       # image store, the default of new installations of Docker, can write them to a directory.
       - run: |
           sudo touch /etc/docker/daemon.json
@@ -211,6 +211,14 @@ jobs:
         if: ${{ steps.ueransim.outputs.cache-hit != 'true' }}
       - run: scripts/check-image.sh
       - run: scripts/check-compose.sh
+      - run: scripts/check-simulators.sh
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        # What the core sent and got, and what the programs printed. The keys in it are public.
+        if: ${{ failure() }}
+        with:
+          name: simulators
+          path: target/simulators
+          if-no-files-found: ignore
 
   unused:
     name: Architecture rules, unused dependencies and files
