@@ -11,7 +11,7 @@ use rusty_core_codec::{
         SetupRequestTransfer, Transfer,
     },
     sbi::{
-        Request,
+        Request, RequestId,
         namf::{self, N1N2MessageTransfer},
         npcf::{
             self, CreateSmPolicy, DeleteSmPolicy, SessionRule, SmPolicy, SmPolicyRef, UpdateNotify,
@@ -49,8 +49,18 @@ pub(super) struct Policy {
     /// Whether the phone or the gNB may know something else than `terms`, because a change was
     /// not finished.
     is_unsure: bool,
+    /// The newest notice of the PCF that arrived.
+    last_notice: Option<RequestId>,
     /// Only while the session is active.
     modification: Option<Modification>,
+}
+
+/// What the PCF decided about a session that does not have its policy yet.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(super) struct Notice {
+    id: RequestId,
+    policy: SmPolicyRef,
+    decision: SessionRule,
 }
 
 /// A change that is under way.
@@ -72,6 +82,7 @@ impl Policy {
             terms,
             wanted: terms,
             is_unsure: false,
+            last_notice: None,
             modification: None,
         }
     }
@@ -135,7 +146,7 @@ impl Smf {
                 }
             }
             npcf::Message::UpdateNotify(request) => {
-                let result = self.policy_changed(&request.operation);
+                let result = self.policy_changed(&request);
                 let context = request.operation.context;
                 let response = npcf::Message::UpdateNotifyResponse(request.respond(result));
                 ctx.send(from, response.into());
@@ -182,10 +193,11 @@ impl Smf {
                 reference,
                 decision,
             }) => {
-                let newer = newer.filter(|(policy, _)| *policy == reference);
-                let decided = terms.with(newer.map_or(decision, |(_, decision)| decision));
+                let newer = newer.filter(|notice| notice.policy == reference);
+                let decided = terms.with(newer.map_or(decision, |notice| notice.decision));
                 // Also if the SMF cannot do that, because then the PCF has to forget it.
-                let policy = Policy::new(reference, decided.unwrap_or(terms));
+                let mut policy = Policy::new(reference, decided.unwrap_or(terms));
+                policy.last_notice = newer.map(|notice| notice.id);
                 session.policy = Some(Box::new(policy));
                 decided.ok_or_else(Refusal::unusable_policy)
             }
@@ -195,19 +207,34 @@ impl Smf {
     }
 
     /// The PCF decided anew. The SMF does that at once, or when the session allows it (TS 29.512
-    /// §4.2.3.2, note). That can arrive before the answer to its question, on which it then waits.
-    fn policy_changed(&mut self, update: &UpdateNotify) -> Result<(), npcf::Error> {
-        let session = self.data_sessions.contexts.get_mut(&update.context);
-        let session = session.ok_or(npcf::Error::ContextNotFound)?;
+    /// §4.2.3.2, note). That can arrive before the answer to its question, on which it then waits, and
+    /// after what the PCF decided later, which counts then.
+    fn policy_changed(&mut self, notice: &Request<UpdateNotify>) -> Result<(), npcf::Error> {
+        let (id, update) = (notice.id, &notice.operation);
+        let SmPolicyRef { supi, session, .. } = update.policy;
+        let known = self.data_sessions.contexts.get_mut(&update.context);
+        let known = known.filter(|known| (known.supi, known.session) == (supi, session));
+        let session = known.ok_or(npcf::Error::ResourceContextNotFound)?;
         if let Stage::Authorizing { terms, newer, .. } = &mut session.stage {
+            if newer.is_some_and(|newer| newer.id > id) {
+                return Ok(());
+            }
             let decided = terms.with(update.decision);
             decided.ok_or(npcf::Error::RulePermanentError)?;
-            *newer = Some((update.policy, update.decision));
+            *newer = Some(Notice {
+                id,
+                policy: update.policy,
+                decision: update.decision,
+            });
             return Ok(());
         }
         let policy = session.policy.as_deref_mut();
         let policy = policy.filter(|policy| policy.reference == update.policy);
-        let policy = policy.ok_or(npcf::Error::ContextNotFound)?;
+        let policy = policy.ok_or(npcf::Error::ResourceContextNotFound)?;
+        if policy.last_notice > Some(id) {
+            return Ok(());
+        }
+        policy.last_notice = Some(id);
         let wanted = policy.wanted.with(update.decision);
         policy.wanted = wanted.ok_or(npcf::Error::RulePermanentError)?;
         Ok(())

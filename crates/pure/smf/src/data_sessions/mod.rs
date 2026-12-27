@@ -21,7 +21,6 @@ use rusty_core_codec::{
     pfcp::{self, CreatedPdr, Seid, Tunnel},
     sbi::{
         Request, RequestId, Response, namf,
-        npcf::{SessionRule, SmPolicyRef},
         nsmf::{self, CreateError, NotifySmContextStatus, SmContextRef, UpdateError, Updated},
         nudm::{self, DeregisterSmf},
     },
@@ -36,7 +35,7 @@ use crate::{
     pool::Pool,
 };
 use handover::Handover;
-use modification::Policy;
+use modification::{Notice, Policy};
 use release::Release;
 
 /// All data sessions of an SMF, and what they need.
@@ -104,7 +103,7 @@ enum Stage {
         /// What it may do without a PCF.
         terms: Terms,
         /// What the PCF decided since it answered, if that arrived first.
-        newer: Option<(SmPolicyRef, SessionRule)>,
+        newer: Option<Notice>,
     },
     /// The UPF was asked to create the user plane.
     Creating {

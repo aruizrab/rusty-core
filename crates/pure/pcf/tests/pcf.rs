@@ -302,14 +302,17 @@ fn a_session_that_is_gone_is_forgotten() {
     // The phone opens a new one with the same number, before its first SMF deletes the old one.
     let second = network.create_from(OTHER_SMF, 1, 5, 1).reference;
     assert_eq!(network.sessions(), 2);
-    assert_eq!(network.delete(first), Err(Error::ContextNotFound));
+    assert_eq!(network.delete(first), Err(Error::PolicyAssociationNotFound));
     assert_eq!(network.delete(second), Ok(()));
-    assert_eq!(network.delete(second), Err(Error::ContextNotFound));
+    assert_eq!(
+        network.delete(second),
+        Err(Error::PolicyAssociationNotFound)
+    );
     let notices = network.change(1, SLOW);
     assert_eq!(notices.len(), 1);
     assert_eq!(notices[0].1.operation.policy, other);
     assert_eq!(network.delete(other), Ok(()));
-    assert_eq!(network.delete(other), Err(Error::ContextNotFound));
+    assert_eq!(network.delete(other), Err(Error::PolicyAssociationNotFound));
     assert_eq!(network.revert(1), []);
     // The answer comes after the end.
     assert_eq!(network.answer(SMF, notices[0].1.id, Ok(())), []);
@@ -362,7 +365,7 @@ fn an_smf_can_refuse_a_change() {
 
     // The SMF does not have the session any more.
     let last = network.change(1, SLOW).remove(0).1.id;
-    let error = Error::ContextNotFound;
+    let error = Error::ResourceContextNotFound;
     assert_eq!(network.answer(SMF, last, Err(error)), [refused(error)]);
     assert_eq!(network.sessions(), 0);
 }

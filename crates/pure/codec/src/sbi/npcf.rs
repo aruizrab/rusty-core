@@ -138,6 +138,9 @@ pub struct SmPolicy {
 
 /// Says what a session may do from now on: `POST {notificationUri}/update` with
 /// `SmPolicyNotification` (TS 29.512 §4.2.3.2).
+///
+/// A PCF counts its notices up in [`Request::id`], so that an SMF can tell which one is newer if
+/// they arrive in another order. The specification has nothing for that.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct UpdateNotify {
     /// `resourceUri`: what this is about.
@@ -178,6 +181,11 @@ pub enum Error {
     PolicyContextDenied,
     /// `RULE_PERMANENT_ERROR`: the SMF cannot do what the PCF wants.
     RulePermanentError,
-    /// `CONTEXT_NOT_FOUND`: there is no such session, or not any more.
-    ContextNotFound,
+    /// `POLICY_ASSOCIATION_NOT_FOUND`: the PCF does not know this policy, or not any more. The
+    /// specification names it for a change that the SMF asks for. Here it also answers a
+    /// [`DeleteSmPolicy`], for which it names nothing.
+    PolicyAssociationNotFound,
+    /// `RESOURCE_CONTEXT_NOT_FOUND`: the SMF does not have the session that an [`UpdateNotify`] is
+    /// about, or not any more.
+    ResourceContextNotFound,
 }

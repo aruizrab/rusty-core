@@ -151,9 +151,9 @@ impl Refusal {
                 SmCause::RequestRejectedUnspecified,
             ),
             // Not answers to this question.
-            npcf::Error::RulePermanentError | npcf::Error::ContextNotFound => {
-                Self::unusable_policy()
-            }
+            npcf::Error::RulePermanentError
+            | npcf::Error::PolicyAssociationNotFound
+            | npcf::Error::ResourceContextNotFound => Self::unusable_policy(),
         }
     }
 

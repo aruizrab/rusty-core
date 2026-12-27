@@ -170,6 +170,14 @@ impl Core {
     /// The PCF decides anew. Returns the answer, and what the SMF sent after it.
     fn notify(&mut self, update: UpdateNotify) -> (Result<(), npcf::Error>, Vec<Message>) {
         let id = self.next();
+        self.notify_as(id, update)
+    }
+
+    fn notify_as(
+        &mut self,
+        id: RequestId,
+        update: UpdateNotify,
+    ) -> (Result<(), npcf::Error>, Vec<Message>) {
         let request = npcf::Message::UpdateNotify(Request {
             id,
             operation: update,
@@ -289,7 +297,7 @@ fn the_pcf_can_refuse_a_session() {
         (Err(npcf::Error::UserUnknown), &denied, false),
         (Err(npcf::Error::PolicyContextDenied), &denied, false),
         (Err(npcf::Error::ErrorInitialParameters), &unclear, false),
-        (Err(npcf::Error::ContextNotFound), &failure, false),
+        (Err(npcf::Error::PolicyAssociationNotFound), &failure, false),
         // This SMF has no guaranteed rates, and the PCF has to forget the session.
         (Ok(rule(100, 1)), &failure, true),
     ] {
@@ -382,9 +390,44 @@ fn a_change_of_another_policy_does_not_overtake_the_answer() {
         decision: rule(20, 8),
     };
     assert_eq!(core.notify(other), (Ok(()), vec![]));
+    let mut other_session = other;
+    other_session.policy.session = PduSessionId::new(6).unwrap();
+    let unknown = Err(npcf::Error::ResourceContextNotFound);
+    assert_eq!(core.notify(other_session), (unknown, vec![]));
     core.decide(&request, Ok(rule(50, 9)));
     core.sent();
     assert_eq!(limit(&core), 50);
+}
+
+/// The PCF decided this before what the SMF has already heard.
+#[test]
+fn a_late_notice_does_not_bring_an_old_policy_back() {
+    let update = |context, megabits| UpdateNotify {
+        policy: reference(),
+        context,
+        decision: rule(megabits, 9),
+    };
+    // While the session waits for its policy, and afterwards.
+    let mut core = with_pcf();
+    let request = core.asked();
+    let context = request.operation.notify;
+    let notify = |core: &mut Core, id, megabits| {
+        let (answer, sent) = core.notify_as(RequestId(id), update(context, megabits));
+        assert_eq!(answer, Ok(()));
+        sent.len()
+    };
+    assert_eq!(notify(&mut core, 902, 20), 0);
+    assert_eq!(notify(&mut core, 901, 30), 0);
+    core.decide(&request, Ok(rule(50, 9)));
+    let transfer = transfer_in(core.sent().remove(1).1);
+    assert_eq!(limit(&core), 20);
+    core.answer_transfer(&transfer, Ok(Transferred::Initiated));
+    core.gnb_says(context, gnb_is_ready()).0.unwrap();
+    assert_eq!(notify(&mut core, 900, 30), 0);
+    assert_eq!(notify(&mut core, 904, 40), 1);
+    assert_eq!(notify(&mut core, 903, 30), 0);
+    core.both_change(context);
+    assert_eq!(limit(&core), 40);
 }
 
 /// The session ends before the PCF has decided.
@@ -785,8 +828,8 @@ fn the_smf_says_what_it_cannot_do() {
     other_context.context.0 += 1;
     for (update, error) in [
         (guaranteed, npcf::Error::RulePermanentError),
-        (other_policy, npcf::Error::ContextNotFound),
-        (other_context, npcf::Error::ContextNotFound),
+        (other_policy, npcf::Error::ResourceContextNotFound),
+        (other_context, npcf::Error::ResourceContextNotFound),
     ] {
         assert_eq!(core.notify(update), (Err(error), vec![]));
     }

@@ -269,7 +269,7 @@ impl Pcf {
         let sessions = self.associations.get(&policy.supi);
         let known = sessions.and_then(|sessions| sessions.get(&policy.session));
         let known = known.filter(|known| known.number == policy.number);
-        known.ok_or(Error::ContextNotFound)?;
+        known.ok_or(Error::PolicyAssociationNotFound)?;
         self.forget(policy);
         Ok(())
     }
@@ -369,7 +369,7 @@ impl Pcf {
         let Err(error) = response.result else {
             return;
         };
-        if error == Error::ContextNotFound {
+        if error == Error::ResourceContextNotFound {
             // The SMF has lost it, for example because it started again.
             self.forget(policy);
         }
