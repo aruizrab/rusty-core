@@ -186,6 +186,16 @@ await open("/site/", 320, async (find, page) => {
   check(covered.size === 0, [...covered].join(", "));
 }, undefined, 568);
 
+// The names of the network stay away until the first screen is gone, also without motion.
+await open("/without/motion/", 390, async (find, page) => {
+  await until("the core did not start", () => find("position").max > 0);
+  for (const [part, areOn] of [[0.85, false], [1, true]]) {
+    page.defaultView.scrollTo(0, find("top").offsetHeight * part);
+    await pause(300);
+    check((find("labels").className === "on") === areOn, `at ${part} of the way to the network, its names are ${areOn ? "not " : ""}there`);
+  }
+});
+
 await open("/site/", 800, async (find, page) => {
   const frame = page.defaultView.frameElement;
   await play(find);
@@ -208,6 +218,30 @@ await open("/site/", 800, async (find, page) => {
   await until("the page does not go back to its picture", () => !page.documentElement.className.includes("flat"));
   await until("the names do not come back", () => find("labels").className === "on");
 });
+
+// The visitor keeps their place when the picture goes away and comes back.
+await open("/site/", 740, async (find, page) => {
+  const frame = page.defaultView.frameElement;
+  await play(find);
+  hold(find);
+  await until("the names do not appear", () => find("labels").className === "on");
+  const isFlat = () => page.documentElement.className.includes("flat");
+  const stays = async (when) => {
+    await pause(300);
+    const { top } = find("live").getBoundingClientRect();
+    check(Math.abs(top) < 2, `${when} the network is ${top} px away`);
+  };
+  const losing = find("scene").getContext("webgl2").getExtension("WEBGL_lose_context");
+  losing.loseContext();
+  await until("the page does not go on without its picture", isFlat);
+  await stays("without the picture");
+  [frame.width, frame.height] = [360, 740];
+  await pause(300);
+  find("live").scrollIntoView();
+  losing.restoreContext();
+  await until("the page does not go back to its picture", () => !isFlat());
+  await stays("with the picture again");
+}, undefined, 360);
 
 for (const address of ["/site/", "/without/webgl/"]) {
   await open(address, 1280, async (find, page) => {
@@ -285,8 +319,21 @@ await open("/without/data/", 800, async (find) => {
 }, async (find) => {
   await pause(500);
   check(find("says").textContent.startsWith("Press play to start"), "the core starts by itself, although the browser asks to save data");
+  const lowest = Math.max(...[...find("lanes").children].map((name) => name.getBoundingClientRect().bottom));
+  check(lowest < find("row").getBoundingClientRect().top, "without a run, the names of the tape lie over what comes below");
   find("live").scrollIntoView();
   press(find, "play");
+});
+
+// A recording that waits for a file can be stopped, and tried again.
+await open("/held/", 800, async (find) => {
+  await until("no dataset was recorded after it was stopped", () => find("dataset").querySelector("a"));
+}, async (find) => {
+  press(find, "record");
+  await until("a recording that waits cannot be stopped", () => find("dataset").querySelector("button"));
+  find("dataset").querySelector("button").click();
+  await until("it does not say that it stopped", () => find("dataset").textContent.startsWith("Stopped"));
+  press(find, "record");
 });
 
 for (const address of ["/site/?recorded", "/without/wasm/", "/without/script/"]) {

@@ -434,13 +434,21 @@ function forgetDataset() {
 async function record() {
   if (get("record").getAttribute("aria-disabled") === "true") return;
   let now = changes;
+  const stopping = new AbortController();
+  const { signal } = stopping;
+  const stopped = new Promise((_, reject) => signal.addEventListener("abort", () => reject(signal.reason)));
+  const timer = setTimeout(() => {
+    const stop = Object.assign(document.createElement("button"), { type: "button", textContent: "Stop waiting" });
+    stop.onclick = () => stopping.abort(new Error("you stopped it"));
+    get("dataset").replaceChildren("This takes long, maybe because a file does not arrive. ", stop);
+  }, PATIENCE);
   // Not `disabled`, which would take the keyboard focus away.
   get("record").setAttribute("aria-disabled", true);
   get("dataset").textContent = "Recording the run.";
   try {
-    await loadCore();
+    await Promise.race([loadCore(), stopped]);
     now = changes;
-    const { checksum, file } = await Core.record({ scenario: scenarioNow() });
+    const { checksum, file } = await Core.record({ scenario: scenarioNow() }, { signal });
     if (now !== changes) return;
     const link = document.createElement("a");
     link.textContent = `Save the dataset (${(file.size / 1e6).toFixed(1)} MB)`;
@@ -449,8 +457,14 @@ async function record() {
     const text = "SHA-256 of its manifest. Record it again, and it is the same: ";
     get("dataset").replaceChildren(link, document.createElement("br"), text, sum);
   } catch (error) {
-    if (now === changes) get("dataset").textContent = `The run could not be recorded: ${error.message}`;
+    if (signal.aborted) {
+      // The next try asks for the scenario again.
+      if (source === undefined) coming = undefined;
+      get("dataset").textContent = "Stopped. You can try it again.";
+      if (document.activeElement === document.body) get("record").focus({ preventScroll: true });
+    } else if (now === changes) get("dataset").textContent = `The run could not be recorded: ${error.message}`;
   } finally {
+    clearTimeout(timer);
     get("record").setAttribute("aria-disabled", false);
   }
 }
@@ -530,6 +544,16 @@ function isSeen(node, margin = 0) {
   return top < innerHeight * (1 - margin) && bottom > innerHeight * margin;
 }
 
+/** Changes the page so that the part in the middle of the screen stays where it is. */
+function keepPlace(change) {
+  const isAbove = (node) => node.getBoundingClientRect().top <= innerHeight / 2;
+  const part = [...document.querySelectorAll("main > section")].findLast(isAbove);
+  const topOf = () => part?.getBoundingClientRect().top ?? 0;
+  const top = topOf();
+  change();
+  scrollBy({ top: topOf() - top, behavior: "instant" });
+}
+
 /** For how many seconds the picture has been gone. */
 let lostFor = 0;
 let before;
@@ -560,7 +584,7 @@ function draw(now) {
 
   // Most often the picture comes back at once. If not, the page goes on as one without it.
   lostFor = scene?.isLost ? lostFor + passed : 0;
-  if (scene) document.documentElement.classList.toggle("flat", lostFor > 3);
+  if (scene && document.documentElement.classList.contains("flat") !== lostFor > 3) keepPlace(() => document.documentElement.classList.toggle("flat"));
 
   // Other parts of the page cover the scene completely.
   const isEnding = isSeen(own);
@@ -574,7 +598,7 @@ function draw(now) {
   scene.morph = isStill ? Math.round(morph) : morph;
   scene.frame(passed);
   document.documentElement.classList.add("drawn");
-  const areOn = !scene.isLost && !isEnding && scene.morph > 0.93;
+  const areOn = !scene.isLost && !isEnding && morph > 0.93;
   labels.classList.toggle("on", areOn);
   if (!areOn) return;
   for (const label of labels.children) {

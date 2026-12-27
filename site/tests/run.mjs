@@ -38,24 +38,30 @@ const late = new Map(Object.keys(LATE).map((path) => [path, new Promise((resolve
 let requests = 0;
 
 let refusals = 0;
+let held = 0;
 const isMissing = new Set();
 const { error, failures = [] } = await openPage({
   file: async (path) => {
     if (path === "/") return `<!doctype html><title>Test</title><script type="module" src="/page.js"></script>`;
     if (path === "/page.js") return readFile(join(here, "page.js"));
     // Below /without/ is the same page, but without a file of the core, or in a browser without
-    // `Promise.withResolvers` or WebGL, or in one that asks to save data.
-    const [, missing, name] = path.match(/^\/(?:site|late|later|late-core|refused|without\/([^/]+))\/(.*)$/) ?? [];
+    // `Promise.withResolvers` or WebGL, or in one that asks to save data or for no motion.
+    const [, missing, name] = path.match(/^\/(?:site|late|later|late-core|refused|held|without\/([^/]+))\/(.*)$/) ?? [];
     const start = path.slice(0, path.indexOf("/", 1) + 1);
     if (path === start + LATE[start]) await late.get(start);
     if (path === "/late/network.yaml") requests += 1;
+    // The first answer never comes.
+    if (path === "/held/network.yaml" && held++ === 0) await new Promise(() => {});
     if (/^\/late(r|-core)\/core\/worker\.js$/.test(path)) problems.push(`${start} starts the core although nobody waits for it`);
     if (path === "/refused/network.yaml" && refusals++ === 0) throw new Error("not the first time");
     if (missing === "resolvers" && name === "main.js") {
       return `delete Promise.withResolvers;\n${await readFile(join(site, name), "utf8")}`;
     }
-    if (missing === "data" && name === "main.js") {
+    if ((missing === "data" || start === "/held/") && name === "main.js") {
       return `Object.defineProperty(navigator, "connection", { value: { saveData: true } });\n${await readFile(join(site, name), "utf8")}`;
+    }
+    if (missing === "motion" && name === "main.js") {
+      return `window.matchMedia = () => ({ matches: true });\n${await readFile(join(site, name), "utf8")}`;
     }
     if (missing === "webgl" && name === "main.js") {
       return `HTMLCanvasElement.prototype.getContext = ((get) => function (kind) {
