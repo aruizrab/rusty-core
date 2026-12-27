@@ -167,7 +167,7 @@ missing.
 | An agent merges a mistake or a hidden weakness | Medium | **High** | An agent with another model and no part in the work [reviews each change](review.md). GitHub demands that CI passes, which includes short fuzzing. The review and CodeQL are rules that agents follow | |
 | Someone takes over the maintainer's account | Low | **High** | Nobody can push to `main` without a pull request and passing checks. Published releases cannot be changed. An owner of the account can still switch both off | |
 | A pull request steals a secret or poisons a release | Medium | **High** | The repository has no stored secrets. Forks get a token that can only read, and a release uses no cache | |
-| Something unreviewed gets into a release | Low | **High** | A release commit changes only the version and the changelog, and a check with the scripts of `main` makes it again and compares. If a person or an agent pushes to it, a workflow of `main` closes it. CI must have passed on the code. The job that makes it has the token of its run, no stored secret. An agent could merge the release pull request against the [rules](../GOVERNANCE.md#merging), but its checks start only after someone with write access approves them | |
+| Something unreviewed gets into a release | Low | **High** | A release commit changes only the version and the changelog, and a check with the scripts of `main` makes it again and compares. If a person or an agent pushes to it, a workflow of `main` closes it. CI must have passed on the code. The job that makes it has the token of its run, no stored secret. Only a run of the release workflow on `main` makes files that pass the check in the readme. It refuses a tag whose commit does not come from `main`, before anything of that commit runs. An agent could merge the release pull request against the [rules](../GOVERNANCE.md#merging), but its checks start only after someone with write access approves them | |
 | A download was replaced | Low | **High** | Each file has signed provenance, which [the readme](../README.md#download-and-verify) shows how to check. Nobody is forced to | Container image: [#460](https://github.com/aruizrab/rusty-core/issues/460) |
 
 ## What remains
@@ -177,6 +177,13 @@ Nothing is planned against these, so far:
 - **A workflow on another branch.** Someone with write access can add a workflow that pushes to the release pull
   request. The workflow that closes it does not start for such a push. Its checks still wait for an approval, and
   the changed files show in it.
+- **A release that we did not make.** Someone with write access can push a version tag with a workflow of its own, and
+  publish other files on the releases page. They fail the check in the readme, but not the one that the
+  readme of v0.2.0 shows, and not everybody checks.
+- **An old release under a new name.** The check in the readme says that a file was made from `main`, not which release it
+  is, so older files with known holes pass under a new name. `rusty-core --version` shows what they are. Someone with
+  write access can also tag a candidate on an old commit of `main`, and choose its number with other version tags.
+  Its code was reviewed and passed CI, but lacks later fixes, and it is signed as a candidate.
 - **One person and one account.** No second person approves anything, and agents share the account. The
   account should have two-factor authentication with a passkey or hardware key.
 - **Reviewers of the same kind.** Agents can share a blind spot. No outside audit is planned.

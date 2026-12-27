@@ -171,11 +171,20 @@ if [[ $1 == api && $2 == --paginate ]]; then cat releases; else echo "$*" >>call
 EOF
 chmod +x "$repo/bin/gh"
 printf '%s\n' '## [1.0.0-rc.1] - 2027-01-01' '- One' '## [1.0.0] - 2027-01-02' '- Two' >CHANGELOG.md
+git add CHANGELOG.md
+git commit -q -m release
+release=$(git rev-parse HEAD)
+git init -q --bare origin
+git remote add origin origin
+git tag v1.0.0-rc.1 # One tag is an object of its own, and one is not.
+git tag --annotate --message release v1.0.0
+git push -q origin v1.0.0 v1.0.0-rc.1
+: >CHANGELOG.md # The notes come from the commit, and not from here.
 touch bundle files/a
 draft() { # tag, releases that exist
   echo "$2" >releases
   : >calls
-  PATH=$repo/bin:$PATH GITHUB_REPOSITORY=o/r scripts/publish-release.sh "$1" files bundle 2>/dev/null || echo refused
+  PATH=$repo/bin:$PATH GITHUB_REPOSITORY=o/r scripts/publish-release.sh "$1" "$release" files bundle 2>/dev/null || echo refused
   sed -E 's/ --notes-file [^ ]+//' calls
 }
 created='release create v1.0.0 files/a files/rusty-core-v1.0.0.sigstore.json --draft --verify-tag --title Rusty Core v1.0.0 --repo o/r
@@ -186,6 +195,18 @@ $created" "$(draft v1.0.0 '[{"id": 2, "tag_name": "v1.0.0", "draft": true}]')"
 expect "a published release stays as it is" refused "$(draft v1.0.0 '[{"id": 2, "tag_name": "v1.0.0", "draft": false}]')"
 rm files/*.json
 expect "a release candidate is a prerelease" 1 "$(draft v1.0.0-rc.1 '[]' | grep -c -- ' --draft .* --prerelease')"
+rm files/*.json
+git commit -q --allow-empty -m other
+git tag --force v1.0.0 >/dev/null
+git push -q --force origin v1.0.0
+expect "a tag that moved is not published" refused "$(draft v1.0.0 '[]')"
+git push -q --force origin "$release:refs/tags/v1.0.0"
+moved=$(git rev-parse HEAD)
+# shellcheck disable=SC2016 # The fake gh expands it.
+echo '[[ $2 != create ]] || git -C origin update-ref refs/tags/v1.0.0 '"$moved" >>"$repo/bin/gh"
+expect "nor one that moves during the upload" "refused
+$(head -n 1 <<<"$created")" "$(draft v1.0.0 '[]')"
+expect "which it did" "$moved" "$(git -C origin rev-parse v1.0.0)"
 
 # The nightly fuzzing, with a cargo whose target "b" finds what is in $repo/finding, and an
 # age that only marks what it would encrypt.
