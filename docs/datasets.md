@@ -263,7 +263,7 @@ FROM 'runs/first/events.parquet' WHERE name = 'RM.RegisteredSubNbrMean' ORDER BY
 | `MM.HoExeInterReq` | §5.1.1.6.1.7 | Phones that this gNB told to go to another one |
 | `MM.HoExeInterSucc` | §5.1.1.6.1.8 | Those that arrived there, as the other gNB or the AMF said |
 | `MM.HoExeInterFail` | §5.1.1.6.1.9 | Those whose connection ended here for another reason, by `cause` |
-| `MM.HoExeInterReq.TimeMean`, `MM.HoExeInterReq.TimeMax` | §5.1.1.6.1.10, §5.1.1.6.1.11 | Milliseconds from telling the phone to go until this gNB hears that it arrived |
+| `MM.HoExeInterReq.TimeMean`, `MM.HoExeInterReq.TimeMax` | §5.1.1.6.1.10, §5.1.1.6.1.11 | Milliseconds from telling the phone to go until this gNB may forget it. After a handover through the AMF, that is a second after the phone arrived, so that no packet gets lost |
 
 What happens at the end of an interval still belongs to it, and not to the next one. What happens at
 the start of the run belongs to the first. The last interval ends with the run and can be shorter.
@@ -344,11 +344,11 @@ so some of what it shows is made up:
 - **Packets** have correct checksums, and there is one for each message. On N1 there is no packet
   around the message, only a header that tells Wireshark what it is. On N2 and Xn they are
   SCTP over IPv6, without a handshake or acknowledgements, as if the capture began
-  later. On N3 and N4 they are UDP over IPv4.
-- **Addresses** on N1, N2 and Xn come from the range for documentation. On N3 and N4 they are
-  [those that the nodes use](scenarios.md#run). The file has the name of each.
-- **A comment** such as "stands for 100 packets with 135800 octets" marks a packet on N3 that is
-  sent in place of others, see [`real_packets`](scenarios.md#traffic).
+  later. On N3 and N4 and in `xn-u.pcapng` they are UDP over IPv4.
+- **Addresses** on N1, N2 and Xn come from the range for documentation. On N3 and N4 and in
+  `xn-u.pcapng` they are [those that the nodes use](scenarios.md#run). The file has the name of each.
+- **A comment** such as "stands for 100 packets with 135800 octets" marks a packet on N3 or in
+  `xn-u.pcapng` that is sent in place of others, see [`real_packets`](scenarios.md#traffic).
 - **The packet identifier** is the number of the event in which the message was sent.
 
 `n1.pcapng` has each message as it is sent on the radio, between the phone and its gNB. The gNB passes

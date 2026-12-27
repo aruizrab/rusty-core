@@ -34,6 +34,7 @@ use crate::{
     context::Context,
     n2::WRONG_STATE,
     sessions::{failure, listed},
+    user_plane::Link,
     xn_handover::{FromXn, OnXn},
 };
 
@@ -331,11 +332,12 @@ impl Gnb {
             session,
             transfer: transfer.clone(),
         });
-        // Packets that are still here are not forwarded.
+        // The gNB does not reach the other one, or else the handover would go over Xn. So packets that
+        // still come here have to go through the UPF.
         let to_move = self.sessions.of(ran_ue_id).map(|(session, data)| {
             let flows = data.flows.iter().map(|flow| FlowToMove {
                 id: flow.id,
-                is_forwarded: false,
+                is_forwarded: true,
             });
             SessionToMove {
                 session,
@@ -416,6 +418,9 @@ impl Gnb {
             self.cancel_handover(connection, to, Stop::Unreadable, ctx);
             return;
         };
+        let moving = command.moving.as_deref().unwrap_or_default();
+        self.forward_through_upf(phone, ran_ue_id, moving);
+        self.deliver_before_leaving(ran_ue_id, ctx);
         self.handovers.enter(ran_ue_id, Stage::Left, ctx);
         let downlink = Downlink::HandOver { to, identity };
         ctx.send(phone, Message::Downlink(downlink));
@@ -567,7 +572,10 @@ impl Gnb {
             return;
         }
         let ran_ue_id = self.connections.reserve();
-        let (admitted, failed) = self.take_over(ran_ue_id, request);
+        // A container that this gNB cannot read has nothing that it needs.
+        let source = SourceContainer::decode(&request.container.0).ok();
+        let to_move = source.as_ref().map(|source| &source.sessions[..]);
+        let (admitted, failed) = self.take_over(ran_ue_id, request, to_move.unwrap_or_default());
         if admitted.is_empty() {
             let cause = CauseRadioNetwork::HoFailureInTarget5gcNgranNodeOrTargetSystem;
             self.refuse_phone(amf_ue_id, Cause::RadioNetwork(cause), ignored, ctx);
@@ -590,9 +598,7 @@ impl Gnb {
             return;
         };
         self.keep_context(ran_ue_id, request);
-        // A container that this gNB cannot read has nothing that it needs.
-        let source = SourceContainer::decode(&request.container.0);
-        if let Ok(source) = source {
+        if let Some(source) = source {
             self.handovers.histories.insert(ran_ue_id, source.history);
         }
         let answer = HandoverRequestAcknowledge {
@@ -660,6 +666,7 @@ impl Gnb {
         &mut self,
         ran_ue_id: RanUeNgapId,
         request: &HandoverRequest,
+        to_move: &[SessionToMove],
     ) -> (Vec<SessionItem>, Vec<SessionItem>) {
         let (mut admitted, mut failed) = (Vec::new(), Vec::new());
         for wanted in &request.sessions {
@@ -672,16 +679,28 @@ impl Gnb {
             };
             let (list, transfer) = match outcome {
                 Ok(admitted_session) => {
-                    let flows = admitted_session.flows.into_iter();
+                    let offered = to_move.iter().filter(|it| it.session == session);
+                    let offered = offered.flat_map(|it| &it.flows);
+                    let offered: Vec<_> = offered
+                        .filter(|flow| flow.is_forwarded)
+                        .map(|flow| flow.id)
+                        .collect();
+                    let downlink = admitted_session.downlink;
+                    let flows = admitted_session.flows;
+                    let forwarding =
+                        self.accept_forwarding(&offered, &flows, (Link::N3, downlink.teid));
+                    let is_forwarded = |flow| {
+                        let forwarding = forwarding.as_ref();
+                        forwarding.is_some_and(|it| it.flows.contains(flow))
+                    };
+                    let flows = flows.iter().map(|flow| FlowToMove {
+                        id: *flow,
+                        is_forwarded: is_forwarded(flow),
+                    });
                     let accepted = HandoverAcceptedTransfer {
-                        downlink: admitted_session.downlink,
-                        forwarding: None,
-                        flows: flows
-                            .map(|id| FlowToMove {
-                                id,
-                                is_forwarded: false,
-                            })
-                            .collect(),
+                        downlink,
+                        flows: flows.collect(),
+                        forwarding: forwarding.and_then(|it| it.downlink),
                         failed_flows: admitted_session.failed_flows,
                     };
                     (&mut admitted, accepted.encode())
@@ -721,6 +740,7 @@ impl Gnb {
                 location: Some(self.config.location()),
             };
             self.send_n2(notify, ctx);
+            self.expect_end(ran_ue_id, HandoverPath::N2, ctx);
         }
         self.use_connection(ran_ue_id, ctx);
         ctx.emit(|| Event::PhoneArrived { phone, ran_ue_id });
@@ -728,6 +748,6 @@ impl Gnb {
         for session in sessions {
             ctx.emit(|| Event::SessionSetUp { phone, session });
         }
-        self.deliver_forwarded(ran_ue_id, ctx);
+        self.deliver_forwarded(phone, ran_ue_id, ctx);
     }
 }
