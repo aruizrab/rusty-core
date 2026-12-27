@@ -1299,6 +1299,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "rusty-core-playback"
+version = "0.2.0"
+dependencies = [
+ "rusty-core-dataset",
+ "rusty-core-node",
+ "rusty-core-scenario",
+ "rusty-core-setup",
+ "serde",
+ "serde_json",
+ "sha2",
+]
+
+[[package]]
 name = "rusty-core-radio"
 version = "0.2.0"
 dependencies = [
