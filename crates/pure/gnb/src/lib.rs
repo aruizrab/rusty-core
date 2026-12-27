@@ -55,7 +55,8 @@
 //! - It has no flows with a guaranteed rate, and a change of a session cannot remove a flow.
 //! - Pages go out at once, not only when a phone listens (TS 38.304 §7.1), and never get lost in a
 //!   full cell.
-//! - It learns at once that a phone is gone.
+//! - It learns at once that a phone is gone. If it does not, only `inactivity_timer` ends the
+//!   connection of a phone that has been quiet for long.
 
 #![no_std]
 

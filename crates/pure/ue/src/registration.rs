@@ -17,6 +17,7 @@ use serde::{Deserialize, Serialize};
 use crate::{
     Ctx, Deregistered, Event, Failure, Known, Phone, Registered, State, Timer, Uplink,
     data_session::DataSessions,
+    deregistration::wait_for_release,
     refusals::is_about_area,
     session::{CAPABILITY, Outcome, Session},
 };
@@ -350,13 +351,18 @@ impl Phone {
             Consequence::TryAgain => (known, pause(SHORT_PAUSE, Timer::ShortPause)),
             Consequence::Pause => (Known::default(), pause(LONG_PAUSE, Timer::LongPause)),
         };
-        State::Deregistered(Deregistered {
+        let state = State::Deregistered(Deregistered {
             known,
             retry,
             register_after_refusal,
             register_on_release: false,
             register_elsewhere: matches!(failure, Failure::Rejected(cause) if is_about_area(cause)),
             release_due: None,
-        })
+        });
+        match failure {
+            Failure::Rejected(_) | Failure::AuthenticationRejected => wait_for_release(state, ctx),
+            // The connection has ended.
+            _ => state,
+        }
     }
 }

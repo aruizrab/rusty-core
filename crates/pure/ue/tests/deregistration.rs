@@ -15,7 +15,7 @@ use rusty_core_codec::{
         AccessType, AuthenticationReject, AuthenticationResponse, DeregistrationAccept,
         DeregistrationRequest, DlNasTransport, GmmCause, InitialMessage, KeySet, Message as Nas,
         MobileIdentity, NasContainer, NetworkDeregistrationAccept, NetworkDeregistrationRequest,
-        RegistrationRequest, SecurityModeComplete,
+        RegistrationReject, RegistrationRequest, SecurityModeComplete,
     },
     ngap::RrcEstablishmentCause,
     session::SessionType,
@@ -533,6 +533,42 @@ fn registers_again_although_it_missed_the_end_of_the_connection() {
     tell(&mut bench, Command::Deregister);
     assert_eq!(bench.wait(RELEASE_TIMEOUT), [Did::Left]);
     assert_eq!(bench.wait(FOREVER), []);
+}
+
+/// TS 24.501 §5.3.1.3 a, g and k.
+#[test]
+fn ends_the_connection_if_the_network_does_not() {
+    let leaves = |mut bench: Bench, message: Nas| {
+        bench.protected(message);
+        assert_eq!(bench.wait(almost(RELEASE_TIMEOUT)), []);
+        assert_eq!(bench.wait(MOMENT), [Did::Left]);
+    };
+    let leaving = || {
+        let mut bench = Bench::registered();
+        tell(&mut bench, Command::Deregister);
+        bench
+    };
+    let not_allowed = Some(GmmCause::ServicesNotAllowed);
+    leaves(leaving(), DeregistrationAccept.into());
+    leaves(leaving(), AuthenticationReject::default().into());
+    leaves(leaving(), removal(true, None).into());
+    leaves(leaving(), removal(false, not_allowed).into());
+    leaves(Bench::registered(), removal(false, not_allowed).into());
+    leaves(Bench::registered(), AuthenticationReject::default().into());
+    leaves(Bench::secured(), AuthenticationReject::default().into());
+    let reject = RegistrationReject::new(GmmCause::IllegalUe);
+    leaves(Bench::secured(), reject.clone().into());
+
+    // Not a connection that has ended, or that a new one has replaced.
+    let mut bench = Bench::secured();
+    bench.protected(reject);
+    bench.radio(Downlink::Release);
+    assert_eq!(bench.wait(FOREVER), []);
+    let mut bench = Bench::secured();
+    let did = bench.protected(RegistrationReject::new(GmmCause::Congestion));
+    assert_eq!(did.len(), 2);
+    let did = bench.wait(RELEASE_TIMEOUT);
+    assert!(matches!(did[..], [Did::Connected(..)]), "{did:?}");
 }
 
 /// TS 24.501 §5.5.2.2.6 d.

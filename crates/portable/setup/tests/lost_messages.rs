@@ -222,6 +222,19 @@ fn a_gnb_connects_although_its_setup_is_lost() {
     }
 }
 
+/// The gNB never hears that the connection should end, only that the phone may leave. The phone
+/// ends the connection when T3540 expires (TS 24.501 §5.3.1.3 k).
+#[test]
+fn a_phone_that_left_ends_the_connection_itself() {
+    let run = Run::new(1, &[NOTHING, NOTHING], Departure::Deregister);
+    // The last message is the command to end the connection.
+    let command = run.received(run.gnb) - 1;
+    let losses = [NOTHING, Loss::Numbers(command..u32::MAX)];
+    let run = Run::new(1, &losses, Departure::Deregister);
+    assert!(run.received(run.gnb) > command + 4);
+    assert_eq!(run.connections()[0], 0);
+}
+
 /// More tries cannot help if none arrives. Then the AMF learns it when the phone comes back.
 #[test]
 fn a_phone_that_the_amf_did_not_let_go_can_come_back() {

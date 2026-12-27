@@ -229,6 +229,7 @@ fn does_what_the_cause_of_a_reject_says() {
         gone(Departure::Removed(Some(cause))),
     ];
     assert_eq!(bench.answer(RegistrationReject::new(cause)), expected);
+    bench.radio(Downlink::Release);
     assert_eq!(bench.wait(T3502), NOTHING);
 
     // It may not use this area, and has no other.

@@ -34,8 +34,8 @@ says how a new section is made.
 - **Breaking:** packets of `traffic` have a number, so that a phone notices those that come twice. It reports them as
   `TrafficRepeated`, and the last line of a run says how many there were. The number needs room, so `octets` of
   `uplink` and `downlink` is at least 40 and no longer 32.
-- A phone that the core tells to register again does so after 10 seconds, also if it misses the end of its connection.
-  In the events of a run, its timer `PowerOff` is now `Release`.
+- A phone that left, was refused or should register again ends its connection by itself after 10 seconds, if it misses
+  that the network has ended it. In the events of a run, its timer `PowerOff` is now `Release`.
 
 ## [0.3.0] - 2026-12-28
 
