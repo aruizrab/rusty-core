@@ -262,6 +262,22 @@ impl<'a, W: Write> Printer<'a, W> {
         }
     }
 
+    /// Prints an event, and returns whether there is anything to say about it.
+    pub(crate) fn print(&mut self, event: &RunEvent<'_, Message, Timer, Event>) -> bool {
+        // One input can cause several events, so the answer of `wants_events` may
+        // be out of date.
+        if self.result.is_err() {
+            return false;
+        }
+        let Some(text) = describe(&event.kind, self.names, self.faults) else {
+            return false;
+        };
+        let (time, name) = (event.time, name(self.names, event.node));
+        let width = self.width;
+        self.result = writeln!(self.out, "{time}  {name:width$}  {text}");
+        true
+    }
+
     /// Makes sure that everything is printed.
     pub(crate) fn flush(&mut self) -> io::Result<()> {
         std::mem::replace(&mut self.result, Ok(()))?;
@@ -275,16 +291,7 @@ impl<W: Write> Observer<AnyNode> for Printer<'_, W> {
     }
 
     fn event(&mut self, event: &RunEvent<'_, Message, Timer, Event>) {
-        // One input can cause several events, so the answer of `wants_events` may
-        // be out of date.
-        if self.result.is_err() {
-            return;
-        }
-        if let Some(text) = describe(&event.kind, self.names, self.faults) {
-            let (time, name) = (event.time, name(self.names, event.node));
-            let width = self.width;
-            self.result = writeln!(self.out, "{time}  {name:width$}  {text}");
-        }
+        self.print(event);
     }
 }
 
