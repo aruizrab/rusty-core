@@ -54,6 +54,7 @@ const N2: &str = "n2.pcapng";
 const N3: &str = "n3.pcapng";
 const N4: &str = "n4.pcapng";
 const XN: &str = "xn.pcapng";
+const XN_U: &str = "xn-u.pcapng";
 const KEYS: &str = "keys.json";
 const JSONL: &str = "events.jsonl";
 const PARQUET: &str = "events.parquet";
@@ -85,6 +86,7 @@ pub struct Recorder<'a, W: Write + Send, F> {
     n3: Option<UdpCapture<Hashing<W>>>,
     n4: Option<UdpCapture<Hashing<W>>>,
     xn: Option<SctpCapture<Hashing<W>>>,
+    xn_u: Option<UdpCapture<Hashing<W>>>,
     /// Only if something needs the keys.
     authentications: Option<Authentications>,
     keys: Option<KeyLog<Hashing<W>>>,
@@ -198,6 +200,7 @@ impl<'a, W: Write + Send, F: FnMut(&str) -> io::Result<W>> Recorder<'a, W, F> {
             n3: None,
             n4: None,
             xn: None,
+            xn_u: None,
             authentications: None,
             keys: None,
             privacy: Privacy::default(),
@@ -223,6 +226,8 @@ impl<'a, W: Write + Send, F: FnMut(&str) -> io::Result<W>> Recorder<'a, W, F> {
                 Interface::Xn => {
                     let file = Hashing::new((self.create)(XN)?);
                     self.xn = Some(SctpCapture::new(file, "xn", Protocol::XNAP)?);
+                    let file = Hashing::new((self.create)(XN_U)?);
+                    self.xn_u = Some(UdpCapture::new(file, "xn-u", GTP_U_PORT)?);
                 }
                 Interface::N1 => {
                     let file = Hashing::new((self.create)(N1)?);
@@ -293,6 +298,9 @@ impl<'a, W: Write + Send, F: FnMut(&str) -> io::Result<W>> Recorder<'a, W, F> {
         }
         if let Some(xn) = self.xn.take() {
             self.complete(XN, xn.into_inner())?;
+        }
+        if let Some(xn_u) = self.xn_u.take() {
+            self.complete(XN_U, xn_u.into_inner())?;
         }
         if let Some(keys) = self.keys.take() {
             self.complete(KEYS, keys.finish()?)?;
@@ -392,6 +400,11 @@ impl<W: Write + Send, F> Recorder<'_, W, F> {
             Message::Xn(octets) => {
                 if let Some(xn) = &mut self.xn {
                     xn.sent(when, nodes, (octets, hidden.stream()), name)?;
+                }
+            }
+            Message::XnU(datagram) => {
+                if let Some(xn_u) = &mut self.xn_u {
+                    xn_u.sent(when, nodes, datagram.into(), self.addresses, name)?;
                 }
             }
             Message::N3(datagram) => {

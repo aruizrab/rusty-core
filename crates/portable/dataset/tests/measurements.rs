@@ -397,12 +397,12 @@ fn handovers_are_measured_at_each_gnb() {
 #[test]
 fn a_failed_handover_says_why() {
     // The other gNB never answers.
-    let refused = run(&changed(
+    let unanswered = run(&changed(
         CAR,
         "at: 0s, do: delay, by: 50ms",
         "at: 5s, do: drop, from: east",
     ));
-    let west = refused.handovers("west");
+    let west = unanswered.handovers("west");
     let cause = r#"MM.HoPrepInterFail {"Xn":{"RadioNetwork":"TxnRelocPrepExpiry"}}"#;
     assert!(west[cause] > 0);
     // The last one still waits when the run ends.
@@ -410,7 +410,7 @@ fn a_failed_handover_says_why() {
     assert_eq!(west["MM.HoPrepInterSucc"], 0);
     let line = "fivegs_nrcellcu_mm_hoprepinterfail_total\
         {node=\"west\",cause=\"Xn(RadioNetwork(TxnRelocPrepExpiry))\"} ";
-    assert!(refused.metrics.contains(line), "{}", refused.metrics);
+    assert!(unanswered.metrics.contains(line), "{}", unanswered.metrics);
 }
 
 /// Counts everything again, from the rows of the events.

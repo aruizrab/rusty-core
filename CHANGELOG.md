@@ -62,6 +62,9 @@ says how a new section is made.
 - gNBs that are connected over Xn hand phones over directly, and the core hears of it afterwards.
   `HandoverRequested` of a gNB says in `path` whether it asked over `Xn` or `N2`. New are its event
   `PathSwitched`, and `HandedOver` and `PathNotSwitched` as the `reason` of `PhoneReleased`.
+- Packets that reach the old gNB of a phone go on to the new one if the two are connected over Xn, so none get
+  lost there. The new capture `xn-u.pcapng` holds them, and in the events of a run they are on `xn`.
+  `TunnelNotEnded` of a gNB and the message `XnU` are new.
 - A dataset says for each interval and gNB how many handovers were prepared, agreed to and carried out, why
   others failed, and how long phones were on their way, with the names of
   [TS 28.552](docs/datasets.md#measurements).
@@ -86,6 +89,9 @@ says how a new section is made.
   scenario know the new interface `xn`, and the key [`xn`](docs/scenarios.md#movement) of a gNB says to
   which others it connects. New in the events of a gNB are `XnSetUp`, `XnRefused`, `XnNotSetUp`,
   `XnNotAnswered`, `XnUndecodable` and `ReportedByGnb`.
+- Releases are signed in a run on `main` instead of one for their tag. Before, whoever could push to the
+  repository could have signed a release of other code. So the command that
+  [checks a download](README.md#download-and-verify) has changed. Version 0.2.0 keeps its old one.
 
 ## [0.2.0] - 2026-12-26
 

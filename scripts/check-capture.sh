@@ -15,6 +15,7 @@ declare -A good=(
   [n3]='gtp && icmp && all ip.checksum.status == 1 && all udp.checksum.status == 1 && all icmp.checksum.status == 1'
   [n4]='pfcp && ip.checksum.status == 1 && udp.checksum.status == 1'
   [xn]='xnap && sctp.checksum.status == 1'
+  [xn-u]='gtp && ip.checksum.status == 1 && udp.checksum.status == 1'
 )
 
 # Fails, and says why, unless Wireshark finds this many messages and nothing wrong.
@@ -39,7 +40,8 @@ count() { # interface, directory
     n2) messages='(amf|gnb-1) +sends [A-Z].* octets\) to (amf|gnb-1)$' ;;
     n3) messages='(gnb-1|upf) +sends tunnel .* octets\) to (gnb-1|upf)$' ;;
     n4) messages='(smf|upf) +sends .* octets\) to (smf|upf)$' ;;
-    xn) messages='(west|middle|east) +sends .* octets\) to (west|middle|east)$' ;;
+    xn) messages='(west|middle|east) +sends [A-Z].* octets\) to (west|middle|east)$' ;;
+    xn-u) messages='(west|middle|east) +sends .*tunnel.* octets\) to (west|middle|east)$' ;;
   esac
   grep -Ec "$messages" "$2.txt" || true # Zero is a number too, and an error later.
 }
@@ -61,6 +63,8 @@ done
 record scenarios/moving-phones.yaml "$work/moving"
 between_gnbs=$(count xn "$work/moving")
 dissect xn "$work/moving/xn.pcapng" "$between_gnbs"
+forwarded=$(count xn-u "$work/moving")
+dissect xn-u "$work/moving/xn-u.pcapng" "$forwarded"
 
 # Without encryption, Wireshark also sees what the phone and the core say.
 sed 's/^  security:$/&\n    ciphering: nea0/' "$scenario" >"$work/nea0.yaml"
@@ -131,4 +135,4 @@ xn moving \x99\xF9\x07 \x99\xF9\x08
 END
 
 echo "Wireshark understands all $total messages of a ping on N1, N2, N3 and N4,"
-echo "and all $between_gnbs between gNBs on Xn"
+echo "and all $between_gnbs between gNBs on Xn, with $forwarded more in tunnels"
