@@ -134,5 +134,7 @@ fn it_says_what_is_wrong_and_does_not_start() {
         assert_eq!(status.code(), Some(1), "{text}: {stderr}");
         assert!(stderr.contains(problem), "{text}: {stderr}");
         assert!(!stderr.contains("secret") && !stderr.contains(TOKEN));
+        // Files are open to others by default, so also the key.
+        assert_eq!(stderr.contains("which holds a key"), text.contains("key: "));
     }
 }

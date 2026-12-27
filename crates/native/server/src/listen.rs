@@ -532,6 +532,41 @@ mod tests {
         assert_eq!(status(&mut client).await.unwrap(), "HTTP/1.1 431");
     }
 
+    #[tokio::test]
+    async fn grpc_is_only_for_its_service_and_its_encoding() {
+        let address = start(Limits {
+            connections: 9,
+            ..LIMITS
+        })
+        .await;
+        let service = "rusty_core.control.v1alpha1.ControlService";
+        for (content, service, is_right) in [
+            ("application/grpc", service, true),
+            ("application/grpc+proto", service, true),
+            ("application/grpc+json", service, false),
+            ("application/grpc-web", service, false),
+            ("application/grpc", "any.thing", false),
+        ] {
+            let line = format!("POST /{service}/Hello");
+            let mut client = TcpStream::connect(address).await.unwrap();
+            // An empty message, after its length.
+            let request = head(&line, 5, TOKEN)
+                .replace("application/json", content)
+                .replace("\r\n\r\n", "\r\nConnection: close\r\n\r\n\0\0\0\0\0");
+            client.write_all(request.as_bytes()).await.unwrap();
+            let mut answer = Vec::new();
+            let read = timeout(LONG, client.read_to_end(&mut answer)).await;
+            read.unwrap().unwrap();
+            let answer = String::from_utf8_lossy(&answer);
+            // It is UNIMPLEMENTED.
+            assert_eq!(
+                !answer.contains("grpc-status: 12"),
+                is_right,
+                "{content} {answer}"
+            );
+        }
+    }
+
     /// The server says so at the start, and hyper refuses what goes beyond it.
     #[tokio::test]
     async fn a_connection_has_a_limit_of_calls() {

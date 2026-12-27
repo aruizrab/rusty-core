@@ -222,11 +222,14 @@ fn handle(command: Command, control: &mut Control, waiting: &mut VecDeque<Waitin
         // Its client has gone, or does not wait any longer.
         Command::Call(_, _, answer) if answer.is_closed() => (),
         Command::Call(method, request, answer) => {
+            let answered = call(control, &method, &request);
+            // The client may count on what it held as soon as it has the answer.
+            drop(request);
             #[expect(
                 clippy::let_underscore_must_use,
                 reason = "it fails if the client has gone, and the call counts anyway"
             )]
-            let _ = answer.send(call(control, &method, &request));
+            let _ = answer.send(answered);
         }
         Command::Subscribe(method, request, answer) => {
             #[expect(
@@ -350,6 +353,10 @@ mod tests {
             (0, false)
         );
         assert_eq!(waiting.len(), 1);
+        // Whoever has gone is forgotten, also while nothing happens in the run.
+        drop(answers);
+        Waiting::check_all(&mut waiting, &control, || false);
+        assert!(waiting.is_empty());
     }
 
     #[tokio::test]
@@ -379,15 +386,8 @@ mod tests {
         Request { message, held }
     }
 
-    /// A run at full speed that has more events than fit in two answers, and a stream of them that
-    /// has got one. The run has one step in each turn, and streams have this long.
-    async fn play(
-        turn: Duration,
-    ) -> (
-        Core,
-        std::thread::JoinHandle<()>,
-        impl Stream<Item = Result<Vec<u8>, Status>>,
-    ) {
+    /// A run at full speed that has more events than fit in two answers.
+    fn playing() -> Control {
         let (run, mut control) = ("run-1".to_owned(), Control::new(Limits::default()));
         let scenario = include_str!("../../../../scenarios/two-groups.yaml").to_owned();
         let create = v1alpha1::CreateRunRequest { scenario };
@@ -400,7 +400,19 @@ mod tests {
         while v1alpha1::Run::decode(&*state(&mut control)).unwrap().events < 4500 {
             assert_eq!(control.advance(Duration::ZERO, 1), Some(Duration::ZERO));
         }
+        control
+    }
 
+    /// The same with a stream of its events that has got one answer. The run has one step in each
+    /// turn, and streams have this long.
+    async fn play(
+        turn: Duration,
+    ) -> (
+        Core,
+        std::thread::JoinHandle<()>,
+        impl Stream<Item = Result<Vec<u8>, Status>>,
+    ) {
+        let (control, run) = (playing(), "run-1".to_owned());
         let (core, commands) = connect();
         let thread = std::thread::spawn(move || run_with(control, &commands, Duration::ZERO, turn));
         let events = v1alpha1::StreamEventsRequest {
@@ -417,6 +429,36 @@ mod tests {
         let run = "run-1".to_owned();
         let run = core.call("GetRun", request(&v1alpha1::GetRunRequest { run }));
         v1alpha1::Run::decode(&*run.await.unwrap()).unwrap()
+    }
+
+    #[tokio::test]
+    async fn calls_and_runs_take_turns() {
+        let control = playing();
+        let (core, commands) = connect();
+        // More than one turn answers, all there before the first.
+        let answers = [(); 2 * CALLS].map(|()| {
+            let (answer, answered) = oneshot::channel();
+            let run = "run-1".to_owned();
+            let request = request(&v1alpha1::GetRunRequest { run });
+            let get = Command::Call("GetRun".to_owned(), request, answer);
+            core.commands.send(get).unwrap();
+            answered
+        });
+        let thread = std::thread::spawn(move || {
+            run_with(control, &commands, Duration::ZERO, Duration::ZERO);
+        });
+        let mut runs = Vec::new();
+        for answered in answers {
+            runs.push(v1alpha1::Run::decode(&*answered.await.unwrap().unwrap()).unwrap());
+        }
+        core.stop();
+        thread.join().unwrap();
+        // One step of the run comes before each turn, and not the rest of it.
+        let (first, second) = runs.split_at(CALLS);
+        assert!(first.iter().all(|run| *run == first[0]));
+        assert!(second.iter().all(|run| *run == second[0]));
+        assert!(first[0].events < second[0].events);
+        assert_eq!(second[0].state(), v1alpha1::RunState::Playing);
     }
 
     #[tokio::test]

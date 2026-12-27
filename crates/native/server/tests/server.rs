@@ -548,6 +548,22 @@ async fn encrypted_connections_need_the_right_certificate() {
     let read = plain.read_to_end(&mut answer);
     assert!(read.is_err() || !answer.starts_with(b"HTTP"));
 
+    // The start of TLS 1.2, as a client sends it: a random number, no session, one cipher suite
+    // (TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256) and no compression.
+    let mut old = TcpStream::connect(server.address).unwrap();
+    old.write_all(&[22, 3, 1, 0, 45, 1, 0, 0, 41, 3, 3])
+        .unwrap();
+    old.write_all(&[7; 32]).unwrap();
+    old.write_all(&[0, 0, 2, 0xC0, 0x2B, 1, 0]).unwrap();
+    let mut answer = Vec::new();
+    old.read_to_end(&mut answer).unwrap();
+    // A fatal alert, and nothing else.
+    assert_eq!(
+        (answer[0], answer[5], answer.len()),
+        (21, 2, 7),
+        "{answer:?}"
+    );
+
     assert!(Tls::new(b"", key.as_bytes()).is_err());
     assert!(Tls::new(certificate.as_bytes(), b"").is_err());
     let foreign = other.signing_key.serialize_pem();

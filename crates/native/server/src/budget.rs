@@ -238,7 +238,8 @@ mod tests {
         }
         assert!(body.is_end_stream());
         drop(body);
-        assert!(budget.start(&connection, 0).is_ok());
+        // Headers are a part of it.
+        assert_eq!(budget.start(&connection, 5).unwrap().octets(), CALL + 5);
         drop(other);
     }
 
