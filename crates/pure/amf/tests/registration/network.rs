@@ -244,7 +244,7 @@ pub(crate) struct Network {
 /// lead to those of the gNB.
 fn ran_id(id: AmfUeNgapId) -> RanUeNgapId {
     let count = u32::try_from(id.get()).unwrap();
-    RanUeNgapId(RAN_ID.0 + count)
+    RanUeNgapId(RAN_ID.0 + count - 1)
 }
 
 impl Network {
@@ -286,7 +286,7 @@ impl Network {
         sim.insert(AMF, amf.unwrap(), Time::ZERO).unwrap();
         let mut network = Self {
             sim,
-            id: 0.try_into().unwrap(),
+            id: 1.try_into().unwrap(),
             connections: 0,
         };
         network.n2_from(GNB, setup(1, "999-70"));
@@ -325,6 +325,7 @@ impl Network {
     }
 
     pub(crate) fn connect_in(&mut self, area: u32, nas: Vec<u8>) -> Log {
+        self.connections += 1;
         let expected = self.connections.try_into().unwrap();
         let log = self.n2(InitialUeMessage {
             ran_ue_id: ran_id(expected),
@@ -335,7 +336,6 @@ impl Network {
         };
         assert_eq!(*phone, expected);
         self.id = expected;
-        self.connections += 1;
         log
     }
 
