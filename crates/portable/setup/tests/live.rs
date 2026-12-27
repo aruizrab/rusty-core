@@ -310,7 +310,8 @@ fn nobody_else_sends_in_the_tunnel_of_a_phone() {
             let mut strangers = FromStrangers::default();
             let sim = &mut lab.core.sim;
             sim.send(Core::n3_peer(from), UPF, copy.clone(), &mut strangers);
-            sim.run_until(sim.now(), &mut strangers);
+            // It waits a second for the phone to move there.
+            sim.run_until(sim.now().after(Duration::from_secs(1)), &mut strangers);
             assert_eq!(strangers.0, dropped, "{from}");
         }
     }

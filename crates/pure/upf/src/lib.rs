@@ -31,6 +31,10 @@
 //! If the SMF asks for it with the new tunnel, the UPF tells the old gNB with an end marker that
 //! nothing more comes there (TS 23.501 §5.8.2.9.1).
 //!
+//! If the UPF checks who sends, packets from a gNB that the SMF has not named yet wait up to a
+//! second for that, at most 32 messages for each session and 1024 in total. A new gNB sends
+//! before the SMF hears of the handover, but a stranger could, too.
+//!
 //! # What it refuses
 //!
 //! A request with a rule that the UPF could not apply is refused as a whole and changes
@@ -54,6 +58,7 @@ extern crate alloc;
 
 mod association;
 mod buffering;
+mod early;
 mod filter;
 mod forwarding;
 mod interface;
@@ -73,6 +78,7 @@ use serde::{Deserialize, Serialize};
 
 use association::Association;
 use buffering::DownlinkData;
+use early::Early;
 pub use interface::{DropReason, End, Event, Message, Timer};
 pub use rules::Rules;
 pub use sessions::{Session, Traffic};
@@ -92,8 +98,8 @@ pub struct Config {
     /// The gNBs that it can send to.
     pub gnbs: Gnbs,
     /// Whether to drop what does not come from the gNB to which the packets for that phone go.
-    /// This keeps strangers out. It also loses what a phone sends before the UPF knows its gNB,
-    /// so it is only for where strangers can be.
+    /// This keeps strangers out. What a phone sends before the UPF knows its gNB waits up to a
+    /// second, but only a few packets, so this is only for where strangers can be.
     pub checks_senders: bool,
     /// The data networks that it is connected to, by the name that rules use. A rule
     /// that names none means the only one, and sends nothing if there are several.
@@ -167,6 +173,8 @@ pub struct Upf {
     /// The sessions that packets to each address of a phone may belong to.
     phones: BTreeSet<(Ipv4Addr, Seid)>,
     next_session: u64,
+    /// What came from gNBs that the SMF has not named yet.
+    early: BTreeMap<Seid, Early>,
 }
 
 impl Upf {
@@ -184,6 +192,7 @@ impl Upf {
             tunnels: BTreeMap::new(),
             phones: BTreeSet::new(),
             next_session: 0,
+            early: BTreeMap::new(),
         }
     }
 
@@ -318,6 +327,7 @@ impl Node for Upf {
                     }
                 }
                 Timer::Heartbeat(smf) => self.send_heartbeat(smf, ctx),
+                Timer::Early(session) => self.give_up_early(session, ctx),
             },
         }
     }

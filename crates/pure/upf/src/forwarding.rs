@@ -23,7 +23,7 @@ use crate::{
 };
 
 /// Where a user packet came from.
-enum Origin<'a> {
+pub(crate) enum Origin<'a> {
     /// A phone, by its tunnel and, if the gNB said so, in this flow.
     Tunnel(Teid, Option<Qfi>),
     /// A data network.
@@ -283,7 +283,14 @@ impl Upf {
             return;
         };
         if !self.may_send(gnb, id, teid) {
-            self.drop(Some(id), DropReason::WrongSender, packet.amount(), ctx);
+            let session = self.sessions.get(&id);
+            let is_relay = |it: &Session| it.rules().relays().any(|(here, _)| here == teid);
+            if session.is_some_and(is_relay) {
+                // The gNBs that may use it are known from its start.
+                self.drop(Some(id), DropReason::WrongSender, packet.amount(), ctx);
+            } else {
+                self.keep_early((id, gnb), (teid, flow), packet, ctx);
+            }
             return;
         }
         if packet.octets.is_empty() {
@@ -299,7 +306,7 @@ impl Upf {
     }
 
     /// Whether packets of a session can come from this gNB in this tunnel.
-    fn may_send(&self, gnb: NodeId, id: Seid, teid: Teid) -> bool {
+    pub(crate) fn may_send(&self, gnb: NodeId, id: Seid, teid: Teid) -> bool {
         let has_left = |session: &Session| {
             let mut gnbs = session.left_by_phone(teid);
             gnbs.any(|address| self.gnb_at(address) == Some(gnb))
@@ -342,7 +349,7 @@ impl Upf {
     }
 
     /// Forwards a packet as the first of these sessions that has a rule for it wants.
-    fn forward(
+    pub(crate) fn forward(
         &mut self,
         sessions: &[Seid],
         origin: &Origin<'_>,

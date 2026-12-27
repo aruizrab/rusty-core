@@ -20,7 +20,7 @@ use rusty_core_codec::{
 };
 use rusty_core_node::{Input, NodeId};
 use rusty_core_types::{Qfi, Teid};
-use rusty_core_upf::{DropReason, Event, Gnbs, Message, Traffic};
+use rusty_core_upf::{DropReason, Event, Gnbs, Message, Timer, Traffic};
 
 use crate::bench::*;
 
@@ -144,7 +144,7 @@ pub(crate) struct Running {
 }
 
 /// Forwarded packets of 32 octets.
-const fn packets(number: u64) -> Amount {
+pub(crate) const fn packets(number: u64) -> Amount {
     Amount {
         packets: number,
         octets: 32 * number,
@@ -238,6 +238,29 @@ impl Running {
             amount,
         };
         assert_eq!(self.bench.events, [expected]);
+    }
+
+    /// It was reported that one packet waits.
+    #[track_caller]
+    pub(crate) fn has_kept(&self, octets: usize) {
+        let amount = Amount {
+            packets: 1,
+            octets: octets as u64,
+        };
+        let session = self.id;
+        assert_eq!(self.bench.events, [Event::Buffered { session, amount }]);
+    }
+
+    /// Nobody said that the packets that wait came from the right gNB. There are this many.
+    #[track_caller]
+    pub(crate) fn gives_up(&mut self, count: usize) {
+        let timer = Timer::Early(self.id);
+        assert_eq!(self.bench.input(Input::Timer(timer)), []);
+        assert_eq!(self.bench.events.len(), count);
+        for event in &self.bench.events {
+            let reason = DropReason::WrongSender;
+            assert!(matches!(event, Event::Dropped { reason: it, .. } if *it == reason));
+        }
     }
 
     pub(crate) fn traffic(&self) -> Traffic {
@@ -746,10 +769,10 @@ fn other_messages_about_tunnels_change_nothing() {
     assert_eq!(upf.bench.upf, before);
 }
 
-const STRANGER: NodeId = NodeId::new(3, 9);
+pub(crate) const STRANGER: NodeId = NodeId::new(3, 9);
 
 /// A UPF that can have strangers on N3.
-fn careful() -> Bench {
+pub(crate) fn careful() -> Bench {
     Bench::associated_with(|config| config.checks_senders = true)
 }
 
@@ -765,21 +788,9 @@ fn strangers_cannot_send_as_a_phone() {
         TunnelMessage::Data(&octets),
     );
     assert_eq!(upf.n3_from(STRANGER, packet), []);
-    upf.dropped(Some(upf.id), DropReason::WrongSender, octets.len());
+    upf.has_kept(octets.len());
+    upf.gives_up(1);
     assert_eq!(upf.traffic().uplink, packets(1));
-}
-
-/// Until the SMF tells the tunnel of the gNB, nobody can be known as the gNB.
-#[test]
-fn a_careful_upf_waits_until_it_knows_the_gnb() {
-    let request = with(session(PHONE), |request| {
-        request.fars[1].action = ApplyAction::DROP;
-        request.fars[1].forwarding = None;
-    });
-    let mut upf = Running::on(careful(), request.clone());
-    upf.drops_uplink(&from_phone(), DropReason::WrongSender);
-    // Without strangers, there is no reason to lose it.
-    Running::on(Bench::associated(), request).forwards_uplink(&from_phone());
 }
 
 #[test]

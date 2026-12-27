@@ -248,6 +248,7 @@ impl Upf {
                 self.give_up_buffered(id, ctx);
             }
             self.rules_changed(id, &fars, ctx);
+            self.forward_early(id, ctx);
         }
     }
 
@@ -314,6 +315,7 @@ impl Upf {
         let (cause, remote) = match result {
             Ok(remote) => {
                 self.give_up_buffered(id, ctx);
+                self.give_up_early(id, ctx);
                 self.remove(id);
                 ctx.emit(|| Event::SessionDeleted(id));
                 (Cause::RequestAccepted, remote)

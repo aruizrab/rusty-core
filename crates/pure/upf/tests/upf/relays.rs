@@ -18,15 +18,15 @@ use rusty_core_upf::{DropReason, Event, Gnbs, Message, Traffic};
 
 use crate::{bench::*, forwarding::*};
 
-const NEW_GNB: NodeId = NodeId::new(3, 1);
+pub(crate) const NEW_GNB: NodeId = NodeId::new(3, 1);
 const STRANGER: NodeId = NodeId::new(3, 2);
-const NEW_ADDRESS: Ipv4Addr = Ipv4Addr::new(192, 0, 2, 11);
+pub(crate) const NEW_ADDRESS: Ipv4Addr = Ipv4Addr::new(192, 0, 2, 11);
 /// The tunnels that the new gNB chose, for forwarded packets and for those from the UPF.
 const FORWARDED: u32 = 0x88;
-const DIRECT: u32 = 0x89;
+pub(crate) const DIRECT: u32 = 0x89;
 const RELAY: u16 = 3;
 
-const fn at_new_gnb(teid: u32) -> OuterHeaderCreation {
+pub(crate) const fn at_new_gnb(teid: u32) -> OuterHeaderCreation {
     OuterHeaderCreation(Tunnel {
         teid: Teid(teid),
         addresses: Addresses::V4(NEW_ADDRESS),
@@ -73,7 +73,7 @@ fn left_behind(tunnel: Teid) -> Vec<u8> {
     in_tunnel(tunnel, container, TunnelMessage::Data(&to_phone()))
 }
 
-fn from_phone_in(tunnel: Teid) -> Vec<u8> {
+pub(crate) fn from_phone_in(tunnel: Teid) -> Vec<u8> {
     let container = Some(PduSessionContainer::Uplink(Uplink::new(flow().qfi)));
     let packet = udp((PHONE, 40_000), (SERVER, HTTPS));
     in_tunnel(tunnel, container, TunnelMessage::Data(&packet))
@@ -89,7 +89,7 @@ fn end(tunnel: Teid) -> Vec<u8> {
 }
 
 /// The phone is at the new gNB.
-fn move_phone(upf: &mut Running) {
+pub(crate) fn move_phone(upf: &mut Running) {
     let request = with(modification(), |request| {
         let mut new = new_forwarding();
         new.outer_header = Some(at_new_gnb(DIRECT));
@@ -147,7 +147,8 @@ fn a_stranger_cannot_send_to_the_phone() {
     move_phone(&mut upf);
     let packet = from_phone_in(upf.tunnel);
     assert_eq!(upf.n3(packet), []);
-    upf.dropped(Some(upf.id), DropReason::WrongSender, 32);
+    upf.has_kept(32);
+    upf.gives_up(1);
 }
 
 /// The new gNB sends what comes from the phone as soon as that is there, before the SMF knows.

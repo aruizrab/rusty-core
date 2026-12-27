@@ -48,6 +48,8 @@ pub enum Timer {
     Unanswered(Unanswered),
     /// It is time to ask this SMF whether it still works.
     Heartbeat(NodeId),
+    /// Packets of this session came from a gNB that the SMF still has not named.
+    Early(Seid),
 }
 
 impl From<Unanswered> for Timer {
@@ -74,7 +76,8 @@ pub enum End {
 pub enum DropReason {
     /// They came in a tunnel that does not exist.
     UnknownTunnel,
-    /// They did not come from the gNB of the session, or the UPF does not know that yet.
+    /// They did not come from the gNB of the session, also not from one that the SMF named shortly
+    /// after.
     WrongSender,
     /// No detection rule is about them. So their sender or receiver is not the phone of
     /// a session, or the SMF allows less than what they are.
@@ -135,7 +138,8 @@ pub enum Event {
         /// How many.
         amount: Amount,
     },
-    /// User packets wait until the SMF says where to send them.
+    /// User packets wait until the SMF says where to send them, or that they come from where the
+    /// phone is.
     Buffered {
         /// The session that they belong to.
         session: Seid,
