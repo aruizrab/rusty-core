@@ -29,6 +29,17 @@ seen how it was done, and runs on a different model.
 If no different model is available, a fresh reviewer on the same model may do
 it. The review must say so.
 
+## Before you ask for one
+
+Each round costs a reviewer and another wait, and many rounds find what the author could have seen. So first:
+
+- **Wait for green checks.** A review of a red commit has to be repeated.
+- **Take out each new check, limit or special case, one at a time**, and see a test fail. If none does, one is missing.
+- **Search the documentation for what is no longer true**: the user guides, the threat model, the changelog and the
+  description of the pull request.
+- **After a second blocking finding of the same kind, stop fixing one case at a time.** Write down every case, such as
+  each message that can arrive in each state, and check them all before the next review.
+
 ## Starting a reviewer
 
 Start a new general-purpose agent, not a fork of your session, set its model
