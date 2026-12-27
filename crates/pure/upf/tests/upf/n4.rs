@@ -77,8 +77,8 @@ fn rules_that_it_cannot_apply_are_refused() {
         // Two rules with the same number.
         (|r| r.fars.push(far(1)), failed_far(1)),
         (|r| r.pdrs.push(pdr(1, None)), failed_pdr(1)),
-        // What it does not do yet.
         (|r| r.pdrs[0].urrs = vec![UrrId(1)], failed_pdr(1)),
+        // What it does not do yet.
         (|r| r.fars[0].bar = Some(BarId(1)), failed_far(1)),
         // Packets from the phone do not wait.
         (|r| r.fars[0].action = ApplyAction::BUFF, failed_pdr(1)),
@@ -144,10 +144,6 @@ fn rules_that_it_cannot_apply_are_refused() {
         ),
         (
             |r| r.pdn_type = Some(PdnType::Ethernet),
-            (Cause::ServiceNotSupported, None),
-        ),
-        (
-            |r| r.inactivity_timer = Some(60),
             (Cause::ServiceNotSupported, None),
         ),
     ];
@@ -393,10 +389,6 @@ fn a_change_that_fails_changes_nothing() {
                 r.update_pdrs = vec![with(update_pdr(1), |pdr| pdr.detection = Some(detection))];
             },
             wrong_tunnel,
-        ),
-        (
-            |r| r.inactivity_timer = Some(60),
-            (Cause::ServiceNotSupported, None),
         ),
     ];
     let mut bench = Bench::associated();

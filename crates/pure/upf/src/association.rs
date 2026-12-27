@@ -89,8 +89,8 @@ impl Upf {
             cause: Cause::RequestAccepted,
             started: Some(self.started),
             // It has to choose the tunnels and to send end markers, and to say so (TS 29.244
-            // §5.5.1 and §5.3.2).
-            up_features: UpFeatures::FTUP | UpFeatures::EMPU,
+            // §5.5.1 and §5.3.2). It can count packets.
+            up_features: UpFeatures::FTUP | UpFeatures::EMPU | UpFeatures::MNOP,
             cp_features: CpFeatures::default(),
         };
         self.answer(reply, None, response, ctx);
@@ -179,6 +179,8 @@ impl Upf {
         for &id in &ended {
             self.give_up_buffered(id, ctx);
             self.give_up_early(id, ctx);
+            // Nobody hears the reports.
+            self.end_usage(id, ctx);
             self.remove(id);
         }
         let sessions = ended.len();

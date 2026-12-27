@@ -5,7 +5,7 @@ use core::{net::IpAddr, time::Duration};
 use rusty_core_codec::{
     gtpu,
     pfcp::{
-        Cause, DecodeError, EncodeError, FailedRuleId, Seid,
+        Cause, DecodeError, EncodeError, FailedRuleId, Seid, UrrId,
         delivery::{Datagram, Failure, Unanswered},
     },
     traffic::{Amount, IpPacket, TunnelDatagram},
@@ -64,6 +64,12 @@ pub enum Timer {
     Early(Seid),
     /// It is time to measure the path to this UPF again.
     Path(NodeId),
+    /// A regular report of this usage reporting rule is due.
+    Period(Seid, UrrId),
+    /// A usage reporting rule has measured for as long as it may.
+    UsageTime(Seid, UrrId),
+    /// This session may have been without packets for too long.
+    Silence(Seid),
 }
 
 impl From<Unanswered> for Timer {
@@ -109,6 +115,8 @@ pub enum DropReason {
     Rule,
     /// A rule for quality of service lets nothing pass in this direction.
     GateClosed,
+    /// The SMF allowed only so much traffic or time, and that is used up.
+    QuotaUsedUp,
     /// They are neither IPv4 nor IPv6 packets. The name comes from a time without IPv6, and stays
     /// because datasets have it.
     NotIpv4,
@@ -172,6 +180,8 @@ pub enum Event {
         /// How many.
         amount: Amount,
     },
+    /// No packet of this session came for as long as the SMF wants to hear of it.
+    SessionInactive(Seid),
     /// The SMF did not accept a report about this session, or did not answer it.
     NotReported(Seid),
     /// A packet from a gNB or another UPF cannot be read. It was answered if the specification asks for
