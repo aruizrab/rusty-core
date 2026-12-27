@@ -146,6 +146,22 @@ fn a_refused_phone_asks_for_services_in_another_area() {
     assert_eq!(kind(&mut bench, &did), None);
 }
 
+/// Its gNB must not hand it over to the area either.
+#[test]
+fn a_connected_phone_does_not_go_back_to_the_area() {
+    let mut bench = asks_in_the_east();
+    from_east(
+        &mut bench,
+        RegistrationReject::new(GmmCause::NoSuitableCells),
+    );
+    release_in_the_east(&mut bench);
+    bench.wait(MEASUREMENT);
+    bench.protected(accept_in(1, accept_update()));
+    // It would name the gNB in the east while it is close to that. The bench shows that as leaving.
+    let did = bench.wait(THERE_AND_BACK);
+    assert!(!did.contains(&Did::Left), "{did:?}");
+}
+
 /// The same when the network refuses a service. The area of the phone is then the one in which it
 /// is registered.
 #[test]

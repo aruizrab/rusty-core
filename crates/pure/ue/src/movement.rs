@@ -426,7 +426,9 @@ impl Phone {
             heard.get(other).copied()
         });
         let triggered: Vec<_> = triggered.collect();
-        if let Some(better) = cells.best(&triggered, &[]) {
+        // Nor does it want to go where it was refused. In a real network, the gNB knows that from the
+        // AMF (TS 23.501 §5.3.4.1.1).
+        if let Some(better) = cells.best(&triggered, &moving.refused_in) {
             ctx.send(gnb, Message::Uplink(Uplink::HearsBetter(better)));
         }
         // Only if somebody listens, because this takes long with many cells.

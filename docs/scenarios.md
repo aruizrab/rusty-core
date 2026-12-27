@@ -211,7 +211,8 @@ another one. This is what happens to phones:
 - A registered phone that loses all its slices also loses its connection. It registers again at once, and the core
   rejects that as long as there is no slice for it. A phone with `requested_slices` tries again after 12 minutes, and
   others wait until they are told to `register`. One that [moves](#movement) also tries again as soon as it uses a
-  gNB in another tracking area.
+  gNB in another tracking area. With `requested_slices`, it can come back to the area without its slices and be rejected
+  there again, and without, it [keeps away](#quiet-phones).
 
 Each outage is a change of its own, also if two begin at the same moment. A phone can then learn of one after the other.
 
@@ -331,9 +332,11 @@ a scenario alone this is rare ([#416](https://github.com/aruizrab/rusty-core/iss
 A phone that moves tells the core when it comes to a gNB in another tracking area, asleep or not. It connects for that
 and updates its registration, so that the core knows where to call it.
 
-If the core rejects it because of the area, for example because none of its slices is there, it looks for a gNB in
-another tracking area and registers there at once. Data sessions that it lost by that stay closed. It does not come back
-to the area for 12 hours (TS 24.501 §5.3.13). Without another gNB that it can hear, it waits until it comes to one.
+If none of its slices is in the area, the core rejects it. It then looks for a gNB in another tracking area and
+registers there at once. Data sessions that it lost by that stay closed. It does not come back to the area for 12 hours
+(TS 24.501 §5.3.13), also not in a handover. Without another gNB that it can hear, it waits until it comes to one. A
+phone with `requested_slices` gets another answer from the core, and [may come back](#slices-that-go-away) to the area at
+any time.
 
 What a phone sends at the very moment when the gNB lets it go is lost. It repeats a request to open or close
 a data session at once, on a new connection. A packet is gone. A phone that was leaving has left, but the core
