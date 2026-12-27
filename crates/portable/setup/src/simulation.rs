@@ -120,18 +120,17 @@ impl Simulation {
 
         let home_network_key = home_network_key(scenario);
         let concealment_key = home_network_key.as_ref().map(concealment_key);
-        let gnbs = scenario.gnbs.values().zip(0..);
-        let gnbs = gnbs.map(|(gnb, number)| (gnb_address(number), gnb_node(gnb.id)));
         let core = Core {
             plmn: network.plmn,
             slices: &network.slices,
             has_nssf: network.nssf.is_some(),
             ciphering: nas_ciphering(scenario),
+            periodic_update: network.periodic_update,
             subscribers: subscribers(scenario)?,
             home_network_keys: home_network_key.into_iter().collect(),
             allowed_gnbs: None,
             limits: None,
-            gnbs: Gnbs::Listed(gnbs.collect()),
+            gnbs: addresses_of_gnbs(scenario),
             checks_senders: false,
             upf_address: UPF_ADDRESS,
             epoch: EPOCH,
@@ -762,4 +761,11 @@ impl From<DuplicateNode> for SetupError {
     fn from(error: DuplicateNode) -> Self {
         Self::Duplicate(error)
     }
+}
+
+/// Where the UPF finds each gNB.
+fn addresses_of_gnbs(scenario: &Scenario) -> Gnbs {
+    let gnbs = scenario.gnbs.values().zip(0..);
+    let gnbs = gnbs.map(|(gnb, number)| (gnb_address(number), gnb_node(gnb.id)));
+    Gnbs::Listed(gnbs.collect())
 }

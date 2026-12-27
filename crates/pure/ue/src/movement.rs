@@ -190,7 +190,7 @@ impl Phone {
     /// Tells the network if the phone has come to a cell in another area (TS 24.501 §5.5.1.3.2 a).
     pub(crate) fn check_area(&mut self, ctx: &mut Ctx<'_>) {
         if matches!(self.state, State::Registered(_)) && self.has_left_area() {
-            self.advance(|phone, state| {
+            self.advance(ctx, |phone, state, ctx| {
                 let State::Registered(mut registered) = state else {
                     return state;
                 };

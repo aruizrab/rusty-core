@@ -14,8 +14,9 @@ use std::time::Duration;
 
 use rusty_core_codec::{
     nas::{
-        AccessType, ConfigurationUpdateCommand, InitialMessage, Message as Nas,
-        NetworkDeregistrationRequest, RefusedSlice, RegistrationAccept, SliceRefusal,
+        self, AccessType, ConfigurationUpdateCommand, InitialMessage, Message as Nas,
+        NetworkDeregistrationRequest, RefusedSlice, RegistrationAccept, RegistrationKind,
+        SliceRefusal,
     },
     ngap::{NasPdu, RrcEstablishmentCause},
     session::SessionType,
@@ -191,6 +192,37 @@ fn a_phone_that_comes_to_another_area_says_so() {
     let (seconds, did) = until_it_connects(&mut bench);
     assert!((100..=110).contains(&seconds), "{seconds}");
     assert_updates(&mut bench, &did, &[]);
+}
+
+/// TS 24.501 §5.5.1.3.2: only a phone that has nothing else to say names the periodic update.
+#[test]
+fn a_phone_that_has_moved_too_does_not_only_say_that_it_is_there() {
+    let mut bench = Bench::registering_with(two_area_config(10)).secure();
+    bench.protected(RegistrationAccept {
+        periodic_update_timer: Some(nas::Timer::Seconds(40)),
+        ..accept_in(1, accept())
+    });
+    bench.radio(Downlink::Release);
+    let (seconds, did) = until_it_connects(&mut bench);
+    assert_eq!(seconds, 40);
+    let kind = |bench: &mut Bench, did: &[Did]| {
+        let Some(Did::Connected(_, _, octets)) =
+            did.iter().find(|did| matches!(did, Did::Connected(..)))
+        else {
+            panic!("unexpected {did:?}");
+        };
+        let network = bench.network.as_mut().unwrap();
+        match network.open_initial(octets).unwrap() {
+            InitialMessage::Registration(request) => request.kind,
+            other => panic!("unexpected {other:?}"),
+        }
+    };
+    assert_eq!(kind(&mut bench, &did), RegistrationKind::PeriodicUpdate);
+    // It tries again 10 s later, but in the east.
+    bench.wait(Duration::from_secs(5));
+    bench.radio(Downlink::Reject);
+    let (_, did) = until_it_connects(&mut bench);
+    assert_eq!(kind(&mut bench, &did), RegistrationKind::MobilityUpdate);
 }
 
 /// Its last measurement can be long ago. The network does not serve it there before the update.

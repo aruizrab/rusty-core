@@ -363,6 +363,7 @@ impl Amf {
             ctx.emit(|| Event::PhoneReleased(id));
         }
         if let Some(supi) = supi {
+            self.watch(supi, ctx);
             self.page_again(supi, ctx);
         }
         self.deliver_held(held, ctx);

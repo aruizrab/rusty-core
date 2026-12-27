@@ -51,6 +51,7 @@ network:
   plmn: 999-70               # Mobile country code and network code.
   slices: [1, 2-0000FF]      # Type, and a differentiator if there is one. 1 to 16 slices.
   ciphering: nea2            # Encryption of the signaling of phones, or nea0 for none.
+  periodic_update: 54min     # How often sleeping phones say that they are there, see docs/scenarios.md.
 n2:
   addresses: [127.0.0.5]     # Where gNBs connect, on SCTP port 38412.
   sctp: auto                 # Or user_space or kernel, see docs/sctp.md.

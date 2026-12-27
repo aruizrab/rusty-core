@@ -265,6 +265,7 @@ impl Phone {
         self.refusals.accepted();
         let can_ask = self.slices.accepted(accept, ctx);
         self.area_accepted(accept);
+        self.update_every.accepted(accept);
         session.settle(ctx);
         let guti = accept.guti;
         if guti.is_some() {
@@ -279,6 +280,8 @@ impl Phone {
             connected: true,
             service: None,
             update: None,
+            only_periodic: false,
+            periodic: None,
         };
         if can_ask {
             registered.needs_update();

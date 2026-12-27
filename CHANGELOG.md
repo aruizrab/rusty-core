@@ -74,6 +74,9 @@ says how a new section is made.
   If the UPF is too slow for that, `NotForwarded` of the SMF says so.
 - If a data session does not move with a phone to its new gNB, the phone now asks for its user plane when it needs it,
   instead of sending into nothing. The events name such sessions with `without`.
+- A phone without a connection tells the core every 54 minutes that it is still there, and the core gives up one that is
+  silent for longer. The new key [`periodic_update`](docs/scenarios.md#quiet-phones) of `network` sets another
+  time, also for `run`. New in the events of a run is the `departure` `Silent` of `Deregistered`.
 - A phone that comes to another tracking area updates its registration there, and then asks again for slices that were
   refused only in the old area. Before, the core could not reach it there while it slept.
 - A phone that missed that its gNB let it go no longer sends into nothing. The gNB tells it with the first packet.

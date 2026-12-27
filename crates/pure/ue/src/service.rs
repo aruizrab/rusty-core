@@ -236,6 +236,9 @@ impl Registered {
         if let Some(update) = self.update {
             update.stop(ctx);
         }
+        if let Some(timer) = self.periodic {
+            ctx.cancel_timer(timer);
+        }
         self.sessions.end(ctx);
         Known {
             guti: self.guti,

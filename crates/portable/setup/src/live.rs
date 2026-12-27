@@ -73,6 +73,7 @@ impl<R: Randomness> LiveCore<R> {
             slices: &configuration.slices,
             has_nssf: false,
             ciphering: nas_algorithm(configuration.ciphering),
+            periodic_update: configuration.periodic_update,
             subscribers: subscribers(keys)?,
             home_network_keys: home_network_keys.collect(),
             allowed_gnbs: allowed.map(|gnbs| gnbs.keys().copied().collect()),

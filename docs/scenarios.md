@@ -333,7 +333,19 @@ and updates its registration, so that the core knows where to call it.
 
 What a phone sends at the very moment when the gNB lets it go is lost. It repeats a request to open or close
 a data session at once, on a new connection. A packet is gone. A phone that was leaving has left, but the core
-takes it for registered until it comes back ([#404](https://github.com/aruizrab/rusty-core/issues/404)).
+takes it for registered until it comes back or was silent for too long.
+
+A phone without a connection connects every 54 minutes to say that it is still there. If the core hears nothing for four
+minutes longer than that, it does not call the phone any more. After the same time once more, it gives the phone up and
+ends its data sessions. In the section `network`, `periodic_update` sets another time. Phones can only be told 1 to 31
+times `2s`, `30s`, `1min`, `10min`, `1h`, `10h` or `320h` (TS 24.008 §10.5.7.4a).
+
+```yaml
+network:
+  plmn: 999-70
+  slices: ["1"]
+  periodic_update: 10min
+```
 
 ## Groups
 

@@ -1,13 +1,13 @@
-//! Mobility registration update (TS 24.501 §5.5.1.3): a registered phone tells the network at
-//! once what changed, and stays registered.
+//! Mobility and periodic registration update (TS 24.501 §5.5.1.3): a registered phone tells the
+//! network at once what changed, or from time to time that it is still there, and stays registered.
 
 use alloc::{boxed::Box, vec::Vec};
-use core::ops::ControlFlow;
+use core::{ops::ControlFlow, time::Duration};
 
 use rusty_core_codec::{
     nas::{
-        GmmCause, KeySet, Message as Nas, MobileIdentity, RegistrationAccept, RegistrationComplete,
-        RegistrationKind, RegistrationReject, RegistrationRequest,
+        self, GmmCause, KeySet, Message as Nas, MobileIdentity, RegistrationAccept,
+        RegistrationComplete, RegistrationKind, RegistrationReject, RegistrationRequest,
     },
     ngap::RrcEstablishmentCause,
 };
@@ -54,9 +54,46 @@ impl Update {
     }
 }
 
+/// T3512 in seconds, or 0 if the phone does not have to say that it is still there (§5.3.7).
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+pub(crate) struct UpdateEvery(u32);
+
+impl Default for UpdateEvery {
+    /// The value if the network never named one (§10.2).
+    fn default() -> Self {
+        Self(54 * 60)
+    }
+}
+
+impl UpdateEvery {
+    /// What the network said before still counts if it says nothing now (§5.5.1.3.4).
+    pub(crate) fn accepted(&mut self, accept: &RegistrationAccept) {
+        match accept.periodic_update_timer {
+            // No value is that long.
+            Some(nas::Timer::Seconds(seconds)) => {
+                self.0 = u32::try_from(seconds).unwrap_or(u32::MAX);
+            }
+            Some(nas::Timer::Deactivated) => self.0 = 0,
+            None => {}
+        }
+    }
+}
+
 impl Registered {
+    /// Keeps T3512 in step with the connection. An update that waits makes it superfluous.
+    pub(crate) fn time_periodic_update(&mut self, every: UpdateEvery, ctx: &mut Ctx<'_>) {
+        let is_silent = !self.has_radio() && self.update.is_none();
+        if is_silent && self.periodic.is_none() && every.0 > 0 {
+            let after = Duration::from_secs(every.0.into());
+            self.periodic = Some(ctx.set_timer(after, Timer::PeriodicUpdate));
+        } else if !is_silent && let Some(timer) = self.periodic.take() {
+            ctx.cancel_timer(timer);
+        }
+    }
+
     /// The network has to know which sessions the phone has. [`Phone::stay`] tells it.
     pub(crate) fn needs_update(&mut self) {
+        self.only_periodic = false;
         match self.update.as_deref_mut() {
             Some(Update::Asking { again, .. }) => *again = true,
             // The next attempt says it.
@@ -71,6 +108,7 @@ impl Registered {
             // The network has not seen the request yet. The answer to it can be out of date.
             return self.needs_update();
         }
+        self.only_periodic = false;
         if let Some(update) = self.update.replace(Box::new(Update::AfterRelease)) {
             update.stop(ctx);
         }
@@ -117,6 +155,18 @@ impl Registered {
 }
 
 impl Phone {
+    /// T3512 expired. The phone tells the network that it is still there.
+    pub(crate) fn is_still_there(
+        &mut self,
+        mut registered: Registered,
+        ctx: &mut Ctx<'_>,
+    ) -> State {
+        registered.periodic = None;
+        registered.needs_update();
+        registered.only_periodic = true;
+        self.stay(registered, ctx)
+    }
+
     /// Sends the update that is needed, unless the phone waits for something else.
     pub(crate) fn update_if_needed(
         &mut self,
@@ -140,7 +190,11 @@ impl Phone {
             return self.registers_anew(registered, ctx);
         };
         let request = RegistrationRequest {
-            kind: RegistrationKind::MobilityUpdate,
+            kind: if registered.only_periodic {
+                RegistrationKind::PeriodicUpdate
+            } else {
+                RegistrationKind::MobilityUpdate
+            },
             follow_on: false,
             key_set: KeySet::native(key_set),
             identity: MobileIdentity::Guti(guti),
@@ -191,6 +245,7 @@ impl Phone {
         ctx.emit(|| Event::RegistrationUpdated);
         let can_ask = self.slices.accepted(accept, ctx);
         self.area_accepted(accept);
+        self.update_every.accepted(accept);
         self.take_identity(registered, accept.guti, ctx);
         registered.sessions.keep_only(accept.sessions.as_ref(), ctx);
         // A refusal of an earlier service counts no more, nor do failed attempts (§5.6.1.1).

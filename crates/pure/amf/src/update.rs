@@ -1,5 +1,5 @@
-//! Mobility registration update (TS 24.501 §5.5.1.3): a registered phone tells what changed,
-//! and stays registered.
+//! Mobility and periodic registration update (TS 24.501 §5.5.1.3): a registered phone tells what
+//! changed, or that it is still there, and stays registered.
 
 use alloc::{collections::BTreeSet, vec::Vec};
 

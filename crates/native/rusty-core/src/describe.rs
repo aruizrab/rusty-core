@@ -506,6 +506,7 @@ fn amf_event(event: &amf::Event, names: &BTreeMap<NodeId, String>) -> String {
         amf::Event::Deregistered { departure, .. } => match departure {
             amf::Departure::Wanted => "let a phone leave".to_owned(),
             amf::Departure::SwitchedOff => "learned that a phone is switched off".to_owned(),
+            amf::Departure::Silent => "gave up a phone that was silent for too long".to_owned(),
             amf::Departure::Removed(cause) => {
                 format!("removed a phone from the network: {cause:?}")
             }

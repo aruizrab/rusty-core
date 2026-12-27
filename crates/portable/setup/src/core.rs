@@ -1,5 +1,7 @@
 //! The functions of the core, one of each, for a simulation and for a core in real time.
 
+use std::time::Duration;
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::net::Ipv4Addr;
 use std::num::NonZeroU8;
@@ -47,6 +49,8 @@ pub(crate) struct Core<'a> {
     /// Whether an NSSF decides which slices a phone gets.
     pub(crate) has_nssf: bool,
     pub(crate) ciphering: NasAlgorithm,
+    /// How often phones say that they are still there, if not as often as usual.
+    pub(crate) periodic_update: Option<Duration>,
     pub(crate) subscribers: BTreeMap<Supi, Subscriber>,
     pub(crate) home_network_keys: BTreeMap<NonZeroU8, HomeNetworkKey>,
     /// The gNBs that may attach, or all.
@@ -71,6 +75,7 @@ impl Core<'_> {
             slices,
             has_nssf,
             ciphering,
+            periodic_update,
             subscribers,
             home_network_keys,
             allowed_gnbs,
@@ -89,6 +94,7 @@ impl Core<'_> {
             slices: slices.to_vec(),
             gnbs: allowed_gnbs,
             ciphering,
+            periodic_update: periodic_update.unwrap_or(amf::PERIODIC_UPDATE),
             ausf: AUSF,
             udm: UDM,
             nssf: has_nssf.then_some(NSSF),

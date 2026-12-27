@@ -681,6 +681,10 @@
           "$ref": "#/$defs/Nssf",
           "description": "The network slice selection function (NSSF). If absent, the network has none, and the\nAMF decides by itself which slices a phone gets."
         },
+        "periodic_update": {
+          "$ref": "#/$defs/Time",
+          "description": "How often a phone without a connection says that it is still there, which is every 54\nminutes if absent. If it is silent for longer, the core gives it up."
+        },
         "plmn": {
           "description": "Mobile country code and network code, such as \"999-70\".",
           "pattern": "^[0-9]{3}-[0-9]{2,3}$",
