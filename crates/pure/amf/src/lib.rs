@@ -198,7 +198,7 @@
 //!   other slices than the phone got at first. Both are issue #401.
 //! - When a connected phone gets new keys, the gNB does not get a new one for the radio
 //!   (TS 33.501 §6.9.4.4, issue #141). The next gNB gets one if the phone is handed over.
-//! - There is no PCF, so the steps with it are skipped (TS 23.502 §4.2.2.2.2, steps
+//! - It does not ask a PCF about the phone, so the steps with it are skipped (TS 23.502 §4.2.2.2.2, steps
 //!   15, 16 and 21b).
 //! - It does not subscribe to changes in the UDM (step 14c).
 //! - It keeps the temporary identity and the keys of a phone without a connection, also if

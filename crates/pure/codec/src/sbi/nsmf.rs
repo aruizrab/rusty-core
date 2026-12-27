@@ -277,6 +277,12 @@ pub enum FromGnb {
     /// `PDU_RES_SETUP_FAIL`, a
     /// [`SetupFailureTransfer`](crate::ngap::SetupFailureTransfer).
     NotSetUp(Transfer),
+    /// `PDU_RES_MOD_RSP`, a
+    /// [`ModifyResponseTransfer`](crate::ngap::ModifyResponseTransfer).
+    Modified(Transfer),
+    /// `PDU_RES_MOD_FAIL`, a
+    /// [`SetupFailureTransfer`](crate::ngap::SetupFailureTransfer).
+    NotModified(Transfer),
     /// `PDU_RES_REL_RSP`, a
     /// [`ReleaseResponseTransfer`](crate::ngap::ReleaseResponseTransfer).
     Released(Transfer),
@@ -305,6 +311,9 @@ pub enum ToGnb {
     /// `PDU_RES_SETUP_REQ`, a
     /// [`SetupRequestTransfer`](crate::ngap::SetupRequestTransfer).
     SetUp(Transfer),
+    /// `PDU_RES_MOD_REQ`, a
+    /// [`ModifyRequestTransfer`](crate::ngap::ModifyRequestTransfer).
+    Modify(Transfer),
     /// `PDU_RES_REL_CMD`, a
     /// [`ReleaseCommandTransfer`](crate::ngap::ReleaseCommandTransfer).
     Release(Transfer),
