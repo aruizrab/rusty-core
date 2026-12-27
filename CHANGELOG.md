@@ -58,7 +58,8 @@ says how a new section is made.
   others failed, and how long phones were on their way, with the names of
   [TS 28.552](docs/datasets.md#measurements).
 - After a handover, the UPF tells the old gNB with a GTP-U end marker that no more packets come there. In the
-  events of a run, `TunnelEnded` of a gNB is new. Before, a UPF refused a request for an end marker.
+  events of a run, `TunnelEnded` of a gNB is new. A gNB that has already forgotten the phone reports
+  nothing. Before, a UPF refused a request for an end marker.
 - The last line of a run says how many packets were lost because a phone had just left for another
   gNB. A run does not fail because of them.
 - The new command [`batch`](docs/scenarios.md#many-at-once) runs many scenarios and seeds side by side, on all
