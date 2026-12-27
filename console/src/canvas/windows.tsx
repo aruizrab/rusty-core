@@ -1,5 +1,5 @@
 import { type Signal, useSignal } from "@preact/signals";
-import { useEffect, useLayoutEffect, useMemo, useRef } from "preact/hooks";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
 import { type Capture, canCapture, endsOfMessage, type Messages, messagesOf } from "../run/capture.ts";
 import { messageOf } from "../run/load.ts";
 import { NONE, type Run } from "../run/run.ts";
@@ -7,8 +7,8 @@ import { groupOf, neverArrived } from "../run/view.ts";
 import { count, nameOf, seconds, sentence } from "../text.ts";
 import { countUntil, inside, messagesBetween, type Open } from "./between.ts";
 import { Sign } from "./sign.tsx";
+import { lineHeight } from "./touch.ts";
 
-const HEIGHT = 28;
 /** Browsers stop at about 17 million pixels. */
 const MOST = 500_000;
 
@@ -184,6 +184,7 @@ function List(props: {
   onChoose: (row: number) => void;
 }) {
   const { run, rows, shown, seen, current, title, onChoose } = props;
+  const [lineHigh] = useState(() => lineHeight(28));
   const box = useRef<HTMLDivElement>(null);
   const top = useSignal(0);
   const high = useSignal(200);
@@ -206,17 +207,17 @@ function List(props: {
   useLayoutEffect(() => {
     const element = box.current;
     if (!element) return;
-    const place = Math.max(now - skipped, 0) * HEIGHT;
+    const place = Math.max(now - skipped, 0) * lineHigh;
     if (place < element.scrollTop) element.scrollTop = place;
-    else if (place + HEIGHT > element.scrollTop + element.clientHeight)
-      element.scrollTop = place + HEIGHT - element.clientHeight;
+    else if (place + lineHigh > element.scrollTop + element.clientHeight)
+      element.scrollTop = place + lineHigh - element.clientHeight;
     top.value = element.scrollTop;
   }, [now, rows, skipped, high.value]);
-  const first = Math.max(Math.floor(top.value / HEIGHT) - 3, 0);
-  const last = Math.min(Math.ceil((top.value + high.value) / HEIGHT) + 3, lines);
+  const first = Math.max(Math.floor(top.value / lineHigh) - 3, 0);
+  const last = Math.min(Math.ceil((top.value + high.value) / lineHigh) + 3, lines);
   const id = `messages ${title}`.replace(/\s/g, "-");
   const onKeyDown = (event: KeyboardEvent) => {
-    const page = Math.max(Math.floor(high.value / HEIGHT) - 1, 1);
+    const page = Math.max(Math.floor(high.value / lineHigh) - 1, 1);
     const by = {
       ArrowUp: isNow ? -1 : 0,
       ArrowDown: 1,
@@ -235,6 +236,7 @@ function List(props: {
     <div
       ref={box}
       class="rows"
+      style={{ "--line-high": `${lineHigh}px` }}
       role="listbox"
       tabIndex={0}
       aria-label={`Messages, ${title}`}
@@ -245,8 +247,8 @@ function List(props: {
       }}
     >
       {lines === 0 && <p>None until now.</p>}
-      <div style={{ height: `${lines * HEIGHT}px` }}>
-        <div style={{ transform: `translateY(${first * HEIGHT}px)` }}>
+      <div style={{ height: `${lines * lineHigh}px` }}>
+        <div style={{ transform: `translateY(${first * lineHigh}px)` }}>
           {Array.from({ length: Math.max(last - first, 0) }, (_, nth) => {
             const line = skipped + first + nth;
             const row = rows[line] as number;

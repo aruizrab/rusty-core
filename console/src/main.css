@@ -427,6 +427,7 @@ input.seconds {
 }
 
 .chip {
+  flex: none;
   min-height: 28px;
   padding: 0 10px;
 }
@@ -510,7 +511,7 @@ input.seconds {
 }
 
 .line {
-  height: 30px;
+  height: var(--line-high);
   cursor: pointer;
 }
 
@@ -622,7 +623,7 @@ input.seconds {
 
 .silence {
   display: grid;
-  height: 30px;
+  height: var(--line-high);
   place-items: center;
   border-top: 1px solid var(--line);
   background: var(--ground);
@@ -911,5 +912,28 @@ dialog::backdrop {
   .messages {
     flex: none;
     height: 50dvh;
+  }
+}
+
+/* What a finger can hit, as docs/style asks. */
+@media (pointer: coarse) {
+  button,
+  select,
+  input:not([type="checkbox"], [type="radio"]),
+  .chip,
+  .check {
+    min-width: 44px;
+    min-height: 44px;
+  }
+
+  .check {
+    display: flex;
+    align-items: center;
+  }
+
+  /* These stand within text, so their height reaches over the lines next to them. */
+  button.link {
+    min-height: 44px;
+    margin-block: -12px;
   }
 }
