@@ -11,9 +11,16 @@ tag=${3:?}
 
 digest=$(skopeo inspect --raw "oci-archive:$file" | sha256sum)
 digest=sha256:${digest%% *}
-if published=$(skopeo inspect --raw "docker://$image:$tag" 2>/dev/null | sha256sum) &&
-  [[ sha256:${published%% *} != "$digest" ]]; then
-  echo "error: $image:$tag exists already, and is another image" >&2
+errors=$(mktemp)
+trap 'rm -f "$errors"' EXIT
+if published=$(skopeo inspect --raw "docker://$image:$tag" 2>"$errors" | sha256sum); then
+  [[ sha256:${published%% *} == "$digest" ]] ||
+    { echo "error: $image:$tag exists already, and is another image" >&2; exit 1; }
+# Only these say that there is none. GitHub forbids to read a package that does not exist yet, and one
+# that we may not read, we may not write either.
+elif ! grep --quiet --extended-regexp 'manifest unknown|name unknown|403 \(Forbidden\)' "$errors"; then
+  cat "$errors" >&2
+  echo "error: cannot tell whether $image:$tag exists, so nothing was uploaded" >&2
   exit 1
 fi
 skopeo copy --all --preserve-digests "oci-archive:$file" "docker://$image:$tag" >&2

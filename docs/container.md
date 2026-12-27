@@ -1,6 +1,6 @@
 # In a container
 
-The [Dockerfile](../Dockerfile) packs the program into an image of about 15 MB: one static binary, the example
+The [Dockerfile](../Dockerfile) packs the program into an image of less than 20 MB: one static binary, the example
 scenarios and nothing else that runs, not even a shell. It needs no kernel module, no device and no preparation of the
 machine.
 

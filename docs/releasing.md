@@ -77,7 +77,8 @@ or opens a new one.
   also reverts the release commit, with `git revert --no-commit`. The next release pull
   request has the version and everything in it again. If the tag stayed, the next version
   would leave out what was in this one.
-- **Only the image is missing:** open the run and tap **Re-run failed jobs**. The release itself is complete.
+- **Only the image is missing:** open the run and tap **Re-run failed jobs**, which uploads the image that was built
+  before. The release itself is complete.
 - **It is already published:** never replace it. Merge the fix and make the next release. If the
   old one is harmful, say so at the top of its notes.
 
