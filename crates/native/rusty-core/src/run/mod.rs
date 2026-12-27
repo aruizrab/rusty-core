@@ -6,7 +6,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::fs;
 use std::io::{self, Write};
-use std::net::IpAddr;
+use std::net::{IpAddr, SocketAddr};
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::Path;
 use std::sync::Arc;
@@ -462,11 +462,16 @@ fn warn_about_others(parsed: &Configuration, path: &Path) {
             path.display()
         ));
     }
-    if let Some(metrics) = parsed.metrics.filter(|it| !it.ip().is_loopback()) {
+    if let Some(metrics) = open_page(parsed) {
         warn(format_args!(
             "every machine that reaches {metrics} can read the measurements, see docs/run.md"
         ));
     }
+}
+
+/// Where others can read the measurements, if they can.
+fn open_page(configuration: &Configuration) -> Option<SocketAddr> {
+    configuration.metrics.filter(|it| !it.ip().is_loopback())
 }
 
 /// Whether only this machine can reach the core.
@@ -516,5 +521,18 @@ mod tests {
         assert!(is_local(""));
         assert!(!is_local("n2: {addresses: [127.0.0.5, 192.0.2.1]}"));
         assert!(!is_local("n3: {address: 192.0.2.1}"));
+    }
+
+    #[test]
+    fn a_page_on_loopback_is_not_open_to_others() {
+        let open_page = |more: &str| {
+            let yaml = format!("format: 1\nnetwork: {{plmn: 999-70, slices: [1]}}\n{more}");
+            open_page(&Configuration::parse(&yaml).unwrap()).map(|it| it.to_string())
+        };
+        assert_eq!(open_page(""), None);
+        assert_eq!(open_page("metrics: {}"), None);
+        assert_eq!(open_page("metrics: {address: '::1'}"), None);
+        let open = open_page("metrics: {address: 0.0.0.0}");
+        assert_eq!(open.as_deref(), Some("0.0.0.0:9464"));
     }
 }

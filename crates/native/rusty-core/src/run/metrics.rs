@@ -181,7 +181,6 @@ fn answer(received: &[u8], text: impl Fn() -> String) -> Option<Vec<u8>> {
     }
     let head = &received[..end?];
     let line = head.split(|&octet| octet == b'\n').next();
-    let line = line.map(|line| line.strip_suffix(b"\r").unwrap_or(line));
     let line = line.and_then(|line| std::str::from_utf8(line).ok());
     let words: Vec<_> = line.unwrap_or_default().split(' ').collect();
     let [method, target, version] = words[..] else {
