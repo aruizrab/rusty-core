@@ -11,7 +11,12 @@ mod attack;
 
 /// How much the AMF can remember of a few phones and as many strangers as it allows here,
 /// written as text. That is about 5,000 without an attack, and a flood is 1000 messages.
-const MAX_STATE: usize = 15_000;
+const MAX_STATE: usize = 10_000;
+
+/// How many connected phones the AMF lets in that never proved who they are.
+const NEW_PHONES: usize = 10;
+/// The phones of the scenario.
+const PHONES: usize = 3;
 
 /// The usual AMF of a simulation has no limits, because there are no strangers.
 static CORE: LazyLock<Core> = LazyLock::new(|| {
@@ -21,14 +26,27 @@ static CORE: LazyLock<Core> = LazyLock::new(|| {
         };
         let mut state = serde_json::to_value(amf).expect("the state can be saved");
         state["config"]["limits"] =
-            serde_json::json!({"gnbs": 4, "new_phones": 10, "new_phones_at_gnb": 8});
+            serde_json::json!({"gnbs": 4, "new_phones": NEW_PHONES, "new_phones_at_gnb": 8});
         let amf = serde_json::from_value(state).expect("the limits are right");
         AnyNode::Amf(amf)
     })
 });
 
 fuzz_target!(|octets: &[u8]| {
-    let (node, _) = CORE.attack(AMF, Interface::N2, octets);
+    let run = CORE.attack(AMF, Interface::N2, octets, |node| {
+        let AnyNode::Amf(amf) = node else {
+            unreachable!("the attacked node is the AMF")
+        };
+        // This also fails if the limits above do not reach the AMF.
+        let connected = amf.connected_phones();
+        assert!(
+            connected <= PHONES + NEW_PHONES,
+            "{connected} phones are connected"
+        );
+    });
+    let Some(node) = run else {
+        return;
+    };
     let state = serde_json::to_vec(&node).expect("the state can be saved");
     assert!(
         state.len() <= MAX_STATE,

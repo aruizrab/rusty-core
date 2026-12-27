@@ -16,8 +16,10 @@ use serde::{Deserialize, Serialize};
 const SCENARIO: &str = include_str!("attack.yaml");
 /// How often a flood repeats a message, each time with another number in it.
 const FLOOD: u32 = 1000;
+/// After so many floods, steps that ask for another do nothing, so that a run comes to its end.
+const MAX_FLOODS: u32 = 5;
 /// Changed messages can make nodes repeat things for ever, for example when a timer expires.
-const MAX_INPUTS: usize = 20_000;
+const MAX_INPUTS: usize = 50_000;
 
 /// Which messages the attacker reaches.
 #[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -42,7 +44,7 @@ pub(crate) struct Attacker {
     target: NodeId,
     /// What is left of the input, the next octet last.
     steps: Vec<u8>,
-    flooded: bool,
+    floods: u32,
 }
 
 impl Core {
@@ -60,19 +62,22 @@ impl Core {
         }
     }
 
-    /// Plays the run to its end. Afterwards, returns the state of the node that was attacked and
-    /// whether there was a flood.
+    /// Plays the run to its end, with a check of the attacked node after each input. Some things
+    /// have to be checked on the way, because honest nodes help to clean up. Afterwards, returns
+    /// the state of the node that was attacked, or `None` if the run did not come to its end.
+    /// Then the node may still wait for answers under way.
     pub(crate) fn attack(
         &self,
         target: NodeId,
         interface: Interface,
         steps: &[u8],
-    ) -> (AnyNode, bool) {
+        check: impl Fn(&AnyNode),
+    ) -> Option<AnyNode> {
         let attacker = Attacker {
             interface,
             target,
             steps: steps.iter().rev().copied().collect(),
-            flooded: false,
+            floods: 0,
         };
         let mut sim: Sim<AnyNode, Attacker, Seed> = Sim::with_hook(1, attacker);
         for (id, node) in &self.nodes {
@@ -81,11 +86,11 @@ impl Core {
         }
         for _ in 0..MAX_INPUTS {
             if sim.next_time().is_none_or(|time| time > self.end) || !sim.step(&mut ()) {
-                break;
+                return sim.node(target).cloned();
             }
+            check(sim.node(target).expect("it was inserted"));
         }
-        let node = sim.node(target).expect("it was inserted").clone();
-        (node, sim.hook().flooded)
+        None
     }
 }
 
@@ -164,8 +169,8 @@ impl Hook<AnyNode> for Attacker {
                     Tampering::Replace(with_octets(sending.message, changed)),
                 ]
             }
-            7 => {
-                self.flooded = true;
+            7 if self.floods < MAX_FLOODS => {
+                self.floods += 1;
                 let changed = self.changed(octets);
                 let place = usize::from(self.octet()) % changed.len().max(1);
                 (0..FLOOD)

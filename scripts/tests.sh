@@ -197,6 +197,7 @@ case "$1 $2" in
   'fuzz list') printf '%s\n' a b ;;
   'fuzz run')
     echo 'stat::number_of_executed_units: 21'
+    if [[ $5 == a && -e killed ]]; then exit 1; fi
     if [[ $5 == b && -s finding ]]; then
       echo 'panicked at secret'
       mkdir -p fuzz/artifacts/b
@@ -238,10 +239,13 @@ expect "a finding that is too long is left out" report "$(night)"
 expect "the report then fits into an issue" yes "$( (($(wc -c <report) < 60000)) && echo yes)"
 expect "the report says what was left out" 1 "$(inside log | grep -c '^b: left out')"
 rm finding
-touch broken
-expect "a failure without a finding is reported too" report "$(night)"
-expect "the report names the target" "a: failed" "a: $(inside a/log | grep -x failed)"
-expect "the log does not show it either" "Something was found." "$(cat log)"
+for failure in killed broken; do # while it looks for findings, and while it merges the inputs
+  touch "$failure"
+  expect "a target that is $failure without a finding is reported too" report "$(night)"
+  expect "the report names the target that is $failure" "a: failed" "a: $(inside a/log | grep -x failed)"
+  expect "the log does not show that it is $failure" "Something was found." "$(cat log)"
+  rm "$failure"
+done
 
 # A gh that knows the open issues in $repo/issues and notes what it is asked to write.
 cat >bin/gh <<'EOF'

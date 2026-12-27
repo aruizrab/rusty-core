@@ -11,7 +11,7 @@ mod attack;
 
 /// How much the UPF can remember of a few phones, written as text. That is about 4,000 without an
 /// attack, and a flood is 1000 messages.
-const MAX_STATE: usize = 20_000;
+const MAX_STATE: usize = 10_000;
 
 static CORE: LazyLock<Core> = LazyLock::new(|| Core::new(|node| node));
 
@@ -24,9 +24,11 @@ fuzz_target!(|octets: &[u8]| {
     } else {
         Interface::N4
     };
-    let (node, flooded) = CORE.attack(UPF, interface, steps);
+    let Some(node) = CORE.attack(UPF, interface, steps, |_| ()) else {
+        return;
+    };
     // An SMF is trusted, and can open as many sessions as it likes.
-    if interface == Interface::N4 && flooded {
+    if interface == Interface::N4 {
         return;
     }
     let state = serde_json::to_vec(&node).expect("the state can be saved");

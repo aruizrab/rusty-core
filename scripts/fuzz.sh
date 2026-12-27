@@ -42,14 +42,18 @@ seconds=${1:-60}
   echo "sctp_association $address 8f10 05000010 0001000c 43901a0bf9e9e1a1 8c0400000064 0a02ffff 0a02ffff 0a02ffff"
   grep -v '^#' crates/pure/codec/tests/fixtures/pfcp.tsv | cut -f2 | sed 's/^/pfcp /'
   # Attacks on the AMF and the UPF: the first messages pass, and the next one comes 1000 times
-  # with other numbers, or changed.
+  # with other numbers, or changed. The run has 39 messages to the AMF, and 6 on N3 and 17 on N4.
   passed=
-  for _ in {1..40}; do
+  for number in {1..39}; do
     echo "amf $passed 07 0000 0b"
-    echo "upf 00 $passed 07 0000 06"
-    echo "upf 01 $passed 04 0808 0102"
+    ((number > 6)) || echo "upf 00 $passed 07 0000 06"
+    ((number > 17)) || echo "upf 01 $passed 04 0808 0102"
     passed+=' 00'
   done
+  # One flood after the other, for what remembers only a little of each message.
+  floods=$(printf ' 07 0000 0b%.0s' {1..5})
+  echo "amf 00 00 $floods"
+  echo "upf 00 ${floods//0b/06}"
 } | while read -r target message; do
   seeds=fuzz/corpus/$target
   mkdir -p "$seeds"
