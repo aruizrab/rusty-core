@@ -98,7 +98,7 @@ A usable and aesthetic web console monitors runs, interacts with a live core and
 
 This milestone is the first part: monitoring and visualizing runs that are finished.
 
-- Open, read and visualize a saved run, also one from a stranger: [#57](https://github.com/aruizrab/rusty-core/issues/57), [#58](https://github.com/aruizrab/rusty-core/issues/58), [#59](https://github.com/aruizrab/rusty-core/issues/59), [#60](https://github.com/aruizrab/rusty-core/issues/60), [#299](https://github.com/aruizrab/rusty-core/issues/299)
+- Open, read and visualize a saved run, also one from a stranger: [#57](https://github.com/aruizrab/rusty-core/issues/57), [#58](https://github.com/aruizrab/rusty-core/issues/58), [#59](https://github.com/aruizrab/rusty-core/issues/59), [#60](https://github.com/aruizrab/rusty-core/issues/60), [#572](https://github.com/aruizrab/rusty-core/issues/572), [#299](https://github.com/aruizrab/rusty-core/issues/299)
 - Play a saved run on a canvas of its network, with the traffic of each interface and the signal of each gNB: [#552](https://github.com/aruizrab/rusty-core/issues/552), [#553](https://github.com/aruizrab/rusty-core/issues/553), [#554](https://github.com/aruizrab/rusty-core/issues/554)
 
 ### A live core runs in the browser
@@ -118,7 +118,7 @@ The web console interacts with a live core, on the user's machine or in the brow
 - Compare a fork with its parent: [#66](https://github.com/aruizrab/rusty-core/issues/66)
 - gRPC and REST, and reading state: [#52](https://github.com/aruizrab/rusty-core/issues/52)
 - Scenario actions: inject fault, spawn UEs: [#182](https://github.com/aruizrab/rusty-core/issues/182)
-- Follow and act on a live core in the console, and see its network map: [#64](https://github.com/aruizrab/rusty-core/issues/64), [#65](https://github.com/aruizrab/rusty-core/issues/65), [#66](https://github.com/aruizrab/rusty-core/issues/66), [#67](https://github.com/aruizrab/rusty-core/issues/67), [#555](https://github.com/aruizrab/rusty-core/issues/555), [#556](https://github.com/aruizrab/rusty-core/issues/556), [#557](https://github.com/aruizrab/rusty-core/issues/557), [#559](https://github.com/aruizrab/rusty-core/issues/559)
+- Follow and act on a live core in the console, and see its network map: [#64](https://github.com/aruizrab/rusty-core/issues/64), [#65](https://github.com/aruizrab/rusty-core/issues/65), [#66](https://github.com/aruizrab/rusty-core/issues/66), [#67](https://github.com/aruizrab/rusty-core/issues/67), [#556](https://github.com/aruizrab/rusty-core/issues/556), [#557](https://github.com/aruizrab/rusty-core/issues/557), [#559](https://github.com/aruizrab/rusty-core/issues/559)
 - A live session exports as a scenario: [#65](https://github.com/aruizrab/rusty-core/issues/65)
 - A core on the user's machine, with the command `serve`: [#61](https://github.com/aruizrab/rusty-core/issues/61)
 - A core in the browser: [#63](https://github.com/aruizrab/rusty-core/issues/63)

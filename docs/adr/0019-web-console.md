@@ -25,8 +25,11 @@ each event.
 - **Everything on the screen comes from one store of events, and the view has a place of its own in it.** A saved run
   fills the store once, and a live core goes on filling it. The view can then stop, go back and step while the core
   runs on, also with a core in real time. Pausing the core itself is another action, which only a simulation offers.
-- **A worker holds the events**, as typed arrays with one column each. Octets and `data` are fetched when an event is
-  chosen. It reads Parquet with [hyparquet](https://github.com/hyparam/hyparquet) if the dataset has it, and JSONL otherwise.
+- **A worker holds the events**, as typed arrays with one column each. It reads Parquet with
+  [hyparquet](https://github.com/hyparam/hyparquet) if the dataset has it, and JSONL otherwise. Octets and `data` of a
+  saved run are read from the file when an event is chosen. For JSONL, the worker remembers where each line starts.
+- **The store has a limit**, about 4 million events. A larger saved run is refused with a message before it loads, unless a
+  core can filter it. With a live core, the oldest events go, and the view shows a gap, as when the core itself dropped some.
 - **[Protobuf-ES](https://github.com/bufbuild/protobuf-es) makes the messages from `control.proto`** while the console is
   built, with the program `buf` from npm. The generated code is not in the repository.
 - **One client interface has two transports.** It has two functions: one call with one answer, and one stream. To a core in
@@ -43,7 +46,8 @@ each event.
 - There is a second language in the repository, with its own checks in CI
   ([#68](https://github.com/aruizrab/rusty-core/issues/68)). Building the core still needs only Rust.
 - Packages from npm are a new way to attack the build. The page is made of what they contain, so the change that adds
-  them also adds them to the [threat model](../threat-model.md).
+  them also adds them to the [threat model](../threat-model.md), with the checks of the rules above
+  ([#572](https://github.com/aruizrab/rusty-core/issues/572)).
 - Text from a run is shown by Preact as text. Setting HTML directly is forbidden by a check, as
   [#299](https://github.com/aruizrab/rusty-core/issues/299) needs.
 - REST carries octets as Base64 and numbers of 64 bits as text. If that is too slow for a live run, gRPC-Web can take
@@ -59,7 +63,7 @@ each event.
 - **[Svelte](https://svelte.dev).** Less code for the same page, and 22 KB for the one button. But its files are a language
   of their own, which needs its own compiler, checker and editor support.
 - **[Vite](https://vite.dev) instead of esbuild alone.** It reloads the page while somebody works on it. But it brings along
-  fourteen other packages, one of them under a license (MPL-2.0) that this project has not allowed so far.
+  fourteen other packages, two of them under a license (MPL-2.0) that this project has not allowed so far.
 - **No framework.** The mockup was written that way. It drew everything again on each step, and keeping it correct by hand
   would get harder with each view.
 - **A Rust interface drawn on a canvas.** One language, but it has to rebuild text selection, screen readers and what
