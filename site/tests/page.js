@@ -12,8 +12,11 @@ async function until(what, isTrue) {
   throw new Error(`waited 30 s, but ${what}`);
 }
 
-/** Opens a page, runs `visit` with a function that finds its elements by ID, and closes it. */
-async function open(address, width, visit) {
+/**
+ * Opens a page, runs `visit` with a function that finds its elements by ID, and closes it.
+ * `early` runs before the scenario is there.
+ */
+async function open(address, width, visit, early = () => {}) {
   const frame = Object.assign(document.createElement("iframe"), { width, height: 800 });
   frame.src = address;
   const loaded = new Promise((resolve) => (frame.onload = resolve));
@@ -27,7 +30,9 @@ async function open(address, width, visit) {
   frame.contentWindow.addEventListener("unhandledrejection", ({ reason }) => failures.push(`${name}: ${reason}`));
   try {
     const find = (id) => page.getElementById(id);
-    // The script has run once it shows the scenario.
+    // The script has run once it has drawn the network.
+    await until(`${name} did not draw the network`, () => find("network").childElementCount > 0);
+    await early(find);
     await until(`${name} did not load`, () => find("scenario").textContent !== "");
     await visit(find, page);
     check(page.documentElement.scrollWidth <= width, `${name} is wider than the window`);
@@ -107,6 +112,63 @@ await open("/site/", 1280, async (find, page) => {
 await open("/site/", 360, async (find) => {
   find("try").click();
   await until("the core did not start", () => find("play").textContent === "Pause");
+});
+
+await open("/site/", 1280, async (find, page) => {
+  page.querySelector('[aria-label="Choose UPF"]').dispatchEvent(new MouseEvent("click", { bubbles: true }));
+  find("restart").click();
+  await until("the core did not start with a fault", () => find("play").textContent === "Pause");
+  find("play").click();
+  ends(find);
+  const marked = [...find("log").querySelectorAll(".trouble")].map((row) => row.textContent);
+  check(marked.length > 0, "the log does not mark what goes wrong");
+  const arrived = marked.filter((text) => text.includes(" → ") && !text.endsWith(", lost"));
+  check(arrived.length === 0, `the log marks messages that arrived: ${arrived}`);
+  // At 22 s it comes with a message that arrives, and later alone.
+  const missing = [22, 32, 42].filter((time) => !marked.includes(`${time}.000phoneThe phone wants to send a packet, but cannot.`));
+  check(missing.length === 0, `the log does not say what went wrong at ${missing}`);
+});
+
+const hasFile = (find) => !find("file").hidden;
+const runs = (find) => find("play").textContent === "Pause";
+await open("/late/", 800, async (find) => {
+  check(hasFile(find), "the scenario came, but cannot be saved");
+  await until("the core did not start once the scenario was there", () => runs(find));
+  check(find("origin").textContent.includes("runs in this page"), `it says: ${find("origin").textContent}`);
+}, async (find) => {
+  check(!hasFile(find), "a scenario that is not there can be saved");
+  find("play").click();
+  await fetch("/late/", { method: "POST" });
+});
+
+// Without the scenario or the core for a long time, the visitor gets the recording. What comes later changes nothing.
+await Promise.all(["/later/", "/late-core/"].map((address) => {
+  const release = () => fetch(address, { method: "POST" });
+  const isRecording = (find) => find("origin").textContent.startsWith("This is a recording");
+  return open(address, 800, async (find) => {
+    await release();
+    await pause(500);
+    check(isRecording(find), `${address} says after the recording started: ${find("origin").textContent}`);
+  }, async (find) => {
+    find("play").click();
+    await until(`${address} did not offer its recording`, () => !find("give-up").hidden);
+    find("give-up").click();
+    await until(`${address} did not play its recording`, () => runs(find));
+    check(isRecording(find), `${address} says: ${find("origin").textContent}`);
+    await release();
+  });
+}));
+
+await open("/refused/", 800, (find) => check(hasFile(find), "the scenario of the dataset cannot be saved"), async (find) => {
+  find("record").click();
+  await fetch("/refused/", { method: "POST" });
+  await until("no dataset was recorded", () => find("dataset").querySelector("a"));
+});
+
+await open("/without/resolvers/", 800, async (find) => {
+  find("play").click();
+  await until("the core did not start in an older browser", () => find("play").textContent === "Pause");
+  check(find("origin").textContent.includes("runs in this page"), `it says: ${find("origin").textContent}`);
 });
 
 for (const address of ["/site/?recorded", "/without/wasm/", "/without/script/"]) {
