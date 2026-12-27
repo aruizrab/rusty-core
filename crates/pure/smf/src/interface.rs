@@ -5,16 +5,18 @@ use core::net::Ipv4Addr;
 
 use rusty_core_codec::{
     nas::sm::SmCause,
+    ngap,
     pfcp::{
         Cause, CreateFar, CreatePdr, CreateQer, CreatedPdr, DecodeError, EncodeError, FailedRuleId,
         NodeReportRequest, PdnType, Seid, SessionReportRequest,
         delivery::{Datagram, Failure, Unanswered},
     },
     sbi::{
-        namf,
+        namf, npcf,
         nsmf::{self, SmContextRef},
         nudm,
     },
+    session::{Ambr, FiveQi},
 };
 use rusty_core_node::{HideKeys, NodeId};
 use rusty_core_types::{PduSessionId, Supi};
@@ -47,6 +49,8 @@ pub enum Message {
     Nsmf(nsmf::Message),
     /// The SMF has something for a phone or its gNB.
     Namf(namf::Message),
+    /// The SMF asks the PCF about a session, or the PCF says what changed.
+    Npcf(npcf::Message),
     /// The SMF asks the UDM about a phone.
     Nudm(nudm::Message),
 }
@@ -63,6 +67,7 @@ impl HideKeys for Message {
             Self::N4(datagram) => Self::N4(datagram.without_keys()),
             Self::Nsmf(message) => Self::Nsmf(message.without_keys()),
             Self::Namf(message) => Self::Namf(message.without_keys()),
+            Self::Npcf(message) => Self::Npcf(message.without_keys()),
             Self::Nudm(message) => Self::Nudm(message.without_keys()),
         }
     }
@@ -92,10 +97,28 @@ impl From<namf::Message> for Message {
     }
 }
 
+impl From<npcf::Message> for Message {
+    fn from(message: npcf::Message) -> Self {
+        Self::Npcf(message)
+    }
+}
+
 impl From<nudm::Message> for Message {
     fn from(message: nudm::Message) -> Self {
         Self::Nudm(message)
     }
+}
+
+/// Why a data session did not change.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+pub enum ChangeFailure {
+    /// The gNB refused, for this reason if it can be read.
+    Gnb(Option<ngap::Cause>),
+    /// The phone refused.
+    Phone(SmCause),
+    /// The phone or the gNB did not answer. The SMF tries again when the phone was away, or
+    /// when the PCF decides anew.
+    Silence,
 }
 
 /// What a timer of the SMF is for.
@@ -172,6 +195,17 @@ pub enum Loss {
     Failed(Failure),
 }
 
+/// Why the packets that a phone left behind in a handover do not follow it through the UPF.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+pub enum NotForwarded {
+    /// The UPF still works on the tunnel of the handover before, or cannot be asked.
+    Busy,
+    /// The UPF did not make the tunnel in time.
+    TooSlow,
+    /// The UPF refused to make the tunnel.
+    Refused,
+}
+
 /// What the SMF reports about itself.
 ///
 /// A data session is what a phone has. The other events about sessions are about what a
@@ -187,6 +221,27 @@ pub enum Event {
         session: PduSessionId,
         /// The address of the phone in the data network.
         address: Ipv4Addr,
+    },
+    /// The phone, the gNB and the UPF have what the PCF decided about a data session since it was
+    /// set up.
+    DataSessionChanged {
+        /// The phone.
+        supi: Supi,
+        /// The session, as the phone numbers it.
+        session: PduSessionId,
+        /// The most that it may use from now on.
+        ambr: Ambr,
+        /// How its flow is treated from now on.
+        five_qi: FiveQi,
+    },
+    /// A data session stays as it was, although the PCF wants something else.
+    DataSessionNotChanged {
+        /// The phone.
+        supi: Supi,
+        /// The session, as the phone numbers it.
+        session: PduSessionId,
+        /// Why.
+        reason: ChangeFailure,
     },
     /// A phone does not get a data session.
     DataSessionRefused {
@@ -210,6 +265,16 @@ pub enum Event {
         supi: Supi,
         /// The session, as the phone numbers it.
         session: PduSessionId,
+    },
+    /// A phone moves to another gNB, but the packets that are still on their way to the old one do not
+    /// follow it through the UPF.
+    NotForwarded {
+        /// The phone.
+        supi: Supi,
+        /// The session, as the phone numbers it.
+        session: PduSessionId,
+        /// Why.
+        reason: NotForwarded,
     },
     /// A UPF is ready for sessions.
     Associated(NodeId),

@@ -1,6 +1,6 @@
 # In a container
 
-The [Dockerfile](../Dockerfile) packs the program into an image of less than 20 MB: one static binary, the example
+The [Dockerfile](../Dockerfile) packs the program into an image of about 25 MB: one static binary, the example
 scenarios and nothing else that runs, not even a shell. It needs no kernel module, no device and no preparation of the
 machine.
 
@@ -13,14 +13,13 @@ docker pull ghcr.io/aruizrab/rusty-core:latest
 docker tag ghcr.io/aruizrab/rusty-core:latest rusty-core # The name that the rest of this page uses.
 ```
 
-**Published images leave out the command [`run`](run.md)**, as all released programs do
-([#369](https://github.com/aruizrab/rusty-core/issues/369)). To [connect simulators](#connect-simulators), build the
-image yourself, with Docker and a clone of this repository. That takes some minutes. Read
-[what `run` means](run.md#who-may-attach) before others can reach it.
+To build it yourself instead, you need Docker and a clone of this repository, and some minutes:
 
 ```sh
 docker build --tag rusty-core .
 ```
+
+With either, read [who may attach](run.md#who-may-attach) before others can reach the command [`run`](run.md).
 
 ## Verify
 

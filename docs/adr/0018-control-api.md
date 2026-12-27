@@ -35,7 +35,22 @@ answered, so both are costly to change.
   definition**, while the crate is built. Both are Rust, so nobody has to install `protoc`, and the generated code is
   not in the repository.
 
+- **One program for gRPC and REST, on one port, made from the definition while it runs.** `rusty-core-server` finds each
+  call in the definition, whose options (`google.api.http`) say how it looks in REST. It passes octets on for gRPC, with
+  [tonic](https://crates.io/crates/tonic), and translates JSON for REST, with
+  [prost-reflect](https://crates.io/crates/prost-reflect). A call to come needs no change there.
+- **JSON has the names of the definition**, such as `time_ns`, and not `timeNs`. They are those of the datasets, and
+  every reader of protobuf's JSON takes both.
+- **One secret token for all, and nothing without it**, not even which calls exist. Listening beyond the machine needs
+  TLS 1.3, by [rustls](https://crates.io/crates/rustls) with the cryptography of AWS-LC. That is in C and assembler,
+  which our own code is not. It is the default of rustls, and its other choice, ring, has no key exchange that resists
+  quantum computers and is deprecated there.
+- **An address is always accepted as `Host`, a name only if it is configured.** A website can give its own name the
+  address of the core, but cannot choose what an address means.
+
 ## Consequences
+
+- Building the program needs a C compiler, and for the static binaries one for musl.
 
 - A run keeps the rows of its events also if nobody reads them, because somebody may ask later. That takes about as
   much time as recording it.
@@ -55,6 +70,11 @@ answered, so both are costly to change.
   async runtime, which a browser build does not have, so there would be two ways to answer.
 - **[buffa](https://crates.io/crates/buffa) instead of prost.** Newer, with JSON included. prost is what
   tonic and most other tools for gRPC in Rust work with.
+- **Code generated for REST**, as grpc-gateway does it. Another step of the build, and one more place that has to
+  know each call. Translating by the definition costs time for each call, which is little next to what a run does.
+- **Two ports, or a proxy for REST.** Two things to configure and to protect.
+- **Listening without TLS beyond the machine, if asked for.** Behind a proxy on the same machine it is not needed, and
+  anywhere else it shows the token.
 - **Generated code in the repository.** The build would need two dependencies less. It could differ from the
   definition, and reviewers would have to read it.
 - **Sending events to all who listen, as they happen.** Each slow reader needs a queue, and nobody could go on from

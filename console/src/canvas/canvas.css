@@ -1,0 +1,546 @@
+/* The canvas and its player. They need the tokens and nothing else, so that another page can show them. */
+
+/* Each interface has one color wherever it is, and its name next to it. */
+[data-group] {
+  --group: var(--edge);
+}
+
+[data-group="N1"],
+[data-group="Radio"] {
+  --group: var(--n1);
+}
+
+[data-group="N2"],
+[data-group="Xn"] {
+  --group: var(--n2);
+}
+
+[data-group="N3"],
+[data-group="N6"] {
+  --group: var(--n3);
+}
+
+[data-group="N4"] {
+  --group: var(--n4);
+}
+
+[data-group="SBI"] {
+  --group: var(--sbi);
+}
+
+[data-group="Faults"] {
+  --group: var(--fault);
+}
+
+.network {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+}
+
+:where(.network) .canvas {
+  flex: 1;
+}
+
+/* What the console sets for its whole page. */
+.network {
+  background: var(--ground);
+  color: var(--ink);
+  font: 14px / 1.5 var(--sans);
+}
+
+:where(.network :is(button, select, input[type="search"])) {
+  min-height: 32px;
+  padding: 2px 12px;
+  border: 1px solid var(--edge);
+  border-radius: var(--corner);
+  background: var(--raised);
+  color: var(--ink);
+  font: inherit;
+}
+
+:where(.network) button:disabled {
+  opacity: 0.5;
+}
+
+.network .mono {
+  font-family: var(--mono);
+}
+
+.canvas {
+  position: relative;
+  overflow: hidden;
+  min-height: 0;
+  background: var(--ground);
+}
+
+.sheet {
+  display: block;
+  width: 100%;
+  height: 100%;
+  cursor: grab;
+  font-family: var(--sans);
+  touch-action: none;
+  user-select: none;
+}
+
+.sheet.part {
+  touch-action: pan-y;
+}
+
+.sheet:active {
+  cursor: grabbing;
+}
+
+.sheet:focus-visible {
+  outline-offset: -2px;
+}
+
+.sheet text {
+  fill: var(--ink);
+  font-size: var(--words);
+  text-anchor: middle;
+  dominant-baseline: central;
+}
+
+/* Words stay readable where lines pass below them. */
+.wire text,
+.node .name,
+.node .status,
+.strike text {
+  paint-order: stroke;
+  stroke: var(--ground);
+  stroke-width: 5px;
+  stroke-linejoin: round;
+}
+
+.node .name.inside {
+  stroke: none;
+}
+
+.wire line {
+  stroke: var(--group);
+  stroke-width: 1.75;
+}
+
+.wire text {
+  fill: var(--ink-soft);
+}
+
+.wire.live line {
+  stroke: var(--heat);
+  stroke-width: 3;
+  filter: drop-shadow(0 0 5px var(--glow));
+}
+
+.node {
+  cursor: pointer;
+}
+
+.node :is(circle, path) {
+  fill: var(--plate);
+  stroke: var(--edge);
+  stroke-width: 1.75;
+}
+
+.node .grab {
+  fill: transparent;
+}
+
+.node .name {
+  font-weight: 600;
+}
+
+.node .amount {
+  font-weight: 400;
+}
+
+.node .status {
+  fill: var(--ink-soft);
+}
+
+.node .status.ok,
+.card .status.ok {
+  fill: var(--ok);
+  color: var(--ok);
+}
+
+.node .status.bad,
+.card .status.bad {
+  fill: var(--fault);
+  color: var(--fault);
+}
+
+.node.live .body {
+  stroke: var(--heat);
+  stroke-width: 3;
+  filter: drop-shadow(0 0 6px var(--glow));
+}
+
+.node[aria-pressed="true"] .body {
+  stroke: var(--rust);
+  stroke-width: 3;
+}
+
+/* On a small screen, only names fit in a size that can be read. */
+.far :is(.status, .wire:not(.live, .on) text) {
+  display: none;
+}
+
+/* While the causes of an event are lit, the rest steps back. */
+.lit .wire:not(.on) {
+  opacity: 0.38;
+}
+
+/* Lines must not show through a mark, so its plate stays. */
+.lit .node:not(.on) :is(circle, path) {
+  stroke: var(--line);
+}
+
+.lit .node:not(.on) text {
+  opacity: 0.5;
+}
+
+.lit .wire.on line {
+  stroke-width: 3.5;
+}
+
+.lit .node.on .body {
+  stroke: var(--ink);
+  stroke-width: 2.5;
+}
+
+.strike {
+  cursor: pointer;
+}
+
+.strike circle {
+  fill: var(--plate);
+  stroke: var(--fault);
+  stroke-width: 1.5;
+}
+
+.strike path {
+  fill: var(--fault);
+}
+
+.sheet .strike text {
+  fill: var(--fault);
+  text-anchor: start;
+}
+
+.node:focus-visible,
+.strike:focus-visible {
+  outline: none;
+}
+
+.node:focus-visible .body,
+.strike:focus-visible circle {
+  outline: 2px solid var(--rust);
+  outline-offset: 4px;
+}
+
+.letter {
+  filter: drop-shadow(0 0 7px var(--glow));
+  pointer-events: none;
+}
+
+.letter rect {
+  fill: var(--plate);
+  stroke: var(--heat);
+  stroke-width: 2;
+}
+
+.letter path {
+  fill: none;
+  stroke: var(--heat);
+  stroke-width: 2;
+}
+
+.letter.lost {
+  filter: none;
+}
+
+.letter.lost :is(rect, path) {
+  stroke: var(--fault);
+}
+
+.bubble {
+  font-size: var(--words);
+  pointer-events: none;
+}
+
+.bubble rect {
+  fill: var(--raised);
+  stroke: var(--edge);
+}
+
+.bubble.bad rect {
+  stroke: var(--fault);
+}
+
+.bubble.bad text {
+  fill: var(--fault);
+}
+
+:where(.network, .network *) {
+  box-sizing: border-box;
+}
+
+.left {
+  position: absolute;
+  bottom: 8px;
+  left: 12px;
+  margin: 0;
+  color: var(--ink-soft);
+  font-size: 13px;
+}
+
+.quiet {
+  position: absolute;
+  top: 10px;
+  left: 50%;
+  margin: 0;
+  padding: 4px 14px;
+  border: 1px solid var(--edge);
+  border-radius: var(--corner);
+  background: var(--raised);
+  transform: translateX(-50%);
+}
+
+.tools {
+  position: absolute;
+  right: 8px;
+  bottom: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.tools.aside {
+  right: 288px;
+}
+
+.tools button {
+  display: grid;
+  width: 34px;
+  height: 34px;
+  padding: 0;
+  place-items: center;
+}
+
+/* A single line above the network, where nothing else is. */
+.card {
+  position: absolute;
+  top: 6px;
+  right: 6px;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 10px;
+  max-width: calc(100% - 12px);
+  max-height: calc(100% - 12px);
+  overflow-y: auto;
+  padding: 4px 6px 4px 12px;
+  border: 1px solid var(--edge);
+  border-radius: var(--corner);
+  background: var(--plate);
+  box-shadow: 0 4px 14px #0003;
+}
+
+.card.list {
+  flex-direction: column;
+  flex-wrap: nowrap;
+  align-items: stretch;
+  gap: 6px;
+  width: 272px;
+  padding: 10px 12px;
+}
+
+.card :is(h2, p, ul) {
+  margin: 0;
+  padding: 0;
+  overflow-wrap: anywhere;
+}
+
+.card header {
+  display: contents;
+}
+
+.card header button {
+  order: 1;
+}
+
+.card.list header {
+  display: flex;
+  align-items: start;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.card h2 {
+  font-size: 16px;
+}
+
+.card .acts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+/* Also in the list of all phones. */
+.entry {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 2px 8px;
+  border-color: transparent;
+  background: none;
+  text-align: left;
+}
+
+.entry .name {
+  overflow: hidden;
+  flex: 1;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.card ul {
+  list-style: none;
+}
+
+.card small {
+  color: var(--ink-soft);
+  font-size: 13px;
+}
+
+.player {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 10px;
+  padding: 8px 14px;
+  border-block: 1px solid var(--line);
+  background: var(--plate);
+}
+
+.player .buttons {
+  display: flex;
+  gap: 4px;
+}
+
+.player .play {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-width: 92px;
+  font-weight: 600;
+}
+
+.player .play.running {
+  border-color: var(--heat);
+  box-shadow: 0 0 8px var(--glow);
+}
+
+.sign {
+  display: block;
+  fill: none;
+  stroke: currentcolor;
+  stroke-width: 2;
+  stroke-linejoin: round;
+}
+
+.sign.full {
+  fill: currentcolor;
+}
+
+.speed {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.speed span {
+  min-width: 4.5ch;
+  text-align: right;
+}
+
+.speed input[type="range"] {
+  width: 96px;
+}
+
+.until {
+  display: flex;
+  gap: 4px;
+}
+
+.track {
+  position: relative;
+  flex: 1 1 160px;
+  min-width: 120px;
+}
+
+.player input[type="range"] {
+  display: block;
+  width: 100%;
+  min-height: 0;
+  height: 24px;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: none;
+  accent-color: var(--ink-soft);
+}
+
+.troubles {
+  position: absolute;
+  top: -3px;
+  left: 8px;
+  display: block;
+  width: calc(100% - 16px);
+  height: 6px;
+  fill: var(--fault);
+}
+
+.player .now {
+  overflow: hidden;
+  flex: 1 0 100%;
+  min-width: 0;
+  margin: 0;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .sheet .wire {
+    transition: opacity 0.15s;
+  }
+}
+
+.card small {
+  font-size: 13px;
+}
+
+@media (pointer: coarse) {
+  .canvas button,
+  .player :is(button, select, input) {
+    min-height: 44px;
+  }
+
+  /* A part of the height reaches into the gaps around it, so that the network keeps its room. */
+  .player input[type="range"] {
+    height: 44px;
+    margin: -6px 0;
+  }
+
+  .troubles {
+    top: 1px;
+  }
+
+  .tools button {
+    width: 44px;
+  }
+}

@@ -37,7 +37,13 @@ impl Gnb {
                     self.use_connection(connection.ran_id, ctx);
                 }
             }
-            Err(reason) => ctx.emit(|| Event::PacketDropped(reason)),
+            Err(reason) => {
+                // It missed that its connection ended.
+                if self.connections.of_phone(phone).is_none() {
+                    ctx.send(phone, Message::Downlink(Downlink::NoConnection));
+                }
+                ctx.emit(|| Event::PacketDropped(reason));
+            }
         }
     }
 

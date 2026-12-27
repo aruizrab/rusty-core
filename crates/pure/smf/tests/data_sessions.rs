@@ -24,10 +24,11 @@ use rusty_core_codec::{
         },
     },
     ngap::{
-        self, Cause, CauseNas, CauseRadioNetwork, FlowToMove, HandoverAcceptedTransfer,
-        HandoverCommandTransfer, HandoverRefusedTransfer, HandoverRequiredTransfer,
-        PathNotSwitchedTransfer, PathSwitchTransfer, PathSwitchedTransfer, ReleaseCommandTransfer,
-        SetupRequestTransfer, SetupResponseTransfer, Transfer, TunnelAddress,
+        self, BearerForwarding, Cause, CauseNas, CauseRadioNetwork, FlowToMove,
+        HandoverAcceptedTransfer, HandoverCommandTransfer, HandoverRefusedTransfer,
+        HandoverRequiredTransfer, PathNotSwitchedTransfer, PathSwitchTransfer,
+        PathSwitchedTransfer, ReleaseCommandTransfer, SetupRequestTransfer, SetupResponseTransfer,
+        Transfer, TunnelAddress,
     },
     pfcp::{
         self, Addresses, ApplyAction, BitRates, FarId, LocalTunnel, NetworkInstance,
@@ -47,9 +48,15 @@ use rusty_core_codec::{
     traffic::{IpPacket, TunnelDatagram},
 };
 use rusty_core_node::NodeId;
-use rusty_core_smf::{self as smf, AddressRange, Command, DataNetwork, Event, Message, Smf};
+use rusty_core_smf::{
+    self as smf, AddressRange, Command, DataNetwork, Event, Message, NotForwarded, Smf,
+};
 use rusty_core_types::{Dnn, PduSessionId, Qfi, Supi, Teid};
 use rusty_core_upf as upf;
+
+/// The PCF decides what a session may do, and changes that.
+#[path = "data_sessions/policy.rs"]
+mod policy;
 
 const AMF: NodeId = NodeId::new(6, 0);
 const OTHER_AMF: NodeId = NodeId::new(6, 1);
@@ -233,6 +240,8 @@ impl Core {
                     | Event::DataSessionRefused { .. }
                     | Event::DataSessionReleased { .. }
                     | Event::NothingToRelease { .. }
+                    | Event::DataSessionChanged { .. }
+                    | Event::DataSessionNotChanged { .. }
             )
         });
         events
@@ -2592,6 +2601,7 @@ fn takes_over(flow: u8) -> FromGnb {
             is_forwarded: false,
         }],
         failed_flows: vec![],
+        bearers: vec![],
     };
     FromGnb::HandoverAccepted(accepted.encode().unwrap())
 }
@@ -2752,6 +2762,49 @@ fn a_session_without_a_tunnel_does_not_move() {
     assert_suspended(&core);
 }
 
+/// The gNB wants to move the phone while the SMF waits for something else about the session. That
+/// ends after the same time as without the wish.
+#[test]
+fn a_refused_handover_stops_no_other_procedure() {
+    let being_set_up = || {
+        let mut core = Core::new();
+        let (context, transfer) = core.offered(1);
+        core.answer_transfer(&transfer, Ok(Transferred::Initiated));
+        (core, context)
+    };
+    let being_released = || {
+        let mut core = Core::new();
+        let context = core.opened(1);
+        core.command(SmCause::RegularDeactivation);
+        core.sent();
+        (core, context)
+    };
+    let being_activated = || {
+        let (mut core, context, _) = suspended();
+        core.activate(context);
+        core.updated().0.unwrap();
+        (core, context)
+    };
+    for prepare in [being_set_up, being_released, being_activated] {
+        let end = |wants_handover: bool| {
+            let (mut core, context) = prepare();
+            core.reported();
+            if wants_handover {
+                let answer =
+                    core.hand_over(context, HandoverState::Preparing, Some(wants_to_move()));
+                assert_not_moved(answer, nsmf::Error::SystemFailure);
+            }
+            core.network.run(SECONDS * 1000);
+            // If the phone is still there, it can be called again.
+            data_arrives(&mut core);
+            (core.sent().len(), core.reported())
+        };
+        let undisturbed = end(false);
+        assert_ne!(undisturbed, (0, vec![]));
+        assert_eq!(end(true), undisturbed);
+    }
+}
+
 /// The phone loses its connection in the middle of it. A tunnel that was prepared does not count
 /// for the next connection.
 #[test]
@@ -2782,6 +2835,7 @@ const LEFT_BEHIND: Teid = Teid(79);
 const NOT_FORWARDED: HandoverCommandTransfer = HandoverCommandTransfer {
     forwarding: None,
     flows: vec![],
+    bearers: vec![],
 };
 
 fn flow(number: u8) -> Qfi {
@@ -2805,6 +2859,7 @@ fn wants_packets(address: TunnelAddress, flows: &[u8]) -> FromGnb {
         }),
         flows: vec![taken(1)],
         failed_flows: vec![],
+        bearers: vec![],
     };
     FromGnb::HandoverAccepted(accepted.encode().unwrap())
 }
@@ -2840,6 +2895,16 @@ fn relay_of_upf(core: &Core) -> Option<(Teid, pfcp::Tunnel)> {
 }
 
 impl Core {
+    /// Why packets were not forwarded, since the last look.
+    fn not_forwarded(&mut self) -> Vec<NotForwarded> {
+        let events = std::mem::take(&mut self.network.smf_events);
+        let reasons = events.into_iter().filter_map(|event| match event {
+            smf::Event::NotForwarded { reason, .. } => Some(reason),
+            _ => None,
+        });
+        reasons.collect()
+    }
+
     /// The old gNB wants to hand the phone over, and the new one says this. The answer to that can
     /// have to wait for the UPF.
     fn prepare(&mut self, context: SmContextRef, said: FromGnb) {
@@ -2878,6 +2943,7 @@ fn packets_that_were_left_behind_go_through_the_upf() {
             teid,
         }),
         flows: vec![flow(1)],
+        bearers: vec![],
     };
     assert_eq!(command, expected);
     assert_eq!(gnb_of_upf(&core), Some(GNB));
@@ -2892,6 +2958,7 @@ fn packets_that_were_left_behind_go_through_the_upf() {
     assert_eq!(gnb_of_upf(&core), Some(NEW_GNB));
     core.network.run(SECONDS * 300);
     assert_eq!(core.sent(), []);
+    assert_eq!(core.not_forwarded(), []);
 }
 
 /// TS 38.413 §9.3.4.14: the old gNB can say that it reaches the new one.
@@ -2912,9 +2979,43 @@ fn gnbs_that_reach_each_other_do_without_the_upf() {
             teid: LEFT_BEHIND,
         }),
         flows: vec![flow(1)],
+        bearers: vec![],
     };
     assert_eq!(commanded(answer), expected);
     assert_eq!(relay_of_upf(&core), None);
+}
+
+/// A radio bearer can have a tunnel of its own (TS 38.413 §9.3.1.77), also if no flow has one.
+#[test]
+fn tunnels_of_bearers_are_only_for_gnbs_that_reach_each_other() {
+    for has_direct_path in [true, false] {
+        let mut core = Core::new();
+        let context = core.opened(1);
+        let transfer = HandoverRequiredTransfer { has_direct_path };
+        let required = FromGnb::HandoverRequired(transfer.encode().unwrap());
+        core.hand_over(context, HandoverState::Preparing, Some(required))
+            .unwrap();
+        let FromGnb::HandoverAccepted(transfer) = takes_over(1) else {
+            panic!("the new gNB takes the session");
+        };
+        let mut accepted = HandoverAcceptedTransfer::decode(&transfer.0).unwrap();
+        accepted.bearers = vec![BearerForwarding {
+            id: 1.try_into().unwrap(),
+            downlink: Some(accepted.downlink),
+            uplink: None,
+        }];
+        let said = FromGnb::HandoverAccepted(accepted.encode().unwrap());
+        let answer = core.hand_over(context, HandoverState::Prepared, Some(said));
+        let expected = HandoverCommandTransfer {
+            bearers: if has_direct_path {
+                accepted.bearers
+            } else {
+                vec![]
+            },
+            ..NOT_FORWARDED
+        };
+        assert_eq!(commanded(answer), expected);
+    }
 }
 
 /// The new gNB names no flow or an address that the UPF cannot use.
@@ -2944,6 +3045,7 @@ fn a_upf_can_refuse_to_pass_packets_on() {
     core.prepare(context, wants_all());
     core.upf_refuses(&caught, pfcp::Cause::RequestRejected);
     assert_eq!(commanded(core.updated().0), NOT_FORWARDED);
+    assert_eq!(core.not_forwarded(), [NotForwarded::Refused]);
     // The session works on.
     let answer = core.hand_over(context, HandoverState::Completed, None);
     assert_eq!(answer, DONE);
@@ -3039,6 +3141,7 @@ fn a_slow_upf_does_not_stop_a_handover() {
     assert_eq!(core.sent(), []);
     core.network.run(Duration::from_millis(1));
     assert_eq!(commanded(core.updated().0), NOT_FORWARDED);
+    assert_eq!(core.not_forwarded(), [NotForwarded::TooSlow]);
     core.say_in_handover(context, HandoverState::Completed, None);
     // The tunnel comes too late and goes at once.
     core.network.run(Duration::from_millis(500));
@@ -3074,8 +3177,10 @@ fn a_handover_does_not_wait_while_the_upf_works_on_the_last_tunnel() {
     core.prepare(context, wants_all());
     core.network.run(Duration::from_millis(700));
     assert_eq!(commanded(core.updated().0), NOT_FORWARDED);
+    core.not_forwarded();
     core.prepare(context, wants_all());
     assert_eq!(commanded(core.updated().0), NOT_FORWARDED);
+    assert_eq!(core.not_forwarded(), [NotForwarded::Busy]);
 
     let mut core = Core::new();
     let context = core.opened(1);
@@ -3086,6 +3191,7 @@ fn a_handover_does_not_wait_while_the_upf_works_on_the_last_tunnel() {
         .unwrap();
     core.prepare(context, wants_all());
     assert_eq!(commanded(core.updated().0), NOT_FORWARDED);
+    assert_eq!(core.not_forwarded(), [NotForwarded::Busy]);
 }
 
 /// TS 29.244 §6.4: the UPF can get several requests at once.

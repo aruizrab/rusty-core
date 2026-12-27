@@ -2,7 +2,7 @@
 
 Radios connect to the core over SCTP (N2). The core has its own SCTP and can also use that of the Linux kernel. By
 default it finds out which one works where it runs. The command that connects radios from
-outside is described in [run.md](run.md), and is not in released programs yet.
+outside is described in [run.md](run.md).
 
 ## Which one it uses
 
@@ -39,7 +39,10 @@ For a normal user, the program file needs the capability as `cap_net_raw+p`:
 setcap cap_net_raw+p rusty-core
 ```
 
-The [container image](container.md) already has it.
+Everybody who may start this file can then speak SCTP with it, also from the address of your core. If others use the
+machine, let only yourself start it, with `chmod 700 rusty-core`.
+
+The [container image](container.md) already has the capability.
 
 The core puts it into effect itself, and only while it opens the sockets. (As root, it is always in effect.) With the more common `+ep`, the container does
 not start at all where `NET_RAW` is not granted. This also works with `allowPrivilegeEscalation: false`, but only if

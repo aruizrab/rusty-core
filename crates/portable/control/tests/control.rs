@@ -590,6 +590,75 @@ fn a_filter_leaves_out_what_does_not_fit() {
     }
 }
 
+/// Otherwise, each step of a run would tell everybody that there was nothing for them.
+#[test]
+fn a_stream_without_events_that_fit_says_little() {
+    // Only how far it came, to go on from there.
+    let mut control = Control::default();
+    let answers = nothing_fits(&mut control, PING);
+    let events = get(&mut control, "run-1").unwrap().events;
+    let expected = StreamEventsResponse {
+        cursor: events,
+        ..StreamEventsResponse::default()
+    };
+    assert_eq!(answers, [expected]);
+
+    // In a long run, also now and then on the way.
+    let mut control = Control::default();
+    let answers = nothing_fits(&mut control, GROUPS);
+    let cursors: Vec<_> = answers.iter().map(|answer| answer.cursor).collect();
+    let (last, others) = cursors.split_last().unwrap();
+    assert_eq!(*last, get(&mut control, "run-1").unwrap().events);
+    assert!(!others.is_empty(), "{cursors:?}");
+    let mut before = 0;
+    for cursor in others {
+        assert!((4096..8192).contains(&(cursor - before)), "{cursors:?}");
+        before = *cursor;
+    }
+}
+
+/// Nobody could tell it later, because the next answer only counts from where the last one was.
+#[test]
+fn a_reader_hears_at_once_what_it_missed_if_nothing_fits() {
+    let limits = Limits {
+        event_octets: 20_000,
+        ..Limits::default()
+    };
+    let mut control = Control::new(limits);
+    let answers = nothing_fits(&mut control, GROUPS);
+    let missed: u64 = answers.iter().map(|answer| answer.dropped).sum();
+    let events = get(&mut control, "run-1").unwrap().events;
+    // Most are gone before each of its turns.
+    assert!(missed > events / 2, "{missed} of {events}");
+}
+
+/// All answers to a reader for whom no event fits, while the run plays to its end.
+fn nothing_fits(control: &mut Control, scenario: &str) -> Vec<StreamEventsResponse> {
+    let run = create(control, scenario).unwrap().run;
+    let request = StreamEventsRequest {
+        filter: Some(EventFilter {
+            nodes: vec!["nobody".to_owned()],
+            ..EventFilter::default()
+        }),
+        stop_at_newest: false,
+        ..all(&run)
+    };
+    let stream = control.subscribe("StreamEvents", &request.encode_to_vec());
+    let mut stream = stream.unwrap();
+    play(control, &run, None, None).unwrap();
+    let mut answers = Vec::new();
+    loop {
+        control.advance(Duration::ZERO, 60);
+        match control.next(&mut stream).unwrap() {
+            Next::Answer(answer) => {
+                answers.push(StreamEventsResponse::decode(&*answer).unwrap());
+            }
+            Next::Wait => {}
+            Next::End => return answers,
+        }
+    }
+}
+
 /// Every node or event is compared with it, while all others wait.
 #[test]
 fn long_lists_are_refused() {
@@ -826,21 +895,19 @@ fn nodes_show_their_state_page_by_page() {
 }
 
 #[test]
-fn an_nssf_is_a_node_of_its_own_kind() {
-    let scenario = PING.replace("network:\n", "network:\n  nssf: {}\n");
-    let mut control = ended(&scenario, Limits::default());
-    let request = ListNodesRequest {
-        run: "run-1".to_owned(),
-        kinds: vec![NodeKind::Nssf.into()],
-        ..ListNodesRequest::default()
-    };
-    let answer: ListNodesResponse = call(&mut control, "ListNodes", &request).unwrap();
-    let nodes: Vec<_> = answer
-        .nodes
-        .iter()
-        .map(|it| (&*it.name, &it.state))
-        .collect();
-    assert_eq!(nodes, [("nssf", &None)]);
+fn optional_functions_are_nodes_of_their_own_kind() {
+    let with = "network:\n  nssf: {}\n  pcf: {}\n";
+    let mut control = ended(&PING.replace("network:\n", with), Limits::default());
+    for (kind, name) in [(NodeKind::Nssf, "nssf"), (NodeKind::Pcf, "pcf")] {
+        let request = ListNodesRequest {
+            run: "run-1".to_owned(),
+            kinds: vec![kind.into()],
+            ..ListNodesRequest::default()
+        };
+        let answer: ListNodesResponse = call(&mut control, "ListNodes", &request).unwrap();
+        let nodes = answer.nodes.iter().map(|it| (&*it.name, &it.state));
+        assert_eq!(nodes.collect::<Vec<_>>(), [(name, &None)]);
+    }
 }
 
 /// Every key in a part of `keys.json`. RAND is not one, and messages carry it.

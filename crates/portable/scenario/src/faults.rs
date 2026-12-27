@@ -90,12 +90,14 @@ pub enum FaultInterface {
     N4,
     /// Between the UPF and the data network.
     N6,
-    /// Between the AMF, AUSF, UDM, SMF and NSSF.
+    /// Between the AMF, AUSF, UDM, SMF, NSSF and PCF.
     Sbi,
 }
 
 /// The name of the NSSF, which is only there if the network has one.
 pub(crate) const NSSF: &str = "nssf";
+/// The name of the PCF, which is only there if the network has one.
+pub(crate) const PCF: &str = "pcf";
 /// The names of the nodes that every run has, besides those in the file.
 pub(crate) const FUNCTIONS: [&str; 5] = ["amf", "ausf", "udm", "smf", "upf"];
 pub(crate) const DATA_NETWORK: &str = "internet";

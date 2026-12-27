@@ -46,6 +46,7 @@ jobs:
       - run: cargo run --locked -- sim scenarios/two-groups.yaml
       - run: cargo run --locked -- sim scenarios/slices.yaml
       - run: cargo run --locked -- sim scenarios/slice-outages.yaml
+      - run: cargo run --locked -- sim scenarios/policy-changes.yaml
       - run: cargo run --locked -- sim scenarios/traffic.yaml
       - run: cargo run --locked -- sim scenarios/moving-phones.yaml
       - run: cargo run --locked -- sim scenarios/faults.yaml
@@ -110,7 +111,10 @@ jobs:
       - run: |
           sudo apt-get update
           sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
-            busybox-static cpio qemu-system-x86 zstd
+            busybox-static cpio gcc-multilib qemu-system-x86 zstd
+      # Lengths have 32 bits in a browser. An overflow shows only there.
+      - run: rustup target add i686-unknown-linux-gnu
+      - run: cargo test --locked --target i686-unknown-linux-gnu -p rusty-core-sctp
       - run: sudo chmod a+rw /dev/kvm # Without it the virtual machines are slow.
       - run: scripts/check-sctp.sh
 
@@ -307,6 +311,17 @@ jobs:
       - run: shellcheck scripts/*.sh
       - run: scripts/tests.sh
       - run: scripts/release-tests.sh
+      - run: |
+          sudo apt-get update && sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends bubblewrap
+          sudo sysctl kernel.apparmor_restrict_unprivileged_userns=0 # Ubuntu would refuse it to all but root.
+      - run: rustup toolchain install # Reads rust-toolchain.toml.
+      - run: scripts/isolated-tests.sh
+      # Again as root, which agents are. Without its special rights, root needs a directory of its own
+      # to write to, and permission to enter the home directory of the user.
+      - run: |
+          rm -r target/isolated
+          chmod o+x "$HOME"
+          sudo --preserve-env=HOME env "PATH=$PATH" scripts/isolated-tests.sh
       - run: scripts/check-specs.sh
       - uses: zizmorcore/zizmor-action@1b4550e929643b8b26a62303c6bd64814271a4f1 # v0.9.2
         with:

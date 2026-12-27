@@ -7,9 +7,9 @@ use alloc::{boxed::Box, vec::Vec};
 use rusty_core_codec::{
     nas::NasContainer,
     ngap::{
-        Cause, CauseRadioNetwork, HandoverAcceptedTransfer, HandoverRefusedTransfer,
-        HandoverRequiredTransfer, PathNotSwitchedTransfer, PathSwitchTransfer,
-        PathSwitchedTransfer, SetupRequestTransfer, Transfer,
+        Cause, CauseRadioNetwork, HandoverAcceptedTransfer, HandoverCommandTransfer,
+        HandoverRefusedTransfer, HandoverRequiredTransfer, PathNotSwitchedTransfer,
+        PathSwitchTransfer, PathSwitchedTransfer, SetupRequestTransfer, Transfer,
     },
     pfcp::Tunnel,
     sbi::nsmf::{Error, FromGnb, HandoverState, SmContextRef, ToGnb, UpdateError, Updated},
@@ -17,7 +17,7 @@ use rusty_core_codec::{
 use rusty_core_node::Ctx;
 use serde::{Deserialize, Serialize};
 
-use super::{Asker, DataSession, Stage, Way, answer_update, relay::command, update_error};
+use super::{Asker, DataSession, Stage, Way, answer_update, relay::commanded, update_error};
 use crate::{Smf, rules};
 
 /// A handover that is under way.
@@ -49,10 +49,14 @@ impl Smf {
     ) {
         let result = match (state, nas, gnb) {
             (HandoverState::Preparing, None, Some(FromGnb::HandoverRequired(transfer))) => {
+                // The new gNB gets the session as it was before a change that goes on.
+                self.stop_change(id, ctx);
                 self.prepare_handover(id, transfer)
             }
             (HandoverState::Prepared, None, Some(FromGnb::HandoverAccepted(transfer))) => {
-                return self.handover_accepted(id, update, transfer, ctx);
+                self.handover_accepted(id, update, transfer, ctx);
+                // If it cannot go on, a change of the policy can.
+                return self.apply_policy(id, ctx);
             }
             // The phone can still move without this session. Then the AMF has it suspended.
             (HandoverState::Prepared, None, Some(FromGnb::HandoverRefused(_))) => {
@@ -81,6 +85,8 @@ impl Smf {
             self.set_handover(id, None);
         }
         answer_update(update, result, ctx);
+        // The policy can have changed while the phone was about to move.
+        self.apply_policy(id, ctx);
     }
 
     fn set_handover(&mut self, id: SmContextRef, handover: Option<Handover>) {
@@ -150,14 +156,14 @@ impl Smf {
             self.set_handover(id, prepared(true));
             return;
         }
-        let result = match command(direct.map(|there| (there, &flows[..]))) {
-            Some(command) => Ok(Updated {
-                nas: None,
-                gnb: Some(ToGnb::HandOver(command)),
-            }),
-            None => Err(refused(Error::SystemFailure)),
+        // The UPF gets no tunnels for radio bearers, whose packets the old gNB then drops.
+        let bearers = has_direct_path.then_some(accepted.bearers);
+        let command = HandoverCommandTransfer {
+            forwarding: direct,
+            flows: direct.map_or_default(|_| flows),
+            bearers: bearers.unwrap_or_default(),
         };
-        answer_update(update, result, ctx);
+        answer_update(update, commanded(&command), ctx);
     }
 
     /// Execution, steps 7 to 11: from now on, packets go to the new gNB.
@@ -168,7 +174,8 @@ impl Smf {
             prepared.map(|(seid, session)| (seid, session.handover.as_deref().copied()))
         else {
             self.set_handover(id, None);
-            return answer_update(update, Err(update_error(Error::SystemFailure)), ctx);
+            answer_update(update, Err(update_error(Error::SystemFailure)), ctx);
+            return self.apply_policy(id, ctx);
         };
         self.connect(id, seid, tunnel, (update, Way::HandedOver), ctx);
     }

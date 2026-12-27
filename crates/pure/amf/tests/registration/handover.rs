@@ -683,11 +683,16 @@ fn a_slow_smf_does_not_stop_a_handover() {
     // The same once the new gNB is ready. Without any session, the phone stays.
     let (mut network, mut phone) = with_sessions();
     let id = prepare(&mut network).amf_ue_id;
-    network.n2_from(OTHER_GNB, accepted(id, &[5, 6], &[]));
+    let asked = network.n2_from(OTHER_GNB, accepted(id, &[5, 6], &[]));
     let log = network.wait(time);
     assert_refused(&log, &network, FAILED);
     assert_taken_back(&log);
     assert_target_released(&log, id);
+    // What comes too late is for no gNB any more.
+    let late = [5, 6].map(|octet| for_gnb(ToGnb::HandOver(Transfer(vec![octet]))));
+    let log = answer_all(&mut network, &asked, late);
+    log.assert_silent();
+    assert_eq!(log.reported, []);
     assert_works(&mut network, &mut phone);
 }
 

@@ -3,7 +3,6 @@
 
 use rusty_core_codec::{
     nas::sm::SmCause,
-    pfcp::SessionModificationRequest,
     sbi::nsmf::{Error, SmContextRef, ToGnb, Updated},
 };
 use rusty_core_node::Ctx;
@@ -11,7 +10,7 @@ use rusty_core_node::Ctx;
 use super::{
     Asker, Stage, Way, answer_update, handover::not_switched, open::GNB_TIMEOUT, update_error,
 };
-use crate::{Smf, rules};
+use crate::{Smf, rules::PlaneChange};
 
 impl Smf {
     /// Steps 5 and 6a: no gNB has the session any more (TS 29.502 §5.2.2.3.2.3).
@@ -53,6 +52,7 @@ impl Smf {
             Stage::Releasing(_) => self.gnb_released(id, update, ctx),
             // No gNB had it.
             Stage::Checking { .. }
+            | Stage::Authorizing { .. }
             | Stage::Creating { .. }
             | Stage::Postponed(_)
             | Stage::Suspended => answer_update(update, Ok(Updated::default()), ctx),
@@ -68,7 +68,7 @@ impl Smf {
         then_activate: Option<Asker>,
         ctx: &mut Ctx<'_, Self>,
     ) {
-        self.take_down(id, (update, then_activate), rules::towards_nobody(), ctx);
+        self.take_down(id, (update, then_activate), PlaneChange::TowardsNobody, ctx);
     }
 
     /// Makes these changes in the UPF, after which the session is suspended.
@@ -76,7 +76,7 @@ impl Smf {
         &mut self,
         id: SmContextRef,
         (update, then_activate): (Option<Asker>, Option<Asker>),
-        changes: SessionModificationRequest,
+        change: PlaneChange,
         ctx: &mut Ctx<'_, Self>,
     ) {
         let session = self.data_sessions.contexts.get(&id);
@@ -86,7 +86,7 @@ impl Smf {
             then_activate,
         };
         self.enter(id, stage, None, ctx);
-        if plane.is_none_or(|seid| self.modify(seid, changes, ctx).is_err()) {
+        if plane.is_none_or(|seid| self.change_plane(seid, change, ctx).is_err()) {
             self.user_plane_failed(id, SmCause::NetworkFailure, ctx);
         }
     }
@@ -158,6 +158,8 @@ impl Smf {
                     let (update, tunnel) = *switch;
                     self.connect(id, seid, tunnel, (update, Way::Switched), ctx);
                 }
+                // Unless one of these goes on.
+                self.apply_policy(id, ctx);
             }
             // Step 7.
             Some((

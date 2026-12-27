@@ -16,16 +16,24 @@ says how a new section is made.
   public addresses through the core, and no longer only a simulated host.
 - The AMF numbers its phones from 1 and not from 0, because UERANSIM cannot use 0. In the events and captures of
   a run, the number that the AMF gives to a phone is one higher than with version 0.2.0.
+- The new command `run` runs the core in real time for radios and phones outside, such as UERANSIM and
+  PacketRusher, on Linux. Before others can reach it, read
+  [who may attach](docs/run.md#who-may-attach).
 - Each release has a [container image](docs/container.md), `ghcr.io/aruizrab/rusty-core`, with signed provenance.
 - The new command `play` runs a scenario step by step, message by message or in real time, and `save`
   in it writes a snapshot. `restore` goes on from one and gives the same dataset as a run that never
   stopped. `fork` does so as a new run, whose dataset names its parent. See
   [Playing](docs/playing.md).
+- The new command `serve` offers runs to other programs over gRPC and REST: they start a scenario,
+  play and pause it, and read its state and events while it runs. It listens on this machine only,
+  unless it has a TLS certificate, and every call needs a token. See
+  [The control API](docs/control-api.md).
 - Phones can prove who they are with EAP-AKA' instead of 5G-AKA, with the new key
   [`authentication`](docs/scenarios.md#format) of a phone or group. In the events of a run, the challenge in
   `GenerateAuthDataResponse` and `AuthenticateResponse` is now inside of `method`, also with 5G-AKA.
   `EapChallengeRefused` of a phone and the messages `ContinueEap` and `ContinueEapResponse` are new.
-- A web console shows what happened to each phone of a recorded run and why, in the browser and without a server.
+- A web console plays a recorded run on a drawing of its network, message by message, and shows what happened to each
+  phone and why, in the browser and without a server.
   It has to be built first. See [Web console](docs/console.md).
 - A landing page presents the project and runs a small network in the browser, in which visitors can lose
   messages and restart functions. See [Landing page](docs/landing-page.md).
@@ -71,6 +79,12 @@ says how a new section is made.
   `TunnelNotEnded` of a gNB and the message `XnU` are new.
 - gNBs without a connection over Xn pass such packets on through the UPF. A phone that is handed over through
   the AMF therefore loses none either, and the session of the UPF has a third pair of rules for up to 30 seconds.
+  If the UPF is too slow for that, `NotForwarded` of the SMF says so.
+- If a data session does not move with a phone to its new gNB, the phone now asks for its user plane when it needs it,
+  instead of sending into nothing. The events name such sessions with `without`.
+- A phone that missed that its gNB let it go no longer sends into nothing. The gNB tells it with the first packet.
+- Messages of a handover that name radio bearers are understood. Recordings of them keep everything but the keys, instead
+  of only zeros.
 - With `run`, what a phone sends right after it moved or opened a session is no longer lost. It waits in the UPF until
   the SMF has said at which gNB the phone is.
 - SMF and UPF repeat a message over PFCP after half a second without an answer, then after longer pauses of up to
@@ -99,6 +113,10 @@ says how a new section is made.
 - When a slice goes away or comes back, the core tells the registered phones, and their data sessions in a slice that
   went away end. In the events of a run, `SlicesChanged` of a phone, and `SlicesChanged` and `SlicesNotConfirmed` of
   the AMF are new.
+- A policy control function (PCF) can decide how much data sessions may send and receive, and how they are treated.
+  With the new key [`pcf`](docs/scenarios.md#policies-that-change) in the scenario, that changes during a run, also
+  for open data sessions. In the events of a run, the interface `npcf`, the node `pcf`, `SessionChanged` of a phone,
+  and `DataSessionChanged` and `DataSessionNotChanged` of the SMF are new.
 - gNBs whose phones can move between them connect to each other over Xn. `capture` and `faults` in a
   scenario know the new interface `xn`, and the key [`xn`](docs/scenarios.md#movement) of a gNB says to
   which others it connects. New in the events of a gNB are `XnSetUp`, `XnRefused`, `XnNotSetUp`,

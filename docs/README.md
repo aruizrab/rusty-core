@@ -6,6 +6,7 @@
 - [Scenarios](scenarios.md): the file that describes an experiment, and its [JSON Schema](scenario.schema.json).
 - [Playing](playing.md): pause, step, save and fork a run, or watch it in real time.
 - [Datasets](datasets.md): the files of a recorded run, every column and measurement, and what labels miss.
+- [Control API](control-api.md): create, play and watch runs from other programs, over gRPC or REST.
 - [Web console](console.md): see in a browser what happened to a phone in a recorded run, and why.
 - [Browser](browser.md): the core in a page, without a server, and how large its runs can be.
 - [Speed and memory](performance.md): how large a run can be, as measured.
@@ -26,6 +27,7 @@
 - [Contributing](../CONTRIBUTING.md), [how work is tracked](tracking.md), [how it is tried](trying.md)
   and [how it is reviewed](review.md).
 - [Work on the web console](../console/README.md): how to build it and work on it.
+- [Running the code of dependencies](dependencies.md): what it can reach, and where a new version runs first.
 - [Fuzzing](fuzzing.md): how made-up input looks for crashes, and what to do with a finding.
 - [Releasing](releasing.md): how versions and downloads are made.
 - [Landing page](landing-page.md): how the page is built, tested and published.
