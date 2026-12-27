@@ -1,6 +1,7 @@
 # Starts the core in a container, as docs/container.md describes:
-#   docker compose --profile core up       The core alone, for simulators of your own.
-#   docker compose --profile ueransim up   The core with a radio and phones of UERANSIM.
+#   docker compose --profile core up           The core alone, for simulators of your own.
+#   docker compose --profile ueransim up       The core with a radio and phones of UERANSIM.
+#   docker compose --profile packetrusher up   The same with PacketRusher.
 
 name: rusty-core
 
@@ -27,17 +28,17 @@ services:
     command: [run, /etc/rusty-core/alone.yaml, /etc/rusty-core/keys.yaml]
     networks: {radio: {ipv4_address: 10.200.53.10}}
 
-  core-for-ueransim:
+  core-for-simulators:
     <<: *core
-    profiles: [ueransim]
-    command: [run, /etc/rusty-core/for-ueransim.yaml, /etc/rusty-core/keys.yaml]
+    profiles: [ueransim, packetrusher]
+    command: [run, /etc/rusty-core/for-simulators.yaml, /etc/rusty-core/keys.yaml]
     networks: {radio: {ipv4_address: 10.200.53.11}}
 
   gnb:
     <<: *ueransim
     profiles: [ueransim]
     command: [nr-gnb, -c, /etc/ueransim/gnb.yaml]
-    depends_on: [core-for-ueransim]
+    depends_on: [core-for-simulators]
     restart: on-failure # It ends when it loses the core.
     networks: {radio: {ipv4_address: 10.200.53.20}}
 
@@ -50,6 +51,32 @@ services:
     cap_add: [NET_ADMIN]
     devices: [/dev/net/tun]
     networks: {radio: {ipv4_address: 10.200.53.21}}
+
+  # Both the radio and the phones.
+  packetrusher:
+    build: deploy/packetrusher
+    profiles: [packetrusher]
+    volumes: ["./deploy/packetrusher:/etc/packetrusher:ro"]
+    command:
+      - packetrusher
+      - --config=/etc/packetrusher/config.yaml
+      - --tunnel-backend=userspace # Needs nothing special of the kernel.
+      - multi-ue
+      - --number-of-ues=2
+      - --tunnel
+      - --tunnel-vrf=false
+      - --control-socket=/tmp/control
+    depends_on: [core-for-simulators]
+    restart: on-failure # It ends if the core is not there yet.
+    cap_add: [NET_ADMIN]
+    devices: [/dev/net/tun]
+    networks: {radio: {ipv4_address: 10.200.53.22}}
+
+  # What phones reach through the core.
+  server:
+    build: deploy/server
+    profiles: [ueransim, packetrusher]
+    networks: {radio: {ipv4_address: 10.200.53.30}}
 
 networks:
   radio:
