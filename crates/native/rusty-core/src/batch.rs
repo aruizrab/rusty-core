@@ -130,10 +130,10 @@ impl Batch {
                 };
                 failed += usize::from(!is_right);
                 let verdict = if is_right { "" } else { "failed: " };
-                writeln!(out, "{name}: {verdict}{text}")
+                writeln!(out, "{name}: {verdict}{text}").map_err(cannot_write_output)
             },
         );
-        let threads = threads.map_err(cannot_write_output)?;
+        let threads = threads?;
         let speed = Speed {
             simulated,
             took: started.elapsed(),
@@ -224,6 +224,7 @@ impl Batch {
             }
         };
         let (totals, wrong) = sim::outcome(&simulation);
+        let is_right = !sim::is_failure(&scenario, &wrong);
         let checksum = checksum.map(|checksum| format!(", sha256:{checksum}"));
         let checksum = checksum.unwrap_or_default();
         let wrong = match &wrong[..] {
@@ -231,10 +232,8 @@ impl Batch {
             [first] => first.clone(),
             [first, others @ ..] => format!("{first}, and {} more", others.len()),
         };
-        let is_right = wrong.is_empty() || !scenario.faults.is_empty();
         let text = match (wrong.is_empty(), is_right) {
             (true, _) => format!("{totals}{checksum}"),
-            // Nobody can say what should happen with faults.
             (false, true) => {
                 format!("{totals}, without faults this would be wrong: {wrong}{checksum}")
             }
@@ -290,8 +289,8 @@ fn side_by_side<T: Send>(
     count: usize,
     jobs: usize,
     work: impl Fn(usize) -> Result<T, String> + Sync,
-    mut done: impl FnMut(usize, Result<T, String>) -> io::Result<()>,
-) -> io::Result<usize> {
+    mut done: impl FnMut(usize, Result<T, String>) -> Result<(), String>,
+) -> Result<usize, String> {
     let next = AtomicUsize::new(0);
     let stopped = AtomicBool::new(false);
     let (sender, results) = mpsc::channel();
@@ -318,7 +317,7 @@ fn side_by_side<T: Send>(
                 Ok(_) => threads += 1,
                 // The system has no room for more, so fewer have to do.
                 Err(_) if threads > 0 => break,
-                Err(error) => return Err(error),
+                Err(error) => return Err(format!("cannot start a thread: {error}")),
             }
         }
         drop(sender);
@@ -432,9 +431,9 @@ mod tests {
             thread::sleep(Duration::from_millis(1));
             Ok(())
         };
-        let done = |_, _| Err(io::ErrorKind::BrokenPipe.into());
+        let done = |_, _| Err("nobody reads".to_owned());
         let error = side_by_side(100_000, 2, work, done).unwrap_err();
-        assert_eq!(error.kind(), io::ErrorKind::BrokenPipe);
+        assert_eq!(error, "nobody reads");
         assert!(started.into_inner() < 100_000);
     }
 }

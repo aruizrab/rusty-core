@@ -40,6 +40,10 @@ says how a new section is made.
 - The new command [`batch`](docs/scenarios.md#many-at-once) runs many scenarios and seeds side by side, on all
   processors. The released binaries use the memory allocator mimalloc, so that they gain from more
   processors too.
+- gNBs whose phones can move between them connect to each other over Xn. `capture` and `faults` in a
+  scenario know the new interface `xn`, and the key [`xn`](docs/scenarios.md#movement) of a gNB says to
+  which others it connects. New in the events of a gNB are `XnSetUp`, `XnRefused`, `XnNotSetUp`,
+  `XnNotAnswered`, `XnUndecodable` and `ReportedByGnb`.
 
 ## [0.2.0] - 2026-12-26
 

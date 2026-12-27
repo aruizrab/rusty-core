@@ -728,6 +728,23 @@ fn a_run_that_fails_does_not_stop_the_others() {
     assert_eq!(lines.len(), 5);
 }
 
+/// As `sim` does, because nobody can say what should happen then.
+#[test]
+fn a_run_with_faults_only_has_to_end() {
+    let example = std::fs::read_to_string(REGISTRATION).unwrap();
+    let faults = "faults: {silence: {at: 0s, do: drop, interface: radio}}\n\ncapture:";
+    let path = empty_directory("batch-faults").join("silent.yaml");
+    std::fs::write(&path, example.replace("\ncapture:", faults)).unwrap();
+
+    let output = run(&["batch", path.to_str().unwrap()]);
+
+    let text = String::from_utf8(output.stdout).unwrap();
+    assert!(output.status.success(), "{text}");
+    let end =
+        "without faults this would be wrong: phone-1 is not registered\n1 of 1 runs succeeded";
+    assert!(text.contains(end), "{text}");
+}
+
 #[test]
 fn a_batch_needs_a_name_for_each_run() {
     for args in [&["batch"][..], &["batch", "--seeds", "x", PING]] {

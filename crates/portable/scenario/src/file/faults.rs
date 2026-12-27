@@ -95,6 +95,7 @@ fn ends(interface: FaultInterface) -> &'static [Kind] {
         FaultInterface::Radio => &[Phone, Gnb],
         FaultInterface::N2 => &[Gnb, Other("amf")],
         FaultInterface::N3 => &[Gnb, Other("upf")],
+        FaultInterface::Xn => &[Gnb],
         FaultInterface::N4 => &[Other("smf"), Other("upf")],
         FaultInterface::N6 => &[Other("upf"), Other(DATA_NETWORK)],
         FaultInterface::Sbi => &[Other("amf"), Other("ausf"), Other("udm"), Other("smf")],
@@ -262,6 +263,10 @@ impl File {
             let message = "messages on `sbi` have no octets that could change yet".to_owned();
             problems.add(at, message);
         }
+        if interface == FaultInterface::Xn && self.radio.is_none() {
+            let message = "`xn` needs the section `radio`, because only moving phones need it";
+            problems.add(fault.kind.referenced, message.to_owned());
+        }
         let mut found = Vec::new();
         for name in fault.from.iter().chain(&fault.to) {
             let Some(kind) = self.kind_of(&name.value) else {
@@ -276,8 +281,12 @@ impl File {
                 problems.add(name.referenced, message);
             }
         }
+        // On Xn, both are gNBs.
+        let is_one_gnb =
+            matches!((&fault.from, &fault.to), (Some(from), Some(to)) if from.value == to.value);
         if let [(_, from), (at, to)] = found[..]
             && from == to
+            && (interface != FaultInterface::Xn || is_one_gnb)
         {
             let message = "no message goes from such a node to another one here".to_owned();
             problems.add(at, message);

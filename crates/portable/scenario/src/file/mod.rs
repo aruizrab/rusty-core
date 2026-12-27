@@ -113,6 +113,12 @@ struct GnbFile {
     #[serde(default, deserialize_with = "present")]
     #[schemars(with = "Time", transform = without_default)]
     inactivity_timer: Option<Spanned<Time>>,
+    /// The gNBs to which it is connected over Xn, so that they can hand phones over to each other
+    /// without the AMF. Both have to want that. If absent, all gNBs that share a group of moving
+    /// phones with it. Needs the section `radio`.
+    #[serde(default, deserialize_with = "present")]
+    #[schemars(with = "Vec<Name>", extend("uniqueItems" = true), transform = without_default)]
+    xn: Option<Spanned<Vec<Spanned<Name>>>>,
     /// Where its antenna is. Needed with the section `radio`, and only possible then.
     #[serde(default, deserialize_with = "present")]
     #[schemars(with = "PositionFile", transform = without_default)]
@@ -609,6 +615,62 @@ pub(crate) fn check_slices(slices: &Spanned<Vec<Spanned<Snssai>>>, problems: &mu
 }
 
 impl File {
+    /// What each gNB says about its connections, where that is not the default, which can also be
+    /// spelled out.
+    fn chosen_xn(&self) -> BTreeMap<Name, BTreeSet<Name>> {
+        let chosen = self.gnbs.iter().filter_map(|(name, gnb)| {
+            let others = gnb.xn.as_ref()?.value.iter();
+            let others: BTreeSet<_> = others.map(|other| other.value.clone()).collect();
+            let mut all = self.gnbs.keys().filter(|other| *other != name);
+            let is_default =
+                all.all(|other| others.contains(other) || !self.share_moving_phones(name, other));
+            (!is_default).then(|| (name.clone(), others))
+        });
+        chosen.collect()
+    }
+
+    /// Reports gNBs that cannot be connected as they say.
+    fn check_xn(&self, problems: &mut Problems) {
+        for (name, gnb) in &self.gnbs {
+            let Some(others) = &gnb.xn else { continue };
+            if self.radio.is_none() {
+                let message = "`xn` needs the section `radio`, because only moving phones need it";
+                problems.add(others.referenced, message.to_owned());
+            }
+            let others = others.value.iter();
+            problems.repeats(
+                others
+                    .clone()
+                    .map(|other| (other.referenced, &other.value))
+                    .collect(),
+                |other, line| format!("{other} is already on line {line}"),
+            );
+            for other in others {
+                let message = if other.value == *name {
+                    "a gNB has no connection to itself".to_owned()
+                } else if let Some(peer) = self.gnbs.get(&other.value) {
+                    let wanted = peer.xn.as_ref().map(|xn| &xn.value);
+                    if wanted.is_some_and(|xn| xn.iter().all(|it| it.value != *name)) {
+                        format!(
+                            "both gNBs have to want the connection, but {} does not name {name}",
+                            other.value
+                        )
+                    } else if self.radio.is_none() || self.share_moving_phones(name, &other.value) {
+                        continue;
+                    } else {
+                        format!(
+                            "no group with `mobility` has both {name} and {}, so they need no connection",
+                            other.value
+                        )
+                    }
+                } else {
+                    no_gnb(&other.value)
+                };
+                problems.add(other.referenced, message);
+            }
+        }
+    }
+
     fn check(self) -> Result<Scenario, Vec<Problem>> {
         let mut problems = Problems::default();
 
@@ -640,6 +702,7 @@ impl File {
                 problems.add(timer.referenced, message);
             }
         }
+        self.check_xn(&mut problems);
         let phones = self.phones.values();
         problems.repeats(
             phones
@@ -769,6 +832,7 @@ impl File {
     }
 
     fn into_scenario(self) -> Scenario {
+        let mut xn = self.chosen_xn();
         let mut slices: Vec<_> = self
             .network
             .slices
@@ -787,6 +851,7 @@ impl File {
         let radio = self.radio.as_ref().map(RadioFile::radio);
         let gnbs = self.gnbs.into_iter().map(|(name, gnb)| {
             let gnb = Gnb {
+                xn: xn.remove(&name),
                 inactivity_timer: gnb.inactivity_timer.as_ref().map(|time| time.value.0),
                 site: gnb.site(radio.as_ref()),
                 id: gnb.id.value,

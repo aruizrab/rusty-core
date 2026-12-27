@@ -7,6 +7,7 @@ use std::{
 };
 
 use rusty_core_node::{NodeId, Observer, RunEvent, Time};
+use rusty_core_scenario::Scenario;
 use rusty_core_setup::{AnyNode, Event, Message, Simulation, Timer, outside_name};
 use rusty_core_types::PduSessionId;
 use rusty_core_ue::TrafficCounts;
@@ -69,6 +70,12 @@ pub(crate) fn outcome(simulation: &Simulation) -> (Totals, Vec<String>) {
                 if !gnb.is_ready() {
                     failed.push(format!("{} is not connected to the core", name()));
                 }
+                let missing = gnb.missing_xn().map(|other| self::name(names, other));
+                let missing: Vec<_> = missing.collect();
+                if !missing.is_empty() {
+                    let others = missing.join(", ");
+                    failed.push(format!("{} is not connected over Xn to {others}", name()));
+                }
             }
             AnyNode::Phone(phone) => {
                 totals.phones += 1;
@@ -116,6 +123,12 @@ pub(crate) fn outcome(simulation: &Simulation) -> (Totals, Vec<String>) {
     }
     failed.extend(wrong_sessions(sessions_at_end, &sessions, names));
     (totals, failed)
+}
+
+/// Whether a run in which this is `wrong` at the end failed. With faults, nobody can say what should
+/// happen. That it ends is all that is certain.
+pub(crate) fn is_failure(scenario: &Scenario, wrong: &[String]) -> bool {
+    !wrong.is_empty() && scenario.faults.is_empty()
 }
 
 /// What there is at the end of a run.
@@ -265,7 +278,6 @@ fn wrong_sessions(
 
 #[cfg(test)]
 mod tests {
-    use rusty_core_scenario::Scenario;
     use rusty_core_setup::Between;
     use rusty_core_sim::Sim;
 
@@ -277,6 +289,23 @@ mod tests {
     fn example() -> Simulation {
         let scenario = Scenario::parse(EXAMPLE).expect("a valid scenario");
         Simulation::new(&scenario).expect("a scenario that can run")
+    }
+
+    #[test]
+    fn names_gnbs_that_do_not_find_each_other() {
+        let example = include_str!("../../../../scenarios/moving-phones.yaml");
+        let fault = "faults:\n  f: {at: 0s, do: drop, interface: xn, from: west}\ntimeline:";
+        let scenario = Scenario::parse(&example.replacen("timeline:", fault, 1));
+        let mut simulation = Simulation::new(&scenario.unwrap()).unwrap();
+        let end = Time::from_nanos(500_000_000);
+        let failed = run(&mut simulation, end, Vec::new(), ()).unwrap();
+        let of_gnbs = failed.iter().filter(|it| it.contains("over Xn"));
+        let expected = [
+            "west is not connected over Xn to middle, east",
+            "middle is not connected over Xn to west",
+            "east is not connected over Xn to west",
+        ];
+        assert_eq!(of_gnbs.collect::<Vec<_>>(), expected);
     }
 
     /// No scenario leads to this, so the test removes the AMF by hand.

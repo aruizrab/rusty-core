@@ -81,6 +81,8 @@ pub enum FaultInterface {
     N2,
     /// Between a gNB and the UPF.
     N3,
+    /// Between two gNBs.
+    Xn,
     /// Between the SMF and the UPF.
     N4,
     /// Between the UPF and the data network.
