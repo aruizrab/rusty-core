@@ -23,8 +23,9 @@ metrics, and it has a half-written Parquet file. A dataset that starts in the mi
   SHA-256 of the state.
 - **Restoring runs the scenario again** up to that place, and compares the hash. If it differs, the file was
   changed or another program made it, and it is refused.
-- **Only the same build restores it**, by its [version](../datasets.md#repeat-a-run), which has the commit. The
-  promise of the same bytes covers nothing else.
+- **Only the same version restores it.** The [version](../datasets.md#repeat-a-run) has the commit, and the promise of
+  the same bytes covers nothing else. Two builds can have the same one if they were made without Git, or from
+  source that somebody changed. Then only the hash tells them apart, and only by what happened before the snapshot.
 - **A fork in memory copies the state.** It takes no replay, and no file is involved.
 - **Actions belong in the snapshot.** Once somebody can change a run while it is paused, the snapshot also has
   to list what was done and where. Replaying that is what the control API

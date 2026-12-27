@@ -1,7 +1,7 @@
 use std::fmt;
 use std::io::{self, Write};
 
-use rusty_core_dataset::VERSION;
+use rusty_core_dataset::{Parent, VERSION};
 use rusty_core_node::Observer;
 use rusty_core_setup::AnyNode;
 use serde::{Deserialize, Serialize};
@@ -25,6 +25,9 @@ pub struct Snapshot {
     place: Place,
     /// SHA-256 of the state of the run there.
     state: String,
+    /// The run that this one is a fork of.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    parent: Option<Parent>,
     /// The text of the scenario.
     scenario: String,
 }
@@ -109,6 +112,12 @@ impl Snapshot {
         json
     }
 
+    /// SHA-256 of the file in hexadecimal, by which a fork names it.
+    #[must_use]
+    pub fn sha256(&self) -> String {
+        hexadecimal(&Sha256::digest(self.to_json()))
+    }
+
     /// Reads the content of a file. The file can come from anybody.
     ///
     /// # Errors
@@ -141,6 +150,7 @@ impl Playback {
             version: VERSION.to_owned(),
             place: self.place(),
             state: self.state_hash()?,
+            parent: self.parent().cloned(),
             scenario: self.yaml().to_owned(),
         })
     }
@@ -152,13 +162,7 @@ impl Playback {
         serde_json::to_writer(&mut out, &self.simulation().sim).map_err(SaveError)?;
         out.flush().expect("a hash takes everything");
         drop(out);
-        let digits: Vec<_> = hash
-            .0
-            .finalize()
-            .iter()
-            .map(|octet| format!("{octet:02x}"))
-            .collect();
-        Ok(digits.concat())
+        Ok(hexadecimal(&hash.0.finalize()))
     }
 }
 
@@ -184,8 +188,10 @@ impl Restoring {
     ///
     /// If the scenario of the snapshot cannot run.
     pub fn new(snapshot: &Snapshot) -> Result<Self, RestoreError> {
+        let mut playback = Playback::new(&snapshot.scenario).map_err(RestoreError::Start)?;
+        playback.set_parent(snapshot.parent.clone());
         Ok(Self {
-            playback: Playback::new(&snapshot.scenario).map_err(RestoreError::Start)?,
+            playback,
             place: snapshot.place,
             state: snapshot.state.clone(),
         })
@@ -254,6 +260,11 @@ impl Restoring {
         }
         Ok(Restored::Done(self.playback))
     }
+}
+
+fn hexadecimal(octets: &[u8]) -> String {
+    let digits: Vec<_> = octets.iter().map(|octet| format!("{octet:02x}")).collect();
+    digits.concat()
 }
 
 /// Hashes what is written to it.

@@ -1094,6 +1094,7 @@ dependencies = [
  "rusty-core-dataset",
  "rusty-core-gnb",
  "rusty-core-node",
+ "rusty-core-playback",
  "rusty-core-scenario",
  "rusty-core-sctp",
  "rusty-core-setup",

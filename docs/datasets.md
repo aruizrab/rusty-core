@@ -64,6 +64,8 @@ Parquet files also depend on the program that writes them, so its version is fix
 | `repeatable` | `false` if radios outside took part. Then `scenario` and `seed` are missing. Otherwise this key is |
 | `replaced_identities` | `true` if the permanent identities are [not the real ones](run.md#what-a-recording-says-about-people). Otherwise this key is missing |
 | `hidden_user_packets` | `true` if the packets of phones are zeros. Otherwise this key is missing |
+| `parent` | Only of a [fork](playing.md#fork): `snapshot`, the SHA-256 of the snapshot that it comes from, and `until`, up to when both runs are the same: the time (`time_ns`) and the number of the first event that can differ (`next_event`) |
+| `stopped` | Only if somebody [stopped the run](playing.md) before its scenario ended: the time (`time_ns`), and the number that the next event would have had (`next_event`). `sim` runs further, so it gives another dataset |
 | `tables` | Version of the columns of the [event tables](#events) (`schema`), and what wrote the Parquet file (`parquet_writer`) |
 | `files` | Length in octets and SHA-256 of each file |
 

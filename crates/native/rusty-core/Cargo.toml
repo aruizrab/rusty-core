@@ -22,6 +22,7 @@ rusty-core-dataset = { path = "../../portable/dataset" }
 rusty-core-data-network = { path = "../../pure/data-network" }
 rusty-core-gnb = { path = "../../pure/gnb" }
 rusty-core-node.workspace = true
+rusty-core-playback = { path = "../../portable/playback" }
 rusty-core-scenario = { path = "../../portable/scenario" }
 rusty-core-setup = { path = "../../portable/setup" }
 rusty-core-sim = { path = "../../pure/sim" }

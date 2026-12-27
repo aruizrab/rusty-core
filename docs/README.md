@@ -4,6 +4,7 @@
 
 - [Quick start](quick-start.md): record a run, open it in Wireshark, query it as a table, add a fault.
 - [Scenarios](scenarios.md): the file that describes an experiment, and its [JSON Schema](scenario.schema.json).
+- [Playing](playing.md): pause, step, save and fork a run, or watch it in real time.
 - [Datasets](datasets.md): the files of a recorded run, every column and measurement, and what labels miss.
 - [Speed and memory](performance.md): how large a run can be, as measured.
 - [SCTP](sctp.md): the transport between gNBs and the core, for connections to the outside.

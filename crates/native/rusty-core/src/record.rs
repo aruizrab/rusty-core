@@ -68,8 +68,12 @@ impl<'a> Recording<'a> {
         &mut self.recorder
     }
 
+    /// The recorder, to tell it about the run.
+    pub(crate) fn recorder(&mut self) -> &mut Recorder<'a, BufWriter<File>, Create> {
+        &mut self.recorder
+    }
+
     /// What went wrong, if anything did. Nothing is recorded after that.
-    #[cfg(all(feature = "run", target_os = "linux"))]
     pub(crate) fn problem(&self) -> Option<&io::Error> {
         self.recorder.problem()
     }

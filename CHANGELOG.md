@@ -37,6 +37,10 @@ says how a new section is made.
   `PhoneExpected`, `PhoneNotTaken`, `PhoneArrived` and `PhoneNotArrived` of a gNB, `HandedOver` and
   `NotArrived` of a phone, and the messages `HearsBetter`, `HandOver`, `Arrive` and `Arrived` on the
   radio.
+- The new command `play` runs a scenario step by step, message by message or in real time, and `save`
+  in it writes a snapshot. `restore` goes on from one and gives the same dataset as a run that never
+  stopped. `fork` does so as a new run, whose dataset names its parent. See
+  [Playing](docs/playing.md).
 
 ## [0.2.0] - 2026-12-26
 

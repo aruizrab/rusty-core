@@ -4,8 +4,9 @@ use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::io::{self, Write};
 
+use rusty_core_node::{EventId, Time};
 use rusty_core_scenario::{LiveCapture, Scenario};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use crate::tables::{self, parquet};
@@ -14,6 +15,25 @@ use crate::version::{COMMIT, VERSION};
 /// Version of the layout of the directory and of the files that are JSON. It changes when a reader
 /// of the old layout would go wrong. A new file or a new key does not change it.
 const FORMAT: u32 = 1;
+
+/// A moment between two events of a run.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Moment {
+    /// The virtual time in nanoseconds.
+    #[serde(rename = "time_ns")]
+    pub time: Time,
+    /// The number of the next event. Every event before has a lower one.
+    pub next_event: EventId,
+}
+
+/// The run that another one was forked from.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Parent {
+    /// SHA-256 of the snapshot of it, in hexadecimal.
+    pub snapshot: String,
+    /// Up to when the two are the same.
+    pub until: Moment,
+}
 
 /// The content of `manifest.json`. Nothing in it may depend on where or when the
 /// scenario runs.
@@ -39,6 +59,12 @@ pub(crate) struct Manifest {
     /// Whether the packets of phones are zeros.
     #[serde(skip_serializing_if = "is_false")]
     hidden_user_packets: bool,
+    /// Where the run was forked from another one, if it was.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) parent: Option<Parent>,
+    /// Where somebody stopped it, if that was before the scenario ended.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) stopped: Option<Moment>,
     tables: Tables,
     /// Every other file of the dataset, by name.
     files: BTreeMap<&'static str, FileEntry>,
@@ -88,6 +114,8 @@ impl Manifest {
             repeatable: false,
             replaced_identities: false,
             hidden_user_packets: false,
+            parent: None,
+            stopped: None,
             tables: Tables {
                 schema: tables::SCHEMA,
                 parquet_writer: parquet::WRITER,
