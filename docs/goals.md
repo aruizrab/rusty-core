@@ -100,6 +100,7 @@ A usable and aesthetic web console monitors runs, interacts with a live core and
 This milestone is the first part: monitoring and visualizing runs that are finished.
 
 - Open, read and visualize a saved run, also one from a stranger: [#57](https://github.com/aruizrab/rusty-core/issues/57), [#58](https://github.com/aruizrab/rusty-core/issues/58), [#59](https://github.com/aruizrab/rusty-core/issues/59), [#60](https://github.com/aruizrab/rusty-core/issues/60), [#572](https://github.com/aruizrab/rusty-core/issues/572), [#299](https://github.com/aruizrab/rusty-core/issues/299)
+- Play a saved run on a canvas of its network, with the traffic of each interface and the signal of each gNB: [#552](https://github.com/aruizrab/rusty-core/issues/552), [#553](https://github.com/aruizrab/rusty-core/issues/553), [#554](https://github.com/aruizrab/rusty-core/issues/554)
 
 ### A live core runs in the browser
 
