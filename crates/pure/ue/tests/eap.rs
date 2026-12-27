@@ -137,6 +137,62 @@ fn takes_the_first_function_that_the_network_offers() {
     assert_eq!(bench.plain(carry(home.packet())), answered(&home));
 }
 
+/// RFC 5448 §3.2.
+#[test]
+fn refuses_another_offer_in_the_same_authentication() {
+    let offer = |counter, kdfs: &[u16]| {
+        let mut home = Home::new(counter);
+        home.request.kdfs = kdfs.to_vec();
+        home
+    };
+    let unusable = refused(eap::client_error(7), EapRefusal::Unusable);
+    let is_synchronizing = |did: &[Did]| {
+        let refusal = Event::EapChallengeRefused(EapRefusal::WrongSequenceNumber);
+        did.contains(&Did::Reported(refusal))
+    };
+
+    // After an answer.
+    let mut bench = Bench::registering();
+    let first = offer(1, &[1, 2]);
+    assert_eq!(bench.plain(carry(first.packet())), answered(&first));
+    assert_eq!(bench.plain(carry(offer(2, &[1, 3]).packet())), unusable);
+    assert_eq!(bench.plain(carry(offer(2, &[1]).packet())), unusable);
+
+    // After a wrong number, which is as good as an answer.
+    let mut bench = Bench::registering();
+    bench.plain(common::challenge(5).0);
+    let did = bench.plain(carry(offer(4, &[1, 2]).packet()));
+    assert!(is_synchronizing(&did), "{did:?}");
+    assert_eq!(bench.plain(carry(offer(6, &[1, 3]).packet())), unusable);
+    let same = offer(6, &[1, 2]);
+    assert_eq!(bench.plain(carry(same.packet())), answered(&same));
+
+    // The next authentication can have another offer: after this one succeeded,
+    bench.network = Some(same.expected.security(AES));
+    bench.protected(success(KEY_SET));
+    bench.protected(accept());
+    let next = offer(7, &[1, 3]);
+    let did = bench.protected(carry_with(KEY_SET + 1, next.packet()));
+    assert_eq!(did, answered(&next));
+    bench.network = Some(next.expected.security(AES));
+    bench.protected(success(KEY_SET + 1));
+    let next = offer(8, &[1, 4]);
+    let did = bench.protected(carry_with(KEY_SET, next.packet()));
+    assert_eq!(did, answered(&next));
+    // after it failed,
+    bench.protected(carry_with(KEY_SET, eap::failure_notification(8)));
+    let next = offer(9, &[1]);
+    let did = bench.protected(carry_with(KEY_SET, next.packet()));
+    assert_eq!(did, answered(&next));
+
+    // and after one with 5G-AKA in between.
+    let mut bench = Bench::registering();
+    bench.plain(carry(offer(1, &[1, 2]).packet()));
+    bench.plain(common::challenge(2).0);
+    let next = offer(3, &[1, 3]);
+    assert_eq!(bench.plain(carry(next.packet())), answered(&next));
+}
+
 #[test]
 fn refuses_what_its_home_network_did_not_make() {
     let other_name = |name: &str| Home::with(1, 1, [0x80, 0], name);
