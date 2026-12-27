@@ -34,7 +34,7 @@ use prost::Message;
 use rusty_core_dataset::VERSION;
 
 pub use error::{Code, Error};
-use events::Filter;
+use events::{Filter, MAX_SEEN};
 use run::Run;
 use v1alpha1 as api;
 
@@ -130,6 +130,8 @@ pub struct Subscription {
     filter: Filter,
     /// How many events of the run it is past.
     cursor: u64,
+    /// The cursor of its last answer.
+    told: u64,
     stop_at_newest: bool,
 }
 
@@ -232,6 +234,7 @@ impl Control {
             filter: Filter::new(request.filter.unwrap_or_default())?,
             run: request.run,
             cursor: request.after,
+            told: request.after,
             stop_at_newest: request.stop_at_newest,
         })
     }
@@ -245,17 +248,32 @@ impl Control {
     pub fn next(&self, stream: &mut Subscription) -> Result<Next, Error> {
         let run = self.run(&stream.run)?;
         let events = run.events();
+        let is_last = stream.stop_at_newest || run.has_ended();
         if let Some(answer) = events.read(stream.cursor, &stream.filter)? {
             stream.cursor = answer.cursor;
-            return Ok(Next::Answer(answer.encode_to_vec()));
+            // An answer without events only tells how far the stream is, so few are enough.
+            let is_empty = answer.events.is_empty() && answer.dropped == 0;
+            if !is_empty || stream.cursor - stream.told >= MAX_SEEN as u64 {
+                stream.told = stream.cursor;
+                return Ok(Next::Answer(answer.encode_to_vec()));
+            }
         }
-        if stream.stop_at_newest || run.has_ended() {
+        if !is_last {
+            return Ok(Next::Wait);
+        }
+        if stream.told == stream.cursor {
             return Ok(Next::End);
         }
-        Ok(Next::Wait)
+        // The newest events do not fit, and nobody will hear of later ones.
+        stream.told = stream.cursor;
+        let answer = api::StreamEventsResponse {
+            cursor: stream.cursor,
+            ..api::StreamEventsResponse::default()
+        };
+        Ok(Next::Answer(answer.encode_to_vec()))
     }
 
-    /// Lets every run that plays go on, by at most `inputs` events that its nodes handle or
+    /// Lets every run that plays go on, by at most `inputs` (but at least one) events that its nodes handle or
     /// intervals that it measures, so that calls do not have to wait long. It is less if they
     /// lead to many other events. `now` is the time that has passed since any moment, always the
     /// same one.
