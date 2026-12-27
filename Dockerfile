@@ -5,7 +5,7 @@ ARG TARGETARCH
 WORKDIR /source
 COPY . .
 # rust-toolchain.toml decides the version of Rust. If the image above has another one, rustup gets the right one.
-# The memory allocator is C, which needs a compiler for musl.
+# The memory allocator and the cryptography of TLS are C, which needs a compiler for musl.
 RUN apt-get update \
   && apt-get install -y --no-install-recommends musl-tools
 # A static program for the architecture of the machine that builds. Rust brings what it links with.

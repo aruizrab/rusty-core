@@ -6,8 +6,10 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { openCore } from "../build/core.mjs";
 import { readEvents, readHello, readRun, runToEnd, write } from "../control.js";
-import { isBetween, losing, nextOn, restarting, struckBy, withFaults } from "../faults.js";
+import { isAt, losing, nextOn, restarting, struckBy, withFaults } from "../faults.js";
+import { Player } from "../player.js";
 import { Run } from "../run.js";
+import { Scene } from "../scene.js";
 
 const site = process.env.SITE;
 const scenario = await readFile(join(site, "network.yaml"), "utf8");
@@ -89,12 +91,21 @@ test("a fault whose message is gone does not wait for another one", async () => 
   assert.equal(broken.steps.filter(({ lost }) => lost).length, 1);
 });
 
+test("at a node, the next message is lost whichever way it goes", async () => {
+  for (const node of ["amf", "ausf", "udm", "smf", "upf", "gnb-1", "gnb-2"]) {
+    const next = nextOn(whole, 20, [node]);
+    assert.ok(next.from === node || next.to === node);
+    assert.ok(!whole.steps.slice(20, whole.steps.indexOf(next)).some((step) => isAt(step, [node])));
+    assert.equal((await run([losing(whole, next)])).steps.find(({ lost }) => lost).index, next.index);
+  }
+});
+
 test("a line without a message to come has nothing to lose, and after the end it starts over", () => {
   assert.equal(nextOn(whole, 0, ["udm", "upf"]), undefined);
   const line = ["amf", "ausf"];
-  const final = whole.steps.findLastIndex((step) => isBetween(step, line));
+  const final = whole.steps.findLastIndex((step) => isAt(step, line));
   assert.equal(nextOn(whole, final + 1, line), undefined);
-  assert.equal(nextOn(whole, whole.steps.length, line), whole.steps.find((step) => isBetween(step, line)));
+  assert.equal(nextOn(whole, whole.steps.length, line), whole.steps.find((step) => isAt(step, line)));
 });
 
 test("every node can restart, during the run and after it", async () => {
@@ -108,7 +119,7 @@ test("every node can restart, during the run and after it", async () => {
 
 test("a node sends something again only if it does, and not when it gives up", async () => {
   const says = async (line, isWanted) => {
-    const next = whole.steps.find((step) => isBetween(step, line) && isWanted(step));
+    const next = whole.steps.find((step) => isAt(step, line) && isWanted(step));
     const broken = await run([losing(whole, next)]);
     return broken.steps.filter(({ says }) => says.some((text) => text.includes("sends this again"))).map(({ name }) => name);
   };
@@ -150,4 +161,123 @@ test("two faults fit into one scenario", async () => {
 
 test("a scenario that the core refuses gives an error", async () => {
   await assert.rejects(runToEnd(core, "format: 1\nnonsense: 2"));
+});
+
+/** A player whose stage writes down what it is told to draw. */
+function watched(isStill = false) {
+  const drawn = [];
+  const stage = { place: 0, rest() {}, show() {}, placePhone() {}, showStep: (step, part) => drawn.push([step, part]) };
+  const player = new Player(stage, () => {}, isStill);
+  player.open(whole);
+  return { player, drawn };
+}
+
+test("a single step moves its message all the way, and stops after it", () => {
+  const { player, drawn } = watched();
+  player.next();
+  for (let i = 0; i < 100; i++) player.advance(0.05);
+  assert.equal(player.played, 1);
+  assert.ok(drawn.every(([step]) => step === whole.steps[0]));
+  const parts = drawn.map(([, part]) => part);
+  assert.ok(parts.filter((part) => part > 0 && part < 1).length > 5, "it jumps");
+  assert.equal(parts.at(-1), 1);
+});
+
+test("a message that is held stays on its way, and goes on from there", () => {
+  const { player, drawn } = watched();
+  player.play();
+  for (let i = 0; i < 6; i++) player.advance(0.05);
+  player.pause();
+  const [, held] = drawn.at(-1);
+  assert.ok(held > 0 && held < 1);
+  const count = drawn.length;
+  player.advance(1);
+  assert.equal(drawn.length, count);
+  player.play();
+  player.advance(0.05);
+  assert.equal(drawn.at(-1)[0], whole.steps[0]);
+  assert.ok(drawn.at(-1)[1] > held && drawn.at(-1)[1] < 1);
+});
+
+test("the speed says how many messages pass in a time", () => {
+  const passed = (speed) => {
+    const { player } = watched();
+    player.speed = speed;
+    player.play();
+    // The first eight messages come without a break between them.
+    for (let i = 0; i < 80; i++) player.advance(0.02);
+    return player.played;
+  };
+  assert.deepEqual([0.1, 1, 5].map(passed), [1, 2, 8]);
+});
+
+test("few pictures per second do not make it slower", () => {
+  const passed = (pictures) => {
+    const { player } = watched();
+    player.play();
+    for (let i = 0; i < 30 * pictures; i++) player.advance(1 / pictures);
+    return player.played;
+  };
+  assert.ok(passed(60) > 15);
+  assert.equal(passed(2), passed(60));
+});
+
+test("without motion, a message is at its end at once", () => {
+  const { player, drawn } = watched(true);
+  player.next();
+  player.advance(0.01);
+  assert.deepEqual(drawn, [[whole.steps[0], 1]]);
+});
+
+test("a run plays to its end, and starts over", () => {
+  const { player } = watched();
+  player.speed = 5;
+  player.play();
+  for (let i = 0; i < 1000 && player.isPlaying; i++) player.advance(0.1);
+  assert.ok(player.isOver);
+  player.play();
+  assert.equal(player.played, 1);
+});
+
+/** A scene without a graphics card. It returns how to draw a picture: the number of its points, and where each thing is. */
+function drawn(isStill) {
+  let points;
+  let places;
+  const calls = {
+    getProgramParameter: (_, what) => (what === "ACTIVE_UNIFORMS" ? 0 : true),
+    getInternalformatParameter: () => [4],
+    isContextLost: () => false,
+    checkFramebufferStatus: () => "FRAMEBUFFER_COMPLETE",
+    drawArrays: (kind, _, count) => kind === "POINTS" && (points = count),
+    vertexAttrib4f: (index, ...place) => index === 3 && places.push(place),
+  };
+  const gl = new Proxy(calls, { get: (_, name) => calls[name] ?? (/^[A-Z]/.test(name) ? name : () => ({})) });
+  const scene = new Scene({ getContext: () => gl, addEventListener() {} }, 1);
+  scene.isStill = isStill;
+  scene.resize(400, 800, { name: [0, 0, 400, 400], network: [0, 0, 400, 400], end: [0, 0, 400, 400] });
+  scene.morph = 1;
+  const draw = () => {
+    [points, places] = [0, []];
+    scene.frame(0.03);
+    return { points, places };
+  };
+  return { scene, draw };
+}
+
+test("without motion, nothing flies or shakes when something breaks", async () => {
+  const restart = (await run([restarting(whole, 20, "amf")])).steps.find(({ kind }) => kind === "fault");
+  const lost = (await run([losing(whole, nextOn(whole, 20, ["amf"]))])).steps.find((step) => step.lost);
+  for (const step of [restart, lost]) {
+    for (const isStill of [false, true]) {
+      const { scene, draw } = drawn(isStill);
+      draw();
+      scene.ignite();
+      scene.showStep(step, 1);
+      const [one, two] = [draw(), draw()];
+      // One point is the light of the core.
+      if (isStill) assert.equal(two.points, 1);
+      else assert.ok(two.points > 40);
+      assert.equal(JSON.stringify(one.places) === JSON.stringify(two.places), isStill);
+    }
+  }
 });

@@ -10,30 +10,51 @@ syntax = "proto3";
 
 package rusty_core.control.v1alpha1;
 
+import "google/api/annotations.proto";
+
+// The option of each call says how it looks in REST.
 service ControlService {
   // What core this is, and what it can do. Call it first, and offer users only what it lists.
-  rpc Hello(HelloRequest) returns (HelloResponse);
+  rpc Hello(HelloRequest) returns (HelloResponse) {
+    option (google.api.http) = {get: "/v1alpha1/hello"};
+  }
 
   // Makes a run from a scenario. It starts paused, at time zero.
-  rpc CreateRun(CreateRunRequest) returns (Run);
+  rpc CreateRun(CreateRunRequest) returns (Run) {
+    option (google.api.http) = {post: "/v1alpha1/runs" body: "*"};
+  }
   // All runs, in the order in which they were made.
-  rpc ListRuns(ListRunsRequest) returns (ListRunsResponse);
-  rpc GetRun(GetRunRequest) returns (Run);
+  rpc ListRuns(ListRunsRequest) returns (ListRunsResponse) {
+    option (google.api.http) = {get: "/v1alpha1/runs"};
+  }
+  rpc GetRun(GetRunRequest) returns (Run) {
+    option (google.api.http) = {get: "/v1alpha1/runs/{run}"};
+  }
   // Ends a run and forgets it.
-  rpc DeleteRun(DeleteRunRequest) returns (DeleteRunResponse);
+  rpc DeleteRun(DeleteRunRequest) returns (DeleteRunResponse) {
+    option (google.api.http) = {delete: "/v1alpha1/runs/{run}"};
+  }
 
   // Lets the time of a run go on, until it is paused or ends. A run that plays already goes on
   // as this call says.
-  rpc Play(PlayRequest) returns (Run);
+  rpc Play(PlayRequest) returns (Run) {
+    option (google.api.http) = {post: "/v1alpha1/runs/{run}:play" body: "*"};
+  }
   // Stops the time of a run, between two events. Does nothing if it is not playing.
-  rpc Pause(PauseRequest) returns (Run);
+  rpc Pause(PauseRequest) returns (Run) {
+    option (google.api.http) = {post: "/v1alpha1/runs/{run}:pause" body: "*"};
+  }
 
   // The nodes of a run and their state at this moment, page by page.
-  rpc ListNodes(ListNodesRequest) returns (ListNodesResponse);
+  rpc ListNodes(ListNodesRequest) returns (ListNodesResponse) {
+    option (google.api.http) = {get: "/v1alpha1/runs/{run}/nodes"};
+  }
 
   // Everything that happens in a run, from its start or from a cursor on. The stream ends when
   // the run has ended.
-  rpc StreamEvents(StreamEventsRequest) returns (stream StreamEventsResponse);
+  rpc StreamEvents(StreamEventsRequest) returns (stream StreamEventsResponse) {
+    option (google.api.http) = {get: "/v1alpha1/runs/{run}/events"};
+  }
 }
 
 message HelloRequest {}
