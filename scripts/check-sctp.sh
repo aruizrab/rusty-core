@@ -44,7 +44,7 @@ install -m 755 "$sources/load.sh" "$root/modules/load"
 # The machine has no libraries.
 target=$(rustc -vV | sed -n 's/^host: //p')
 RUSTFLAGS='-C target-feature=+crt-static' \
-  cargo build --locked -p rusty-core-transport -p rusty-core --features rusty-core/run \
+  cargo build --locked -p rusty-core-transport -p rusty-core \
   --example echo --bin rusty-core --target "$target"
 # The machine has little memory, and that is where its files are.
 strip -o "$root/bin/echo-n2" "target/$target/debug/examples/echo"
