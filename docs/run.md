@@ -94,7 +94,8 @@ If you may change the network of the machine, a [TUN device](#a-tun-device) carr
 
 **Phones reach only public addresses.** Closed are private networks, the machine itself with all of its addresses, the
 addresses where clouds and clusters tell their machines secrets, such as `169.254.169.254`, and all other special ranges
-(IETF RFC 6890 §2.2.2). To open more, list addresses or ranges under `allow`:
+(IETF RFC 6890 §2.2.2). When the program starts, it warns and
+says what phones can reach. To open more, list addresses or ranges under `allow`:
 
 - A range opens only what it is about: `192.168.1.0/24` opens that network, but `0.0.0.0/0` opens nothing more.
 - An address of the machine itself has to be there on its own, such as `192.168.1.5`, also if its network is open.
