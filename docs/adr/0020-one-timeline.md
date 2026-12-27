@@ -167,8 +167,9 @@ gNBs.
   do.
 - **A change does not wait for `stay`.** When the share falls from `a` to `b`, each one who is there leaves at once
   with the chance `(a − b) ÷ a`. When it rises, each one who is away comes with the chance `(b − a) ÷ (1 − a)`. Before
-  the first average, `a` is 0. With a `ramp`, this happens little by little along the line. So the new average holds
-  at once, and still each member decides by itself.
+  the first average, `a` is 1 for a member that is on from the start, as gNBs are, and 0 for others. So a first
+  average of 40% at 0s has 40% of the gNBs on from the start. With a `ramp`, this happens little by little along the
+  line from `a` to `b`. So the new average holds at once, and still each member decides by itself.
 - **The newest average counts** until the end of the run. `average: "0%"` sends everybody away, and with `"100%"`
   nobody leaves.
 - **A phone can still misbehave.** After that, it registers again, because its average wants it there.
@@ -203,6 +204,8 @@ Elsewhere, whatever a range describes decides who shares its value.
   round and stage has such a row too, `NextRound` or `NextStage`, with what was drawn for it. What a member does has
   the row of its round or stage as its cause. The rounds of a phone that misbehaves have no such rows: everything it
   sends follows from its one `Misbehaves` row, as today, and so has its label.
+- **`Undone` is written for each member at the moment when it goes back**, because they can do so at different times.
+  It is the cause of what the member does then. A step that `undo` ends also has one row for the step itself.
 - **`Began`, `NextRound`, `NextStage` and `Undone` have no cause themselves.** Otherwise, everything that waits for a
   fault, such as the way home of the audience, would get the label of that fault, although only the file wanted it.
 - **Labels still come from causes alone** ([ADR 13](0013-event-tables.md)), but the file has a say in where they
@@ -380,6 +383,8 @@ timeline:
   needs a form that nobody can take for that.
 - **Kinds of phones with habits of their own**, mixed in one group. They would say what phones are, so they belong to
   `groups` and not to the timeline. `who` could then choose one kind by a further key.
+- **A start that is random in each round**, such as another time each morning. `every` keeps the same distance. A
+  later key can add it.
 - **Shapes of `over`** other than an even chance, such as a wave with a peak. A later key can add them.
 
 ## Alternatives
