@@ -160,10 +160,13 @@ impl Probe {
     }
 }
 
-/// Reads something from the TCP in a packet.
+/// Reads something from the TCP in a packet. `None` if the packet is damaged, because smoltcp
+/// drops it then. What it says must not come back in a packet of ours, which is not damaged.
 fn tcp<T>(packet: &[u8], read: impl FnOnce(&TcpPacket<&[u8]>) -> T) -> Option<T> {
     let packet = Ipv4Packet::new_checked(packet).ok()?;
-    Some(read(&TcpPacket::new_checked(packet.payload()).ok()?))
+    let tcp = TcpPacket::new_checked(packet.payload()).ok()?;
+    let (from, to) = (packet.src_addr().into(), packet.dst_addr().into());
+    (packet.verify_checksum() && tcp.verify_checksum(&from, &to)).then(|| read(&tcp))
 }
 
 /// A packet that confirms something, and says nothing else.

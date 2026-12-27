@@ -871,6 +871,35 @@ mod tests {
     }
 
     #[test]
+    fn damaged_and_late_answers_confirm_nothing() {
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let (mut connection, mut host, [next, confirmed]) = established(&listener);
+        let second = Duration::from_secs(1);
+        let answer = |length| {
+            let numbers = [next, confirmed.wrapping_add(length)];
+            segment(address(&listener), numbers, ACK, 1000, &[], &[])
+        };
+        host.write_all(b"hello?").unwrap();
+        work_until(&mut connection, second, |it| it.waits_since.is_some());
+        for part in [10, 36] {
+            // The checksum of IP, and that of TCP.
+            let mut damaged = answer(3);
+            damaged[part] ^= 1;
+            connection.receive(damaged);
+        }
+        times_of_data(&mut connection, second, 2 * second);
+        assert_eq!(connection.phone().send_queue(), 6);
+
+        connection.receive(answer(6));
+        connection.work(2 * second, |_| {});
+        host.write_all(b"hello?").unwrap();
+        work_until(&mut connection, 2 * second, |it| it.waits_since.is_some());
+        connection.receive(answer(0));
+        let times = times_of_data(&mut connection, 2 * second, 3 * second);
+        assert_eq!(times[0], 2210);
+    }
+
+    #[test]
     fn an_end_without_an_answer_comes_again() {
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
         let (mut connection, host, _) = established(&listener);
