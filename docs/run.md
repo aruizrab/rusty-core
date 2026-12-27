@@ -280,6 +280,7 @@ subscribers:
   - supi: imsi-999700000000001
     k: ...                   # 32 hexadecimal digits, as in the SIM.
     opc: ...                 # The same. OPc, not OP.
+    authentication: 5g_aka   # Or eap_aka_prime. 5g_aka if absent.
     slices: [1]              # Some of the network. All if absent. The lowest is the default.
 ```
 

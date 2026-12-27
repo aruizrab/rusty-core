@@ -11,6 +11,7 @@
 mod counted;
 mod data_sessions;
 mod deregistration;
+mod eap;
 mod handover;
 mod limits;
 mod network;
@@ -25,10 +26,10 @@ mod update;
 use rusty_core_amf::{Amf, Event, Failure, Message as Sent, Registration};
 use rusty_core_codec::{
     nas::{
-        self, Algorithm, AuthenticationFailure, AuthenticationReject, AuthenticationResponse,
-        GmmCause, GmmStatus, IdentityRequest, IdentityResponse, IdentityType, KeySet,
-        MobileIdentity, NasContainer, RefusedSlice, RegistrationComplete, RegistrationKind,
-        RegistrationReject, RegistrationRequest, SecurityContext, SecurityHeader,
+        self, Algorithm, AuthenticationChallenge, AuthenticationFailure, AuthenticationReject,
+        AuthenticationResponse, GmmCause, GmmStatus, IdentityRequest, IdentityResponse,
+        IdentityType, KeySet, MobileIdentity, NasContainer, RefusedSlice, RegistrationComplete,
+        RegistrationKind, RegistrationReject, RegistrationRequest, SecurityContext, SecurityHeader,
         SecurityModeCommand, SecurityModeComplete, SecurityModeReject, Side, SliceRefusal,
         UeSecurityCapability,
     },
@@ -40,7 +41,7 @@ use rusty_core_codec::{
     sbi::{
         RequestId, Response, SupiOrSuci,
         nausf::{self, Answer, Confirmation},
-        nudm::{self, AuthData, HomeVector},
+        nudm::{self, AuthData, HomeVector, Vector},
     },
 };
 use rusty_core_crypto::{
@@ -77,8 +78,8 @@ fn registers_a_phone() {
         let nas::Message::AuthenticationRequest(challenge) = log.plain() else {
             panic!("no challenge");
         };
-        assert_eq!(challenge.rand, CHALLENGE.rand);
-        assert_eq!(challenge.autn, CHALLENGE.autn);
+        let expected = AuthenticationChallenge::FiveGAka(CHALLENGE);
+        assert_eq!(challenge.challenge, expected);
         assert_eq!(challenge.abba, [0, 0]);
 
         let log = network.respond();
@@ -97,6 +98,7 @@ fn registers_a_phone() {
             key_set: challenge.key_set,
             replayed_capability: capability(),
             resend_request: false,
+            eap: None,
         };
         assert_eq!(phone.open(log.nas()), Ok(command.into()));
 
@@ -216,7 +218,7 @@ fn a_request_that_cannot_be_checked_has_to_be_sent_again() {
 #[test]
 fn a_wrong_answer_gets_an_authentication_reject() {
     let failure = |cause, auts| AuthenticationFailure { cause, auts }.into();
-    let wrong = AuthenticationResponse { res_star: [0; 16] };
+    let wrong = AuthenticationResponse::ResStar([0; 16]);
     for answer in [
         nas::Message::from(wrong),
         failure(GmmCause::MacFailure, None),
@@ -228,7 +230,7 @@ fn a_wrong_answer_gets_an_authentication_reject() {
 
         let log = network.say(answer);
 
-        assert_eq!(log.plain(), AuthenticationReject.into());
+        assert_eq!(log.plain(), AuthenticationReject::default().into());
         assert_eq!(log.failure(), Failure::Authentication);
         let cause = Cause::Nas(CauseNas::AuthenticationFailure);
         assert_eq!(log.release_cause(), cause);
@@ -251,7 +253,7 @@ fn the_home_network_has_the_last_word() {
     network.give_challenge(&asked);
     let asked = network.respond();
     let log = network.confirm(&asked, Ok(Confirmation::Failure));
-    assert_eq!(log.plain(), AuthenticationReject.into());
+    assert_eq!(log.plain(), AuthenticationReject::default().into());
     assert_eq!(log.failure(), Failure::Authentication);
     network.assert_released();
 }
@@ -926,11 +928,11 @@ fn every_message_can_leave_its_keys_out() {
         Sent::Nausf(nausf::Message::ConfirmResponse(Response { id, result }))
     };
     let data = |xres_star, k_ausf| {
-        let vector = HomeVector {
+        let vector = Vector::FiveGAka(HomeVector {
             challenge: CHALLENGE,
             xres_star,
             k_ausf,
-        };
+        });
         let result = Ok(AuthData { vector, supi: None });
         let id = RequestId(0);
         Sent::Nudm(nudm::Message::GenerateAuthDataResponse(Response {

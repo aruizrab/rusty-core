@@ -12,11 +12,13 @@ use std::time::Duration;
 
 use rusty_core_codec::{
     nas::{
-        AccessType, Algorithm, AuthenticationRequest, InitialMessage, KeySet, Message as Nas,
-        MobileIdentity, RegistrationAccept, RegistrationKind, RegistrationRequest, SecurityContext,
-        SecurityHeader, SecurityModeCommand, Side, UeSecurityCapability,
+        AccessType, Algorithm, AuthenticationChallenge, AuthenticationRequest, InitialMessage,
+        KeySet, Message as Nas, MobileIdentity, RegistrationAccept, RegistrationKind,
+        RegistrationRequest, SecurityContext, SecurityHeader, SecurityModeCommand, Side,
+        UeSecurityCapability,
     },
     ngap::{NasPdu, RrcEstablishmentCause},
+    sbi::Challenge,
     traffic::IpPacket,
 };
 use rusty_core_crypto::{
@@ -299,8 +301,10 @@ pub(crate) fn challenge_with(
     let request = AuthenticationRequest {
         key_set: KeySet::native(KEY_SET).unwrap(),
         abba: vec![0, 0],
-        rand,
-        autn: autn.try_into().unwrap(),
+        challenge: AuthenticationChallenge::FiveGAka(Challenge {
+            rand,
+            autn: autn.try_into().unwrap(),
+        }),
     };
     let expected = Expected {
         res_star: *res_star.as_bytes(),
@@ -325,6 +329,7 @@ pub(crate) fn command(ciphering: NasAlgorithm) -> SecurityModeCommand {
         key_set: KeySet::native(KEY_SET).unwrap(),
         replayed_capability: CAPABILITY,
         resend_request: false,
+        eap: None,
     }
 }
 

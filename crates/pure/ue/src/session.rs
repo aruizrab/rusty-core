@@ -1,15 +1,20 @@
 //! What protects the messages of a phone, and how it gets new keys: authentication and
-//! security mode control (TS 24.501 §5.4.1.3 and §5.4.2). The network can start both
+//! security mode control (TS 24.501 §5.4.1 and §5.4.2). The network can start both
 //! during a registration and later.
 
 use alloc::vec::Vec;
 use core::time::Duration;
 
-use rusty_core_codec::nas::{
-    Algorithm, AuthenticationFailure, AuthenticationRequest, AuthenticationResponse,
-    DeregistrationRequest, GmmCause, IdentityRequest, IdentityType, Message as Nas, NasContainer,
-    OpenError, Pdu, ProtectError, SecurityContext, SecurityHeader, SecurityModeCommand,
-    SecurityModeComplete, SecurityModeReject, Side, UeSecurityCapability,
+use rusty_core_codec::{
+    eap,
+    nas::{
+        Algorithm, AuthenticationChallenge, AuthenticationFailure, AuthenticationRequest,
+        AuthenticationResponse, DeregistrationRequest, GmmCause, IdentityRequest, IdentityType,
+        Message as Nas, NasContainer, OpenError, Pdu, ProtectError, SecurityContext,
+        SecurityHeader, SecurityModeCommand, SecurityModeComplete, SecurityModeReject, Side,
+        UeSecurityCapability,
+    },
+    sbi::Challenge,
 };
 use rusty_core_crypto::{
     NasAlgorithm,
@@ -20,7 +25,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     Ctx, Event, Phone, Timer,
-    authentication::{self, Answer},
+    authentication::{self, Answer, EapReaction},
 };
 
 /// How long T3520 runs (TS 24.501 §10.2).
@@ -28,7 +33,7 @@ const CHALLENGE_TIMEOUT: Duration = Duration::from_secs(15);
 /// How long T3516 runs (TS 24.501 §10.2).
 const ANSWER_LIFETIME: Duration = Duration::from_secs(30);
 /// After so many refused challenges in a row, the network counts as not genuine
-/// (TS 24.501 §5.4.1.3.7).
+/// (TS 24.501 §5.4.1.2.4.5 and §5.4.1.3.7).
 const MAX_REFUSED: u8 = 3;
 
 /// 5G-EA0 and 128-5G-EA2 for ciphering, and 128-5G-IA2 for integrity. The phone
@@ -60,11 +65,51 @@ pub(crate) struct Session {
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 struct Answered {
-    rand: [u8; 16],
-    #[serde(with = "rusty_core_crypto::key::exposed")]
-    res_star: ResStar,
+    reply: Reply,
     /// T3516, after which the phone forgets the answer.
     lifetime: TimerId,
+}
+
+/// A challenge, and what the phone said to it.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+enum Reply {
+    FiveGAka {
+        rand: [u8; 16],
+        #[serde(with = "rusty_core_crypto::key::exposed")]
+        res_star: ResStar,
+    },
+    Eap {
+        request: eap::Packet,
+        response: eap::Packet,
+    },
+}
+
+impl Reply {
+    /// What the phone says to the same challenge again.
+    fn to(&self, challenge: &AuthenticationChallenge) -> Option<AuthenticationResponse> {
+        match (self, challenge) {
+            (Self::FiveGAka { rand, .. }, AuthenticationChallenge::FiveGAka(again))
+                if *rand == again.rand =>
+            {
+                Some(self.response())
+            }
+            (Self::Eap { request, .. }, AuthenticationChallenge::Eap(again))
+                if request == again =>
+            {
+                Some(self.response())
+            }
+            _ => None,
+        }
+    }
+
+    fn response(&self) -> AuthenticationResponse {
+        match self {
+            Self::FiveGAka { res_star, .. } => {
+                AuthenticationResponse::ResStar(*res_star.as_bytes())
+            }
+            Self::Eap { response, .. } => AuthenticationResponse::Eap(response.clone()),
+        }
+    }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -304,60 +349,128 @@ impl Phone {
             .ok()
     }
 
-    /// TS 24.501 §5.4.1.3.3, §5.4.1.3.6 and §5.4.1.3.7.
+    /// TS 24.501 §5.4.1.2.2, §5.4.1.2.4.5, §5.4.1.3.3, §5.4.1.3.6 and §5.4.1.3.7.
     fn answer_challenge(
         &mut self,
         session: &mut Session,
         request: &AuthenticationRequest,
         ctx: &mut Ctx<'_>,
     ) -> Outcome {
-        let key_set = request.key_set.id();
+        let AuthenticationRequest {
+            key_set,
+            abba,
+            challenge,
+        } = request;
+        let key_set = key_set.id();
         if session.has_key_set(key_set) {
             let cause = GmmCause::NgksiAlreadyInUse;
-            return self.refuse(session, AuthenticationFailure { cause, auts: None }, ctx);
+            let failure = AuthenticationFailure { cause, auts: None };
+            return self.refuse(session, failure, Event::ChallengeRefused(cause), ctx);
         }
         // The network did not get the answer. The SIM would not take the challenge a
         // second time.
         if let (Some(answered), Some(new_keys)) = (&session.answered, &mut session.new_keys)
-            && answered.rand == request.rand
+            && let Some(response) = answered.reply.to(challenge)
         {
             new_keys.key_set = key_set;
-            let res_star = *answered.res_star.as_bytes();
-            self.send(AuthenticationResponse { res_star }, session, ctx);
+            self.send(response, session, ctx);
             return Outcome::Answered;
         }
-        match authentication::answer(&mut self.sim, self.supi, self.network, request) {
-            Ok(Answer { res_star, k_amf }) => {
-                session.settle(ctx);
-                session.new_keys = Some(NewKeys { key_set, k_amf });
-                let response = AuthenticationResponse {
-                    res_star: *res_star.as_bytes(),
-                };
-                session.answered = Some(Answered {
-                    rand: request.rand,
-                    res_star,
-                    lifetime: ctx.set_timer(ANSWER_LIFETIME, Timer::AnswerLifetime),
-                });
-                self.send(response, session, ctx);
-                ctx.emit(|| Event::NetworkAuthenticated);
-                Outcome::Answered
+        match challenge {
+            AuthenticationChallenge::FiveGAka(challenge) => {
+                self.answer_5g_aka(session, key_set, challenge, abba, ctx)
             }
-            Err(failure) => self.refuse(session, failure, ctx),
+            AuthenticationChallenge::Eap(packet) => {
+                self.answer_eap(session, key_set, packet, abba, ctx)
+            }
         }
     }
 
-    /// Refuses a challenge (§5.4.1.3.7).
+    fn answer_5g_aka(
+        &mut self,
+        session: &mut Session,
+        key_set: u8,
+        challenge: &Challenge,
+        abba: &[u8],
+        ctx: &mut Ctx<'_>,
+    ) -> Outcome {
+        match authentication::answer(&mut self.sim, self.supi, self.network, challenge, abba) {
+            Ok(Answer { res_star, k_amf }) => {
+                let rand = challenge.rand;
+                let reply = Reply::FiveGAka { rand, res_star };
+                self.accept_challenge(session, reply, NewKeys { key_set, k_amf }, ctx)
+            }
+            Err(failure) => {
+                let refused = Event::ChallengeRefused(failure.cause);
+                self.refuse(session, failure, refused, ctx)
+            }
+        }
+    }
+
+    fn answer_eap(
+        &mut self,
+        session: &mut Session,
+        key_set: u8,
+        request: &eap::Packet,
+        abba: &[u8],
+        ctx: &mut Ctx<'_>,
+    ) -> Outcome {
+        match authentication::react(&mut self.sim, self.supi, self.network, request, abba) {
+            EapReaction::Accept { response, k_amf } => {
+                let request = request.clone();
+                let reply = Reply::Eap { request, response };
+                self.accept_challenge(session, reply, NewKeys { key_set, k_amf }, ctx)
+            }
+            EapReaction::Refuse { response, reason } => {
+                let refused = Event::EapChallengeRefused(reason);
+                let response = AuthenticationResponse::Eap(response);
+                self.refuse(session, response, refused, ctx)
+            }
+            // The phone goes on waiting for the same as before.
+            EapReaction::Respond(response) => {
+                self.send(AuthenticationResponse::Eap(response), session, ctx);
+                Outcome::Done
+            }
+            EapReaction::Ignore => {
+                ctx.emit(|| Event::Untrusted);
+                Outcome::Done
+            }
+        }
+    }
+
+    /// Answers a challenge of the genuine network.
+    fn accept_challenge(
+        &mut self,
+        session: &mut Session,
+        reply: Reply,
+        new_keys: NewKeys,
+        ctx: &mut Ctx<'_>,
+    ) -> Outcome {
+        session.settle(ctx);
+        session.new_keys = Some(new_keys);
+        let response = reply.response();
+        session.answered = Some(Answered {
+            reply,
+            lifetime: ctx.set_timer(ANSWER_LIFETIME, Timer::AnswerLifetime),
+        });
+        self.send(response, session, ctx);
+        ctx.emit(|| Event::NetworkAuthenticated);
+        Outcome::Answered
+    }
+
+    /// Refuses a challenge (§5.4.1.2.4.5 and §5.4.1.3.7).
     fn refuse(
         &mut self,
         session: &mut Session,
-        failure: AuthenticationFailure,
+        message: impl Into<Nas>,
+        refused: Event,
         ctx: &mut Ctx<'_>,
     ) -> Outcome {
         session.stop_waiting_for_challenge(ctx);
         session.forget_answer(ctx);
         session.refused += 1;
-        self.send(failure, session, ctx);
-        ctx.emit(|| Event::ChallengeRefused(failure.cause));
+        self.send(message, session, ctx);
+        ctx.emit(|| refused);
         if session.refused == MAX_REFUSED {
             return Outcome::NotGenuine;
         }

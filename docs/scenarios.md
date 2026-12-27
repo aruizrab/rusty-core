@@ -153,6 +153,11 @@ slice again before it is switched off with `switch_off`. If only its area lacks 
 in another area or after it left the network. [`slices.yaml`](../scenarios/slices.yaml) shows this. Its data
 session goes to the default slice if it got that one, and otherwise to the lowest one that it got.
 
+A phone or group can have `authentication: eap_aka_prime`. The core then asks these phones to prove who they
+are with EAP-AKA' instead of 5G-AKA, `5g_aka`, the default (TS 33.501 §6.1.3.1). The home network makes that choice for each
+subscriber. Of EAP-AKA', fast re-authentication, protected result indications and asking for an
+identity are left out, because the core never uses them.
+
 A scenario must also make sense as a whole. For example, a phone must connect to
 a gNB that exists, and no step may come after the end of the run. After each
 `register`, the phone can leave once and the network can remove it once. Both may
@@ -294,6 +299,7 @@ groups:
 | `first_supi` | Permanent identity of the first phone. Each other one is one higher than the one before | Required |
 | `gnbs` | The gNBs that the phones connect to, in turn. With `mobility`, each phone can use all of them and takes the one that it hears best | Required |
 | `subscription` | What the core knows about the phones, as in `phones` | `valid` |
+| `authentication` | How they prove who they are, as in `phones` | `5g_aka` |
 | `slice` | The only slice in their subscription | All slices of the network |
 | `requested_slices` | The slices that each phone asks for, up to 8. They need not be in the subscription or the network | The core chooses |
 | `arrival` | When they register: from `start` on, in a `pattern` | Required |

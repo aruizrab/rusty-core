@@ -15,7 +15,7 @@ use parquet::{
     file::reader::{FileReader, SerializedFileReader},
     record::Field,
 };
-use rusty_core_codec::{nas, ngap};
+use rusty_core_codec::{eap, nas, ngap};
 use rusty_core_crypto::{
     Direction, NasCount,
     key::{KAmf, KGnb, KNasEnc, KNasInt},
@@ -933,7 +933,19 @@ fn no_file_has_a_key_unless_the_scenario_asks() {
 /// Uses nothing but the files, as somebody would who got them.
 #[test]
 fn the_exported_keys_open_every_encrypted_message() {
-    let dataset = record(REGISTRATION, ());
+    keys_open_every_message(REGISTRATION);
+}
+
+#[test]
+fn the_exported_keys_open_every_encrypted_message_after_eap() {
+    keys_open_every_message(&REGISTRATION.replace(
+        "gnb: gnb-1",
+        "gnb: gnb-1\n    authentication: eap_aka_prime",
+    ));
+}
+
+fn keys_open_every_message(scenario: &str) {
+    let dataset = record(scenario, ());
     let keys = json(&dataset, "keys.json");
     assert_eq!(keys["ciphering"], "nea2");
     let mut current = None;
@@ -955,7 +967,16 @@ fn the_exported_keys_open_every_encrypted_message() {
                 if let Ok(nas::Message::AuthenticationRequest(request)) =
                     nas::Message::decode(&nas.0)
                 {
-                    let rand = hexadecimal(&request.rand);
+                    let rand = match request.challenge {
+                        nas::AuthenticationChallenge::FiveGAka(challenge) => challenge.rand,
+                        nas::AuthenticationChallenge::Eap(packet) => {
+                            match eap::Message::read(&packet) {
+                                Ok(eap::Message::ChallengeRequest(challenge)) => challenge.rand,
+                                other => panic!("unexpected {other:?}"),
+                            }
+                        }
+                    };
+                    let rand = hexadecimal(&rand);
                     let mut all = keys["authentications"].as_array().unwrap().iter();
                     current = all.find(|keys| keys["rand"] == rand);
                 }
