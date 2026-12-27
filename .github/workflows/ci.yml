@@ -156,6 +156,27 @@ jobs:
           cargo install wasm-bindgen-cli --version "$version" --locked
       - run: scripts/check-browser.sh # Uses the Chrome of the runner.
 
+  console:
+    name: Web console
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    defaults:
+      run:
+        working-directory: console
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # Uses the Node.js of the runner. Comes before the packages and without `npm run`, because a package
+      # could put another `node` in its way.
+      - run: node check-packages.mjs
+      - run: npm audit
+      - run: npm ci # .npmrc keeps packages from running code.
+      - run: npm run check
+      - run: npm run build
+
   scale:
     name: Speed and memory with 100,000 phones
     runs-on: ubuntu-24.04
@@ -299,7 +320,7 @@ jobs:
   ci:
     name: ci
     if: always()
-    needs: [rust, codec, sctp, repeatable, browser, scale, container, unused, dependencies, workflows]
+    needs: [rust, codec, sctp, repeatable, browser, console, scale, container, unused, dependencies, workflows]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions: {}
