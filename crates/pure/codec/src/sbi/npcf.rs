@@ -219,7 +219,7 @@ impl Operation for UpdateNotify {
     type Error = Error;
 }
 
-/// Says that a session is gone: `POST /sm-policies/{smPolicyId}/delete` (TS 29.512 §4.2.5).
+/// Says that a session is gone: `POST /sm-policies/{smPolicyId}/delete` (TS 29.512 §4.2.5.2).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DeleteSmPolicy {
     /// What the PCF can forget.
