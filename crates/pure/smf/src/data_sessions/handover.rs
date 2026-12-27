@@ -49,10 +49,14 @@ impl Smf {
     ) {
         let result = match (state, nas, gnb) {
             (HandoverState::Preparing, None, Some(FromGnb::HandoverRequired(transfer))) => {
+                // The new gNB gets the session as it was before a change that goes on.
+                self.stop_change(id, ctx);
                 self.prepare_handover(id, transfer)
             }
             (HandoverState::Prepared, None, Some(FromGnb::HandoverAccepted(transfer))) => {
-                return self.handover_accepted(id, update, transfer, ctx);
+                self.handover_accepted(id, update, transfer, ctx);
+                // If it cannot go on, a change of the policy can.
+                return self.apply_policy(id, ctx);
             }
             // The phone can still move without this session. Then the AMF has it suspended.
             (HandoverState::Prepared, None, Some(FromGnb::HandoverRefused(_))) => {
@@ -81,6 +85,8 @@ impl Smf {
             self.set_handover(id, None);
         }
         answer_update(update, result, ctx);
+        // The policy can have changed while the phone was about to move.
+        self.apply_policy(id, ctx);
     }
 
     fn set_handover(&mut self, id: SmContextRef, handover: Option<Handover>) {
@@ -171,7 +177,8 @@ impl Smf {
             prepared.map(|(seid, session)| (seid, session.handover.as_deref().copied()))
         else {
             self.set_handover(id, None);
-            return answer_update(update, Err(update_error(Error::SystemFailure)), ctx);
+            answer_update(update, Err(update_error(Error::SystemFailure)), ctx);
+            return self.apply_policy(id, ctx);
         };
         self.connect(id, seid, tunnel, (update, Way::HandedOver), ctx);
     }

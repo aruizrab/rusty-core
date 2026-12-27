@@ -363,7 +363,7 @@
         },
         "from": {
           "$ref": "#/$defs/Name",
-          "description": "Only messages that this node sends: a gNB, a phone, `amf`, `ausf`, `udm`, `smf`, `upf`,\n`nssf` or `internet`. Any if absent."
+          "description": "Only messages that this node sends: a gNB, a phone, `amf`, `ausf`, `udm`, `smf`, `upf`,\n`nssf`, `pcf` or `internet`. Any if absent."
         },
         "interface": {
           "$ref": "#/$defs/FaultInterface",
@@ -371,7 +371,7 @@
         },
         "node": {
           "$ref": "#/$defs/Name",
-          "description": "The node of `restart`: `amf`, `ausf`, `udm`, `smf`, `upf`, `nssf` or a gNB. The gNB\nof `disconnect`."
+          "description": "The node of `restart`: `amf`, `ausf`, `udm`, `smf`, `upf`, `nssf`, `pcf` or a gNB. The\ngNB of `disconnect`."
         },
         "skip": {
           "description": "How many messages it lets pass that it would strike otherwise, before it strikes the\nfirst. None if absent.",
@@ -425,10 +425,29 @@
         },
         {
           "const": "sbi",
-          "description": "Between the AMF, AUSF, UDM, SMF and NSSF.",
+          "description": "Between the AMF, AUSF, UDM, SMF, NSSF and PCF.",
           "type": "string"
         }
       ]
+    },
+    "FiveQiNumber": {
+      "description": "One of the numbers without a guaranteed rate in TS 23.501 table 5.7.4-1.",
+      "enum": [
+        5,
+        6,
+        7,
+        8,
+        9,
+        10,
+        69,
+        70,
+        79,
+        80
+      ],
+      "format": "uint8",
+      "maximum": 255,
+      "minimum": 0,
+      "type": "integer"
     },
     "GnbFile": {
       "additionalProperties": false,
@@ -681,6 +700,10 @@
           "$ref": "#/$defs/Nssf",
           "description": "The network slice selection function (NSSF). If absent, the network has none, and the\nAMF decides by itself which slices a phone gets."
         },
+        "pcf": {
+          "$ref": "#/$defs/Pcf",
+          "description": "The policy control function (PCF). If absent, the network has none, and data sessions stay\nas they were opened."
+        },
         "periodic_update": {
           "$ref": "#/$defs/Time",
           "description": "How often a phone without a connection says that it is still there, which is every hour\nif absent. If it is silent for longer, the core gives it up."
@@ -761,6 +784,20 @@
       ],
       "type": "object"
     },
+    "Pcf": {
+      "additionalProperties": false,
+      "description": "The function that tells the core what data sessions may do.",
+      "properties": {
+        "changes": {
+          "description": "When it decides something else for a slice.",
+          "items": {
+            "$ref": "#/$defs/PolicyChange"
+          },
+          "type": "array"
+        }
+      },
+      "type": "object"
+    },
     "Percent": {
       "description": "A share: a whole number from 0 to 100 and a percent sign.",
       "pattern": "^(100|[1-9]?[0-9])%$",
@@ -802,6 +839,41 @@
       "required": [
         "supi",
         "gnb"
+      ],
+      "type": "object"
+    },
+    "PolicyChange": {
+      "additionalProperties": false,
+      "description": "A time during which the data sessions of a slice may do more or less, or are treated in\nanother way. It has at least one of `uplink`, `downlink` and `five_qi`.",
+      "properties": {
+        "downlink": {
+          "$ref": "#/$defs/Rate",
+          "description": "The most that a data session may receive. As before if absent."
+        },
+        "five_qi": {
+          "$ref": "#/$defs/FiveQiNumber",
+          "description": "The number that says how the traffic is treated (5QI). As before if absent."
+        },
+        "from": {
+          "$ref": "#/$defs/Time",
+          "description": "When it starts, as time since the start of the run."
+        },
+        "slice": {
+          "$ref": "#/$defs/SliceText",
+          "description": "The slice, one of the network."
+        },
+        "until": {
+          "$ref": "#/$defs/Time",
+          "description": "When it ends. Never if absent."
+        },
+        "uplink": {
+          "$ref": "#/$defs/Rate",
+          "description": "The most that a data session may send. As before if absent."
+        }
+      },
+      "required": [
+        "slice",
+        "from"
       ],
       "type": "object"
     },
@@ -868,6 +940,11 @@
         "environment"
       ],
       "type": "object"
+    },
+    "Rate": {
+      "description": "How much may be sent: a whole number from 1 to 65535 and one of the units kbps, Mbps, Gbps\nand Tbps. At most 4Tbps.\n\nAny such rate fits the message to the phone, but 65537kbps does not (TS 24.501 §9.11.4.14).",
+      "pattern": "^[1-9][0-9]{0,4}(kbps|Mbps|Gbps|Tbps)$",
+      "type": "string"
     },
     "Security": {
       "additionalProperties": false,

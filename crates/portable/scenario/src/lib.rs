@@ -10,6 +10,7 @@ use std::fmt::{self, Write as _};
 use std::str::FromStr;
 use std::time::Duration;
 
+use rusty_core_codec::session::{BitRate, FiveQi};
 use rusty_core_types::{Dnn, GnbId, PduSessionId, Plmn, Snssai, Supi, Tac};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize, Serializer};
@@ -85,6 +86,10 @@ pub struct Network {
     /// usual.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub periodic_update: Option<Duration>,
+    /// The function that decides what data sessions may do. If absent, they stay as they were
+    /// opened.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pcf: Option<Pcf>,
     /// How signaling is protected.
     pub security: Security,
 }
@@ -116,6 +121,41 @@ pub struct Outage {
     /// The tracking areas where it goes away. Everywhere if absent.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub tracking_areas: Option<BTreeSet<Tac>>,
+}
+
+/// The policy control function (PCF).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+#[non_exhaustive]
+pub struct Pcf {
+    /// When it decides something else for a slice, sorted. No two are about the same slice at the
+    /// same time.
+    pub changes: Vec<PolicyChange>,
+}
+
+/// A time during which the data sessions of a slice may do something else.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize)]
+#[non_exhaustive]
+pub struct PolicyChange {
+    /// When it starts, as time since the start of the run.
+    #[serde(serialize_with = "as_nanos")]
+    pub from: Duration,
+    /// When it ends. Never if absent.
+    #[serde(
+        serialize_with = "as_nanos_if_there",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub until: Option<Duration>,
+    /// The slice, one of [`Network::slices`].
+    pub slice: Snssai,
+    /// The most that a data session may send, if that is different.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub uplink: Option<BitRate>,
+    /// The most that it may receive, if that is different.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub downlink: Option<BitRate>,
+    /// How its traffic is treated, if that is different.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub five_qi: Option<FiveQi>,
 }
 
 /// A simulated base station with one cell.

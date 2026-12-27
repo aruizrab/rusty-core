@@ -27,6 +27,9 @@ pub(crate) const ITS_V4: [&str; 2] = ["192.0.2.2", "198.51.100.2"];
 pub(crate) const OUR_V6: [&str; 2] = ["2001:db8:1::1", "2001:db8:2::1"];
 pub(crate) const ITS_V6: [&str; 2] = ["2001:db8:1::2", "2001:db8:2::2"];
 
+/// What the line of a packet that got lost ends with.
+const LOST: &str = " (lost)";
+
 /// One endpoint of ours, and the machine.
 pub(crate) struct Lab {
     pub(crate) vm: Vm,
@@ -124,10 +127,16 @@ impl Lab {
         } = packet;
         let seconds = self.start.elapsed().as_secs_f32();
         let what = describe(octets);
-        let fate = if arrives { "" } else { " (lost)" };
+        let fate = if arrives { "" } else { LOST };
         let line = format!("{seconds:.3} {from} to {to}: {what}{fate}");
         self.packets.push_back(line);
         arrives
+    }
+
+    /// Whether one of the latest packets got lost and had only this in it.
+    pub(crate) fn has_lost(&self, what: &str) -> bool {
+        let end = format!(": {what}{LOST}");
+        self.packets.iter().any(|line| line.ends_with(&end))
     }
 
     /// Lets everything go on until something is true.

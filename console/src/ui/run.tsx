@@ -1,8 +1,10 @@
-import { useRef } from "preact/hooks";
+import { useEffect, useRef } from "preact/hooks";
+import { NetworkCanvas } from "../canvas/drawing.tsx";
+import { Player, playerKey } from "../canvas/player.tsx";
 import type { About, Loaded, Part } from "../run/load.ts";
 import { LIMIT } from "../run/run.ts";
 import { spanOf } from "../run/view.ts";
-import { problem } from "../state.ts";
+import { choose, chosen, follow, layout, phone, play, problem } from "../state.ts";
 import { duration, seconds } from "../text.ts";
 import { Copy, Detail } from "./detail.tsx";
 import { Filters } from "./filters.tsx";
@@ -23,6 +25,15 @@ export function OpenRun({ about, run, part, isCut, notes: problems }: { about: A
   if (isCut) {
     notes.push(`Only the first ${LIMIT.toLocaleString("en")} events of it fit. They end at ${seconds(end)} s.`);
   }
+  const player = play.value;
+  useEffect(() => {
+    if (!player) return;
+    const onKey = (event: KeyboardEvent) => {
+      if (layout.value !== "messages") playerKey(player, event);
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [player]);
   return (
     <>
       {problem.value && (
@@ -46,13 +57,52 @@ export function OpenRun({ about, run, part, isCut, notes: problems }: { about: A
       )}
       <main class="run">
         <Phones run={run} />
-        <div class="middle">
+        <div class={`middle ${layout.value}`}>
+          {player && layout.value !== "messages" && (
+            <>
+              <NetworkCanvas
+                play={player}
+                phone={phone.value}
+                onFollow={follow}
+                chosen={chosen.value}
+                onChoose={choose}
+              />
+              <Player play={player} />
+            </>
+          )}
           <Filters run={run} />
-          <Messages run={run} />
+          {layout.value !== "network" && <Messages run={run} />}
         </div>
         <Detail run={run} />
       </main>
     </>
+  );
+}
+
+const LAYOUTS = [
+  ["network", "Network"],
+  ["both", "Both"],
+  ["messages", "Messages"],
+] as const;
+
+export function Layout() {
+  return (
+    <fieldset class="layout">
+      <legend class="unseen">Show</legend>
+      {LAYOUTS.map(([value, name]) => (
+        <button
+          key={value}
+          type="button"
+          aria-pressed={layout.value === value}
+          onClick={() => {
+            if (value === "messages") play.value?.stop();
+            layout.value = value;
+          }}
+        >
+          {name}
+        </button>
+      ))}
+    </fieldset>
   );
 }
 

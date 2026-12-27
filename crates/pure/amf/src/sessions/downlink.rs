@@ -5,8 +5,9 @@ use alloc::{vec, vec::Vec};
 use rusty_core_codec::{
     nas::{DlNasTransport, NasContainer},
     ngap::{
-        self, AmfUeNgapId, NasPdu, PduSessionResourceReleaseCommand,
-        PduSessionResourceSetupRequest, SessionItem, SessionToSetUp,
+        self, AmfUeNgapId, NasPdu, PduSessionResourceModifyRequest,
+        PduSessionResourceReleaseCommand, PduSessionResourceSetupRequest, SessionItem,
+        SessionToModify, SessionToSetUp,
     },
     sbi::{
         Request, RequestId, Response, ResponseTo,
@@ -322,7 +323,8 @@ impl Amf {
             // transferred, with no exception for a request that also has a part for the gNB.
             // TS 29.518 demands this error and only recommends that answer, and it defines the
             // protocol, so it wins. An SMF that releases a session must expect the error.
-            Some(ToGnb::Release(_)) => Err(namf::Error::UeInCmIdle),
+            // One that changes a session finds out in the same way.
+            Some(ToGnb::Release(_) | ToGnb::Modify(_)) => Err(namf::Error::UeInCmIdle),
             // Only the answer to a question about a handover can say this.
             Some(
                 ToGnb::HandOver(_)
@@ -369,7 +371,7 @@ impl Amf {
         // It may have waited until the phone gave the session up.
         if let Some(GnbPart {
             owner,
-            command: ToGnb::SetUp(_),
+            command: ToGnb::SetUp(_) | ToGnb::Modify(_),
             ..
         }) = delivery.gnb
             && !self.sessions.is_current(delivery.supi, session, owner)
@@ -429,6 +431,19 @@ impl Amf {
                 };
                 (Task::SetUp, request.into())
             }
+            ToGnb::Modify(transfer) => {
+                let request = PduSessionResourceModifyRequest {
+                    amf_ue_id,
+                    ran_ue_id,
+                    sessions: vec![SessionToModify {
+                        session,
+                        // The same (TS 38.413 §8.2.3.2).
+                        nas,
+                        transfer: transfer.clone(),
+                    }],
+                };
+                (Task::Modify, request.into())
+            }
             ToGnb::Release(transfer) => {
                 let command = PduSessionResourceReleaseCommand {
                     amf_ue_id,
@@ -486,8 +501,11 @@ impl Amf {
 impl Delivery {
     /// Whether the phone needs it also without what the gNB would do.
     const fn is_for_phone(&self) -> bool {
-        let sets_up = matches!(&self.gnb, Some(part) if matches!(part.command, ToGnb::SetUp(_)));
-        self.nas.is_some() && !sets_up
+        let has_part = matches!(
+            &self.gnb,
+            Some(part) if matches!(part.command, ToGnb::SetUp(_) | ToGnb::Modify(_))
+        );
+        self.nas.is_some() && !has_part
     }
 
     /// For the session with this number. It has no content yet.
@@ -512,7 +530,7 @@ const fn is_about_move(command: &ToGnb) -> bool {
         | ToGnb::DoNotHandOver(_)
         | ToGnb::PathSwitched(_)
         | ToGnb::PathNotSwitched(_) => true,
-        ToGnb::SetUp(_) | ToGnb::Release(_) => false,
+        ToGnb::SetUp(_) | ToGnb::Modify(_) | ToGnb::Release(_) => false,
     }
 }
 

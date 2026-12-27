@@ -5,6 +5,8 @@
 //! - [`nausf`]: what the AMF asks the AUSF (TS 29.509).
 //! - [`nnssf`]: what the AMF asks the NSSF, and what the NSSF tells the AMF about the slices of
 //!   an area (TS 29.531).
+//! - [`npcf`]: what the SMF asks the PCF, and what the PCF tells the SMF when the policy for a
+//!   session changes (TS 29.512).
 //! - [`nsmf`]: what the AMF asks the SMF, and what the SMF tells the AMF about a session
 //!   (TS 29.502).
 //! - [`nudm`]: what the AUSF, the AMF and the SMF ask the UDM (TS 29.503).
@@ -23,6 +25,7 @@
 pub mod namf;
 pub mod nausf;
 pub mod nnssf;
+pub mod npcf;
 pub mod nsmf;
 pub mod nudm;
 mod slices;

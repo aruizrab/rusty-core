@@ -72,6 +72,7 @@ impl<R: Randomness> LiveCore<R> {
             plmn: configuration.plmn,
             slices: &configuration.slices,
             has_nssf: false,
+            has_pcf: false,
             ciphering: nas_algorithm(configuration.ciphering),
             periodic_update: configuration.periodic_update,
             subscribers: subscribers(keys)?,

@@ -110,12 +110,8 @@ impl File {
         };
         for (number, outage) in nssf.outages.iter().enumerate() {
             let slice = outage.slice.value;
-            let mut slices = self.network.slices.value.iter();
-            if !slices.any(|known| known.value == slice) {
-                let message = format!("the network has no slice {slice}");
-                problems.add(outage.slice.referenced, message);
-            }
-            self.check_time(outage, problems);
+            self.check_slice(&outage.slice, problems);
+            self.check_times(&outage.from, outage.until.as_ref(), "outage", problems);
             self.check_areas(outage, problems);
             let mut earlier = nssf.outages.iter().take(number);
             if let Some(other) = earlier.find(|other| other.collides_with(outage)) {
@@ -128,15 +124,31 @@ impl File {
         }
     }
 
-    fn check_time(&self, outage: &OutageFile, problems: &mut Problems) {
-        let from = outage.from.value.0;
-        let stop = self.stop.at.0;
-        if from >= stop {
-            let message = "this outage never happens, because the run stops first".to_owned();
-            problems.add(outage.from.referenced, message);
+    /// The slice has to be one of the network.
+    pub(super) fn check_slice(&self, slice: &Spanned<Snssai>, problems: &mut Problems) {
+        let mut slices = self.network.slices.value.iter();
+        if !slices.any(|known| known.value == slice.value) {
+            let message = format!("the network has no slice {}", slice.value);
+            problems.add(slice.referenced, message);
         }
-        if let Some(until) = &outage.until {
-            if until.value.0 <= from {
+    }
+
+    /// `what` starts and ends during the run, if it ends.
+    pub(super) fn check_times(
+        &self,
+        from: &Spanned<Time>,
+        until: Option<&Spanned<Time>>,
+        what: &str,
+        problems: &mut Problems,
+    ) {
+        let start = from.value.0;
+        let stop = self.stop.at.0;
+        if start >= stop {
+            let message = format!("this {what} never happens, because the run stops first");
+            problems.add(from.referenced, message);
+        }
+        if let Some(until) = until {
+            if until.value.0 <= start {
                 let message = "`until` has to be later than `from`".to_owned();
                 problems.add(until.referenced, message);
             } else if until.value.0 >= stop {

@@ -255,7 +255,7 @@ sudo sysctl net.core.rmem_max=4194304
 To repeat it, on a machine whose kernel has no SCTP loaded:
 
 ```sh
-cargo test --release -p rusty-core --features run --test speed --no-run     # Prints the name of the program.
+cargo test --release -p rusty-core --test speed --no-run     # Prints the name of the program.
 sudo target/release/build/.../speed-... --ignored --nocapture
 
 # With a TUN device, and a host at an address of this machine:
