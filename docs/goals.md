@@ -1,6 +1,6 @@
 # Goals
 
-What the maintainer wants Rusty Core to be, close to their own words of 2026-12-23. This file exists so that
+What the maintainer wants Rusty Core to be, close to their own words of 2026-12-23 and what they added since. This file exists so that
 nothing in them is lost or drifts. "Achieved when", the requirements and notes on what comes in which milestone were
 worked out from those words.
 
@@ -152,6 +152,17 @@ Lightweight gNB and UE state machines with UE profiles (device class, slice, mob
 - Handover over Xn and N2, with its keys: [#203](https://github.com/aruizrab/rusty-core/issues/203), [#84](https://github.com/aruizrab/rusty-core/issues/84)
 - AMF: phones sleep and wake: [#157](https://github.com/aruizrab/rusty-core/issues/157), [#200](https://github.com/aruizrab/rusty-core/issues/200)
 - The UPF buffers packets for sleeping phones: [#161](https://github.com/aruizrab/rusty-core/issues/161)
+
+### A scenario describes whatever happens in a network
+
+**Achieved when:** One run mixes phones and gNBs that come and go by an average with a concert from the timeline: a crowd arrives, uses the network in different ways, streams at the same moment and trickles out, while a group of gNBs fails and comes back.
+
+Phones and gNBs, single or in groups, follow an average or a timeline of steps, and both can be mixed in one run. There is one timeline for everything: phones, gNBs, core functions, links and settings all get steps there. Faults are ordinary steps, and the dataset still labels them as faults.
+
+- One timeline for phones, gNBs, core functions, links and settings, with faults as steps that are labelled: [#664](https://github.com/aruizrab/rusty-core/issues/664), [#672](https://github.com/aruizrab/rusty-core/issues/672), [#184](https://github.com/aruizrab/rusty-core/issues/184)
+- Phones, single or in groups, arrive, change their traffic, move, and leave or vanish: [#665](https://github.com/aruizrab/rusty-core/issues/665), [#666](https://github.com/aruizrab/rusty-core/issues/666), [#667](https://github.com/aruizrab/rusty-core/issues/667), [#404](https://github.com/aruizrab/rusty-core/issues/404)
+- gNBs, single or in groups, switch off and on, fail and restart, lose range and recover, or lose their link to the core: [#669](https://github.com/aruizrab/rusty-core/issues/669), [#670](https://github.com/aruizrab/rusty-core/issues/670), [#671](https://github.com/aruizrab/rusty-core/issues/671)
+- Phones and gNBs that come and go by an average: [#668](https://github.com/aruizrab/rusty-core/issues/668), [#669](https://github.com/aruizrab/rusty-core/issues/669)
 
 ### Slices and policies change during a run
 
