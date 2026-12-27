@@ -104,6 +104,10 @@ pub struct Network {
     /// usual.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub periodic_update: Option<Duration>,
+    /// After how long without a packet a data session gives its radio back, although the phone is
+    /// connected. If absent, never.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub session_inactivity_timer: Option<Duration>,
     /// The function that decides what data sessions may do. If absent, they stay as they were
     /// opened.
     #[serde(skip_serializing_if = "Option::is_none")]

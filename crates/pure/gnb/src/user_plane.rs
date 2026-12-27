@@ -41,9 +41,14 @@ impl Gnb {
                 }
             }
             Err(reason) => {
-                // It missed that its connection ended.
+                // It missed that its connection or the radio of its session ended.
                 if self.connections.of_phone(phone).is_none() {
                     ctx.send(phone, Message::Downlink(Downlink::NoConnection));
+                } else if reason == DropReason::UnknownSession {
+                    ctx.send(
+                        phone,
+                        Message::Downlink(Downlink::SessionReleased { session }),
+                    );
                 }
                 ctx.emit(|| Event::PacketDropped(reason));
             }
