@@ -493,16 +493,6 @@ pub(crate) fn read<T: DeserializeOwned>(yaml: &str) -> Result<T, Problem> {
     })
 }
 
-/// Reports a version of the file format that this program does not know. Every file has it.
-pub(crate) fn check_format(format: &Spanned<u32>, problems: &mut Problems) {
-    let found = format.value;
-    if found != FORMAT {
-        let message =
-            format!("format {found} is not supported, this version reads format {FORMAT}");
-        problems.add(format.referenced, message);
-    }
-}
-
 /// Contradictions found so far.
 #[derive(Default)]
 pub(crate) struct Problems(Vec<Problem>);

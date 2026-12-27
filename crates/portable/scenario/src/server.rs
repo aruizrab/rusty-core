@@ -6,7 +6,8 @@ use serde::Deserialize;
 use serde_saphyr::Spanned;
 
 use crate::Problem;
-use crate::file::{self, Problems, check_format, present};
+use crate::file::{self, Problems, present};
+use crate::live::check_format;
 
 /// Only this machine reaches it.
 const LISTEN: SocketAddr = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 5117);
