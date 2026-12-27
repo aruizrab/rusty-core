@@ -141,3 +141,25 @@ fn it_says_what_is_wrong_and_does_not_start() {
         assert_eq!(stderr.contains("which holds a key"), text.contains("key: "));
     }
 }
+
+#[test]
+fn it_needs_no_configuration() {
+    let child = Command::new(env!("CARGO_BIN_EXE_rusty-core"))
+        .arg("serve")
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn();
+    let mut server = Running(child.unwrap());
+    let mut said = String::new();
+    let output = server.0.stdout.take().unwrap();
+    BufReader::new(output).read_line(&mut said).unwrap();
+    if said.is_empty() {
+        // Its port is fixed, so another program may have it.
+        let mut errors = server.0.stderr.take().unwrap();
+        errors.read_to_string(&mut said).unwrap();
+        let expected = "cannot listen at 127.0.0.1:5117: ";
+        assert!(said.contains(expected), "{said}");
+    } else {
+        assert_eq!(said, "listening at http://127.0.0.1:5117\n");
+    }
+}

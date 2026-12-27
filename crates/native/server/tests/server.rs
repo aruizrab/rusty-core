@@ -287,6 +287,8 @@ fn rest_says_what_is_wrong() {
         "events?filter.kinds=x",
         "events?stop_at_newest=yes",
         "nodes?names=%zz",
+        "nodes?names=%4z",
+        "nodes?names=%z4",
         "nodes?names=%4",
         "nodes?names=%",
         "nodes?names=%ff",
@@ -634,6 +636,15 @@ fn other_machines_cannot_reach_it_without_encryption() {
         let error = refused.unwrap_err();
         assert_eq!(error.kind(), std::io::ErrorKind::InvalidInput, "{listen}");
     }
+    let certified = rcgen::generate_simple_self_signed(["core.example.org".to_owned()]).unwrap();
+    let (certificate, key) = (certified.cert.pem(), certified.signing_key.serialize_pem());
+    let opened = Server::open(Settings {
+        listen: "0.0.0.0:0".parse().unwrap(),
+        names: Vec::new(),
+        token: Token::new(TOKEN.to_owned()).unwrap(),
+        tls: Some(Tls::new(certificate.as_bytes(), key.as_bytes()).unwrap()),
+    });
+    assert!(opened.is_ok());
     // This machine in another form. It may not have IPv6, which is another error.
     let opened = Server::open(Settings {
         listen: "[::ffff:127.0.0.1]:0".parse().unwrap(),

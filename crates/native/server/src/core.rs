@@ -494,6 +494,19 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn paused_runs_need_no_turn() {
+        let mut control = Control::new(Limits::default());
+        let held = Budget::new(1 << 20).start(&Arc::default(), 0).unwrap();
+        call(&mut control, "CreateRun", &create(held)).unwrap();
+        let (core, commands) = connect();
+        let thread = std::thread::spawn(move || run_with(control, &commands, LONG, LONG));
+        let state = tokio::time::timeout(LONG / 2, state(&core)).await;
+        assert_eq!(state.unwrap().state(), v1alpha1::RunState::Paused);
+        core.stop();
+        thread.join().unwrap();
+    }
+
+    #[tokio::test]
     async fn runs_use_all_of_their_turn() {
         let (control, (core, commands)) = (playing(), connect());
         let (answer, answered) = oneshot::channel();
