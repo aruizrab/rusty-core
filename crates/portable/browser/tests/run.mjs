@@ -26,6 +26,23 @@ const files = {
   "/scenario.yaml": () => readFile(join(here, "../../../../scenarios/first-dataset.yaml")),
   "/snapshot.json": () => readFile(join(work, "snapshot.json")),
 };
+/** The program of the worker, with an error that nothing catches at the second message. */
+async function failingWorker() {
+  const program = await readFile(join(site, "worker.js"), "utf8");
+  return `${program}\naddEventListener("message", ({ data }) => { if (data.id === 2) throw new Error("a bug"); });\n`;
+}
+
+/** The files of the core. Below some paths, one of them is missing or damaged, or has a bug. */
+function fileOfCore(path) {
+  const [, state, kind, name] = path.match(/^\/(?:(without|damaged|failing)-(wasm|worker)\/)?(.*)$/);
+  if (state && name.endsWith({ wasm: ".wasm", worker: "worker.js" }[kind])) {
+    if (state === "without") throw new Error("left out");
+    if (state === "failing") return failingWorker();
+    return "not what it should be";
+  }
+  return readFile(join(site, name));
+}
+
 // How late this process is, which has nothing to do with the page. If both stand still at the same
 // time, it was the machine.
 const late = [];
@@ -36,7 +53,7 @@ const timer = setInterval(() => {
   last = now;
 }, 10);
 const { error, measurements = {} } = await openPage({
-  file: (path) => (files[path] ?? (() => readFile(join(site, path))))(),
+  file: (path) => (files[path] ?? (() => fileOfCore(path)))(),
   keep: (path, content) => writeFile(join(work, path), content),
   profile: join(work, "profile"),
 });
