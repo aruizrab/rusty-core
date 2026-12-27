@@ -415,13 +415,14 @@ fn asked_for(bench: &mut Bench, did: &[Did]) -> Vec<Snssai> {
     request.requested_slices.unwrap()
 }
 
-/// A phone that wants the slices 1 and 2 sends an update without a connection. The network
-/// rejects it and slice 1, with or without protection. Gives what the phone does and which
-/// slices it asks for next.
-fn slices_after_a_reject(is_protected: bool) -> (Vec<Did>, Vec<Snssai>) {
-    let wanted = vec![Snssai::new(1, None), Snssai::new(2, None)];
+fn wanted() -> Vec<Snssai> {
+    vec![Snssai::new(1, None), Snssai::new(2, None)]
+}
+
+/// A phone that wants two slices sends an update without a connection.
+fn updating_with_slices() -> Bench {
     let mut bench = Bench::registered_with(rusty_core_ue::Config {
-        slices: wanted.clone(),
+        slices: wanted(),
         ..common::config()
     });
     bench.open(1, 1, accept());
@@ -432,8 +433,14 @@ fn slices_after_a_reject(is_protected: bool) -> (Vec<Did>, Vec<Snssai>) {
     }
     assert_eq!(bench.radio(Downlink::Release), NOTHING);
     let did = bench.wait(T3582);
-    assert_eq!(asked_for(&mut bench, &did), wanted);
+    assert_eq!(asked_for(&mut bench, &did), wanted());
+    bench
+}
 
+/// The network rejects the update and slice 1, with or without protection. Gives what the
+/// phone does and which slices it asks for next.
+fn slices_after_a_reject(is_protected: bool) -> (Vec<Did>, Vec<Snssai>) {
+    let mut bench = updating_with_slices();
     let reject = RegistrationReject {
         cause: GmmCause::Congestion,
         refused_slices: vec![refused_slice()],
@@ -470,5 +477,19 @@ fn a_reject_of_an_update_without_protection_takes_no_slices() {
     let (did, next) = slices_after_a_reject(false);
     let rejected = Failure::Rejected(GmmCause::Congestion);
     assert_eq!(did[..2], [failed(rejected), will_retry(T3511)]);
-    assert_eq!(next, [Snssai::new(1, None), Snssai::new(2, None)]);
+    assert_eq!(next, wanted());
+}
+
+/// §4.6.2.2 c: the phone is not registered any more, and the cause is not about slices.
+#[test]
+fn a_reject_that_ends_the_registration_ends_the_refusals() {
+    let mut bench = updating_with_slices();
+    bench.protected(RegistrationReject {
+        cause: GmmCause::ImplicitlyDeregistered,
+        refused_slices: vec![refused_slice()],
+    });
+    assert!(!bench.phone().is_registered());
+    // It registers again by itself when the connection ends.
+    let did = bench.radio(Downlink::Release);
+    assert_eq!(asked_for(&mut bench, &did), wanted());
 }

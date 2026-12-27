@@ -214,6 +214,8 @@ impl Phone {
                 ControlFlow::Break(state) => {
                     if matches!(state, State::Registered(_)) {
                         self.reset_attempts(ctx);
+                    } else if cause != GmmCause::NoNetworkSlicesAvailable {
+                        self.slices.not_registered();
                     }
                     return state;
                 }
