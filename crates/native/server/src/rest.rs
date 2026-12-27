@@ -227,6 +227,11 @@ async fn try_answer(
         let reason = "the fields of this call belong in the body, not in the query";
         return Err(Status::invalid_argument(reason).into());
     }
+    if !is_well_encoded(query) {
+        let reason =
+            "the query has a % without the two digits of an octet, or text that is not UTF-8";
+        return Err(Status::invalid_argument(reason).into());
+    }
     for (name, value) in form_urlencoded::parse(query.as_bytes()) {
         add(&mut message, &input, &name, value)?;
     }
@@ -263,13 +268,21 @@ async fn try_answer(
     Ok(respond_with(StatusCode::OK, LINES, body))
 }
 
+/// Whether a query can be read as it was meant. The parser replaces what it cannot read.
+fn is_well_encoded(query: &str) -> bool {
+    let mut encoded = query.split('%').skip(1).map(str::as_bytes);
+    encoded.all(|it| matches!(it, [a, b, ..] if a.is_ascii_hexdigit() && b.is_ascii_hexdigit()))
+        && percent_decode_str(query).decode_utf8().is_ok()
+}
+
 /// Reads the fields in the body.
 async fn read(request: &Parts, body: Incoming) -> Result<Map<String, Value>, Status> {
     let body = Limited::new(body, MAX_REQUEST).collect().await;
     let body = body.map_err(|error| {
         if error.is::<LengthLimitError>() {
             let message = format!("a request can have {MAX_REQUEST} octets");
-            Status::resource_exhausted(message)
+            // As gRPC says it.
+            Status::out_of_range(message)
         } else {
             Status::invalid_argument("the request broke off")
         }

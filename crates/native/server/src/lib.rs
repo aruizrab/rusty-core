@@ -19,12 +19,14 @@ use std::sync::Arc;
 use rusty_core_control::Control;
 use tokio::net::TcpListener;
 use tokio::runtime::{Builder, Runtime};
+use tokio::sync::watch;
+use tokio::time::timeout;
 
 pub use guard::{InvalidToken, Token};
 pub use tls::{Tls, TlsError};
 
-/// How long what clients still wait for may take once the server ends.
-const GOODBYE: std::time::Duration = std::time::Duration::from_secs(1);
+/// How long clients can take to read the last answers once the server ends.
+const GOODBYE: std::time::Duration = std::time::Duration::from_secs(3);
 
 /// Who may talk to the server, and how.
 #[derive(Debug)]
@@ -95,13 +97,23 @@ impl Server {
             end.await;
             stop.stop();
         });
-        runtime.spawn(listen::listen(
+        let (running, ended) = watch::channel(());
+        let listening = runtime.spawn(listen::listen(
             listener,
             Arc::new(settings),
             listen::Limits::default(),
             core,
+            ended,
         ));
         core::run(control, &commands);
-        runtime.shutdown_timeout(GOODBYE);
+        // Whoever still waits for the core learns that it ends.
+        drop(commands);
+        drop(running);
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "the server ends too if clients do not read"
+        )]
+        let _ = runtime.block_on(async { timeout(GOODBYE, listening).await });
+        runtime.shutdown_background();
     }
 }

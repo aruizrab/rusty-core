@@ -33,11 +33,11 @@ pub(crate) fn serve(path: Option<&Path>) -> Result<(), String> {
     };
     let tls = match parsed.tls {
         Some(files) => {
-            let certificate = directory.join(files.certificate);
+            let chain = directory.join(files.chain);
             let key = directory.join(files.key);
-            let tls = Tls::new(read(&certificate)?.as_bytes(), read(&key)?.as_bytes());
-            let tls = tls
-                .map_err(|error| format!("{}, {}: {error}", certificate.display(), key.display()));
+            let tls = Tls::new(read(&chain)?.as_bytes(), read(&key)?.as_bytes());
+            let tls =
+                tls.map_err(|error| format!("{}, {}: {error}", chain.display(), key.display()));
             warn_if_others_can_read(&key, "a key");
             Some(tls?)
         }

@@ -1,10 +1,12 @@
 //! Connections, and what they may take up.
 
 use std::convert::Infallible;
+use std::pin::pin;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
+use futures_util::future::{Either, select};
 use http::{Request, Response};
 use hyper::body::Incoming;
 use hyper::service::service_fn;
@@ -13,7 +15,7 @@ use hyper_util::server::conn::auto;
 use socket2::{SockRef, TcpKeepalive};
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::net::{TcpListener, TcpStream};
-use tokio::sync::Semaphore;
+use tokio::sync::{OwnedSemaphorePermit, Semaphore, watch};
 use tokio::time::{sleep, timeout};
 use tonic::Status;
 use tonic::body::Body;
@@ -32,7 +34,7 @@ const MAX_CALLS: u32 = 100;
 /// What clients may take up.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Limits {
-    connections: usize,
+    connections: u16,
     /// How long a client can take to show the token on a new connection. Otherwise, strangers could
     /// hold all of them.
     time_to_prove: Duration,
@@ -57,12 +59,14 @@ struct Server {
     routes: Routes,
 }
 
-/// Accepts clients for as long as the runtime lives.
+/// Accepts clients until the sender of `ended` is gone. Then it returns once each client has got
+/// the end of its answers.
 pub(crate) async fn listen(
     listener: TcpListener,
     settings: Arc<Settings>,
     limits: Limits,
     core: Core,
+    mut ended: watch::Receiver<()>,
 ) {
     let tls = settings.tls.as_ref().map(crate::Tls::acceptor);
     let server = Arc::new(Server {
@@ -71,17 +75,19 @@ pub(crate) async fn listen(
         core,
         routes: Routes::new(),
     });
-    let connections = Arc::new(Semaphore::new(limits.connections));
+    let connections = Arc::new(Semaphore::new(limits.connections.into()));
     loop {
-        let Ok(permit) = Arc::clone(&connections).acquire_owned().await else {
-            return;
+        let next = {
+            let next = pin!(accept(&listener, &connections));
+            match select(next, pin!(ended.changed())).await {
+                Either::Left((next, _)) => next,
+                Either::Right(_) => None,
+            }
         };
-        let Ok((connection, _)) = listener.accept().await else {
-            // One that is gone already, or the system has no room for more at the moment.
-            sleep(Duration::from_millis(100)).await;
-            continue;
+        let Some((connection, permit)) = next else {
+            break;
         };
-        let (server, tls) = (Arc::clone(&server), tls.clone());
+        let (server, tls, ended) = (Arc::clone(&server), tls.clone(), ended.clone());
         tokio::spawn(async move {
             let is_trusted = Arc::new(AtomicBool::new(false));
             let serving = {
@@ -90,10 +96,10 @@ pub(crate) async fn listen(
                     prepare(&connection);
                     if let Some(tls) = tls {
                         if let Ok(connection) = tls.accept(connection).await {
-                            serve(connection, server, is_trusted).await;
+                            serve(connection, server, is_trusted, ended).await;
                         }
                     } else {
-                        serve(connection, server, is_trusted).await;
+                        serve(connection, server, is_trusted, ended).await;
                     }
                 }
             };
@@ -105,6 +111,27 @@ pub(crate) async fn listen(
             }
             drop(permit);
         });
+    }
+    drop(listener);
+    #[expect(
+        clippy::let_underscore_must_use,
+        reason = "it only fails if the semaphore is closed, which nobody does"
+    )]
+    let _ = connections.acquire_many(limits.connections.into()).await;
+}
+
+/// Waits for the next client, once there is room for one.
+async fn accept(
+    listener: &TcpListener,
+    connections: &Arc<Semaphore>,
+) -> Option<(TcpStream, OwnedSemaphorePermit)> {
+    let permit = Arc::clone(connections).acquire_owned().await.ok()?;
+    loop {
+        if let Ok((connection, _)) = listener.accept().await {
+            return Some((connection, permit));
+        }
+        // One that is gone already, or the system has no room for more at the moment.
+        sleep(Duration::from_millis(100)).await;
     }
 }
 
@@ -121,6 +148,7 @@ async fn serve(
     connection: impl AsyncRead + AsyncWrite + Unpin + Send + 'static,
     server: Arc<Server>,
     is_trusted: Arc<AtomicBool>,
+    mut ended: watch::Receiver<()>,
 ) {
     let service = service_fn(move |request| {
         let (server, is_trusted) = (Arc::clone(&server), Arc::clone(&is_trusted));
@@ -131,13 +159,17 @@ async fn serve(
     http.http2()
         .timer(TokioTimer::new())
         .max_concurrent_streams(MAX_CALLS);
+    let connection = pin!(http.serve_connection(TokioIo::new(connection), service));
+    let Either::Right((_, mut connection)) = select(connection, pin!(ended.changed())).await else {
+        return;
+    };
+    // It finishes the answers that it has begun.
+    connection.as_mut().graceful_shutdown();
     #[expect(
         clippy::let_underscore_must_use,
         reason = "clients that break off or send nonsense are not our problem"
     )]
-    let _ = http
-        .serve_connection(TokioIo::new(connection), service)
-        .await;
+    let _ = connection.await;
 }
 
 async fn answer(
@@ -207,7 +239,11 @@ mod tests {
                 &commands,
             );
         });
-        let _: JoinHandle<()> = tokio::spawn(listen(listener, Arc::new(settings), LIMITS, core));
+        // Nothing is sent, and it is never dropped, so the server goes on.
+        let (running, ended) = watch::channel(());
+        std::mem::forget(running);
+        let server = listen(listener, Arc::new(settings), LIMITS, core, ended);
+        let _: JoinHandle<()> = tokio::spawn(server);
         address
     }
 

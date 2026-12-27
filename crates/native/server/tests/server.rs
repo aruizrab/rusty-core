@@ -281,6 +281,10 @@ fn rest_says_what_is_wrong() {
         "events?filter.kinds.x=x",
         "events?filter.kinds=x",
         "events?stop_at_newest=yes",
+        "nodes?names=%zz",
+        "nodes?names=%4",
+        "nodes?names=%",
+        "nodes?names=%ff",
     ] {
         let line = format!("GET /v1alpha1/runs/run-1/{query}");
         is_error(&line, "", 400, "INVALID_ARGUMENT");
@@ -304,7 +308,7 @@ fn rest_says_what_is_wrong() {
         assert!(answer.to_string().contains(problem), "{answer}");
     }
     let long = body(&"x".repeat(4 << 20));
-    is_error("POST /v1alpha1/runs", &long, 429, "RESOURCE_EXHAUSTED");
+    is_error("POST /v1alpha1/runs", &long, 400, "OUT_OF_RANGE");
     let (_, answer) = server.rest("POST /v1alpha1/runs", &long);
     assert!(answer.to_string().contains("4194304 octets"), "{answer}");
     // Browsers send this to any website without asking it first, unlike JSON.
@@ -557,11 +561,19 @@ fn other_machines_cannot_reach_it_without_encryption() {
 }
 
 #[test]
-fn it_ends_although_clients_wait() {
+fn it_ends_although_clients_wait_and_tells_them() {
     let server = Running::start(None);
     server.rest("POST /v1alpha1/runs", &body(PING));
-    let _waiting = server.stream("run-1");
+    let mut waiting = [server.stream("run-1").0, server.stream("run-1").0];
     let start = Instant::now();
     drop(server);
-    assert!(start.elapsed() < Duration::from_secs(5));
+    // It does not wait longer than it has to, which would be three seconds.
+    assert!(start.elapsed() < Duration::from_secs(3));
+    for stream in &mut waiting {
+        let mut rest = String::new();
+        stream.read_to_string(&mut rest).unwrap();
+        assert!(rest.contains(r#""status":"UNAVAILABLE""#), "{rest}");
+        // The last piece of an answer that is complete.
+        assert!(rest.ends_with("0\r\n\r\n"), "{rest}");
+    }
 }

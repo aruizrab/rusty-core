@@ -17,7 +17,8 @@ listening at http://127.0.0.1:5117
 token 0f1e...
 ```
 
-It goes on until it is interrupted with Ctrl+C or gets the signal TERM. The runs are only in its memory, so they are gone then.
+It goes on until it is interrupted with Ctrl+C or gets the signal TERM. Streams then end with an error, and clients have three
+seconds to read it. The runs are only in its memory, so they are gone then.
 
 Every call needs the token. In another terminal, with curl 7.82 or later and [jq](https://jqlang.org):
 
@@ -127,5 +128,8 @@ Files are found from the directory of the configuration. Both kinds of files wit
 The core refuses more than 8 runs, 256 streams or 512 connections at the same time, and scenarios with more than 10,000
 phones, 200 gNBs or 50 faults. A run in which more than 200,000 messages and timers wait fails, and `problem` says so.
 `Hello` lists all limits of runs.
+All runs together can need about 4 GB: up to 128 MiB each for the newest events, and most of the rest for what waits in
+them. A run that failed keeps its memory until it is deleted. After that, the program does not give all of it back to the
+system, but uses it for the next runs.
 A client that has not shown the token 10 seconds after it connected is disconnected. Others on the network can still keep
 new clients out by opening connections all the time, so let only those reach the port who should.

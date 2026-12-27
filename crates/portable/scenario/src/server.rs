@@ -34,7 +34,8 @@ pub struct ServerConfiguration {
 #[non_exhaustive]
 pub struct TlsFiles {
     /// The certificate of the server, and those between it and one that clients know.
-    pub certificate: String,
+    #[serde(rename = "certificate")]
+    pub chain: String,
     /// The private key of the certificate.
     pub key: String,
 }
@@ -59,7 +60,7 @@ impl Default for ServerConfiguration {
 struct File {
     format: Spanned<u32>,
     #[serde(default, deserialize_with = "present")]
-    listen: Option<Spanned<SocketAddr>>,
+    listen: Option<Spanned<String>>,
     #[serde(default)]
     names: Vec<Spanned<String>>,
     #[serde(default, deserialize_with = "present")]
@@ -78,16 +79,23 @@ impl ServerConfiguration {
         let file: File = file::read(yaml).map_err(|problem| vec![problem])?;
         let mut problems = Problems::default();
         check_format(&file.format, &mut problems);
-        if let Some(listen) = &file.listen
-            && !listen.value.ip().to_canonical().is_loopback()
-            && file.tls.is_none()
-        {
-            let message = format!(
-                "other machines can reach {}, so it needs `tls`. Without it, everybody on the way \
-                 could read the token",
-                listen.value.ip()
-            );
-            problems.add(listen.referenced, message);
+        let mut listen = LISTEN;
+        if let Some(text) = &file.listen {
+            if let Ok(address) = text.value.parse() {
+                listen = address;
+            } else {
+                let message = "this has to be an address with a port, such as `127.0.0.1:5117`. \
+                               Names do not work here";
+                problems.add(text.referenced, message.to_owned());
+            }
+            if !listen.ip().to_canonical().is_loopback() && file.tls.is_none() {
+                let message = format!(
+                    "other machines can reach {}, so it needs `tls`. Without it, everybody on the \
+                     way could read the token",
+                    listen.ip()
+                );
+                problems.add(text.referenced, message);
+            }
         }
         for name in &file.names {
             if !is_host_name(&name.value) {
@@ -99,7 +107,7 @@ impl ServerConfiguration {
         problems.into_result()?;
         let names = file.names.into_iter();
         Ok(Self {
-            listen: file.listen.map_or(LISTEN, |listen| listen.value),
+            listen,
             names: names.map(|name| name.value.to_ascii_lowercase()).collect(),
             token_file: file.token_file,
             tls: file.tls,
@@ -141,7 +149,7 @@ mod tests {
         assert_eq!(configuration.names, ["core.example.org"]);
         assert_eq!(configuration.token_file.as_deref(), Some("token"));
         let tls = configuration.tls.expect("it is there");
-        assert_eq!((&*tls.certificate, &*tls.key), ("a.pem", "b.pem"));
+        assert_eq!((&*tls.chain, &*tls.key), ("a.pem", "b.pem"));
     }
 
     #[test]
@@ -160,6 +168,15 @@ mod tests {
         for address in ["127.0.0.5:1", "'[::1]:1'", "'[::ffff:127.0.0.1]:1'"] {
             let yaml = format!("format: 1\nlisten: {address}");
             assert!(ServerConfiguration::parse(&yaml).is_ok(), "{address}");
+        }
+    }
+
+    #[test]
+    fn it_listens_at_an_address() {
+        for text in ["localhost:5117", "127.0.0.1", "':5117'", "'::1:5117'", "''"] {
+            let found = problems(&format!("format: 1\nlisten: {text}"));
+            assert_eq!(found.len(), 1, "{text}: {found:?}");
+            assert!(found[0].contains("an address with a port"), "{found:?}");
         }
     }
 
