@@ -32,9 +32,11 @@ each event.
 - **A worker holds the events**, as typed arrays with one column each. It reads Parquet with
   [hyparquet](https://github.com/hyparam/hyparquet) if the dataset has it, and JSONL otherwise. Octets and `data` of a
   saved run are read from the file when an event is chosen. For JSONL, the worker remembers where each line starts.
-- **The store has a limit**, about 4 million events. Of a larger saved run, the user opens a part, such as a span of time or
-  some phones ([#59](https://github.com/aruizrab/rusty-core/issues/59)). With a live core, the oldest events go, and the view
-  shows a gap, as when the core itself dropped some.
+  Of a live run, it keeps them itself, packed one after the other.
+- **The store has a limit**, about 4 million events, and one for the octets and `data` of a live run. Of a larger saved
+  run, the user opens a part, such as a span of time or some phones
+  ([#59](https://github.com/aruizrab/rusty-core/issues/59)). With a live core, the oldest events go, and the view shows
+  a gap, as when the core itself dropped some.
 - **[Protobuf-ES](https://github.com/bufbuild/protobuf-es) makes the messages from `control.proto`** while the console is
   built, with the program `buf` from npm. The generated code is not in the repository.
 - **One client interface has two transports.** It has two functions: one call with one answer, and one stream. To a core in
@@ -42,8 +44,8 @@ each event.
   [#542](https://github.com/aruizrab/rusty-core/pull/542) adds to the definition, and which
   Protobuf-ES keeps. What a core can do comes only from its first answer, never from the transport.
 - **Decoded fields come from our codec, compiled to wasm** on its own, without the rest of the core. That is 0.2 MB
-  compressed. The strength of a cell's signal on the canvas comes from the crate `radio` in the same way, so no formula of
-  3GPP is written twice.
+  compressed. If the canvas shows how strong a cell's signal is, that comes from the crate `radio` in the same way, so no
+  formula of 3GPP is written twice. These two wrappers are crates of their own, beside `crates/portable/browser`.
 - **Few dependencies, and no code from npm runs while they are installed.** Versions are pinned in a lock file and at
   least seven days old. Their licenses are checked against the same list as those of our crates.
 
@@ -51,6 +53,7 @@ each event.
 
 - There is a second language in the repository, with its own checks in CI
   ([#68](https://github.com/aruizrab/rusty-core/issues/68)). Building the core still needs only Rust.
+  How `serve` gets the files of the console is decided in [#61](https://github.com/aruizrab/rusty-core/issues/61).
 - Packages from npm are a new way to attack the build. The page is made of what they contain, so the change that adds
   them also adds them to the [threat model](../threat-model.md), with the checks of the rules above
   ([#572](https://github.com/aruizrab/rusty-core/issues/572)).
