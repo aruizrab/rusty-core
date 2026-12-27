@@ -409,10 +409,13 @@ impl Session<'_> {
             tell(&format!("ended at {time} after {done}"));
             return;
         }
-        let next = self.playback.next_step().unwrap_or(self.playback.end());
+        let next = match self.playback.next_step() {
+            Some(next) => format!("The next step is at {next}"),
+            None => format!("No step is left until the end at {}", self.playback.end()),
+        };
         let event = moment.next_event.as_u64();
         tell(&format!(
-            "paused at {time} after {done}. The next step is at {next}, and the next event has number {event}"
+            "paused at {time} after {done}. {next}, and the next event has number {event}"
         ));
     }
 }
