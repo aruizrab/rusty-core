@@ -110,6 +110,12 @@ fn peers_come_and_go(name: &str, ours: &[&str], its: &[&str], has_module: bool, 
     assert!(line.contains("Unreachable"), "{line}");
 }
 
+/// Lets nothing pass over the second link. If a heartbeat goes over it while the core breaks off, the
+/// answer is also an ABORT, but without a cause, and can overtake the one with the cause.
+fn only_one_link(lab: &mut Lab) {
+    lab.down.extend([ip(OUR_V4[1]), ip(ITS_V4[1])]);
+}
+
 /// Everything that the core does to associations. `echo` obeys some messages.
 fn the_core_ends_associations(name: &str, has_module: bool, line: &str) {
     let mut lab = start(name, &OUR_V4, has_module);
@@ -120,8 +126,10 @@ fn the_core_ends_associations(name: &str, has_module: bool, line: &str) {
     for (command, reason) in [("shut down", CloseReason::Finished), ("abort", aborted)] {
         let id = lab.connect(&ITS_V4[..1]);
         lab.exchange(id, 10, 100, |_| {});
+        only_one_link(&mut lab);
         lab.waiting.push_back((id, message(0, command.as_bytes())));
         wait_for_end(&mut lab, reason);
+        lab.down.clear();
     }
 
     // A message that is longer than allowed. The peer has to have a higher limit to send it.
@@ -166,6 +174,7 @@ fn the_core_ends_associations(name: &str, has_module: bool, line: &str) {
     lab.host = second;
     lab.seen = lab.host.events.len();
     let id = lab.host.opened().unwrap();
+    only_one_link(&mut lab);
     lab.waiting.push_back((id, message(0, b"end")));
     wait_for_end(&mut lab, aborted);
 }
