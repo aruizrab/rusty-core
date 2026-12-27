@@ -21,6 +21,8 @@ pub(crate) struct Run {
     max_waiting: usize,
     /// Why it cannot go on.
     problem: Option<String>,
+    /// The name of the run that it was forked from, or nothing.
+    parent: String,
 }
 
 enum Stage {
@@ -67,6 +69,7 @@ impl Run {
             scenario,
             max_waiting: limits.waiting as usize,
             problem: None,
+            parent: String::new(),
         })
     }
 
@@ -85,11 +88,13 @@ impl Run {
             scenario,
             max_waiting: limits.waiting as usize,
             problem: None,
+            parent: String::new(),
         })
     }
 
-    /// Another run that is in the same place and has the same past. It is paused.
-    pub(crate) fn fork(&self) -> Result<Self, Error> {
+    /// Another run that is in the same place and has the same past. It is paused. This one has the
+    /// name.
+    pub(crate) fn fork(&self, name: &str) -> Result<Self, Error> {
         let run = self.ready()?.fork();
         let run = Box::new(run.map_err(|error| Error::new(Code::Internal, error.to_string()))?);
         Ok(Self {
@@ -98,6 +103,7 @@ impl Run {
             scenario: self.scenario.clone(),
             max_waiting: self.max_waiting,
             problem: None,
+            parent: name.to_owned(),
         })
     }
 
@@ -183,8 +189,9 @@ impl Run {
                 return Err(Error::invalid(message));
             }
             Some(api::step_request::To::Event(event)) => {
-                if run.moment().next_event.as_u64() > event {
-                    let message = format!("event {event} has happened already");
+                let next = run.moment().next_event.as_u64();
+                if next > event {
+                    let message = format!("event {event} does not come: the next is {next}");
                     return Err(Error::new(Code::OutOfRange, message));
                 }
                 Goal::Event(event)
@@ -232,6 +239,7 @@ impl Run {
             scenario_sha256: self.scenario.clone(),
             seed: run.scenario().seed,
             problem: self.problem.clone().unwrap_or_default(),
+            parent: self.parent.clone(),
             ..api::Run::default()
         };
         for (_, node) in run.simulation().sim.nodes() {

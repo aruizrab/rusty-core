@@ -189,7 +189,7 @@ impl Control {
             }
             Unary::ForkRun => {
                 let api::ForkRunRequest { run } = decode(request)?;
-                self.add(|control| control.run(&run)?.fork())
+                self.add(|control| control.run(&run)?.fork(&run))
             }
             Unary::SaveRun => {
                 let api::SaveRunRequest { run } = decode(request)?;

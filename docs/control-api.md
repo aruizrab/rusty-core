@@ -56,11 +56,14 @@ comment for each call and field.
 | `ListNodes` | `GET /v1alpha1/runs/{run}/nodes` | Shows the state of its functions, gNBs and phones, page by page |
 | `StreamEvents` | `GET /v1alpha1/runs/{run}/events` | Streams what happens, from the start or from a cursor on |
 
-An event has the columns of the [event tables](datasets.md) of a recording, with the same content.
+An event has the columns of the [event tables](datasets.md) of a recording, with the same content. `Step` takes the `id` of
+an event. That is not the `events` of a run, which only counts them, because some numbers belong to nothing that is shown.
 
 **Saving.** The file holds the scenario and a place in its run ([ADR 17](adr/0017-snapshots.md)). To restore it, the core
 plays the scenario again up to there, so the new run has all its events from the start. Until it is there, its state is
 `RUN_STATE_RESTORING`, and it can only be shown and deleted. Only the same version of the program can restore a file.
+Some damage only shows at the end. Then the state is `RUN_STATE_FAILED`, `problem` says why, and the run counts for the limit
+until somebody deletes it.
 
 ```sh
 call "$api/runs/run-1/snapshot" >saved.json
@@ -68,7 +71,8 @@ call --json @saved.json "$api/runs:restore"
 ```
 
 `jq -j .snapshot saved.json >run.json` gives the same file as `save` in [`play`](playing.md#save-and-restore), so
-`rusty-core restore run.json` can go on with it, too. The file of a fork names the run that it comes from.
+`rusty-core restore run.json` can go on with it, too. The `parent` of a fork is the name of
+the run that it comes from. A file knows no names, so in the file of a fork, `parent` has the hash of a snapshot of that run.
 
 **Streams.** The core keeps the newest events of each run, up to a limit of memory. A stream starts with the oldest, and each answer
 has a `cursor`. If the connection breaks, go on with `after=<cursor>`. A reader that is too slow misses events, and

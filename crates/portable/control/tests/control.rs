@@ -1110,7 +1110,13 @@ fn steps_go_as_far_as_somebody_wants() {
         (To::Steps(0), Code::InvalidArgument),
         (To::NextMessage(false), Code::InvalidArgument),
     ] {
-        assert_eq!(code(step(&mut control, &run, Some(to))), expected);
+        let error = step(&mut control, &run, Some(to)).unwrap_err();
+        assert_eq!(error.code, expected);
+        if expected == Code::OutOfRange {
+            // The number is that of the event, not how many there were.
+            let next = format!("the next is {}", newest + 1);
+            assert!(error.message.ends_with(&next), "{error}");
+        }
     }
     // The very next one can be a goal.
     step(&mut control, &run, Some(To::Event(newest + 1))).unwrap();
@@ -1157,9 +1163,11 @@ fn forks_and_restored_runs_have_the_same_events() {
     advance(&mut control, 150);
 
     let there = get(&mut control, &first).unwrap();
-    for other in ["run-2", "run-3"] {
+    assert_eq!(there.parent, "");
+    for (other, parent) in [("run-2", "run-1"), ("run-3", "")] {
         let same = Run {
             run: other.to_owned(),
+            parent: parent.to_owned(),
             ..there.clone()
         };
         assert_eq!(get(&mut control, other).unwrap(), same);

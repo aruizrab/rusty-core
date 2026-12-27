@@ -243,8 +243,9 @@ impl Session<'_> {
                     }
                 }
                 Command::Event(number) => {
-                    if number < self.playback.moment().next_event.as_u64() {
-                        tell(&format!("event {number} has already happened"));
+                    let next = self.playback.moment().next_event.as_u64();
+                    if number < next {
+                        tell(&format!("event {number} does not come: the next is {next}"));
                     } else {
                         self.go(Until::Event(number))?;
                         if self.playback.moment().next_event.as_u64() <= number

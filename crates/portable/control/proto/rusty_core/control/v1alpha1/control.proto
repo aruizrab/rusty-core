@@ -175,6 +175,8 @@ message Run {
   string problem = 13;
   // How many steps it has made. In each, one node handles one input, or a fault acts.
   uint64 steps = 14;
+  // The run that this one is a fork of. It may be deleted. Empty if this is no fork.
+  string parent = 15;
 }
 
 enum RunState {
@@ -226,7 +228,8 @@ message StepRequest {
     uint64 steps = 2;
     // After the next message that arrives. What the timeline tells nodes to do counts too.
     bool next_message = 3;
-    // After the step in which the event with this number happens.
+    // After the step in which the event with this number happens, or the next one if there is no
+    // such event. It is the `id` of an event, not a cursor.
     uint64 event = 4;
   }
 }
