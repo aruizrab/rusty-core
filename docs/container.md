@@ -4,13 +4,40 @@ The [Dockerfile](../Dockerfile) packs the program into an image of about 15 MB: 
 scenarios and nothing else that runs, not even a shell. It needs no kernel module, no device and no preparation of the
 machine.
 
-**There is no published image yet** ([#460](https://github.com/aruizrab/rusty-core/issues/460)). Build it yourself, with Docker and a clone of this repository. That takes some
-minutes, and the image includes the command [`run`](run.md), which released programs leave out. Read
-[what that means](run.md#who-may-attach) before others can reach it.
+Each release after v0.2.0 has an image, for x86-64 and ARM64: `ghcr.io/aruizrab/rusty-core:v0.3.0` for that version, and
+`latest` for the newest official one. It holds the signed programs of the release, with the licenses of all that is in
+them.
+
+```sh
+docker pull ghcr.io/aruizrab/rusty-core:latest
+docker tag ghcr.io/aruizrab/rusty-core:latest rusty-core # The name that the rest of this page uses.
+```
+
+**Published images leave out the command [`run`](run.md)**, as all released programs do
+([#369](https://github.com/aruizrab/rusty-core/issues/369)). To [connect simulators](#connect-simulators), build the
+image yourself, with Docker and a clone of this repository. That takes some minutes. Read
+[what `run` means](run.md#who-may-attach) before others can reach it.
 
 ```sh
 docker build --tag rusty-core .
 ```
+
+## Verify
+
+This checks that our release workflow made the image, and prints its version. It needs the
+[GitHub CLI](https://cli.github.com), signed in to any account:
+
+```sh
+image=ghcr.io/aruizrab/rusty-core:v0.3.0
+gh attestation verify "oci://$image" --repo aruizrab/rusty-core \
+  --signer-workflow aruizrab/rusty-core/.github/workflows/release.yml \
+  --source-ref refs/heads/main
+docker run --rm "$image" --version
+```
+
+Add `--predicate-type https://cyclonedx.org/bom` to check the signed lists of the crates in it (SBOM), one for each
+architecture. A name such as `v0.3.0` could be given to another image later. So for something that has to stay the same,
+use the digest that `docker pull` prints, as in `ghcr.io/aruizrab/rusty-core@sha256:...`.
 
 ## Simulate
 

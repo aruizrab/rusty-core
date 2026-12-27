@@ -82,6 +82,7 @@ scripts/check-dataset.sh      # The same. Needs tshark, jq, promtool and Python 
 scripts/check-quick-start.sh  # The same. Needs tshark and the client of DuckDB.
 scripts/fuzz.sh               # After changing the codec or SCTP. Needs cargo-fuzz. See docs/fuzzing.md.
 scripts/check-sctp.sh         # After changing SCTP or `run`. Needs Ubuntu, QEMU and what the script lists.
+scripts/build-release-image.sh # After changing the Dockerfile or the script. Needs Docker, skopeo and archives of a release.
 scripts/check-image.sh        # After changing the Dockerfile. Needs Docker.
 scripts/check-compose.sh      # After changing it or compose.yaml. Needs Docker.
 scripts/check-simulators.sh   # After changing it, compose.yaml or deploy. Needs Docker and a kernel with SCTP.
