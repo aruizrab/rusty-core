@@ -48,7 +48,7 @@ The device `uesimtun0` is there once the log says that a phone has its data sess
 through the core. `nr-cli` of UERANSIM controls them:
 
 ```sh
-docker compose --profile ueransim exec phones nr-cli imsi-999700000000001 -e "deregister normal"
+docker compose --profile ueransim exec phones nr-cli imsi-999700000000001 -e "deregister disable-5g"
 ```
 
 With PacketRusher, the container is `packetrusher`, the first device `val0000000003`, and this lets that phone leave:

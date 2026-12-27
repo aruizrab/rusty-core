@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Let phones of outside simulators use the core: register, ping, use TCP, leave and come back, and
-# with UERANSIM also be refused and release a session.
+# Let phones of outside simulators use the core: register, ping, use TCP and leave. With UERANSIM
+# they are also refused and release a session, and with PacketRusher they come back.
 # Usage: scripts/check-simulators.sh [ueransim] [packetrusher]
 # Needs Docker and a kernel that has SCTP. Builds the images of these profiles of compose.yaml, and
 # removes their containers. If something fails, what the core sent and got, and what the programs
@@ -110,11 +110,10 @@ check_ueransim() {
   stops_packets "$first" "$first releases its session" release_session "$first"
   wait_for "$first opens another session" pings "$first"
 
-  in_phones nr-cli "$second" -e "deregister normal"
-  wait_for "$second leaves" core_says " has 1 registered phones" 2 # The first time was at the start.
-  wait_for "$second registers again, as UERANSIM does after that" pings "$second"
+  # After "deregister normal", UERANSIM registers again at once, but sometimes takes the end of its
+  # old connection for the end of the new one, and then ignores what the core accepts.
   in_phones nr-cli "$second" -e "deregister disable-5g"
-  wait_for "$second leaves for good" core_says " has 1 registered phones" 3
+  wait_for "$second leaves" core_says " has 1 registered phones" 2 # The first time was at the start.
   wait_for "$first still pings" pings "$first"
 }
 
