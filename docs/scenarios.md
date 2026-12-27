@@ -328,6 +328,9 @@ tracking area, and the UPF keeps the packet meanwhile. The hosts in the data net
 a scenario alone this is rare ([#416](https://github.com/aruizrab/rusty-core/issues/416)). Without an
 `inactivity_timer`, a phone stays connected until it leaves.
 
+A phone that moves tells the core when it comes to a gNB in another tracking area, asleep or not. It connects for that
+and updates its registration, so that the core knows where to call it.
+
 What a phone sends at the very moment when the gNB lets it go is lost. It repeats a request to open or close
 a data session at once, on a new connection. A packet is gone. A phone that was leaving has left, but the core
 takes it for registered until it comes back ([#404](https://github.com/aruizrab/rusty-core/issues/404)).

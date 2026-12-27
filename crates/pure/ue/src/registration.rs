@@ -263,14 +263,15 @@ impl Phone {
         } = registration;
         self.reset_attempts(ctx);
         self.refusals.accepted();
-        self.slices.accepted(accept, ctx);
+        let can_ask = self.slices.accepted(accept, ctx);
+        self.area_accepted(accept);
         session.settle(ctx);
         let guti = accept.guti;
         if guti.is_some() {
             self.send(RegistrationComplete, &mut session, ctx);
         }
         ctx.emit(|| Event::Registered { guti });
-        State::Registered(Registered {
+        let mut registered = Registered {
             // Without a new one, the old one stays valid.
             guti: guti.or(old_guti),
             session,
@@ -278,7 +279,11 @@ impl Phone {
             connected: true,
             service: None,
             update: None,
-        })
+        };
+        if can_ask {
+            registered.needs_update();
+        }
+        self.update_if_needed(registered, ctx)
     }
 
     /// Ends a registration and the connection with it.

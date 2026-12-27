@@ -74,6 +74,8 @@ says how a new section is made.
   If the UPF is too slow for that, `NotForwarded` of the SMF says so.
 - If a data session does not move with a phone to its new gNB, the phone now asks for its user plane when it needs it,
   instead of sending into nothing. The events name such sessions with `without`.
+- A phone that comes to another tracking area updates its registration there, and then asks again for slices that were
+  refused only in the old area. Before, the core could not reach it there while it slept.
 - A phone that missed that its gNB let it go no longer sends into nothing. The gNB tells it with the first packet.
 - Messages of a handover that name radio bearers are understood. Recordings of them keep everything but the keys, instead
   of only zeros.

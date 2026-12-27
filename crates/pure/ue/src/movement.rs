@@ -3,12 +3,13 @@
 use alloc::{sync::Arc, vec::Vec};
 use core::time::Duration;
 
+use rusty_core_codec::nas::{ConfigurationUpdateCommand, RegistrationAccept};
 use rusty_core_node::{NodeId, Time, TimerId};
 use rusty_core_radio::{A3Event, A3Monitor, Level, Position, RadioMap, Route};
-use rusty_core_types::PduSessionId;
+use rusty_core_types::{PduSessionId, Tai};
 use serde::{Deserialize, Serialize};
 
-use crate::{Ctx, Downlink, Event, Message, Phone, State, Timer, Uplink};
+use crate::{Ctx, Downlink, Event, Message, Phone, Registered, State, Timer, Uplink};
 
 /// T304: how long a new gNB may take to answer. Our gNB names this value in its command (`t304`).
 const T304: Duration = Duration::from_secs(1);
@@ -21,6 +22,8 @@ pub struct Cells {
     /// The gNB of each cell, in the order of the map. A cell that the phone may not use has
     /// none, but still disturbs the others.
     pub gnbs: Vec<Option<NodeId>>,
+    /// The tracking area that each cell broadcasts, in the same order.
+    pub areas: Vec<Tai>,
 }
 
 impl Cells {
@@ -31,6 +34,11 @@ impl Cells {
 
     fn gnb(&self, number: usize) -> Option<NodeId> {
         self.gnbs.get(number).copied().flatten()
+    }
+
+    fn area(&self, gnb: NodeId) -> Option<Tai> {
+        let number = self.gnbs.iter().position(|it| *it == Some(gnb))?;
+        self.areas.get(number).copied()
     }
 
     /// The strongest gNB that the phone may use, the first of them if there are several.
@@ -66,6 +74,8 @@ pub(crate) struct Moving {
     better: A3Monitor,
     /// Runs until the gNB to which the phone was handed over says something.
     arrival: Option<TimerId>,
+    /// The tracking areas in which the network registered the phone. Empty if it did not name any.
+    registered_in: Vec<Tai>,
 }
 
 impl Moving {
@@ -75,6 +85,7 @@ impl Moving {
             timer: None,
             better: A3Monitor::default(),
             arrival: None,
+            registered_in: Vec::new(),
         }
     }
 }
@@ -148,6 +159,59 @@ impl Phone {
             _ => Radio::Free,
         };
         self.measure(radio, ctx);
+        if radio == Radio::Free {
+            self.check_area(ctx);
+        }
+    }
+
+    /// The network accepted a registration, or an update of it.
+    pub(crate) fn area_accepted(&mut self, accept: &RegistrationAccept) {
+        if let Some(moving) = &mut self.moving {
+            moving.registered_in = accept.tracking_areas.clone().unwrap_or_default();
+        }
+    }
+
+    /// The network named other areas without an update (TS 24.501 §5.4.4.3).
+    pub(crate) fn area_changed(&mut self, command: &ConfigurationUpdateCommand) {
+        if let (Some(moving), Some(areas)) = (&mut self.moving, &command.tracking_areas) {
+            moving.registered_in.clone_from(areas);
+        }
+    }
+
+    /// Whether the cell of the phone is outside of the areas in which it is registered.
+    fn has_left_area(&self) -> bool {
+        self.moving.as_ref().is_some_and(|moving| {
+            let area = moving.movement.cells.area(self.gnb);
+            !moving.registered_in.is_empty()
+                && area.is_some_and(|area| !moving.registered_in.contains(&area))
+        })
+    }
+
+    /// Tells the network if the phone has come to a cell in another area (TS 24.501 §5.5.1.3.2 a).
+    pub(crate) fn check_area(&mut self, ctx: &mut Ctx<'_>) {
+        if matches!(self.state, State::Registered(_)) && self.has_left_area() {
+            self.advance(|phone, state| {
+                let State::Registered(mut registered) = state else {
+                    return state;
+                };
+                registered.needs_update();
+                phone.stay(registered, ctx)
+            });
+        }
+    }
+
+    /// The same for a phone that is about to connect. Its last measurement can be long ago.
+    /// Returns whether it has to update its registration before it asks for anything else.
+    pub(crate) fn updates_first(&mut self, registered: &mut Registered, now: Time) -> bool {
+        if registered.has_radio() {
+            return false;
+        }
+        self.choose_gnb(now);
+        let has_left = self.has_left_area();
+        if has_left {
+            registered.needs_update();
+        }
+        has_left && registered.is_update_due()
     }
 
     /// Whether the phone has a connection, or is about to.

@@ -84,6 +84,11 @@ impl Registered {
         )
     }
 
+    /// Whether the phone has to update its registration, and may do so now.
+    pub(crate) fn is_update_due(&self) -> bool {
+        matches!(self.update.as_deref(), Some(Update::Needed))
+    }
+
     /// Whether the phone waits for the answer to an update.
     pub(crate) fn is_updating(&self) -> bool {
         matches!(self.update.as_deref(), Some(Update::Asking { .. }))
@@ -184,7 +189,8 @@ impl Phone {
         self.reset_attempts(ctx);
         registered.connected = true;
         ctx.emit(|| Event::RegistrationUpdated);
-        self.slices.accepted(accept, ctx);
+        let can_ask = self.slices.accepted(accept, ctx);
+        self.area_accepted(accept);
         self.take_identity(registered, accept.guti, ctx);
         registered.sessions.keep_only(accept.sessions.as_ref(), ctx);
         // A refusal of an earlier service counts no more, nor do failed attempts (§5.6.1.1).
@@ -192,7 +198,8 @@ impl Phone {
             service.stop(ctx);
             self.do_errands(registered, *service, ctx);
         }
-        if again {
+        // For slices, that is case i of §5.5.1.3.2.
+        if again || can_ask {
             registered.needs_update();
         }
     }

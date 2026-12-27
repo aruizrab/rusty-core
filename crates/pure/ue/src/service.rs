@@ -269,13 +269,16 @@ impl Phone {
 
     /// Asks for a connection or a user plane if the phone needs one and may ask (§5.6.1.1,
     /// cases a and c to e, and §5.6.1.2.1). Otherwise it updates its registration if it has to. It
-    /// does one after the other.
+    /// does one after the other. In another area than before, the update comes first, because the
+    /// network does not expect the phone there (§5.6.1.1).
     pub(crate) fn connect_if_needed(
         &mut self,
         mut registered: Registered,
         ctx: &mut Ctx<'_>,
     ) -> State {
-        let wants_service = registered.wants_service() && !registered.has_to_update_first();
+        let wants_service = registered.wants_service()
+            && !registered.has_to_update_first()
+            && !self.updates_first(&mut registered, ctx.now());
         let Some(service) = registered.service.as_mut().filter(|_| wants_service) else {
             return self.update_if_needed(registered, ctx);
         };

@@ -63,8 +63,8 @@
 //! # What it leaves out
 //!
 //! - It keeps its connection, however weak the signal is, until its gNB hands it over.
-//! - It does not tell the network when it comes to another tracking area, nor from time to
-//!   time that it is still there (TS 24.501 §5.5.1.3.2), which is issue #404.
+//! - It does not tell the network from time to time that it is still there (TS 24.501
+//!   §5.5.1.3.2 b), which is issue #404.
 //! - Where a real phone would look for a cell that it may use, it stops until it
 //!   is told to register. A real one also returns to a cell that it did not trust after
 //!   some minutes.
@@ -83,14 +83,13 @@
 //! - It never names a slice for a data session, and the network chooses one of those that the
 //!   phone may use. After a refusal it does not ask for other slices by itself (TS 24.501
 //!   §5.5.1.2.5, cause 62).
-//! - It does not notice that it left the area in which a slice was refused, until it registers
-//!   somewhere else (issue #404). Nor does it ask for that slice if it is told to register while it
-//!   is registered, because it is still in that area.
+//! - It does not ask for a slice that was refused in its area if it is told to register while it is
+//!   registered, because it is still in that area.
 //! - Without a connection, it asks for a service to open or close a data session, to send user
 //!   data, because the network called it, or to repeat a request about a session.
-//! - It updates its registration only to tell about a session that it dropped, after it was
-//!   refused a service in a restricted area (TS 24.501 §5.5.1.3.2, cases m and t), or because the
-//!   network wants it. After five
+//! - It updates its registration only in another tracking area, to tell about a session that it
+//!   dropped, after it was refused a service in a restricted area (TS 24.501 §5.5.1.3.2, cases a,
+//!   m and t), or because the network wants it. After five
 //!   attempts that failed, it still asks for services and sends user data (§5.2.3.2.3). If it is
 //!   told to leave during an update, it does not wait for the answer (§5.5.1.3.7 l). Both are
 //!   issue #401.
@@ -526,7 +525,7 @@ impl Phone {
             return;
         }
         if downlink == Downlink::Arrived {
-            return;
+            return self.check_area(ctx);
         }
         self.advance(|phone, state| match (state, downlink) {
             (State::Registering(registration), Downlink::Nas(NasPdu(octets))) => {
@@ -760,6 +759,7 @@ impl Phone {
             }
             Outcome::Other(nas::Message::ConfigurationUpdateCommand(command)) => {
                 self.slices.changed(&command, ctx);
+                self.area_changed(&command);
                 if command.acknowledge {
                     let complete = nas::ConfigurationUpdateComplete;
                     self.send(complete, &mut registered.session, ctx);

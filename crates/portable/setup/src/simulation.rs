@@ -23,7 +23,7 @@ use rusty_core_scenario::{
 };
 use rusty_core_sim::{DuplicateNode, Sim};
 use rusty_core_smf as smf;
-use rusty_core_types::{GnbId, InvalidIdentifier, PduSessionId, Supi};
+use rusty_core_types::{GnbId, InvalidIdentifier, PduSessionId, Plmn, Supi, Tai};
 use rusty_core_udm::{HomeNetworkKey, InvalidSlices};
 use rusty_core_ue::{self as ue, Command, ConcealmentKey, Phone, WrongNetwork};
 use rusty_core_upf::Gnbs;
@@ -604,6 +604,7 @@ fn radio_map(scenario: &Scenario) -> Option<RadioMap> {
 /// Makes the phones of a group share what they need to know about the cells.
 struct Movements<'a> {
     gnbs: &'a BTreeMap<Name, GnbSection>,
+    network: Plmn,
     /// The cells in the order of the gNBs, and what phones do with them.
     radio: Option<(RadioMap, &'a Radio)>,
     /// For each list of gNBs that phones may use.
@@ -614,6 +615,7 @@ impl<'a> Movements<'a> {
     fn new(scenario: &'a Scenario) -> Self {
         Self {
             gnbs: &scenario.gnbs,
+            network: scenario.network.plmn,
             radio: radio_map(scenario).zip(scenario.radio.as_ref()),
             cells: BTreeMap::new(),
         }
@@ -626,9 +628,14 @@ impl<'a> Movements<'a> {
         let cells = self.cells.entry(Arc::clone(usable)).or_insert_with(|| {
             let gnbs = self.gnbs.iter();
             let gnbs = gnbs.map(|(name, gnb)| usable.contains(name).then(|| gnb_node(gnb.id)));
+            let areas = self.gnbs.values().map(|gnb| Tai {
+                plmn: self.network,
+                tac: gnb.tracking_area,
+            });
             Arc::new(ue::Cells {
                 map: map.clone(),
                 gnbs: gnbs.collect(),
+                areas: areas.collect(),
             })
         });
         Some(ue::Movement {

@@ -225,8 +225,27 @@ fn a_gnb_that_restarted_still_reaches_sleeping_phones() {
 /// session, and the core finds it where it is now when a packet for it arrives.
 #[test]
 fn a_sleeping_phone_is_called_where_it_is_now() {
-    let area = "    tracking_area: \"000001\"\n";
-    let sleepy = EXAMPLE.replace(area, &format!("{area}    inactivity_timer: 5s\n"));
+    a_sleeping_phone_is_called(EXAMPLE, 0);
+}
+
+/// TS 24.501 §5.5.1.3.2 a: it tells the core that it came to another area, because only the gNBs of
+/// one area call it.
+#[test]
+fn a_sleeping_phone_is_called_in_another_tracking_area() {
+    let (others, east) = EXAMPLE.split_once("  east:").expect("a gNB in the east");
+    let east = east.replacen("000001", "000002", 1);
+    a_sleeping_phone_is_called(&format!("{others}  east:{east}"), 1);
+}
+
+/// It connects this often to update its registration.
+fn a_sleeping_phone_is_called(example: &str, updates: u32) {
+    let mut sleepy = String::new();
+    for line in example.lines() {
+        sleepy.extend([line, "\n"]);
+        if line.starts_with("    tracking_area:") {
+            sleepy.push_str("    inactivity_timer: 5s\n");
+        }
+    }
     let scenario = Scenario::parse(&sleepy).expect("a valid scenario");
     let mut simulation = Simulation::new(&scenario).expect("a scenario that can run");
     let node = |name: &str| {
@@ -256,9 +275,8 @@ fn a_sleeping_phone_is_called_where_it_is_now() {
 
     sim.run_until(at(9), &mut log);
     assert_eq!(log.quiet, 1);
-    // It is let go only once, because it is not connected any more.
     sim.run_until(at(70), &mut log);
-    assert_eq!((log.quiet, log.received), (1, 1));
+    assert_eq!((log.quiet, log.received), (1 + updates, 1));
     assert_eq!(log.called, []);
 
     sim.send(INTERNET, UPF, packet, &mut ());

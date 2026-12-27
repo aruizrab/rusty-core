@@ -13,7 +13,11 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use rusty_core_codec::{
-    nas::{AccessType, NetworkDeregistrationRequest},
+    nas::{
+        AccessType, ConfigurationUpdateCommand, InitialMessage, Message as Nas,
+        NetworkDeregistrationRequest, RefusedSlice, RegistrationAccept, SliceRefusal,
+    },
+    ngap::{NasPdu, RrcEstablishmentCause},
     session::SessionType,
 };
 use rusty_core_node::{EventKind, NodeId, Observer, RunEvent, Time};
@@ -23,11 +27,16 @@ use rusty_core_ue::{
     Cells, Command, Config, Downlink, Event, Message, Movement, Phone, Timer, Uplink,
 };
 
-use common::{Bench, Did, GNB, PHONE, USER, config};
+use rusty_core_types::{Snssai, Tai};
+
+use common::{
+    Bench, Did, GNB, OTHER_GNB, PHONE, UPDATED, USER, accept, accept_update, config, update,
+    updates,
+};
 use online::id;
 
 const WEST: NodeId = GNB;
-const EAST: NodeId = NodeId::new(1, 2);
+const EAST: NodeId = OTHER_GNB;
 /// It has a cell on the way, but the phone may not use it.
 const PRIVATE: NodeId = NodeId::new(1, 3);
 
@@ -86,6 +95,7 @@ fn moving_config() -> Config {
         cells: Arc::new(Cells {
             map: RadioMap::new(1, Environment::UrbanMacro, cells).unwrap(),
             gnbs: vec![Some(WEST), None, Some(EAST)],
+            areas: vec![area(1); 3],
         }),
         measure_every: Duration::from_secs(10),
         handover: A3Event {
@@ -99,6 +109,194 @@ fn moving_config() -> Config {
         movement: Some(movement),
         ..config()
     }
+}
+
+fn area(number: u32) -> Tai {
+    format!("999-70-{number:06x}").parse().unwrap()
+}
+
+/// The gNB in the east is in the second area, and the phone is registered in the first.
+fn two_areas(measure_every: u64) -> Bench {
+    let mut bench = Bench::registering_with(two_area_config(measure_every)).secure();
+    bench.protected(accept_in(1, accept()));
+    bench
+}
+
+fn two_area_config(measure_every: u64) -> Config {
+    let mut config = moving_config();
+    let movement = config.movement.as_mut().unwrap();
+    let cells = Cells {
+        areas: vec![area(1), area(1), area(2)],
+        ..(*movement.cells).clone()
+    };
+    movement.cells = Arc::new(cells);
+    movement.measure_every = Duration::from_secs(measure_every);
+    config
+}
+
+fn accept_in(number: u32, accept: RegistrationAccept) -> RegistrationAccept {
+    RegistrationAccept {
+        tracking_areas: Some(vec![area(number)]),
+        ..accept
+    }
+}
+
+/// The core sends a message with protection through the gNB in the east.
+fn from_east(bench: &mut Bench, message: impl Into<Nas>) -> Vec<Did> {
+    let network = bench.network.as_mut().unwrap();
+    let octets = network.protect(&message.into()).unwrap();
+    bench.send(EAST, Message::Downlink(Downlink::Nas(NasPdu(octets))))
+}
+
+/// Waits until the phone connects. Returns how many seconds that took, and what it did last.
+fn until_it_connects(bench: &mut Bench) -> (u64, Vec<Did>) {
+    for seconds in 1..200 {
+        let did = bench.wait(Duration::from_secs(1));
+        if did.iter().any(|did| matches!(did, Did::Connected(..))) {
+            return (seconds, did);
+        }
+    }
+    panic!("it did not connect");
+}
+
+/// The only connection that the phone made, with the update of its registration.
+#[track_caller]
+fn assert_updates(bench: &mut Bench, did: &[Did], sessions: &[u8]) {
+    let connections = did.iter().filter_map(|did| match did {
+        Did::Connected(RrcEstablishmentCause::MoSignalling, _, octets) => Some(octets),
+        _ => None,
+    });
+    let [octets] = connections.collect::<Vec<_>>()[..] else {
+        panic!("not one connection: {did:?}");
+    };
+    let network = bench.network.as_mut().unwrap();
+    let request = network.open_initial(octets).unwrap();
+    assert_eq!(request, InitialMessage::Registration(update(sessions)));
+}
+
+/// TS 24.501 §5.5.1.3.2, case a.
+#[test]
+fn a_phone_that_comes_to_another_area_says_so() {
+    let mut bench = two_areas(10);
+    bench.radio(Downlink::Release);
+    // It hears the gNB in the east better from the middle on.
+    let (seconds, did) = until_it_connects(&mut bench);
+    assert_eq!(seconds, 50);
+    assert_updates(&mut bench, &did, &[]);
+    let did = from_east(&mut bench, accept_in(2, accept_update()));
+    assert_eq!(did[1..], [UPDATED]);
+
+    // Now it is registered there, and says it again when it is back in the west.
+    bench.send(EAST, Message::Downlink(Downlink::Release));
+    let (seconds, did) = until_it_connects(&mut bench);
+    assert!((100..=110).contains(&seconds), "{seconds}");
+    assert_updates(&mut bench, &did, &[]);
+}
+
+/// Its last measurement can be long ago. The network does not serve it there before the update.
+#[test]
+fn a_phone_in_another_area_updates_before_it_asks_for_a_service() {
+    let mut bench = two_areas(1000);
+    bench.radio(Downlink::Release);
+    // It measures only every 1000 s.
+    assert_eq!(bench.wait(Duration::from_secs(90)), []);
+    let open = Command::OpenSession {
+        session: id(1),
+        session_type: SessionType::Ipv4,
+        dnn: None,
+    };
+    let did = bench.send(USER, Message::Command(open));
+    assert_updates(&mut bench, &did, &[]);
+    let did = from_east(&mut bench, accept_in(2, accept_update()));
+    assert_eq!(did[1], UPDATED);
+    assert!(
+        matches!(did[..], [_, _, Did::Said(Nas::UlNasTransport(_))]),
+        "{did:?}"
+    );
+}
+
+/// TS 24.501 §5.5.1.3.2 i: the network may have a slice there that it refused in the other area.
+#[test]
+fn a_phone_asks_for_a_refused_slice_in_another_area() {
+    let wanted = vec![Snssai::new(1, None), Snssai::new(3, None)];
+    let config = Config {
+        slices: wanted.clone(),
+        ..two_area_config(10)
+    };
+    let mut bench = Bench::registering_with(config).secure();
+    let refused = RefusedSlice {
+        slice: wanted[1],
+        reason: SliceRefusal::NotInArea,
+    };
+    bench.protected(RegistrationAccept {
+        allowed_slices: Some(wanted[..1].to_vec()),
+        refused_slices: vec![refused],
+        ..accept_in(1, accept())
+    });
+    bench.radio(Downlink::Release);
+    let (_, did) = until_it_connects(&mut bench);
+    let Some(Did::Connected(_, _, octets)) = did.last() else {
+        panic!("unexpected {did:?}");
+    };
+    let network = bench.network.as_mut().unwrap();
+    network.open_initial(octets).unwrap();
+    let did = from_east(&mut bench, accept_in(2, accept_update()));
+    let Some(Did::Said(Nas::RegistrationRequest(request))) = did.last() else {
+        panic!("unexpected {did:?}");
+    };
+    assert_eq!(request.requested_slices, Some(wanted));
+}
+
+/// Also after a handover, once the new gNB has answered.
+#[test]
+fn a_phone_that_is_handed_over_to_another_area_says_so() {
+    let mut bench = two_areas(10);
+    let command = Downlink::HandOver {
+        to: EAST,
+        identity: 7,
+        without: vec![],
+    };
+    assert_eq!(bench.radio(command).len(), 2);
+    let arrived = Message::Downlink(Downlink::Arrived);
+    assert_eq!(bench.send(EAST, arrived.clone()), [updates(&[])]);
+    // The network has not answered yet, so it says so once more afterwards.
+    assert_eq!(bench.send(EAST, arrived.clone()), []);
+    let did = from_east(&mut bench, accept_in(2, accept_update()));
+    assert_eq!(did, [UPDATED, updates(&[])]);
+    let did = from_east(&mut bench, accept_in(2, accept_update()));
+    assert_eq!(did, [UPDATED]);
+    assert_eq!(bench.send(EAST, arrived), []);
+}
+
+/// The network can add an area without an update (TS 24.501 §5.4.4.3).
+#[test]
+fn a_phone_that_got_another_area_does_not_update_there() {
+    let mut bench = two_areas(10);
+    // A change that names no areas leaves them as they are.
+    for tracking_areas in [Some(vec![area(1), area(2)]), None] {
+        bench.protected(ConfigurationUpdateCommand {
+            tracking_areas,
+            ..ConfigurationUpdateCommand::default()
+        });
+    }
+    bench.radio(Downlink::Release);
+    let did = bench.wait(Duration::from_secs(90));
+    assert!(
+        did.iter().all(|did| matches!(did, Did::Reported(_))),
+        "{did:?}"
+    );
+}
+
+/// Then it cannot know where the network expects it.
+#[test]
+fn a_phone_without_a_list_of_areas_says_nothing() {
+    let mut bench = Bench::registered_with(two_area_config(10));
+    bench.radio(Downlink::Release);
+    let did = bench.wait(Duration::from_secs(200));
+    assert!(
+        did.iter().all(|did| matches!(did, Did::Reported(_))),
+        "{did:?}"
+    );
 }
 
 fn run(sim: &mut Sim<Phone>, seconds: u64) -> Log {
@@ -186,11 +384,12 @@ fn keeps_the_gnb_that_it_asks_for_a_service() {
     let mut bench = Bench::registered_with(moving_config());
     bench.wait(Duration::from_secs(46));
     bench.radio(Downlink::Release);
-    let did = bench.tell(Command::OpenSession {
+    let open = Command::OpenSession {
         session: id(1),
         session_type: SessionType::Ipv4,
         dnn: None,
-    });
+    };
+    let did = bench.send(USER, Message::Command(open));
     assert!(matches!(did[..], [Did::Connected(..)]), "{did:?}");
     assert_eq!(measured(&bench.wait(Duration::from_secs(4))), WEST);
     assert_eq!(measured(&bench.wait(Duration::from_secs(10))), WEST);
