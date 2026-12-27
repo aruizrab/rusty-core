@@ -689,10 +689,10 @@ sequence_transfers! {
     ReleaseCommandTransfer, "Never, but the other parts have errors.";
     ReleaseResponseTransfer, "Never, but the other parts have errors.";
     HandoverRequiredTransfer, "Never, but the other parts have errors.";
-    HandoverAcceptedTransfer, "If there is no flow, or more than 64 in one list.";
-    HandoverCommandTransfer, "If there are more than 64 flows.";
+    HandoverAcceptedTransfer, "If there is no flow, more than 64 in one list, or more than 32 bearers.";
+    HandoverCommandTransfer, "If there are more than 64 flows or 32 bearers.";
     HandoverRefusedTransfer, "Never, but the other parts have errors.";
-    SourceContainer, "If there are more than 256 sessions, a session has no flow or more than 64, the number of cells is not from 1 to 16, or the phone was longer in one than [`VisitedCell::MAX_SECONDS`](super::VisitedCell::MAX_SECONDS).";
+    SourceContainer, "If there are more than 256 sessions, a session or a bearer has no flow or more than 64, a session has more than 32 bearers, the number of cells is not from 1 to 16, or the phone was longer in one than [`VisitedCell::MAX_SECONDS`](super::VisitedCell::MAX_SECONDS).";
     TargetContainer, "Never, but the other parts have errors.";
     PathSwitchTransfer, "If there is no flow, or more than 64.";
     PathSwitchedTransfer, "Never, but the other parts have errors.";
@@ -715,7 +715,7 @@ pub struct SetupResponseTransfer {
 
 /// `AssociatedQosFlowItem`. It can say that a flow uses the tunnel in one direction
 /// only, which matters with several tunnels and is dropped.
-struct UsedBy(Qfi);
+pub(super) struct UsedBy(pub(super) Qfi);
 
 impl Aper for UsedBy {
     fn read(from: &mut Decoder<'_>) -> Read<Self> {

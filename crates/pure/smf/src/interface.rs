@@ -195,6 +195,17 @@ pub enum Loss {
     Failed(Failure),
 }
 
+/// Why the packets that a phone left behind in a handover do not follow it through the UPF.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+pub enum NotForwarded {
+    /// The UPF still works on the tunnel of the handover before, or cannot be asked.
+    Busy,
+    /// The UPF did not make the tunnel in time.
+    TooSlow,
+    /// The UPF refused to make the tunnel.
+    Refused,
+}
+
 /// What the SMF reports about itself.
 ///
 /// A data session is what a phone has. The other events about sessions are about what a
@@ -254,6 +265,16 @@ pub enum Event {
         supi: Supi,
         /// The session, as the phone numbers it.
         session: PduSessionId,
+    },
+    /// A phone moves to another gNB, but the packets that are still on their way to the old one do not
+    /// follow it through the UPF.
+    NotForwarded {
+        /// The phone.
+        supi: Supi,
+        /// The session, as the phone numbers it.
+        session: PduSessionId,
+        /// Why.
+        reason: NotForwarded,
     },
     /// A UPF is ready for sessions.
     Associated(NodeId),

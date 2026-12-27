@@ -686,7 +686,15 @@ fn downlink_to_phone(downlink: Downlink) -> ue::Downlink {
         Downlink::Nas(nas) => ue::Downlink::Nas(nas),
         Downlink::Data { session, packet } => ue::Downlink::Data { session, packet },
         Downlink::SessionReady { session } => ue::Downlink::SessionReady { session },
-        Downlink::HandOver { to, identity } => ue::Downlink::HandOver { to, identity },
+        Downlink::HandOver {
+            to,
+            identity,
+            without,
+        } => ue::Downlink::HandOver {
+            to,
+            identity,
+            without,
+        },
         Downlink::Arrived => ue::Downlink::Arrived,
         Downlink::Page(identity) => ue::Downlink::Page(identity),
         Downlink::Release => ue::Downlink::Release,
@@ -700,7 +708,15 @@ fn downlink_from_phone(downlink: ue::Downlink) -> Downlink {
         ue::Downlink::Nas(nas) => Downlink::Nas(nas),
         ue::Downlink::Data { session, packet } => Downlink::Data { session, packet },
         ue::Downlink::SessionReady { session } => Downlink::SessionReady { session },
-        ue::Downlink::HandOver { to, identity } => Downlink::HandOver { to, identity },
+        ue::Downlink::HandOver {
+            to,
+            identity,
+            without,
+        } => Downlink::HandOver {
+            to,
+            identity,
+            without,
+        },
         ue::Downlink::Arrived => Downlink::Arrived,
         ue::Downlink::Page(identity) => Downlink::Page(identity),
         ue::Downlink::Release => Downlink::Release,

@@ -264,7 +264,12 @@ impl Gnb {
         self.forward_to(gnb, phone, id, admitted);
         self.deliver_before_leaving(id, ctx);
         self.handovers.enter(id, Stage::Left, ctx);
-        let downlink = Downlink::HandOver { to: gnb, identity };
+        let without = self.stay_behind(id, |id| admitted.iter().any(|it| it.session == id));
+        let downlink = Downlink::HandOver {
+            to: gnb,
+            identity,
+            without,
+        };
         ctx.send(phone, Message::Downlink(downlink));
         ctx.emit(|| Event::PhoneSentAway { phone, to: gnb });
     }
