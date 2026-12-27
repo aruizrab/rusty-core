@@ -23,6 +23,11 @@ const REGISTRATION: &str = concat!(
     "/../../../scenarios/one-registration.yaml"
 );
 
+const THOUSAND_PHONES: &str = concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../../scenarios/first-dataset.yaml"
+);
+
 const PING: &str = concat!(
     env!("CARGO_MANIFEST_DIR"),
     "/../../../scenarios/one-ping.yaml"
@@ -805,10 +810,15 @@ fn interrupt(input: &str, after: &str, args: &[&str]) -> Option<i32> {
     stdin.write_all(input.as_bytes()).unwrap();
     let mut answers = std::io::BufReader::new(child.stderr.take().unwrap()).lines();
     assert!(answers.any(|line| line.unwrap().starts_with(after)));
+    send_interrupt(&child);
+    child.wait().unwrap().code()
+}
+
+#[cfg(unix)]
+fn send_interrupt(child: &std::process::Child) {
     let pid = child.id().to_string();
     let killed = Command::new("kill").args(["-INT", &pid]).status();
     assert!(killed.unwrap().success());
-    child.wait().unwrap().code()
 }
 
 #[cfg(unix)]
@@ -825,6 +835,40 @@ fn an_interrupt_keeps_the_recording() {
         let manifest: serde_json::Value = serde_json::from_slice(&file).unwrap();
         assert!(manifest["stopped"]["time_ns"].as_u64() >= Some(2_000_000_000));
     }
+}
+
+/// The run is not yet where somebody wanted it, so there is nothing to keep.
+#[cfg(unix)]
+#[test]
+fn an_interrupted_restore_leaves_nothing() {
+    let path = directory("interrupted-restore");
+    let (saved, recording) = (path("saved.json"), path("recorded"));
+    enter(
+        &format!("to 20\nsave {saved}\n"),
+        &["play", THOUSAND_PHONES],
+    );
+    let mut child = Command::new(env!("CARGO_BIN_EXE_rusty-core"))
+        .args(["restore", &saved, &recording])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    // Once there is an event, the replay goes on, and it takes much longer than this.
+    let events = path("recorded/events.jsonl");
+    while !std::fs::metadata(&events).is_ok_and(|file| file.len() > 0) {
+        assert_eq!(child.try_wait().unwrap(), None);
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+    send_interrupt(&child);
+    let output = child.wait_with_output().unwrap();
+    let answers = String::from_utf8(output.stderr).unwrap();
+    assert_eq!(output.status.code(), Some(1), "{answers}");
+    assert!(
+        answers.contains("interrupted before the run was where it was saved"),
+        "{answers}"
+    );
+    assert!(!std::path::Path::new(&recording).exists());
 }
 
 #[test]
