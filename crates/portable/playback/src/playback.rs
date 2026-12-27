@@ -42,7 +42,8 @@ pub enum Until {
     /// The next message that arrives. What the timeline tells nodes to do counts too.
     Message,
     /// The event with this number, or the next one if the number is missing. The rest of the
-    /// step in which it happens belongs to it.
+    /// step in which it happens belongs to it. If it is a measurement, all of the same interval
+    /// belong to it, but not the next step.
     Event(u64),
     /// Everything up to and including this time.
     Time(Time),

@@ -12,7 +12,7 @@ Without a directory, nothing is recorded. Enter commands, one on each line:
 |---|---|
 | `step 5` | Makes five steps. In a step, one node handles one input (its start, a message or a timer) with everything that follows at once, or a [fault](scenarios.md#faults) acts on a node |
 | `message 5` | Goes on until five messages have arrived. What the timeline tells a node to do is a message too |
-| `event 100` | Goes on until event 100 has happened, as `id` in [the event tables](datasets.md#events). It ends with the step that the event is part of |
+| `event 100` | Goes on until event 100 has happened, as `id` in [the event tables](datasets.md#events). It ends with the step that the event is part of, or, for a [measurement](datasets.md#measurements), with the interval that it is about |
 | `to 1.5` | Goes on until everything up to 1.5 s of virtual time has happened. `1.5s` and `1500ms` are the same |
 | `play 2` | Plays twice as fast as real time. Any speed above zero works, and without a number it is real time. The next line that you enter pauses it, and is then carried out |
 | `end` | Goes on until the scenario ends |

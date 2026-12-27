@@ -240,6 +240,25 @@ fn stops_after_the_wanted_event() {
 }
 
 #[test]
+fn stops_after_the_measurements_without_the_next_step() {
+    let mut playback = start(PING);
+    playback.advance(Until::Time(seconds(1.0)), u64::MAX, &mut ());
+    let measured = playback.place();
+    let last = playback.moment().next_event.as_u64() - 1;
+
+    // All steps before the end of the interval, and then its measurements.
+    let mut before = start(PING);
+    before.advance(Until::Steps(measured.steps), u64::MAX, &mut ());
+    let first = before.moment().next_event.as_u64();
+    assert!(before.place().time < measured.time && first < last);
+    for event in [first, last] {
+        let mut playback = start(PING);
+        playback.advance(Until::Event(event), u64::MAX, &mut ());
+        assert_eq!(playback.place(), measured, "event {event}");
+    }
+}
+
+#[test]
 fn steps_from_message_to_message() {
     let mut whole = Log::default();
     to_the_end(&mut start(PING), &mut whole);
