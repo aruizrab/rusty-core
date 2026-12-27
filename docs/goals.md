@@ -155,7 +155,7 @@ There is one timeline for everything: phones, gNBs, core functions, links and se
 
 A scenario can say what must be true, for example that a phone is still registered at the end. Every dataset carries a report that says whether it is valid, and why not: whether it is complete, whether each step ran and each fault struck something, and whether the scenario's own conditions held. Invalid datasets are kept. Checks that depend on a study, such as enough handovers, are up to those who use the dataset.
 
-- One timeline for phones, gNBs, core functions, links and settings, with faults as steps that are labelled: [#664](https://github.com/aruizrab/rusty-core/issues/664), [#672](https://github.com/aruizrab/rusty-core/issues/672), [#184](https://github.com/aruizrab/rusty-core/issues/184)
+- One timeline for phones, gNBs, core functions, links and settings, with faults as steps that are labelled: [#664](https://github.com/aruizrab/rusty-core/issues/664), [#672](https://github.com/aruizrab/rusty-core/issues/672)
 - Steps that start at a set time, at a random time in a window, or when something happens: [#664](https://github.com/aruizrab/rusty-core/issues/664), [#681](https://github.com/aruizrab/rusty-core/issues/681)
 - Steps for a whole group, a share of it or the phones at one gNB, all at once, over some time, in stages, or repeated: [#664](https://github.com/aruizrab/rusty-core/issues/664), [#683](https://github.com/aruizrab/rusty-core/issues/683)
 - Phones, single or in groups, arrive, change their traffic, move, and leave or vanish: [#665](https://github.com/aruizrab/rusty-core/issues/665), [#666](https://github.com/aruizrab/rusty-core/issues/666), [#667](https://github.com/aruizrab/rusty-core/issues/667), [#404](https://github.com/aruizrab/rusty-core/issues/404)
@@ -180,7 +180,7 @@ Even ranges do not give even results. So after a batch, the results show what re
 - One file with ranges for whatever a scenario can say: [#698](https://github.com/aruizrab/rusty-core/issues/698)
 - Runs spread evenly over the ranges, each a normal scenario: [#701](https://github.com/aruizrab/rusty-core/issues/701)
 - More runs where the results are thin: [#704](https://github.com/aruizrab/rusty-core/issues/704)
-- Parts of a batch on several machines, without a central service: [#699](https://github.com/aruizrab/rusty-core/issues/699)
+- Parts of a batch on several machines, without a central service: [#699](https://github.com/aruizrab/rusty-core/issues/699), [#701](https://github.com/aruizrab/rusty-core/issues/701)
 - A program of the user after each dataset: [#700](https://github.com/aruizrab/rusty-core/issues/700)
 - A forecast of time, memory and disk: [#702](https://github.com/aruizrab/rusty-core/issues/702)
 - A guide for servers and Kubernetes jobs, which CI tries: [#703](https://github.com/aruizrab/rusty-core/issues/703)

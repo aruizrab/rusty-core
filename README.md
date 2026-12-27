@@ -33,8 +33,8 @@ base stations (gNBs), for research, for testing, and for data to train AI and ma
 - **Real protocols.** NAS, NGAP, XnAP, PFCP and GTP-U messages are encoded as 3GPP specifies. The radio itself and the
   calls between core functions are not encoded yet. [UERANSIM and PacketRusher](docs/run.md), two simulators that others
   wrote, connect to the core in tests of every change.
-- **Next: AI agents at the controls.** An agent will inspect and operate the core through MCP, with the same actions as
-  a person. This is [planned](docs/goals.md#ai-agents-operate-the-core), and not there yet.
+- **Planned: AI agents at the controls.** An agent will inspect and operate the core through MCP, with the same actions as
+  a person. This is a [later goal](docs/goals.md#ai-agents-operate-the-core), and not there yet.
 
 > [!WARNING]
 > **Not for production.** Rusty Core is pre-alpha and made for labs. Do not give it real subscribers. File formats
