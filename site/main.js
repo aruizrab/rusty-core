@@ -254,7 +254,8 @@ function row(step) {
   if (step.kind === "message") cells.push(`${title(step.from)} → ${title(step.to)}`, step.lost ? `${step.name}, lost` : step.name);
   else cells.push(title(step.node), step.says.join(" "));
   const item = document.createElement("li");
-  item.classList.toggle("trouble", Boolean(step.trouble));
+  // A message can come at the same moment as trouble that is not its own.
+  item.classList.toggle("trouble", step.kind === "message" ? Boolean(step.lost) : Boolean(step.trouble));
   item.append(...cells.map((text) => Object.assign(document.createElement("span"), { textContent: text })));
   return item;
 }
