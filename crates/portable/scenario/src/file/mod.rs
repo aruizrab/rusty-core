@@ -20,10 +20,12 @@ use crate::{
 
 mod faults;
 mod groups;
+mod nssf;
 mod radio;
 
 use faults::FaultFile;
 use groups::GroupFile;
+use nssf::NssfFile;
 use radio::{PositionFile, RadioFile};
 
 pub(crate) const FORMAT: u32 = 1;
@@ -92,6 +94,11 @@ struct NetworkFile {
     /// Slices that every gNB supports and every phone may use.
     #[schemars(with = "Vec<SliceText>", length(min = 1, max = MAX_SLICES), extend("uniqueItems" = true))]
     slices: Spanned<Vec<Spanned<Snssai>>>,
+    /// The network slice selection function (NSSF). If absent, the network has none, and the
+    /// AMF decides by itself which slices a phone gets.
+    #[serde(default, deserialize_with = "present")]
+    #[schemars(with = "NssfFile", transform = without_default)]
+    nssf: Option<NssfFile>,
     /// How signaling is protected.
     #[serde(default)]
     security: Security,
@@ -796,6 +803,7 @@ impl File {
                 check_requested_slices(requested, &mut problems);
             }
         }
+        self.check_nssf(&mut problems);
         self.check_groups(&mut problems);
         self.check_radio(&mut problems);
         self.check_timeline(&mut problems);
@@ -955,6 +963,7 @@ impl File {
             network: Network {
                 plmn: self.network.plmn,
                 slices,
+                nssf: self.network.nssf.map(NssfFile::into_nssf),
                 security: self.network.security,
             },
             gnbs: gnbs.collect(),

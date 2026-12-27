@@ -201,6 +201,7 @@ enum NodeKind {
   NODE_KIND_PHONE = 8;
   // What makes the steps of the scenario happen. It is not a part of the network.
   NODE_KIND_TIMELINE = 9;
+  NODE_KIND_NSSF = 10;
 }
 
 message Node {

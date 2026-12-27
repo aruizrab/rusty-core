@@ -3,6 +3,8 @@
 //!
 //! - [`namf`]: what the SMF asks the AMF (TS 29.518).
 //! - [`nausf`]: what the AMF asks the AUSF (TS 29.509).
+//! - [`nnssf`]: what the AMF asks the NSSF, and what the NSSF tells the AMF about the slices of
+//!   an area (TS 29.531).
 //! - [`nsmf`]: what the AMF asks the SMF, and what the SMF tells the AMF about a session
 //!   (TS 29.502).
 //! - [`nudm`]: what the AUSF, the AMF and the SMF ask the UDM (TS 29.503).
@@ -20,6 +22,7 @@
 
 pub mod namf;
 pub mod nausf;
+pub mod nnssf;
 pub mod nsmf;
 pub mod nudm;
 mod slices;
@@ -28,6 +31,7 @@ use core::fmt;
 
 use rusty_core_types::{Suci, Supi};
 use serde::{Deserialize, Serialize};
+pub use slices::{InvalidSlices, SubscribedSlices};
 
 /// An operation that one function offers to others. The type that implements it
 /// is what the request says.
