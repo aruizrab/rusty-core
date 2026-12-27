@@ -49,6 +49,11 @@ pub(super) struct FaultFile {
     #[serde(default, deserialize_with = "present")]
     #[schemars(with = "Percent", extend("default" = "100%"))]
     chance: Option<Spanned<Percent>>,
+    /// How many messages it lets pass that it would strike otherwise, before it strikes the
+    /// first. None if absent.
+    #[serde(default, deserialize_with = "present")]
+    #[schemars(with = "u32", range(min = 1), transform = without_default)]
+    skip: Option<Spanned<u32>>,
     /// The most messages that it strikes. All if absent.
     #[serde(default, deserialize_with = "present")]
     #[schemars(with = "u32", range(min = 1), transform = without_default)]
@@ -136,6 +141,7 @@ impl FaultFile {
             ("to", place(self.to.as_ref()), on_messages, messages),
             ("for", place(self.lasts.as_ref()), on_messages, messages),
             ("chance", place(self.chance.as_ref()), on_messages, messages),
+            ("skip", place(self.skip.as_ref()), on_messages, messages),
             ("count", place(self.count.as_ref()), on_messages, messages),
             ("by", by, delays, "`delay` and `duplicate`"),
         ] {
@@ -157,8 +163,12 @@ impl FaultFile {
         }
     }
 
-    /// Reports numbers with which the fault would never do anything.
+    /// Reports numbers with which the fault, or the key itself, would never do anything.
     fn check_numbers(&self, problems: &mut Problems) {
+        if let Some(skip) = self.skip.as_ref().filter(|skip| skip.value == 0) {
+            let message = "`skip` has to be more than zero. Leave it out to let none pass";
+            problems.add(skip.referenced, message.to_owned());
+        }
         let zeros = [
             (
                 "for",
@@ -216,6 +226,7 @@ impl FaultFile {
             to: self.to.map(|name| name.value),
             until,
             chance: self.chance.map_or(100, |chance| chance.value.0),
+            skip: self.skip.map(|skip| skip.value),
             count: self.count.map(|count| count.value),
         });
         Some(Fault { at, kind })

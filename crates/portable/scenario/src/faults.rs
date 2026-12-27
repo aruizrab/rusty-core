@@ -50,6 +50,9 @@ pub struct MessageFault {
     pub until: Duration,
     /// The chance of each message, in percent.
     pub chance: u8,
+    /// How many messages it lets pass that it would strike otherwise, before it strikes the first.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub skip: Option<u32>,
     /// The most messages that it strikes. All if absent.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub count: Option<u32>,
