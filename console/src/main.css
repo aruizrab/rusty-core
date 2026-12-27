@@ -803,6 +803,11 @@ dialog::backdrop {
 
 /* On a phone, one thing is under the other, and each line says in words what the arrow would show. */
 @media (max-width: 700px) {
+  /* The name of the run needs the room, and "About this run" says it too. */
+  .bar .live {
+    display: none;
+  }
+
   .bar {
     flex-wrap: wrap;
     gap: 6px 10px;
