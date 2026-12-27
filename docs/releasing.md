@@ -78,7 +78,8 @@ or opens a new one.
   request has the version and everything in it again. If the tag stayed, the next version
   would leave out what was in this one.
 - **Only the image is missing:** open the run and tap **Re-run failed jobs**, which uploads the image that was built
-  before. The release itself is complete.
+  before. GitHub keeps that for 7 days. The release itself is complete. If the script that uploads refuses, no
+  run can use a corrected one for this version, so the next release has the first image.
 - **It is already published:** never replace it. Merge the fix and make the next release. If the
   old one is harmful, say so at the top of its notes.
 
@@ -99,6 +100,7 @@ The maintainer sets these once under
 - After the first release with a container image, open
   [the package](https://github.com/users/aruizrab/packages/container/package/rusty-core), **Package settings**,
   **Change visibility**: select **Public**. GitHub makes each new package private, and only its owner can change that.
+  Make that first release a candidate, because nothing but a release tries the upload.
 - **General**, **Releases**: select **Enable release immutability**. GitHub then refuses
   changes to the files and the tag of a published release.
 

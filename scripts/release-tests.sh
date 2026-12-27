@@ -248,13 +248,14 @@ upload() { # what the registry has, how it fails
   echo "$1" >"$CALLS.image"
   printf %s "$2" >"$CALLS.error"
   PATH=$work/bin:$PATH scripts/push-image.sh image.tar r/i v1 2>"$work/log" || echo refused
-  cut -d ' ' -f 1 "$CALLS"
+  cat "$CALLS"
 }
 uploaded="sha256:$(echo new | sha256sum | cut -d ' ' -f 1)
-copy"
+copy --all --preserve-digests oci-archive:image.tar docker://r/i:v1"
 expect "the image of a new version is uploaded" "$uploaded" "$(upload '' 'reading manifest v1 in r/i: manifest unknown')"
 expect "also the first of all" "$uploaded" \
   "$(upload '' 'Requesting bearer token: invalid status code from registry 403 (Forbidden)')"
+expect "in whichever way the registry says so" "$uploaded" "$(upload '' 'denied: permission_denied: read_package')"
 expect "and the same one again" "$uploaded" "$(upload new '')"
 expect "another image of a version is not" refused "$(upload old '')"
 expect "nor one while the registry fails" refused "$(upload old 'received unexpected HTTP status: 500 Internal Server Error')"

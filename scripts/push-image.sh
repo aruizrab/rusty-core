@@ -18,7 +18,7 @@ if published=$(skopeo inspect --raw "docker://$image:$tag" 2>"$errors" | sha256s
     { echo "error: $image:$tag exists already, and is another image" >&2; exit 1; }
 # Only these say that there is none. GitHub forbids to read a package that does not exist yet, and one
 # that we may not read, we may not write either.
-elif ! grep --quiet --extended-regexp 'manifest unknown|name unknown|403 \(Forbidden\)' "$errors"; then
+elif ! grep --quiet --extended-regexp 'manifest unknown|name unknown|denied|403 \(Forbidden\)' "$errors"; then
   cat "$errors" >&2
   echo "error: cannot tell whether $image:$tag exists, so nothing was uploaded" >&2
   exit 1
