@@ -50,7 +50,7 @@ this had [another review](https://github.com/aruizrab/rusty-core/issues/396) and
 
 | Interface | What goes in and out | Described in |
 |---|---|---|
-| Command line | `sim`, `validate`, `schema`; text and an exit code | [scenarios.md](scenarios.md#run) |
+| Command line | `sim`, `play`, `restore`, `fork`, `validate`, `schema`; text and an exit code | [scenarios.md](scenarios.md#run), [playing.md](playing.md) |
 | Scenario file | One YAML file, read whole and checked before anything runs | [scenarios.md](scenarios.md#format) |
 | Run directory | New files with the rights that the user's system gives by default. Nothing is overwritten | [datasets.md](datasets.md) |
 <<<<<<< HEAD

@@ -14,6 +14,8 @@ use serde::Serialize;
 /// A run that is being recorded.
 pub(crate) struct Recording<'a> {
     directory: PathBuf,
+    /// The directories above it that did not exist before, from the inside to the outside.
+    above: Vec<PathBuf>,
     recorder: Recorder<'a, BufWriter<File>, Create>,
     started_at: SystemTime,
     started: Instant,
@@ -45,6 +47,9 @@ impl<'a> Recording<'a> {
         directory: &Path,
         new: impl FnOnce(Create) -> io::Result<Recorder<'a, BufWriter<File>, Create>>,
     ) -> io::Result<Self> {
+        let missing = |path: &&Path| !path.as_os_str().is_empty() && !path.exists();
+        let above = directory.ancestors().skip(1).take_while(missing);
+        let above = above.map(Path::to_owned).collect();
         if let Some(parent) = directory.parent() {
             fs::create_dir_all(parent)?;
         }
@@ -58,6 +63,7 @@ impl<'a> Recording<'a> {
         Ok(Self {
             recorder: new(create)?,
             directory,
+            above,
             started_at: SystemTime::now(),
             started: Instant::now(),
         })
@@ -78,15 +84,24 @@ impl<'a> Recording<'a> {
         self.recorder.problem()
     }
 
-    /// Removes the directory, which has nothing but what was recorded.
+    /// Removes the directory, which has nothing but what was recorded, and those that were made for
+    /// it.
     pub(crate) fn abandon(self) -> io::Result<()> {
         let Self {
             recorder,
             directory,
+            above,
             ..
         } = self;
         drop(recorder);
-        fs::remove_dir_all(directory)
+        fs::remove_dir_all(directory)?;
+        for directory in above {
+            // Somebody else may use it by now.
+            if fs::remove_dir(directory).is_err() {
+                break;
+            }
+        }
+        Ok(())
     }
 
     /// Completes the directory and returns the checksum of the dataset.
