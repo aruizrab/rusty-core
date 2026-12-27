@@ -13,7 +13,7 @@ use super::complaints::Strangers;
 /// How many octets can wait, for each interface.
 const ROOM: usize = 4 * 1024 * 1024;
 /// What a message or packet counts in addition to its octets.
-const COST: usize = 128;
+pub(super) const COST: usize = 128;
 
 /// A place where the threads leave what arrives.
 #[derive(Default)]
