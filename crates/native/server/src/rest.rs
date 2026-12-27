@@ -287,7 +287,8 @@ async fn try_answer(
     if !route.method.is_server_streaming() {
         let answer = core.call(name, message).await?;
         let octets = answer.len();
-        let work = move || to_counted_json(&held, &output, &answer);
+        let only_reads = route.verb == Method::GET;
+        let work = move || to_counted_json(&held, only_reads, &output, &answer);
         let answer = routes.calls.translate(octets, work).await?;
         return Ok(respond(StatusCode::OK, JSON, answer.into()));
     }
@@ -439,12 +440,16 @@ fn add(
 /// The answer to a call that is no stream, which counts from now on.
 fn to_counted_json(
     held: &Held,
+    only_reads: bool,
     descriptor: &MessageDescriptor,
     message: &[u8],
 ) -> Result<Vec<u8>, Status> {
     // JSON is several times as long. Many answers can have come before the first of them is
-    // translated, so what all calls hold has to be looked at again.
-    held.check()?;
+    // translated, so what all calls hold has to be looked at again. But a call that has changed
+    // something must not look as if it had failed, and those have short answers.
+    if only_reads {
+        held.check()?;
+    }
     let mut answer = to_json(descriptor, message)?;
     answer.push(b'\n');
     held.add(answer.len());
@@ -546,10 +551,12 @@ mod tests {
         let other = budget.start(&connection, 0).unwrap();
         let held = budget.start(&connection, 0).unwrap();
         let before = held.octets();
-        let answer = to_counted_json(&held, &output, b"").unwrap();
+        let answer = to_counted_json(&held, true, &output, b"").unwrap();
         assert_eq!(held.octets(), before + answer.len());
         other.add(100_000);
-        let refused = to_counted_json(&held, &output, b"").unwrap_err();
+        let refused = to_counted_json(&held, true, &output, b"").unwrap_err();
         assert_eq!(refused.code(), Code::ResourceExhausted);
+        // This one has changed something, so it is too late to refuse it.
+        assert!(to_counted_json(&held, false, &output, b"").is_ok());
     }
 }

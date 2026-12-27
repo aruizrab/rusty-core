@@ -302,6 +302,18 @@ mod tests {
         )
     }
 
+    /// Returns the whole answer to a request.
+    async fn ask(address: std::net::SocketAddr, line: &str, body: &str) -> String {
+        let mut client = TcpStream::connect(address).await.unwrap();
+        let close = "\r\nConnection: close\r\n\r\n";
+        let head = head(line, body.len(), TOKEN).replace("\r\n\r\n", close);
+        client.write_all((head + body).as_bytes()).await.unwrap();
+        let mut answer = String::new();
+        let read = timeout(LONG, client.read_to_string(&mut answer)).await;
+        read.unwrap().unwrap();
+        answer
+    }
+
     /// Returns the status of the next answer, or nothing if the server hangs up.
     async fn status(client: &mut TcpStream) -> Option<String> {
         let mut start = [0; 12];
@@ -404,15 +416,6 @@ mod tests {
         const CREATE: &str = "POST /v1alpha1/runs";
         const NODES: &str = "GET /v1alpha1/runs/run-1/nodes?page_size=1000";
         const EVENTS: &str = "GET /v1alpha1/runs/run-1/events?stop_at_newest=true";
-        let ask = async |address, line: &str, body: &str| {
-            let mut client = TcpStream::connect(address).await.unwrap();
-            let head =
-                head(line, body.len(), TOKEN).replace("\r\n\r\n", "\r\nConnection: close\r\n\r\n");
-            client.write_all((head + body).as_bytes()).await.unwrap();
-            let mut answer = String::new();
-            let read = timeout(LONG, client.read_to_string(&mut answer)).await;
-            read.map(|_| answer)
-        };
         let scenario = include_str!("../../../../scenarios/two-groups.yaml")
             .replace("count: 30", "count: 600")
             .replace("every: 100ms", "every: 10ms");
@@ -437,15 +440,12 @@ mod tests {
                 ..LIMITS
             };
             let address = start(limits).await;
-            let answer = ask(address, CREATE, &short).await.unwrap();
+            let answer = ask(address, CREATE, &short).await;
             assert!(answer.contains("run-1"), "{answer}");
             let play = "POST /v1alpha1/runs/run-1:play";
-            ask(address, play, "{\"until_ns\":\"9000000000\"}")
-                .await
-                .unwrap();
+            ask(address, play, "{\"until_ns\":\"9000000000\"}").await;
             while !ask(address, "GET /v1alpha1/runs/run-1", "")
                 .await
-                .unwrap()
                 .contains("PAUSED")
             {}
 
@@ -456,15 +456,47 @@ mod tests {
                 "HTTP/1.1 200"
             };
             for (line, body) in [(CREATE, &*long), (NODES, "")] {
-                let answer = ask(address, line, body).await.unwrap();
+                let answer = ask(address, line, body).await;
                 assert!(answer.starts_with(status), "{line} {}", answer.len());
             }
             let events = timeout(wait(long_streams), ask(address, EVENTS, "")).await;
-            let has_ended = matches!(&events, Ok(Ok(events)) if events.contains("\"result\""));
+            let has_ended = matches!(&events, Ok(events) if events.contains("\"result\""));
             assert_eq!(has_ended, long_streams > 0);
-            let answer = ask(address, HELLO, "").await.unwrap();
+            let answer = ask(address, HELLO, "").await;
             assert!(answer.starts_with("HTTP/1.1 200"), "{answer}");
         }
+    }
+
+    /// Goes through the sizes around the limit, where the answer is what goes beyond it.
+    #[tokio::test]
+    async fn a_call_that_did_something_is_never_refused() {
+        // One after the other, so that nobody else holds anything.
+        let address = start(Limits {
+            connections: 1,
+            time_to_answer: LONG,
+            ..LIMITS
+        })
+        .await;
+        let scenario = include_str!("../../../../scenarios/one-gnb.yaml");
+        let create = serde_json::json!({ "scenario": scenario }).to_string();
+        let limit = LIMITS.octets / 4 * 5 - crate::budget::CALL;
+        let mut statuses = std::collections::BTreeSet::new();
+        for length in (limit - 1500..=limit).step_by(100) {
+            let padded = create.clone() + &" ".repeat(length - create.len());
+            let answer = ask(address, "POST /v1alpha1/runs", &padded).await;
+            let status = &answer[..12];
+            let runs = ask(address, "GET /v1alpha1/runs", "").await;
+            let exists = runs.contains("\"run-");
+            assert_eq!(status == "HTTP/1.1 200", exists, "{length} {answer} {runs}");
+            if let Some((_, run)) = runs.split_once("\"run\":\"") {
+                let run = run.split('"').next().unwrap();
+                let delete = format!("DELETE /v1alpha1/runs/{run}");
+                let deleted = ask(address, &delete, "").await;
+                assert!(deleted.starts_with("HTTP/1.1 200"), "{deleted}");
+            }
+            statuses.insert(status.to_owned());
+        }
+        assert!(statuses.iter().eq(["HTTP/1.1 200", "HTTP/1.1 429"]));
     }
 
     #[tokio::test]

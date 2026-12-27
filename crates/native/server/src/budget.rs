@@ -12,7 +12,7 @@ use hyper::body::Incoming;
 use tonic::Status;
 
 /// Roughly what a call takes besides its headers, its request and its answer.
-const CALL: usize = 16 << 10;
+pub(crate) const CALL: usize = 16 << 10;
 /// How much of an answer a connection takes at once.
 const PIECE: usize = 16 << 10;
 
