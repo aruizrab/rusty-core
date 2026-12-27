@@ -36,6 +36,7 @@
 //! The same goes for what one gNB tells another during a handover (§9.3.1.20 and §9.3.1.21).
 
 pub(crate) mod aper;
+mod bearers;
 mod cause;
 pub(crate) mod elements;
 pub(crate) mod error;
@@ -49,6 +50,7 @@ mod reset;
 pub(crate) mod session;
 pub(crate) mod table;
 
+pub use bearers::{BearerForwarding, BearerId, BearerToMove};
 pub use cause::{Cause, CauseMisc, CauseNas, CauseProtocol, CauseRadioNetwork, CauseTransport};
 pub use elements::{
     AmfUeNgapId, CellIdentity, Criticality, CriticalityDiagnostics, GlobalGnbId, IeDiagnostics,

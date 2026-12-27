@@ -135,7 +135,9 @@ use serde::{Deserialize, Serialize};
 
 use association::Association;
 use data_sessions::DataSessions;
-pub use interface::{Command, Event, Loss, Message, NewSession, NotSent, Operation, Timer};
+pub use interface::{
+    Command, Event, Loss, Message, NewSession, NotForwarded, NotSent, Operation, Timer,
+};
 pub use policy::{DataNetwork, SharedAddresses};
 pub use pool::{AddressRange, InvalidRange};
 use sessions::Session;
