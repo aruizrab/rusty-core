@@ -12,7 +12,7 @@ when a release opens its first network port**, with the command [`run`](run.md).
 follow from a seed, a list says who may attach, what strangers make the core remember has a limit, and recordings leave out permanent
 identities and packets by default. Phones reach real networks only
 if the configuration says so, and then only public addresses. Released programs still leave out the command `run`, until
-what [#369](https://github.com/aruizrab/rusty-core/issues/369) lists is done. Longer fuzzing is missing too ([#302](https://github.com/aruizrab/rusty-core/issues/302)). Whoever builds it reads that first.
+what [#369](https://github.com/aruizrab/rusty-core/issues/369) lists is done. Fuzzing of the functions behind the decoders is missing too ([#302](https://github.com/aruizrab/rusty-core/issues/302)). Whoever builds it reads that first.
 
 **It is not made for a production network**, now or with these fixed.
 
@@ -106,7 +106,7 @@ missing.
 
 | Threat | Likely | Damage | What stands in the way | Missing |
 |---|---|---|---|---|
-| A malformed message stops the core | High | **High** | Decoders return errors, set limits before they reserve memory and are fuzzed on each pull request. Scenarios can send damaged and random messages | **[#302](https://github.com/aruizrab/rusty-core/issues/302)** |
+| A malformed message stops the core | High | **High** | Decoders return errors, set limits before they reserve memory and are [fuzzed](fuzzing.md) on each pull request and for hours every night. Scenarios can send damaged and random messages | **[#302](https://github.com/aruizrab/rusty-core/issues/302)** |
 | A phone claims to be another one | Medium | **High** | 5G-AKA or EAP-AKA'. A new connection replaces the old one only after the phone has proved who it is. Answers are compared in constant time. After a handover, the simulated gNB does not check who arrives, and no simulated phone abuses that | **[#494](https://github.com/aruizrab/rusty-core/issues/494)** |
 | Someone changes or repeats the signaling of a phone | Medium | **High** | Integrity protection is always on (128-NIA2), a count is accepted once, and new keys come before the counts run out (TS 33.501 §6.4.3.2, TS 24.501 §4.4.3.5) | Other algorithms: **[#41](https://github.com/aruizrab/rusty-core/issues/41)** |
 | Someone follows a phone by its identity | Medium | Medium | SUCI with both profiles, on by default. Temporary identities are random and change with each registration (TS 33.501 §6.12.2 and §6.12.3) | In `run`, they come from the operating system |
@@ -162,6 +162,7 @@ missing.
 | A dependency or build tool turns hostile | Medium | **High** | Dependencies come only from crates.io, locked with checksums. Routine updates wait seven days. Known holes and withdrawn versions fail CI. Actions are pinned by commit. The job that builds can neither sign nor write | |
 | The code of a dependency uses the maintainer's access while an agent builds or tests | Low | **High** | Routine updates wait seven days. Agents do not run pull requests from forks and from Dependabot when they review | [#312](https://github.com/aruizrab/rusty-core/issues/312) |
 | Text on GitHub deceives an AI agent, which has the maintainer's access | High | **High** | Agents treat text from others as information, not orders ([AGENTS.md](../AGENTS.md)). A review counts only from the maintainer's account, pull requests from forks wait for the maintainer, and only the maintainer makes official releases. GitHub cannot enforce the last three | |
+| Somebody uses a fault that the nightly fuzzing found, before it is fixed | Low | Medium | The issue holds the input and the panic only [encrypted](fuzzing.md#when-something-was-found), and the log does not name the target. That there is a fault is public, and so is everything needed to look for it. The key is in the files of the maintainer's project, and opens nothing else | |
 | An agent merges a mistake or a hidden weakness | Medium | **High** | An agent with another model and no part in the work [reviews each change](review.md). GitHub demands that CI passes, which includes short fuzzing. The review and CodeQL are rules that agents follow | |
 | Someone takes over the maintainer's account | Low | **High** | Nobody can push to `main` without a pull request and passing checks. Published releases cannot be changed. An owner of the account can still switch both off | |
 | A pull request steals a secret or poisons a release | Medium | **High** | The repository has no stored secrets. Forks get a token that can only read, and a release uses no cache | |
