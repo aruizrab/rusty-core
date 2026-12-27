@@ -311,7 +311,7 @@ impl Configuration {
 }
 
 /// Reports a version of the file format that this program does not know.
-fn check_format(format: &Spanned<u32>, problems: &mut Problems) {
+pub(crate) fn check_format(format: &Spanned<u32>, problems: &mut Problems) {
     let found = format.value;
     if found != FORMAT {
         let message =
