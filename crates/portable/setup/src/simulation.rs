@@ -1,7 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::mem;
-use std::net::Ipv4Addr;
+use std::net::{Ipv4Addr, Ipv6Addr};
 use std::num::NonZeroU8;
 use std::slice;
 use std::sync::Arc;
@@ -10,7 +10,7 @@ use std::time::Duration;
 use rusty_core_amf as amf;
 use rusty_core_codec::{
     nas::{GmmCause, sm::SmCause},
-    ngap::{EncodeError, InvalidElement, NodeName},
+    ngap::{EncodeError, InvalidElement, NodeName, TunnelAddress},
     session::SessionType,
 };
 use rusty_core_gnb::{self as gnb, Gnb};
@@ -146,6 +146,7 @@ impl Simulation {
                 let neighbor = gnb::Neighbor {
                     plmn: network.plmn,
                     id: gnb.id,
+                    cell: cell(scenario, other),
                     tracking_area: gnb.tracking_area,
                     has_xn,
                 };
@@ -153,6 +154,8 @@ impl Simulation {
             });
             let node = Gnb::new(gnb::Config {
                 amf: AMF,
+                amf_address: TunnelAddress::V6(signaling_address(AMF)),
+                cell: cell(scenario, name),
                 name: NodeName::try_from(name.as_str())?,
                 id: gnb.id,
                 plmn: network.plmn,
@@ -506,6 +509,27 @@ const fn session_type(session_type: scenario::SessionType) -> SessionType {
         scenario::SessionType::Ipv4v6 => SessionType::Ipv4v6,
         scenario::SessionType::Ethernet => SessionType::Ethernet,
         scenario::SessionType::Unstructured => SessionType::Unstructured,
+    }
+}
+
+/// The address of a node where captures show signaling: its identifier in the range that is
+/// reserved for documentation (RFC 3849), so that it belongs to nobody.
+#[must_use]
+pub fn signaling_address(node: NodeId) -> Ipv6Addr {
+    const PREFIX: u128 = 0x2001_0db8 << 96;
+    Ipv6Addr::from_bits(PREFIX | u128::from(node.as_u64()))
+}
+
+/// What the keys of phones depend on. Cells are numbered in the order of the gNBs.
+fn cell(scenario: &Scenario, gnb: &Name) -> gnb::Cell {
+    /// How many identities there are (TS 38.331 §6.3.2).
+    const IDENTITIES: usize = 1008;
+    let number = scenario.gnbs.keys().position(|other| other == gnb);
+    let pci = number.unwrap_or_default() % IDENTITIES;
+    gnb::Cell {
+        pci: u16::try_from(pci).unwrap_or_default(),
+        // Without a radio model, no phone moves.
+        arfcn: scenario.radio.as_ref().map_or(0, |radio| radio.channel),
     }
 }
 

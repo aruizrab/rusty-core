@@ -537,6 +537,7 @@ dependencies = [
  "rand_chacha",
  "rand_core",
  "rusty-core-codec",
+ "rusty-core-crypto",
  "rusty-core-node",
  "rusty-core-sctp",
  "rusty-core-types",

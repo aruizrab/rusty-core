@@ -26,10 +26,23 @@ impl Subscriber {
     }
 }
 
+/// How a phone and its home network prove to each other who they are (TS 33.501 §6.1.1.1).
+/// The home network decides, because every phone can do both.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Method {
+    /// 5G-AKA.
+    #[default]
+    FiveGAka,
+    /// EAP-AKA'.
+    EapAkaPrime,
+}
+
 /// The authentication subscription (TS 29.505 §5.4.2.2). The algorithm is always
 /// Milenage.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Authentication {
+    /// How to authenticate the phone.
+    pub method: Method,
     /// The permanent key, which the SIM also has.
     #[serde(with = "exposed")]
     pub k: K,
@@ -49,6 +62,7 @@ mod tests {
     fn subscriber() -> Subscriber {
         Subscriber {
             authentication: Authentication {
+                method: Method::EapAkaPrime,
                 k: K::from_bytes([0xab; 16]),
                 opc: Opc::from_bytes([0xcd; 16]),
                 sqn: SequenceNumber::default().next().unwrap(),

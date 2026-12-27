@@ -16,7 +16,7 @@ use rusty_core_codec::{
     },
     sbi::{
         Challenge,
-        nausf::{self, AuthCtxId, Authentication, Confirmation},
+        nausf::{self, AuthCtxId, Authentication, Confirmation, Method},
         nnssf,
         nudm::{self, AccessData, SubscribedSlices},
     },
@@ -362,8 +362,10 @@ impl Network {
         };
         let result = Ok(Authentication {
             context: CONTEXT,
-            challenge: CHALLENGE,
-            hxres_star: HresStar::derive(&CHALLENGE.rand, &ResStar::from_bytes(RES_STAR)),
+            method: Method::FiveGAka {
+                challenge: CHALLENGE,
+                hxres_star: HresStar::derive(&CHALLENGE.rand, &ResStar::from_bytes(RES_STAR)),
+            },
         });
         let answer = nausf::Message::AuthenticateResponse(question.respond(result));
         self.send(AUSF, Sent::Nausf(answer))
@@ -382,7 +384,7 @@ impl Network {
     }
 
     pub(crate) fn respond(&mut self) -> Log {
-        self.say(AuthenticationResponse { res_star: RES_STAR })
+        self.say(AuthenticationResponse::ResStar(RES_STAR))
     }
 
     /// From a challenge to a Security Mode Command.

@@ -130,6 +130,21 @@
         }
       ]
     },
+    "Authentication": {
+      "description": "How a phone and the core authenticate each other (TS 33.501 §6.1.3).",
+      "oneOf": [
+        {
+          "const": "5g_aka",
+          "description": "5G-AKA, in which the serving network also checks the answer of the phone.",
+          "type": "string"
+        },
+        {
+          "const": "eap_aka_prime",
+          "description": "EAP-AKA', in which only the home network checks it.",
+          "type": "string"
+        }
+      ]
+    },
     "BurstFile": {
       "additionalProperties": false,
       "description": "Packets that are sent at once.",
@@ -448,6 +463,11 @@
           "$ref": "#/$defs/ArrivalFile",
           "description": "When the phones register."
         },
+        "authentication": {
+          "$ref": "#/$defs/Authentication",
+          "default": "5g_aka",
+          "description": "How these phones and the core authenticate each other."
+        },
         "count": {
           "description": "How many phones the group has. All groups together have at most 500000.",
           "format": "uint32",
@@ -727,6 +747,11 @@
     "PhoneFile": {
       "additionalProperties": false,
       "properties": {
+        "authentication": {
+          "$ref": "#/$defs/Authentication",
+          "default": "5g_aka",
+          "description": "How this phone and the core authenticate each other."
+        },
         "gnb": {
           "$ref": "#/$defs/Name",
           "description": "Name of the gNB it connects to."

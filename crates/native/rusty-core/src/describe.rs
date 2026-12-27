@@ -143,6 +143,14 @@ fn message_name(message: &Message) -> String {
             nausf::Message::ConfirmResponse(Response { result: Err(_), .. }) => {
                 "authentication confirmation error"
             }
+            nausf::Message::ContinueEap(_) => "EAP response",
+            nausf::Message::ContinueEapResponse(Response { result, .. }) => match result {
+                Ok(nausf::EapStep::Request(_)) => "EAP request",
+                Ok(nausf::EapStep::Success { .. } | nausf::EapStep::Failure(_)) => {
+                    "authentication result"
+                }
+                Err(_) => "authentication error",
+            },
         }
         .to_owned(),
         Message::Nnssf(message) => nnssf_name(message).to_owned(),
@@ -704,11 +712,16 @@ fn gnb_event(event: &gnb::Event, names: &BTreeMap<NodeId, String>) -> String {
         gnb::Event::SessionReleased { phone, session } => {
             format!("released data session {session} of {}", name(phone))
         }
-        gnb::Event::HandoverRequested { phone, to } => {
-            format!("wants to hand {} over to {}", name(phone), name(to))
+        gnb::Event::HandoverRequested { phone, to, path } => {
+            format!(
+                "wants to hand {} over to {} over {path:?}",
+                name(phone),
+                name(to)
+            )
         }
         gnb::Event::HandoverFailed { phone, cause } => {
-            format!("keeps {}: {}", name(phone), reason(*cause))
+            let cause = cause.map_or_else(|| reason(None), why_not);
+            format!("keeps {}: {cause}", name(phone))
         }
         gnb::Event::PhoneSentAway { phone, to } => {
             format!("sent {} to {}", name(phone), name(to))
@@ -717,10 +730,13 @@ fn gnb_event(event: &gnb::Event, names: &BTreeMap<NodeId, String>) -> String {
             format!("expects phone {} from another gNB", ran_ue_id.0)
         }
         gnb::Event::PhoneNotTaken { cause } => {
-            format!("cannot take a phone from another gNB: {cause:?}")
+            format!("cannot take a phone from another gNB: {}", why_not(*cause))
         }
         gnb::Event::PhoneArrived { phone, ran_ue_id } => {
             format!("took over {} as phone {}", name(phone), ran_ue_id.0)
+        }
+        gnb::Event::PathSwitched { phone } => {
+            format!("gets the packets for {} from the core now", name(phone))
         }
         gnb::Event::PhoneNotArrived { ran_ue_id } => {
             format!("waited in vain for phone {}", ran_ue_id.0)
@@ -803,9 +819,8 @@ fn phone_event(event: &ue::Event, names: &BTreeMap<NodeId, String>) -> Option<St
         // Like the measurements of the network, there are too many.
         ue::Event::Measured { .. } => return None,
         ue::Event::NetworkAuthenticated => "believes the network and answers it".to_owned(),
-        ue::Event::ChallengeRefused(cause) => {
-            format!("does not accept the challenge of the network: {cause:?}")
-        }
+        ue::Event::ChallengeRefused(cause) => refused_challenge(&format!("{cause:?}")),
+        ue::Event::EapChallengeRefused(refusal) => refused_challenge(eap_refusal(*refusal)),
         ue::Event::Secured { ciphering } => {
             let how = match ciphering {
                 NasAlgorithm::Null => "without encryption",
@@ -902,6 +917,18 @@ fn phone_event(event: &ue::Event, names: &BTreeMap<NodeId, String>) -> Option<St
     })
 }
 
+fn refused_challenge(why: &str) -> String {
+    format!("does not accept the challenge of the network: {why}")
+}
+
+fn eap_refusal(refusal: ue::EapRefusal) -> &'static str {
+    match refusal {
+        ue::EapRefusal::NotAccepted => "its home network did not make it, or not for this network",
+        ue::EapRefusal::WrongSequenceNumber => "its sequence number does not fit",
+        ue::EapRefusal::Unusable => "it cannot be read, or was changed on the way",
+    }
+}
+
 /// An IPv6 address is not complete yet, so this shows the link-local one
 /// (TS 24.501 §9.11.4.10).
 fn show(address: PduAddress) -> String {
@@ -922,6 +949,13 @@ fn reason(cause: Option<ngap::Cause>) -> String {
 
 fn xn_reason(cause: Option<xnap::Cause>) -> String {
     given(cause)
+}
+
+fn why_not(cause: gnb::HandoverCause) -> String {
+    match cause {
+        gnb::HandoverCause::N2(cause) => format!("{cause:?}"),
+        gnb::HandoverCause::Xn(cause) => format!("{cause:?}"),
+    }
 }
 
 fn given(cause: Option<impl fmt::Debug>) -> String {

@@ -12,7 +12,7 @@ use rusty_core_codec::{
         UeSecurityCapabilities,
     },
     sbi::{
-        RequestId, Response,
+        Challenge, RequestId, Response,
         nausf::{self, Confirmation},
         nudm,
     },
@@ -392,6 +392,7 @@ fn the_key_of_a_phone_stays_out_of_what_is_shown_or_stored() {
 #[derive(Default)]
 struct KeyLog {
     log: Log,
+    /// With EAP-AKA', CK' and IK' instead.
     k_ausf: Vec<[u8; 32]>,
     k_seaf: Vec<[u8; 32]>,
     k_gnb: Vec<[u8; 32]>,
@@ -407,11 +408,23 @@ impl Observer<AnyNode> for KeyLog {
             Message::Nudm(nudm::Message::GenerateAuthDataResponse(Response {
                 result: Ok(data),
                 ..
-            })) => self.k_ausf.push(*data.vector.k_ausf.as_bytes()),
-            Message::Nausf(nausf::Message::ConfirmResponse(Response {
-                result: Ok(Confirmation::Success { k_seaf, .. }),
-                ..
-            })) => self.k_seaf.push(*k_seaf.as_bytes()),
+            })) => self.k_ausf.push(match &data.vector {
+                nudm::Vector::FiveGAka(vector) => *vector.k_ausf.as_bytes(),
+                nudm::Vector::EapAkaPrime(vector) => {
+                    let keys = [*vector.ck_prime.as_bytes(), *vector.ik_prime.as_bytes()];
+                    keys.concat().try_into().expect("twice 16 octets")
+                }
+            }),
+            Message::Nausf(
+                nausf::Message::ConfirmResponse(Response {
+                    result: Ok(Confirmation::Success { k_seaf, .. }),
+                    ..
+                })
+                | nausf::Message::ContinueEapResponse(Response {
+                    result: Ok(nausf::EapStep::Success { k_seaf, .. }),
+                    ..
+                }),
+            ) => self.k_seaf.push(*k_seaf.as_bytes()),
             Message::N2(octets) => {
                 if let ngap::Message::InitialContextSetupRequest(request) =
                     ngap::Message::decode(octets).expect("valid NGAP").message
@@ -441,8 +454,18 @@ fn contains(line: &str, key: &[u8]) -> bool {
 /// search finds a key.
 #[test]
 fn no_key_is_shown_or_stored() {
+    keys_stay_hidden(&pings(), &["K_AUSF"]);
+    let eap = pings().replace(
+        "gnb: gnb-1",
+        "gnb: gnb-1\n    authentication: eap_aka_prime",
+    );
+    keys_stay_hidden(&eap, &["CK'", "IK'"]);
+}
+
+/// `names` are those of the keys that the UDM gives the AUSF.
+fn keys_stay_hidden(yaml: &str, names: &[&str]) {
     let scenario = Scenario::parse(ONE_REGISTRATION).expect("a valid scenario");
-    let mut sim = simulation(&pings()).sim;
+    let mut sim = simulation(yaml).sim;
     let mut log = KeyLog::default();
     let mut snapshots = Vec::new();
     while goes_on(&sim, Time::from_nanos(2_000_000_000)) {
@@ -465,10 +488,11 @@ fn no_key_is_shown_or_stored() {
     let k_nas_enc = KNasEnc::derive(&k_amf, NasAlgorithm::Aes);
     let (_, home_network_key) = home_network_key(&scenario).expect("phones conceal themselves");
 
-    for (name, key) in [
+    let from_the_udm = names.iter().copied();
+    let from_the_udm = from_the_udm.zip(k_ausf.chunks(k_ausf.len() / names.len()));
+    let others = [
         ("K", &k.as_bytes()[..]),
         ("OPc", opc.as_bytes()),
-        ("K_AUSF", &k_ausf),
         ("K_SEAF", &k_seaf),
         ("K_AMF", k_amf.as_bytes()),
         ("K_NASint", k_nas_int.as_bytes()),
@@ -478,7 +502,8 @@ fn no_key_is_shown_or_stored() {
             "the key of the home network",
             home_network_key.private_key.as_bytes(),
         ),
-    ] {
+    ];
+    for (name, key) in from_the_udm.chain(others) {
         let in_snapshot = snapshots.iter().any(|snapshot| contains(snapshot, key));
         assert!(in_snapshot, "no snapshot has {name}");
         let leak = log.log.all.iter().find(|line| contains(line, key));
@@ -901,17 +926,21 @@ fn a_phone_that_the_core_refuses_learns_why() {
         ("wrong_key", ue::Failure::AuthenticationRejected),
         ("unknown", ue::Failure::Rejected(GmmCause::IllegalUe)),
     ] {
-        let line = format!("gnb: gnb-1\n    subscription: {subscription}");
-        let mut simulation = simulation(&ONE_REGISTRATION.replace("gnb: gnb-1", &line));
-        let phone = node(&simulation, "phone-1");
-        assert_eq!(simulation.registered_at_end, [].into());
+        for method in ["5g_aka", "eap_aka_prime"] {
+            let line = format!(
+                "gnb: gnb-1\n    subscription: {subscription}\n    authentication: {method}"
+            );
+            let mut simulation = simulation(&ONE_REGISTRATION.replace("gnb: gnb-1", &line));
+            let phone = node(&simulation, "phone-1");
+            assert_eq!(simulation.registered_at_end, [].into());
 
-        let reports = run(&mut simulation.sim).reports;
+            let reports = run(&mut simulation.sim).reports;
 
-        assert!(!is_registered(&simulation.sim, phone));
-        assert_eq!(amf(&simulation).connected_phones(), 0);
-        let failed = Event::Phone(ue::Event::RegistrationFailed(failure));
-        assert!(reports.contains(&failed), "{reports:?}");
+            assert!(!is_registered(&simulation.sim, phone));
+            assert_eq!(amf(&simulation).connected_phones(), 0);
+            let failed = Event::Phone(ue::Event::RegistrationFailed(failure));
+            assert!(reports.contains(&failed), "{reports:?}");
+        }
     }
 }
 
@@ -1020,8 +1049,10 @@ fn challenge(known: &rusty_core_udm::Authentication) -> nas::Message {
     let request = AuthenticationRequest {
         key_set: KeySet::native(0).expect("a valid number"),
         abba: vec![0, 0],
-        rand,
-        autn: autn.try_into().expect("16 octets"),
+        challenge: nas::AuthenticationChallenge::FiveGAka(Challenge {
+            rand,
+            autn: autn.try_into().expect("16 octets"),
+        }),
     };
     request.into()
 }

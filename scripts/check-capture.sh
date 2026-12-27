@@ -80,6 +80,16 @@ for type in 0x5e 0x42 0x43; do
   done
 done
 
+# With EAP-AKA', a request, a response and a success cross N1 and N2.
+sed 's/^    gnb: gnb-1$/&\n    authentication: eap_aka_prime/' "$scenario" >"$work/eap.yaml"
+record "$work/eap.yaml" "$work/eap"
+for interface in n1 n2; do
+  dissect "$interface" "$work/eap/$interface.pcapng" "$(count "$interface" "$work/eap")"
+  codes=$(tshark -r "$work/eap/$interface.pcapng" -Y eap -T fields -e eap.code 2>/dev/null | xargs)
+  [[ $codes == '1 2 3' ]] ||
+    { echo "error: Wireshark finds EAP packets with the codes '$codes' on $interface" >&2; exit 1; }
+done
+
 # The decrypted copy needs neither keys nor an option. The severity of a comment is 0x100000. Every
 # message has a type there, and not in the capture of what was sent.
 open='nas-5gs.mm.message_type && !(_ws.expert.severity > 0x100000)'

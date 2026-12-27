@@ -56,15 +56,37 @@ impl Connections {
     /// Numbers count up, so that one is not used again soon after it became free
     /// (TS 38.413 §10.6).
     pub(crate) fn add(&mut self, phone: NodeId, now: Time) -> RanUeNgapId {
-        self.create(Some(phone), None, now)
+        let ran_id = self.reserve();
+        self.insert(Connection {
+            phone: Some(phone),
+            ran_id,
+            amf_id: None,
+            since: now,
+        });
+        ran_id
     }
 
-    /// Gives a number to a phone that is still at another gNB. The AMF has one for it already,
-    /// which no other phone here may have.
+    /// Takes a number for a phone that may get no connection.
+    pub(crate) fn reserve(&mut self) -> RanUeNgapId {
+        while self.by_ran_id.contains_key(&RanUeNgapId(self.next_id)) {
+            self.next_id = self.next_id.wrapping_add(1);
+        }
+        let ran_id = RanUeNgapId(self.next_id);
+        self.next_id = self.next_id.wrapping_add(1);
+        ran_id
+    }
+
+    /// Adds a phone that is still at another gNB, with a number from [`Self::reserve`]. The AMF has
+    /// one for it already, which no other phone here may have.
     ///
     /// Call [`Self::wait_for`] or [`Self::remove`] next.
-    pub(crate) fn expect(&mut self, amf_id: AmfUeNgapId, now: Time) -> RanUeNgapId {
-        self.create(None, Some(amf_id), now)
+    pub(crate) fn expect(&mut self, ran_id: RanUeNgapId, amf_id: AmfUeNgapId, now: Time) {
+        self.insert(Connection {
+            phone: None,
+            ran_id,
+            amf_id: Some(amf_id),
+            since: now,
+        });
     }
 
     /// Waits for a phone that is still at another gNB, like for the end of one that is gone.
@@ -87,26 +109,6 @@ impl Connections {
         connection.since = now;
         self.by_phone.insert(phone, ran_id);
         Some((amf_id, ran_id, lost))
-    }
-
-    fn create(
-        &mut self,
-        phone: Option<NodeId>,
-        amf_id: Option<AmfUeNgapId>,
-        since: Time,
-    ) -> RanUeNgapId {
-        while self.by_ran_id.contains_key(&RanUeNgapId(self.next_id)) {
-            self.next_id = self.next_id.wrapping_add(1);
-        }
-        let ran_id = RanUeNgapId(self.next_id);
-        self.next_id = self.next_id.wrapping_add(1);
-        self.insert(Connection {
-            phone,
-            ran_id,
-            amf_id,
-            since,
-        });
-        ran_id
     }
 
     fn insert(&mut self, connection: Connection) {

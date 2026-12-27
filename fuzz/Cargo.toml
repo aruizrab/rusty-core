@@ -18,6 +18,7 @@ peak_alloc = "0.3.0"
 rand_chacha = { version = "0.10.0", default-features = false }
 rand_core = { version = "0.10.1", default-features = false }
 rusty-core-codec = { path = "../crates/pure/codec" }
+rusty-core-crypto = { path = "../crates/pure/crypto" }
 rusty-core-node = { path = "../crates/pure/node" }
 rusty-core-sctp = { path = "../crates/pure/sctp" }
 rusty-core-types = { path = "../crates/pure/types" }
@@ -39,6 +40,13 @@ bench = false
 [[bin]]
 name = "nas"
 path = "fuzz_targets/nas.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "eap"
+path = "fuzz_targets/eap.rs"
 test = false
 doc = false
 bench = false

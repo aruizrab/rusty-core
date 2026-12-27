@@ -16,7 +16,12 @@ dissect() {
   local fault='_ws.expert'
   case $protocol in
     # The payload protocol identifier 60 is that of NGAP (TS 38.412 §7).
-    ngap) transport=(-S '38412,38412,60') ;;
+    # Each NAS message is sent twice, the second time with a code that protects it. For EAP, that is a
+    # retransmission, which is worth a note to Wireshark.
+    ngap)
+      transport=(-S '38412,38412,60')
+      fault='(_ws.expert && !(count(_ws.expert) == 1 && eap.retransmission))'
+      ;;
     # That of XnAP, and its port (TS 38.422 §7).
     xnap) transport=(-S '38422,38422,61') ;;
     # Wireshark 4.2 reads two octets of the CP Function Features and has a note on the

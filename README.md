@@ -39,7 +39,7 @@ research, machine learning on network data, and tests.
 | Works today | Planned, not there yet |
 |---|---|
 | AMF, SMF, UPF, AUSF, UDM and NSSF | [Outside simulators such as UERANSIM connect](docs/goals.md#outside-simulators-connect-to-the-core) |
-| Registration with 5G-AKA and encrypted identities | [A web console for saved runs](docs/goals.md#a-saved-run-opens-in-the-browser) |
+| Registration with 5G-AKA or EAP-AKA', and encrypted identities | [A web console for saved runs](docs/goals.md#a-saved-run-opens-in-the-browser) |
 | IPv4 data sessions with traffic | [A live core in the browser](docs/goals.md#a-live-core-runs-in-the-browser) |
 | Groups of phones, faults and misbehaving phones | [Phones that move between cells](docs/goals.md#phones-move-between-cells) |
 

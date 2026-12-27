@@ -64,6 +64,7 @@ impl Side {
 ///     key_set: KeySet::native(0).unwrap(),
 ///     replayed_capability: UeSecurityCapability::nr(0xA0, 0x20),
 ///     resend_request: false,
+///     eap: None,
 /// });
 /// let mut network = SecurityContext::new(Side::Network, &k_amf, NasAlgorithm::Aes);
 /// let octets = network.protect(&command)?;

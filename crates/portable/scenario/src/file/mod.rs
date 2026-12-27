@@ -13,8 +13,9 @@ use serde_saphyr::options::MergeKeyPolicy;
 use serde_saphyr::{Budget, Location, Spanned, UserMessageFormatter};
 
 use crate::{
-    Action, Capture, Gnb, Interface, MEASURE_EVERY, Misbehavior, MisbehaviorKind, Name, Network,
-    OpenSession, Phone, Problem, Scenario, Security, SessionType, Step, Stop, Subscription,
+    Action, Authentication, Capture, Gnb, Interface, MEASURE_EVERY, Misbehavior, MisbehaviorKind,
+    Name, Network, OpenSession, Phone, Problem, Scenario, Security, SessionType, Step, Stop,
+    Subscription,
 };
 
 mod faults;
@@ -162,6 +163,9 @@ struct PhoneFile {
         transform = without_default
     )]
     requested_slices: Option<Spanned<Vec<Spanned<Snssai>>>>,
+    /// How this phone and the core authenticate each other.
+    #[serde(default, deserialize_with = "word")]
+    authentication: Authentication,
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -912,6 +916,7 @@ impl File {
                 supi: phone.supi.value,
                 gnb: phone.gnb.value,
                 subscription: phone.subscription,
+                authentication: phone.authentication,
                 slice: None,
                 requested_slices: requested_slices(phone.requested_slices),
                 movement: None,
