@@ -124,23 +124,6 @@ The web console interacts with a live core, on the user's machine or in the brow
 - A core on the user's machine, with the command `serve`: [#61](https://github.com/aruizrab/rusty-core/issues/61)
 - A core in the browser: [#63](https://github.com/aruizrab/rusty-core/issues/63)
 
-### AI agents operate the core
-
-**Achieved when:** An LLM agent diagnoses and repairs an injected fault through MCP, and every action it took is in the audit log.
-
-gRPC, REST and MCP expose read state, operator actions (config, policy, handover, scale or restart) and scenario actions (inject fault, spawn UEs, pause, step, snapshot, fork) on a live core, separated by role, policy-checked and written to a hash-chained audit log.
-
-LLM agents get MCP tools. Reinforcement learning gets a Gym-style reset/step wrapper. Language models get a corpus exporter for next-message, masked-IE, cause-prediction and RCA Q&A tasks.
-
-- MCP server and tools: [#194](https://github.com/aruizrab/rusty-core/issues/194)
-- Operator actions: config, policy, handover, scale, restart, also in the timeline of a scenario and as events: [#184](https://github.com/aruizrab/rusty-core/issues/184)
-- Separated by role and policy-checked: [#195](https://github.com/aruizrab/rusty-core/issues/195)
-- Hash-chained audit log: [#196](https://github.com/aruizrab/rusty-core/issues/196), [#70](https://github.com/aruizrab/rusty-core/issues/70)
-- Gym-style wrapper: [#197](https://github.com/aruizrab/rusty-core/issues/197)
-- Corpus exporter with the four tasks: [#198](https://github.com/aruizrab/rusty-core/issues/198)
-- A scored example of an agent at work: [#199](https://github.com/aruizrab/rusty-core/issues/199)
-- `sim` runs many isolated scenarios per process: [#183](https://github.com/aruizrab/rusty-core/issues/183)
-
 ### Phones move between cells
 
 **Achieved when:** Groups of phones move under a radio model, and are handed over over Xn and N2 without losing their sessions.
@@ -152,6 +135,15 @@ Lightweight gNB and UE state machines with UE profiles (device class, slice, mob
 - Handover over Xn and N2, with its keys: [#203](https://github.com/aruizrab/rusty-core/issues/203), [#84](https://github.com/aruizrab/rusty-core/issues/84)
 - AMF: phones sleep and wake: [#157](https://github.com/aruizrab/rusty-core/issues/157), [#200](https://github.com/aruizrab/rusty-core/issues/200)
 - The UPF buffers packets for sleeping phones: [#161](https://github.com/aruizrab/rusty-core/issues/161)
+
+### Slices and policies change during a run
+
+**Achieved when:** An NSSF chooses slices and a PCF decides policy, and a change of policy reaches open sessions.
+
+- PCF: [#204](https://github.com/aruizrab/rusty-core/issues/204)
+- NSSF: [#205](https://github.com/aruizrab/rusty-core/issues/205)
+- Phones learn which slices were refused: [#121](https://github.com/aruizrab/rusty-core/issues/121)
+- Flows with a guaranteed rate: [#143](https://github.com/aruizrab/rusty-core/issues/143)
 
 ### A scenario describes whatever happens in a network
 
@@ -193,14 +185,22 @@ Even ranges do not give even results. So after a batch, the results show what re
 - A forecast of time, memory and disk: [#702](https://github.com/aruizrab/rusty-core/issues/702)
 - A guide for servers and Kubernetes jobs, which CI tries: [#703](https://github.com/aruizrab/rusty-core/issues/703)
 
-### Slices and policies change during a run
+### AI agents operate the core
 
-**Achieved when:** An NSSF chooses slices and a PCF decides policy, and a change of policy reaches open sessions.
+**Achieved when:** An LLM agent diagnoses and repairs an injected fault through MCP, and every action it took is in the audit log.
 
-- PCF: [#204](https://github.com/aruizrab/rusty-core/issues/204)
-- NSSF: [#205](https://github.com/aruizrab/rusty-core/issues/205)
-- Phones learn which slices were refused: [#121](https://github.com/aruizrab/rusty-core/issues/121)
-- Flows with a guaranteed rate: [#143](https://github.com/aruizrab/rusty-core/issues/143)
+gRPC, REST and MCP expose read state, operator actions (config, policy, handover, scale or restart) and scenario actions (inject fault, spawn UEs, pause, step, snapshot, fork) on a live core, separated by role, policy-checked and written to a hash-chained audit log.
+
+LLM agents get MCP tools. Reinforcement learning gets a Gym-style reset/step wrapper. Language models get a corpus exporter for next-message, masked-IE, cause-prediction and RCA Q&A tasks.
+
+- MCP server and tools: [#194](https://github.com/aruizrab/rusty-core/issues/194)
+- Operator actions: config, policy, handover, scale, restart, also in the timeline of a scenario and as events: [#184](https://github.com/aruizrab/rusty-core/issues/184)
+- Separated by role and policy-checked: [#195](https://github.com/aruizrab/rusty-core/issues/195)
+- Hash-chained audit log: [#196](https://github.com/aruizrab/rusty-core/issues/196), [#70](https://github.com/aruizrab/rusty-core/issues/70)
+- Gym-style wrapper: [#197](https://github.com/aruizrab/rusty-core/issues/197)
+- Corpus exporter with the four tasks: [#198](https://github.com/aruizrab/rusty-core/issues/198)
+- A scored example of an agent at work: [#199](https://github.com/aruizrab/rusty-core/issues/199)
+- `sim` runs many isolated scenarios per process: [#183](https://github.com/aruizrab/rusty-core/issues/183)
 
 ### One scenario mixes 3GPP releases
 
