@@ -279,6 +279,8 @@ A name is made of `fivegs`, what is measured, and the name of the measurement in
 A counter goes on over the whole run, so ask for the `rate` or `increase` of it. Labels are `node`, and
 `snssai` for the slice or `cause`.
 
+A core in real time also [answers Prometheus while it runs](run.md#prometheus).
+
 The format wants all values of a measurement together, so the program keeps them in memory until the
 run ends. That is nothing with an interval of 1 second. With one of 1 ms, it takes about 1 MiB for
 every 4 seconds of the run.

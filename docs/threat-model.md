@@ -35,7 +35,7 @@ what [#369](https://github.com/aruizrab/rusty-core/issues/369) lists is done. Lo
 | Phone | Registers, opens data sessions, sends packets | No, not even after it has proved who it is |
 | gNB | Attaches to the AMF, passes on messages, carries packets to the UPF | With the phones that it serves. It can also take over any other phone, by saying that it moved there ([see below](#the-network-of-the-core)) |
 | Data network | Answers the packets of phones | No |
-| Another user or program on the same machine | Sends to the ports of `run`, also when only this machine reaches them. Reads recordings, if the user's system lets others read new files | No. `run` does not warn about it, except when others can read the file with keys |
+| Another user or program on the same machine | Sends to the ports of `run`, also when only this machine reaches them. Reads recordings, if the user's system lets others read new files | No. `run` does not warn about it, except when others can read the file with keys ([#518](https://github.com/aruizrab/rusty-core/issues/518)) |
 | Another network (planned): another operator, 4G or voice | Serves our phones, or sends us theirs | No. It may act only for itself, after it proved who it is |
 | Core function | Serves the other functions | Yes in one process. Between processes only after it proved who it is (planned) |
 | Person or AI agent on the control API (planned) | Reads state, operates the core, changes the experiment | As far as their role goes |
@@ -60,6 +60,7 @@ what [#369](https://github.com/aruizrab/rusty-core/issues/369) lists is done. Lo
 | N2 (SCTP 38412) and N3 (UDP 2152) | Only in programs that were built with `run`. Whoever reaches the ports can send to them, or only the gNBs on a list. Without a configured address, that is only the same machine | [run.md](run.md) |
 | Configuration and keys of `run` | Two YAML files, read whole and checked before a socket opens. It warns if others can read the keys | [run.md](run.md#configuration) |
 | N6 to real networks | Only in programs that were built with `run`, and only if the configuration opens it. Pings, UDP and TCP of phones, from ordinary sockets of the program, or all their IPv4 packets through a TUN device that somebody made for it | [run.md](run.md#real-networks) |
+| Measurements for Prometheus (TCP 9464) | Only in programs that were built with `run`, and only if the configuration opens it. Whoever reaches the port can read them, by default only the same machine | [run.md](run.md#prometheus) |
 | Release files | Signed programs for Linux, published since v0.2.0 | [README.md](../README.md#download-and-verify) |
 | Container image | Only built by users themselves. It has no shell, runs as a normal user and can use only `NET_RAW`. The keys in `deploy` are public, for simulators on the same machine | [container.md](container.md) |
 
@@ -67,7 +68,6 @@ what [#369](https://github.com/aruizrab/rusty-core/issues/369) lists is done. Lo
 
 | Interface | Milestone | Who can send to it | Protection |
 |---|---|---|---|
-| Measurements for Prometheus | Outside simulators connect to the core | Whoever reaches the port | Local machine only unless configured otherwise, and no identities ([#310](https://github.com/aruizrab/rusty-core/issues/310)) |
 | N2 (SCTP 38412) and N3 (UDP 2152) in released programs | Outside simulators connect to the core | Whoever reaches the port, or whoever has an address on the list of gNBs | The network around it. Encryption is [left to the operator](run.md#who-may-attach) |
 | Recordings opened in the console | A saved run opens in the browser | Whoever made the recording | [#299](https://github.com/aruizrab/rusty-core/issues/299) |
 | Published container image | Outside simulators connect to the core | | Signed provenance ([#460](https://github.com/aruizrab/rusty-core/issues/460)) |
@@ -133,6 +133,7 @@ missing.
 | Another operator's network asks for data of subscribers that are not there, or claims to be a third one | Medium | **High** | Not built yet. TS 33.501 §5.9.3.2 asks the edge to check who sends, and to limit how much | **[#286](https://github.com/aruizrab/rusty-core/issues/286)** |
 | Someone reads or forges what the core exchanges with a 4G network or an IMS | Medium | **High** | Not built yet. TS 33.501 §9.5 asks for protection, unless the place is physically secure | **[#288](https://github.com/aruizrab/rusty-core/issues/288)**, **[#287](https://github.com/aruizrab/rusty-core/issues/287)** |
 | SCTP is flooded or its packets forged | Medium | Medium | Only programs that were built with `run` open it. In our own SCTP a stranger costs no memory until it returns a signed cookie, and everything a peer can make us keep or send for one packet has a limit. Fuzzed on each pull request. The code that opens the sockets stops reading while too much waits for the core, and with the kernel's SCTP a slow peer has a buffer of its own. For a normal user, the right to open raw sockets is in effect only while they are opened. Whoever can read the packets can forge them | |
+| Someone reads the measurements, or keeps Prometheus from getting them | Medium | Low | They hold numbers and slices, but no identities. The program answers 16 at a time, for at most 5 seconds each, and takes only 8 KiB from each. So a flood keeps others out, but costs little. A website in a browser on the same machine could read them if it makes its name lead there | |
 
 ### The control API, browsers and agents
 
