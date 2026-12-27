@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Publish a release with its files. It is a draft until all files are there, because GitHub
 # does not allow changes afterwards. Replaces the draft of an earlier try, and never
-# touches a published release.
+# touches a published release. The tag has to name the checked-out commit.
 # Called by .github/workflows/release.yml.
 # Usage: scripts/publish-release.sh <tag> <directory> <provenance bundle>
 set -euo pipefail
@@ -29,4 +29,8 @@ done
 options=(--draft --verify-tag --title "Rusty Core $tag" --notes-file "$notes")
 [[ $tag != *-* ]] || options+=(--prerelease)
 gh release create "$tag" "$files"/* "${options[@]}" --repo "$GITHUB_REPOSITORY"
+# The tag may have moved since its commit was checked.
+git fetch --quiet --depth 1 origin "refs/tags/$tag"
+tagged=$(git rev-parse 'FETCH_HEAD^{commit}')
+[[ $tagged == "$(git rev-parse HEAD)" ]] || { echo "error: $tag names $tagged now" >&2; exit 1; }
 gh release edit "$tag" --draft=false --repo "$GITHUB_REPOSITORY"

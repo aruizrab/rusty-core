@@ -10,5 +10,5 @@ scripts/commit-release.sh "$version"
 scripts/check-release.sh "v$version"
 git push --quiet origin "HEAD:refs/tags/v$version"
 # A tag that a workflow creates starts no other workflow.
-gh workflow run release.yml --ref "v$version"
+gh workflow run release.yml --ref main --field "tag=v$version"
 echo "v$version is being built" >>"$GITHUB_STEP_SUMMARY"

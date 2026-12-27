@@ -171,6 +171,12 @@ if [[ $1 == api && $2 == --paginate ]]; then cat releases; else echo "$*" >>call
 EOF
 chmod +x "$repo/bin/gh"
 printf '%s\n' '## [1.0.0-rc.1] - 2027-01-01' '- One' '## [1.0.0] - 2027-01-02' '- Two' >CHANGELOG.md
+git commit -q --allow-empty -m release
+git init -q --bare origin
+git remote add origin origin
+git tag v1.0.0-rc.1 # One tag is an object of its own, and one is not.
+git tag --annotate --message release v1.0.0
+git push -q origin v1.0.0 v1.0.0-rc.1
 touch bundle files/a
 draft() { # tag, releases that exist
   echo "$2" >releases
@@ -186,3 +192,10 @@ $created" "$(draft v1.0.0 '[{"id": 2, "tag_name": "v1.0.0", "draft": true}]')"
 expect "a published release stays as it is" refused "$(draft v1.0.0 '[{"id": 2, "tag_name": "v1.0.0", "draft": false}]')"
 rm files/*.json
 expect "a release candidate is a prerelease" 1 "$(draft v1.0.0-rc.1 '[]' | grep -c -- ' --draft .* --prerelease')"
+rm files/*.json
+git commit -q --allow-empty -m other
+git tag --force v1.0.0 >/dev/null
+git push -q --force origin v1.0.0
+git checkout -q HEAD~
+expect "a tag that moved meanwhile is not published" "refused
+$(head -n 1 <<<"$created")" "$(draft v1.0.0 '[]')"

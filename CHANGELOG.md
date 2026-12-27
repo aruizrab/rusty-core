@@ -65,6 +65,9 @@ says how a new section is made.
   scenario know the new interface `xn`, and the key [`xn`](docs/scenarios.md#movement) of a gNB says to
   which others it connects. New in the events of a gNB are `XnSetUp`, `XnRefused`, `XnNotSetUp`,
   `XnNotAnswered`, `XnUndecodable` and `ReportedByGnb`.
+- Releases are signed in a run on `main` instead of one for their tag. Before, whoever could push to the
+  repository could have signed a release of other code. So the command that
+  [checks a download](README.md#download-and-verify) has changed. Version 0.2.0 keeps its old one.
 
 ## [0.2.0] - 2026-12-26
 
