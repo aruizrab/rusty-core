@@ -6,8 +6,8 @@ use rusty_core_types::PduSessionId;
 use serde::Serialize;
 
 use super::{
-    Body, EstablishmentReject, Message, ReleaseComplete, ReleaseReject, ReleaseRequest, SmCause,
-    Status, Transaction,
+    Body, EstablishmentReject, Message, ModificationCommandReject, ReleaseComplete, ReleaseReject,
+    ReleaseRequest, SmCause, Status, Transaction,
 };
 use crate::nas::Side;
 
@@ -42,8 +42,23 @@ pub enum Fault {
     QosSemantics,
     /// A packet filter in a `QoS` rule is wrong (§6.4.1.3).
     PacketFilter,
+    /// It changes the rules that sort packets into flows, which is not implemented.
+    RuleChange,
     /// Any other fault.
     Malformed,
+}
+
+impl Fault {
+    /// The cause for a fault in the `QoS` (§6.3.2.4 and §6.4.1.3).
+    pub(super) const fn qos_cause(self) -> SmCause {
+        match self {
+            Self::QosSemantics => SmCause::SemanticQosError,
+            Self::PacketFilter => SmCause::SyntacticalPacketFilterError,
+            // As from a phone that already has as many rules as it can have.
+            Self::RuleChange => SmCause::InsufficientResources,
+            _ => SmCause::SyntacticalQosError,
+        }
+    }
 }
 
 /// The start of a message, which can be read even if the rest cannot.
@@ -59,7 +74,8 @@ pub(super) struct Header {
 pub enum Procedure {
     /// It sets a session up.
     Establishment,
-    /// It changes a session. That is not implemented, so none is ever under way.
+    /// It changes a session. No phone asks for that here, so none with a transaction is ever
+    /// under way.
     Modification,
     /// It releases a session.
     Release,
@@ -172,11 +188,19 @@ impl DecodeError {
             | Fault::ReservedSession => return None,
             Fault::UnknownType(_) => SmCause::MessageTypeNotImplemented,
             Fault::InvalidMandatory => SmCause::InvalidMandatoryInformation,
-            Fault::Qos => SmCause::SyntacticalQosError,
-            Fault::QosSemantics => SmCause::SemanticQosError,
-            Fault::PacketFilter => SmCause::SyntacticalPacketFilterError,
+            fault
+            @ (Fault::Qos | Fault::QosSemantics | Fault::PacketFilter | Fault::RuleChange) => {
+                fault.qos_cause()
+            }
             Fault::TooLong | Fault::Malformed => SmCause::ProtocolErrorUnspecified,
         })
+    }
+
+    /// Whether the message is a command to change a session. A phone that closes the session
+    /// ignores it, whatever is wrong with it (§6.4.3.5 b).
+    #[must_use]
+    pub fn is_modification_command(self) -> bool {
+        (self.header).is_some_and(|header| header.code == Message::MODIFICATION_COMMAND)
     }
 
     /// The procedure that the message ends, or `None` if it is a message that ends none for
@@ -231,14 +255,18 @@ impl DecodeError {
     #[must_use]
     pub fn answer(self, receiver: Side) -> Option<Message> {
         let (cause, header) = (self.cause(receiver)?, self.header?);
-        let ends_procedure = matches!(
+        let is_about_qos = matches!(
             cause,
-            SmCause::InvalidSessionIdentity
-                | SmCause::InvalidMandatoryInformation
-                | SmCause::SyntacticalQosError
+            SmCause::SyntacticalQosError
                 | SmCause::SemanticQosError
                 | SmCause::SyntacticalPacketFilterError
+                | SmCause::InsufficientResources
         );
+        let ends_procedure = is_about_qos
+            || matches!(
+                cause,
+                SmCause::InvalidSessionIdentity | SmCause::InvalidMandatoryInformation
+            );
         let body: Body = match (receiver, header.code) {
             (Side::Network, Message::ESTABLISHMENT_REQUEST) if ends_procedure => {
                 EstablishmentReject::new(cause).into()
@@ -251,6 +279,10 @@ impl DecodeError {
             }
             (Side::Phone, Message::RELEASE_COMMAND) if ends_procedure => {
                 ReleaseComplete { cause: Some(cause) }.into()
+            }
+            // Only for such faults (§6.3.2.4). §7.5.3 does not name this command.
+            (Side::Phone, Message::MODIFICATION_COMMAND) if is_about_qos => {
+                ModificationCommandReject { cause }.into()
             }
             _ => Status { cause }.into(),
         };
@@ -276,6 +308,7 @@ impl fmt::Display for DecodeError {
             Fault::InvalidMandatory => "session message has invalid mandatory information",
             Fault::Qos => "session message has an invalid QoS rule or flow description",
             Fault::QosSemantics => "session message has QoS rules that contradict each other",
+            Fault::RuleChange => "session message changes QoS rules, which is not implemented",
             Fault::PacketFilter => "session message has an invalid packet filter",
             Fault::Malformed => "session message is malformed",
         })

@@ -1688,7 +1688,8 @@ fn a_faulty_message_is_first_checked_for_its_transaction() {
         core.update_from(AMF, context, Some(nas), None);
         let (answer, sent) = core.updated();
         assert_eq!(sent, []);
-        let nas = answer.unwrap_err().nas;
+        // Only one that cannot be read is an error.
+        let nas = answer.map_or_else(|error| error.nas, |updated| updated.nas);
         nas.map(|nas| read_about(session, &nas))
     };
     let status = |transaction, cause| Some((transaction, Status { cause }.into()));

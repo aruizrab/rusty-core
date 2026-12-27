@@ -294,8 +294,38 @@ fn a_change_of_the_sessions_comes_first() {
     };
     let failed = response.failed.as_ref().unwrap();
     let transfer = SetupFailureTransfer::decode(&failed[0].transfer.0).unwrap();
-    let cause = ngap::CauseRadioNetwork::XnHandoverTriggered;
-    assert_eq!(transfer.cause, ngap::Cause::RadioNetwork(cause));
+    let cause = ngap::Cause::RadioNetwork(ngap::CauseRadioNetwork::XnHandoverTriggered);
+    assert_eq!(transfer.cause, cause);
+
+    // The same for a change of a session, which is in what the other gNB gets.
+    let faster = |number| {
+        let ambr = Some(ambr);
+        let transfer = ngap::ModifyRequestTransfer {
+            ambr,
+            flows: vec![],
+        };
+        ngap::PduSessionResourceModifyRequest {
+            amf_ue_id: amf_id(7),
+            ran_ue_id: HERE,
+            sessions: vec![ngap::SessionToModify {
+                session: session(number),
+                nas: None,
+                transfer: transfer.encode().unwrap(),
+            }],
+        }
+    };
+    let done = bench.amf(faster(5));
+    let stopped = radio(CauseRadioNetwork::ProcedureCancelled);
+    assert_eq!(done[1], stays(stopped));
+    let again = request(&bench.phone(PHONE, BETTER), OTHER_GNB);
+    assert_eq!(again.context.sessions[0].ambr, Some(ambr));
+    let done = sent_away().amf(faster(5));
+    let refused = Event::SessionNotModified {
+        phone: PHONE,
+        session: session(5),
+        cause,
+    };
+    assert_eq!(done[0], Did::Reported(refused));
 }
 
 #[test]

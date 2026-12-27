@@ -8,9 +8,9 @@ use rusty_core_codec::{
     nas::{
         DlNasTransport, GmmCause, NasContainer, RequestType, Side, UlNasTransport,
         sm::{
-            self, Body, DecodeError, EstablishmentAccept, EstablishmentRequest, Fault,
-            FlowDescription, PduAddress, QosRule, ReleaseCommand, ReleaseComplete, ReleaseRequest,
-            SmCause, Status, Transaction,
+            self, Body, DecodeError, EstablishmentAccept, EstablishmentRequest, FlowDescription,
+            ModificationCommand, ModificationCommandReject, ModificationComplete, PduAddress,
+            QosRule, ReleaseCommand, ReleaseComplete, ReleaseRequest, SmCause, Status, Transaction,
         },
     },
     session::{Ambr, SessionType, SscMode},
@@ -29,9 +29,6 @@ const ANSWER_TIMEOUT: Duration = Duration::from_secs(16);
 /// How often the phone sends a request before it gives up (TS 24.501 §6.4.1.6 and
 /// §6.4.3.5).
 const MAX_SENT: u8 = 5;
-/// The type of a command to change a session (TS 24.501 §9.7). The codec cannot read it
-/// yet. When it can, the check for this must move to where messages are handled.
-const MODIFICATION_COMMAND: u8 = 203;
 
 /// An open data session, as the network described it (TS 24.501 §6.4.1.3).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -654,10 +651,10 @@ impl Phone {
         }
         let NasContainer(octets) = &transport.payload;
         let decoded = sm::Message::decode(octets);
-        let modifies = matches!(
-            &decoded,
-            Err(error) if error.fault() == Fault::UnknownType(MODIFICATION_COMMAND)
-        );
+        let modifies = match &decoded {
+            Ok(message) => matches!(message.body, Body::ModificationCommand(_)),
+            Err(error) => error.is_modification_command(),
+        };
         if transport.cause.is_some() {
             self.handle_returned_message(registered, transport, decoded.ok(), ctx);
             return;
@@ -716,6 +713,9 @@ impl Phone {
             (Body::ReleaseReject(reject), Procedures::Closing) => {
                 let reason = SessionFailure::Rejected(reject.cause);
                 registered.sessions.drop_session(id, reason, ctx);
+            }
+            (Body::ModificationCommand(command), _) => {
+                self.modify(registered, id, transaction, Ok(command), ctx);
             }
             (Body::ReleaseCommand(command), _) => {
                 self.release(registered, id, transaction, Ok(command), ctx);
@@ -812,6 +812,10 @@ impl Phone {
             Body::ReleaseComplete(_) => {
                 self.release(registered, id, transaction, Err(cause), ctx);
             }
+            // A command to change the session (§6.3.2.4).
+            Body::ModificationCommandReject(_) => {
+                self.modify(registered, id, transaction, Err(cause), ctx);
+            }
             body => self.tell(&mut registered.session, id, transaction, body, ctx),
         }
     }
@@ -864,6 +868,67 @@ impl Phone {
             has_user_plane: true,
         };
         registered.sessions.all.insert(id, entry);
+    }
+
+    /// The network changes an open session (TS 24.501 §6.3.2). A command that cannot be
+    /// followed comes as the reason for that.
+    fn modify(
+        &mut self,
+        registered: &mut Registered,
+        id: PduSessionId,
+        transaction: Option<Transaction>,
+        command: Result<ModificationCommand, SmCause>,
+        ctx: &mut Ctx<'_>,
+    ) {
+        // The phone never asks for a change, so a transaction fits nothing (§7.3.1).
+        let procedure = registered.sessions.procedure_of(id, transaction);
+        if procedure != Procedures::OfNetwork {
+            self.refuse_answer(registered, id, transaction, procedure, ctx);
+            return;
+        }
+        let entry = registered.sessions.all.get_mut(&id);
+        let Some(Entry { dnn, state, .. }) = entry else {
+            // §6.3.2.6 a.
+            let cause = SmCause::InvalidSessionIdentity;
+            let status = Status { cause };
+            self.tell(&mut registered.session, id, transaction, status, ctx);
+            self.drop_message(ctx);
+            return;
+        };
+        let State::Open(session) = state else {
+            // It is about an earlier session with this number.
+            self.drop_message(ctx);
+            return;
+        };
+        let changed = command.and_then(|command| {
+            let DataSession {
+                qos_rules, flows, ..
+            } = &**session;
+            let flows = command.change(qos_rules, flows, session.session_type)?;
+            Ok((flows, command.ambr.unwrap_or(session.ambr)))
+        });
+        self.waits.modified(dnn.clone());
+        let (flows, ambr) = match changed {
+            Ok(changed) => changed,
+            Err(cause) => {
+                let reject = ModificationCommandReject { cause };
+                self.tell(&mut registered.session, id, transaction, reject, ctx);
+                ctx.emit(|| Event::SessionNotChanged { session: id, cause });
+                return;
+            }
+        };
+        // The network repeats a command if it did not get the answer. Then nothing is new.
+        let is_new = (&flows, ambr) != (&session.flows, session.ambr);
+        (session.flows, session.ambr) = (flows, ambr);
+        if is_new {
+            ctx.emit(|| Event::SessionChanged {
+                session: id,
+                ambr,
+                flows: session.flows.clone(),
+            });
+        }
+        let complete = ModificationComplete;
+        self.tell(&mut registered.session, id, transaction, complete, ctx);
     }
 
     /// The network releases a session, by itself or because the phone asked for it

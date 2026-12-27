@@ -80,6 +80,14 @@ impl DataSessions {
         self.by_phone.get(&phone)?.get(&id)
     }
 
+    pub(crate) fn get_mut(
+        &mut self,
+        phone: RanUeNgapId,
+        id: PduSessionId,
+    ) -> Option<&mut DataSession> {
+        self.by_phone.get_mut(&phone)?.get_mut(&id)
+    }
+
     fn insert(&mut self, phone: RanUeNgapId, id: PduSessionId, session: DataSession) {
         self.tunnels.insert(session.downlink, (phone, id));
         self.by_phone.entry(phone).or_default().insert(id, session);
@@ -188,19 +196,25 @@ fn check(request: SetupRequestTransfer) -> Result<Accepted, SetupFailureTransfer
         // Our choice. The specification does not say what happens then.
         return Err(failure(CauseRadioNetwork::MultipleQosFlowIdInstances));
     }
-    // A flow with a guaranteed rate that does not say which cannot be set up. The codec
-    // does not understand those that say it.
-    let (failed, flows): (Vec<_>, Vec<_>) = (request.flows.iter().copied())
-        .partition(|flow: &QosFlow| flow.five_qi.has_guaranteed_rate());
+    let (flows, failed_flows) = without_rates(&request.flows);
     if flows.is_empty() || request.ambr.is_none() {
         return Err(failure(CauseRadioNetwork::InvalidQosCombination));
     }
-    let cause = Cause::RadioNetwork(CauseRadioNetwork::InvalidQosCombination);
     Ok(Accepted {
         request,
         flows,
-        failed_flows: failed.iter().map(|flow| (flow.id, cause)).collect(),
+        failed_flows,
     })
+}
+
+/// Splits flows into those that the gNB can serve, and those that it cannot and why. A flow
+/// with a guaranteed rate that does not say which cannot be served (§8.2.1.4 and §8.2.3.4).
+/// The codec does not understand those that say it.
+pub(crate) fn without_rates(flows: &[QosFlow]) -> (Vec<QosFlow>, Vec<(Qfi, Cause)>) {
+    let (failed, flows): (Vec<_>, Vec<_>) =
+        (flows.iter().copied()).partition(|flow| flow.five_qi.has_guaranteed_rate());
+    let cause = Cause::RadioNetwork(CauseRadioNetwork::InvalidQosCombination);
+    (flows, failed.iter().map(|flow| (flow.id, cause)).collect())
 }
 
 /// Lists are absent when there is nothing in them.
@@ -242,12 +256,7 @@ impl Gnb {
                 // The AMF may not know yet that the phone is gone.
                 None => Err(failure(CauseRadioNetwork::RadioConnectionWithUeLost)),
                 Some(_) if self.handovers.has_left(ran_ue_id) => {
-                    let is_on_xn = self.handovers.on_xn(ran_ue_id).is_some();
-                    Err(failure(if is_on_xn {
-                        CauseRadioNetwork::XnHandoverTriggered
-                    } else {
-                        CauseRadioNetwork::NgIntraSystemHandoverTriggered
-                    }))
+                    Err(failure(self.handovers.why_away(ran_ue_id)))
                 }
                 Some(_) if !is_single || self.sessions.get(ran_ue_id, session).is_some() => {
                     Err(failure(CauseRadioNetwork::MultiplePduSessionIdInstances))
