@@ -1,0 +1,93 @@
+//! What the gNB keeps about a phone to send it to another gNB without the AMF (TS 33.501
+//! §6.9.2.3.2).
+//!
+//! The radio is not encrypted, so the gNB uses the keys for nothing else, and the phone does not
+//! check them. They are what a real gNB would have.
+
+use rusty_core_codec::{
+    ngap::{self, ChainingCount, SecurityContext, UeSecurityCapabilities},
+    session::Ambr,
+};
+use rusty_core_crypto::{
+    TargetCell,
+    key::{KGnb, NextHop, exposed},
+};
+use rusty_core_types::Guami;
+use serde::{Deserialize, Serialize};
+
+use crate::Cell;
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub(crate) struct Context {
+    /// The AMF of the phone.
+    pub(crate) guami: Guami,
+    /// The algorithms that the phone supports.
+    pub(crate) capabilities: UeSecurityCapabilities,
+    /// The most that all its sessions may use together, if the AMF said so.
+    pub(crate) ambr: Option<Ambr>,
+    #[serde(with = "exposed")]
+    key: KGnb,
+    /// Which key of the AMF that one comes from.
+    chaining_count: ChainingCount,
+    /// The key of the AMF for the next gNB.
+    next: Option<Next>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+struct Next {
+    chaining_count: ChainingCount,
+    #[serde(with = "exposed")]
+    hop: NextHop,
+}
+
+impl Context {
+    /// The phone has this key here.
+    pub(crate) fn new(
+        guami: Guami,
+        capabilities: UeSecurityCapabilities,
+        ambr: Option<Ambr>,
+        key: &ngap::KGnb,
+        chaining_count: ChainingCount,
+    ) -> Self {
+        Self {
+            guami,
+            capabilities,
+            ambr,
+            key: KGnb::from_bytes(*key.as_bytes()),
+            chaining_count,
+            next: None,
+        }
+    }
+
+    /// Makes the key for this gNB from what the AMF gave it (§6.9.2.3.3).
+    pub(crate) fn take_key(&mut self, from: &SecurityContext, here: TargetCell) {
+        self.key = NextHop::from_bytes(*from.next_hop.as_bytes()).for_target(here);
+        self.chaining_count = from.chaining_count;
+        self.next = None;
+    }
+
+    /// Keeps a key for the next gNB. It replaces one that was not used (§6.9.2.3.2).
+    pub(crate) fn keep_next(&mut self, next: &SecurityContext) {
+        self.next = Some(Next {
+            chaining_count: next.chaining_count,
+            hop: NextHop::from_bytes(*next.next_hop.as_bytes()),
+        });
+    }
+
+    /// The key for another gNB. It comes from the key of the AMF for that, or from the present one
+    /// if there is none (§6.9.2.3.2).
+    pub(crate) fn key_for(&self, cell: TargetCell) -> (ngap::KGnb, ChainingCount) {
+        let (key, chaining_count) = match &self.next {
+            Some(next) => (next.hop.for_target(cell), next.chaining_count),
+            None => (self.key.for_target(cell), self.chaining_count),
+        };
+        (ngap::KGnb::from_bytes(*key.as_bytes()), chaining_count)
+    }
+}
+
+impl Cell {
+    /// `None` if no cell can be like this.
+    pub(crate) fn as_target(self) -> Option<TargetCell> {
+        TargetCell::new(self.pci, self.arfcn).ok()
+    }
+}

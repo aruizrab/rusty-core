@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use rusty_core_crypto::Profile;
 use rusty_core_scenario::{
-    Access, Ciphering, Configuration, Interface, KeyFile, N6, Problem, SctpChoice,
+    Access, Authentication, Ciphering, Configuration, Interface, KeyFile, N6, Problem, SctpChoice,
 };
 
 const SMALL: &str = "
@@ -285,6 +285,22 @@ fn a_subscriber_can_have_some_slices() {
 }
 
 #[test]
+fn a_subscriber_can_have_another_method() {
+    let method = |yaml: &str| {
+        let found = KeyFile::parse(yaml, &configuration()).unwrap();
+        found.subscribers.values().next().unwrap().authentication
+    };
+    assert_eq!(method(&good_keys()), Authentication::FiveGAka);
+    for (written, expected) in [
+        ("5g_aka", Authentication::FiveGAka),
+        ("eap_aka_prime", Authentication::EapAkaPrime),
+    ] {
+        let line = format!("authentication: {written}, opc:");
+        assert_eq!(method(&good_keys().replace("opc:", &line)), expected);
+    }
+}
+
+#[test]
 fn mistakes_in_the_keys_are_reported_together() {
     let home_network = format!(
         "
@@ -299,7 +315,7 @@ fn mistakes_in_the_keys_are_reported_together() {
   - {{supi: 1, k: 1, opc: {OPC}0}}
   - {{supi: imsi-999700000000001, k: {K}, opc: {OPC}, slices: [1, 3, 1]}}
   - {{supi: imsi-999700000000001, k: {K}, opc: {OPC}, slices: []}}
-  - {{supi: imsi-001010000000001, k: {K}, opc: {OPC}}}"
+  - {{supi: imsi-001010000000001, k: {K}, opc: {OPC}, authentication: aka}}"
     );
     let found = problems(KeyFile::parse(
         &keys(&home_network, &subscribers),
@@ -325,6 +341,7 @@ fn mistakes_in_the_keys_are_reported_together() {
         "10 this subscriber is already on line 9",
         "10 a subscriber needs at least one slice. Without `slices`, it may use all",
         "11 this SUPI does not belong to network 999-70, and roaming is not supported",
+        "11 this has to be `5g_aka` or `eap_aka_prime`",
     ];
     assert_eq!(found, expected);
 }
@@ -346,6 +363,7 @@ fn no_error_and_no_debug_output_shows_a_key() {
         whole.replace("subscribers:", &format!("subscribers: &{K}")),
         whole.replace("opc:", &format!("slices: [{K}], opc:")),
         whole.replace("opc:", &format!("slices: {K}, opc:")),
+        whole.replace("opc:", &format!("authentication: {K}, opc:")),
     ];
     for (at, _) in whole.char_indices() {
         for new in ["", "\"", "{", "]", ": ", "\n", "0", "*", "!"] {

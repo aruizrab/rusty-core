@@ -3,7 +3,9 @@
 use std::collections::BTreeSet;
 use std::time::Duration;
 
-use rusty_core_scenario::{Action, Name, Phone, Problem, Scenario, Step, Subscription};
+use rusty_core_scenario::{
+    Action, Authentication, Name, Phone, Problem, Scenario, Step, Subscription,
+};
 use rusty_core_types::PduSessionId;
 
 const EXAMPLE: &str = include_str!("../../../../scenarios/two-groups.yaml");
@@ -82,12 +84,17 @@ fn a_group_stands_for_its_phones() {
         assert_eq!(found.gnb.as_str(), gnb, "{phone}");
         assert_eq!(found.slice, Some(slice.parse().unwrap()), "{phone}");
         assert_eq!(found.subscription, Subscription::Valid, "{phone}");
+        assert_eq!(found.authentication, Authentication::FiveGAka, "{phone}");
     }
 
-    let yaml = edited("    slice: \"3\"\n", "    subscription: unknown\n");
+    let yaml = edited(
+        "    slice: \"3\"\n",
+        "    subscription: unknown\n    authentication: eap_aka_prime\n",
+    );
     let sensor = &parse(&yaml).every_phone()["sensors-1"];
     assert_eq!(sensor.slice, None);
     assert_eq!(sensor.subscription, Subscription::Unknown);
+    assert_eq!(sensor.authentication, Authentication::EapAkaPrime);
 }
 
 #[test]
@@ -250,6 +257,7 @@ fn hash_covers_groups() {
         ("open_session_after: 1s", "open_session_after: 2s"),
         ("    open_session_after: 1s\n", ""),
         ("count: 30", "subscription: wrong_key\n    count: 30"),
+        ("count: 30", "authentication: eap_aka_prime\n    count: 30"),
     ] {
         assert_ne!(parse(&edited(from, to)).hash(), original, "{to}");
     }

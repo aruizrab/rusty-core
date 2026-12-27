@@ -24,7 +24,8 @@ A run fails if, at the end:
   makes it open and does not close, or a phone has any other data session;
 - a phone with a `valid` subscription did not get an answer to each `ping` in a data
   session that is open before that moment and that no step ends at that moment, or a phone got any other answer;
-- a phone in a group did not get all the [traffic](#traffic) that it asked for.
+- a phone in a group did not get all the [traffic](#traffic) that it asked for, apart from packets that
+  were lost while it went to another gNB. The last line says how many these were.
 
 [`play`](playing.md) runs a scenario step by step or in real time instead.
 
@@ -152,6 +153,11 @@ why, and the phone reports them as `SlicesRefused` in the events of a run. It do
 slice again before it is switched off with `switch_off`. If only its area lacks the slice, it may also ask again
 in another area or after it left the network. [`slices.yaml`](../scenarios/slices.yaml) shows this. Its data
 session goes to the default slice if it got that one, and otherwise to the lowest one that it got.
+
+A phone or group can have `authentication: eap_aka_prime`. The core then asks these phones to prove who they
+are with EAP-AKA' instead of 5G-AKA, `5g_aka`, the default (TS 33.501 §6.1.3.1). The home network makes that choice for each
+subscriber. Of EAP-AKA', fast re-authentication, protected result indications and asking for an
+identity are left out, because the core never uses them.
 
 A scenario must also make sense as a whole. For example, a phone must connect to
 a gNB that exists, and no step may come after the end of the run. After each
@@ -294,6 +300,7 @@ groups:
 | `first_supi` | Permanent identity of the first phone. Each other one is one higher than the one before | Required |
 | `gnbs` | The gNBs that the phones connect to, in turn. With `mobility`, each phone can use all of them and takes the one that it hears best | Required |
 | `subscription` | What the core knows about the phones, as in `phones` | `valid` |
+| `authentication` | How they prove who they are, as in `phones` | `5g_aka` |
 | `slice` | The only slice in their subscription | All slices of the network |
 | `requested_slices` | The slices that each phone asks for, up to 8. They need not be in the subscription or the network | The core chooses |
 | `arrival` | When they register: from `start` on, in a `pattern` | Required |
@@ -380,8 +387,9 @@ also looks for a better one at each measurement. The other gNBs of the
 scenario still disturb it. No message is lost because the signal is weak.
 
 A phone with a connection and a data session is handed over: it tells its gNB when it hears another one of
-its group clearly better, and the gNBs and the core move it there with its sessions (TS 23.502 §4.9.1.3).
-Without a data session it keeps its gNB until the connection ends. The key `handover` says what "clearly
+its group clearly better, and the gNBs and the core move it there with its sessions. If the two gNBs are
+connected over [Xn](#xn), they arrange that between them, and the core hears of it afterwards (TS 23.502
+§4.9.1.2). Otherwise the AMF arranges it (§4.9.1.3). Without a data session it keeps its gNB until the connection ends. The key `handover` says what "clearly
 better" means, for example `handover: {offset: 3, hysteresis: 1, time_to_trigger: 320ms}`:
 
 | Key of `handover` | Says | If absent |
@@ -395,6 +403,8 @@ same gNB again after 1 second at the earliest, and after each further failure wa
 minute. So a phone can stay for up to a minute after the other gNB works again. The wait ends early if a data
 session of the phone is opened or closed.
 
+<a id="xn"></a>
+
 gNBs connect to each other over Xn if a group with `mobility` uses both. To leave some of these connections
 out, give a gNB the key `xn` with those that it connects to, or `xn: []` for none. Both gNBs have to want the
 connection, and those without the key want all. A capture of `xn` has their messages.
@@ -402,8 +412,9 @@ connection, and those without the key want all. A capture of `xn` has their mess
 A gNB asks the others once the core has accepted it, or a second later if its identity is higher than theirs, so
 that usually only one of the two asks. It asks again after 5 seconds without an answer. If one of the two
 turns the other down, they have no connection until one asks again. That is after as long as the refusal says,
-or 60 seconds. Phones are not handed over that way yet, but always through the AMF ([#203](https://github.com/aruizrab/rusty-core/issues/203)).
-Packets that are still at the old gNB when the phone has left are lost.
+or 60 seconds. Meanwhile, phones are handed over through the AMF.
+
+Packets that reach the old gNB when the phone has just left are lost ([#433](https://github.com/aruizrab/rusty-core/issues/433)).
 
 The [event tables](datasets.md#where-phones-are) say where each phone was and what it heard. That is a row
 for each phone and measurement, so choose a longer `measure_every` for many phones.

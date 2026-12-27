@@ -10,11 +10,12 @@ mod common;
 use common::{any, octets, samples};
 use proptest::{prelude::*, sample::select};
 use rusty_core_codec::nas::{
-    AccessType, Algorithm, AuthenticationRequest, DecodeError, DeregistrationRequest, GmmCause,
-    GmmStatus, InitialMessage, KeySet, Message, NasContainer, NotImplemented, OpenError, Pdu,
-    ProtectError, RegistrationComplete, RegistrationRequest, SecurityContext, SecurityHeader,
-    SecurityModeComplete, Side, protect,
+    AccessType, Algorithm, AuthenticationChallenge, AuthenticationRequest, DecodeError,
+    DeregistrationRequest, GmmCause, GmmStatus, InitialMessage, KeySet, Message, NasContainer,
+    NotImplemented, OpenError, Pdu, ProtectError, RegistrationComplete, RegistrationRequest,
+    SecurityContext, SecurityHeader, SecurityModeComplete, Side, protect,
 };
+use rusty_core_codec::sbi::Challenge;
 use rusty_core_crypto::{
     Direction, Milenage, NasAlgorithm, NasCount,
     key::{K, KAmf, KAusf, KNasEnc, KNasInt, KSeaf, Opc},
@@ -66,7 +67,9 @@ impl Session {
         );
         let challenge = Message::decode(&octets(self.challenge)).unwrap();
         let Message::AuthenticationRequest(AuthenticationRequest {
-            abba, rand, autn, ..
+            abba,
+            challenge: AuthenticationChallenge::FiveGAka(Challenge { rand, autn }),
+            ..
         }) = challenge
         else {
             panic!("not a challenge");
