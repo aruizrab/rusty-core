@@ -12,7 +12,10 @@ use rusty_core_codec::{
 };
 use rusty_core_node::{Ctx, NodeId};
 
-use super::{Stage, open::RETRY_AFTER};
+use super::{
+    Stage,
+    open::{GNB_TIMEOUT, RETRY_AFTER},
+};
 use crate::{Smf, rules};
 
 /// After how long without a word of the AMF, or of the phone, the SMF asks again. Our choice. By
@@ -88,7 +91,7 @@ impl Smf {
         }
         match result {
             // The phone was connected, so the gNB has to set the session up (step 4a).
-            Ok(Transferred::Initiated) => self.enter(id, Stage::Activating, None, ctx),
+            Ok(Transferred::Initiated) => self.enter(id, Stage::Activating, Some(GNB_TIMEOUT), ctx),
             // The phone comes back, or the AMF says that it does not.
             Ok(Transferred::Attempting) => {}
             // This is over soon, whatever becomes of it.
@@ -106,7 +109,7 @@ impl Smf {
     pub(super) fn gnb_was_asked(&mut self, id: SmContextRef, ctx: &mut Ctx<'_, Self>) {
         let session = self.data_sessions.contexts.get(&id);
         if session.is_some_and(|it| it.stage == Stage::Suspended && it.call.is_some()) {
-            self.enter(id, Stage::Activating, None, ctx);
+            self.enter(id, Stage::Activating, Some(GNB_TIMEOUT), ctx);
         }
     }
 

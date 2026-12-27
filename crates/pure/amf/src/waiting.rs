@@ -36,7 +36,8 @@ impl Timer {
             Step::Challenge { .. }
             | Step::Confirmation { .. }
             | Step::UdmRegistration { .. }
-            | Step::AccessData { .. } => Self::Function(id),
+            | Step::AccessData { .. }
+            | Step::SliceSelection { .. } => Self::Function(id),
             Step::Release => Self::Release(id),
             Step::Registered { .. } => return None,
         })
@@ -174,6 +175,7 @@ impl Amf {
             | Step::Confirmation { .. }
             | Step::UdmRegistration { .. }
             | Step::AccessData { .. }
+            | Step::SliceSelection { .. }
             | Step::Registered { .. }
             | Step::Release => {}
         }

@@ -824,6 +824,24 @@ fn nodes_show_their_state_page_by_page() {
     assert_eq!(code(result), Code::InvalidArgument);
 }
 
+#[test]
+fn an_nssf_is_a_node_of_its_own_kind() {
+    let scenario = PING.replace("network:\n", "network:\n  nssf: {}\n");
+    let mut control = ended(&scenario, Limits::default());
+    let request = ListNodesRequest {
+        run: "run-1".to_owned(),
+        kinds: vec![NodeKind::Nssf.into()],
+        ..ListNodesRequest::default()
+    };
+    let answer: ListNodesResponse = call(&mut control, "ListNodes", &request).unwrap();
+    let nodes: Vec<_> = answer
+        .nodes
+        .iter()
+        .map(|it| (&*it.name, &it.state))
+        .collect();
+    assert_eq!(nodes, [("nssf", &None)]);
+}
+
 /// Every key in a part of `keys.json`. RAND is not one, and messages carry it.
 fn exported(value: &Value, keys: &mut Vec<Vec<u8>>) {
     match value {

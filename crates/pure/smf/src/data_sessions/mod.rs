@@ -499,12 +499,13 @@ impl Smf {
             }
             Stage::Releasing(_) => self.release_is_late(id, ctx),
             Stage::Suspended => self.wake_phone(id, ctx),
+            // The gNB or the AMF did not answer, or an answer was lost.
+            Stage::Activating => self.give_up_activating(id, None, ctx),
             // The UPF or the loss of its association ends these.
             Stage::Creating { .. }
             | Stage::Connecting { .. }
             | Stage::Active
-            | Stage::Suspending { .. }
-            | Stage::Activating => {}
+            | Stage::Suspending { .. } => {}
         }
     }
 

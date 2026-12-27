@@ -9,7 +9,7 @@ use serde_saphyr::{Location, Spanned};
 use super::{File, Percent, Problems, Time, Word, present, without_default};
 use crate::{
     Fault, FaultInterface, FaultKind, MessageEffect, MessageFault, Name,
-    faults::{DATA_NETWORK, FUNCTIONS},
+    faults::{DATA_NETWORK, FUNCTIONS, NSSF},
 };
 
 /// Something that goes wrong on purpose.
@@ -23,8 +23,8 @@ pub(super) struct FaultFile {
     #[serde(rename = "do")]
     #[schemars(with = "FaultWord")]
     kind: Spanned<Word<FaultWord>>,
-    /// The node of `restart`: `amf`, `ausf`, `udm`, `smf`, `upf` or a gNB. The gNB of
-    /// `disconnect`.
+    /// The node of `restart`: `amf`, `ausf`, `udm`, `smf`, `upf`, `nssf` or a gNB. The gNB
+    /// of `disconnect`.
     #[serde(default, deserialize_with = "present")]
     #[schemars(with = "Name", transform = without_default)]
     node: Option<Spanned<Name>>,
@@ -32,8 +32,8 @@ pub(super) struct FaultFile {
     #[serde(default, deserialize_with = "present")]
     #[schemars(with = "FaultInterface", transform = without_default)]
     interface: Option<Spanned<Word<FaultInterface>>>,
-    /// Only messages that this node sends: a gNB, a phone, `amf`, `ausf`, `udm`, `smf`, `upf`
-    /// or `internet`. Any if absent.
+    /// Only messages that this node sends: a gNB, a phone, `amf`, `ausf`, `udm`, `smf`, `upf`,
+    /// `nssf` or `internet`. Any if absent.
     #[serde(default, deserialize_with = "present")]
     #[schemars(with = "Name", transform = without_default)]
     from: Option<Spanned<Name>>,
@@ -98,7 +98,13 @@ fn ends(interface: FaultInterface) -> &'static [Kind] {
         FaultInterface::Xn => &[Gnb],
         FaultInterface::N4 => &[Other("smf"), Other("upf")],
         FaultInterface::N6 => &[Other("upf"), Other(DATA_NETWORK)],
-        FaultInterface::Sbi => &[Other("amf"), Other("ausf"), Other("udm"), Other("smf")],
+        FaultInterface::Sbi => &[
+            Other("amf"),
+            Other("ausf"),
+            Other("udm"),
+            Other("smf"),
+            Other(NSSF),
+        ],
     }
 }
 
@@ -244,7 +250,7 @@ impl File {
         let is_gnb = self.gnbs.contains_key(name);
         let message = match word {
             FaultWord::Disconnect if !is_gnb => super::no_gnb(name),
-            FaultWord::Restart if !is_gnb && !FUNCTIONS.contains(&name.as_str()) => {
+            FaultWord::Restart if !is_gnb && !self.has_function(name) => {
                 format!("{name} is no gNB or core function, so it cannot restart")
             }
             _ => return,
@@ -293,6 +299,11 @@ impl File {
         }
     }
 
+    fn has_function(&self, name: &Name) -> bool {
+        let is_nssf = self.network.nssf.is_some() && name.as_str() == NSSF;
+        is_nssf || FUNCTIONS.contains(&name.as_str())
+    }
+
     fn kind_of(&self, name: &Name) -> Option<Kind> {
         if self.gnbs.contains_key(name) {
             return Some(Kind::Gnb);
@@ -300,7 +311,8 @@ impl File {
         if self.phones.contains_key(name) || self.group_of(name).is_some() {
             return Some(Kind::Phone);
         }
-        let mut others = FUNCTIONS.into_iter().chain([DATA_NETWORK]);
+        let nssf = self.network.nssf.as_ref().map(|_| NSSF);
+        let mut others = FUNCTIONS.into_iter().chain(nssf).chain([DATA_NETWORK]);
         others
             .find(|other| *other == name.as_str())
             .map(Kind::Other)
