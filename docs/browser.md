@@ -80,5 +80,6 @@ so many busy phones give 3 GB, and 19 GB with JSONL too, for which 2,000 are a p
 grow, and the browser keeps them, on the disk if they are large.
 
 `scripts/check-browser.sh` measures the lines that have a limit, and compares the files of a dataset with those of the command line.
-The limits are in `crates/portable/browser/tests/limits.json`. It reads the files of the browser first, because a browser that
-is not in memory yet makes the page wait for the disk.
+The limits are in `crates/portable/browser/tests/limits.json`. It reads the files of the browser first, because that can take
+seconds on a new machine. For the longest freeze, it also prints whether the page itself was
+busy and whether the machine stood still.

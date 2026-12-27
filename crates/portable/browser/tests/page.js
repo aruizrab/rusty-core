@@ -66,13 +66,25 @@ async function fails(promise, code, words) {
   check(error instanceof CoreError && error.code === code && error.message.includes(words), `${words}: ${error}`);
 }
 
-/** How long the page could do nothing at most, while something else goes on. */
+/**
+ * How long the page could do nothing at most, while something else goes on. Also when that began,
+ * and how long the longest task of the page itself took.
+ */
 async function longestFreeze(work) {
   let longest = 0;
+  let start = 0;
+  let task = 0;
+  const observer = new PerformanceObserver((list) => {
+    for (const { duration } of list.getEntries()) task = Math.max(task, duration);
+  });
+  observer.observe({ type: "longtask" });
   let last = performance.now();
+  const note = (now) => {
+    if (now - last > longest) [longest, start] = [now - last, performance.timeOrigin + last];
+  };
   const timer = setInterval(() => {
     const now = performance.now();
-    longest = Math.max(longest, now - last);
+    note(now);
     last = now;
   }, 5);
   try {
@@ -80,7 +92,11 @@ async function longestFreeze(work) {
   } finally {
     clearInterval(timer);
   }
-  return Math.max(longest, performance.now() - last);
+  note(performance.now());
+  // Long tasks are reported a little later.
+  await wait(50);
+  observer.disconnect();
+  return { longest, start, task };
 }
 
 async function create(core, scenario) {
@@ -226,7 +242,7 @@ const tests = {
   async "a large scenario is quick enough, and the page never freezes"(measurements) {
     const scenario = people(COUNT);
     const core = new Core();
-    measurements.longest_freeze_ms = await longestFreeze(async () => {
+    measurements.freeze = await longestFreeze(async () => {
       const run = await create(core, scenario);
       let started = performance.now();
       const { slowest, now } = await playToTheEnd(core, run);
@@ -239,6 +255,7 @@ const tests = {
       measurements.large_record_ms = performance.now() - started;
       check(file.size > 1_000_000_000, `it is large, not ${file.size}`);
     });
+    measurements.longest_freeze_ms = measurements.freeze.longest;
   },
 };
 
