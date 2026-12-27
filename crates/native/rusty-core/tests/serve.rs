@@ -75,6 +75,9 @@ fn each_start_has_a_new_token_and_a_signal_ends_it() {
         assert!(answer.contains(rusty_core_dataset::VERSION), "{answer}");
         // Nothing on the way keeps it.
         assert!(answer.contains("cache-control: no-store"), "{answer}");
+        // Nor does a browser take it for a page.
+        let header = "x-content-type-options: nosniff";
+        assert!(answer.contains(header), "{answer}");
         assert!(hello(&address, TOKEN).starts_with("HTTP/1.1 401"));
         let id = server.0.id().to_string();
         let sent = Command::new("kill").args([signal, &id]).status();

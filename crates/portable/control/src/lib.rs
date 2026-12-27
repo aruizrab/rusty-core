@@ -253,9 +253,7 @@ impl Control {
             stream.cursor = answer.cursor;
             // An answer without events only tells how far the stream is, so few are enough.
             let is_empty = answer.events.is_empty() && answer.dropped == 0;
-            let is_newest = stream.cursor == events.count();
-            if !is_empty || stream.cursor - stream.told >= MAX_SEEN as u64 || (is_last && is_newest)
-            {
+            if !is_empty || stream.cursor - stream.told >= MAX_SEEN as u64 {
                 stream.told = stream.cursor;
                 return Ok(Next::Answer(answer.encode_to_vec()));
             }
@@ -266,7 +264,7 @@ impl Control {
         if stream.told == stream.cursor {
             return Ok(Next::End);
         }
-        // The run has ended after the last events that did not fit.
+        // The newest events do not fit, and nobody will hear of later ones.
         stream.told = stream.cursor;
         let answer = api::StreamEventsResponse {
             cursor: stream.cursor,
