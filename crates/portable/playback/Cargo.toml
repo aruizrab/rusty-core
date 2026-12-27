@@ -13,6 +13,7 @@ rusty-core-dataset = { path = "../dataset" }
 rusty-core-node.workspace = true
 rusty-core-scenario = { path = "../scenario" }
 rusty-core-setup = { path = "../setup" }
+rusty-core-sim = { path = "../../pure/sim" }
 serde.workspace = true
 serde_json.workspace = true
 sha2 = "0.11"

@@ -104,8 +104,9 @@ release and checksums.
 
 ## Control API
 
-- One protobuf definition is the source for gRPC, REST and MCP. The browser build exposes the same calls
-  over messages to a Web Worker.
+- [One protobuf definition](../crates/portable/control/proto/rusty_core/control/v1alpha1/control.proto) is the source
+  for gRPC, REST and MCP. The browser build exposes the same calls over messages to a Web Worker.
+  [ADR 18](adr/0018-control-api.md) says how it is answered. So far, no program offers it.
 - Only unary and server-streaming calls, because browsers cannot do bidirectional gRPC.
 - A first call returns the mode, role and capabilities, so clients hide what a core cannot do.
 - Streams are filtered on the server, resume from a cursor and report what they dropped.

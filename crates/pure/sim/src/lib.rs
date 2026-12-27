@@ -190,6 +190,12 @@ impl<N: Node, H: Hook<N>, R: Randomness> Sim<N, H, R> {
         input.into_iter().chain(hook).min()
     }
 
+    /// How many messages and timers are on their way.
+    #[must_use]
+    pub fn waiting(&self) -> usize {
+        self.queue.len()
+    }
+
     /// The number that the next event gets. Every event so far has a lower one.
     #[must_use]
     pub const fn next_event(&self) -> EventId {
