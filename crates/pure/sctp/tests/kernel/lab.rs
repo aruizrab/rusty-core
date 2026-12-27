@@ -39,6 +39,10 @@ pub(crate) struct Lab {
     pub(crate) down: Vec<IpAddr>,
     /// Addresses of the machine from which nothing arrives. What we send there does.
     pub(crate) deaf_to: Vec<IpAddr>,
+    /// Whether every ABORT of ours gets lost. After a shutdown, it can only be the answer to a packet
+    /// that comes too late, such as a heartbeat over another link (RFC 9260 §8.4). It has no cause,
+    /// and can overtake our SHUTDOWN COMPLETE.
+    pub(crate) hides_aborts: bool,
     /// Whether to return each message.
     pub(crate) echoes: bool,
     /// Messages that wait until there is room for them.
@@ -63,6 +67,7 @@ impl Lab {
             loss: 0,
             down: Vec::new(),
             deaf_to: Vec::new(),
+            hides_aborts: false,
             echoes: false,
             waiting: VecDeque::new(),
             seen: 0,
@@ -100,7 +105,8 @@ impl Lab {
             to,
             octets: datagram.octets,
         };
-        if self.arrives(&packet) {
+        let is_hidden = self.hides_aborts && describe(&packet.octets) == "ABORT";
+        if !is_hidden && self.arrives(&packet) {
             self.vm.send(&packet);
         }
     }
