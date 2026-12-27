@@ -157,6 +157,21 @@ fn a_phone_goes_to_a_gnb_that_is_connected() {
     assert_eq!(bench.run_until(after(100)), []);
 }
 
+/// The phone learns which of its sessions have no user plane at the new gNB (§8.2.1.2).
+#[test]
+fn a_session_can_stay_behind() {
+    let mut bench = with_session();
+    bench.amf(set_up(vec![good(6)]));
+    bench.phone(PHONE, BETTER);
+    let done = xn(&mut bench, OTHER_GNB, ready(1));
+    let downlink = Downlink::HandOver {
+        to: OTHER_GNB,
+        identity: 9,
+        without: vec![session(6)],
+    };
+    assert_eq!(done[0], Did::ToPhone(PHONE, downlink));
+}
+
 #[test]
 fn without_a_connection_the_amf_is_asked() {
     // The gNBs are not connected.

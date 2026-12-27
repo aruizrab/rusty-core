@@ -277,15 +277,20 @@ fn nothing_happens_once_everyone_is_registered() {
     run.assert_registered();
 }
 
-/// A phone comes back after a pause, and the first messages of one node get lost. It pings all the
-/// time, and gets answers again in the end.
+/// A phone comes back after a pause, and the first messages of one node get lost, or already the one
+/// that ended its connection. It pings all the time, and gets answers again in the end.
 #[test]
 fn a_session_gets_its_user_plane_back_after_lost_messages() {
     let gnb = "tracking_area: \"000001\"";
-    for (interface, from) in [("radio", "gnb-1"), ("n2", "gnb-1"), ("n2", "amf")] {
+    for (interface, from, start) in [
+        ("radio", "gnb-1", 19),
+        ("radio", "gnb-1", 5),
+        ("n2", "gnb-1", 19),
+        ("n2", "amf", 19),
+    ] {
         for count in 1..=5 {
             let fault = format!(
-                "faults:\n  loss: {{at: 19s, do: drop, interface: {interface}, from: {from}, count: {count}}}\ntimeline:"
+                "faults:\n  loss: {{at: {start}s, do: drop, interface: {interface}, from: {from}, count: {count}}}\ntimeline:"
             );
             let scenario = ONE_REGISTRATION
                 .replacen("timeline:", &fault, 1)
@@ -315,7 +320,11 @@ fn a_session_gets_its_user_plane_back_after_lost_messages() {
             }
             let is_answer =
                 |event: &Event| matches!(event, Event::Phone(ue::Event::PingAnswered { .. }));
-            assert_eq!(log.count(is_answer), 10, "{interface} from {from}, {count}");
+            assert_eq!(
+                log.count(is_answer),
+                10,
+                "{interface} from {from} at {start} s, {count}"
+            );
         }
     }
 }

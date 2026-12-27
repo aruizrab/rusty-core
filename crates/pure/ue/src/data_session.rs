@@ -161,6 +161,15 @@ impl DataSessions {
         }
     }
 
+    /// These sessions stay open, but have no user plane any more.
+    pub(crate) fn deactivate(&mut self, ids: &[PduSessionId]) {
+        for id in ids {
+            if let Some(entry) = self.all.get_mut(id) {
+                entry.has_user_plane = false;
+            }
+        }
+    }
+
     /// The next number that no procedure uses (TS 24.501 §6.4.1.2). `last` is the one that
     /// was given out last, and changes.
     fn new_transaction(&self, last: &mut u8) -> Transaction {

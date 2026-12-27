@@ -7,7 +7,7 @@ import { messageOf } from "../run/load.ts";
 import { kindNumber as kinds, NONE, OUTSIDE, type Run } from "../run/run.ts";
 import type { Content } from "../run/source.ts";
 import { causesOf, effectsOf, groupOf, lostBefore, neverArrived, withoutArrival } from "../run/view.ts";
-import { choose, chosen, follow, openReader, phone, trail } from "../state.ts";
+import { choose, current, follow, openReader, phone, play, trail } from "../state.ts";
 import { count, duration, nameOf, seconds, sentence } from "../text.ts";
 
 /** More text than this only makes the page slow. */
@@ -15,11 +15,18 @@ const MOST_TEXT = 100_000;
 const MOST_OCTETS = 4096;
 
 export function Detail({ run }: { run: Run }) {
-  const row = chosen.value;
+  const row = current.value;
+  if (play.value?.isPlaying.value) {
+    return (
+      <aside class="detail empty" aria-label="Chosen event">
+        <p>Pause at any moment to see why something happened, what it led to and what it holds.</p>
+      </aside>
+    );
+  }
   if (row === undefined) {
     return (
       <aside class="detail empty" aria-label="Chosen event">
-        <p>Choose a line to see why it happened, what it led to and what it holds.</p>
+        <p>Choose a line, or play the run, to see why it happened, what it led to and what it holds.</p>
         <p class="soft">With the list in focus, the arrow keys go from one to the next.</p>
       </aside>
     );

@@ -2,7 +2,7 @@ import { useSignal } from "@preact/signals";
 import { useEffect, useLayoutEffect, useMemo, useRef } from "preact/hooks";
 import { kindNumber as kinds, NONE, type Role, type Run } from "../run/run.ts";
 import { groupOf, lineOf, neverArrived } from "../run/view.ts";
-import { choose, chosen, phone, shown } from "../state.ts";
+import { choose, current, phone, play, shown } from "../state.ts";
 import { count, duration, nameOf, seconds, sentence } from "../text.ts";
 import { Shape } from "./marks.tsx";
 
@@ -96,12 +96,13 @@ export function Messages({ run }: { run: Run }) {
     observer.observe(element);
     return () => observer.disconnect();
   }, [view]);
-  // What is chosen stays in sight when the filters change. Otherwise the list starts at its top.
+  const open = current.value;
+  // The place in the run stays in sight when the filters change. Without one, the list starts at its top.
   useLayoutEffect(() => {
-    const line = chosen.value === undefined ? NONE : lineOf(shown.value, chosen.value);
+    const at = play.value?.at.value ?? NONE;
+    const line = at === NONE ? NONE : lineOf(shown.value, play.value?.steps.value[at] as number);
     goTo(line === NONE ? 0 : line * HEIGHT - view.value / 3);
   }, [lines]);
-  const open = chosen.value;
   useEffect(() => {
     if (open === undefined) return;
     const line = lineOf(shown.value, open);
@@ -196,6 +197,7 @@ export function Messages({ run }: { run: Run }) {
                   line={line}
                   of={lines.length}
                   isChosen={row === open}
+                  isPlaying={play.value?.isPlaying.value ?? false}
                   hasTime={
                     line === firstInSight ||
                     previous === undefined ||
@@ -232,6 +234,7 @@ function Line(props: {
   line: number;
   of: number;
   isChosen: boolean;
+  isPlaying: boolean;
   hasTime: boolean;
   /** Where the nodes are, in percent of the width. */
   from: number;
@@ -248,7 +251,7 @@ function Line(props: {
     // biome-ignore lint/a11y/useKeyWithClickEvents: The list has the focus and takes the keys.
     <div
       id={`line-${line}`}
-      class={props.hasTime ? "line new" : "line"}
+      class={`line${props.hasTime ? " new" : ""}${isChosen && props.isPlaying ? " playing" : ""}`}
       role="option"
       tabIndex={-1}
       aria-selected={isChosen}
