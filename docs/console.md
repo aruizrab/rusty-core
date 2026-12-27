@@ -37,7 +37,7 @@ the two all the room.
   this recorded, and those with more than 40 gNBs, have no map.
 - **The color around a gNB** is how strong it is on average: from -70 dBm, where it is strongest, to -120 dBm. It comes from a [statistical
   model](scenarios.md#movement) and not from the obstacles of this run, so a phone can hear a gNB much better or worse than its place suggests. Choose the
-  phone to see what it reported.
+  phone to see what it reported. In a low window, the panel with that takes the place of the scale.
 - **A handover** is a dashed line to the new gNB, from when the phone says that it hears that one better. The full line stays at
   the old gNB until the phone goes to the new one. Choose the phone to read from where to where it went, on which way and why, or what went wrong. *Show how*
   goes to its first message and lists only the messages of handovers. Of a group, only the phone that you follow and the one that does something

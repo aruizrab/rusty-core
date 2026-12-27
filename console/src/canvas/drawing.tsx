@@ -5,20 +5,15 @@ import { causesOf, lostBefore } from "../run/view.ts";
 import { duration, nameOf } from "../text.ts";
 import { Card } from "./card.tsx";
 import { Hand } from "./fingers.ts";
+import { fitWithWords, roomFor, type View, wordsAt } from "./fit.ts";
 import { linesNow, linksOfPhones, strikesNow } from "./lines.ts";
 import { Aside, Away, Coverage, Crowd, Legend } from "./map.tsx";
 import { MarkOf, Now, nameAt, STILL, Struck, Wire } from "./marks.tsx";
-import { besideOf, type Link, linkKey, type Mark, type Network, network, plan } from "./network.ts";
+import { type Link, linkKey, type Mark, type Network, network, plan } from "./network.ts";
 import { changesOf, Past, type Status, statusOf } from "./past.ts";
 import type { Play } from "./play.ts";
 import { Sign } from "./sign.tsx";
 import { phonesOnMap } from "./where.ts";
-
-interface View {
-  x: number;
-  y: number;
-  zoom: number;
-}
 
 export interface NetworkProps {
   play: Play;
@@ -102,10 +97,9 @@ export function NetworkCanvas({ play, phone, onFollow, chosen, onChoose, onProce
   const cardHeight = useSignal(0);
   const above = active && !active.isGroup ? cardHeight.value : 0;
   const isNarrow = size.value.width - (hasList ? 285 : 0) < 620;
-  // For the scale and the colors, below each other if it is narrow.
-  const below = net.plot ? (isNarrow ? 46 : 24) : 0;
-  const room = { width: size.value.width - (hasList ? 285 : 0), height: size.value.height - above - below };
-  const fitting = fitWithWords(net, marks, room);
+  // The scale and the colors are below each other if it is narrow.
+  const room = roomFor(size.value.height, above, net.plot ? (isNarrow ? 46 : 24) : 0);
+  const fitting = fitWithWords(net, marks, { width: size.value.width - (hasList ? 285 : 0), height: room.height });
   const view = chosenView.value ?? { ...fitting, y: fitting.y + above };
 
   const zoom = (by: number, x = size.value.width / 2, y = size.value.height / 2) => {
@@ -300,7 +294,8 @@ export function NetworkCanvas({ play, phone, onFollow, chosen, onChoose, onProce
               isLit={lit?.marks.has(at) ?? false}
               // A single column of groups next to the map has room for the words.
               isFar={isFar && !(net.plot && mark.isGroup && !hasColumns)}
-              onSelect={() => select(mark.key)}
+              // A phone that has a mark only while it does something keeps it by being followed.
+              onSelect={() => (at < net.marks.length || hand.current.isMoving ? select(mark.key) : pick(speaker))}
             />
           ))}
           <Away marks={marks} />
@@ -325,10 +320,10 @@ export function NetworkCanvas({ play, phone, onFollow, chosen, onChoose, onProce
         </g>
       </svg>
       {silence !== undefined && <p class="quiet">{duration(silence)} pass, and nothing of what is shown happens</p>}
-      {(left > 0 || net.plot) && (
+      {(left > 0 || (net.plot && room.hasLegend)) && (
         <div class={hasList ? "left aside" : "left"}>
           {left > 0 && <p>{left.toLocaleString("en")} more lines do not fit</p>}
-          {net.plot && <Legend plot={net.plot} zoom={view.zoom} isNarrow={isNarrow} />}
+          {net.plot && room.hasLegend && <Legend plot={net.plot} zoom={view.zoom} isNarrow={isNarrow} />}
         </div>
       )}
       <div class={hasList ? "tools aside" : "tools"}>
@@ -391,24 +386,6 @@ function withSpeaker(run: Run, net: Network, node: number): Network {
   return { ...net, marks: [...net.marks, mark], markOf: net.markOf.with(node, net.marks.length) };
 }
 
-/** The size of words in the drawing, so that they stay readable when it is small. */
-const wordsAt = (zoom: number) => 13 / Math.min(zoom, 1);
-
-/** Everything, with the box next to the map. That grows with its words, and those with everything that has to fit. */
-function fitWithWords(net: Network, marks: Mark[], room: { width: number; height: number }): View {
-  const { plot } = net;
-  if (!plot) return fit(net.marks, marks, room);
-  const home = [...net.marks, { x: plot.left, y: plot.top }, { x: plot.right, y: plot.bottom }];
-  let view = fit(home, marks, room);
-  for (let round = 0; round < 4; round++) {
-    const box = besideOf(net.marks, wordsAt(view.zoom));
-    if (!box) break;
-    // `fit` leaves room around marks, which the box has inside.
-    view = fit([...home, { x: box.left + 70, y: box.top + 60 }], marks, room);
-  }
-  return view;
-}
-
 /** The marks between which a message goes, or the same one twice for anything else. The timeline has no mark. */
 function endsOf(run: Run, { markOf }: Network, row: number): [number, number] | undefined {
   const message = run.message[row] as number;
@@ -433,22 +410,6 @@ function chainOf(run: Run, net: Network, chosen: number): { marks: Set<number>; 
     if (ends[0] !== ends[1]) links.add(linkKey(...ends));
   }
   return { marks, links };
-}
-
-function fit(
-  home: { x: number; y: number }[],
-  marks: Mark[],
-  { width, height }: { width: number; height: number },
-): View {
-  const all = marks.length > 0 ? [...marks, ...home] : [{ x: 0, y: 0 }];
-  const left = Math.min(...all.map(({ x }) => x)) - 80;
-  const right = Math.max(...all.map(({ x }) => x)) + 80;
-  const top = Math.min(...all.map(({ y }) => y)) - 68; // Room for the words above a mark.
-  const bottom = Math.max(...all.map(({ y }) => y)) + 86;
-  // The buttons are at the right edge.
-  const wide = Math.max(width - 50, 1);
-  const zoom = Math.min(1.4, wide / (right - left), height / (bottom - top)) || 1;
-  return { x: (wide - (left + right) * zoom) / 2, y: (height - (top + bottom) * zoom) / 2, zoom };
 }
 
 /** Next to the name of the line on which faults struck, or at the edge of the mark. */

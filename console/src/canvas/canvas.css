@@ -476,12 +476,12 @@
   order: 1;
 }
 
-/* In a small window, half of the network stays in sight. */
-@container (max-width: 560px) or (max-height: 260px) {
-  .card:not(.list) {
-    max-height: 50%;
-  }
+/* The other half is for the network. */
+.card:not(.list) {
+  max-height: 50%;
+}
 
+@container (max-width: 560px) or (max-height: 260px) {
   /* Without scrolling to the end of the card. */
   .card:not(.list) header button {
     order: 0;
