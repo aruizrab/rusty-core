@@ -64,8 +64,9 @@ core and the radio.
 | Nothing recorded | 190 to 305 µs | 9.3 KiB | 19 to 31 s, 0.88 GiB |
 | Everything recorded | 425 to 635 µs | 9.5 KiB | 42 to 63 s, 0.91 GiB, and 3.6 GB of files |
 
-Everything means the event tables, N1, N2, N3, N4 and the keys. The tables take most of the time that
-recording adds, and nearly all of the space: 2.9 GB as JSONL and 0.2 GB as Parquet. Of the memory,
+Everything means the events in both formats, N1, N2, N3, N4 and the keys. The tables take most of the time that
+recording adds, and nearly all of the space: 2.9 GB as JSONL and 0.2 GB as Parquet. A run
+only writes JSONL if its scenario [asks for it](datasets.md#events), so by default this is 0.7 GB. Of the memory,
 3.6 KiB is there before the run starts.
 
 A [decrypted copy of N1](datasets.md#encrypted-messages) is off by default and not in these numbers. With
@@ -91,11 +92,13 @@ traffic for a minute, with faults and with phones that misbehave:
 |---|---|---|---|---|
 | Nothing recorded | 0.34 to 0.43 s | 0.34 to 0.43 ms | 20 MiB | 20 KiB |
 | Everything recorded | 0.87 to 1.18 s | 0.87 to 1.18 ms | 38 MiB | 39 KiB, and 134 KB of files |
+| The same without JSONL, the default | 0.89 to 1.00 s | 0.89 to 1.00 ms | 40 MiB | 41 KiB, and 24 KB of files |
 
 This is the whole program, measured from outside in five runs of each kind,
 on 25 December 2026, on another machine than the numbers above. It includes what does not
 depend on the number of phones, which counts for more with only 1,000 of them. So do not
-multiply it. The run has 332,000 events, 332 for each phone. Repeat it with GNU time:
+multiply it. The run has 332,000 events, 332 for each phone. The last line is from 27 December, on yet another
+machine, where the run had 376,000 events and took 1.03 to 1.23 s with JSONL. Repeat it with GNU time:
 
 ```sh
 cargo build --release
@@ -108,11 +111,11 @@ cargo build --release
 [`first-dataset.yaml`](../scenarios/first-dataset.yaml) with different seeds, and 12 when recorded. Each has 1,000 phones
 for 60 s of virtual time:
 
-| At a time | Nothing recorded | Everything recorded |
+| At a time | Nothing recorded | Recorded |
 |---|---|---|
-| 1 | 8.5 to 9.0 s, 165 times real time | 11.9 to 12.4 s, 60 times real time |
-| 2 | 4.4 to 5.2 s, 300 times real time | 6.4 s, 113 times real time |
-| 4 | 2.3 to 2.7 s, 570 times real time | 3.3 to 3.4 s, 216 times real time |
+| 1 | 8.5 to 9.0 s, 165 times real time | 9.7 to 9.8 s, 74 times real time |
+| 2 | 4.4 to 5.2 s, 300 times real time | 4.7 to 5.2 s, 147 times real time |
+| 4 | 2.3 to 2.7 s, 570 times real time | 2.5 to 2.8 s, 277 times real time |
 
 So four processors do three and a half times the work of one, and the memory grows with the runs that go on at the same time,
 here by about 35 MiB for each recorded one. With the allocator of [a release](#per-phone), the 24 runs took 2.9 s on four processors. With
@@ -126,6 +129,29 @@ cargo build --release
 target/release/rusty-core batch --seeds 1-24 --jobs 4 scenarios/first-dataset.yaml | tail -n 1
 target/release/rusty-core batch --seeds 1-12 --jobs 4 --record runs/many scenarios/first-dataset.yaml | tail -n 1
 ```
+
+## Recording traffic
+
+Phones that send much make a recording large, because every packet is in the event table. This is 200 cameras on
+4 gNBs for 30 s of virtual time. They exchange 0.58 million packets of up to 1,358 octets.
+
+| Recorded | Time | Events | Captures | Memory |
+|---|---|---|---|---|
+| Nothing | 2.3 to 2.6 s | | | 12 MiB |
+| Parquet | 6.1 to 6.2 s | 0.11 GB | | 42 MiB |
+| Parquet, the default, N2, N3 and N4 | 7.9 to 8.1 s | 0.11 GB | 0.80 GB | 42 MiB |
+| JSONL, N2, N3 and N4 | 10.9 to 11.2 s | 5.10 GB | 0.80 GB | 12 MiB |
+| Both, N2, N3 and N4 | 14.5 to 15.3 s | 5.21 GB | 0.80 GB | 43 MiB |
+
+So Parquet alone, [the default](datasets.md#events), saves 85% of the space and almost half of the time of both here. Every packet is in the
+events three times, because three nodes send it on its way, and JSONL has each of its octets as two digits. The data
+in simulated packets is zeros, which Parquet compresses to almost nothing. That is why it is smaller than the capture
+of N3, too.
+
+Measured on 27 December 2026 in two runs of each kind, on a shared cloud machine with 4 processors. To repeat it, change
+[`traffic.yaml`](../scenarios/traffic.yaml): four gNBs, and as its only group `count: 200`, all four in `gnbs`,
+`arrival: {start: 0s, pattern: random, within: 1s}`, `open_session_after: 500ms`, `device: camera` and
+`real_packets: "100%"`.
 
 ## Messages
 

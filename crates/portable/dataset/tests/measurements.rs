@@ -42,6 +42,8 @@ struct Run {
 }
 
 fn run(yaml: &str) -> Run {
+    // Lines of JSON are easier to read here.
+    let yaml = &changed(yaml, "\ncapture:", "\ncapture:\n  tables: [jsonl]");
     let scenario = Scenario::parse(yaml).expect("a valid scenario");
     let mut simulation = Simulation::new(&scenario).expect("a scenario that can run");
     let (names, addresses) = (&simulation.names, &simulation.addresses);

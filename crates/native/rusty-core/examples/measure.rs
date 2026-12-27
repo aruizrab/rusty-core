@@ -118,7 +118,7 @@ groups:
     arrival: {{start: 1s, pattern: random, within: {arrivals}s}}
     open_session_after: 500ms
 timeline: []
-capture: {{interfaces: [{interfaces}], export_keys: {capture}}}
+capture: {{interfaces: [{interfaces}], export_keys: {capture}, tables: [parquet, jsonl]}}
 stop: {{at: {SECONDS}s}}
 "
     )
