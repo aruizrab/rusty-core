@@ -342,6 +342,28 @@ fn one_refusal_is_enough_if_both_ask() {
     }
 }
 
+/// The other gNB asks again on a connection that exists, and is turned down.
+#[test]
+fn a_refused_request_ends_a_connection() {
+    let mut incomplete = request(2, "000002").encode().unwrap();
+    let at = incomplete.windows(3).position(|part| part == [0, 75, 0]);
+    incomplete[at.unwrap() + 1] = 0xFF;
+    for refused in [request(7, "000002").encode().unwrap(), incomplete] {
+        let mut bench = started(1);
+        bench.amf(setup_response());
+        send(&mut bench, OTHER_GNB, &response(2, "000002"));
+        assert!(bench.gnb().has_xn_with(OTHER_GNB));
+        let done = bench.send(OTHER_GNB, Message::Xn(refused));
+        let Some(Did::Reported(Event::XnNotSetUp { gnb, .. })) = done.last() else {
+            panic!("{done:?}");
+        };
+        assert_eq!(*gnb, OTHER_GNB);
+        assert!(!bench.gnb().has_xn_with(OTHER_GNB));
+        assert_eq!(bench.run_until(after(59_999)), []);
+        assert_eq!(bench.run_until(after(60_000)), [asked()]);
+    }
+}
+
 /// TS 38.423 §8.4.1.3.
 #[test]
 fn a_new_association_with_the_amf_does_not_end_the_wait() {
