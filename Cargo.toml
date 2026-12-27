@@ -18,6 +18,16 @@ rusty-core-node = { path = "crates/pure/node" }
 serde = { version = "1.0.230", default-features = false, features = ["alloc", "derive"] }
 serde_json = "1.0.157"
 
+# Builds and tests take half the time of the defaults, and `target` less than half the
+# disk. Backtraces still name file and line. For a debugger that shows variables, set
+# CARGO_PROFILE_DEV_DEBUG=full.
+[profile.dev]
+debug = "line-tables-only"
+
+# Optimizing the dependencies leaves their overflow checks and debug assertions on.
+[profile.dev.package."*"]
+opt-level = 1
+
 # Runs take a tenth less time than with the defaults, and the build takes longer.
 [profile.release]
 lto = "fat"
