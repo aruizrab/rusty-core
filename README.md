@@ -101,6 +101,8 @@ branch `main` made it. It does not notice an older release under a new name, but
 `--predicate-type https://cyclonedx.org/bom` to check the signed list of the crates in it (SBOM).
 `sha256sum --check --ignore-missing SHA256SUMS` finds a broken download, but does not show who made it.
 
+There is also a [container image](docs/container.md), which is signed in the same way.
+
 ## Documentation
 
 The [documentation](docs/README.md) is in this repository, so each release has the one that fits it.

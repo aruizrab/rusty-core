@@ -80,7 +80,7 @@ fn main() -> ExitCode {
     let args: Vec<OsString> = env::args_os().skip(1).collect();
     let words: Vec<_> = args.iter().map(|arg| arg.to_str()).collect();
     // The two that are left out end in order by themselves.
-    #[cfg(all(feature = "run", target_os = "linux"))]
+    #[cfg(target_os = "linux")]
     if !matches!(words.first(), Some(Some("run" | "serve"))) {
         end_on_signals();
     }
@@ -133,7 +133,7 @@ fn main() -> ExitCode {
 
 /// Linux ignores a signal to the first process of a container if the process does not say what to
 /// do. So this does what happens elsewhere, and exits with the status that shells give for it.
-#[cfg(all(feature = "run", target_os = "linux"))]
+#[cfg(target_os = "linux")]
 fn end_on_signals() {
     if std::process::id() != 1 {
         return;

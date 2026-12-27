@@ -500,7 +500,9 @@ fn is_local(configuration: &Configuration) -> bool {
 
 #[cfg(test)]
 mod tests {
+    use std::fs;
     use std::net::Ipv4Addr;
+    use std::os::unix::fs::PermissionsExt as _;
     use std::process;
 
     use super::*;

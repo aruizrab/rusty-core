@@ -16,6 +16,7 @@ says how a new section is made.
   public addresses through the core, and no longer only a simulated host.
 - The AMF numbers its phones from 1 and not from 0, because UERANSIM cannot use 0. In the events and captures of
   a run, the number that the AMF gives to a phone is one higher than with version 0.2.0.
+- Each release has a [container image](docs/container.md), `ghcr.io/aruizrab/rusty-core`, with signed provenance.
 - The new command `play` runs a scenario step by step, message by message or in real time, and `save`
   in it writes a snapshot. `restore` goes on from one and gives the same dataset as a run that never
   stopped. `fork` does so as a new run, whose dataset names its parent. See
