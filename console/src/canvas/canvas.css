@@ -84,6 +84,10 @@
   user-select: none;
 }
 
+.sheet.part {
+  touch-action: pan-y;
+}
+
 .sheet:active {
   cursor: grabbing;
 }
@@ -524,6 +528,16 @@
   .canvas button,
   .player :is(button, select, input) {
     min-height: 44px;
+  }
+
+  /* A part of the height reaches into the gaps around it, so that the network keeps its room. */
+  .player input[type="range"] {
+    height: 44px;
+    margin: -6px 0;
+  }
+
+  .troubles {
+    top: 1px;
   }
 
   .tools button {
