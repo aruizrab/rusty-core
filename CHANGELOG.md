@@ -8,6 +8,10 @@ says how a new section is made.
 
 ## [Unreleased]
 
+- **Breaking:** a run writes its events only as `events.parquet`, and no longer as `events.jsonl` too, because JSONL
+  took most of the space and time of a recording. To get it back, add
+  [`tables: [parquet, jsonl]`](docs/datasets.md#events) to `capture` in the scenario, or in the configuration of
+  `run`. `[jsonl]` alone works as well.
 - `compose.yaml` has a profile with PacketRusher too. With it and with the one of UERANSIM, phones now reach a server and
   public addresses through the core, and no longer only a simulated host.
 - The AMF numbers its phones from 1 and not from 0, because UERANSIM cannot use 0. In the events and captures of
@@ -72,6 +76,9 @@ says how a new section is made.
   [`nssf`](docs/scenarios.md#slices-that-go-away) in the scenario, slices go away and come back during a run. In the
   events of a run, the interface `nnssf`, the node `nssf` and the events `SlicesAvailable` and `BetterServedBy` of the
   AMF are new.
+- When a slice goes away or comes back, the core tells the registered phones, and their data sessions in a slice that
+  went away end. In the events of a run, `SlicesChanged` of a phone, and `SlicesChanged` and `SlicesNotConfirmed` of
+  the AMF are new.
 - gNBs whose phones can move between them connect to each other over Xn. `capture` and `faults` in a
   scenario know the new interface `xn`, and the key [`xn`](docs/scenarios.md#movement) of a gNB says to
   which others it connects. New in the events of a gNB are `XnSetUp`, `XnRefused`, `XnNotSetUp`,

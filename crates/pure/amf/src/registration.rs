@@ -24,11 +24,12 @@ use rusty_core_types::{Guti, Snssai, Tmsi};
 
 use crate::{
     Amf, Event, Failure, Message, Timer,
+    configuration::Entitlement,
     deregistration::leaves_this_access,
     n2::send_ngap,
     nas_transport::{FirstRequest, first_request, read_unverified, uses_new_keys},
     phones::{Registration, Repaired, Request, Step},
-    refusal::{refusal_by_ausf, refusal_by_udm},
+    refusal::{no_slices, refusal_by_ausf, refusal_by_udm},
     slices,
 };
 
@@ -389,7 +390,12 @@ impl Amf {
                 };
                 self.enter(id, step, ctx);
                 ctx.emit(|| Event::Registered { phone: id, guti });
+                self.end_lost_sessions(id, ctx);
                 self.bring_what_waits(id, ctx);
+            }
+            (step, nas::Message::ConfigurationUpdateComplete(_)) => {
+                self.phones.set_step(id, step);
+                self.configuration_confirmed(id, ctx);
             }
             (Step::Removal(_), nas::Message::NetworkDeregistrationAccept(_)) => {
                 self.removal_accepted(id, ctx);
@@ -624,6 +630,12 @@ impl Amf {
         available
     }
 
+    /// Whether the NSSF took a slice away where the phone is.
+    pub(crate) fn is_slice_away(&self, id: AmfUeNgapId, slice: Snssai) -> bool {
+        let connection = self.phones.connection(id);
+        connection.is_some_and(|it| !self.availability.allows(slice, it.tracking_area.tac))
+    }
+
     /// The slices that both the AMF and the gNB support where the phone is.
     pub(crate) fn supported_at(&self, id: AmfUeNgapId) -> BTreeSet<Snssai> {
         let Some(connection) = self.phones.connection(id) else {
@@ -650,9 +662,7 @@ impl Amf {
         ctx: &mut Ctx<'_, Self>,
     ) {
         let allowed = subscribed.select(&request.slices, available);
-        let in_network: BTreeSet<_> = (subscribed.iter())
-            .filter(|slice| self.config.slices.contains(slice))
-            .collect();
+        let in_network = slices::in_network(subscribed, &self.config.slices);
         request.refused_slices = slices::refused(&request.slices, &in_network, available);
         self.accept_allowed(id, request, allowed, subscribed, k_gnb, ctx);
     }
@@ -668,15 +678,20 @@ impl Amf {
         ctx: &mut Ctx<'_, Self>,
     ) {
         let Some(default_slice) = slices::for_sessions(&allowed, subscribed) else {
-            // Cause 62 is only for a phone that asked for slices (§A.3). For another,
-            // we choose the cause that makes it look for a better area.
-            let cause = if request.slices.is_empty() {
-                GmmCause::NoSuitableCells
-            } else {
-                GmmCause::NoNetworkSlicesAvailable
-            };
+            let cause = no_slices(&request.slices);
             return self.reject_slices(id, cause, request.refused_slices, ctx);
         };
+        if self.config.nssf.is_some()
+            && let Some(connection) = self.phones.connection(id)
+        {
+            let entitlement = Entitlement {
+                requested: request.slices.clone(),
+                subscribed: subscribed.clone(),
+                area: connection.tracking_area,
+                is_in_doubt: false,
+            };
+            self.phones.set_entitlement(id, entitlement);
+        }
         self.accept(id, request, (allowed, default_slice), k_gnb, ctx);
     }
 

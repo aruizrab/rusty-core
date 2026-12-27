@@ -31,7 +31,7 @@ impl Amf {
         ignored: Option<CriticalityDiagnostics>,
         ctx: &mut Ctx<'_, Self>,
     ) {
-        self.forget_gnb(from, ctx);
+        let was_known = self.forget_gnb(from, ctx);
 
         let gnb = request.gnb;
         // The answer already says which procedure it is about, so only an Error
@@ -49,6 +49,9 @@ impl Amf {
             };
             send_ngap(from, &failure.into(), ctx);
             ctx.emit(|| Event::GnbRefused { gnb, cause });
+            if was_known {
+                self.report_slices(ctx);
+            }
             return;
         }
 

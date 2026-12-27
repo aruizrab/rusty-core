@@ -462,13 +462,7 @@ fn records_a_run_in_a_new_directory() {
     assert!(last.starts_with(&start), "{text}");
     let read = |name| std::fs::read(directory.join(name)).unwrap();
     let manifest = String::from_utf8(read("manifest.json")).unwrap();
-    for name in [
-        "scenario.yaml",
-        "events.jsonl",
-        "events.parquet",
-        "n2.pcapng",
-        "keys.json",
-    ] {
+    for name in ["scenario.yaml", "events.parquet", "n2.pcapng", "keys.json"] {
         assert!(!read(name).is_empty(), "{name}");
         assert!(manifest.contains(name), "{manifest}");
     }
@@ -992,10 +986,12 @@ fn an_interrupt_keeps_the_recording() {
 fn an_interrupted_restore_leaves_nothing() {
     let path = directory("interrupted-restore");
     let (saved, recording) = (path("saved.json"), path("recorded"));
-    enter(
-        &format!("to 20\nsave {saved}\n"),
-        &["play", THOUSAND_PHONES],
-    );
+    // Its lines are written as the run goes on, and Parquet only in large parts.
+    let yaml = std::fs::read_to_string(THOUSAND_PHONES).unwrap();
+    let yaml = yaml.replace("\ncapture:", "\ncapture:\n  tables: [jsonl]");
+    let scenario = path("scenario.yaml");
+    std::fs::write(&scenario, yaml).unwrap();
+    enter(&format!("to 20\nsave {saved}\n"), &["play", &scenario]);
     let mut child = Command::new(env!("CARGO_BIN_EXE_rusty-core"))
         .args(["restore", &saved, &recording])
         .stdin(Stdio::piped())

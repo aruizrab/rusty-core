@@ -171,7 +171,7 @@ fn a_phone_can_answer_with_an_update_of_its_registration() {
         identity: nas::MobileIdentity::Guti(accept.guti.unwrap()),
         ..request
     };
-    let log = network.connect_in(2, phone.protect_initial(request).unwrap());
+    let log = network.connect_in(1, phone.protect_initial(request).unwrap());
     open_accept(&mut phone, &log);
     let log = network.uplink(protected(&mut phone, RegistrationComplete));
     let asked = activations(&log.smf);

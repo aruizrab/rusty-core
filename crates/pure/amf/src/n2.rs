@@ -28,7 +28,7 @@ impl Amf {
                 if let Some(answer) = error.answer() {
                     // This setup failed, but it still erases an earlier one.
                     if matches!(answer, ngap::Message::NgSetupFailure(_)) {
-                        self.forget_gnb(from, ctx);
+                        self.lose_gnb(from, ctx);
                     }
                     send_ngap(from, &answer, ctx);
                 }

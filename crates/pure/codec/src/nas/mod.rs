@@ -48,8 +48,9 @@ pub use error::{DecodeError, EncodeError};
 pub use hide::with_other_identities;
 pub use messages::{
     AuthenticationChallenge, AuthenticationFailure, AuthenticationReject, AuthenticationRequest,
-    AuthenticationResponse, DeregistrationAccept, DeregistrationRequest, DlNasTransport,
-    EapSuccess, GmmStatus, IdentityRequest, IdentityResponse, Message, NetworkDeregistrationAccept,
+    AuthenticationResponse, ConfigurationUpdateCommand, ConfigurationUpdateComplete,
+    DeregistrationAccept, DeregistrationRequest, DlNasTransport, EapSuccess, GmmStatus,
+    IdentityRequest, IdentityResponse, Message, NetworkDeregistrationAccept,
     NetworkDeregistrationRequest, RegistrationAccept, RegistrationComplete, RegistrationReject,
     RegistrationRequest, SecurityModeCommand, SecurityModeComplete, SecurityModeReject,
     ServiceAccept, ServiceReject, ServiceRequest, UlNasTransport,

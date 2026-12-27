@@ -74,7 +74,7 @@ fn outages_that_do_not_meet_are_fine() {
 
 #[test]
 fn rejects_outages_that_make_no_sense() {
-    let away = "slice 2 is already away then, because of the outage on line 13";
+    let away = "slice 2 is already away then, because of the outage on line 14";
     for (outage, word, message) in [
         ("{slice: 9, from: 1s}", "9", "the network has no slice 9"),
         (
@@ -105,7 +105,7 @@ fn rejects_outages_that_make_no_sense() {
         (
             "{slice: 2, from: 3s, tracking_areas: [\"000001\", \"000001\"]}",
             "\"000001\"]",
-            "tracking area 000001 is already on line 13",
+            "tracking area 000001 is already on line 14",
         ),
         (
             "{slice: 2, from: 1s, until: 4s}, {slice: 2, from: 3s}",

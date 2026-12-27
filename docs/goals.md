@@ -51,7 +51,7 @@ They are in the order in which we prefer to work, but [not a queue](../ROADMAP.m
 
 **Achieved when:** A population of phones opens data sessions while faults are injected, and the run produces events, KPIs, ground-truth labels and a manifest.
 
-Every run gives a pcapng per interface that Wireshark decodes, event tables in JSONL and Parquet, KPIs named after TS 28.552, Prometheus metrics, ground-truth label tables for faults and misbehaving UEs, and a manifest with scenario hash, seed, commit and checksums. The same scenario, seed and version give the same bytes, every time. One event bus per scenario carries every message on N1, N2, N3, N4 and SBI, every state transition, timer, KPI tick, fault and agent action as a typed event with causal links, to the dataset and to whoever is watching. Hooks can observe, mutate, delay or drop.
+Every run gives a pcapng per interface that Wireshark decodes, event tables in Parquet, JSONL or both as the scenario chooses, by default Parquet ([as decided on 2026-12-27](https://github.com/aruizrab/rusty-core/issues/453#issuecomment-8116224977)), KPIs named after TS 28.552, Prometheus metrics, ground-truth label tables for faults and misbehaving UEs, and a manifest with scenario hash, seed, commit and checksums. The same scenario, seed and version give the same bytes, every time. One event bus per scenario carries every message on N1, N2, N3, N4 and SBI, every state transition, timer, KPI tick, fault and agent action as a typed event with causal links, to the dataset and to whoever is watching. Hooks can observe, mutate, delay or drop.
 
 A schema-validated YAML document describes topology, UE populations, a timeline of events, faults and config changes, capture settings, a stop condition and the seed. Scenario plus seed plus version is the whole experiment.
 
@@ -62,7 +62,7 @@ Some of this comes with later milestones: agent actions and changes of the confi
 - UE profiles: device class, slice, traffic, and real GTP-U for a sampled subset of phones: [#46](https://github.com/aruizrab/rusty-core/issues/46)
 - UE profiles: misbehaviour: [#47](https://github.com/aruizrab/rusty-core/issues/47), [#271](https://github.com/aruizrab/rusty-core/issues/271)
 - Faults in the timeline, hooks that mutate, delay and drop, malformed input, and ground-truth labels: [#47](https://github.com/aruizrab/rusty-core/issues/47)
-- State transitions, KPI ticks and faults as events, in JSONL and Parquet: [#48](https://github.com/aruizrab/rusty-core/issues/48), [#49](https://github.com/aruizrab/rusty-core/issues/49), [#47](https://github.com/aruizrab/rusty-core/issues/47)
+- State transitions, KPI ticks and faults as events, in Parquet, JSONL or both: [#48](https://github.com/aruizrab/rusty-core/issues/48), [#49](https://github.com/aruizrab/rusty-core/issues/49), [#47](https://github.com/aruizrab/rusty-core/issues/47), [#453](https://github.com/aruizrab/rusty-core/issues/453)
 - KPIs named after TS 28.552, and Prometheus metrics: [#49](https://github.com/aruizrab/rusty-core/issues/49)
 - Capture of N1, N3 and N4: [#180](https://github.com/aruizrab/rusty-core/issues/180), [#131](https://github.com/aruizrab/rusty-core/issues/131)
 - A decrypted copy of the messages of phones, next to the real capture: [#290](https://github.com/aruizrab/rusty-core/issues/290)
