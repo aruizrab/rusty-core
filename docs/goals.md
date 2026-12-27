@@ -56,7 +56,7 @@ Every run gives a pcapng per interface that Wireshark decodes, event tables in P
 
 A schema-validated YAML document describes topology, UE populations, a timeline of events, faults and config changes, capture settings, a stop condition and the seed. Scenario plus seed plus version is the whole experiment.
 
-Some of this comes with later milestones: agent actions and changes of the configuration with "AI agents operate the core", and the capture of calls between functions, and hooks on them, with "The core runs on a Kubernetes cluster".
+Some of this comes with later milestones: changes of the configuration with "A scenario describes whatever happens in a network" and "AI agents operate the core", agent actions with the latter, and the capture of calls between functions, and hooks on them, with "The core runs on a Kubernetes cluster".
 
 - SMF and UPF, with data sessions that open, carry traffic and end: [#27](https://github.com/aruizrab/rusty-core/issues/27), [#28](https://github.com/aruizrab/rusty-core/issues/28), [#30](https://github.com/aruizrab/rusty-core/issues/30), [#31](https://github.com/aruizrab/rusty-core/issues/31), [#136](https://github.com/aruizrab/rusty-core/issues/136), [#32](https://github.com/aruizrab/rusty-core/issues/32), [#130](https://github.com/aruizrab/rusty-core/issues/130), [#131](https://github.com/aruizrab/rusty-core/issues/131)
 - AMF: phones come back, may stay silent and leave, and lost or broken connections are cleaned up: [#112](https://github.com/aruizrab/rusty-core/issues/112), [#80](https://github.com/aruizrab/rusty-core/issues/80), [#21](https://github.com/aruizrab/rusty-core/issues/21), [#81](https://github.com/aruizrab/rusty-core/issues/81), [#109](https://github.com/aruizrab/rusty-core/issues/109)
