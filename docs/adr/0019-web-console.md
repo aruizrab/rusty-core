@@ -59,7 +59,7 @@ each event.
 - **[Svelte](https://svelte.dev).** Less code for the same page, and 22 KB for the one button. But its files are a language
   of their own, which needs its own compiler, checker and editor support.
 - **[Vite](https://vite.dev) instead of esbuild alone.** It reloads the page while somebody works on it. But it brings along
-  more than twenty other packages, one of them under a license (MPL-2.0) that this project has not allowed so far.
+  fourteen other packages, one of them under a license (MPL-2.0) that this project has not allowed so far.
 - **No framework.** The mockup was written that way. It drew everything again on each step, and keeping it correct by hand
   would get harder with each view.
 - **A Rust interface drawn on a canvas.** One language, but it has to rebuild text selection, screen readers and what
