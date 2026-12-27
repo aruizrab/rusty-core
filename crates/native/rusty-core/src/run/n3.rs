@@ -6,6 +6,7 @@ use std::net::{IpAddr, Ipv4Addr, SocketAddr, SocketAddrV4, UdpSocket};
 use std::thread;
 use std::time::Duration;
 
+use rustix::net::sockopt::set_socket_recv_buffer_size;
 use rusty_core_codec::gtpu::{Message, Packet};
 use rusty_core_codec::traffic::TunnelDatagram;
 
@@ -13,6 +14,9 @@ use super::inbox::Inbox;
 
 /// Where each side receives (TS 29.281 §4.4.2).
 pub(super) const PORT: u16 = 2152;
+/// How many octets of packets can wait in the kernel, with what it keeps about them. The TCP of a
+/// phone can send many at once.
+const BURST: usize = 4 * 1024 * 1024;
 /// How long reading waits before it looks whether the core has ended.
 const PATIENCE: Duration = Duration::from_millis(100);
 
@@ -31,6 +35,8 @@ impl Tunnels {
     pub(super) fn open(address: Ipv4Addr) -> io::Result<Self> {
         let socket = UdpSocket::bind((address, PORT))?;
         socket.set_read_timeout(Some(PATIENCE))?;
+        // The kernel gives as much of it as its settings allow.
+        set_socket_recv_buffer_size(&socket, BURST)?;
         Ok(Self {
             socket,
             marking: 0,

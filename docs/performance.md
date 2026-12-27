@@ -175,3 +175,43 @@ to 0.92 GiB.
 
 An enum is as large as its largest variant. The one for all kinds of nodes was as large as the AMF,
 for each phone too. Now the large ones have memory of their own, which saves 0.9 KiB per phone.
+
+## Packets of phones in real networks
+
+With [`run`](run.md#real-networks), one TCP connection of a phone, through the tunnel of the gNB, the core and N6 to a host:
+
+| Way | From the phone | To the phone |
+|---|---|---|
+| Ordinary sockets | 1.9 Gbit/s | 1.9 to 2.2 Gbit/s |
+| A TUN device | 2.8 Gbit/s | 2.1 Gbit/s |
+
+One thread of the core handles the packets of all phones and all signaling. It is busy nearly all the time at these speeds, so
+all phones share them, and more connections do not make it faster. Threads that read and write add up to 60% of another processor core.
+
+Measured on 27 December 2026 with a release build, with the radio, the phone and the host on the same machine with four processor cores
+(Intel Xeon). A real radio is much slower, so usually it sets the limit. Recording needs more time for each packet and was not measured.
+
+If a phone sends much at once, the kernel drops what the socket of N3 has no room for, and a connection can fall from Gbit/s to
+less than 10 Mbit/s. So the program asks for 4 MiB, and gets at most what `net.core.rmem_max` allows. The usual 208 KiB were enough on
+this machine, because Linux gives twice of what is asked for. With 64 KiB they were not. If a phone is far slower than you expect,
+allow more:
+
+```sh
+sudo sysctl net.core.rmem_max=4194304
+```
+
+To repeat it, on a machine whose kernel has no SCTP loaded:
+
+```sh
+cargo test --release -p rusty-core --features run --test speed --no-run     # Prints the name of the program.
+sudo target/release/build/.../speed-... --ignored --nocapture
+
+# With a TUN device, and a host at an address of this machine:
+sudo ip tuntap add rusty0 mode tun
+sudo ip link set rusty0 up
+sudo ip route add 10.0.0.0/9 dev rusty0
+sudo ip address add 192.0.2.9/32 dev lo
+sudo ACCESS="access: tun, device: rusty0" HOST=192.0.2.9 target/release/build/.../speed-... --ignored --nocapture
+sudo ip link delete rusty0
+sudo ip address delete 192.0.2.9/32 dev lo
+```

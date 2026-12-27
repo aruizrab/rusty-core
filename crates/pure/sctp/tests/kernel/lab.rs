@@ -204,13 +204,14 @@ impl Lab {
         }
     }
 
-    /// Connects to the kernel.
+    /// Connects to the kernel. If the other side ends the association at once, that can arrive
+    /// before the news that it was open, because they can take different paths.
     pub(crate) fn connect(&mut self, peer: &[&str]) -> AssociationId {
         let peers: Vec<_> = peer.iter().map(|text| ip(text)).collect();
         let id = self.call(|endpoint, ctx| endpoint.connect(&peers, AMF_PORT, ctx));
         let id = id.unwrap();
-        let is_open = |event: &Event| matches!(event, Event::Opened { association, .. } if *association == id);
-        self.wait_until("open", |lab| lab.host.events.iter().any(is_open));
+        let is_decided = |event: &Event| matches!(event, Event::Opened { association, .. } | Event::Closed { association, .. } if *association == id);
+        self.wait_until("open", |lab| lab.host.events.iter().any(is_decided));
         id
     }
 

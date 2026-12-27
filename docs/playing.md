@@ -23,7 +23,8 @@ Without a directory, nothing is recorded. Enter commands, one on each line:
 
 `step` and `message` do one without a number, and an empty line repeats the last of them. The program ends with the
 scenario, or when standard input does, unless it is playing: then it plays to the end. Ctrl+C stops it like `quit`, and
-a second one ends it at once, without completing the recording.
+a second one ends it at once, without completing the recording. While a program that reads the output does not go on
+reading, such as a pager, the first one has to wait for it.
 
 Messages take no time in a simulation, unless a fault delays them. So a phone registers in a single moment, also in real
 time. Use `message` to watch how.

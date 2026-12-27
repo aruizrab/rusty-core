@@ -438,4 +438,21 @@ mod tests {
         assert_eq!(lost(&connections.send()), [3]);
         assert_eq!(connections.send(), []);
     }
+
+    #[test]
+    fn as_many_are_disconnected_as_it_takes() {
+        let carrier = Fake::default();
+        let mut connections = Connections::new(&carrier, None);
+        for number in 1..=40 {
+            let mut event = opened();
+            if let Event::Opened { association, .. } = &mut event {
+                *association = AssociationId::from_number(number.into());
+            }
+            connections.handle(event);
+            connections.add(number, vec![1; ROOM - 2 * COST]);
+        }
+        // Sixteen of them take a little less than 64 MiB.
+        assert_eq!(lost(&connections.send()).len(), 24);
+        assert_eq!(connections.send(), []);
+    }
 }
