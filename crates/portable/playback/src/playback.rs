@@ -1,0 +1,214 @@
+use std::fmt;
+
+use rusty_core_node::{EventId, EventKind, Input, Observer, RunEvent, Time};
+use rusty_core_scenario::{Problem, Scenario};
+use rusty_core_setup::{AnyNode, Event, Message, SetupError, Simulation, Timer};
+use serde::{Deserialize, Serialize};
+
+/// One simulated run, which stands still unless somebody advances it.
+#[derive(Clone)]
+pub struct Playback {
+    yaml: String,
+    scenario: Scenario,
+    simulation: Simulation,
+    steps: u64,
+    settled: bool,
+}
+
+/// Where a run is. The same scenario is always in the same state there.
+///
+/// The time alone does not say it, because many things can happen at the same moment.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Place {
+    /// How many steps the run has made. In each, one node handles one input, or a fault acts.
+    pub steps: u64,
+    /// The virtual time, in nanoseconds.
+    pub time: Time,
+    /// Whether everything that belongs to this time has happened, measurements included.
+    pub settled: bool,
+}
+
+/// How far to go. A run never goes past the end of its scenario.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Until {
+    /// This many steps from here.
+    Steps(u64),
+    /// The next message that arrives. What the timeline tells nodes to do counts too.
+    Message,
+    /// The event with this number, or the next one if the number is missing. The rest of the
+    /// step in which it happens belongs to it.
+    Event(EventId),
+    /// Everything up to and including this time.
+    Time(Time),
+}
+
+/// How [`Playback::advance`] ended.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Progress {
+    /// The run is where it should go, or was already past it.
+    Reached,
+    /// It made as many steps as it was allowed to, and is not there yet.
+    Limited,
+    /// The scenario has ended.
+    Ended,
+}
+
+/// Why a run cannot start.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum StartError {
+    /// The text is not a valid scenario.
+    Scenario(Vec<Problem>),
+    /// The scenario is valid, but cannot run.
+    Setup(SetupError),
+}
+
+impl fmt::Display for StartError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Scenario(problems) => {
+                let lines: Vec<_> = problems.iter().map(ToString::to_string).collect();
+                f.write_str(&lines.join("\n"))
+            }
+            Self::Setup(error) => error.fmt(f),
+        }
+    }
+}
+
+impl std::error::Error for StartError {}
+
+impl Playback {
+    /// Sets up the run of a scenario. Nothing has happened yet.
+    ///
+    /// # Errors
+    ///
+    /// If the text is not a scenario that can run.
+    pub fn new(yaml: &str) -> Result<Self, StartError> {
+        let scenario = Scenario::parse(yaml).map_err(StartError::Scenario)?;
+        let simulation = Simulation::new(&scenario).map_err(StartError::Setup)?;
+        Ok(Self {
+            yaml: yaml.to_owned(),
+            scenario,
+            simulation,
+            steps: 0,
+            settled: false,
+        })
+    }
+
+    /// The text of the scenario.
+    #[must_use]
+    pub fn yaml(&self) -> &str {
+        &self.yaml
+    }
+
+    /// The scenario.
+    #[must_use]
+    pub const fn scenario(&self) -> &Scenario {
+        &self.scenario
+    }
+
+    /// The nodes, and what the scenario expects of them.
+    #[must_use]
+    pub const fn simulation(&self) -> &Simulation {
+        &self.simulation
+    }
+
+    /// Where the run is.
+    #[must_use]
+    pub fn place(&self) -> Place {
+        Place {
+            steps: self.steps,
+            time: self.simulation.sim.now(),
+            settled: self.settled,
+        }
+    }
+
+    /// When the scenario ends.
+    #[must_use]
+    pub fn end(&self) -> Time {
+        Time::ZERO.after(self.scenario.stop.at)
+    }
+
+    /// Whether the scenario has ended.
+    #[must_use]
+    pub fn has_ended(&self) -> bool {
+        self.settled && self.simulation.sim.now() >= self.end()
+    }
+
+    /// When the next step happens, unless the scenario ends before.
+    #[must_use]
+    pub fn next_step(&self) -> Option<Time> {
+        let next = self.simulation.sim.next_time();
+        next.filter(|time| *time <= self.end())
+    }
+
+    /// Goes on until the run is where it should be, but makes at most `most` steps.
+    ///
+    /// How often it stops in between changes nothing about the run.
+    pub fn advance(
+        &mut self,
+        until: Until,
+        most: u64,
+        observer: &mut (impl Observer<AnyNode> + ?Sized),
+    ) -> Progress {
+        let end = self.end();
+        let first = self.steps;
+        let mut arrived = false;
+        loop {
+            if self.has_ended() {
+                return Progress::Ended;
+            }
+            let made = self.steps - first;
+            let next = self.next_step();
+            let is_there = match until {
+                Until::Steps(steps) => made >= steps,
+                Until::Message => arrived,
+                Until::Event(event) => self.simulation.sim.next_event() > event,
+                Until::Time(time) if time < end && next.is_none_or(|next| next > time) => {
+                    // It may be past that already, and time never goes back.
+                    if time >= self.simulation.sim.now() {
+                        self.settle(time, observer);
+                    }
+                    true
+                }
+                Until::Time(_) => false,
+            };
+            if is_there {
+                return Progress::Reached;
+            }
+            if next.is_none() {
+                // Nothing is left to do, but the run still measures until its end.
+                self.settle(end, observer);
+                return Progress::Ended;
+            }
+            if made >= most {
+                return Progress::Limited;
+            }
+            let mut watcher = Arrival(false);
+            self.step(&mut (&mut *observer, &mut watcher));
+            arrived = watcher.0;
+        }
+    }
+
+    /// Makes one step. There has to be one.
+    pub(crate) fn step(&mut self, observer: &mut (impl Observer<AnyNode> + ?Sized)) {
+        self.simulation.sim.step(observer);
+        self.steps += 1;
+        self.settled = false;
+    }
+
+    /// Moves the time to `time`, before which no step may be left.
+    pub(crate) fn settle(&mut self, time: Time, observer: &mut (impl Observer<AnyNode> + ?Sized)) {
+        self.simulation.sim.run_until(time, observer);
+        self.settled = true;
+    }
+}
+
+/// Notices whether a message arrives.
+struct Arrival(bool);
+
+impl Observer<AnyNode> for Arrival {
+    fn event(&mut self, event: &RunEvent<'_, Message, Timer, Event>) {
+        self.0 |= matches!(event.kind, EventKind::Input(Input::Message { .. }));
+    }
+}

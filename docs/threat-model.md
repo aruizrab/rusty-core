@@ -71,7 +71,7 @@ released programs leave out the command `run` until this is there ([#369](https:
 | Recordings opened in the console | A saved run opens in the browser | Whoever made the recording | [#299](https://github.com/aruizrab/rusty-core/issues/299) |
 | Published container image | Outside simulators connect to the core | | Signed provenance ([#460](https://github.com/aruizrab/rusty-core/issues/460)) |
 | Control API: gRPC and REST | A live core runs in the browser | Whoever reaches the port, and websites in the user's browser | Local machine only, a token for every caller, TLS beyond that machine, checks of `Host` and `Origin` ([#52](https://github.com/aruizrab/rusty-core/issues/52), [#61](https://github.com/aruizrab/rusty-core/issues/61)) |
-| Snapshot files | A live core runs in the browser | Whoever made the snapshot | Checked before use. They hold keys ([#51](https://github.com/aruizrab/rusty-core/issues/51)) |
+| Snapshot files | A live core runs in the browser | Whoever made the snapshot | Holds a scenario and a place in its run, no state of nodes, so it can do no more than a scenario ([ADR 17](adr/0017-snapshots.md)). All test keys follow from the seed in it, so it is as secret as its scenario ([#51](https://github.com/aruizrab/rusty-core/issues/51)) |
 | Core on the landing page | A live core runs in the browser | The visitor, for themselves | The browser's sandbox |
 | MCP, for AI agents | AI agents operate the core | Agents, and texts that they read | Roles, a policy and an audit log ([#194](https://github.com/aruizrab/rusty-core/issues/194), [#195](https://github.com/aruizrab/rusty-core/issues/195), [#196](https://github.com/aruizrab/rusty-core/issues/196)) |
 | Python package for reinforcement learning, and text exported for language models | AI agents operate the core | The user. The text holds what came from phones and gNBs | The same limits as for a scenario ([#300](https://github.com/aruizrab/rusty-core/issues/300)), and no keys in the text ([#198](https://github.com/aruizrab/rusty-core/issues/198)) |
@@ -141,7 +141,7 @@ missing.
 | Someone does more than their role allows | Medium | **High** | Not built yet | **[#195](https://github.com/aruizrab/rusty-core/issues/195)** |
 | Text from the network, such as the name of a node, gives orders to an AI agent | High | **High** | Not built yet | **[#194](https://github.com/aruizrab/rusty-core/issues/194)**, **[#195](https://github.com/aruizrab/rusty-core/issues/195)** |
 | Someone hides what they did | Low | Medium | Not built yet | [#196](https://github.com/aruizrab/rusty-core/issues/196) |
-| A snapshot from a stranger crashes the core | Low | Medium | Not built yet | [#51](https://github.com/aruizrab/rusty-core/issues/51) |
+| A snapshot from a stranger crashes the core | Low | Medium | It is replayed from its scenario, and refused if another build made it or if it does not lead to the state whose hash it has | [#51](https://github.com/aruizrab/rusty-core/issues/51) |
 
 ### Keys and personal data
 
