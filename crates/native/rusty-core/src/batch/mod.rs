@@ -209,6 +209,13 @@ impl Batch {
                     path.display()
                 ));
             }
+            if self.directory.is_some() && self.seeds.is_none() && !store::is_free(&name) {
+                return Err(format!(
+                    "the run of {} cannot be called {name}, because batch has files of its own \
+                     with such names",
+                    path.display()
+                ));
+            }
             let yaml = fs::read_to_string(path).map_err(|error| error.to_string());
             sources.push(Source { name, yaml });
         }

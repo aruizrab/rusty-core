@@ -7,7 +7,7 @@
 use std::collections::hash_map::RandomState;
 use std::fs::{self, File, TryLockError};
 use std::hash::{BuildHasher as _, Hasher as _};
-use std::io::{self, ErrorKind, Write as _};
+use std::io::{self, BufRead as _, BufReader, ErrorKind, Write as _};
 use std::path::{Path, PathBuf};
 
 use rusty_core_dataset::VERSION;
@@ -17,6 +17,10 @@ use serde::{Deserialize, Serialize};
 /// Below the directory of the batch, where the processes that work there have what is unfinished.
 const UNFINISHED: &str = ".unfinished";
 
+/// Below the directory of the batch, locked by whoever gives a dataset its name. It stays, because
+/// a lock on a file that is deleted and made again would keep nobody out.
+const LOCK: &str = ".lock";
+
 /// How often a place to work in is tried again that another process cleans up at the same time.
 const ATTEMPTS: u32 = 10;
 
@@ -24,6 +28,13 @@ const ATTEMPTS: u32 = 10;
 pub(super) struct Store {
     directory: PathBuf,
     workplace: Workplace,
+}
+
+/// Whether a run may have this name, or it would be in the way of other files here.
+pub(super) fn is_free(name: &str) -> bool {
+    let extension = Path::new(name).extension();
+    let is_record = extension.is_some_and(|it| it.eq_ignore_ascii_case("json"));
+    ![UNFINISHED, LOCK].contains(&name) && !is_record
 }
 
 /// What was run, and how it ended. One line of JSON, so that those of a batch are a table together.
@@ -99,6 +110,9 @@ impl Store {
             format!("version {}", found.version)
         } else if found.scenario != scenario.hash() {
             "another scenario".to_owned()
+        } else if found.seed != scenario.seed {
+            // The hash leaves it out.
+            format!("seed {}", found.seed)
         } else {
             return Ok(Some(found));
         };
@@ -114,11 +128,13 @@ impl Store {
         let unfinished = self.unfinished(&record.name);
         let directory = self.directory.join(&record.name);
         let cannot = |error| format!("cannot record in {}: {error}", directory.display());
+        // This can take a while, so it is done before anybody has to wait.
+        sync(&unfinished).map_err(cannot)?;
+        let lock = self.lock().map_err(cannot)?;
         if self.is_written(record) {
             // Another process was faster, and its dataset may have been sent away already.
             return fs::remove_dir_all(&unfinished).map_err(cannot);
         }
-        sync(&unfinished).map_err(cannot)?;
         if let Err(error) = fs::rename(&unfinished, &directory) {
             if !directory.exists() {
                 return Err(cannot(error));
@@ -135,7 +151,19 @@ impl Store {
         }
         // Whoever finds the record relies on the dataset, also after a power failure.
         sync_directory(&self.directory).map_err(cannot)?;
-        self.write(record).map_err(cannot)
+        self.write(record).map_err(cannot)?;
+        drop(lock);
+        Ok(())
+    }
+
+    /// Waits until no other process or thread gives a dataset its name.
+    fn lock(&self) -> io::Result<File> {
+        let mut options = File::options();
+        // NFS only locks what is open for writing, see flock(2).
+        let options = options.write(true).create(true).truncate(false);
+        let file = options.open(self.directory.join(LOCK))?;
+        file.lock()?;
+        Ok(file)
     }
 
     fn is_written(&self, record: &Record) -> bool {
@@ -162,13 +190,34 @@ impl Store {
 fn has_files_of(directory: &Path, dataset: &Path) -> io::Result<bool> {
     for entry in fs::read_dir(dataset)? {
         let name = entry?.file_name();
-        let own = fs::read(dataset.join(&name))?;
-        let other = fs::read(directory.join(&name));
-        if !other.is_ok_and(|other| other == own || name == "host.json") {
+        let own = File::open(dataset.join(&name))?;
+        let other = match File::open(directory.join(&name)) {
+            Ok(other) => other,
+            Err(error) if error.kind() == ErrorKind::NotFound => return Ok(false),
+            Err(error) => return Err(error),
+        };
+        if name != "host.json" && !is_same(own, other)? {
             return Ok(false);
         }
     }
     Ok(true)
+}
+
+/// Compares two files piece by piece, because they can be larger than the memory.
+fn is_same(one: File, other: File) -> io::Result<bool> {
+    let (mut one, mut other) = (BufReader::new(one), BufReader::new(other));
+    loop {
+        let (a, b) = (one.fill_buf()?, other.fill_buf()?);
+        let length = a.len().min(b.len());
+        if a[..length] != b[..length] {
+            return Ok(false);
+        }
+        if length == 0 {
+            return Ok(a.len() == b.len());
+        }
+        one.consume(length);
+        other.consume(length);
+    }
 }
 
 /// Waits until the files in a directory are on the disk.
@@ -337,6 +386,25 @@ mod tests {
 
         assert!(!root.join("run").exists());
         assert!(!second.unfinished("run").exists());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn nobody_looks_while_another_process_finishes_a_dataset() {
+        let root = directory("waits");
+        let [first, second] = [(); 2].map(|()| Store::open(&root).unwrap());
+        let (record, same) = (make(&first, "a"), make(&second, "a"));
+        let lock = first.lock().unwrap();
+        std::thread::scope(|scope| {
+            scope.spawn(|| second.keep(&same).unwrap());
+            // Time enough to look too early, and to put the dataset there.
+            std::thread::sleep(std::time::Duration::from_millis(100));
+            assert!(!root.join("run").exists());
+            // The first writes this down, and its dataset is sent away at once.
+            first.write(&record).unwrap();
+            drop(lock);
+        });
+        assert!(!root.join("run").exists());
         fs::remove_dir_all(root).unwrap();
     }
 

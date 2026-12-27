@@ -112,8 +112,9 @@ The last line says how many succeeded, and how fast that was. If any failed, the
   others are made. A directory gets its name only once it is complete. Until then it is in `.unfinished`, and the next
   `batch` there deletes what a killed one left.
 - **Nothing is overwritten.** The same `--record` with other seeds or files adds to what is there. A run fails if its
-  name is taken by another scenario or version, or by something else.
-- **Runs are called like their files**, so two files in one list need different names.
+  name is taken by another scenario, seed or version, or by something else.
+- **Runs are called like their files**, so two files in one list need different names. The empty
+  file `.lock` in the directory belongs to `batch`.
 
 #### Which runs there are
 
@@ -127,8 +128,8 @@ Next to each directory, `batch` writes a file such as `runs/many/one-ping-seed-7
 | `result` | The text that `batch` prints about it |
 | `sha256` | The checksum of the recording |
 
-A run that has this file is finished, and `batch` does not make it again. So you can move the directory away, or delete
-it, while the batch goes on. To make a run again, delete both. A run that ended wrong counts as finished too, because it
+A run that has this file is finished, and `batch` does not make it again. So once the file is there, you can move the
+directory away or delete it, also while the batch goes on. To make a run again, delete both. A run that ended wrong counts as finished too, because it
 would end the same way. One that could not be recorded, for example because the disk was full, has no file and is tried again.
 
 All these files together are the table of the batch: `cat runs/many/*.json` puts them into one, and

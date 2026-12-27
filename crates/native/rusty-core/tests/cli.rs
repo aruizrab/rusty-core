@@ -756,7 +756,10 @@ fn the_parts_of_a_batch_are_the_batch() {
 
     let expected = recorded(&whole);
     assert_eq!(
-        expected.keys().filter(|name| !name.contains('/')).count(),
+        expected
+            .keys()
+            .filter(|name| !name.contains('/') && !name.starts_with('.'))
+            .count(),
         8
     );
     assert!(recorded(&parts) == expected, "the files differ");
@@ -828,6 +831,23 @@ fn a_batch_goes_on_where_it_was() {
         "{text}"
     );
     assert!(!file("one-ping-seed-7").exists());
+}
+
+/// The hash of a scenario leaves out the seed.
+#[test]
+fn another_seed_in_the_file_is_another_run() {
+    let place = directory("batch-seed");
+    let (file, runs) = (place("a.yaml"), place("runs"));
+    let example = std::fs::read_to_string(PING).unwrap();
+    assert!(example.contains("\nseed: 1\n"), "{example}");
+    for (seed, code) in [("1", 0), ("2", 1)] {
+        let yaml = example.replace("\nseed: 1\n", &format!("\nseed: {seed}\n"));
+        std::fs::write(&file, yaml).unwrap();
+        let output = run(&["batch", &file, "--record", &runs]);
+        let text = String::from_utf8(output.stdout).unwrap();
+        assert_eq!(output.status.code(), Some(code), "{text}");
+        assert_eq!(text.contains("is of a run of seed 1"), code == 1, "{text}");
+    }
 }
 
 /// A run that did not end as it should is not better when it is made again.
@@ -935,6 +955,12 @@ fn a_batch_needs_a_name_for_each_run() {
     assert_eq!(output.status.code(), Some(1));
     let text = String::from_utf8(output.stderr).unwrap();
     assert!(text.contains("would both be called one-ping"), "{text}");
+    for name in ["one-ping.json", ".unfinished", ".lock"] {
+        let args = ["batch", &format!("{name}.yaml"), "--record", "never-made"];
+        let text = String::from_utf8(run(&args).stderr).unwrap();
+        let expected = format!("cannot be called {name}, because");
+        assert!(text.contains(&expected), "{text}");
+    }
 }
 
 /// Runs a command that reads `input`, and returns what it printed and what it answered.
