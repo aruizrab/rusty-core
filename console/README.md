@@ -29,7 +29,7 @@ npm run build     # Write the page to dist/.
 
 `npm run check-packages` holds these rules for every package in the lock file, also those that only build the console:
 
-- It comes from npm with a checksum, and is at least seven days old.
+- The file in the lock file is the one that npm has for this name and version, and is at least seven days old.
 - It has no known security hole.
 - Its license is on the list in [`deny.toml`](../deny.toml). For another one, the maintainer decides.
 
