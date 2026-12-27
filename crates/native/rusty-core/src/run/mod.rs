@@ -111,16 +111,12 @@ pub(crate) fn run(
     });
     let page = page.transpose()?;
 
-    let cannot_record = |directory: &Path, error| {
-        let directory = directory.display();
-        format!("cannot record in {directory}: {error}")
-    };
     let (names, addresses) = (core.names.clone(), core.addresses.clone());
     let start = |directory| {
         let subscribers = subscribers.iter().copied();
         let new = |create| Recorder::live(&parsed, &yaml, subscribers, &names, &addresses, create);
         let recording = Recording::start(directory, Readers::OnlyUser, new);
-        let recording = recording.map_err(|error| cannot_record(directory, error))?;
+        let recording = recording.map_err(|error| cannot_record(directory, &error))?;
         Ok::<_, String>((directory, recording))
     };
     let mut observers = Observers {
@@ -131,6 +127,7 @@ pub(crate) fn run(
         names: &names,
         size_limit: parsed.capture.size_limit,
         has_warned: false,
+        failure: None,
     };
     if let Some(address) = parsed.metrics {
         let text = format!("Prometheus can ask at http://{address}/metrics");
@@ -147,19 +144,12 @@ pub(crate) fn run(
         &ends,
         &mut observers,
     );
-    let Observers {
-        printer, recording, ..
-    } = observers;
-    drop(printer);
-    let Some((directory, recording)) = recording else {
-        return result;
-    };
     // What happened before an error is worth keeping too.
-    let checksum = recording.finish();
-    let checksum = checksum.map_err(|error| cannot_record(directory, error))?;
-    let place = directory.display();
-    let printed = crate::print(format_args!("recorded in {place}, sha256:{checksum}\n"));
-    result.and(printed)
+    result.and(observers.finish())
+}
+
+fn cannot_record(directory: &Path, error: &io::Error) -> String {
+    format!("cannot record in {}: {error}", directory.display())
 }
 
 /// Everything that watches the core.
@@ -176,6 +166,8 @@ struct Observers<'a, W> {
     size_limit: u64,
     /// Whether the user knows that recording has failed.
     has_warned: bool,
+    /// Why the recording could not be completed when it was full.
+    failure: Option<String>,
 }
 
 impl<W: Write> Observer<AnyNode> for Observers<'_, W> {
@@ -229,20 +221,38 @@ impl<W> Observers<'_, W> {
         let is_full = |(_, recording): &mut (&Path, Recording<'_>)| {
             recording.problem().is_none() && recording.size() >= self.size_limit
         };
-        let Some((directory, recording)) = self.recording.take_if(is_full) else {
+        let Some((place, recording)) = self.recording.take_if(is_full) else {
             return;
         };
-        let directory = directory.display();
+        let directory = place.display();
         let limit = self.size_limit >> 20;
         match recording.finish() {
             Ok(checksum) => warn(format_args!(
                 "the recording in {directory}, sha256:{checksum}, has reached {limit} MiB and ends \
                  here, but the core goes on. For a longer one, raise size_limit_mib"
             )),
-            Err(error) => warn(format_args!(
-                "nothing more is recorded in {directory}: {error}"
-            )),
+            Err(error) => {
+                warn(format_args!(
+                    "nothing more is recorded in {directory}: {error}"
+                ));
+                self.failure = Some(cannot_record(place, &error));
+            }
         }
+    }
+
+    /// Completes the recording, unless that has happened already.
+    fn finish(self) -> Result<(), String> {
+        drop(self.printer);
+        if let Some(failure) = self.failure {
+            return Err(failure);
+        }
+        let Some((directory, recording)) = self.recording else {
+            return Ok(());
+        };
+        let checksum = recording.finish();
+        let checksum = checksum.map_err(|error| cannot_record(directory, &error))?;
+        let place = directory.display();
+        crate::print(format_args!("recorded in {place}, sha256:{checksum}\n"))
     }
 }
 
@@ -568,17 +578,24 @@ mod tests {
 
     #[test]
     fn a_flood_ends_a_recording_and_the_core_goes_on() {
-        ends_at_its_limit("interfaces: [n3]", 0);
+        ends_at_its_limit("interfaces: [n3]", 0, true);
+    }
+
+    /// As on a disk that is full at the end. The core goes on, and the program says it when it ends.
+    #[test]
+    fn a_full_recording_that_cannot_be_completed_is_an_error_at_the_end() {
+        ends_at_its_limit("interfaces: [n3]", 1, false);
     }
 
     /// They are only written at the end, but count from the start.
     #[test]
     fn measurements_end_a_recording_and_the_core_goes_on() {
-        ends_at_its_limit("measure_every: 1ms", 10);
+        ends_at_its_limit("measure_every: 1ms", 10, true);
     }
 
-    /// Between two packets of a flood pass so many milliseconds.
-    fn ends_at_its_limit(capture: &str, pause: u64) {
+    /// Between two packets of a flood pass so many milliseconds. It cannot be completed if its
+    /// directory is gone.
+    fn ends_at_its_limit(capture: &str, pause: u64, can_complete: bool) {
         let yaml = format!(
             "format: 1\nnetwork: {{plmn: 999-70, slices: [1]}}\n\
              capture: {{{capture}, size_limit_mib: 1}}\n"
@@ -604,7 +621,11 @@ mod tests {
             names: &names,
             size_limit: parsed.capture.size_limit,
             has_warned: false,
+            failure: None,
         };
+        if !can_complete {
+            fs::remove_dir_all(&directory).unwrap();
+        }
 
         // Packets for a tunnel that does not exist, as a stranger could send them.
         let peer = LiveCore::<System>::n3_peer(Ipv4Addr::new(192, 0, 2, 1));
@@ -619,22 +640,27 @@ mod tests {
             core.sim.run_until(next, &mut observers);
             observers.flush().unwrap();
         }
-        let size = |name| fs::metadata(directory.join(name)).unwrap().len();
-        let content = fs::read_dir(&directory).unwrap();
-        let total: u64 = content
-            .map(|file| file.unwrap().metadata().unwrap().len())
-            .sum();
-        assert!((1 << 20..9 << 17).contains(&total), "{total}");
-        assert!(size("manifest.json") > 0);
-        let events = fs::read_to_string(directory.join("events.jsonl")).unwrap();
-        assert!(events.ends_with("}\n"));
-        fs::remove_dir_all(&directory).unwrap();
+        if can_complete {
+            let size = |name| fs::metadata(directory.join(name)).unwrap().len();
+            let content = fs::read_dir(&directory).unwrap();
+            let total: u64 = content
+                .map(|file| file.unwrap().metadata().unwrap().len())
+                .sum();
+            assert!((1 << 20..9 << 17).contains(&total), "{total}");
+            assert!(size("manifest.json") > 0);
+            let events = fs::read_to_string(directory.join("events.jsonl")).unwrap();
+            assert!(events.ends_with("}\n"));
+            fs::remove_dir_all(&directory).unwrap();
+        }
 
         let message = Message::N3(TunnelDatagram::new(packet.to_vec()));
         core.sim.send(peer, UPF, message, &mut observers);
         observers.flush().unwrap();
         assert!(!directory.exists());
-        drop(observers);
+        let place = directory.display();
+        let failure = observers.finish().err();
+        let is_told = |text: String| text.starts_with(&format!("cannot record in {place}: "));
+        assert_eq!(failure.is_some_and(is_told), !can_complete);
         assert!(
             String::from_utf8(printed)
                 .unwrap()
