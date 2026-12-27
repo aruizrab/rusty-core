@@ -347,7 +347,8 @@ struct Absent {
 /// All phones that the AMF knows. An authenticated phone has one connection at most.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct Phones {
-    next_id: u64,
+    /// The number that a phone got last. 0 is none.
+    last_id: u64,
     next_question: u64,
     by_id: BTreeMap<AmfUeNgapId, Phone>,
     by_question: BTreeMap<RequestId, AmfUeNgapId>,
@@ -384,14 +385,15 @@ impl Phones {
     /// A number for a connection, which no other has.
     ///
     /// Numbers count up, so that one is not used again soon after it became free
-    /// (TS 38.413 §10.6).
+    /// (TS 38.413 §10.6). 0 would be valid (§9.3.3.1), but the gNB of UERANSIM takes it for none,
+    /// and then does not say it in its messages.
     pub(crate) fn new_id(&mut self) -> AmfUeNgapId {
         loop {
-            let Ok(id) = AmfUeNgapId::try_from(self.next_id) else {
-                self.next_id = 0;
+            self.last_id += 1;
+            let Ok(id) = AmfUeNgapId::try_from(self.last_id) else {
+                self.last_id = 0;
                 continue;
             };
-            self.next_id += 1;
             if !self.by_id.contains_key(&id) && !self.moving.contains_key(&id) {
                 return id;
             }
@@ -1225,10 +1227,10 @@ mod tests {
     #[test]
     fn numbers_wrap_around_and_skip_those_in_use() {
         let mut phones = Phones::default();
-        assert_eq!(connect(&mut phones).get(), 0);
-        phones.next_id = (1 << 40) - 1;
-        assert_eq!(connect(&mut phones).get(), (1 << 40) - 1);
         assert_eq!(connect(&mut phones).get(), 1);
+        phones.last_id = (1 << 40) - 2;
+        assert_eq!(connect(&mut phones).get(), (1 << 40) - 1);
+        assert_eq!(connect(&mut phones).get(), 2);
     }
 
     #[test]
@@ -1263,7 +1265,7 @@ mod tests {
 
         assert_eq!(phones.answered(question), None);
         let empty = Phones {
-            next_id: phones.next_id,
+            last_id: phones.last_id,
             next_question: phones.next_question,
             ..Phones::default()
         };
