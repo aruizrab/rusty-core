@@ -208,9 +208,7 @@ impl<W: Write> Observers<'_, W> {
         }
         self.printer.flush().map_err(crate::cannot_write_output)
     }
-}
 
-impl<W> Observers<'_, W> {
     /// Completes the recording if it is as large as it may get, so that nobody can fill the disk.
     fn end_full_recording(&mut self) {
         let is_full = |(_, recording): &mut (&Path, Recording<'_>)| {
@@ -237,17 +235,19 @@ impl<W> Observers<'_, W> {
 
     /// Completes the recording, unless that has happened already.
     fn finish(self) -> Result<(), String> {
-        drop(self.printer);
+        let printed = self.printer.finish().map_err(crate::cannot_write_output);
         if let Some(failure) = self.failure {
             return Err(failure);
         }
         let Some((directory, recording)) = self.recording else {
-            return Ok(());
+            return printed;
         };
         let checksum = recording.finish();
         let checksum = checksum.map_err(|error| cannot_record(directory, &error))?;
         let place = directory.display();
-        crate::print(format_args!("recorded in {place}, sha256:{checksum}\n"))
+        printed.and(crate::print(format_args!(
+            "recorded in {place}, sha256:{checksum}\n"
+        )))
     }
 }
 
@@ -597,6 +597,15 @@ mod tests {
 
     #[test]
     fn a_flood_prints_little_and_does_not_hide_the_rest() {
+        flood(false);
+    }
+
+    #[test]
+    fn what_was_not_printed_is_counted_at_the_end_too() {
+        flood(true);
+    }
+
+    fn flood(ends_soon: bool) {
         let yaml = "format: 1\nnetwork: {plmn: 999-70, slices: [1]}\n";
         let parsed = Configuration::parse(yaml).unwrap();
         let secrets = KeyFile::parse(KEYS, &parsed).unwrap();
@@ -628,21 +637,27 @@ mod tests {
             let note = || News::Note("someone is connected".to_owned());
             tell(&mut core.sim, vec![note()], &mut observers);
         }
-        let next = Time::from_nanos(1_000_000_000);
-        core.sim.run_until(next, &mut observers);
-        observers.flush(next).unwrap();
-        observers.flush(next).unwrap();
-        drop(observers);
+        if ends_soon {
+            core.sim.run_until(Time::ZERO, &mut observers);
+            observers.finish().unwrap();
+        } else {
+            let next = Time::from_nanos(1_000_000_000);
+            core.sim.run_until(next, &mut observers);
+            observers.flush(next).unwrap();
+            observers.flush(next).unwrap();
+            drop(observers);
+        }
 
         let text = String::from_utf8(printed).unwrap();
         let lines = |of: &str| text.lines().filter(|line| line.contains(of)).count();
         assert!(text.lines().count() < 350, "{text}");
         assert!(lines("  amf ") > 0, "{text}");
-        assert_eq!(lines("more events"), 3, "{text}");
+        assert!(text.contains("connection-1  sends"), "{text}");
+        assert_eq!(lines("more lines"), 3, "{text}");
         assert_eq!(lines("someone is connected"), 100, "{text}");
-        assert!(text.contains("n2        50 more events"), "{text}");
+        assert!(text.contains("n2        50 more lines"), "{text}");
         assert!(
-            text.contains("outside   902 more events in one second"),
+            text.contains("senders on N3  900 more lines in one second"),
             "{text}"
         );
         let of_upf = text.lines().filter(|line| line.contains("  upf "));
