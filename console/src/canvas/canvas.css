@@ -69,6 +69,7 @@
 
 .canvas {
   position: relative;
+  container-type: size;
   overflow: hidden;
   min-height: 0;
   background: var(--ground);
@@ -166,7 +167,7 @@
 }
 
 .node .status.bad,
-.card .status.bad {
+.card .bad {
   fill: var(--fault);
   color: var(--fault);
 }
@@ -342,6 +343,15 @@
   stop-color: var(--n1);
 }
 
+.beside rect {
+  fill: var(--ground);
+  stroke: var(--line);
+}
+
+.sheet .beside text {
+  fill: var(--ink-soft);
+}
+
 .crowd path {
   fill: none;
   stroke-linecap: round;
@@ -450,6 +460,19 @@
 
 .card header button {
   order: 1;
+}
+
+/* In a small window, half of the network stays in sight. */
+@container (max-width: 560px) or (max-height: 260px) {
+  .card:not(.list) {
+    max-height: 50%;
+  }
+
+  /* Without scrolling to the end of the card. */
+  .card:not(.list) header button {
+    order: 0;
+    margin-left: auto;
+  }
 }
 
 .card.list header {

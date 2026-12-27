@@ -44,6 +44,25 @@ describe("the map", () => {
     assert.ok(plotOf({ ...other({ sites: many.slice(1) }), roles: roles.slice(0, -1) }));
   });
 
+  test("shows every gNB, also those at the same place", () => {
+    const [site] = radio.sites as [Radio["sites"][0]];
+    const same = other({ sites: radio.sites.map(({ node: one }) => ({ ...site, node: one })) });
+    const [a, b] = network(same, plan(same), new Set()).marks.filter(({ role }) => role === "gnb");
+    assert.ok(a && b);
+    assert.ok(Math.abs(a.x - b.x) > 54, "they do not touch");
+  });
+
+  test("has nobody on it whose place is not known", () => {
+    const net = network(run, plan(run), new Set());
+    const unknown = net.marks.filter(({ role, isPlaced }) => role === "phone" && !isPlaced);
+    assert.deepEqual(
+      unknown.map(({ name }) => name),
+      ["phone-1"],
+    );
+    const left = plotOf(run)?.left ?? 0;
+    assert.ok(unknown.every(({ x }) => x < left - 100));
+  });
+
   test("has room when all are at the same place", () => {
     const [site] = radio.sites;
     const none = new Int32Array();
@@ -110,14 +129,20 @@ describe("a handover", () => {
     past.seek(first.end);
     assert.equal(past.cell[bus], east);
     assert.equal(past.handoverOf(bus), undefined);
-    assert.deepEqual(past.where.handover(bus, first.end), { handover: first, goesOn: false });
+    assert.deepEqual(past.where.handover(bus, first.end), { handover: first, is: "done" });
   });
 
   test("that ends without the phone at the new gNB leaves the line where it is", () => {
     const failed = { ...first, end: first.row + 1, isDone: false };
     const where = new Where(other({ handovers: [failed] }));
-    assert.equal(where.handover(bus, first.row)?.goesOn, true);
-    assert.equal(where.handover(bus, first.row + 1)?.goesOn, false);
+    assert.equal(where.handover(bus, first.row)?.is, "going on");
+    assert.equal(where.handover(bus, first.row + 1)?.is, "failed");
+  });
+
+  test("is done until the phone says that the new gNB did not answer", () => {
+    const where = new Where(other({ handovers: [{ ...first, lost: first.end + 5 }] }));
+    assert.equal(where.handover(bus, first.end + 4)?.is, "done");
+    assert.equal(where.handover(bus, first.end + 5)?.is, "failed");
   });
 
   test("is something to run until", () => {

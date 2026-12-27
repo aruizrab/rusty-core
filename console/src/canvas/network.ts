@@ -159,7 +159,8 @@ export function network(run: Run, { bundles, pairs, plot, where }: Plan, apart: 
     for (const [nth, node] of own.entries()) {
       const name = run.nodes[node] as string;
       add({ key: `node ${name}`, role: bundle.role, name, nodes: [node] }, false, [
-        bundle.role === "gnb" ? place[0] + 92 : ownColumn,
+        // On a map, one without a place stays with its group.
+        bundle.role === "gnb" ? place[0] + 92 : plot ? place[0] + 85 : ownColumn,
         // Between the rows of the others, so that their names have room.
         place[1] - 88 - nth * 74,
       ]);
@@ -221,13 +222,21 @@ function placesOf(bundles: Bundle[], plot: Plot | undefined): Place[] {
   const gnbs = bundles.filter(({ role }) => role === "gnb");
   const phones = bundles.filter(({ role }) => role === "phone");
   const ofGnbs = columns(gnbs.length, GNBS, 110);
-  const left = plot ? plot.left - 140 : Math.min(GNBS, ...ofGnbs.map(([x]) => x)) - 265;
+  const left = plot ? plot.left - 210 : Math.min(GNBS, ...ofGnbs.map(([x]) => x)) - 265;
   const ofPhones = columns(phones.length, left, 150);
   const taken = new Set<string>();
   let extra = 0;
+  const shown: Place[] = [];
   return bundles.map(({ role, name, nodes }) => {
     const site = plot && role === "gnb" ? plot.sites.find(({ node }) => node === nodes[0]) : undefined;
-    if (plot && site) return plot.at(site);
+    if (plot && site) {
+      const [x, y] = plot.at(site);
+      // Those at the same place stand next to each other, because one mark would hide the others.
+      const isSame = ([otherX, otherY]: Place) => Math.hypot(otherX - x, otherY - y) < 20;
+      const before = shown.filter(isSame).length;
+      shown.push([x, y]);
+      return [x - before * 100, y];
+    }
     if (role === "gnb") return ofGnbs.shift() as Place;
     if (role === "phone") return ofPhones.shift() as Place;
     const home = (plot ? HOME_BY_MAP : HOME).get(name);

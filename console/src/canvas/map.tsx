@@ -37,6 +37,26 @@ export function Coverage({ plot }: { plot: Plot }) {
   );
 }
 
+/** Phones and groups without a place stand next to the map, where the colors and the scale do not count. */
+export function Aside({ marks, words }: { marks: Mark[]; words: number }) {
+  const all = marks.filter(({ role, isPlaced }) => role === "phone" && !isPlaced);
+  if (all.length === 0) return null;
+  const half = Math.max(62, words * 3.6);
+  const [left, right] = [Math.min(...all.map(({ x }) => x)) - half, Math.max(...all.map(({ x }) => x)) + half];
+  const [top, bottom] = [
+    Math.min(...all.map(({ y }) => y)) - 50 - words * 1.4,
+    Math.max(...all.map(({ y }) => y)) + 78,
+  ];
+  return (
+    <g class="beside">
+      <rect x={left} y={top} width={right - left} height={bottom - top} rx="8" />
+      <text x={(left + right) / 2} y={top + words}>
+        Not to scale
+      </text>
+    </g>
+  );
+}
+
 /** What the colors and lengths of the map mean. */
 export function Legend({ plot, zoom, isNarrow }: { plot: Plot; zoom: number; isNarrow: boolean }) {
   const { meters, pixels } = scaleOf(plot.scale * 100 * zoom);

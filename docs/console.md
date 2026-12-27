@@ -32,13 +32,14 @@ the two all the room.
   that you follow has its own mark next to them. In a large network, gNBs are one mark too.
 - **On a map** are all gNBs if the scenario has the section [`radio`](scenarios.md#movement), with a scale, and also the phones that report
   where they are. Those of a group are small circles, and one that you follow, or that does something now, has its name. Choose one to follow it.
-  While nothing happens in the run, they go on their way. What is on the map cannot be dragged. Runs that a version without
+  While nothing happens in the run, they go on their way. What is on the map cannot be dragged. gNBs at the same place stand next to each
+  other. Groups, and phones that do not say where they are, stand in a box beside the map. Runs that a version without
   this recorded, and those with more than 40 gNBs, have no map.
 - **The color around a gNB** is how strong it is on average: from -70 dBm, where it is strongest, to -120 dBm. It comes from a [statistical
   model](scenarios.md#movement) and not from the obstacles of this run, so a phone can hear a gNB much better or worse than its place suggests. Choose the
   phone to see what it reported.
 - **A handover** is a dashed line to the new gNB, from when the phone says that it hears that one better. The full line stays at
-  the old gNB until the phone goes to the new one. Choose the phone to read from where to where it went, on which way and why. *Show how*
+  the old gNB until the phone goes to the new one. Choose the phone to read from where to where it went, on which way and why, or what went wrong. *Show how*
   goes to its first message and lists only the messages of handovers.
 - **⚡ on a line or a mark** says that faults struck there until now. Choose it to see the last one.
   If they struck at more than 64 places, those on lines are counted at the gNB.

@@ -181,7 +181,7 @@ export class Past {
   /** The handover of a phone that goes on now. */
   handoverOf(node: number): Handover | undefined {
     const last = this.#network.where.handover(node, this.#row);
-    return last?.goesOn && this.cell[node] !== last.handover.to ? last.handover : undefined;
+    return last?.is === "going on" && this.cell[node] !== last.handover.to ? last.handover : undefined;
   }
 
   get where(): Where {

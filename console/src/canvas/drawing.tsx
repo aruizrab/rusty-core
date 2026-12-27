@@ -6,7 +6,7 @@ import { duration, nameOf } from "../text.ts";
 import { Card } from "./card.tsx";
 import { Hand } from "./fingers.ts";
 import { linesNow, linksOfPhones, strikesNow } from "./lines.ts";
-import { Coverage, Crowd, Legend } from "./map.tsx";
+import { Aside, Coverage, Crowd, Legend } from "./map.tsx";
 import { MarkOf, Now, nameAt, STILL, Struck, Wire } from "./marks.tsx";
 import { type Link, linkKey, type Mark, type Network, network, plan } from "./network.ts";
 import { changesOf, Past, type Status, statusOf } from "./past.ts";
@@ -99,8 +99,8 @@ export function NetworkCanvas({ play, phone, onFollow, chosen, onChoose, onProce
   // The list of a group stands next to the network, if there is room.
   const hasList = active?.isGroup === true && size.value.width > 560;
   // What is known about a single mark stands above the network.
-  const isOnMap = active?.isPlaced === true && active.role === "phone";
-  const above = active && !active.isGroup && size.value.width > 560 ? (isOnMap ? 76 : 40) : 0;
+  const cardHeight = useSignal(0);
+  const above = active && !active.isGroup ? cardHeight.value : 0;
   const below = net.plot ? 24 : 0; // For the scale.
   const room = { width: size.value.width - (hasList ? 285 : 0), height: size.value.height - above - below };
   const fitting = fit([...net.marks, ...cornersOf(net)], marks, room);
@@ -271,6 +271,7 @@ export function NetworkCanvas({ play, phone, onFollow, chosen, onChoose, onProce
       >
         <g transform={`translate(${view.x} ${view.y}) scale(${view.zoom})`}>
           {net.plot && <Coverage plot={net.plot} />}
+          {net.plot && <Aside marks={marks} words={words} />}
           <Crowd phones={phones} net={net} past={past} onPick={pickNear} />
           {next.map(({ key, from, to }) => (
             <line key={key} class="next" x1={from.x} y1={from.y} x2={to.x} y2={to.y} />
@@ -356,6 +357,9 @@ export function NetworkCanvas({ play, phone, onFollow, chosen, onChoose, onProce
           play={play}
           onPick={pick}
           onShow={onProcedure ?? onChoose}
+          onHeight={(height) => {
+            cardHeight.value = height;
+          }}
           onClose={() => {
             selected.value = undefined;
             box.current?.querySelector<SVGElement>(`[data-mark="${CSS.escape(active.key)}"]`)?.focus();
@@ -383,10 +387,14 @@ function withSpeaker(run: Run, net: Network, node: number): Network {
   return { ...net, marks: [...net.marks, mark], markOf: net.markOf.with(node, net.marks.length) };
 }
 
-function cornersOf({ plot }: Network): { x: number; y: number }[] {
+function cornersOf({ plot, marks }: Network): { x: number; y: number }[] {
   return plot
     ? [
         { x: plot.left, y: plot.top },
+        // Room for the words above those that are not on the map.
+        ...marks.flatMap(({ role, isPlaced, x, y }) =>
+          role === "phone" && !isPlaced ? [{ x: x - 24, y: y - 10 }] : [],
+        ),
         { x: plot.right, y: plot.bottom },
       ]
     : [];

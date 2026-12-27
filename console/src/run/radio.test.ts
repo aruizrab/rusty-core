@@ -93,7 +93,7 @@ describe("the radio side of a run", () => {
     const node = (name: string) => found.nodes.indexOf(name);
     assert.deepEqual([...columns.gnb], [node("two")]);
     const expected = { phone: node("phone"), from: node("one"), to: node("two"), path: "N2" };
-    assert.deepEqual(handovers, [{ ...expected, row: 8, reason: 5, end: 9, isDone: true }]);
+    assert.deepEqual(handovers, [{ ...expected, row: 8, reason: 5, end: 9, isDone: true, lost: -1 }]);
   });
 
   test("knows that a handover ended without success", async () => {
@@ -113,6 +113,27 @@ describe("the radio side of a run", () => {
     ];
     const { handovers } = radioOf(await written(...start, request, ...elsewhere));
     assert.equal(handovers[0]?.end, -1);
+  });
+
+  test("knows why the old gNB gave up, if somebody told it", async () => {
+    const fails = (cause: unknown) => ({
+      node: "one",
+      kind: "reported",
+      cause: 7,
+      name: "HandoverFailed",
+      data: { phone: PHONE, cause },
+    });
+    const why = async (cause: unknown) => radioOf(await written(...start, request, fails(cause))).handovers[0]?.why;
+    assert.equal(await why({ Xn: { RadioNetwork: "TxnRelocPrepExpiry" } }), "TxnRelocPrepExpiry");
+    for (const none of [null, 7, {}, []]) assert.equal(await why(none), undefined);
+  });
+
+  test("knows that a phone got no answer where it went", async () => {
+    const [done, lost] = ["HandedOver", "NotArrived"].map((name) => ({ node: "phone", kind: "reported", name }));
+    const { handovers } = radioOf(await written(...start, request, done as object, lost as object));
+    assert.deepEqual([handovers[0]?.end, handovers[0]?.isDone, handovers[0]?.lost], [8, true, 9]);
+    const other = radioOf(await written(...start, lost as object, request, done as object));
+    assert.equal(other.handovers[0]?.lost, -1, "that was before it");
   });
 
   test("leaves out what cannot be drawn", async () => {

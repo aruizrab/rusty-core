@@ -1,12 +1,11 @@
 import { useSignal } from "@preact/signals";
-import { useEffect, useMemo, useRef } from "preact/hooks";
-import type { Handover } from "../run/radio.ts";
+import { useEffect, useLayoutEffect, useMemo, useRef } from "preact/hooks";
 import { NONE, type Run } from "../run/run.ts";
 import { count, decibels, seconds } from "../text.ts";
 import type { Mark } from "./network.ts";
 import { byWay, type Past, type Status, statusOfNode } from "./past.ts";
 import type { Play } from "./play.ts";
-import { beginOf } from "./where.ts";
+import { beginOf, type Standing } from "./where.ts";
 
 /** More than this nobody reads, so the search has to find the rest. */
 const MOST = 100;
@@ -23,8 +22,10 @@ export function Card(props: {
   /** Goes to an event, and shows the others of its procedure if the page can do that. */
   onShow: ((row: number) => void) | undefined;
   onClose: () => void;
+  /** Says how high it is, so that the network can stand below it. */
+  onHeight: (height: number) => void;
 }) {
-  const { run, mark, past, status, followed, play, onPick, onShow, onClose } = props;
+  const { run, mark, past, status, followed, play, onPick, onShow, onClose, onHeight } = props;
   const { nodes, role, isGroup } = mark;
   const search = useSignal("");
   const all = useMemo(() => ({ nodes: new Set(nodes) }), [nodes]);
@@ -33,6 +34,11 @@ export function Card(props: {
   const own = nodes[0];
   const card = useRef<HTMLDivElement>(null);
   useEffect(() => card.current?.focus({ preventScroll: true }), []);
+  useLayoutEffect(() => {
+    const observer = new ResizeObserver(() => onHeight(card.current?.offsetHeight ?? 0));
+    if (card.current) observer.observe(card.current);
+    return () => observer.disconnect();
+  }, []);
   const phone = role === "phone" && !isGroup ? own : undefined;
   const gnb = phone === undefined ? undefined : run.nodes[past.cell[phone] as number];
   const signal = phone === undefined ? undefined : past.where.signal(phone, past.row);
@@ -56,11 +62,11 @@ export function Card(props: {
         </button>
       </header>
       {isGroup && <p>{count(nodes.length, { phone: "phone", gnb: "gNB" }[role as string] ?? "function")}</p>}
-      {status.words && !last?.goesOn && <p class={`status ${status.is}`}>{status.words}</p>}
+      {status.words && last?.is !== "going on" && <p class={`status ${status.is}`}>{status.words}</p>}
       {gnb && (
         <p title={signal && "RSRP: how strong this gNB is. SINR: how much stronger than the noise and all other gNBs."}>
           Uses {gnb}
-          {signal && run.nodes[signal.gnb] !== gnb && `, before that ${run.nodes[signal.gnb] ?? "another"}`}
+          {signal && run.nodes[signal.gnb] !== gnb && `. Before, at ${run.nodes[signal.gnb] ?? "another"}`}
           {signal && `: RSRP ${decibels(signal.rsrp)} dBm, SINR ${decibels(signal.sinr)} dB`}
         </p>
       )}
@@ -113,14 +119,17 @@ export function Card(props: {
 }
 
 /** The last handover of a phone: from where to where, on which way, and why. */
-function Handed(props: { run: Run; handover: Handover; goesOn: boolean; onShow: ((row: number) => void) | undefined }) {
-  const { run, handover, goesOn, onShow } = props;
+function Handed(props: Standing & { run: Run; onShow: ((row: number) => void) | undefined }) {
+  const { run, handover, is, onShow } = props;
   const [from, to] = [handover.from, handover.to].map((node) => run.nodes[node]);
   const begin = beginOf(handover);
+  const verb = { "going on": "Goes", done: "Went", failed: "Tried to go" }[is];
+  const why = handover.lost === NONE ? handover.why : `${to} did not answer`;
   return (
     <p>
-      {goesOn ? "Goes" : handover.isDone ? "Went" : "Did not get"} from {from} to {to} {byWay(handover)}
-      {handover.reason !== NONE && `, because it heard ${to} clearly better`} ({seconds(run.time[begin] as number)} s){" "}
+      {verb} from {from} to {to} {byWay(handover)}
+      {handover.reason !== NONE && `, because it heard ${to} clearly better`} ({seconds(run.time[begin] as number)} s).{" "}
+      {is === "failed" && <b class="bad">It failed{why !== undefined && `: ${why}`}. </b>}
       {onShow && (
         <button type="button" onClick={() => onShow(begin)}>
           Show how

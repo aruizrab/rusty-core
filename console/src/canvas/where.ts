@@ -66,6 +66,11 @@ export interface Signal {
   sinr: number;
 }
 
+export interface Standing {
+  handover: Handover;
+  is: "going on" | "done" | "failed";
+}
+
 export class Where {
   readonly #columns: Pick<Measurements, "row" | "x" | "y" | "gnb" | "rsrp" | "sinr">;
   /** The measurements of each phone, in order: those of node `n` are from `#start[n]` to `#start[n + 1]`. */
@@ -133,10 +138,14 @@ export class Where {
     return { gnb: gnb[at] as number, rsrp: rsrp[at] as number, sinr: sinr[at] as number };
   }
 
-  /** The last handover of a phone that began until this row, and if it still goes on there. */
-  handover(node: number, row: number): { handover: Handover; goesOn: boolean } | undefined {
+  /** The last handover of a phone that began until this row, and how it stands there. */
+  handover(node: number, row: number): Standing | undefined {
     const handover = this.#handovers.get(node)?.findLast((one) => beginOf(one) <= row);
-    return handover && { handover, goesOn: handover.end === NONE || handover.end > row };
+    if (!handover) return undefined;
+    const { end, lost, isDone } = handover;
+    const goesOn = end === NONE || end > row;
+    const hasFailed = lost === NONE ? !isDone : lost <= row;
+    return { handover, is: goesOn ? "going on" : hasFailed ? "failed" : "done" };
   }
 
   #position(at: number): Position {
