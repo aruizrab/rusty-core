@@ -187,11 +187,15 @@ impl Amf {
         }
     }
 
-    /// The change does not matter any more, because the phone registers again, leaves or loses
-    /// its connection (§5.4.4.6 b to d).
+    /// Stops waiting for the answer, because the phone registers again, leaves or loses its
+    /// connection (§5.4.4.6 b to d). If it comes back, it is told again, since nobody knows whether
+    /// it has the new slices.
     pub(crate) fn stop_slice_change(&mut self, id: AmfUeNgapId, ctx: &mut Ctx<'_, Self>) {
         if let Some(change) = self.phones.slice_change(id).and_then(Option::take) {
             ctx.cancel_timer(change.timer);
+            if let Some(entitlement) = self.phones.entitlement(id) {
+                entitlement.is_in_doubt = true;
+            }
         }
     }
 

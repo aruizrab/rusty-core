@@ -8,7 +8,7 @@ use rusty_core_codec::{
     sbi::{RequestId, nsmf::UserPlaneState},
 };
 use rusty_core_node::{Ctx, Time};
-use rusty_core_types::{PduSessionId, Supi};
+use rusty_core_types::{PduSessionId, Snssai, Supi};
 use serde::{Deserialize, Serialize};
 
 use crate::{Amf, Event};
@@ -50,6 +50,13 @@ impl Activation {
 }
 
 impl Amf {
+    /// Whether the phone may use a slice where it is. Without a registration, nobody knows better.
+    fn may_use(&mut self, id: AmfUeNgapId, slice: Snssai) -> bool {
+        let registration = self.phones.registration_at(id);
+        registration.is_none_or(|it| it.allowed_slices.contains(&slice))
+            && !self.is_slice_away(id, slice)
+    }
+
     /// Asks the SMFs for the user planes that the phone wants, and for those that the gNB does not
     /// have of the sessions for which the phone was `called` (steps 4 and 11). A phone that has a
     /// user plane does not ask for it, so if the gNB should have it, a message was lost, unless the
@@ -75,8 +82,8 @@ impl Amf {
         let called = called.iter().map(|session| (session, false));
         for (&session, is_wanted) in wanted.chain(called) {
             let route = self.sessions.route(supi, session);
-            if route.is_some_and(|route| self.is_slice_away(id, route.slice)) {
-                // It ends once the phone knows that.
+            if route.is_some_and(|route| !self.may_use(id, route.slice)) {
+                // It ends already, or once the phone knows that.
                 continue;
             }
             let is_asked = questions.iter().any(|asked| asked.session == session);
