@@ -10,10 +10,14 @@ use rusty_core_amf as amf;
 use rusty_core_ausf as ausf;
 use rusty_core_codec::{
     gtpu,
-    nas::{RefusedSlice, SliceRefusal, sm::PduAddress},
+    nas::{
+        RefusedSlice, SliceRefusal,
+        sm::{FlowDescription, PduAddress},
+    },
     ngap,
     pfcp::{self, delivery::Datagram},
     sbi::{Response, namf, nausf, nnssf, nsmf, nudm},
+    session::{Ambr, BitRate, SessionType},
     traffic::{Amount, IpPacket},
     xnap,
 };
@@ -24,7 +28,7 @@ use rusty_core_node::{EventKind, FaultEffect, NodeId};
 use rusty_core_nssf as nssf;
 use rusty_core_setup::{Event, Message, Timer};
 use rusty_core_smf as smf;
-use rusty_core_types::{Snssai, Tac, Teid};
+use rusty_core_types::{Dnn, PduSessionId, Snssai, Tac, Teid};
 use rusty_core_udm as udm;
 use rusty_core_ue as ue;
 use rusty_core_upf as upf;
@@ -618,6 +622,18 @@ fn smf_event(event: &smf::Event, names: &BTreeMap<NodeId, String>) -> String {
         smf::Event::NothingToRelease { session, .. } => {
             format!("could not end session {session} of a phone, because it does not have it")
         }
+        smf::Event::NotForwarded {
+            session, reason, ..
+        } => {
+            let reason = match reason {
+                smf::NotForwarded::Busy => "could not be asked for a tunnel",
+                smf::NotForwarded::TooSlow => "was too slow to make a tunnel",
+                smf::NotForwarded::Refused => "refused to make a tunnel",
+            };
+            format!(
+                "moves session {session} of a phone without the packets on their way, because the UPF {reason}"
+            )
+        }
         smf::Event::Associated(upf) => format!("can use {}", name(names, *upf)),
         smf::Event::SessionEstablished { session, .. } => {
             format!("has the tunnels of session {:#x} in the UPF", session.0)
@@ -685,6 +701,43 @@ fn size(Amount { packets, octets }: Amount) -> String {
     format!("{packets} ({octets} octets)")
 }
 
+fn opened_session(
+    session: PduSessionId,
+    session_type: SessionType,
+    address: Option<PduAddress>,
+    dnn: Option<&Dnn>,
+) -> String {
+    let network = dnn.map(|dnn| format!(" to {}", dnn.as_str()));
+    let address = address.map(|address| format!(" with address {}", show(address)));
+    format!(
+        "has data session {session} ({session_type:?}){}{}",
+        network.unwrap_or_default(),
+        address.unwrap_or_default()
+    )
+}
+
+fn changed_session(session: PduSessionId, ambr: Ambr, flows: &[FlowDescription]) -> String {
+    let flows =
+        (flows.iter()).map(|flow| format!(", flow {} with 5QI {}", flow.flow, flow.five_qi.get()));
+    let flows: Vec<_> = flows.collect();
+    format!(
+        "has a changed data session {session}: up to {} to the phone and {} from it{}",
+        rate(ambr.downlink),
+        rate(ambr.uplink),
+        flows.concat()
+    )
+}
+
+/// In the largest unit that needs no fraction.
+fn rate(rate: BitRate) -> String {
+    let (mut rate, mut units) = (rate.get(), ["bit/s", "kbit/s", "Mbit/s", "Gbit/s"].iter());
+    let mut unit = units.next();
+    while rate >= 1000 && rate.is_multiple_of(1000) && units.len() > 0 {
+        (rate, unit) = (rate / 1000, units.next());
+    }
+    format!("{rate} {}", unit.unwrap_or(&""))
+}
+
 fn tunnel(teid: Teid) -> String {
     format!("tunnel {:#010x}", teid.0)
 }
@@ -717,20 +770,11 @@ fn gnb_event(event: &gnb::Event, names: &BTreeMap<NodeId, String>) -> String {
         gnb::Event::PhoneContextSetUp { phone } => {
             format!("can serve {}", name(phone))
         }
-        gnb::Event::SessionSetUp { phone, session } => {
-            format!("set up data session {session} of {}", name(phone))
-        }
-        gnb::Event::SessionNotSetUp {
-            phone,
-            session,
-            cause,
-        } => format!(
-            "could not set up data session {session} of {}: {cause:?}",
-            name(phone)
-        ),
-        gnb::Event::SessionReleased { phone, session } => {
-            format!("released data session {session} of {}", name(phone))
-        }
+        gnb::Event::SessionSetUp { .. }
+        | gnb::Event::SessionNotSetUp { .. }
+        | gnb::Event::SessionModified { .. }
+        | gnb::Event::SessionNotModified { .. }
+        | gnb::Event::SessionReleased { .. } => radio_session_event(event, names),
         gnb::Event::HandoverRequested { phone, to, path } => {
             format!(
                 "wants to hand {} over to {} over {path:?}",
@@ -787,6 +831,39 @@ fn gnb_event(event: &gnb::Event, names: &BTreeMap<NodeId, String>) -> String {
         gnb::Event::TunnelLost(teid) => {
             about_tunnel("learned that the other end does not know", *teid)
         }
+    }
+}
+
+/// What happens to the data sessions of a phone at its gNB.
+fn radio_session_event(event: &gnb::Event, names: &BTreeMap<NodeId, String>) -> String {
+    let name = |id: &NodeId| name(names, *id);
+    match event {
+        gnb::Event::SessionSetUp { phone, session } => {
+            format!("set up data session {session} of {}", name(phone))
+        }
+        gnb::Event::SessionNotSetUp {
+            phone,
+            session,
+            cause,
+        } => format!(
+            "could not set up data session {session} of {}: {cause:?}",
+            name(phone)
+        ),
+        gnb::Event::SessionModified { phone, session } => {
+            format!("changed data session {session} of {}", name(phone))
+        }
+        gnb::Event::SessionNotModified {
+            phone,
+            session,
+            cause,
+        } => format!(
+            "could not change data session {session} of {}: {cause:?}",
+            name(phone)
+        ),
+        gnb::Event::SessionReleased { phone, session } => {
+            format!("released data session {session} of {}", name(phone))
+        }
+        _ => format!("{event:?}"),
     }
 }
 
@@ -906,14 +983,14 @@ fn phone_event(event: &ue::Event, names: &BTreeMap<NodeId, String>) -> Option<St
             session_type,
             address,
             dnn,
-        } => {
-            let network = dnn.as_ref().map(|dnn| format!(" to {}", dnn.as_str()));
-            let address = address.map(|address| format!(" with address {}", show(address)));
-            format!(
-                "has data session {session} ({session_type:?}){}{}",
-                network.unwrap_or_default(),
-                address.unwrap_or_default()
-            )
+        } => opened_session(*session, *session_type, *address, dnn.as_ref()),
+        ue::Event::SessionChanged {
+            session,
+            ambr,
+            flows,
+        } => changed_session(*session, *ambr, flows),
+        ue::Event::SessionNotChanged { session, cause } => {
+            format!("did not let the core change data session {session}: {cause:?}")
         }
         ue::Event::SessionNotOpened { session, reason } => {
             format!("could not open data session {session}: {reason}")
@@ -1011,8 +1088,8 @@ fn given(cause: Option<impl fmt::Debug>) -> String {
 
 #[cfg(test)]
 mod tests {
-    use rusty_core_codec::{nas::sm::SmCause, session::SessionType};
-    use rusty_core_types::PduSessionId;
+    use rusty_core_codec::{nas::sm::SmCause, session::FiveQi};
+    use rusty_core_types::Qfi;
     use rusty_core_ue::{Event, SessionEnd, SessionFailure};
 
     use super::*;
@@ -1057,6 +1134,25 @@ mod tests {
                     reason: SessionFailure::Rejected(cause),
                 },
                 "could not open data session 1: the network rejected it (NetworkFailure)",
+            ),
+            (
+                Event::SessionChanged {
+                    session,
+                    ambr: Ambr {
+                        downlink: BitRate::new(20_000_000).unwrap(),
+                        uplink: BitRate::new(1_500_000).unwrap(),
+                    },
+                    flows: vec![FlowDescription {
+                        flow: Qfi::new(1).unwrap(),
+                        five_qi: FiveQi::new(8).unwrap(),
+                    }],
+                },
+                "has a changed data session 1: up to 20 Mbit/s to the phone and 1500 kbit/s from \
+                 it, flow 1 with 5QI 8",
+            ),
+            (
+                Event::SessionNotChanged { session, cause },
+                "did not let the core change data session 1: NetworkFailure",
             ),
             (
                 Event::SessionClosed {
@@ -1116,6 +1212,15 @@ mod tests {
             (
                 smf::Event::NothingToRelease { supi, session },
                 "could not end session 1 of a phone, because it does not have it",
+            ),
+            (
+                smf::Event::NotForwarded {
+                    supi,
+                    session,
+                    reason: smf::NotForwarded::TooSlow,
+                },
+                "moves session 1 of a phone without the packets on their way, because the UPF was too slow \
+                 to make a tunnel",
             ),
         ] {
             assert_eq!(smf_event(&event, &BTreeMap::new()), text);

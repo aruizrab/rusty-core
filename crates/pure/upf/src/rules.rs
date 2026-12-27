@@ -9,9 +9,9 @@ use core::net::Ipv4Addr;
 use rusty_core_codec::pfcp::{
     Addresses, ApplyAction, BarId, Cause, CreateBar, CreateFar, CreatePdr, CreateQer, CreatedPdr,
     DestinationInterface, Direction, FailedRuleId, Family, FarId, ForwardingParameters,
-    LocalTunnel, ModificationFlags, OuterHeaderRemoval, Pdi, PdrId, PhoneAddress, PhoneTraffic,
-    QerId, RemoveBar, RemoveFar, RemovePdr, RemoveQer, SourceInterface, Tunnel, UpdateBar,
-    UpdateFar, UpdatePdr, UpdateQer, UrrId,
+    LocalTunnel, ModificationFlags, OuterHeaderCreation, OuterHeaderRemoval, Pdi, PdrId,
+    PhoneAddress, PhoneTraffic, QerId, RemoveBar, RemoveFar, RemovePdr, RemoveQer, SourceInterface,
+    Tunnel, UpdateBar, UpdateFar, UpdatePdr, UpdateQer, UrrId,
 };
 use rusty_core_types::{SmallMap, Teid};
 use serde::{Deserialize, Serialize};
@@ -47,6 +47,48 @@ impl Rules {
         teids.collect()
     }
 
+    /// Whether the detection rule says nothing but which tunnel it is about, and is the only one
+    /// for that.
+    fn can_relay(&self, pdr: &CreatePdr) -> bool {
+        let Some(tunnel) = pdr.detection.tunnel else {
+            return false;
+        };
+        let only_tunnel = Pdi {
+            source: SourceInterface::Access,
+            tunnel: Some(tunnel),
+            network: None,
+            phone: Vec::new(),
+            filters: Vec::new(),
+            application: None,
+            flows: Vec::new(),
+        };
+        let mut others = self.pdrs.values().filter(|other| other.id != pdr.id);
+        pdr.qers.is_empty()
+            && pdr.detection == only_tunnel
+            && others.all(|other| other.detection.tunnel != Some(tunnel))
+    }
+
+    /// The tunnels in which one gNB sends packets for another, each with the one to that one.
+    pub(crate) fn relays(&self) -> impl Iterator<Item = (Teid, Tunnel)> {
+        self.pdrs.values().filter_map(|pdr| {
+            let far = self.fars.get(&pdr.far?)?;
+            match (pdr.detection.source, pdr.detection.tunnel) {
+                (SourceInterface::Access, Some(LocalTunnel::Given(here))) => {
+                    Some((here.teid, tunnel_in_use(far)?))
+                }
+                _ => None,
+            }
+        })
+    }
+
+    /// The addresses of the gNBs that get packets from the data network.
+    pub(crate) fn gnbs(&self) -> impl Iterator<Item = Ipv4Addr> {
+        let pdrs = self.pdrs.values();
+        let to_phone = pdrs.filter(|pdr| pdr.detection.source == SourceInterface::Core);
+        let fars = to_phone.filter_map(|pdr| self.fars.get(&pdr.far?));
+        fars.filter_map(|far| tunnel_in_use(far)?.addresses.v4())
+    }
+
     /// The addresses of the phone that packets from the data network can have.
     pub(crate) fn phones(&self) -> BTreeSet<Ipv4Addr> {
         let detections = self.pdrs.values().map(|pdr| &pdr.detection);
@@ -58,28 +100,34 @@ impl Rules {
             .collect()
     }
 
+    /// The addresses of all gNBs that a tunnel of the session leads to: those above, also while they
+    /// get nothing, and that of the next gNB in a handover.
+    pub(crate) fn all_gnbs(&self) -> impl Iterator<Item = Ipv4Addr> {
+        let forwarding = self.fars.values().filter_map(|far| far.forwarding.as_ref());
+        let headers = forwarding.filter_map(|forwarding| forwarding.outer_header);
+        headers.filter_map(|OuterHeaderCreation(tunnel)| tunnel.addresses.v4())
+    }
+
     /// Whether the detection rule and its forwarding rule fit together. A packet from the
-    /// phone cannot be forwarded with the tunnel header that it came with. No packet goes
-    /// back to where it came from. Among gNBs, only a handover with indirect forwarding
-    /// needs that (TS 29.244 §8.2.2), which the UPF does not support. Only packets for a phone
-    /// have a reason to wait.
+    /// phone cannot be forwarded with the tunnel header that it came with. No packet goes back to
+    /// the data network. From one gNB to another, only packets go that a phone left behind in a handover
+    /// (TS 29.244 §8.2.2). They need a tunnel of their own, and nothing else decides about them,
+    /// because other rules did when they came. Only packets for a phone have a reason to wait.
     fn fits(&self, pdr: &CreatePdr) -> bool {
         let far = pdr.far.and_then(|id| self.fars.get(&id));
         let forwards = far.filter(|far| far.action == ApplyAction::FORW);
-        let destination = forwards.and_then(|far| far.forwarding.as_ref());
-        let destination = destination.map(|forwarding| forwarding.destination);
-        match pdr.detection.source {
-            SourceInterface::Access => {
-                let waits = far.is_some_and(|far| far.action.contains(ApplyAction::BUFF));
-                match destination {
-                    None => !waits,
-                    Some(destination) => {
-                        destination == DestinationInterface::Core
-                            && pdr.outer_header_removal.is_some()
-                    }
-                }
+        let forwarding = forwards.and_then(|far| far.forwarding.as_ref());
+        let is_for_gnb = |it: &ForwardingParameters| it.destination == DestinationInterface::Access;
+        match (pdr.detection.source, forwarding) {
+            (SourceInterface::Access, None) => {
+                !far.is_some_and(|far| far.action.contains(ApplyAction::BUFF))
             }
-            _ => destination != Some(DestinationInterface::Core),
+            (SourceInterface::Access, Some(forwarding)) => {
+                pdr.outer_header_removal.is_some()
+                    && (!is_for_gnb(forwarding)
+                        || forwarding.transport_level_marking.is_none() && self.can_relay(pdr))
+            }
+            (_, forwarding) => forwarding.is_none_or(is_for_gnb),
         }
     }
 }

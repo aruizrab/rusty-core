@@ -28,11 +28,13 @@ use rusty_core_node::{NodeId, Time, TimerId};
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    CELL, Ctx, Downlink, Event, Gnb, HandoverCause, Message, Neighbor, ReleaseReason, Setup, Timer,
+    CELL, Ctx, Downlink, Event, Gnb, HandoverCause, HandoverPath, Message, Neighbor, ReleaseReason,
+    Setup, Timer,
     connections::Connection,
     context::Context,
     handover::{Handovers, Stage, Stop},
     sessions::listed,
+    user_plane::Link,
     xn::{WRONG_STATE, send_xn},
 };
 
@@ -258,10 +260,16 @@ impl Gnb {
             self.cancel_handover(connection, gnb, Stop::Unreadable, ctx);
             return;
         };
-        self.handovers.enter(id, Stage::Left, ctx);
         let admitted = answer.admitted.as_deref().unwrap_or_default();
         self.forward_to(gnb, phone, id, admitted);
-        let downlink = Downlink::HandOver { to: gnb, identity };
+        self.deliver_before_leaving(id, ctx);
+        self.handovers.enter(id, Stage::Left, ctx);
+        let without = self.stay_behind(id, |id| admitted.iter().any(|it| it.session == id));
+        let downlink = Downlink::HandOver {
+            to: gnb,
+            identity,
+            without,
+        };
         ctx.send(phone, Message::Downlink(downlink));
         ctx.emit(|| Event::PhoneSentAway { phone, to: gnb });
     }
@@ -430,7 +438,8 @@ impl Gnb {
             match outcome {
                 Ok((works, offered)) => {
                     let downlink = works.downlink.teid;
-                    let forwarding = self.accept_forwarding(&offered, &works.flows, downlink);
+                    let forwarding =
+                        self.accept_forwarding(&offered, &works.flows, (Link::Xn, downlink));
                     let failed = works.failed_flows.into_iter();
                     admitted.push(AdmittedSession {
                         session,
@@ -628,7 +637,7 @@ impl Gnb {
                 ctx.emit(|| Event::SessionReleased { phone, session });
             }
         }
-        self.expect_end(ran_id, ctx);
+        self.expect_end(ran_id, HandoverPath::Xn, ctx);
         let release = UeContextRelease {
             source_id: from.source_id,
             target_id: target_id(ran_id),

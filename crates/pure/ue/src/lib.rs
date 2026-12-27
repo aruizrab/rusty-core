@@ -94,13 +94,15 @@
 //!   attempts that failed, it still asks for services and sends user data (§5.2.3.2.3). If it is
 //!   told to leave during an update, it does not wait for the answer (§5.5.1.3.7 l). Both are
 //!   issue #401.
-//! - It asks only for new sessions, not for changes. If the network refuses a type of
-//!   session or asks the phone to open one again, it waits for the next command.
+//! - It asks only for new sessions, not for changes, but follows those of the network. If the
+//!   network refuses a type of session or asks the phone to open one again, it waits for the
+//!   next command. It refuses a flow besides the default one in a session of unstructured data,
+//!   which it should accept and then ask to delete (TS 24.501 §6.3.2.4 a, case 16, issue #158).
 //! - Pings and test traffic are all that it sends. It drops every packet that it did not ask
 //!   for, and does not notice when traffic that it asked for is lost.
 //! - It cannot tell the flow of a packet if a rule of the network looks into packets.
-//! - It does not know the commands of the network to change or authenticate a session, and
-//!   answers with 5GSM STATUS, cause 97 (TS 24.501 §7.4).
+//! - It does not know the command of the network to authenticate a session, and answers with
+//!   5GSM STATUS, cause 97 (TS 24.501 §7.4).
 //! - It does not send its IMEISV, although a Security Mode Command can ask for it
 //!   (TS 24.501 §5.4.2.3).
 
@@ -503,14 +505,24 @@ impl Phone {
     }
 
     fn handle_downlink(&mut self, downlink: Downlink, ctx: &mut Ctx<'_>) {
+        // The answer to a packet that overtook the phone. The gNB refuses the phone itself with a
+        // release.
+        if downlink == Downlink::NoConnection && self.is_arriving() {
+            return;
+        }
         // Whatever it says, its gNB knows it.
         self.stop_arriving(ctx);
         if let Downlink::Data { session, packet } = downlink {
             self.receive_packet(session, &packet, ctx);
             return;
         }
-        if let Downlink::HandOver { to, identity } = downlink {
-            self.hand_over(to, identity, ctx);
+        if let Downlink::HandOver {
+            to,
+            identity,
+            without,
+        } = downlink
+        {
+            self.hand_over(to, identity, &without, ctx);
             return;
         }
         if downlink == Downlink::Arrived {

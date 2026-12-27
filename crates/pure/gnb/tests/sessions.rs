@@ -397,3 +397,220 @@ fn tells_the_phone_that_a_session_is_ready() {
     };
     assert_eq!(Vec::from_iter(did.iter().filter_map(ready)), [session(5)]);
 }
+
+/// TS 38.413 §8.2.3.
+mod modification {
+    use rusty_core_codec::{
+        ngap::{
+            ModifyRequestTransfer, ModifyResponseTransfer, PduSessionResourceModifyRequest,
+            PduSessionResourceModifyResponse, QosFlow, SessionToModify,
+        },
+        session::{Ambr, BitRate},
+    };
+
+    use super::*;
+
+    const LOST: Cause = Cause::RadioNetwork(CauseRadioNetwork::RadioConnectionWithUeLost);
+
+    fn rates(bits: u64) -> Ambr {
+        let rate = BitRate::new(bits).unwrap();
+        Ambr {
+            downlink: rate,
+            uplink: rate,
+        }
+    }
+
+    fn change(number: u8, ambr: Option<Ambr>, flows: &[QosFlow]) -> SessionToModify {
+        let flows = flows.to_vec();
+        SessionToModify {
+            session: session(number),
+            nas: Some(nas(number + 0x10)),
+            transfer: ModifyRequestTransfer { ambr, flows }.encode().unwrap(),
+        }
+    }
+
+    fn modify(sessions: Vec<SessionToModify>) -> PduSessionResourceModifyRequest {
+        PduSessionResourceModifyRequest {
+            amf_ue_id: amf_id(7),
+            ran_ue_id: RanUeNgapId(0),
+            sessions,
+        }
+    }
+
+    /// A session with its flows that changed and those that did not.
+    type Modified<'a> = (u8, &'a [u8], &'a [(u8, Cause)]);
+
+    /// What the gNB answers about sessions that changed, and those that did not.
+    fn answer(modified: &[Modified<'_>], failed: &[(u8, Cause)]) -> Did {
+        let id = |flow: u8| Qfi::new(flow).unwrap();
+        let modified = modified.iter().map(|(number, flows, failed)| {
+            let transfer = ModifyResponseTransfer {
+                flows: flows.iter().map(|flow| id(*flow)).collect(),
+                failed_flows: failed.iter().map(|(flow, why)| (id(*flow), *why)).collect(),
+            };
+            (*number, transfer.encode())
+        });
+        let failed = failed.iter().map(|(number, cause)| {
+            let refusal = SetupFailureTransfer {
+                cause: *cause,
+                diagnostics: None,
+            };
+            (*number, refusal.encode())
+        });
+        let response = PduSessionResourceModifyResponse {
+            amf_ue_id: amf_id(7),
+            ran_ue_id: RanUeNgapId(0),
+            modified: listed(modified),
+            failed: listed(failed),
+            location: Some(ngap::UserLocation {
+                cell_plmn: common::config().plmn,
+                cell: ngap::CellIdentity::new(common::config().id, 1).unwrap(),
+                tai: "999-70-000001".parse().unwrap(),
+                time_stamp: None,
+            }),
+            diagnostics: None,
+        };
+        Did::ToAmf(response.into())
+    }
+
+    fn is_modified(number: u8) -> Did {
+        Did::Reported(Event::SessionModified {
+            phone: PHONE,
+            session: session(number),
+        })
+    }
+
+    fn not_modified(number: u8, cause: Cause) -> Did {
+        Did::Reported(Event::SessionNotModified {
+            phone: PHONE,
+            session: session(number),
+            cause,
+        })
+    }
+
+    fn with_sessions(numbers: &[u8]) -> Bench {
+        let mut bench = Bench::with_phone(7);
+        bench.amf(set_up(numbers.iter().copied().map(good).collect()));
+        bench
+    }
+
+    /// The rates and flows of the only session.
+    fn found(bench: &Bench) -> (Option<Ambr>, Vec<QosFlow>) {
+        let (_, session) = bench.gnb().data_sessions(PHONE).next().unwrap();
+        (session.ambr, session.flows.clone())
+    }
+
+    #[test]
+    fn changes_what_the_request_names() {
+        let mut bench = with_sessions(&[5]);
+        let request = change(5, Some(rates(5000)), &[flow(1, 7), flow(2, 8)]);
+        let did = bench.amf(modify(vec![request]));
+        let done = |flows| {
+            [
+                is_modified(5),
+                to_phone(0x15),
+                answer(&[(5, flows, &[])], &[]),
+            ]
+        };
+        assert_eq!(did, done(&[1, 2]));
+        let both = || vec![flow(1, 7), flow(2, 8)];
+        assert_eq!(found(&bench), (Some(rates(5000)), both()));
+
+        let did = bench.amf(modify(vec![change(5, Some(rates(6000)), &[])]));
+        assert_eq!(did, done(&[]));
+        assert_eq!(found(&bench), (Some(rates(6000)), both()));
+        let did = bench.amf(modify(vec![change(5, None, &[flow(2, 9)])]));
+        assert_eq!(did, done(&[2]));
+        let flows = vec![flow(1, 7), flow(2, 9)];
+        assert_eq!(found(&bench), (Some(rates(6000)), flows));
+
+        // The phone need not hear about it.
+        let silent = SessionToModify {
+            nas: None,
+            ..change(5, Some(rates(7000)), &[])
+        };
+        let did = bench.amf(modify(vec![silent]));
+        assert_eq!(did, [is_modified(5), answer(&[(5, &[], &[])], &[])]);
+    }
+
+    /// The phone hears only about changes that happen (TS 38.413 §8.2.3.2).
+    #[test]
+    fn each_change_succeeds_or_fails_on_its_own() {
+        let mut bench = with_sessions(&[5, 6, 7]);
+        let faster = |number| change(number, Some(rates(5000)), &[]);
+        let unreadable = SessionToModify {
+            transfer: Transfer(vec![]),
+            ..faster(7)
+        };
+        let sessions = vec![faster(5), faster(9), faster(6), unreadable, faster(5)];
+        let did = bench.amf(modify(sessions));
+        let unknown = Cause::RadioNetwork(CauseRadioNetwork::UnknownPduSessionId);
+        let not_readable = Cause::Protocol(CauseProtocol::TransferSyntaxError);
+        let failed = [
+            (5, REPEATED),
+            (9, unknown),
+            (7, not_readable),
+            (5, REPEATED),
+        ];
+        let expected = [
+            not_modified(5, REPEATED),
+            not_modified(9, unknown),
+            is_modified(6),
+            to_phone(0x16),
+            not_modified(7, not_readable),
+            not_modified(5, REPEATED),
+            answer(&[(6, &[], &[])], &failed),
+        ];
+        assert_eq!(did, expected);
+        let rates_of = |(_, session): (_, &DataSession)| session.ambr;
+        let found: Vec<_> = bench.gnb().data_sessions(PHONE).map(rates_of).collect();
+        assert_eq!(found, [wanted().ambr, Some(rates(5000)), wanted().ambr]);
+    }
+
+    /// 5QI 1 needs a guaranteed rate, which is not there (TS 38.413 §8.2.3.4).
+    #[test]
+    fn leaves_flows_that_it_cannot_serve_as_they_were() {
+        let mut bench = with_sessions(&[5]);
+        let request = change(5, None, &[flow(1, 1), flow(2, 9)]);
+        let did = bench.amf(modify(vec![request]));
+        let partly = answer(&[(5, &[2], &[(1, INVALID_QOS)])], &[]);
+        assert_eq!(did, [is_modified(5), to_phone(0x15), partly]);
+        let flows = || vec![flow(1, 9), flow(2, 9)];
+        assert_eq!(found(&bench), (wanted().ambr, flows()));
+
+        // The rest of the change still counts.
+        let did = bench.amf(modify(vec![change(5, Some(rates(5000)), &[flow(1, 1)])]));
+        let partly = answer(&[(5, &[], &[(1, INVALID_QOS)])], &[]);
+        assert_eq!(did, [is_modified(5), to_phone(0x15), partly]);
+        assert_eq!(found(&bench), (Some(rates(5000)), flows()));
+
+        // Nothing is left of these.
+        let twice = Cause::RadioNetwork(CauseRadioNetwork::MultipleQosFlowIdInstances);
+        for (request, cause) in [
+            (change(5, None, &[flow(1, 1)]), INVALID_QOS),
+            (change(5, Some(rates(1)), &[flow(1, 7), flow(1, 8)]), twice),
+        ] {
+            let did = bench.amf(modify(vec![request]));
+            let expected = [not_modified(5, cause), answer(&[], &[(5, cause)])];
+            assert_eq!(did, expected);
+            assert_eq!(found(&bench), (Some(rates(5000)), flows()));
+        }
+    }
+
+    #[test]
+    fn changes_nothing_for_a_phone_that_is_gone() {
+        let mut bench = with_sessions(&[5]);
+        bench.phone(PHONE, Uplink::Release);
+        let did = bench.amf(modify(vec![change(5, Some(rates(5000)), &[])]));
+        assert_eq!(did, [answer(&[], &[(5, LOST)])]);
+        let unknown = PduSessionResourceModifyRequest {
+            ran_ue_id: RanUeNgapId(9),
+            ..modify(vec![change(5, None, &[])])
+        };
+        let did = bench.amf(unknown);
+        assert!(
+            matches!(did[0], Did::ToAmf(ngap::Message::ErrorIndication(_))),
+            "{did:?}"
+        );
+    }
+}

@@ -15,6 +15,20 @@ The directory then has all that a page needs: `core.js`, which the page imports,
 the code that loads it. Keep them together and serve them from the origin of the page, with the type
 `application/wasm` for the file that ends in `.wasm`.
 
+## Browsers
+
+| Browser | Oldest version |
+| --- | --- |
+| Chrome, Edge, and Chrome for Android | 100 |
+| Firefox, also for Android | 114 |
+| Safari, also on iPhones and iPads | 15.4 |
+
+These are the oldest versions that have everything that the core uses, according to version 8.1.14 of MDN's
+[browser-compat-data](https://github.com/mdn/browser-compat-data). The newest parts are
+[`AbortSignal.throwIfAborted`](https://developer.mozilla.org/en-US/docs/Web/API/AbortSignal/throwIfAborted) and, in
+Firefox, [workers that are modules](https://developer.mozilla.org/en-US/docs/Web/API/Worker/Worker#type). CI uses the current
+Chrome, and Firefox 162 was tried by hand. Safari and the oldest versions were not tried.
+
 ## Use it
 
 ```js
@@ -35,7 +49,8 @@ for await (const answer of core.stream("StreamEvents", StreamEventsRequest.encod
 - **Errors** are a `CoreError`, whose `code` is the number of a
   [gRPC status](https://grpc.io/docs/guides/status-codes/). The core goes on afterwards. If it cannot, because its
   memory is full or it has a bug, every call fails from then on, with a message that says how much memory it used.
-  Then make a new one.
+  Then make a new one. Code 14 and "the core cannot start" say that a file of it is missing or damaged.
+  An empty `worker.js` is a program that does nothing, so the calls wait for it without an error.
 - **A stream** gets its next answer when the page asks for it. Leave the loop to end it, or give `stream` an
   [`AbortSignal`](https://developer.mozilla.org/en-US/docs/Web/API/AbortSignal) as `{ signal }`, which also ends one that waits.
   One that is dropped without either stays in the core until `close()`.
@@ -80,4 +95,6 @@ so many busy phones give 3 GB, and 19 GB with JSONL too, for which 2,000 are a p
 grow, and the browser keeps them, on the disk if they are large.
 
 `scripts/check-browser.sh` measures the lines that have a limit, and compares the files of a dataset with those of the command line.
-The limits are in `crates/portable/browser/tests/limits.json`.
+The limits are in `crates/portable/browser/tests/limits.json`. It reads the files of the browser first, because that can take
+seconds on a new machine. For the longest freeze, it also prints whether the page itself was
+busy and whether the machine stood still.

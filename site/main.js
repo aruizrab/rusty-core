@@ -15,11 +15,13 @@ const nodes = {
   play: get("play"), back: get("back"), step: get("step"), speed: get("speed"), position: get("position"),
   clock: get("clock"), says: get("says"), message: get("message"), octets: get("octets"), log: get("log"),
   lose: get("lose"), next: get("next"), restart: get("restart"), repair: get("repair"), faults: get("faults"),
-  origin: get("origin"), scenario: get("scenario"), save: get("save"), record: get("record"), dataset: get("dataset"),
+  origin: get("origin"), scenario: get("scenario"), file: get("file"), save: get("save"), record: get("record"), dataset: get("dataset"),
 };
 
-/** The scenario without faults, or nothing if it did not load yet. */
-let source = await loadText("./network.yaml").catch(() => undefined);
+/** The scenario without faults, or nothing if it did not load yet. Waiting for it here would stop the whole page. */
+let source;
+/** The request for it, unless it failed. */
+let coming;
 const network = new Network(get("network"), () => show());
 const player = new Player(network, show);
 
@@ -61,17 +63,31 @@ async function loadRecording() {
   return new Run(events);
 }
 
+/** Waits for the scenario, with one request for all who need it. */
+function loadScenario() {
+  coming ??= loadText("./network.yaml").then(
+    (text) => {
+      source = text;
+      show();
+    },
+    (error) => {
+      coming = undefined;
+      throw error;
+    },
+  );
+  return coming;
+}
+
 async function load() {
-  source ??= await loadText("./network.yaml");
-  ({ Core } = await import("./core/core.js"));
+  // If the first request fails only now, there is a second one.
+  [{ Core }] = await Promise.all([import("./core/core.js"), loadScenario().catch(loadScenario)]);
 }
 
 /** Resolves once the visitor gives up waiting for the core. */
 function givenUp() {
-  const { promise, resolve } = Promise.withResolvers();
   const button = get("give-up");
   const timer = setTimeout(() => (button.hidden = false), PATIENCE);
-  button.onclick = () => resolve();
+  const promise = new Promise((resolve) => (button.onclick = () => resolve()));
   return { promise, end: () => { clearTimeout(timer); button.hidden = true; } };
 }
 
@@ -80,13 +96,16 @@ async function start() {
   nodes.origin.textContent = "Loading the core into this page.";
   show();
   const waiting = givenUp();
+  let isWanted = true;
   let live;
   let run;
   try {
     if (new URLSearchParams(location.search).has("recorded")) throw new Error("the address asks for the recording");
-    await load();
-    live = new Core();
     const started = (async () => {
+      await load();
+      // The visitor may have given up in the meantime.
+      if (!isWanted) return;
+      live = new Core();
       const { version } = readHello(await live.call("Hello"));
       const first = await simulate(live, source);
       return { version, first };
@@ -97,6 +116,7 @@ async function start() {
     run = result.first;
     nodes.origin.textContent = `Rusty Core ${result.version} runs in this page. Nothing leaves your browser.`;
   } catch (error) {
+    isWanted = false;
     live?.close();
     run = await loadRecording().catch(() => undefined);
     nodes.origin.textContent = run
@@ -249,14 +269,21 @@ function lastSaid() {
   return said?.says ?? ["The core has run the scenario. Now watch what happened, message by message."];
 }
 
-function row(step) {
-  const cells = [`${(step.time / 1e9).toFixed(3)}`];
-  if (step.kind === "message") cells.push(`${title(step.from)} → ${title(step.to)}`, step.lost ? `${step.name}, lost` : step.name);
-  else cells.push(title(step.node), step.says.join(" "));
+/** A row of the log: a time, and what happened. */
+function row(step, texts, isTrouble) {
   const item = document.createElement("li");
-  item.classList.toggle("trouble", Boolean(step.trouble));
+  item.classList.toggle("trouble", isTrouble);
+  const cells = [(step.time / 1e9).toFixed(3), ...texts];
   item.append(...cells.map((text) => Object.assign(document.createElement("span"), { textContent: text })));
   return item;
+}
+
+function rowsOf(step) {
+  if (step.kind !== "message") return [row(step, [title(step.node), step.says.join(" ")], Boolean(step.trouble))];
+  const isLost = Boolean(step.lost);
+  const message = row(step, [`${title(step.from)} → ${title(step.to)}`, isLost ? `${step.name}, lost` : step.name], isLost);
+  // Trouble can come at the same moment as a message that arrived.
+  return [message, ...(step.wrong ?? []).map(({ node, text }) => row(step, [title(node), text], true))];
 }
 
 /** The rows that the log has, and the run that they are from. */
@@ -268,7 +295,7 @@ function showLog() {
     nodes.log.replaceChildren();
     logged = { run, count: 0 };
   }
-  nodes.log.append(...run.steps.slice(logged.count, played).map(row));
+  nodes.log.append(...run.steps.slice(logged.count, played).flatMap(rowsOf));
   logged.count = played;
   nodes.log.scrollTop = nodes.log.scrollHeight;
 }
@@ -278,6 +305,8 @@ function show() {
   showButtons();
   showStep();
   nodes.scenario.textContent = scenarioNow();
+  // Without it, there is nothing to read or save yet.
+  nodes.file.hidden = source === undefined;
 }
 
 // ---- Files ----
@@ -368,3 +397,4 @@ network.select({ line: ["gnb-1", "amf"] });
 network.select({ node: "amf" });
 layOut();
 show();
+loadScenario().catch(() => {}); // It is tried again when it is needed.

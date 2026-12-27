@@ -157,6 +157,21 @@ fn a_phone_goes_to_a_gnb_that_is_connected() {
     assert_eq!(bench.run_until(after(100)), []);
 }
 
+/// The phone learns which of its sessions have no user plane at the new gNB (§8.2.1.2).
+#[test]
+fn a_session_can_stay_behind() {
+    let mut bench = with_session();
+    bench.amf(set_up(vec![good(6)]));
+    bench.phone(PHONE, BETTER);
+    let done = xn(&mut bench, OTHER_GNB, ready(1));
+    let downlink = Downlink::HandOver {
+        to: OTHER_GNB,
+        identity: 9,
+        without: vec![session(6)],
+    };
+    assert_eq!(done[0], Did::ToPhone(PHONE, downlink));
+}
+
 #[test]
 fn without_a_connection_the_amf_is_asked() {
     // The gNBs are not connected.
@@ -294,8 +309,38 @@ fn a_change_of_the_sessions_comes_first() {
     };
     let failed = response.failed.as_ref().unwrap();
     let transfer = SetupFailureTransfer::decode(&failed[0].transfer.0).unwrap();
-    let cause = ngap::CauseRadioNetwork::XnHandoverTriggered;
-    assert_eq!(transfer.cause, ngap::Cause::RadioNetwork(cause));
+    let cause = ngap::Cause::RadioNetwork(ngap::CauseRadioNetwork::XnHandoverTriggered);
+    assert_eq!(transfer.cause, cause);
+
+    // The same for a change of a session, which is in what the other gNB gets.
+    let faster = |number| {
+        let ambr = Some(ambr);
+        let transfer = ngap::ModifyRequestTransfer {
+            ambr,
+            flows: vec![],
+        };
+        ngap::PduSessionResourceModifyRequest {
+            amf_ue_id: amf_id(7),
+            ran_ue_id: HERE,
+            sessions: vec![ngap::SessionToModify {
+                session: session(number),
+                nas: None,
+                transfer: transfer.encode().unwrap(),
+            }],
+        }
+    };
+    let done = bench.amf(faster(5));
+    let stopped = radio(CauseRadioNetwork::ProcedureCancelled);
+    assert_eq!(done[1], stays(stopped));
+    let again = request(&bench.phone(PHONE, BETTER), OTHER_GNB);
+    assert_eq!(again.context.sessions[0].ambr, Some(ambr));
+    let done = sent_away().amf(faster(5));
+    let refused = Event::SessionNotModified {
+        phone: PHONE,
+        session: session(5),
+        cause,
+    };
+    assert_eq!(done[0], Did::Reported(refused));
 }
 
 #[test]

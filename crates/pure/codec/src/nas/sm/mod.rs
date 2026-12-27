@@ -19,8 +19,8 @@
 //! # Ok::<(), Box<dyn std::error::Error>>(())
 //! ```
 //!
-//! Only setting up and releasing a session is implemented, not changing one.
-//! Optional elements that are not implemented are dropped, as in the
+//! A phone can ask for a new session and for its release, but not for a change, which only
+//! the network starts here. Optional elements that are not implemented are dropped, as in the
 //! [parent module](super).
 
 mod elements;
@@ -31,10 +31,11 @@ mod qos;
 pub use elements::{IntegrityRate, IntegrityRates, PduAddress, SscModes, Transaction};
 pub use error::{DecodeError, Fault, Procedure};
 pub use messages::{
-    Body, EstablishmentAccept, EstablishmentReject, EstablishmentRequest, Message, ReleaseCommand,
+    Body, EstablishmentAccept, EstablishmentReject, EstablishmentRequest, Message,
+    ModificationCommand, ModificationCommandReject, ModificationComplete, ReleaseCommand,
     ReleaseComplete, ReleaseReject, ReleaseRequest, Status,
 };
-pub use qos::{Direction, FlowDescription, Matches, PacketFilter, QosRule};
+pub use qos::{Direction, FlowChange, FlowDescription, Matches, PacketFilter, QosRule};
 
 pub(super) use elements::{back_off_from_wire, back_off_to_wire};
 

@@ -713,6 +713,15 @@ impl Phones {
         self.by_id.get(&id)?.released
     }
 
+    /// Whether the phone went on to another gNB, and this one was not told yet to let it go.
+    pub(crate) fn is_left(&self, id: AmfUeNgapId) -> bool {
+        let done = Cause::RadioNetwork(CauseRadioNetwork::SuccessfulHandover);
+        let phone = self.by_id.get(&id);
+        let waiting = phone.filter(|phone| phone.released == Some(done));
+        let deadline = waiting.and_then(|phone| phone.deadline.as_ref());
+        deadline.is_some_and(|deadline| deadline.expired == 0)
+    }
+
     /// Replaces the timer of the current step. Returns the one before.
     pub(crate) fn set_deadline(
         &mut self,

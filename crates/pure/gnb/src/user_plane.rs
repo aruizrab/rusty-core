@@ -10,6 +10,7 @@ use rusty_core_codec::{
 };
 use rusty_core_node::NodeId;
 use rusty_core_types::{PduSessionId, Qfi, Teid};
+use serde::{Deserialize, Serialize};
 
 use crate::{Ctx, DataSession, Downlink, DropReason, Event, Gnb, Message};
 
@@ -36,7 +37,13 @@ impl Gnb {
                     self.use_connection(connection.ran_id, ctx);
                 }
             }
-            Err(reason) => ctx.emit(|| Event::PacketDropped(reason)),
+            Err(reason) => {
+                // It missed that its connection ended.
+                if self.connections.of_phone(phone).is_none() {
+                    ctx.send(phone, Message::Downlink(Downlink::NoConnection));
+                }
+                ctx.emit(|| Event::PacketDropped(reason));
+            }
         }
     }
 
@@ -54,12 +61,7 @@ impl Gnb {
         if !session.has_flow(flow) {
             return Err(DropReason::UnknownFlow);
         }
-        let upf = match session.uplink.address {
-            TunnelAddress::V4(address) | TunnelAddress::Both(address, _) => {
-                self.config.upfs.get(&address)
-            }
-            TunnelAddress::V6(_) => None,
-        };
+        let upf = self.upf_at(session.uplink.address);
         let in_tunnel = Packet {
             teid: session.uplink.teid,
             sequence: None,
@@ -71,7 +73,17 @@ impl Gnb {
             marking: None,
             stands_for: packet.stands_for,
         };
-        Ok((*upf.ok_or(DropReason::NoRoute)?, datagram))
+        Ok((upf.ok_or(DropReason::NoRoute)?, datagram))
+    }
+
+    /// The UPF at this end of a tunnel.
+    pub(crate) fn upf_at(&self, address: TunnelAddress) -> Option<NodeId> {
+        match address {
+            TunnelAddress::V4(address) | TunnelAddress::Both(address, _) => {
+                self.config.upfs.get(&address).copied()
+            }
+            TunnelAddress::V6(_) => None,
+        }
     }
 
     /// A UPF or another gNB sent something in a tunnel, or about one.
@@ -94,18 +106,21 @@ impl Gnb {
         };
         match packet.message {
             gtpu::Message::Data(_) | gtpu::Message::EndMarker => {
-                let Some(downlink) = self.downlink(link, packet.teid) else {
+                let Some((sender, downlink)) = self.downlink(link, packet.teid) else {
                     self.refuse_packet((link, from), &packet, ctx);
                     return;
                 };
-                let is_early = match link {
-                    Link::N3 => self.forwards.has_to_wait(downlink),
-                    Link::Xn => self.is_coming(downlink),
+                if sender == Sender::OldGnb {
+                    self.note_forwarded(downlink, ctx);
+                }
+                let is_early = match sender {
+                    Sender::Upf => self.forwards.has_to_wait(downlink),
+                    Sender::OldGnb => self.is_coming(downlink),
                 };
                 if is_early {
-                    self.keep((link, downlink), (from, datagram), ctx);
+                    self.keep((sender, downlink), (link, from, datagram), ctx);
                 } else if packet.message == gtpu::Message::EndMarker {
-                    self.end_tunnel(link, downlink, (&packet, &datagram), ctx);
+                    self.end_tunnel(sender, downlink, (&packet, &datagram), ctx);
                 } else {
                     self.receive_for_phone(downlink, &packet, &datagram, ctx);
                 }
@@ -121,7 +136,7 @@ impl Gnb {
                 send_about_tunnels((link, from), &answer, ctx);
             }
             gtpu::Message::ErrorIndication { teid, .. } => {
-                if link == Link::N3 || self.forwards.lose_tunnel(from, teid, ctx) {
+                if self.forwards.lose_tunnel((link, from), teid, ctx) || link == Link::N3 {
                     ctx.emit(|| Event::TunnelLost(teid));
                 }
             }
@@ -131,16 +146,14 @@ impl Gnb {
         }
     }
 
-    /// The tunnel from the UPF of the session that a packet is for, which may have gone to another
-    /// gNB.
-    fn downlink(&self, link: Link, tunnel: Teid) -> Option<Teid> {
-        match link {
-            Link::N3 => {
-                let is_known = self.sessions.of_tunnel(tunnel).is_some();
-                (is_known || self.forwards.is_away(tunnel)).then_some(tunnel)
-            }
-            Link::Xn => self.forwards.downlink_of(tunnel),
+    /// Who sends in a tunnel, and the tunnel from the UPF of the same session, which may have gone to
+    /// another gNB. What the old gNB sends can come through the UPF.
+    fn downlink(&self, link: Link, tunnel: Teid) -> Option<(Sender, Teid)> {
+        if let Some((way, downlink)) = self.forwards.downlink_of(tunnel) {
+            return (way == link).then_some((Sender::OldGnb, downlink));
         }
+        let is_known = self.sessions.of_tunnel(tunnel).is_some() || self.forwards.is_away(tunnel);
+        (link == Link::N3 && is_known).then_some((Sender::Upf, tunnel))
     }
 
     /// Whether the phone of this tunnel is still on its way here.
@@ -152,18 +165,18 @@ impl Gnb {
     /// Nothing more comes in a tunnel.
     fn end_tunnel(
         &mut self,
-        link: Link,
+        sender: Sender,
         downlink: Teid,
         (packet, datagram): (&Packet<'_>, &TunnelDatagram),
         ctx: &mut Ctx<'_>,
     ) {
         ctx.emit(|| Event::TunnelEnded(packet.teid));
-        match link {
-            Link::N3 => {
+        match sender {
+            Sender::Upf => {
                 self.forward(downlink, packet, datagram, ctx);
                 self.stop_forwarding(downlink, ctx);
             }
-            Link::Xn => self.let_through(downlink, ctx),
+            Sender::OldGnb => self.let_through(downlink, ctx),
         }
     }
 
@@ -238,8 +251,17 @@ impl Gnb {
     }
 }
 
-/// Where tunnels go.
+/// Who has packets for a phone.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Sender {
+    /// The UPF, from a data network.
+    Upf,
+    /// The gNB that the phone left.
+    OldGnb,
+}
+
+/// Where tunnels go.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) enum Link {
     /// To a UPF.
     N3,
@@ -247,17 +269,19 @@ pub(crate) enum Link {
     Xn,
 }
 
+impl Link {
+    pub(crate) const fn message(self, datagram: TunnelDatagram) -> Message {
+        match self {
+            Self::N3 => Message::N3(datagram),
+            Self::Xn => Message::XnU(datagram),
+        }
+    }
+}
+
 /// Sends a message that is not about user packets.
 fn send_about_tunnels((link, to): (Link, NodeId), packet: &Packet<'_>, ctx: &mut Ctx<'_>) {
     // The gNB fills in every field that the encoder checks.
     if let Ok(octets) = packet.encode() {
-        let datagram = TunnelDatagram::new(octets);
-        ctx.send(
-            to,
-            match link {
-                Link::N3 => Message::N3(datagram),
-                Link::Xn => Message::XnU(datagram),
-            },
-        );
+        ctx.send(to, link.message(TunnelDatagram::new(octets)));
     }
 }

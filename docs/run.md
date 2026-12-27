@@ -4,13 +4,13 @@
 outside. [UERANSIM](https://github.com/aligungr/UERANSIM) and
 [PacketRusher](https://github.com/HewlettPackard/PacketRusher) use it on every pull request.
 
-**It is not in released programs yet** ([#369](https://github.com/aruizrab/rusty-core/issues/369)), because its
-security has to be read through once more as a whole. Until then, build it yourself, on Linux, and keep it on your own machine or in a network that only you use:
+It needs Linux, and [a released program](../README.md#download-and-verify) after v0.2.0 or one that you built. **It is made for
+experiments, not for a production network.** Nothing on the way to the radios is encrypted, so keep it on your own
+machine or in a network that only you use, or read [who may attach](#who-may-attach) first.
 
 ```sh
-cargo build --release --features run
-sudo setcap cap_net_raw+p target/release/rusty-core    # Not needed as root, or if the kernel has SCTP.
-target/release/rusty-core run core.yaml keys.yaml runs/first
+sudo setcap cap_net_raw+p rusty-core    # Not needed as root, or if the kernel has SCTP. See docs/sctp.md.
+./rusty-core run core.yaml keys.yaml runs/first
 ```
 
 It also runs [in a container](container.md), where one command starts it with either of the two.
@@ -20,8 +20,13 @@ until it is interrupted with Ctrl+C or gets the signal TERM. With a directory at
 [records the run](datasets.md) there. A second Ctrl+C ends it at once, and then the recording is not complete.
 
 A recording also ends when its files have 10 GiB, or the `size_limit_mib` in the configuration. It is complete then, up to
-20 MiB larger because some of it is written only at the end, and the core goes on and says so. What the program prints has no limit. With many phones that is a lot, so if you keep it in a file or a journal,
-limit that there.
+20 MiB larger because some of it is written only at the end, and the core goes on and says so.
+
+The program prints at most 100 lines in a second about each function of the core, 100 about the sockets of each
+interface, 100 about what all gNBs send on N2 and 100 about all who send packets on N3. So a flood on N3 does not hide
+what gNBs do. After the second, or when the program ends, a line says how many more there would have been. A recording
+has all of them. If you keep what it prints in a file or a
+journal, limit the size there, because it goes on as long as the core.
 
 - A line that begins with `n2`, `n3` or `n6` is about the connections themselves, for example which [SCTP](sctp.md) it uses.
 - Each connection of a gNB has a name of its own, such as `connection-2`. A gNB that comes back gets another one.
@@ -191,8 +196,9 @@ What the core does about it:
   its power, the core notices after 15 seconds to two minutes, and lets it in again then. That is the shortest with the
   SCTP of the kernel, or while a message waits for its confirmation. A network that fails for longer ends the connection
   too.
-- Packets of a phone count only if they come from the address of its gNB. The first packets of a new data session can
-  get lost, because the core learns that address a moment later.
+- Packets of a phone count only if they come from the address of its gNB, or of the one that it is about to move to.
+  The core learns that address a moment after the first packets of a new data session. They wait for up to a second, at
+  most 32 for each phone and 1024 in total.
 
 - It keeps a limited number of phones that did not prove yet who they are. Beyond that, it tells the gNB to let new ones
   go, and forgets them at once. They try again later. Phones that it knows can still come back.

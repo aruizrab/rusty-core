@@ -2,15 +2,16 @@
 
 use rusty_core_codec::ngap::{
     self, AmfUeNgapId, Cause, CauseMisc, CauseNas, CauseProtocol, CauseRadioNetwork,
-    CriticalityDiagnostics, DownlinkNasTransport, ErrorIndication, HandoverFailure,
-    InitialContextSetupFailure, InitialUeMessage, NasPdu, NgReset, PathSwitchRequest,
-    PduSessionResourceReleaseCommand, PduSessionResourceSetupRequest, RanUeNgapId,
-    TriggeringMessage, UeContextReleaseCommand, UeNgapIds, UplinkNasTransport,
+    CriticalityDiagnostics, DownlinkNasTransport, DownlinkRanStatusTransfer, ErrorIndication,
+    HandoverFailure, InitialContextSetupFailure, InitialUeMessage, NasPdu, NgReset,
+    PathSwitchRequest, PduSessionResourceModifyRequest, PduSessionResourceReleaseCommand,
+    PduSessionResourceSetupRequest, RanUeNgapId, TriggeringMessage, UeContextReleaseCommand,
+    UeNgapIds, UplinkNasTransport,
 };
 use rusty_core_node::{Ctx, NodeId};
 
 use crate::{
-    Amf, Event, Failure, Message,
+    Amf, Event, Failure, Message, Timer,
     phones::{Connection, Step},
 };
 
@@ -67,14 +68,7 @@ impl Amf {
             }
             // The last message about a phone, so wrong numbers get no answer (§10.6).
             ngap::Message::UeContextReleaseComplete(complete) => {
-                let id = complete.amf_ue_id;
-                match self.phones.identify(from, id, complete.ran_ue_id) {
-                    Ok(()) => self.forget(id, ctx),
-                    Err(error) => {
-                        ctx.emit(|| Event::WrongPhone(Cause::RadioNetwork(error)));
-                        self.forget_named(from, Some(id), Some(complete.ran_ue_id), ctx);
-                    }
-                }
+                self.released(from, complete.amf_ue_id, complete.ran_ue_id, ctx);
             }
             // What the gNB did not understand of the request changes nothing.
             ngap::Message::PduSessionResourceSetupResponse(response) => {
@@ -106,6 +100,13 @@ impl Amf {
                     self.phone_arrived(id, &notify, ctx);
                 }
             }
+            ngap::Message::UplinkRanStatusTransfer(transfer) => {
+                let id = transfer.amf_ue_id;
+                if self.identify(from, id, transfer.ran_ue_id, ctx) {
+                    report_ignored(from, id, transfer.ran_ue_id, ignored, ctx);
+                    self.pass_status_on(id, transfer.status, ctx);
+                }
+            }
             ngap::Message::HandoverCancel(cancel) => {
                 let id = cancel.amf_ue_id;
                 if self.identify(from, id, cancel.ran_ue_id, ctx) {
@@ -119,6 +120,23 @@ impl Amf {
             message => {
                 refuse(from, &message, ctx);
                 ctx.emit(|| Event::Ignored);
+            }
+        }
+    }
+
+    /// The gNB gave the connection to a phone up.
+    fn released(
+        &mut self,
+        from: NodeId,
+        id: AmfUeNgapId,
+        ran_id: RanUeNgapId,
+        ctx: &mut Ctx<'_, Self>,
+    ) {
+        match self.phones.identify(from, id, ran_id) {
+            Ok(()) => self.forget(id, ctx),
+            Err(error) => {
+                ctx.emit(|| Event::WrongPhone(Cause::RadioNetwork(error)));
+                self.forget_named(from, Some(id), Some(ran_id), ctx);
             }
         }
     }
@@ -264,6 +282,9 @@ impl Amf {
         if is_quiet && self.phones.holds_something(id) {
             return;
         }
+        if self.phones.is_left(id) {
+            return self.expired(Timer::Release(id), ctx);
+        }
         self.abort(id, Failure::ConnectionLost(cause), ctx);
         let unspecified = Cause::RadioNetwork(CauseRadioNetwork::Unspecified);
         self.release(id, cause.unwrap_or(unspecified), ctx);
@@ -395,6 +416,11 @@ fn refuse(gnb: NodeId, message: &ngap::Message, ctx: &mut Ctx<'_, Amf>) {
             Some(message.amf_ue_id),
             Some(message.ran_ue_id),
         ),
+        ngap::Message::DownlinkRanStatusTransfer(message) => (
+            DownlinkRanStatusTransfer::PROCEDURE_CODE,
+            Some(message.amf_ue_id),
+            Some(message.ran_ue_id),
+        ),
         ngap::Message::UeContextReleaseCommand(command) => {
             let (amf, ran) = match command.ue_ids {
                 UeNgapIds::Pair { amf, ran } => (amf, Some(ran)),
@@ -404,6 +430,11 @@ fn refuse(gnb: NodeId, message: &ngap::Message, ctx: &mut Ctx<'_, Amf>) {
         }
         ngap::Message::PduSessionResourceSetupRequest(request) => (
             PduSessionResourceSetupRequest::PROCEDURE_CODE,
+            Some(request.amf_ue_id),
+            Some(request.ran_ue_id),
+        ),
+        ngap::Message::PduSessionResourceModifyRequest(request) => (
+            PduSessionResourceModifyRequest::PROCEDURE_CODE,
             Some(request.amf_ue_id),
             Some(request.ran_ue_id),
         ),

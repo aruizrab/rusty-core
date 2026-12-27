@@ -254,7 +254,7 @@ impl<'a, W: Write> Printer<'a, W> {
     }
 
     /// Prints something that no node says.
-    #[cfg(all(feature = "run", target_os = "linux"))]
+    #[cfg(target_os = "linux")]
     pub(crate) fn note(&mut self, name: &str, text: &str, time: Time) {
         if self.result.is_ok() {
             let width = self.width;
@@ -442,16 +442,21 @@ mod tests {
         assert!(failed.contains(&expected), "{failed:?}");
     }
 
-    /// Answers from the data network arrive when the phone has left already.
+    /// The old gNB sends more packets than the new one keeps for a phone that is on its way.
     #[test]
     fn a_packet_that_a_handover_lost_is_no_failure() {
         let moving = include_str!("../../../../scenarios/moving-phones.yaml");
-        let steady = "traffic: {every: 100ms, timing: steady, uplink: {packets: 1, octets: 100}, downlink: {packets: 1, octets: 100}}\n    mobility:\n      model: path";
+        let steady = "traffic: {every: 390ms, timing: steady, uplink: {packets: 1, octets: 100}, downlink: {packets: 1100, octets: 100}}\n    mobility:\n      model: path";
         let yaml = moving.replace("mobility:\n      model: path", steady);
-        // Over Xn, the old gNB passes it on.
-        let yaml = yaml.replace("position:", "xn: []\n    position:");
-        let yaml =
-            format!("{yaml}\nfaults: {{slow: {{at: 0s, do: delay, by: 50ms, interface: n2}}}}");
+        let yaml = yaml.replace(
+            "count: 5\n    first_supi: imsi-999700000001001",
+            "count: 1\n    first_supi: imsi-999700000001001",
+        );
+        let faults = "
+faults:
+  slow: {at: 0s, do: delay, by: 100ms, interface: n6}
+  slower: {at: 0s, do: delay, by: 400ms, interface: radio}";
+        let yaml = format!("{yaml}{faults}");
         let mut simulation = Simulation::new(&Scenario::parse(&yaml).unwrap()).unwrap();
         let mut out = Vec::new();
         let failed = run(

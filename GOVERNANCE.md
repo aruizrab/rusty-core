@@ -42,6 +42,7 @@ standing permissions below allow:
   `automation/release`, approves its workflow runs, or pushes a version tag;
 - the scope of the project, which includes every change to the
   [goals](docs/goals.md) and to where the plan deviates from them;
+- the [principles](docs/principles.md);
 - the roadmap;
 - the license;
 - an exception to the ban on `unsafe` code;

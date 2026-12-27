@@ -44,18 +44,18 @@ install -m 755 "$sources/load.sh" "$root/modules/load"
 # The machine has no libraries.
 target=$(rustc -vV | sed -n 's/^host: //p')
 RUSTFLAGS='-C target-feature=+crt-static' \
-  cargo build --locked -p rusty-core-transport -p rusty-core --features rusty-core/run \
+  cargo build --locked -p rusty-core-transport -p rusty-core \
   --example echo --bin rusty-core --target "$target"
 # The machine has little memory, and that is where its files are.
 strip -o "$root/bin/echo-n2" "target/$target/debug/examples/echo"
 strip -o "$root/bin/rusty-core" "target/$target/debug/rusty-core"
 # A test inside of the program needs the rights of root, which it has in the machine.
 tests=$(RUSTFLAGS='-C target-feature=+crt-static' \
-  cargo test --locked -p rusty-core --features run --bin rusty-core --target "$target" --no-run --color never 2>&1 |
+  cargo test --locked -p rusty-core --bin rusty-core --target "$target" --no-run --color never 2>&1 |
   tee /dev/stderr | sed -n 's/^ *Executable .*(\(.*\))$/\1/p')
 strip -o "$root/bin/unit-tests" "$tests"
 (cd "$root" && find . | cpio --quiet -o -H newc | gzip -1) >"$SCTP_VM/files"
 
 cargo test --locked -p rusty-core-sctp -p rusty-core-transport -p rusty-core \
-  --features rusty-core/run --test kernel --test node --test run -- \
+  --test kernel --test node --test run -- \
   --ignored "$@"

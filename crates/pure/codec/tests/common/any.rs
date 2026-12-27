@@ -301,6 +301,22 @@ pub(crate) fn setup_response_transfer() -> impl Strategy<Value = ngap::SetupResp
     })
 }
 
+pub(crate) fn modify_request_transfer() -> impl Strategy<Value = ngap::ModifyRequestTransfer> {
+    let flows = prop_oneof![
+        1 => Just(Vec::new()),
+        3 => setup_request_transfer().prop_map(|transfer| transfer.flows),
+    ];
+    (of(ngap_ambr()), flows).prop_map(|(ambr, flows)| ngap::ModifyRequestTransfer { ambr, flows })
+}
+
+pub(crate) fn modify_response_transfer() -> impl Strategy<Value = ngap::ModifyResponseTransfer> {
+    let failed = vec((flow(0), cause()), 0..=64);
+    (vec(flow(0), 0..=64), failed).prop_map(|(flows, failed_flows)| ngap::ModifyResponseTransfer {
+        flows,
+        failed_flows,
+    })
+}
+
 pub(crate) fn setup_failure_transfer() -> impl Strategy<Value = ngap::SetupFailureTransfer> {
     (cause(), of(diagnostics()))
         .prop_map(|(cause, diagnostics)| ngap::SetupFailureTransfer { cause, diagnostics })
@@ -314,15 +330,41 @@ fn moved_flows() -> impl Strategy<Value = Vec<ngap::FlowToMove>> {
     )
 }
 
+fn bearer() -> impl Strategy<Value = ngap::BearerId> {
+    (1..=32_u8).prop_map(|id| id.try_into().unwrap())
+}
+
+fn bearer_forwarding() -> impl Strategy<Value = Vec<ngap::BearerForwarding>> {
+    let one = (bearer(), of(tunnel()), of(tunnel()));
+    let one = one.prop_map(|(id, downlink, uplink)| ngap::BearerForwarding {
+        id,
+        downlink,
+        uplink,
+    });
+    vec(one, 0..=32)
+}
+
+pub(crate) fn handover_command_transfer() -> impl Strategy<Value = ngap::HandoverCommandTransfer> {
+    (of(tunnel()), vec(flow(0), 0..=64), bearer_forwarding()).prop_map(
+        |(forwarding, flows, bearers)| ngap::HandoverCommandTransfer {
+            forwarding,
+            flows,
+            bearers,
+        },
+    )
+}
+
 pub(crate) fn handover_accepted_transfer() -> impl Strategy<Value = ngap::HandoverAcceptedTransfer>
 {
     let failed = vec((flow(0), cause()), 0..=64);
-    (tunnel(), of(tunnel()), moved_flows(), failed).prop_map(
-        |(downlink, forwarding, flows, failed_flows)| ngap::HandoverAcceptedTransfer {
+    let bearers = bearer_forwarding();
+    (tunnel(), of(tunnel()), moved_flows(), failed, bearers).prop_map(
+        |(downlink, forwarding, flows, failed_flows, bearers)| ngap::HandoverAcceptedTransfer {
             downlink,
             forwarding,
             flows,
             failed_flows,
+            bearers,
         },
     )
 }
@@ -334,8 +376,14 @@ pub(crate) fn source_container() -> impl Strategy<Value = ngap::SourceContainer>
             cell: there.cell,
         })
     };
-    let to_move = (session(), moved_flows())
-        .prop_map(|(session, flows)| ngap::SessionToMove { session, flows });
+    let bearer = (bearer(), vec(flow(0), 1..=64));
+    let bearer = bearer.prop_map(|(id, flows)| ngap::BearerToMove { id, flows });
+    let to_move = (session(), moved_flows(), vec(bearer, 0..=32));
+    let to_move = to_move.prop_map(|(session, flows, bearers)| ngap::SessionToMove {
+        session,
+        flows,
+        bearers,
+    });
     let visited =
         (cell(), select(ngap::CellSize::ALL), 0..=4095_u16).prop_map(|(cell, size, seconds)| {
             ngap::VisitedCell {
@@ -502,6 +550,49 @@ fn session_items() -> impl Strategy<Value = Vec<ngap::SessionItem>> {
     vec(item, 1..=16)
 }
 
+fn session_change() -> impl Strategy<Value = ngap::Message> {
+    let to_modify = (
+        session(),
+        of(vec(any::<u8>(), 1..200).prop_map(ngap::NasPdu)),
+        vec(any::<u8>(), 0..200),
+    )
+        .prop_map(|(session, nas, transfer)| ngap::SessionToModify {
+            session,
+            nas,
+            transfer: transfer.into(),
+        });
+    prop_oneof![
+        (ue_ids(), vec(to_modify, 1..=16)).prop_map(|((amf_ue_id, ran_ue_id), sessions)| {
+            ngap::PduSessionResourceModifyRequest {
+                amf_ue_id,
+                ran_ue_id,
+                sessions,
+            }
+            .into()
+        }),
+        (
+            ue_ids(),
+            of(session_items()),
+            of(session_items()),
+            of(location()),
+            of(diagnostics())
+        )
+            .prop_map(
+                |((amf_ue_id, ran_ue_id), modified, failed, location, diagnostics)| {
+                    ngap::PduSessionResourceModifyResponse {
+                        amf_ue_id,
+                        ran_ue_id,
+                        modified,
+                        failed,
+                        location,
+                        diagnostics,
+                    }
+                    .into()
+                }
+            ),
+    ]
+}
+
 fn session_message() -> impl Strategy<Value = ngap::Message> {
     let nas = || nas_octets().prop_map(ngap::NasPdu);
     let to_set_up = (
@@ -545,6 +636,7 @@ fn session_message() -> impl Strategy<Value = ngap::Message> {
                 }
                 .into()
             }),
+        session_change(),
         (ue_ids(), of(nas()), session_items()).prop_map(
             |((amf_ue_id, ran_ue_id), nas, sessions)| {
                 ngap::PduSessionResourceReleaseCommand {
@@ -1180,25 +1272,30 @@ fn qos_rules() -> impl Strategy<Value = Vec<sm::QosRule>> {
     })
 }
 
+/// Rates that NAS can say, as counts of the units 1 kbit/s, 4 kbit/s and so on up to 1 Gbit/s.
+fn nas_ambr() -> impl Strategy<Value = Ambr> {
+    let units = [1_000, 4_000, 16_000, 256_000, 1_000_000, 64_000_000];
+    ambr((0..=62_500_u64, select(Vec::from(units))).prop_map(|(count, unit)| count * unit))
+}
+
+fn flow_description() -> impl Strategy<Value = sm::FlowDescription> {
+    let five_qi =
+        five_qi().prop_filter("not implemented", |five_qi| !five_qi.has_guaranteed_rate());
+    (flow(1), five_qi).prop_map(|(flow, five_qi)| sm::FlowDescription { flow, five_qi })
+}
+
 fn accept() -> impl Strategy<Value = sm::EstablishmentAccept> {
     let cause = of(select(sm::SmCause::ALL));
-    // Counts of the units 1 kbit/s, 4 kbit/s and so on up to 1 Gbit/s.
-    let units = [1_000, 4_000, 16_000, 256_000, 1_000_000, 64_000_000];
-    let rate = (0..=62_500_u64, select(Vec::from(units))).prop_map(|(count, unit)| count * unit);
     let interface = any::<[u8; 8]>;
     let address = prop_oneof![
         any::<Ipv4Addr>().prop_map(sm::PduAddress::V4),
         interface().prop_map(sm::PduAddress::V6),
         (any::<Ipv4Addr>(), interface()).prop_map(|(v4, v6)| sm::PduAddress::V4v6(v4, v6)),
     ];
-    let five_qi =
-        five_qi().prop_filter("not implemented", |five_qi| !five_qi.has_guaranteed_rate());
-    let description =
-        (flow(1), five_qi).prop_map(|(flow, five_qi)| sm::FlowDescription { flow, five_qi });
     (
-        (session_type(), ssc_mode(), qos_rules(), ambr(rate)),
+        (session_type(), ssc_mode(), qos_rules(), nas_ambr()),
         (cause, of(address), of(slice())),
-        (vec(description, 0..=8), of(dnn())),
+        (vec(flow_description(), 0..=8), of(dnn())),
     )
         .prop_map(
             |(
@@ -1244,6 +1341,15 @@ fn ssc_mode() -> impl Strategy<Value = SscMode> {
     select(&[SscMode::Mode1, SscMode::Mode2, SscMode::Mode3])
 }
 
+fn flow_change() -> impl Strategy<Value = sm::FlowChange> {
+    prop_oneof![
+        flow_description().prop_map(sm::FlowChange::Create),
+        flow_description().prop_map(sm::FlowChange::Modify),
+        flow(1).prop_map(sm::FlowChange::Keep),
+        flow(1).prop_map(sm::FlowChange::Delete),
+    ]
+}
+
 pub(crate) fn sm_message() -> impl Strategy<Value = sm::Message> {
     use sm::IntegrityRate::{Full, Kbps64, Null};
     let cause = || select(sm::SmCause::ALL);
@@ -1273,6 +1379,10 @@ pub(crate) fn sm_message() -> impl Strategy<Value = sm::Message> {
             }
             .into()
         }),
+        2 => (of(cause()), of(nas_ambr()), vec(flow_change(), 0..=8))
+            .prop_map(|(cause, ambr, flows)| sm::ModificationCommand { cause, ambr, flows }.into()),
+        1 => Just(sm::ModificationComplete.into()),
+        1 => cause().prop_map(|cause| sm::ModificationCommandReject { cause }.into()),
         1 => of(cause()).prop_map(|cause| sm::ReleaseRequest { cause }.into()),
         1 => cause().prop_map(|cause| sm::ReleaseReject { cause }.into()),
         1 => (cause(), of(back_off()))

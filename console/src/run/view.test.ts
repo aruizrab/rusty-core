@@ -1,0 +1,166 @@
+import assert from "node:assert/strict";
+import { readFile } from "node:fs/promises";
+import { describe, test } from "node:test";
+import { sentence } from "../text.ts";
+import { PROCEDURES } from "./derive.ts";
+import { load, open } from "./load.ts";
+import { NONE } from "./run.ts";
+import {
+  causesOf,
+  effectsOf,
+  type Filter,
+  groupsIn,
+  histogram,
+  lineOf,
+  lostBefore,
+  proceduresIn,
+  show,
+  spanOf,
+} from "./view.ts";
+
+const parquet = new File([await readFile(new URL("../../example/events.parquet", import.meta.url))], "events.parquet");
+const { source } = await open({ name: "example", parquet });
+const { run } = await load(source, {}, () => {});
+const node = (name: string) => run.nodes.indexOf(name);
+const all: Filter = {
+  phone: undefined,
+  groups: new Set(),
+  procedure: undefined,
+  from: 0,
+  to: Number.POSITIVE_INFINITY,
+  routine: false,
+};
+const phone1: Filter = { ...all, phone: node("phone-1") };
+const said = (filter: Filter) =>
+  Array.from(show(run, filter).lines, (row) => (row === NONE ? "~" : sentence(run, row)));
+const find = (text: string) => {
+  const row = Array.from({ length: run.count }, (_, at) => at).find((at) => sentence(run, at) === text);
+  assert.ok(row !== undefined, text);
+  return row;
+};
+
+describe("the list", () => {
+  test("follows one phone through the network, in order", () => {
+    assert.deepEqual(said(phone1).slice(0, 3), [
+      "timeline sends Register to phone-1",
+      "phone-1 sends RegistrationRequest to west",
+      "west sends InitialUeMessage to amf",
+    ]);
+    assert.ok(!said(phone1).some((line) => line.includes("bus-")));
+  });
+
+  test("has a line for a long silence, with what is hidden in it", () => {
+    const { lines, hidden, events } = show(run, phone1);
+    const at = lines.indexOf(NONE);
+    assert.equal(sentence(run, lines[at - 1] as number), "A fault strikes DownlinkNasTransport of amf: Dropped");
+    assert.equal(sentence(run, lines[at + 1] as number), "The timer Authentication of amf runs out");
+    // One timer set and one cancelled.
+    assert.equal(hidden[at], 2);
+    assert.equal(events, lines.filter((row) => row !== NONE).length);
+    for (const [line, row] of lines.entries()) {
+      if (row === NONE || lines[line - 1] === NONE || line === 0) continue;
+      assert.ok((run.time[row] as number) - (run.time[lines[line - 1] as number] as number) < 1e9);
+    }
+  });
+
+  test("hides routine events unless they are wanted", () => {
+    const routine = "smf sends HeartbeatRequest to upf";
+    assert.ok(!said(all).includes(routine));
+    assert.ok(said({ ...all, routine: true }).includes(routine));
+    assert.ok(said({ ...all, routine: true }).includes("bus-1 reports Measured"));
+  });
+
+  test("filters by interface, procedure and time", () => {
+    assert.deepEqual(
+      new Set(
+        Array.from(show(run, { ...all, groups: new Set(["Xn"]) }).lines)
+          .filter((row) => row !== NONE)
+          .map((row) => run.interfaces[run.interface[row] as number]),
+      ),
+      new Set(["xn"]),
+    );
+    const release = said({ ...phone1, procedure: PROCEDURES.indexOf("Deregistration") });
+    assert.equal(release[0], "timeline sends Deregister to phone-1");
+    assert.ok(!release.includes("~"));
+    const late = show(run, { ...all, from: 20e9, to: 20.05e9 }).lines;
+    assert.equal(run.time[late[0] as number], 20e9);
+    assert.equal(run.time[late.at(-1) as number], 20.05e9);
+  });
+
+  test("shows a late arrival as an event of its own", () => {
+    const lines = said({ ...phone1, groups: new Set(["N4"]) });
+    assert.deepEqual(lines.slice(0, 2), [
+      "smf sends SessionEstablishmentRequest to upf",
+      "upf gets SessionEstablishmentRequest from smf",
+    ]);
+  });
+
+  test("finds the line of each row", () => {
+    const shown = show(run, phone1);
+    for (const [line, row] of shown.lines.entries()) if (row !== NONE) assert.equal(lineOf(shown, row), line);
+    assert.equal(lineOf(shown, find("bus-1 sends RegistrationRequest to west")), NONE);
+    assert.equal(lineOf(show(run, { ...all, from: 1e15 }), 0), NONE);
+  });
+
+  test("offers only filters that let something through", () => {
+    for (const group of groupsIn(run, phone1.phone)) {
+      assert.ok(show(run, { ...phone1, groups: new Set([group]), routine: true }).events > 0, group);
+    }
+    for (const procedure of proceduresIn(run, phone1.phone)) {
+      assert.ok(show(run, { ...phone1, procedure, routine: true }).events > 0, PROCEDURES[procedure]);
+    }
+    assert.ok(!groupsIn(run, phone1.phone).includes("Xn"));
+  });
+
+  test("agrees with the bars above it", () => {
+    const counts = histogram(run, phone1, 50);
+    assert.equal(
+      counts.reduce((sum, bar) => sum + bar),
+      show(run, phone1).events,
+    );
+    assert.deepEqual(spanOf(run), { start: 0, end: 48e9 });
+  });
+});
+
+describe("why something happened", () => {
+  test("leads back to the first cause", () => {
+    const { rows, isComplete } = causesOf(run, find("udm sends GenerateAuthDataResponse to ausf"));
+    assert.deepEqual(
+      rows.map((row) => sentence(run, row)),
+      [
+        "ausf sends GenerateAuthData to udm",
+        "amf sends Authenticate to ausf",
+        "west sends InitialUeMessage to amf",
+        "phone-1 sends RegistrationRequest to west",
+        "timeline sends Register to phone-1",
+        "The timer StepDue of timeline runs out",
+        "timeline sets the timer StepDue",
+        "timeline starts",
+      ],
+    );
+    assert.ok(isComplete);
+  });
+
+  test("names the message that never arrived when a timer runs out", () => {
+    const lost = lostBefore(run, find("The timer Authentication of amf runs out"));
+    assert.deepEqual(
+      lost.map((row) => sentence(run, row)),
+      ["amf sends DownlinkNasTransport to west"],
+    );
+    assert.deepEqual(lostBefore(run, find("The timer StepDue of timeline runs out")), []);
+  });
+
+  test("goes forward too", () => {
+    const { rows, more } = effectsOf(run, find("phone-1 sends RegistrationRequest to west"), 1);
+    assert.deepEqual(
+      rows.map((row) => sentence(run, row)),
+      ["west sends InitialUeMessage to amf"],
+    );
+    assert.equal(more, 1);
+  });
+
+  test("says if the cause is outside of the open part", async () => {
+    const part = await load(source, { span: { from: 7e9, to: 8e9 } }, () => {});
+    assert.ok(!causesOf(part.run, 0).isComplete);
+  });
+});

@@ -7,10 +7,10 @@ use rusty_core_codec::{
     load::Burst,
     nas::{
         DecodeError, GmmCause, ProtectError, RefusedSlice,
-        sm::{self, PduAddress, SmCause},
+        sm::{self, FlowDescription, PduAddress, SmCause},
     },
     ngap::{NasPdu, RrcEstablishmentCause},
-    session::SessionType,
+    session::{Ambr, SessionType},
     traffic::{Amount, IpPacket},
 };
 use rusty_core_crypto::NasAlgorithm;
@@ -268,6 +268,10 @@ pub enum Downlink {
         to: NodeId,
         /// How that one recognizes the phone.
         identity: u16,
+        /// The sessions that do not move, because the core or the other gNB did not take them. They
+        /// stay open, but the phone has to ask for their user plane there.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        without: Vec<PduSessionId>,
     },
     /// The phone, which came from another gNB, has its connection here now. It stands for the end
     /// of the random access (TS 38.331 §5.3.5.3).
@@ -412,6 +416,22 @@ pub enum Event {
         session: PduSessionId,
         /// Why.
         reason: SessionFailure,
+    },
+    /// The network changed an open data session.
+    SessionChanged {
+        /// Its number.
+        session: PduSessionId,
+        /// The most that its flows without a guaranteed rate may use together now.
+        ambr: Ambr,
+        /// Its flows whose number is not their 5QI, as they are now.
+        flows: Vec<FlowDescription>,
+    },
+    /// The network wanted to change an open data session, and the phone left it as it was.
+    SessionNotChanged {
+        /// Its number.
+        session: PduSessionId,
+        /// Why.
+        cause: SmCause,
     },
     /// An open data session is gone.
     SessionClosed {

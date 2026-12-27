@@ -178,6 +178,7 @@ impl Upf {
         let ended: Vec<_> = ended.map(|(&id, _)| id).collect();
         for &id in &ended {
             self.give_up_buffered(id, ctx);
+            self.give_up_early(id, ctx);
             self.remove(id);
         }
         let sessions = ended.len();

@@ -10,12 +10,12 @@ use alloc::vec::Vec;
 use rusty_core_types::{Guami, STmsi, Snssai};
 
 use super::{
-    AmfUeNgapId, Cause, ConnectionIds, Criticality, CriticalityDiagnostics, DecodeError,
-    EncodeError, Fault, GlobalGnbId, HandoverTarget, HandoverType, KGnb, ListedSession, NasPdu,
-    NodeName, PagingAreas, PagingDrx, PagingIdentity, PlmnSupport, RanUeNgapId, ResetType,
-    RrcEstablishmentCause, SecurityContext, ServedGuami, SessionItem, SessionToSetUp,
-    SessionToTakeOver, SupportedTa, TimeToWait, Transfer, TriggeringMessage, UeNgapIds,
-    UeSecurityCapabilities, UserLocation,
+    AmfUeNgapId, BearerStatus, Cause, ConnectionIds, Criticality, CriticalityDiagnostics,
+    DecodeError, EncodeError, Fault, GlobalGnbId, HandoverTarget, HandoverType, KGnb,
+    ListedSession, NasPdu, NodeName, PagingAreas, PagingDrx, PagingIdentity, PlmnSupport,
+    RanUeNgapId, ResetType, RrcEstablishmentCause, SecurityContext, ServedGuami, SessionItem,
+    SessionToModify, SessionToSetUp, SessionToTakeOver, SupportedTa, TimeToWait, Transfer,
+    TriggeringMessage, UeNgapIds, UeSecurityCapabilities, UserLocation,
     elements::Requested,
     error::{Flaw, Header},
     ies::{self, Presence, Sending},
@@ -223,6 +223,36 @@ messages! {
         19 Ignore Optional diagnostics: CriticalityDiagnostics,
     }
 
+    /// The AMF asks the gNB to change sessions (TS 38.413 §9.2.1.5). The answer says for
+    /// each session how it went.
+    PduSessionResourceModifyRequest = 26 Initiating Reject {
+        /// The number that the AMF gave the phone.
+        10 Reject Required amf_ue_id: AmfUeNgapId,
+        /// The number that the gNB gave the phone.
+        85 Reject Required ran_ue_id: RanUeNgapId,
+        /// The sessions, 1 to 256.
+        64 Reject Required sessions: Vec<SessionToModify>,
+    }
+
+    /// The gNB says which sessions it changed (TS 38.413 §9.2.1.6).
+    PduSessionResourceModifyResponse = 26 SuccessfulOutcome Reject {
+        /// The number that the AMF gave the phone.
+        10 Ignore Required amf_ue_id: AmfUeNgapId,
+        /// The number that the gNB gave the phone.
+        85 Ignore Required ran_ue_id: RanUeNgapId,
+        /// The sessions that changed at least in part, 1 to 256, each with a
+        /// [`ModifyResponseTransfer`](super::ModifyResponseTransfer).
+        65 Ignore Optional modified: Vec<SessionItem>,
+        /// The sessions that stay as they were, 1 to 256, each with a
+        /// [`SetupFailureTransfer`](super::SetupFailureTransfer), which has the same fields as
+        /// the part that belongs here.
+        54 Ignore Optional failed: Vec<SessionItem>,
+        /// Where the phone is.
+        121 Ignore Optional location: UserLocation,
+        /// What the gNB did not understand in the request.
+        19 Ignore Optional diagnostics: CriticalityDiagnostics,
+    }
+
     /// The AMF asks the gNB to let sessions go (TS 38.413 §9.2.1.3).
     PduSessionResourceReleaseCommand = 28 Initiating Reject {
         /// The number that the AMF gave the phone.
@@ -402,6 +432,26 @@ messages! {
         121 Ignore Expected location: UserLocation,
     }
 
+    /// The old gNB says how far it got with the packets of the phone (TS 38.413 §9.2.3.13).
+    UplinkRanStatusTransfer = 49 Initiating Ignore {
+        /// The number that the AMF gave the phone.
+        10 Reject Required amf_ue_id: AmfUeNgapId,
+        /// The number that the gNB gave the phone.
+        85 Reject Required ran_ue_id: RanUeNgapId,
+        /// How far.
+        84 Reject Required status: BearerStatus,
+    }
+
+    /// The AMF passes that on to the new gNB (TS 38.413 §9.2.3.14).
+    DownlinkRanStatusTransfer = 7 Initiating Ignore {
+        /// The number that the AMF gave the phone.
+        10 Reject Required amf_ue_id: AmfUeNgapId,
+        /// The number that the gNB gave the phone.
+        85 Reject Required ran_ue_id: RanUeNgapId,
+        /// How far the old gNB got.
+        84 Reject Required status: BearerStatus,
+    }
+
     /// The old gNB does not want the phone to move any more (TS 38.413 §9.2.3.11).
     HandoverCancel = 10 Initiating Reject {
         /// The number that the AMF gave the phone.
@@ -519,6 +569,8 @@ impl Message {
             | Self::UeContextReleaseComplete(_)
             | Self::PduSessionResourceSetupRequest(_)
             | Self::PduSessionResourceSetupResponse(_)
+            | Self::PduSessionResourceModifyRequest(_)
+            | Self::PduSessionResourceModifyResponse(_)
             | Self::PduSessionResourceReleaseCommand(_)
             | Self::PduSessionResourceReleaseResponse(_)
             | Self::HandoverRequired(_)
@@ -528,6 +580,8 @@ impl Message {
             | Self::HandoverRequestAcknowledge(_)
             | Self::HandoverFailure(_)
             | Self::HandoverNotify(_)
+            | Self::UplinkRanStatusTransfer(_)
+            | Self::DownlinkRanStatusTransfer(_)
             | Self::PathSwitchRequest(_)
             | Self::PathSwitchRequestAcknowledge(_)
             | Self::PathSwitchRequestFailure(_)

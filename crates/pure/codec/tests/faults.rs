@@ -12,10 +12,11 @@ use rusty_core_codec::{
     MAX_MESSAGE_LEN,
     nas::{self, DecodeError, GmmCause, Side, sm},
     ngap::{
-        AmfUeNgapId, Cause, CauseMisc, CauseProtocol, ConnectionIds, Criticality,
-        CriticalityDiagnostics, EncodeError, Fault, IeDiagnostics, IeError, KGnb, Message, NasPdu,
-        NgReset, ResetType, SetupFailureTransfer, SetupRequestTransfer, SetupResponseTransfer,
-        Transfer, TransferError, TriggeringMessage, without_keys,
+        AmfUeNgapId, BearerForwarding, BearerId, Cause, CauseMisc, CauseProtocol, ConnectionIds,
+        Criticality, CriticalityDiagnostics, EncodeError, Fault, HandoverCommandTransfer,
+        IeDiagnostics, IeError, KGnb, Message, NasPdu, NgReset, ResetType, SetupFailureTransfer,
+        SetupRequestTransfer, SetupResponseTransfer, Transfer, TransferError, TriggeringMessage,
+        without_keys,
     },
     session::{BitRate, FiveQi},
 };
@@ -423,10 +424,10 @@ fn session_message_faults() {
         }
     }
     for (message, fault, body) in [
-        // The type that the network uses to ask for a change of the session.
+        // The type with which the network refuses a change that a phone asked for.
         (
-            "2E0501CB",
-            F::UnknownType(0xCB),
+            "2E0501CA",
+            F::UnknownType(0xCA),
             sm::Status {
                 cause: SmCause::MessageTypeNotImplemented,
             }
@@ -434,8 +435,8 @@ fn session_message_faults() {
         ),
         // The same, with an unknown element that must be understood.
         (
-            "2E0501CB 00",
-            F::UnknownType(0xCB),
+            "2E0501CA 00",
+            F::UnknownType(0xCA),
             sm::Status {
                 cause: SmCause::MessageTypeNotImplemented,
             }
@@ -686,7 +687,7 @@ fn the_header_of_a_session_message_comes_first() {
         // Without a session (TS 24.501 §7.3.2, phone, a).
         ("2E0001C2", None, status(unknown)),
         ("2E0001D3", None, status(unknown)),
-        ("2E0001CB", None, status(unknown)),
+        ("2E0001CB 0E0100", None, status(unknown)),
         ("2E0001D6", None, status(content)),
         // The network starts these, so they can come without a transaction.
         (
@@ -699,7 +700,10 @@ fn the_header_of_a_session_message_comes_first() {
             ),
             status(unknown),
         ),
-        ("2E0500CB", status(unknown), status(unknown)),
+        ("2E0500CB 0E0100", status(content), status(unknown)),
+        // The answers to that.
+        ("2E0500CC 0E0100", status(unknown), status(content)),
+        ("2E0500CD", status(unknown), status(content)),
         ("2E0500D6", status(content), status(content)),
         // An authentication has none (TS 24.501 §7.3.1, phone, d, and network, b).
         ("2E0501C5", status(transaction), status(unknown)),
@@ -1035,6 +1039,43 @@ fn only_the_radio_message_of_a_container_becomes_zero() {
     assert_eq!(without_keys(&with(Transfer(octets))), hidden);
 }
 
+/// TS 38.413 §9.3.1.53 leaves room for more bearers in a later release.
+#[test]
+fn bearers_have_numbers_from_1_to_32() {
+    for (number, is_fine) in [(0, false), (1, true), (32, true), (33, false)] {
+        assert_eq!(BearerId::try_from(number).is_ok(), is_fine, "{number}");
+    }
+    let transfer = HandoverCommandTransfer {
+        forwarding: None,
+        flows: vec![],
+        bearers: vec![BearerForwarding {
+            id: 2.try_into().unwrap(),
+            downlink: None,
+            uplink: None,
+        }],
+    };
+    let Transfer(octets) = transfer.encode().unwrap();
+    // 5 bits say that only the bearers follow, 5 their count, and 4 that this one has no tunnel.
+    // Its number has a bit that says that it is not a later one, and 5 more.
+    assert_eq!(octets, [0b0001_0000, 0b0000_0000, 0b0001_0000]);
+    let mut later = octets;
+    later.truncate(2);
+    later[1] |= 0b0000_0010;
+    for (number, is_later) in [(33, true), (2, false)] {
+        let later = [&later[..], &[1, number]].concat();
+        // The other side can also use the longer way for a number that is known.
+        let error = HandoverCommandTransfer::decode(&later).err();
+        let fault = error.map(|error| error.fault());
+        assert_eq!(fault, is_later.then_some(Fault::Elements));
+    }
+
+    let too_many = HandoverCommandTransfer {
+        bearers: vec![transfer.bearers[0]; 33],
+        ..transfer
+    };
+    assert!(too_many.encode().is_err());
+}
+
 /// Nobody can say where the keys are in a container that cannot be read.
 #[test]
 fn nothing_of_an_unreadable_container_is_left() {
@@ -1069,7 +1110,13 @@ fn nothing_of_an_unreadable_container_is_left() {
 #[test]
 fn nothing_is_left_if_a_container_is_encoded_in_a_longer_way() {
     let is_required = |message: &Message| matches!(message, Message::HandoverRequired(_));
-    let message = samples::ngap().into_iter().find(is_required).unwrap();
+    let mut message = samples::ngap().into_iter().find(is_required).unwrap();
+    if let Message::HandoverRequired(request) = &mut message {
+        // So short that each length takes one octet.
+        let mut container = samples::source_container();
+        container.sessions.clear();
+        request.container = container.encode().unwrap();
+    }
     let Message::HandoverRequired(request) = &message else {
         panic!("{message:?}");
     };

@@ -6,6 +6,7 @@
 - [Scenarios](scenarios.md): the file that describes an experiment, and its [JSON Schema](scenario.schema.json).
 - [Playing](playing.md): pause, step, save and fork a run, or watch it in real time.
 - [Datasets](datasets.md): the files of a recorded run, every column and measurement, and what labels miss.
+- [Web console](console.md): see in a browser what happened to a phone in a recorded run, and why.
 - [Browser](browser.md): the core in a page, without a server, and how large its runs can be.
 - [Speed and memory](performance.md): how large a run can be, as measured.
 - [In a container](container.md): build the image, and start the core with UERANSIM or PacketRusher next to it.
@@ -21,9 +22,10 @@
 ## Follow and change it
 
 - [Goals](goals.md) and [roadmap](../ROADMAP.md): what it is meant to become.
+- [Principles](principles.md): how we decide when the goals leave a choice open.
 - [Contributing](../CONTRIBUTING.md), [how work is tracked](tracking.md), [how it is tried](trying.md)
   and [how it is reviewed](review.md).
-- [Web console](../console/README.md): how to build it and work on it.
+- [Work on the web console](../console/README.md): how to build it and work on it.
 - [Fuzzing](fuzzing.md): how made-up input looks for crashes, and what to do with a finding.
 - [Releasing](releasing.md): how versions and downloads are made.
 - [Landing page](landing-page.md): how the page is built, tested and published.

@@ -163,6 +163,10 @@ pub enum Downlink {
         to: NodeId,
         /// How that one recognizes the phone.
         identity: u16,
+        /// The sessions that do not move, because the core or the other gNB did not take them. They
+        /// stay open, but the phone has to ask for their user plane there.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        without: Vec<PduSessionId>,
     },
     /// The phone, which came from another gNB, has its connection here now. It stands for the end
     /// of the random access (TS 38.331 §5.3.5.3).
@@ -273,6 +277,23 @@ pub enum Event {
     },
     /// The gNB cannot serve a data session of a phone, and told the SMF why.
     SessionNotSetUp {
+        /// The phone.
+        phone: NodeId,
+        /// The session.
+        session: PduSessionId,
+        /// Why.
+        cause: Cause,
+    },
+    /// The core changed a data session.
+    SessionModified {
+        /// The phone.
+        phone: NodeId,
+        /// The session.
+        session: PduSessionId,
+    },
+    /// The gNB cannot change a data session of a phone as the core wants, and told the SMF why.
+    /// The session stays as it was.
+    SessionNotModified {
         /// The phone.
         phone: NodeId,
         /// The session.

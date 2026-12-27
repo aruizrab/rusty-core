@@ -1,6 +1,6 @@
 //! How fast one phone gets data through `rusty-core run` by TCP. docs/performance.md says how to
 //! run it. The radio, the phone and its host are in this process, on the same machine.
-#![cfg(all(feature = "run", target_os = "linux"))]
+#![cfg(target_os = "linux")]
 #![expect(
     clippy::unwrap_used,
     clippy::print_stdout,
@@ -361,6 +361,8 @@ n6: {{{access}, allow: [{host}]}}
         "to the phone: {down:.0} Mbit/s, processor {:.0}%",
         share(between, after)
     );
+    // It belongs to root, so `cargo clean` of the user could not remove it.
+    std::fs::remove_dir_all(directory).unwrap();
 }
 
 /// How long the core has used processors, of which there are more than one.
