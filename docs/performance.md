@@ -66,7 +66,7 @@ core and the radio.
 
 Everything means the events in both formats, N1, N2, N3, N4 and the keys. The tables take most of the time that
 recording adds, and nearly all of the space: 2.9 GB as JSONL and 0.2 GB as Parquet. A run
-only writes JSONL if its scenario [asks for it](datasets.md#events), so by default this is 0.7 GB. Of the memory,
+only writes JSONL if its scenario [asks for it](datasets.md#events), so by default all files together take 0.7 GB. Of the memory,
 3.6 KiB is there before the run starts.
 
 A [decrypted copy of N1](datasets.md#encrypted-messages) is off by default and not in these numbers. With
