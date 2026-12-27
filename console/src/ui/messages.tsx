@@ -299,7 +299,15 @@ function Aside({ run, row, isLost }: { run: Run; row: number; isLost: boolean })
     const later = arrival < 0 ? 0 : (run.time[arrival] as number) - (run.time[row] as number);
     return later > 0 ? <i>arrives {duration(later)} later</i> : null;
   }
-  if (kind === kinds.fault) return <i>fault at {node}</i>;
+  if (kind === kinds.fault) {
+    const message = run.message[row] as number;
+    return (
+      <i>
+        {message === NONE ? "" : `${nameOf(run, message)} of `}
+        {node}
+      </i>
+    );
+  }
   return <i>{node}</i>;
 }
 

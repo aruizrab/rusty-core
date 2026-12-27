@@ -52,7 +52,7 @@ describe("the list", () => {
   test("has a line for a long silence, with what is hidden in it", () => {
     const { lines, hidden, events } = show(run, phone1);
     const at = lines.indexOf(NONE);
-    assert.equal(sentence(run, lines[at - 1] as number), "A fault strikes amf: Dropped");
+    assert.equal(sentence(run, lines[at - 1] as number), "A fault strikes DownlinkNasTransport of amf: Dropped");
     assert.equal(sentence(run, lines[at + 1] as number), "The timer Authentication of amf runs out");
     // One timer set and one cancelled.
     assert.equal(hidden[at], 2);

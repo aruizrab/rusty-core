@@ -66,7 +66,9 @@ export function sentence(run: Run, row: number): string {
     case kinds.reported:
       return `${node} reports ${name}`;
     case kinds.fault:
-      return `A fault strikes ${node}: ${name}`;
+      return run.message[row] === NONE
+        ? `A fault strikes ${node}: ${name}`
+        : `A fault strikes ${nameOf(run, run.message[row] as number)} of ${node}: ${name}`;
     case kinds.measured:
       return `${node} is measured: ${name}`;
     default:
