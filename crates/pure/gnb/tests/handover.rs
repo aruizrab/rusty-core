@@ -11,7 +11,7 @@ use core::time::Duration;
 
 use common::{
     AMF, Bench, Did, OTHER_GNB, OTHER_PHONE, PHONE, THIRD_GNB, UPF, amf_id, config, connect,
-    downlink_nas, good, neighbor, release, session, set_up, uplink, wanted,
+    downlink_nas, good, neighbor, release, session, set_up, uplink, wanted, with_unknown_element,
 };
 use rusty_core_codec::{
     gtpu::{self, Packet, PduSessionContainer},
@@ -38,6 +38,8 @@ use rusty_core_node::Time;
 use rusty_core_types::{Qfi, Tai, Teid};
 
 const HERE: RanUeNgapId = RanUeNgapId(0);
+/// The number of the element in a request.
+const GUAMI: u8 = 28;
 const BETTER: Uplink = Uplink::HearsBetter(OTHER_GNB);
 const DONE: Cause = Cause::RadioNetwork(CauseRadioNetwork::SuccessfulHandover);
 
@@ -749,6 +751,25 @@ fn a_reset_ends_handovers() {
     assert_eq!(bench.gnb().known_phones(), 0);
     let nothing = |did: &Did| !matches!(did, Did::ToPhone(..));
     assert!(bench.run_until(after(60)).iter().all(nothing));
+}
+
+#[test]
+fn a_request_that_cannot_be_understood_is_a_refusal() {
+    let mut bench = Bench::ready();
+    let octets = Ngap::from(request(vec![to_take_over(5, &wanted())]));
+    let octets = with_unknown_element(octets.encode().unwrap(), GUAMI);
+    let done = bench.send(AMF, Message::N2(octets));
+    let cause = Cause::Protocol(CauseProtocol::AbstractSyntaxErrorReject);
+    let [
+        Did::ToAmf(Ngap::HandoverFailure(failure)),
+        Did::Reported(Event::Undecodable(_)),
+        Did::Reported(Event::PhoneNotTaken { cause: reported }),
+    ] = &done[..]
+    else {
+        panic!("{done:?}");
+    };
+    assert_eq!(failure.cause, Some(cause));
+    assert_eq!(*reported, HandoverCause::N2(cause));
 }
 
 /// Each one needs an identity of 16 bits.

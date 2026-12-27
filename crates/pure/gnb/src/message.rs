@@ -422,7 +422,7 @@ pub enum HandoverPath {
 }
 
 /// Why a handover does not happen.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub enum HandoverCause {
     /// The AMF or this gNB said so on N2.
     N2(Cause),
@@ -448,7 +448,7 @@ pub enum DropReason {
 }
 
 /// Why a phone is no longer connected.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub enum ReleaseReason {
     /// The AMF asked for it. It should say why.
     Command(Option<Cause>),
