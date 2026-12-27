@@ -8,7 +8,7 @@ use rusty_core_codec::{
     gtpu::{Downlink, Message as TunnelMessage, Packet, PduSessionContainer},
     pfcp::{
         ApplyAction, CreatePdr, Direction, ForwardingParameters, LocalTunnel, NetworkInstance,
-        OuterHeaderCreation, Pdi, PhoneTraffic, Seid, SourceInterface, Tunnel,
+        OuterHeaderCreation, Pdi, PdrId, PhoneTraffic, Seid, SourceInterface, Tunnel,
     },
     traffic::{Amount, IpPacket, Ipv4Header, TunnelDatagram},
 };
@@ -135,6 +135,10 @@ impl Session {
         });
         if !is_open {
             return Err(DropReason::GateClosed);
+        }
+
+        if (self.usage.as_ref()).is_some_and(|usage| usage.is_used_up(&pdr.urrs)) {
+            return Err(DropReason::QuotaUsedUp);
         }
 
         // These rules also mark the packets with their flow (TS 29.244 §5.4.2).
@@ -365,6 +369,7 @@ impl Upf {
             Origin::Tunnel(..) => sessions.first().copied(),
             Origin::Network(_) => None,
         };
+        let mut matched = None;
         let result = match Ipv4Header::decode(packet.octets) {
             None => Err(DropReason::NotIpv4),
             Some(header) => {
@@ -376,10 +381,12 @@ impl Upf {
                     None => Err(DropReason::NoMatch),
                     Some((&id, found, pdr)) => {
                         session = Some(id);
+                        matched = Some(pdr.id);
                         match found.decide(pdr, way) {
                             Ok(Decision::Forward(orders)) => self.send(&orders, packet, ctx),
                             Ok(Decision::Buffer(data, notifies)) => {
                                 let pdr = pdr.id;
+                                self.hear_session(id, ctx);
                                 return self.buffer(id, pdr, (data, notifies), packet, ctx);
                             }
                             Err(reason) => Err(reason),
@@ -388,14 +395,23 @@ impl Upf {
                 }
             }
         };
+        if let Some(id) = session {
+            self.hear_session(id, ctx);
+        }
         if let Err(reason) = result {
             self.drop(session, reason, packet.amount(), ctx);
-        } else if let Some(id) = session {
-            self.count_forwarded(id, way, packet.amount());
+        } else if let (Some(id), Some(pdr)) = (session, matched) {
+            self.count_forwarded(id, pdr, (way, packet.amount()), ctx);
         }
     }
 
-    pub(crate) fn count_forwarded(&mut self, id: Seid, way: Way, amount: Amount) {
+    pub(crate) fn count_forwarded(
+        &mut self,
+        id: Seid,
+        pdr: PdrId,
+        (way, amount): (Way, Amount),
+        ctx: &mut Ctx<'_, Self>,
+    ) {
         if let Some(session) = self.sessions.get_mut(&id) {
             session.count(|traffic| {
                 let sum = match way {
@@ -404,6 +420,7 @@ impl Upf {
                 };
                 *sum = sum.plus(amount);
             });
+            self.measure(id, pdr, (way, amount), ctx);
         }
     }
 

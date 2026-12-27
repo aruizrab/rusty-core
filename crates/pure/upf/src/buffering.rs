@@ -100,10 +100,6 @@ impl Upf {
     }
 
     fn report(&mut self, id: Seid, pdr: PdrId, data: DownlinkData, ctx: &mut Ctx<'_, Self>) {
-        let Some(session) = self.sessions.get(&id) else {
-            return;
-        };
-        let (smf, remote) = (session.smf(), session.remote());
         let information = data.flow.map(|flow| DownlinkDataServiceInformation {
             code_point: None,
             qfi: Some(flow),
@@ -118,7 +114,20 @@ impl Upf {
             error_indication: None,
             more_reports: None,
         };
-        let purpose = Purpose::Report(id, data);
+        self.send_report(id, request, Purpose::Report(id, data), ctx);
+    }
+
+    pub(crate) fn send_report(
+        &mut self,
+        id: Seid,
+        request: SessionReportRequest,
+        purpose: Purpose,
+        ctx: &mut Ctx<'_, Self>,
+    ) {
+        let Some(session) = self.sessions.get(&id) else {
+            return;
+        };
+        let (smf, remote) = (session.smf(), session.remote());
         if let Err(error) = (self.delivery).request(smf, Some(remote), request, purpose, ctx) {
             ctx.emit(|| Event::NotSent(error));
         }
@@ -182,7 +191,7 @@ impl Upf {
             let amount = packet.amount();
             self.waiting -= waiting.memory();
             match sent {
-                Ok(()) => self.count_forwarded(id, Way::Downlink, amount),
+                Ok(()) => self.count_forwarded(id, waiting.pdr, (Way::Downlink, amount), ctx),
                 Err(reason) => self.drop(Some(id), reason, amount, ctx),
             }
         }

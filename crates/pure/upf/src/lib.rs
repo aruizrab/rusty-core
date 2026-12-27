@@ -64,6 +64,7 @@ mod forwarding;
 mod interface;
 mod rules;
 mod sessions;
+mod usage;
 
 use alloc::collections::{BTreeMap, BTreeSet};
 use core::{net::Ipv4Addr, time::Duration};
@@ -154,6 +155,8 @@ enum Purpose {
     Heartbeat,
     /// To know that packets wait for the phone of a session.
     Report(Seid, DownlinkData),
+    /// To know how much a session used, or that nothing happens there.
+    Usage(Seid),
 }
 
 /// The state of a UPF.
@@ -262,6 +265,12 @@ impl Upf {
         match purpose {
             Purpose::Heartbeat => self.heartbeat_answered(smf, result, ctx),
             Purpose::Report(session, data) => self.report_answered(session, data, result, ctx),
+            Purpose::Usage(session) => {
+                let is_accepted = matches!(result, Ok(Body::SessionReportResponse(response)) if response.cause.is_accepted());
+                if !is_accepted {
+                    ctx.emit(|| Event::NotReported(session));
+                }
+            }
         }
     }
 
@@ -336,6 +345,9 @@ impl Node for Upf {
                 }
                 Timer::Heartbeat(smf) => self.send_heartbeat(smf, ctx),
                 Timer::Early(session) => self.give_up_early(session, ctx),
+                Timer::Period(session, urr) => self.period_is_over(session, urr, ctx),
+                Timer::UsageTime(session, urr) => self.usage_time_is_up(session, urr, ctx),
+                Timer::Silence(session) => self.may_be_silent(session, ctx),
             },
         }
     }
