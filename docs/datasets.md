@@ -240,12 +240,23 @@ FROM 'runs/first/events.parquet' WHERE name = 'RM.RegisteredSubNbrMean' ORDER BY
 | `SM.PduSessionTimeMean`, `SM.PduSessionTimeMax` | §5.3.1.11, §5.3.1.12 | Milliseconds from the request of the AMF until the SMF hears that the gNB is ready, by `slice` |
 | `GTP.InDataPktN3UPF`, `GTP.InDataOctN3UPF` | §5.4.1.1, §5.4.1.3 | User packets that the UPF got from gNBs, and their octets with the GTP-U header |
 | `GTP.OutDataPktN3UPF`, `GTP.OutDataOctN3UPF` | §5.4.1.2, §5.4.1.4 | The same from the UPF to gNBs |
+| `MM.HoPrepInterReq` | §5.1.1.6.1.1 | [Handovers](scenarios.md#movement) that this gNB asked for, over Xn or N2 |
+| `MM.HoPrepInterSucc` | §5.1.1.6.1.2 | Those that the other gNB agreed to |
+| `MM.HoPrepInterFail` | §5.1.1.6.1.3 | Those that were refused or given up before the phone left, by `cause` |
+| `MM.HoResAlloInterReq` | §5.1.1.6.1.4 | Handovers to this gNB that another one asked for |
+| `MM.HoResAlloInterSucc` | §5.1.1.6.1.5 | Those that this gNB agreed to |
+| `MM.HoResAlloInterFail` | §5.1.1.6.1.6 | Those that it refused, by `cause` |
+| `MM.HoExeInterReq` | §5.1.1.6.1.7 | Phones that this gNB told to go to another one |
+| `MM.HoExeInterSucc` | §5.1.1.6.1.8 | Those that arrived there, as the other gNB or the AMF said |
+| `MM.HoExeInterFail` | §5.1.1.6.1.9 | Those whose connection ended here for another reason, by `cause` |
+| `MM.HoExeInterReq.TimeMean`, `MM.HoExeInterReq.TimeMax` | §5.1.1.6.1.10, §5.1.1.6.1.11 | Milliseconds from telling the phone to go until this gNB hears that it arrived |
 
 What happens at the end of an interval still belongs to it, and not to the next one. What happens at
 the start of the run belongs to the first. The last interval ends with the run and can be shorter.
 
 A time has no row if nothing was timed in the interval, and a failure has none before the first with
-its cause. Everything else has a row for each interval, also if it is 0.
+its cause. The rows of a gNB begin with its first handover. Everything else has a row for each interval,
+also if it is 0.
 
 What differs from TS 28.552, or is easy to misread:
 
@@ -253,11 +264,15 @@ What differs from TS 28.552, or is easy to misread:
   as it stood, and then the mean is rounded.
 - **Times are virtual.** Nodes and messages take no time unless a [fault](scenarios.md#faults)
   delays them, so times are often 0.
-- **Not everything is split.** What the AMF and the UPF do is not split by slice, and requests for
+- **Not everything is split.** What the AMF, the UPF and gNBs do is not split by slice, and requests for
   sessions are not split by their type, because all of them are initial ones. A slice is in `data`
   and not at the end of the name.
 - **A session can fail after it was created.** The SMF agrees before the UPF and the gNB are
   ready. If they fail, no measurement counts that as a failure, but the session is never open.
+- **Every failed handover counts.** The document only counts a failed preparation when a message says
+  so, and a failed execution in four cases. Here they also count if a gNB gives up by itself, or the
+  phone connects to it anew. If nobody said why, `cause` is absent. A gNB that restarts
+  forgets the phones that are on their way.
 - **A request that arrives twice counts twice**, for example because of a fault.
 - **All user packets on N3 count**, also those that the UPF then drops. One that
   [stands for many](scenarios.md#traffic) counts as all of them.

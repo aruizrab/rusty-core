@@ -4,6 +4,7 @@
 //! deviate.
 
 mod count;
+mod handovers;
 
 use std::{collections::BTreeMap, mem, time::Duration};
 
@@ -18,6 +19,7 @@ use rusty_core_codec::{
     },
     traffic::{Amount, TunnelDatagram},
 };
+use rusty_core_gnb::{HandoverCause, ReleaseReason};
 use rusty_core_node::{EventId, EventKind, FaultEffect, Input, NodeId, RunEvent, Time};
 use rusty_core_sim::{Report, pairs};
 use rusty_core_smf as smf;
@@ -29,6 +31,7 @@ use crate::{
     core::{AMF, SMF, UPF},
 };
 use count::{Counter, Gauge, Now, Times};
+use handovers::Handovers;
 
 /// The value of one measurement for one interval. The time of the event is the end of the interval.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -52,6 +55,11 @@ pub enum Part {
     Slice(Snssai),
     /// Only what failed for this reason.
     Cause(nsmf::Error),
+    /// Only handovers that were not prepared for this reason, if anybody said one.
+    NotPrepared(Option<HandoverCause>),
+    /// Only handovers of phones that had left, and whose connection to the old gNB ended for this
+    /// reason.
+    NotExecuted(ReleaseReason),
 }
 
 /// What is measured. The clauses are those of TS 28.552.
@@ -91,6 +99,29 @@ pub enum Measurement {
     OctetsIn,
     /// Octets of the packets that it sent (TS 28.552 §5.4.1.4).
     OctetsOut,
+    /// Handovers that a gNB asked another one for (TS 28.552 §5.1.1.6.1.1).
+    PreparationRequests,
+    /// Those that the other gNB agreed to (TS 28.552 §5.1.1.6.1.2).
+    Preparations,
+    /// Those that did not get that far (TS 28.552 §5.1.1.6.1.3).
+    PreparationFailures,
+    /// Handovers that another gNB asked a gNB for (TS 28.552 §5.1.1.6.1.4).
+    AllocationRequests,
+    /// Those that it agreed to (TS 28.552 §5.1.1.6.1.5).
+    Allocations,
+    /// Those that it refused (TS 28.552 §5.1.1.6.1.6).
+    AllocationFailures,
+    /// Phones that a gNB told to go to another one (TS 28.552 §5.1.1.6.1.7).
+    ExecutionRequests,
+    /// Those that arrived there, as far as the old gNB heard (TS 28.552 §5.1.1.6.1.8).
+    Executions,
+    /// Those that the old gNB let go for another reason (TS 28.552 §5.1.1.6.1.9).
+    ExecutionFailures,
+    /// How long it took until the old gNB heard of the arrival, as the mean
+    /// (TS 28.552 §5.1.1.6.1.10).
+    ExecutionTimeMean,
+    /// How long the slowest one took (TS 28.552 §5.1.1.6.1.11).
+    ExecutionTimeMax,
 }
 
 impl Measurement {
@@ -115,6 +146,17 @@ impl Measurement {
             Self::PacketsOut => "GTP.OutDataPktN3UPF",
             Self::OctetsIn => "GTP.InDataOctN3UPF",
             Self::OctetsOut => "GTP.OutDataOctN3UPF",
+            Self::PreparationRequests => "MM.HoPrepInterReq",
+            Self::Preparations => "MM.HoPrepInterSucc",
+            Self::PreparationFailures => "MM.HoPrepInterFail",
+            Self::AllocationRequests => "MM.HoResAlloInterReq",
+            Self::Allocations => "MM.HoResAlloInterSucc",
+            Self::AllocationFailures => "MM.HoResAlloInterFail",
+            Self::ExecutionRequests => "MM.HoExeInterReq",
+            Self::Executions => "MM.HoExeInterSucc",
+            Self::ExecutionFailures => "MM.HoExeInterFail",
+            Self::ExecutionTimeMean => "MM.HoExeInterReq.TimeMean",
+            Self::ExecutionTimeMax => "MM.HoExeInterReq.TimeMax",
         }
     }
 
@@ -130,7 +172,16 @@ impl Measurement {
             | Self::PacketsIn
             | Self::PacketsOut
             | Self::OctetsIn
-            | Self::OctetsOut => true,
+            | Self::OctetsOut
+            | Self::PreparationRequests
+            | Self::Preparations
+            | Self::PreparationFailures
+            | Self::AllocationRequests
+            | Self::Allocations
+            | Self::AllocationFailures
+            | Self::ExecutionRequests
+            | Self::Executions
+            | Self::ExecutionFailures => true,
             Self::RegisteredMean
             | Self::RegisteredMax
             | Self::RegistrationTimeMean
@@ -138,28 +189,9 @@ impl Measurement {
             | Self::SessionsMean
             | Self::SessionsMax
             | Self::SessionTimeMean
-            | Self::SessionTimeMax => false,
-        }
-    }
-
-    /// The node that is measured.
-    #[must_use]
-    pub const fn node(self) -> NodeId {
-        match self {
-            Self::RegisteredMean
-            | Self::RegisteredMax
-            | Self::RegistrationRequests
-            | Self::Registrations
-            | Self::RegistrationTimeMean
-            | Self::RegistrationTimeMax => AMF,
-            Self::SessionsMean
-            | Self::SessionsMax
-            | Self::SessionRequests
-            | Self::SessionCreations
-            | Self::SessionFailures
-            | Self::SessionTimeMean
-            | Self::SessionTimeMax => SMF,
-            Self::PacketsIn | Self::PacketsOut | Self::OctetsIn | Self::OctetsOut => UPF,
+            | Self::SessionTimeMax
+            | Self::ExecutionTimeMean
+            | Self::ExecutionTimeMax => false,
         }
     }
 }
@@ -171,6 +203,7 @@ pub(crate) struct Measurements {
     amf: Registrations,
     smf: Sessions,
     upf: Traffic,
+    gnbs: Handovers,
 }
 
 /// The interval that is measured now, in nanoseconds.
@@ -226,9 +259,9 @@ impl Measurements {
         };
         let start = mem::replace(&mut self.clock.start, end);
         let mut reports = Vec::new();
-        let mut add = |what: Measurement, part: Part, (value, cause)| {
+        let mut add = |node: NodeId, what: Measurement, part: Part, (value, cause)| {
             reports.push(Report {
-                node: what.node(),
+                node,
                 cause,
                 event: Event::Measured(Measured {
                     what,
@@ -238,9 +271,15 @@ impl Measurements {
                 }),
             });
         };
-        self.amf.close(start, end, &mut add);
-        self.smf.close(start, end, &mut add);
-        self.upf.close(&mut add);
+        self.amf.close(start, end, &mut |what, part, value| {
+            add(AMF, what, part, value);
+        });
+        self.smf.close(start, end, &mut |what, part, value| {
+            add(SMF, what, part, value);
+        });
+        self.upf
+            .close(&mut |what, part, value| add(UPF, what, part, value));
+        self.gnbs.close(&mut add);
         reports
     }
 
@@ -253,6 +292,7 @@ impl Measurements {
         match (&event.kind, event.node) {
             (EventKind::Reported(Event::Amf(report)), _) => self.amf.reported(report, now),
             (EventKind::Reported(Event::Smf(report)), _) => self.smf.reported(report, now),
+            (EventKind::Reported(Event::Gnb(report)), gnb) => self.gnbs.reported(gnb, report, now),
             (EventKind::Sent { to: SMF, message }, AMF) => {
                 if let Message::Nsmf(nsmf::Message::CreateSmContext(request)) =
                     message.without_keys()
@@ -293,7 +333,8 @@ impl Measurements {
             ) => match node {
                 AMF => self.amf.restarted(now),
                 SMF => self.smf.restarted(now),
-                _ => {}
+                // Whatever else it is, a node that is no gNB has no handovers to forget.
+                node => self.gnbs.restarted(node),
             },
             _ => {}
         }
