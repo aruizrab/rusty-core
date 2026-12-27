@@ -44,19 +44,20 @@ impl Pace {
     /// Where the run should be, this long after it started to play.
     #[must_use]
     pub fn due(&self, elapsed: Duration) -> Time {
-        self.from.after(scaled(elapsed, self.speed.0))
+        self.from
+            .after(duration(elapsed.as_secs_f64() * self.speed.0))
     }
 
     /// How long after it started to play the run should be at `time`.
     #[must_use]
     pub fn until(&self, time: Time) -> Duration {
-        scaled(time.since(self.from), 1.0 / self.speed.0)
+        duration(time.since(self.from).as_secs_f64() / self.speed.0)
     }
 }
 
-/// The longest duration if the result does not fit.
-fn scaled(duration: Duration, by: f64) -> Duration {
-    Duration::try_from_secs_f64(duration.as_secs_f64() * by).unwrap_or(Duration::MAX)
+/// The longest duration if there is none of so many seconds.
+fn duration(seconds: f64) -> Duration {
+    Duration::try_from_secs_f64(seconds).unwrap_or(Duration::MAX)
 }
 
 #[cfg(test)]
@@ -98,6 +99,7 @@ mod tests {
         assert_eq!(slow.due(SECOND), Time::ZERO);
         assert_eq!(slow.until(Time::MAX), Duration::MAX);
         let slowest = Pace::new(Time::ZERO, Speed::new(5e-324).unwrap());
-        assert_eq!(slowest.until(Time::ZERO), Duration::MAX);
+        assert_eq!(slowest.until(Time::ZERO), Duration::ZERO, "it is there");
+        assert_eq!(slowest.until(Time::from_nanos(1)), Duration::MAX);
     }
 }

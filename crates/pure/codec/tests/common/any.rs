@@ -13,8 +13,10 @@ use proptest::{
     sample::select,
 };
 use rusty_core_codec::{
+    eap,
     nas::{self, sm},
     ngap,
+    sbi::Challenge,
     session::{Ambr, Arp, ArpPriority, BitRate, FiveQi, SessionType, SscMode},
     xnap,
 };
@@ -29,6 +31,28 @@ fn plmn() -> impl Strategy<Value = Plmn> {
         mcc: Mcc::from_digits(mcc).unwrap(),
         mnc: Mnc::from_digits(mnc).unwrap(),
     })
+}
+
+/// Any octets behind a header of EAP.
+fn eap_packet() -> impl Strategy<Value = eap::Packet> {
+    (any::<[u8; 2]>(), vec(any::<u8>(), 0..=1496)).prop_map(|([code, id], content)| {
+        let len = u16::try_from(4 + content.len()).unwrap().to_be_bytes();
+        let octets = [&[code, id], &len[..], &content].concat();
+        octets.try_into().unwrap()
+    })
+}
+
+fn abba() -> impl Strategy<Value = Vec<u8>> {
+    vec(any::<u8>(), 2..=255)
+}
+
+fn authentication_challenge() -> impl Strategy<Value = nas::AuthenticationChallenge> {
+    prop_oneof![
+        any::<[[u8; 16]; 2]>().prop_map(|[rand, autn]| {
+            nas::AuthenticationChallenge::FiveGAka(Challenge { rand, autn })
+        }),
+        eap_packet().prop_map(nas::AuthenticationChallenge::Eap),
+    ]
 }
 
 fn tac() -> impl Strategy<Value = Tac> {
@@ -965,19 +989,18 @@ pub(crate) fn nas_message() -> impl Strategy<Value = nas::Message> {
             .into()
         }),
         Just(nas::NetworkDeregistrationAccept.into()),
-        (key_set(), vec(any::<u8>(), 2..=255), any::<[[u8; 16]; 2]>()).prop_map(
-            |(key_set, abba, [rand, autn])| {
-                nas::AuthenticationRequest {
-                    key_set,
-                    abba,
-                    rand,
-                    autn,
-                }
-                .into()
+        (key_set(), abba(), authentication_challenge()).prop_map(|(key_set, abba, challenge)| {
+            nas::AuthenticationRequest {
+                key_set,
+                abba,
+                challenge,
             }
-        ),
-        any::<[u8; 16]>().prop_map(|res_star| nas::AuthenticationResponse { res_star }.into()),
-        Just(nas::AuthenticationReject.into()),
+            .into()
+        }),
+        any::<[u8; 16]>()
+            .prop_map(|res_star| nas::AuthenticationResponse::ResStar(res_star).into()),
+        eap_packet().prop_map(|packet| nas::AuthenticationResponse::Eap(packet).into()),
+        of(eap_packet()).prop_map(|eap| nas::AuthenticationReject { eap }.into()),
         (gmm_cause(), any::<[u8; 14]>()).prop_map(|(cause, auts)| {
             let auts = (cause == nas::GmmCause::SynchronizationFailure).then_some(auts);
             nas::AuthenticationFailure { cause, auts }.into()
@@ -989,11 +1012,13 @@ pub(crate) fn nas_message() -> impl Strategy<Value = nas::Message> {
             algorithm(),
             key_set(),
             capability(),
-            any::<bool>()
+            any::<bool>(),
+            of((eap_packet(), abba())),
         )
             .prop_map(
-                |(ciphering, integrity, key_set, replayed_capability, resend_request)| {
+                |(ciphering, integrity, key_set, replayed_capability, resend_request, eap)| {
                     nas::SecurityModeCommand {
+                        eap: eap.map(|(packet, abba)| nas::EapSuccess { packet, abba }),
                         ciphering,
                         integrity,
                         key_set,

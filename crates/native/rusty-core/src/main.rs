@@ -8,24 +8,30 @@ use std::io::{self, Write as _};
 use std::path::Path;
 use std::process::ExitCode;
 
-use rusty_core_dataset::Recorder;
 use rusty_core_node::{Observer, Time};
-use rusty_core_scenario::{Scenario, json_schema};
+use rusty_core_scenario::{Problem, Scenario, json_schema};
 use rusty_core_setup::{AnyNode, Simulation};
 
+mod batch;
 mod describe;
+mod play;
 mod record;
 #[cfg(all(feature = "run", target_os = "linux"))]
 mod run;
 mod sim;
 
-use record::Recording;
+use batch::Batch;
+
+/// That of musl lets only one thread at a time allocate, so runs side by side would wait for each
+/// other most of the time.
+#[cfg(target_env = "musl")]
+#[global_allocator]
+static ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
 #[cfg(all(feature = "run", target_os = "linux"))]
 macro_rules! usage_of_run {
     () => {
-        "\
-  rusty-core run <configuration> <keys> [<directory>]
+        "  rusty-core run <configuration> <keys> [<directory>]
                                        Run a core for radios outside until it is
                                        interrupted, and record it in a new directory
 "
@@ -43,10 +49,21 @@ const USAGE: &str = concat!(
 Usage:
   rusty-core sim <file> [<directory>]  Run a scenario on virtual time, and record
                                        it in a new directory
+  rusty-core batch [--seeds <first>-<last>] [--jobs <count>]
+                   [--record <directory>] <file>...
+                                       Run many scenarios side by side, each with
+                                       every seed, and record each in a directory
+                                       of its own
 ",
     usage_of_run!(),
-    "\
-  rusty-core validate <file>           Check a scenario without running it
+    "  rusty-core play <file> [<directory>] Run a scenario step by step or in real time,
+                                       with commands from standard input
+  rusty-core restore <snapshot> [<directory>]
+                                       Go on from where `save` in `play` saved a run
+  rusty-core fork <snapshot> [<directory>]
+                                       The same, as a new run that names the saved one
+",
+    "  rusty-core validate <file>           Check a scenario without running it
   rusty-core schema                    Print the JSON Schema of scenario files
   rusty-core --version                 Print the version"
 );
@@ -66,6 +83,14 @@ fn main() -> ExitCode {
     let result = match words[..] {
         [Some("sim"), _] => simulate(Path::new(&args[1]), None),
         [Some("sim"), _, _] => simulate(Path::new(&args[1]), Some(Path::new(&args[2]))),
+        [Some("play"), _] => play::play(Path::new(&args[1]), None),
+        [Some("play"), _, _] => play::play(Path::new(&args[1]), Some(Path::new(&args[2]))),
+        [Some("restore"), _] => play::restore(Path::new(&args[1]), None, false),
+        [Some("restore"), _, _] => {
+            play::restore(Path::new(&args[1]), Some(Path::new(&args[2])), false)
+        }
+        [Some("fork"), _] => play::restore(Path::new(&args[1]), None, true),
+        [Some("fork"), _, _] => play::restore(Path::new(&args[1]), Some(Path::new(&args[2])), true),
         #[cfg(all(feature = "run", target_os = "linux"))]
         [Some("run"), _, _] => run::run(Path::new(&args[1]), Path::new(&args[2]), None),
         #[cfg(all(feature = "run", target_os = "linux"))]
@@ -75,6 +100,13 @@ fn main() -> ExitCode {
         }
         #[cfg(not(all(feature = "run", target_os = "linux")))]
         [Some("run"), ..] => Err(NO_RUN.to_owned()),
+        [Some("batch"), ..] => match Batch::parse(&args[1..]) {
+            Ok(batch) => batch.run(),
+            Err(message) => {
+                eprintln!("{message}\n{USAGE}");
+                return ExitCode::from(2);
+            }
+        },
         [Some("validate"), _] => validate(Path::new(&args[1])),
         [Some("schema")] => print(format_args!("{}", json_schema())),
         [Some("--version")] => print(format_args!("rusty-core {}\n", rusty_core_dataset::VERSION)),
@@ -115,28 +147,31 @@ fn simulate(path: &Path, directory: Option<&Path>) -> Result<(), String> {
     let new = Simulation::new(&scenario);
     let mut simulation = new.map_err(|error| format!("{}: {error}", path.display()))?;
     let Some(directory) = directory else {
-        let capture = &scenario.capture;
-        if capture.export_keys || capture.decrypted_n1 || !capture.interfaces.is_empty() {
-            let note = "note: nothing is recorded, because no directory was given";
-            #[expect(
-                clippy::let_underscore_must_use,
-                reason = "the run matters more than the note, so it goes on if nobody can read it"
-            )]
-            let _ = writeln!(io::stderr(), "{note}");
-        }
+        note_nothing_is_recorded(&scenario);
         return print_run(path, &scenario, &mut simulation, ());
     };
 
-    let cannot_record = |error| format!("cannot record in {}: {error}", directory.display());
-    let (names, addresses) = (simulation.names.clone(), simulation.addresses.clone());
-    let new = |create| Recorder::new(&scenario, &yaml, &names, &addresses, create);
-    let mut recording = Recording::start(directory, new).map_err(cannot_record)?;
-    let result = print_run(path, &scenario, &mut simulation, recording.observer());
     // A run that did not end as it should is worth keeping too.
-    let checksum = recording.finish().map_err(cannot_record)?;
+    let run = |simulation: &mut _, recording: &mut record::Recording<'_>| {
+        print_run(path, &scenario, simulation, recording.observer())
+    };
+    let (result, checksum) = record::record(directory, &scenario, &yaml, &mut simulation, run)?;
     let place = directory.display();
     let printed = print(format_args!("recorded in {place}, sha256:{checksum}\n"));
     result.and(printed)
+}
+
+/// Reminds somebody whose scenario says what to record that nothing is.
+fn note_nothing_is_recorded(scenario: &Scenario) {
+    let capture = &scenario.capture;
+    if capture.export_keys || capture.decrypted_n1 || !capture.interfaces.is_empty() {
+        let note = "note: nothing is recorded, because no directory was given";
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "the run matters more than the note, so it goes on if nobody can read it"
+        )]
+        let _ = writeln!(io::stderr(), "{note}");
+    }
 }
 
 /// Runs a scenario and prints what happens. Fails if it does not end as it should.
@@ -151,21 +186,23 @@ fn print_run(
     let failed = writeln!(out, "{}", identity(scenario))
         .and_then(|()| sim::run(simulation, end, out, observer))
         .map_err(cannot_write_output)?;
-    if failed.is_empty() {
-        Ok(())
-    } else if !scenario.faults.is_empty() {
-        // Nobody can say what should happen then. That it ends is all that is certain.
-        let failed = failed.join(", ");
-        print(format_args!(
-            "without faults, this would be wrong: {failed}\n"
-        ))
-    } else {
-        Err(format!(
-            "{}: the run did not end as it should: {}",
-            path.display(),
-            failed.join(", ")
-        ))
+    judge(path, scenario, &failed)
+}
+
+/// Says whether a run ended as it should. `failed` lists what was not as it should be.
+fn judge(path: &Path, scenario: &Scenario, failed: &[String]) -> Result<(), String> {
+    let is_failure = sim::is_failure(scenario, failed);
+    let wrong = failed.join(", ");
+    if is_failure {
+        let path = path.display();
+        return Err(format!("{path}: the run did not end as it should: {wrong}"));
     }
+    if wrong.is_empty() {
+        return Ok(());
+    }
+    print(format_args!(
+        "without faults, this would be wrong: {wrong}\n"
+    ))
 }
 
 /// Unlike `println!`, this does not panic if nobody reads the output any more.
@@ -201,9 +238,13 @@ fn identity(scenario: &Scenario) -> String {
 fn load(path: &Path) -> Result<(String, Scenario), String> {
     let file = path.display();
     let yaml = fs::read_to_string(path).map_err(|error| format!("{file}: {error}"))?;
-    let scenario = Scenario::parse(&yaml).map_err(|problems| {
-        let lines: Vec<_> = problems.iter().map(|p| format!("{file}:{p}")).collect();
-        lines.join("\n")
-    })?;
+    let scenario = Scenario::parse(&yaml)
+        .map_err(|problems| problems_in(&problems, &format!("{file}:"), "\n"))?;
     Ok((yaml, scenario))
+}
+
+/// Every problem, each with `start` before it and `between` it and the next one.
+fn problems_in(problems: &[Problem], start: &str, between: &str) -> String {
+    let problems = problems.iter().map(|problem| format!("{start}{problem}"));
+    problems.collect::<Vec<_>>().join(between)
 }

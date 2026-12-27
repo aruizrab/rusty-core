@@ -222,8 +222,7 @@ fn stops_after_the_wanted_event() {
     for &event in whole.events.iter().step_by(9) {
         let mut playback = start(PING);
         let mut log = Log::default();
-        let id = whole_id(&mut start(PING), event);
-        playback.advance(Until::Event(id), u64::MAX, &mut log);
+        playback.advance(Until::Event(event), u64::MAX, &mut log);
         assert!(log.events.contains(&event), "{event} is not in {log:?}");
         // Not one step too far.
         let mut shorter = Log::default();
@@ -232,25 +231,10 @@ fn stops_after_the_wanted_event() {
         assert!(!shorter.events.contains(&event), "{event}");
 
         let place = playback.place();
-        let again = playback.advance(Until::Event(id), u64::MAX, &mut ());
+        let again = playback.advance(Until::Event(event), u64::MAX, &mut ());
         assert_ne!(again, Progress::Limited);
         assert_eq!(playback.place(), place, "it is past that");
     }
-}
-
-/// The identifier of an event, which only a run can make.
-fn whole_id(playback: &mut Playback, number: u64) -> rusty_core_node::EventId {
-    struct Find(u64, Option<rusty_core_node::EventId>);
-    impl Observer<AnyNode> for Find {
-        fn event(&mut self, event: &RunEvent<'_, Message, Timer, Event>) {
-            if event.id.as_u64() == self.0 {
-                self.1 = Some(event.id);
-            }
-        }
-    }
-    let mut find = Find(number, None);
-    to_the_end(playback, &mut find);
-    find.1.unwrap()
 }
 
 #[test]
@@ -366,9 +350,20 @@ fn refuses_a_changed_snapshot() {
     let original = file();
     let time = original["place"]["time"].as_u64().unwrap();
     let wrong = [
-        ("state", "0".repeat(64).into()),
-        ("state", "".into()),
+        ("check", "0".repeat(64).into()),
+        ("check", "".into()),
         ("scenario", PING.replace("seed: 1", "seed: 2").into()),
+        // These do not change the state.
+        ("scenario", format!("{PING}# The end.\n").into()),
+        (
+            "scenario",
+            PING.replace("export_keys: true", "export_keys: false")
+                .into(),
+        ),
+        (
+            "parent",
+            serde_json::json!({"snapshot": "", "until": {"time_ns": 0, "next_event": 0}}),
+        ),
         // Another place, also one that does not exist.
         ("place", place(49, time, false)),
         ("place", place(50, time + 1, false)),

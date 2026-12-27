@@ -352,7 +352,7 @@ fn a_sequence_number_that_does_not_fit_is_repaired_once() {
         } else {
             network.give_challenge(&asked);
             let log = network.say(refusal);
-            assert_eq!(log.plain(), AuthenticationReject.into());
+            assert_eq!(log.plain(), AuthenticationReject::default().into());
             assert_eq!(log.failure(), Failure::Authentication);
             network.assert_released();
         }
@@ -599,7 +599,7 @@ pub(crate) fn offer_new_keys(
         }
         other => panic!("unexpected {other:?}"),
     }
-    let answer = nas::AuthenticationResponse { res_star: RES_STAR };
+    let answer = nas::AuthenticationResponse::ResStar(RES_STAR);
     let asked = network.uplink(protected(old, answer));
     let log = network.confirm(&asked, Ok(genuine()));
     let mut new = phone(NasAlgorithm::Aes);
@@ -686,7 +686,7 @@ fn a_phone_that_fails_to_get_new_keys_loses_its_old_ones() {
     age(&mut network, &mut phone, (1 << 24) - 1000);
     let asked = network.uplink(protected(&mut phone, RegistrationComplete));
     network.give_challenge(&asked);
-    let answer = nas::AuthenticationResponse { res_star: RES_STAR };
+    let answer = nas::AuthenticationResponse::ResStar(RES_STAR);
     let asked = network.uplink(protected(&mut phone, answer));
     let log = network.confirm(&asked, Ok(Confirmation::Failure));
     assert_eq!(log.failure(), Failure::Authentication);

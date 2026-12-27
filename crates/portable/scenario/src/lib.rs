@@ -114,6 +114,9 @@ pub struct Phone {
     pub gnb: Name,
     /// What the core knows about it.
     pub subscription: Subscription,
+    /// How it and the core authenticate each other.
+    #[serde(skip_serializing_if = "Authentication::is_default")]
+    pub authentication: Authentication,
     /// The only slice in its subscription. If absent, it may use every slice of the
     /// network.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -235,6 +238,30 @@ pub enum Subscription {
     WrongKey,
     /// The core does not know this phone.
     Unknown,
+}
+
+/// How a phone and the core authenticate each other (TS 33.501 §6.1.3).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub enum Authentication {
+    /// 5G-AKA, in which the serving network also checks the answer of the phone.
+    #[default]
+    #[serde(rename = "5g_aka")]
+    FiveGAka,
+    /// EAP-AKA', in which only the home network checks it.
+    #[serde(rename = "eap_aka_prime")]
+    EapAkaPrime,
+}
+
+impl Authentication {
+    /// The default is not a part of the hash of a scenario, so that hashes from before there was
+    /// a choice stay the same.
+    #[expect(
+        clippy::trivially_copy_pass_by_ref,
+        reason = "serde passes a reference to the field"
+    )]
+    const fn is_default(&self) -> bool {
+        matches!(self, Self::FiveGAka)
+    }
 }
 
 /// Something that happens to a phone.
@@ -423,6 +450,17 @@ impl Scenario {
     /// between parts of the file, ordered by line.
     pub fn parse(yaml: &str) -> Result<Self, Vec<Problem>> {
         file::parse(yaml)
+    }
+
+    /// Like [`Scenario::parse`], but with this seed instead of the one in the file. Also returns
+    /// the file with this seed in it, which describes the same scenario.
+    ///
+    /// # Errors
+    ///
+    /// Those of [`Scenario::parse`], or that the seed of the file is written in a way that
+    /// nothing else can be put in its place.
+    pub fn parse_with_seed(yaml: &str, seed: u64) -> Result<(String, Self), Vec<Problem>> {
+        file::parse_with_seed(yaml, seed)
     }
 
     /// SHA-256 of what the scenario means, in hexadecimal.

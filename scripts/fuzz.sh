@@ -17,6 +17,12 @@ seconds=${1:-60}
   # The transfers of a setup request and its response, from two of those messages.
   echo 'session 0000040082000a0c3b9aca00303b9aca00008b000a01f07f000007000066a600860001000088000700010000091c40'
   echo 'session 0003e07f000001000000010001'
+  # EAP-AKA': a challenge, its answer, a wrong sequence number and a notification.
+  zeros=00000000000000000000000000000000
+  echo "eap 01070000 32010000 01050000$zeros 02050000$zeros 18010001 17020003 61626300 0b050000$zeros"
+  echo "eap 02070000 32010000 03030040 0000000000000000 0b050000$zeros 18010001"
+  echo 'eap 02070000 32040000 0404 0000000000000000000000000000 18010001'
+  echo 'eap 01080000 320c0000 0c014000'
   cargo run --quiet --locked -p rusty-core-codec --example user_traffic_samples
   # Chunks of SCTP: INIT with two addresses, DATA, SACK with a run and a duplicate, and
   # ABORT with a cause.

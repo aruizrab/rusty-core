@@ -2,15 +2,16 @@
 //! authentication and security mode control (TS 24.501 §5.4).
 
 use rusty_core_codec::{
+    eap,
     nas::{
-        self, Algorithm, AuthenticationFailure, AuthenticationRequest, AuthenticationResponse,
-        GmmCause, IdentityResponse, KeySet, MobileIdentity, NasContainer, RegistrationRequest,
-        SecurityContext, SecurityModeCommand, Side,
+        self, Algorithm, AuthenticationChallenge, AuthenticationFailure, AuthenticationRequest,
+        AuthenticationResponse, EapSuccess, GmmCause, IdentityResponse, KeySet, MobileIdentity,
+        NasContainer, RegistrationRequest, SecurityContext, SecurityModeCommand, Side,
     },
     ngap::AmfUeNgapId,
     sbi::{
-        self, Resynchronization, SupiOrSuci,
-        nausf::{self, Answer, Authenticate, Authentication, Confirm},
+        self, Challenge, Resynchronization, SupiOrSuci,
+        nausf::{self, Answer, Authenticate, Authentication, Confirm, ContinueEap, Method},
     },
 };
 use rusty_core_crypto::key::{HresStar, KAmf, KSeaf, ResStar};
@@ -69,7 +70,8 @@ impl Amf {
         self.ask_ausf(nausf::Message::Authenticate(question), ctx);
     }
 
-    /// Passes the challenge on to the phone (TS 24.501 §5.4.1.3.2).
+    /// Passes the challenge, or whatever else the home network says with EAP, on to the phone
+    /// (TS 24.501 §5.4.1.2.2.2 and §5.4.1.3.2).
     pub(crate) fn challenge(
         &mut self,
         id: AmfUeNgapId,
@@ -97,37 +99,70 @@ impl Amf {
         let message = AuthenticationRequest {
             key_set: new_key_set(request),
             abba: ABBA.to_vec(),
-            rand: authentication.challenge.rand,
-            autn: authentication.challenge.autn,
+            challenge: match &authentication.method {
+                Method::FiveGAka { challenge, .. } => AuthenticationChallenge::FiveGAka(*challenge),
+                Method::Eap(packet) => AuthenticationChallenge::Eap(packet.clone()),
+            },
         };
         self.send(id, message, ctx);
     }
 
-    /// Takes the answer to a challenge, checks it, and lets the home network check it
-    /// too (TS 33.501 §6.1.3.2.0, steps 9 and 10).
+    /// Takes the answer to a challenge, checks it with 5G-AKA, and lets the home network check
+    /// it too (TS 33.501 §6.1.3.1, step 6, and §6.1.3.2.0, steps 9 and 10).
     pub(crate) fn receive_answer(
         &mut self,
         id: AmfUeNgapId,
-        response: &AuthenticationResponse,
+        response: AuthenticationResponse,
+        identity: SupiOrSuci,
         request: Request,
-        authentication: &Authentication,
+        authentication: Authentication,
         ctx: &mut Ctx<'_, Self>,
     ) {
         let context = authentication.context;
-        let res_star = ResStar::from_bytes(response.res_star);
-        let hres_star = HresStar::derive(&authentication.challenge.rand, &res_star);
-        // Compares in constant time.
-        if hres_star == authentication.hxres_star {
-            self.enter(id, Step::Confirmation(request), ctx);
-            let answer = Answer::ResStar(res_star);
-            self.confirm(id, Confirm { context, answer }, ctx);
-        } else {
-            self.deny(id, context, ctx);
-            self.reject_authentication(id, ctx);
+        let confirmation = |request| Step::Confirmation {
+            request,
+            identity: identity.clone(),
+            context,
+        };
+        match (&authentication.method, response) {
+            (
+                Method::FiveGAka {
+                    challenge,
+                    hxres_star,
+                },
+                AuthenticationResponse::ResStar(res_star),
+            ) => {
+                let res_star = ResStar::from_bytes(res_star);
+                // Compares in constant time.
+                if HresStar::derive(&challenge.rand, &res_star) == *hxres_star {
+                    self.enter(id, confirmation(request), ctx);
+                    let answer = Answer::ResStar(res_star);
+                    self.confirm(id, Confirm { context, answer }, ctx);
+                } else {
+                    self.deny(id, &authentication, ctx);
+                    self.reject_authentication(id, None, ctx);
+                }
+            }
+            (Method::Eap(asked), AuthenticationResponse::Eap(packet)) if packet.answers(asked) => {
+                self.enter(id, confirmation(request), ctx);
+                let packet = Some(packet);
+                self.continue_eap(id, ContinueEap { context, packet }, ctx);
+            }
+            // The answer to an older request, or to none. The one that counts can still come.
+            (Method::FiveGAka { .. } | Method::Eap(_), _) => {
+                let step = Step::Answer {
+                    request,
+                    identity,
+                    authentication,
+                };
+                self.phones.set_step(id, step);
+                ctx.emit(|| Event::UnexpectedNas(id));
+            }
         }
     }
 
-    /// Takes the refusal of a challenge (TS 24.501 §5.4.1.3.7). Some can be repaired, but
+    /// Takes the refusal of a challenge (TS 24.501 §5.4.1.2.4.5 and
+    /// §5.4.1.3.7). Some can be repaired, but
     /// each only once.
     pub(crate) fn receive_refusal(
         &mut self,
@@ -139,16 +174,23 @@ impl Amf {
         ctx: &mut Ctx<'_, Self>,
     ) {
         let repaired = request.repaired;
-        match (failure.cause, failure.auts) {
-            // The home network corrects the sequence number (f).
-            (GmmCause::SynchronizationFailure, Some(auts)) if !repaired.sequence_number => {
+        match (failure.cause, failure.auts, &authentication.method) {
+            // The home network corrects the sequence number (f). With EAP, the phone tells
+            // that to the home network itself.
+            (
+                GmmCause::SynchronizationFailure,
+                Some(auts),
+                &Method::FiveGAka {
+                    challenge: Challenge { rand, .. },
+                    ..
+                },
+            ) if !repaired.sequence_number => {
                 request.repaired.sequence_number = true;
-                let rand = authentication.challenge.rand;
                 let resynchronization = Some(Resynchronization { rand, auts });
                 self.authenticate(id, identity, request, resynchronization, ctx);
             }
             // The same challenge again, with another number for the keys (e).
-            (GmmCause::NgksiAlreadyInUse, _) if !repaired.key_set => {
+            (GmmCause::NgksiAlreadyInUse, _, _) if !repaired.key_set => {
                 request.repaired.key_set = true;
                 request.old_key_set = Some(new_key_set(&request).id());
                 self.challenge(id, identity, request, authentication, ctx);
@@ -157,8 +199,8 @@ impl Amf {
             // it is from its SUCI or its keys, so a wrong temporary identity cannot be
             // the reason (c and d).
             _ => {
-                self.deny(id, authentication.context, ctx);
-                self.reject_authentication(id, ctx);
+                self.deny(id, &authentication, ctx);
+                self.reject_authentication(id, None, ctx);
             }
         }
     }
@@ -167,11 +209,28 @@ impl Amf {
     pub(crate) fn deny(
         &mut self,
         id: AmfUeNgapId,
-        context: nausf::AuthCtxId,
+        authentication: &Authentication,
         ctx: &mut Ctx<'_, Self>,
     ) {
-        let answer = Answer::None;
-        self.confirm(id, Confirm { context, answer }, ctx);
+        let context = authentication.context;
+        match authentication.method {
+            Method::FiveGAka { .. } => {
+                let answer = Answer::None;
+                self.confirm(id, Confirm { context, answer }, ctx);
+            }
+            Method::Eap(_) => {
+                let packet = None;
+                self.continue_eap(id, ContinueEap { context, packet }, ctx);
+            }
+        }
+    }
+
+    fn continue_eap(&mut self, id: AmfUeNgapId, operation: ContinueEap, ctx: &mut Ctx<'_, Self>) {
+        let question = sbi::Request {
+            id: self.phones.ask(id),
+            operation,
+        };
+        self.ask_ausf(nausf::Message::ContinueEap(question), ctx);
     }
 
     fn confirm(&mut self, id: AmfUeNgapId, operation: Confirm, ctx: &mut Ctx<'_, Self>) {
@@ -183,15 +242,21 @@ impl Amf {
     }
 
     /// Starts to protect the messages of a phone that proved who it is
-    /// (TS 24.501 §5.4.2.2).
-    pub(crate) fn secure(
+    /// (TS 24.501 §5.4.2.2). The AUSF says who it is if it was asked with a SUCI. `eap` is what
+    /// it says to the phone.
+    pub(crate) fn authenticated(
         &mut self,
         id: AmfUeNgapId,
         request: Request,
         k_seaf: &KSeaf,
-        supi: Supi,
+        supi: Option<Supi>,
+        eap: Option<eap::Packet>,
         ctx: &mut Ctx<'_, Self>,
     ) {
+        let Some(supi) = supi.or_else(|| self.phones.supi(id)) else {
+            // Without a SUPI there is no key, although the AMF sent a SUCI.
+            return self.reject(id, GmmCause::ProtocolErrorUnspecified, ctx);
+        };
         let Ok(k_amf) = KAmf::derive(k_seaf, &supi.without_prefix(), &ABBA) else {
             // Impossible, because a SUPI is short.
             return self.reject(id, GmmCause::ProtocolErrorUnspecified, ctx);
@@ -207,8 +272,8 @@ impl Amf {
             context: SecurityContext::new(Side::Network, &k_amf, self.config.ciphering),
             k_amf,
         };
-        self.send_security_mode(id, &request, &mut new, ctx);
-        self.enter(id, Step::SecurityMode { request, new }, ctx);
+        self.send_security_mode(id, &request, &mut new, eap.as_ref(), ctx);
+        self.enter(id, Step::SecurityMode { request, new, eap }, ctx);
     }
 
     /// Tells a phone to use new keys, which already protect the message itself.
@@ -217,6 +282,7 @@ impl Amf {
         id: AmfUeNgapId,
         request: &Request,
         new: &mut Security,
+        eap: Option<&eap::Packet>,
         ctx: &mut Ctx<'_, Self>,
     ) {
         let command = SecurityModeCommand {
@@ -225,6 +291,10 @@ impl Amf {
             key_set: new_key_set(request),
             replayed_capability: request.capability.clone(),
             resend_request: request.resend,
+            eap: eap.map(|packet| EapSuccess {
+                packet: packet.clone(),
+                abba: ABBA.to_vec(),
+            }),
         };
         match new.context.protect(&command.into()) {
             Ok(octets) => {
@@ -242,6 +312,7 @@ impl Amf {
         octets: &[u8],
         mut request: Request,
         mut new: Security,
+        eap: Option<eap::Packet>,
         ctx: &mut Ctx<'_, Self>,
     ) {
         let complete = match new.context.open(octets) {
@@ -250,7 +321,7 @@ impl Amf {
             Ok(_) => {
                 return self
                     .phones
-                    .set_step(id, Step::SecurityMode { request, new });
+                    .set_step(id, Step::SecurityMode { request, new, eap });
             }
             Err(error) => {
                 ctx.emit(|| Event::UnreadableNas { phone: id, error });
@@ -261,7 +332,7 @@ impl Amf {
                 }
                 return self
                     .phones
-                    .set_step(id, Step::SecurityMode { request, new });
+                    .set_step(id, Step::SecurityMode { request, new, eap });
             }
         };
         let k_gnb = new.k_gnb();

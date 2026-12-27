@@ -65,6 +65,8 @@ Parquet files also depend on the program that writes them, so its version is fix
 | `repeatable` | `false` if radios outside took part. Then `scenario` and `seed` are missing. Otherwise this key is |
 | `replaced_identities` | `true` if the permanent identities are [not the real ones](run.md#what-a-recording-says-about-people). Otherwise this key is missing |
 | `hidden_user_packets` | `true` if the packets of phones are zeros. Otherwise this key is missing |
+| `parent` | Only of a [fork](playing.md#fork): `snapshot`, the SHA-256 of the snapshot that it comes from, as `save` wrote it, and `until`, up to when both runs are the same: the time (`time_ns`) and the number of the first event that can differ (`next_event`) |
+| `stopped` | Only if somebody [stopped the run](playing.md) before its scenario ended: the time (`time_ns`), and the number that the next event would have had (`next_event`). `sim` runs further, so it gives another dataset |
 | `tables` | Version of the columns of the [event tables](#events) (`schema`), and what wrote the Parquet file (`parquet_writer`) |
 | `files` | Length in octets and SHA-256 of each file |
 
@@ -338,7 +340,7 @@ receiver may refuse it.
 The concealed identity of a phone stays concealed.
 
 `keys.json` has K and OPc of each phone, and one entry in `authentications` for each
-challenge. Its `rand` is the RAND of an Authentication Request in the capture. After
+challenge. Its `rand` is the RAND of an Authentication Request in the capture, which with EAP-AKA' is inside of an EAP packet. After
 that request, `k_nas_enc` decrypts the messages of the phone with 128-NEA2 and
 `k_nas_int` checks them with 128-NIA2 (TS 33.501 Annex D). Values are hexadecimal.
 

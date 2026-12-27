@@ -18,6 +18,8 @@ use serde_json::Value;
 
 const ONE_REGISTRATION: &str = include_str!("../../../../scenarios/one-registration.yaml");
 
+const METHODS: [&str; 2] = ["5g_aka", "eap_aka_prime"];
+
 /// What the nodes reported. The measurements go on also if nothing happens.
 #[derive(Default)]
 struct Log(Vec<Event>);
@@ -63,11 +65,17 @@ struct Run {
 
 impl Run {
     fn new(times: &[u32]) -> Self {
+        Self::with(times, "5g_aka")
+    }
+
+    fn with(times: &[u32], authentication: &str) -> Self {
         let step = "  - at: 1s\n    phone: phone-1\n    do: register\n";
         let steps: String = (times.iter())
             .map(|time| step.replace("1s", &format!("{time}ms")))
             .collect();
         let scenario = (ONE_REGISTRATION.replace(step, &steps)).replace("at: 2s", "at: 1h");
+        let method = format!("gnb: gnb-1\n    authentication: {authentication}");
+        let scenario = scenario.replace("gnb: gnb-1", &method);
         let scenario = Scenario::parse(&scenario).unwrap();
         let Simulation { sim, names, .. } = Simulation::new(&scenario).unwrap();
         let named = |name| *names.iter().find(|(_, other)| *other == name).unwrap().0;
@@ -147,8 +155,14 @@ fn two_registrations_at_once_end_in_one() {
 /// The second registration comes at any point of the first one.
 #[test]
 fn a_collision_at_any_moment_ends_well() {
+    for method in METHODS {
+        collides_at_any_moment(method);
+    }
+}
+
+fn collides_at_any_moment(method: &str) {
     let steps_of_one = {
-        let mut run = Run::new(&[1000]);
+        let mut run = Run::with(&[1000], method);
         run.until(0);
         let mut steps = 0;
         while (run.sim.next_time()).is_some_and(|next| next <= second(1)) {
@@ -159,7 +173,7 @@ fn a_collision_at_any_moment_ends_well() {
     };
     assert!(steps_of_one > 20);
     for moment in 0..=steps_of_one {
-        let mut run = Run::new(&[1000]);
+        let mut run = Run::with(&[1000], method);
         run.until(0);
         for _ in 0..moment {
             run.sim.step(&mut ());
@@ -184,20 +198,21 @@ fn a_phone_registers_again_with_its_temporary_identity() {
 /// The SIM is ahead of the UDM (TS 33.501 §6.1.3.3.2).
 #[test]
 fn a_sequence_number_that_does_not_fit_is_repaired() {
-    let mut run = Run::new(&[1000]);
-    let changed = run.change("accepted", |numbers| *numbers = vec![5000; 32].into());
-    assert_eq!(changed, 1);
-    let log = run.until(100);
-    run.assert_registered();
-    let refused = ue::Event::ChallengeRefused(GmmCause::SynchronizationFailure);
-    assert_eq!(
-        log.count(|event| *event == Event::Phone(refused.clone())),
-        1
-    );
-    let repaired = |event: &Event| matches!(event, Event::Udm(udm::Event::Resynchronized(_)));
-    assert_eq!(log.count(repaired), 1);
-    // Before any timer had to help.
-    assert_eq!(run.until(1000).0, []);
+    let of_5g_aka = ue::Event::ChallengeRefused(GmmCause::SynchronizationFailure);
+    let of_eap = ue::Event::EapChallengeRefused(ue::EapRefusal::WrongSequenceNumber);
+    for (method, refused) in METHODS.into_iter().zip([of_5g_aka, of_eap]) {
+        let mut run = Run::with(&[1000], method);
+        let changed = run.change("accepted", |numbers| *numbers = vec![5000; 32].into());
+        assert_eq!(changed, 1);
+        let log = run.until(100);
+        run.assert_registered();
+        let refused = Event::Phone(refused);
+        assert_eq!(log.count(|event| *event == refused), 1);
+        let repaired = |event: &Event| matches!(event, Event::Udm(udm::Event::Resynchronized(_)));
+        assert_eq!(log.count(repaired), 1);
+        // Before any timer had to help.
+        assert_eq!(run.until(1000).0, []);
+    }
 }
 
 /// TS 24.501 §4.4.3.5.

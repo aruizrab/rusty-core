@@ -3,6 +3,7 @@
 use alloc::vec::Vec;
 
 use rusty_core_codec::{
+    eap,
     nas::{AuthenticationReject, GmmCause, RefusedSlice, RegistrationReject},
     ngap::{AmfUeNgapId, Cause, CauseNas},
     sbi::{nausf, nudm},
@@ -59,9 +60,14 @@ impl Amf {
     }
 
     /// Refuses a phone that did not prove who it is, with an Authentication Reject
-    /// (§5.4.1.3.5).
-    pub(crate) fn reject_authentication(&mut self, id: AmfUeNgapId, ctx: &mut Ctx<'_, Self>) {
-        self.send(id, AuthenticationReject, ctx);
+    /// (§5.4.1.2.3A and §5.4.1.3.5). `eap` is what the home network says about it with EAP.
+    pub(crate) fn reject_authentication(
+        &mut self,
+        id: AmfUeNgapId,
+        eap: Option<eap::Packet>,
+        ctx: &mut Ctx<'_, Self>,
+    ) {
+        self.send(id, AuthenticationReject { eap }, ctx);
         let reason = Failure::Authentication;
         ctx.emit(|| Event::NotRegistered { phone: id, reason });
         self.phones.forget_keys(id);

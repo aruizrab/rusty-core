@@ -26,6 +26,8 @@ A run fails if, at the end:
   session that is open before that moment and that no step ends at that moment, or a phone got any other answer;
 - a phone in a group did not get all the [traffic](#traffic) that it asked for.
 
+[`play`](playing.md) runs a scenario step by step or in real time instead.
+
 With [faults](#faults), nobody can say what should happen. So the run succeeds even then,
 and its last line names what would be wrong without faults.
 
@@ -81,6 +83,34 @@ cargo run -- validate scenarios/one-phone.yaml
 
 This prints the hash, or each problem with its line and column.
 
+### Many at once
+
+`batch` runs a list of scenarios side by side in one process, each file with each of the seeds:
+
+```sh
+cargo run --release -- batch --seeds 1-100 --record runs/many scenarios/first-dataset.yaml scenarios/one-ping.yaml
+```
+
+| Option | Says | If absent |
+|---|---|---|
+| `--seeds` | The first and the last seed, or only one | Each file runs once, with its own seed |
+| `--jobs` | How many runs go on at the same time | As many as there are processors |
+| `--record` | Where to make a [directory](datasets.md) for each run, such as `runs/many/one-ping-seed-7` | Nothing is recorded |
+
+It prints a line for each run once it and all before it are done, in the order of the list: what `sim` says at the end, and the checksum of the recording.
+The last line says how many succeeded, and how fast that was. If any failed, the exit code is 1.
+
+- **Each run is the same as alone.** The runs share nothing, so neither the others nor `--jobs` change a byte. A
+  recording has the scenario with the seed that was used, and `sim` makes the same recording from it. For that,
+  `seed` has to be a plain number in the file.
+- **A run that fails does not stop the others.** That is also true for a file that cannot be read or is not
+  valid, and for a bug that ends a run. But the system ends all of them if the memory runs out. Each run needs as much
+  [memory](performance.md) as alone, so use `--jobs` if they are large.
+- **Nothing is overwritten.** A run whose directory exists already fails. So the same `--record` with other
+  seeds adds to what is there. After an interrupt, delete the directories without a `manifest.json`, which were cut
+  short, before you run the rest again.
+- **Runs are called like their files**, so two files in one list need different names.
+
 ## Format
 
 Start from [`one-phone.yaml`](../scenarios/one-phone.yaml).
@@ -122,6 +152,11 @@ why, and the phone reports them as `SlicesRefused` in the events of a run. It do
 slice again before it is switched off with `switch_off`. If only its area lacks the slice, it may also ask again
 in another area or after it left the network. [`slices.yaml`](../scenarios/slices.yaml) shows this. Its data
 session goes to the default slice if it got that one, and otherwise to the lowest one that it got.
+
+A phone or group can have `authentication: eap_aka_prime`. The core then asks these phones to prove who they
+are with EAP-AKA' instead of 5G-AKA, `5g_aka`, the default (TS 33.501 §6.1.3.1). The home network makes that choice for each
+subscriber. Of EAP-AKA', fast re-authentication, protected result indications and asking for an
+identity are left out, because the core never uses them.
 
 A scenario must also make sense as a whole. For example, a phone must connect to
 a gNB that exists, and no step may come after the end of the run. After each
@@ -264,6 +299,7 @@ groups:
 | `first_supi` | Permanent identity of the first phone. Each other one is one higher than the one before | Required |
 | `gnbs` | The gNBs that the phones connect to, in turn. With `mobility`, each phone can use all of them and takes the one that it hears best | Required |
 | `subscription` | What the core knows about the phones, as in `phones` | `valid` |
+| `authentication` | How they prove who they are, as in `phones` | `5g_aka` |
 | `slice` | The only slice in their subscription | All slices of the network |
 | `requested_slices` | The slices that each phone asks for, up to 8. They need not be in the subscription or the network | The core chooses |
 | `arrival` | When they register: from `start` on, in a `pattern` | Required |
