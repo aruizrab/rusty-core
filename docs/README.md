@@ -27,6 +27,7 @@
 - [Contributing](../CONTRIBUTING.md), [how work is tracked](tracking.md), [how it is tried](trying.md)
   and [how it is reviewed](review.md).
 - [Work on the web console](../console/README.md): how to build it and work on it.
+- [Running the code of dependencies](dependencies.md): what it can reach, and where a new version runs first.
 - [Fuzzing](fuzzing.md): how made-up input looks for crashes, and what to do with a finding.
 - [Releasing](releasing.md): how versions and downloads are made.
 - [Landing page](landing-page.md): how the page is built, tested and published.
