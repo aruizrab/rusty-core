@@ -1,5 +1,5 @@
 import { close, screen } from "./state.ts";
-import { OpenRun, RunFacts } from "./ui/run.tsx";
+import { Layout, OpenRun, RunFacts } from "./ui/run.tsx";
 import { Choose, ChoosePart, Reading, Start, useDrop } from "./ui/start.tsx";
 
 /** The frame around everything that the console shows. */
@@ -13,6 +13,7 @@ export function App() {
         <h1>{now.is === "run" ? now.about.name : "Rusty Core console"}</h1>
         {now.is === "run" && (
           <>
+            <Layout />
             <RunFacts about={now.about} />
             <button type="button" onClick={close}>
               Open another
