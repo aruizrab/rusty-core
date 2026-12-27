@@ -20,7 +20,7 @@ use rusty_core_node::{Ctx, NodeId};
 use rusty_core_types::{Dnn, PduSessionId, Supi};
 
 use super::{
-    Asker, DataSession, End, Offer, Stage, UserPlane, answer_creation, answer_other_session,
+    Asker, DataSession, End, Offer, Stage, UserPlane, Way, answer_creation, answer_other_session,
     answer_unreadable, answer_update, encode, update_error,
 };
 use crate::{
@@ -369,7 +369,7 @@ impl Smf {
                     answer_update(update, Err(update_error(error)), ctx);
                     return self.release_from_network(id, SmCause::NetworkFailure, ctx);
                 };
-                self.connect(id, seid, tunnel, (update, false), ctx);
+                self.connect(id, seid, tunnel, (update, Way::SetUp), ctx);
             }
             // It crossed a release, which the gNB answers too.
             Some((Stage::Releasing(_), _)) => answer_update(update, Ok(Updated::default()), ctx),
@@ -383,18 +383,19 @@ impl Smf {
         id: SmContextRef,
         seid: Seid,
         tunnel: Tunnel,
-        (update, is_switch): (Asker, bool),
+        (update, way): (Asker, Way),
         ctx: &mut Ctx<'_, Self>,
     ) {
         let stage = Stage::Connecting {
             update,
-            is_switch,
+            is_switch: way == Way::Switched,
             then_suspend: None,
             then_activate: None,
             then_switch: None,
         };
         self.enter(id, stage, None, ctx);
-        if self.modify(seid, rules::towards(tunnel), ctx).is_err() {
+        let ends_old = way != Way::SetUp && self.sends_end_markers(seid);
+        if (self.modify(seid, rules::towards(tunnel, ends_old), ctx)).is_err() {
             self.user_plane_failed(id, SmCause::NetworkFailure, ctx);
         }
     }
