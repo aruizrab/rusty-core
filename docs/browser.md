@@ -45,7 +45,7 @@ for await (const answer of core.stream("StreamEvents", StreamEventsRequest.encod
 - **It is the [control API](../crates/portable/control/proto/rusty_core/control/v1alpha1/control.proto)**, the same as
   for a core on one's own machine. `call` is for methods with one answer, and `stream` for `StreamEvents`. Both take
   and give octets of protobuf. The page brings the code for the messages, which every generator for JavaScript can
-  make from the definition. Here it is that of ts-proto.
+  make from the definition. Here it is that of ts-proto. The [console](../console/src/core) uses Protobuf-ES.
 - **Errors** are a `CoreError`, whose `code` is the number of a
   [gRPC status](https://grpc.io/docs/guides/status-codes/). The core goes on afterwards. If it cannot, because its
   memory is full or it has a bug, every call fails from then on, with a message that says how much memory it used.

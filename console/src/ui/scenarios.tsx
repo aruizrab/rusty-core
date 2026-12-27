@@ -78,7 +78,10 @@ export function Scenarios() {
           }}
         >
           <label class="own">
-            Your scenario, in the format of <code>docs/scenarios.md</code>
+            Your scenario, in{" "}
+            <a target="_blank" href="https://github.com/aruizrab/rusty-core/blob/main/docs/scenarios.md" rel="noopener">
+              this format
+            </a>
             <textarea
               rows={16}
               spellcheck={false}

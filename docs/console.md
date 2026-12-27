@@ -1,10 +1,11 @@
 # Web console
 
-The console is a page that plays a [recorded run](datasets.md) on a drawing of its network, message by message, and shows
-what happened to one phone and why. It reads the files from your disk in the page itself and sends them nowhere. Later it will also
-[show a live core](goals.md#a-live-core-runs-in-the-browser).
+The console is a page that plays a run on a drawing of its network, message by message, and shows what happened to one phone and why.
+The run comes from a core in the page itself, or from the files of a [recorded one](datasets.md) on your disk. Neither
+leaves your computer.
 
-It is not published yet. To use it, you need [Node.js](https://nodejs.org) 22.18 or newer:
+It is part of the [website](https://aruizrab.github.io/rusty-core/console/). To build that yourself, see
+[Landing page](landing-page.md#build-and-open-it). For recorded runs alone, [Node.js](https://nodejs.org) 22.18 or newer is enough:
 
 ```sh
 cd console
@@ -12,8 +13,17 @@ npm ci
 npm run dev       # Serves it on http://127.0.0.1:8123/
 ```
 
-Then choose the directory of a run, or drop it on the page. It takes `events.parquet` if it is there, which is several times
-faster, and otherwise `events.jsonl`. A small example comes with the page.
+## Open a run
+
+- **On a core in the browser:** choose one of the ready scenarios, write your own, or choose a [scenario file](scenarios.md). The address
+  can name a ready one, by its file in [`scenarios`](../scenarios): `console/?run=moving-phones` starts it at once.
+- **A recorded one:** choose its directory, or drop it on the page. It takes `events.parquet` if it is there, which is several times
+  faster, and otherwise `events.jsonl`. A small example comes with the page.
+
+A core in the browser runs only a little ahead of what you see, and waits when you pause. *Run until* lets it run
+until that happens or the scenario ends. It gives the same events as `rusty-core sim` with the same scenario and version, which *About this
+run* names. The page forgets the run when you close it or open another. In a test, 910 phones with 760,000 events took 10 seconds until the
+end. The core has its own [limits](browser.md) for the size of a scenario.
 
 ## Play a run
 
@@ -84,7 +94,7 @@ If radios outside took part, as with [`run`](run.md), the table does not name th
 
 ## Large runs
 
-Up to 4 million events open at once. In a test, a run of 3.7 million took 4 seconds from Parquet and 13 from JSONL. For a larger one, the
+Up to 4 million recorded events open at once. In a test, a run of 3.7 million took 4 seconds from Parquet and 13 from JSONL. For a larger one, the
 console first asks for a part of it: a span of time, or some phones over the whole run. Both show
 what the whole run would, also which phone and procedure an event belongs to. Some phones come with the causes of their events and what these
 led to directly. Where something is outside of the open part, such as the arrival of a message, the details of an event say so.

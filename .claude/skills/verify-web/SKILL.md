@@ -8,6 +8,7 @@ Do this as [verify](../verify/SKILL.md) says, with these differences.
 - **Landing page:** `scripts/build-site.sh <new directory>` builds it, `docs/landing-page.md` says how it works, and
   `scripts/check-site.sh` tests it.
 - **Web console:** in `console`, run `npm ci` and `npm run build`, and serve `console/dist`.
+  It runs scenarios only with a core in `dist/core`, which `build-site.sh` adds for the copy in `console/`.
   [Its readme](../../../console/README.md) says more.
 - **The core for pages:** `scripts/build-browser.sh <directory>` builds only this, `docs/browser.md` says how a page
   uses it, and `scripts/check-browser.sh` tests it.
