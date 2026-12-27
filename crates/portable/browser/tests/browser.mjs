@@ -22,7 +22,12 @@ async function readBrowser(chrome) {
   let octets = 0;
   for (const name of await readdir(directory, { recursive: true })) {
     const path = join(directory, name);
-    if (statSync(path, { throwIfNoEntry: false })?.isFile()) octets += (await readFile(path)).length;
+    try {
+      if (statSync(path, { throwIfNoEntry: false })?.isFile()) octets += (await readFile(path)).length;
+    } catch (error) {
+      // The browser may start all the same.
+      console.log(`did not read ${path}: ${error.message}`);
+    }
   }
   console.log(`read ${Math.round(octets / 1e6)} MB of the browser in ${Math.round(performance.now() - started)} ms`);
 }
