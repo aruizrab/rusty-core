@@ -16,10 +16,11 @@ use rusty_core_codec::{
 use rusty_core_gnb::{self as gnb, Gnb};
 use rusty_core_node::{NodeId, Time};
 use rusty_core_nssf as nssf;
+use rusty_core_pcf as pcf;
 use rusty_core_radio::RadioMap;
 use rusty_core_scenario::{
     self as scenario, Action, Gnb as GnbSection, MisbehaviorKind, Name, Network,
-    Phone as PhoneSection, Radio, Scenario, Subscription,
+    Phone as PhoneSection, PolicyChange, Radio, Scenario, Subscription,
 };
 use rusty_core_sim::{DuplicateNode, Sim};
 use rusty_core_smf as smf;
@@ -31,7 +32,8 @@ use rusty_core_upf::Gnbs;
 use crate::{
     AnyNode, Between, Faults, SimKeys,
     core::{
-        AMF, AMF_NAME, AUSF_NAME, Core, NSSF, NSSF_NAME, SMF, SMF_NAME, UDM_NAME, UPF, UPF_NAME,
+        AMF, AMF_NAME, AUSF_NAME, Core, NSSF, NSSF_NAME, PCF, PCF_NAME, SMF, SMF_NAME, UDM_NAME,
+        UPF, UPF_NAME,
     },
     home_network_key,
     measurements::Measurements,
@@ -126,6 +128,7 @@ impl Simulation {
             plmn: network.plmn,
             slices: &network.slices,
             has_nssf: network.nssf.is_some(),
+            has_pcf: network.pcf.is_some(),
             ciphering: nas_ciphering(scenario),
             subscribers: subscribers(scenario)?,
             home_network_keys: home_network_key.into_iter().collect(),
@@ -183,11 +186,7 @@ impl Simulation {
             let node = AnyNode::Phone(Box::new(node));
             simulation.add(phone_node(phone.supi), name.as_str(), node)?;
         }
-        simulation.add_timeline(
-            outages(network.nssf.as_ref()),
-            scenario.every_step(),
-            &phones,
-        )?;
+        simulation.add_timeline(operator_steps(network), scenario.every_step(), &phones)?;
         simulation.expect_outages(network, &phones);
         let faults = Faults::new(
             &scenario.faults,
@@ -210,12 +209,12 @@ impl Simulation {
     /// Adds what makes the steps happen, unless there are none.
     fn add_timeline(
         &mut self,
-        outages: Vec<Step>,
+        by_operator: Vec<Step>,
         planned: Vec<scenario::Step>,
         phones: &BTreeMap<Name, PhoneSection>,
     ) -> Result<(), SetupError> {
-        // At the same time, slices change first.
-        let mut steps = outages;
+        // At the same time, these come first.
+        let mut steps = by_operator;
         let mut last = LastSteps::default();
         let mut now = Duration::ZERO;
         for step in planned {
@@ -468,6 +467,48 @@ fn outages(nssf: Option<&scenario::Nssf>) -> Vec<Step> {
     steps.collect()
 }
 
+/// What the operator of the PCF does.
+fn policy_changes(pcf: Option<&scenario::Pcf>) -> Vec<Step> {
+    let changes = pcf.map_or_default(|pcf| &pcf.changes[..]);
+    let mut steps = Vec::new();
+    let mut step = |at, command: pcf::Command| {
+        steps.push(Step {
+            at,
+            node: PCF,
+            command: command.into(),
+        });
+    };
+    for change in changes {
+        let slice = change.slice;
+        let what = pcf::Change {
+            uplink: change.uplink,
+            downlink: change.downlink,
+            five_qi: change.five_qi,
+        };
+        let command = pcf::Command::Change {
+            slice,
+            change: what,
+        };
+        step(change.from, command);
+        // If the next change starts at once, it replaces this one.
+        let is_next = |next: &PolicyChange| next.slice == slice && Some(next.from) == change.until;
+        if let Some(until) = change.until
+            && !changes.iter().any(is_next)
+        {
+            step(until, pcf::Command::Revert { slice });
+        }
+    }
+    steps
+}
+
+/// What the operators of core functions do, in order.
+fn operator_steps(network: &Network) -> Vec<Step> {
+    let mut steps = outages(network.nssf.as_ref());
+    steps.extend(policy_changes(network.pcf.as_ref()));
+    steps.sort_by_key(|step| step.at);
+    steps
+}
+
 fn open_session(open: &scenario::OpenSession) -> Command {
     Command::OpenSession {
         session: open.session,
@@ -653,7 +694,8 @@ fn check_names(
     let taken = names.find(|name| {
         let both = scenario.gnbs.contains_key(*name) && phones.contains_key(*name);
         let is_nssf = scenario.network.nssf.is_some() && name.as_str() == NSSF_NAME;
-        both || is_nssf || core.contains(&name.as_str())
+        let is_pcf = scenario.network.pcf.is_some() && name.as_str() == PCF_NAME;
+        both || is_nssf || is_pcf || core.contains(&name.as_str())
     });
     taken.map_or(Ok(()), |name| Err(SetupError::NameInUse(name.clone())))
 }

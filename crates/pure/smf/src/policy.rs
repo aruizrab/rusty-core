@@ -8,6 +8,7 @@ use rusty_core_codec::{
     nas::sm::{EstablishmentReject, EstablishmentRequest, SmCause, SscModes},
     pfcp,
     sbi::{
+        npcf::{self, SessionRule},
         nsmf,
         nudm::{self, Allowed, DefaultQos, SessionData},
     },
@@ -111,6 +112,19 @@ pub(crate) struct Terms {
     pub(crate) ambr: Ambr,
 }
 
+impl Terms {
+    /// The same session after the PCF decided about it. `None` if the SMF cannot do that,
+    /// because it has no guaranteed rates.
+    pub(crate) fn with(self, decision: SessionRule) -> Option<Self> {
+        let SessionRule { ambr, default_qos } = decision;
+        (!default_qos.five_qi.has_guaranteed_rate()).then_some(Self {
+            cause: self.cause,
+            qos: default_qos,
+            ambr,
+        })
+    }
+}
+
 /// Why a phone does not get a session, for the AMF and for the phone.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Refusal {
@@ -122,6 +136,31 @@ impl Refusal {
     pub(crate) const fn new(error: nsmf::Error, cause: SmCause) -> Self {
         let reject = EstablishmentReject::new(cause);
         Self { error, reject }
+    }
+
+    /// The PCF refused to say what the phone may have (TS 29.524 §5.2.2.2). The SMF has no
+    /// policy of its own for sessions that the PCF does not want.
+    pub(crate) const fn by_pcf(error: npcf::Error) -> Self {
+        match error {
+            npcf::Error::UserUnknown | npcf::Error::PolicyContextDenied => Self::new(
+                nsmf::Error::SubscriptionDenied,
+                SmCause::UserAuthenticationOrAuthorizationFailed,
+            ),
+            npcf::Error::ErrorInitialParameters => Self::new(
+                nsmf::Error::SystemFailure,
+                SmCause::RequestRejectedUnspecified,
+            ),
+            // TS 29.524 names no cause for the first. The others are not answers to this question.
+            npcf::Error::LateOverlappingRequest
+            | npcf::Error::RulePermanentError
+            | npcf::Error::PolicyAssociationNotFound
+            | npcf::Error::ResourceContextNotFound => Self::unusable_policy(),
+        }
+    }
+
+    /// The PCF wants something that the SMF cannot do.
+    pub(crate) const fn unusable_policy() -> Self {
+        Self::new(nsmf::Error::SystemFailure, SmCause::NetworkFailure)
     }
 
     /// The UDM refused to say what the phone may have (TS 29.524 §5.3.3.2).

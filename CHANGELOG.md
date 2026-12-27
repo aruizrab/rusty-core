@@ -16,6 +16,9 @@ says how a new section is made.
   public addresses through the core, and no longer only a simulated host.
 - The AMF numbers its phones from 1 and not from 0, because UERANSIM cannot use 0. In the events and captures of
   a run, the number that the AMF gives to a phone is one higher than with version 0.2.0.
+- The new command `run` runs the core in real time for radios and phones outside, such as UERANSIM and
+  PacketRusher, on Linux. Before others can reach it, read
+  [who may attach](docs/run.md#who-may-attach).
 - Each release has a [container image](docs/container.md), `ghcr.io/aruizrab/rusty-core`, with signed provenance.
 - The new command `play` runs a scenario step by step, message by message or in real time, and `save`
   in it writes a snapshot. `restore` goes on from one and gives the same dataset as a run that never
@@ -106,6 +109,10 @@ says how a new section is made.
 - When a slice goes away or comes back, the core tells the registered phones, and their data sessions in a slice that
   went away end. In the events of a run, `SlicesChanged` of a phone, and `SlicesChanged` and `SlicesNotConfirmed` of
   the AMF are new.
+- A policy control function (PCF) can decide how much data sessions may send and receive, and how they are treated.
+  With the new key [`pcf`](docs/scenarios.md#policies-that-change) in the scenario, that changes during a run, also
+  for open data sessions. In the events of a run, the interface `npcf`, the node `pcf`, `SessionChanged` of a phone,
+  and `DataSessionChanged` and `DataSessionNotChanged` of the SMF are new.
 - gNBs whose phones can move between them connect to each other over Xn. `capture` and `faults` in a
   scenario know the new interface `xn`, and the key [`xn`](docs/scenarios.md#movement) of a gNB says to
   which others it connects. New in the events of a gNB are `XnSetUp`, `XnRefused`, `XnNotSetUp`,

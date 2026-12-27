@@ -61,6 +61,12 @@ impl Smf {
             }
             // What these say more than their kind changes nothing.
             (None, Some(FromGnb::NotSetUp(_))) => self.not_set_up(context, update, ctx),
+            (None, Some(FromGnb::Modified(transfer))) => {
+                self.gnb_modified(context, update, &transfer, ctx);
+            }
+            (None, Some(FromGnb::NotModified(transfer))) => {
+                self.gnb_not_modified(context, update, &transfer, ctx);
+            }
             (None, Some(FromGnb::Released(_))) => self.gnb_released(context, update, ctx),
             (None, Some(FromGnb::PathSwitch(transfer))) => {
                 self.switch_path(context, update, &transfer, ctx);
@@ -108,7 +114,8 @@ impl Smf {
                 return answer_update(update, unreadable(nas), ctx);
             }
             Err(error) => {
-                let nas = answer_unreadable(error, |of| self.is_releasing(id, of));
+                let nas =
+                    answer_unreadable(error, |procedure, of| self.is_under_way(id, procedure, of));
                 return answer_update(update, unreadable(nas), ctx);
             }
         };
@@ -139,9 +146,15 @@ impl Smf {
                 // TS 24.501 §7.3.1 a.
                 SmCause::PtiMismatch
             }
-            // This SMF never starts to change a session (TS 24.501 §7.3.1 a).
-            sm::Body::ModificationComplete(_) | sm::Body::ModificationCommandReject(_) => {
+            // TS 24.501 §7.3.1 a, also for one that comes too late.
+            sm::Body::ModificationComplete(_) | sm::Body::ModificationCommandReject(_)
+                if !self.is_under_way(id, sm::Procedure::Modification, transaction) =>
+            {
                 SmCause::PtiMismatch
+            }
+            sm::Body::ModificationComplete(_) => return self.phone_modified(id, update, ctx),
+            sm::Body::ModificationCommandReject(reject) => {
+                return self.phone_not_modified(id, update, reject.cause, ctx);
             }
             sm::Body::Status(Status { cause }) => {
                 return self.phone_reported(id, update, transaction, cause, ctx);
@@ -154,6 +167,20 @@ impl Smf {
         };
         let nas = session.message(transaction, Status { cause });
         answer_update(update, Ok(Updated { nas, gnb: None }), ctx);
+    }
+
+    /// Whether the phone can end this procedure with an answer in this transaction.
+    fn is_under_way(
+        &self,
+        id: SmContextRef,
+        procedure: sm::Procedure,
+        transaction: Option<Transaction>,
+    ) -> bool {
+        match procedure {
+            sm::Procedure::Release => self.is_releasing(id, transaction),
+            sm::Procedure::Modification => transaction.is_none() && self.is_changing(id),
+            sm::Procedure::Establishment => true,
+        }
     }
 
     /// The phone found an error in what it got (TS 24.501 §6.5.3).
@@ -189,6 +216,13 @@ impl Smf {
                 if has_no_session || ends_procedure && self.is_releasing(id, transaction) =>
             {
                 self.phone_released(id, update, ctx);
+            }
+            // It did not understand that the session changes.
+            Stage::Active
+                if ends_procedure
+                    && self.is_under_way(id, sm::Procedure::Modification, transaction) =>
+            {
+                self.phone_not_modified(id, update, cause, ctx);
             }
             _ => answer_update(update, Ok(Updated::default()), ctx),
         }
