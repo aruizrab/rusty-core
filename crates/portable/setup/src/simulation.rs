@@ -3,6 +3,7 @@ use std::fmt;
 use std::mem;
 use std::net::Ipv4Addr;
 use std::num::NonZeroU8;
+use std::slice;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -14,10 +15,11 @@ use rusty_core_codec::{
 };
 use rusty_core_gnb::{self as gnb, Gnb};
 use rusty_core_node::{NodeId, Time};
+use rusty_core_nssf as nssf;
 use rusty_core_radio::RadioMap;
 use rusty_core_scenario::{
-    self as scenario, Action, Gnb as GnbSection, MisbehaviorKind, Name, Phone as PhoneSection,
-    Radio, Scenario, Subscription,
+    self as scenario, Action, Gnb as GnbSection, MisbehaviorKind, Name, Network,
+    Phone as PhoneSection, Radio, Scenario, Subscription,
 };
 use rusty_core_sim::{DuplicateNode, Sim};
 use rusty_core_smf as smf;
@@ -28,7 +30,9 @@ use rusty_core_upf::Gnbs;
 
 use crate::{
     AnyNode, Between, Faults, SimKeys,
-    core::{AMF, AMF_NAME, AUSF_NAME, Core, SMF, SMF_NAME, UDM_NAME, UPF, UPF_NAME},
+    core::{
+        AMF, AMF_NAME, AUSF_NAME, Core, NSSF, NSSF_NAME, SMF, SMF_NAME, UDM_NAME, UPF, UPF_NAME,
+    },
     home_network_key,
     measurements::Measurements,
     nas_ciphering, subscribers,
@@ -80,10 +84,10 @@ pub struct Simulation {
     /// absent.
     pub answered_pings: BTreeMap<NodeId, u64>,
     /// The phones of which nobody can say in which state they are at the end, because they
-    /// misbehaved after they last registered.
+    /// misbehaved after they last registered, or because all of their slices go away at times.
     pub unpredictable: BTreeSet<NodeId>,
     /// The phones of which nobody can say how many pings are answered, because they sent some
-    /// in such a state, or at the very moment when they started to misbehave.
+    /// in such a state, because of their slices, or at the very moment when they started to misbehave.
     pub uncounted_pings: BTreeSet<NodeId>,
     /// The names of the faults, each at the place of its number.
     pub faults: Vec<String>,
@@ -121,6 +125,7 @@ impl Simulation {
         let core = Core {
             plmn: network.plmn,
             slices: &network.slices,
+            has_nssf: network.nssf.is_some(),
             ciphering: nas_ciphering(scenario),
             subscribers: subscribers(scenario)?,
             home_network_keys: home_network_key.into_iter().collect(),
@@ -175,7 +180,12 @@ impl Simulation {
             let node = AnyNode::Phone(Box::new(node));
             simulation.add(phone_node(phone.supi), name.as_str(), node)?;
         }
-        simulation.add_timeline(scenario.every_step(), &phones)?;
+        simulation.add_timeline(
+            outages(network.nssf.as_ref()),
+            scenario.every_step(),
+            &phones,
+        )?;
+        simulation.expect_outages(network, &phones);
         let faults = Faults::new(
             &scenario.faults,
             scenario.seed,
@@ -197,10 +207,12 @@ impl Simulation {
     /// Adds what makes the steps happen, unless there are none.
     fn add_timeline(
         &mut self,
+        outages: Vec<Step>,
         planned: Vec<scenario::Step>,
         phones: &BTreeMap<Name, PhoneSection>,
     ) -> Result<(), SetupError> {
-        let mut steps = Vec::new();
+        // At the same time, slices change first.
+        let mut steps = outages;
         let mut last = LastSteps::default();
         let mut now = Duration::ZERO;
         for step in planned {
@@ -313,6 +325,29 @@ impl Simulation {
         Ok(())
     }
 
+    /// A phone cannot register while none of its slices is there. Nobody can say here whether
+    /// that happens to one whose slices all go away at some time: those that it asks for, and
+    /// its default.
+    fn expect_outages(&mut self, network: &Network, phones: &BTreeMap<Name, PhoneSection>) {
+        let outages = network.nssf.iter().flat_map(|nssf| &nssf.outages);
+        let affected: BTreeSet<_> = outages.map(|outage| outage.slice).collect();
+        if affected.is_empty() {
+            return;
+        }
+        for phone in phones.values() {
+            let subscribed = phone.slice.as_ref().map(slice::from_ref);
+            let subscribed = subscribed.unwrap_or(&network.slices);
+            let requested = phone.requested_slices.iter();
+            let requested = requested.filter(|slice| subscribed.contains(slice));
+            let mut possible = requested.chain(subscribed.first());
+            if possible.all(|slice| affected.contains(slice)) {
+                let node = phone_node(phone.supi);
+                self.expect_anything(node);
+                self.uncounted_pings.insert(node);
+            }
+        }
+    }
+
     /// The phone or the network closes a data session, unless it is only just being opened.
     fn expect_closed(
         &mut self,
@@ -401,6 +436,28 @@ struct LastSteps {
     closings: BTreeMap<(NodeId, PduSessionId), Duration>,
     /// How many pings of this moment should be answered.
     pings: BTreeMap<(NodeId, PduSessionId), u64>,
+}
+
+/// What the operator of the NSSF does.
+fn outages(nssf: Option<&scenario::Nssf>) -> Vec<Step> {
+    let outages = nssf.into_iter().flat_map(|nssf| &nssf.outages);
+    let mut steps = Vec::new();
+    for outage in outages {
+        let (slice, areas) = (outage.slice, outage.tracking_areas.clone());
+        if let Some(until) = outage.until {
+            let areas = areas.clone();
+            steps.push((until, nssf::Command::Restore { slice, areas }));
+        }
+        steps.push((outage.from, nssf::Command::Withdraw { slice, areas }));
+    }
+    // What comes back does so first, because the same slice can go away again at that time.
+    steps.sort_by_key(|(at, command)| (*at, matches!(command, nssf::Command::Withdraw { .. })));
+    let steps = steps.into_iter().map(|(at, command)| Step {
+        at,
+        node: NSSF,
+        command: command.into(),
+    });
+    steps.collect()
 }
 
 fn open_session(open: &scenario::OpenSession) -> Command {
@@ -566,7 +623,8 @@ fn check_names(
     let mut names = scenario.gnbs.keys().chain(phones.keys());
     let taken = names.find(|name| {
         let both = scenario.gnbs.contains_key(*name) && phones.contains_key(*name);
-        both || core.contains(&name.as_str())
+        let is_nssf = scenario.network.nssf.is_some() && name.as_str() == NSSF_NAME;
+        both || is_nssf || core.contains(&name.as_str())
     });
     taken.map_or(Ok(()), |name| Err(SetupError::NameInUse(name.clone())))
 }

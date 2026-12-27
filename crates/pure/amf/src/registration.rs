@@ -13,9 +13,9 @@ use rusty_core_codec::{
     },
     ngap::{self, AmfUeNgapId, Cause, CauseNas, InitialContextSetupRequest},
     sbi::{
-        self, SupiOrSuci,
+        self, SubscribedSlices, SupiOrSuci,
         nausf::{self, Confirmation},
-        nudm::{self, AccessData, GetAccessData, RegisterAmf},
+        nudm::{self, GetAccessData, RegisterAmf},
     },
 };
 use rusty_core_crypto::key::KGnb;
@@ -479,7 +479,12 @@ impl Amf {
                 };
                 match (step, response.result) {
                     (Step::AccessData { request, k_gnb }, Ok(data)) => {
-                        self.accept_with(id, request, &k_gnb, &data, ctx);
+                        let slices = data.slices;
+                        if let Some(nssf) = self.config.nssf {
+                            return self.ask_slices(nssf, id, (request, slices), k_gnb, ctx);
+                        }
+                        let available = self.slices_at(id);
+                        self.accept_with(id, request, &k_gnb, &slices, &available, ctx);
                     }
                     (Step::AccessData { .. }, Err(error)) => {
                         self.reject(id, refusal_by_udm(error), ctx);
@@ -507,7 +512,7 @@ impl Amf {
 
     /// Finds the phone that waits for an answer of another function, and takes its
     /// step out.
-    fn answered(
+    pub(crate) fn answered(
         &mut self,
         question: sbi::RequestId,
         ctx: &mut Ctx<'_, Self>,
@@ -522,7 +527,7 @@ impl Amf {
 
     /// Drops an answer that is of no use: of a kind that was not asked for, or about a
     /// phone that is being released, such as the one to a failure that was reported.
-    fn wrong_answer(&mut self, id: AmfUeNgapId, step: Step, ctx: &mut Ctx<'_, Self>) {
+    pub(crate) fn wrong_answer(&mut self, id: AmfUeNgapId, step: Step, ctx: &mut Ctx<'_, Self>) {
         if !matches!(step, Step::Release) {
             ctx.emit(|| Event::Ignored);
         }
@@ -575,38 +580,61 @@ impl Amf {
         self.ask_udm(nudm::Message::GetAccessData(question), ctx);
     }
 
-    /// The slices that both the AMF and the gNB support where the phone is.
+    /// The slices that both the AMF and the gNB support where the phone is, and that may be
+    /// used there at the moment.
     pub(crate) fn slices_at(&self, id: AmfUeNgapId) -> BTreeSet<Snssai> {
+        let mut available = self.supported_at(id);
+        if let Some(connection) = self.phones.connection(id) {
+            let area = connection.tracking_area.tac;
+            available.retain(|slice| self.availability.allows(*slice, area));
+        }
+        available
+    }
+
+    /// The slices that both the AMF and the gNB support where the phone is.
+    pub(crate) fn supported_at(&self, id: AmfUeNgapId) -> BTreeSet<Snssai> {
         let Some(connection) = self.phones.connection(id) else {
             return BTreeSet::new();
         };
         let area = connection.tracking_area;
-        let mut available = (self.gnbs.get(&connection.gnb))
+        let mut supported = (self.gnbs.get(&connection.gnb))
             .filter(|_| area.plmn == self.config.guami.plmn)
             .and_then(|gnb| gnb.tracking_areas.get(&area.tac))
             .cloned()
             .unwrap_or_default();
-        available.retain(|slice| self.config.slices.contains(slice));
-        available
+        supported.retain(|slice| self.config.slices.contains(slice));
+        supported
     }
 
-    /// Accepts the phone if it may use a slice where it is.
-    fn accept_with(
+    /// Accepts the phone if it may use one of the slices that are `available` where it is.
+    pub(crate) fn accept_with(
         &mut self,
         id: AmfUeNgapId,
         mut request: Request,
         k_gnb: &KGnb,
-        data: &AccessData,
+        subscribed: &SubscribedSlices,
+        available: &BTreeSet<Snssai>,
         ctx: &mut Ctx<'_, Self>,
     ) {
-        let available = self.slices_at(id);
-        let allowed_slices = slices::allowed(&request.slices, &data.slices, &available);
-        let in_network: BTreeSet<_> = (data.slices.iter())
+        let allowed = subscribed.select(&request.slices, available);
+        let in_network: BTreeSet<_> = (subscribed.iter())
             .filter(|slice| self.config.slices.contains(slice))
             .collect();
-        request.refused_slices = slices::refused(&request.slices, &in_network, &available);
-        let default_slice = slices::for_sessions(&allowed_slices, &data.slices);
-        let Some(default_slice) = default_slice else {
+        request.refused_slices = slices::refused(&request.slices, &in_network, available);
+        self.accept_allowed(id, request, allowed, subscribed, k_gnb, ctx);
+    }
+
+    /// Accepts the phone with these slices, unless there are none.
+    pub(crate) fn accept_allowed(
+        &mut self,
+        id: AmfUeNgapId,
+        request: Request,
+        allowed: Vec<Snssai>,
+        subscribed: &SubscribedSlices,
+        k_gnb: &KGnb,
+        ctx: &mut Ctx<'_, Self>,
+    ) {
+        let Some(default_slice) = slices::for_sessions(&allowed, subscribed) else {
             // Cause 62 is only for a phone that asked for slices (§A.3). For another,
             // we choose the cause that makes it look for a better area.
             let cause = if request.slices.is_empty() {
@@ -616,7 +644,7 @@ impl Amf {
             };
             return self.reject_slices(id, cause, request.refused_slices, ctx);
         };
-        self.accept(id, request, (allowed_slices, default_slice), k_gnb, ctx);
+        self.accept(id, request, (allowed, default_slice), k_gnb, ctx);
     }
 
     /// Accepts the phone, and gives the gNB what it needs to serve it (step 21,

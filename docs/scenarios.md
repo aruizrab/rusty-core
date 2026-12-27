@@ -32,7 +32,7 @@ and its last line names what would be wrong without faults.
 **Not everything can be simulated so far.** `sim` refuses the following, rather
 than leave it out:
 
-- a gNB or phone named `amf`, `ausf`, `udm`, `smf`, `upf`, `internet` or `timeline`, or a
+- a gNB or phone named `amf`, `ausf`, `udm`, `smf`, `upf`, `internet` or `timeline`, or `nssf` if there is one, or a
   gNB and a phone with the same name. The output could not tell them apart.
 
 A phone can `register` several times. It then drops its connection, whatever it is
@@ -116,12 +116,7 @@ Subscriber keys are not in the file. They are generated from the seed. Every
 phone may use all slices of the network, at most 16, unless its group has a `slice`. The
 lowest one is its default, which it gets when it does not ask for a slice.
 
-A phone asks for the slices in `requested_slices`, a key of `phones` and `groups`, for example `["1", "2"]`.
-It gets those that it may use, or else its default one. The core tells it which it may not use and
-why, and the phone reports them as `SlicesRefused` in the events of a run. It does not ask for a refused
-slice again before it is switched off with `switch_off`. If only its area lacks the slice, it may also ask again
-in another area or after it left the network. [`slices.yaml`](../scenarios/slices.yaml) shows this. Its data
-session goes to the default slice if it got that one, and otherwise to the lowest one that it got.
+[Slices](#slices) says how a phone asks for others.
 
 A scenario must also make sense as a whole. For example, a phone must connect to
 a gNB that exists, and no step may come after the end of the run. After each
@@ -129,6 +124,48 @@ a gNB that exists, and no step may come after the end of the run. After each
 happen, so that they can collide. A phone can open a data session only while it is
 registered. After each `open_session`, the phone and the network can each close the session
 once. The schema cannot express these rules, so use `validate` to be sure.
+
+## Slices
+
+A phone asks for the slices in `requested_slices`, a key of `phones` and `groups`, for example `["1", "2"]`.
+It gets those that it may use, or else its default one. The core tells it which it may not use and
+why, and the phone reports them as `SlicesRefused` in the events of a run. It does not ask for a refused
+slice again before it is switched off with `switch_off`. If only its area lacks the slice, it may also ask again
+in another area or after it left the network. A phone that the core rejects for a reason that is not about slices
+forgets all refusals. [`slices.yaml`](../scenarios/slices.yaml) shows this. Its data
+session goes to the default slice if it got that one, and otherwise to the lowest one that it got.
+
+### Slices that go away
+
+By default, the AMF decides which slices a phone gets. With `nssf` in the section `network`, it asks a network slice
+selection function (NSSF, TS 29.531), and slices can go away and come back during the run:
+
+```yaml
+network:
+  plmn: 999-70
+  slices: ["1", "2", "3"]
+  nssf:
+    outages:
+      - {slice: "2", from: 3s, until: 7s}
+      - {slice: "3", from: 0s, tracking_areas: ["000002"]}
+```
+
+| Key of an outage | Says | If absent |
+|---|---|---|
+| `slice` | The slice that goes away, one of the network | Required |
+| `from` | When it goes away | Required |
+| `until` | When it comes back | It stays away |
+| `tracking_areas` | Where it goes away | Everywhere |
+
+The outages of one slice may not overlap. `nssf: {}` is an NSSF without outages. Phones then get the same slices as
+without one.
+
+An outage counts for phones that register or update their registration while it lasts. The core says that the slice is
+not available in their area, so they may ask again in another one. A phone that finds none of its slices is not
+registered, and does not try again by itself. **Phones that are registered already keep their slices and data sessions
+for now** ([#205](https://github.com/aruizrab/rusty-core/issues/205)). A run does not fail because a phone is not
+registered, or has no data session, if the slices that it asks for and its default all have an outage.
+[`slice-outages.yaml`](../scenarios/slice-outages.yaml) shows phones that register before, during and after an outage.
 
 ## Steps
 
@@ -451,7 +488,7 @@ has a time (`at`) and says what goes wrong (`do`):
 | `restart` | A core function or gNB loses its state and starts again at once. Phones without a connection still hear a gNB that calls them |
 | `disconnect` | The N2 association of a gNB is lost with the messages under way, and both ends learn of it |
 
-`restart` and `disconnect` only need a `node`: `amf`, `ausf`, `udm`, `smf`, `upf` or a gNB for
+`restart` and `disconnect` only need a `node`: `amf`, `ausf`, `udm`, `smf`, `upf`, `nssf` or a gNB for
 `restart`, and a gNB for `disconnect`. If the AMF restarts, all its N2 associations are lost
 too, which only the gNBs learn. The other four have these keys:
 
@@ -479,9 +516,10 @@ A few things to know:
 - Which messages a fault strikes depends on the seed and its name. Adding or removing other faults
   does not change that, unless they change which messages there are. A message that another
   fault dropped counts, but nothing more happens to it.
-- A restarted function has the configuration and subscribers that it started with. Messages that
-  were on their way still reach it, except on an association that is lost. A phone only learns
-  that its gNB restarted when it uses its connection the next time.
+- A restarted function has the configuration and subscribers that it started with.
+  The NSSF also remembers the outages. Messages that were on their way still reach it, except on
+  an association that is lost. A phone only learns that its gNB restarted when it uses its
+  connection the next time.
 
 ## Protection of signaling
 

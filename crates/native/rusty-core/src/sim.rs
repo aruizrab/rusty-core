@@ -105,6 +105,7 @@ pub(crate) fn run(
             AnyNode::Amf(_)
             | AnyNode::Ausf(_)
             | AnyNode::Udm(_)
+            | AnyNode::Nssf(_)
             | AnyNode::Smf(_)
             | AnyNode::Upf(_)
             | AnyNode::DataNetwork(_)

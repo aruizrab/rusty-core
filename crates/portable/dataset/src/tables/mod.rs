@@ -385,11 +385,13 @@ impl Sent {
             }
             Message::Namf(message) => in_words("namf", tagged(&message)?),
             Message::Nausf(message) => in_words("nausf", tagged(&message)?),
+            Message::Nnssf(message) => in_words("nnssf", tagged(&message)?),
             Message::Nsmf(message) => in_words("nsmf", tagged(&message)?),
             Message::Nudm(message) => in_words("nudm", tagged(&message)?),
             Message::Command(command) => in_words("command", tagged(&command)?),
             Message::AmfCommand(command) => in_words("command", tagged(&command)?),
             Message::SmfCommand(command) => in_words("command", tagged(&command)?),
+            Message::NssfCommand(command) => in_words("command", tagged(&command)?),
             Message::Uplink(uplink) => match uplink {
                 Uplink::Connect { cause, s_tmsi, nas } => {
                     let mut content = on_n1(nas.0);
@@ -506,6 +508,7 @@ fn report_content(report: &Event) -> io::Result<Content> {
         Event::Amf(event) => tagged(event),
         Event::Ausf(event) => tagged(event),
         Event::Udm(event) => tagged(event),
+        Event::Nssf(event) => tagged(event),
         Event::Smf(event) => tagged(event),
         Event::Upf(event) => tagged(event),
         Event::DataNetwork(event) => tagged(event),

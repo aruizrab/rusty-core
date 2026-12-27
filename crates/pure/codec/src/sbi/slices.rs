@@ -1,4 +1,4 @@
-use alloc::vec::Vec;
+use alloc::{collections::BTreeSet, vec::Vec};
 use core::fmt;
 
 use rusty_core_types::Snssai;
@@ -27,6 +27,9 @@ struct Unchecked {
 impl SubscribedSlices {
     /// The most slices that one subscription can have.
     pub const MAX: usize = 16;
+
+    /// The most slices that a phone can be allowed (TS 24.501 §9.11.3.37).
+    const MAX_ALLOWED: usize = 8;
 
     /// Creates a subscription from its default slices and the others.
     ///
@@ -73,6 +76,28 @@ impl SubscribedSlices {
     pub fn iter(&self) -> impl Iterator<Item = Snssai> {
         self.default.iter().chain(&self.other).copied()
     }
+
+    /// The slices that a phone gets (TS 23.501 §5.15.5.2.1): those that it asked for, or its
+    /// default ones if it asked for none that it may use. `available` are those that there are
+    /// where the phone is.
+    ///
+    /// The result is sorted, and empty if there are none.
+    #[must_use]
+    pub fn select(&self, requested: &[Snssai], available: &BTreeSet<Snssai>) -> Vec<Snssai> {
+        let select = |slices: &mut dyn Iterator<Item = Snssai>| {
+            let slices: BTreeSet<_> = slices.filter(|slice| available.contains(slice)).collect();
+            let slices = slices.into_iter().take(Self::MAX_ALLOWED);
+            slices.collect::<Vec<_>>()
+        };
+        let permitted: BTreeSet<_> = self.iter().collect();
+        let requested = requested.iter().copied();
+        let asked_for = select(&mut requested.filter(|slice| permitted.contains(slice)));
+        if asked_for.is_empty() {
+            select(&mut self.default().iter().copied())
+        } else {
+            asked_for
+        }
+    }
 }
 
 impl TryFrom<Unchecked> for SubscribedSlices {
@@ -112,6 +137,8 @@ impl core::error::Error for InvalidSlices {}
 
 #[cfg(test)]
 mod tests {
+    use alloc::vec;
+
     use super::*;
 
     fn slices(types: core::ops::Range<u8>) -> Vec<Snssai> {
@@ -126,6 +153,30 @@ mod tests {
         assert_eq!(new(0..0, 0..1), Some(InvalidSlices::NoDefault));
         assert_eq!(new(0..1, 1..17), Some(InvalidSlices::TooMany));
         assert_eq!(new(0..2, 1..3), Some(InvalidSlices::Repeated));
+    }
+
+    #[test]
+    fn selects_the_slices_of_a_phone() {
+        let subscribed = SubscribedSlices::new(slices(1..3), slices(3..13)).unwrap();
+        for (requested, available, expected) in [
+            // Asks for nothing, or for nothing that it may use.
+            (vec![], 1..20, slices(1..3)),
+            (vec![15], 1..20, slices(1..3)),
+            // Asks for one that it may use, among others and twice.
+            (vec![4, 15, 4], 1..20, slices(4..5)),
+            // What it asks for or gets by default is not there.
+            (vec![4], 1..4, slices(1..3)),
+            (vec![], 2..4, slices(2..3)),
+            (vec![], 3..20, vec![]),
+            // At most 8.
+            ((1..13).collect(), 1..20, slices(1..9)),
+        ] {
+            let available = slices(available).into_iter().collect();
+            let requested: Vec<_> = (requested.into_iter())
+                .map(|sst| Snssai::new(sst, None))
+                .collect();
+            assert_eq!(subscribed.select(&requested, &available), expected);
+        }
     }
 
     #[test]

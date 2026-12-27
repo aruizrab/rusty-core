@@ -10,7 +10,7 @@ use alloc::{
 use rusty_core_codec::{
     nas::{GmmCause, KeySet, RefusedSlice, SecurityContext, UeSecurityCapability},
     ngap::{self, AmfUeNgapId, Cause, CauseRadioNetwork, ChainingCount, RanUeNgapId},
-    sbi::{RequestId, SupiOrSuci, nausf::Authentication},
+    sbi::{RequestId, SubscribedSlices, SupiOrSuci, nausf::Authentication},
 };
 use rusty_core_crypto::key::{KAmf, KGnb, NextHop, exposed};
 use rusty_core_node::{NodeId, TimerId};
@@ -214,6 +214,14 @@ pub(crate) enum Step {
         #[serde(with = "exposed")]
         k_gnb: KGnb,
     },
+    /// The NSSF was asked which slices the phone gets.
+    SliceSelection {
+        request: Request,
+        #[serde(with = "exposed")]
+        k_gnb: KGnb,
+        /// Those that it may use.
+        subscribed: SubscribedSlices,
+    },
     /// The phone was accepted, and has to say that it got its temporary identity.
     Accepted {
         request: Request,
@@ -240,6 +248,7 @@ impl Step {
             | Self::SecurityMode { request, .. }
             | Self::UdmRegistration { request, .. }
             | Self::AccessData { request, .. }
+            | Self::SliceSelection { request, .. }
             | Self::Accepted { request, .. }
             | Self::Registered { request, .. } => Some(request),
             Self::Removal(_) | Self::Release => None,

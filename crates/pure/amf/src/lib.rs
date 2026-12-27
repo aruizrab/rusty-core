@@ -19,6 +19,11 @@
 //!  │── Registration Complete ─>│                            │
 //! ```
 //!
+//! If there is an NSSF ([`Config::nssf`]), the AMF asks it which of these slices the phone gets,
+//! before it accepts the phone (TS 29.531 §5.2.2.2.2). It tells the NSSF which slices its gNBs
+//! support, and hears from it when one goes away or comes back (§5.3). It does not ask again
+//! when a phone updates its registration, because it knows all that it needs then.
+//!
 //! A phone that was registered before can protect its request with the keys from then.
 //! If that is in order, the AMF goes on with `RegisterAmf` at once (TS 24.501 §4.4.2.5).
 //!
@@ -179,6 +184,11 @@
 //!   does not wait for their answers, so that a slow SMF does not hold the radio. TS 23.502
 //!   §4.2.6, step 5, puts the answers first if the gNB listed the sessions. Nor does it
 //!   give them the cause and the location of the phone (issue #381).
+//! - If another AMF could serve a phone better, the AMF only reports it. It cannot pass the phone
+//!   on (TS 23.502 §4.2.2.2.3, issue #487).
+//! - When the NSSF takes a slice away, a phone that is registered keeps it until it updates its
+//!   registration, and its sessions stay (issue #205). If a message of the NSSF about all areas is
+//!   lost, the AMF does not ask again.
 //! - There are no periodic registrations, so the AMF does not notice that a phone is gone
 //!   unless the gNB says so (issue #120).
 //! - When a phone updates its registration, the AMF does not bring back the user planes that
@@ -208,6 +218,7 @@ extern crate alloc;
 extern crate std;
 
 mod authentication;
+mod availability;
 mod deregistration;
 mod handover;
 mod interface;
@@ -237,6 +248,7 @@ use rusty_core_node::{Ctx, Input, Node, NodeId};
 use rusty_core_types::{Dnn, GnbId, Guami, Plmn, Snssai, Supi, Tac};
 use serde::{Deserialize, Serialize};
 
+use availability::Availability;
 pub use interface::{Command, Departure, Event, Failure, Message, Timer};
 use paging::Pages;
 use phones::Phones;
@@ -260,6 +272,9 @@ pub struct Config {
     pub ausf: NodeId,
     /// The UDM to ask.
     pub udm: NodeId,
+    /// The NSSF to ask which slices a phone gets. If this is absent, the AMF decides it by
+    /// itself.
+    pub nssf: Option<NodeId>,
     /// The SMF for each slice. In a slice without one, no phone gets a data session.
     pub smfs: BTreeMap<Snssai, SmfChoice>,
     /// How many strangers can connect. Any number can if this is absent.
@@ -307,6 +322,7 @@ pub struct Amf {
     phones: Phones,
     sessions: Sessions,
     pages: Pages,
+    availability: Availability,
     /// The phones for which the UDM was told that this AMF serves them.
     known_to_udm: BTreeSet<Supi>,
 }
@@ -326,6 +342,7 @@ impl Amf {
             phones: Phones::default(),
             sessions: Sessions::default(),
             pages: Pages::default(),
+            availability: Availability::default(),
             known_to_udm: BTreeSet::new(),
         })
     }
@@ -379,7 +396,12 @@ impl Node for Amf {
                 Message::Nudm(message) if from == self.config.udm => {
                     self.receive_nudm(message, ctx);
                 }
-                Message::Nausf(_) | Message::Nudm(_) => ctx.emit(|| Event::Ignored),
+                Message::Nnssf(message) if Some(from) == self.config.nssf => {
+                    self.receive_nnssf(from, message, ctx);
+                }
+                Message::Nausf(_) | Message::Nudm(_) | Message::Nnssf(_) => {
+                    ctx.emit(|| Event::Ignored);
+                }
             },
             Input::Timer(timer) => self.expired(timer, ctx),
         }

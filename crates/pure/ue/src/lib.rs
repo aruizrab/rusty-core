@@ -83,7 +83,8 @@
 //!   phone may use. After a refusal it does not ask for other slices by itself (TS 24.501
 //!   §5.5.1.2.5, cause 62).
 //! - It does not notice that it left the area in which a slice was refused, until it registers
-//!   somewhere else (issue #404).
+//!   somewhere else (issue #404). Nor does it ask for that slice if it is told to register while it
+//!   is registered, because it is still in that area.
 //! - Without a connection, it asks for a service to open or close a data session, to send user
 //!   data, because the network called it, or to repeat a request about a session.
 //! - It updates its registration only to tell about a session that it dropped, or after it was

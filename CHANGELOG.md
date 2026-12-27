@@ -39,6 +39,10 @@ says how a new section is made.
   radio.
 - Phones can ask for slices, with the new key [`requested_slices`](docs/scenarios.md#format) in the scenario. The
   core tells each phone which of them it may not use and why. In the events of a run, `SlicesRefused` is new.
+- A network slice selection function (NSSF) can choose the slices of phones. With the new key
+  [`nssf`](docs/scenarios.md#slices-that-go-away) in the scenario, slices go away and come back during a run. In the
+  events of a run, the interface `nnssf`, the node `nssf` and the events `SlicesAvailable` and `BetterServedBy` of the
+  AMF are new.
 - gNBs whose phones can move between them connect to each other over Xn. `capture` and `faults` in a
   scenario know the new interface `xn`, and the key [`xn`](docs/scenarios.md#movement) of a gNB says to
   which others it connects. New in the events of a gNB are `XnSetUp`, `XnRefused`, `XnNotSetUp`,

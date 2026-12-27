@@ -17,6 +17,7 @@ use rusty_core_codec::{
     sbi::{
         Challenge,
         nausf::{self, AuthCtxId, Authentication, Confirmation},
+        nnssf,
         nudm::{self, AccessData, SubscribedSlices},
     },
 };
@@ -37,6 +38,7 @@ pub(crate) const UDM: NodeId = NodeId::new(4, 0);
 pub(crate) const SMF: NodeId = NodeId::new(5, 0);
 /// Serves slice 3. Nobody serves slice 2.
 pub(crate) const OTHER_SMF: NodeId = NodeId::new(5, 1);
+pub(crate) const NSSF: NodeId = NodeId::new(6, 0);
 
 /// The number that the gNB gives the first phone.
 pub(crate) const RAN_ID: RanUeNgapId = RanUeNgapId(5);
@@ -152,6 +154,7 @@ pub(crate) struct Log {
     /// To the SMF of slice 1.
     pub smf: Vec<Sent>,
     pub other_smf: Vec<Sent>,
+    pub nssf: Vec<nnssf::Message>,
     pub reported: Vec<Event>,
     /// The reports that are only there to be counted.
     pub counted: Vec<Event>,
@@ -164,6 +167,7 @@ impl Observer<Amf> for Log {
                 Sent::N2(octets) => self.n2.push(ngap::Message::decode(octets).unwrap().message),
                 Sent::Nausf(message) => self.ausf.push(message.clone()),
                 Sent::Nudm(message) => self.udm.push(message.clone()),
+                Sent::Nnssf(message) => self.nssf.push(message.clone()),
                 message @ (Sent::Command(_) | Sent::N2Lost) => {
                     panic!("the AMF sent {message:?}")
                 }
@@ -224,6 +228,7 @@ impl Log {
         assert_eq!(self.udm, []);
         assert_eq!(self.smf, []);
         assert_eq!(self.other_smf, []);
+        assert_eq!(self.nssf, []);
     }
 }
 
@@ -252,6 +257,14 @@ impl Network {
     }
 
     pub(crate) fn with_limits(ciphering: NasAlgorithm, limits: Option<Limits>) -> Self {
+        Self::with_nssf(ciphering, limits, None)
+    }
+
+    pub(crate) fn with_nssf(
+        ciphering: NasAlgorithm,
+        limits: Option<Limits>,
+        nssf: Option<NodeId>,
+    ) -> Self {
         let mut sim = Sim::new(1);
         let amf = Amf::new(Config {
             name: "amf-1".try_into().unwrap(),
@@ -262,6 +275,7 @@ impl Network {
             ciphering,
             ausf: AUSF,
             udm: UDM,
+            nssf,
             smfs: [("1", SMF, "internet"), ("3", OTHER_SMF, "company")]
                 .map(|(slice, smf, dnn)| {
                     let default_dnn = dnn.parse().unwrap();

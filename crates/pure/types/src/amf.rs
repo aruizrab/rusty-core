@@ -76,6 +76,52 @@ impl fmt::Display for AmfId {
     }
 }
 
+/// A set of AMFs that serve the same areas and slices, in its network and region
+/// (TS 23.501 §5.21.2.2.1).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct AmfSet {
+    plmn: Plmn,
+    region: u8,
+    set: u16,
+}
+
+impl From<Guami> for AmfSet {
+    fn from(Guami { plmn, amf }: Guami) -> Self {
+        Self {
+            plmn,
+            region: amf.region,
+            set: amf.set,
+        }
+    }
+}
+
+impl FromStr for AmfSet {
+    type Err = InvalidIdentifier;
+
+    fn from_str(text: &str) -> Result<Self, Self::Err> {
+        let parse = || {
+            let (rest, set) = text.rsplit_once('-')?;
+            let (plmn, region) = rest.rsplit_once('-')?;
+            let set = u16::try_from(hex(set, 3)?).ok()?;
+            Some(Self {
+                plmn: plmn.parse().ok()?,
+                region: u8::try_from(hex(region, 2)?).ok()?,
+                set: (set < 1 << 10).then_some(set)?,
+            })
+        };
+        parse().ok_or(InvalidIdentifier::new(
+            "AMF set",
+            "MCC-MNC-region-set, such as 999-70-01-001",
+        ))
+    }
+}
+
+impl fmt::Display for AmfSet {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}-{:02X}-{:03X}", self.plmn, self.region, self.set)
+    }
+}
+
 /// Globally unique AMF identifier (TS 23.003 §2.10.1).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Guami {
@@ -249,4 +295,4 @@ impl fmt::Display for STmsi {
     }
 }
 
-serde_as_text!(AmfId, Guami, Tmsi, Guti, STmsi);
+serde_as_text!(AmfId, AmfSet, Guami, Tmsi, Guti, STmsi);

@@ -12,8 +12,9 @@ use rusty_core_codec::nas::{
     GmmCause, InitialMessage, Message as Nas, NasContainer, RefusedSlice, RegistrationAccept,
     RegistrationReject, RegistrationRequest, SecurityModeComplete, SliceRefusal,
 };
+use rusty_core_codec::session::SessionType;
 use rusty_core_crypto::NasAlgorithm;
-use rusty_core_types::{Snssai, Tai};
+use rusty_core_types::{PduSessionId, Snssai, Tai};
 use rusty_core_ue::{Command, Config, Downlink, Event, Failure, Message};
 
 use common::*;
@@ -140,6 +141,44 @@ fn forgets_a_refusal_when_it_leaves_or_is_switched_off() {
         tell(&mut bench, command);
         assert_eq!(asks_for(&mut bench), Some(slices(expected)));
     }
+}
+
+/// The phone gives up its registration, because no count is left to protect a request.
+#[test]
+fn forgets_a_refusal_when_it_has_to_register_from_the_start() {
+    let others = [2, 3].map(|slice| refused(slice, SliceRefusal::NotInArea));
+    let is_known = |bench: &Bench| {
+        let saved = serde_json::to_string(bench.phone()).unwrap();
+        saved.contains("NotInArea")
+    };
+    let mut bench = registered(others);
+    bench.leave_counts(0);
+    bench.radio(Downlink::Release);
+    assert!(is_known(&bench));
+    tell(
+        &mut bench,
+        Command::OpenSession {
+            session: PduSessionId::new(1).unwrap(),
+            session_type: SessionType::Ipv4,
+            dnn: None,
+        },
+    );
+    assert!(!bench.phone().is_registered());
+    assert!(!is_known(&bench));
+}
+
+/// Otherwise a network could fill its memory.
+#[test]
+fn does_not_keep_refusals_of_slices_that_it_does_not_want() {
+    let known = |bench: &Bench| {
+        let saved = serde_json::to_string(bench.phone()).unwrap();
+        ["\"2\"", "\"9\""].map(|slice| saved.contains(slice))
+    };
+    let mut bench = secured(&[1, 2]);
+    let others = [2, 9].map(|slice| refused(slice, SliceRefusal::NotInNetwork));
+    let did = bench.protected(accept_with(&[1], &others));
+    assert_eq!(did[0], Did::Reported(Event::SlicesRefused(others.to_vec())));
+    assert_eq!(known(&bench), [true, false]);
 }
 
 #[test]

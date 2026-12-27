@@ -78,8 +78,40 @@ pub struct Network {
     pub plmn: Plmn,
     /// Slices that every gNB supports and every phone may use, sorted.
     pub slices: Vec<Snssai>,
+    /// The function that decides which slices a phone gets. If absent, the AMF does.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub nssf: Option<Nssf>,
     /// How signaling is protected.
     pub security: Security,
+}
+
+/// The network slice selection function (NSSF).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+#[non_exhaustive]
+pub struct Nssf {
+    /// When slices are not there, sorted. No two take the same slice away in the same place at
+    /// the same time.
+    pub outages: Vec<Outage>,
+}
+
+/// A time during which a slice is not there.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize)]
+#[non_exhaustive]
+pub struct Outage {
+    /// When it goes away, as time since the start of the run.
+    #[serde(serialize_with = "as_nanos")]
+    pub from: Duration,
+    /// When it comes back. Never if absent.
+    #[serde(
+        serialize_with = "as_nanos_if_there",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub until: Option<Duration>,
+    /// The slice, one of [`Network::slices`].
+    pub slice: Snssai,
+    /// The tracking areas where it goes away. Everywhere if absent.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tracking_areas: Option<BTreeSet<Tac>>,
 }
 
 /// A simulated base station with one cell.
@@ -451,6 +483,15 @@ impl Scenario {
 #[must_use]
 pub fn json_schema() -> String {
     format!("{:#}\n", schemars::schema_for!(file::File).as_value())
+}
+
+/// For a time that is left out if there is none.
+#[expect(clippy::ref_option, reason = "serde calls it so")]
+fn as_nanos_if_there<S: Serializer>(
+    value: &Option<Duration>,
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    value.map(|time| time.as_nanos()).serialize(serializer)
 }
 
 fn as_nanos<S: Serializer>(value: &Duration, serializer: S) -> Result<S::Ok, S::Error> {
