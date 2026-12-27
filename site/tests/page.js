@@ -351,6 +351,47 @@ await open("/held/", 800, async (find) => {
   press(find, "record");
 });
 
+// Who breaks something while a recording waits can record again.
+await open("/held-worker/", 800, async (find) => {
+  await play(find);
+  hold(find);
+  choose(find, "amf");
+  const isStopped = () => find("dataset").textContent.startsWith("The network has changed");
+  const isFree = () => find("record").getAttribute("aria-disabled") === "false";
+  press(find, "record");
+  press(find, "restart");
+  await until("a change does not stop a recording", () => isStopped() && isFree());
+  await changed(find, true);
+  hold(find);
+
+  press(find, "record");
+  await until("a recording that waits cannot be stopped", () => find("dataset").querySelector("button"));
+  press(find, "repair");
+  await until("a change does not stop a recording that waits", () => isStopped() && isFree());
+  await changed(find, false);
+
+  await fetch("/held-worker/", { method: "POST" });
+  press(find, "record");
+  await until("no dataset was recorded after a change", () => find("dataset").querySelector("a"));
+  await pause(9000);
+  check(find("dataset").querySelector("a"), "the dataset goes away after some seconds");
+});
+
+// Whoever reads stays there, also if only the height of the window changes.
+await open("/site/", 1280, async (find, page) => {
+  await until("the core did not start", () => find("position").max > 0);
+  const frame = page.defaultView.frameElement;
+  const node = page.querySelector(".files");
+  const topNow = () => node.getBoundingClientRect().top;
+  page.defaultView.scrollBy(0, topNow() - 100);
+  for (const height of [600, 900, 800]) {
+    await pause(300);
+    frame.height = height;
+    await pause(300);
+    check(Math.abs(topNow() - 100) < 3, `in a window ${height} px high, the text goes from 100 to ${topNow()} px`);
+  }
+});
+
 for (const address of ["/site/?recorded", "/without/wasm/", "/without/script/"]) {
   await open(address, 800, async (find) => {
     await play(find);

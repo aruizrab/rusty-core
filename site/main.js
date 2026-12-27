@@ -423,12 +423,13 @@ function offer(link, content, name) {
   link.download = name;
 }
 
-/** Counts changes of the scenario, so that a dataset of an older one is not shown. */
-let changes = 0;
+/** Stops the recording that is under way, if there is one. */
+let recording;
 
+/** The dataset is one of a scenario that has changed. */
 function forgetDataset() {
-  changes += 1;
-  get("dataset").replaceChildren();
+  if (recording) recording.abort(new Error("The network has changed, so the recording stopped. You can record it again."));
+  else fill();
 }
 
 /** Shows something about the dataset. If that takes away what has the keyboard focus, the button for recording gets it. */
@@ -440,13 +441,12 @@ function fill(...content) {
 
 async function record() {
   if (get("record").getAttribute("aria-disabled") === "true") return;
-  let now = changes;
-  const stopping = new AbortController();
-  const { signal } = stopping;
+  recording = new AbortController();
+  const { signal } = recording;
   const stopped = new Promise((_, reject) => signal.addEventListener("abort", () => reject(signal.reason)));
   const timer = setTimeout(() => {
     const stop = Object.assign(document.createElement("button"), { type: "button", textContent: "Stop waiting" });
-    stop.onclick = () => stopping.abort(new Error("you stopped it"));
+    stop.onclick = () => recording.abort(new Error("Stopped. You can try it again."));
     fill("This takes long, maybe because a file does not arrive. ", stop);
   }, PATIENCE);
   // Not `disabled`, which would take the keyboard focus away.
@@ -454,9 +454,7 @@ async function record() {
   fill("Recording the run.");
   try {
     await Promise.race([loadCore(), stopped]);
-    now = changes;
     const { checksum, file } = await Core.record({ scenario: scenarioNow() }, { signal });
-    if (now !== changes) return;
     const link = document.createElement("a");
     link.textContent = `Save the dataset (${(file.size / 1e6).toFixed(1)} MB)`;
     offer(link, file, "rusty-core-dataset.tar");
@@ -467,10 +465,11 @@ async function record() {
     if (signal.aborted) {
       // The next try asks for the scenario again.
       if (source === undefined) coming = undefined;
-      fill("Stopped. You can try it again.");
-    } else if (now === changes) fill(`The run could not be recorded: ${error.message}`);
+      fill(signal.reason.message);
+    } else fill(`The run could not be recorded: ${error.message}`);
   } finally {
     clearTimeout(timer);
+    recording = undefined;
     get("record").setAttribute("aria-disabled", false);
   }
 }
@@ -570,8 +569,10 @@ function goBack({ part, share }) {
   scrollBy({ top: top - share * height, behavior: "instant" });
 }
 
-/** Where the visitor was in the last frame, and how wide the window was. The height also changes with the bars of a phone. */
-let [place, width] = [placeNow(), innerWidth];
+/** What the height of the parts depends on. The bars of a phone, which come and go, are not in it. */
+const sizeNow = () => `${innerWidth} ${get("top").offsetHeight}`;
+/** Where the visitor was in the last frame, and the size of the window then. */
+let [place, size] = [placeNow(), sizeNow()];
 
 /** For how many seconds the picture has been gone. */
 let lostFor = 0;
@@ -582,8 +583,8 @@ function draw(now) {
   const passed = Math.min((now - (before ?? now)) / 1000, 1);
   before = now;
   // Whoever turns their phone stays where they are.
-  if (width !== innerWidth) {
-    width = innerWidth;
+  if (size !== sizeNow()) {
+    size = sizeNow();
     measure();
     goBack(place);
   }
@@ -612,6 +613,7 @@ function draw(now) {
   lostFor = scene?.isLost ? lostFor + passed : 0;
   if (scene && document.documentElement.classList.contains("flat") !== lostFor > 3) {
     document.documentElement.classList.toggle("flat");
+    size = sizeNow();
     goBack(place);
   }
 
