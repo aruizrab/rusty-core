@@ -15,6 +15,10 @@ concurrency:
 
 env:
   CARGO_TERM_COLOR: always
+  # rust-cache does not see the profiles in the root Cargo.toml. After changing one, raise
+  # this number: it is part of the key, because its name starts with RUST. Otherwise every
+  # run restores builds that Cargo cannot use, and never saves new ones.
+  RUST_CACHE_GENERATION: 1
 
 jobs:
   rust:
