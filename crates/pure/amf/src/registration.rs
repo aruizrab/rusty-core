@@ -630,6 +630,12 @@ impl Amf {
         available
     }
 
+    /// Whether the NSSF took a slice away where the phone is.
+    pub(crate) fn is_slice_away(&self, id: AmfUeNgapId, slice: Snssai) -> bool {
+        let connection = self.phones.connection(id);
+        connection.is_some_and(|it| !self.availability.allows(slice, it.tracking_area.tac))
+    }
+
     /// The slices that both the AMF and the gNB support where the phone is.
     pub(crate) fn supported_at(&self, id: AmfUeNgapId) -> BTreeSet<Snssai> {
         let Some(connection) = self.phones.connection(id) else {

@@ -167,7 +167,8 @@ impl Amf {
             if let Some(entitlement) = self.phones.entitlement(id) {
                 entitlement.is_in_doubt = true;
             }
-            return ctx.emit(|| Event::SlicesNotConfirmed(id));
+            ctx.emit(|| Event::SlicesNotConfirmed(id));
+            return self.take_lost_slices(id, &change.slices.allowed, ctx);
         }
         change.timer = start_timer(id, ctx);
         let command = change.slices.command();
@@ -206,12 +207,38 @@ impl Amf {
             phone: id,
             allowed: allowed.clone(),
         });
-        let subscribed = self.phones.entitlement(id).map(|it| {
-            it.area = change.slices.area;
-            it.is_in_doubt = false;
-            it.subscribed.clone()
-        });
-        let default = subscribed.and_then(|it| slices::for_sessions(&allowed, &it));
+        if let Some(entitlement) = self.phones.entitlement(id) {
+            entitlement.area = change.slices.area;
+            entitlement.is_in_doubt = false;
+        }
+        self.change_slices(id, supi, allowed, ctx);
+        // The slices can have changed again since the command.
+        self.update_slices(id, ctx);
+    }
+
+    /// The phone does not say that it has the new slices. What it lost is gone all the same, and it
+    /// gets nothing new.
+    fn take_lost_slices(&mut self, id: AmfUeNgapId, new: &[Snssai], ctx: &mut Ctx<'_, Self>) {
+        let (Some(supi), Some(registration)) =
+            (self.phones.supi(id), self.phones.registration_at(id))
+        else {
+            return;
+        };
+        let mut left = registration.allowed_slices.clone();
+        left.retain(|slice| new.contains(slice));
+        self.change_slices(id, supi, left, ctx);
+    }
+
+    /// Goes on with these slices, and ends the sessions in others.
+    fn change_slices(
+        &mut self,
+        id: AmfUeNgapId,
+        supi: Supi,
+        allowed: Vec<Snssai>,
+        ctx: &mut Ctx<'_, Self>,
+    ) {
+        let entitlement = self.phones.entitlement(id);
+        let default = entitlement.and_then(|it| slices::for_sessions(&allowed, &it.subscribed));
         let Some(default_slice) = default else {
             // The phone registers again without a connection. It learns from the answer to that
             // which sessions are left.
@@ -223,8 +250,6 @@ impl Amf {
             registration.default_slice = default_slice;
         }
         self.end_lost_sessions(id, ctx);
-        // The slices can have changed again since the command.
-        self.update_slices(id, ctx);
     }
 
     /// Has the SMFs release the sessions in slices that the phone may not use any more

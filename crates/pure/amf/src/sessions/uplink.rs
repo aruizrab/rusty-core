@@ -59,7 +59,9 @@ impl Amf {
                 // not get the new one (TS 24.501 §5.4.5.2.5 a) 12).
                 self.give_up_session(id, supi, session, ctx);
                 let slice = slice.unwrap_or(registration.default_slice);
-                let choice = self.config.smfs.get(&slice).filter(|_| is_allowed);
+                // The phone may not know yet that the slice went away.
+                let is_there = is_allowed && !self.is_slice_away(id, slice);
+                let choice = self.config.smfs.get(&slice).filter(|_| is_there);
                 let Some(SmfChoice { smf, default_dnn }) = choice.cloned() else {
                     return self.send_back(id, supi, session, payload, ctx);
                 };

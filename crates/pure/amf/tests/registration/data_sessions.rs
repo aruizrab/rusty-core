@@ -250,7 +250,7 @@ fn read(phone: &mut SecurityContext, NasPdu(octets): &NasPdu) -> DlNasTransport 
 }
 
 /// The phone gets its own message back, and no SMF gets anything.
-fn assert_sent_back(phone: &mut SecurityContext, log: &Log, message: &UlNasTransport) {
+pub(crate) fn assert_sent_back(phone: &mut SecurityContext, log: &Log, message: &UlNasTransport) {
     let expected = DlNasTransport {
         session: message.session,
         payload: message.payload.clone(),

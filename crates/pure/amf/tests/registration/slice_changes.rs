@@ -1,6 +1,8 @@
 //! Registered phones get other slices when the NSSF takes some away or brings them back
 //! (TS 24.501 §5.4.4, TS 23.501 §5.15.5.2.2).
 
+use std::collections::BTreeSet;
+
 use rusty_core_amf::{Event, Message as Sent};
 use rusty_core_codec::{
     nas::{
@@ -17,8 +19,8 @@ use rusty_core_codec::{
 
 use crate::{
     data_sessions::{
-        self, FIRST, SECOND, answer_creation, creation, given_up, gnb_set_up, offer, releases, say,
-        wish,
+        self, FIRST, SECOND, answer_creation, assert_sent_back, creation, given_up, gnb_set_up,
+        offer, releases, say, wish,
     },
     deregistration,
     handover::{answer_all, arrived, commanded, updates},
@@ -79,6 +81,10 @@ fn open(network: &mut Network, phone: &mut SecurityContext, number: u8, slice: &
     };
     let context = SmContextRef(number.into());
     answer_creation(network, smf, creation(sent), Ok(context)).assert_silent();
+}
+
+fn sent_to_smfs(log: &Log) -> Vec<Sent> {
+    [&log.smf[..], &log.other_smf[..]].concat()
 }
 
 /// The contexts in slices that the phone lost.
@@ -237,16 +243,20 @@ fn an_update_ends_the_sessions_in_lost_slices() {
 
 #[test]
 fn asks_a_silent_phone_five_times() {
-    let (mut network, mut phone) = registered(&["1", "2"]);
-    let first = command(&mut phone, &only(&mut network, &["1"]));
+    let (mut network, mut phone) = registered(&["1", "2", "3"]);
+    open(&mut network, &mut phone, 5, "3");
+    open(&mut network, &mut phone, 6, "1");
+    let first = command(&mut phone, &only(&mut network, &["1", "2"]));
     for _ in 0..4 {
         let log = network.wait(PHONE_TIMEOUT);
         assert_eq!(command(&mut phone, &log), first);
         assert_eq!(log.reported, []);
     }
+    // The slice is gone all the same (TS 23.501 §5.15.5.2.2).
     let log = network.wait(PHONE_TIMEOUT);
-    log.assert_silent();
     assert_eq!(log.reported, [Event::SlicesNotConfirmed(network.id)]);
+    assert_eq!(to_release(&sent_to_smfs(&log)), [SmContextRef(5)]);
+    assert_eq!(log.n2, []);
     assert_eq!(allowed(&network), slices(&["1", "2"]));
     network.wait(PHONE_TIMEOUT).assert_silent();
     // Too late.
@@ -419,6 +429,69 @@ fn a_phone_in_doubt_is_told_again() {
     assert_eq!(log.n2, []);
     let elsewhere = there(&[(1, &["1", "2"]), (2, &["2"])]);
     network.notify(elsewhere).assert_silent();
+}
+
+/// Then there is nothing left that the network could do for it.
+#[test]
+fn a_silent_phone_without_any_slice_loses_its_connection() {
+    let (mut network, mut phone) = registered(&["3"]);
+    open(&mut network, &mut phone, 6, "3");
+    only(&mut network, &["2"]);
+    let log = network.wait(PHONE_TIMEOUT * 5);
+    assert_eq!(log.release_cause(), Cause::Nas(CauseNas::NormalRelease));
+    assert!(log.reported.contains(&given_up(6)));
+}
+
+/// The phone does not know yet that the slice is gone (TS 24.501 §5.4.5.2.5).
+#[test]
+fn no_new_session_goes_to_a_slice_that_is_away() {
+    let (mut network, mut phone) = registered(&["1", "3"]);
+    command(&mut phone, &only(&mut network, &["3"]));
+    // Slice 1 is the default.
+    for wish in [wish(5), wish_in(5, "1")] {
+        let log = say(&mut network, &mut phone, wish.clone());
+        assert_sent_back(&mut phone, &log, &wish);
+    }
+    open(&mut network, &mut phone, 6, "3");
+}
+
+/// Its session gets no user plane before it ends.
+#[test]
+fn a_phone_that_comes_back_does_not_use_a_slice_that_is_away() {
+    let (mut network, mut phone) = registered(&["1", "2"]);
+    open(&mut network, &mut phone, 5, "1");
+    let sessions: BTreeSet<_> = [data_sessions::session(5)].into();
+    let request = nas::ServiceRequest {
+        kind: nas::ServiceType::Data,
+        uplink_data: Some(sessions.clone()),
+        ..service::wish(&network, Some(&[5]))
+    };
+    network.leave();
+    only(&mut network, &["2"]).assert_silent();
+    let log = network.connect_in(1, phone.protect_initial(request).unwrap());
+    assert_eq!((&log.smf[..], &log.other_smf[..]), (&[][..], &[][..]));
+    let [
+        ngap::Message::InitialContextSetupRequest(setup),
+        ngap::Message::DownlinkNasTransport(told),
+    ] = &log.n2[..]
+    else {
+        panic!("unexpected {:?}", log.n2);
+    };
+    let accept = nas::ServiceAccept {
+        sessions: Some(sessions.clone()),
+        not_reactivated: Some(sessions),
+    };
+    assert_eq!(
+        phone.open(&setup.nas.as_ref().unwrap().0),
+        Ok(accept.into())
+    );
+    let told = phone.open(&told.nas.0);
+    assert!(matches!(
+        told,
+        Ok(nas::Message::ConfigurationUpdateCommand(_))
+    ));
+    let log = confirm(&mut network, &mut phone);
+    assert_eq!(to_release(&sent_to_smfs(&log)), [SmContextRef(5)]);
 }
 
 /// The NSSF says nothing about an area of which it does not know.
