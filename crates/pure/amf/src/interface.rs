@@ -6,10 +6,14 @@ use core::fmt;
 use rusty_core_codec::{
     nas::{GmmCause, OpenError, ProtectError, RegistrationKind, ServiceType},
     ngap::{self, AmfUeNgapId, Cause, DecodeError, EncodeError, GlobalGnbId},
-    sbi::{namf, nausf, nsmf, nudm},
+    sbi::{
+        namf, nausf,
+        nnssf::{self, AreaSlices},
+        nsmf, nudm,
+    },
 };
 use rusty_core_node::{HideKeys, NodeId};
-use rusty_core_types::{Guti, PduSessionId, Supi};
+use rusty_core_types::{AmfSet, Guti, PduSessionId, Supi};
 use serde::{Deserialize, Serialize};
 
 /// What an operator tells the AMF.
@@ -39,6 +43,8 @@ pub enum Message {
     Namf(namf::Message),
     /// To or from the AUSF.
     Nausf(nausf::Message),
+    /// To or from the NSSF.
+    Nnssf(nnssf::Message),
     /// To or from an SMF.
     Nsmf(nsmf::Message),
     /// To or from the UDM.
@@ -52,6 +58,7 @@ impl HideKeys for Message {
             Self::N2(octets) => Self::N2(ngap::without_keys(octets)),
             Self::Namf(message) => Self::Namf(message.without_keys()),
             Self::Nausf(message) => Self::Nausf(message.without_keys()),
+            Self::Nnssf(message) => Self::Nnssf(message.without_keys()),
             Self::Nsmf(message) => Self::Nsmf(message.without_keys()),
             Self::Nudm(message) => Self::Nudm(message.without_keys()),
         }
@@ -68,6 +75,7 @@ impl fmt::Debug for Message {
             Self::N2Lost => f.write_str("N2Lost"),
             Self::Namf(message) => message.fmt(f),
             Self::Nausf(message) => message.fmt(f),
+            Self::Nnssf(message) => message.fmt(f),
             Self::Nsmf(message) => message.fmt(f),
             Self::Nudm(message) => message.fmt(f),
         }
@@ -85,7 +93,7 @@ pub enum Timer {
     Accept(AmfUeNgapId),
     /// T3522: the phone has to confirm that it leaves.
     Removal(AmfUeNgapId),
-    /// The AUSF or the UDM has to answer.
+    /// The AUSF, the UDM or the NSSF has to answer.
     Function(AmfUeNgapId),
     /// The gNB has to let the phone go.
     Release(AmfUeNgapId),
@@ -180,6 +188,17 @@ pub enum Event {
         phone: AmfUeNgapId,
         /// Why, which the gNB should say.
         cause: Option<Cause>,
+    },
+    /// The NSSF says that from now on these slices may be used, and in which areas. An area
+    /// without any is absent.
+    SlicesAvailable(Vec<AreaSlices>),
+    /// Another set of AMFs has all slices of a phone. This AMF serves the phone all the same,
+    /// with those that it has.
+    BetterServedBy {
+        /// The phone.
+        phone: AmfUeNgapId,
+        /// The set.
+        set: AmfSet,
     },
     /// The number of registered phones changed to this, connected or not.
     RegisteredPhones(usize),
