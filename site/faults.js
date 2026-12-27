@@ -8,20 +8,19 @@ const isUnseen = ({ name }) => /^(Listen|StopListening|N2Lost)$/.test(name);
 
 const milliseconds = (time) => Math.floor(time / 1e6);
 
-/** Whether a message goes over the line between two nodes. */
-export const isBetween = ({ from, to }, [one, other]) =>
-  (from === one && to === other) || (from === other && to === one);
+/** Whether these nodes, one or two, are ends of a message. */
+export const isAt = ({ from, to }, nodes) => nodes.every((node) => node === from || node === to);
 
 /**
- * The next message on a line that can be lost, or nothing. After the end of the run, it is the first
+ * The next message between two nodes, or at one, that can be lost, or nothing. After the end of the run, it is the first
  * one from the start.
  *
  * @param {import("./run.js").Run} run
  * @param {number} played How many steps were played.
  */
-export function nextOn(run, played, line) {
+export function nextOn(run, played, nodes) {
   const isOver = played === run.steps.length;
-  const fits = (step) => step.kind === "message" && !step.lost && isBetween(step, line);
+  const fits = (step) => step.kind === "message" && !step.lost && isAt(step, nodes);
   return run.steps.slice(isOver ? 0 : played).find(fits);
 }
 

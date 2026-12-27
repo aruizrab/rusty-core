@@ -16,9 +16,10 @@ async function until(what, isTrue) {
  * Opens a page, runs `visit` with a function that finds its elements by ID, and closes it.
  * `early` runs before the scenario is there.
  */
-async function open(address, width, visit, early = () => {}) {
-  const frame = Object.assign(document.createElement("iframe"), { width, height: 800 });
-  frame.src = address;
+async function open(address, width, visit, early = () => {}, height = 800) {
+  const frame = Object.assign(document.createElement("iframe"), { width, height });
+  // Few points, because the processor draws them.
+  frame.src = `${address}${address.includes("?") ? "&" : "?"}quality=0.1`;
   const loaded = new Promise((resolve) => (frame.onload = resolve));
   document.body.append(frame);
   await loaded;
@@ -30,8 +31,10 @@ async function open(address, width, visit, early = () => {}) {
   frame.contentWindow.addEventListener("unhandledrejection", ({ reason }) => failures.push(`${name}: ${reason}`));
   try {
     const find = (id) => page.getElementById(id);
-    // The script has run once it has drawn the network.
-    await until(`${name} did not draw the network`, () => find("network").childElementCount > 0);
+    // The script has run once the parts of the network have their names.
+    await until(`${name} did not name the network`, () => find("labels").childElementCount > 0);
+    // A mouse moves whenever it wants, also before the first picture.
+    find("top").dispatchEvent(new PointerEvent("pointermove", { clientX: 200, clientY: 300 }));
     await early(find);
     await until(`${name} did not load`, () => find("scenario").textContent !== "");
     await visit(find, page);
@@ -42,102 +45,198 @@ async function open(address, width, visit, early = () => {}) {
   frame.remove();
 }
 
+const isPlaying = (find) => find("play").getAttribute("aria-label") === "Pause";
+const press = (find, id) => find(id).click();
+const hold = (find) => isPlaying(find) && press(find, "play");
+/** Goes to the network, and plays it once the core is ready. */
+async function play(find) {
+  find("live").scrollIntoView();
+  await until("the core did not start", () => find("position").max > 0 && !find("play").disabled);
+  if (!isPlaying(find)) press(find, "play");
+  await until("the run does not play", () => isPlaying(find));
+}
+const slide = (find, id, value) => {
+  find(id).value = value;
+  find(id).dispatchEvent(new Event("input"));
+};
 const ends = (find) => {
-  find("position").value = find("position").max;
-  find("position").dispatchEvent(new Event("input"));
+  slide(find, "position", find("position").max);
   return find("says").textContent;
 };
+const choose = (find, node) => find("labels").querySelector(`[data-name="${node}"]`).click();
+/** Waits until the core has run again, with something broken or not. */
+const changed = (find, isBroken) =>
+  until("the core did not run again", () => (find("faults").textContent !== "") === isBroken && !find("play").disabled);
+
+/** What the page says about each message of the tape, with the arrow keys. */
+function readTape(find) {
+  const key = (name) => find("reel").dispatchEvent(new KeyboardEvent("keydown", { key: name, cancelable: true }));
+  const count = Number(find("position").max);
+  for (let i = 0; i < count; i++) key("ArrowLeft");
+  return Array.from({ length: count }, () => {
+    const text = find("row").innerText;
+    const wrong = [...find("row").querySelectorAll(".trouble")].map((part) => part.textContent);
+    const [name, where] = find("row").children;
+    const isArrived = where.textContent.includes(" to ") && !name.textContent.endsWith("(lost)");
+    key("ArrowRight");
+    return { text, wrong, isArrived, isMarked: name.classList.contains("trouble") };
+  });
+}
 
 await open("/site/", 1280, async (find, page) => {
-  find("play").click();
-  await until("the core did not start", () => find("play").textContent === "Pause");
+  check(page.documentElement.className === "drawn", "the scene is not drawn");
+  await play(find);
   check(/^Rusty Core \d.* runs in this page/.test(find("origin").textContent), `it says: ${find("origin").textContent}`);
+  check(/simulated 45 seconds of a 5G network in \d+ ms/.test(find("proof").textContent), `it says: ${find("proof").textContent}`);
   await until("nothing was played", () => Number(find("position").value) >= 3);
   // Also while it plays, the slider goes to where it was put.
-  find("position").value = 40;
-  find("position").dispatchEvent(new Event("input"));
+  slide(find, "position", 40);
   check(Number(find("position").value) === 40, "the slider does not move while the run plays");
-  check(find("play").textContent === "Play", "the slider does not pause the run");
-  const played = 40;
-  find("step").click();
-  check(Number(find("position").value) === played + 1, "Next does not go one message on");
-  find("back").click();
-  check(Number(find("position").value) === played, "Back does not go one message back");
-  check(find("log").children.length === played, "the log does not have the messages so far");
+  check(!isPlaying(find), "the slider does not pause the run");
+  press(find, "step");
+  check(Number(find("position").value) === 41, "Next does not go one message on");
+  press(find, "back");
+  check(Number(find("position").value) === 40, "Back does not go one message back");
+  for (const [value, pace] of [[0, "x0.1"], [100, "x5"], [59, "x1"]]) {
+    slide(find, "speed", value);
+    check(find("pace").textContent === pace, `the speed is ${find("pace").textContent} instead of ${pace}`);
+  }
   const whole = ends(find);
   check(whole.includes("4 of 4 packets"), `the run ends with: ${whole}`);
+  check(readTape(find).every(({ wrong }) => wrong.length === 0), "the tape marks trouble in a run without any");
 
   // The message after step 17, although many have the same time.
-  const go = (position) => {
-    find("position").value = position;
-    find("position").dispatchEvent(new Event("input"));
-  };
-  go(17);
-  const next = find("next").textContent.match(/: (.*), at/)[1];
+  slide(find, "position", 17);
+  choose(find, "amf");
+  const next = find("target").textContent.match(/: (.*)\.$/)[1];
   find("lose").focus();
-  find("lose").click();
-  await until("the core did not run again", () => find("faults").textContent !== "" && !find("lose").disabled);
+  press(find, "lose");
+  await changed(find, true);
   check(Number(find("position").value) >= 17, "a lost message goes back to earlier ones");
   check(page.activeElement === find("lose"), "the button loses the keyboard focus");
-  if (find("play").textContent === "Pause") find("play").click();
+  hold(find);
+  const lost = readTape(find).filter(({ text }) => text.includes("(lost)"));
+  check(lost.length === 1 && lost[0].text.startsWith(next), `not ${next} was lost, but ${lost.map(({ text }) => text)}`);
   ends(find);
-  const lost = [...find("log").children].map((row) => row.textContent).filter((text) => text.endsWith(", lost"));
-  check(lost.length === 1 && lost[0].includes(next), `not the next message was lost, but ${lost}`);
   find("repair").focus();
-  find("repair").click();
-  await until("the core did not run again", () => find("faults").textContent === "" && !find("lose").disabled);
+  press(find, "repair");
+  await changed(find, false);
   check(page.activeElement === find("play"), "the keyboard focus is lost with the button");
+  hold(find);
   ends(find);
 
-  find("restart").click();
-  await until("the core did not run again", () => find("play").textContent === "Pause");
+  press(find, "restart");
+  await changed(find, true);
   check(find("faults").textContent.includes("AMF restarts"), "it does not say what is broken");
   check(find("scenario").textContent.includes("do: restart"), "the scenario does not have the fault");
-  find("play").click();
+  hold(find);
   check(ends(find) !== whole, "a restart of the AMF changes nothing");
 
-  find("record").click();
+  press(find, "record");
   await until("no dataset was recorded", () => page.querySelector("#dataset a"));
   // scripts/check-site.sh runs the same scenario with rusty-core.
   await fetch("/network.yaml", { method: "POST", body: find("scenario").textContent });
   await fetch("/network.sum", { method: "POST", body: page.querySelector("#dataset code").textContent });
 
-  find("repair").click();
-  await until("the core did not run again", () => find("faults").textContent === "");
-  await until("the core did not run again", () => find("play").textContent === "Pause");
-  find("play").click();
+  press(find, "repair");
+  await changed(find, false);
+  check(!page.querySelector("#dataset a"), "the dataset of another run can still be saved");
+  hold(find);
   check(ends(find) === whole, "the run is not the first one after the repair");
+
+  find("twice").scrollIntoView();
+  await until("the runs were not compared", () => find("verdict").textContent.startsWith("The same. All "));
+  const sums = () => ["hash-one", "hash-two"].map((id) => find(id).textContent.match(/((?:[0-9a-f]{8} ?){8})$/)?.[1]);
+  check(sums()[0] && sums()[0] === sums()[1], `the checksums are ${sums()}`);
+  await until("it still compares", () => find("other").getAttribute("aria-disabled") === "false");
+  press(find, "other");
+  await until("no other seed ran", () => find("verdict").textContent.startsWith("Seed 2 gives another run"));
+  check(sums()[1] && sums()[0] !== sums()[1], "another seed has the same checksum");
+
+  find("scale").scrollIntoView();
+  await until("no phones light up", () => /^[1-9]/.test(find("count").textContent) && find("count").textContent !== "100,000");
+  find("own").scrollIntoView();
+  await pause(200);
 });
 
 await open("/site/", 360, async (find) => {
-  find("try").click();
-  await until("the core did not start", () => find("play").textContent === "Pause");
+  press(find, "try");
+  await until("the page does not go to the network and play it", () => isPlaying(find));
 });
 
-await open("/site/", 1280, async (find, page) => {
-  page.querySelector('[aria-label="Choose UPF"]').dispatchEvent(new MouseEvent("click", { bubbles: true }));
-  find("restart").click();
-  await until("the core did not start with a fault", () => find("play").textContent === "Pause");
-  find("play").click();
-  ends(find);
-  const marked = [...find("log").querySelectorAll(".trouble")].map((row) => row.textContent);
-  check(marked.length > 0, "the log does not mark what goes wrong");
-  const arrived = marked.filter((text) => text.includes(" → ") && !text.endsWith(", lost"));
-  check(arrived.length === 0, `the log marks messages that arrived: ${arrived}`);
-  // At 22 s it comes with a message that arrives, and later alone.
-  const missing = [22, 32, 42].filter((time) => !marked.includes(`${time}.000phoneThe phone wants to send a packet, but cannot.`));
-  check(missing.length === 0, `the log does not say what went wrong at ${missing}`);
+// Where the network does not fit, the desk slides over it.
+await open("/site/", 320, async (find, page) => {
+  await play(find);
+  hold(find);
+  await until("the names do not appear", () => find("labels").className === "on");
+  for (const node of page.querySelectorAll("#live :is(button, input)")) {
+    const { width, height } = node.getBoundingClientRect();
+    check(width === 0 || height >= 44, `${node.id || node.textContent} is ${height} px high, too little for a finger`);
+  }
+  const covered = new Set();
+  for (let down = 0; down < 500; down += 20) {
+    page.defaultView.scrollTo(0, find("top").offsetHeight + down);
+    await new Promise((resolve) => page.defaultView.requestAnimationFrame(() => page.defaultView.requestAnimationFrame(resolve)));
+    for (const id of ["position", "play", "speed", "restart", "lose"]) {
+      const { left, top, width, height } = find(id).getBoundingClientRect();
+      const node = page.elementFromPoint(left + width / 2, top + height / 2);
+      if (node?.closest(".label")) covered.add(`${node.textContent} covers ${id}`);
+    }
+  }
+  check(covered.size === 0, [...covered].join(", "));
+}, undefined, 568);
+
+await open("/site/", 800, async (find, page) => {
+  const frame = page.defaultView.frameElement;
+  await play(find);
+  hold(find);
+  slide(find, "position", 0);
+  choose(find, "upf");
+  check(find("restart").textContent === "Restart it at 3 s", "a restart from the start of the run does not say when it comes");
+  slide(find, "position", 30);
+  check(find("restart").textContent === "Restart it", "a restart in the run says another time");
+  await until("the names do not appear", () => find("labels").className === "on");
+  const losing = find("scene").getContext("webgl2").getExtension("WEBGL_lose_context");
+  losing.loseContext();
+  await until("the names stay without their picture", () => find("labels").className !== "on");
+  // A phone can be turned meanwhile.
+  frame.width = 700;
+  await until("nothing can be chosen without the picture", () => page.documentElement.className.includes("flat"));
+  choose(find, "amf");
+  check(find("target").textContent.includes("AMF"), "a function cannot be chosen without the picture");
+  losing.restoreContext();
+  await until("the page does not go back to its picture", () => !page.documentElement.className.includes("flat"));
+  await until("the names do not come back", () => find("labels").className === "on");
 });
+
+for (const address of ["/site/", "/without/webgl/"]) {
+  await open(address, 1280, async (find, page) => {
+    check(page.documentElement.classList.contains("flat") === address.includes("webgl"), `${address} is drawn the wrong way`);
+    await play(find);
+    hold(find);
+    ends(find);
+    choose(find, "upf");
+    press(find, "restart");
+    await changed(find, true);
+    hold(find);
+    const tape = readTape(find).filter(({ wrong }) => wrong.length > 0);
+    check(tape.length > 0, "the tape does not mark what goes wrong");
+    // At 22 s it comes with a message that arrives, and later alone.
+    const trouble = "The phone wants to send a packet, but cannot.";
+    const missing = [22, 32, 42].filter((time) => !tape.some(({ text, wrong }) => text.includes(`${time}.000 s`) && wrong.some((part) => part.includes(trouble))));
+    check(missing.length === 0, `the tape does not say what went wrong at ${missing}`);
+    const arrived = tape.filter(({ isArrived, isMarked }) => isArrived && isMarked);
+    check(arrived.length === 0, `the tape marks messages that arrived: ${arrived.map(({ text }) => text)}`);
+  });
+}
 
 const hasFile = (find) => !find("file").hidden;
-const runs = (find) => find("play").textContent === "Pause";
 await open("/late/", 800, async (find) => {
   check(hasFile(find), "the scenario came, but cannot be saved");
-  await until("the core did not start once the scenario was there", () => runs(find));
+  await play(find);
   check(find("origin").textContent.includes("runs in this page"), `it says: ${find("origin").textContent}`);
 }, async (find) => {
   check(!hasFile(find), "a scenario that is not there can be saved");
-  find("play").click();
   await fetch("/late/", { method: "POST" });
 });
 
@@ -150,34 +249,52 @@ await Promise.all(["/later/", "/late-core/"].map((address) => {
     await pause(500);
     check(isRecording(find), `${address} says after the recording started: ${find("origin").textContent}`);
   }, async (find) => {
-    find("play").click();
     await until(`${address} did not offer its recording`, () => !find("give-up").hidden);
-    find("give-up").click();
-    await until(`${address} did not play its recording`, () => runs(find));
+    press(find, "give-up");
+    await play(find);
     check(isRecording(find), `${address} says: ${find("origin").textContent}`);
     await release();
   });
 }));
 
 await open("/refused/", 800, (find) => check(hasFile(find), "the scenario of the dataset cannot be saved"), async (find) => {
-  find("record").click();
   await fetch("/refused/", { method: "POST" });
+  await until("the core did not start", () => find("position").max > 0);
+  check(find("origin").textContent.includes("runs in this page"), "the scenario is not asked for again after a failure");
+  press(find, "record");
   await until("no dataset was recorded", () => find("dataset").querySelector("a"));
 });
 
 await open("/without/resolvers/", 800, async (find) => {
-  find("play").click();
-  await until("the core did not start in an older browser", () => find("play").textContent === "Pause");
+  await play(find);
   check(find("origin").textContent.includes("runs in this page"), `it says: ${find("origin").textContent}`);
+});
+
+await open("/without/data/", 800, async (find) => {
+  await until("the first press of play does not play the network", () => isPlaying(find));
+  const isCut = () => find("other").getAttribute("aria-disabled") === "false" && find("verdict").textContent !== "";
+  press(find, "again");
+  await until("the runs were not compared", isCut);
+  // A comparison and a change need the core at the same time.
+  press(find, "again");
+  choose(find, "amf");
+  press(find, "restart");
+  await changed(find, true);
+  await until("the runs were not compared again", isCut);
+  check(!/bug|did not/.test(find("verdict").textContent), `it says: ${find("verdict").textContent}`);
+}, async (find) => {
+  await pause(500);
+  check(find("says").textContent.startsWith("Press play to start"), "the core starts by itself, although the browser asks to save data");
+  find("live").scrollIntoView();
+  press(find, "play");
 });
 
 for (const address of ["/site/?recorded", "/without/wasm/", "/without/script/"]) {
   await open(address, 800, async (find) => {
-    find("play").click();
-    await until("no recording came", () => find("play").textContent === "Pause");
+    await play(find);
     check(find("origin").textContent.startsWith("This is a recording"), `it says: ${find("origin").textContent}`);
     check(find("break").hidden && find("take").hidden, "a recording can be changed");
-    find("play").click();
+    hold(find);
     check(ends(find).includes("4 of 4 packets"), "the recording is another run");
   });
 }
