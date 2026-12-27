@@ -163,6 +163,12 @@ impl Amf {
         };
         let radio = self.phones.radio(id);
         let client = radio.and_then(|radio| radio.answered(session, task, succeeded));
+        if task == Task::Release && client.is_some() {
+            let next = self.phones.radio(id);
+            if let Some(next) = next.and_then(|radio| radio.take_next(session)) {
+                self.deliver(next, ctx);
+            }
+        }
         match (client, self.phones.supi(id)) {
             (Some(Client::Smf(owner)), Some(supi)) => {
                 if self.sessions.is_current(supi, session, owner) {
