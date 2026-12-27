@@ -94,7 +94,7 @@ fn insecure(cause: GmmCause) -> [Did; 2] {
 /// The phone answered a challenge.
 fn answered(res_star: [u8; 16]) -> [Did; 2] {
     [
-        Did::Said(AuthenticationResponse { res_star }.into()),
+        Did::Said(AuthenticationResponse::ResStar(res_star).into()),
         Did::Reported(Event::NetworkAuthenticated),
     ]
 }
@@ -221,7 +221,7 @@ fn refuses_a_network_with_a_wrong_key() {
     assert_eq!(bench.plain(forged), refused(GmmCause::MacFailure));
 
     // The network gives up. This needs no protection while the phone waits.
-    let did = bench.plain(AuthenticationReject);
+    let did = bench.plain(AuthenticationReject::default());
     doubts(&did, Failure::AuthenticationRejected);
     assert!(!bench.phone().is_registered());
 }
@@ -283,7 +283,7 @@ fn answers_the_same_challenge_again() {
     let (first, expected) = challenge(1);
     assert_eq!(bench.plain(first.clone()), answered(expected.res_star));
     let res_star = expected.res_star;
-    let again = [Did::Said(AuthenticationResponse { res_star }.into())];
+    let again = [Did::Said(AuthenticationResponse::ResStar(res_star).into())];
     for _ in 0..4 {
         bench.wait(Duration::from_secs(2));
         assert_eq!(bench.plain(first.clone()), again);
@@ -492,7 +492,7 @@ fn trusts_few_messages_without_protection() {
         accept().into(),
         guti.into(),
         command(AES).into(),
-        AuthenticationReject.into(),
+        AuthenticationReject::default().into(),
         GmmStatus { cause }.into(),
         reject(GmmCause::NotAuthorizedForCag),
         reject(GmmCause::PlmnNotAllowedAtLocation),
@@ -512,14 +512,14 @@ fn trusts_few_messages_without_protection() {
     let did = Bench::registering().plain(reject(cause));
     doubts(&did, Failure::Rejected(cause));
     let (mut challenged, _) = Bench::challenged();
-    let did = challenged.plain(AuthenticationReject);
+    let did = challenged.plain(AuthenticationReject::default());
     doubts(&did, Failure::AuthenticationRejected);
 
     // Not even those once the connection is protected.
     for message in [
         suci_request.into(),
         challenge(2).0.into(),
-        AuthenticationReject.into(),
+        AuthenticationReject::default().into(),
         reject(cause),
         accept().into(),
     ] {
@@ -542,7 +542,7 @@ fn a_protected_reject_ends_the_registration() {
         let retry = will_retry(SHORT_PAUSE);
         assert_eq!(did, [failed(Failure::Rejected(cause)), retry]);
     }
-    let did = Bench::secured().protected(AuthenticationReject);
+    let did = Bench::secured().protected(AuthenticationReject::default());
     assert_eq!(did, [failed(Failure::AuthenticationRejected)]);
 }
 
@@ -1054,7 +1054,7 @@ fn an_authentication_reject_is_about_the_sim() {
     for number in 1..=10 {
         // The phone only expects a reject after a challenge.
         bench.plain(challenge(number).0);
-        let did = bench.plain(AuthenticationReject);
+        let did = bench.plain(AuthenticationReject::default());
         let after = doubts(&did, Failure::AuthenticationRejected);
         assert_eq!(request_in(&bench.wait(after)), first_request());
     }
@@ -1072,7 +1072,7 @@ fn an_authentication_reject_is_about_the_sim() {
         Bench::registered(),
         leave(Bench::registered()),
     ] {
-        bench.protected(AuthenticationReject);
+        bench.protected(AuthenticationReject::default());
         bench.network = None;
         bench.register();
         assert_eq!(refusals_until_it_stops(&mut bench, cause), 1);
@@ -1082,7 +1082,10 @@ fn an_authentication_reject_is_about_the_sim() {
     bench.network = None;
     bench.plain(challenge(2).0);
     let rejected = Event::Deregistered(Departure::AuthenticationRejected);
-    assert_eq!(bench.plain(AuthenticationReject), [Did::Reported(rejected)]);
+    assert_eq!(
+        bench.plain(AuthenticationReject::default()),
+        [Did::Reported(rejected)]
+    );
     bench.register();
     assert_eq!(refusals_until_it_stops(&mut bench, cause), 10);
 }
@@ -1248,7 +1251,7 @@ fn a_registered_phone_does_not_trust_every_challenge() {
 
     let mut bench = registered();
     let rejected = Event::Deregistered(Departure::AuthenticationRejected);
-    let did = bench.protected(AuthenticationReject);
+    let did = bench.protected(AuthenticationReject::default());
     assert_eq!(did, [Did::Reported(rejected)]);
     assert_eq!(bench.wait(FOREVER), []);
     assert_eq!(request_in(&bench.register()), first_request());

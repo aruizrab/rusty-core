@@ -9,12 +9,13 @@
 use rusty_core_amf::{self as amf, Failure};
 use rusty_core_codec::{
     nas::{
-        self, AuthenticationFailure, AuthenticationReject, AuthenticationRequest,
-        AuthenticationResponse, GmmCause, MobileIdentity, NasContainer, RegistrationComplete,
-        RegistrationKind, RegistrationReject, RegistrationRequest, SecurityContext,
-        SecurityModeComplete, Side, UeSecurityCapability,
+        self, AuthenticationChallenge, AuthenticationFailure, AuthenticationReject,
+        AuthenticationRequest, AuthenticationResponse, GmmCause, MobileIdentity, NasContainer,
+        RegistrationComplete, RegistrationKind, RegistrationReject, RegistrationRequest,
+        SecurityContext, SecurityModeComplete, Side, UeSecurityCapability,
     },
     ngap::{NasPdu, RrcEstablishmentCause},
+    sbi::Challenge,
 };
 use rusty_core_crypto::{
     Milenage,
@@ -157,7 +158,9 @@ impl Core {
     /// its side of the protection, or `None` if it does not trust the challenge.
     fn answer(&self, challenge: &nas::Message) -> Option<(nas::Message, SecurityContext)> {
         let nas::Message::AuthenticationRequest(AuthenticationRequest {
-            rand, autn, abba, ..
+            challenge: AuthenticationChallenge::FiveGAka(Challenge { rand, autn }),
+            abba,
+            ..
         }) = challenge
         else {
             panic!("unexpected {challenge:?}");
@@ -178,7 +181,7 @@ impl Core {
         let res_star = *res_star.as_bytes();
         let ciphering = nas_ciphering(&self.scenario);
         let security = SecurityContext::new(Side::Phone, &k_amf, ciphering);
-        Some((AuthenticationResponse { res_star }.into(), security))
+        Some((AuthenticationResponse::ResStar(res_star).into(), security))
     }
 
     /// Registers the phone. Returns what the core did.
@@ -242,7 +245,7 @@ fn a_phone_with_a_wrong_key_is_refused() {
     let cause = GmmCause::MacFailure;
     let log = core.say(encoded(AuthenticationFailure { cause, auts: None }));
 
-    log.assert_refused(AuthenticationReject);
+    log.assert_refused(AuthenticationReject::default());
     assert_eq!(log.failures, [Failure::Authentication]);
     assert_eq!(core.amf().connected_phones(), 0);
     let network = NETWORK.parse().unwrap();
@@ -255,9 +258,9 @@ fn a_phone_with_a_wrong_key_is_refused() {
 fn a_phone_that_guesses_the_answer_is_refused() {
     let mut core = Core::new("");
     core.connect();
-    let guess = AuthenticationResponse { res_star: [0; 16] };
+    let guess = AuthenticationResponse::ResStar([0; 16]);
     let log = core.say(encoded(guess));
-    log.assert_refused(AuthenticationReject);
+    log.assert_refused(AuthenticationReject::default());
     assert_eq!(core.amf().connected_phones(), 0);
 }
 

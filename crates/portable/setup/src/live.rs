@@ -17,6 +17,7 @@ use crate::{
     ciphering::nas_algorithm,
     core::{Core, INTERNET, SMF},
     measurements::Measurements,
+    subscribers::method,
     user_plane::{data_networks, n4_address_of_smf},
 };
 
@@ -165,6 +166,7 @@ fn subscribers(keys: &KeyFile) -> Result<BTreeMap<Supi, Subscriber>, InvalidSlic
         let (default, other) = slices.split_at(slices.len().min(1));
         let subscriber = Subscriber {
             authentication: Authentication {
+                method: method(subscriber.authentication),
                 k: subscriber.k.clone(),
                 opc: subscriber.opc.clone(),
                 // A SIM that is further on says so, and the UDM follows it (TS 33.501

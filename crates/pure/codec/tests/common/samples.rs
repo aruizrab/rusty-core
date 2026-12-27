@@ -1,8 +1,10 @@
 //! One message of every kind with every field set, and some with few.
 
 use rusty_core_codec::{
+    eap,
     nas::{self, sm},
     ngap, rrc,
+    sbi::Challenge,
     session::{Ambr, Arp, ArpPriority, BitRate, FiveQi, SessionType, SscMode},
     xnap,
 };
@@ -856,12 +858,25 @@ pub(crate) fn nas() -> Vec<nas::Message> {
         nas::AuthenticationRequest {
             key_set,
             abba: vec![0, 0],
-            rand: RAND,
-            autn: AUTN,
+            challenge: nas::AuthenticationChallenge::FiveGAka(Challenge {
+                rand: RAND,
+                autn: AUTN,
+            }),
         }
         .into(),
-        nas::AuthenticationResponse { res_star: RAND }.into(),
-        nas::AuthenticationReject.into(),
+        nas::AuthenticationRequest {
+            key_set,
+            abba: vec![0, 0],
+            challenge: nas::AuthenticationChallenge::Eap(eap::failure_notification(7)),
+        }
+        .into(),
+        nas::AuthenticationResponse::ResStar(RAND).into(),
+        nas::AuthenticationResponse::Eap(eap::notification_response(7)).into(),
+        nas::AuthenticationReject { eap: None }.into(),
+        nas::AuthenticationReject {
+            eap: Some(eap::failure(7)),
+        }
+        .into(),
         nas::AuthenticationFailure {
             cause: nas::GmmCause::SynchronizationFailure,
             auts: Some([0x44; 14]),
@@ -891,6 +906,10 @@ pub(crate) fn nas() -> Vec<nas::Message> {
             key_set,
             replayed_capability: capability(),
             resend_request: true,
+            eap: Some(nas::EapSuccess {
+                packet: eap::success(7),
+                abba: vec![0, 0],
+            }),
         }
         .into(),
         nas::SecurityModeComplete {

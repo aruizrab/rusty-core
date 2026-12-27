@@ -104,7 +104,7 @@ missing.
 | Threat | Likely | Damage | What stands in the way | Missing |
 |---|---|---|---|---|
 | A malformed message stops the core | High | **High** | Decoders return errors, set limits before they reserve memory and are fuzzed on each pull request. Scenarios can send damaged and random messages | **[#302](https://github.com/aruizrab/rusty-core/issues/302)** |
-| A phone claims to be another one | Medium | **High** | 5G-AKA. A new connection replaces the old one only after the phone has proved who it is. Answers are compared in constant time | |
+| A phone claims to be another one | Medium | **High** | 5G-AKA or EAP-AKA'. A new connection replaces the old one only after the phone has proved who it is. Answers are compared in constant time | |
 | Someone changes or repeats the signaling of a phone | Medium | **High** | Integrity protection is always on (128-NIA2), a count is accepted once, and new keys come before the counts run out (TS 33.501 §6.4.3.2, TS 24.501 §4.4.3.5) | Other algorithms: [#41](https://github.com/aruizrab/rusty-core/issues/41) |
 | Someone follows a phone by its identity | Medium | Medium | SUCI with both profiles, on by default. Temporary identities are random and change with each registration (TS 33.501 §6.12.2 and §6.12.3) | In `run`, they come from the operating system |
 | Phones flood the core with registrations | High | **High** | Every wait ends after a time, and up to 32 messages wait for a phone. In `run`, phones that did not prove who they are have a [limit](run.md#who-may-attach), at each gNB and in total. Beyond it, only phones that the core knows can connect. So a flood through one gNB cannot fill the memory, but keeps new phones there out | **[#115](https://github.com/aruizrab/rusty-core/issues/115)** |

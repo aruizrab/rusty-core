@@ -34,7 +34,7 @@ impl Timer {
             Step::Accepted { .. } => Self::Accept(id),
             Step::Removal(_) => Self::Removal(id),
             Step::Challenge { .. }
-            | Step::Confirmation(_)
+            | Step::Confirmation { .. }
             | Step::UdmRegistration { .. }
             | Step::AccessData { .. } => Self::Function(id),
             Step::Release => Self::Release(id),
@@ -161,8 +161,8 @@ impl Amf {
                 authentication,
                 ..
             } => self.send_challenge(id, request, authentication, ctx),
-            Step::SecurityMode { request, new } => {
-                self.send_security_mode(id, request, new, ctx);
+            Step::SecurityMode { request, new, eap } => {
+                self.send_security_mode(id, request, new, eap.as_ref(), ctx);
             }
             Step::Accepted {
                 request,
@@ -171,7 +171,7 @@ impl Amf {
             Step::Removal(cause) => self.send_removal(id, *cause, ctx),
             // The phone was not asked for anything.
             Step::Challenge { .. }
-            | Step::Confirmation(_)
+            | Step::Confirmation { .. }
             | Step::UdmRegistration { .. }
             | Step::AccessData { .. }
             | Step::Registered { .. }
@@ -198,7 +198,7 @@ impl Amf {
             return;
         };
         if let Step::Answer { authentication, .. } = &step {
-            self.deny(id, authentication.context, ctx);
+            self.deny(id, authentication, ctx);
         }
         let is_done = matches!(
             step,

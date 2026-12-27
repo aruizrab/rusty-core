@@ -13,14 +13,20 @@ use std::{
 };
 
 use rusty_core_ausf::{Ausf, Config, Event, Message, Timer};
-use rusty_core_codec::sbi::{
-    Request, RequestId, Response, Resynchronization, SupiOrSuci,
-    nausf::{self, Answer, AuthCtxId, Authenticate, Authentication, Confirm, Confirmation, Error},
-    nudm,
+use rusty_core_codec::{
+    eap::{self, Packet},
+    sbi::{
+        Challenge, Request, RequestId, Response, Resynchronization, SupiOrSuci,
+        nausf::{
+            self, Answer, AuthCtxId, Authenticate, Authentication, Confirm, Confirmation,
+            ContinueEap, EapStep, Error, Method,
+        },
+        nudm,
+    },
 };
 use rusty_core_crypto::{
-    Milenage, Profile,
-    key::{HomeNetworkPrivateKey, HresStar, K, KAusf, KSeaf, Opc, ResStar},
+    EapKeys, Milenage, Profile,
+    key::{CkPrime, HomeNetworkPrivateKey, HresStar, K, KAusf, KAut, KSeaf, Opc, Res, ResStar},
 };
 use rusty_core_node::{Ctx, EventKind, Input, Node, NodeId, Observer, RunEvent, Time};
 use rusty_core_sim::Sim;
@@ -144,6 +150,33 @@ struct Answered {
     k_seaf: KSeaf,
 }
 
+/// The same with EAP-AKA'.
+struct EapAnswered {
+    response: Packet,
+    k_ausf: KAusf,
+    k_aut: KAut,
+    k_seaf: KSeaf,
+    res: Res,
+}
+
+fn five_g_aka(authentication: &Authentication) -> (Challenge, HresStar) {
+    match &authentication.method {
+        Method::FiveGAka {
+            challenge,
+            hxres_star,
+        } => (*challenge, hxres_star.clone()),
+        Method::Eap(packet) => panic!("EAP: {packet:?}"),
+    }
+}
+
+/// The first request of an authentication with EAP.
+fn eap_request(authentication: &Authentication) -> &Packet {
+    match &authentication.method {
+        Method::Eap(packet) => packet,
+        Method::FiveGAka { .. } => panic!("5G-AKA"),
+    }
+}
+
 impl Phone {
     fn new(k: u8) -> Self {
         Self {
@@ -154,8 +187,44 @@ impl Phone {
 
     /// `None` if the phone does not believe that its home network asks.
     fn answer(&mut self, authentication: &Authentication, network: &str) -> Option<Answered> {
-        let rand = &authentication.challenge.rand;
-        let autn = authentication.challenge.autn;
+        let Challenge { rand, autn } = five_g_aka(authentication).0;
+        let hidden_sqn = self.accept(&rand, autn)?;
+        let rand = &rand;
+        let (ck, ik) = (self.milenage.f3(rand), self.milenage.f4(rand));
+        let res = self.milenage.f2(rand);
+        let k_ausf = KAusf::derive(&ck, &ik, network, hidden_sqn).unwrap();
+        Some(Answered {
+            res_star: ResStar::derive(&ck, &ik, network, rand, &res).unwrap(),
+            k_seaf: KSeaf::derive(&k_ausf, network).unwrap(),
+            k_ausf,
+        })
+    }
+
+    /// The same with EAP-AKA'.
+    fn answer_eap(&mut self, request: &Packet) -> Option<EapAnswered> {
+        let Ok(eap::Message::ChallengeRequest(challenge)) = eap::Message::read(request) else {
+            panic!("no challenge in {request:?}");
+        };
+        assert_eq!(challenge.kdfs, [eap::KDF]);
+        assert_eq!(challenge.network, NAME.as_bytes());
+        let rand = challenge.rand;
+        let hidden_sqn = self.accept(&rand, challenge.autn)?;
+        let (ck, ik) = (self.milenage.f3(&rand), self.milenage.f4(&rand));
+        let (ck, ik) = CkPrime::derive(&ck, &ik, NAME, hidden_sqn).unwrap();
+        let EapKeys { k_aut, k_ausf } = EapKeys::derive(&ck, &ik, &SUPI["imsi-".len()..]);
+        assert!(request.is_authentic(&k_aut));
+        let res = self.milenage.f2(&rand);
+        Some(EapAnswered {
+            response: eap::challenge_response(request.identifier(), &res, &k_aut),
+            k_seaf: KSeaf::derive(&k_ausf, NAME).unwrap(),
+            k_ausf,
+            k_aut,
+            res,
+        })
+    }
+
+    /// Checks AUTN, and returns the hidden sequence number.
+    fn accept(&mut self, rand: &[u8; 16], autn: [u8; 16]) -> Option<[u8; 6]> {
         let hidden_sqn: [u8; 6] = autn[..6].try_into().unwrap();
         let amf: [u8; 2] = autn[6..8].try_into().unwrap();
         let sqn = self.milenage.f5(rand).mask(hidden_sqn);
@@ -168,15 +237,17 @@ impl Phone {
             .fold(0, |sqn, octet| sqn << 8 | u64::from(*octet));
         assert!(sqn > self.last_sqn, "the challenge is not new");
         self.last_sqn = sqn;
+        Some(hidden_sqn)
+    }
 
-        let (ck, ik) = (self.milenage.f3(rand), self.milenage.f4(rand));
-        let res = self.milenage.f2(rand);
-        let k_ausf = KAusf::derive(&ck, &ik, network, hidden_sqn).unwrap();
-        Some(Answered {
-            res_star: ResStar::derive(&ck, &ik, network, rand, &res).unwrap(),
-            k_seaf: KSeaf::derive(&k_ausf, network).unwrap(),
-            k_ausf,
-        })
+    /// AUTS, which says that the last challenge had to have a higher number than this one.
+    fn synchronize(&mut self, rand: &[u8; 16], sqn: u64) -> [u8; 14] {
+        self.last_sqn = sqn;
+        let sqn = *sqn.to_be_bytes().last_chunk().unwrap();
+        let hidden = self.milenage.f5_star(rand).mask(sqn);
+        let mac = self.milenage.f1_star(rand, sqn, [0, 0]);
+        let auts = [&hidden[..], mac.as_bytes()].concat();
+        auts.try_into().unwrap()
     }
 }
 
@@ -199,9 +270,18 @@ struct Core {
 
 impl Core {
     fn new() -> Self {
+        Self::with(rusty_core_udm::Method::FiveGAka)
+    }
+
+    fn with_eap() -> Self {
+        Self::with(rusty_core_udm::Method::EapAkaPrime)
+    }
+
+    fn with(method: rusty_core_udm::Method) -> Self {
         let mut core = Self::without_udm();
         let subscriber = Subscriber {
             authentication: rusty_core_udm::Authentication {
+                method,
                 k: K::from_bytes([1; 16]),
                 opc: Opc::from_bytes([2; 16]),
                 sqn: SequenceNumber::default(),
@@ -307,6 +387,18 @@ impl Core {
         result.clone()
     }
 
+    fn go_on(&mut self, context: AuthCtxId, packet: Option<Packet>) -> Result<EapStep, Error> {
+        let request = self.request(ContinueEap { context, packet });
+        let expected = request.id;
+        let log = self.send(AMF, nausf::Message::ContinueEap(request));
+        let [nausf::Message::ContinueEapResponse(Response { id, result })] = &log.received[..]
+        else {
+            panic!("unexpected {:?}", log.received);
+        };
+        assert_eq!(*id, expected);
+        result.clone()
+    }
+
     /// Whether the UDM recorded a success, a failure or nothing.
     fn recorded(&self) -> Option<bool> {
         let event = self.udm().last_authentication(supi(), network("999-70"))?;
@@ -329,8 +421,9 @@ fn a_phone_with_the_right_key_is_authenticated() {
         res_star, k_seaf, ..
     } = phone.answer(&started, NAME).unwrap();
     // The serving network's own check, before it asks the home network.
-    let hres_star = HresStar::derive(&started.challenge.rand, &res_star);
-    assert_eq!(hres_star, started.hxres_star);
+    let (challenge, hxres_star) = five_g_aka(&started);
+    let derived = HresStar::derive(&challenge.rand, &res_star);
+    assert_eq!(derived, hxres_star);
     assert_eq!(core.recorded(), None);
 
     let result = core.confirm(started.context, Answer::ResStar(res_star));
@@ -355,6 +448,7 @@ fn spellings(key: &[u8]) -> [String; 3] {
 fn no_key_gets_into_what_is_shown_or_stored() {
     let mut core = Core::new();
     let started = core.start(suci(), "999-70").unwrap();
+    let (challenge, hxres_star) = five_g_aka(&started);
     let answered = Phone::new(1).answer(&started, NAME).unwrap();
     let answer = Answer::ResStar(answered.res_star.clone());
     core.confirm(started.context, answer).unwrap();
@@ -365,7 +459,7 @@ fn no_key_gets_into_what_is_shown_or_stored() {
         answered.k_ausf.as_bytes(),
         answered.k_seaf.as_bytes(),
         answered.res_star.as_bytes(),
-        started.hxres_star.as_bytes(),
+        hxres_star.as_bytes(),
     ];
     let snapshot = serde_json::to_string(&core.sim).unwrap();
     assert!(snapshot.contains(&spellings(secrets[0])[0]), "{snapshot}");
@@ -375,7 +469,7 @@ fn no_key_gets_into_what_is_shown_or_stored() {
     // The messages are there, with zeros for the keys.
     let without_key = format!(r#""k_seaf":"{:064}""#, 0);
     assert!(core.written.contains(&without_key), "{}", core.written);
-    let rand = &spellings(&started.challenge.rand)[2];
+    let rand = &spellings(&challenge.rand)[2];
     assert!(core.written.contains(rand), "{}", core.written);
 }
 
@@ -433,14 +527,8 @@ fn the_udm_goes_on_where_the_phone_says() {
     let mut core = Core::new();
     let mut phone = Phone::new(1);
     let started = core.start(suci(), "999-70").unwrap();
-    let rand = started.challenge.rand;
-    let sqn = 5_000_u64 << 5;
-    phone.last_sqn = sqn;
-    let sqn = *sqn.to_be_bytes().last_chunk().unwrap();
-    let hidden = phone.milenage.f5_star(&rand).mask(sqn);
-    let mac = phone.milenage.f1_star(&rand, sqn, [0, 0]);
-    let auts = [&hidden[..], mac.as_bytes()].concat();
-    let auts = auts.try_into().unwrap();
+    let rand = five_g_aka(&started).0.rand;
+    let auts = phone.synchronize(&rand, 5_000 << 5);
 
     let resynchronization = Some(Resynchronization { rand, auts });
     let started = core.start_after(resynchronization, suci(), "999-70");
@@ -606,4 +694,260 @@ fn drops_what_it_did_not_ask_for() {
     let log = core.send(AMF, answer);
     assert_eq!(log.received, []);
     assert_eq!(log.reported, [Event::Ignored]);
+}
+
+/// The phone gives any response, and is told that this is the end.
+fn is_over(core: &mut Core, context: AuthCtxId, notification: &Packet) {
+    let read = eap::Message::read(notification);
+    let expected = eap::Message::NotificationRequest(eap::GENERAL_FAILURE);
+    assert_eq!(read, Ok(expected));
+    assert_eq!(core.recorded(), Some(false));
+    let recorded = |core: &Core| {
+        let last = core.udm().last_authentication(supi(), network("999-70"));
+        last.cloned()
+    };
+    let before = recorded(core);
+    core.wait(Duration::from_secs(1));
+    let id = notification.identifier();
+    let step = core.go_on(context, Some(eap::notification_response(id)));
+    assert_eq!(step, Ok(EapStep::Failure(Some(eap::failure(id)))));
+    assert_eq!(recorded(core), before, "recorded twice");
+    assert!(core.ausf().is_idle());
+}
+
+#[test]
+fn a_phone_is_authenticated_with_eap() {
+    let mut core = Core::with_eap();
+    core.wait(Duration::from_secs(3));
+    let started = core.start(suci(), "999-70").unwrap();
+    let request = eap_request(&started);
+    let answered = Phone::new(1).answer_eap(request).unwrap();
+    assert_eq!(core.recorded(), None);
+
+    let step = core.go_on(started.context, Some(answered.response.clone()));
+    let expected = EapStep::Success {
+        packet: eap::success(request.identifier()),
+        k_seaf: answered.k_seaf.clone(),
+        supi: Some(supi()),
+    };
+    assert_eq!(step, Ok(expected));
+    assert_eq!(core.recorded(), Some(true));
+    assert!(core.ausf().is_idle());
+    let again = core.go_on(started.context, Some(answered.response));
+    assert_eq!(again, Err(Error::ContextNotFound));
+
+    let secrets: [&[u8]; 3] = [
+        answered.k_ausf.as_bytes(),
+        answered.k_seaf.as_bytes(),
+        answered.k_aut.as_bytes(),
+    ];
+    for text in secrets.into_iter().flat_map(spellings) {
+        assert!(!core.written.contains(&text), "{text}: {}", core.written);
+    }
+}
+
+#[test]
+fn a_phone_known_by_its_supi_is_authenticated_with_eap_without_repeating_it() {
+    let mut core = Core::with_eap();
+    let started = core.start(SupiOrSuci::Supi(supi()), "999-70").unwrap();
+    let answered = Phone::new(1).answer_eap(eap_request(&started)).unwrap();
+    let step = core.go_on(started.context, Some(answered.response));
+    assert!(matches!(step, Ok(EapStep::Success { supi: None, .. })));
+}
+
+/// The right answer, which also says which key derivation function the phone used.
+fn with_function(answered: EapAnswered, function: u8) -> Packet {
+    let mut octets = Vec::from(answered.response);
+    let code = octets.len() - KAut::CODE_LEN..octets.len();
+    octets[code.clone()].fill(0);
+    octets.extend([24, 1, 0, function]);
+    octets[3] += 4;
+    let right = answered.k_aut.code(&octets);
+    octets[code].copy_from_slice(&right);
+    octets.try_into().unwrap()
+}
+
+/// See `fits_offer`.
+#[test]
+fn a_phone_like_that_of_ueransim_is_authenticated() {
+    let mut core = Core::with_eap();
+    let mut phone = Phone::new(1);
+    let started = core.start(suci(), "999-70").unwrap();
+    let request = eap_request(&started);
+    let Ok(eap::Message::ChallengeRequest(challenge)) = eap::Message::read(request) else {
+        panic!("no challenge in {request:?}");
+    };
+    let auts = phone.synchronize(&challenge.rand, 5_000 << 5);
+    let refusal = eap::synchronization_failure(request.identifier(), auts, &[]);
+    let step = core.go_on(started.context, Some(refusal));
+    let Ok(EapStep::Request(second)) = step else {
+        panic!("{step:?}");
+    };
+    let answer = with_function(phone.answer_eap(&second).unwrap(), 1);
+    let step = core.go_on(started.context, Some(answer));
+    assert!(matches!(step, Ok(EapStep::Success { .. })), "{step:?}");
+}
+
+#[test]
+fn a_wrong_answer_with_eap_is_rejected_after_a_notification() {
+    let wrong: [fn(&Packet, EapAnswered) -> Packet; 9] = [
+        // Another RES, but the right code.
+        |request, it| {
+            let mut res = *it.res.as_bytes();
+            res[7] ^= 1;
+            eap::challenge_response(request.identifier(), &Res::from_bytes(res), &it.k_aut)
+        },
+        // The right RES with a wrong code.
+        |_, it| {
+            let mut octets = Vec::from(it.response);
+            *octets.last_mut().unwrap() ^= 1;
+            octets.try_into().unwrap()
+        },
+        // Another number.
+        |request, it| {
+            eap::challenge_response(request.identifier().wrapping_add(1), &it.res, &it.k_aut)
+        },
+        // The request itself.
+        |request, _| request.clone(),
+        |request, _| eap::nak(request.identifier()),
+        |request, _| eap::notification_response(request.identifier()),
+        // A function that was not offered.
+        |request, _| eap::synchronization_failure(request.identifier(), [0; 14], &[2]),
+        |_, it| with_function(it, 2),
+        // Not EAP-AKA'.
+        |request, _| vec![2, request.identifier(), 0, 5, 1].try_into().unwrap(),
+    ];
+    for (i, wrong) in wrong.into_iter().enumerate() {
+        let mut core = Core::with_eap();
+        let started = core.start(suci(), "999-70").unwrap();
+        let request = eap_request(&started);
+        let answer = wrong(request, Phone::new(1).answer_eap(request).unwrap());
+        let step = core.go_on(started.context, Some(answer));
+        let Ok(EapStep::Request(notification)) = step else {
+            panic!("{i}: {step:?}");
+        };
+        let next = request.identifier().wrapping_add(1);
+        assert_eq!(notification.identifier(), next);
+        is_over(&mut core, started.context, &notification);
+    }
+}
+
+#[test]
+fn a_phone_that_refuses_with_eap_is_rejected_at_once() {
+    for refusal in [eap::authentication_reject, eap::client_error] {
+        let mut core = Core::with_eap();
+        let started = core.start(suci(), "999-70").unwrap();
+        let request = eap_request(&started);
+        assert!(Phone::new(9).answer_eap(request).is_none());
+        let id = request.identifier();
+        let step = core.go_on(started.context, Some(refusal(id)));
+        assert_eq!(step, Ok(EapStep::Failure(Some(eap::failure(id)))));
+        assert_eq!(core.recorded(), Some(false));
+        assert!(core.ausf().is_idle());
+    }
+}
+
+#[test]
+fn a_phone_that_does_not_answer_with_eap_is_not_authenticated() {
+    let mut core = Core::with_eap();
+    let started = core.start(suci(), "999-70").unwrap();
+    let step = core.go_on(started.context, None);
+    assert_eq!(step, Ok(EapStep::Failure(None)));
+    assert_eq!(core.recorded(), Some(false));
+    assert!(core.ausf().is_idle());
+}
+
+#[test]
+fn the_udm_goes_on_where_the_phone_says_with_eap_but_only_once() {
+    let refuse = |phone: &mut Phone, request: &Packet, sqn| {
+        let Ok(eap::Message::ChallengeRequest(challenge)) = eap::Message::read(request) else {
+            panic!("no challenge in {request:?}");
+        };
+        let auts = phone.synchronize(&challenge.rand, sqn);
+        eap::synchronization_failure(request.identifier(), auts, &challenge.kdfs)
+    };
+    let mut core = Core::with_eap();
+    let mut phone = Phone::new(1);
+    let started = core.start(suci(), "999-70").unwrap();
+    let first = eap_request(&started);
+    let refusal = refuse(&mut phone, first, 5_000 << 5);
+    let step = core.go_on(started.context, Some(refusal));
+    let Ok(EapStep::Request(second)) = step else {
+        panic!("{step:?}");
+    };
+    assert_eq!(second.identifier(), first.identifier().wrapping_add(1));
+    assert_eq!(core.recorded(), None);
+    let saved = serde_json::to_string(&core.sim).unwrap();
+
+    // `answer_eap` checks that the number is higher.
+    let answered = phone.answer_eap(&second).unwrap();
+    let step = core.go_on(started.context, Some(answered.response));
+    let Ok(EapStep::Success { k_seaf, .. }) = step else {
+        panic!("{step:?}");
+    };
+    assert_eq!(k_seaf, answered.k_seaf);
+
+    // The other course from there: the phone refuses once more.
+    core.sim = serde_json::from_str(&saved).unwrap();
+    let refusal = refuse(&mut phone, &second, 6_000 << 5);
+    let step = core.go_on(started.context, Some(refusal));
+    let Ok(EapStep::Request(notification)) = step else {
+        panic!("{step:?}");
+    };
+    is_over(&mut core, started.context, &notification);
+}
+
+#[test]
+fn gives_up_on_a_udm_that_does_not_correct_the_number() {
+    let mut core = Core::with_eap();
+    let started = core.start(suci(), "999-70").unwrap();
+    let id = eap_request(&started).identifier();
+    // The same without the UDM.
+    let ausf = core.ausf().clone();
+    core.sim = Sim::new(1);
+    core.sim.insert(AUSF, Home::Ausf(ausf), Time::ZERO).unwrap();
+    let request = core.request(ContinueEap {
+        context: started.context,
+        packet: Some(eap::synchronization_failure(id, [0; 14], &[eap::KDF])),
+    });
+    let id = request.id;
+    let log = core.send(AMF, nausf::Message::ContinueEap(request));
+    assert_eq!(log.received, []);
+    let log = core.wait(Duration::from_secs(5));
+    let result = Err(Error::UpstreamServerError);
+    let expected = nausf::Message::ContinueEapResponse(Response { id, result });
+    assert_eq!(log.received, [expected]);
+    assert!(core.ausf().is_idle());
+}
+
+#[test]
+fn each_method_has_its_own_way_to_end() {
+    let missing = Error::ContextNotFound;
+    let mut core = Core::with_eap();
+    let started = core.start(suci(), "999-70").unwrap();
+    assert_eq!(core.confirm(started.context, Answer::None), Err(missing));
+    // It goes on as if nothing had happened.
+    let answered = Phone::new(1).answer_eap(eap_request(&started)).unwrap();
+    let step = core.go_on(started.context, Some(answered.response));
+    assert!(matches!(step, Ok(EapStep::Success { .. })));
+
+    let mut core = Core::new();
+    let started = core.start(suci(), "999-70").unwrap();
+    assert_eq!(core.go_on(started.context, None), Err(missing));
+    assert!(!core.ausf().is_idle());
+}
+
+#[test]
+fn another_request_gives_the_phone_the_whole_time_again() {
+    let mut core = Core::with_eap();
+    let started = core.start(suci(), "999-70").unwrap();
+    let id = eap_request(&started).identifier();
+    core.wait(Duration::from_secs(40));
+    let step = core.go_on(started.context, Some(eap::nak(id)));
+    assert!(matches!(step, Ok(EapStep::Request(_))));
+    assert_eq!(core.wait(Duration::from_secs(59)).reported, []);
+    assert!(!core.ausf().is_idle());
+    // The failure was reported already.
+    assert_eq!(core.wait(Duration::from_secs(1)).reported, []);
+    assert!(core.ausf().is_idle());
 }

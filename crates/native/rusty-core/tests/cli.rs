@@ -390,8 +390,18 @@ fn tells_why_a_phone_is_refused() {
                 "phone-1   could not register: the network rejected the authentication\n",
             ],
         ),
+        (
+            "wrong_key\n    authentication: eap_aka_prime",
+            [
+                "phone-1   does not accept the challenge of the network: its home network did not \
+                 make it, or not for this network\n",
+                "ausf      denied authentication 0\n",
+                "phone-1   could not register: the network rejected the authentication\n",
+            ],
+        ),
     ] {
-        let file = format!("{subscription}.yaml");
+        let words: Vec<_> = subscription.split_whitespace().collect();
+        let file = format!("{}.yaml", words.join("-").replace(':', ""));
         let path = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join(file);
         let line = format!("gnb: gnb-1\n    subscription: {subscription}");
         std::fs::write(&path, example.replace("gnb: gnb-1", &line)).unwrap();

@@ -338,7 +338,7 @@ receiver may refuse it.
 The concealed identity of a phone stays concealed.
 
 `keys.json` has K and OPc of each phone, and one entry in `authentications` for each
-challenge. Its `rand` is the RAND of an Authentication Request in the capture. After
+challenge. Its `rand` is the RAND of an Authentication Request in the capture, which with EAP-AKA' is inside of an EAP packet. After
 that request, `k_nas_enc` decrypts the messages of the phone with 128-NEA2 and
 `k_nas_int` checks them with 128-NIA2 (TS 33.501 Annex D). Values are hexadecimal.
 
