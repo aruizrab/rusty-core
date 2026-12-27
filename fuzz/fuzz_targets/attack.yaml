@@ -1,0 +1,65 @@
+# What the attacker of attack.rs interferes with: phones that register, open data sessions, lose
+# their connection, come back, move to another gNB and leave.
+format: 1
+seed: 1
+
+network:
+  plmn: 999-70
+  slices: ["1"]
+
+radio:
+  environment: urban_macro
+
+gnbs:
+  west:
+    id: 000001/24
+    tracking_area: "000001"
+    position: {x: 0, y: 0}
+  east:
+    id: 000002/24
+    tracking_area: "000001"
+    position: {x: 500, y: 0}
+
+phones:
+  phone-1:
+    supi: imsi-999700000000001
+    gnb: west
+  phone-2:
+    supi: imsi-999700000000002
+    gnb: east
+
+groups:
+  bus:
+    count: 1
+    first_supi: imsi-999700000001001
+    gnbs: [west, east]
+    arrival: {start: 1s, pattern: together}
+    open_session_after: 1s
+    mobility:
+      model: path
+      points: [{x: 0, y: 30}, {x: 500, y: 30}]
+      speed: 50km/h
+
+timeline:
+  - {at: 1s, phone: phone-1, do: register}
+  - {at: 1s, phone: phone-2, do: register}
+  - {at: 2s, phone: phone-1, do: open_session}
+  - {at: 2s, phone: phone-2, do: open_session}
+  - {at: 3s, phone: phone-1, do: ping}
+  - {at: 3s, phone: phone-2, do: ping}
+  - {at: 3500ms, phone: phone-1, do: ping}
+  - {at: 4s, phone: phone-2, do: close_session}
+  - {at: 5s, phone: phone-2, do: deregister}
+  - {at: 6s, phone: phone-2, do: register}
+  - {at: 7s, phone: phone-2, do: open_session}
+  - {at: 8s, phone: phone-2, do: ping}
+  - {at: 9s, phone: phone-1, do: ping}
+  - {at: 30s, phone: phone-1, do: ping}
+  - {at: 40s, phone: phone-1, do: network_close_session}
+  - {at: 41s, phone: phone-1, do: deregister}
+
+capture:
+  interfaces: []
+
+stop:
+  at: 60s
