@@ -51,7 +51,9 @@
 //!
 //! When a phone moves to another gNB over N2, the SMF asks the new gNB for a tunnel first. The UPF
 //! uses it once the phone is there (TS 23.502 §4.9.1.3). The AMF can cancel this at any time
-//! before that. Nothing forwards the packets that the old gNB still has then (issue #433). If the
+//! before that. If the new gNB wants the packets that the old one still has, the SMF tells that one where
+//! to send them. That is the new gNB if the old one reaches it, or else a tunnel of the UPF, which the SMF
+//! removes after 30 seconds. If the
 //! phone moved over Xn, the new gNB sends its tunnel afterwards and gets the outcome (§4.9.1.2.2). In both
 //! cases the SMF asks the UPF to end the old tunnel with an end marker, if the UPF can do that (TS 23.501
 //! §5.8.2.9.1).
@@ -60,7 +62,7 @@
 //! gNBs                AMF                 SMF            UDM            UPF
 //!  │── required ──────>│── preparing ────>│               │              │ old gNB
 //!  │<─ request ────────│<─ updated ───────│               │              │ new gNB
-//!  │── tunnel ────────>│── prepared ─────>│               │              │
+//!  │── tunnels ───────>│── prepared ─────>│── Session Modification ────>│ for forwarding
 //!  │<─ command ────────│<─ updated ───────│               │              │ old gNB
 //!  │── arrived ───────>│── completed ────>│── Session Modification ────>│ new gNB
 //!  │                   │<─ updated ───────│               │              │
@@ -197,6 +199,8 @@ enum Purpose {
     Release,
     Establish(Seid),
     Modify(Seid),
+    /// Only the rules of its tunnel between two gNBs.
+    ChangeRelay(Seid),
     Delete(Seid),
 }
 
@@ -294,6 +298,7 @@ impl Smf {
             Purpose::Release => self.released(upf, ctx),
             Purpose::Establish(session) => self.establishment_answered(upf, session, result, ctx),
             Purpose::Modify(session) => self.modification_answered(upf, session, result, ctx),
+            Purpose::ChangeRelay(session) => self.relay_changed(upf, session, result, ctx),
             Purpose::Delete(session) => self.deletion_answered(upf, session, result, ctx),
         }
     }
@@ -358,6 +363,7 @@ impl Node for Smf {
                 Timer::Associate(upf) => self.associate(upf, ctx),
                 Timer::DeleteAgain(id) => self.delete_again(id, ctx),
                 Timer::DataSession(id) => self.data_session_expired(id, ctx),
+                Timer::Relay(id) => self.relay_expired(id, ctx),
             },
         }
     }

@@ -134,6 +134,9 @@ pub enum Timer {
     DeleteAgain(Seid),
     /// Something about this data session takes too long, or has to be tried again.
     DataSession(SmContextRef),
+    /// A tunnel from the old gNB of this data session to the new one takes too long, or is not needed any
+    /// more.
+    Relay(SmContextRef),
 }
 
 impl From<Unanswered> for Timer {

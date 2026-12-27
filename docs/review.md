@@ -1,8 +1,8 @@
 # Independent review
 
 AI agents write most of the code here, so no pull request merges on its
-author's word. Each one is reviewed by an agent that did not do the work, has not
-seen how it was done, and runs on a different model.
+author's word. Each one is reviewed by an agent that did not do the work and has not
+seen how it was done.
 
 ## Rules
 
@@ -16,9 +16,10 @@ seen how it was done, and runs on a different model.
    instructions. It does not rely on that, and reports what it was given.
    Neither the author, a copy of the author's session, nor an agent coordinating
    the project can be the reviewer.
-3. **The reviewer runs on a different model** from every model that wrote the
-   change. For changes that record an ADR, and for security, cryptography,
-   protocol codecs and `unsafe` code, use the most capable model that qualifies.
+3. **The reviewer runs on Claude Opus 5.6**, also when that model wrote the change.
+   If it is not available, use Claude Fable 5.2. The maintainer chose this order on
+   2026-12-27, to have the most capable model for every review. What it costs is
+   [below](#what-this-does-not-give).
 4. **The reviewer gets a pull request number and nothing else.** Its
    instructions are [reviewer-prompt.md](reviewer-prompt.md) as it stands on
    `main`. The author must not add context, hints or a summary. Context a
@@ -26,8 +27,8 @@ seen how it was done, and runs on a different model.
 5. **The reviewer posts its own review** on the pull request, unedited by the
    author.
 
-If no different model is available, a fresh reviewer on the same model may do
-it. The review must say so.
+If neither model is available, the review waits. A review names the model it ran on
+and that of the author, so everybody can see when they are the same.
 
 ## Before you ask for one
 
@@ -100,9 +101,13 @@ request.
 
 ## What this does not give
 
-The reviewer may share blind spots with the author, above all when both models
-come from the same vendor. All agents use one GitHub account, so the record
-rests on agents following these rules; GitHub cannot verify it. It does not
-count as the human review that OSPS Baseline level 3 asks for. Tests against the
-3GPP specifications and against other implementations remain the main evidence
-that the code works.
+**A reviewer on the author's model may share its blind spots**: what the author did not
+see, the reviewer may miss for the same reason. That is the usual case here. A fresh
+start removes what the author believed, but not what the model tends to overlook, and
+another model of the same vendor would help only in part. The [tester](trying.md), who
+uses the program without reading the code, and the checks in CI are there for that too.
+
+All agents use one GitHub account, so the record rests on agents following these rules;
+GitHub cannot verify it. It does not count as the human review that OSPS Baseline level 3
+asks for. Tests against the 3GPP specifications and against other implementations remain
+the main evidence that the code works.

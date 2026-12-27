@@ -2,14 +2,14 @@
 //! §4.9.1.3, TS 29.502 §5.2.2.3.4) or moved over Xn (TS 23.502 §4.9.1.2, TS 29.502 §5.2.2.3.3).
 //! Packets go to the old gNB until the phone is at the new one.
 
-use alloc::boxed::Box;
+use alloc::{boxed::Box, vec::Vec};
 
 use rusty_core_codec::{
     nas::NasContainer,
     ngap::{
-        Cause, CauseRadioNetwork, HandoverAcceptedTransfer, HandoverCommandTransfer,
-        HandoverRefusedTransfer, HandoverRequiredTransfer, PathNotSwitchedTransfer,
-        PathSwitchTransfer, PathSwitchedTransfer, SetupRequestTransfer, Transfer,
+        Cause, CauseRadioNetwork, HandoverAcceptedTransfer, HandoverRefusedTransfer,
+        HandoverRequiredTransfer, PathNotSwitchedTransfer, PathSwitchTransfer,
+        PathSwitchedTransfer, SetupRequestTransfer, Transfer,
     },
     pfcp::Tunnel,
     sbi::nsmf::{Error, FromGnb, HandoverState, SmContextRef, ToGnb, UpdateError, Updated},
@@ -17,16 +17,23 @@ use rusty_core_codec::{
 use rusty_core_node::Ctx;
 use serde::{Deserialize, Serialize};
 
-use super::{Asker, DataSession, Stage, Way, answer_update, update_error};
+use super::{Asker, DataSession, Stage, Way, answer_update, relay::command, update_error};
 use crate::{Smf, rules};
 
 /// A handover that is under way.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(super) enum Handover {
     /// The new gNB was asked to take the session.
-    Preparing,
-    /// The new gNB has this tunnel for packets to the phone.
-    Prepared(Tunnel),
+    Preparing {
+        /// Whether the old one can send packets there without the UPF.
+        has_direct_path: bool,
+    },
+    Prepared {
+        /// That of the new gNB for packets to the phone.
+        tunnel: Tunnel,
+        /// Whether the UPF was asked for one between the gNBs.
+        has_relay: bool,
+    },
 }
 
 impl Smf {
@@ -47,7 +54,7 @@ impl Smf {
                 self.prepare_handover(id, transfer)
             }
             (HandoverState::Prepared, None, Some(FromGnb::HandoverAccepted(transfer))) => {
-                self.handover_accepted(id, transfer)
+                return self.handover_accepted(id, update, transfer, ctx);
             }
             // The phone can still move without this session. Then the AMF has it suspended.
             (HandoverState::Prepared, None, Some(FromGnb::HandoverRefused(_))) => {
@@ -57,6 +64,15 @@ impl Smf {
                 return self.complete_handover(id, update, ctx);
             }
             (HandoverState::Cancelled, None, None) => {
+                let session = self.data_sessions.contexts.get(&id);
+                let handover = session.and_then(|session| session.handover.as_deref());
+                // Without its own, there can still be the one of the last handover.
+                if let Some(Handover::Prepared {
+                    has_relay: true, ..
+                }) = handover
+                {
+                    self.relay_not_needed(id, ctx);
+                }
                 self.set_handover(id, None);
                 Ok(Updated::default())
             }
@@ -77,62 +93,82 @@ impl Smf {
         }
     }
 
-    /// Preparation, step 7: the new gNB needs the same as the old one did. A UPF that checks who
-    /// sends (`Config::checks_senders`) takes no packets from there before the handover is
-    /// completed (issue #433).
+    /// Preparation, step 7: the new gNB needs the same as the old one did. It can always get what the
+    /// old one has left through the UPF, which reaches all gNBs, so nothing says that this is
+    /// impossible.
     fn prepare_handover(
         &mut self,
         id: SmContextRef,
         transfer: &Transfer,
     ) -> Result<Updated, UpdateError> {
-        if HandoverRequiredTransfer::decode(&transfer.0).is_err() {
+        let Ok(HandoverRequiredTransfer { has_direct_path }) =
+            HandoverRequiredTransfer::decode(&transfer.0)
+        else {
             return Err(refused(Error::N2SmError));
-        }
+        };
         let session = self.data_sessions.contexts.get(&id);
         let session = session.filter(|session| session.stage == Stage::Active);
         let for_gnb = session.and_then(|session| session.for_gnb.clone());
         let for_gnb = for_gnb.ok_or_else(|| refused(Error::SystemFailure))?;
-        self.set_handover(id, Some(Handover::Preparing));
+        self.set_handover(id, Some(Handover::Preparing { has_direct_path }));
         Ok(Updated {
             nas: None,
             gnb: Some(ToGnb::SetUp(for_gnb)),
         })
     }
 
-    /// Preparation, step 11. Nothing forwards the packets that the old gNB still has (issue
-    /// #433), so it has to drop them.
+    /// Preparation, step 11. If the new gNB wants the packets that the old one still has, that one is
+    /// told where to send them: straight there, or to the UPF.
     fn handover_accepted(
         &mut self,
         id: SmContextRef,
+        update: Asker,
         transfer: &Transfer,
-    ) -> Result<Updated, UpdateError> {
+        ctx: &mut Ctx<'_, Self>,
+    ) {
         let session = self.data_sessions.contexts.get(&id);
         let handover = session.and_then(|session| session.handover.as_deref());
-        if handover != Some(&Handover::Preparing) {
-            return Err(refused(Error::SystemFailure));
-        }
+        let Some(&Handover::Preparing { has_direct_path }) = handover else {
+            self.set_handover(id, None);
+            return answer_update(update, Err(refused(Error::SystemFailure)), ctx);
+        };
         let accepted = HandoverAcceptedTransfer::decode(&transfer.0).ok();
-        let tunnel = accepted.and_then(|accepted| {
+        let tunnel = accepted.as_ref().and_then(|accepted| {
             let flows = accepted.flows.iter().map(|flow| flow.id);
             rules::gnb_tunnel(accepted.downlink, flows)
         });
-        // Encoding never fails without flows.
-        let command = HandoverCommandTransfer::default().encode().ok();
-        let (tunnel, command) = tunnel
-            .zip(command)
-            .ok_or_else(|| refused(Error::N2SmError))?;
-        self.set_handover(id, Some(Handover::Prepared(tunnel)));
-        Ok(Updated {
-            nas: None,
-            gnb: Some(ToGnb::HandOver(command)),
-        })
+        let prepared = |has_relay| tunnel.map(|tunnel| Handover::Prepared { tunnel, has_relay });
+        self.set_handover(id, prepared(false));
+        let (Some(accepted), Some(_)) = (accepted, tunnel) else {
+            return answer_update(update, Err(refused(Error::N2SmError)), ctx);
+        };
+        let flows = accepted.flows.iter().filter(|flow| flow.is_forwarded);
+        let flows: Vec<_> = flows.map(|flow| flow.id).collect();
+        let there = accepted.forwarding;
+        let usable = there.and_then(|there| rules::gnb_tunnel(there, flows.iter().copied()));
+        let direct = there.filter(|_| has_direct_path && usable.is_some());
+        if direct.is_none()
+            && let Some(there) = usable
+            && self.relay(id, update, (there, &flows), ctx)
+        {
+            self.set_handover(id, prepared(true));
+            return;
+        }
+        let result = match command(direct.map(|there| (there, &flows[..]))) {
+            Some(command) => Ok(Updated {
+                nas: None,
+                gnb: Some(ToGnb::HandOver(command)),
+            }),
+            None => Err(refused(Error::SystemFailure)),
+        };
+        answer_update(update, result, ctx);
     }
 
     /// Execution, steps 7 to 11: from now on, packets go to the new gNB.
     fn complete_handover(&mut self, id: SmContextRef, update: Asker, ctx: &mut Ctx<'_, Self>) {
         let session = self.data_sessions.contexts.get(&id);
         let prepared = session.and_then(|session| Some((session.user_plane?, session)));
-        let Some((seid, Some(Handover::Prepared(tunnel)))) =
+        let Some((seid, Some(Handover::Prepared { tunnel, .. }))) =
             prepared.map(|(seid, session)| (seid, session.handover.as_deref().copied()))
         else {
             self.set_handover(id, None);
@@ -203,7 +239,7 @@ impl DataSession {
 }
 
 /// The session cannot move. The old gNB is told why.
-fn refused(error: Error) -> UpdateError {
+pub(super) fn refused(error: Error) -> UpdateError {
     let cause = CauseRadioNetwork::HoFailureInTarget5gcNgranNodeOrTargetSystem;
     let transfer = HandoverRefusedTransfer {
         cause: Cause::RadioNetwork(cause),

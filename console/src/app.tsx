@@ -1,18 +1,31 @@
+import { close, screen } from "./state.ts";
+import { OpenRun, RunFacts } from "./ui/run.tsx";
+import { Choose, ChoosePart, Reading, Start, useDrop } from "./ui/start.tsx";
+
 /** The frame around everything that the console shows. */
 export function App() {
+  const now = screen.value;
+  const isOver = useDrop();
   return (
     <>
       <header class="bar">
         <img src="mark.svg" alt="" width="28" height="28" />
-        <h1>Rusty Core console</h1>
+        <h1>{now.is === "run" ? now.about.name : "Rusty Core console"}</h1>
+        {now.is === "run" && (
+          <>
+            <RunFacts about={now.about} />
+            <button type="button" onClick={close}>
+              Open another
+            </button>
+          </>
+        )}
       </header>
-      <main class="empty">
-        <h2>No run is open</h2>
-        <p>
-          The console cannot open one yet.{" "}
-          <a href="https://github.com/aruizrab/rusty-core/issues/59">Reading a saved run</a> comes first.
-        </p>
-      </main>
+      {now.is === "start" && <Start />}
+      {now.is === "choose" && <Choose datasets={now.datasets} />}
+      {now.is === "reading" && <Reading name={now.name} share={now.share} />}
+      {now.is === "part" && <ChoosePart about={now.about} tried={now.tried} />}
+      {now.is === "run" && <OpenRun {...now} />}
+      {isOver && <div class="drop">Drop it to open it</div>}
     </>
   );
 }

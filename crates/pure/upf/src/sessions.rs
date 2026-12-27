@@ -1,6 +1,7 @@
 //! Sessions, which SMFs create, change and delete (TS 29.244 §6.3).
 
 use alloc::{boxed::Box, vec::Vec};
+use core::net::Ipv4Addr;
 
 use rusty_core_codec::{
     pfcp::{
@@ -31,6 +32,9 @@ pub struct Session {
     traffic: Traffic,
     /// Only once packets had to wait, because most sessions never need it.
     pub(crate) buffer: Option<Box<Buffer>>,
+    /// The gNBs that can send in the tunnels to other gNBs: those where the phone was when each
+    /// tunnel was made.
+    left_by_phone: Vec<(Teid, Ipv4Addr)>,
 }
 
 /// User traffic of a session so far, with everything that messages stand for.
@@ -38,7 +42,7 @@ pub struct Session {
 pub struct Traffic {
     /// Forwarded, from the phone.
     pub uplink: Amount,
-    /// Forwarded, from the data network.
+    /// Forwarded, from the data network. What goes on to another gNB is not counted again.
     pub downlink: Amount,
     /// Dropped, from either side.
     pub dropped: Amount,
@@ -72,6 +76,25 @@ impl Session {
     /// The detection rules in the order in which to try them, with their packet filters.
     pub(crate) fn order(&self) -> &Order {
         &self.order
+    }
+
+    /// The gNBs where the phone was when this tunnel to another one was made.
+    pub(crate) fn left_by_phone(&self, tunnel: Teid) -> impl Iterator<Item = Ipv4Addr> {
+        let gnbs = self.left_by_phone.iter();
+        gnbs.filter(move |(it, _)| *it == tunnel)
+            .map(|(_, gnb)| *gnb)
+    }
+
+    /// Notes which gNBs may use the tunnels that these rules have and the ones before did not.
+    fn note_relays(&mut self, new: &Rules) {
+        let relays: Vec<Teid> = new.relays().map(|(tunnel, _)| tunnel).collect();
+        self.left_by_phone.retain(|(it, _)| relays.contains(it));
+        for tunnel in relays {
+            if self.rules.relays().all(|(before, _)| before != tunnel) {
+                let gnbs = self.rules.gnbs().map(|gnb| (tunnel, gnb));
+                self.left_by_phone.extend(gnbs);
+            }
+        }
     }
 
     pub(crate) fn count(&mut self, add: impl FnOnce(&mut Traffic)) {
@@ -173,6 +196,7 @@ impl Upf {
             order: changed.order,
             traffic: Traffic::default(),
             buffer: None,
+            left_by_phone: Vec::new(),
         };
         self.store(id, session);
         Ok((id, changed.created))
@@ -224,6 +248,7 @@ impl Upf {
                 self.give_up_buffered(id, ctx);
             }
             self.rules_changed(id, &fars, ctx);
+            self.forward_early(id, ctx);
         }
     }
 
@@ -241,7 +266,7 @@ impl Upf {
         if !whole || request.inactivity_timer.is_some() {
             return Err(Cause::ServiceNotSupported.into());
         }
-        let mut change = self.change(session.rules, ctx);
+        let mut change = self.change(session.rules.clone(), ctx);
         refuse_usage_reports(first([
             request.create_urrs.first().map(|urr| urr.id),
             request.update_urrs.first().map(|urr| urr.id),
@@ -272,6 +297,7 @@ impl Upf {
             created,
             ended,
         } = change.finish()?;
+        session.note_relays(&rules);
         (session.rules, session.order) = (rules, order);
         session.remote = request.cp_seid.unwrap_or(session.remote);
         self.store(id, session);
@@ -289,6 +315,7 @@ impl Upf {
         let (cause, remote) = match result {
             Ok(remote) => {
                 self.give_up_buffered(id, ctx);
+                self.give_up_early(id, ctx);
                 self.remove(id);
                 ctx.emit(|| Event::SessionDeleted(id));
                 (Cause::RequestAccepted, remote)
@@ -343,6 +370,11 @@ impl Upf {
         for phone in session.rules.phones() {
             self.phones.insert((phone, id));
         }
+        for address in session.rules.all_gnbs() {
+            if let Some(gnb) = self.gnb_at(address) {
+                self.served.insert((gnb, id));
+            }
+        }
         self.sessions.insert(id, session);
     }
 
@@ -355,6 +387,11 @@ impl Upf {
             }
             for phone in old.rules.phones() {
                 self.phones.remove(&(phone, id));
+            }
+            for address in old.rules.all_gnbs() {
+                if let Some(gnb) = self.gnb_at(address) {
+                    self.served.remove(&(gnb, id));
+                }
             }
         }
     }

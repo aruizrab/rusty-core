@@ -104,6 +104,7 @@ impl Smf {
             is_registered: false,
             policy: None,
             handover: None,
+            relay: None,
         };
         self.data_sessions.contexts.insert(id, data);
         let of_phone = self.data_sessions.by_phone.entry(supi).or_default();

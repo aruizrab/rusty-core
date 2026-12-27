@@ -10,11 +10,11 @@ use core::time::Duration;
 
 use rusty_core_codec::{
     ngap::{
-        AmfUeNgapId, Cause, CauseRadioNetwork, CriticalityDiagnostics, HandoverCancelAcknowledge,
-        HandoverCommand, HandoverFailure, HandoverNotify, HandoverPreparationFailure,
-        HandoverRefusedTransfer, HandoverRequest, HandoverRequestAcknowledge, HandoverRequired,
-        HandoverTarget, HandoverType, SessionItem, SessionToTakeOver, SetupFailureTransfer,
-        Transfer,
+        AmfUeNgapId, BearerStatus, Cause, CauseRadioNetwork, CriticalityDiagnostics,
+        DownlinkRanStatusTransfer, HandoverCancelAcknowledge, HandoverCommand, HandoverFailure,
+        HandoverNotify, HandoverPreparationFailure, HandoverRefusedTransfer, HandoverRequest,
+        HandoverRequestAcknowledge, HandoverRequired, HandoverTarget, HandoverType, SessionItem,
+        SessionToTakeOver, SetupFailureTransfer, Transfer,
     },
     sbi::{
         RequestId,
@@ -35,6 +35,10 @@ pub(crate) const SMF_TIMEOUT: Duration = Duration::from_secs(1);
 /// How long the new gNB may take, and then the phone. Our choice: longer than a gNB should wait,
 /// so that this only matters if its messages are lost.
 pub(crate) const TIMEOUT: Duration = Duration::from_secs(10);
+
+/// How long the old gNB keeps a phone that has arrived at the new one. Our choice: longer than a
+/// packet takes from the data network, and shorter than a gNB waits for the end of a handover.
+pub(crate) const TIME_TO_FORWARD: Duration = Duration::from_secs(1);
 
 pub(crate) const FAILED: Cause =
     Cause::RadioNetwork(CauseRadioNetwork::HoFailureInTarget5gcNgranNodeOrTargetSystem);
@@ -449,6 +453,28 @@ impl Amf {
         send_ngap(connection.gnb, &command.into(), ctx)
     }
 
+    /// Execution, step 2: the new gNB learns how far the old one got with the packets of the phone.
+    pub(crate) fn pass_status_on(
+        &mut self,
+        id: AmfUeNgapId,
+        status: BearerStatus,
+        ctx: &mut Ctx<'_, Self>,
+    ) {
+        let handover = self.phones.handover(id);
+        let commanded = handover.filter(|handover| handover.stage == Stage::Commanded);
+        let new_id = commanded.map(|handover| handover.new_id);
+        let there = new_id.and_then(|new_id| Some((new_id, self.phones.connection(new_id)?)));
+        let Some((new_id, connection)) = there else {
+            return ctx.emit(|| Event::Ignored);
+        };
+        let transfer = DownlinkRanStatusTransfer {
+            amf_ue_id: new_id,
+            ran_ue_id: connection.ran_id,
+            status,
+        };
+        send_ngap(connection.gnb, &transfer.into(), ctx);
+    }
+
     /// Execution, steps 5 to 14: the phone is at the new gNB, where it had the number `new_id` so
     /// far only for the two of them.
     pub(crate) fn phone_arrived(
@@ -486,10 +512,20 @@ impl Amf {
         for session in left {
             self.change_user_plane(supi, session, UserPlaneState::Deactivated, ctx);
         }
-        let cause = Cause::RadioNetwork(CauseRadioNetwork::SuccessfulHandover);
-        self.release(id, cause, ctx);
+        self.release_later(id, ctx);
         self.follow_slice_change(new_id, ctx);
         self.resume_deliveries(new_id, ctx);
+    }
+
+    /// Execution, steps 6a and 14a: lets the old gNB forget the phone once the last packets have had
+    /// time to get there. What a gNB still forwards after that is up to it.
+    fn release_later(&mut self, id: AmfUeNgapId, ctx: &mut Ctx<'_, Self>) {
+        let cause = Cause::RadioNetwork(CauseRadioNetwork::SuccessfulHandover);
+        self.phones.let_go(id, cause);
+        let timer = ctx.set_timer(TIME_TO_FORWARD, Timer::Release(id));
+        if let Some(old) = self.phones.set_deadline(id, Some(timer)) {
+            ctx.cancel_timer(old);
+        }
     }
 
     /// The old gNB does not want the phone to move any more (TS 38.413 §8.4.5).

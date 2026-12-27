@@ -17,8 +17,9 @@ use rusty_core_codec::{
         Addresses, ApplyAction, BitRates, CreateFar, CreatePdr, CreateQer, CreatedPdr,
         DestinationInterface, Direction, Family, FarId, ForwardingParameters, GateStatus,
         LocalTunnel, ModificationFlags, NetworkInstance, OuterHeaderCreation, OuterHeaderRemoval,
-        Pdi, PdnType, PdrId, PhoneAddress, PhoneTraffic, QerId, SessionModificationRequest,
-        SourceInterface, Tunnel, UpdateFar, UpdateForwardingParameters, UpdateQer,
+        Pdi, PdnType, PdrId, PhoneAddress, PhoneTraffic, QerId, RemoveFar, RemovePdr,
+        SessionModificationRequest, SourceInterface, Tunnel, UpdateFar, UpdateForwardingParameters,
+        UpdateQer,
     },
     session::{Ambr, SessionType, SscMode},
 };
@@ -44,6 +45,8 @@ const PDR_PRECEDENCE: u32 = 255;
 const UPLINK: (PdrId, FarId) = (PdrId(1), FarId(1));
 /// Packets to the phone.
 const DOWNLINK: (PdrId, FarId) = (PdrId(2), FarId(2));
+/// Packets from the old gNB of the phone to the new one.
+const RELAY: (PdrId, FarId) = (PdrId(3), FarId(3));
 const LIMITS: QerId = QerId(1);
 
 /// The rules for the UPF (TS 23.501 §5.8.2.11). It drops packets for the phone until
@@ -145,7 +148,11 @@ fn maximum(ambr: Ambr) -> BitRates {
 
 /// The tunnel that the UPF chose for packets from the phone.
 pub(crate) fn uplink_tunnel(created: &[CreatedPdr]) -> Option<ngap::Tunnel> {
-    let created = created.iter().find(|created| created.id == UPLINK.0)?;
+    chosen_tunnel(created, UPLINK.0)
+}
+
+fn chosen_tunnel(created: &[CreatedPdr], rule: PdrId) -> Option<ngap::Tunnel> {
+    let created = created.iter().find(|created| created.id == rule)?;
     let tunnel = created.tunnel?;
     Some(ngap::Tunnel {
         address: TunnelAddress::V4(tunnel.addresses.v4()?),
@@ -244,6 +251,65 @@ impl From<PlaneChange> for SessionModificationRequest {
             },
         }
     }
+}
+
+/// Has the UPF choose a tunnel for packets that the phone left behind at its old gNB, and send them
+/// on to this tunnel of the new one (TS 29.244 §8.2.2). It can replace one from before.
+pub(crate) fn relay(there: Tunnel, replaces: bool) -> SessionModificationRequest {
+    let old = if replaces {
+        end_relay()
+    } else {
+        SessionModificationRequest::default()
+    };
+    SessionModificationRequest {
+        create_pdrs: vec![CreatePdr {
+            id: RELAY.0,
+            precedence: PDR_PRECEDENCE,
+            detection: Pdi {
+                source: SourceInterface::Access,
+                tunnel: Some(LocalTunnel::Choose {
+                    family: Family::V4,
+                    same_as: None,
+                }),
+                network: None,
+                phone: Vec::new(),
+                filters: Vec::new(),
+                application: None,
+                flows: Vec::new(),
+            },
+            outer_header_removal: Some(OuterHeaderRemoval::GtpUdpIpv4),
+            far: Some(RELAY.1),
+            urrs: Vec::new(),
+            qers: Vec::new(),
+            predefined_rules: Vec::new(),
+        }],
+        create_fars: vec![CreateFar {
+            id: RELAY.1,
+            action: ApplyAction::FORW,
+            forwarding: Some(ForwardingParameters {
+                destination: DestinationInterface::Access,
+                network: None,
+                outer_header: Some(OuterHeaderCreation(there)),
+                transport_level_marking: None,
+            }),
+            bar: None,
+        }],
+        ..old
+    }
+}
+
+/// Has the UPF give up that tunnel.
+pub(crate) fn end_relay() -> SessionModificationRequest {
+    SessionModificationRequest {
+        remove_pdrs: vec![RemovePdr { id: RELAY.0 }],
+        remove_fars: vec![RemoveFar { id: RELAY.1 }],
+        ..SessionModificationRequest::default()
+    }
+}
+
+/// The tunnel that the UPF chose for packets from the old gNB.
+pub(crate) fn relay_tunnel(created: &[CreatedPdr]) -> Option<ngap::Tunnel> {
+    chosen_tunnel(created, RELAY.0)
 }
 
 /// What the phone is told (TS 24.501 §6.4.1.3).

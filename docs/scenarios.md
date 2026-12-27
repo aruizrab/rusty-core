@@ -508,10 +508,20 @@ turns the other down, they have no connection until one asks again. That is afte
 or 60 seconds. Meanwhile, phones are handed over through the AMF.
 
 Packets that reach the old gNB when the phone has just left go on to the new one, which gives them to the
-phone before those that come from the UPF (TS 38.300 §9.2.3.2.3). An end marker from the UPF says that no more
-come that way. If it is lost, the old gNB stops after 5 seconds. The new one keeps the packets of the UPF for at most
-one second, and at most 1,024 of them for a session. Then it gives them to the phone, although they may be in the wrong
-order. Without a connection over Xn, they are lost ([#433](https://github.com/aruizrab/rusty-core/issues/433)).
+phone before those that come from the UPF (TS 38.300 §9.2.3.2.3). Without a connection over Xn, they go there
+through the UPF (TS 23.502 §4.9.1.3.3).
+
+An end marker from the UPF says that no more come to the old gNB. If it is lost, the old gNB stops after 5 seconds.
+The new one keeps the packets of the UPF for at most one second. That begins when the phone arrives, or with the first of
+these packets if there is no connection over Xn. Without one, it is only 0.1 seconds if nothing has come from the old
+gNB, which may have been told to send nothing. It keeps at most 1,024 of them for a session, and as many from the old
+gNB until the phone is there. When it stops waiting, it gives the phone what it has, although that may be in the wrong
+order, and for 5 more seconds what still comes from the old gNB.
+More packets for a phone that is not there yet are lost.
+
+A handover without Xn does not wait for a slow UPF. If the way through it is not ready after 0.7 seconds, the phone moves,
+and the packets that reach the old gNB after that are lost. If the SMF does not answer for a second, the core gives up
+the handover. The phone then stays at its gNB, and the next measurement can start another try.
 
 The [event tables](datasets.md#where-phones-are) say where each phone was and what it heard. That is a row
 for each phone and measurement, so choose a longer `measure_every` for many phones.

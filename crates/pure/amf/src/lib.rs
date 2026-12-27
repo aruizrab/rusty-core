@@ -176,8 +176,7 @@
 //! - If a phone moved while the AMF brings back its user planes, the AMF refuses the path switch.
 //!   The phone loses its connection and has to ask again.
 //! - A phone without any session cannot be handed over, because the messages for it name at
-//!   least one (TS 38.413 §9.2.3.4). In a handover over N2, nothing forwards the
-//!   packets that the old gNB still has (issue #433). If the new gNB takes a session and its SMF then does
+//!   least one (TS 38.413 §9.2.3.4). If the new gNB takes a session and its SMF then does
 //!   not, the gNB is not told (issue #438).
 //! - Sessions for emergencies, over several accesses, or from another access or 4G.
 //! - It has the SMFs take the user plane down before it lets the gNB release a phone, but

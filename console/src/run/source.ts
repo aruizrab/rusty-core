@@ -1,0 +1,46 @@
+// What a table file has to offer, whichever of the two formats it has.
+import type { Row } from "./run.ts";
+
+/** What there is to know about an event apart from the columns in memory. Numbers are text, because they can need 64 bits. */
+export interface Content {
+  id: string;
+  cause?: string;
+  label?: string;
+  timer?: string;
+  expires?: string;
+  octets?: Uint8Array;
+  /** JSON, as it was written. */
+  data?: string;
+}
+
+/** A span of time in nanoseconds, both ends included. */
+export interface Span {
+  from: number;
+  to: number;
+}
+
+/** What an earlier event says about the nodes. */
+export type Glimpse = Pick<Row, "node" | "peer" | "kind" | "interface" | "name" | "place">;
+
+/** Gets the events of a table in order. */
+export interface Take {
+  /** An event before the span. Its nodes can be in the span too, but not say there what they are. */
+  before(row: Glimpse): void;
+  /** An event of the span. Returns false to get no more. */
+  add(row: Row): boolean;
+}
+
+export interface Source {
+  format: "Parquet" | "JSONL";
+  /** The version of the columns, if the table itself says it. */
+  schema?: number;
+  /** How many events there are, or an estimate. */
+  events: number;
+  isExact: boolean;
+  /** When the last event happened. */
+  end: number;
+  read(span: Span, take: Take, progress: (share: number) => void): Promise<{ isCutShort: boolean }>;
+  content(place: number): Promise<Content>;
+  /** Only `data` of many events, whose places have to rise. */
+  data(places: number[]): Promise<(string | undefined)[]>;
+}

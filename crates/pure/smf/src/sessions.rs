@@ -150,6 +150,28 @@ impl Smf {
         self.modify(id, change.into(), ctx)
     }
 
+    /// Asks the UPF to change the rules of the tunnel between two gNBs. That does not wait for other
+    /// changes, and they do not wait for it, because no other rules are touched. TS 29.244 §6.4 allows
+    /// several requests at once. [`Smf::relay_answered`] follows, unless the session ends.
+    pub(crate) fn change_relay(
+        &mut self,
+        id: Seid,
+        changes: SessionModificationRequest,
+        ctx: &mut Ctx<'_, Self>,
+    ) -> Result<(), NotSent> {
+        let session = self.sessions.get(&id).ok_or(NotSent::UnknownSession)?;
+        if !self.is_associated(session.upf) {
+            return Err(NotSent::NotAssociated);
+        }
+        let (State::Ready(remote) | State::Modifying { remote, .. }) = session.state else {
+            return Err(NotSent::Busy);
+        };
+        let purpose = Purpose::ChangeRelay(id);
+        self.delivery
+            .request(session.upf, Some(remote), changes, purpose, ctx)
+            .map_err(NotSent::Invalid)
+    }
+
     /// Deletes a session, as soon as the UPF has answered what it was asked before.
     /// [`Event::SessionDeleted`] or [`Event::SessionLost`] follows, and nothing about what
     /// was under way.
@@ -277,22 +299,14 @@ impl Smf {
         let (remote, then_delete) = (*remote, *then_delete);
         let then_change = core::mem::take(then_change);
         if response.cause == Cause::SessionContextNotFound {
-            if then_delete {
-                self.deleted(id, ctx);
-            } else {
-                self.sessions.remove(&id);
-                ctx.emit(|| Event::SessionLost(id));
-                self.user_plane_changed(id, &Change::Gone, ctx);
-            }
-            return;
+            return self.lost(id, ctx);
         }
         session.state = State::Ready(remote);
         if !self.delete_now(id, remote, then_delete, ctx) {
             if response.cause.is_accepted() {
-                let created = response.created_pdrs;
                 ctx.emit(|| Event::SessionModified {
                     session: id,
-                    created,
+                    created: response.created_pdrs.clone(),
                 });
                 self.change_next(id, then_change, ctx);
             } else {
@@ -314,6 +328,60 @@ impl Smf {
                 ctx.emit(|| Event::NotSent(error));
             }
         }
+    }
+
+    pub(crate) fn relay_changed(
+        &mut self,
+        upf: NodeId,
+        id: Seid,
+        result: Result<Body, Failure>,
+        ctx: &mut Ctx<'_, Self>,
+    ) {
+        let response = match result {
+            Ok(Body::SessionModificationResponse(response)) => *response,
+            other => return self.unusable(upf, &other, ctx),
+        };
+        let cause = response.cause;
+        // If it is being deleted, nobody needs the tunnel any more.
+        let state = self.sessions.get(&id).map(|session| &session.state);
+        if let Some(State::Ready(_) | State::Modifying { .. }) = state {
+            if cause == Cause::SessionContextNotFound {
+                return self.lost(id, ctx);
+            }
+            if cause.is_accepted() {
+                let created = response.created_pdrs;
+                ctx.emit(|| Event::SessionModified {
+                    session: id,
+                    created: created.clone(),
+                });
+                self.relay_answered(id, Some(&created), ctx);
+            } else {
+                ctx.emit(|| Event::SessionRefused {
+                    session: id,
+                    operation: Operation::Modify,
+                    cause,
+                    rule: response.failed_rule,
+                });
+                self.relay_answered(id, None, ctx);
+            }
+        }
+        self.check_association(upf, cause, ctx);
+    }
+
+    /// The UPF does not know the session any more.
+    fn lost(&mut self, id: Seid, ctx: &mut Ctx<'_, Self>) {
+        let session = self.sessions.remove(&id);
+        let is_deleted = session.is_some_and(
+            |session| matches!(session.state, State::Modifying { then_delete, .. } if then_delete),
+        );
+        ctx.emit(|| {
+            if is_deleted {
+                Event::SessionDeleted(id)
+            } else {
+                Event::SessionLost(id)
+            }
+        });
+        self.user_plane_changed(id, &Change::Gone, ctx);
     }
 
     pub(crate) fn deletion_answered(

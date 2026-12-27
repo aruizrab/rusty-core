@@ -4,6 +4,7 @@
 mod handover;
 mod modification;
 mod open;
+mod relay;
 mod release;
 mod suspend;
 mod updates;
@@ -36,6 +37,7 @@ use crate::{
 };
 use handover::Handover;
 use modification::{Notice, Policy};
+use relay::Relay;
 use release::Release;
 
 /// All data sessions of an SMF, and what they need.
@@ -85,6 +87,9 @@ struct DataSession {
     policy: Option<Box<Policy>>,
     /// A handover, which can only go on while the session is active.
     handover: Option<Box<Handover>>,
+    /// A tunnel through the UPF from the old gNB to the new one, during a handover and for a while
+    /// after it.
+    relay: Option<Box<Relay>>,
 }
 
 /// How far a data session is.
@@ -556,6 +561,7 @@ impl Smf {
             let session = context.and_then(|id| self.data_sessions.contexts.get_mut(&id));
             if let Some(session) = session {
                 session.user_plane = None;
+                session.end_relay(ctx);
             }
         }
         // Otherwise the SMF wanted this, or could not prevent it.
@@ -602,8 +608,11 @@ impl Smf {
     /// Has the UPF delete what it has for a session. The address is free again once that is
     /// done.
     fn drop_user_plane(&mut self, id: SmContextRef, ctx: &mut Ctx<'_, Self>) {
-        let session = self.data_sessions.contexts.get_mut(&id);
-        let Some(seid) = session.and_then(|session| session.user_plane.take()) else {
+        let Some(session) = self.data_sessions.contexts.get_mut(&id) else {
+            return;
+        };
+        session.end_relay(ctx);
+        let Some(seid) = session.user_plane.take() else {
             return;
         };
         if let Some(plane) = self.data_sessions.user_planes.get_mut(&seid) {

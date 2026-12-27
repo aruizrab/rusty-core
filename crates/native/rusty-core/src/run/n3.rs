@@ -6,7 +6,7 @@ use std::net::{IpAddr, Ipv4Addr, SocketAddr, SocketAddrV4, UdpSocket};
 use std::thread;
 use std::time::Duration;
 
-use rustix::net::sockopt::set_socket_recv_buffer_size;
+use rustix::net::sockopt::{set_socket_recv_buffer_size, socket_recv_buffer_size};
 use rusty_core_codec::gtpu::{Message, Packet};
 use rusty_core_codec::traffic::TunnelDatagram;
 
@@ -17,6 +17,9 @@ pub(super) const PORT: u16 = 2152;
 /// How many octets of packets can wait in the kernel, with what it keeps about them. The TCP of a
 /// phone can send many at once.
 const BURST: usize = 4 * 1024 * 1024;
+/// What Linux usually gives when asked for so much. It is enough for one phone
+/// (docs/performance.md).
+const ENOUGH: usize = 2 * 212_992;
 /// How long reading waits before it looks whether the core has ended.
 const PATIENCE: Duration = Duration::from_millis(100);
 
@@ -42,6 +45,12 @@ impl Tunnels {
             marking: 0,
             asked_from: BTreeMap::new(),
         })
+    }
+
+    /// How much room there is for bursts, if that is so little that they get lost.
+    pub(super) fn little_room(&self) -> Option<usize> {
+        let room = socket_recv_buffer_size(&self.socket).ok()?;
+        (room < ENOUGH).then_some(room)
     }
 
     /// Another handle of the socket, for [`read`].
@@ -124,6 +133,16 @@ mod tests {
             message,
         };
         packet.encode().unwrap()
+    }
+
+    #[test]
+    fn little_room_for_bursts_is_noticed() {
+        let tunnels = Tunnels::open(Ipv4Addr::new(127, 0, 0, 37)).unwrap();
+        // Linux doubles it, for what it keeps about each packet (socket(7)).
+        set_socket_recv_buffer_size(&tunnels.socket, ENOUGH / 2).unwrap();
+        assert_eq!(tunnels.little_room(), None);
+        set_socket_recv_buffer_size(&tunnels.socket, ENOUGH / 2 - 1).unwrap();
+        assert_eq!(tunnels.little_room(), Some(ENOUGH - 2));
     }
 
     #[test]
