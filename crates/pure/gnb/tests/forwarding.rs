@@ -298,7 +298,26 @@ fn a_phone_does_not_wait_long_for_its_packets() {
     let done = bench.run_until(after(3));
     assert_eq!(done, [not_ended(FROM_GNB), to_phone(1)]);
     assert_eq!(bench.upf(packet(FROM_UPF, 2)), [to_phone(2)]);
-    assert_eq!(bench.gnb_sends(OTHER_GNB, end(FROM_GNB)), []);
+    // What is late still gets through, but not for ever.
+    assert_eq!(
+        bench.gnb_sends(OTHER_GNB, packet(FROM_GNB, 3)),
+        [to_phone(3)]
+    );
+    bench.save_and_load();
+    let mut without =
+        Bench(serde_json::from_str(&serde_json::to_string(&bench.0).unwrap()).unwrap());
+    assert_eq!(bench.gnb_sends(OTHER_GNB, end(FROM_GNB)), [ended(FROM_GNB)]);
+    assert_eq!(bench.gnb_sends(OTHER_GNB, packet(FROM_GNB, 3))[0], UNKNOWN);
+    assert_eq!(without.run_until(after(7)), []);
+    assert_eq!(
+        without.gnb_sends(OTHER_GNB, packet(FROM_GNB, 3)),
+        [to_phone(3)]
+    );
+    assert_eq!(without.run_until(after(60)), []);
+    assert_eq!(
+        without.gnb_sends(OTHER_GNB, packet(FROM_GNB, 3))[0],
+        UNKNOWN
+    );
 }
 
 #[test]
@@ -341,6 +360,9 @@ fn only_so_many_packets_wait() {
     assert_eq!(bench.gnb().lost_before_arrival(), packets(1));
     let done = bench.phone(PHONE, Uplink::Arrive(identity));
     assert_eq!(done.iter().filter(|did| **did == to_phone(1)).count(), 1024);
+    // Now it is known whose packet was lost.
+    assert_eq!(bench.lost(), [(PHONE, packets(1))]);
+    assert_eq!(bench.gnb().lost_before_arrival(), packets(0));
 }
 
 /// The UPF is not to send anything here before the phone is there, but that is no reason to keep

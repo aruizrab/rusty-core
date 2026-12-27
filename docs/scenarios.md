@@ -475,8 +475,8 @@ through the UPF (TS 23.502 §4.9.1.3.3).
 An end marker from the UPF says that no more come to the old gNB. If it is lost, the old gNB stops after 5 seconds.
 The new one keeps the packets of the UPF for at most one second, or three without a connection over Xn. It keeps at most
 1,024 of them for a session, and as many from the old gNB until the phone is there. When it stops waiting, it gives the
-phone what it has, although that may be in the wrong order. More packets for a phone that is not there yet are lost,
-and so are those from the old gNB that come after that.
+phone what it has, although that may be in the wrong order, and for 5 more seconds what still comes from the old gNB.
+More packets for a phone that is not there yet are lost.
 
 The [event tables](datasets.md#where-phones-are) say where each phone was and what it heard. That is a row
 for each phone and measurement, so choose a longer `measure_every` for many phones.

@@ -442,16 +442,20 @@ mod tests {
         assert!(failed.contains(&expected), "{failed:?}");
     }
 
-    /// More packets come than the new gNB keeps while it waits for the last ones of the old gNB.
+    /// The old gNB sends more packets than the new one keeps for a phone that is on its way.
     #[test]
     fn a_packet_that_a_handover_lost_is_no_failure() {
         let moving = include_str!("../../../../scenarios/moving-phones.yaml");
-        let steady = "traffic: {every: 1340ms, timing: steady, uplink: {packets: 1, octets: 100}, downlink: {packets: 1100, octets: 100}}\n    mobility:\n      model: path";
+        let steady = "traffic: {every: 390ms, timing: steady, uplink: {packets: 1, octets: 100}, downlink: {packets: 1100, octets: 100}}\n    mobility:\n      model: path";
         let yaml = moving.replace("mobility:\n      model: path", steady);
+        let yaml = yaml.replace(
+            "count: 5\n    first_supi: imsi-999700000001001",
+            "count: 1\n    first_supi: imsi-999700000001001",
+        );
         let faults = "
 faults:
   slow: {at: 0s, do: delay, by: 100ms, interface: n6}
-  slower: {at: 0s, do: delay, by: 400ms, interface: xn}";
+  slower: {at: 0s, do: delay, by: 400ms, interface: radio}";
         let yaml = format!("{yaml}{faults}");
         let mut simulation = Simulation::new(&Scenario::parse(&yaml).unwrap()).unwrap();
         let mut out = Vec::new();

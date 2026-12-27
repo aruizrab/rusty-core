@@ -237,7 +237,7 @@ pub struct Gnb {
     links: Links,
     /// What was lost of the packets for each phone, because it was on its way.
     lost_between_gnbs: BTreeMap<NodeId, Amount>,
-    /// The same for phones that were not here yet, and did not come.
+    /// The same for phones that are not here yet, or did not come.
     lost_before_arrival: Amount,
     forwards: Forwards,
 }
@@ -296,7 +296,7 @@ impl Gnb {
             .map(|(phone, amount)| (*phone, *amount))
     }
 
-    /// What other gNBs sent here for phones that did not come after all. The gNB does not know which
+    /// What other gNBs sent here for phones that have not come. The gNB does not know which
     /// phones those are.
     #[must_use]
     pub const fn lost_before_arrival(&self) -> Amount {

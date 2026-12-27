@@ -28,7 +28,7 @@ use crate::{
 };
 
 /// How long the old gNB goes on after the phone is known to have moved, if no end marker comes from
-/// the UPF. Our choice.
+/// the UPF. The new one takes what is late for as long after it stopped waiting. Our choice.
 const LONGEST_FORWARDING: Duration = Duration::from_secs(5);
 /// How long the new gNB waits for the end marker once the UPF sends the packets here. Our choice: it
 /// takes the way from the UPF to the two gNBs once.
@@ -71,10 +71,14 @@ struct Here {
     tunnel: Teid,
     /// What came from there before the phone did.
     from_gnb: VecDeque<Waiting>,
+    /// What was too much of that.
+    lost: Amount,
     /// What came from the UPF, which has to wait for the end marker of the other gNB.
     from_upf: VecDeque<Waiting>,
-    /// Whether so many waited that both ways now go straight to the phone.
+    /// Whether both ways go straight to the phone, because too many packets waited or for too long.
     is_out_of_order: bool,
+    /// Whether the end marker did not come in time.
+    is_late: bool,
     /// Once the UPF sends the packets here.
     timer: Option<TimerId>,
 }
@@ -154,8 +158,10 @@ impl Gnb {
         let here = Here {
             tunnel,
             from_gnb: VecDeque::new(),
+            lost: Amount::default(),
             from_upf: VecDeque::new(),
             is_out_of_order: false,
+            is_late: false,
             timer: None,
         };
         self.forwards.here.insert(downlink, here);
@@ -247,15 +253,11 @@ impl Gnb {
         if queue.len() < MAX_WAITING {
             queue.push_back(waiting);
         } else if is_coming {
+            here.lost = here.lost.plus(amount(&waiting));
             self.lose_waiting(downlink, [waiting], ctx);
         } else {
-            // A packet in the wrong order is better than none. More can still come from the other
-            // gNB.
-            here.is_out_of_order = true;
-            let all = core::mem::take(&mut here.from_upf);
-            for (upf, datagram) in all.into_iter().chain([waiting]) {
-                self.receive_in_tunnel(Link::N3, upf, datagram, ctx);
-            }
+            here.from_upf.push_back(waiting);
+            self.wait_no_longer(downlink, ctx);
         }
     }
 
@@ -292,11 +294,22 @@ impl Gnb {
     }
 
     /// The phone is here, and gets what the other gNB has sent already.
-    pub(crate) fn deliver_forwarded(&mut self, id: RanUeNgapId, ctx: &mut Ctx<'_>) {
+    pub(crate) fn deliver_forwarded(&mut self, phone: NodeId, id: RanUeNgapId, ctx: &mut Ctx<'_>) {
         for downlink in self.downlinks(id) {
-            let here = self.forwards.here.get_mut(&downlink);
-            let waiting = here.map(|here| core::mem::take(&mut here.from_gnb));
-            for (link, from, datagram) in waiting.into_iter().flatten() {
+            let Some(here) = self.forwards.here.get_mut(&downlink) else {
+                continue;
+            };
+            let waiting = core::mem::take(&mut here.from_gnb);
+            let lost = core::mem::take(&mut here.lost);
+            if lost != Amount::default() {
+                // Now it is known whose packets these were.
+                let of_phone = self.lost_between_gnbs.entry(phone).or_default();
+                *of_phone = of_phone.plus(lost);
+                let unknown = &mut self.lost_before_arrival;
+                unknown.packets = unknown.packets.saturating_sub(lost.packets);
+                unknown.octets = unknown.octets.saturating_sub(lost.octets);
+            }
+            for (link, from, datagram) in waiting {
                 self.receive_in_tunnel(link, from, datagram, ctx);
             }
         }
@@ -313,6 +326,18 @@ impl Gnb {
                 let timer = Timer::Forwarding(here.tunnel);
                 here.timer = Some(ctx.set_timer(longest, timer));
             }
+        }
+    }
+
+    /// Gives the phone what came from the UPF. A packet in the wrong order is better than none, and
+    /// more can still come from the other gNB.
+    fn wait_no_longer(&mut self, downlink: Teid, ctx: &mut Ctx<'_>) {
+        let Some(here) = self.forwards.here.get_mut(&downlink) else {
+            return;
+        };
+        here.is_out_of_order = true;
+        for (link, from, datagram) in core::mem::take(&mut here.from_upf) {
+            self.receive_in_tunnel(link, from, datagram, ctx);
         }
     }
 
@@ -369,12 +394,19 @@ impl Gnb {
 
     /// No end marker came in this tunnel, so the gNB goes on without.
     pub(crate) fn forwarding_expired(&mut self, tunnel: Teid, ctx: &mut Ctx<'_>) {
-        ctx.emit(|| Event::TunnelNotEnded(tunnel));
-        if let Some((_, downlink)) = self.forwards.downlink_of(tunnel) {
-            self.let_through(downlink, ctx);
-        } else {
+        let Some((_, downlink)) = self.forwards.downlink_of(tunnel) else {
+            ctx.emit(|| Event::TunnelNotEnded(tunnel));
             self.forwards.away.remove(&tunnel);
-        }
+            return;
+        };
+        let here = self.forwards.here.get_mut(&downlink);
+        let Some(here) = here.filter(|here| !here.is_late) else {
+            return self.let_through(downlink, ctx);
+        };
+        here.is_late = true;
+        here.timer = Some(ctx.set_timer(LONGEST_FORWARDING, Timer::Forwarding(tunnel)));
+        ctx.emit(|| Event::TunnelNotEnded(tunnel));
+        self.wait_no_longer(downlink, ctx);
     }
 
     /// Removes a session of a phone. Returns whether it had it.

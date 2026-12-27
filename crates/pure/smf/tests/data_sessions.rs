@@ -2845,6 +2845,7 @@ impl Core {
             gnb,
             user_plane: None,
             handover: Some(to),
+            release: None,
         };
         self.send_update(AMF, operation);
     }
