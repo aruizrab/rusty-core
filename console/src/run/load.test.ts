@@ -3,7 +3,7 @@ import { readFile } from "node:fs/promises";
 import { describe, test } from "node:test";
 import { PROCEDURES } from "./derive.ts";
 import type { Dataset } from "./files.ts";
-import { load, open } from "./load.ts";
+import { load, open, type Part } from "./load.ts";
 import type { Run } from "./run.ts";
 import { effectsOf, lostBefore, neverArrived } from "./view.ts";
 
@@ -192,6 +192,29 @@ describe("a part of a run", () => {
     }
   });
 
+  test("says that an event can have led to more than it shows", async () => {
+    const { source, run: whole } = await read({ parquet });
+    const rowOf = new Map(Array.from(whole.id, (id, row) => [id, row]));
+    const effects = Array.from(whole.id, (_, row) => effectsOf(whole, row, 1000).rows.length);
+    let shorter = 0;
+    const parts: [Part, number][] = [
+      [{ span: { from: 35e9, to: 39.8e9 } }, 4000],
+      [{ phones: ["bus-1"] }, 409],
+      [{ phones: ["bus-1"] }, 4000],
+      [{}, 1000],
+    ];
+    for (const [part, limit] of parts) {
+      const { run } = await load(source, part, () => {}, limit);
+      for (let row = 0; row < run.count; row++) {
+        const { rows: found, isComplete } = effectsOf(run, row, 1000);
+        if (found.length === effects[rowOf.get(run.id[row] as number) as number]) continue;
+        shorter += 1;
+        assert.ok(!isComplete);
+      }
+    }
+    assert.ok(shorter > 0);
+  });
+
   test("of phones needs one of them, and a run that is not too large", async () => {
     await assert.rejects(read({ parquet }, { phones: ["phone-2", "x"] }), /There is no phone phone-2, x in this run/);
     const { source } = await open({ name: "example", parquet });
@@ -267,6 +290,10 @@ describe("a damaged recording", () => {
     await assert.rejects(read({ jsonl: text(start, start) }), /Two events have the number 1/);
     await assert.rejects(read({ jsonl: text({ ...start, time_ns: 5 }, { ...start, id: 2 }) }), /earlier than/);
     await assert.rejects(read({ jsonl: text({ ...start, time_ns: "5" }) }), /earlier than|no time/);
+    await assert.rejects(
+      read({ jsonl: new File(['{"id":1,"time_ns":1e999,"node":"a","kind":"b"}\n'], "e.jsonl") }),
+      /earlier/,
+    );
     await assert.rejects(read({ jsonl: text({ ...start, id: 1.5 }) }), /not the number of an event/);
     await assert.rejects(read({ jsonl: text({ ...start, node: { a: 1 } }) }), /no node/);
     await assert.rejects(read({ jsonl: text({ ...start, name: ["a"] }) }), /where a name should be/);

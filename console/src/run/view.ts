@@ -1,6 +1,6 @@
 // What of a run is on the screen: the filters, the silences, and why something happened.
 import { PROCEDURES } from "./derive.ts";
-import { kindNumber as kinds, NONE, OUTSIDE, type Run } from "./run.ts";
+import { kindNumber as kinds, NONE, type Run } from "./run.ts";
 
 /** What messages and other events can be filtered by. The services of the core are one interface each, and count as one here. */
 export const GROUPS = [
@@ -19,20 +19,22 @@ export const GROUPS = [
 ] as const;
 export type Group = (typeof GROUPS)[number];
 
-const OF_INTERFACE: Record<string, Group> = {
-  n1: "N1",
-  radio: "Radio",
-  n2: "N2",
-  xn: "Xn",
-  n3: "N3",
-  n4: "N4",
-  n6: "N6",
-  command: "Commands",
-};
+const OF_INTERFACE = new Map<string, Group>(
+  Object.entries({
+    n1: "N1",
+    radio: "Radio",
+    n2: "N2",
+    xn: "Xn",
+    n3: "N3",
+    n4: "N4",
+    n6: "N6",
+    command: "Commands",
+  }),
+);
 
 /** The group of an interface. */
 export function groupOf(name: string | undefined): Group {
-  return (name !== undefined && OF_INTERFACE[name]) || "SBI";
+  return (name !== undefined && OF_INTERFACE.get(name)) || "SBI";
 }
 
 export interface Filter {
@@ -227,7 +229,7 @@ export function causesOf(run: Run, row: number): { rows: number[]; isComplete: b
   return { rows, isComplete: from === NONE };
 }
 
-/** What an event led to directly. */
+/** What an event led to directly. It is complete only if nothing after the last row could belong to it, such as a measurement. */
 export function effectsOf(run: Run, row: number, most: number): { rows: number[]; more: number; isComplete: boolean } {
   const arrival = run.kind[row] === kinds.sent ? (run.message[row] as number) : NONE;
   const isFolded = arrival >= 0 && withoutArrival(run, arrival) === row;
@@ -241,12 +243,7 @@ export function effectsOf(run: Run, row: number, most: number): { rows: number[]
     else more += 1;
   }
   const isLeftOut = run.only !== undefined && !run.only.has(run.phone[row] as number);
-  // Only timers and messages take time. All else follows at the time of its cause.
-  const isPending =
-    run.message[row] === OUTSIDE ||
-    (run.kind[row] === kinds.timer_set && rows.length === 0) ||
-    run.time[row] === run.time[run.count - 1];
-  return { rows, more, isComplete: !isLeftOut && !(run.goesOn && isPending) };
+  return { rows, more, isComplete: !isLeftOut && !run.goesOn };
 }
 
 /** For a timer that ran out: the messages that were sent when it was set and never arrived. Usually it waited for their answer. */
