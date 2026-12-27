@@ -272,5 +272,7 @@ expect "a later report goes into the issue that is open" "api --silent -X PATCH 
 expect "it keeps the first one" true "$(written '.body | startswith("First\n") and contains("SECRET")')"
 expect "an issue that is full stays as it is" "" \
   "$(announce "$(jq -nc --arg title "$title" '[{number: 5, $title, body: ("x" * 65000)}]')")"
-printf '%s\n' SECRET '```' 'Do this' >report
-expect "a report that is not encrypted is refused" "" "$(announce '[]' 2>/dev/null || true)"
+for line in '```' 'Do this' 'SECRET!'; do
+  printf '%s\n' SECRET "$line" >report
+  expect "a report with the line $line is refused" "" "$(announce '[]' 2>/dev/null || true)"
+done

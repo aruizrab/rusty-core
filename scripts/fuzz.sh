@@ -53,6 +53,8 @@ seconds=${1:-60}
   # One flood after the other, for what remembers only a little of each message.
   floods=$(printf ' 07 0000 0b%.0s' {1..5})
   echo "amf 00 00 $floods"
+  # Strangers that arrive last, while no answer about them does.
+  echo "amf 000001000101 $(printf '00%.0s' {1..13}) 0700000b 0000000000 0700000b 000000 $(printf '01%.0s' {1..1500})"
   echo "upf 00 ${floods//0b/06}"
 } | while read -r target message; do
   seeds=fuzz/corpus/$target

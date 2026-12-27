@@ -21,6 +21,11 @@ const MAX_FLOODS: u32 = 5;
 /// Changed messages can make nodes repeat things for ever, for example when a timer expires.
 const MAX_INPUTS: usize = 50_000;
 
+/// When the attacker stops. By then the scenario is over.
+const ATTACK_END: Time = Time::from_nanos(60_000_000_000);
+/// Then nodes have time to give up what they still wait for, such as the answers of strangers.
+const END: Time = Time::from_nanos(180_000_000_000);
+
 /// Which messages the attacker reaches.
 #[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) enum Interface {
@@ -35,7 +40,6 @@ pub(crate) enum Interface {
 /// The run without its attacker, ready to be copied for each input.
 pub(crate) struct Core {
     nodes: BTreeMap<NodeId, AnyNode>,
-    end: Time,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -58,13 +62,13 @@ impl Core {
                 .nodes()
                 .map(|(id, node)| (id, change(node.clone())))
                 .collect(),
-            end: Time::ZERO.after(Duration::from_secs(60)),
         }
     }
 
-    /// Plays the run to its end, with a check of the attacked node after each input. Some things
-    /// have to be checked on the way, because honest nodes help to clean up. Afterwards, returns
-    /// the state of the node that was attacked, or `None` if the run did not come to its end.
+    /// Plays the run until some time after the attack, with a check of the attacked node after
+    /// each input. Some things have to be checked on the way, because honest nodes help to clean
+    /// up. Afterwards, returns the state of the node that was attacked, or `None` if the run did
+    /// not come to its end.
     /// Then the node may still wait for answers under way.
     pub(crate) fn attack(
         &self,
@@ -85,7 +89,7 @@ impl Core {
                 .expect("each node is there once");
         }
         for _ in 0..MAX_INPUTS {
-            if sim.next_time().is_none_or(|time| time > self.end) || !sim.step(&mut ()) {
+            if sim.next_time().is_none_or(|time| time > END) || !sim.step(&mut ()) {
                 return sim.node(target).cloned();
             }
             check(sim.node(target).expect("it was inserted"));
@@ -146,7 +150,7 @@ impl Hook<AnyNode> for Attacker {
         let Some(octets) = octets_of(self.interface, sending.message) else {
             return Vec::new();
         };
-        if sending.to != self.target {
+        if sending.to != self.target || sending.now >= ATTACK_END {
             return Vec::new();
         }
         let octets = octets.to_vec();
