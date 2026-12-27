@@ -74,6 +74,11 @@ impl Amf {
         let wanted = wanted.into_iter().flatten().map(|session| (session, true));
         let called = called.iter().map(|session| (session, false));
         for (&session, is_wanted) in wanted.chain(called) {
+            let route = self.sessions.route(supi, session);
+            if route.is_some_and(|route| self.is_slice_away(id, route.slice)) {
+                // It ends once the phone knows that.
+                continue;
+            }
             let is_asked = questions.iter().any(|asked| asked.session == session);
             let is_lost = is_wanted && !self.is_under_way(id, session, ctx.now());
             if !is_asked && (is_lost || self.is_missing(id, session)) {

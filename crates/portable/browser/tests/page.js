@@ -101,6 +101,7 @@ async function playToTheEnd(core, run) {
   }
 }
 
+/** They record both event tables, because lines of JSON make a dataset large. */
 function people(count) {
   return `format: 1
 seed: 1
@@ -117,7 +118,7 @@ groups:
     arrival: {start: 1s, pattern: random, within: 30s}
     open_session_after: 500ms
     device: smartphone
-capture: {interfaces: [n1, n2, n3, n4]}
+capture: {interfaces: [n1, n2, n3, n4], tables: [parquet, jsonl]}
 timeline: []
 stop: {at: 60s}
 `;

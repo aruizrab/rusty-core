@@ -86,7 +86,7 @@ for scenario in scenarios/*.yaml; do                                     # Add y
   "$out/before/target/release/rusty-core" sim "$scenario" "$out/old/$name" >"$out/old.log" 2>&1; echo "exit $?" >>"$out/old.log"
   "$core" sim "$scenario" "$out/new/$name" >"$out/new.log" 2>&1; echo "exit $?" >>"$out/new.log"
   diff <(grep -v '^recorded in' "$out/old.log") <(grep -v '^recorded in' "$out/new.log") | head -n 5
-  for file in events.jsonl metrics.txt; do cmp "$out/old/$name/$file" "$out/new/$name/$file"; done
+  for file in events.parquet metrics.txt; do cmp "$out/old/$name/$file" "$out/new/$name/$file"; done
 done                                                                     # Prints nothing if all is the same.
 git worktree remove --force "$out/before"
 ```

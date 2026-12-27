@@ -13,7 +13,7 @@ use core::time::Duration;
 use rusty_core_codec::pfcp::{
     AssociationReleaseRequest, AssociationSetupRequest, AssociationSetupResponse,
     AssociationUpdateRequest, AssociationUpdateResponse, Body, Cause, CpFeatures, HeartbeatRequest,
-    HeartbeatResponse, NodeReportRequest, NodeReportResponse, Timestamp, UpFeatures,
+    HeartbeatResponse, NodeReportRequest, NodeReportResponse, Seid, Timestamp, UpFeatures,
     delivery::{Failure, ReplyTo},
 };
 use rusty_core_node::{Ctx, NodeId, TimerId};
@@ -42,6 +42,8 @@ pub(crate) enum Association {
     Up {
         /// When the UPF started, from its last answer to a heartbeat.
         started: Timestamp,
+        /// Whether it can send end markers (TS 29.244 §5.3.2).
+        sends_end_markers: bool,
         /// The next heartbeat. `None` while one is under way.
         heartbeat: Option<TimerId>,
     },
@@ -182,6 +184,18 @@ impl Smf {
         matches!(self.associations.get(&upf), Some(Association::Up { .. }))
     }
 
+    /// Whether the UPF of this session can send end markers.
+    pub(crate) fn sends_end_markers(&self, session: Seid) -> bool {
+        let session = self.sessions.get(&session);
+        matches!(
+            session.and_then(|session| self.associations.get(&session.upf)),
+            Some(Association::Up {
+                sends_end_markers: true,
+                ..
+            })
+        )
+    }
+
     pub(crate) fn setup_answered(
         &mut self,
         upf: NodeId,
@@ -194,7 +208,11 @@ impl Smf {
         match result {
             Ok(Body::AssociationSetupResponse(response)) if response.cause.is_accepted() => {
                 let heartbeat = Some(ctx.set_timer(HEARTBEAT_PERIOD, Timer::Heartbeat(upf)));
-                let up = Association::Up { started, heartbeat };
+                let up = Association::Up {
+                    started,
+                    sends_end_markers: response.up_features.contains(UpFeatures::EMPU),
+                    heartbeat,
+                };
                 self.associations.insert(upf, up);
                 ctx.emit(|| Event::Associated(upf));
             }
@@ -235,7 +253,9 @@ impl Smf {
         ctx: &mut Ctx<'_, Self>,
     ) {
         let (known, heartbeat) = match self.associations.get_mut(&upf) {
-            Some(Association::Up { started, heartbeat }) => (*started, heartbeat),
+            Some(Association::Up {
+                started, heartbeat, ..
+            }) => (*started, heartbeat),
             Some(Association::Asked) => return self.found(upf, result, ctx),
             _ => return,
         };
@@ -274,7 +294,9 @@ impl Smf {
             started: self.started,
         };
         self.answer(reply, None, response, ctx);
-        if let Some(Association::Up { started, heartbeat }) = self.associations.get_mut(&upf)
+        if let Some(Association::Up {
+            started, heartbeat, ..
+        }) = self.associations.get_mut(&upf)
             && *started != request.started
             && let Some(timer) = heartbeat.take()
         {

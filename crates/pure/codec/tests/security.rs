@@ -10,10 +10,11 @@ mod common;
 use common::{any, octets, samples};
 use proptest::{prelude::*, sample::select};
 use rusty_core_codec::nas::{
-    AccessType, Algorithm, AuthenticationChallenge, AuthenticationRequest, DecodeError,
-    DeregistrationRequest, GmmCause, GmmStatus, InitialMessage, KeySet, Message, NasContainer,
-    NotImplemented, OpenError, Pdu, ProtectError, RegistrationComplete, RegistrationRequest,
-    SecurityContext, SecurityHeader, SecurityModeComplete, Side, protect,
+    AccessType, Algorithm, AuthenticationChallenge, AuthenticationRequest,
+    ConfigurationUpdateCommand, DecodeError, DeregistrationRequest, GmmCause, GmmStatus,
+    InitialMessage, KeySet, Message, NasContainer, NotImplemented, OpenError, Pdu, ProtectError,
+    RegistrationComplete, RegistrationRequest, SecurityContext, SecurityHeader,
+    SecurityModeComplete, Side, protect,
 };
 use rusty_core_codec::sbi::Challenge;
 use rusty_core_crypto::{
@@ -108,8 +109,8 @@ fn status(cause: GmmCause) -> Message {
 
 #[test]
 fn a_phone_accepts_what_other_cores_sent() {
-    // The third message is a Configuration Update Command.
-    let not_implemented = OpenError::Decode(DecodeError::UnknownType(0x54));
+    // It is about names and time, which is not implemented here.
+    let update = ConfigurationUpdateCommand::default();
     for session in [FREE5GC, OPEN5GS] {
         let mut phone = session.side(Side::Phone, NasAlgorithm::Aes);
         let mut received = session.protected.iter().map(|hex| phone.open(&octets(hex)));
@@ -126,7 +127,7 @@ fn a_phone_accepts_what_other_cores_sent() {
             matches!(accept, Message::RegistrationAccept(_)),
             "{accept:?}"
         );
-        assert_eq!(next(), Err(not_implemented));
+        assert_eq!(next(), Ok(update.clone().into()));
     }
 }
 
@@ -278,9 +279,11 @@ fn a_message_from_elsewhere_is_refused() {
 
 #[test]
 fn an_authentic_message_with_a_fault_is_answered() {
-    // Open5GS sent a message that is not implemented here.
-    let mut phone = OPEN5GS.side(Side::Phone, NasAlgorithm::Aes);
-    let octets = octets(OPEN5GS.protected[2]);
+    let (mut phone, mut network) = pair(NasAlgorithm::Aes);
+    // A Notification (TS 24.501 §9.7), which is not implemented here.
+    let header = SecurityHeader::IntegrityCiphered;
+    let octets = network.protect_anything(header, vec![0x7e, 0, 0x65, 1]);
+    let octets = octets.unwrap();
     let error = phone.open(&octets).unwrap_err();
     let answer = status(GmmCause::MessageTypeNotImplemented);
     assert_eq!(error.answer(), Some(answer));
