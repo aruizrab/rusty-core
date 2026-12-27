@@ -7,7 +7,7 @@ use rusty_core_codec::{
     ngap::AmfUeNgapId,
     sbi::{RequestId, nsmf::UserPlaneState},
 };
-use rusty_core_node::Ctx;
+use rusty_core_node::{Ctx, Time};
 use rusty_core_types::{PduSessionId, Supi};
 use serde::{Deserialize, Serialize};
 
@@ -52,7 +52,8 @@ impl Activation {
 impl Amf {
     /// Asks the SMFs for the user planes that the phone wants, and for those that the gNB does not
     /// have of the sessions for which the phone was `called` (steps 4 and 11). A phone that has a
-    /// user plane does not ask for it, so if the gNB should have it, a message was lost.
+    /// user plane does not ask for it, so if the gNB should have it, a message was lost, unless the
+    /// gNB still works on it.
     ///
     /// Each one goes to the gNB as soon as its SMF has answered, but the phone gets its answer after
     /// all SMFs (step 12). Returns the answer if there is nothing to wait for, and the phone has a `wish`.
@@ -74,7 +75,8 @@ impl Amf {
         let called = called.iter().map(|session| (session, false));
         for (&session, is_wanted) in wanted.chain(called) {
             let is_asked = questions.iter().any(|asked| asked.session == session);
-            if !is_asked && (is_wanted || self.is_missing(id, session)) {
+            let is_lost = is_wanted && !self.is_under_way(id, session, ctx.now());
+            if !is_asked && (is_lost || self.is_missing(id, session)) {
                 let to = UserPlaneState::Activating;
                 let question = self.change_user_plane(supi, session, to, ctx);
                 questions.extend(question.map(|question| Asked {
@@ -162,6 +164,12 @@ impl Amf {
     fn is_missing(&mut self, id: AmfUeNgapId, session: PduSessionId) -> bool {
         let radio = self.phones.radio(id);
         !radio.is_some_and(|radio| radio.is_set_up(session))
+    }
+
+    /// Whether the gNB was told to do something about a session, and can still answer.
+    fn is_under_way(&mut self, id: AmfUeNgapId, session: PduSessionId, now: Time) -> bool {
+        let radio = self.phones.radio(id);
+        radio.is_some_and(|radio| radio.is_under_way(session, now))
     }
 
     /// Says which sessions there are, and which user planes did not come back (TS 24.501

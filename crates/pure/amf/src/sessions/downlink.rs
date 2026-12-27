@@ -438,7 +438,7 @@ impl Amf {
             return Err(namf::Error::SystemFailure);
         }
         if let Some(radio) = self.phones.radio(id) {
-            radio.told(session, task, Client::Smf(*owner));
+            radio.told(session, task, Client::Smf(*owner), ctx.now());
         }
         Ok(Transferred::Initiated)
     }

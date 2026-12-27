@@ -1,6 +1,8 @@
 //! Which SMF gets what a phone and its gNB say about sessions, and what goes back. The
 //! contents are made up, because the AMF does not read them.
 
+use std::time::Duration;
+
 use rusty_core_amf::{Event, Message as Sent};
 use rusty_core_codec::{
     nas::{
@@ -37,6 +39,9 @@ pub(crate) const SECOND: SmContextRef = SmContextRef(2);
 pub(crate) fn session(number: u8) -> PduSessionId {
     PduSessionId::new(number).unwrap()
 }
+
+/// After this time, the AMF takes an answer of the gNB for lost.
+const ANSWER_TIMEOUT: Duration = Duration::from_secs(5);
 
 fn container(octet: u8) -> NasContainer {
     NasContainer(vec![0x2E, octet])
@@ -617,8 +622,11 @@ fn a_session_that_the_gnb_may_have_is_released_first() {
     assert_eq!(log.n2.len(), 1);
     for is_answered in [false, true] {
         if is_answered {
+            // Nobody wants to know about the first setup any more.
+            gnb_set_up(&mut network, &[5], &[]).assert_silent();
             gnb_released(&mut network, &[5]).assert_silent();
-            gnb_set_up(&mut network, &[5], &[]);
+            let log = gnb_set_up(&mut network, &[5], &[]);
+            assert_eq!(update(&log.smf).operation.context, FIRST);
         }
         let log = transfer(&mut network, SMF, 5, set_up.clone());
         assert_eq!(log.n2.len(), 2);
@@ -630,6 +638,24 @@ fn a_session_that_the_gnb_may_have_is_released_first() {
     // It does not have it now.
     let log = say(&mut network, &mut phone, wish(5));
     assert_eq!(log.n2, []);
+}
+
+/// Otherwise each later answer would be taken for the one before.
+#[test]
+fn lost_answers_are_not_expected_any_more() {
+    let (mut network, mut phone) = registered();
+    open(&mut network, &mut phone, 5, FIRST);
+    offer(&mut network, 5);
+    let set_up = || ToGnb::SetUp(Transfer(vec![1]));
+    // The answer to the setup is lost, and later the one to the release.
+    network.wait(ANSWER_TIMEOUT);
+    transfer(&mut network, SMF, 5, set_up());
+    gnb_set_up(&mut network, &[5], &[]).assert_silent();
+    network.wait(ANSWER_TIMEOUT);
+    transfer(&mut network, SMF, 5, set_up());
+    gnb_released(&mut network, &[5]).assert_silent();
+    let log = gnb_set_up(&mut network, &[5], &[]);
+    assert_eq!(update(&log.smf).operation.context, FIRST);
 }
 
 /// An answer that the gNB left out does not hold up the later ones.
@@ -1209,6 +1235,15 @@ fn a_connected_phone_gets_what_it_misses() {
     let log = answer_update(&mut network, &asked[1], REFUSED);
     assert_eq!(answer(&mut phone, &log), accept(&[6, 9]));
 
+    // The gNB still works on the first one, and then it is late.
+    network.wait(Duration::from_millis(4999));
+    let log = say_to_amf(&mut network, &mut phone, request.clone());
+    let asked = activations(&log.smf);
+    assert_eq!(asked.len(), 1);
+    assert_eq!(asked[0].operation.context, SECOND);
+    let log = answer_update(&mut network, &asked[0], REFUSED);
+    assert_eq!(answer(&mut phone, &log), accept(&[6, 9]));
+    network.wait(Duration::from_millis(1));
     let log = say_to_amf(&mut network, &mut phone, request);
     let asked = activations(&log.smf);
     assert_eq!(asked.len(), 2);
@@ -1223,13 +1258,14 @@ fn a_connected_phone_gets_what_it_misses() {
     assert_eq!(answer(&mut phone, &log), accept(&[9]));
 }
 
-/// The phone asks for its sessions again while the gNB sets them up. Returns the new questions, of
+/// The phone asks for its sessions again after the gNB took long to set them up. Returns the new questions, of
 /// which the SMF has answered the one about session 6.
 fn asking_again() -> (Network, SecurityContext, Vec<Request<UpdateSmContext>>) {
     let (mut network, mut phone, asked) = waiting();
     for (asked, number) in asked.iter().zip([5, 6]) {
         answer_update(&mut network, asked, Ok(activated(number)));
     }
+    network.wait(ANSWER_TIMEOUT);
     let request = wants_to_send(&network);
     let asked = activations(&say_to_amf(&mut network, &mut phone, request).smf);
     assert_eq!(asked.len(), 2);
@@ -1241,13 +1277,13 @@ fn asking_again() -> (Network, SecurityContext, Vec<Request<UpdateSmContext>>) {
 
 /// The gNB lets go of the first tunnel, so the SMF must only hear of the second.
 #[test]
-fn a_setup_that_was_repeated_does_not_count() {
+fn a_late_answer_to_a_setup_that_was_repeated_does_not_count() {
     for succeeds in [true, false] {
         let (mut network, _phone, _asked) = asking_again();
         let (set_up, failed): (&[u8], &[u8]) = if succeeds { (&[6], &[]) } else { (&[], &[6]) };
         let log = gnb_set_up(&mut network, set_up, failed);
         log.assert_silent();
-        assert_eq!(log.reported, []);
+        assert_eq!(log.reported, [Event::Ignored]);
         gnb_released(&mut network, &[6]).assert_silent();
         let log = gnb_set_up(&mut network, &[6], &[]);
         let second = FromGnb::SetUp(Transfer(vec![6]));

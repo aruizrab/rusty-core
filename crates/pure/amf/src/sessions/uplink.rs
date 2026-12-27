@@ -387,7 +387,7 @@ impl Amf {
             Ok(transfer) => transfer,
             Err(error) => return ctx.emit(|| Event::NotSent(error)),
         };
-        radio.told(session, Task::Release, Client::Amf);
+        radio.told(session, Task::Release, Client::Amf, ctx.now());
         let command = PduSessionResourceReleaseCommand {
             amf_ue_id: id,
             ran_ue_id: connection.ran_id,
