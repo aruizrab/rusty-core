@@ -35,7 +35,7 @@ pub(crate) struct Policies {
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 struct Policy {
-    /// What counts now.
+    /// What counts now, unless a notice arrived before the answer to the question.
     limit: Option<Ambr>,
     /// The last question to the PCF, if that has no answer yet.
     question: Option<RequestId>,
@@ -54,8 +54,21 @@ struct Notice {
 }
 
 impl Policy {
-    /// The PCF decided anew. That can arrive before the answer to the question, on which it then
-    /// waits, and after what the PCF decided later, which counts then.
+    /// What counts now. The answer to the question may be lost, so a notice does not wait for it.
+    /// If that is about an older policy, the answer puts it right.
+    fn limit(&self) -> Option<Ambr> {
+        let notice = self.last_notice.filter(|_| self.reference.is_none());
+        notice.and_then(|notice| notice.ue_ambr).or(self.limit)
+    }
+
+    /// How the PCF names the phone, as far as the AMF has heard of it.
+    fn name(&self) -> Option<AmPolicyRef> {
+        let notice = self.last_notice.map(|notice| notice.policy);
+        self.reference.or(notice)
+    }
+
+    /// The PCF decided anew. That can arrive before the answer to the question, and after what the
+    /// PCF decided later, which counts then.
     fn change(&mut self, notice: Notice) -> Result<(), AmError> {
         let is_known = match self.reference {
             Some(reference) => reference == notice.policy,
@@ -86,7 +99,7 @@ impl Policy {
 
 impl Policies {
     fn limit(&self, supi: Supi) -> Option<Ambr> {
-        self.by_supi.get(&supi)?.limit
+        self.by_supi.get(&supi)?.limit()
     }
 }
 
@@ -208,7 +221,10 @@ impl Amf {
                     self.update_limit(id, ctx);
                 }
             }
-            Err(error) => ctx.emit(|| Event::NoPolicy { supi, error }),
+            Err(error) => {
+                policy.last_notice = None;
+                ctx.emit(|| Event::NoPolicy { supi, error });
+            }
         }
     }
 
@@ -221,7 +237,7 @@ impl Amf {
         if let Some(question) = policy.question {
             self.policies.questions.remove(&question);
         }
-        if let Some(reference) = policy.reference {
+        if let Some(reference) = policy.name() {
             self.delete_policy(reference, ctx);
         }
     }

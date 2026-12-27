@@ -270,7 +270,8 @@ The keys mean the same as in a change, and at least one of `uplink` and `downlin
 overlap. A limit counts for all phones, and their gNB learns it: with the first data session, with a phone that moves
 to it, or at once if it changes in between. In the events of a run, this is `PhonesLimited` or `LimitEnded` of the PCF,
 `PhoneLimited` of the gNB and `LimitChanged` of the AMF. Without a PCF, there is no such limit. If a fault loses
-what the PCF tells the AMF, the phone keeps what it has until the next limit.
+what the PCF tells the AMF, the phone keeps what it has until the next limit. If it loses the question of the AMF, the
+PCF does not know the phone, which then has no limit until it registers again.
 
 [`policy-changes.yaml`](../scenarios/policy-changes.yaml) shows data sessions that open before and during a change.
 

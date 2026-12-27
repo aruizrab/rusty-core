@@ -436,6 +436,28 @@ fn a_change_can_overtake_the_answer() {
     }
 }
 
+/// No answer ever arrives, but what the PCF decides later still counts.
+#[test]
+fn a_change_counts_also_if_the_answer_is_lost() {
+    let (mut network, mut phone, _) = register(Network::with_pcf(), Some(limit(100)));
+    open(&mut network, &mut phone, 5, FIRST);
+    assert_eq!(set_up(&mut network, 5), Some(limit(100)));
+    let expected = told(&network, 20);
+    assert_eq!(change_as(&mut network, 11, REFERENCE, 20), expected);
+    let expected = told(&network, 30);
+    assert_eq!(change_as(&mut network, 12, REFERENCE, 30), expected);
+
+    let wish = deregistration::wish(&network, true);
+    let log = network.uplink(protected(&mut phone, wish));
+    let policy = policy(supi(), REFERENCE);
+    assert!(
+        matches!(&log.pcf[..], [Message::DeleteAmPolicy(request)]
+            if request.operation == DeleteAmPolicy { policy }),
+        "{:?}",
+        log.pcf
+    );
+}
+
 /// The PCF decided this before what the AMF has already heard.
 #[test]
 fn a_late_notice_does_not_bring_an_old_limit_back() {
@@ -448,12 +470,16 @@ fn a_late_notice_does_not_bring_an_old_limit_back() {
 /// Without a decision there is nothing that it could change.
 #[test]
 fn a_notice_after_a_refusal_does_not_count() {
-    let (mut network, _, asked) = register(Network::with_pcf(), Some(limit(100)));
+    let (mut network, mut phone, asked) = register(Network::with_pcf(), Some(limit(100)));
+    // Not one before that either.
+    assert_eq!(change(&mut network, 30), []);
     decide(&mut network, &asked, Err(AmError::UserUnknown));
     let log = notify(&mut network, REFERENCE, Some(20));
     let result = Err(AmError::ResourceContextNotFound);
     let refused = Message::UpdateAmPolicyResponse(Response { id: ID, result });
     assert_eq!(log.pcf, [refused]);
+    open(&mut network, &mut phone, 5, FIRST);
+    assert_eq!(set_up(&mut network, 5), Some(limit(100)));
 }
 
 /// The answer to the first question comes when the phone has left.
