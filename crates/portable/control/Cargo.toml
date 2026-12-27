@@ -19,7 +19,6 @@ rusty-core-setup = { path = "../setup" }
 rusty-core-ue = { path = "../../pure/ue" }
 
 [build-dependencies]
-prost = "0.14.6"
 prost-build = { version = "0.14.6", default-features = false }
 protox = "0.10.0"
 

@@ -18,6 +18,7 @@ mod play;
 mod record;
 #[cfg(target_os = "linux")]
 mod run;
+mod serve;
 mod sim;
 
 use batch::Batch;
@@ -66,7 +67,9 @@ Usage:
   rusty-core fork <snapshot> [<directory>]
                                        The same, as a new run that names the saved one
 ",
-    "  rusty-core validate <file>           Check a scenario without running it
+    "  rusty-core serve [<configuration>]   Offer the control API, with which programs
+                                       create and watch runs, until it is interrupted
+  rusty-core validate <file>           Check a scenario without running it
   rusty-core schema                    Print the JSON Schema of scenario files
   rusty-core --version                 Print the version"
 );
@@ -79,8 +82,9 @@ see https://github.com/aruizrab/rusty-core/blob/main/docs/run.md";
 fn main() -> ExitCode {
     let args: Vec<OsString> = env::args_os().skip(1).collect();
     let words: Vec<_> = args.iter().map(|arg| arg.to_str()).collect();
+    // The two that are left out end in order by themselves.
     #[cfg(target_os = "linux")]
-    if words.first() != Some(&Some("run")) {
+    if !matches!(words.first(), Some(Some("run" | "serve"))) {
         end_on_signals();
     }
     let result = match words[..] {
@@ -103,6 +107,8 @@ fn main() -> ExitCode {
         }
         #[cfg(not(target_os = "linux"))]
         [Some("run"), ..] => Err(NO_RUN.to_owned()),
+        [Some("serve")] => serve::serve(None),
+        [Some("serve"), _] => serve::serve(Some(Path::new(&args[1]))),
         [Some("batch"), ..] => match Batch::parse(&args[1..]) {
             Ok(batch) => batch.run(),
             Err(message) => {
@@ -208,6 +214,41 @@ fn judge(path: &Path, scenario: &Scenario, failed: &[String]) -> Result<(), Stri
     ))
 }
 
+/// What is wrong with a file, one problem per line.
+fn explain(path: &Path, problems: &[Problem]) -> String {
+    problems_in(problems, &format!("{}:", path.display()), "\n")
+}
+
+/// Reads a text file, or says why not.
+fn read(path: &Path) -> Result<String, String> {
+    fs::read_to_string(path).map_err(|error| format!("{}: {error}", path.display()))
+}
+
+/// Warns if other users of this machine can read a file that `holds` a secret.
+fn warn_if_others_can_read(path: &Path, holds: &str) {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        if fs::metadata(path).is_ok_and(|data| data.permissions().mode() & 0o077 != 0) {
+            warn(format_args!(
+                "other users of this machine can read {0}, which holds {holds}. \
+                 To solve it, run chmod 600 {0}",
+                path.display()
+            ));
+        }
+    }
+    #[cfg(not(unix))]
+    let _ = (path, holds);
+}
+
+fn warn(text: fmt::Arguments<'_>) {
+    #[expect(
+        clippy::let_underscore_must_use,
+        reason = "the core matters more than a warning that nobody can read"
+    )]
+    let _ = writeln!(io::stderr(), "warning: {text}");
+}
+
 /// Unlike `println!`, this does not panic if nobody reads the output any more.
 fn print(text: fmt::Arguments<'_>) -> Result<(), String> {
     let mut out = io::stdout().lock();
@@ -239,10 +280,8 @@ fn identity(scenario: &Scenario) -> String {
 /// Reads a scenario and its text, or says what is wrong with it, one problem per
 /// line.
 fn load(path: &Path) -> Result<(String, Scenario), String> {
-    let file = path.display();
-    let yaml = fs::read_to_string(path).map_err(|error| format!("{file}: {error}"))?;
-    let scenario = Scenario::parse(&yaml)
-        .map_err(|problems| problems_in(&problems, &format!("{file}:"), "\n"))?;
+    let yaml = read(path)?;
+    let scenario = Scenario::parse(&yaml).map_err(|problems| explain(path, &problems))?;
     Ok((yaml, scenario))
 }
 

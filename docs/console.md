@@ -35,7 +35,7 @@ the two all the room.
 - **A large network** can have more lines than anybody can read. Then those of the core stay, those of the most phones come next,
   and the canvas says how many it leaves out.
 - **Words below a mark** are what a phone or gNB last said about itself. In a part of a run, they stay away until it says something.
-- **Move** the canvas or a mark by dragging, or with Shift and the arrow keys. The wheel zooms, as do the buttons at the right.
+- **Move** the canvas or a mark by dragging, or with Shift and the arrow keys. The wheel zooms, as do two fingers and the buttons at the right.
   The last of them puts everything back.
 
 The canvas plays what the filters let through, and nothing else.
