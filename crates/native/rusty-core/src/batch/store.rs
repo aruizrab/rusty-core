@@ -74,13 +74,16 @@ impl Record {
 }
 
 impl Store {
-    pub(super) fn open(directory: &Path) -> io::Result<Self> {
-        fs::create_dir_all(directory)?;
-        let workplace = Workplace::new(&directory.join(UNFINISHED))?;
-        Ok(Self {
+    pub(super) fn open(directory: &Path) -> Result<Self, String> {
+        let cannot = |error| format!("cannot record in {}: {error}", directory.display());
+        fs::create_dir_all(directory).map_err(cannot)?;
+        let store = Self {
             directory: directory.to_owned(),
-            workplace,
-        })
+            workplace: Workplace::new(&directory.join(UNFINISHED)).map_err(cannot)?,
+        };
+        // If this does not work, it is better to know before anything runs.
+        drop(store.lock()?);
+        Ok(store)
     }
 
     /// Where the dataset of a run is made.
@@ -97,6 +100,10 @@ impl Store {
     /// How a run ended that is finished already, if it is. The error says why this run cannot be
     /// recorded here.
     pub(super) fn find(&self, name: &str, scenario: &Scenario) -> Result<Option<Record>, String> {
+        self.look(name, &scenario.hash(), scenario.seed)
+    }
+
+    fn look(&self, name: &str, scenario: &str, seed: u64) -> Result<Option<Record>, String> {
         let path = self.record_of(name);
         let text = match fs::read_to_string(&path) {
             Ok(text) => text,
@@ -108,9 +115,9 @@ impl Store {
             .map_err(|error| format!("{path} does not say how a run ended: {error}"))?;
         let other = if found.version != VERSION {
             format!("version {}", found.version)
-        } else if found.scenario != scenario.hash() {
+        } else if found.scenario != scenario {
             "another scenario".to_owned()
-        } else if found.seed != scenario.seed {
+        } else if found.seed != seed {
             // The hash leaves it out.
             format!("seed {}", found.seed)
         } else {
@@ -121,28 +128,35 @@ impl Store {
         ))
     }
 
-    /// Gives a dataset its name, and writes down how its run ended.
+    /// Gives a dataset its name, and writes down how its run ended. Returns what is written there.
     ///
-    /// If the same dataset is there already, it stays, and this one is deleted.
-    pub(super) fn keep(&self, record: &Record) -> Result<(), String> {
+    /// If the run is finished already, that stays as it is. This dataset is deleted then, and also
+    /// if anything goes wrong.
+    pub(super) fn keep(&self, record: Record) -> Result<Record, String> {
+        let name = record.name.clone();
+        let result = self.publish(record);
+        self.discard(&name);
+        result
+    }
+
+    fn publish(&self, record: Record) -> Result<Record, String> {
         let unfinished = self.unfinished(&record.name);
         let directory = self.directory.join(&record.name);
         let cannot = |error| format!("cannot record in {}: {error}", directory.display());
         // This can take a while, so it is done before anybody has to wait.
         sync(&unfinished).map_err(cannot)?;
-        let lock = self.lock().map_err(cannot)?;
-        if self.is_written(record) {
-            // Another process was faster, and its dataset may have been sent away already.
-            return fs::remove_dir_all(&unfinished).map_err(cannot);
+        let lock = self.lock()?;
+        // Another process may have finished a run with this name since this one began, and that
+        // dataset may have been sent away already. So it is the record that counts.
+        if let Some(found) = self.look(&record.name, &record.scenario, record.seed)? {
+            return Ok(found);
         }
         if let Err(error) = fs::rename(&unfinished, &directory) {
             if !directory.exists() {
                 return Err(cannot(error));
             }
             // Whatever the reason was, only the same dataset may be there.
-            let is_same = has_files_of(&directory, &unfinished).map_err(cannot)?;
-            fs::remove_dir_all(&unfinished).map_err(cannot)?;
-            if !is_same {
+            if !has_files_of(&directory, &unfinished).map_err(cannot)? {
                 return Err(format!(
                     "{} holds something else, so record in another directory",
                     directory.display()
@@ -151,24 +165,19 @@ impl Store {
         }
         // Whoever finds the record relies on the dataset, also after a power failure.
         sync_directory(&self.directory).map_err(cannot)?;
-        self.write(record).map_err(cannot)?;
+        self.write(&record).map_err(cannot)?;
         drop(lock);
-        Ok(())
+        Ok(record)
     }
 
     /// Waits until no other process or thread gives a dataset its name.
-    fn lock(&self) -> io::Result<File> {
+    fn lock(&self) -> Result<File, String> {
+        let path = self.directory.join(LOCK);
         let mut options = File::options();
-        // NFS only locks what is open for writing, see flock(2).
-        let options = options.write(true).create(true).truncate(false);
-        let file = options.open(self.directory.join(LOCK))?;
-        file.lock()?;
-        Ok(file)
-    }
-
-    fn is_written(&self, record: &Record) -> bool {
-        let text = fs::read_to_string(self.record_of(&record.name));
-        text.is_ok_and(|text| serde_json::from_str(&text).is_ok_and(|it: Record| it == *record))
+        let new = options.write(true).create(true).truncate(false);
+        let file = new.open(&path).or_else(|_| open_to_lock(&path));
+        let locked = file.and_then(|file| file.lock().map(|()| file));
+        locked.map_err(|error| format!("cannot lock {}: {error}", path.display()))
     }
 
     fn write(&self, record: &Record) -> io::Result<()> {
@@ -183,6 +192,16 @@ impl Store {
 
     fn record_of(&self, name: &str) -> PathBuf {
         self.directory.join(format!("{name}.json"))
+    }
+}
+
+/// NFS only locks what is open for writing, see flock(2). Elsewhere it is enough to read it, which
+/// lets several users share a directory.
+fn open_to_lock(path: &Path) -> io::Result<File> {
+    let file = File::options().write(true).open(path);
+    match file {
+        Err(error) if error.kind() == ErrorKind::PermissionDenied => File::open(path),
+        file => file,
     }
 }
 
@@ -307,39 +326,29 @@ impl Drop for Workplace {
 fn clean(all: &Path, own: &Path) -> io::Result<()> {
     for entry in fs::read_dir(all)? {
         let path = entry?.path();
-        if path == own || path.extension().is_none_or(|it| it != "lock") {
-            continue;
-        }
-        // NFS only locks what is open for writing, see flock(2).
-        let lock = match File::options().write(true).open(&path) {
-            Ok(lock) => lock,
-            // Another process deleted it.
-            Err(error) if error.kind() == ErrorKind::NotFound => continue,
-            Err(error) => return Err(error),
-        };
-        if lock.try_lock().is_ok() {
-            let directory = path.with_extension("");
-            // If its process lives after all, because the file system does not pass on locks to
-            // other machines, it must not go on with half a directory.
-            let away = path.with_extension("old");
-            match fs::rename(&directory, &away) {
-                Err(error) if error.kind() != ErrorKind::NotFound => return Err(error),
-                _ => {}
-            }
-            remove(&away)?;
-            remove_file(&path)?;
+        if path != own && path.extension().is_some_and(|it| it == "lock") {
+            // It may be of another user, or another process deletes it now.
+            drop(clean_one(&path));
         }
     }
     Ok(())
 }
 
+/// Deletes the directory next to a lock, unless its process lives.
+fn clean_one(lock_path: &Path) -> io::Result<()> {
+    let lock = open_to_lock(lock_path)?;
+    lock.try_lock()?;
+    // If its process lives after all, because the file system does not pass on locks to other
+    // machines, it must not go on with half a directory.
+    let away = lock_path.with_extension("old");
+    unless_gone(fs::rename(lock_path.with_extension(""), &away))?;
+    remove(&away)?;
+    unless_gone(fs::remove_file(lock_path))
+}
+
 /// Deletes a directory, unless it is gone.
 fn remove(directory: &Path) -> io::Result<()> {
     unless_gone(fs::remove_dir_all(directory))
-}
-
-fn remove_file(path: &Path) -> io::Result<()> {
-    unless_gone(fs::remove_file(path))
 }
 
 fn unless_gone(result: io::Result<()>) -> io::Result<()> {
@@ -379,10 +388,10 @@ mod tests {
         let root = directory("twice");
         let [first, second] = [(); 2].map(|()| Store::open(&root).unwrap());
         let (record, same) = (make(&first, "a"), make(&second, "a"));
-        first.keep(&record).unwrap();
+        first.keep(record.clone()).unwrap();
         fs::remove_dir_all(root.join("run")).unwrap();
 
-        second.keep(&same).unwrap();
+        second.keep(same).unwrap();
 
         assert!(!root.join("run").exists());
         assert!(!second.unfinished("run").exists());
@@ -396,7 +405,7 @@ mod tests {
         let (record, same) = (make(&first, "a"), make(&second, "a"));
         let lock = first.lock().unwrap();
         std::thread::scope(|scope| {
-            scope.spawn(|| second.keep(&same).unwrap());
+            scope.spawn(|| second.keep(same).unwrap());
             // Time enough to look too early, and to put the dataset there.
             std::thread::sleep(std::time::Duration::from_millis(100));
             assert!(!root.join("run").exists());
@@ -409,17 +418,70 @@ mod tests {
     }
 
     #[test]
+    fn a_record_that_appears_meanwhile_is_never_replaced() {
+        let root = directory("appears");
+        fs::create_dir(&root).unwrap();
+        let path = root.join("run.json");
+        let store = Store::open(&root).unwrap();
+        let record = make(&store, "a");
+        store.discard("run");
+        let changed = |change: fn(&mut Record)| {
+            let mut record = record.clone();
+            change(&mut record);
+            serde_json::to_string(&record).unwrap()
+        };
+        for (there, expected) in [
+            (changed(|it| it.seed = 2), "of a run of seed 2"),
+            (changed(|it| it.scenario = "b".into()), "another scenario"),
+            (changed(|it| it.version = "0".into()), "version 0"),
+            (String::new(), "does not say how a run ended"),
+        ] {
+            fs::write(&path, &there).unwrap();
+            let error = store.keep(make(&store, "a")).unwrap_err();
+            assert!(error.contains(expected), "{error}");
+            assert_eq!(fs::read_to_string(&path).unwrap(), there);
+            assert!(!root.join("run").exists());
+            assert!(!store.unfinished("run").exists());
+        }
+        // The same run, only with another comment in the file. What is written there counts.
+        let same = changed(|it| it.sha256 = "b".into());
+        fs::write(&path, &same).unwrap();
+        assert_eq!(store.keep(make(&store, "a")).unwrap().sha256, "b");
+        assert_eq!(fs::read_to_string(&path).unwrap(), same);
+        drop(store);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    /// Only the user who made it can write to the file, unless the tests run as root.
+    #[cfg(unix)]
+    #[test]
+    fn a_lock_of_another_user_is_enough() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let root = directory("users");
+        drop(Store::open(&root).unwrap());
+        let mut rights = fs::metadata(root.join(LOCK)).unwrap().permissions();
+        rights.set_mode(0o444);
+        fs::set_permissions(root.join(LOCK), rights).unwrap();
+        let store = Store::open(&root).unwrap();
+        store.keep(make(&store, "a")).unwrap();
+        drop(store);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn another_dataset_is_not_replaced() {
         let root = directory("other");
         let [first, second] = [(); 2].map(|()| Store::open(&root).unwrap());
         let (record, other) = (make(&first, "a"), make(&second, "b"));
-        first.keep(&record).unwrap();
+        first.keep(record).unwrap();
+        // As if the first had been killed before it wrote this down.
+        fs::remove_file(root.join("run.json")).unwrap();
 
-        let error = second.keep(&other).unwrap_err();
+        let error = second.keep(other).unwrap_err();
 
         assert!(error.contains("holds something else"), "{error}");
         assert_eq!(fs::read(root.join("run/manifest.json")).unwrap(), b"a");
-        assert!(first.is_written(&record));
+        assert!(!root.join("run.json").exists());
         assert!(!second.unfinished("run").exists());
         fs::remove_dir_all(root).unwrap();
     }
@@ -443,7 +505,7 @@ mod tests {
                     fs::write(there.join(name), content).unwrap();
                 }
             }
-            assert_eq!(store.keep(&record).is_ok(), is_same, "{table}");
+            assert_eq!(store.keep(record).is_ok(), is_same, "{table}");
             fs::remove_dir_all(there).unwrap();
             drop(fs::remove_file(root.join("run.json")));
         }

@@ -135,11 +135,7 @@ impl Batch {
             .and_then(|seeds| seeds.checked_mul(sources.len()))
             .ok_or("these are more runs than this machine can count")?;
         let count = self.part.map_or(count, |part| part.count(count));
-        let open = |directory: &PathBuf| {
-            Store::open(directory)
-                .map_err(|error| format!("cannot record in {}: {error}", directory.display()))
-        };
-        let store = self.directory.as_ref().map(open).transpose()?;
+        let store = self.directory.as_deref().map(Store::open).transpose()?;
         let jobs = self.jobs.or_else(|| thread::available_parallelism().ok());
         let jobs = jobs.map_or(1, NonZeroUsize::get);
 
@@ -294,7 +290,7 @@ impl Batch {
         let ((), checksum) = recorded.inspect_err(|_| store.discard(&name))?;
         let (text, is_right) = outcome(&scenario, &simulation);
         let record = Record::new(&name, &scenario, is_right, text, checksum);
-        store.keep(&record)?;
+        let record = store.keep(record)?;
         Ok(ended(&record, Some(simulated)))
     }
 }
