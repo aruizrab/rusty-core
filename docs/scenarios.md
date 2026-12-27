@@ -58,8 +58,9 @@ that left by itself then uses the keys that it has. One that was removed forgets
 authenticated again (TS 24.501 §5.5.2.3.2), unless it had no connection when it was removed:
 the core cannot call it yet, so it does not learn of it. That is the exception: when an
 `open_session` or `close_session` makes it ask the core for a connection, or it says that it is
-[still there](#quiet-phones), the core tells it to register from the start, and it does so by itself. So with the usual
-time, a phone that was removed while it slept is registered again within an hour, and `sim` reports that at the end. A `register` at the same time as a
+[still there](#quiet-phones), the core tells it to register from the start, and it does so by
+itself. So with the usual time, a phone that was removed while it slept is registered again
+after an hour at most, and `sim` reports that at the end. A `register` at the same time as a
 `network_deregister` wins, because the core hears of the removal first.
 
 Every slice leads to one data network, `internet`. **Only IPv4 data sessions with it
@@ -333,20 +334,19 @@ A phone that moves tells the core when it comes to a gNB in another tracking are
 and updates its registration, so that the core knows where to call it.
 
 If none of its slices is in the area, the core rejects it. It then looks for a gNB in another tracking area and
-registers there at once. Data sessions that it lost by that stay closed. It does not come back to the area for 12 hours
-(TS 24.501 §5.3.13), also not in a handover. Without another gNB that it can hear, it waits until it comes to one. A
-phone with `requested_slices` gets another answer from the core, and [may come back](#slices-that-go-away) to the area at
-any time.
+registers there at once. Data sessions that it lost by that stay closed. It does not come back to the area for 12
+hours (TS 24.501 §5.3.13), also not in a handover. If its group has no gNB in another area, it waits for the 12 hours,
+or until it is told to `register`. A phone with `requested_slices` gets another answer from the core, and [may come
+back](#slices-that-go-away) to the area at any time.
 
 What a phone sends at the very moment when the gNB lets it go is lost. It repeats a request to open or close
 a data session at once, on a new connection. A packet is gone. A phone that was leaving has left, but the core
 takes it for registered until it comes back or was silent for too long.
 
-A phone without a connection connects every 54 minutes to say that it is still there. If the core hears nothing for four
+A phone without a connection connects every hour to say that it is still there. If the core hears nothing for four
 minutes longer than that, it does not call the phone any more. After the same time once more, it gives the phone up and
 ends its data sessions. In the section `network`, `periodic_update` sets another time. Phones can only be told 1 to 31
-times `2s`, `30s`, `1min`, `10min`, `1h`, `10h` or `320h` (TS 24.008 §10.5.7.4a). 54 minutes are none of those, but
-phones use them by themselves if the network says nothing (TS 24.501 §10.2), so `54min` is allowed too.
+times `2s`, `30s`, `1min`, `10min`, `1h`, `10h` or `320h` (TS 24.008 §10.5.7.4a).
 
 A phone that hears nothing, for example because of a fault, does not learn that the core gave it up. At the end of
 a run, `sim` does not count it as registered, and does not count its data sessions.

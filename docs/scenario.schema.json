@@ -683,7 +683,7 @@
         },
         "periodic_update": {
           "$ref": "#/$defs/Time",
-          "description": "How often a phone without a connection says that it is still there, which is every 54\nminutes if absent. If it is silent for longer, the core gives it up."
+          "description": "How often a phone without a connection says that it is still there, which is every hour\nif absent. If it is silent for longer, the core gives it up."
         },
         "plmn": {
           "description": "Mobile country code and network code, such as \"999-70\".",

@@ -29,6 +29,7 @@ use crate::{
     n2::send_ngap,
     nas_transport::{FirstRequest, first_request, read_unverified, uses_new_keys},
     phones::{Registration, Repaired, Request, Step},
+    reachability::for_phones,
     refusal::{no_slices, refusal_by_ausf, refusal_by_udm},
     slices,
 };
@@ -811,7 +812,7 @@ impl Amf {
             allowed_slices: Some(registration.allowed_slices.clone()),
             refused_slices: request.refused_slices.clone(),
             sessions: supi.map(|supi| self.sessions.of(supi).into_iter().collect()),
-            periodic_update_timer: crate::reachability::for_phones(self.config.periodic_update),
+            periodic_update_timer: Some(for_phones(self.config.periodic_update)),
         })
     }
 

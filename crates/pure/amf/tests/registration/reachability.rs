@@ -22,8 +22,8 @@ use crate::{
 
 const MINUTE: Duration = Duration::from_mins(1);
 /// The mobile reachable timer, and the implicit de-registration timer.
-const LIMIT: Duration = Duration::from_mins(58);
-const JUST_BEFORE: Duration = Duration::from_mins(57);
+const LIMIT: Duration = Duration::from_mins(64);
+const JUST_BEFORE: Duration = Duration::from_mins(63);
 
 /// What a phone says that is still there.
 fn still_there(network: &Network) -> RegistrationRequest {
@@ -121,11 +121,10 @@ fn a_phone_that_left_is_not_waited_for() {
     assert_nobody_is_watched(&network);
 }
 
-/// The usual time cannot be written in the message (TS 24.008 §10.5.7.4a), and is what a phone
-/// takes that hears of none.
+/// TS 24.501 §8.2.7.16: also if it is the usual time.
 #[test]
 fn phones_hear_how_often_to_say_it() {
-    for (minutes, expected) in [(54, None), (10, Some(Timer::Seconds(600)))] {
+    for minutes in [60, 10] {
         let network = Network::with_config(rusty_core_amf::Config {
             periodic_update: MINUTE * minutes,
             ..config()
@@ -133,7 +132,8 @@ fn phones_hear_how_often_to_say_it() {
         let (mut network, mut phone) = network.secure();
         let log = network.finish(&mut phone, nas::SecurityModeComplete::default());
         let accept = open_accept(&mut phone, &log);
-        assert_eq!(accept.periodic_update_timer, expected);
+        let seconds = u64::from(minutes) * 60;
+        assert_eq!(accept.periodic_update_timer, Some(Timer::Seconds(seconds)));
         network.uplink(phone.protect(&RegistrationComplete.into()).unwrap());
         network.disconnect();
         assert_eq!(network.wait(MINUTE * (minutes * 2 + 7)).reported, []);

@@ -47,9 +47,9 @@ const DEFAULT_EVERY: Duration = Duration::from_millis(100);
 /// Our choice. There are more than ten measurements for each interval, also if nothing happens.
 pub(crate) const MIN_MEASURE_EVERY: Duration = Duration::from_millis(1);
 /// Our choice. With less, the phone could be let go while the core still answers it.
-/// T3512 of a network that does not name another (TS 24.501 §10.2).
-const DEFAULT_PERIODIC_UPDATE: Duration = Duration::from_mins(54);
 const MIN_INACTIVITY: Duration = Duration::from_secs(1);
+/// The same as in the AMF.
+const DEFAULT_PERIODIC_UPDATE: Duration = Duration::from_hours(1);
 
 /// A Rusty Core scenario: one complete experiment.
 #[derive(Deserialize, JsonSchema)]
@@ -102,8 +102,8 @@ struct NetworkFile {
     #[serde(default, deserialize_with = "present")]
     #[schemars(with = "NssfFile", transform = without_default)]
     nssf: Option<NssfFile>,
-    /// How often a phone without a connection says that it is still there, which is every 54
-    /// minutes if absent. If it is silent for longer, the core gives it up.
+    /// How often a phone without a connection says that it is still there, which is every hour
+    /// if absent. If it is silent for longer, the core gives it up.
     #[serde(default, deserialize_with = "present")]
     #[schemars(with = "Time", transform = without_default)]
     periodic_update: Option<Spanned<Time>>,
@@ -716,7 +716,7 @@ pub(crate) fn check_periodic_update(every: Option<&Spanned<Time>>, problems: &mu
     let time = every.value.0;
     let is_whole = time.subsec_nanos() == 0;
     let is_possible = is_whole && nas::Timer::Seconds(time.as_secs()).fits_periodic_updates();
-    if !is_possible && time != DEFAULT_PERIODIC_UPDATE {
+    if !is_possible {
         let message = "phones cannot be told this time. `periodic_update` has to be 1 to 31 times \
                        `2s`, `30s`, `1min`, `10min`, `1h`, `10h` or `320h`";
         problems.add(every.referenced, message.to_owned());

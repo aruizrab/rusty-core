@@ -671,7 +671,7 @@ fn told_there(log: &Log, phone: &mut SecurityContext) -> ConfigurationUpdateComm
     }
 }
 
-/// The phone may not know that it left its registration area (issue #404), so it does not ask.
+/// In a real network, a phone can take a while until it notices that it left its registration area.
 #[test]
 fn a_phone_that_moved_hears_of_the_slices_of_its_new_area() {
     let (mut network, mut phone) = movable();

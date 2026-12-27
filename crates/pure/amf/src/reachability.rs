@@ -15,8 +15,10 @@ use serde::{Deserialize, Serialize};
 
 use crate::{Amf, Departure, Timer, phones::Reach};
 
-/// T3512, unless the network names another value (§10.2).
-pub const PERIODIC_UPDATE: Duration = Duration::from_mins(54);
+/// T3512, unless the configuration names another value. That is our choice. A phone that is told
+/// nothing takes 54 minutes (§10.2), but the network has to tell it (§8.2.7.16), and no message can
+/// say 54 minutes.
+pub const PERIODIC_UPDATE: Duration = Duration::from_hours(1);
 /// How much longer than T3512 the mobile reachable timer and the implicit de-registration timer
 /// run each.
 pub(crate) const LONGER: Duration = Duration::from_mins(4);
@@ -46,16 +48,15 @@ impl Silent {
     }
 }
 
-/// What a Registration Accept says about T3512. The usual value cannot be written in it, but holds
-/// for a phone that hears of no other.
-pub(crate) fn for_phones(every: Duration) -> Option<nas::Timer> {
-    (every != PERIODIC_UPDATE).then_some(nas::Timer::Seconds(every.as_secs()))
+/// What a Registration Accept says about T3512.
+pub(crate) const fn for_phones(every: Duration) -> nas::Timer {
+    nas::Timer::Seconds(every.as_secs())
 }
 
 /// Phones can be told only some values.
 pub(crate) fn check(every: Duration) -> Result<(), EncodeError> {
     let is_whole = every.subsec_nanos() == 0;
-    if is_whole && for_phones(every).is_none_or(nas::Timer::fits_periodic_updates) {
+    if is_whole && for_phones(every).fits_periodic_updates() {
         Ok(())
     } else {
         Err(EncodeError::Invalid("periodic_update"))
