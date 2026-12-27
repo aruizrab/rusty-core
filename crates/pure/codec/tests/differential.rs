@@ -1,5 +1,9 @@
 //! Our NGAP octets against those of another implementation, which was generated
 //! from the ASN.1 of the specification.
+//!
+//! `oxirush-ngap` reads and writes with `oxirush-aper`, as our codec does. So this finds a wrong
+//! element, order or limit, but not a fault in how numbers, lengths and fragments are encoded.
+//! For that there are the messages in `captured.rs` and `scripts/check-wireshark.sh`.
 
 #![expect(
     clippy::unwrap_used,

@@ -11,6 +11,7 @@ seconds=${1:-60}
 # The first word of a line names the target, the rest is the message.
 {
   cargo run --quiet --locked -p rusty-core-codec --example samples
+  cargo run --quiet --locked -p rusty-core-codec --example samples -- long
   grep -v '^#' crates/pure/codec/tests/fixtures/ngap.tsv | cut -f3 | sed 's/^/ngap /'
   grep -v '^#' crates/pure/codec/tests/fixtures/nas.tsv | cut -f3 | sed 's/^/nas /'
   grep -v '^#' crates/pure/codec/tests/fixtures/nas.tsv | cut -f4 | sed 's/^/nas /'
@@ -70,8 +71,12 @@ done
 # the others, and still fails the script.
 run_target() {
   set -o pipefail
+  # NGAP splits what is longer than 16,383 octets into fragments. Other targets do without
+  # such long inputs, which are slow.
+  max_len=4096
+  [[ $1 != ngap ]] || max_len=20000
   cargo fuzz run --sanitizer none "$1" -- \
-    -max_total_time="$seconds" -max_len=4096 -timeout=5 -print_final_stats=1 2>&1 | sed -u "s/^/$1: /" || {
+    -max_total_time="$seconds" -max_len="$max_len" -timeout=5 -print_final_stats=1 2>&1 | sed -u "s/^/$1: /" || {
     echo "$1: failed"
     return 1
   }
