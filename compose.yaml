@@ -6,7 +6,6 @@ name: rusty-core
 
 x-core: &core
   build: .
-  image: rusty-core
   # It gets no rights but the one for its own SCTP (docs/sctp.md).
   cap_drop: [ALL]
   cap_add: [NET_RAW]
@@ -16,7 +15,6 @@ x-core: &core
 
 x-ueransim: &ueransim
   build: deploy/ueransim
-  image: rusty-core-ueransim
   volumes: ["./deploy/ueransim:/etc/ueransim:ro"]
 
 services:
