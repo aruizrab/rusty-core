@@ -1,7 +1,7 @@
 //! What the phone does with a challenge once its SIM has checked it
 //! (TS 33.501 §6.1.3.1 and §6.1.3.2).
 
-use alloc::string::ToString;
+use alloc::{collections::BTreeSet, string::ToString, vec::Vec};
 use core::array;
 
 use rusty_core_codec::{
@@ -101,12 +101,15 @@ pub(crate) enum EapReaction {
 }
 
 /// Reads a request of EAP, and answers it as the peer of EAP-AKA' (TS 24.501 §5.4.1.2.2).
+/// `offered` are the key derivation functions of the last genuine challenge of this
+/// authentication, if there was one.
 pub(crate) fn react(
     sim: &mut SimCard,
     supi: Supi,
     network: Plmn,
     request: &Packet,
     abba: &[u8],
+    offered: &mut Option<Vec<u16>>,
 ) -> EapReaction {
     let id = request.identifier();
     let refuse = |response, reason| EapReaction::Refuse { response, reason };
@@ -115,6 +118,8 @@ pub(crate) fn react(
     let challenge = match eap::Message::read(request) {
         Ok(eap::Message::ChallengeRequest(challenge)) => challenge,
         Ok(eap::Message::NotificationRequest(_)) => {
+            // The authentication has failed, and the next one starts anew.
+            *offered = None;
             return EapReaction::Respond(eap::notification_response(id));
         }
         Err(Unreadable::OtherMethod) if request.is_request() => {
@@ -123,11 +128,15 @@ pub(crate) fn react(
         Err(Unreadable::Malformed) if request.is_request() => return unusable(),
         Ok(_) | Err(_) => return EapReaction::Ignore,
     };
-    // Another function, or none that both sides chose, counts as a wrong AUTN (RFC 5448 §3.2 and
-    // TS 24.501 §5.4.1.2.2.12). So does another network (§5.4.1.2.2.4).
+    // Another function counts as a wrong AUTN (RFC 5448 §3.2 and TS 24.501 §5.4.1.2.2.12). So does
+    // another network (§5.4.1.2.2.4).
     let network = ServingNetworkName::from(network).to_string();
-    if challenge.kdfs != [KDF] || challenge.network != network.as_bytes() {
+    if !starts_with_ours(&challenge.kdfs) || challenge.network != network.as_bytes() {
         return not_accepted();
+    }
+    // The network may not change its offer (RFC 5448 §3.2).
+    if (offered.as_ref()).is_some_and(|before| *before != challenge.kdfs) {
+        return unusable();
     }
     let autn = Autn::new(challenge.autn);
     let Accepted { res, ck, ik } = match sim.check(&challenge.rand, &autn) {
@@ -135,6 +144,7 @@ pub(crate) fn react(
         Err(Refused::WrongCode) => return not_accepted(),
         Err(Refused::WrongNumber { auts }) => {
             let response = eap::synchronization_failure(id, auts, &challenge.kdfs);
+            *offered = Some(challenge.kdfs);
             return refuse(response, EapRefusal::WrongSequenceNumber);
         }
     };
@@ -146,8 +156,17 @@ pub(crate) fn react(
     if !request.is_authentic(&k_aut) {
         return unusable();
     }
+    *offered = Some(challenge.kdfs);
     EapReaction::Accept {
         response: eap::challenge_response(id, &res, &k_aut),
         k_amf: k_amf(&k_ausf, supi, &network, abba),
     }
+}
+
+/// Whether the network would like best the key derivation function that we have, and offers none
+/// twice (RFC 5448 §3.2). If another one comes first, we could ask for ours there, but in 5G that
+/// counts as a wrong AUTN (TS 24.501 §5.4.1.2.2.12).
+fn starts_with_ours(kdfs: &[u16]) -> bool {
+    let mut seen = BTreeSet::new();
+    kdfs.first() == Some(&KDF) && kdfs.iter().all(|kdf| seen.insert(kdf))
 }
