@@ -48,7 +48,9 @@ use rusty_core_codec::{
     traffic::{IpPacket, TunnelDatagram},
 };
 use rusty_core_node::NodeId;
-use rusty_core_smf::{self as smf, AddressRange, Command, DataNetwork, Event, Message, Smf};
+use rusty_core_smf::{
+    self as smf, AddressRange, Command, DataNetwork, Event, Message, NotForwarded, Smf,
+};
 use rusty_core_types::{Dnn, PduSessionId, Qfi, Supi, Teid};
 use rusty_core_upf as upf;
 
@@ -2844,6 +2846,16 @@ fn relay_of_upf(core: &Core) -> Option<(Teid, pfcp::Tunnel)> {
 }
 
 impl Core {
+    /// Why packets were not forwarded, since the last look.
+    fn not_forwarded(&mut self) -> Vec<NotForwarded> {
+        let events = std::mem::take(&mut self.network.smf_events);
+        let reasons = events.into_iter().filter_map(|event| match event {
+            smf::Event::NotForwarded { reason, .. } => Some(reason),
+            _ => None,
+        });
+        reasons.collect()
+    }
+
     /// The old gNB wants to hand the phone over, and the new one says this. The answer to that can
     /// have to wait for the UPF.
     fn prepare(&mut self, context: SmContextRef, said: FromGnb) {
@@ -2897,6 +2909,7 @@ fn packets_that_were_left_behind_go_through_the_upf() {
     assert_eq!(gnb_of_upf(&core), Some(NEW_GNB));
     core.network.run(SECONDS * 300);
     assert_eq!(core.sent(), []);
+    assert_eq!(core.not_forwarded(), []);
 }
 
 /// TS 38.413 §9.3.4.14: the old gNB can say that it reaches the new one.
@@ -2983,6 +2996,7 @@ fn a_upf_can_refuse_to_pass_packets_on() {
     core.prepare(context, wants_all());
     core.upf_refuses(&caught, pfcp::Cause::RequestRejected);
     assert_eq!(commanded(core.updated().0), NOT_FORWARDED);
+    assert_eq!(core.not_forwarded(), [NotForwarded::Refused]);
     // The session works on.
     let answer = core.hand_over(context, HandoverState::Completed, None);
     assert_eq!(answer, DONE);
@@ -3078,6 +3092,7 @@ fn a_slow_upf_does_not_stop_a_handover() {
     assert_eq!(core.sent(), []);
     core.network.run(Duration::from_millis(1));
     assert_eq!(commanded(core.updated().0), NOT_FORWARDED);
+    assert_eq!(core.not_forwarded(), [NotForwarded::TooSlow]);
     core.say_in_handover(context, HandoverState::Completed, None);
     // The tunnel comes too late and goes at once.
     core.network.run(Duration::from_millis(500));
@@ -3113,8 +3128,10 @@ fn a_handover_does_not_wait_while_the_upf_works_on_the_last_tunnel() {
     core.prepare(context, wants_all());
     core.network.run(Duration::from_millis(700));
     assert_eq!(commanded(core.updated().0), NOT_FORWARDED);
+    core.not_forwarded();
     core.prepare(context, wants_all());
     assert_eq!(commanded(core.updated().0), NOT_FORWARDED);
+    assert_eq!(core.not_forwarded(), [NotForwarded::Busy]);
 
     let mut core = Core::new();
     let context = core.opened(1);
@@ -3125,6 +3142,7 @@ fn a_handover_does_not_wait_while_the_upf_works_on_the_last_tunnel() {
         .unwrap();
     core.prepare(context, wants_all());
     assert_eq!(commanded(core.updated().0), NOT_FORWARDED);
+    assert_eq!(core.not_forwarded(), [NotForwarded::Busy]);
 }
 
 /// TS 29.244 §6.4: the UPF can get several requests at once.

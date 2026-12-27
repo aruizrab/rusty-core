@@ -17,7 +17,7 @@ use rusty_core_types::Qfi;
 use serde::{Deserialize, Serialize};
 
 use super::{Asker, DataSession, answer_update, handover::refused};
-use crate::{Smf, Timer, rules};
+use crate::{Event, NotForwarded, Smf, Timer, rules};
 
 /// How long a handover waits for the UPF. Our choice: longer than it takes to repeat a lost request
 /// (`ANSWER_TIMEOUT` of the delivery), and shorter than the second after which our AMF gives up.
@@ -88,6 +88,7 @@ impl Smf {
             return false;
         };
         let Some(seid) = session.user_plane else {
+            self.does_not_forward(id, NotForwarded::Busy, ctx);
             return false;
         };
         // One from the handover before is of no use any more.
@@ -95,10 +96,14 @@ impl Smf {
             None => false,
             Some(RelayStage::Ready) => true,
             // The UPF is slow, so it is no use to wait.
-            Some(RelayStage::Creating { .. } | RelayStage::Removing) => return false,
+            Some(RelayStage::Creating { .. } | RelayStage::Removing) => {
+                self.does_not_forward(id, NotForwarded::Busy, ctx);
+                return false;
+            }
         };
         let request = rules::relay(there, has_old);
         if self.change_relay(seid, request, ctx).is_err() {
+            self.does_not_forward(id, NotForwarded::Busy, ctx);
             return false;
         }
         let relay = Relay {
@@ -110,6 +115,18 @@ impl Smf {
         };
         self.set_relay(id, Some(relay), ctx);
         true
+    }
+
+    /// The phone moves without the packets that it left behind.
+    fn does_not_forward(&self, id: SmContextRef, reason: NotForwarded, ctx: &mut Ctx<'_, Self>) {
+        if let Some(data) = self.data_sessions.contexts.get(&id) {
+            let (supi, session) = (data.supi, data.session);
+            ctx.emit(|| Event::NotForwarded {
+                supi,
+                session,
+                reason,
+            });
+        }
     }
 
     /// Notes how far the tunnel is. The timer of the one before is of no use any more.
@@ -154,6 +171,9 @@ impl Smf {
         });
         self.set_relay(id, ready, ctx);
         if let Some(waiting) = waiting {
+            if created.is_none() {
+                self.does_not_forward(id, NotForwarded::Refused, ctx);
+            }
             answer(waiting, created.and_then(rules::relay_tunnel), ctx);
         }
         if is_late {
@@ -163,6 +183,11 @@ impl Smf {
 
     /// The UPF takes too long, or the old gNB sends nothing any more (TS 23.502 §4.9.1.3.3, step 15).
     pub(crate) fn relay_expired(&mut self, id: SmContextRef, ctx: &mut Ctx<'_, Self>) {
+        let session = self.data_sessions.contexts.get(&id);
+        let stage = session.and_then(|session| Some(&session.relay.as_ref()?.stage));
+        if matches!(stage, Some(RelayStage::Creating { .. })) {
+            self.does_not_forward(id, NotForwarded::TooSlow, ctx);
+        }
         self.relay_not_needed(id, ctx);
     }
 
