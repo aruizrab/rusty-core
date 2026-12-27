@@ -13,7 +13,7 @@ fn readable(yaml: &str) -> bool {
     let k_amf = KAmf::from_bytes([1; 32]);
     let mut network = SecurityContext::new(Side::Network, &k_amf, nas_ciphering(&scenario));
     let cause = GmmCause::PlmnNotAllowed;
-    let message = Message::from(RegistrationReject { cause });
+    let message = Message::from(RegistrationReject::new(cause));
     let sent = network.protect(&message).expect("a valid message");
     sent.ends_with(&message.encode().expect("a valid message"))
 }

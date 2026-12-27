@@ -71,6 +71,7 @@ impl Amf {
             capability,
             old_key_set: Some(key_set),
             slices: Vec::new(),
+            refused_slices: Vec::new(),
             resend: false,
             whole: Vec::new(),
             says_sessions: false,
