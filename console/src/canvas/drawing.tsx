@@ -212,7 +212,7 @@ export function NetworkCanvas({
       event.preventDefault();
       event.stopPropagation();
       hand.current.isMoving = false;
-      select(key);
+      choose(key);
       return;
     }
     const way = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] }[event.key];
@@ -261,6 +261,11 @@ export function NetworkCanvas({
     if (run.roles[node] === "gnb") apartGnb.value = node;
     else onFollow(node);
     selected.value = `node ${run.nodes[node]}`;
+  };
+  /** With the mouse or the keyboard. A phone that has a mark only while it does something keeps it by being followed. */
+  const choose = (key: string) => {
+    if (hand.current.isMoving || net.marks.some((mark) => mark.key === key)) select(key);
+    else pick(speaker);
   };
   const isLive = (at: number) => ends?.includes(at) ?? false;
   // Phones on the map stand in front of the gNBs.
@@ -318,8 +323,7 @@ export function NetworkCanvas({
               isLit={lit?.marks.has(at) ?? false}
               // A single column of groups next to the map has room for the words.
               isFar={isFar && !(net.plot && mark.isGroup && !hasColumns)}
-              // A phone that has a mark only while it does something keeps it by being followed.
-              onSelect={() => (at < net.marks.length || hand.current.isMoving ? select(mark.key) : pick(speaker))}
+              onSelect={() => choose(mark.key)}
             />
           ))}
           <Away marks={marks} />
