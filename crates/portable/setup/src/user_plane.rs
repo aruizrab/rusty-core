@@ -218,8 +218,8 @@ pub(crate) fn smf(
     address: Ipv4Addr,
     upfs: &[UpfPlace],
     choice: UpfChoice,
-    udm: NodeId,
-    pcf: Option<NodeId>,
+    (udm, pcf): (NodeId, Option<NodeId>),
+    inactivity_timer: Option<Duration>,
     epoch: Timestamp,
 ) -> Smf {
     // A session cannot end at a UPF that reaches no server itself.
@@ -265,6 +265,7 @@ pub(crate) fn smf(
         udm,
         pcf,
         networks: networks.collect(),
+        inactivity_timer,
         epoch,
     })
     .expect("each slice and UPF has addresses of its own")

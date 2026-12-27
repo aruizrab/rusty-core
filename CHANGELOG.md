@@ -117,6 +117,9 @@ says how a new section is made.
   that the network has ended it. In the events of a run, its timer `PowerOff` is now `Release`.
 - The last line of `sim` no longer counts phones as registered that the core has forgotten in a restart, and the control
   API counts neither these nor those that the core has given up.
+- A data session through which nothing goes can give its radio back while its phone stays connected, with the new key
+  [`session_inactivity_timer`](docs/scenarios.md#quiet-phones) of `network`.
+- The UPF can count the traffic and time of a session for an SMF, and stop a session at a quota.
 
 ## [0.3.0] - 2026-12-28
 

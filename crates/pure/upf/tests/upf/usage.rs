@@ -55,7 +55,7 @@ fn update(id: UrrId) -> UpdateUrr {
     }
 }
 
-fn all_of(octets: u64) -> Volume {
+fn total(octets: u64) -> Volume {
     Volume {
         total: Some(octets),
         ..Volume::default()
@@ -212,7 +212,7 @@ fn amount(report: &UsageReport) -> u64 {
 #[test]
 fn reports_a_volume_whenever_it_is_reached() {
     let mut rule = urr(FIRST, VOLUME, ReportingTriggers::VOLTH);
-    rule.volume_threshold = Some(all_of(96));
+    rule.volume_threshold = Some(total(96));
     let mut upf = Measuring::new(vec![rule]);
     upf.wait_until(5);
     assert_eq!((upf.uplink(1), upf.downlink(1)), (1, 1));
@@ -301,7 +301,7 @@ fn each_direction_has_its_own_limit() {
 #[test]
 fn counts_what_a_packet_stands_for() {
     let mut rule = urr(FIRST, VOLUME, ReportingTriggers::VOLTH);
-    rule.volume_threshold = Some(all_of(1000));
+    rule.volume_threshold = Some(total(1000));
     let mut upf = Measuring::new(vec![rule]);
     let amount = Amount {
         packets: 100,
@@ -321,7 +321,7 @@ fn counts_what_a_packet_stands_for() {
 #[test]
 fn nothing_passes_after_the_quota() {
     let mut rule = urr(FIRST, VOLUME, ReportingTriggers::VOLQU);
-    rule.volume_quota = Some(all_of(64));
+    rule.volume_quota = Some(total(64));
     let mut upf = Measuring::new(vec![rule]);
     assert_eq!(upf.uplink(3), 2);
     let (session, reason) = (Some(upf.upf.id), DropReason::QuotaUsedUp);
@@ -338,7 +338,7 @@ fn nothing_passes_after_the_quota() {
 
     // The SMF gives more, and in the end nothing.
     let more = |quota| UpdateUrr {
-        volume_quota: Some(all_of(quota)),
+        volume_quota: Some(total(quota)),
         ..update(FIRST)
     };
     upf.update(more(32));
@@ -354,8 +354,8 @@ fn a_quota_can_follow_a_threshold() {
     let both = ReportingTriggers::VOLTH | ReportingTriggers::VOLQU;
     for (triggers, last) in [(both, true), (ReportingTriggers::VOLTH, false)] {
         let mut rule = urr(FIRST, VOLUME, triggers);
-        rule.volume_threshold = Some(all_of(64));
-        rule.volume_quota = Some(all_of(96));
+        rule.volume_threshold = Some(total(64));
+        rule.volume_quota = Some(total(96));
         let mut upf = Measuring::new(vec![rule]);
         assert_eq!(upf.uplink(9), 3);
         let mut expected = vec![(0, UsageReportTrigger::VOLTH, 64)];
@@ -442,8 +442,8 @@ fn other_reports_count_for_the_limits() {
     let triggers = ReportingTriggers::PERIO | ReportingTriggers::VOLTH | ReportingTriggers::VOLQU;
     let mut rule = urr(FIRST, VOLUME, triggers);
     rule.period = Some(10);
-    rule.volume_threshold = Some(all_of(96));
-    rule.volume_quota = Some(all_of(160));
+    rule.volume_threshold = Some(total(96));
+    rule.volume_quota = Some(total(160));
     let mut upf = Measuring::new(vec![rule]);
     upf.uplink(2);
     upf.wait_until(11);
@@ -460,11 +460,11 @@ fn other_reports_count_for_the_limits() {
 #[test]
 fn a_new_threshold_counts_from_the_last_report() {
     let mut rule = urr(FIRST, VOLUME, ReportingTriggers::VOLTH);
-    rule.volume_threshold = Some(all_of(1000));
+    rule.volume_threshold = Some(total(1000));
     let mut upf = Measuring::new(vec![rule]);
     upf.uplink(3);
     let lower = |threshold| UpdateUrr {
-        volume_threshold: Some(all_of(threshold)),
+        volume_threshold: Some(total(threshold)),
         ..update(FIRST)
     };
     upf.update(lower(128));
@@ -483,7 +483,7 @@ fn answers_queries() {
     let rules: Vec<_> = rules
         .into_iter()
         .map(|rule| CreateUrr {
-            volume_threshold: Some(all_of(1000)),
+            volume_threshold: Some(total(1000)),
             ..rule
         })
         .collect();
@@ -516,7 +516,7 @@ fn answers_queries() {
 #[test]
 fn reports_for_the_last_time() {
     let rule = |id| CreateUrr {
-        volume_threshold: Some(all_of(1000)),
+        volume_threshold: Some(total(1000)),
         ..urr(id, VOLUME, ReportingTriggers::VOLTH)
     };
     // The rule goes, also from the detection rules.
@@ -579,7 +579,7 @@ fn stops_with_the_association() {
 #[test]
 fn does_not_count_what_it_drops() {
     let mut rule = urr(FIRST, VOLUME, ReportingTriggers::VOLTH);
-    rule.volume_threshold = Some(all_of(1));
+    rule.volume_threshold = Some(total(1));
     let mut upf = Measuring::new(vec![rule]);
     let request = with(modification(), |request| {
         request.update_fars = vec![with(update_far(DOWNLINK.into(), None), |far| {
@@ -595,7 +595,7 @@ fn does_not_count_what_it_drops() {
 #[test]
 fn counts_buffered_packets_later() {
     let mut rule = urr(FIRST, VOLUME, ReportingTriggers::VOLTH);
-    rule.volume_threshold = Some(all_of(64));
+    rule.volume_threshold = Some(total(64));
     let mut upf = Measuring::new(vec![rule]);
     let act = |action| {
         with(modification(), |request| {
@@ -624,7 +624,9 @@ fn notices_a_silent_session() {
     upf.uplink(1);
     upf.wait_until(13);
     assert_eq!(upf.reports, []);
-    // Once, until a packet comes.
+    // Once, until a packet comes, whatever else changes.
+    upf.wait_until(50);
+    upf.modify(modification());
     upf.wait_until(100);
     assert_eq!(upf.reports, [silent(14)]);
     upf.downlink(1);
@@ -650,7 +652,7 @@ fn notices_a_silent_session() {
 fn refuses_what_it_cannot_measure() {
     let volume = |change: fn(&mut CreateUrr)| {
         let mut rule = urr(FIRST, VOLUME, ReportingTriggers::VOLTH);
-        rule.volume_threshold = Some(all_of(9));
+        rule.volume_threshold = Some(total(9));
         change(&mut rule);
         vec![rule]
     };
@@ -676,7 +678,7 @@ fn refuses_what_it_cannot_measure() {
         |it| {
             // The change before that does not count either.
             let good = UpdateUrr {
-                volume_quota: Some(all_of(0)),
+                volume_quota: Some(total(0)),
                 ..update(SECOND)
             };
             it.update_urrs = vec![good, update(FIRST)];
@@ -717,13 +719,13 @@ fn refuses_what_it_cannot_measure() {
 fn zero_is_no_threshold() {
     let triggers = ReportingTriggers::VOLTH | ReportingTriggers::TIMTH | ReportingTriggers::PERIO;
     let mut rule = urr(FIRST, VOLUME | TIME, triggers);
-    (rule.volume_threshold, rule.time_threshold, rule.period) = (Some(all_of(0)), Some(0), Some(0));
+    (rule.volume_threshold, rule.time_threshold, rule.period) = (Some(total(0)), Some(0), Some(0));
     let mut upf = Measuring::new(vec![rule]);
     upf.uplink(1);
     upf.wait_until(100);
     assert_eq!(upf.reports, []);
     let zero = UpdateUrr {
-        volume_threshold: Some(all_of(0)),
+        volume_threshold: Some(total(0)),
         time_threshold: Some(0),
         period: Some(0),
         ..update(FIRST)
@@ -738,7 +740,7 @@ fn zero_is_no_threshold() {
 #[test]
 fn a_lost_report_is_noticed() {
     let mut rule = urr(FIRST, VOLUME, ReportingTriggers::VOLTH);
-    rule.volume_threshold = Some(all_of(32));
+    rule.volume_threshold = Some(total(32));
     let mut upf = Measuring::new(vec![rule]);
     upf.upf.uplink(&from_phone());
     let mut events = Vec::new();

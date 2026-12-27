@@ -56,7 +56,7 @@ impl Smf {
             (HandoverState::Prepared, None, Some(FromGnb::HandoverAccepted(transfer))) => {
                 self.handover_accepted(id, update, transfer, ctx);
                 // If it cannot go on, a change of the policy can.
-                return self.apply_policy(id, ctx);
+                return self.goes_on(id, ctx);
             }
             // The phone can still move without this session. Then the AMF has it suspended.
             (HandoverState::Prepared, None, Some(FromGnb::HandoverRefused(_))) => {
@@ -86,7 +86,7 @@ impl Smf {
         }
         self.answer_update(update, result, ctx);
         // The policy can have changed while the phone was about to move.
-        self.apply_policy(id, ctx);
+        self.goes_on(id, ctx);
     }
 
     fn set_handover(&mut self, id: SmContextRef, handover: Option<Handover>) {
@@ -178,7 +178,7 @@ impl Smf {
         else {
             self.set_handover(id, None);
             self.answer_update(update, Err(update_error(Error::SystemFailure)), ctx);
-            return self.apply_policy(id, ctx);
+            return self.goes_on(id, ctx);
         };
         self.connect(id, seid, tunnel, (update, Way::HandedOver), ctx);
     }
@@ -201,7 +201,19 @@ impl Smf {
         match session.map(|session| (&mut session.stage, session.user_plane)) {
             // If the old gNB was setting it up, for the first time or again, its answer comes later or
             // never. It did so before it sent the phone away, or the new one would not have the session.
-            Some((Stage::Active | Stage::Activating | Stage::Offering(_), Some(seid))) => {
+            // If the session was quiet, the phone left before the old gNB let go of it.
+            Some((
+                Stage::Active
+                | Stage::Activating
+                | Stage::Offering(_)
+                | Stage::Suspended
+                | Stage::Suspending {
+                    update: None,
+                    then_activate: None,
+                    ..
+                },
+                Some(seid),
+            )) => {
                 self.connect(id, seid, tunnel, (update, Way::Switched), ctx);
             }
             // The UPF is still busy with the tunnel before.

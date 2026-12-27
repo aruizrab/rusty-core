@@ -826,6 +826,10 @@
           },
           "type": "object"
         },
+        "session_inactivity_timer": {
+          "$ref": "#/$defs/Time",
+          "description": "After how long without a packet a data session gives its radio back, although the phone is\nconnected: whole seconds. If absent, never."
+        },
         "slices": {
           "description": "Slices that every gNB supports and every phone may use.",
           "items": {

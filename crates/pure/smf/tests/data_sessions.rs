@@ -57,6 +57,9 @@ use rusty_core_upf as upf;
 /// The PCF decides what a session may do, and changes that.
 #[path = "data_sessions/policy.rs"]
 mod policy;
+/// Sessions through which nothing goes.
+#[path = "data_sessions/quiet.rs"]
+mod quiet;
 
 const AMF: NodeId = NodeId::new(6, 0);
 const OTHER_AMF: NodeId = NodeId::new(6, 1);
@@ -255,6 +258,7 @@ impl Core {
                     | Event::DataSessionNotChanged { .. }
                     | Event::UpfChosen { .. }
                     | Event::NoUpf { .. }
+                    | Event::DataSessionQuiet { .. }
             )
         });
         events
@@ -3892,8 +3896,13 @@ fn a_tunnel_that_cannot_follow_stays() {
     }
     assert_eq!(gnb_of_upf(&core), Some(GNB));
 
-    let (mut core, context, _) = suspended();
-    refused(&mut core, context, has_moved(1), nsmf::Error::SystemFailure);
+    // The AMF said that the phone has no connection, and the UPF is not done with that.
+    core.suspend(context);
+    core.update_from(AMF, context, None, Some(has_moved(1)));
+    let answers = core.all_updated();
+    assert_eq!(answers[1], DONE);
+    let error = answers[0].as_ref().unwrap_err().error;
+    assert_eq!(error, nsmf::Error::SystemFailure);
     assert_suspended(&core);
 }
 

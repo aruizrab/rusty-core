@@ -813,6 +813,27 @@ fn a_network_says_how_often_phones_say_that_they_are_there() {
     }
 }
 
+/// The UPF is told whole seconds, and 0 would mean never (TS 29.244 §8.2.83).
+#[test]
+fn a_network_says_how_long_a_session_may_be_quiet() {
+    let with = |time: &str| {
+        let network = format!("network:\n  session_inactivity_timer: {time}");
+        edited("network:", &network)
+    };
+    let default = Scenario::parse(EXAMPLE).unwrap();
+    assert_eq!(default.network.session_inactivity_timer, None);
+    for (time, seconds) in [("1s", 1), ("5min", 300), ("4294967295s", u32::MAX.into())] {
+        let scenario = Scenario::parse(&with(time)).unwrap();
+        let expected = Some(Duration::from_secs(seconds));
+        assert_eq!(scenario.network.session_inactivity_timer, expected);
+        assert_ne!(scenario.hash(), default.hash());
+    }
+    for time in ["0s", "999ms", "1500ms", "4294967296s"] {
+        let expected = "`session_inactivity_timer` has to be a number of whole seconds";
+        rejects(&with(time), &[("session_inactivity_timer:", expected)]);
+    }
+}
+
 #[test]
 fn a_decrypted_copy_is_not_made_by_default() {
     let default = Scenario::parse(EXAMPLE).unwrap();
