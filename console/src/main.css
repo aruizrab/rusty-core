@@ -177,6 +177,33 @@ pre {
   text-align: left;
 }
 
+.page h2 ~ h2 {
+  margin-top: 48px;
+}
+
+.own {
+  display: block;
+}
+
+.own textarea {
+  display: block;
+  box-sizing: border-box;
+  width: 100%;
+  margin: 8px 0 0;
+  padding: 10px 12px;
+  border: 1px solid var(--edge);
+  border-radius: var(--corner);
+  background: var(--raised);
+  color: inherit;
+  font: 13px / 1.5 var(--mono);
+  resize: vertical;
+}
+
+.bar .live {
+  color: var(--ok);
+  white-space: nowrap;
+}
+
 .problem {
   padding: 10px 14px;
   border-left: 4px solid var(--fault);

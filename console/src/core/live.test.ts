@@ -1,0 +1,153 @@
+import assert from "node:assert/strict";
+import { readFile } from "node:fs/promises";
+import { describe, test } from "node:test";
+import { create, fromBinary, toBinary } from "@bufbuild/protobuf";
+import {
+  ControlService,
+  EventSchema,
+  RunSchema,
+  RunState,
+  StreamEventsResponseSchema,
+} from "../generated/rusty_core/control/v1alpha1/control_pb.js";
+import { members } from "../run/json.ts";
+import { LiveSource } from "../run/live.ts";
+import { load, open } from "../run/load.ts";
+import type { Transport } from "./client.ts";
+import { Live } from "./live.ts";
+
+const file = new File([await readFile(new URL("../../example/events.jsonl", import.meta.url))], "events.jsonl");
+const events = (await file.text())
+  .trimEnd()
+  .split("\n")
+  .map((line) => {
+    const {
+      id,
+      cause,
+      label,
+      time_ns,
+      node,
+      peer,
+      kind,
+      timer,
+      expires_ns,
+      interface: on,
+      name,
+      octets,
+    } = JSON.parse(line);
+    const number = (key: string, value: unknown) => (value == null ? {} : { [key]: BigInt(value as number) });
+    const text = (key: string, value: unknown) => (value == null ? {} : { [key]: value as string });
+    const data = members(line).get("data");
+    return create(EventSchema, {
+      ...{ id: BigInt(id), timeNs: BigInt(time_ns), node, kind },
+      ...number("cause", cause),
+      ...number("label", label),
+      ...number("timer", timer),
+      ...number("expiresNs", expires_ns),
+      ...text("peer", peer),
+      ...text("interface", on),
+      ...text("name", name),
+      ...text("data", data),
+      ...(octets != null && { octets: Uint8Array.from(Buffer.from(octets, "hex")) }),
+    });
+  });
+const END = 60e9;
+
+/** A core that plays the example, at once and as far as it is asked. */
+class Example implements Transport {
+  readonly asked: number[] = [];
+  readonly #run = create(RunSchema, { run: "run-1", state: RunState.PAUSED, endNs: BigInt(END), seed: 7n });
+  #wake = () => {};
+  #failsAt: number;
+
+  constructor(failsAt = Number.POSITIVE_INFINITY) {
+    this.#failsAt = failsAt;
+  }
+
+  get events() {
+    return events.filter(({ timeNs }) => timeNs <= this.#run.timeNs);
+  }
+
+  async call(name: string, request: Uint8Array) {
+    const { method } = ControlService;
+    if (name === "Hello") return toBinary(method.hello.output, create(method.hello.output, { version: "0.2.0+abc" }));
+    if (name === "Play") {
+      const { untilNs } = fromBinary(method.play.input, request);
+      this.asked.push(Number(untilNs));
+      if (Number(untilNs) > this.#failsAt) throw new Error("memory is full");
+      this.#run.timeNs = untilNs as bigint;
+      this.#run.events = BigInt(this.events.length);
+      if (Number(untilNs) === END) this.#run.state = RunState.ENDED;
+      this.#wake();
+    }
+    return toBinary(RunSchema, this.#run);
+  }
+
+  async *stream(_: string, __: Uint8Array, { signal }: { signal: AbortSignal }) {
+    for (let cursor = 0; !signal.aborted; ) {
+      const some = this.events.slice(cursor, cursor + 100);
+      cursor += some.length;
+      if (some.length > 0) {
+        const answer = { events: some, cursor: BigInt(cursor) };
+        yield toBinary(StreamEventsResponseSchema, create(StreamEventsResponseSchema, answer));
+      } else {
+        await new Promise<void>((resolve) => {
+          this.#wake = resolve;
+        });
+      }
+    }
+  }
+
+  close() {}
+}
+
+describe("a live run", () => {
+  test("becomes the same run as its recording, piece by piece", async () => {
+    const source = new LiveSource();
+    const core = new Example();
+    const live = await Live.start(core, "", async (answer) => source.append(answer));
+    let before = 0;
+    let steps = 0;
+    for (; !live.isOver; steps++) {
+      await live.goOn();
+      const { run } = await load(source, {}, () => {});
+      assert.equal(run.count, core.events.length, "all that the core did until then was read");
+      assert.ok(run.count > before || live.isOver);
+      assert.ok(run.goesOn);
+      before = run.count;
+    }
+    assert.ok(steps > 2, "it does not run to the end at once");
+    source.goesOn = false;
+    const { run } = await load(source, {}, () => {});
+    const opened = await open({ name: "example", jsonl: file });
+    const { run: recorded } = await load(opened.source, {}, () => {});
+    assert.deepEqual({ ...run, place: 0, content: 0 }, { ...recorded, place: 0, content: 0 });
+    for (const row of [0, 100, run.count - 1]) {
+      const [own, other] = [run.content[row], recorded.content[row]] as [number, number];
+      assert.deepEqual(await source.content(own), await opened.source.content(other));
+    }
+    live.close();
+  });
+
+  test("does not take a message for lost that is still on its way", async () => {
+    const source = new LiveSource();
+    const at = events.findIndex(({ kind }) => kind === "sent");
+    const some = { events: events.slice(0, at + 1), cursor: BigInt(at + 1) };
+    source.append(toBinary(StreamEventsResponseSchema, create(StreamEventsResponseSchema, some)));
+    const { run } = await load(source, {}, () => {});
+    assert.equal(run.message[at], -2);
+  });
+
+  test("says why the core cannot go on", async () => {
+    const source = new LiveSource();
+    const live = await Live.start(new Example(5e9), "", async (answer) => source.append(answer));
+    await assert.rejects(async () => {
+      while (!live.isOver) await live.goOn();
+    }, /memory is full/);
+    assert.ok(source.events > 0, "what happened until then is still there");
+  });
+
+  test("says what ran", async () => {
+    const live = await Live.start(new Example(), "", async () => ({ cursor: 0, dropped: 0 }));
+    assert.deepEqual([live.manifest.version, live.manifest.commit, live.manifest.seed], ["0.2.0+abc", "abc", "7"]);
+  });
+});

@@ -29,7 +29,7 @@ export function OpenRun({ about, run, part, isCut, notes: problems }: { about: A
   useEffect(() => {
     if (!player) return;
     const onKey = (event: KeyboardEvent) => {
-      if (layout.value !== "messages") playerKey(player, event);
+      if (layout.value !== "messages" || player.isLive) playerKey(player, event);
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
@@ -59,18 +59,17 @@ export function OpenRun({ about, run, part, isCut, notes: problems }: { about: A
         <Phones run={run} />
         <div class={`middle ${layout.value}`}>
           {player && layout.value !== "messages" && (
-            <>
-              <NetworkCanvas
-                play={player}
-                phone={phone.value}
-                onFollow={follow}
-                chosen={chosen.value}
-                onChoose={choose}
-                onProcedure={showProcedure}
-              />
-              <Player play={player} />
-            </>
+            <NetworkCanvas
+              play={player}
+              phone={phone.value}
+              onFollow={follow}
+              chosen={chosen.value}
+              onChoose={choose}
+              onProcedure={showProcedure}
+            />
           )}
+          {/* A live run goes on with its playback, so it needs one next to the list too. */}
+          {player && (layout.value !== "messages" || about.format === "Live") && <Player play={player} />}
           <Filters run={run} />
           {layout.value !== "network" && <Messages run={run} />}
         </div>
@@ -96,7 +95,7 @@ export function Layout() {
           type="button"
           aria-pressed={layout.value === value}
           onClick={() => {
-            if (value === "messages") play.value?.stop();
+            if (value === "messages" && !play.value?.isLive) play.value?.stop();
             layout.value = value;
           }}
         >
@@ -140,7 +139,8 @@ export function RunFacts({ about }: { about: About }) {
           <dt>Events</dt>
           <dd>
             {about.isExact ? "" : "About "}
-            {about.events.toLocaleString("en")} in {duration(about.end)}, read from {about.format}
+            {about.events.toLocaleString("en")} in {duration(about.end)},{" "}
+            {about.format === "Live" ? "until now, from a core in this browser" : `read from ${about.format}`}
           </dd>
         </dl>
         {!manifest && <p>There was no manifest.json that could be read, so it is not known what ran.</p>}

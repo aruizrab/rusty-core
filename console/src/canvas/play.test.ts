@@ -251,3 +251,73 @@ describe("a playback", () => {
     }
   });
 });
+
+describe("a playback of a run that goes on", () => {
+  /** What there is of the run after so many events. */
+  const part = (count: number, before?: Play, isLive = true) => {
+    const some = { ...run, count, time: run.time.slice(0, count) };
+    const lines = signal(show(run, phone1).lines.filter((row) => row < count));
+    return new Play(some, lines, signal(0), { isLive, before });
+  };
+  const { lines } = show(run, phone1);
+  const steps = lines.filter((row) => row !== NONE);
+  const until = (at: number) => (steps[at] as number) + 1;
+  const finish = (play: Play) => {
+    while (play.moving.value) play.tick(100);
+  };
+
+  test("waits at the last event, and goes on from there", () => {
+    const first = part(until(3));
+    first.play();
+    finish(first);
+    assert.deepEqual([first.row.value, first.isPlaying.value], [steps[3], true]);
+    const second = part(until(5), first);
+    second.resume();
+    assert.equal(second.moving.value?.row, steps[4]);
+    finish(second);
+    const last = part(until(5), second, false);
+    last.resume();
+    assert.deepEqual([last.row.value, last.isPlaying.value], [steps[5], false]);
+  });
+
+  test("goes one step on as soon as there is one", () => {
+    const first = part(until(3));
+    first.goTo(steps[3] as number);
+    first.stepOn();
+    assert.equal(first.wanted.value, "step");
+    const second = part(until(6), first);
+    second.resume();
+    finish(second);
+    assert.deepEqual([second.row.value, second.isPlaying.value, second.wanted.value], [steps[4], false, undefined]);
+  });
+
+  test("looks for something until it is there or the run is over", () => {
+    const first = part(until(3));
+    first.runUntil("timer");
+    assert.deepEqual([first.wanted.value, first.missing.value], [{ until: "timer" }, undefined]);
+    const all = part(run.count, first, false);
+    all.resume();
+    const found = all.moving.value?.row;
+    if (found === undefined) assert.equal(all.missing.value, "timer");
+    else assert.equal(run.kind[found], kindNumber.timer_expired);
+    assert.equal(all.wanted.value, undefined);
+
+    const second = part(until(3));
+    second.runUntil("end");
+    const end = part(run.count, second, false);
+    end.resume();
+    finish(end);
+    assert.equal(end.row.value, steps.at(-1));
+  });
+
+  test("stops waiting when somebody does something else", () => {
+    const play = part(until(3));
+    play.runUntil("end");
+    play.pause();
+    assert.equal(play.wanted.value, undefined);
+    play.goTo(steps[3] as number);
+    play.stepOn();
+    play.stepBack();
+    assert.equal(play.wanted.value, undefined);
+  });
+});

@@ -1,6 +1,8 @@
 // What the page knows, in one place. Everything on the screen follows from these signals.
-import { batch, computed, effect, signal } from "@preact/signals";
+import { batch, computed, effect, signal, untracked } from "@preact/signals";
 import { Play } from "./canvas/play.ts";
+import { browserCore } from "./core/browser.ts";
+import { Live } from "./core/live.ts";
 import type { Dataset } from "./run/files.ts";
 import { type About, type Loaded, messageOf, type Part } from "./run/load.ts";
 import { Reader } from "./run/reader.ts";
@@ -10,9 +12,11 @@ import { type Filter, type Group, show, spanOf } from "./run/view.ts";
 export type Screen =
   | { is: "start" }
   | { is: "choose"; datasets: Dataset[] }
-  | { is: "reading"; name: string; share: number }
+  /** Without a share, nobody knows how long it takes. */
+  | { is: "reading"; name: string; share?: number }
   | { is: "part"; about: About; tried?: Part }
-  | ({ is: "run"; about: About; part: Part } & Loaded);
+  /** `isLive` if a core can still add events to it. */
+  | ({ is: "run"; about: About; part: Part; isLive?: boolean } & Loaded);
 
 export const screen = signal<Screen>({ is: "start" });
 /** Why the last attempt to open something failed. */
@@ -44,8 +48,15 @@ export const shown = computed(() =>
 /** What the network canvas plays: the lines of the list, so the filters count for both. */
 export const play = computed(() => {
   const now = screen.value;
-  return now.is === "run" ? new Play(now.run, linesShown, startShown) : undefined;
+  const before = lastPlay;
+  lastPlay =
+    now.is === "run"
+      ? untracked(() => new Play(now.run, linesShown, startShown, { isLive: now.isLive === true, before }))
+      : undefined;
+  return lastPlay;
 });
+/** That of the same run with fewer events, because a live one grows. */
+let lastPlay: Play | undefined;
 const linesShown = computed(() => shown.value.lines);
 const startShown = computed(() => span.value.from);
 
@@ -66,10 +77,27 @@ effect(() => {
   if (row !== undefined && player && row !== player.row.peek()) player.goTo(row);
 });
 
+// A playback that got to the last event of a live run goes on once there are more, which makes a new one.
+effect(() => {
+  const player = play.value;
+  untracked(() => player?.resume());
+});
+
+/** The view needs new events this many steps before the last one, so that it rarely has to wait. */
+const AHEAD = 12;
+effect(() => {
+  const player = play.value;
+  if (!player?.isLive || isGoingOn.value) return;
+  if (player.wanted.value || (player.isPlaying.value && player.ahead.value < AHEAD)) void goOn();
+});
+
 /** Which parts of an open run are on the screen. */
 export const layout = signal<"network" | "both" | "messages">("both");
 
 let reader: Reader | undefined;
+let live: Live | undefined;
+/** While the core plays, and what it did is read. */
+const isGoingOn = signal(false);
 
 /** The worker that has the files of the open run. */
 export function openReader(): Reader {
@@ -80,6 +108,9 @@ export function openReader(): Reader {
 export function close(): void {
   reader?.close();
   reader = undefined;
+  live?.close();
+  live = undefined;
+  isGoingOn.value = false;
   problem.value = undefined;
   screen.value = { is: "start" };
 }
@@ -104,6 +135,73 @@ export async function openDataset(dataset: Dataset): Promise<void> {
   }
 }
 
+/** Runs a scenario on a core in this page and shows it from its start. */
+export async function runScenario(name: string, scenario: string): Promise<void> {
+  close();
+  const own = new Reader();
+  reader = own;
+  screen.value = { is: "reading", name };
+  try {
+    const core = await browserCore();
+    if (reader !== own) return core.close();
+    await own.begin();
+    const started = await Live.start(core, scenario, (answer) => own.append(answer)).catch((error) => {
+      core.close();
+      throw error;
+    });
+    if (reader !== own) return started.close();
+    live = started;
+    await started.goOn();
+    if (reader !== own) return;
+    if (started.isOver) await own.finish();
+    const loaded = await own.load({}, () => {});
+    if (reader === own) showRun(aboutLive(name, started, loaded), {}, loaded, !started.isOver);
+  } catch (error) {
+    if (reader === own) fail(error);
+  }
+}
+
+/** Lets the core go on, and adds what happens to what is shown. */
+async function goOn(): Promise<void> {
+  const [own, core] = [reader, live];
+  if (!own || !core) return;
+  isGoingOn.value = true;
+  let broken: string | undefined;
+  try {
+    await core.goOn();
+  } catch (error) {
+    // What happened until now is still there.
+    broken = `The core stopped: ${messageOf(error)}.`;
+  }
+  try {
+    if (reader !== own) return;
+    if (core.isOver || broken) await own.finish();
+    const loaded = await own.load({}, () => {});
+    const now = screen.peek();
+    if (reader !== own || now.is !== "run") return;
+    const isOver = core.isOver || broken !== undefined || loaded.isCut;
+    const about = aboutLive(now.about.name, core, loaded, broken);
+    batch(() => {
+      const { from, to } = span.peek();
+      // A span that somebody chose stays.
+      if (to === spanOf(now.run).end) span.value = { from, to: spanOf(loaded.run).end };
+      screen.value = { is: "run", about, part: {}, ...loaded, isLive: !isOver };
+      isGoingOn.value = false;
+    });
+  } catch (error) {
+    if (reader === own) fail(error);
+  }
+}
+
+function aboutLive(name: string, core: Live, { run }: Loaded, broken?: string): About {
+  const notes = broken ? [broken] : [];
+  if (core.problem) notes.push(`The core gave up on this run: ${core.problem}.`);
+  if (core.dropped > 0)
+    notes.push(`The core forgot ${core.dropped.toLocaleString("en")} events before they were read.`);
+  const { end } = spanOf(run);
+  return { name, format: "Live", events: run.count, isExact: true, end, manifest: core.manifest, notes };
+}
+
 export async function openPart(about: About, part: Part): Promise<void> {
   const own = openReader();
   screen.value = { is: "reading", name: about.name, share: 0 };
@@ -112,19 +210,7 @@ export async function openPart(about: About, part: Part): Promise<void> {
       if (reader === own) screen.value = { is: "reading", name: about.name, share };
     });
     if (reader !== own) return;
-    const { run } = loaded;
-    const { start, end } = spanOf(run);
-    const wanted = part.phones?.[0];
-    const first =
-      run.phones.find(({ node }) => run.nodes[node]?.toLowerCase() === wanted?.toLowerCase()) ?? run.phones[0];
-    phone.value = first?.node;
-    groups.value = new Set();
-    procedure.value = undefined;
-    span.value = { from: start, to: end };
-    routine.value = false;
-    trail.value = [];
-    problem.value = undefined;
-    screen.value = { is: "run", about, part, ...loaded };
+    showRun(about, part, loaded);
   } catch (error) {
     if (reader !== own) return;
     if (about.events <= LIMIT) return fail(error);
@@ -132,6 +218,22 @@ export async function openPart(about: About, part: Part): Promise<void> {
     problem.value = messageOf(error);
     screen.value = { is: "part", about, tried: part };
   }
+}
+
+function showRun(about: About, part: Part, loaded: Loaded, isLive = false): void {
+  const { run } = loaded;
+  const { start, end } = spanOf(run);
+  const wanted = part.phones?.[0];
+  const first =
+    run.phones.find(({ node }) => run.nodes[node]?.toLowerCase() === wanted?.toLowerCase()) ?? run.phones[0];
+  phone.value = first?.node;
+  groups.value = new Set();
+  procedure.value = undefined;
+  span.value = { from: start, to: end };
+  routine.value = false;
+  trail.value = [];
+  problem.value = undefined;
+  screen.value = { is: "run", about, part, ...loaded, isLive };
 }
 
 export function follow(node: number | undefined): void {

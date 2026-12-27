@@ -1,0 +1,128 @@
+import { useSignal } from "@preact/signals";
+import { useEffect, useRef } from "preact/hooks";
+import { problem, runScenario } from "../state.ts";
+
+/** Those of the repository that come with the page, by the names of their files. */
+const READY: [name: string, words: string][] = [
+  ["moving-phones", "Phones on the move: they walk and drive between three gNBs"],
+  ["faults", "Things go wrong: messages get lost, and a function restarts"],
+  ["slices", "Network slices: not every phone gets what it asks for"],
+  ["misbehaving-phones", "Phones that attack: they replay, flood and lie"],
+  ["one-ping", "One phone, one ping: the shortest way through a whole network"],
+];
+
+const isReady = (name: string | null) => READY.some(([ready]) => ready === name);
+
+async function textOf(name: string): Promise<string> {
+  const answer = await fetch(`scenarios/${name}.yaml`);
+  if (!answer.ok) throw new Error(`${name}: ${answer.status}`);
+  return answer.text();
+}
+
+/** Starts one of them, because a button or an address says so. */
+async function runReady(name: string): Promise<void> {
+  try {
+    await runScenario(name, await textOf(name));
+  } catch {
+    problem.value = "The scenario could not be loaded.";
+  }
+}
+
+/** `?run=moving-phones` starts that scenario, so that other pages can link to it. */
+export function runFromAddress(): void {
+  const name = new URLSearchParams(location.search).get("run");
+  if (name === null) return;
+  // Otherwise it would start again with each reload, also after another run was opened.
+  history.replaceState(null, "", location.pathname);
+  if (isReady(name)) void runReady(name);
+  else problem.value = "The address names a scenario that does not come with this page.";
+}
+
+/** What was written last, so that a mistake can be corrected. */
+let draft: { name: string; text: string } | undefined;
+
+export function Scenarios() {
+  const own = useSignal(draft);
+  const input = useRef<HTMLInputElement>(null);
+  useEffect(() => {
+    draft = own.value;
+  }, [own.value]);
+  const write = async (name: string) => {
+    try {
+      own.value = { name, text: await textOf(name) };
+    } catch {
+      problem.value = "The scenario could not be loaded.";
+    }
+  };
+  return (
+    <>
+      <h2>Run a network in this browser</h2>
+      <p>
+        A whole 5G core with simulated gNBs and phones runs in this page. Play it, stop it at any message, and see why
+        it was sent. Nothing leaves your computer.
+      </p>
+      <ul class="runs">
+        {READY.map(([name, words]) => (
+          <li key={name}>
+            <button type="button" onClick={() => runReady(name)}>
+              {words}
+            </button>
+          </li>
+        ))}
+      </ul>
+      {own.value ? (
+        <form
+          onSubmit={(event) => {
+            event.preventDefault();
+            if (own.value) void runScenario(own.value.name, own.value.text);
+          }}
+        >
+          <label class="own">
+            Your scenario, in the format of <code>docs/scenarios.md</code>
+            <textarea
+              rows={16}
+              spellcheck={false}
+              value={own.value.text}
+              onInput={({ currentTarget }) => {
+                own.value = { name: "Your scenario", text: currentTarget.value };
+              }}
+            />
+          </label>
+          <div class="choices">
+            <button type="submit" class="main">
+              Run it
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                own.value = undefined;
+              }}
+            >
+              Close it
+            </button>
+          </div>
+        </form>
+      ) : (
+        <div class="choices">
+          <button type="button" onClick={() => write("one-ping")}>
+            Write your own
+          </button>
+          <button type="button" onClick={() => input.current?.click()}>
+            Choose a scenario file
+          </button>
+          <input
+            ref={input}
+            type="file"
+            accept=".yaml,.yml"
+            hidden
+            onChange={async ({ currentTarget }) => {
+              const [file] = currentTarget.files ?? [];
+              currentTarget.value = "";
+              if (file) own.value = { name: file.name, text: await file.text() };
+            }}
+          />
+        </div>
+      )}
+    </>
+  );
+}

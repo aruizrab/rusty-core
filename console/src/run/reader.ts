@@ -1,4 +1,5 @@
 import type { Dataset } from "./files.ts";
+import type { Appended } from "./live.ts";
 import type { About, Loaded, Part } from "./load.ts";
 import type { Content } from "./source.ts";
 import type { Answer, Request, Result } from "./worker.ts";
@@ -10,7 +11,7 @@ interface Waiting {
   progress(share: number): void;
 }
 
-/** The dataset that is open, read by a worker of its own. */
+/** The dataset or the live run that is open, in a worker of its own. */
 export class Reader {
   readonly #worker = new Worker(new URL("worker.js", import.meta.url), { type: "module" });
   readonly #waiting = new Map<number, Waiting>();
@@ -37,6 +38,21 @@ export class Reader {
 
   open(dataset: Dataset): Promise<About> {
     return this.#ask({ do: "open", dataset }) as Promise<About>;
+  }
+
+  /** Gets ready for the events of a core. */
+  async begin(): Promise<void> {
+    await this.#ask({ do: "begin" });
+  }
+
+  /** Takes an answer of the core with events. What comes later is behind them. */
+  append(answer: Uint8Array): Promise<Appended> {
+    return this.#ask({ do: "append", answer }) as Promise<Appended>;
+  }
+
+  /** The run is over, so no more events come. */
+  async finish(): Promise<void> {
+    await this.#ask({ do: "finish" });
   }
 
   load(part: Part, progress: (share: number) => void): Promise<Loaded> {

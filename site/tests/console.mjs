@@ -1,0 +1,65 @@
+// Runs a scenario in the console of a built site, in a headless browser, from its first event to the last.
+// Usage: node console.mjs <directory of the built site> <directory for the browser>
+import { readFile } from "node:fs/promises";
+import { join } from "node:path";
+import { openPage } from "../../crates/portable/browser/tests/browser.mjs";
+
+const [site, profile] = process.argv.slice(2);
+
+/** Runs in the page that has the console in a frame. */
+async function visit() {
+  const failures = [];
+  const frame = Object.assign(document.createElement("iframe"), { width: 1280, height: 800, src: "/console/?run=one-ping" });
+  const loaded = new Promise((resolve) => (frame.onload = resolve));
+  document.body.append(frame);
+  await loaded;
+  const page = frame.contentDocument;
+  page.addEventListener("securitypolicyviolation", ({ blockedURI, violatedDirective }) =>
+    failures.push(`${violatedDirective} blocked ${blockedURI}`));
+  frame.contentWindow.addEventListener("error", ({ message }) => failures.push(message));
+  frame.contentWindow.addEventListener("unhandledrejection", ({ reason }) => failures.push(String(reason)));
+
+  const until = async (what, isTrue) => {
+    for (let tries = 0; tries < 600; tries++) {
+      if (isTrue()) return;
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    }
+    throw new Error(`waited 30 s, but ${what}. It shows: ${page.body.innerText.slice(0, 500)}`);
+  };
+  const button = (name) => [...page.querySelectorAll("button")].find((one) => name === (one.ariaLabel ?? one.innerText.trim()));
+  const now = () => page.querySelector(".now")?.innerText ?? "";
+  const set = (selector, value, event) => {
+    const element = page.querySelector(selector);
+    element.value = value;
+    element.dispatchEvent(new Event(event, { bubbles: true }));
+  };
+  try {
+    await until("the run did not start", () => button("Play"));
+    button("One step on").click();
+    await until("the first step did not happen", () => /sends Register to/.test(now()));
+    button("Play").click();
+    await until("it does not play", () => button("Pause") && /RegistrationRequest|InitialUeMessage/.test(now()));
+    button("Pause").click();
+    await until("it does not pause", () => button("Play"));
+    set(".until select", "end", "change");
+    button("Run until").click();
+    await until("it did not get to the end", () => button("One step on").disabled && /^\d+\.\d+ s/.test(now()));
+    if (!page.body.innerText.includes("PingAnswered")) failures.push("nobody answered the ping");
+  } catch (error) {
+    failures.push(error.message);
+  }
+  await fetch("/report", { method: "POST", body: JSON.stringify({ failures }) });
+}
+
+const { error, failures = [] } = await openPage({
+  file: (path) =>
+    path === "/"
+      ? `<!doctype html><title>Test</title><body><script type="module">(${visit})()</script>`
+      : readFile(join(site, path.endsWith("/") ? `${path}index.html` : path)),
+  keep: async () => {},
+  profile,
+});
+if (error) failures.push(error);
+for (const problem of failures) console.error(`error: ${problem}`);
+if (failures.length === 0) console.log("The console runs a network in a browser.");
+process.exit(failures.length === 0 ? 0 : 1);
