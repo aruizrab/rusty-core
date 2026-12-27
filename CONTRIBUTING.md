@@ -127,6 +127,10 @@ allowed in [`deny.toml`](deny.toml) and have no open advisory. Versions are
 locked in `Cargo.lock`, GitHub Actions are pinned by commit, and Dependabot
 proposes updates weekly.
 
+If the license is not on that list, the maintainer decides. Before you ask, add the
+dependency on your branch and run `cargo deny check licenses`, so that one question
+covers everything it brings along.
+
 ## Sign-off
 
 Contributors certify the

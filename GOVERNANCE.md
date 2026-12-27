@@ -53,6 +53,10 @@ a required check waits for the maintainer; one that tightens them does not. And
 a pull request from a fork waits too, because its checks run the workflow files
 it brings with it.
 
+Ask for such a decision once and completely: say what a yes changes, and link to the
+issue or pull request where the maintainer writes it, because an answer elsewhere may
+not count.
+
 Agents may start a [release candidate](docs/releasing.md#release-candidate) when something
 is worth testing. The maintainer allowed this on 2026-12-25.
 
