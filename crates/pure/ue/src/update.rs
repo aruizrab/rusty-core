@@ -195,7 +195,10 @@ impl Phone {
         ctx: &mut Ctx<'_>,
     ) -> State {
         let cause = reject.cause;
-        self.slices.refused(&reject.refused_slices, ctx);
+        // Otherwise anyone could take slices from the phone.
+        if registered.session.is_protected() {
+            self.slices.refused(&reject.refused_slices, ctx);
+        }
         // If the phone doubts the refusal, it tries again once T3247 expires (§5.3.20.2).
         if let Some(update) = registered.update.replace(Box::new(Update::Needed)) {
             update.stop(ctx);

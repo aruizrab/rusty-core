@@ -607,7 +607,7 @@ impl Amf {
         request.refused_slices = slices::refused(&request.slices, &in_network, &available);
         let default_slice = slices::for_sessions(&allowed_slices, &data.slices);
         let Some(default_slice) = default_slice else {
-            // Cause 62 is only for a phone that asked for slices (§A.1). For another,
+            // Cause 62 is only for a phone that asked for slices (§A.3). For another,
             // we choose the cause that makes it look for a better area.
             let cause = if request.slices.is_empty() {
                 GmmCause::NoSuitableCells

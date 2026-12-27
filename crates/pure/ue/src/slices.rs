@@ -78,7 +78,9 @@ impl Slices {
         if let Some(known) = &mut self.0 {
             let is_new = |slice| refused.iter().all(|it| it.slice != slice);
             known.refused.retain(|old| is_new(old.slice));
-            known.refused.extend(refused);
+            // Only what the phone could ask for matters, so there are never more than it wants.
+            let wanted = refused.iter().filter(|it| known.wanted.contains(&it.slice));
+            known.refused.extend(wanted);
             known.allowed.retain(|slice| is_new(*slice));
         }
     }

@@ -48,9 +48,9 @@ impl Amf {
         let available = self.slices_at(id);
         // The AMF does not know why the phone did not get other slices, so it does not name them.
         let mut requested = update.requested_slices.clone().unwrap_or_default();
-        let in_network: BTreeSet<_> = registration.allowed_slices.iter().copied().collect();
-        requested.retain(|slice| in_network.contains(slice));
-        let refused_slices = slices::refused(&requested, &in_network, &available);
+        let had: BTreeSet<_> = registration.allowed_slices.iter().copied().collect();
+        requested.retain(|slice| had.contains(slice));
+        let refused_slices = slices::refused(&requested, &had, &available);
         let mut allowed_slices = registration.allowed_slices.clone();
         allowed_slices.retain(|slice| available.contains(slice));
         let default_slice = if allowed_slices.contains(&registration.default_slice) {
