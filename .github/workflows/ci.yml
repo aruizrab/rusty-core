@@ -307,6 +307,11 @@ jobs:
       - run: shellcheck scripts/*.sh
       - run: scripts/tests.sh
       - run: scripts/release-tests.sh
+      - run: |
+          sudo apt-get update && sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends bubblewrap
+          sudo sysctl kernel.apparmor_restrict_unprivileged_userns=0 # Ubuntu would refuse it to all but root.
+      - run: rustup toolchain install # Reads rust-toolchain.toml.
+      - run: scripts/isolated-tests.sh
       - run: scripts/check-specs.sh
       - uses: zizmorcore/zizmor-action@1b4550e929643b8b26a62303c6bd64814271a4f1 # v0.9.2
         with:

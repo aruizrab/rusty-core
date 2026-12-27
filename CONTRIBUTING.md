@@ -71,6 +71,7 @@ cargo shear --deny-warnings    # Needs cargo-shear.
 scripts/check-layers-tests.sh # After changing a rule.
 scripts/release-tests.sh      # After changing how versions and changelogs are made.
 scripts/version-tests.sh      # After changing crates/portable/dataset/build.rs.
+scripts/isolated-tests.sh     # After changing scripts/isolated.sh. Needs bubblewrap and Python.
 scripts/check-repeatable.sh   # Needs Node.js and wasm-bindgen-cli.
 scripts/check-browser.sh      # The same, and Chrome or Chromium.
 scripts/check-site.sh         # After changing the landing page. Needs the same.
@@ -136,6 +137,9 @@ allowed in [`deny.toml`](deny.toml) and have no open advisory. Versions are
 locked in `Cargo.lock`, GitHub Actions are pinned by commit, and Dependabot
 proposes updates weekly. Packages from npm follow the same rules, with
 `console/package-lock.json` and [checks of their own](console/README.md#packages).
+
+The code of a dependency runs with your rights when you build. So let a new or updated one run first in CI or
+with `scripts/isolated.sh`, as [Running the code of dependencies](docs/dependencies.md) says.
 
 If the license is not on that list, the maintainer decides. Before you ask, add the
 dependency on your branch and run `cargo deny --all-features check licenses`, so that
