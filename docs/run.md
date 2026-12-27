@@ -196,8 +196,9 @@ What the core does about it:
   its power, the core notices after 15 seconds to two minutes, and lets it in again then. That is the shortest with the
   SCTP of the kernel, or while a message waits for its confirmation. A network that fails for longer ends the connection
   too.
-- Packets of a phone count only if they come from the address of its gNB. The first packets of a new data session can
-  get lost, because the core learns that address a moment later.
+- Packets of a phone count only if they come from the address of its gNB, or of the one that it is about to move to.
+  The core learns that address a moment after the first packets of a new data session. They wait for up to a second, at
+  most 32 for each phone and 1024 in total.
 
 - It keeps a limited number of phones that did not prove yet who they are. Beyond that, it tells the gNB to let new ones
   go, and forgets them at once. They try again later. Phones that it knows can still come back.

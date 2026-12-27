@@ -1,12 +1,14 @@
 //! Packets wait for a phone that no gNB serves.
 
+use std::net::Ipv4Addr;
+
 use rusty_core_codec::{
     gtpu::Downlink,
     pfcp::{
         ApplyAction, AssociationReleaseRequest, BarId, Body, Cause, CreateBar, DownlinkDataReport,
         DownlinkDataServiceInformation, FailedRuleId, FarId, GateStatus, Message as Pfcp,
         ModificationFlags, NodeId as Name, PdrId, QerId, RemoveBar, ReportResponseFlags,
-        ReportType, SessionDeletionRequest, SessionModificationRequest, SessionReportRequest,
+        ReportType, Seid, SessionDeletionRequest, SessionModificationRequest, SessionReportRequest,
         SessionReportResponse, UpdateBar, UpdateFar, UpdateQer, delivery::Datagram,
     },
     traffic::{Amount, IpPacket},
@@ -272,6 +274,79 @@ fn only_so_many_packets_wait() {
     let full = upf.gave_up(&to_phone(), DropReason::BufferFull);
     assert_eq!(upf.bench.events, [full]);
     assert_eq!(upf.change(forward()).len(), 32);
+}
+
+/// Sends packets of 65,000 octets to phones that nobody serves, a new one for every 32 packets, until
+/// there is no room for one. Returns the sessions, and how many packets wait.
+fn fill(bench: &mut Bench, first: u32) -> (Vec<Seid>, usize) {
+    let (mut sessions, mut kept) = (Vec::new(), 0);
+    loop {
+        let phone = Ipv4Addr::from_bits(PHONE.to_bits() + first + kept / 32);
+        if kept % 32 == 0 {
+            let response = bench.establish(session(phone));
+            assert_eq!(response.cause, Cause::RequestAccepted);
+            let id = response.up_seid.unwrap().seid;
+            bench.modify(id, wait(ApplyAction::BUFF));
+            sessions.push(id);
+        }
+        let mut octets = udp((SERVER, 53), (phone, 40_000));
+        octets.resize(65_000, 0);
+        octets[2..4].copy_from_slice(&65_000_u16.to_be_bytes());
+        let (from, amount) = (INTERNET, one(&octets));
+        let packet = IpPacket {
+            octets,
+            stands_for: None,
+        };
+        let message = Message::N6(packet);
+        bench.input(Input::Message { from, message });
+        let id = sessions[sessions.len() - 1];
+        if bench.events
+            == [(Event::Buffered {
+                session: id,
+                amount,
+            })]
+        {
+            kept += 1;
+            continue;
+        }
+        let full = Event::Dropped {
+            session: Some(id),
+            reason: DropReason::AllBuffersFull,
+            amount,
+        };
+        assert_eq!(bench.events, [full]);
+        return (sessions, kept as usize);
+    }
+}
+
+/// 64 MiB, and each packet counts for 100 octets more than it has. Whatever way packets stop
+/// waiting, there is room again for exactly as many.
+#[test]
+fn the_packets_of_all_sessions_have_a_limit() {
+    let mut bench = Bench::associated();
+    bench.saves = false;
+    let (sessions, kept) = fill(&mut bench, 0);
+    assert_eq!(kept, (64 << 20) / 65_100);
+
+    let octets = bench.encoded(Some(sessions[0]), forward());
+    let (from, message) = (SMF, Message::N4(Datagram(octets)));
+    // The answer comes first.
+    assert_eq!(bench.input(Input::Message { from, message }).len(), 1 + 32);
+    assert_eq!(fill(&mut bench, 1000).1, 32);
+
+    bench.modify(sessions[1], wait(ApplyAction::DROP));
+    assert_eq!(fill(&mut bench, 2000).1, 32);
+
+    let flags = |it: &mut SessionModificationRequest| it.flags = ModificationFlags::DROBU;
+    bench.modify(sessions[2], with(modification(), flags));
+    assert_eq!(fill(&mut bench, 3000).1, 32);
+
+    bench.ask(SMF, Some(sessions[3]), SessionDeletionRequest {});
+    assert_eq!(fill(&mut bench, 4000).1, 32);
+
+    // A change of something else frees nothing.
+    bench.modify(sessions[4], wait(ApplyAction::BUFF));
+    assert_eq!(fill(&mut bench, 5000).1, 0);
 }
 
 #[test]

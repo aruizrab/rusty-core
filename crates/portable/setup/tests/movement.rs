@@ -349,14 +349,11 @@ fn drive(scenario: &str) -> [u32; 2] {
     assert_eq!(log.failed, []);
     assert_eq!(log.lost, []);
     assert_eq!(log.answers, 700);
-    // Each phone has one session, and no packet gets lost over Xn. After a handover through the AMF, that has the old gNB forget the
-    // phone too early (issue #433).
-    if log.paths[0] == 0 {
-        assert_eq!(log.ended_tunnels, 2 * log.done.len());
-        for (_, node) in simulation.sim.nodes() {
-            if let AnyNode::Gnb(gnb) = node {
-                assert_eq!(gnb.lost_between_gnbs().count(), 0);
-            }
+    // Each phone has one session, and no packet gets lost.
+    assert_eq!(log.ended_tunnels, 2 * log.done.len());
+    for (_, node) in simulation.sim.nodes() {
+        if let AnyNode::Gnb(gnb) = node {
+            assert_eq!(gnb.lost_between_gnbs().count(), 0);
         }
     }
     assert_eq!(known_phones(&simulation), 30);
@@ -380,10 +377,10 @@ fn a_phone_keeps_its_session_from_gnb_to_gnb() {
     assert_eq!(drive(&unconnected), [over_xn, 0]);
 }
 
-/// TS 38.300 §9.2.3.2.3: packets that reach the old gNB of a phone go on to the new one. Between gNBs
-/// that are not connected they get lost (issue #433).
+/// TS 38.300 §9.2.3.2.3: packets that reach the old gNB of a phone go on to the new one, between gNBs
+/// that are not connected through the UPF (TS 23.502 §4.9.1.3.3).
 #[test]
-fn packets_follow_the_phones_over_xn() {
+fn packets_follow_the_phones() {
     let delays = "
   far: {at: 0s, do: delay, by: 30ms, interface: n6}
   slow: {at: 0s, do: delay, by: 20ms, interface: radio}
@@ -400,15 +397,61 @@ timeline:";
         let mut log = Handovers::default();
         let end = Time::ZERO.after(scenario.stop.at);
         simulation.sim.run_until(end, &mut log);
-        let mut missed = 0;
-        for (_, node) in simulation.sim.nodes() {
-            if let AnyNode::Phone(phone) = node {
-                let traffic = phone.traffic();
-                missed += traffic.wanted.packets - traffic.received.packets;
-            }
-        }
-        assert_eq!(missed == 0, is_connected, "{missed}");
+        assert_eq!(missed(&simulation), 0);
         assert_eq!(log.forwarded > 0, is_connected);
+    }
+}
+
+/// How many packets that phones asked for did not come.
+fn missed(simulation: &Simulation) -> u64 {
+    let phones = simulation.sim.nodes().filter_map(|(_, node)| match node {
+        AnyNode::Phone(phone) => Some(phone.traffic()),
+        _ => None,
+    });
+    phones
+        .map(|traffic| traffic.wanted.packets - traffic.received.packets)
+        .sum()
+}
+
+/// The SMF asks the UPF for the tunnel between the gNBs again before the AMF gives up the handover.
+#[test]
+fn a_lost_message_to_the_upf_does_not_stop_a_handover() {
+    for to in ["upf", "smf"] {
+        let yaml = format!(
+            r#"
+format: 1
+seed: 1
+network: {{plmn: 999-70, slices: ["1"]}}
+radio: {{environment: rural_macro}}
+gnbs:
+  west: {{id: 000001/24, tracking_area: "000001", position: {{x: 0, y: 0}}, xn: []}}
+  east: {{id: 000002/24, tracking_area: "000001", position: {{x: 1000, y: 0}}, xn: []}}
+phones: {{}}
+groups:
+  bus:
+    count: 1
+    first_supi: imsi-999700000000001
+    gnbs: [west, east]
+    arrival: {{start: 1s, pattern: together}}
+    open_session_after: 1s
+    traffic: {{every: 20ms, timing: steady, uplink: {{packets: 1, octets: 100}}, downlink: {{packets: 5, octets: 200}}}}
+    mobility: {{model: path, points: [{{x: 100, y: 30}}, {{x: 900, y: 30}}], speed: 300km/h}}
+faults:
+  lost: {{at: 4s, do: drop, interface: n4, to: {to}, count: 1}}
+timeline: []
+capture: {{interfaces: []}}
+stop: {{at: 20s}}
+"#
+        );
+        let scenario = Scenario::parse(&yaml).expect("a valid scenario");
+        let mut simulation = Simulation::new(&scenario).expect("a scenario that can run");
+        let mut log = Handovers::default();
+        let end = Time::ZERO.after(scenario.stop.at);
+        simulation.sim.run_until(end, &mut log);
+        let [phone, east] = ["bus-1", "east"].map(|name| node(&simulation, name));
+        assert_eq!(log.done.first(), Some(&(phone, east)), "{to}");
+        assert_eq!(log.failed, [], "{to}");
+        assert_eq!(missed(&simulation), 0, "{to}");
     }
 }
 
