@@ -102,6 +102,16 @@ fn phones_do_not_get_slices_that_are_away() {
     assert_eq!(expectations, [8, 0]);
 }
 
+/// The operator's decisions outlive the program.
+#[test]
+fn slices_stay_away_when_the_nssf_restarts() {
+    let crash = "faults:\n  crash: {at: 3500ms, do: restart, node: nssf}\n";
+    let (log, refused, _) = run(&format!("{OUTAGES}{crash}"));
+    let (undisturbed, expected, _) = run(OUTAGES);
+    assert_eq!(refused, expected);
+    assert_eq!(log.registered, undisturbed.registered);
+}
+
 /// Those that register while their only slice is away stay outside, and nobody expected more.
 #[test]
 fn a_phone_whose_slices_are_all_away_is_not_registered() {

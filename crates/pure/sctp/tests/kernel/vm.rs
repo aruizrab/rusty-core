@@ -51,7 +51,8 @@ impl Vm {
         std::fs::create_dir_all(&directory).unwrap();
         let (sender, output) = channel();
         let mut qemu = Command::new("qemu-system-x86_64");
-        qemu.args(["-accel", "kvm", "-accel", "tcg", "-cpu", "max", "-m", "256"])
+        // Half of the memory is for its files, among them the program and its tests.
+        qemu.args(["-accel", "kvm", "-accel", "tcg", "-cpu", "max", "-m", "512"])
             .args(["-nodefaults", "-no-user-config", "-display", "none"])
             .args(["-no-reboot", "-kernel"])
             .arg(files.join("kernel"))
