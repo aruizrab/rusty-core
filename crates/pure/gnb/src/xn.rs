@@ -53,7 +53,8 @@ struct Link {
     is_up: bool,
     /// Runs until the gNB asks for the connection again.
     timer: Option<TimerId>,
-    /// Whether the other gNB has not answered yet.
+    /// Whether the other gNB has not answered yet. Without a timer, the gNB does not wait for that
+    /// any more, because the other one asked too.
     is_asked: bool,
 }
 
@@ -91,10 +92,9 @@ impl Links {
     }
 
     /// Whether the answer of the other gNB changes something. If both have asked, this one decides
-    /// whether they are connected (§8.4.1.4). A refusal does so also after the time for it is over.
+    /// whether they are connected (§8.4.1.4).
     fn answered(&mut self, gnb: NodeId, is_up: bool, ctx: &mut Ctx<'_>) -> bool {
-        let counts = |link: &&mut Link| link.is_asked || (link.is_up && !is_up);
-        let Some(link) = self.by_gnb.get_mut(&gnb).filter(counts) else {
+        let Some(link) = self.by_gnb.get_mut(&gnb).filter(|link| link.is_asked) else {
             return false;
         };
         if let Some(timer) = link.timer.take() {
@@ -189,10 +189,11 @@ impl Gnb {
             return;
         };
         link.timer = None;
-        let was_asked = core::mem::take(&mut link.is_asked);
+        // The request stays open, because a late refusal still counts (§8.4.1.4).
         if link.is_up {
             return;
         }
+        let was_asked = core::mem::take(&mut link.is_asked);
         if was_asked {
             ctx.emit(|| Event::XnNotAnswered { gnb });
         }
@@ -206,13 +207,19 @@ impl Gnb {
         let xnap::Received { message, ignored } = match Xnap::decode(octets) {
             Ok(received) => received,
             Err(error) => {
-                if let Some(answer) = error.answer() {
-                    if matches!(answer, Xnap::XnSetupFailure(_)) {
-                        self.turned_down(gnb, ctx);
-                    }
+                let answer = error.answer();
+                let refusal = match &answer {
+                    Some(Xnap::XnSetupFailure(failure)) => failure.cause,
+                    _ => None,
+                };
+                if let Some(answer) = answer {
                     send_xn(gnb, answer, ctx);
                 }
                 ctx.emit(|| Event::XnUndecodable { gnb, error });
+                if let Some(cause) = refusal {
+                    self.turned_down(gnb, ctx);
+                    ctx.emit(|| Event::XnNotSetUp { gnb, cause });
+                }
                 return;
             }
         };
@@ -304,12 +311,15 @@ impl Gnb {
         send_xn(gnb, response, ctx);
         let link = self.links.by_gnb.entry(gnb).or_default();
         // If both ask at the same time, the connection is only set up once.
-        let is_new = !link.is_up || !link.is_asked;
+        let is_awaited = link.is_asked && link.timer.is_some();
+        let is_new = !link.is_up || !is_awaited;
         link.is_up = true;
-        if !link.is_asked
-            && let Some(timer) = link.timer.take()
-        {
-            ctx.cancel_timer(timer);
+        if !is_awaited {
+            // One that started anew does not answer any more.
+            link.is_asked = false;
+            if let Some(timer) = link.timer.take() {
+                ctx.cancel_timer(timer);
+            }
         }
         if is_new {
             ctx.emit(|| Event::XnSetUp { gnb });

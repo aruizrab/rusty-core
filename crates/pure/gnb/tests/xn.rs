@@ -306,6 +306,22 @@ fn one_refusal_is_enough_if_both_ask() {
     assert_eq!(bench.run_until(after(66_999)), []);
     assert_eq!(bench.run_until(after(67_000)), [asked()]);
 
+    // The same refusal once more does not end the next connection.
+    send(&mut bench, OTHER_GNB, &response(2, "000002"));
+    let done = send(&mut bench, OTHER_GNB, &failure(None));
+    assert_eq!(done, [unexpected(OTHER_GNB)]);
+    assert!(bench.gnb().has_xn_with(OTHER_GNB));
+
+    // Nor does one after the other gNB started anew.
+    let mut bench = started(1);
+    bench.amf(setup_response());
+    send(&mut bench, OTHER_GNB, &request(2, "000002"));
+    bench.run_until(after(7_000));
+    let done = send(&mut bench, OTHER_GNB, &request(2, "000002"));
+    assert_eq!(done.last(), Some(&is_up()));
+    let done = send(&mut bench, OTHER_GNB, &failure(None));
+    assert_eq!(done, [unexpected(OTHER_GNB)]);
+
     // Without its tracking areas, element 75.
     let mut incomplete = request(2, "000002").encode().unwrap();
     let at = incomplete.windows(3).position(|part| part == [0, 75, 0]);
