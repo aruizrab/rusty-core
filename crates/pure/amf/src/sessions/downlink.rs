@@ -14,7 +14,7 @@ use rusty_core_codec::{
         namf::{self, N1N2MessageTransfer, Transferred},
         nsmf::{
             self, CreateSmContext, NotifySmContextStatus, SmContextCreated, ToGnb, UpdateError,
-            UpdateSmContext, Updated,
+            UpdateSmContext, Updated, UserPlaneState,
         },
     },
 };
@@ -341,7 +341,12 @@ impl Amf {
             Reach::Accepted(id) if self.phones.is_updating(id) => {
                 return self.hold(id, delivery, ctx);
             }
-            Reach::Registering(_) | Reach::Accepted(_) => Err(namf::Error::RegistrationOngoing),
+            Reach::Registering(_) | Reach::Accepted(_) => {
+                if delivery.asked_by.is_none() {
+                    self.is_not_set_up(&delivery, ctx);
+                }
+                Err(namf::Error::RegistrationOngoing)
+            }
             Reach::Idle => self.deliver_to_idle(&delivery, ctx),
             Reach::Unknown => Err(namf::Error::ContextNotFound),
         };
@@ -376,6 +381,18 @@ impl Amf {
     ) {
         self.sessions.transfers.answer(smf, id, result);
         send_transfer_answer(smf, id, result, ctx);
+    }
+
+    /// The phone registers from the start, so its gNB does not get a session that it asked for
+    /// before. The SMF has to take the user plane down again, and nobody else would tell it if the
+    /// connection ended now.
+    fn is_not_set_up(&mut self, delivery: &Delivery, ctx: &mut Ctx<'_, Self>) {
+        if let Some(part) = &delivery.gnb
+            && matches!(part.command, ToGnb::SetUp(_))
+        {
+            let to = UserPlaneState::Deactivated;
+            self.change_user_plane(delivery.supi, delivery.session, to, ctx);
+        }
     }
 
     /// What becomes of something for a phone that is registered but not connected (TS 29.518
