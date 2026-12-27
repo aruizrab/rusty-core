@@ -4,6 +4,11 @@
 # Usage: scripts/report-fuzzing.sh <report> <address of the run>
 set -euo pipefail
 : "${GH_REPO:?set GH_REPO to owner/name}"
+# Whatever ran in the job that fuzzes could have written this, and it is posted for others to read.
+if grep -qvxE -e '-----(BEGIN|END) AGE ENCRYPTED FILE-----|[A-Za-z0-9+/=]+' "$1"; then
+  echo "The report is not encrypted, so it is not posted." >&2
+  exit 1
+fi
 title='Nightly fuzzing found a problem'
 section="### $2
 

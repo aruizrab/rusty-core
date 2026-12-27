@@ -62,7 +62,7 @@ docker run --rm --user "$(id -u):$(id -g)" --volume "$PWD/runs:/runs" --volume "
 |---|---|
 | `docker compose --profile core up` | The core, which waits for radios at `10.200.53.10` |
 | `docker compose --profile ueransim up` | The core at `10.200.53.11`, a radio with two phones of [UERANSIM](https://github.com/aligungr/UERANSIM), which is built from its source first, and a server. One phone uses 5G-AKA and the other EAP-AKA' |
-| `docker compose --profile packetrusher up` | The same with [PacketRusher](https://github.com/HewlettPackard/PacketRusher), which its authors publish as an image |
+| `docker compose --profile packetrusher up` | The same with [PacketRusher](https://github.com/HewlettPackard/PacketRusher), which its authors publish as an image. Both phones use 5G-AKA |
 
 A phone of UERANSIM is a network device in its container. This one pings the server and gets a page from it, both through the core:
 

@@ -20,8 +20,13 @@ rand_core = { version = "0.10.1", default-features = false }
 rusty-core-codec = { path = "../crates/pure/codec" }
 rusty-core-crypto = { path = "../crates/pure/crypto" }
 rusty-core-node = { path = "../crates/pure/node" }
+rusty-core-scenario = { path = "../crates/portable/scenario" }
 rusty-core-sctp = { path = "../crates/pure/sctp" }
+rusty-core-setup = { path = "../crates/portable/setup" }
+rusty-core-sim = { path = "../crates/pure/sim" }
 rusty-core-types = { path = "../crates/pure/types" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
 
 [[bin]]
 name = "ngap"
@@ -82,6 +87,20 @@ bench = false
 [[bin]]
 name = "sctp_association"
 path = "fuzz_targets/sctp_association.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "amf"
+path = "fuzz_targets/amf.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "upf"
+path = "fuzz_targets/upf.rs"
 test = false
 doc = false
 bench = false
