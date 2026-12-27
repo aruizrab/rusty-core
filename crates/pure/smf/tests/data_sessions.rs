@@ -2758,6 +2758,49 @@ fn a_session_without_a_tunnel_does_not_move() {
     assert_suspended(&core);
 }
 
+/// The gNB wants to move the phone while the SMF waits for something else about the session. That
+/// ends after the same time as without the wish.
+#[test]
+fn a_refused_handover_stops_no_other_procedure() {
+    let being_set_up = || {
+        let mut core = Core::new();
+        let (context, transfer) = core.offered(1);
+        core.answer_transfer(&transfer, Ok(Transferred::Initiated));
+        (core, context)
+    };
+    let being_released = || {
+        let mut core = Core::new();
+        let context = core.opened(1);
+        core.command(SmCause::RegularDeactivation);
+        core.sent();
+        (core, context)
+    };
+    let being_activated = || {
+        let (mut core, context, _) = suspended();
+        core.activate(context);
+        core.updated().0.unwrap();
+        (core, context)
+    };
+    for prepare in [being_set_up, being_released, being_activated] {
+        let end = |wants_handover: bool| {
+            let (mut core, context) = prepare();
+            core.reported();
+            if wants_handover {
+                let answer =
+                    core.hand_over(context, HandoverState::Preparing, Some(wants_to_move()));
+                assert_not_moved(answer, nsmf::Error::SystemFailure);
+            }
+            core.network.run(SECONDS * 1000);
+            // If the phone is still there, it can be called again.
+            data_arrives(&mut core);
+            (core.sent().len(), core.reported())
+        };
+        let undisturbed = end(false);
+        assert_ne!(undisturbed, (0, vec![]));
+        assert_eq!(end(true), undisturbed);
+    }
+}
+
 /// The phone loses its connection in the middle of it. A tunnel that was prepared does not count
 /// for the next connection.
 #[test]

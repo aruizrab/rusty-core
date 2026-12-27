@@ -441,8 +441,11 @@ impl Smf {
         self.apply_policy(id, ctx);
     }
 
-    /// Ends the procedure, whatever became of it.
+    /// Ends the procedure, whatever became of it. If there is none, the timer is for something else.
     pub(super) fn stop_change(&mut self, id: SmContextRef, ctx: &mut Ctx<'_, Self>) {
+        if self.modification(id).is_none() {
+            return;
+        }
         let Some(session) = self.data_sessions.contexts.get_mut(&id) else {
             return;
         };
