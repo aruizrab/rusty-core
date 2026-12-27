@@ -615,7 +615,9 @@ async fn encrypted_connections_need_the_right_certificate() {
 
     let wrong = |chain: &[u8], key: &[u8]| Tls::new(chain, key).unwrap_err();
     assert_eq!(wrong(b"", key.as_bytes()), TlsError::Certificate);
-    assert_eq!(wrong(certificate.as_bytes(), b""), TlsError::Key);
+    let no_key = wrong(certificate.as_bytes(), b"");
+    assert_eq!(no_key, TlsError::Key);
+    assert!(no_key.to_string().contains("no private key"), "{no_key}");
     let foreign = other.signing_key.serialize_pem();
     assert!(Tls::new(certificate.as_bytes(), foreign.as_bytes()).is_err());
 }
