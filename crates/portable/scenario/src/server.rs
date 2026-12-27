@@ -1,0 +1,191 @@
+//! The configuration of the server of the control API.
+
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+
+use serde::Deserialize;
+use serde_saphyr::Spanned;
+
+use crate::Problem;
+use crate::file::{self, Problems, present};
+use crate::live::check_format;
+
+/// Only this machine reaches it.
+const LISTEN: SocketAddr = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 5117);
+
+/// Where the server of the control API listens, and how clients know it.
+///
+/// The token is in a file of its own, so this one can be shown.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct ServerConfiguration {
+    /// The address and the port. Without `tls`, no other machine can reach it.
+    pub listen: SocketAddr,
+    /// The names under which clients reach it, in lower case. `localhost` always works.
+    pub names: Vec<String>,
+    /// The file with the token that every client has to show. If absent, there is a new one for
+    /// each start.
+    pub token_file: Option<String>,
+    /// The files for encrypted connections. If absent, they are not encrypted.
+    pub tls: Option<TlsFiles>,
+}
+
+/// The files of a server with encrypted connections, in the PEM format.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+#[non_exhaustive]
+pub struct TlsFiles {
+    /// The certificate of the server, and those between it and one that clients know.
+    #[serde(rename = "certificate")]
+    pub chain: String,
+    /// The private key of the certificate.
+    pub key: String,
+}
+
+impl Default for ServerConfiguration {
+    fn default() -> Self {
+        Self {
+            listen: LISTEN,
+            names: Vec::new(),
+            token_file: None,
+            tls: None,
+        }
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+#[expect(
+    clippy::struct_field_names,
+    reason = "`token` would seem to be the token itself"
+)]
+struct File {
+    format: Spanned<u32>,
+    #[serde(default, deserialize_with = "present")]
+    listen: Option<Spanned<String>>,
+    #[serde(default)]
+    names: Vec<Spanned<String>>,
+    #[serde(default, deserialize_with = "present")]
+    token_file: Option<String>,
+    #[serde(default, deserialize_with = "present")]
+    tls: Option<TlsFiles>,
+}
+
+impl ServerConfiguration {
+    /// Parses and validates a configuration.
+    ///
+    /// # Errors
+    ///
+    /// Returns the first syntax or type error, or else every contradiction, ordered by line.
+    pub fn parse(yaml: &str) -> Result<Self, Vec<Problem>> {
+        let file: File = file::read(yaml).map_err(|problem| vec![problem])?;
+        let mut problems = Problems::default();
+        check_format(&file.format, &mut problems);
+        let mut listen = LISTEN;
+        if let Some(text) = &file.listen {
+            if let Ok(address) = text.value.parse() {
+                listen = address;
+            } else {
+                let message = "this has to be an address with a port, such as `127.0.0.1:5117`. \
+                               Names do not work here";
+                problems.add(text.referenced, message.to_owned());
+            }
+            if !listen.ip().to_canonical().is_loopback() && file.tls.is_none() {
+                let message = format!(
+                    "other machines can reach {}, so it needs `tls`. Without it, everybody on the \
+                     way could read the token",
+                    listen.ip()
+                );
+                problems.add(text.referenced, message);
+            }
+        }
+        for name in &file.names {
+            if !is_host_name(&name.value) {
+                let message = "this has to be a name such as `core.example.org`, without a port. \
+                               Addresses always work";
+                problems.add(name.referenced, message.to_owned());
+            }
+        }
+        problems.into_result()?;
+        let names = file.names.into_iter();
+        Ok(Self {
+            listen,
+            names: names.map(|name| name.value.to_ascii_lowercase()).collect(),
+            token_file: file.token_file,
+            tls: file.tls,
+        })
+    }
+}
+
+fn is_host_name(text: &str) -> bool {
+    let is_label = |label: &str| {
+        let mut octets = label.bytes();
+        !label.is_empty()
+            && octets.all(|octet| octet.is_ascii_alphanumeric() || b"-_".contains(&octet))
+    };
+    text.parse::<IpAddr>().is_err() && text.split('.').all(is_label)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn problems(yaml: &str) -> Vec<String> {
+        let problems = ServerConfiguration::parse(yaml).expect_err("it is wrong");
+        problems.iter().map(ToString::to_string).collect()
+    }
+
+    #[test]
+    fn only_this_machine_reaches_the_default() {
+        let configuration = ServerConfiguration::parse("format: 1").expect("it is valid");
+        assert_eq!(configuration, ServerConfiguration::default());
+        assert!(configuration.listen.ip().is_loopback());
+    }
+
+    #[test]
+    fn everything_can_be_set() {
+        let yaml = "format: 1\nlisten: 0.0.0.0:443\nnames: [Core.example.org]\n\
+                    token_file: token\ntls: {certificate: a.pem, key: b.pem}";
+        let configuration = ServerConfiguration::parse(yaml).expect("it is valid");
+        assert_eq!(configuration.listen.to_string(), "0.0.0.0:443");
+        assert_eq!(configuration.names, ["core.example.org"]);
+        assert_eq!(configuration.token_file.as_deref(), Some("token"));
+        let tls = configuration.tls.expect("it is there");
+        assert_eq!((&*tls.chain, &*tls.key), ("a.pem", "b.pem"));
+    }
+
+    #[test]
+    fn other_machines_need_encryption() {
+        for address in [
+            "0.0.0.0:1",
+            "192.0.2.1:1",
+            "'[::]:1'",
+            "'[2001:db8::1]:1'",
+            "'[::ffff:192.0.2.1]:1'",
+        ] {
+            let found = problems(&format!("format: 1\nlisten: {address}"));
+            assert_eq!(found.len(), 1, "{address}");
+            assert!(found[0].contains("it needs `tls`"), "{found:?}");
+        }
+        for address in ["127.0.0.5:1", "'[::1]:1'", "'[::ffff:127.0.0.1]:1'"] {
+            let yaml = format!("format: 1\nlisten: {address}");
+            assert!(ServerConfiguration::parse(&yaml).is_ok(), "{address}");
+        }
+    }
+
+    #[test]
+    fn it_listens_at_an_address() {
+        for text in ["localhost:5117", "127.0.0.1", "':5117'", "'::1:5117'", "''"] {
+            let found = problems(&format!("format: 1\nlisten: {text}"));
+            assert_eq!(found.len(), 1, "{text}: {found:?}");
+            assert!(found[0].contains("an address with a port"), "{found:?}");
+        }
+    }
+
+    #[test]
+    fn names_are_only_names() {
+        let yaml = "format: 2\nnames: [a.b:80, 'http://a.b', 192.0.2.1, '', a..b, '*.a', a-1.b]";
+        let found = problems(yaml);
+        assert_eq!(found.len(), 7, "{found:?}");
+        assert!(found[0].contains("format 2 is not supported"), "{found:?}");
+    }
+}

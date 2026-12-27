@@ -14,7 +14,7 @@ use crate::{Code, Error, v1alpha1 as api};
 
 /// The most events that one answer looks at, so that a filter that fits nothing does not keep
 /// others waiting.
-const MAX_SEEN: usize = 4096;
+pub(crate) const MAX_SEEN: usize = 4096;
 /// An answer is complete once its events have this many octets. Clients of gRPC refuse messages
 /// of more than 4 MiB unless told otherwise, and no event is nearly as long.
 const MAX_OCTETS: usize = 256 << 10;
