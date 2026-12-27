@@ -14,7 +14,7 @@ use rusty_core_control::{Code, Control, DEFINITION, Error, Limits, Next, v1alpha
 use rusty_core_dataset::Recorder;
 use rusty_core_node::Time;
 use rusty_core_scenario::Scenario;
-use rusty_core_setup::{SimKeys, Simulation};
+use rusty_core_setup::Simulation;
 use serde_json::{Value, json};
 
 const PING: &str = include_str!("../../../../scenarios/one-ping.yaml");
@@ -145,8 +145,8 @@ fn a_run_starts_paused_and_plays_to_its_end() {
     assert_eq!(code(again), Code::FailedPrecondition);
 }
 
-/// The rows of `events.jsonl` of the same run.
-fn recorded(yaml: &str) -> Vec<Value> {
+/// The file `name` of the dataset of the same run.
+fn recorded_file(yaml: &str, name: &str) -> Vec<u8> {
     let scenario = Scenario::parse(yaml).unwrap();
     let mut simulation = Simulation::new(&scenario).unwrap();
     let (names, addresses) = (simulation.names.clone(), simulation.addresses.clone());
@@ -154,8 +154,13 @@ fn recorded(yaml: &str) -> Vec<Value> {
     let mut recorder = Recorder::new(&scenario, yaml, &names, &addresses, new).unwrap();
     let end = Time::ZERO.after(scenario.stop.at);
     simulation.sim.run_until(end, &mut recorder);
-    let files = recorder.finish().unwrap().files;
-    let lines = files["events.jsonl"].split(|octet| *octet == b'\n');
+    recorder.finish().unwrap().files.remove(name).unwrap()
+}
+
+/// The rows of `events.jsonl` of the same run.
+fn recorded(yaml: &str) -> Vec<Value> {
+    let file = recorded_file(yaml, "events.jsonl");
+    let lines = file.split(|octet| *octet == b'\n');
     let lines = lines.filter(|line| !line.is_empty());
     lines
         .map(|line| serde_json::from_slice(line).unwrap())
@@ -819,27 +824,51 @@ fn nodes_show_their_state_page_by_page() {
     assert_eq!(code(result), Code::InvalidArgument);
 }
 
+/// Every key in a part of `keys.json`. RAND is not one, and messages carry it.
+fn exported(value: &Value, keys: &mut Vec<Vec<u8>>) {
+    match value {
+        Value::Array(values) => values.iter().for_each(|value| exported(value, keys)),
+        Value::Object(entries) => {
+            for (_, value) in entries.iter().filter(|(name, _)| *name != "rand") {
+                exported(value, keys);
+            }
+        }
+        Value::String(text) if text.len() >= 32 => {
+            let octets = (0..text.len()).step_by(2);
+            let octets = octets.map(|at| u8::from_str_radix(&text[at..at + 2], 16).unwrap());
+            keys.push(octets.collect());
+        }
+        _ => {}
+    }
+}
+
 #[test]
 fn no_answer_has_a_key() {
-    let mut control = ended(PING, Limits::default());
-    let scenario = Scenario::parse(PING).unwrap();
-    let phone = scenario.phones.values().next().unwrap();
-    let SimKeys { k, opc } = SimKeys::derive(scenario.seed, phone.supi);
-    let mut answers = Vec::new();
-    let run = ListNodesRequest {
-        run: "run-1".to_owned(),
-        ..ListNodesRequest::default()
-    };
-    answers.extend(control.call("ListNodes", &run.encode_to_vec()).unwrap());
-    answers.extend(control.call("ListRuns", &[]).unwrap());
-    for answer in read(&control, &all("run-1")).unwrap() {
-        answers.extend(answer.encode_to_vec());
-    }
-    for key in [k.as_bytes(), opc.as_bytes()] {
-        let list = serde_json::to_vec(&key.to_vec()).unwrap();
-        let hex = hexadecimal(key);
-        for form in [key.to_vec(), list, hex.into_bytes()] {
-            assert!(!answers.windows(form.len()).any(|it| it == form));
+    let eap = PING.replace("supi:", "authentication: eap_aka_prime\n    supi:");
+    assert_ne!(eap, PING);
+    for yaml in [PING, &eap] {
+        let mut control = ended(yaml, Limits::default());
+        let mut keys = Vec::new();
+        let file = recorded_file(yaml, "keys.json");
+        exported(&serde_json::from_slice(&file).unwrap(), &mut keys);
+        assert!(keys.len() >= 7, "only {} keys", keys.len());
+
+        let mut answers = Vec::new();
+        let run = ListNodesRequest {
+            run: "run-1".to_owned(),
+            ..ListNodesRequest::default()
+        };
+        answers.extend(control.call("ListNodes", &run.encode_to_vec()).unwrap());
+        answers.extend(control.call("ListRuns", &[]).unwrap());
+        for answer in read(&control, &all("run-1")).unwrap() {
+            answers.extend(answer.encode_to_vec());
+        }
+        for key in keys {
+            let list = serde_json::to_vec(&key).unwrap();
+            let hex = hexadecimal(&key);
+            for form in [key, list, hex.into_bytes()] {
+                assert!(!answers.windows(form.len()).any(|it| it == form));
+            }
         }
     }
 }
