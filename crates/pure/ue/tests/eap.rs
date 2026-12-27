@@ -128,6 +128,15 @@ fn registers_with_a_genuine_network() {
     assert!(bench.phone().is_registered());
 }
 
+/// RFC 5448 §3.2.
+#[test]
+fn takes_the_first_function_that_the_network_offers() {
+    let mut home = Home::new(1);
+    home.request.kdfs = vec![eap::KDF, 2, 3];
+    let mut bench = Bench::registering();
+    assert_eq!(bench.plain(carry(home.packet())), answered(&home));
+}
+
 #[test]
 fn refuses_what_its_home_network_did_not_make() {
     let other_name = |name: &str| Home::with(1, 1, [0x80, 0], name);
@@ -145,10 +154,11 @@ fn refuses_what_its_home_network_did_not_make() {
         other_name("5G:mnc001.mcc001.3gppnetwork.org"),
         other_name(&NETWORK[..NETWORK.len() - 1]),
         other_name(&format!("{NETWORK}:000001")),
-        // Another function, more than one, or none.
+        // Another function, another one first, one twice, or none.
         other_kdfs(vec![2]),
+        other_kdfs(vec![2, 1]),
         other_kdfs(vec![1, 1]),
-        other_kdfs(vec![1, 2]),
+        other_kdfs(vec![1, 2, 2]),
         other_kdfs(vec![]),
     ] {
         let mut bench = Bench::registering();

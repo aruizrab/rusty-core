@@ -1,7 +1,7 @@
 //! What the phone does with a challenge once its SIM has checked it
 //! (TS 33.501 §6.1.3.1 and §6.1.3.2).
 
-use alloc::string::ToString;
+use alloc::{collections::BTreeSet, string::ToString};
 use core::array;
 
 use rusty_core_codec::{
@@ -123,10 +123,10 @@ pub(crate) fn react(
         Err(Unreadable::Malformed) if request.is_request() => return unusable(),
         Ok(_) | Err(_) => return EapReaction::Ignore,
     };
-    // Another function, or none that both sides chose, counts as a wrong AUTN (RFC 5448 §3.2 and
-    // TS 24.501 §5.4.1.2.2.12). So does another network (§5.4.1.2.2.4).
+    // Another function counts as a wrong AUTN (RFC 5448 §3.2 and TS 24.501 §5.4.1.2.2.12). So does
+    // another network (§5.4.1.2.2.4).
     let network = ServingNetworkName::from(network).to_string();
-    if challenge.kdfs != [KDF] || challenge.network != network.as_bytes() {
+    if !starts_with_ours(&challenge.kdfs) || challenge.network != network.as_bytes() {
         return not_accepted();
     }
     let autn = Autn::new(challenge.autn);
@@ -150,4 +150,11 @@ pub(crate) fn react(
         response: eap::challenge_response(id, &res, &k_aut),
         k_amf: k_amf(&k_ausf, supi, &network, abba),
     }
+}
+
+/// Whether the network would like best the key derivation function that we have, and offers none
+/// twice (RFC 5448 §3.2). We never ask for another one, because we have only one.
+fn starts_with_ours(kdfs: &[u16]) -> bool {
+    let mut seen = BTreeSet::new();
+    kdfs.first() == Some(&KDF) && kdfs.iter().all(|kdf| seen.insert(kdf))
 }

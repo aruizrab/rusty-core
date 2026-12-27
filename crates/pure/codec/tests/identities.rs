@@ -143,6 +143,15 @@ fn what_nobody_can_replace_becomes_zero() {
         ("7e004f 01 6f0201 02", "7e004f 00 000000 00"),
         // EAP can hold an identity.
         ("7e0057 780003 021234", "7e0057 780003 000000"),
+        // The same rejection by a phone, with an attribute that nothing here reads.
+        (
+            "7e0057 780008 0207000832020000",
+            "7e0057 780008 0207000832020000",
+        ),
+        (
+            "7e0057 78000c 0207000c32020000 82010000",
+            "7e0057 78000c 0000000000000000 00000000",
+        ),
         // Too short, or longer than the message.
         ("7e0041 79 00", "7e0041 79 00"),
         ("7e005c 00ff 01 99f907", "7e005c 0000 00 000000"),
