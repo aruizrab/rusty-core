@@ -1,0 +1,321 @@
+import { useSignal } from "@preact/signals";
+import type { ComponentChildren } from "preact";
+import { useEffect, useMemo } from "preact/hooks";
+import { PROCEDURES } from "../run/derive.ts";
+import { indent } from "../run/json.ts";
+import { messageOf } from "../run/load.ts";
+import { kindNumber as kinds, NONE, OUTSIDE, type Run } from "../run/run.ts";
+import type { Content } from "../run/source.ts";
+import { causesOf, effectsOf, groupOf, lostBefore, neverArrived, withoutArrival } from "../run/view.ts";
+import { choose, chosen, follow, openReader, phone, trail } from "../state.ts";
+import { count, duration, nameOf, seconds, sentence } from "../text.ts";
+
+/** More text than this only makes the page slow. */
+const MOST_TEXT = 100_000;
+const MOST_OCTETS = 4096;
+
+export function Detail({ run }: { run: Run }) {
+  const row = chosen.value;
+  if (row === undefined) {
+    return (
+      <aside class="detail empty" aria-label="Chosen event">
+        <p>Choose a line to see why it happened, what it led to and what it holds.</p>
+        <p class="soft">With the list in focus, the arrow keys go from one to the next.</p>
+      </aside>
+    );
+  }
+  return (
+    <aside class="detail" aria-label="Chosen event">
+      <header>
+        {trail.value.length > 1 && (
+          <button
+            type="button"
+            onClick={() => {
+              trail.value = trail.value.slice(0, -1);
+            }}
+          >
+            ← Back
+          </button>
+        )}
+        <span class="number">Event {(run.id[row] as number).toLocaleString("en", { useGrouping: false })}</span>
+        <button
+          type="button"
+          class="close"
+          aria-label="Close"
+          onClick={() => {
+            trail.value = [];
+          }}
+        >
+          ✕
+        </button>
+      </header>
+      {/* A new event starts with its own folds and at its top. */}
+      <Event key={row} run={run} row={row} />
+    </aside>
+  );
+}
+
+function Event({ run, row }: { run: Run; row: number }) {
+  const about = run.phone[row] as number;
+  const procedure = PROCEDURES[run.procedure[row] as number];
+  const on = run.interfaces[run.interface[row] as number];
+  const label = run.label[row] as number;
+  const arrival = run.kind[row] === kinds.sent ? (run.message[row] as number) : NONE;
+  return (
+    <div class="inside">
+      <h2>{sentence(run, row)}</h2>
+      <dl>
+        <dt>Time</dt>
+        <dd class="mono">{seconds(run.time[row] as number, 9)} s</dd>
+        {on && (
+          <>
+            <dt>Interface</dt>
+            <dd>{on}</dd>
+          </>
+        )}
+        {arrival >= 0 && run.time[arrival] !== run.time[row] && (
+          <>
+            <dt>Arrives</dt>
+            <dd>{duration((run.time[arrival] as number) - (run.time[row] as number))} later</dd>
+          </>
+        )}
+        {neverArrived(run, row) && (
+          <>
+            <dt>Arrives</dt>
+            <dd class="bad">Never, in this recording</dd>
+          </>
+        )}
+        {procedure && (
+          <>
+            <dt>Procedure</dt>
+            <dd>{procedure}</dd>
+          </>
+        )}
+        {about !== NONE && (
+          <>
+            <dt>Phone</dt>
+            <dd>
+              {run.nodes[about]}
+              {phone.value !== undefined && phone.value !== about && (
+                <button type="button" class="link" onClick={() => follow(about)}>
+                  Follow it
+                </button>
+              )}
+            </dd>
+          </>
+        )}
+        {label >= 0 && (
+          <>
+            <dt>Comes from</dt>
+            <dd>
+              <Step run={run} row={label} />
+            </dd>
+          </>
+        )}
+      </dl>
+      <Causes run={run} row={row} />
+      <Effects run={run} row={row} />
+      <Contents run={run} row={row} />
+    </div>
+  );
+}
+
+/** Another event, which can be opened. */
+function Step({ run, row, from }: { run: Run; row: number; from?: number }) {
+  const later = from === undefined ? 0 : Math.abs((run.time[from] as number) - (run.time[row] as number));
+  const on = run.interfaces[run.interface[row] as number];
+  return (
+    <button
+      type="button"
+      class="step"
+      data-group={run.kind[row] === kinds.fault ? "Faults" : on ? groupOf(on) : ""}
+      onClick={() => choose(row)}
+    >
+      <span>{sentence(run, row)}</span>
+      {later > 0 && (
+        <small>
+          {duration(later)} {(from as number) > row ? "earlier" : "later"}
+        </small>
+      )}
+    </button>
+  );
+}
+
+const FIRST_STEPS = 8;
+
+function Causes({ run, row }: { run: Run; row: number }) {
+  const { rows, isComplete } = useMemo(() => causesOf(run, row), [run, row]);
+  const lost = useMemo(() => lostBefore(run, row), [run, row]);
+  const most = useSignal(FIRST_STEPS);
+  const isFolded = rows.length > most.value + 1;
+  const steps = isFolded ? rows.slice(0, most.value) : rows;
+  const first = rows.at(-1);
+  return (
+    <section>
+      <h3>Why it happened</h3>
+      {lost.length > 0 && (
+        <>
+          <p>When this timer was set, this was sent and never arrived:</p>
+          <ul class="steps">
+            {lost.map((other) => (
+              <li key={other}>
+                <Step run={run} row={other} />
+              </li>
+            ))}
+          </ul>
+          <p>The causes, from the last to the first:</p>
+        </>
+      )}
+      {rows.length === 0 && isComplete && <p>Nothing before it led to this.</p>}
+      <ol class="steps">
+        {steps.map((step, at) => (
+          <li key={step}>
+            <Step run={run} row={step} from={at === 0 ? row : (steps[at - 1] as number)} />
+          </li>
+        ))}
+        {isFolded && (
+          <li>
+            <button
+              type="button"
+              class="step more"
+              onClick={() => {
+                most.value += 100;
+              }}
+            >
+              {count(rows.length - most.value - 1, "more cause")}
+            </button>
+          </li>
+        )}
+        {isFolded && first !== undefined && (
+          <li>
+            <Step run={run} row={first} from={row} />
+          </li>
+        )}
+      </ol>
+      {!isComplete && <p class="soft">What came before is outside of the part that is open.</p>}
+    </section>
+  );
+}
+
+function Effects({ run, row }: { run: Run; row: number }) {
+  const { rows, more } = useMemo(() => effectsOf(run, row, 30), [run, row]);
+  return (
+    <section>
+      <h3>What it led to</h3>
+      {rows.length === 0 && <p>Nothing.</p>}
+      <ul class="steps">
+        {rows.map((step) => (
+          <li key={step}>
+            <Step run={run} row={step} from={row} />
+          </li>
+        ))}
+      </ul>
+      {more > 0 && <p class="soft">And {count(more, "other event")}.</p>}
+    </section>
+  );
+}
+
+/** The row that has the octets and `data`. The table has them only where a message was sent or changed. */
+function rowWithContent(run: Run, row: number): number {
+  if (run.kind[row] !== kinds.received && run.kind[row] !== kinds.lost) return row;
+  let from = run.cause[row] as number;
+  while (from >= 0 && run.kind[from] === kinds.fault && run.names[run.name[from] as number] !== "Changed") {
+    from = run.cause[from] as number;
+  }
+  return from === OUTSIDE || from === NONE ? row : from;
+}
+
+function Contents({ run, row }: { run: Run; row: number }) {
+  const source = rowWithContent(run, row);
+  const content = useSignal<Content | { error: string } | undefined>(undefined);
+  useEffect(() => {
+    let isOpen = true;
+    openReader()
+      .content(run.place[source] as number)
+      .catch((error: unknown) => ({ error: messageOf(error) }))
+      .then((found) => {
+        if (isOpen) content.value = found;
+      });
+    return () => {
+      isOpen = false;
+    };
+  }, [run, source, content]);
+  const found = content.value;
+  if (!found) return null;
+  if ("error" in found) {
+    return (
+      <p class="problem" role="alert">
+        <b>Its content cannot be read.</b> {found.error}
+      </p>
+    );
+  }
+  const { octets, data, expires } = found;
+  return (
+    <>
+      {expires !== undefined && source === row && (
+        <section>
+          <h3>Runs out</h3>
+          <p class="mono">at {seconds(Number(expires), 9)} s</p>
+        </section>
+      )}
+      {octets && (
+        <section>
+          <h3>
+            {count(octets.length, "octet")} <Copy text={() => hex(octets)} />
+          </h3>
+          {source !== withoutArrival(run, row) && <p class="soft">As in “{sentence(run, source)}”.</p>}
+          <pre>{dump(octets.subarray(0, MOST_OCTETS))}</pre>
+          {octets.length > MOST_OCTETS && (
+            <p class="soft">Only the first {MOST_OCTETS.toLocaleString("en")} are shown.</p>
+          )}
+        </section>
+      )}
+      {data !== undefined && (
+        <section>
+          <h3>
+            Data <Copy text={() => data} />
+          </h3>
+          <pre>{data.length > MOST_TEXT ? data.slice(0, MOST_TEXT) : indent(data)}</pre>
+          {data.length > MOST_TEXT && <p class="soft">Only the start is shown.</p>}
+        </section>
+      )}
+      {!octets && data === undefined && run.interface[row] !== NONE && (
+        <p class="soft">The table holds no content of {nameOf(run, row)}.</p>
+      )}
+    </>
+  );
+}
+
+function hex(octets: Uint8Array): string {
+  return Array.from(octets, (octet) => octet.toString(16).padStart(2, "0")).join("");
+}
+
+/** Eight octets on each line, after the place of the first one. */
+function dump(octets: Uint8Array): string {
+  const lines: string[] = [];
+  for (let at = 0; at < octets.length; at += 8) {
+    const some = octets.subarray(at, at + 8);
+    lines.push(`${at.toString(16).padStart(4, "0")}  ${hex(some).replace(/(..)(?=.)/g, "$1 ")}`);
+  }
+  return lines.join("\n");
+}
+
+export function Copy({ text, children = "Copy" }: { text: () => string; children?: ComponentChildren }) {
+  const says = useSignal<string | undefined>(undefined);
+  const copy = async () => {
+    try {
+      await navigator.clipboard.writeText(text());
+      says.value = "Copied";
+    } catch {
+      says.value = "The browser did not allow it";
+    }
+    setTimeout(() => {
+      says.value = undefined;
+    }, 1500);
+  };
+  return (
+    <button type="button" class="link" onClick={copy}>
+      <span aria-live="polite">{says.value ?? children}</span>
+    </button>
+  );
+}

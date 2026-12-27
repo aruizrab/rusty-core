@@ -1,0 +1,29 @@
+{
+  "format": 1,
+  "version": "0.2.0+66680d3790f1",
+  "commit": "66680d3790f102f154f399f4aca6c655fb58a270",
+  "scenario": "70a957387eba92c3ac7abfe1b92275a162ae6f1d61b4b5bcd90721319486dffa",
+  "seed": 7,
+  "tables": {
+    "schema": 2,
+    "parquet_writer": "parquet-rs version 60.2.0"
+  },
+  "files": {
+    "events.jsonl": {
+      "octets": 578158,
+      "sha256": "199e3fdd0bd7ba591b8b21c4f531b9b7a85f2dc7e20bbbf1eeeb9ecc6c8e8eb9"
+    },
+    "events.parquet": {
+      "octets": 36407,
+      "sha256": "27a2f191f3cfd483aff62467d1d5d0ea742a7e8d3c05215dc6bbc547253fed04"
+    },
+    "metrics.txt": {
+      "octets": 76388,
+      "sha256": "dcd9811604e9dd8ab6edd737284fb8674f6e005a54bd8c705f134c8e9b6597a8"
+    },
+    "scenario.yaml": {
+      "octets": 1517,
+      "sha256": "0cd67da0b88204539692087672f4d38d3dd4235922ec34e2ba324280974a8568"
+    }
+  }
+}

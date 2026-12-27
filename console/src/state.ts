@@ -1,0 +1,110 @@
+// What the page knows, in one place. Everything on the screen follows from these signals.
+import { computed, signal } from "@preact/signals";
+import type { Dataset } from "./run/files.ts";
+import { type About, messageOf, type Part } from "./run/load.ts";
+import { Reader } from "./run/reader.ts";
+import { LIMIT, type Run } from "./run/run.ts";
+import { type Filter, type Group, show, spanOf } from "./run/view.ts";
+
+export type Screen =
+  | { is: "start" }
+  | { is: "choose"; datasets: Dataset[] }
+  | { is: "reading"; name: string; share: number }
+  | { is: "part"; about: About }
+  | { is: "run"; about: About; run: Run; part: Part; isCut: boolean };
+
+export const screen = signal<Screen>({ is: "start" });
+/** Why the last attempt to open something failed. */
+export const problem = signal<string | undefined>(undefined);
+
+export const phone = signal<number | undefined>(undefined);
+export const groups = signal<ReadonlySet<Group>>(new Set());
+export const procedure = signal<number | undefined>(undefined);
+export const span = signal<{ from: number; to: number }>({ from: 0, to: 0 });
+export const routine = signal(false);
+
+/** The rows that were chosen, one after the other. The last one is open. */
+export const trail = signal<number[]>([]);
+export const chosen = computed(() => trail.value.at(-1));
+
+export const filter = computed<Filter>(() => ({
+  phone: phone.value,
+  groups: groups.value,
+  procedure: procedure.value,
+  ...span.value,
+  routine: routine.value,
+}));
+export const shown = computed(() =>
+  screen.value.is === "run"
+    ? show(screen.value.run, filter.value)
+    : { lines: new Int32Array(), hidden: new Int32Array(), events: 0 },
+);
+
+let reader: Reader | undefined;
+
+/** The worker that has the files of the open run. */
+export function openReader(): Reader {
+  if (!reader) throw new Error("No run is open.");
+  return reader;
+}
+
+export function close(): void {
+  reader?.close();
+  reader = undefined;
+  problem.value = undefined;
+  screen.value = { is: "start" };
+}
+
+function fail(error: unknown): void {
+  close();
+  problem.value = messageOf(error);
+}
+
+export async function openDataset(dataset: Dataset): Promise<void> {
+  close();
+  const own = new Reader();
+  reader = own;
+  screen.value = { is: "reading", name: dataset.name, share: 0 };
+  try {
+    const about = await own.open(dataset);
+    if (reader !== own) return;
+    if (about.events > LIMIT) screen.value = { is: "part", about };
+    else await openPart(about, {});
+  } catch (error) {
+    if (reader === own) fail(error);
+  }
+}
+
+export async function openPart(about: About, part: Part): Promise<void> {
+  const own = openReader();
+  screen.value = { is: "reading", name: about.name, share: 0 };
+  try {
+    const { run, isCut } = await own.load(part, (share) => {
+      if (reader === own) screen.value = { is: "reading", name: about.name, share };
+    });
+    if (reader !== own) return;
+    const { start, end } = spanOf(run);
+    const wanted = part.phones?.[0];
+    const first = run.phones.find(({ node }) => run.nodes[node] === wanted) ?? run.phones[0];
+    phone.value = first?.node;
+    groups.value = new Set();
+    procedure.value = undefined;
+    span.value = { from: start, to: end };
+    routine.value = false;
+    trail.value = [];
+    screen.value = { is: "run", about, run, part, isCut };
+  } catch (error) {
+    if (reader === own) fail(error);
+  }
+}
+
+export function follow(node: number | undefined): void {
+  phone.value = node;
+  // The new phone may have nothing that these let through.
+  groups.value = new Set();
+  procedure.value = undefined;
+}
+
+export function choose(row: number): void {
+  if (chosen.value !== row) trail.value = [...trail.value.slice(-99), row];
+}

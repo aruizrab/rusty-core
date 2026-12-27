@@ -1,0 +1,105 @@
+import { type FileMetaData, parquetMetadataAsync, parquetRead } from "hyparquet";
+import type { Content, Source } from "./source.ts";
+
+const COLUMNS = ["id", "cause", "label", "time_ns", "node", "peer", "kind", "interface", "name"];
+
+// Without these, hyparquet takes octets for text and rounds the numbers in `data`.
+const AS_WRITTEN = { utf8: false, parsers: { jsonFromBytes: (bytes: Uint8Array) => new TextDecoder().decode(bytes) } };
+
+export async function openParquet(file: File): Promise<Source> {
+  const buffer = {
+    byteLength: file.size,
+    slice: (start: number, end?: number) => file.slice(start, end).arrayBuffer(),
+  };
+  const metadata = await parquetMetadataAsync(buffer);
+  const events = Number(metadata.num_rows);
+  const rows = async (columns: string[], rowStart: number, rowEnd: number): Promise<unknown[][]> => {
+    let found: unknown[][] = [];
+    await parquetRead({
+      file: buffer,
+      metadata,
+      columns,
+      rowStart,
+      rowEnd,
+      ...AS_WRITTEN,
+      onComplete: (complete) => {
+        found = complete;
+      },
+    });
+    return found;
+  };
+  const last = events > 0 ? await rows(["time_ns"], events - 1, events) : [];
+  return {
+    format: "Parquet",
+    events,
+    isExact: true,
+    end: Number(last[0]?.[0] ?? 0),
+    async read(span, add, progress) {
+      let start = 0;
+      for (const group of metadata.row_groups) {
+        const end = start + Number(group.num_rows);
+        const times = timesOf(group);
+        if (times && times.from > span.to) return;
+        if (!times || times.to >= span.from) {
+          let place = start;
+          for (const row of await rows(COLUMNS, start, end)) {
+            const [id, cause, label, time, node, peer, kind, on, name] = row;
+            const event = {
+              id: Number(id),
+              cause: number(cause),
+              label: number(label),
+              time: Number(time),
+              node: node as string,
+              peer: peer as string | null,
+              kind: kind as string,
+              interface: on as string | null,
+              name: name as string | null,
+              place: place++,
+            };
+            if (event.time > span.to) return;
+            if (event.time >= span.from && !add(event)) return;
+          }
+        }
+        start = end;
+        progress(end / events);
+      }
+    },
+    async content(place) {
+      const columns = ["id", "cause", "label", "timer", "expires_ns", "octets", "data"];
+      const [row] = await rows(columns, place, place + 1);
+      if (!row) throw new Error("This event is not in the file any more.");
+      return contentOf(row);
+    },
+  };
+}
+
+function number(value: unknown): number | null {
+  return value === null || value === undefined ? null : Number(value);
+}
+
+/** From when to when a group of rows is, if the file says so. */
+function timesOf(group: FileMetaData["row_groups"][number]): { from: number; to: number } | undefined {
+  const about = group.columns.find((column) => column.meta_data?.path_in_schema[0] === "time_ns")?.meta_data
+    ?.statistics;
+  const from = about?.min_value ?? about?.min;
+  const to = about?.max_value ?? about?.max;
+  return typeof from === "bigint" && typeof to === "bigint" ? { from: Number(from), to: Number(to) } : undefined;
+}
+
+function contentOf([id, cause, label, timer, expires, octets, data]: unknown[]): Content {
+  const text = (key: string, value: unknown) =>
+    value === null || value === undefined ? {} : { [key]: unsigned(value) };
+  return {
+    id: unsigned(id),
+    ...text("cause", cause),
+    ...text("label", label),
+    ...text("timer", timer),
+    ...text("expires", expires),
+    ...(octets instanceof Uint8Array && { octets }),
+    ...(typeof data === "string" && { data }),
+  };
+}
+
+function unsigned(value: unknown): string {
+  return typeof value === "bigint" ? BigInt.asUintN(64, value).toString() : String(value);
+}

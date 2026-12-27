@@ -20,6 +20,8 @@ says how a new section is made.
   [`authentication`](docs/scenarios.md#format) of a phone or group. In the events of a run, the challenge in
   `GenerateAuthDataResponse` and `AuthenticateResponse` is now inside of `method`, also with 5G-AKA.
   `EapChallengeRefused` of a phone and the messages `ContinueEap` and `ContinueEapResponse` are new.
+- A web console shows what happened to each phone of a recorded run and why, in the browser and without a server.
+  It has to be built first. See [Web console](docs/console.md).
 - The core can be built for a browser, where it runs in a Web Worker, answers the control API and
   records datasets. See [Browser](docs/browser.md).
 - Phones that lost their connection ask the network for it when they have something to send. In the

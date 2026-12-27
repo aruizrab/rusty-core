@@ -1,0 +1,48 @@
+# Web console
+
+The console is a page that shows what happened in a [recorded run](datasets.md): to one phone, message by message,
+and why. It reads the files from your disk in the page itself and sends them nowhere. Later it will also
+[show a live core](goals.md#a-live-core-runs-in-the-browser).
+
+It is not published yet. To use it, you need [Node.js](https://nodejs.org) 22.18 or newer:
+
+```sh
+cd console
+npm ci
+npm run dev       # Serves it on http://127.0.0.1:8123/
+```
+
+Then choose the directory of a run, or drop it on the page. It takes `events.parquet` if it is there, which is several times
+faster, and otherwise `events.jsonl`. A small example comes with the page.
+
+## Find your way
+
+- **Phones** are on the left, with their messages and, after ⚡, the faults that struck these. Choose *Whole network* to see everything,
+  also what is about no phone.
+- **Each line** is an event. For a message, an arrow goes from its sender to its receiver. It stands for the arrival too, unless
+  the message arrives later, more than once or never.
+- **Silence** of a second or more is one line with its length. It also says how many events the filters hide in it.
+- **Routine events** are hidden until you ask for them: heartbeats, measurements, positions, starts, timers that are
+  set or cancelled, timers that are due anyway, and what a phone says about its signal while nothing follows from it.
+- **Choose a line** to see why it happened. Each cause can be opened, back to the first. If a timer ran out,
+  it also names the message that was sent when the timer was set and never arrived. With the list in focus, the arrow keys go from one
+  line to the next.
+- **About this run** has the hash of the scenario, the seed and the version, to [repeat the run](datasets.md#repeat-a-run).
+
+## What the console works out by itself
+
+The table does not say two things, so the console derives them from the causes. They can be wrong where the table says too little.
+
+- **Which phone an event is about.** Messages on the radio and events of a phone say it. Another event is about the phone
+  that it led to, if it led to only one. Otherwise it is about the same phone as its cause. So what the core functions do for a
+  phone is in its list too.
+- **Which procedure it belongs to.** Some messages begin one, such as `RegistrationRequest`. What they cause for the same phone belongs
+  to it until another one begins.
+
+If radios outside took part, as with [`run`](run.md), the table does not name the phones, and only the whole network can be shown.
+
+## Large runs
+
+Up to 4 million events open at once. In a test, a run of 3.7 million took 4 seconds from Parquet and 13 from JSONL. For a larger one, the
+console first asks for a part of it: a span of time, or some phones over the whole run. With some phones, packets for them show only
+from the gNB on, because what led there is known only afterwards.

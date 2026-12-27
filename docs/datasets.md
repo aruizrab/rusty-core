@@ -73,7 +73,7 @@ Parquet files also depend on the program that writes them, so its version is fix
 ## Events
 
 `events.jsonl` and `events.parquet` have the same rows, one for each event, in the order
-in which things happened. Any tool for tables reads them. With
+in which things happened. Any tool for tables reads them, and the [web console](console.md) shows them. With
 [DuckDB](https://duckdb.org), this shows what the nodes reported:
 
 ```sql
@@ -83,7 +83,7 @@ FROM 'runs/first/events.parquet' WHERE kind = 'reported' ORDER BY id;
 
 | Column | Type | Holds |
 |---|---|---|
-| `id` | 64-bit number | The number of the event. It rises, and some numbers are missing |
+| `id` | 64-bit number | The number of the event. Some numbers are missing. It rises, except that the `fault` row of a message comes right after the message and can have a higher number than the rows that follow |
 | `cause` | 64-bit number | The `id` of the event that led to this one |
 | `label` | 64-bit number | The `id` of the fault or misbehavior behind this event, see [Labels](#labels) |
 | `time_ns` | 64-bit number | Virtual time in nanoseconds since the start |
