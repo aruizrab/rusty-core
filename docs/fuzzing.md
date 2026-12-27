@@ -9,12 +9,16 @@ panics, takes too much memory or time, or breaks a rule that the target checks. 
 | On each pull request | 30 seconds for each target | `scripts/fuzz.sh`, in [CI](../.github/workflows/ci.yml) |
 | Every night at 03:23 UTC | An hour for each target | `scripts/fuzz-night.sh`, in a [workflow of its own](../.github/workflows/fuzz.yml) |
 
-The nightly run keeps the inputs that reach different code, and the next night goes on from them.
+The nightly run keeps the inputs that reach different code, and the next night goes on from them. If it finds
+something, it keeps nothing new, so that the inputs of earlier nights are still there after the fix.
 
 ## When something was found
 
 A night that finds something opens the issue "Nightly fuzzing found a problem". While that is open, later nights
-add their reports to it. Nights that find nothing say nothing, and one that could not run is a failed run of the workflow.
+add their reports to it. Nights that find nothing say nothing.
+
+If a target does not even compile, the run of the workflow fails. If something goes wrong later, but there is no
+finding, that is reported like one, because what the targets printed may say too much for a public log.
 
 A finding may be a [vulnerability](../SECURITY.md), and everybody can read the issues, logs and artifacts here.
 So the issue has the report encrypted, and the log does not say which target failed.

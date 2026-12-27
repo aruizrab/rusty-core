@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Fuzz every target for long, on all processors, and drop the inputs that add nothing.
+# Fuzz every target for long, on all processors. If nothing is found, drop the inputs that add nothing.
 # If something is found, write it encrypted to a file. The log only says that there is
 # something, because everybody can read it. See docs/fuzzing.md.
 # Usage: scripts/fuzz-night.sh <seconds for each target> <file for the report>
@@ -26,11 +26,14 @@ FUZZ_JOBS=$(nproc)
 export FUZZ_JOBS
 failed=
 scripts/fuzz.sh "$seconds" >"$work/log" 2>&1 || failed=1
-# shellcheck disable=SC2016 # The inner shell expands it.
-xargs -P "$FUZZ_JOBS" -I{} bash -c '
-  set -o pipefail
-  cargo fuzz cmin --sanitizer none "$1" -- -max_len=4096 -timeout=5 2>&1 | sed -u "s/^/$1: /"
-' _ {} <<<"$targets" >"$work/cmin" 2>&1 || failed=1
+# Not after a finding, because this also drops each input that fails now, and those that led to it.
+if [[ -z $failed ]]; then
+  # shellcheck disable=SC2016 # The inner shell expands it.
+  xargs -P "$FUZZ_JOBS" -I{} bash -c '
+    set -o pipefail
+    cargo fuzz cmin --sanitizer none "$1" -- -max_len=4096 -timeout=5 2>&1 | sed -u "s/^/$1: /"
+  ' _ {} <<<"$targets" >"$work/cmin" 2>&1 || failed=1
+fi
 
 if [[ -z $failed && -z $(find fuzz/artifacts -type f 2>/dev/null) ]]; then
   awk '/stat::number_of_executed_units/ { sum += $NF } END { printf "Nothing found with %d inputs.\n", sum }' "$work/log"
@@ -40,10 +43,13 @@ fi
 # The smallest finding of each target and the end of what it printed.
 mkdir "$work/report"
 git rev-parse HEAD >"$work/report/commit"
-for log in log cmin; do tail -n 40 "$work/$log" | cut -c1-400; done >"$work/report/log"
+for log in "$work"/log "$work"/cmin*; do
+  [[ ! -e $log ]] || tail -n 40 "$log" | cut -c1-400
+done >"$work/report/log"
 for target in $targets; do
   mkdir -p "fuzz/artifacts/$target"
-  finding=$(find "fuzz/artifacts/$target" -type f -printf '%s %p\n' | sort -n | head -n 1 | cut -d' ' -f2-)
+  # Not with head, which would end the script here if there are very many findings.
+  finding=$(find "fuzz/artifacts/$target" -type f -printf '%s %p\n' | sort -n | sed -n 1p | cut -d' ' -f2-)
   [[ -n $finding ]] || continue
   mkdir "$work/report/$target"
   cp "$finding" "$work/report/$target/"

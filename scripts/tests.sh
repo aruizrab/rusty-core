@@ -201,9 +201,13 @@ case "$1 $2" in
       echo 'panicked at secret'
       mkdir -p fuzz/artifacts/b
       cp finding fuzz/artifacts/b/crash-1
+      # More names than a pipe holds.
+      if [[ -e many ]]; then (cd fuzz/artifacts/b && seq -f 'crash-%0100g' 5000 | xargs touch); fi
       exit 1
     fi ;;
-  'fuzz cmin') [[ ! -e broken ]] ;;
+  'fuzz cmin')
+    echo 'INFO: secret'
+    [[ ! -e broken ]] ;;
 esac
 EOF
 printf '#!/usr/bin/env bash\necho ENCRYPTED; base64 -w 0\n' >bin/age
@@ -223,6 +227,9 @@ expect "the report has the finding" octets "$(inside b/crash-1)"
 expect "the report has what the target printed" 1 "$(inside b/log | grep -c 'panicked at secret')"
 expect "older findings are not mixed in" failed \
   "$(PATH=$repo/bin:$PATH scripts/fuzz-night.sh 1 again >/dev/null 2>&1 || echo failed)"
+touch many
+expect "very many findings make a report too" report "$(night)"
+rm many
 head -c 60000 /dev/urandom >finding
 expect "a finding that is too long is left out" report "$(night)"
 expect "the report then fits into an issue" yes "$( (($(wc -c <report) < 60000)) && echo yes)"
@@ -230,17 +237,18 @@ expect "the report says what was left out" 1 "$(inside log | grep -c '^b: left o
 rm finding
 touch broken
 expect "a failure without a finding is reported too" report "$(night)"
+expect "the log does not show it either" "Something was found." "$(cat log)"
 
 # A gh that knows the open issues in $repo/issues and notes what it is asked to write.
 cat >bin/gh <<'EOF'
 #!/usr/bin/env bash
-if [[ $3 == --jq ]]; then jq -c "$4" issues; else { echo "$*"; cat; } >calls; fi
+if [[ $3 == --jq && $2 == *'?state=open&creator=github-actions%5Bbot%5D&'* ]]; then jq -c "$4" issues; else { echo "$*"; cat; } >calls; fi
 EOF
 echo SECRET >report
 announce() { # open issues
   echo "$1" >issues
   : >calls
-  PATH=$repo/bin:$PATH GH_REPO=o/r scripts/report-fuzzing.sh report https://example.com/run >log
+  PATH=$repo/bin:$PATH GH_REPO=o/r scripts/report-fuzzing.sh report https://example.com/run >log </dev/null
   head -n 1 calls
 }
 written() { tail -n +2 calls | jq -r "$1"; }
