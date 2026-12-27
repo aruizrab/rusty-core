@@ -44,6 +44,10 @@ paused and stepped.
 Snapshots stop at `sim` because a peer outside the process keeps its own state and timers, which we
 cannot save or rewind.
 
+`crates/portable/playback` owns a run that can be paused, stepped, saved and forked. It has no clock and no thread, so the
+command line, the control API and a page in a browser use the same one. A snapshot is a place in a run, and restoring it
+replays the run up to there ([ADR 17](adr/0017-snapshots.md)).
+
 ## Functions
 
 | Function | State |
@@ -70,7 +74,8 @@ SMF apply local policy when there is no dynamic policy.
    `distributed` exists, a capture renders them as HTTP/2, a test
    keeps that rendering equal to what `distributed` mode sends, and a setting makes `sim` and `run` exchange real
    HTTP/2 instead.
-4. **State can be saved.** All state serializes, including random generators and pending timers.
+4. **State can be saved.** All state serializes, including random generators and pending timers. A run is copied to fork
+   it, and hashed to check that a restored one is the same.
 5. **No required kernel features.** See
    [ADR 4](adr/0004-no-kernel-dependencies.md) and, for SCTP, [ADR 7](adr/0007-sctp-backends.md). Optional accelerators may exist, but every feature works
    without them.

@@ -51,6 +51,10 @@
 //! [`Sim`] can be cloned and serialized between two steps, with everything in
 //! it, the hook included. The copy continues exactly like the original. That includes the keys of
 //! nodes and of messages under way, so treat a saved run as a secret.
+//!
+//! Loading does not check that the state makes sense, and a node may panic if it does not. So
+//! never load what somebody else could have changed. A file for people is a place in a run
+//! instead (ADR 17).
 
 #![no_std]
 
@@ -184,6 +188,12 @@ impl<N: Node, H: Hook<N>, R: Randomness> Sim<N, H, R> {
         // Never in the past, whatever the hook says.
         let hook = self.hook.next_time().map(|time| time.max(self.now));
         input.into_iter().chain(hook).min()
+    }
+
+    /// The number that the next event gets. Every event so far has a lower one.
+    #[must_use]
+    pub const fn next_event(&self) -> EventId {
+        self.next_id
     }
 
     fn next_input(&self) -> Option<Time> {
