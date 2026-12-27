@@ -1,0 +1,55 @@
+# Starts the core in a container, as docs/container.md describes:
+#   docker compose --profile core up       The core alone, for simulators of your own.
+#   docker compose --profile ueransim up   The core with a radio and phones of UERANSIM.
+
+name: rusty-core
+
+x-core: &core
+  build: .
+  image: rusty-core
+  # It gets no rights but the one for its own SCTP (docs/sctp.md).
+  cap_drop: [ALL]
+  cap_add: [NET_RAW]
+  security_opt: ["no-new-privileges:true"]
+  read_only: true
+  volumes: ["./deploy/core:/etc/rusty-core:ro"]
+
+x-ueransim: &ueransim
+  build: deploy/ueransim
+  image: rusty-core-ueransim
+  volumes: ["./deploy/ueransim:/etc/ueransim:ro"]
+
+services:
+  core:
+    <<: *core
+    profiles: [core]
+    command: [run, /etc/rusty-core/alone.yaml, /etc/rusty-core/keys.yaml]
+    networks: {radio: {ipv4_address: 10.200.53.10}}
+
+  core-for-ueransim:
+    <<: *core
+    profiles: [ueransim]
+    command: [run, /etc/rusty-core/for-ueransim.yaml, /etc/rusty-core/keys.yaml]
+    networks: {radio: {ipv4_address: 10.200.53.11}}
+
+  gnb:
+    <<: *ueransim
+    profiles: [ueransim]
+    command: [nr-gnb, -c, /etc/ueransim/gnb.yaml]
+    depends_on: [core-for-ueransim]
+    networks: {radio: {ipv4_address: 10.200.53.20}}
+
+  phones:
+    <<: *ueransim
+    profiles: [ueransim]
+    command: [nr-ue, -c, /etc/ueransim/phone.yaml, -n, "2"]
+    depends_on: [gnb]
+    # Each phone is a network device in this container.
+    cap_add: [NET_ADMIN]
+    devices: [/dev/net/tun]
+    networks: {radio: {ipv4_address: 10.200.53.21}}
+
+networks:
+  radio:
+    # The core is told its addresses one by one, so they are fixed.
+    ipam: {config: [{subnet: 10.200.53.0/24}]}

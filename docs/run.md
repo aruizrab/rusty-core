@@ -13,6 +13,8 @@ sudo setcap cap_net_raw+p target/release/rusty-core    # Not needed as root, or 
 target/release/rusty-core run core.yaml keys.yaml runs/first
 ```
 
+It also runs [in a container](container.md), where one command starts it with UERANSIM.
+
 It reads a [configuration](#configuration) and a file with [keys](#keys), prints what happens as `sim` does, and goes on
 until it is interrupted with Ctrl+C or gets the signal TERM. With a directory at the end, it also
 [records the run](datasets.md) there. A second Ctrl+C ends it at once, and then the recording is not complete.
