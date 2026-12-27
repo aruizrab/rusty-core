@@ -31,7 +31,7 @@ it. The review must say so.
 
 ## Before you ask for one
 
-Each round costs a reviewer and about ten minutes, and many rounds find what the author could have seen. So first:
+Each round costs a reviewer and another wait, and many rounds find what the author could have seen. So first:
 
 - **Wait for green checks.** A review of a red commit has to be repeated.
 - **Take out each new check, limit or special case, one at a time**, and see a test fail. If none does, one is missing.
