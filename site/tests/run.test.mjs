@@ -127,11 +127,14 @@ test("a node sends something again only if it does, and not when it gives up", a
   assert.ok(!(await says(["smf", "upf"], late)).includes("Update SM context"));
 });
 
-test("a phone without a data session does not keep one in a handover", async () => {
-  const next = whole.steps.find(({ name }) => name === "DL NAS transport");
-  const { steps } = await run([losing(whole, next)]);
-  const moved = steps.flatMap(({ says }) => says).find((text) => text.startsWith("The phone moves"));
-  assert.equal(moved, "The phone moves to the other gNB.");
+test("a phone keeps its data session in a handover only if the core says so", async () => {
+  const keeps = ({ steps }) => steps.filter(({ says }) => says.some((text) => text.includes("keeps its data session"))).length;
+  assert.equal(keeps(whole), 2);
+  const answer = whole.steps.find(({ name }) => name === "DL NAS transport");
+  // It has none in the first handover, and a new one in the second.
+  assert.equal(keeps(await run([losing(whole, answer)])), 1);
+  // The UPF has forgotten the session, so the SMF ends it during the handover.
+  assert.equal(keeps(await run([restarting(whole, 0, "upf")])), 0);
 });
 
 test("the end says when the phone could not send anything", async () => {

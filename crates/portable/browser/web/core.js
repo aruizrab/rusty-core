@@ -39,20 +39,24 @@ export class Core {
   #lastId = 0;
   /** What waits for an answer: `{ resolve, reject }` by id. */
   #pending = new Map();
+  /** Whether it has started: it has answered something. */
+  #isRunning = false;
   /** Why nothing works any more. */
   #stopped;
 
   constructor() {
     this.#worker.onmessage = ({ data }) => {
       if (data.stopped) return this.#stop(data.stopped);
+      this.#isRunning = true;
       // Nobody waits for it if a stream was cancelled in the meantime.
       const pending = this.#pending.get(data.id);
       this.#pending.delete(data.id);
       if (data.error) pending?.reject(new CoreError(data.error));
       else pending?.resolve(data);
     };
-    // The program of the worker could not be loaded. 14 is UNAVAILABLE.
+    // The program of the worker could not be loaded, or has a bug. 14 is UNAVAILABLE, 13 is INTERNAL.
     this.#worker.onerror = ({ message }) => {
+      if (this.#isRunning) return this.#stop({ code: 13, message: `the core has stopped: ${message}` });
       this.#stop({ code: 14, message: `the core cannot start: ${message ?? "one of its files is missing or wrong"}` });
     };
   }
@@ -128,13 +132,14 @@ export class Core {
   async #ask(message, signal) {
     signal?.throwIfAborted();
     if (this.#stopped) throw new CoreError(this.#stopped);
-    const { promise, resolve, reject } = Promise.withResolvers();
-    const abort = () => reject(signal.reason);
-    signal?.addEventListener("abort", abort);
-    this.#pending.set(message.id, { resolve, reject });
+    let abort;
     try {
-      this.#worker.postMessage(message);
-      return await promise;
+      return await new Promise((resolve, reject) => {
+        abort = () => reject(signal.reason);
+        signal?.addEventListener("abort", abort);
+        this.#pending.set(message.id, { resolve, reject });
+        this.#worker.postMessage(message);
+      });
     } finally {
       this.#pending.delete(message.id);
       signal?.removeEventListener("abort", abort);
