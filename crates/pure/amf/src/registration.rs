@@ -593,6 +593,7 @@ impl Amf {
         let operation = RegisterAmf {
             supi,
             guami: self.config.guami,
+            recovery_time: self.recovery_time,
         };
         let question = sbi::Request {
             id: self.phones.ask(id),

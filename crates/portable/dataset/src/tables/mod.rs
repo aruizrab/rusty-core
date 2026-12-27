@@ -505,6 +505,7 @@ impl Sent {
                 }
                 downlink @ (Downlink::Reject
                 | Downlink::SessionReady { .. }
+                | Downlink::SessionReleased { .. }
                 | Downlink::HandOver { .. }
                 | Downlink::Arrived
                 | Downlink::Page(_)

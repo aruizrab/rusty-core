@@ -137,9 +137,12 @@ mod sessions;
 use alloc::collections::{BTreeMap, BTreeSet};
 use core::net::Ipv4Addr;
 
-use rusty_core_codec::pfcp::{
-    self, Body, Seid, Timestamp,
-    delivery::{Arrival, Datagram, Delivery, Failure, ReplyTo},
+use rusty_core_codec::{
+    pfcp::{
+        self, Body, Seid, Timestamp,
+        delivery::{Arrival, Datagram, Delivery, Failure, ReplyTo},
+    },
+    sbi::{Peers, RecoveryTime},
 };
 use rusty_core_node::{Ctx, Input, Node, NodeId, Time};
 use rusty_core_types::{Dnn, Snssai};
@@ -182,8 +185,12 @@ pub struct Config {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Smf {
     config: Config,
-    /// When it started, which tells peers whether it restarted.
+    /// When it started, which tells UPFs whether it restarted.
     started: Timestamp,
+    /// The same for the other functions.
+    recovery_time: RecoveryTime,
+    /// When the AMFs started that ask for sessions.
+    amfs: Peers,
     delivery: Delivery<Purpose>,
     associations: BTreeMap<NodeId, Association>,
     /// By the identifier that the SMF chose.
@@ -215,6 +222,8 @@ impl Smf {
         policy::check_addresses(&config.networks)?;
         Ok(Self {
             started: config.epoch,
+            recovery_time: RecoveryTime::ZERO,
+            amfs: Peers::default(),
             config,
             delivery: Delivery::default(),
             associations: BTreeMap::new(),
@@ -229,13 +238,21 @@ impl Smf {
         self.sessions.keys().copied()
     }
 
-    fn start(&mut self, ctx: &mut Ctx<'_, Self>) {
-        self.started = self.config.epoch.after(ctx.now().since(Time::ZERO));
+    /// Takes note of when it started, before the first input. That can be a message, if one
+    /// arrives at the instant of a restart.
+    fn begin(&mut self, now: Time) {
+        let since = now.since(Time::ZERO);
+        self.started = self.config.epoch.after(since);
+        self.recovery_time = RecoveryTime::at(now);
         // Identifiers from before a restart must not name new sessions, or a late
-        // message would reach the wrong one.
-        let first = u64::from(self.started.0) << 32 | 1;
+        // message would reach the wrong one. The fraction of the second tells two restarts
+        // apart that follow each other quickly.
+        let first = (u64::from(self.started.0) << 32) + u64::from(since.subsec_nanos()) + 1;
         self.next_session = first;
         self.data_sessions.start(first);
+    }
+
+    fn start(&mut self, ctx: &mut Ctx<'_, Self>) {
         self.delivery.start(ctx);
         for upf in self.config.upfs.clone() {
             self.associate(upf, ctx);
@@ -344,6 +361,9 @@ impl Node for Smf {
     type Event = Event;
 
     fn handle(&mut self, input: Input<Message, Timer>, ctx: &mut Ctx<'_, Self>) {
+        if self.next_session == 0 {
+            self.begin(ctx.now());
+        }
         match input {
             Input::Start => self.start(ctx),
             Input::Message { from, message } => match message {

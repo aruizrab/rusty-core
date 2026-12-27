@@ -9,7 +9,7 @@ use std::{collections::BTreeMap, num::NonZeroU8, time::Duration};
 
 use rusty_core_codec::{
     sbi::{
-        Request, RequestId, Response, Resynchronization, SupiOrSuci,
+        RecoveryTime, Request, RequestId, Response, Resynchronization, SupiOrSuci,
         nudm::{
             AccessData, Allowed, AuthData, AuthEvent, DeregisterAmf, DeregisterSmf, Error,
             GenerateAuthData, GetAccessData, GetSessionData, HomeVector, RegisterAmf, RegisterSmf,
@@ -390,7 +390,11 @@ fn tells_the_amf_what_a_phone_may_do_and_remembers_the_amf() {
         (supi(), Ok(()), Ok(data)),
         (stranger, Err(Error::UserNotFound), Err(Error::UserNotFound)),
     ] {
-        let operation = RegisterAmf { supi, guami };
+        let operation = RegisterAmf {
+            supi,
+            guami,
+            recovery_time: RecoveryTime::ZERO,
+        };
         let log = network.send(Message::RegisterAmf(Request { id: ID, operation }));
         let event = match registered {
             Ok(()) => Event::AmfRegistered { supi, guami },
@@ -424,7 +428,11 @@ fn forgets_the_amf_only_for_that_amf() {
     let stranger = "imsi-999700000000002".parse().unwrap();
     let register = |supi| {
         let guami = "999-70-010041".parse().unwrap();
-        let operation = RegisterAmf { supi, guami };
+        let operation = RegisterAmf {
+            supi,
+            guami,
+            recovery_time: RecoveryTime::ZERO,
+        };
         Message::RegisterAmf(Request { id: ID, operation })
     };
     let mut leave = |supi, guami: &str| {
@@ -475,6 +483,7 @@ fn remembers_which_smf_serves_a_session() {
             slice: "1".parse().unwrap(),
             dnn: dnn.parse().unwrap(),
             plmn: "999-70".parse().unwrap(),
+            recovery_time: RecoveryTime::ZERO,
         };
         Message::RegisterSmf(Request { id: ID, operation })
     };

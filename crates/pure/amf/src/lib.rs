@@ -245,10 +245,13 @@ use alloc::{
     vec::Vec,
 };
 
-use rusty_core_codec::ngap::{self, EncodeError, NodeName};
+use rusty_core_codec::{
+    ngap::{self, EncodeError, NodeName},
+    sbi::{Peers, RecoveryTime},
+};
 use rusty_core_crypto::NasAlgorithm;
 use rusty_core_node::{Ctx, Input, Node, NodeId};
-use rusty_core_types::{Dnn, GnbId, Guami, Plmn, Snssai, Supi, Tac};
+use rusty_core_types::{Dnn, GnbId, Guami, PduSessionId, Plmn, Snssai, Supi, Tac};
 use serde::{Deserialize, Serialize};
 
 use availability::Availability;
@@ -328,6 +331,11 @@ pub struct Amf {
     availability: Availability,
     /// The phones for which the UDM was told that this AMF serves them.
     known_to_udm: BTreeSet<Supi>,
+    /// When it started. This counts once it had its first input.
+    recovery_time: RecoveryTime,
+    has_started: bool,
+    /// When the SMFs started.
+    smfs: Peers,
 }
 
 impl Amf {
@@ -347,6 +355,9 @@ impl Amf {
             pages: Pages::default(),
             availability: Availability::default(),
             known_to_udm: BTreeSet::new(),
+            recovery_time: RecoveryTime::ZERO,
+            has_started: false,
+            smfs: Peers::default(),
         })
     }
 
@@ -360,6 +371,11 @@ impl Amf {
     #[must_use]
     pub fn registration(&self, supi: Supi) -> Option<&Registration> {
         self.phones.registration(supi)
+    }
+
+    /// The data sessions for which an SMF has a context, whether they are accepted yet or not.
+    pub fn data_sessions(&self) -> impl Iterator<Item = (Supi, PduSessionId)> {
+        self.sessions.known()
     }
 
     /// How many phones are registered, whether they are connected or not.
@@ -381,6 +397,13 @@ impl Node for Amf {
     type Event = Event;
 
     fn handle(&mut self, input: Input<Message, Timer>, ctx: &mut Ctx<'_, Self>) {
+        // At the instant of a restart, a message can arrive before `Input::Start`.
+        if !self.has_started {
+            self.has_started = true;
+            self.recovery_time = RecoveryTime::at(ctx.now());
+            let first = self.recovery_time.first_number();
+            self.phones.count_questions_from(first);
+        }
         let registered = self.registered_phones();
         match input {
             // The gNB speaks first (TS 38.413 §8.7.1.1).

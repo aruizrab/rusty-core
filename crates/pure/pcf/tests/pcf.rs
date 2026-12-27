@@ -10,7 +10,7 @@ use core::time::Duration;
 
 use rusty_core_codec::{
     sbi::{
-        Request, RequestId, Response,
+        RecoveryTime, Request, RequestId, Response,
         npcf::{
             self, CreateSmPolicy, DeleteSmPolicy, Error, SessionRule, SmPolicy, SmPolicyRef,
             UpdateNotify,
@@ -123,6 +123,16 @@ impl Network {
         sst: u8,
         second: u64,
     ) -> (Result<SmPolicy, Error>, Vec<Event>) {
+        self.ask_in_life(RecoveryTime::ZERO, (smf, phone, number, sst), second)
+    }
+
+    /// The same from an SMF that started then.
+    fn ask_in_life(
+        &mut self,
+        recovery_time: RecoveryTime,
+        (smf, phone, number, sst): (NodeId, u32, u8, u8),
+        second: u64,
+    ) -> (Result<SmPolicy, Error>, Vec<Event>) {
         let operation = CreateSmPolicy {
             supi: supi(phone),
             session: session(number),
@@ -133,6 +143,7 @@ impl Network {
             subscribed: subscribed(),
             notify: context(phone, number),
             originated: Duration::from_secs(second),
+            recovery_time,
         };
         let request = npcf::Message::CreateSmPolicy(Request { id: ID, operation });
         let log = self.send(smf, request);
@@ -340,11 +351,9 @@ fn keeps_nothing_about_sessions_that_are_gone() {
     let state = |network: &Network| {
         let pcf = network.0.node(PCF).unwrap();
         let mut state = serde_json::to_value(pcf).unwrap();
-        // How many there were.
-        state
-            .as_object_mut()
-            .unwrap()
-            .retain(|key, _| !key.starts_with("next"));
+        // How many there were, and when their SMF started.
+        let state_of = state.as_object_mut().unwrap();
+        state_of.retain(|key, _| !key.starts_with("next") && key != "smfs");
         state
     };
     let empty = state(&Network::new());

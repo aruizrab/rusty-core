@@ -345,6 +345,7 @@ const fn octets(message: &mut Message) -> Option<&mut Vec<u8>> {
         | Message::Downlink(
             Downlink::Reject
             | Downlink::SessionReady { .. }
+            | Downlink::SessionReleased { .. }
             | Downlink::HandOver { .. }
             | Downlink::Arrived
             | Downlink::Page(_)

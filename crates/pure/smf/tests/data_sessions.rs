@@ -35,7 +35,7 @@ use rusty_core_codec::{
         OuterHeaderCreation, PdrId, QerId, delivery::Datagram,
     },
     sbi::{
-        Request, RequestId, Response,
+        RecoveryTime, Request, RequestId, Response,
         namf::{self, N1N2MessageTransfer, NotifyTransferFailure, Transferred},
         nsmf::{
             self, CreateError, CreateSmContext, FromGnb, HandoverState, NotifySmContextStatus,
@@ -202,6 +202,7 @@ fn gnb_released() -> FromGnb {
 struct Core {
     network: Network,
     last: u64,
+    amf_started: RecoveryTime,
 }
 
 impl Core {
@@ -214,7 +215,11 @@ impl Core {
         let mut network = Network::new();
         network.restart_smf(config, Duration::ZERO);
         network.settle();
-        Self { network, last: 0 }
+        Self {
+            network,
+            last: 0,
+            amf_started: RecoveryTime::ZERO,
+        }
     }
 
     /// Takes what the SMF sent to others than the UPF, after everything that is due now.
@@ -261,6 +266,7 @@ impl Core {
             slice: slice.parse().unwrap(),
             dnn: dnn.parse().unwrap(),
             nas,
+            recovery_time: self.amf_started,
         };
         let id = self.next();
         let request = nsmf::Message::CreateSmContext(Request { id, operation });
@@ -289,7 +295,7 @@ impl Core {
             panic!("{sent:?}");
         };
         assert_eq!((to, response.id), (AMF, RequestId(self.last)));
-        response.result
+        response.result.map(|created| created.context)
     }
 
     /// The SMF refuses, and keeps nothing.
@@ -318,7 +324,7 @@ impl Core {
         let Message::Nsmf(nsmf::Message::CreateSmContextResponse(response)) = created.1 else {
             panic!("{created:?}");
         };
-        (response.result.unwrap(), transfer_in(transfer))
+        (response.result.unwrap().context, transfer_in(transfer))
     }
 
     /// Takes a transfer that the SMF sent.
@@ -735,6 +741,7 @@ fn a_phone_gets_an_ipv4_session_after_local_policy() {
         slice: "1".parse().unwrap(),
         dnn: "internet".parse().unwrap(),
         plmn: "999-70".parse().unwrap(),
+        recovery_time: RecoveryTime::ZERO,
     };
     assert_eq!(register.operation, registration);
     let far = &core.rules().fars[&FarId(2)];
@@ -751,8 +758,14 @@ fn a_phone_gets_an_ipv4_session_after_local_policy() {
         address: FIRST,
     };
     assert_eq!(core.reported(), [opened]);
+}
 
-    // It stays, although the UDM never answers.
+#[test]
+fn a_session_stays_although_the_udm_does_not_answer() {
+    let mut core = Core::new();
+    let (context, transfer) = core.offered(1);
+    core.answer_transfer(&transfer, Ok(Transferred::Initiated));
+    core.gnb_says(context, gnb_is_ready()).0.unwrap();
     core.network.run(SECONDS * 300);
     assert_eq!(core.sent(), []);
     assert_eq!(core.network.sessions_of_upf().len(), 1);
@@ -2631,7 +2644,9 @@ fn ended_tunnels(core: &mut Core) -> Vec<Teid> {
 /// The session cannot move, and the old gNB is told so.
 #[track_caller]
 fn assert_not_moved(answer: Result<Updated, UpdateError>, why: nsmf::Error) {
-    let UpdateError { error, nas, gnb } = answer.unwrap_err();
+    let UpdateError {
+        error, nas, gnb, ..
+    } = answer.unwrap_err();
     assert_eq!((error, nas), (why, None));
     let Some(ToGnb::DoNotHandOver(transfer)) = gnb else {
         panic!("{gnb:?}");
@@ -3562,7 +3577,9 @@ fn a_tunnel_that_cannot_follow_stays() {
     let refused = |core: &mut Core, context, said, why| {
         let (answer, sent) = core.gnb_says(context, said);
         assert_eq!(sent, []);
-        let UpdateError { error, nas, gnb } = answer.unwrap_err();
+        let UpdateError {
+            error, nas, gnb, ..
+        } = answer.unwrap_err();
         assert_eq!((error, nas), (why, None));
         let Some(ToGnb::PathNotSwitched(transfer)) = gnb else {
             panic!("{gnb:?}");

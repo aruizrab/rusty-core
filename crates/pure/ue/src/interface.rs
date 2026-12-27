@@ -75,6 +75,7 @@ impl HideKeys for Message {
                 Downlink::Reject
                 | Downlink::Nas(NasPdu(_))
                 | Downlink::SessionReady { .. }
+                | Downlink::SessionReleased { .. }
                 | Downlink::HandOver { .. }
                 | Downlink::Arrived
                 | Downlink::Page(_)
@@ -258,6 +259,12 @@ pub enum Downlink {
     /// The phone can use a session again that it had before. This stands for the RRC
     /// message that sets up the radio for it (TS 38.331 §5.3.5.6.5).
     SessionReady {
+        /// The session.
+        session: PduSessionId,
+    },
+    /// The radio has nothing for a session any more, but nobody told the phone that the session
+    /// ended. This stands for the RRC message that releases it (TS 38.331 §5.3.5.6.4).
+    SessionReleased {
         /// The session.
         session: PduSessionId,
     },

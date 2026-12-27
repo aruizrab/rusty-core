@@ -8,6 +8,7 @@ mod activation;
 pub(crate) mod contexts;
 mod downlink;
 pub(crate) mod radio;
+mod restart;
 mod uplink;
 
 use rusty_core_codec::{
@@ -81,10 +82,12 @@ impl Amf {
             nsmf::Message::NotifySmContextStatus(request) => {
                 self.session_gone(from, &request, ctx);
             }
-            nsmf::Message::CreateSmContextResponse(response) => {
+            nsmf::Message::CreateSmContextResponse(mut response) => {
+                self.check_creation(from, &mut response, ctx);
                 self.creation_answered(from, response, ctx);
             }
             nsmf::Message::UpdateSmContextResponse(response) => {
+                self.check_update(from, &response, ctx);
                 self.update_answered(from, response, ctx);
             }
             // The AMF has forgotten the session already.

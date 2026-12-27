@@ -72,6 +72,7 @@ impl Amf {
                     slice,
                     dnn: dnn.unwrap_or(default_dnn),
                     nas: payload,
+                    recovery_time: self.recovery_time,
                 };
                 let question = Question {
                     smf,

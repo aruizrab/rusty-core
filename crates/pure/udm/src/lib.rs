@@ -28,7 +28,7 @@ use alloc::collections::BTreeMap;
 use core::num::NonZeroU8;
 
 use rusty_core_codec::sbi::{
-    SupiOrSuci,
+    Life, Peers, SupiOrSuci,
     nudm::{
         AccessData, AuthData, AuthEvent, DeregisterAmf, DeregisterSmf, Error, GenerateAuthData,
         GetAccessData, GetSessionData, RegisterAmf, RegisterSmf, SessionData,
@@ -60,6 +60,8 @@ pub struct Udm {
     /// The SMF that serves each data session of a phone. A phone without any has no
     /// entry.
     serving_smfs: BTreeMap<Supi, SmallMap<PduSessionId, ServingSmf>>,
+    /// When these AMFs and SMFs started.
+    peers: Peers,
 }
 
 /// An SMF that serves a data session, and what it said about that.
@@ -114,6 +116,8 @@ pub enum Event {
         /// The session.
         session: PduSessionId,
     },
+    /// An AMF or an SMF restarted, and does not serve what it served before.
+    PeerRestarted(NodeId),
     /// It refused a request.
     Refused(Error),
     /// It dropped a message that a UDM does not expect.
@@ -136,6 +140,7 @@ impl Udm {
             auth_events: BTreeMap::new(),
             serving_amfs: BTreeMap::new(),
             serving_smfs: BTreeMap::new(),
+            peers: Peers::default(),
         }
     }
 
@@ -216,16 +221,54 @@ impl Udm {
     /// before is not told, because there is only one so far.
     fn register_amf(
         &mut self,
+        amf: NodeId,
         request: &RegisterAmf,
         ctx: &mut Ctx<'_, Self>,
     ) -> Result<(), Error> {
-        let RegisterAmf { supi, guami } = *request;
+        let RegisterAmf {
+            supi,
+            guami,
+            recovery_time,
+        } = *request;
         if !self.subscribers.contains_key(&supi) {
             return Err(Error::UserNotFound);
+        }
+        match self.peers.heard(amf, recovery_time) {
+            Life::Current => {}
+            Life::New => self.forget_former_amf(amf, guami, ctx),
+            Life::Former => return Err(Error::SystemFailure),
         }
         self.serving_amfs.insert(supi, guami);
         ctx.emit(|| Event::AmfRegistered { supi, guami });
         Ok(())
+    }
+
+    /// An AMF restarted, and does not know the phones of its former life any more (TS 23.527
+    /// §6.4.2).
+    fn forget_former_amf(&mut self, amf: NodeId, guami: Guami, ctx: &mut Ctx<'_, Self>) {
+        ctx.emit(|| Event::PeerRestarted(amf));
+        self.serving_amfs.retain(|supi, known| {
+            let is_served = *known != guami;
+            if !is_served {
+                ctx.emit(|| Event::AmfDeregistered(*supi));
+            }
+            is_served
+        });
+    }
+
+    /// The same for an SMF and its sessions.
+    fn forget_former_smf(&mut self, smf: NodeId, ctx: &mut Ctx<'_, Self>) {
+        ctx.emit(|| Event::PeerRestarted(smf));
+        self.serving_smfs.retain(|&supi, of_phone| {
+            of_phone.retain(|&session, known| {
+                let is_served = known.smf != smf;
+                if !is_served {
+                    ctx.emit(|| Event::SmfDeregistered { supi, session });
+                }
+                is_served
+            });
+            !of_phone.is_empty()
+        });
     }
 
     /// Forgets which AMF serves a phone (TS 29.503 §5.3.2.4.2). Only that AMF can ask for
@@ -263,10 +306,16 @@ impl Udm {
             slice,
             ref dnn,
             plmn,
+            recovery_time,
         } = *request;
         let subscriber = self.subscribers.get(&supi).ok_or(Error::UserNotFound)?;
         if subscriber.sessions(slice, dnn).is_none() {
             return Err(Error::DnnNotAllowed);
+        }
+        match self.peers.heard(smf, recovery_time) {
+            Life::Current => {}
+            Life::New => self.forget_former_smf(smf, ctx),
+            Life::Former => return Err(Error::SystemFailure),
         }
         let serving = ServingSmf {
             smf,
@@ -346,7 +395,7 @@ impl Node for Udm {
                 result.err()
             }
             Message::RegisterAmf(request) => {
-                let result = self.register_amf(&request.operation, ctx);
+                let result = self.register_amf(from, &request.operation, ctx);
                 let response = request.respond(result);
                 ctx.send(from, Message::RegisterAmfResponse(response));
                 result.err()

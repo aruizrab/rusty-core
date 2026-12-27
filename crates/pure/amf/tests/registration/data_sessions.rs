@@ -17,11 +17,12 @@ use rusty_core_codec::{
         UeContextReleaseRequest,
     },
     sbi::{
-        Request, RequestId, Response,
+        RecoveryTime, Request, RequestId, Response,
         namf::{self, N1N2MessageTransfer, Transferred},
         nsmf::{
             self, CreateError, CreateSmContext, FromGnb, NotifySmContextStatus, ReleaseSmContext,
-            SmContextRef, ToGnb, UpdateError, UpdateSmContext, Updated, UserPlaneState,
+            SmContextCreated, SmContextRef, ToGnb, UpdateError, UpdateSmContext, Updated,
+            UserPlaneState,
         },
     },
 };
@@ -129,6 +130,10 @@ pub(crate) fn answer_creation(
     request: &Request<CreateSmContext>,
     result: Result<SmContextRef, CreateError>,
 ) -> Log {
+    let result = result.map(|context| SmContextCreated {
+        context,
+        recovery_time: RecoveryTime::ZERO,
+    });
     let response = nsmf::Message::CreateSmContextResponse(request.respond(result));
     network.send(smf, Sent::Nsmf(response))
 }
@@ -288,6 +293,7 @@ fn passes_messages_between_phone_gnb_and_smf() {
         slice: "1".parse().unwrap(),
         dnn: "internet".parse().unwrap(),
         nas: container(0xC1),
+        recovery_time: RecoveryTime::ZERO,
     };
     assert_eq!(request.operation, expected);
     answer_creation(&mut network, SMF, request, Ok(FIRST)).assert_silent();
@@ -438,6 +444,7 @@ fn a_session_that_the_smf_refuses_is_gone() {
         let error = CreateError {
             error: nsmf::Error::DnnDenied,
             nas: nas.clone(),
+            recovery_time: RecoveryTime::ZERO,
         };
         let log = answer_creation(&mut network, SMF, creation(&asked.smf), Err(error));
         assert_eq!(log.smf, []);
@@ -975,6 +982,7 @@ fn a_failed_update_can_have_content_too() {
         error,
         nas,
         gnb: None,
+        recovery_time: RecoveryTime::ZERO,
     };
     let asked = say(&mut network, &mut phone, later(5, 0xFF));
     let status = failure(nsmf::Error::N1SmError, Some(container(0xD6)));
@@ -1251,6 +1259,7 @@ const REFUSED: Result<Updated, UpdateError> = Err(UpdateError {
     error: nsmf::Error::SystemFailure,
     nas: None,
     gnb: None,
+    recovery_time: RecoveryTime::ZERO,
 });
 
 /// A phone that is back on a new connection and waits for the answers to these requests.

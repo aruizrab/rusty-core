@@ -7,7 +7,9 @@ use rusty_core_node::HideKeys;
 use rusty_core_types::{Dnn, PduSessionId, Plmn, Snssai, Supi};
 use serde::{Deserialize, Serialize};
 
-use super::{Operation, Request, Response, ResponseTo, nsmf::SmContextRef, nudm::DefaultQos};
+use super::{
+    Operation, RecoveryTime, Request, Response, ResponseTo, nsmf::SmContextRef, nudm::DefaultQos,
+};
 use crate::session::{Ambr, SessionType};
 
 /// A message of this service, in either direction.
@@ -45,6 +47,7 @@ impl HideKeys for Message {
                         subscribed: _,
                         notify: _,
                         originated: _,
+                        recovery_time: _,
                     },
             })
             | Self::CreateSmPolicyResponse(Response {
@@ -126,6 +129,9 @@ pub struct CreateSmPolicy {
     /// `3gpp-Sbi-Origination-Timestamp`: when it asked, counted from the start of the run. An AMF
     /// sets it in the standard (TS 29.512 §4.2.7.1), but the one here does not.
     pub originated: Duration,
+    /// `recoveryTime`: when the SMF started. A new one does not know the sessions of its former
+    /// life any more (TS 29.512 §4.2.2.16).
+    pub recovery_time: RecoveryTime,
 }
 
 impl Operation for CreateSmPolicy {
