@@ -31,7 +31,8 @@ says how a new section is made.
   new message `NoConnection` on the radio, where it sent `Release` before.
 - A moving phone with a data session is handed over to a gNB that it hears clearly better, and its
   session goes on there. The key [`handover`](docs/scenarios.md#movement) of `radio` says when. Runs with
-  moving phones therefore differ from before. New in their events are `HandoverStarted`, `HandedOver`
+  moving phones therefore differ from before. If a handover fails, the gNB waits before it asks again, from
+  1 second up to a minute. New in the events are `HandoverStarted`, `HandoverUnderWay`, `HandedOver`
   and `HandoverFailed` of the AMF, `HandoverRequested`, `HandoverFailed`, `PhoneSentAway`,
   `PhoneExpected`, `PhoneNotTaken`, `PhoneArrived` and `PhoneNotArrived` of a gNB, `HandedOver` and
   `NotArrived` of a phone, and the messages `HearsBetter`, `HandOver`, `Arrive` and `Arrived` on the
