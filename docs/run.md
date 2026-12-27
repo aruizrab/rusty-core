@@ -250,6 +250,8 @@ If the phones belong to real people, a recording is personal data. By default it
 their packets, so that it can be given to others with less risk. `real_identities` and `user_packets` under `capture` record
 both, which is useful with simulated phones. The program says at the start what the recording will show.
 
+Only the user that runs the program, and administrators, can open the directory. `chmod 755` on it lets others read it too.
+
 | What | In a recording |
 |---|---|
 | Permanent identity (SUPI), also in a SUCI without protection | Another number of the same home network, which stays the same in all files of the run. Subscribers in the key file get numbers in the order in which they first appear. All others share one |

@@ -125,10 +125,32 @@ pub(crate) fn record<T>(
     let cannot_record = |error| format!("cannot record in {}: {error}", directory.display());
     let (names, addresses) = (simulation.names.clone(), simulation.addresses.clone());
     let new = |create| Recorder::new(scenario, yaml, &names, &addresses, create);
-    let mut recording = Recording::start(directory, new).map_err(cannot_record)?;
+    let mut recording = Recording::start(directory, Readers::Usual, new).map_err(cannot_record)?;
     let result = run(simulation, &mut recording);
     let checksum = recording.finish().map_err(cannot_record)?;
     Ok((result, checksum))
+}
+
+/// Who can read a recording.
+#[derive(Clone, Copy)]
+pub(crate) enum Readers {
+    /// Those that the system of the user lets read new files.
+    Usual,
+    /// Only the user, because it is about people.
+    #[cfg(all(feature = "run", target_os = "linux"))]
+    OnlyUser,
+}
+
+/// Creates a directory that only these can open. Nobody else reaches the files in it then.
+fn create_for(readers: Readers, directory: &Path) -> io::Result<()> {
+    match readers {
+        Readers::Usual => fs::create_dir(directory),
+        #[cfg(all(feature = "run", target_os = "linux"))]
+        Readers::OnlyUser => {
+            use std::os::unix::fs::DirBuilderExt as _;
+            fs::DirBuilder::new().mode(0o700).create(directory)
+        }
+    }
 }
 
 /// The directories above this one, from the outside to the inside.
@@ -145,9 +167,18 @@ impl<'a> Recording<'a> {
     /// `new` starts the recorder, which creates its files through what it is given.
     pub(crate) fn start(
         directory: &Path,
+        readers: Readers,
         new: impl FnOnce(Create) -> io::Result<Recorder<'a, BufWriter<Counted>, Create>>,
     ) -> io::Result<Self> {
-        let above = create(directory, |it| fs::create_dir(it))?;
+        let above = create(directory, |it| {
+            // Those above are of the user, and may hold other things.
+            let readers = if it == directory {
+                readers
+            } else {
+                Readers::Usual
+            };
+            create_for(readers, it)
+        })?;
         let directory = directory.to_owned();
         let files = directory.clone();
         let size = Arc::<AtomicU64>::default();

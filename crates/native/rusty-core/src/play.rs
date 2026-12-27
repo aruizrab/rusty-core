@@ -20,7 +20,7 @@ use rusty_core_playback::{Pace, Playback, Progress, Restored, Restoring, Snapsho
 
 use crate::{
     cannot_write_output, identity, judge, load, note_nothing_is_recorded, print,
-    record::Recording,
+    record::{Readers, Recording},
     sim::{Printer, conclude},
 };
 
@@ -125,7 +125,7 @@ fn session(path: &Path, origin: Origin, directory: Option<&Path>) -> Result<(), 
     };
     let start = |directory| {
         let new = |create| Recorder::new(&scenario, &yaml, &names, &addresses, create);
-        Recording::start(directory, new)
+        Recording::start(directory, Readers::Usual, new)
     };
     // Before there is a directory, which has to go if somebody interrupts.
     let interrupted = interrupts()?;

@@ -27,7 +27,7 @@ use rusty_core_smf as smf;
 use rusty_core_transport::{Choice, Report, Settings, Transport};
 use signal_hook::consts::{SIGINT, SIGTERM};
 
-use crate::record::Recording;
+use crate::record::{Readers, Recording};
 use crate::sim::Printer;
 use randomness::System;
 
@@ -119,7 +119,7 @@ pub(crate) fn run(
     let start = |directory| {
         let subscribers = subscribers.iter().copied();
         let new = |create| Recorder::live(&parsed, &yaml, subscribers, &names, &addresses, create);
-        let recording = Recording::start(directory, new);
+        let recording = Recording::start(directory, Readers::OnlyUser, new);
         let recording = recording.map_err(|error| cannot_record(directory, error))?;
         Ok::<_, String>((directory, recording))
     };
@@ -578,7 +578,9 @@ mod tests {
         let (names, addresses) = (core.names.clone(), core.addresses.clone());
         let directory = std::env::temp_dir().join(format!("rusty-core-limit-{}", process::id()));
         let new = |create| Recorder::live(&parsed, yaml, [], &names, &addresses, create);
-        let recording = Recording::start(&directory, new).unwrap();
+        let recording = Recording::start(&directory, Readers::OnlyUser, new).unwrap();
+        let rights = fs::metadata(&directory).unwrap().permissions().mode();
+        assert_eq!(rights & 0o777, 0o700);
         let mut printed = Vec::new();
         let mut observers = Observers {
             printer: Printer::new(&names, &[], &mut printed),

@@ -35,7 +35,7 @@ what [#369](https://github.com/aruizrab/rusty-core/issues/369) lists is done. Lo
 | Phone | Registers, opens data sessions, sends packets | No, not even after it has proved who it is |
 | gNB | Attaches to the AMF, passes on messages, carries packets to the UPF | With the phones that it serves. It can also take over any other phone, by saying that it moved there ([see below](#the-network-of-the-core)) |
 | Data network | Answers the packets of phones | No |
-| Another user or program on the same machine | Sends to the ports of `run`, also when only this machine reaches them. Reads recordings, if the user's system lets others read new files | No. `run` does not warn about it, except when others can read the file with keys ([#518](https://github.com/aruizrab/rusty-core/issues/518)) |
+| Another user or program on the same machine | Sends to the ports of `run`, also when only this machine reaches them. Reads recordings of simulations, if the user's system lets others read new files | No. Only the user can open a recording of `run`, and `run` warns if others can read the file with keys |
 | Another network (planned): another operator, 4G or voice | Serves our phones, or sends us theirs | No. It may act only for itself, after it proved who it is |
 | Core function | Serves the other functions | Yes in one process. Between processes only after it proved who it is (planned) |
 | Person or AI agent on the control API (planned) | Reads state, operates the core, changes the experiment | As far as their role goes |
