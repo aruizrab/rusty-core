@@ -12,7 +12,7 @@
     "build": "npm run generate && node build.mjs",
     "dev": "npm run generate && node build.mjs --serve",
     "format": "biome check --write",
-    "check": "npm run generate && biome ci && tsc && node check-html.mjs && node --test",
+    "check": "npm run generate && biome ci && tsc && tsc --project tsconfig.test.json && node check-html.mjs && node --test",
     "check-packages": "node check-packages.mjs && npm audit"
   },
   "dependencies": {

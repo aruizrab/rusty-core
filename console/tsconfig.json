@@ -1,9 +1,10 @@
 {
   "include": ["src"],
+  "exclude": ["src/**/*.test.ts"],
   "compilerOptions": {
     "target": "es2024",
     "lib": ["es2024", "dom", "dom.iterable"],
-    "types": ["node"],
+    "types": [],
     "module": "nodenext",
     "jsx": "react-jsx",
     "jsxImportSource": "preact",
