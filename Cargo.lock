@@ -1489,6 +1489,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "rusty-core-browser"
+version = "0.2.0"
+dependencies = [
+ "js-sys",
+ "rusty-core-control",
+ "rusty-core-dataset",
+ "rusty-core-node",
+ "rusty-core-playback",
+ "wasm-bindgen",
+]
+
+[[package]]
 name = "rusty-core-codec"
 version = "0.2.0"
 dependencies = [
