@@ -142,7 +142,6 @@ fn a_phone_can_only_use_its_own_sessions_and_flows() {
     for (phone, number, in_flow, reason) in [
         (PHONE, 2, 1, DropReason::UnknownSession),
         (PHONE, 1, 2, DropReason::UnknownFlow),
-        (OTHER_PHONE, 1, 1, DropReason::UnknownSession),
     ] {
         let did = bench.phone(phone, from_phone(number, in_flow, ip(b"packet")));
         assert_eq!(did, [dropped(reason)]);
@@ -189,6 +188,15 @@ fn the_upf_learns_that_a_tunnel_does_not_exist() {
     assert_eq!(did, [dropped(DropReason::UnknownTunnel)]);
 }
 
+/// The phone missed that the gNB let it go, or it is not at this gNB.
+#[test]
+fn a_phone_without_a_connection_learns_that_its_packet_is_lost() {
+    let mut bench = Bench::with_session();
+    let did = bench.phone(OTHER_PHONE, from_phone(1, 1, ip(b"packet")));
+    let told = Did::ToPhone(OTHER_PHONE, Downlink::NoConnection);
+    assert_eq!(did, [told, dropped(DropReason::UnknownSession)]);
+}
+
 /// The tunnel ends with its session, and with the connection of the phone.
 #[test]
 fn a_tunnel_does_not_outlive_its_session() {
@@ -201,7 +209,7 @@ fn a_tunnel_does_not_outlive_its_session() {
         assert_eq!(answers(&did).len(), 1);
         assert!(did.contains(&dropped(DropReason::UnknownTunnel)));
         let did = bench.phone(PHONE, from_phone(1, 1, ip(b"packet")));
-        assert_eq!(did, [dropped(DropReason::UnknownSession)]);
+        assert!(did.contains(&dropped(DropReason::UnknownSession)));
     }
 }
 

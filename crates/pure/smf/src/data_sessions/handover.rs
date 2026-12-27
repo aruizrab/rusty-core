@@ -7,9 +7,9 @@ use alloc::{boxed::Box, vec::Vec};
 use rusty_core_codec::{
     nas::NasContainer,
     ngap::{
-        Cause, CauseRadioNetwork, HandoverAcceptedTransfer, HandoverRefusedTransfer,
-        HandoverRequiredTransfer, PathNotSwitchedTransfer, PathSwitchTransfer,
-        PathSwitchedTransfer, SetupRequestTransfer, Transfer,
+        Cause, CauseRadioNetwork, HandoverAcceptedTransfer, HandoverCommandTransfer,
+        HandoverRefusedTransfer, HandoverRequiredTransfer, PathNotSwitchedTransfer,
+        PathSwitchTransfer, PathSwitchedTransfer, SetupRequestTransfer, Transfer,
     },
     pfcp::Tunnel,
     sbi::nsmf::{Error, FromGnb, HandoverState, SmContextRef, ToGnb, UpdateError, Updated},
@@ -17,7 +17,7 @@ use rusty_core_codec::{
 use rusty_core_node::Ctx;
 use serde::{Deserialize, Serialize};
 
-use super::{Asker, DataSession, Stage, Way, answer_update, relay::command, update_error};
+use super::{Asker, DataSession, Stage, Way, answer_update, relay::commanded, update_error};
 use crate::{Smf, rules};
 
 /// A handover that is under way.
@@ -150,14 +150,14 @@ impl Smf {
             self.set_handover(id, prepared(true));
             return;
         }
-        let result = match command(direct.map(|there| (there, &flows[..]))) {
-            Some(command) => Ok(Updated {
-                nas: None,
-                gnb: Some(ToGnb::HandOver(command)),
-            }),
-            None => Err(refused(Error::SystemFailure)),
+        // The UPF gets no tunnels for radio bearers, whose packets the old gNB then drops.
+        let bearers = has_direct_path.then_some(accepted.bearers);
+        let command = HandoverCommandTransfer {
+            forwarding: direct,
+            flows: direct.map_or_default(|_| flows),
+            bearers: bearers.unwrap_or_default(),
         };
-        answer_update(update, result, ctx);
+        answer_update(update, commanded(&command), ctx);
     }
 
     /// Execution, steps 7 to 11: from now on, packets go to the new gNB.

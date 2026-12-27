@@ -131,6 +131,17 @@ fn memory_is_bounded() {
     });
     let mut messages = vec![elements, slices, vec![0x7E; MAX_MESSAGE_LEN], flows, rules];
     messages.push(reset.encode().unwrap());
+    // The most radio bearers, each with one flow.
+    let mut container = samples::source_container();
+    container.sessions = vec![
+        ngap::SessionToMove {
+            session: container.sessions[0].session,
+            flows: container.sessions[1].flows.clone(),
+            bearers: vec![container.sessions[0].bearers[1].clone(); 32],
+        };
+        256
+    ];
+    messages.push(container.encode().unwrap().0);
     messages.extend(samples::ngap().iter().map(|m| m.encode().unwrap()));
     messages.extend(samples::xnap().iter().map(|m| m.encode().unwrap()));
     messages.extend(samples::nas().iter().map(|m| m.encode().unwrap()));

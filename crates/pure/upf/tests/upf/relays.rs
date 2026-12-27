@@ -175,6 +175,54 @@ fn the_smf_can_end_the_tunnel() {
     upf.dropped(None, DropReason::UnknownTunnel, 32);
 }
 
+/// The phone did not go to the second gNB, but to a third one. The second one never had it.
+#[test]
+fn only_gnbs_that_had_the_phone_can_use_the_tunnel() {
+    const THIRD_GNB: NodeId = NodeId::new(3, 3);
+    let third = Ipv4Addr::new(192, 0, 2, 12);
+    let gnbs = [
+        (GNB_ADDRESS, GNB),
+        (NEW_ADDRESS, NEW_GNB),
+        (third, THIRD_GNB),
+    ];
+    let bench = Bench::associated_with(|config| {
+        config.checks_senders = true;
+        config.gnbs = Gnbs::Listed(gnbs.into());
+    });
+    let mut upf = Running::on(bench, session(PHONE));
+    let id = upf.id;
+    upf.bench.modify(id, wants_relay());
+    let next = |teid| {
+        with(wants_relay(), |request| {
+            request.remove_pdrs = vec![RemovePdr { id: PdrId(RELAY) }];
+            request.remove_fars = vec![RemoveFar {
+                id: FarId(RELAY.into()),
+            }];
+            let far = request.create_fars[0].forwarding.as_mut().unwrap();
+            far.outer_header = Some(OuterHeaderCreation(Tunnel {
+                teid: Teid(teid),
+                addresses: Addresses::V4(third),
+            }));
+        })
+    };
+    let response = upf.bench.modify(id, next(FORWARDED));
+    let tunnel = response.created_pdrs[0].tunnel.unwrap().teid;
+    assert_eq!(upf.n3_from(NEW_GNB, left_behind(tunnel)), []);
+    upf.dropped(Some(id), DropReason::WrongSender, 32);
+    assert_eq!(upf.n3(left_behind(tunnel)).len(), 1);
+
+    // What the UPF knows of a tunnel goes with it.
+    let size = |upf: &Running| {
+        let (_, session) = upf.bench.upf.sessions().next().unwrap();
+        serde_json::to_string(session).unwrap().len()
+    };
+    let before = size(&upf);
+    for _ in 0..50 {
+        upf.bench.modify(id, next(FORWARDED));
+    }
+    assert!(size(&upf) < before + 200, "{} {before}", size(&upf));
+}
+
 #[test]
 fn a_gnb_without_a_way_there_loses_the_packet() {
     let mut upf = Running::with(|_| {});
