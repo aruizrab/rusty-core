@@ -1,10 +1,13 @@
 //! The state of the nodes of a run.
 
+use std::collections::BTreeSet;
+
 use rusty_core_codec::nas::sm::PduAddress;
 use rusty_core_node::NodeId;
 use rusty_core_setup::{AnyNode, Simulation};
 use rusty_core_ue::{DataSession, Phone};
 
+use crate::words::Words;
 use crate::{Error, v1alpha1 as api};
 
 const DEFAULT_PAGE: u32 = 100;
@@ -12,9 +15,10 @@ const MAX_PAGE: u32 = 1000;
 
 pub(crate) fn list(
     simulation: &Simulation,
-    request: &api::ListNodesRequest,
+    request: api::ListNodesRequest,
 ) -> Result<api::ListNodesResponse, Error> {
-    for &kind in &request.kinds {
+    let kinds: BTreeSet<_> = request.kinds.into_iter().collect();
+    for &kind in &kinds {
         if matches!(
             api::NodeKind::try_from(kind),
             Err(_) | Ok(api::NodeKind::Unspecified)
@@ -22,6 +26,7 @@ pub(crate) fn list(
             return Err(Error::invalid(format!("there is no kind {kind} of nodes")));
         }
     }
+    let names = Words::new("name of a node", request.names)?;
     let size = match request.page_size {
         0 => DEFAULT_PAGE,
         size => size.min(MAX_PAGE),
@@ -36,9 +41,8 @@ pub(crate) fn list(
         })?,
     };
     let is_wanted = |id: &NodeId, node: &AnyNode| {
-        let (kinds, names) = (&request.kinds, &request.names);
         (kinds.is_empty() || kinds.contains(&kind(node).into()))
-            && (names.is_empty() || names.contains(&name(simulation, *id)))
+            && names.have(Some(&name(simulation, *id)))
     };
     let nodes = simulation.sim.nodes();
     let nodes = nodes.skip_while(|(id, _)| id.as_u64() < start);

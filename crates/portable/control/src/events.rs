@@ -9,6 +9,7 @@ use rusty_core_dataset::{INTERFACES, KINDS, Row, Rows};
 use rusty_core_node::{NodeId, Observer, RunEvent};
 use rusty_core_setup::{AnyNode, Event, Message, Timer};
 
+use crate::words::Words;
 use crate::{Code, Error, v1alpha1 as api};
 
 /// The most events that one answer looks at, so that a filter that fits nothing does not keep
@@ -24,7 +25,7 @@ pub(crate) struct Events {
     kept: VecDeque<api::Event>,
     /// How many there were before the first one that is kept.
     dropped: u64,
-    /// The memory for those that are kept, roughly.
+    /// The memory for those that are kept, roughly. In fact, it can be up to twice as much.
     octets: usize,
     max_octets: usize,
     /// An event that could not be turned into a row. Nothing is kept after it.
@@ -150,41 +151,27 @@ impl From<Row<'_>> for api::Event {
 
 /// Which events somebody wants.
 #[derive(Clone, Debug)]
-pub(crate) struct Filter(api::EventFilter);
+pub(crate) struct Filter {
+    kinds: Words,
+    nodes: Words,
+    interfaces: Words,
+    names: Words,
+}
 
 impl Filter {
-    /// Refuses what no event can have, which is a mistake that would otherwise look like silence.
     pub(crate) fn new(filter: api::EventFilter) -> Result<Self, Error> {
-        check("kind", &filter.kinds, &KINDS)?;
-        check("interface", &filter.interfaces, &INTERFACES)?;
-        Ok(Self(filter))
+        Ok(Self {
+            kinds: Words::of("kind", filter.kinds, &KINDS)?,
+            nodes: Words::new("name of a node", filter.nodes)?,
+            interfaces: Words::of("interface", filter.interfaces, &INTERFACES)?,
+            names: Words::new("name", filter.names)?,
+        })
     }
 
     fn fits(&self, event: &api::Event) -> bool {
-        let Self(api::EventFilter {
-            kinds,
-            nodes,
-            interfaces,
-            names,
-        }) = self;
-        let has = |wanted: &[String], value: Option<&String>| {
-            wanted.is_empty() || value.is_some_and(|value| wanted.contains(value))
-        };
-        has(kinds, Some(&event.kind))
-            && (has(nodes, Some(&event.node)) || has(nodes, event.peer.as_ref()))
-            && has(interfaces, event.interface.as_ref())
-            && has(names, event.name.as_ref())
-    }
-}
-
-fn check(what: &str, wanted: &[String], known: &[&str]) -> Result<(), Error> {
-    let unknown = wanted.iter().find(|value| !known.contains(&value.as_str()));
-    match unknown {
-        Some(value) => {
-            let known = known.join(", ");
-            let message = format!("there is no {what} {value:?}, only {known}");
-            Err(Error::invalid(message))
-        }
-        None => Ok(()),
+        self.kinds.have(Some(&event.kind))
+            && (self.nodes.have(Some(&event.node)) || self.nodes.have(event.peer.as_deref()))
+            && self.interfaces.have(event.interface.as_deref())
+            && self.names.have(event.name.as_deref())
     }
 }

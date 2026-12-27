@@ -386,6 +386,43 @@ fn a_filter_leaves_out_what_does_not_fit() {
     }
 }
 
+/// Every node or event is compared with it, while all others wait.
+#[test]
+fn long_lists_are_refused() {
+    let mut control = Control::default();
+    let run = create(&mut control, PING).unwrap().run;
+    let mut ask = |names: Vec<String>| {
+        let filter = |filter| StreamEventsRequest {
+            filter: Some(filter),
+            ..all(&run)
+        };
+        let nodes = ListNodesRequest {
+            run: run.clone(),
+            names: names.clone(),
+            ..ListNodesRequest::default()
+        };
+        let nodes: Result<ListNodesResponse, _> = call(&mut control, "ListNodes", &nodes);
+        let by_node = filter(EventFilter {
+            nodes: names.clone(),
+            ..EventFilter::default()
+        });
+        let by_name = filter(EventFilter {
+            names,
+            ..EventFilter::default()
+        });
+        let subscribe = |request: StreamEventsRequest| {
+            let stream = control.subscribe("StreamEvents", &request.encode_to_vec());
+            stream.map(|_| ())
+        };
+        [nodes.map(|_| ()), subscribe(by_node), subscribe(by_name)]
+    };
+    let names = |count, length| (0..count).map(|it| format!("{it:0length$}")).collect();
+    assert_eq!(ask(names(1000, 256)), [Ok(()), Ok(()), Ok(())]);
+    for refused in [names(1001, 4), names(1, 257)] {
+        assert_eq!(ask(refused).map(code), [Code::InvalidArgument; 3]);
+    }
+}
+
 #[test]
 fn a_stream_goes_on_from_its_cursor() {
     let mut control = Control::default();

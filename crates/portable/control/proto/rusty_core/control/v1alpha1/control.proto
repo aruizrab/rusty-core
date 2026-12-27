@@ -79,7 +79,8 @@ message Limits {
   uint32 phones = 2;
   // The length of a scenario file.
   uint64 scenario_octets = 3;
-  // How much memory the events of one run may take, roughly. The oldest are dropped first.
+  // How much memory the events of one run may take, roughly. It can be up to twice as
+  // much. The oldest are dropped first.
   uint64 event_octets = 4;
 }
 
@@ -154,7 +155,7 @@ message ListNodesRequest {
   string run = 1;
   // Only nodes of these kinds. If empty, of all.
   repeated NodeKind kinds = 2;
-  // Only nodes with these names. If empty, all.
+  // Only nodes with these names. If empty, all. At most 1000, of at most 256 octets each.
   repeated string names = 3;
   // The most nodes in the answer, up to 1000. If 0, 100.
   uint32 page_size = 4;
@@ -252,7 +253,8 @@ message StreamEventsRequest {
   bool stop_at_newest = 4;
 }
 
-// An event has to fit each list that is not empty.
+// An event has to fit each list that is not empty. A list has at most 1000 entries, of at most 256
+// octets each.
 message EventFilter {
   // As in the column `kind` of the event tables.
   repeated string kinds = 1;

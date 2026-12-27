@@ -11,6 +11,7 @@ mod error;
 mod events;
 mod nodes;
 mod run;
+mod words;
 
 /// The messages of the API, made from its definition in `proto/`.
 #[expect(
@@ -46,7 +47,7 @@ pub struct Limits {
     pub phones: u32,
     /// The length of a scenario file.
     pub scenario_octets: usize,
-    /// The memory for the events of one run, roughly.
+    /// The memory for the events of one run, roughly. It can be up to twice as much.
     pub event_octets: usize,
 }
 
@@ -180,7 +181,7 @@ impl Control {
             Unary::ListNodes => {
                 let request: api::ListNodesRequest = decode(request)?;
                 let run = self.run(&request.run)?;
-                Ok(nodes::list(run.simulation(), &request)?.encode_to_vec())
+                Ok(nodes::list(run.simulation(), request)?.encode_to_vec())
             }
         }
     }

@@ -38,7 +38,9 @@ answered, so both are costly to change.
 
 - A run keeps the rows of its events also if nobody reads them, because somebody may ask later. That takes about as
   much time as recording it.
-- A filter with a word that no event can have is refused. Otherwise, a typing error would look like silence.
+- A filter with a kind or an interface that no event can have is refused. Otherwise, a typing error would look
+  like silence. Names are not checked, because a node that has the name can come later.
+- Everybody waits while the core answers one call, so whatever a caller chooses the size of needs a limit.
 - The compiler does not check that every call in the definition is answered. A test has to.
 - What a core cannot do is missing in the capabilities of its first answer. The calls for it come into the definition
   together with the code that answers them.
