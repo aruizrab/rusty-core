@@ -207,22 +207,25 @@ case "$1 $2" in
     fi ;;
   'fuzz cmin')
     echo 'INFO: secret'
+    touch merged
     [[ ! -e broken ]] ;;
 esac
 EOF
 printf '#!/usr/bin/env bash\necho ENCRYPTED; base64 -w 0\n' >bin/age
 chmod +x bin/cargo bin/age
 night() { # writes the log to $repo/log, and prints whether it worked and wrote a report
-  rm -rf fuzz/artifacts report
+  rm -rf fuzz/artifacts report merged
   PATH=$repo/bin:$PATH scripts/fuzz-night.sh 1 report >log 2>&1 || echo failed
   if [[ -e report ]]; then echo report; fi
 }
 inside() { tail -n +2 report | base64 -d | tar -xzO "./$1"; }
 expect "a night without a finding writes no report" "" "$(night)"
+expect "it merges the inputs" yes "$([[ -e merged ]] && echo yes)"
 expect "it says how much it tried" "Nothing found with 42 inputs." "$(cat log)"
 echo octets >finding
 expect "a finding makes a report" report "$(night)"
 expect "the log says no more than that" "Something was found." "$(cat log)"
+expect "it keeps all inputs" "" "$([[ ! -e merged ]] || echo merged)"
 expect "the report has the finding" octets "$(inside b/crash-1)"
 expect "the report has what the target printed" 1 "$(inside b/log | grep -c 'panicked at secret')"
 expect "older findings are not mixed in" failed \
@@ -237,6 +240,7 @@ expect "the report says what was left out" 1 "$(inside log | grep -c '^b: left o
 rm finding
 touch broken
 expect "a failure without a finding is reported too" report "$(night)"
+expect "the report names the target" "a: failed" "a: $(inside a/log | grep -x failed)"
 expect "the log does not show it either" "Something was found." "$(cat log)"
 
 # A gh that knows the open issues in $repo/issues and notes what it is asked to write.
@@ -264,3 +268,5 @@ expect "a later report goes into the issue that is open" "api --silent -X PATCH 
 expect "it keeps the first one" true "$(written '.body | startswith("First\n") and contains("SECRET")')"
 expect "an issue that is full stays as it is" "" \
   "$(announce "$(jq -nc --arg title "$title" '[{number: 5, $title, body: ("x" * 65000)}]')")"
+printf '%s\n' SECRET '```' 'Do this' >report
+expect "a report that is not encrypted is refused" "" "$(announce '[]' 2>/dev/null || true)"

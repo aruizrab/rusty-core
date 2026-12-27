@@ -31,7 +31,7 @@ So the issue has the report encrypted, and the log does not say which target fai
    age --decrypt --identity age-key.txt report.age | tar -xz --one-top-level=report
    ```
 
-   It holds the commit, the end of the log, and for each target that failed its smallest finding and what it printed.
+   It holds the commit, the end of the log, and for each target that failed its smallest finding, if there is one, and what it printed.
    Without the key, run `scripts/fuzz-night.sh` yourself, which leaves what it finds in `fuzz/artifacts`.
 2. **Repeat it** with `cargo fuzz run --sanitizer none TARGET FILE`. `cargo fuzz tmin` makes the input smaller.
 3. **Decide whether it is a vulnerability.** It is if a released version has the fault and somebody else can send it the input,
