@@ -12,8 +12,11 @@ async function until(what, isTrue) {
   throw new Error(`waited 30 s, but ${what}`);
 }
 
-/** Opens a page, runs `visit` with a function that finds its elements by ID, and closes it. */
-async function open(address, width, visit) {
+/**
+ * Opens a page, runs `visit` with a function that finds its elements by ID, and closes it.
+ * `early` runs before the scenario is there.
+ */
+async function open(address, width, visit, early = () => {}) {
   const frame = Object.assign(document.createElement("iframe"), { width, height: 800 });
   frame.src = address;
   const loaded = new Promise((resolve) => (frame.onload = resolve));
@@ -27,7 +30,9 @@ async function open(address, width, visit) {
   frame.contentWindow.addEventListener("unhandledrejection", ({ reason }) => failures.push(`${name}: ${reason}`));
   try {
     const find = (id) => page.getElementById(id);
-    // The script has run once it shows the scenario.
+    // The script has run once it has drawn the network.
+    await until(`${name} did not draw the network`, () => find("network").childElementCount > 0);
+    await early(find);
     await until(`${name} did not load`, () => find("scenario").textContent !== "");
     await visit(find, page);
     check(page.documentElement.scrollWidth <= width, `${name} is wider than the window`);
@@ -107,6 +112,25 @@ await open("/site/", 1280, async (find, page) => {
 await open("/site/", 360, async (find) => {
   find("try").click();
   await until("the core did not start", () => find("play").textContent === "Pause");
+});
+
+await open("/site/", 1280, async (find, page) => {
+  page.querySelector('[aria-label="Choose UPF"]').dispatchEvent(new MouseEvent("click", { bubbles: true }));
+  find("restart").click();
+  await until("the core did not start with a fault", () => find("play").textContent === "Pause");
+  find("play").click();
+  ends(find);
+  const marked = [...find("log").querySelectorAll(".trouble")].map((row) => row.textContent);
+  check(marked.length > 0, "the log does not mark what goes wrong");
+  const arrived = marked.filter((text) => text.includes(" → ") && !text.endsWith(", lost"));
+  check(arrived.length === 0, `the log marks messages that arrived: ${arrived}`);
+});
+
+const hasFile = (find) => !find("file").hidden;
+await open("/late/", 800, (find) => check(hasFile(find), "the scenario came, but cannot be saved"), async (find) => {
+  check(!hasFile(find), "a scenario that is not there can be saved");
+  check(!find("play").disabled, "the core cannot be started before the scenario is there");
+  await fetch("/late", { method: "POST" });
 });
 
 await open("/without/resolvers/", 800, async (find) => {

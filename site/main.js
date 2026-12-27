@@ -15,10 +15,10 @@ const nodes = {
   play: get("play"), back: get("back"), step: get("step"), speed: get("speed"), position: get("position"),
   clock: get("clock"), says: get("says"), message: get("message"), octets: get("octets"), log: get("log"),
   lose: get("lose"), next: get("next"), restart: get("restart"), repair: get("repair"), faults: get("faults"),
-  origin: get("origin"), scenario: get("scenario"), save: get("save"), record: get("record"), dataset: get("dataset"),
+  origin: get("origin"), scenario: get("scenario"), file: get("file"), save: get("save"), record: get("record"), dataset: get("dataset"),
 };
 
-/** The scenario without faults, or nothing if it did not load yet. */
+/** The scenario without faults, or nothing if it did not load yet. Waiting for it here would stop the whole page. */
 let source;
 const network = new Network(get("network"), () => show());
 const player = new Player(network, show);
@@ -278,6 +278,8 @@ function show() {
   showButtons();
   showStep();
   nodes.scenario.textContent = scenarioNow();
+  // Without it, there is nothing to read or save yet.
+  nodes.file.hidden = source === undefined;
 }
 
 // ---- Files ----

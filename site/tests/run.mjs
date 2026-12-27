@@ -29,13 +29,18 @@ for (const [, target] of html.matchAll(/(?:href|src|srcset)="([^"]+)"/g)) {
   }
 }
 
+/** Until the page says so, the scenario of /late/ does not come. */
+let letCome;
+const late = new Promise((resolve) => (letCome = resolve));
+
 const isMissing = new Set();
 const { error, failures = [] } = await openPage({
   file: async (path) => {
     if (path === "/") return `<!doctype html><title>Test</title><script type="module" src="/page.js"></script>`;
     if (path === "/page.js") return readFile(join(here, "page.js"));
     // Below /without/ is the same page, but without a file of the core, or in a browser without `Promise.withResolvers`.
-    const [, missing, name] = path.match(/^\/(?:site|without\/([^/]+))\/(.*)$/) ?? [];
+    const [, missing, name] = path.match(/^\/(?:site|late|without\/([^/]+))\/(.*)$/) ?? [];
+    if (path === "/late/network.yaml") await late;
     if (missing === "resolvers" && name === "main.js") {
       return `delete Promise.withResolvers;\n${await readFile(join(site, name), "utf8")}`;
     }
@@ -47,7 +52,7 @@ const { error, failures = [] } = await openPage({
       throw error;
     }
   },
-  keep: (path, content) => writeFile(join(work, path), content),
+  keep: (path, content) => (path === "/late" ? letCome() : writeFile(join(work, path), content)),
   profile: join(work, "profile"),
 });
 if (error) problems.push(error);
