@@ -48,6 +48,8 @@ three.
   `for`. Or when it was undone. When the last member really began does not matter, so one more phone does not move the
   steps that follow. Only `gap` is different: a queue is over when its last one has begun, so a longer queue takes
   longer.
+- **A step with `each_after` has no common start.** For steps that name it, it begins when the step before it begins,
+  plus `wait`, and is over when that one is over, plus `wait`, `over` and `for`.
 - **`when` describes a row of the [event tables](../datasets.md#events)** with the names of their columns: `kind`
   (`sent`, `received` or `reported`), `name`, `node`, `peer` and `interface`. Who sees something in a dataset can wait
   for it in the next run. `node` and `peer` can also name a group, which means any of its members. What the tables
@@ -162,6 +164,8 @@ gNBs.
   follows: `stay × (1 − share) ÷ share`. So the count moves around the average as by chance, and nothing has to count.
 - **A share keeps members independent.** A number is a share of `count`, so changing `count` changes what all members
   do.
+- **A change does not wait for `stay`.** At the moment of the change, or along the `ramp`, the seed picks as many as
+  are too many, who leave, or as are missing, who come. Without a `ramp`, they all do so at once.
 - **The newest average counts** until the end of the run. `average: "0%"` sends everybody away.
 - **A phone can still misbehave.** After that, it registers again, because its average wants it there.
 - **A gNB that fails by `abrupt` is labelled as a fault**, each time, although `keep_online` is none. A phone that
@@ -184,15 +188,16 @@ Elsewhere, whatever a range describes decides who shares its value.
 - **Conditions see only the events of the simulation**, never the real clock. So the same scenario, seed and version
   still give the same bytes.
 - **What a member does on its own does not depend on how many others there are**, unless the file asks for something
-  about all of them: an average as a number, an exact `count`, or a queue with `gap`. What nodes do to each other
-  through the shared core can still change, as today.
+  about all of them: an average as a number, an exact `count`, a queue with `gap`, or a `when` that any of them can
+  meet. What nodes do to each other through the shared core can still change, as today.
 
 ### What the recording says
 
 - **A row of a new kind, `step`**, says when a step `Began`, when it was `Undone`, or that it `NeverBegan`. It has the
-  name of the step, whether it is a fault, the values that were drawn and the event that it waited for. What the
-  members do has this row as its cause.
-- **The `step` row has no cause itself.** Otherwise, everything that waits for a fault, such as the way home of the
+  name of the step, whether it is a fault, the values that were drawn and the event that it waited for. Each further
+  round and stage has such a row too, `NextRound` or `NextStage`, with what was drawn for it. What the members do has
+  the newest of these rows as its cause.
+- **These rows have no cause themselves.** Otherwise, everything that waits for a fault, such as the way home of the
   audience, would get the label of that fault, although only the file wanted it.
 - **Labels still come from causes alone** ([ADR 13](0013-event-tables.md)), but the file has a say in where they
   begin. A label leads to one of three kinds of rows:
@@ -201,7 +206,8 @@ Elsewhere, whatever a range describes decides who shares its value.
   - the `Misbehaves` row of a phone, as today, unless its step has `fault: false`
   - the `step` row of any other step that is a fault, such as a wrong setting
 - **With `fault: false`, no row of kind `fault` is written.** What the step does to a message or node, such as
-  `Restarted`, is then a row of kind `step`, with the same `name` and `data`, and starts no label.
+  `Restarted`, is then a row of kind `step`, with the same `name`, `data` and `cause`. It starts no label, but passes
+  on the one that its cause has.
 
 ### What `validate` refuses
 
@@ -360,8 +366,10 @@ timeline:
   waits for something to go wrong, and an `undo`, cover a way back. For more, there is the control API.
 - **Steps that wait for a state**, such as 500 phones that are registered. `when` with `nth` counts events, not who is
   there now. Only `expect` looks at states.
-- **Many different runs from one file.** The maintainer has not decided on that. It would be a new section that can
-  use the names of steps, so nothing here has to change for it.
+- **Many different runs from one file.** That is a goal of its own, and
+  [#698](https://github.com/aruizrab/rusty-core/issues/698) decides its form. Every step has a name, so a file can say
+  which value of which step varies. A range in a step is what the seed draws inside one run. What varies between runs
+  needs a form that nobody can take for that.
 - **Kinds of phones with habits of their own**, mixed in one group. They would say what phones are, so they belong to
   `groups` and not to the timeline. `who` could then choose one kind by a further key.
 - **Shapes of `over`** other than an even chance, such as a wave with a peak. A later key can add them.
