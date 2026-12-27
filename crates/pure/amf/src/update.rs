@@ -20,7 +20,8 @@ use crate::{
 
 impl Amf {
     /// Handles an update that was protected with the keys of the phone (§5.5.1.3.4). The
-    /// sessions stay that the phone still has.
+    /// sessions stay that the phone still has, except those in slices that it cannot use where it
+    /// is now. These end once the phone has confirmed the update (TS 23.501 §5.15.5.2.2).
     ///
     /// The UDM knows already that this AMF serves the phone. What it says about the phone is
     /// not asked for again, so the phone gets no other slices than before, unless there is an
@@ -48,6 +49,8 @@ impl Amf {
                 Err(cause) => return self.reject(id, cause, ctx),
             };
         }
+        // The phone learns its slices from the answer to this instead.
+        self.stop_slice_change(id, ctx);
         let requested = update.requested_slices.clone().unwrap_or_default();
         let available = self.slices_at(id);
         let slices = self.slices_after_update(id, &registration, &requested, &available);
@@ -97,7 +100,8 @@ impl Amf {
         if let Some(entitlement) = self.phones.entitlement(id) {
             entitlement.requested = requested.to_vec();
             entitlement.area = area.unwrap_or(entitlement.area);
-            entitlement.is_in_doubt = false;
+            // Until the phone confirms the answer, which can be lost.
+            entitlement.is_in_doubt = true;
             let subscribed = &entitlement.subscribed;
             let allowed = subscribed.select(requested, available);
             let in_network = slices::in_network(subscribed, &self.config.slices);

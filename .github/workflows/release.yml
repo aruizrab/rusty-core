@@ -3,10 +3,17 @@ name: Release
 # Builds, signs and publishes what a version tag names. docs/releasing.md says who decides
 # that. A pull request that changes what is in a release tries the build, without signing
 # or publishing.
+#
+# Releases are made only on main, and the readme tells users to check that. A run for a tag
+# would use the workflow of the tagged commit, which anyone who can push could have changed.
+run-name: ${{ inputs.tag && format('Release {0}', inputs.tag) || '' }}
 on:
-  push:
-    tags: ["v[0-9]*"]
-  workflow_dispatch: # For the workflows that create a tag.
+  workflow_dispatch: # The workflows that create a tag start it.
+    inputs:
+      tag:
+        description: Version tag to release
+        required: true
+        type: string
   pull_request:
     paths:
       - .github/release/**
@@ -22,7 +29,7 @@ on:
 permissions: {}
 
 concurrency:
-  group: release-${{ github.ref }}
+  group: release-${{ inputs.tag || github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
@@ -31,22 +38,28 @@ env:
 jobs:
   check:
     name: Check the tag
-    if: github.event_name != 'pull_request'
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
       checks: read # Asks whether CI passed.
       contents: read
+    outputs:
+      commit: ${{ steps.check.outputs.commit }} # The tag could move while this runs.
     steps:
+      # The scripts of main, which decide about the tagged commit.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
           persist-credentials: false
-      - run: rustup toolchain install # Reads rust-toolchain.toml.
-      - run: test "$GITHUB_REF_TYPE" = tag
-      - run: scripts/check-release.sh "$GITHUB_REF_NAME"
+      - id: check
+        run: |
+          commit=$(git rev-parse --verify "refs/tags/$TAG^{commit}")
+          scripts/check-release.sh "$TAG" "$commit"
+          echo "commit=$commit" >>"$GITHUB_OUTPUT"
         env:
           GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag }}
 
   # Runs code of our dependencies, so it can neither sign nor write. It uses no cache,
   # which other workflows could have filled.
@@ -72,6 +85,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          ref: ${{ needs.check.outputs.commit }} # Empty for a pull request, which means its own.
       - run: rustup toolchain install && rustup target add "$TARGET"
       # The compiler for the memory allocator and the cryptography of TLS, which are C.
       - run: sudo apt-get update && sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends musl-tools
@@ -87,9 +101,7 @@ jobs:
 
   publish:
     name: Sign and publish
-    needs: build
-    # Without a condition of its own, it would also be skipped when only "check" was.
-    if: ${{ !cancelled() && needs.build.result == 'success' && github.event_name != 'pull_request' && github.ref_type == 'tag' }}
+    needs: [check, build]
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
@@ -98,8 +110,9 @@ jobs:
       id-token: write # Signs as this workflow.
     env:
       GH_TOKEN: ${{ github.token }}
-      TAG: ${{ github.ref_name }}
+      TAG: ${{ inputs.tag }}
     steps:
+      # This job can sign and write, so it uses only the scripts of main.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
@@ -117,14 +130,15 @@ jobs:
       - name: Sign the SBOM for x86-64
         uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
         with:
-          subject-path: dist/rusty-core-${{ github.ref_name }}-x86_64-unknown-linux-musl.tar.gz
-          sbom-path: dist/rusty-core-${{ github.ref_name }}-x86_64-unknown-linux-musl.cdx.json
+          subject-path: dist/rusty-core-${{ inputs.tag }}-x86_64-unknown-linux-musl.tar.gz
+          sbom-path: dist/rusty-core-${{ inputs.tag }}-x86_64-unknown-linux-musl.cdx.json
       - name: Sign the SBOM for ARM64
         uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
         with:
-          subject-path: dist/rusty-core-${{ github.ref_name }}-aarch64-unknown-linux-musl.tar.gz
-          sbom-path: dist/rusty-core-${{ github.ref_name }}-aarch64-unknown-linux-musl.cdx.json
+          subject-path: dist/rusty-core-${{ inputs.tag }}-aarch64-unknown-linux-musl.tar.gz
+          sbom-path: dist/rusty-core-${{ inputs.tag }}-aarch64-unknown-linux-musl.cdx.json
       - name: Publish
         env:
           BUNDLE: ${{ steps.provenance.outputs.bundle-path }}
-        run: scripts/publish-release.sh "$TAG" dist "$BUNDLE"
+          COMMIT: ${{ needs.check.outputs.commit }}
+        run: scripts/publish-release.sh "$TAG" "$COMMIT" dist "$BUNDLE"
