@@ -1067,6 +1067,12 @@ fn a_full_disk_never_leaves_a_dataset_that_looks_complete() {
         });
 
         assert_eq!(result.is_ok(), space == needed, "{space}");
+        if let Err(error) = result {
+            // It says why, whichever file it was, without words of the crate that mean nothing here.
+            let text = error.to_string();
+            assert!(text.contains("no storage space"), "{space}: {text}");
+            assert!(!text.contains("External"), "{space}: {text}");
+        }
         let has_manifest = created.borrow().iter().any(|name| name == "manifest.json");
         assert_eq!(has_manifest, space >= before_manifest, "{space}");
     }
