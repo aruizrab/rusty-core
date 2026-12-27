@@ -15,6 +15,7 @@ use super::inbox::Inbox;
 use super::n3;
 
 mod closed;
+mod probe;
 mod sockets;
 mod tcp;
 mod tun;
