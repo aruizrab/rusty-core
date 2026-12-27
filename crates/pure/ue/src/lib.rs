@@ -67,12 +67,11 @@
 //! - If the network refuses to serve it where it is, only a phone that moves looks for another
 //!   cell, and only for one in another tracking area. Any other one stops until it is told to
 //!   register. A real one also returns to a cell that it did not trust after some minutes.
-//! - If it misses that the network has ended its connection, it ends the connection by itself
-//!   only if it has to register again after that (T3540), or is switched off. Else it takes
-//!   itself for connected until it has something to send. So one that says nothing does not tell
-//!   the network either that it is still there. The same goes for one that has to register again
-//!   while a data session has a user plane, because T3540 does not run then (TS 24.501
-//!   §5.3.1.3 e).
+//! - If a registered phone misses that the network has ended its connection, it takes itself for
+//!   connected until it has something to send. So one that says nothing does not tell the network
+//!   either that it is still there. T3540 runs only if the phone left, was refused or has to
+//!   register again, and in the last case not while a data session has a user plane (TS 24.501
+//!   §5.3.1.3 e). After a registration or service it would have to run too (cases b and f).
 //! - If the network wants it to register again, it does not open its data sessions again.
 //! - It ignores a time that the network sets when it makes the phone leave or does not serve
 //!   it (T3346, issue #376).
@@ -276,8 +275,7 @@ struct Deregistered {
     register_on: Option<Occasion>,
     /// Whether it registers by itself in another tracking area.
     register_elsewhere: bool,
-    /// How long it still waits for the network to end the connection, if it does something after
-    /// that or is switched off.
+    /// Runs while the phone still has a connection, which the network should end.
     release_due: Option<TimerId>,
 }
 
@@ -722,24 +720,19 @@ impl Phone {
             return;
         }
         self.advance(ctx, |phone, state, ctx| match (state, timer) {
-            (State::Deregistered(Deregistered { known, .. }), Timer::ShortPause) => {
-                phone.register(known, ctx)
-            }
-            (State::Deregistered(Deregistered { known, .. }), Timer::LongPause) => {
-                phone.reset_attempts(ctx);
-                phone.register(known, ctx)
+            (State::Deregistered(deregistered), Timer::ShortPause | Timer::LongPause) => {
+                if timer == Timer::LongPause {
+                    phone.reset_attempts(ctx);
+                }
+                phone.start_over(deregistered, ctx)
             }
             (state, Timer::Refusal) => {
                 phone.refusals.expired();
                 phone.trust_doubted_areas();
                 match state {
-                    State::Deregistered(Deregistered {
-                        known,
-                        register_after_refusal: true,
-                        ..
-                    }) => {
+                    State::Deregistered(deregistered) if deregistered.register_after_refusal => {
                         phone.reset_attempts(ctx);
-                        phone.register(known, ctx)
+                        phone.start_over(deregistered, ctx)
                     }
                     State::Registered(mut registered) => {
                         service::doubt_is_over(&mut registered);
@@ -835,7 +828,8 @@ impl Phone {
                 registered.end(ctx);
                 self.identity.forget_suci(ctx);
                 ctx.emit(|| Event::Deregistered(Departure::AuthenticationRejected));
-                return State::Deregistered(Deregistered::default());
+                let state = State::Deregistered(Deregistered::default());
+                return deregistration::wait_for_release(state, ctx);
             }
             Outcome::Other(nas::Message::RegistrationAccept(accept)) if update.is_some() => {
                 self.update_accepted(&mut registered, &accept, ctx);
@@ -945,6 +939,12 @@ impl Phone {
             ctx.send(gnb, Message::Uplink(Uplink::Listen(identity)));
         }
         self.listening = wanted;
+    }
+
+    /// Registers with a new connection.
+    fn start_over(&mut self, mut deregistered: Deregistered, ctx: &mut Ctx<'_>) -> State {
+        deregistered.disconnected(ctx);
+        self.register(deregistered.known, ctx)
     }
 
     /// What a phone that is not registered does without its connection. The network ended it, or

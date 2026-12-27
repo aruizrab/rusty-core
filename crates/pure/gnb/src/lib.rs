@@ -60,7 +60,8 @@
 //!   a session cannot remove a flow.
 //! - Pages go out at once, not only when a phone listens (TS 38.304 §7.1), and never get lost in a
 //!   full cell.
-//! - It learns at once that a phone is gone.
+//! - It learns at once that a phone is gone. If it does not, only `inactivity_timer` ends the
+//!   connection of a phone that has been quiet for long.
 //! - The packets of a phone with two gNBs still all go through the first one (issue #741), and
 //!   nothing in a scenario makes a phone use two (issue #743). A handover ends the use of a second
 //!   gNB, although TS 37.340 §10.7 could keep it.

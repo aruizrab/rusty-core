@@ -16,7 +16,7 @@ use crate::{
     Ctx, Departure, Deregistered, Event, Failure, Known, Phone, Registered, SessionFailure, State,
     Timer, Uplink,
     data_session::Wanted,
-    deregistration::register_on_release,
+    deregistration::{register_on_release, wait_for_release},
     refusals::{forbids_area, is_about_area},
 };
 
@@ -569,11 +569,12 @@ impl Phone {
                 if let Some(after) = doubted {
                     ctx.emit(|| Event::WillRetry { after });
                 }
-                State::Deregistered(Deregistered {
+                let state = State::Deregistered(Deregistered {
                     register_after_refusal: doubted.is_some(),
                     register_elsewhere: is_about_area(cause),
                     ..Deregistered::default()
-                })
+                });
+                wait_for_release(state, ctx)
             }
             // The phone stays registered, but may not use this cell, area or network.
             GmmCause::RoamingNotAllowed

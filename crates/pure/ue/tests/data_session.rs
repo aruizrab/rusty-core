@@ -1541,6 +1541,7 @@ fn does_what_the_cause_of_a_service_reject_says() {
         let mut bench = asking();
         let did = bench.protected(refusal(cause));
         assert_eq!(did[1..], gone);
+        bench.radio(Downlink::Release);
         assert_eq!(bench.wait(FOREVER), NOTHING);
 
         let mut bench = asking();
@@ -1549,6 +1550,7 @@ fn does_what_the_cause_of_a_service_reject_says() {
         let [Did::Reported(Event::WillRetry { after })] = did[4..] else {
             panic!("does not doubt it: {did:?}");
         };
+        bench.radio(Downlink::Release);
         assert!(matches!(bench.wait(after)[..], [Did::Connected(..)]));
     }
 }
@@ -1728,6 +1730,7 @@ fn the_sessions_end_with_the_registration() {
         assert!(did.contains(&expected), "{did:?}");
     }
     assert_eq!(did.len(), 3);
+    bench.radio(Downlink::Release);
     assert_eq!(bench.wait(FOREVER), NOTHING);
 }
 
@@ -1865,6 +1868,7 @@ fn stops_waiting_if_the_phone_will_not_register() {
         not_opened_in(refused.protected(AuthenticationReject::default())),
         ended
     );
+    refused.radio(Downlink::Release);
     assert_eq!(refused.wait(FOREVER), NOTHING);
 }
 
