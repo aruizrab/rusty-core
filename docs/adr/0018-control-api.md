@@ -42,8 +42,8 @@ answered, so both are costly to change.
 - A filter with a kind or an interface that no event can have is refused. Otherwise, a typing error would look
   like silence. Names are not checked, because a node that has the name can come later.
 - Everybody waits while the core answers one call, so whatever a caller chooses the size of needs a limit. A scenario
-  has many such numbers: phones, gNBs, which all can connect to each other, faults, points on a way, and how often a
-  phone turns. They are counted before the rest of the scenario is checked. What grows only while a run plays has a
+  has many such numbers: phones, gNBs, which all can connect to each other, the lists of gNBs, faults, points on a way,
+  and how often a phone turns. They are counted before the rest of the scenario is checked. What grows only while a run plays has a
   limit too: a run in which too many messages and timers wait fails.
 - The compiler does not check that every call in the definition is answered. A test has to.
 - What a core cannot do is missing in the capabilities of its first answer. The calls for it come into the definition

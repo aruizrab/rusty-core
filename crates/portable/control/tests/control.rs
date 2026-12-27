@@ -277,6 +277,25 @@ fn the_time_also_passes_while_nothing_happens() {
     assert_eq!(now, Duration::from_mins(1));
 }
 
+/// Whoever waits as long as told finds the run where it can go on, however its speed is rounded.
+#[test]
+fn a_run_gets_to_its_end_with_the_waits_that_it_asks_for() {
+    for speed in [0.3, 3.0, 7.3, 1000.0] {
+        let mut control = Control::default();
+        create(&mut control, PING).unwrap();
+        play(&mut control, "run-1", Some(speed), None).unwrap();
+        let mut now = Duration::ZERO;
+        let mut calls = 0;
+        while let Some(wait) = control.advance(now, 1000) {
+            now += wait;
+            calls += 1;
+            assert!(calls < 200, "it hangs at {now:?} with speed {speed}");
+        }
+        let took = now.as_secs_f64() * speed;
+        assert!((5.0..5.000_001).contains(&took), "{took} at {speed}");
+    }
+}
+
 /// The last measurements come after the last message, at the same moment.
 #[test]
 fn a_run_ends_only_after_all_that_happens_at_its_end() {
@@ -378,6 +397,7 @@ fn nothing_in_a_scenario_is_without_a_limit() {
         gnbs: 3,
         faults: 2,
         points: 4,
+        listed_gnbs: 5,
         ..Limits::default()
     };
     let path = |points: usize| {
@@ -396,7 +416,7 @@ fn nothing_in_a_scenario_is_without_a_limit() {
     };
     let mut control = Control::new(limits);
     create(&mut control, &moving(3, &path(4), &faults(2))).unwrap();
-    create(&mut control, &moving(3, &place(10), "")).unwrap();
+    create(&mut control, &moving(3, &place(1000), "")).unwrap();
     for (scenario, problem) in [
         (moving(4, &path(4), ""), "4 gNBs, and the limit is 3"),
         (
@@ -407,10 +427,14 @@ fn nothing_in_a_scenario_is_without_a_limit() {
             moving(3, &path(4), &faults(3)),
             "3 faults, and the limit is 2",
         ),
+        (
+            moving(3, &path(4), "").replace("{x: 3, y: 0}", "{x: 3, y: 0}, xn: [g0, g1, g0]"),
+            "6 gNBs in lists, and the limit is 5",
+        ),
         // It turns every few milliseconds.
         (
             moving(3, &place(1), ""),
-            "each phone of walkers turns more than",
+            "turns on the way of a phone, and the limit is 10000",
         ),
     ] {
         let error = create(&mut control, &scenario).unwrap_err();

@@ -307,6 +307,18 @@ impl GroupFile {
 }
 
 impl GroupFile {
+    /// How many gNBs its phones can use, with those that are there twice by mistake.
+    pub(super) const fn listed_gnbs(&self) -> usize {
+        self.gnbs.value.len()
+    }
+
+    /// Roughly how often each of its phones turns in this time.
+    pub(super) fn turns(&self, during: Duration) -> u64 {
+        let mobility = self.mobility.as_ref();
+        let mobility = mobility.and_then(|mobility| mobility.value.mobility());
+        mobility.map_or(0, |mobility| mobility.turns(during))
+    }
+
     /// How many points its phones pass on their way.
     pub(super) fn points(&self) -> usize {
         let mobility = self.mobility.as_ref();

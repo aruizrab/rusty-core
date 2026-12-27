@@ -3,7 +3,10 @@
 use std::collections::BTreeMap;
 use std::io::{self, BufWriter, Write};
 
-use rusty_core_setup::{Measured, Measurement, Part};
+use rusty_core_node::{EventKind, NodeId, Observer, RunEvent};
+use rusty_core_setup::{AnyNode, Event, Measured, Measurement, Message, Part, Timer};
+
+use crate::node_name;
 
 /// Collects the values of a run. The format wants all values of a measurement together, so it
 /// can only be written at the end.
@@ -36,34 +39,128 @@ impl OpenMetrics {
         out: impl Write,
         name: impl Fn(Measurement) -> String,
     ) -> io::Result<()> {
-        let mut text = BufWriter::new(out);
-        let mut last = None;
+        let mut text = Text::new(BufWriter::new(out));
         for ((what, part), samples) in &self.series {
-            let family = family(*what);
-            let (kind, suffix) = if what.is_counter() {
-                ("counter", "_total")
-            } else {
-                ("gauge", "")
-            };
-            if last != Some(*what) {
-                last = Some(*what);
-                writeln!(text, "# TYPE {family} {kind}")?;
-                writeln!(text, "# HELP {family} {} of TS 28.552", what.name())?;
-            }
             let node = name(*what);
-            let part = match part {
-                Part::Whole => String::new(),
-                Part::Slice(slice) => format!(",snssai=\"{slice}\""),
-                Part::Cause(cause) => format!(",cause=\"{cause:?}\""),
-            };
-            let series = format!("{family}{suffix}{{node=\"{node}\"{part}}}");
             for (time, value) in samples {
-                let (seconds, rest) = (time / 1_000_000_000, time % 1_000_000_000);
-                writeln!(text, "{series} {value} {seconds}.{rest:09}")?;
+                text.sample(*what, part, &node, *value, Some(*time))?;
             }
         }
-        text.write_all(b"# EOF\n")?;
-        text.flush()
+        text.end()
+    }
+}
+
+/// The measurements of the last interval of a core in real time, for a Prometheus that asks for
+/// them while it runs. Let it watch the run from the start.
+///
+/// They have the names and values that the file `metrics.txt` of the dataset will have, but no times,
+/// because Prometheus notes when it asked.
+#[derive(Default)]
+pub struct CurrentMetrics {
+    series: BTreeMap<(Measurement, Part), Sample>,
+    /// When the last interval ended, in nanoseconds.
+    end: u64,
+    has_changed: bool,
+}
+
+struct Sample {
+    value: u64,
+    /// When its interval ended.
+    end: u64,
+}
+
+impl CurrentMetrics {
+    /// The text for Prometheus, if an interval ended since the last call. `names` says what to
+    /// call the nodes.
+    pub fn take_changed(&mut self, names: &BTreeMap<NodeId, String>) -> Option<String> {
+        std::mem::take(&mut self.has_changed).then(|| self.text(names))
+    }
+
+    fn text(&self, names: &BTreeMap<NodeId, String>) -> String {
+        let mut text = Text::new(Vec::new());
+        for ((what, part), sample) in &self.series {
+            // A gauge can be from an earlier interval, for example the mean time of
+            // registrations if there was none since.
+            if what.is_counter() || sample.end == self.end {
+                let node = node_name(names, what.node());
+                text.sample(*what, part, &node, sample.value, None)
+                    .expect("writing to memory never fails");
+            }
+        }
+        text.end().expect("writing to memory never fails");
+        String::from_utf8(text.out).expect("it is made of strings")
+    }
+
+    fn add(&mut self, end: u64, measured: &Measured) {
+        let key = (measured.what, measured.part.clone());
+        let sample = self.series.entry(key).or_insert(Sample { value: 0, end });
+        sample.value = if measured.what.is_counter() {
+            sample.value.saturating_add(measured.value)
+        } else {
+            measured.value
+        };
+        sample.end = end;
+        self.end = end;
+        self.has_changed = true;
+    }
+}
+
+impl Observer<AnyNode> for CurrentMetrics {
+    fn event(&mut self, event: &RunEvent<'_, Message, Timer, Event>) {
+        if let EventKind::Reported(Event::Measured(measured)) = event.kind {
+            self.add(event.time.as_nanos(), measured);
+        }
+    }
+}
+
+/// Writes samples, those of a measurement one after the other.
+struct Text<W> {
+    out: W,
+    last: Option<Measurement>,
+}
+
+impl<W: Write> Text<W> {
+    const fn new(out: W) -> Self {
+        Self { out, last: None }
+    }
+
+    /// `node` is the name of the one that is measured, and `time` is in nanoseconds.
+    fn sample(
+        &mut self,
+        what: Measurement,
+        part: &Part,
+        node: &str,
+        value: u64,
+        time: Option<u64>,
+    ) -> io::Result<()> {
+        let family = family(what);
+        let (kind, suffix) = if what.is_counter() {
+            ("counter", "_total")
+        } else {
+            ("gauge", "")
+        };
+        let out = &mut self.out;
+        if self.last.replace(what) != Some(what) {
+            writeln!(out, "# TYPE {family} {kind}")?;
+            writeln!(out, "# HELP {family} {} of TS 28.552", what.name())?;
+        }
+        write!(out, "{family}{suffix}{{node=\"{node}\"")?;
+        match part {
+            Part::Whole => {}
+            Part::Slice(slice) => write!(out, ",snssai=\"{slice}\"")?,
+            Part::Cause(cause) => write!(out, ",cause=\"{cause:?}\"")?,
+        }
+        write!(out, "}} {value}")?;
+        if let Some(time) = time {
+            let (seconds, rest) = (time / 1_000_000_000, time % 1_000_000_000);
+            write!(out, " {seconds}.{rest:09}")?;
+        }
+        out.write_all(b"\n")
+    }
+
+    fn end(&mut self) -> io::Result<()> {
+        self.out.write_all(b"# EOF\n")?;
+        self.out.flush()
     }
 }
 

@@ -90,6 +90,10 @@ message Limits {
   uint32 points = 7;
   // Messages and timers of one run that wait for their time. A run with more fails.
   uint32 waiting = 8;
+  // Entries in all lists of gNBs, those of groups and those for Xn.
+  uint32 listed_gnbs = 9;
+  // How often a phone turns on its way in a whole run, roughly.
+  uint32 turns = 10;
 }
 
 message CreateRunRequest {

@@ -34,9 +34,6 @@ struct Play {
 
 /// How many events take as long as one input. It usually leads to two or three.
 const EVENTS_PER_INPUT: u64 = 10;
-/// How often a phone may turn in a whole run. If nobody has asked for long where it is, it makes
-/// up for all of its turns at once, which takes some milliseconds then.
-const MAX_TURNS: u64 = 1_000_000;
 /// Nobody reads more of them at once.
 const MAX_PROBLEMS: usize = 100;
 
@@ -200,7 +197,9 @@ fn check(yaml: &str, limits: &Limits) -> Result<Scenario, Error> {
         ("phones", size.phones, limits.phones),
         ("gNBs", count(size.gnbs), limits.gnbs),
         ("faults", count(size.faults), limits.faults),
+        ("gNBs in lists", count(size.listed_gnbs), limits.listed_gnbs),
         ("points on a path", count(size.points), limits.points),
+        ("turns on the way of a phone", size.turns, limits.turns),
     ] {
         if found > most.into() {
             return too_much(format!(
@@ -208,16 +207,7 @@ fn check(yaml: &str, limits: &Limits) -> Result<Scenario, Error> {
             ));
         }
     }
-    let scenario = Scenario::parse(yaml).map_err(invalid)?;
-    for (name, group) in &scenario.groups {
-        let mobility = group.mobility.as_ref();
-        if mobility.is_some_and(|mobility| mobility.turns(scenario.stop.at) > MAX_TURNS) {
-            return too_much(format!(
-                "each phone of {name} turns more than {MAX_TURNS} times, which is the limit"
-            ));
-        }
-    }
-    Ok(scenario)
+    Scenario::parse(yaml).map_err(invalid)
 }
 
 fn cannot_start(error: &StartError) -> Error {

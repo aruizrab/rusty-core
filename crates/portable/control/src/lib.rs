@@ -51,6 +51,12 @@ pub struct Limits {
     pub faults: u32,
     /// Points on the way of a phone. Each phone keeps all of its way.
     pub points: u32,
+    /// Entries in all lists of gNBs, those of groups and those for Xn. To find out which gNBs are
+    /// neighbors takes as long as gNBs times entries.
+    pub listed_gnbs: u32,
+    /// How often a phone turns in a whole run, roughly. If nobody has asked for long where it is,
+    /// it makes up for all of its turns in one step.
+    pub turns: u32,
     /// Messages and timers of one run that wait for their time.
     pub waiting: u32,
     /// The length of a scenario file.
@@ -67,6 +73,8 @@ impl Default for Limits {
             gnbs: 200,
             faults: 50,
             points: 1000,
+            listed_gnbs: 5000,
+            turns: 10_000,
             waiting: 200_000,
             scenario_octets: 1 << 20,
             event_octets: 64 << 20,
@@ -266,6 +274,8 @@ impl Control {
             gnbs,
             faults,
             points,
+            listed_gnbs,
+            turns,
             waiting,
             scenario_octets,
             event_octets,
@@ -281,6 +291,8 @@ impl Control {
                 gnbs,
                 faults,
                 points,
+                listed_gnbs,
+                turns,
                 waiting,
                 scenario_octets: scenario_octets as u64,
                 event_octets: event_octets as u64,

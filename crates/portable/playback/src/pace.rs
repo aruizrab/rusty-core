@@ -44,19 +44,28 @@ impl Pace {
     /// Where the run should be, this long after it started to play.
     #[must_use]
     pub fn due(&self, elapsed: Duration) -> Time {
-        self.from.after(scaled(elapsed, self.speed.0))
+        self.from
+            .after(duration(elapsed.as_secs_f64() * self.speed.0))
     }
 
-    /// How long after it started to play the run should be at `time`.
+    /// How long after it started to play the run should be at `time`. It is [due](Pace::due) then,
+    /// not a nanosecond later.
     #[must_use]
     pub fn until(&self, time: Time) -> Duration {
-        scaled(time.since(self.from), 1.0 / self.speed.0)
+        let mut elapsed = duration(time.since(self.from).as_secs_f64() / self.speed.0);
+        // The result is rounded, and so is what is due then.
+        let mut more = Duration::from_nanos(1);
+        while self.due(elapsed) < time && elapsed < Duration::MAX {
+            elapsed = elapsed.saturating_add(more);
+            more = more.saturating_mul(2);
+        }
+        elapsed
     }
 }
 
-/// The longest duration if the result does not fit.
-fn scaled(duration: Duration, by: f64) -> Duration {
-    Duration::try_from_secs_f64(duration.as_secs_f64() * by).unwrap_or(Duration::MAX)
+/// The longest duration if there is none of so many seconds.
+fn duration(seconds: f64) -> Duration {
+    Duration::try_from_secs_f64(seconds).unwrap_or(Duration::MAX)
 }
 
 #[cfg(test)]
@@ -91,6 +100,21 @@ mod tests {
     }
 
     #[test]
+    fn a_run_is_due_after_the_time_that_it_takes() {
+        for speed in [0.001, 0.3, 1.0, 3.0, 7.0, 7.3, 1000.0] {
+            let pace = Pace::new(Time::from_nanos(17), Speed::new(speed).unwrap());
+            for nanos in [18, 1_000_000_000, 4_000_000_003, 1 << 50, 1 << 62] {
+                let time = Time::from_nanos(nanos);
+                let wait = pace.until(time);
+                assert!(pace.due(wait) >= time, "{nanos} at {speed}");
+                let exact = Duration::from_nanos(nanos - 17).as_secs_f64() / speed;
+                let too_long = wait.as_secs_f64() - exact;
+                assert!(too_long <= 2e-9 + exact * 1e-15, "{nanos} at {speed}");
+            }
+        }
+    }
+
+    #[test]
     fn extreme_speeds_do_not_overflow() {
         let fast = Pace::new(Time::ZERO, Speed::new(f64::MAX).unwrap());
         assert_eq!(fast.due(SECOND), Time::MAX);
@@ -98,6 +122,7 @@ mod tests {
         assert_eq!(slow.due(SECOND), Time::ZERO);
         assert_eq!(slow.until(Time::MAX), Duration::MAX);
         let slowest = Pace::new(Time::ZERO, Speed::new(5e-324).unwrap());
-        assert_eq!(slowest.until(Time::ZERO), Duration::MAX);
+        assert_eq!(slowest.until(Time::ZERO), Duration::ZERO, "it is there");
+        assert_eq!(slowest.until(Time::from_nanos(1)), Duration::MAX);
     }
 }

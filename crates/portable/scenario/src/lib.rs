@@ -350,8 +350,12 @@ pub struct Size {
     pub gnbs: usize,
     /// The faults.
     pub faults: usize,
+    /// All entries in the lists of gNBs that groups and gNBs have.
+    pub listed_gnbs: usize,
     /// The most points that a phone passes on its way.
     pub points: usize,
+    /// Roughly how often a phone turns until the scenario ends, at most.
+    pub turns: u64,
 }
 
 /// Name of a gNB or phone: 1 to 63 lowercase letters, digits and hyphens.
