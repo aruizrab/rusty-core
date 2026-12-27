@@ -280,9 +280,8 @@ impl Gnb {
         ctx: &mut Ctx<'_>,
     ) {
         let asked = self.handovers.asked_for(gnb, message.source_id);
-        let asked = asked.filter(|(id, xn)| {
-            self.handovers.has_left(*id) && xn.target_id == Some(message.target_id)
-        });
+        // The gNB notes the number just before it sends the phone away.
+        let asked = asked.filter(|(_, xn)| xn.target_id == Some(message.target_id));
         let Some((id, _)) = asked else {
             ctx.emit(|| Event::Unexpected { from: gnb });
             return;
@@ -311,20 +310,21 @@ impl Gnb {
             ctx.emit(|| Event::Unexpected { from: gnb });
             return;
         }
-        if let Err(cause) = self.can_take(gnb, &request, ctx) {
+        if let Err(cause) = self.can_take(gnb, &request) {
             refuse(gnb, source_id, cause, ignored, ctx);
             return;
         }
         let context = request.context;
-        let ran_ue_id = self.connections.expect(context.amf_ue_id, ctx.now());
+        let ran_ue_id = self.connections.reserve();
         let (admitted, refused) = self.take_sessions(ran_ue_id, context.sessions);
         if admitted.is_empty() {
-            self.connections.remove(ran_ue_id);
             let cause = refused.first().and_then(|(session, _)| session.cause);
             let cause = cause.unwrap_or(Cause::Misc(CauseMisc::Unspecified));
             refuse(gnb, source_id, cause, ignored, ctx);
             return;
         }
+        self.end_earlier_try(context.amf_ue_id, ctx);
+        (self.connections).expect(ran_ue_id, context.amf_ue_id, ctx.now());
         let (not_admitted, failed): (Vec<_>, Vec<_>) = refused.into_iter().unzip();
         let command = rrc::HandoverCommand {
             identity: self.await_phone(ran_ue_id, ctx),
@@ -364,14 +364,8 @@ impl Gnb {
     }
 
     /// Why the gNB cannot take the phone. The specification leaves the causes to us.
-    fn can_take(
-        &mut self,
-        gnb: NodeId,
-        request: &HandoverRequest,
-        ctx: &mut Ctx<'_>,
-    ) -> Result<(), Cause> {
+    fn can_take(&self, gnb: NodeId, request: &HandoverRequest) -> Result<(), Cause> {
         let here = self.config.location();
-        let amf_ue_id = request.context.amf_ue_id;
         let cause = if self.setup != Setup::Complete || !self.links.is_up(gnb) {
             return Err(WRONG_STATE);
         } else if !self.links.belongs_to_group_of(&request.guami) {
@@ -380,10 +374,7 @@ impl Gnb {
             CauseRadioNetwork::CellNotAvailable
         } else if self.handovers.is_full() {
             CauseRadioNetwork::NoRadioResourcesAvailableInTargetCell
-        } else if self.connections.of_amf_id(amf_ue_id).is_some()
-            && !self.comes_back(amf_ue_id, gnb, ctx)
-            && !self.stop_waiting_over_xn(amf_ue_id, Some(gnb), ctx)
-        {
+        } else if !self.may_expect(request.context.amf_ue_id, Some(gnb)) {
             // No two phones have the same number there. The gNB may still wait for the AMF to end
             // an older connection of this one, or for this one to come from another gNB.
             CauseRadioNetwork::Unspecified
@@ -415,6 +406,9 @@ impl Gnb {
             let session = wanted.session;
             let outcome = if twice.contains(&session) {
                 let cause = ngap::CauseRadioNetwork::MultiplePduSessionIdInstances;
+                Err(ngap::Cause::RadioNetwork(cause))
+            } else if !self.config.slices.contains(&wanted.slice) {
+                let cause = ngap::CauseRadioNetwork::SliceNotSupported;
                 Err(ngap::Cause::RadioNetwork(cause))
             } else {
                 let transfer = SetupRequestTransfer {
@@ -483,40 +477,35 @@ impl Gnb {
         }
     }
 
-    /// Whether this gNB sent the phone to the one that sends it here now. Then the phone got there,
-    /// and the message that says so was lost, so the gNB forgets the phone from before.
-    fn comes_back(&mut self, amf_ue_id: AmfUeNgapId, gnb: NodeId, ctx: &mut Ctx<'_>) -> bool {
+    /// Whether the gNB can wait for a phone that the AMF knows by this number, and which `from` sends
+    /// here, or the AMF if that is `None`. It cannot if the phone is here, or another gNB is about
+    /// to send it. The AMF knows better where the phone is, so it can end such a try.
+    pub(crate) fn may_expect(&self, amf_ue_id: AmfUeNgapId, from: Option<NodeId>) -> bool {
         let Some(Connection { ran_id, .. }) = self.connections.of_amf_id(amf_ue_id) else {
-            return false;
+            return true;
         };
-        let xn = self.handovers.on_xn(ran_id);
-        let is_there = self.handovers.has_left(ran_id) && xn.is_some_and(|xn| xn.to == gnb);
-        if is_there {
-            self.handovers.end(ran_id, ctx);
-            self.release(ran_id, ReleaseReason::HandedOver, ctx);
+        if let Some(before) = self.handovers.from_xn.get(&ran_id) {
+            // Whoever sends the phone here tries it anew. The cancellation got lost.
+            let is_same = from.is_none_or(|gnb| gnb == before.gnb);
+            return is_same && self.handovers.is_coming(ran_id);
         }
-        is_there
+        // If this gNB sent the phone to the one that sends it here now, it got there. The message
+        // that says so was lost.
+        let xn = self.handovers.on_xn(ran_id);
+        self.handovers.has_left(ran_id) && xn.is_some_and(|xn| Some(xn.to) == from)
     }
 
-    /// Whoever sends this phone here tries it anew, so an earlier try over Xn is over. Its
-    /// cancellation got lost. Another gNB than the one that asked cannot end it, but the AMF can,
-    /// which knows where the phone is. Returns whether the gNB waited for such a try.
-    pub(crate) fn stop_waiting_over_xn(
-        &mut self,
-        amf_ue_id: AmfUeNgapId,
-        from: Option<NodeId>,
-        ctx: &mut Ctx<'_>,
-    ) -> bool {
+    /// Ends what [`Self::may_expect`] allows to end.
+    pub(crate) fn end_earlier_try(&mut self, amf_ue_id: AmfUeNgapId, ctx: &mut Ctx<'_>) {
         let Some(Connection { ran_id, .. }) = self.connections.of_amf_id(amf_ue_id) else {
-            return false;
+            return;
         };
-        let before = self.handovers.from_xn.get(&ran_id);
-        let may_end = before.is_some_and(|it| from.is_none_or(|gnb| gnb == it.gnb));
-        let is_over = may_end && self.handovers.stop_expecting(ran_id);
-        if is_over {
+        if self.handovers.has_left(ran_id) {
+            self.handovers.end(ran_id, ctx);
+            self.release(ran_id, ReleaseReason::HandedOver, ctx);
+        } else if self.handovers.stop_expecting(ran_id) {
             self.forget_unknown(ran_id, ctx);
         }
-        is_over
     }
 
     /// Forgets a phone that did not come, and of which the AMF does not know.
@@ -686,6 +675,7 @@ fn on_xn(cause: ngap::Cause) -> Cause {
             Ng::InvalidQosCombination => CauseRadioNetwork::InvalidQosCombination,
             Ng::MultipleQosFlowIdInstances => CauseRadioNetwork::MultipleQosFlowIdInstances,
             Ng::MultiplePduSessionIdInstances => CauseRadioNetwork::MultiplePduSessionIdInstances,
+            Ng::SliceNotSupported => CauseRadioNetwork::SliceNotSupportedByNgRan,
             _ => CauseRadioNetwork::Unspecified,
         }),
         ngap::Cause::Transport(CauseTransport::TransportResourceUnavailable) => {

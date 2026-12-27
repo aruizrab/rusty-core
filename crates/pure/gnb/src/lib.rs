@@ -34,7 +34,8 @@
 //! - The radio is not encrypted, so the gNB does not check the algorithms that the AMF or another gNB
 //!   names. It has the key of a phone only to make the one for the next gNB from it.
 //! - It has one cell, one network and one AMF.
-//! - It does not check whether it supports the slice of a session, because the AMF did.
+//! - It does not check whether it supports the slice of a session that comes from the AMF, because
+//!   the AMF did.
 //! - It keeps a session whose tunnel the UPF does not know, and only reports it
 //!   (issue #176).
 //! - It does not limit the rate of packets, and treats all flows alike.

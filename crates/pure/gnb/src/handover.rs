@@ -203,6 +203,11 @@ impl Handovers {
         refusal.is_some_and(|refusal| now < refusal.until)
     }
 
+    /// Whether the gNB waits for the phone, which is still at another one.
+    pub(crate) fn is_coming(&self, id: RanUeNgapId) -> bool {
+        self.coming.values().any(|other| *other == id)
+    }
+
     /// Whether the phone was not there yet. It is not expected any more.
     pub(crate) fn stop_expecting(&mut self, id: RanUeNgapId) -> bool {
         let expected = self.coming.len();
@@ -539,9 +544,7 @@ impl Gnb {
         } else if self.handovers.is_full() {
             let cause = CauseRadioNetwork::NoRadioResourcesAvailableInTargetCell;
             Some(Cause::RadioNetwork(cause))
-        } else if self.connections.of_amf_id(amf_ue_id).is_some()
-            && !self.stop_waiting_over_xn(amf_ue_id, None, ctx)
-        {
+        } else if !self.may_expect(amf_ue_id, None) {
             // No two phones have the same number there (§10.6).
             let cause = CauseRadioNetwork::InconsistentRemoteUeNgapId;
             Some(Cause::RadioNetwork(cause))
@@ -552,8 +555,15 @@ impl Gnb {
             self.refuse_phone(amf_ue_id, cause, ignored, ctx);
             return;
         }
-        let ran_ue_id = self.connections.expect(amf_ue_id, ctx.now());
+        let ran_ue_id = self.connections.reserve();
         let (admitted, failed) = self.take_over(ran_ue_id, request);
+        if admitted.is_empty() {
+            let cause = CauseRadioNetwork::HoFailureInTarget5gcNgranNodeOrTargetSystem;
+            self.refuse_phone(amf_ue_id, Cause::RadioNetwork(cause), ignored, ctx);
+            return;
+        }
+        self.end_earlier_try(amf_ue_id, ctx);
+        self.connections.expect(ran_ue_id, amf_ue_id, ctx.now());
         let identity = self.await_phone(ran_ue_id, ctx);
         let command = rrc::HandoverCommand {
             identity,
@@ -563,14 +573,11 @@ impl Gnb {
         let container = TargetContainer {
             rrc: NasPdu(command.encode().to_vec()),
         };
-        let container = match container.encode() {
-            Ok(container) if !admitted.is_empty() => container,
-            _ => {
-                self.forget_unknown(ran_ue_id, ctx);
-                let cause = CauseRadioNetwork::HoFailureInTarget5gcNgranNodeOrTargetSystem;
-                self.refuse_phone(amf_ue_id, Cause::RadioNetwork(cause), ignored, ctx);
-                return;
-            }
+        let Ok(container) = container.encode() else {
+            self.forget_unknown(ran_ue_id, ctx);
+            let cause = CauseRadioNetwork::HoFailureInTarget5gcNgranNodeOrTargetSystem;
+            self.refuse_phone(amf_ue_id, Cause::RadioNetwork(cause), ignored, ctx);
+            return;
         };
         self.keep_context(ran_ue_id, request);
         // A container that this gNB cannot read has nothing that it needs.

@@ -37,15 +37,15 @@ says how a new section is made.
   `PhoneExpected`, `PhoneNotTaken`, `PhoneArrived` and `PhoneNotArrived` of a gNB, `HandedOver` and
   `NotArrived` of a phone, and the messages `HearsBetter`, `HandOver`, `Arrive` and `Arrived` on the
   radio.
-- gNBs whose phones can move between them connect to each other over Xn. `capture` and `faults` in a
-  scenario know the new interface `xn`, and the key [`xn`](docs/scenarios.md#movement) of a gNB says to
-  which others it connects. New in the events of a gNB are `XnSetUp`, `XnRefused`, `XnNotSetUp`,
-  `XnNotAnswered`, `XnUndecodable` and `ReportedByGnb`.
 - gNBs that are connected over Xn hand phones over directly, and the core hears of it afterwards.
   `HandoverRequested` of a gNB says in `path` whether it asked over `Xn` or `N2`. New are its event
   `PathSwitched`, and `HandedOver` and `PathNotSwitched` as the `reason` of `PhoneReleased`.
 - The last line of a run says how many packets were lost because a phone had just left for another
   gNB. A run does not fail because of them.
+- gNBs whose phones can move between them connect to each other over Xn. `capture` and `faults` in a
+  scenario know the new interface `xn`, and the key [`xn`](docs/scenarios.md#movement) of a gNB says to
+  which others it connects. New in the events of a gNB are `XnSetUp`, `XnRefused`, `XnNotSetUp`,
+  `XnNotAnswered`, `XnUndecodable` and `ReportedByGnb`.
 
 ## [0.2.0] - 2026-12-26
 
