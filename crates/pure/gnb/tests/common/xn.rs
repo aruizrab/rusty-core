@@ -1,0 +1,342 @@
+//! A gNB that is connected to two others over Xn, and phones that go there or come from there.
+
+#![allow(
+    clippy::allow_attributes,
+    clippy::unwrap_used,
+    dead_code,
+    reason = "not every test uses everything"
+)]
+
+use core::time::Duration;
+
+use super::{
+    Bench, Did, GNB, OTHER_GNB, PHONE, THIRD_GNB, amf_id, config, connect, downlink_nas, good,
+    handover_request, neighbor, session, set_up, setup_response,
+};
+use rusty_core_codec::{
+    ngap::{
+        self, InitialContextSetupRequest, KGnb, PathSwitchRequest, PathSwitchRequestAcknowledge,
+        PathSwitchTransfer, PathSwitchedTransfer, PlmnSupport, RanUeNgapId, SecurityContext,
+        SessionItem, SupportedTa, Transfer, Tunnel, TunnelAddress, UeSecurityCapabilities,
+        UserLocation,
+    },
+    rrc,
+    xnap::{
+        self, AdmittedSession, AmfRegion, Cause, CauseRadioNetwork, Forwarding,
+        HandoverRequestAcknowledge, Sender, TrackingAreas, UeContextRelease, UeXnapId,
+        XnSetupResponse,
+    },
+};
+use rusty_core_gnb::{Cell, Config, Downlink, Event, Gnb, Message, Neighbor, Uplink};
+use rusty_core_node::{NodeId, Time};
+use rusty_core_sim::Sim;
+use rusty_core_types::{GnbId, Qfi, Tai, Teid};
+
+pub(crate) const HERE: RanUeNgapId = RanUeNgapId(0);
+pub(crate) const BETTER: Uplink = Uplink::HearsBetter(OTHER_GNB);
+/// The number that the other gNB gives the phone.
+pub(crate) const THERE: UeXnapId = UeXnapId(40);
+/// The tunnel for packets from the old gNB of a phone that comes here.
+pub(crate) const FROM_GNB: Teid = Teid(2);
+pub(crate) const FIRST_KEY: [u8; 32] = [0xAB; 32];
+pub(crate) const NEXT_HOP: [u8; 32] = [0xCD; 32];
+pub(crate) const CAPABILITIES: UeSecurityCapabilities = UeSecurityCapabilities {
+    nr_encryption: 0xC000,
+    nr_integrity: 0xC000,
+    eutra_encryption: 0,
+    eutra_integrity: 0,
+};
+
+pub(crate) fn after(seconds: u64) -> Time {
+    Time::ZERO.after(Duration::from_secs(seconds))
+}
+
+pub(crate) const fn radio(cause: CauseRadioNetwork) -> Cause {
+    Cause::RadioNetwork(cause)
+}
+
+/// Another gNB, the second or third in the network.
+pub(crate) fn other(number: u16) -> Neighbor {
+    Neighbor {
+        id: GnbId::new(number.into(), 24).unwrap(),
+        cell: Cell {
+            pci: number,
+            arfcn: 632_628,
+        },
+        has_xn: true,
+        ..neighbor()
+    }
+}
+
+/// This gNB is connected to two others and to the AMF.
+pub(crate) fn connected() -> Bench {
+    connected_with(None)
+}
+
+pub(crate) fn connected_with(inactivity_timer: Option<Duration>) -> Bench {
+    let mut bench = not_connected(inactivity_timer);
+    for node in [OTHER_GNB, THIRD_GNB] {
+        connect_over_xn(&mut bench, node);
+    }
+    bench
+}
+
+/// The other gNBs have not answered yet.
+pub(crate) fn not_connected(inactivity_timer: Option<Duration>) -> Bench {
+    let config = Config {
+        neighbors: [(OTHER_GNB, other(2)), (THIRD_GNB, other(3))].into(),
+        inactivity_timer,
+        ..config()
+    };
+    let gnb = Gnb::new(config).unwrap();
+    let mut sim = Sim::new(1);
+    sim.insert(GNB, gnb, Time::ZERO).unwrap();
+    let mut bench = Bench(sim);
+    bench.run_until(Time::ZERO);
+    bench.amf(setup_response());
+    bench
+}
+
+pub(crate) fn connect_over_xn(bench: &mut Bench, node: NodeId) {
+    let number = if node == OTHER_GNB { 2 } else { 3 };
+    let (gnb, tracking_areas, amf_regions) = about(number);
+    let response = XnSetupResponse {
+        gnb,
+        tracking_areas,
+        diagnostics: None,
+        amf_regions: Some(amf_regions),
+    };
+    xn(bench, node, response);
+    assert!(bench.gnb().has_xn_with(node));
+}
+
+pub(crate) fn about(number: u32) -> (Sender, TrackingAreas, Vec<AmfRegion>) {
+    let config = config();
+    let gnb = Sender(ngap::GlobalGnbId {
+        plmn: config.plmn,
+        gnb: GnbId::new(number, 24).unwrap(),
+    });
+    let plmns = vec![PlmnSupport {
+        plmn: config.plmn,
+        slices: config.slices,
+    }];
+    let area = SupportedTa {
+        tac: config.tracking_area,
+        plmns,
+    };
+    let region = AmfRegion {
+        plmn: config.plmn,
+        region: 1,
+    };
+    (gnb, TrackingAreas(vec![area]), vec![region])
+}
+
+pub(crate) fn xn(bench: &mut Bench, from: NodeId, message: impl Into<xnap::Message>) -> Vec<Did> {
+    let octets = message.into().encode().unwrap();
+    bench.send(from, Message::Xn(octets))
+}
+
+/// The gNB has a phone with a key, without a session.
+pub(crate) fn with_key(mut bench: Bench) -> Bench {
+    bench.phone(PHONE, connect());
+    bench.amf(downlink_nas(7, 0));
+    bench.amf(InitialContextSetupRequest {
+        amf_ue_id: amf_id(7),
+        ran_ue_id: HERE,
+        guami: "999-70-010041".parse().unwrap(),
+        allowed_slices: config().slices,
+        security_capabilities: CAPABILITIES,
+        key: KGnb::from_bytes(FIRST_KEY),
+        nas: None,
+    });
+    bench
+}
+
+pub(crate) fn with_session() -> Bench {
+    with_session_on(connected())
+}
+
+pub(crate) fn with_session_on(bench: Bench) -> Bench {
+    let mut bench = with_key(bench);
+    bench.amf(set_up(vec![good(5)]));
+    bench
+}
+
+pub(crate) const fn unexpected(from: NodeId) -> Did {
+    Did::Reported(Event::Unexpected { from })
+}
+
+/// What the phone has to be told to go to the other gNB.
+pub(crate) fn command(identity: u16) -> Transfer {
+    let command = rrc::HandoverCommand {
+        identity,
+        chaining_count: 0.try_into().unwrap(),
+        has_new_key: false,
+    };
+    Transfer(command.encode().to_vec())
+}
+
+pub(crate) fn ready(source_id: u32) -> HandoverRequestAcknowledge {
+    HandoverRequestAcknowledge {
+        source_id: UeXnapId(source_id),
+        target_id: THERE,
+        admitted: Some(vec![AdmittedSession {
+            session: session(5),
+            flows: vec![Qfi::new(1).unwrap()],
+            failed_flows: Vec::new(),
+            forwarding: None,
+        }]),
+        not_admitted: None,
+        container: Some(command(9)),
+        diagnostics: None,
+    }
+}
+
+/// The phone was told to go. Its try has the number 1.
+pub(crate) fn sent_away() -> Bench {
+    sent_away_from(with_session())
+}
+
+pub(crate) fn sent_away_from(mut bench: Bench) -> Bench {
+    bench.phone(PHONE, BETTER);
+    let done = xn(&mut bench, OTHER_GNB, ready(1));
+    let (phone, to, identity) = (PHONE, OTHER_GNB, 9);
+    assert_eq!(
+        done,
+        [
+            Did::ToPhone(PHONE, Downlink::HandOver { to, identity }),
+            Did::Reported(Event::PhoneSentAway { phone, to }),
+        ]
+    );
+    bench
+}
+
+/// The answer of a gNB to [`handover_request`], and the identity that the phone has to show.
+pub(crate) fn accept(bench: &mut Bench) -> u16 {
+    let done = xn(bench, OTHER_GNB, handover_request());
+    let [
+        Did::ToGnb(OTHER_GNB, xnap::Message::HandoverRequestAcknowledge(answer)),
+        report,
+    ] = &done[..]
+    else {
+        panic!("{done:?}");
+    };
+    let (source_id, target_id) = (UeXnapId(9), UeXnapId(0));
+    let container = answer.container.clone();
+    let mut expected = HandoverRequestAcknowledge {
+        source_id,
+        target_id,
+        container: container.clone(),
+        ..ready(9)
+    };
+    expected.admitted.as_mut().unwrap()[0].forwarding = Some(Forwarding {
+        flows: vec![Qfi::new(1).unwrap()],
+        downlink: Some(Tunnel {
+            address: TunnelAddress::V4(config().n3_address),
+            teid: FROM_GNB,
+        }),
+    });
+    assert_eq!(answer, &expected);
+    assert_eq!(
+        report,
+        &Did::Reported(Event::PhoneExpected { ran_ue_id: HERE })
+    );
+    let command = rrc::HandoverCommand::decode(&container.unwrap().0).unwrap();
+    assert!(!command.has_new_key);
+    command.identity
+}
+
+pub(crate) fn switch_request() -> Did {
+    let config = config();
+    let transfer = PathSwitchTransfer {
+        downlink: Tunnel {
+            address: TunnelAddress::V4(config.n3_address),
+            teid: Teid(1),
+        },
+        flows: vec![Qfi::new(1).unwrap()],
+    };
+    let request = PathSwitchRequest {
+        ran_ue_id: HERE,
+        amf_ue_id: amf_id(7),
+        location: Some(UserLocation {
+            cell_plmn: config.plmn,
+            cell: handover_request().target.cell,
+            tai: Tai {
+                plmn: config.plmn,
+                tac: config.tracking_area,
+            },
+            time_stamp: None,
+        }),
+        security_capabilities: Some(CAPABILITIES),
+        sessions: vec![SessionItem {
+            session: session(5),
+            transfer: transfer.encode().unwrap(),
+        }],
+        failed: None,
+    };
+    Did::ToAmf(request.into())
+}
+
+pub(crate) fn switched() -> PathSwitchRequestAcknowledge {
+    let transfer = PathSwitchedTransfer { uplink: None };
+    PathSwitchRequestAcknowledge {
+        amf_ue_id: amf_id(7),
+        ran_ue_id: HERE,
+        security_capabilities: None,
+        security_context: SecurityContext {
+            chaining_count: 3.try_into().unwrap(),
+            next_hop: KGnb::from_bytes(NEXT_HOP),
+        },
+        has_new_key: false,
+        switched: Some(vec![SessionItem {
+            session: session(5),
+            transfer: transfer.encode().unwrap(),
+        }]),
+        released: None,
+        allowed_slices: config().slices,
+        diagnostics: None,
+    }
+}
+
+/// The phone has arrived from the other gNB, and the AMF was asked.
+pub(crate) fn arrived() -> Bench {
+    arrived_at(connected())
+}
+
+pub(crate) fn arrived_at(mut bench: Bench) -> Bench {
+    let identity = accept(&mut bench);
+    bench.save_and_load();
+    let (phone, session) = (PHONE, session(5));
+    assert_eq!(
+        bench.phone(PHONE, Uplink::Arrive(identity)),
+        [
+            Did::ToPhone(PHONE, Downlink::Arrived),
+            switch_request(),
+            Did::Reported(Event::PhoneArrived {
+                phone,
+                ran_ue_id: HERE
+            }),
+            Did::Reported(Event::SessionSetUp { phone, session }),
+        ]
+    );
+    bench.save_and_load();
+    bench
+}
+
+pub(crate) fn is_switched() -> [Did; 2] {
+    let release = UeContextRelease {
+        source_id: UeXnapId(9),
+        target_id: UeXnapId(0),
+    };
+    [
+        Did::ToGnb(OTHER_GNB, release.into()),
+        Did::Reported(Event::PathSwitched { phone: PHONE }),
+    ]
+}
+
+pub(crate) const fn done_there(source_id: u32) -> UeContextRelease {
+    UeContextRelease {
+        source_id: UeXnapId(source_id),
+        target_id: THERE,
+    }
+}

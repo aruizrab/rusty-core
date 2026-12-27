@@ -42,14 +42,19 @@ impl Privacy {
                 hide_in_tunnel(&mut datagram.octets);
                 Message::N3(datagram)
             }
+            Message::XnU(mut datagram) if self.hides_packets => {
+                hide_in_tunnel(&mut datagram.octets);
+                Message::XnU(datagram)
+            }
             Message::N6(mut packet) if self.hides_packets => {
                 packet.octets.fill(0);
                 Message::N6(packet)
             }
-            // N4 and Xn have no identities and no packets. Those of the other messages are text.
+            // N4 and XnAP have no identities and no packets. Those of the other messages are text.
             Message::N2Lost
             | Message::N3(_)
             | Message::Xn(_)
+            | Message::XnU(_)
             | Message::N4(_)
             | Message::N6(_)
             | Message::Namf(_)
@@ -200,6 +205,7 @@ fn with_length(number: u64, length: usize) -> Msin {
 
 #[cfg(test)]
 mod tests {
+    use rusty_core_codec::traffic::{IpPacket, TunnelDatagram};
     use rusty_core_types::Teid;
 
     use super::*;
@@ -283,6 +289,31 @@ mod tests {
         let mut octets = vec![1, 2, 3];
         hide_in_tunnel(&mut octets);
         assert_eq!(octets, [0; 3]);
+    }
+
+    #[test]
+    fn user_packets_are_hidden_wherever_they_go() {
+        let mut privacy = Privacy {
+            names: None,
+            hides_packets: true,
+        };
+        let datagram = || TunnelDatagram::new(vec![0xFF; 3]);
+        let packet = IpPacket {
+            octets: vec![0xFF; 3],
+            stands_for: None,
+        };
+        for message in [
+            Message::N3(datagram()),
+            Message::XnU(datagram()),
+            Message::N6(packet),
+        ] {
+            let hidden = match privacy.apply(message) {
+                Message::N3(datagram) | Message::XnU(datagram) => datagram.octets,
+                Message::N6(packet) => packet.octets,
+                other => panic!("{other:?}"),
+            };
+            assert_eq!(hidden, [0; 3]);
+        }
     }
 
     #[test]

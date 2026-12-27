@@ -2818,6 +2818,30 @@ fn the_tunnel_follows_a_phone_that_moved() {
     assert_eq!(ended_tunnels(&mut core), []);
 }
 
+/// A new session has no old tunnel.
+#[test]
+fn only_a_phone_that_moves_ends_a_tunnel() {
+    let mut core = Core::new();
+    let marks = Rc::new(RefCell::new(Vec::new()));
+    let seen = Rc::clone(&marks);
+    core.network.fate = Box::new(move |_, octets| {
+        let message = pfcp::Message::decode(octets).unwrap().message;
+        if let pfcp::Body::SessionModificationRequest(request) = message.body {
+            let new = request
+                .update_fars
+                .into_iter()
+                .filter_map(|far| far.forwarding);
+            let flags = new.map(|new| new.flags.contains(pfcp::ModificationFlags::SNDEM));
+            seen.borrow_mut().extend(flags);
+        }
+        vec![Duration::ZERO]
+    });
+    let context = core.opened(1);
+    assert_eq!(marks.take(), [false]);
+    core.gnb_says(context, has_moved(1)).0.unwrap();
+    assert_eq!(marks.take(), [true]);
+}
+
 /// TS 29.244 §5.3.2. A UPF without the feature might refuse the whole request.
 #[test]
 fn a_upf_that_cannot_send_end_markers_is_not_asked_to() {
