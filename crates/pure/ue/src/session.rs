@@ -49,6 +49,9 @@ pub(crate) struct Session {
     refused: u8,
     /// The last answer to a challenge, in case the same one comes again.
     answered: Option<Answered>,
+    /// The key derivation functions that the network offered with EAP-AKA', until the
+    /// authentication is over.
+    offered: Option<Vec<u16>>,
     /// The keys of the last challenge that it answered, until they are used.
     new_keys: Option<NewKeys>,
     /// The keys of the last connection, which protected the request. The network has
@@ -189,6 +192,7 @@ impl Session {
         self.stop_waiting_for_challenge(ctx);
         self.forget_answer(ctx);
         self.refused = 0;
+        self.offered = None;
         self.new_keys = None;
     }
 
@@ -415,7 +419,10 @@ impl Phone {
         abba: &[u8],
         ctx: &mut Ctx<'_>,
     ) -> Outcome {
-        match authentication::react(&mut self.sim, self.supi, self.network, request, abba) {
+        let mut offered = session.offered.take();
+        let (sim, supi, network) = (&mut self.sim, self.supi, self.network);
+        let reaction = authentication::react(sim, supi, network, request, abba, &mut offered);
+        let outcome = match reaction {
             EapReaction::Accept { response, k_amf } => {
                 let request = request.clone();
                 let reply = Reply::Eap { request, response };
@@ -435,7 +442,9 @@ impl Phone {
                 ctx.emit(|| Event::Untrusted);
                 Outcome::Done
             }
-        }
+        };
+        session.offered = offered;
+        outcome
     }
 
     /// Answers a challenge of the genuine network.
@@ -502,7 +511,12 @@ impl Phone {
                 // The command may be a repeated one for the keys in use. Then the
                 // new ones still wait for theirs.
                 let key_set = security.key_set;
-                (session.new_keys).take_if(|keys| keys.key_set == key_set);
+                if (session.new_keys)
+                    .take_if(|keys| keys.key_set == key_set)
+                    .is_some()
+                {
+                    session.offered = None;
+                }
                 session.old_security = None;
                 session.security = Some(security);
                 session.stop_waiting_for_challenge(ctx);
