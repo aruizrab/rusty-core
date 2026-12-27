@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Start the profiles of compose.yaml and check that they work: that the core waits for radios, and
-# that a phone of UERANSIM reaches a host through it. The second needs a kernel that has SCTP.
+# that both phones of UERANSIM reach a host through it. The second needs a kernel that has SCTP.
 # Usage: scripts/check-compose.sh [profile...]
 # Needs Docker, builds the images, and removes the containers of these profiles.
 set -euo pipefail
@@ -33,7 +33,9 @@ for profile; do
   case $profile in
     core) wait_for "the core waits for radios" logs_say core " n2        using " ;;
     ueransim)
-      wait_for "a phone reaches a host" compose exec --no-TTY phones ping -c 1 -W 1 -I uesimtun0 198.51.100.1
+      for device in uesimtun0 uesimtun1; do
+        wait_for "a phone reaches a host by $device" compose exec --no-TTY phones ping -c 1 -W 1 -I "$device" 198.51.100.1
+      done
       ;;
     *) echo "error: there is no profile $profile" >&2; exit 2 ;;
   esac
