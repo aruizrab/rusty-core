@@ -375,6 +375,12 @@ impl Amf {
         self.phones.registration(supi)
     }
 
+    /// Whether a phone is registered, connected or not.
+    #[must_use]
+    pub fn is_registered(&self, supi: Supi) -> bool {
+        self.phones.is_registered(supi)
+    }
+
     /// How many phones are registered, whether they are connected or not.
     #[must_use]
     pub fn registered_phones(&self) -> usize {

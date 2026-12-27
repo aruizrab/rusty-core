@@ -789,12 +789,9 @@ fn a_network_says_how_often_phones_say_that_they_are_there() {
     let with = |time: &str| edited("network:", &format!("network:\n  periodic_update: {time}"));
     let default = Scenario::parse(EXAMPLE).unwrap();
     assert_eq!(default.network.periodic_update, None);
-    for (time, seconds) in [
-        ("2s", 2),
-        ("90s", 90),
-        ("54min", 3240),
-        ("9920h", 35_712_000),
-    ] {
+    let spelled_out = Scenario::parse(&with("54min")).unwrap();
+    assert_eq!(spelled_out.hash(), default.hash());
+    for (time, seconds) in [("2s", 2), ("90s", 90), ("9920h", 35_712_000)] {
         let scenario = Scenario::parse(&with(time)).unwrap();
         let expected = Some(Duration::from_secs(seconds));
         assert_eq!(scenario.network.periodic_update, expected);

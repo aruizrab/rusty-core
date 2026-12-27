@@ -57,8 +57,9 @@ it has to `register` again, with one exception below. A phone
 that left by itself then uses the keys that it has. One that was removed forgets them and is
 authenticated again (TS 24.501 §5.5.2.3.2), unless it had no connection when it was removed:
 the core cannot call it yet, so it does not learn of it. That is the exception: when an
-`open_session` or `close_session` makes it ask the core for a connection, the core tells it to
-register from the start, and it does so by itself. A `register` at the same time as a
+`open_session` or `close_session` makes it ask the core for a connection, or it says that it is
+[still there](#quiet-phones), the core tells it to register from the start, and it does so by itself. So with the usual
+time, a phone that was removed while it slept is registered again within an hour, and `sim` reports that at the end. A `register` at the same time as a
 `network_deregister` wins, because the core hears of the removal first.
 
 Every slice leads to one data network, `internet`. **Only IPv4 data sessions with it
@@ -209,9 +210,8 @@ another one. This is what happens to phones:
   A handover into another tracking area can change its slices too.
 - A registered phone that loses all its slices also loses its connection. It registers again at once, and the core
   rejects that as long as there is no slice for it. A phone with `requested_slices` tries again after 12 minutes, and
-  others wait until they are told to `register`. Meanwhile the core does not know the phone, but the phone counts as
-  registered at the end of the run, also with the data sessions that the core ended. The rejection does not tell it
-  more (TS 24.501 §5.5.1.3.5, cause 62).
+  others wait until they are told to `register`. One that [moves](#movement) also tries again as soon as it uses a
+  gNB in another tracking area.
 
 Each outage is a change of its own, also if two begin at the same moment. A phone can then learn of one after the other.
 
@@ -331,6 +331,10 @@ a scenario alone this is rare ([#416](https://github.com/aruizrab/rusty-core/iss
 A phone that moves tells the core when it comes to a gNB in another tracking area, asleep or not. It connects for that
 and updates its registration, so that the core knows where to call it.
 
+If the core rejects it because of the area, for example because none of its slices is there, it looks for a gNB in
+another tracking area and registers there at once. Data sessions that it lost by that stay closed. It does not come back
+to the area for 12 hours (TS 24.501 §5.3.13). Without another gNB that it can hear, it waits until it comes to one.
+
 What a phone sends at the very moment when the gNB lets it go is lost. It repeats a request to open or close
 a data session at once, on a new connection. A packet is gone. A phone that was leaving has left, but the core
 takes it for registered until it comes back or was silent for too long.
@@ -338,7 +342,11 @@ takes it for registered until it comes back or was silent for too long.
 A phone without a connection connects every 54 minutes to say that it is still there. If the core hears nothing for four
 minutes longer than that, it does not call the phone any more. After the same time once more, it gives the phone up and
 ends its data sessions. In the section `network`, `periodic_update` sets another time. Phones can only be told 1 to 31
-times `2s`, `30s`, `1min`, `10min`, `1h`, `10h` or `320h` (TS 24.008 §10.5.7.4a).
+times `2s`, `30s`, `1min`, `10min`, `1h`, `10h` or `320h` (TS 24.008 §10.5.7.4a). 54 minutes are none of those, but
+phones use them by themselves if the network says nothing (TS 24.501 §10.2), so `54min` is allowed too.
+
+A phone that hears nothing, for example because of a fault, does not learn that the core gave it up. At the end of
+a run, `sim` does not count it as registered, and does not count its data sessions.
 
 ```yaml
 network:

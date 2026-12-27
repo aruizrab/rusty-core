@@ -127,6 +127,20 @@ impl Registered {
         matches!(self.update.as_deref(), Some(Update::Needed))
     }
 
+    /// Whether the phone waits after an attempt that failed.
+    pub(crate) fn is_pausing(&self) -> bool {
+        matches!(self.update.as_deref(), Some(Update::Pausing(_)))
+    }
+
+    /// The phone does not wait any longer after an attempt that failed.
+    pub(crate) fn end_pause(&mut self, ctx: &mut Ctx<'_>) {
+        if self.is_pausing()
+            && let Some(update) = self.update.replace(Box::new(Update::Needed))
+        {
+            update.stop(ctx);
+        }
+    }
+
     /// Whether the phone waits for the answer to an update.
     pub(crate) fn is_updating(&self) -> bool {
         matches!(self.update.as_deref(), Some(Update::Asking { .. }))
@@ -206,6 +220,7 @@ impl Phone {
         let whole = (Nas::from(request.clone()).encode())
             .expect("a request for at most 8 slices and 15 sessions always fits");
         if registered.connected {
+            self.tries_here();
             self.send(request, &mut registered.session, ctx);
         } else {
             let protected = (registered.session.keys())

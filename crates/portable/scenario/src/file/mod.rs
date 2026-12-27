@@ -723,6 +723,13 @@ pub(crate) fn check_periodic_update(every: Option<&Spanned<Time>>, problems: &mu
     }
 }
 
+/// The time in which phones say that they are there, or `None` if it is the usual one, so that it
+/// makes no difference whether a file spells that out.
+pub(crate) fn other_than_usual(every: Option<Spanned<Time>>) -> Option<Duration> {
+    let time = every?.value.0;
+    (time != DEFAULT_PERIODIC_UPDATE).then_some(time)
+}
+
 /// Reports what is wrong with the slices of a network.
 pub(crate) fn check_slices(slices: &Spanned<Vec<Spanned<Snssai>>>, problems: &mut Problems) {
     if slices.value.is_empty() {
@@ -1029,7 +1036,7 @@ impl File {
                 plmn: self.network.plmn,
                 slices,
                 nssf: self.network.nssf.map(NssfFile::into_nssf),
-                periodic_update: self.network.periodic_update.map(|time| time.value.0),
+                periodic_update: other_than_usual(self.network.periodic_update),
                 security: self.network.security,
             },
             gnbs: gnbs.collect(),

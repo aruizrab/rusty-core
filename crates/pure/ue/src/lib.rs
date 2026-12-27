@@ -63,9 +63,9 @@
 //! # What it leaves out
 //!
 //! - It keeps its connection, however weak the signal is, until its gNB hands it over.
-//! - Where a real phone would look for a cell that it may use, it stops until it
-//!   is told to register. A real one also returns to a cell that it did not trust after
-//!   some minutes.
+//! - If the network refuses to serve it where it is, only a phone that moves looks for another
+//!   cell, and only for one in another tracking area. Any other one stops until it is told to
+//!   register. A real one also returns to a cell that it did not trust after some minutes.
 //! - After a reject, or when it has left, it waits for the network to end the connection
 //!   without a time limit (T3540). Only a phone that is switched off has one. The same goes for
 //!   a phone that gets no slices any more and has to register again (TS 24.501 §5.4.4.3).
@@ -257,6 +257,8 @@ struct Deregistered {
     register_after_refusal: bool,
     /// Whether it registers by itself once the network has ended the connection.
     register_on_release: bool,
+    /// Whether it registers by itself in another tracking area.
+    register_elsewhere: bool,
     /// Runs while a phone that is switched off still has a radio connection.
     power_off: Option<TimerId>,
 }
@@ -273,10 +275,17 @@ impl Deregistered {
         self.register_on_release || self.power_off.is_some()
     }
 
+    /// Whether it would register at once in another tracking area (TS 24.501 §5.2.2.3.2 and
+    /// §5.2.2.3.3 d).
+    const fn tries_elsewhere(&self) -> bool {
+        (self.register_elsewhere || self.retry.is_some()) && !self.waits_for_release()
+    }
+
     /// The phone does not register by itself any more.
     fn stop_waiting(&mut self, ctx: &mut Ctx<'_>) {
         self.register_on_release = false;
         self.register_after_refusal = false;
+        self.register_elsewhere = false;
         if let Some(timer) = self.retry.take() {
             ctx.cancel_timer(timer);
         }
@@ -354,7 +363,13 @@ impl Phone {
         })
     }
 
-    /// Whether the phone is registered with the network.
+    /// The permanent identity of the phone.
+    #[must_use]
+    pub const fn supi(&self) -> Supi {
+        self.supi
+    }
+
+    /// Whether the phone takes itself for registered. The network may have given it up since.
     #[must_use]
     pub const fn is_registered(&self) -> bool {
         matches!(self.state, State::Registered(_))
@@ -652,6 +667,7 @@ impl Phone {
             }
             (state, Timer::Refusal) => {
                 phone.refusals.expired();
+                phone.trust_doubted_areas();
                 match state {
                     State::Deregistered(Deregistered {
                         known,
@@ -908,6 +924,7 @@ impl Phone {
         if matches!(uplink, Uplink::Connect { .. }) {
             self.stop_arriving(ctx);
             self.choose_gnb(ctx.now());
+            self.tries_here();
         }
         ctx.send(self.gnb, Message::Uplink(uplink));
     }

@@ -427,8 +427,6 @@ fn the_documented_files_are_valid() {
     let metrics = whole.metrics.take().unwrap().to_string();
     assert_eq!(metrics, "127.0.0.5:9464");
     assert!(prometheus.contains(&metrics));
-    let usual = whole.periodic_update.take();
-    assert_eq!(usual, Some(Duration::from_mins(54)));
     whole.slices.pop();
     whole.capture.interfaces.clear();
     assert_eq!(whole.n6.access, Access::Sockets);

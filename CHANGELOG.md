@@ -79,6 +79,9 @@ says how a new section is made.
   time, also for `run`. New in the events of a run is the `departure` `Silent` of `Deregistered`.
 - A phone that comes to another tracking area updates its registration there, and then asks again for slices that were
   refused only in the old area. Before, the core could not reach it there while it slept.
+- A moving phone that is rejected in one tracking area tries again in the next, and then keeps away from the first for
+  12 hours. Before, it stayed silent for good.
+- The last line of `sim` no longer counts phones as registered that the core has given up.
 - A phone that missed that its gNB let it go no longer sends into nothing. The gNB tells it with the first packet.
 - Messages of a handover that name radio bearers are understood. Recordings of them keep everything but the keys, instead
   of only zeros.

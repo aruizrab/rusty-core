@@ -13,7 +13,7 @@ use serde_saphyr::Spanned;
 
 use crate::file::{
     self, FORMAT, MIN_MEASURE_EVERY, Problems, TablesFile, Time, Word, check_periodic_update,
-    check_slices, check_tables, present, table_formats, word,
+    check_slices, check_tables, other_than_usual, present, table_formats, word,
 };
 use crate::{Ciphering, Interface, MEASURE_EVERY, Problem, TableFormat};
 
@@ -417,7 +417,7 @@ impl File {
             plmn: self.network.plmn,
             slices,
             ciphering: self.network.ciphering,
-            periodic_update: self.network.periodic_update.map(|time| time.value.0),
+            periodic_update: other_than_usual(self.network.periodic_update),
             n2: N2 {
                 addresses: addresses.unwrap_or_else(|| vec![LOCAL.into()]),
                 sctp: self.n2.sctp,

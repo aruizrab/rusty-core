@@ -14,7 +14,9 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     Ctx, Departure, Deregistered, Event, Failure, Known, Phone, Registered, SessionFailure, State,
-    Timer, Uplink, data_session::Wanted,
+    Timer, Uplink,
+    data_session::Wanted,
+    refusals::{forbids_area, is_about_area},
 };
 
 /// How long T3517 runs (TS 24.501 §10.2).
@@ -141,6 +143,22 @@ impl Registered {
         self.service.as_ref().is_some_and(|it| {
             matches!(it.limit, Limit::Barred { cause, .. } if cause != GmmCause::RestrictedServiceArea)
         })
+    }
+
+    /// Whether the network refused the phone only in its tracking area.
+    pub(crate) fn is_barred_here(&self) -> bool {
+        self.service.as_ref().is_some_and(
+            |it| matches!(it.limit, Limit::Barred { cause, .. } if forbids_area(cause)),
+        )
+    }
+
+    /// The phone is in another tracking area now.
+    pub(crate) fn has_left_bar(&mut self) {
+        if self.is_barred_here()
+            && let Some(service) = &mut self.service
+        {
+            service.limit = Limit::None;
+        }
     }
 
     /// Whether the phone can say something about its sessions right now. With a connection in a
@@ -281,7 +299,7 @@ impl Phone {
     ) -> State {
         let wants_service = registered.wants_service()
             && !registered.has_to_update_first()
-            && !self.updates_first(&mut registered, ctx.now());
+            && !self.updates_first(&mut registered, ctx);
         let Some(service) = registered.service.as_mut().filter(|_| wants_service) else {
             return self.update_if_needed(registered, ctx);
         };
@@ -443,8 +461,8 @@ impl Phone {
 
     /// The network does not serve the phone (§5.6.1.5). It ends the connection.
     ///
-    /// The phone has one cell to connect to. So where a real one looks for another cell, area
-    /// or network, this one stops.
+    /// A real phone also looks for another network. This one only looks for another tracking area,
+    /// see [`Phone::check_area`].
     pub(crate) fn service_rejected(
         &mut self,
         mut registered: Registered,
@@ -485,6 +503,7 @@ impl Phone {
         } else {
             self.refusals.doubt(failure, ctx)
         };
+        self.refused_here(cause, doubted.is_some(), ctx.now());
         ControlFlow::Break(match cause {
             GmmCause::UeIdentityCannotBeDerived | GmmCause::ImplicitlyDeregistered => {
                 let known = self.registers_instead(registered, ctx);
@@ -514,11 +533,11 @@ impl Phone {
                 }
                 State::Deregistered(Deregistered {
                     register_after_refusal: doubted.is_some(),
+                    register_elsewhere: is_about_area(cause),
                     ..Deregistered::default()
                 })
             }
-            // The phone stays registered, but may not use this cell, area or network. It has no
-            // other.
+            // The phone stays registered, but may not use this cell, area or network.
             GmmCause::RoamingNotAllowed
             | GmmCause::NoSuitableCells
             | GmmCause::N1ModeNotAllowed
