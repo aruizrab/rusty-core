@@ -4,6 +4,7 @@ import { rm } from "node:fs/promises";
 import { context } from "esbuild";
 import { page } from "./page.mjs";
 
+process.chdir(import.meta.dirname);
 const serve = process.argv.includes("--serve");
 
 await rm(page.outdir, { recursive: true, force: true });

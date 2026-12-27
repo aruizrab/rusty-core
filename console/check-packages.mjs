@@ -24,10 +24,17 @@ export function isAllowed(license, allowed) {
   return words.split(" AND ").every((one) => allowed.has(one));
 }
 
+/** The name under which our code finds the package at a path of the lock file. */
+export function nameOf(path) {
+  return path.replace(/^.*node_modules\//, "");
+}
+
 /** What is wrong with an entry of the lock file, given what the registry says about its package. */
-export function packageProblems(entry, { time, versions }, allowed, now) {
+export function packageProblems(path, entry, { time, versions }, allowed, now) {
   const { dist, license } = versions[entry.version] ?? {};
   const problems = [];
+  // npm writes a name only if it installs another package under this one.
+  if (entry.name !== undefined && entry.name !== nameOf(path)) problems.push(`is really ${entry.name}`);
   if (!entry.integrity || entry.integrity !== dist?.integrity || entry.resolved !== dist.tarball) {
     problems.push("is not the file that the registry has for it");
   }
@@ -38,12 +45,12 @@ export function packageProblems(entry, { time, versions }, allowed, now) {
 }
 
 async function check(path, entry, allowed) {
-  const name = entry.name ?? path.replace(/^.*node_modules\//, "");
+  const name = nameOf(path);
   const answer = await fetch(`https://registry.npmjs.org/${encodeURIComponent(name)}`).catch((error) => error);
   if (!answer.ok) return [`${name}: no answer from the registry (${answer.status ?? answer.cause ?? answer})`];
   const id = `${name}@${entry.version}`;
   const now = urgent.has(id) ? Number.POSITIVE_INFINITY : Date.now();
-  return packageProblems(entry, await answer.json(), allowed, now).map((problem) => `${id} ${problem}`);
+  return packageProblems(path, entry, await answer.json(), allowed, now).map((problem) => `${id} ${problem}`);
 }
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {

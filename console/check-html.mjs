@@ -1,5 +1,6 @@
 // Fails if code of ours that gets into the page sets HTML directly, wherever the file is. Text of
 // a run can come from a stranger, and Preact shows it as text only as long as nobody goes around it.
+// It is there against mistakes. Who wants to hide a name from it can, so reviewers look too.
 import { fileURLToPath } from "node:url";
 import { build } from "esbuild";
 import { page } from "./page.mjs";
@@ -9,8 +10,8 @@ const forbidden =
 
 /** Lines of the page that set HTML directly, without those of packages. */
 export async function htmlProblems(options) {
-  // Looks at what esbuild makes, which has no comments, escaped names or split words any more.
-  const { outputFiles } = await build({ ...options, packages: "external", minifySyntax: true, write: false });
+  // Looks at what esbuild makes, which has no comments and no escaped names any more.
+  const { outputFiles } = await build({ ...options, packages: "external", write: false });
   const problems = [];
   for (const output of outputFiles) {
     let file = output.path;

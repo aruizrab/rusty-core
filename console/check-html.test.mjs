@@ -36,6 +36,8 @@ test("other ways and spellings are found", async () => {
     "document.body['inner' + 'HTML'] = 'a'",
     "document.execCommand('insertHTML', false, 'a')",
     "document.body.insertAdjacentHTML('beforeend', 'a')",
+    "document.body.outerHTML = 'a'",
+    "new DOMParser().parseFromString('a', 'text/html')",
     "document.write('a')",
   ]) {
     assert.equal((await check({ "a.ts": code })).length, 1, code);
