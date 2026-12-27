@@ -507,7 +507,8 @@ function measure() {
     end: isWide ? [w * 0.6, h * 0.3, w * 0.38, h * 0.6] : [10, h * 0.42, w - 20, h * 0.5],
   });
 }
-const sizes = new ResizeObserver(measure);
+// In the next frame, because measuring can change sizes again.
+const sizes = new ResizeObserver(() => requestAnimationFrame(measure));
 for (const node of [document.documentElement, document.querySelector(".desk")]) sizes.observe(node);
 addEventListener("resize", measure);
 
@@ -529,6 +530,8 @@ function isSeen(node, margin = 0) {
   return top < innerHeight * (1 - margin) && bottom > innerHeight * margin;
 }
 
+/** For how many seconds the picture has been gone. */
+let lostFor = 0;
 let before;
 function draw(now) {
   requestAnimationFrame(draw);
@@ -555,6 +558,10 @@ function draw(now) {
     get("count").textContent = dots.count.toLocaleString("en");
   }
 
+  // Most often the picture comes back at once. If not, the page goes on as one without it.
+  lostFor = scene?.isLost ? lostFor + passed : 0;
+  if (scene) document.documentElement.classList.toggle("flat", lostFor > 3);
+
   // Other parts of the page cover the scene completely.
   const isEnding = isSeen(own);
   if (!scene || (!isEnding && twice.getBoundingClientRect().top <= 0)) return;
@@ -562,7 +569,9 @@ function draw(now) {
   // On a phone the core stays below the text while that scrolls away.
   const open = document.querySelector(".window").getBoundingClientRect();
   scene.shift = innerWidth < 900 ? 0.67 * 2 - ((open.top + open.height * 0.5) / get("scene").clientHeight) * 2 : 0;
-  scene.morph = Math.min(Math.max(scrollY / liveTop, 0), 1);
+  const morph = Math.min(Math.max(scrollY / liveTop, 0), 1);
+  // Without motion there is nothing between the name and the network.
+  scene.morph = isStill ? Math.round(morph) : morph;
   scene.frame(passed);
   document.documentElement.classList.add("drawn");
   const areOn = !scene.isLost && !isEnding && scene.morph > 0.93;

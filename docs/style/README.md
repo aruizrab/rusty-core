@@ -61,12 +61,16 @@ It is the one place that shows off. Where it differs from the rules above, this 
 
 - **It is always dark**, because the core is what lights the metal. The other tokens are the dark ones.
 - **The scene is a picture that moves**: textured metal in 3D, with a glow, embers and a camera that drifts. The name
-  and the network are in it. Text stands on plates in front of it, never on the metal itself, except for the first
-  title and its lines, which have dark ground behind them.
-- **The core always glows there**, because it really runs in the page. A line glows only while a message is on it.
+  and the network are in it. Text that people read or click stands on plates in front of it. Only the first
+  lines and the title of the network stand on the scene, in white and with a dark shadow.
+- **The core is the lamp**, so it glows from when there is a run to show, also if that is a recording or stands still.
+  The functions glow a little with it, and brightly when a message concerns them. A line that is up is warm, and hot
+  where a message is.
+- **gNBs are masts and phones are slabs**, as people know them. Core functions stay hexagons.
 - **Three bands have a color of their own**: bright steel, dark steel and rust. Rust is a surface only there.
-- **With `prefers-reduced-motion`** nothing drifts, no embers fly, and messages are at their end at once.
-- **A function that takes no part is dimmed**, and its label says so in words.
+- **With `prefers-reduced-motion`** nothing drifts or shakes, no sparks fly, messages are at their end at once, and
+  the name changes to the network without a way between them.
+- **A function that takes no part is almost cold**, and its label says so in words.
 
 ## Contrast
 

@@ -77,7 +77,7 @@ button.label:hover span { border-color: #fff; }
 #faults { max-height: 5.4em; overflow-y: auto; font-size: 13px; line-height: 1.35; }
 #faults:not(:empty) { margin-top: 8px; }
 
-input[type="range"] { appearance: none; width: 100%; height: 36px; margin: 0; background: none; cursor: pointer; }
+input[type="range"] { appearance: none; width: 100%; height: 44px; margin: -4px 0; background: none; cursor: pointer; }
 input[type="range"]::-webkit-slider-runnable-track { height: 6px; border-radius: 3px; background: #0b0b0c; box-shadow: inset 0 1px 2px #000, 0 1px 0 #ffffff24; }
 input[type="range"]::-moz-range-track { height: 6px; border-radius: 3px; background: #0b0b0c; box-shadow: inset 0 1px 2px #000, 0 1px 0 #ffffff24; }
 input[type="range"]::-webkit-slider-thumb { appearance: none; width: 18px; height: 26px; margin-top: -10px; border: 1px solid #0b0b0c; border-radius: 3px; background: linear-gradient(90deg, #868d94, #dfe3e6 45%, #44494f 48%, #44494f 52%, #dfe3e6 55%, #868d94); }
@@ -155,7 +155,7 @@ footer p:first-child a { display: inline-flex; align-items: center; min-height: 
 .flat #scene { display: none; }
 /* Without the picture, its names are a row of buttons. */
 .flat #labels { display: flex; flex-wrap: wrap; gap: 4px; padding: 0 var(--side) 16px; opacity: 1; visibility: visible; }
-.flat .label { position: static; }
+.flat .label { position: static; transform: none !important; }
 .flat .label.plain { display: none; }
 .flat header { height: 100vh; height: 100svh; background: url("style/head-narrow.webp") top center / 100% auto no-repeat; }
 .flat .hook { bottom: 0; }

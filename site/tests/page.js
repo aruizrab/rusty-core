@@ -169,6 +169,10 @@ await open("/site/", 320, async (find, page) => {
   await play(find);
   hold(find);
   await until("the names do not appear", () => find("labels").className === "on");
+  for (const node of page.querySelectorAll("#live :is(button, input)")) {
+    const { width, height } = node.getBoundingClientRect();
+    check(width === 0 || height >= 44, `${node.id || node.textContent} is ${height} px high, too little for a finger`);
+  }
   const covered = new Set();
   for (let down = 0; down < 500; down += 20) {
     page.defaultView.scrollTo(0, find("top").offsetHeight + down);
@@ -182,7 +186,8 @@ await open("/site/", 320, async (find, page) => {
   check(covered.size === 0, [...covered].join(", "));
 }, undefined, 568);
 
-await open("/site/", 800, async (find) => {
+await open("/site/", 800, async (find, page) => {
+  const frame = page.defaultView.frameElement;
   await play(find);
   hold(find);
   slide(find, "position", 0);
@@ -194,7 +199,13 @@ await open("/site/", 800, async (find) => {
   const losing = find("scene").getContext("webgl2").getExtension("WEBGL_lose_context");
   losing.loseContext();
   await until("the names stay without their picture", () => find("labels").className !== "on");
+  // A phone can be turned meanwhile.
+  frame.width = 700;
+  await until("nothing can be chosen without the picture", () => page.documentElement.className.includes("flat"));
+  choose(find, "amf");
+  check(find("target").textContent.includes("AMF"), "a function cannot be chosen without the picture");
   losing.restoreContext();
+  await until("the page does not go back to its picture", () => !page.documentElement.className.includes("flat"));
   await until("the names do not come back", () => find("labels").className === "on");
 });
 

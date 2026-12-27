@@ -111,7 +111,7 @@ export class Scene {
   isEnding = false;
   /** How far the end is moved up on the screen, where 2 is its whole height. */
   shift = 0;
-  /** Whether the core runs: only then something glows. */
+  /** Whether there is a run to show: only then something glows. */
   isHot = false;
   isStill = false;
   selected;
@@ -317,6 +317,8 @@ export class Scene {
     this.#size = [width, height];
     this.#rects = rects;
     const gl = this.#gl;
+    // Nothing can be made now. Once the context is back, this is called again.
+    if (this.isLost) return;
     const [w, h] = [Math.max(Math.round(width * this.#scale), 2), Math.max(Math.round(height * this.#scale), 2)];
     this.#canvas.width = w;
     this.#canvas.height = h;
@@ -427,7 +429,7 @@ export class Scene {
       }
     }
     this.#isRubbed = true;
-    if (!this.isStill && Math.random() < 0.5) this.#burst([at[0], 0.2, at[1]], 1, [0.9, 0.35, 0.1], 0.5);
+    if (Math.random() < 0.5) this.#burst([at[0], 0.2, at[1]], 1, [0.9, 0.35, 0.1], 0.5);
   }
 
   /** A blow on the plate, which runs through its tiles. */
@@ -439,10 +441,12 @@ export class Scene {
   ignite() {
     this.isHot = true;
     this.#age = this.isStill ? 1e3 : 0;
-    if (!this.isStill) this.#burst([0, 0.7, 0], 70, [1.6, 0.6, 0.15], 1.6);
+    this.#burst([0, 0.7, 0], 70, [1.6, 0.6, 0.15], 1.6);
   }
 
+  /** Throws sparks, unless the visitor wants no motion. */
   #burst([x, y, z], count, tint, force) {
+    if (this.isStill) return;
     for (let i = 0; i < count && this.#sparks.length < 260; i++) {
       const [a, up] = [Math.random() * 6.283, Math.random()];
       const out = (0.4 + Math.random()) * force;
@@ -622,8 +626,9 @@ export class Scene {
       const [x, z] = PLACES[name];
       const height = HEIGHTS[name];
       const isBroken = this.#broken.node === name && this.#broken.age < 1.6;
-      const y = rise(i, height) + (isBroken ? Math.sin(this.#broken.age * 70) * 0.03 * Math.exp(-this.#broken.age * 4) : 0);
-      const own = isBroken ? 0.02 : heat * (0.34 + 0.75 * this.#glow[name] + (this.selected === name ? 0.3 : 0));
+      const y = rise(i, height) + (isBroken && !this.isStill ? Math.sin(this.#broken.age * 70) * 0.03 * Math.exp(-this.#broken.age * 4) : 0);
+      // The NSSF takes no part, so it is almost cold.
+      const own = isBroken ? 0.02 : name === "nssf" ? heat * 0.06 : heat * (0.34 + 0.75 * this.#glow[name] + (this.selected === name ? 0.3 : 0));
       const stretch = height / 0.62 / BLOCK;
       yield ["nut", SOLID, [x, y, z, BLOCK], [stretch, 0.46 - x * 0.07, own, i * 0.21 + 0.1]];
       yield ["disc", MELT, [x, y + height * 0.8, z, BLOCK], [1, 0, own, i * 0.37]];

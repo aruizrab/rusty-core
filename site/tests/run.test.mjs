@@ -9,6 +9,7 @@ import { readEvents, readHello, readRun, runToEnd, write } from "../control.js";
 import { isAt, losing, nextOn, restarting, struckBy, withFaults } from "../faults.js";
 import { Player } from "../player.js";
 import { Run } from "../run.js";
+import { Scene } from "../scene.js";
 
 const site = process.env.SITE;
 const scenario = await readFile(join(site, "network.yaml"), "utf8");
@@ -236,4 +237,47 @@ test("a run plays to its end, and starts over", () => {
   assert.ok(player.isOver);
   player.play();
   assert.equal(player.played, 1);
+});
+
+/** A scene without a graphics card. It returns how to draw a picture: the number of its points, and where each thing is. */
+function drawn(isStill) {
+  let points;
+  let places;
+  const calls = {
+    getProgramParameter: (_, what) => (what === "ACTIVE_UNIFORMS" ? 0 : true),
+    getInternalformatParameter: () => [4],
+    isContextLost: () => false,
+    checkFramebufferStatus: () => "FRAMEBUFFER_COMPLETE",
+    drawArrays: (kind, _, count) => kind === "POINTS" && (points = count),
+    vertexAttrib4f: (index, ...place) => index === 3 && places.push(place),
+  };
+  const gl = new Proxy(calls, { get: (_, name) => calls[name] ?? (/^[A-Z]/.test(name) ? name : () => ({})) });
+  const scene = new Scene({ getContext: () => gl, addEventListener() {} }, 1);
+  scene.isStill = isStill;
+  scene.resize(400, 800, { name: [0, 0, 400, 400], network: [0, 0, 400, 400], end: [0, 0, 400, 400] });
+  scene.morph = 1;
+  const draw = () => {
+    [points, places] = [0, []];
+    scene.frame(0.03);
+    return { points, places };
+  };
+  return { scene, draw };
+}
+
+test("without motion, nothing flies or shakes when something breaks", async () => {
+  const restart = (await run([restarting(whole, 20, "amf")])).steps.find(({ kind }) => kind === "fault");
+  const lost = (await run([losing(whole, nextOn(whole, 20, ["amf"]))])).steps.find((step) => step.lost);
+  for (const step of [restart, lost]) {
+    for (const isStill of [false, true]) {
+      const { scene, draw } = drawn(isStill);
+      draw();
+      scene.ignite();
+      scene.showStep(step, 1);
+      const [one, two] = [draw(), draw()];
+      // One point is the light of the core.
+      if (isStill) assert.equal(two.points, 1);
+      else assert.ok(two.points > 40);
+      assert.equal(JSON.stringify(one.places) === JSON.stringify(two.places), isStill);
+    }
+  }
 });
