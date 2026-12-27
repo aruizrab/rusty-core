@@ -97,10 +97,6 @@ The maintainer sets these once under
   the event `pull_request_target` in public repositories by default.
 - **General**, **Pull Requests**, **Allow squash merging**: select **Pull request title** as the default
   commit message, because the title is what we check and what the changelog uses.
-- After the first release with a container image, open
-  [the package](https://github.com/users/aruizrab/packages/container/package/rusty-core), **Package settings**,
-  **Change visibility**: select **Public**. GitHub makes each new package private, and only its owner can change that.
-  Make that first release a candidate, because nothing but a release tries the upload.
 - **General**, **Releases**: select **Enable release immutability**. GitHub then refuses
   changes to the files and the tag of a published release.
 

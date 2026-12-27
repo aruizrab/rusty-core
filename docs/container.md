@@ -6,7 +6,8 @@ machine.
 
 Each release after v0.2.0 has an image, for x86-64 and ARM64: `ghcr.io/aruizrab/rusty-core:v0.3.0` for that version, and
 `latest` for the newest official one. It holds the signed programs of the release, with the licenses of all that is in
-them.
+them. v0.2.0 has none, so these commands fail until a [newer official release](https://github.com/aruizrab/rusty-core/releases)
+is out. Until then, build it yourself as shown below.
 
 ```sh
 docker pull ghcr.io/aruizrab/rusty-core:latest
