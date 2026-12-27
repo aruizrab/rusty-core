@@ -103,9 +103,9 @@ request.
 ## What this does not give
 
 **A reviewer on the author's model may share its blind spots**: what the author did not
-see, the reviewer may miss for the same reason. That is the usual case here. A fresh
-start removes what the author believed, but not what the model tends to overlook, and
-another model of the same vendor would help only in part. The [tester](trying.md), who
+see, the reviewer may miss for the same reason. That is the usual case for the core,
+security and design, which matter most. A fresh start removes what the author believed,
+but not what the model tends to overlook, and another model of the same vendor would help only in part. The [tester](trying.md), who
 uses the program without reading the code, and the checks in CI are there for that too.
 
 All agents use one GitHub account, so the record rests on agents following these rules;

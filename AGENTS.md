@@ -20,9 +20,11 @@ access to your conversation must be able to continue from the issue alone.
   [docs/review.md](docs/review.md) names. Do not review your own work.
 - Choose the model of a subagent or a new session by its job:
   - **Opus 5.6:** the core, security, protocols, design, hard bugs and every review.
-  - **Sonnet 5.6:** ordinary work with a clear goal and a pattern to follow.
+  - **Sonnet 5.6:** ordinary work with a clear goal and a pattern to follow, and trying
+    a change, unless it belongs to the line above.
   - **Haiku 5.5:** mechanical work, such as documentation, small edits, renames, issue
-    upkeep and collecting numbers.
+    upkeep and collecting numbers. Documents about a topic of the first line, such as
+    decision records, the threat model and the rules for agents, go with that line.
 
   If a job turns out harder, move it up a level. Checks and reviews are the same,
   whoever did the work.
