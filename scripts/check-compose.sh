@@ -1,10 +1,17 @@
 #!/usr/bin/env bash
-# Start the profile `core` of compose.yaml and check that the core waits for radios.
+# Check that no services of compose.yaml build an image with the same name. Then start the profile
+# `core` and check that the core waits for radios.
 # scripts/check-simulators.sh checks the other profiles.
 # Usage: scripts/check-compose.sh
 # Needs Docker, builds the image, and removes the container of this profile.
 set -euo pipefail
 cd "$(dirname "$0")/.."
+
+shared=$(docker compose --profile "*" config --images | sort | uniq --repeated)
+if [[ -n $shared ]]; then
+  echo "error: several services build an image with the same name, which fails now and then: $shared" >&2
+  exit 1
+fi
 
 compose() { docker compose --profile core "$@"; }
 trap 'compose down --timeout 5' EXIT
