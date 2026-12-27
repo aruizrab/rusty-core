@@ -188,7 +188,9 @@ impl Gnb {
     fn accepted(&mut self, response: NgSetupResponse, ctx: &mut Ctx<'_>) {
         self.setup = Setup::Complete;
         self.stop_setup_timer(ctx);
+        self.links.belongs_to(&response.served_guamis);
         ctx.emit(|| Event::SetupComplete { amf: response.name });
+        self.set_up_xn(ctx);
     }
 
     /// Tries again only if the AMF says when (§8.7.1.3). Otherwise the
@@ -379,7 +381,7 @@ impl Gnb {
 }
 
 /// `None` for a value of a later release, which the codec does not produce.
-fn duration(time: TimeToWait) -> Option<Duration> {
+pub(crate) fn duration(time: TimeToWait) -> Option<Duration> {
     let seconds = match time {
         TimeToWait::Seconds1 => 1,
         TimeToWait::Seconds2 => 2,

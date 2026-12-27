@@ -384,3 +384,84 @@ fn ping_all_the_time(
         sim.run_until(end, log);
     }
 }
+
+/// The connections between gNBs that were made, one entry for each end and time.
+#[derive(Default)]
+struct Links(Vec<[NodeId; 2]>);
+
+impl Observer<AnyNode> for Links {
+    fn event(&mut self, event: &RunEvent<'_, Message, Timer, Event>) {
+        if let EventKind::Reported(Event::Gnb(gnb::Event::XnSetUp { gnb })) = event.kind {
+            self.0.push([event.node, *gnb]);
+        }
+    }
+}
+
+fn links(yaml: &str) -> (Simulation, Vec<[String; 2]>) {
+    let scenario = Scenario::parse(yaml).unwrap_or_else(|problems| panic!("{problems:?}"));
+    let mut simulation = Simulation::new(&scenario).expect("a scenario that can run");
+    let mut log = Links::default();
+    let end = Time::ZERO.after(Duration::from_secs(12));
+    simulation.sim.run_until(end, &mut log);
+    let name = |id: NodeId| simulation.names[&id].clone();
+    let links = log.0.into_iter().map(|ends| ends.map(name)).collect();
+    (simulation, links)
+}
+
+/// TS 38.423 §8.4.1.
+#[test]
+fn gnbs_that_share_moving_phones_are_connected() {
+    let with = |old: &str, new: &str| {
+        let yaml = EXAMPLE.replacen(old, new, 1);
+        assert_ne!(yaml, EXAMPLE);
+        let mut links = links(&yaml).1;
+        links.sort();
+        links.dedup();
+        links
+    };
+    let pairs = |pairs: &[[&str; 2]]| {
+        let both = pairs.iter().flat_map(|&[a, b]| [[a, b], [b, a]]);
+        let mut ends: Vec<_> = both.map(|ends| ends.map(str::to_owned)).collect();
+        ends.sort();
+        ends
+    };
+    let [west, middle, east] = ["west", "middle", "east"];
+    let all = pairs(&[[west, middle], [middle, east], [west, east]]);
+
+    let (_, mut every) = links(EXAMPLE);
+    every.sort();
+    // Each connection is made once.
+    assert_eq!(every, all);
+    let some = with("    height: 40", "    xn: [middle]");
+    assert_eq!(some, pairs(&[[west, middle], [middle, east]]));
+    let some = with("    height: 40", "    xn: []");
+    assert_eq!(some, pairs(&[[west, middle]]));
+    // Nobody moves to or from it.
+    let fewer = EXAMPLE.replace("gnbs: [west, middle, east]", "gnbs: [west, middle]");
+    assert_eq!(links(&fewer).1.len(), 2);
+
+    // Whatever gets lost, they find each other.
+    for (from, to) in [(west, middle), (middle, west)] {
+        let loss = format!(
+            "faults:\n  loss: {{at: 0s, do: drop, interface: xn, from: {from}, to: {to}, count: 2}}\ntimeline:"
+        );
+        assert_eq!(with("timeline:", &loss), all);
+    }
+    for node in [west, middle, east, "amf"] {
+        let restart =
+            format!("faults:\n  restart: {{at: 5s, do: restart, node: {node}}}\ntimeline:");
+        assert_eq!(with("timeline:", &restart), all);
+        let (simulation, links) = links(&EXAMPLE.replacen("timeline:", &restart, 1));
+        let again = if node == "amf" { 0 } else { 4 };
+        assert_eq!(links.len(), all.len() + again, "{node}: {links:?}");
+        for (id, state) in simulation.sim.nodes() {
+            let AnyNode::Gnb(gnb) = state else { continue };
+            let others = simulation
+                .sim
+                .nodes()
+                .filter(|(_, it)| matches!(it, AnyNode::Gnb(_)));
+            let mut others = others.map(|(other, _)| other).filter(|other| *other != id);
+            assert!(others.all(|other| gnb.has_xn_with(other)), "{node}");
+        }
+    }
+}

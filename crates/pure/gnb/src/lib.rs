@@ -20,6 +20,9 @@
 //! N2, TS 38.413 §8.4). A phone without a session cannot move like this, because the messages have
 //! to name one.
 //!
+//! The gNBs to which phones can move are connected to each other over Xn, where the network has that
+//! (TS 38.423, see [`Message::Xn`]).
+//!
 //! # When N2 fails
 //!
 //! If the AMF resets phones, the gNB lets them go (TS 38.413 §8.7.4). If the association with
@@ -36,8 +39,8 @@
 //! - It keeps a session whose tunnel the UPF does not know, and only reports it
 //!   (issue #176).
 //! - It does not limit the rate of packets, and treats all flows alike.
-//! - In a handover, the packets that are still at the old gNB are dropped, not forwarded, and the
-//!   gNBs do not talk to each other over Xn (issue #203).
+//! - In a handover, the packets that are still at the old gNB are dropped, not forwarded
+//!   (issue #433), and gNBs that are connected over Xn still go through the AMF (issue #203).
 //! - Flows with a guaranteed rate, and changes of a session.
 //! - Pages go out at once, not only when a phone listens (TS 38.304 §7.1), and never get lost in a
 //!   full cell.
@@ -56,16 +59,17 @@ mod release;
 mod reset;
 mod sessions;
 mod user_plane;
+mod xn;
 
 pub use message::{Downlink, DropReason, Event, Message, ReleaseReason, Timer, Uplink};
 pub use sessions::DataSession;
 
-use alloc::{collections::BTreeMap, vec, vec::Vec};
+use alloc::{collections::BTreeMap, vec::Vec};
 use core::{net::Ipv4Addr, time::Duration};
 
 use rusty_core_codec::ngap::{
     self, CellIdentity, EncodeError, GlobalGnbId, HandoverTarget, InitialUeMessage, NgSetupRequest,
-    NodeName, PagingDrx, PlmnSupport, SupportedTa, UplinkNasTransport, UserLocation,
+    NodeName, PagingDrx, UplinkNasTransport, UserLocation,
 };
 use rusty_core_node::{Input, Node, NodeId, TimerId};
 use rusty_core_types::{GnbId, PduSessionId, Plmn, Snssai, Tac, Tai};
@@ -75,6 +79,7 @@ use connections::Connections;
 use handover::Handovers;
 use paging::Listeners;
 use sessions::DataSessions;
+use xn::Links;
 
 /// The number of the only cell of a gNB.
 const CELL: u16 = 1;
@@ -109,7 +114,7 @@ pub struct Config {
     /// After how long without a message or packet the gNB lets a phone go, which stays
     /// registered. If absent, never.
     pub inactivity_timer: Option<Duration>,
-    /// The gNBs to which it can send phones, through the AMF.
+    /// The gNBs to which it can send phones.
     pub neighbors: BTreeMap<NodeId, Neighbor>,
 }
 
@@ -122,6 +127,8 @@ pub struct Neighbor {
     pub id: GnbId,
     /// The tracking area of its cell.
     pub tracking_area: Tac,
+    /// Whether the two may be connected over Xn. Both have to say so.
+    pub has_xn: bool,
 }
 
 impl Neighbor {
@@ -140,20 +147,18 @@ impl Neighbor {
 }
 
 impl Config {
+    const fn global_id(&self) -> GlobalGnbId {
+        GlobalGnbId {
+            plmn: self.plmn,
+            gnb: self.id,
+        }
+    }
+
     fn setup_request(&self) -> NgSetupRequest {
         NgSetupRequest {
-            gnb: GlobalGnbId {
-                plmn: self.plmn,
-                gnb: self.id,
-            },
+            gnb: self.global_id(),
             name: Some(self.name.clone()),
-            tracking_areas: vec![SupportedTa {
-                tac: self.tracking_area,
-                plmns: vec![PlmnSupport {
-                    plmn: self.plmn,
-                    slices: self.slices.clone(),
-                }],
-            }],
+            tracking_areas: self.tracking_areas(),
             default_paging_drx: Some(PagingDrx::V128),
         }
     }
@@ -194,6 +199,7 @@ pub struct Gnb {
     sessions: DataSessions,
     listeners: Listeners,
     handovers: Handovers,
+    links: Links,
 }
 
 impl Gnb {
@@ -212,6 +218,7 @@ impl Gnb {
             sessions: DataSessions::default(),
             listeners: Listeners::default(),
             handovers: Handovers::default(),
+            links: Links::default(),
         })
     }
 
@@ -365,11 +372,15 @@ impl Node for Gnb {
             Input::Timer(Timer::Release(id)) => self.release_expired(id, ctx),
             Input::Timer(Timer::Inactivity(id)) => self.inactivity_expired(id, ctx),
             Input::Timer(Timer::Handover(id)) => self.handover_expired(id, ctx),
+            Input::Timer(Timer::XnSetup(gnb)) => self.xn_setup_expired(gnb, ctx),
             Input::Message { from, message } => match message {
                 Message::N2(octets) if from == self.config.amf => self.handle_n2(&octets, ctx),
                 Message::N2Lost if from == self.config.amf => self.amf_lost(ctx),
                 Message::N3(datagram) if self.config.upfs.values().any(|upf| *upf == from) => {
                     self.receive_from_upf(from, &datagram, ctx);
+                }
+                Message::Xn(octets) if self.config.neighbors.contains_key(&from) => {
+                    self.handle_xn(from, &octets, ctx);
                 }
                 Message::Uplink(uplink) if from != self.config.amf && from != ctx.node() => {
                     self.handle_uplink(from, uplink, ctx);
@@ -377,6 +388,7 @@ impl Node for Gnb {
                 Message::N2(_)
                 | Message::N2Lost
                 | Message::N3(_)
+                | Message::Xn(_)
                 | Message::Uplink(_)
                 | Message::Downlink(_) => {
                     ctx.emit(|| Event::Unexpected { from });

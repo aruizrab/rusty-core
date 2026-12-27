@@ -8,6 +8,10 @@ says how a new section is made.
 
 ## [Unreleased]
 
+- The new command `play` runs a scenario step by step, message by message or in real time, and `save`
+  in it writes a snapshot. `restore` goes on from one and gives the same dataset as a run that never
+  stopped. `fork` does so as a new run, whose dataset names its parent. See
+  [Playing](docs/playing.md).
 - Phones that lost their connection ask the network for it when they have something to send. In the
   events of a run, the reason `NotConnected` of `PingNotSent` and `BurstNotSent` is now
   `NotRegistered`.
@@ -37,10 +41,10 @@ says how a new section is made.
   `PhoneExpected`, `PhoneNotTaken`, `PhoneArrived` and `PhoneNotArrived` of a gNB, `HandedOver` and
   `NotArrived` of a phone, and the messages `HearsBetter`, `HandOver`, `Arrive` and `Arrived` on the
   radio.
-- The new command `play` runs a scenario step by step, message by message or in real time, and `save`
-  in it writes a snapshot. `restore` goes on from one and gives the same dataset as a run that never
-  stopped. `fork` does so as a new run, whose dataset names its parent. See
-  [Playing](docs/playing.md).
+- gNBs whose phones can move between them connect to each other over Xn. `capture` and `faults` in a
+  scenario know the new interface `xn`, and the key [`xn`](docs/scenarios.md#movement) of a gNB says to
+  which others it connects. New in the events of a gNB are `XnSetUp`, `XnRefused`, `XnNotSetUp`,
+  `XnNotAnswered`, `XnUndecodable` and `ReportedByGnb`.
 
 ## [0.2.0] - 2026-12-26
 
