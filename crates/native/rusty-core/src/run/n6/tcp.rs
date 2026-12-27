@@ -895,6 +895,11 @@ mod tests {
         host.write_all(b"hello?").unwrap();
         work_until(&mut connection, 2 * second, |it| it.waits_since.is_some());
         connection.receive(answer(0));
+        // The phone also cannot know what was not sent, or have said less than before.
+        connection.receive(answer(500));
+        let numbers = [next - 5, confirmed.wrapping_add(6)];
+        let copy = segment(address(&listener), numbers, ACK, 1000, &[], &[]);
+        connection.receive(copy);
         let times = times_of_data(&mut connection, 2 * second, 3 * second);
         assert_eq!(times[0], 2210);
     }
