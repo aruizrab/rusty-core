@@ -8,29 +8,71 @@ use rusty_core_setup::{AnyNode, Event, Measured, Measurement, Message, Part, Tim
 
 use crate::node_name;
 
+/// What the format wants at the end.
+const END: &[u8] = b"# EOF\n";
+
 /// Collects the values of a run. The format wants all values of a measurement together, so it
 /// can only be written at the end.
 #[derive(Default)]
 pub(crate) struct OpenMetrics {
     /// The time in nanoseconds and the value.
     series: BTreeMap<(Measurement, NodeId, Part), Vec<(u64, u64)>>,
+    /// How long their text will be.
+    length: Length,
+}
+
+/// Counts the octets that are written to it.
+#[derive(Default)]
+struct Length(u64);
+
+impl Write for Length {
+    fn write(&mut self, octets: &[u8]) -> io::Result<usize> {
+        self.0 += octets.len() as u64;
+        Ok(octets.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
 }
 
 impl OpenMetrics {
+    /// How many octets [`OpenMetrics::finish`] will write.
+    pub(crate) const fn octets(&self) -> u64 {
+        self.length.0 + END.len() as u64
+    }
+
     /// The value of a counter is what was counted since the start, as Prometheus expects it.
-    /// `time` is the end of the interval.
-    pub(crate) fn add(&mut self, time: u64, node: NodeId, measured: &Measured) {
-        let key = (measured.what, node, measured.part.clone());
+    /// `time` is the end of the interval, and `name` what `node`, the one that is measured, is called.
+    pub(crate) fn add(
+        &mut self,
+        time: u64,
+        node: NodeId,
+        name: &str,
+        measured: &Measured,
+    ) -> io::Result<()> {
+        let (what, part) = (measured.what, &measured.part);
+        let key = (what, node, part.clone());
+        let has_header = self.series.contains_key(&key)
+            || self.series.keys().any(|(other, _, _)| *other == what);
+        let mut text = Text {
+            out: &mut self.length,
+            last: has_header.then_some(what),
+        };
         let samples = self.series.entry(key).or_default();
         let mut value = measured.value;
         if measured.what.is_counter() {
             if samples.is_empty() {
                 // Otherwise nobody sees that the first interval counted something.
-                samples.push((time.saturating_sub(measured.interval_ns), 0));
+                let start = time.saturating_sub(measured.interval_ns);
+                text.sample(what, part, name, 0, Some(start))?;
+                samples.push((start, 0));
             }
             value = value.saturating_add(samples.last().map_or(0, |(_, before)| *before));
         }
+        text.sample(what, part, name, value, Some(time))?;
         samples.push((time, value));
+        Ok(())
     }
 
     /// Writes the whole file. `name` says what the node of a measurement is called.
@@ -162,7 +204,7 @@ impl<W: Write> Text<W> {
     }
 
     fn end(&mut self) -> io::Result<()> {
-        self.out.write_all(b"# EOF\n")?;
+        self.out.write_all(END)?;
         self.out.flush()
     }
 }

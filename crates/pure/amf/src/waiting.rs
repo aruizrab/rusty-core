@@ -72,8 +72,9 @@ impl Amf {
             if !is_registered {
                 self.stop_moving(id, ctx);
             }
-            // New keys do not change what the phone was told. All else does.
-            if !may_wait || matches!(step, Step::Accepted { .. }) {
+            // New keys do not change what the phone was told, and an update has stopped this
+            // already.
+            if !may_wait {
                 self.stop_slice_change(id, ctx);
             }
             self.phones.set_step(id, step);
