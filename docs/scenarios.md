@@ -118,9 +118,10 @@ lowest one is its default, which it gets when it does not ask for a slice.
 
 A phone asks for the slices in `requested_slices`, a key of `phones` and `groups`, for example `["1", "2"]`.
 It gets those that it may use, or else its default one. The core tells it which it may not use and
-why, and the phone reports them as `SlicesRefused` in the events of a run. It does not ask for them again at the
-next registration. [`slices.yaml`](../scenarios/slices.yaml) shows this. Its data session goes to the default
-slice if it got that one, and otherwise to the lowest one that it got.
+why, and the phone reports them as `SlicesRefused` in the events of a run. It does not ask for a refused
+slice again before it is switched off with `switch_off`. If only its area lacks the slice, it may also ask again
+in another area or after it left the network. [`slices.yaml`](../scenarios/slices.yaml) shows this. Its data
+session goes to the default slice if it got that one, and otherwise to the lowest one that it got.
 
 A scenario must also make sense as a whole. For example, a phone must connect to
 a gNB that exists, and no step may come after the end of the run. After each
