@@ -286,6 +286,12 @@ proptest! {
     }
 
     #[test]
+    fn handover_command_transfer(transfer in common::any::handover_command_transfer()) {
+        let ngap::Transfer(octets) = transfer.encode().unwrap();
+        prop_assert_eq!(ngap::HandoverCommandTransfer::decode(&octets), Ok(transfer));
+    }
+
+    #[test]
     fn source_containers(container in common::any::source_container()) {
         let octets = container.encode().unwrap().0;
         prop_assert_eq!(ngap::SourceContainer::decode(&octets), Ok(container));

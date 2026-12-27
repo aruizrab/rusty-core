@@ -254,7 +254,7 @@ impl<'a, W: Write> Printer<'a, W> {
     }
 
     /// Prints something that no node says.
-    #[cfg(all(feature = "run", target_os = "linux"))]
+    #[cfg(target_os = "linux")]
     pub(crate) fn note(&mut self, name: &str, text: &str, time: Time) {
         if self.result.is_ok() {
             let width = self.width;

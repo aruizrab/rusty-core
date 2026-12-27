@@ -5,6 +5,7 @@ use core::time::Duration;
 
 use rusty_core_node::{NodeId, Time, TimerId};
 use rusty_core_radio::{A3Event, A3Monitor, Level, Position, RadioMap, Route};
+use rusty_core_types::PduSessionId;
 use serde::{Deserialize, Serialize};
 
 use crate::{Ctx, Downlink, Event, Message, Phone, State, Timer, Uplink};
@@ -111,6 +112,12 @@ impl Phone {
         self.stop_arriving(ctx);
     }
 
+    /// Whether the phone waits for the gNB to which it was handed over.
+    pub(crate) fn is_arriving(&self) -> bool {
+        let moving = self.moving.as_ref();
+        moving.is_some_and(|moving| moving.arrival.is_some())
+    }
+
     /// The gNB of the phone answered, or the phone does not wait for that any more.
     pub(crate) fn stop_arriving(&mut self, ctx: &mut Ctx<'_>) {
         let timer = self
@@ -156,7 +163,13 @@ impl Phone {
 
     /// Goes to another gNB, because its own one says so. Its data sessions stay, and what it says
     /// to the core goes on.
-    pub(crate) fn hand_over(&mut self, to: NodeId, identity: u16, ctx: &mut Ctx<'_>) {
+    pub(crate) fn hand_over(
+        &mut self,
+        to: NodeId,
+        identity: u16,
+        without: &[PduSessionId],
+        ctx: &mut Ctx<'_>,
+    ) {
         let has_radio = self.has_radio();
         // One that does not move never asked for it.
         let Some(moving) = self.moving.as_mut().filter(|_| has_radio) else {
@@ -167,6 +180,9 @@ impl Phone {
         self.gnb = to;
         moving.better = A3Monitor::default();
         moving.arrival = Some(ctx.set_timer(T304, Timer::Arrival));
+        if let State::Registered(registered) = &mut self.state {
+            registered.sessions.deactivate(without);
+        }
         ctx.send(to, Message::Uplink(Uplink::Arrive(identity)));
         ctx.emit(|| Event::HandedOver { to });
     }

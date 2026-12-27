@@ -50,11 +50,6 @@ cargo cyclonedx --manifest-path "$crate" --format json --spec-version 1.5 --targ
 # and fail if a crate that is in the binary is not listed.
 cargo tree --locked --package rusty-core --target "$target" --edges normal --prefix none --no-dedupe |
   sed -E 's/^([^ ]+) v([^ ]+).*/\1 \2/' | sort -u >"$work/crates"
-# Until https://github.com/aruizrab/rusty-core/issues/369 is done.
-if grep --quiet '^rusty-core-transport ' "$work/crates"; then
-  echo "error: released programs must leave out the command run" >&2
-  exit 1
-fi
 # With SOURCE_DATE_EPOCH, cargo-cyclonedx writes no serial number, but actions/attest refuses
 # an SBOM without one. So make a UUID (version 8) from the archive, the same in each build.
 hash=$(sha256sum <"$output/$name.tar.gz")
@@ -83,3 +78,6 @@ commit=$(git -C "$root" rev-parse HEAD)
 [[ $(./rusty-core --version) == "rusty-core $version+${commit:0:12}" ]] ||
   { echo "error: the binary is not $version of $commit but $(./rusty-core --version)" >&2; exit 1; }
 ./rusty-core sim scenarios/one-ping.yaml | tail -n 1
+# It listens on N2 and N3 only after it has read both files, so this needs no rights.
+printed=$(./rusty-core run missing.yaml keys.yaml 2>&1 || true)
+[[ $printed == "missing.yaml: "* ]] || { echo "error: the binary lacks the command run: $printed" >&2; exit 1; }

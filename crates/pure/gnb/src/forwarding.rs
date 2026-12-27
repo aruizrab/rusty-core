@@ -236,6 +236,8 @@ impl Gnb {
             let Some(HandoverCommandTransfer {
                 forwarding: Some(Tunnel { address, teid }),
                 flows,
+                // It has none, because the old gNB, which is this one, named none.
+                bearers: _,
             }) = command
             else {
                 continue;
