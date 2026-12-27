@@ -22,20 +22,26 @@ const WRONG_STATE: Cause = Cause::Protocol(CauseProtocol::MessageNotCompatibleWi
 const MAX_NEW_MESSAGE: usize = 4096;
 
 impl Amf {
+    fn refuse_unreadable(
+        &mut self,
+        from: NodeId,
+        error: ngap::DecodeError,
+        ctx: &mut Ctx<'_, Self>,
+    ) {
+        if let Some(answer) = error.answer() {
+            // This setup failed, but it still erases an earlier one.
+            if matches!(answer, ngap::Message::NgSetupFailure(_)) {
+                self.lose_gnb(from, ctx);
+            }
+            send_ngap(from, &answer, ctx);
+        }
+        ctx.emit(|| Event::Unreadable(error));
+    }
+
     pub(crate) fn receive_ngap(&mut self, from: NodeId, octets: &[u8], ctx: &mut Ctx<'_, Self>) {
         let received = match ngap::Message::decode(octets) {
             Ok(received) => received,
-            Err(error) => {
-                if let Some(answer) = error.answer() {
-                    // This setup failed, but it still erases an earlier one.
-                    if matches!(answer, ngap::Message::NgSetupFailure(_)) {
-                        self.lose_gnb(from, ctx);
-                    }
-                    send_ngap(from, &answer, ctx);
-                }
-                ctx.emit(|| Event::Unreadable(error));
-                return;
-            }
+            Err(error) => return self.refuse_unreadable(from, error, ctx),
         };
         let ignored = received.ignored;
         match received.message {
@@ -82,6 +88,12 @@ impl Amf {
                 let id = response.amf_ue_id;
                 if self.identify(from, id, response.ran_ue_id, ctx) {
                     self.sessions_set_up(id, response, ctx);
+                }
+            }
+            ngap::Message::PduSessionResourceModifyResponse(response) => {
+                let id = response.amf_ue_id;
+                if self.identify(from, id, response.ran_ue_id, ctx) {
+                    self.sessions_modified(id, response, ctx);
                 }
             }
             ngap::Message::PduSessionResourceReleaseResponse(response) => {

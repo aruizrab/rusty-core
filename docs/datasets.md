@@ -151,8 +151,8 @@ is the number of the node, as in its `started` row.
 | `radio` | Phone and gNB | Everything else on the radio, which is not encoded. User packets are in `octets` |
 | `n2`, `n3`, `n4`, `xn` | As in the [captures](#capture) | The NGAP, GTP-U, PFCP or XnAP message in `octets`. On `xn` there is also GTP-U. It has no `name` if it cannot be read |
 | `n6` | UPF and data network | The IP packet in `octets` |
-| `namf`, `nausf`, `nnssf`, `nsmf`, `nudm` | Core functions, by the service that they use | The request or response in `data`, because it is not encoded. Octets in it are lists of numbers |
-| `command` | The timeline and a phone, the AMF, an SMF or the NSSF | What the [step](scenarios.md#steps) or [outage](scenarios.md#slices) makes it do |
+| `namf`, `nausf`, `nnssf`, `npcf`, `nsmf`, `nudm` | Core functions, by the service that they use | The request or response in `data`, because it is not encoded. Octets in it are lists of numbers |
+| `command` | The timeline and a phone, the AMF, an SMF, the NSSF or the PCF | What the [step](scenarios.md#steps), [outage](scenarios.md#slices-that-go-away) or [change of policy](scenarios.md#policies-that-change) makes it do |
 
 A packet with `stands_for` in `data` is an example for that many packets.
 

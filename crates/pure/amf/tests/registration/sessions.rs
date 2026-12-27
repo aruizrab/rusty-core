@@ -6,9 +6,9 @@ use rusty_core_amf::{Event, Message as Sent};
 use rusty_core_codec::{
     nas::{self, DlNasTransport, NasContainer, RegistrationComplete, SecurityContext},
     ngap::{
-        self, Cause, CauseNas, CauseRadioNetwork, NasPdu, PduSessionResourceReleaseCommand,
-        PduSessionResourceSetupRequest, SessionItem, SessionToSetUp, Transfer,
-        UeContextReleaseRequest,
+        self, Cause, CauseNas, CauseRadioNetwork, NasPdu, PduSessionResourceModifyRequest,
+        PduSessionResourceReleaseCommand, PduSessionResourceSetupRequest, SessionItem,
+        SessionToModify, SessionToSetUp, Transfer, UeContextReleaseRequest,
     },
     sbi::{
         Request, RequestId, Response,
@@ -23,6 +23,7 @@ use crate::{
     data_sessions::{FIRST, open},
     network::*,
     recovery::{age, offer_new_keys, protected},
+    service,
 };
 
 const ID: RequestId = RequestId(7);
@@ -45,6 +46,10 @@ fn payload() -> NasContainer {
 
 fn set_up() -> ToGnb {
     ToGnb::SetUp(Transfer(vec![1, 2]))
+}
+
+fn modify() -> ToGnb {
+    ToGnb::Modify(Transfer(vec![4]))
 }
 
 fn release() -> ToGnb {
@@ -143,6 +148,30 @@ fn releases_a_session_at_the_gnb_and_the_phone() {
     assert_eq!(*command, expected);
 }
 
+/// TS 23.502 §4.3.3.2, step 4.
+#[test]
+fn changes_a_session_at_the_gnb_and_the_phone() {
+    let (mut network, mut phone) = with_session();
+    let log = transfer(&mut network, with_nas(modify()));
+
+    assert_eq!(log.smf, [answer(Ok(Transferred::Initiated))]);
+    let [ngap::Message::PduSessionResourceModifyRequest(request)] = &log.n2[..] else {
+        panic!("unexpected {:?}", log.n2);
+    };
+    let nas = request.sessions[0].nas.clone();
+    assert_carries(&mut phone, nas.as_ref().unwrap());
+    let expected = PduSessionResourceModifyRequest {
+        amf_ue_id: network.id,
+        ran_ue_id: network.ran_id(),
+        sessions: vec![SessionToModify {
+            session: session(),
+            nas,
+            transfer: Transfer(vec![4]),
+        }],
+    };
+    assert_eq!(*request, expected);
+}
+
 #[test]
 fn a_message_can_be_for_the_phone_or_the_gnb_alone() {
     let (mut network, mut phone) = with_session();
@@ -222,6 +251,7 @@ fn assert_not_connected(network: &mut Network) {
         (with_nas(None), Error::UeNotReachable),
         (with_nas(set_up()), Error::UeNotReachable),
         (with_nas(release()), Error::UeInCmIdle),
+        (with_nas(modify()), Error::UeInCmIdle),
     ] {
         let log = transfer(network, operation);
         assert_refused(&log, error);
@@ -229,6 +259,7 @@ fn assert_not_connected(network: &mut Network) {
     for (gnb, result) in [
         (None, Ok(Transferred::Skipped)),
         (Some(release()), Err(Error::UeInCmIdle)),
+        (Some(modify()), Err(Error::UeInCmIdle)),
         (Some(set_up()), Err(Error::UeNotReachable)),
     ] {
         let operation = N1N2MessageTransfer {
@@ -316,6 +347,30 @@ fn a_message_that_waits_is_refused_if_the_phone_leaves() {
         let end = end(&network);
         let log = network.n2(end);
         assert_eq!(log.smf, [answer(Err(Error::UeNotReachable))]);
+    }
+}
+
+/// The new gNB does not have the session, so the SMF has to set it up or change it again. The phone
+/// still gets the rest.
+#[test]
+fn a_new_connection_gets_what_waits_for_the_phone_itself() {
+    let results = [
+        (with_nas(set_up()), Err(Error::UeNotReachable)),
+        (with_nas(modify()), Err(Error::UeInCmIdle)),
+        (with_nas(release()), Ok(Transferred::Initiated)),
+        (with_nas(None), Ok(Transferred::Initiated)),
+    ];
+    for (operation, result) in results {
+        let (mut network, mut old, asked) = needing_new_keys();
+        let request = service::wish(&network, None);
+        offer_new_keys(&mut network, &mut old, &asked);
+        transfer(&mut network, operation).assert_silent();
+        let log = network.connect_in(1, old.protect_initial(request).unwrap());
+        assert!(
+            log.smf.contains(&answer(result)),
+            "{result:?}: {:?}",
+            log.smf
+        );
     }
 }
 

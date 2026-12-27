@@ -25,11 +25,11 @@ use super::{
 };
 use crate::{
     Event, NotSent, Smf, Timer,
-    policy::{self, DataNetwork, Refusal, Wish},
-    rules,
+    policy::{self, DataNetwork, Refusal, Terms, Wish},
+    rules::{self, PlaneChange},
 };
 
-/// How long the UDM may take. Our choice: shorter than a phone waits for the network
+/// How long the UDM and the PCF may take together. Our choice: shorter than a phone waits for the network
 /// (T3580, 16 seconds), so that it is told before it asks again.
 const UDM_TIMEOUT: Duration = Duration::from_secs(10);
 /// How long to wait before the AMF is asked again about a phone that was registering, and
@@ -102,6 +102,7 @@ impl Smf {
             user_plane: None,
             for_gnb: None,
             is_registered: false,
+            policy: None,
             handover: None,
         };
         self.data_sessions.contexts.insert(id, data);
@@ -139,7 +140,7 @@ impl Smf {
         Refusal::new(nsmf::Error::DnnNotSupported, cause)
     }
 
-    pub(super) fn subscription_is_late(&mut self, id: SmContextRef, ctx: &mut Ctx<'_, Self>) {
+    pub(super) fn answer_is_late(&mut self, id: SmContextRef, ctx: &mut Ctx<'_, Self>) {
         let error = nsmf::Error::PeerNotResponding;
         self.refuse(id, Refusal::new(error, SmCause::NetworkFailure), ctx);
     }
@@ -157,10 +158,44 @@ impl Smf {
         let Stage::Checking { create, wish } = session.stage else {
             return;
         };
-        let result = result
+        let terms = result
             .map_err(Refusal::by_udm)
-            .and_then(|subscription| self.create_user_plane(id, wish, &subscription, ctx));
-        match result {
+            .and_then(|subscription| self.decide(id, wish, &subscription));
+        if let Ok(terms) = terms
+            && self.ask_for_policy(id, terms, ctx)
+        {
+            // The timer goes on.
+            if let Some(session) = self.data_sessions.contexts.get_mut(&id) {
+                session.stage = Stage::Authorizing { create, terms };
+            }
+            return;
+        }
+        self.go_on_with(id, create, terms, ctx);
+    }
+
+    /// What the phone gets without a PCF.
+    fn decide(
+        &self,
+        id: SmContextRef,
+        wish: Wish,
+        subscription: &SessionData,
+    ) -> Result<Terms, Refusal> {
+        let failure = Refusal::new(nsmf::Error::SystemFailure, SmCause::NetworkFailure);
+        let session = self.data_sessions.contexts.get(&id).ok_or(failure)?;
+        let networks = self.config.networks.get(&session.slice);
+        let network = networks.and_then(|networks| networks.get(&session.dnn));
+        policy::decide(wish, subscription, network.ok_or(failure)?)
+    }
+
+    /// Creates the user plane once it is certain what the session may do, or refuses it.
+    pub(super) fn go_on_with(
+        &mut self,
+        id: SmContextRef,
+        create: Asker,
+        terms: Result<Terms, Refusal>,
+        ctx: &mut Ctx<'_, Self>,
+    ) {
+        match terms.and_then(|terms| self.create_user_plane(id, terms, ctx)) {
             Ok(stage) => {
                 self.enter(id, stage, None, ctx);
                 answer_creation(create, Ok(id), ctx);
@@ -172,8 +207,7 @@ impl Smf {
     fn create_user_plane(
         &mut self,
         id: SmContextRef,
-        wish: Wish,
-        subscription: &SessionData,
+        terms: Terms,
         ctx: &mut Ctx<'_, Self>,
     ) -> Result<Stage, Refusal> {
         let failure = Refusal::new(nsmf::Error::SystemFailure, SmCause::NetworkFailure);
@@ -182,7 +216,6 @@ impl Smf {
         let network = self.config.networks.get(&slice);
         let network = network.and_then(|networks| networks.get(&dnn));
         let &DataNetwork { upf, addresses, .. } = network.ok_or(failure)?;
-        let terms = policy::decide(wish, subscription, network.ok_or(failure)?)?;
 
         let pools = self.data_sessions.pools.entry(slice).or_default();
         let pool = pools.entry(dnn.clone()).or_default();
@@ -233,7 +266,7 @@ impl Smf {
             return;
         };
         let Refusal { error, reject } = refusal;
-        if let Stage::Checking { create, .. } = data.stage {
+        if let Stage::Checking { create, .. } | Stage::Authorizing { create, .. } = data.stage {
             let nas = data.reject(reject);
             answer_creation(create, Err(CreateError { error, nas }), ctx);
         }
@@ -395,7 +428,8 @@ impl Smf {
         };
         self.enter(id, stage, None, ctx);
         let ends_old = way != Way::SetUp && self.sends_end_markers(seid);
-        if (self.modify(seid, rules::towards(tunnel, ends_old), ctx)).is_err() {
+        let change = PlaneChange::Towards(tunnel, ends_old);
+        if self.change_plane(seid, change, ctx).is_err() {
             self.user_plane_failed(id, SmCause::NetworkFailure, ctx);
         }
     }
@@ -434,7 +468,7 @@ impl Smf {
         if let Some(session) = self.data_sessions.contexts.get_mut(&id) {
             session.data_waits = false;
         }
-        self.take_down(id, (update, None), rules::give_up_waiting(), ctx);
+        self.take_down(id, (update, None), PlaneChange::GiveUpWaiting, ctx);
     }
 
     /// Steps 16b to 17: packets can go both ways, for the first time or again. If the phone moved
@@ -512,7 +546,7 @@ fn read_request(
     nas: &NasContainer,
 ) -> Result<(Transaction, Wish), Option<NasContainer>> {
     let message =
-        sm::Message::decode(&nas.0).map_err(|error| answer_unreadable(error, |_| false))?;
+        sm::Message::decode(&nas.0).map_err(|error| answer_unreadable(error, |_, _| false))?;
     if message.session != Some(session) {
         return Err(answer_other_session(&message));
     }

@@ -2,6 +2,7 @@
 //! Each one has a session in a UPF, which this module calls its user plane.
 
 mod handover;
+mod modification;
 mod open;
 mod release;
 mod suspend;
@@ -34,6 +35,7 @@ use crate::{
     pool::Pool,
 };
 use handover::Handover;
+use modification::Policy;
 use release::Release;
 
 /// All data sessions of an SMF, and what they need.
@@ -79,6 +81,8 @@ struct DataSession {
     for_gnb: Option<Transfer>,
     /// Whether the UDM was told that this SMF serves the session.
     is_registered: bool,
+    /// What the PCF decided, if there is one.
+    policy: Option<Box<Policy>>,
     /// A handover, which can only go on while the session is active.
     handover: Option<Box<Handover>>,
 }
@@ -91,6 +95,13 @@ enum Stage {
         /// The request of the AMF, which waits for an answer.
         create: Asker,
         wish: Wish,
+    },
+    /// The PCF was asked what the session may do.
+    Authorizing {
+        /// The request of the AMF, which waits for an answer.
+        create: Asker,
+        /// What it may do without a PCF.
+        terms: Terms,
     },
     /// The UPF was asked to create the user plane.
     Creating {
@@ -296,14 +307,12 @@ fn encode(message: &sm::Message) -> Option<NasContainer> {
 /// What to tell a phone about a message that cannot be read.
 fn answer_unreadable(
     error: sm::DecodeError,
-    is_releasing: impl FnOnce(Option<Transaction>) -> bool,
+    is_under_way: impl FnOnce(sm::Procedure, Option<Transaction>) -> bool,
 ) -> Option<NasContainer> {
     let mut answer = error.answer(Side::Network)?;
     let fits = match error.ends(Side::Network) {
-        Some(sm::Procedure::Release) => is_releasing(answer.transaction),
-        // Nobody is told to change a session.
-        Some(sm::Procedure::Modification) => false,
-        Some(sm::Procedure::Establishment) | None => true,
+        Some(procedure) => is_under_way(procedure, answer.transaction),
+        None => true,
     };
     if !fits {
         // TS 24.501 §7.3.1 a, which comes before the type and the content (§7.1).
@@ -488,6 +497,9 @@ impl Smf {
             }
             session.stage = stage;
             session.handover = None;
+            if let Some(policy) = session.policy.as_deref_mut() {
+                policy.abort();
+            }
             let timer = time.map(|time| ctx.set_timer(time, Timer::DataSession(id)));
             if let Some(old) = core::mem::replace(&mut session.timer, timer) {
                 ctx.cancel_timer(old);
@@ -502,7 +514,8 @@ impl Smf {
         };
         session.timer = None;
         match &session.stage {
-            Stage::Checking { .. } => self.subscription_is_late(id, ctx),
+            Stage::Checking { .. } | Stage::Authorizing { .. } => self.answer_is_late(id, ctx),
+            Stage::Active => self.change_is_late(id, ctx),
             Stage::Offering(_) => self.release_from_network(id, SmCause::NetworkFailure, ctx),
             Stage::Postponed(offer) => {
                 let offer = offer.clone();
@@ -513,10 +526,7 @@ impl Smf {
             // The gNB or the AMF did not answer, or an answer was lost.
             Stage::Activating => self.give_up_activating(id, None, ctx),
             // The UPF or the loss of its association ends these.
-            Stage::Creating { .. }
-            | Stage::Connecting { .. }
-            | Stage::Active
-            | Stage::Suspending { .. } => {}
+            Stage::Creating { .. } | Stage::Connecting { .. } | Stage::Suspending { .. } => {}
         }
     }
 
@@ -583,7 +593,7 @@ impl Smf {
                 self.release_from_network(id, SmCause::NetworkFailure, ctx);
             }
             // They have none.
-            Stage::Checking { .. } | Stage::Releasing(_) => {}
+            Stage::Checking { .. } | Stage::Authorizing { .. } | Stage::Releasing(_) => {}
         }
     }
 
@@ -629,6 +639,9 @@ impl Smf {
             let request = |id| nudm::Message::DeregisterSmf(Request { id, operation }).into();
             self.tell(self.config.udm, request, ctx);
         }
+        if let Some(policy) = &data.policy {
+            self.delete_policy(policy.reference, ctx);
+        }
         Some(data)
     }
 
@@ -640,7 +653,7 @@ impl Smf {
         let (supi, session) = (data.supi, data.session);
         // Nobody must wait for an answer that never comes.
         match data.stage {
-            Stage::Checking { create, .. } => {
+            Stage::Checking { create, .. } | Stage::Authorizing { create, .. } => {
                 let error = nsmf::Error::SystemFailure;
                 answer_creation(create, Err(CreateError { error, nas: None }), ctx);
                 // This AMF never learned the name of the context.

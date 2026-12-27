@@ -51,6 +51,10 @@ use rusty_core_smf::{self as smf, AddressRange, Command, DataNetwork, Event, Mes
 use rusty_core_types::{Dnn, PduSessionId, Qfi, Supi, Teid};
 use rusty_core_upf as upf;
 
+/// The PCF decides what a session may do, and changes that.
+#[path = "data_sessions/policy.rs"]
+mod policy;
+
 const AMF: NodeId = NodeId::new(6, 0);
 const OTHER_AMF: NodeId = NodeId::new(6, 1);
 const OPERATOR: NodeId = NodeId::new(9, 0);
@@ -233,6 +237,8 @@ impl Core {
                     | Event::DataSessionRefused { .. }
                     | Event::DataSessionReleased { .. }
                     | Event::NothingToRelease { .. }
+                    | Event::DataSessionChanged { .. }
+                    | Event::DataSessionNotChanged { .. }
             )
         });
         events
