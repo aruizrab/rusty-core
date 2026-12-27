@@ -103,9 +103,9 @@ many there are.
 
 | Check | Fails if |
 |---|---|
-| `recording` | Somebody [stopped the run](playing.md) before its scenario ended, or a [capture](#capture) has not as many messages as the event table has `sent` rows on its interface |
+| `recording` | Somebody [stopped the run](playing.md) before its scenario ended, or a [capture](#capture) has not as many messages as the event table has `sent` rows on its interface, apart from `N2Lost`, which [is no real message](#events) |
 | `steps` | A step of the timeline, an [outage](scenarios.md#slices-that-go-away) or a [change of policy](scenarios.md#policies-that-change) never ran, or a phone said that it could not do what it was told, such as sending a ping without a data session |
-| `faults` | A [fault](scenarios.md#faults) struck nothing |
+| `faults` | A [fault](scenarios.md#faults) struck nothing. A `disconnect` of a gNB that has not set up its association again strikes nothing |
 | `outcome` | At the end, something is not as it [should be](scenarios.md#run). A stopped run has no such end, so this is `not_checked` |
 
 With faults, nobody can say what a phone can do, or how the run should end. So what a phone could not do and
@@ -124,6 +124,8 @@ What the report does not say:
   to tell.
 - **That a step had an effect.** Some steps can do nothing without anybody saying so, such as a
   `network_close_session` of a session that does not exist.
+- **That a step was finished.** A step ran once it was given. The end of the run can cut off what it started,
+  such as a `flood` that has many messages left, or the traffic of a group that has not sent yet.
 - **That the data suits your study.** Whether there is enough of something, or too much, depends on what you
   look for.
 

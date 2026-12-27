@@ -132,6 +132,22 @@ fn a_fault_that_strikes_nothing_makes_a_run_invalid() {
 }
 
 #[test]
+fn to_cut_an_association_that_is_cut_already_strikes_nothing() {
+    let yaml = with_faults(
+        "  cut: {at: 3500ms, do: disconnect, node: gnb-1}\n  \
+         cut-again: {at: 3600ms, do: disconnect, node: gnb-1}",
+    );
+
+    let (dataset, report) = record(&yaml, None);
+
+    assert_eq!(
+        dataset.problems,
+        ["faults: fault `cut-again` struck nothing"],
+        "{report}"
+    );
+}
+
+#[test]
 fn what_a_fault_may_have_caused_does_not_make_a_run_invalid() {
     let yaml = with_faults("  deaf: {at: 2500ms, do: drop, interface: n6}");
 

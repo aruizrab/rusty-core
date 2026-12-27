@@ -5,7 +5,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use rusty_core_node::{EventKind, NodeId, RunEvent, Time};
+use rusty_core_node::{EventKind, FaultEffect, NodeId, RunEvent, Time};
 use rusty_core_setup::{Event, Message, Simulation, TIMELINE, Timer};
 use rusty_core_ue as ue;
 use serde::Serialize;
@@ -69,6 +69,8 @@ pub(crate) struct Seen {
     given: BTreeMap<(Time, NodeId), u64>,
     /// The numbers of the faults that struck something.
     struck: BTreeSet<u32>,
+    /// The ends of an N2 association that has carried something since it was last cut.
+    associated: BTreeSet<NodeId>,
     /// What phones could not do: when first, and how often.
     undone: BTreeMap<(NodeId, Undone), (Time, u64)>,
     /// How many messages were sent on each interface.
@@ -81,8 +83,16 @@ impl Seen {
             EventKind::Sent { to, .. } if event.node == TIMELINE => {
                 *self.given.entry((event.time, *to)).or_default() += 1;
             }
-            EventKind::Fault { fault, .. } => {
-                self.struck.insert(*fault);
+            EventKind::Sent { to, message } if matches!(message.with_keys(), Message::N2(_)) => {
+                self.associated.extend([event.node, *to]);
+            }
+            EventKind::Fault { fault, effect } => {
+                // To cut what nothing has set up since the last cut does nothing.
+                let is_idle = matches!(effect, FaultEffect::Disconnected { .. })
+                    && !self.associated.remove(&event.node);
+                if !is_idle {
+                    self.struck.insert(*fault);
+                }
             }
             EventKind::Reported(Event::Phone(report)) => {
                 if let Some(undone) = Undone::of(report) {
