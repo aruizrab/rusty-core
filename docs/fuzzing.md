@@ -2,7 +2,8 @@
 
 A fuzz target feeds one part of the core with octets that a program makes up and changes, and fails if the part
 panics, takes too much memory or time, or breaks a rule that the target checks. The targets are in
-[`fuzz/fuzz_targets`](../fuzz/fuzz_targets).
+[`fuzz/fuzz_targets`](../fuzz/fuzz_targets). Most take a decoder. `amf` and `upf` run a whole core with a few phones,
+and lose, repeat, change or flood the messages to one function while the run goes on.
 
 | When | How long | Where |
 |---|---|---|
@@ -30,7 +31,7 @@ So the issue has the report encrypted, and the log does not say which target fai
    age --decrypt --identity age-key.txt report.age | tar -xz --one-top-level=report
    ```
 
-   It holds the commit, the end of the log, and for each target that failed its smallest finding and what it printed.
+   It holds the commit, the end of the log, and for each target that failed its smallest finding, if there is one, and what it printed.
    Without the key, run `scripts/fuzz-night.sh` yourself, which leaves what it finds in `fuzz/artifacts`.
 2. **Repeat it** with `cargo fuzz run --sanitizer none TARGET FILE`. `cargo fuzz tmin` makes the input smaller.
 3. **Decide whether it is a vulnerability.** It is if a released version has the fault and somebody else can send it the input,
