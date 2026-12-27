@@ -1,6 +1,6 @@
 # Goals
 
-What the maintainer wants Rusty Core to be, close to their own words of 2026-12-23. This file exists so that
+What the maintainer wants Rusty Core to be, close to their own words of 2026-12-23 and what they added since. This file exists so that
 nothing in them is lost or drifts. "Achieved when", the requirements and notes on what comes in which milestone were
 worked out from those words.
 
@@ -56,7 +56,7 @@ Every run gives a pcapng per interface that Wireshark decodes, event tables in P
 
 A schema-validated YAML document describes topology, UE populations, a timeline of events, faults and config changes, capture settings, a stop condition and the seed. Scenario plus seed plus version is the whole experiment.
 
-Some of this comes with later milestones: agent actions and changes of the configuration with "AI agents operate the core", and the capture of calls between functions, and hooks on them, with "The core runs on a Kubernetes cluster".
+Some of this comes with later milestones: changes of the configuration with "A scenario describes whatever happens in a network" and "AI agents operate the core", agent actions with the latter, and the capture of calls between functions, and hooks on them, with "The core runs on a Kubernetes cluster".
 
 - SMF and UPF, with data sessions that open, carry traffic and end: [#27](https://github.com/aruizrab/rusty-core/issues/27), [#28](https://github.com/aruizrab/rusty-core/issues/28), [#30](https://github.com/aruizrab/rusty-core/issues/30), [#31](https://github.com/aruizrab/rusty-core/issues/31), [#136](https://github.com/aruizrab/rusty-core/issues/136), [#32](https://github.com/aruizrab/rusty-core/issues/32), [#130](https://github.com/aruizrab/rusty-core/issues/130), [#131](https://github.com/aruizrab/rusty-core/issues/131)
 - AMF: phones come back, may stay silent and leave, and lost or broken connections are cleaned up: [#112](https://github.com/aruizrab/rusty-core/issues/112), [#80](https://github.com/aruizrab/rusty-core/issues/80), [#21](https://github.com/aruizrab/rusty-core/issues/21), [#81](https://github.com/aruizrab/rusty-core/issues/81), [#109](https://github.com/aruizrab/rusty-core/issues/109)
@@ -124,23 +124,6 @@ The web console interacts with a live core, on the user's machine or in the brow
 - A core on the user's machine, with the command `serve`: [#61](https://github.com/aruizrab/rusty-core/issues/61)
 - A core in the browser: [#63](https://github.com/aruizrab/rusty-core/issues/63)
 
-### AI agents operate the core
-
-**Achieved when:** An LLM agent diagnoses and repairs an injected fault through MCP, and every action it took is in the audit log.
-
-gRPC, REST and MCP expose read state, operator actions (config, policy, handover, scale or restart) and scenario actions (inject fault, spawn UEs, pause, step, snapshot, fork) on a live core, separated by role, policy-checked and written to a hash-chained audit log.
-
-LLM agents get MCP tools. Reinforcement learning gets a Gym-style reset/step wrapper. Language models get a corpus exporter for next-message, masked-IE, cause-prediction and RCA Q&A tasks.
-
-- MCP server and tools: [#194](https://github.com/aruizrab/rusty-core/issues/194)
-- Operator actions: config, policy, handover, scale, restart, also in the timeline of a scenario and as events: [#184](https://github.com/aruizrab/rusty-core/issues/184)
-- Separated by role and policy-checked: [#195](https://github.com/aruizrab/rusty-core/issues/195)
-- Hash-chained audit log: [#196](https://github.com/aruizrab/rusty-core/issues/196), [#70](https://github.com/aruizrab/rusty-core/issues/70)
-- Gym-style wrapper: [#197](https://github.com/aruizrab/rusty-core/issues/197)
-- Corpus exporter with the four tasks: [#198](https://github.com/aruizrab/rusty-core/issues/198)
-- A scored example of an agent at work: [#199](https://github.com/aruizrab/rusty-core/issues/199)
-- `sim` runs many isolated scenarios per process: [#183](https://github.com/aruizrab/rusty-core/issues/183)
-
 ### Phones move between cells
 
 **Achieved when:** Groups of phones move under a radio model, and are handed over over Xn and N2 without losing their sessions.
@@ -161,6 +144,63 @@ Lightweight gNB and UE state machines with UE profiles (device class, slice, mob
 - NSSF: [#205](https://github.com/aruizrab/rusty-core/issues/205)
 - Phones learn which slices were refused: [#121](https://github.com/aruizrab/rusty-core/issues/121)
 - Flows with a guaranteed rate: [#143](https://github.com/aruizrab/rusty-core/issues/143)
+
+### A scenario describes whatever happens in a network
+
+**Achieved when:** One run mixes phones and gNBs that come and go by an average with a concert from the timeline: a crowd arrives, uses the network in different ways, streams at the same moment and trickles out, while a group of gNBs fails and comes back. The dataset says that it is valid.
+
+Phones and gNBs, single or in groups, follow an average or a timeline of steps, and both can be mixed in one run. An average can change during the run, for example from 30% of the phones online at night to 85% from 8:00. The timeline says when, at a fixed time or a random one in a window, and the new average is a fixed number or a random one within a range.
+
+There is one timeline for everything: phones, gNBs, core functions, links and settings all get steps there. Faults are ordinary steps, and the dataset still labels them as faults. A step starts at a set time, at a random time in a window, or when something happens, such as a crash of the AMF during the first handover. If that never happens, the results say so. A step also says who does it, which is a whole group, a share of it or the phones at one gNB, and how it spreads: all at once, over some time, in stages, or repeated.
+
+A scenario can say what must be true, for example that a phone is still registered at the end. Every dataset carries a report that says whether it is valid, and why not: whether it is complete, whether each step ran and each fault struck something, and whether the scenario's own conditions held. Invalid datasets are kept. Checks that depend on a study, such as enough handovers, are up to those who use the dataset.
+
+- One timeline for phones, gNBs, core functions, links and settings, with faults as steps that are labelled: [#664](https://github.com/aruizrab/rusty-core/issues/664), [#672](https://github.com/aruizrab/rusty-core/issues/672)
+- Steps that start at a set time, at a random time in a window, or when something happens: [#664](https://github.com/aruizrab/rusty-core/issues/664), [#681](https://github.com/aruizrab/rusty-core/issues/681)
+- Steps for a whole group, a share of it or the phones at one gNB, all at once, over some time, in stages, or repeated: [#664](https://github.com/aruizrab/rusty-core/issues/664), [#683](https://github.com/aruizrab/rusty-core/issues/683)
+- Phones, single or in groups, arrive, change their traffic, move, and leave or vanish: [#665](https://github.com/aruizrab/rusty-core/issues/665), [#666](https://github.com/aruizrab/rusty-core/issues/666), [#667](https://github.com/aruizrab/rusty-core/issues/667), [#404](https://github.com/aruizrab/rusty-core/issues/404)
+- Phones that left or vanished join again, also while the network still counts them as registered: [#682](https://github.com/aruizrab/rusty-core/issues/682), [#404](https://github.com/aruizrab/rusty-core/issues/404)
+- gNBs, single or in groups, switch off and on, fail and restart, lose range and recover, or lose their link to the core: [#669](https://github.com/aruizrab/rusty-core/issues/669), [#670](https://github.com/aruizrab/rusty-core/issues/670), [#671](https://github.com/aruizrab/rusty-core/issues/671)
+- Phones and gNBs that come and go by an average, which can change during the run: [#668](https://github.com/aruizrab/rusty-core/issues/668), [#669](https://github.com/aruizrab/rusty-core/issues/669)
+- Conditions in a scenario that must be true: [#694](https://github.com/aruizrab/rusty-core/issues/694)
+- A validation report in every dataset, also after a run with faults: [#695](https://github.com/aruizrab/rusty-core/issues/695)
+
+### One file makes many varied datasets
+
+**Achieved when:** One file with ranges gives a thousand different runs that cover the ranges evenly. The runs are made in parts, once on one machine and once as an ordinary Kubernetes job, and both give the same datasets. A part that is stopped midway and repeated gives the same ones again. Where the results are thin, more runs are added.
+
+Instead of fixed values, a file can have ranges, such as 100 to 5,000 phones, 1 to 5 gNBs and 0 to 5% lost packets. Rusty Core makes as many different runs from it as asked for, spread evenly over all the ranges. Each run is a normal scenario file that can be read and repeated alone.
+
+A batch can be split over machines: each one is told which part it does, such as part 3 of 50, and works out its runs from the same file. So no queue or central service is needed, and if a machine dies, only its part is repeated. It runs on any server, or as ordinary Kubernetes jobs with the container image, and needs nothing special from the host.
+
+After each dataset a program of the user can be called, for example to compress it and send it away, and the local copy can be deleted afterwards. A short trial tells how much time, memory and disk the whole batch needs. Storage, passwords and scheduling stay with the user.
+
+Even ranges do not give even results. So after a batch, the results show what really happened, and Rusty Core can add runs where there is too little of something, until there is enough or a limit that the user sets is reached.
+
+- One file with ranges for whatever a scenario can say: [#698](https://github.com/aruizrab/rusty-core/issues/698)
+- Runs spread evenly over the ranges, each a normal scenario: [#701](https://github.com/aruizrab/rusty-core/issues/701)
+- More runs where the results are thin: [#704](https://github.com/aruizrab/rusty-core/issues/704)
+- Parts of a batch on several machines, without a central service: [#699](https://github.com/aruizrab/rusty-core/issues/699), [#701](https://github.com/aruizrab/rusty-core/issues/701)
+- A program of the user after each dataset: [#700](https://github.com/aruizrab/rusty-core/issues/700)
+- A forecast of time, memory and disk: [#702](https://github.com/aruizrab/rusty-core/issues/702)
+- A guide for servers and Kubernetes jobs, which CI tries: [#703](https://github.com/aruizrab/rusty-core/issues/703)
+
+### AI agents operate the core
+
+**Achieved when:** An LLM agent diagnoses and repairs an injected fault through MCP, and every action it took is in the audit log.
+
+gRPC, REST and MCP expose read state, operator actions (config, policy, handover, scale or restart) and scenario actions (inject fault, spawn UEs, pause, step, snapshot, fork) on a live core, separated by role, policy-checked and written to a hash-chained audit log.
+
+LLM agents get MCP tools. Reinforcement learning gets a Gym-style reset/step wrapper. Language models get a corpus exporter for next-message, masked-IE, cause-prediction and RCA Q&A tasks.
+
+- MCP server and tools: [#194](https://github.com/aruizrab/rusty-core/issues/194)
+- Operator actions: config, policy, handover, scale, restart, also in the timeline of a scenario and as events: [#184](https://github.com/aruizrab/rusty-core/issues/184)
+- Separated by role and policy-checked: [#195](https://github.com/aruizrab/rusty-core/issues/195)
+- Hash-chained audit log: [#196](https://github.com/aruizrab/rusty-core/issues/196), [#70](https://github.com/aruizrab/rusty-core/issues/70)
+- Gym-style wrapper: [#197](https://github.com/aruizrab/rusty-core/issues/197)
+- Corpus exporter with the four tasks: [#198](https://github.com/aruizrab/rusty-core/issues/198)
+- A scored example of an agent at work: [#199](https://github.com/aruizrab/rusty-core/issues/199)
+- `sim` runs many isolated scenarios per process: [#183](https://github.com/aruizrab/rusty-core/issues/183)
 
 ### One scenario mixes 3GPP releases
 
