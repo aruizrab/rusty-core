@@ -12,7 +12,9 @@ const SILENT = 900;
 /** Silence from this length on, in nanoseconds, is shown. */
 const NAMED = 1e8;
 
-export const SPEEDS = [0.5, 1, 2, 5, 20] as const;
+/** From slow enough to watch one message to fast enough to skim a large run. */
+export const SLOWEST = 0.1;
+export const FASTEST = 20;
 
 /** What the canvas shows between two events. */
 export type Moving =

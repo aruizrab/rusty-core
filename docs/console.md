@@ -22,6 +22,7 @@ the two all the room.
 
 - **Play** (or the space bar) shows one message after the other. In a simulation, they all take no time, so the console gives each
   the same time to be seen. If nothing happens for 0.1 seconds or more, it names the length and goes on.
+  The slider next to it sets the speed, from a tenth to 20 times.
 - **One step** on or back is also → and ←. The strip next to the buttons goes to any place, and the red marks above it say where
   a fault struck or a message got lost.
 - **Run until** goes straight to the next fault or lost message, timer that runs out, or report, and plays only that. Choose

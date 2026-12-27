@@ -3,7 +3,7 @@ import { useEffect, useMemo } from "preact/hooks";
 import { NONE, type Run } from "../run/run.ts";
 import { neverArrived } from "../run/view.ts";
 import { duration, seconds, sentence } from "../text.ts";
-import { isTrouble, type Play, SPEEDS, type Until } from "./play.ts";
+import { FASTEST, isTrouble, type Play, SLOWEST, type Until } from "./play.ts";
 import { Sign } from "./sign.tsx";
 
 /** The parts of the strip that can show that something went wrong there. */
@@ -91,20 +91,22 @@ export function Player({ play }: { play: Play }) {
           <Sign isFull d="M6 3 12 8 6 13ZM13 3V13" />
         </button>
       </div>
-      <select
-        aria-label="Speed"
-        title="Speed"
-        value={play.speed.value}
-        onChange={({ currentTarget }) => {
-          play.speed.value = Number(currentTarget.value);
-        }}
-      >
-        {SPEEDS.map((speed) => (
-          <option key={speed} value={speed}>
-            {speed}×
-          </option>
-        ))}
-      </select>
+      <label class="speed" title="Speed">
+        <span class="mono">{play.speed.value}×</span>
+        {/* Each step of the slider is the same factor, so that slow speeds have room too. */}
+        <input
+          type="range"
+          aria-label="Speed"
+          min={Math.log10(SLOWEST)}
+          max={Math.log10(FASTEST).toFixed(1)}
+          step="0.1"
+          value={Math.log10(play.speed.value)}
+          aria-valuetext={`${play.speed.value} times`}
+          onInput={({ currentTarget }) => {
+            play.speed.value = Number((10 ** Number(currentTarget.value)).toPrecision(2));
+          }}
+        />
+      </label>
       <select
         aria-label="Run until"
         value=""

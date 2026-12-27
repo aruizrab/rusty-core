@@ -370,13 +370,28 @@
   fill: currentcolor;
 }
 
+.speed {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.speed span {
+  min-width: 4.5ch;
+  text-align: right;
+}
+
+.speed input[type="range"] {
+  width: 96px;
+}
+
 .track {
   position: relative;
   flex: 1 1 160px;
   min-width: 120px;
 }
 
-.track input[type="range"] {
+.player input[type="range"] {
   display: block;
   width: 100%;
   min-height: 0;
