@@ -13,7 +13,7 @@ use rusty_core_codec::pfcp::{
     SessionModificationResponse, SourceInterface, Timestamp, Tunnel, UpFeatures, UpdateFar,
     UpdateForwardingParameters, UpdatePdr, delivery::Datagram,
 };
-use rusty_core_node::{Ctx, Effect, EventId, Input, Node, NodeId, Time};
+use rusty_core_node::{Ctx, Effect, EventId, Input, Node, NodeId, Time, TimerId};
 use rusty_core_types::Teid;
 use rusty_core_upf::{Config, DataNetwork, Event, Gnbs, Message as Packet, Timer, Upf};
 
@@ -44,6 +44,8 @@ pub(crate) struct Bench {
     pub(crate) timers: Vec<Timer>,
     /// What it sent to other UPFs with its last answer to an SMF.
     pub(crate) questions: Vec<(NodeId, Packet)>,
+    /// All timers that run.
+    pub(crate) running: Vec<(TimerId, Timer)>,
     /// Whether it saves and reads the UPF after each input. That takes long if much waits.
     pub(crate) saves: bool,
 }
@@ -82,6 +84,7 @@ impl Bench {
             events: Vec::new(),
             timers: Vec::new(),
             questions: Vec::new(),
+            running: Vec::new(),
             saves: true,
         };
         assert_eq!(bench.input(Input::Start), []);
@@ -103,7 +106,10 @@ impl Bench {
     pub(crate) fn associate(&mut self, smf: NodeId, name: &str) {
         let response = self.ask_to_associate(smf, name);
         assert_eq!(response.cause, Cause::RequestAccepted);
-        assert_eq!(response.up_features, UpFeatures::FTUP | UpFeatures::EMPU);
+        assert_eq!(
+            response.up_features,
+            UpFeatures::FTUP | UpFeatures::EMPU | UpFeatures::MNOP
+        );
     }
 
     pub(crate) fn ask_to_associate(&mut self, smf: NodeId, name: &str) -> AssociationSetupResponse {
@@ -136,8 +142,11 @@ impl Bench {
             match effect {
                 Effect::Send { to, message, .. } => sent.push((to, message)),
                 Effect::Emit { event, .. } => self.events.push(event),
-                Effect::SetTimer { timer, .. } => self.timers.push(timer),
-                Effect::CancelTimer { .. } => {}
+                Effect::SetTimer { id, timer } => {
+                    self.timers.push(timer);
+                    self.running.push((id, timer));
+                }
+                Effect::CancelTimer { timer, .. } => self.running.retain(|(id, _)| *id != timer),
             }
         }
         sent

@@ -655,6 +655,7 @@ impl Core {
                     offending_element: None,
                     usage: vec![],
                     more_reports: None,
+                    flags: pfcp::DeletionResponseFlags::default(),
                 };
                 (self.network.sessions_of_smf()[0], response.into())
             }

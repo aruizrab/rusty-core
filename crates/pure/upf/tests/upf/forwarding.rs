@@ -33,7 +33,7 @@ pub(crate) const HTTPS: u16 = 443;
 pub(crate) const AT_GNB: u32 = 0x77;
 
 /// Numbers of rules. A pair of detection and forwarding rule has the same number.
-const UPLINK: u16 = 1;
+pub(crate) const UPLINK: u16 = 1;
 pub(crate) const DOWNLINK: u16 = 2;
 
 pub(crate) fn qfi(number: u8) -> Qfi {

@@ -1219,6 +1219,9 @@ fn upf_event(event: &upf::Event, names: &BTreeMap<NodeId, String>) -> String {
             size(*amount),
             session.0
         ),
+        upf::Event::SessionInactive(session) => {
+            format!("has seen no packet of session {:#x} for a while", session.0)
+        }
         upf::Event::NotReported(session) => {
             format!("could not tell the SMF about session {:#x}", session.0)
         }
@@ -1266,6 +1269,7 @@ const fn dropped_by_upf(reason: upf::DropReason) -> &'static str {
         upf::DropReason::NoMatch => "no rule is about it",
         upf::DropReason::Rule => "a rule says so",
         upf::DropReason::GateClosed => "nothing may pass in this direction",
+        upf::DropReason::QuotaUsedUp => "the session has used up what the SMF allowed",
         upf::DropReason::NotIpv4 => "it is neither an IPv4 nor an IPv6 packet",
         upf::DropReason::NoRoute => "the UPF does not know where it should go",
         upf::DropReason::TooLong => "it does not fit in a tunnel",

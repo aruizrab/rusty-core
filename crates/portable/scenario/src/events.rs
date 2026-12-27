@@ -777,6 +777,7 @@ pub const REPORTS: &[Reports] = &[
             "Refused",
             "SessionDeleted",
             "SessionEstablished",
+            "SessionInactive",
             "SessionModified",
             "TunnelLost",
             "Unreadable",

@@ -232,6 +232,13 @@ impl<P> Delivery<P> {
         Some((request.to, request.purpose))
     }
 
+    /// Whether a request with such a purpose has no answer yet.
+    pub fn is_waiting(&self, is_meant: impl Fn(&P) -> bool) -> bool {
+        self.requests
+            .values()
+            .any(|request| is_meant(&request.purpose))
+    }
+
     /// Stops waiting for any answer of a peer. An answer that still comes is discarded.
     pub fn give_up<N: Endpoint>(&mut self, peer: NodeId, ctx: &mut Ctx<'_, N>) {
         self.requests.retain(|_, request| {
