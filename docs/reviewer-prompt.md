@@ -72,6 +72,10 @@ later work would have to undo. Mark anything else **non-blocking**. Leave out
 matters of taste. Do not invent findings to look thorough: a clean pass is a
 valid result.
 
+When you find something, look for more of the same kind before you report: another
+state, message, document or missing test. One review with all of them saves the
+next three.
+
 ## Report
 
 Post one review with
