@@ -98,7 +98,8 @@ says how a new section is made.
 - The last line of a run says how many packets were lost because a phone had just left for another
   gNB. A run does not fail because of them.
 - The new command [`batch`](docs/scenarios.md#many-at-once) runs many scenarios and seeds side by side, on all
-  processors. The released binaries use the memory allocator mimalloc, so that they gain from more
+  processors. After an interrupt it goes on where it was, and [`--part`](docs/scenarios.md#several-machines) splits
+  the runs over several machines. The released binaries use the memory allocator mimalloc, so that they gain from more
   processors too.
 - Phones can ask for slices, with the new key [`requested_slices`](docs/scenarios.md#format) in the scenario. The
   core tells each phone which of them it may not use and why. In the events of a run, `SlicesRefused` is new.

@@ -96,7 +96,8 @@ cargo run --release -- batch --seeds 1-100 --record runs/many scenarios/first-da
 |---|---|---|
 | `--seeds` | The first and the last seed, or only one | Each file runs once, with its own seed |
 | `--jobs` | How many runs go on at the same time | As many as there are processors |
-| `--record` | Where to make a [directory](datasets.md) for each run, such as `runs/many/one-ping-seed-7` | Nothing is recorded |
+| `--part` | Which part of the runs to do, such as `0/50`, see [Several machines](#several-machines) | All of them |
+| `--record` | Where to make a [directory](datasets.md) for each run, such as `runs/many/one-ping-seed-7`, and [a line about it](#which-runs-there-are) | Nothing is recorded |
 
 It prints a line for each run once it and all before it are done, in the order of the list: what `sim` says at the end, and the checksum of the recording.
 The last line says how many succeeded, and how fast that was. If any failed, the exit code is 1.
@@ -107,10 +108,58 @@ The last line says how many succeeded, and how fast that was. If any failed, the
 - **A run that fails does not stop the others.** That is also true for a file that cannot be read or is not
   valid, and for a bug that ends a run. But the system ends all of them if the memory runs out. Each run needs as much
   [memory](performance.md) as alone, so use `--jobs` if they are large.
-- **Nothing is overwritten.** A run whose directory exists already fails. So the same `--record` with other
-  seeds adds to what is there. After an interrupt, delete the directories without a `manifest.json`, which were cut
-  short, before you run the rest again.
+- **It goes on where it was.** Start the same command again after an interrupt or a crash: finished runs stay, and the
+  others are made. A directory gets its name only once it is complete. Until then it is in `.unfinished`, and the next
+  `batch` there deletes what a killed one left.
+- **Nothing is overwritten.** The same `--record` with other seeds or files adds to what is there. A run fails if its
+  name is taken by another scenario or version, or by something else.
 - **Runs are called like their files**, so two files in one list need different names.
+
+#### Which runs there are
+
+Next to each directory, `batch` writes a file such as `runs/many/one-ping-seed-7.json`, with one line of JSON:
+
+| Key | Says |
+|---|---|
+| `name` | The name of the run and its directory |
+| `scenario`, `seed`, `version` | As in the [manifest](datasets.md#repeat-a-run) |
+| `succeeded` | Whether it ended as it should |
+| `result` | The text that `batch` prints about it |
+| `sha256` | The checksum of the recording |
+
+A run that has this file is finished, and `batch` does not make it again. So you can move the directory away, or delete
+it, while the batch goes on. To make a run again, delete both. A run that ended wrong counts as finished too, because it
+would end the same way. One that could not be recorded, for example because the disk was full, has no file and is tried again.
+
+All these files together are the table of the batch: `cat runs/many/*.json` puts them into one, and
+[DuckDB](https://duckdb.org) reads them, and also the events of all runs, as they are:
+
+```sql
+SELECT name, seed, result FROM 'runs/many/*.json' WHERE NOT succeeded;
+SELECT filename, count(*) FROM read_parquet('runs/many/*/events.parquet', filename = true) GROUP BY ALL;
+```
+
+#### Several machines
+
+Give each machine the same version, the same files and options, and another part. Parts count from 0, so with
+three machines they are `0/3`, `1/3` and `2/3`:
+
+```sh
+cargo run --release -- batch --seeds 1-100 --part 0/3 --record runs/many scenarios/first-dataset.yaml
+```
+
+Each finds its runs by itself, without a queue or any contact. Together the parts are the whole batch, each run once, with the
+same bytes. If a machine dies, start its part again.
+
+- **Directories:** the machines can share one, or each has its own, and you copy them together afterwards. A machine that
+  goes on with the part of another needs the `.json` files of that part, or it makes all its runs again.
+- **The same part twice at the same time** costs only time: the first to finish a run keeps its place, and the other sees that it is the same.
+- **A shared file system** must pass on file locks between the machines, as NFS does unless it is mounted with `nolock`
+  or `local_lock`. Otherwise a machine takes the unfinished runs of another for left behind and deletes them, and those fail.
+- **In Kubernetes**, an [indexed job](https://kubernetes.io/docs/tasks/job/indexed-parallel-processing-static/) numbers its
+  pods from 0 too. No script is needed: the arguments `--part` and `$(JOB_COMPLETION_INDEX)/50` are enough for a job with
+  `completions: 50`.
+- **More parts than runs** leave some without any, which then succeed.
 
 ## Format
 
