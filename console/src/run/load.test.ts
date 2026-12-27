@@ -119,6 +119,23 @@ describe("a part of a run", () => {
     }
   });
 
+  test("has phones that sent nothing in it", async () => {
+    for (const table of [{ parquet }, { jsonl }]) {
+      const { run } = await read(table, { span: { from: 30.6e9, to: 31.9e9 } });
+      assert.ok(!run.interfaces.includes("n1") && !run.interfaces.includes("radio"));
+      assert.deepEqual(
+        run.phones.map(({ node }) => run.nodes[node]),
+        ["bus-1", "bus-2"],
+      );
+    }
+  });
+
+  test("names phones that are not in it, and finds others in any spelling", async () => {
+    const { run, notes } = await read({ parquet }, { phones: ["Phone-1", "nobody"] });
+    assert.equal(run.phones.length, 1);
+    assert.deepEqual(notes, ["There is no phone nobody in it."]);
+  });
+
   test("is what some phones do and what follows from it", async () => {
     const { run } = await read({ parquet }, { phones: ["phone-1"] });
     assert.deepEqual(
@@ -139,18 +156,48 @@ describe("a part of a run", () => {
   });
 });
 
+test("a report that no phone led to says the phone by its number", async () => {
+  const setup = { id: 3, time_ns: 1, node: "gnb", peer: "amf", kind: "sent", interface: "n2", name: "NgSetupRequest" };
+  const lost = { id: 5, time_ns: 2, node: "gnb", kind: "reported", name: "PhoneReleased" };
+  const sent = { id: 4, time_ns: 1, node: "b", peer: "gnb", kind: "sent", interface: "n1" };
+  // As floating point, these two are the same.
+  const jsonl = new File(
+    [
+      '{"id":1,"time_ns":0,"node":"a","kind":"started","data":{"number":35902597112121345}}\n',
+      '{"id":2,"time_ns":0,"node":"b","kind":"started","data":{"number":35902597112121346}}\n',
+      ...[setup, { ...sent, id: 4 }, { ...sent, id: 5, node: "a" }].map((event) => `${JSON.stringify(event)}\n`),
+      `${JSON.stringify({ ...lost, id: 6 }).slice(0, -1)},"data":{"phone":35902597112121346}}\n`,
+      `${JSON.stringify({ ...lost, id: 7 }).slice(0, -1)},"data":{"phone":7}}\n`,
+    ],
+    "events.jsonl",
+  );
+  for (const span of [
+    { from: 0, to: 9 },
+    { from: 1, to: 9 },
+  ]) {
+    const { run } = await read({ jsonl }, { span });
+    assert.deepEqual(
+      Array.from(run.phone.slice(-2), (phone) => run.nodes[phone]),
+      ["b", undefined],
+    );
+  }
+});
+
 describe("a damaged recording", () => {
   const start = { id: 1, time_ns: 0, node: "amf", kind: "started" };
 
   test("opens as far as it was written", async () => {
     const cut = new File([(await jsonl.text()).slice(0, -10)], "events.jsonl");
-    assert.equal((await read({ jsonl: cut })).run.count, lines.length - 1);
+    const { run: short, notes } = await read({ jsonl: cut });
+    assert.equal(short.count, lines.length - 1);
+    assert.match(notes.join(), /cut short/);
+    assert.deepEqual((await read({ jsonl })).notes, []);
     const noEnd = new File([(await parquet.arrayBuffer()).slice(0, -100)], "events.parquet");
     const { about, run } = await read({ parquet: noEnd, jsonl, manifest: new File([""], "manifest.json") });
     assert.equal(run.count, lines.length);
     assert.equal(about.format, "JSONL");
     assert.equal(about.notes.length, 2);
-    await assert.rejects(open({ name: "", parquet: noEnd }), /events\.parquet cannot be read/);
+    await assert.rejects(open({ name: "", parquet: noEnd }), /events\.parquet is damaged/);
   });
 
   test("is refused if it is no table of events", async () => {

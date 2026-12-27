@@ -112,8 +112,9 @@ export function Messages({ run }: { run: Run }) {
 
   const step = (by: number) => {
     const current = open === undefined ? NONE : lineOf(shown.value, open);
-    let line =
-      current === NONE ? Math.floor(top.value / HEIGHT) : Math.min(Math.max(current + by, 0), lines.length - 1);
+    const isFar = Math.abs(by) >= lines.length;
+    const start = current === NONE && !isFar ? Math.floor(top.value / HEIGHT) : current + by;
+    let line = Math.min(Math.max(start, 0), lines.length - 1);
     if (lines[line] === NONE) line += by < 0 ? -1 : 1;
     const row = lines[line];
     if (row !== undefined && row !== NONE) choose(row);

@@ -17,22 +17,40 @@ export async function openJsonl(file: File): Promise<Source> {
     events,
     isExact,
     end,
-    async read(span, add, progress) {
+    async read(span, take, progress) {
       let line = 0;
       for await (const { start, text, isLast } of lines(file, progress)) {
         line += 1;
         const row = parse(text, start);
         if (typeof row === "string") {
           // A recording that was cut short ends within a line.
-          if (isLast) return;
+          if (isLast) return { isCutShort: true };
           throw new Error(`Line ${line.toLocaleString("en")} of ${file.name} is not an event: ${row}`);
         }
-        if (row.time > span.to) return;
-        if (row.time >= span.from && !add(row)) return;
+        if (row.time > span.to) break;
+        if (row.time < span.from) take.before(row);
+        else if (!take.add(row)) break;
       }
+      return { isCutShort: false };
     },
     async content(place) {
       return contentOf(await lineAt(file, place));
+    },
+    async data(places) {
+      const found: (string | undefined)[] = [];
+      let start = 0;
+      let bytes = new Uint8Array(0);
+      for (const place of places) {
+        let end = place < start + bytes.length ? bytes.indexOf(NEW_LINE, place - start) : -1;
+        if (end < 0) {
+          start = place;
+          bytes = new Uint8Array(await file.slice(place, place + CHUNK).arrayBuffer());
+          end = bytes.indexOf(NEW_LINE);
+        }
+        const line = end < 0 ? await lineAt(file, place) : decoder.decode(bytes.subarray(place - start, end));
+        found.push(members(line).get("data"));
+      }
+      return found;
     },
   };
 }

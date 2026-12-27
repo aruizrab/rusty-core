@@ -101,6 +101,7 @@ function Times({ run }: { run: Run }) {
       <SecondsField
         label="From second"
         end="from"
+        latest={end}
         change={(value, width) => ({ from: value, to: Math.max(to, value + width - 1) })}
       />
       <svg
@@ -153,6 +154,7 @@ function Times({ run }: { run: Run }) {
       <SecondsField
         label="To second"
         end="to"
+        latest={end}
         change={(value, width) => ({ from: Math.min(from, value), to: value + width - 1 })}
       />
       <button type="button" class="chip" disabled={isAll} onClick={chooseAll}>
@@ -165,10 +167,12 @@ function Times({ run }: { run: Run }) {
 function SecondsField(props: {
   label: string;
   end: "from" | "to";
+  /** When the last event is. */
+  latest: number;
   /** The span for the time that was typed, which stands for the `width` nanoseconds that start there. */
   change: (value: number, width: number) => { from: number; to: number };
 }) {
-  const { label, end, change } = props;
+  const { label, end, latest, change } = props;
   const text = (time: number) => seconds(time).replaceAll(",", "");
   return (
     <input
@@ -184,7 +188,9 @@ function SecondsField(props: {
           const digits = typed[2] ?? "";
           // The list shows three digits, so "14.495" means all that is shown with these.
           const width = digits.length > 3 ? 1 : 1e6;
-          span.value = change(Number(typed[1]) * 1e9 + Number(digits.padEnd(9, "0")), width);
+          const { from, to } = change(Number(typed[1]) * 1e9 + Number(digits.padEnd(9, "0")), width);
+          // A span outside of the run would only show nothing.
+          span.value = { from: Math.min(from, latest), to: Math.min(to, latest) };
         }
         currentTarget.value = text(span.value[end]);
       }}

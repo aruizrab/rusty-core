@@ -1,16 +1,17 @@
 import { useRef } from "preact/hooks";
-import type { About, Part } from "../run/load.ts";
-import { LIMIT, type Run } from "../run/run.ts";
+import type { About, Loaded, Part } from "../run/load.ts";
+import { LIMIT } from "../run/run.ts";
 import { spanOf } from "../run/view.ts";
+import { problem } from "../state.ts";
 import { duration, seconds } from "../text.ts";
 import { Copy, Detail } from "./detail.tsx";
 import { Filters } from "./filters.tsx";
 import { Messages } from "./messages.tsx";
 import { Phones } from "./phones.tsx";
 
-export function OpenRun({ about, run, part, isCut }: { about: About; run: Run; part: Part; isCut: boolean }) {
+export function OpenRun({ about, run, part, isCut, notes: problems }: { about: About; part: Part } & Loaded) {
   const { start, end } = spanOf(run);
-  const notes = [...about.notes];
+  const notes = [...about.notes, ...problems];
   if (part.span) notes.push(`This is a part of the run, from ${seconds(start)} s to ${seconds(end)} s.`);
   if (part.phones) notes.push(`This is a part of the run: what is about ${part.phones.join(", ")}.`);
   if (isCut) {
@@ -18,6 +19,20 @@ export function OpenRun({ about, run, part, isCut }: { about: About; run: Run; p
   }
   return (
     <>
+      {problem.value && (
+        <p class="notes" role="alert">
+          <b class="bad">It did not open.</b> {problem.value}{" "}
+          <button
+            type="button"
+            class="link"
+            onClick={() => {
+              problem.value = undefined;
+            }}
+          >
+            Close
+          </button>
+        </p>
+      )}
       {notes.length > 0 && (
         <p class="notes" role="status">
           {notes.join(" ")}

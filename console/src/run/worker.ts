@@ -1,8 +1,7 @@
 // The worker that reads the files. The columns of a run go to the page, which filters them faster
 // than it could ask for them. The files stay here.
 import type { Dataset } from "./files.ts";
-import { type About, load, messageOf, open, type Part } from "./load.ts";
-import type { Run } from "./run.ts";
+import { type About, type Loaded, load, messageOf, open, type Part } from "./load.ts";
 import type { Content, Source } from "./source.ts";
 
 export type Request = { number: number } & (
@@ -10,7 +9,7 @@ export type Request = { number: number } & (
   | { do: "load"; part: Part }
   | { do: "content"; place: number }
 );
-export type Result = About | { run: Run; isCut: boolean } | Content;
+export type Result = About | Loaded | Content;
 export type Answer = { number: number } & ({ progress: number } | { result: Result } | { error: string });
 
 const answer = (message: Answer, transfer: Transferable[] = []) => postMessage(message, { transfer });

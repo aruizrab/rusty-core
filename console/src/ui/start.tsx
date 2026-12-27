@@ -12,7 +12,8 @@ function openFound(files: Found[]): void {
   const datasets = datasetsIn(files);
   const [first] = datasets;
   if (!first) {
-    close();
+    // What is open stays open.
+    if (screen.value.is !== "run") close();
     problem.value =
       "There is no recorded run in it. A run is a directory with events.parquet or events.jsonl, as the command sim writes it.";
   } else if (datasets.length === 1) {

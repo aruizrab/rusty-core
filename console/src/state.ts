@@ -1,9 +1,9 @@
 // What the page knows, in one place. Everything on the screen follows from these signals.
 import { computed, signal } from "@preact/signals";
 import type { Dataset } from "./run/files.ts";
-import { type About, messageOf, type Part } from "./run/load.ts";
+import { type About, type Loaded, messageOf, type Part } from "./run/load.ts";
 import { Reader } from "./run/reader.ts";
-import { LIMIT, type Run } from "./run/run.ts";
+import { LIMIT } from "./run/run.ts";
 import { type Filter, type Group, show, spanOf } from "./run/view.ts";
 
 export type Screen =
@@ -11,7 +11,7 @@ export type Screen =
   | { is: "choose"; datasets: Dataset[] }
   | { is: "reading"; name: string; share: number }
   | { is: "part"; about: About }
-  | { is: "run"; about: About; run: Run; part: Part; isCut: boolean };
+  | ({ is: "run"; about: About; part: Part } & Loaded);
 
 export const screen = signal<Screen>({ is: "start" });
 /** Why the last attempt to open something failed. */
@@ -79,20 +79,23 @@ export async function openPart(about: About, part: Part): Promise<void> {
   const own = openReader();
   screen.value = { is: "reading", name: about.name, share: 0 };
   try {
-    const { run, isCut } = await own.load(part, (share) => {
+    const loaded = await own.load(part, (share) => {
       if (reader === own) screen.value = { is: "reading", name: about.name, share };
     });
     if (reader !== own) return;
+    const { run } = loaded;
     const { start, end } = spanOf(run);
     const wanted = part.phones?.[0];
-    const first = run.phones.find(({ node }) => run.nodes[node] === wanted) ?? run.phones[0];
+    const first =
+      run.phones.find(({ node }) => run.nodes[node]?.toLowerCase() === wanted?.toLowerCase()) ?? run.phones[0];
     phone.value = first?.node;
     groups.value = new Set();
     procedure.value = undefined;
     span.value = { from: start, to: end };
     routine.value = false;
     trail.value = [];
-    screen.value = { is: "run", about, run, part, isCut };
+    problem.value = undefined;
+    screen.value = { is: "run", about, part, ...loaded };
   } catch (error) {
     if (reader === own) fail(error);
   }

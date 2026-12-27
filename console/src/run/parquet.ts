@@ -2,6 +2,8 @@ import { type FileMetaData, parquetMetadataAsync, parquetRead } from "hyparquet"
 import type { Content, Source } from "./source.ts";
 
 const COLUMNS = ["id", "cause", "label", "time_ns", "node", "peer", "kind", "interface", "name"];
+/** The columns that say what a node is. */
+const EARLIER = ["node", "peer", "kind", "interface", "name"];
 
 // Without these, hyparquet takes octets for text and rounds the numbers in `data`.
 const AS_WRITTEN = { utf8: false, parsers: { jsonFromBytes: (bytes: Uint8Array) => new TextDecoder().decode(bytes) } };
@@ -34,35 +36,56 @@ export async function openParquet(file: File): Promise<Source> {
     events,
     isExact: true,
     end: Number(last[0]?.[0] ?? 0),
-    async read(span, add, progress) {
+    async read(span, take, progress) {
       let start = 0;
       for (const group of metadata.row_groups) {
         const end = start + Number(group.num_rows);
         const times = timesOf(group);
-        if (times && times.from > span.to) return;
-        if (!times || times.to >= span.from) {
-          let place = start;
-          for (const row of await rows(COLUMNS, start, end)) {
-            const [id, cause, label, time, node, peer, kind, on, name] = row;
-            const event = {
+        if (times && times.from > span.to) break;
+        let place = start;
+        if (times && times.to < span.from) {
+          for (const [node, peer, kind, on, name] of await rows(EARLIER, start, end)) {
+            take.before({ ...texts(node, peer, kind, on, name), place: place++ });
+          }
+        } else {
+          for (const [id, cause, label, time, node, peer, kind, on, name] of await rows(COLUMNS, start, end)) {
+            const row = {
               id: Number(id),
               cause: number(cause),
               label: number(label),
               time: Number(time),
-              node: node as string,
-              peer: peer as string | null,
-              kind: kind as string,
-              interface: on as string | null,
-              name: name as string | null,
+              ...texts(node, peer, kind, on, name),
               place: place++,
             };
-            if (event.time > span.to) return;
-            if (event.time >= span.from && !add(event)) return;
+            if (row.time > span.to) return { isCutShort: false };
+            if (row.time < span.from) take.before(row);
+            else if (!take.add(row)) return { isCutShort: false };
           }
         }
         start = end;
         progress(end / events);
       }
+      return { isCutShort: false };
+    },
+    async data(places) {
+      const found: (string | undefined)[] = [];
+      let start = 0;
+      let next = 0;
+      for (const group of metadata.row_groups) {
+        const end = start + Number(group.num_rows);
+        let last = next;
+        while (last < places.length && (places[last] as number) < end) last++;
+        if (last > next) {
+          const first = places[next] as number;
+          const some = await rows(["data"], first, (places[last - 1] as number) + 1);
+          for (; next < last; next++) {
+            const value = some[(places[next] as number) - first]?.[0];
+            found.push(typeof value === "string" ? value : undefined);
+          }
+        }
+        start = end;
+      }
+      return found;
     },
     async content(place) {
       const columns = ["id", "cause", "label", "timer", "expires_ns", "octets", "data"];
@@ -70,6 +93,16 @@ export async function openParquet(file: File): Promise<Source> {
       if (!row) throw new Error("This event is not in the file any more.");
       return contentOf(row);
     },
+  };
+}
+
+function texts(node: unknown, peer: unknown, kind: unknown, on: unknown, name: unknown) {
+  return {
+    node: node as string,
+    peer: peer as string | null,
+    kind: kind as string,
+    interface: on as string | null,
+    name: name as string | null,
   };
 }
 

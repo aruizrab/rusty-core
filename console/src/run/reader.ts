@@ -1,6 +1,5 @@
 import type { Dataset } from "./files.ts";
-import type { About, Part } from "./load.ts";
-import type { Run } from "./run.ts";
+import type { About, Loaded, Part } from "./load.ts";
 import type { Content } from "./source.ts";
 import type { Answer, Request, Result } from "./worker.ts";
 
@@ -40,8 +39,8 @@ export class Reader {
     return this.#ask({ do: "open", dataset }) as Promise<About>;
   }
 
-  load(part: Part, progress: (share: number) => void): Promise<{ run: Run; isCut: boolean }> {
-    return this.#ask({ do: "load", part }, progress) as Promise<{ run: Run; isCut: boolean }>;
+  load(part: Part, progress: (share: number) => void): Promise<Loaded> {
+    return this.#ask({ do: "load", part }, progress) as Promise<Loaded>;
   }
 
   content(place: number): Promise<Content> {

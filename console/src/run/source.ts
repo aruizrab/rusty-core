@@ -19,6 +19,17 @@ export interface Span {
   to: number;
 }
 
+/** What an earlier event says about the nodes. */
+export type Glimpse = Pick<Row, "node" | "peer" | "kind" | "interface" | "name" | "place">;
+
+/** Gets the events of a table in order. */
+export interface Take {
+  /** An event before the span. Its nodes can be in the span too, but not say there what they are. */
+  before(row: Glimpse): void;
+  /** An event of the span. Returns false to get no more. */
+  add(row: Row): boolean;
+}
+
 export interface Source {
   format: "Parquet" | "JSONL";
   /** How many events there are, or an estimate. */
@@ -26,7 +37,8 @@ export interface Source {
   isExact: boolean;
   /** When the last event happened. */
   end: number;
-  /** Hands every event of the span to `add`, in order, until that returns false. */
-  read(span: Span, add: (row: Row) => boolean, progress: (share: number) => void): Promise<void>;
+  read(span: Span, take: Take, progress: (share: number) => void): Promise<{ isCutShort: boolean }>;
   content(place: number): Promise<Content>;
+  /** Only `data` of many events, whose places have to rise. */
+  data(places: number[]): Promise<(string | undefined)[]>;
 }

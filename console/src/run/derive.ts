@@ -1,6 +1,7 @@
 // What follows from the table without being in it: which node is a phone, which phone an event of
 // the core is about, which procedure it belongs to, and what became of each message.
 import { kindNumber as kinds, NONE, type Phone, type Role, type Run, type Table } from "./run.ts";
+import type { Glimpse } from "./source.ts";
 
 /** What messages are for. The console works this out from names and causes. The dataset does not say it. */
 export const PROCEDURES = [
@@ -49,8 +50,8 @@ const BEGINS: Record<string, Procedure> = {
   "command Misbehave": "Misbehavior",
 };
 
-export function derive(table: Table): Run {
-  const roles = rolesOf(table);
+export function derive(table: Table, earlier = new Glimpses()): Run {
+  const roles = rolesOf(table, earlier);
   const phone = phonesOf(table, roles);
   const message = messagesOf(table);
   return {
@@ -65,38 +66,74 @@ export function derive(table: Table): Run {
   };
 }
 
+// What a node does, as bits.
+const ON_RADIO = 1;
+const IN_NETWORK = 2;
+const IS_GNB = 4;
+const COMMANDS = 8;
+const OBEYS = 16;
+
+/** What a message on an interface says about its sender and its receiver. */
+function marksOf(on: string): [node: number, peer: number] {
+  if (on === "n1" || on === "radio") return [ON_RADIO, ON_RADIO];
+  if (on === "command") return [COMMANDS, OBEYS];
+  if (on === "xn") return [IS_GNB, IS_GNB];
+  return [IN_NETWORK, IN_NETWORK];
+}
+
+/** What events outside of the open part say about the nodes. */
+export class Glimpses {
+  readonly marks = new Map<string, number>();
+  /** Where the start of each node is in the file. */
+  readonly starts = new Map<string, number>();
+
+  see({ node, peer, kind, interface: on, name, place }: Glimpse): void {
+    if (kind === "started" && !this.starts.has(node)) this.starts.set(node, place);
+    if (kind !== "sent" || typeof on !== "string") return;
+    const [own, other] = marksOf(on);
+    this.#mark(node, name === "NgSetupRequest" ? own | IS_GNB : own);
+    if (typeof peer === "string") this.#mark(peer, other);
+  }
+
+  #mark(node: string, mark: number): void {
+    const known = this.marks.get(node) ?? 0;
+    if ((known | mark) !== known) this.marks.set(node, known | mark);
+  }
+}
+
 /** The table names nodes but does not say what they are. What they talk about does. */
-function rolesOf(table: Table): Role[] {
-  const onRadio = 1;
-  const inNetwork = 2;
-  const isGnb = 4;
-  const commands = 8;
-  const obeys = 16;
-  const seen = new Uint8Array(table.nodes.length);
+function rolesOf(table: Table, earlier: Glimpses): Role[] {
+  const seen = Uint8Array.from(table.nodes, (name) => earlier.marks.get(name) ?? 0);
   const setup = table.names.indexOf("NgSetupRequest");
-  const marks = table.interfaces.map((name): [node: number, peer: number] => {
-    if (name === "n1" || name === "radio") return [onRadio, onRadio];
-    if (name === "command") return [commands, obeys];
-    if (name === "xn") return [isGnb, isGnb];
-    return [inNetwork, inNetwork];
-  });
+  const marks = table.interfaces.map(marksOf);
   for (let row = 0; row < table.count; row++) {
     if (table.kind[row] !== kinds.sent) continue;
     const mark = marks[table.interface[row] as number];
     if (!mark) continue;
     const node = table.node[row] as number;
     const peer = table.peer[row] as number;
-    seen[node] = (seen[node] as number) | mark[0] | (table.name[row] === setup && setup !== NONE ? isGnb : 0);
+    seen[node] = (seen[node] as number) | mark[0] | (table.name[row] === setup && setup !== NONE ? IS_GNB : 0);
     if (peer !== NONE) seen[peer] = (seen[peer] as number) | mark[1];
   }
   return Array.from(seen, (what) => {
-    if (what & isGnb) return "gnb";
-    if (what & onRadio) return what & inNetwork ? "gnb" : "phone";
-    if (what & inNetwork) return "function";
-    if (what & commands) return "timeline";
+    if (what & IS_GNB) return "gnb";
+    if (what & ON_RADIO) return what & IN_NETWORK ? "gnb" : "phone";
+    if (what & IN_NETWORK) return "function";
+    if (what & COMMANDS) return "timeline";
     // It was told to do something and never did.
-    return what & obeys ? "phone" : "function";
+    return what & OBEYS ? "phone" : "function";
   });
+}
+
+/** Reports of gNBs that no cause leads from to a phone, such as when all connections of a gNB are lost at once. */
+export function unclearReports(run: Run): number[] {
+  const rows: number[] = [];
+  for (let row = 0; row < run.count; row++) {
+    if (run.phone[row] === NONE && run.kind[row] === kinds.reported && run.roles[run.node[row] as number] === "gnb") {
+      rows.push(row);
+    }
+  }
+  return rows;
 }
 
 /**

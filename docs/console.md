@@ -19,7 +19,8 @@ faster, and otherwise `events.jsonl`. A small example comes with the page.
 
 - **Phones** are on the left, with their messages and, after ⚡, the faults that struck these. Choose *Whole network* to see everything,
   also what is about no phone.
-- **Each line** is an event. For a message, an arrow goes from its sender to its receiver. It stands for the arrival too, unless
+- **Each line** is an event. For a message, an arrow goes from its sender to its receiver. Arrows are dashed on `radio`, `xn` and `n6`, which share
+  the color of `n1`, `n2` and `n3`. A lost message ends in a cross halfway. An arrow stands for the arrival too, unless
   the message arrives later, more than once or never.
 - **Silence** of a second or more is one line with its length. It also says how many events the filters hide in it.
 - **Routine events** are hidden until you ask for them: heartbeats, measurements, positions, starts, timers that are
@@ -31,7 +32,8 @@ faster, and otherwise `events.jsonl`. A small example comes with the page.
 
 ## What the console works out by itself
 
-The table does not say two things, so the console derives them from the causes. They can be wrong where the table says too little.
+The table does not say two things, so the console derives them from the causes. They can be wrong where the table says too little. For example, the AMF
+reports `PhoneReleased` with a number of its own, so after the link to a gNB is lost, that one shows only under *Whole network*.
 
 - **Which phone an event is about.** Messages on the radio and events of a phone say it. Another event is about the phone
   that it led to, if it led to only one. Otherwise it is about the same phone as its cause. So what the core functions do for a
