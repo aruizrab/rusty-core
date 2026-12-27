@@ -46,5 +46,6 @@ If radios outside took part, as with [`run`](run.md), the table does not name th
 ## Large runs
 
 Up to 4 million events open at once. In a test, a run of 3.7 million took 4 seconds from Parquet and 13 from JSONL. For a larger one, the
-console first asks for a part of it: a span of time, or some phones over the whole run. With some phones, packets for them show only
-from the gNB on, because what led there is known only afterwards.
+console first asks for a part of it: a span of time, or some phones over the whole run. The list of
+a phone is then the same as in the whole run, and the causes of its events are there too. To find phones, the console reads all of the run,
+which works for up to 16 million events.

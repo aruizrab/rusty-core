@@ -5,6 +5,7 @@ import { PROCEDURES } from "./derive.ts";
 import type { Dataset } from "./files.ts";
 import { load, open } from "./load.ts";
 import type { Run } from "./run.ts";
+import { neverArrived } from "./view.ts";
 
 const file = async (name: string) =>
   new File([await readFile(new URL(`../../example/${name}`, import.meta.url))], name);
@@ -136,14 +137,47 @@ describe("a part of a run", () => {
     assert.deepEqual(notes, ["There is no phone nobody in it."]);
   });
 
-  test("is what some phones do and what follows from it", async () => {
-    const { run } = await read({ parquet }, { phones: ["phone-1"] });
-    assert.deepEqual(
-      run.phones.map(({ node }) => run.nodes[node]),
-      ["phone-1"],
+  test("shows some phones just as the whole run does", async () => {
+    for (const table of [{ parquet }, { jsonl }]) {
+      const { run: whole } = await read(table);
+      for (const name of ["phone-1", "bus-1", "bus-2"]) {
+        const { run } = await read(table, { phones: [name] });
+        assert.deepEqual(
+          run.phones,
+          whole.phones.filter(({ node }) => whole.nodes[node] === name),
+        );
+        const own = (from: Run) => rows(from, (row) => from.nodes[from.phone[row] as number] === name);
+        const said = (from: Run) => {
+          const id = (row: number) => (row >= 0 ? from.id[row] : row);
+          return own(from).map((row) => [
+            ...[from.id[row], id(from.cause[row] as number), id(from.label[row] as number)],
+            ...[id(from.message[row] as number), from.procedure[row], from.idle[row], from.place[row]],
+          ]);
+        };
+        assert.deepEqual(said(run), said(whole));
+        // Whatever else is there explains these, back to the first cause.
+        assert.ok(run.count < whole.count && !run.cause.includes(-2));
+        const ids = new Set(run.id);
+        assert.deepEqual(
+          rows(run, (row) => neverArrived(run, row)).map((row) => run.id[row]),
+          rows(whole, (row) => ids.has(whole.id[row] as number) && neverArrived(whole, row)).map(
+            (row) => whole.id[row],
+          ),
+        );
+      }
+    }
+  });
+
+  test("of phones needs one of them, and a run that is not too large", async () => {
+    await assert.rejects(read({ parquet }, { phones: ["phone-2", "x"] }), /There is no phone phone-2, x in this run/);
+    const { source } = await open({ name: "example", parquet });
+    await assert.rejects(
+      load(source, { phones: ["phone-1"] }, () => {}, 4000, 1000),
+      /up to 1,000 events/,
     );
-    assert.ok(run.names.includes("GenerateAuthData"));
-    await assert.rejects(read({ parquet }, { phones: ["phone-2"] }), /no event in this part/);
+    const { run, isCut } = await load(source, { phones: ["phone-1"] }, () => {}, 100);
+    assert.ok(isCut);
+    assert.equal(run.count, 100);
   });
 
   test("ends where the limit is", async () => {

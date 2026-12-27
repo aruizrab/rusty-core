@@ -175,13 +175,13 @@ export function Reading({ name, share }: { name: string; share: number }) {
 }
 
 /** Asks for a part of a run that is too large, before anything of it is loaded. */
-export function ChoosePart({ about }: { about: About }) {
-  const by = useSignal<"span" | "phones">("span");
+export function ChoosePart({ about, tried }: { about: About; tried: Part | undefined }) {
+  const by = useSignal<"span" | "phones">(tried?.phones ? "phones" : "span");
   // About as much as fits, if the events were spread evenly.
   const fits = Math.max(Math.floor(((about.end / 1e9) * LIMIT * 0.9) / about.events), 1);
-  const from = useSignal("0");
-  const to = useSignal(String(fits));
-  const names = useSignal("");
+  const from = useSignal(String((tried?.span?.from ?? 0) / 1e9));
+  const to = useSignal(String(tried?.span ? tried.span.to / 1e9 : fits));
+  const names = useSignal(tried?.phones?.join(" ") ?? "");
   const phones = names.value.split(/[\s,]+/).filter((name) => name !== "");
   const isSpan = Number(from.value) >= 0 && Number(to.value) > Number(from.value);
   const part: Part =
@@ -196,6 +196,11 @@ export function ChoosePart({ about }: { about: About }) {
         {count(about.events, "event")} in {duration(about.end)}, and the console shows up to{" "}
         {LIMIT.toLocaleString("en")}. Which part do you want to see?
       </p>
+      {problem.value && (
+        <p class="problem" role="alert">
+          <b>It did not open.</b> {problem.value}
+        </p>
+      )}
       <form
         onSubmit={(event) => {
           event.preventDefault();

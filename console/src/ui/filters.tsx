@@ -101,6 +101,7 @@ function Times({ run }: { run: Run }) {
       <SecondsField
         label="From second"
         end="from"
+        first={start}
         latest={end}
         change={(value, width) => ({ from: value, to: Math.max(to, value + width - 1) })}
       />
@@ -154,6 +155,7 @@ function Times({ run }: { run: Run }) {
       <SecondsField
         label="To second"
         end="to"
+        first={start}
         latest={end}
         change={(value, width) => ({ from: Math.min(from, value), to: value + width - 1 })}
       />
@@ -167,12 +169,14 @@ function Times({ run }: { run: Run }) {
 function SecondsField(props: {
   label: string;
   end: "from" | "to";
-  /** When the last event is. */
+  /** When the first event is, and the last one. */
+  first: number;
   latest: number;
   /** The span for the time that was typed, which stands for the `width` nanoseconds that start there. */
   change: (value: number, width: number) => { from: number; to: number };
 }) {
-  const { label, end, latest, change } = props;
+  const { label, end, first, latest, change } = props;
+  const inside = (time: number) => Math.min(Math.max(time, first), latest);
   const text = (time: number) => seconds(time).replaceAll(",", "");
   return (
     <input
@@ -190,7 +194,7 @@ function SecondsField(props: {
           const width = digits.length > 3 ? 1 : 1e6;
           const { from, to } = change(Number(typed[1]) * 1e9 + Number(digits.padEnd(9, "0")), width);
           // A span outside of the run would only show nothing.
-          span.value = { from: Math.min(from, latest), to: Math.min(to, latest) };
+          span.value = { from: inside(from), to: inside(to) };
         }
         currentTarget.value = text(span.value[end]);
       }}

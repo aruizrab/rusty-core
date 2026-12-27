@@ -23,7 +23,7 @@ export function App() {
       {now.is === "start" && <Start />}
       {now.is === "choose" && <Choose datasets={now.datasets} />}
       {now.is === "reading" && <Reading name={now.name} share={now.share} />}
-      {now.is === "part" && <ChoosePart about={now.about} />}
+      {now.is === "part" && <ChoosePart about={now.about} tried={now.tried} />}
       {now.is === "run" && <OpenRun {...now} />}
       {isOver && <div class="drop">Drop it to open it</div>}
     </>

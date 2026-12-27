@@ -4,14 +4,18 @@ import type { Dataset } from "./files.ts";
 import { members } from "./json.ts";
 import { openJsonl } from "./jsonl.ts";
 import { type Manifest, readManifest } from "./manifest.ts";
+import { only } from "./only.ts";
 import { openParquet } from "./parquet.ts";
-import { kindNumber, LIMIT, type Row, type Run, TableBuilder } from "./run.ts";
+import { kindNumber, LIMIT, type Run, TableBuilder } from "./run.ts";
 import type { Source, Span } from "./source.ts";
+
+/** Only the whole run says which phone an event is about, so all of it is in memory for a while. This many events take about 2 GB. */
+const SEARCHED = 16_000_000;
 
 /** What part of a run to open. */
 export interface Part {
   span?: Span;
-  /** Only what these phones do, and what the core does for them. */
+  /** Only what is about these phones, with its causes. */
   phones?: string[];
 }
 
@@ -71,18 +75,17 @@ export async function load(
   part: Part,
   progress: (share: number) => void,
   limit = LIMIT,
+  searched = SEARCHED,
 ): Promise<Loaded> {
   const table = new TableBuilder();
   const earlier = new Glimpses();
-  const wanted = part.phones && new Followed(part.phones);
   let isCut = false;
   const { isCutShort } = await source.read(
     part.span ?? { from: 0, to: Number.POSITIVE_INFINITY },
     {
       before: (row) => earlier.see(row),
       add: (row) => {
-        if (wanted && !wanted.has(row)) return true;
-        if (table.count === limit) {
+        if (table.count === (part.phones ? searched : limit)) {
           isCut = true;
           return false;
         }
@@ -92,13 +95,34 @@ export async function load(
     },
     progress,
   );
-  const notes = isCutShort ? ["The last line of the table is not complete, so the recording was cut short there."] : [];
-  const missing = wanted?.missing() ?? [];
-  if (missing.length > 0) notes.push(`There is no phone ${missing.join(", ")} in it.`);
   if (table.count === 0) throw new Error("There is no event in this part of the run.");
+  const notes = isCutShort ? ["The last line of the table is not complete, so the recording was cut short there."] : [];
   const run = derive(table.finish(), earlier);
   await nameByNumber(run, source, earlier);
-  return { run, isCut, notes };
+  if (!part.phones) return { run, isCut, notes };
+
+  if (isCut) {
+    const most = searched.toLocaleString("en");
+    throw new Error(
+      `Phones can be looked up in up to ${most} events, and this run has more. Open a span of time instead.`,
+    );
+  }
+  const { phones, missing } = find(run, part.phones);
+  const names = missing.join(", ");
+  if (phones.size === 0) throw new Error(`There is no phone ${names} in this run.`);
+  if (missing.length > 0) notes.push(`There is no phone ${names} in it.`);
+  return { ...only(run, phones, limit), notes };
+}
+
+/** Finds phones by their names in any spelling, because the user typed them. */
+function find(run: Run, typed: string[]): { phones: Set<number>; missing: string[] } {
+  const phones = new Set<number>();
+  const missing = typed.filter((name) => {
+    const found = run.phones.filter(({ node }) => run.nodes[node]?.toLowerCase() === name.toLowerCase());
+    for (const { node } of found) phones.add(node);
+    return found.length === 0;
+  });
+  return { phones, missing };
 }
 
 /** Finds the phone of reports that only say it by its number, which its first event has. */
@@ -126,34 +150,6 @@ async function nameByNumber(run: Run, source: Source, earlier: Glimpses): Promis
     const number = data && members(data).get("phone");
     const phone = number && phones.get(number);
     if (phone !== undefined && phone !== "") run.phone[reports[at] as number] = phone;
-  }
-}
-
-/** Tells which events are about some phones, while they are read: theirs, and all that these lead to. */
-class Followed {
-  /** By their names in small letters, because the user typed them. */
-  readonly #phones: Map<string, { typed: string; isFound: boolean }>;
-  readonly #events = new Set<number>();
-
-  constructor(phones: string[]) {
-    this.#phones = new Map(phones.map((typed) => [typed.toLowerCase(), { typed, isFound: false }]));
-  }
-
-  has(row: Row): boolean {
-    const own = this.#phones.get(String(row.node).toLowerCase());
-    const other = this.#phones.get(String(row.peer).toLowerCase());
-    if (own) own.isFound = true;
-    if (other) other.isFound = true;
-    const isOnRadio = row.interface === "n1" || row.interface === "radio";
-    const follows =
-      !isOnRadio && row.kind !== "started" && typeof row.cause === "number" && this.#events.has(row.cause);
-    if (!own && !other && !follows) return false;
-    this.#events.add(row.id);
-    return true;
-  }
-
-  missing(): string[] {
-    return [...this.#phones.values()].flatMap(({ typed, isFound }) => (isFound ? [] : [typed]));
   }
 }
 

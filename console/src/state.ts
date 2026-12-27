@@ -10,7 +10,7 @@ export type Screen =
   | { is: "start" }
   | { is: "choose"; datasets: Dataset[] }
   | { is: "reading"; name: string; share: number }
-  | { is: "part"; about: About }
+  | { is: "part"; about: About; tried?: Part }
   | ({ is: "run"; about: About; part: Part } & Loaded);
 
 export const screen = signal<Screen>({ is: "start" });
@@ -97,7 +97,11 @@ export async function openPart(about: About, part: Part): Promise<void> {
     problem.value = undefined;
     screen.value = { is: "run", about, part, ...loaded };
   } catch (error) {
-    if (reader === own) fail(error);
+    if (reader !== own) return;
+    if (about.events <= LIMIT) return fail(error);
+    // Another part may work, and the files are still open.
+    problem.value = messageOf(error);
+    screen.value = { is: "part", about, tried: part };
   }
 }
 

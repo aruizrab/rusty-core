@@ -13,7 +13,10 @@ export function OpenRun({ about, run, part, isCut, notes: problems }: { about: A
   const { start, end } = spanOf(run);
   const notes = [...about.notes, ...problems];
   if (part.span) notes.push(`This is a part of the run, from ${seconds(start)} s to ${seconds(end)} s.`);
-  if (part.phones) notes.push(`This is a part of the run: what is about ${part.phones.join(", ")}.`);
+  if (part.phones) {
+    const names = run.phones.map(({ node }) => run.nodes[node]).join(", ");
+    notes.push(`This is a part of the run: what is about ${names}, with its causes.`);
+  }
   if (isCut) {
     notes.push(`Only the first ${LIMIT.toLocaleString("en")} events of it fit. They end at ${seconds(end)} s.`);
   }
