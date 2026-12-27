@@ -59,6 +59,7 @@ fn explains_itself_when_misused() {
         &["validate", "a", "b"],
         &["sim"],
         &["sim", "a", "b", "c"],
+        &["serve", "a", "b"],
         &["play"],
         &["restore", "a", "b", "c"],
         &["fly"],

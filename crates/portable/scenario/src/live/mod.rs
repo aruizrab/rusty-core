@@ -12,7 +12,7 @@ use serde::{Deserialize, Deserializer};
 use serde_saphyr::Spanned;
 
 use crate::file::{
-    self, FORMAT, MIN_MEASURE_EVERY, Problems, Time, Word, check_slices, present, word,
+    self, MIN_MEASURE_EVERY, Problems, Time, Word, check_format, check_slices, present, word,
 };
 use crate::{Ciphering, Interface, MEASURE_EVERY, Problem};
 
@@ -276,16 +276,6 @@ impl Configuration {
         }
         problems.into_result()?;
         Ok(file.into_configuration())
-    }
-}
-
-/// Reports a version of the file format that this program does not know.
-fn check_format(format: &Spanned<u32>, problems: &mut Problems) {
-    let found = format.value;
-    if found != FORMAT {
-        let message =
-            format!("format {found} is not supported, this version reads format {FORMAT}");
-        problems.add(format.referenced, message);
     }
 }
 

@@ -1,0 +1,567 @@
+//! Clients of both kinds against a server with real sockets.
+
+#![expect(
+    clippy::unwrap_used,
+    reason = "a test fails if anything goes wrong, also in its helpers"
+)]
+
+use std::io::{Read as _, Write as _};
+use std::net::{SocketAddr, TcpStream};
+use std::sync::mpsc;
+use std::thread::{self, JoinHandle};
+use std::time::{Duration, Instant};
+
+use bytes::{Buf as _, BufMut as _, Bytes};
+use prost::Message;
+use prost_reflect::DescriptorPool;
+use rusty_core_control::v1alpha1::{
+    CreateRunRequest, EventFilter, HelloRequest, HelloResponse, PlayRequest, Run,
+    StreamEventsRequest, StreamEventsResponse,
+};
+use rusty_core_control::{Control, DEFINITION, Limits};
+use rusty_core_server::{Server, Settings, Tls, Token};
+use serde_json::{Value, json};
+use tokio::sync::oneshot;
+use tonic::client::Grpc;
+use tonic::codec::{Codec, DecodeBuf, Decoder, EncodeBuf, Encoder};
+use tonic::transport::{Certificate, Channel, ClientTlsConfig, Endpoint};
+use tonic::{Code, Request, Response, Status, Streaming};
+
+const PING: &str = include_str!("../../../../scenarios/one-ping.yaml");
+const GROUPS: &str = include_str!("../../../../scenarios/two-groups.yaml");
+const TOKEN: &str = "a-token-of-32-characters-or-more";
+const SERVICE: &str = "rusty_core.control.v1alpha1.ControlService";
+
+/// A server that ends with the test.
+struct Running {
+    address: SocketAddr,
+    end: Option<oneshot::Sender<()>>,
+    thread: Option<JoinHandle<()>>,
+}
+
+impl Running {
+    fn start(tls: Option<Tls>) -> Self {
+        let (end, ended) = oneshot::channel();
+        let (opened, address) = mpsc::channel();
+        let thread = thread::spawn(move || {
+            let server = Server::open(Settings {
+                listen: "127.0.0.1:0".parse().unwrap(),
+                names: vec!["core.example.org".to_owned()],
+                token: Token::new(TOKEN.to_owned()).unwrap(),
+                tls,
+            });
+            let server = server.unwrap();
+            opened.send(server.address().unwrap()).unwrap();
+            let end = async move { ended.await.unwrap_or(()) };
+            server.run(Control::new(Limits::default()), end);
+        });
+        let address = address.recv().unwrap();
+        Self {
+            address,
+            end: Some(end),
+            thread: Some(thread),
+        }
+    }
+
+    /// Sends a request of HTTP/1.1 as it is, and returns the status and the body.
+    fn send(&self, line: &str, headers: &[&str], body: &str) -> (u16, String) {
+        let mut connection = TcpStream::connect(self.address).unwrap();
+        let length = body.len();
+        let head = format!(
+            "{line} HTTP/1.1\r\nConnection: close\r\nContent-Length: {length}\r\n{}\r\n\r\n",
+            headers.join("\r\n")
+        );
+        connection.write_all(head.as_bytes()).unwrap();
+        // The server may answer without reading a long body.
+        let sent = connection.write_all(body.as_bytes());
+        let mut answer = Vec::new();
+        let read = connection.read_to_end(&mut answer);
+        assert!(sent.is_ok() && read.is_ok() || !answer.is_empty());
+        let answer = String::from_utf8(answer).unwrap();
+        let (head, body) = answer.split_once("\r\n\r\n").unwrap();
+        let status = head.split(' ').nth(1).unwrap().parse().unwrap();
+        (status, body.to_owned())
+    }
+
+    /// A call that is allowed, whose body is JSON.
+    fn rest(&self, line: &str, body: &str) -> (u16, Value) {
+        let token = format!("Authorization: Bearer {TOKEN}");
+        let headers = ["Host: localhost", &token, "Content-Type: application/json"];
+        let (status, body) = self.send(line, &headers, body);
+        // The lengths of the parts of a stream are around it.
+        let line = body.lines().find(|line| line.starts_with('{')).unwrap();
+        (status, serde_json::from_str(line).unwrap())
+    }
+
+    /// Opens a stream over REST and returns the first line of the answer.
+    fn stream(&self, run: &str) -> (TcpStream, String) {
+        let mut connection = TcpStream::connect(self.address).unwrap();
+        let head = format!(
+            "GET /v1alpha1/runs/{run}/events HTTP/1.1\r\nHost: localhost\r\n\
+             Authorization: Bearer {TOKEN}\r\n\r\n"
+        );
+        connection.write_all(head.as_bytes()).unwrap();
+        let mut start = [0; 12];
+        connection.read_exact(&mut start).unwrap();
+        (connection, String::from_utf8(start.to_vec()).unwrap())
+    }
+
+    async fn channel(&self) -> Grpc<Channel> {
+        let endpoint = Endpoint::from_shared(format!("http://{}", self.address));
+        Grpc::new(endpoint.unwrap().connect().await.unwrap())
+    }
+
+    /// Waits until a run has played to its end.
+    fn wait_for_end(&self, run: &str) -> Value {
+        let start = Instant::now();
+        loop {
+            let (_, found) = self.rest(&format!("GET /v1alpha1/runs/{run}"), "");
+            if found["state"] == "RUN_STATE_ENDED" {
+                return found;
+            }
+            assert!(start.elapsed() < Duration::from_mins(1), "{found}");
+            thread::sleep(Duration::from_millis(10));
+        }
+    }
+}
+
+impl Drop for Running {
+    fn drop(&mut self) {
+        drop(self.end.take());
+        let ended = self.thread.take().map(JoinHandle::join);
+        assert!(thread::panicking() || ended.is_some_and(|it| it.is_ok()));
+    }
+}
+
+/// A client that leaves messages as they are.
+struct Octets;
+
+impl Codec for Octets {
+    type Encode = Vec<u8>;
+    type Decode = Bytes;
+    type Encoder = Self;
+    type Decoder = Self;
+
+    fn encoder(&mut self) -> Self {
+        Self
+    }
+
+    fn decoder(&mut self) -> Self {
+        Self
+    }
+}
+
+impl Encoder for Octets {
+    type Item = Vec<u8>;
+    type Error = Status;
+
+    fn encode(&mut self, message: Vec<u8>, buffer: &mut EncodeBuf<'_>) -> Result<(), Status> {
+        buffer.put_slice(&message);
+        Ok(())
+    }
+}
+
+impl Decoder for Octets {
+    type Item = Bytes;
+    type Error = Status;
+
+    fn decode(&mut self, buffer: &mut DecodeBuf<'_>) -> Result<Option<Bytes>, Status> {
+        Ok(Some(buffer.copy_to_bytes(buffer.remaining())))
+    }
+}
+
+fn request(message: Vec<u8>, token: Option<&str>) -> Request<Vec<u8>> {
+    let mut request = Request::new(message);
+    if let Some(token) = token {
+        let token = format!("Bearer {token}").parse().unwrap();
+        request.metadata_mut().insert("authorization", token);
+    }
+    request
+}
+
+async fn call<A: Message + Default>(
+    client: &mut Grpc<Channel>,
+    method: &str,
+    message: &impl Message,
+) -> Result<A, Status> {
+    client.ready().await.unwrap();
+    let path = format!("/{SERVICE}/{method}").parse().unwrap();
+    let request = request(message.encode_to_vec(), Some(TOKEN));
+    let answer = client.unary(request, path, Octets).await?;
+    Ok(A::decode(answer.into_inner()).unwrap())
+}
+
+async fn stream(
+    client: &mut Grpc<Channel>,
+    message: &StreamEventsRequest,
+) -> Result<Streaming<Bytes>, Status> {
+    client.ready().await.unwrap();
+    let path = format!("/{SERVICE}/StreamEvents").parse().unwrap();
+    let request = request(message.encode_to_vec(), Some(TOKEN));
+    let answers = client.server_streaming(request, path, Octets).await;
+    answers.map(Response::into_inner)
+}
+
+fn body(scenario: &str) -> String {
+    json!({ "scenario": scenario }).to_string()
+}
+
+#[test]
+fn rest_creates_plays_and_shows_a_run() {
+    let server = Running::start(None);
+    let (status, hello) = server.rest("GET /v1alpha1/hello", "");
+    assert_eq!((status, &hello["mode"]), (200, &json!("MODE_SIM")));
+
+    let (status, run) = server.rest("POST /v1alpha1/runs", &body(PING));
+    assert_eq!((status, &run["run"]), (200, &json!("run-1")), "{run}");
+    // Zero is there too, and fields have the names of the definition.
+    assert_eq!(run["time_ns"], "0");
+    let (status, _) = server.rest("POST /v1alpha1/runs/run-1:play", "");
+    assert_eq!(status, 200);
+    let run = server.wait_for_end("run-1");
+
+    let path = "GET /v1alpha1/runs/run-1/events?filter.kinds=sent&filter.names=RegistrationRequest\
+                &filter.nodes=phone%2D1";
+    let (status, answer) = server.rest(path, "");
+    let answer = &answer["result"];
+    assert_eq!((status, &answer["cursor"]), (200, &run["events"]));
+    let events = answer["events"].as_array().unwrap();
+    assert_eq!(events.len(), 1);
+    assert_eq!(events[0]["node"], "phone-1");
+
+    let path = "GET /v1alpha1/runs/run%2d1/nodes?names=amf&names=gnb-1&page_size=5";
+    let (_, nodes) = server.rest(path, "");
+    assert_eq!(nodes["nodes"].as_array().unwrap().len(), 2, "{nodes}");
+
+    let (status, _) = server.rest("DELETE /v1alpha1/runs/run-1", "");
+    assert_eq!(status, 200);
+    let (_, runs) = server.rest("GET /v1alpha1/runs", "");
+    assert_eq!(runs, json!({ "runs": [] }));
+}
+
+#[test]
+fn rest_says_what_is_wrong() {
+    let server = Running::start(None);
+    let (_, run) = server.rest("POST /v1alpha1/runs", &body(PING));
+    assert_eq!(run["run"], "run-1");
+    let is_error = |line: &str, body: &str, status: u16, name: &str| {
+        let (found, answer) = server.rest(line, body);
+        let error = &answer["error"];
+        assert_eq!((found, &error["status"]), (status, &json!(name)), "{line}");
+        assert_eq!(error["code"], status, "{line}");
+        assert_ne!(error["message"], "", "{line}");
+    };
+    for line in [
+        "GET /",
+        "GET /v1alpha1",
+        "GET /v1alpha1/runs/",
+        "GET /v1alpha1/runs/run-1/",
+        "GET /v1alpha1/runs/run-1/nodes/x",
+        "GET /v1alpha1/runs/run-2",
+        "GET /v1alpha1/runs/run-2/events",
+        "GET /v1alpha1/runs/%ff",
+        "POST /v1alpha1/runs/run-1:stop",
+        "POST /v1alpha1/runs/:play",
+    ] {
+        is_error(line, "", 404, "NOT_FOUND");
+    }
+    for line in [
+        "PUT /v1alpha1/runs",
+        "GET /v1alpha1/runs/run-1:play",
+        "OPTIONS /v1alpha1/runs",
+    ] {
+        is_error(line, "", 405, "UNIMPLEMENTED");
+    }
+    for query in [
+        "nodes?size=1",
+        "nodes?page_size=1&page_size=2",
+        "nodes?page_size=-1",
+        "nodes?run=run-2",
+        "events?filter=x",
+        "events?filter.kinds.x=x",
+        "events?filter.kinds=x",
+        "events?stop_at_newest=yes",
+    ] {
+        let line = format!("GET /v1alpha1/runs/run-1/{query}");
+        is_error(&line, "", 400, "INVALID_ARGUMENT");
+    }
+    let line = "GET /v1alpha1/runs/run-1/events?after=1";
+    is_error(line, "", 400, "OUT_OF_RANGE");
+    let good = body(PING);
+    let unknown = good.replacen('{', "{\"x\":1,", 1);
+    for (line, body, problem) in [
+        ("POST /v1alpha1/runs", "[]", "no JSON object"),
+        ("POST /v1alpha1/runs", &unknown, "unrecognized field"),
+        ("POST /v1alpha1/runs?scenario=x", &good, "not in the query"),
+        (
+            "POST /v1alpha1/runs/run-1:play",
+            "{\"run\":\"run-2\"}",
+            "not the same",
+        ),
+    ] {
+        is_error(line, body, 400, "INVALID_ARGUMENT");
+        let (_, answer) = server.rest(line, body);
+        assert!(answer.to_string().contains(problem), "{answer}");
+    }
+    let long = body(&"x".repeat(4 << 20));
+    is_error("POST /v1alpha1/runs", &long, 429, "RESOURCE_EXHAUSTED");
+    let (_, answer) = server.rest("POST /v1alpha1/runs", &long);
+    assert!(answer.to_string().contains("4194304 octets"), "{answer}");
+    // Browsers send this to any website without asking it first, unlike JSON.
+    let token = format!("Authorization: Bearer {TOKEN}");
+    let headers = ["Host: localhost", &token, "Content-Type: text/plain"];
+    let (status, _) = server.send("POST /v1alpha1/runs", &headers, &body(PING));
+    assert_eq!(status, 400);
+}
+
+/// Goes through the definition, so that this also covers calls to come.
+#[tokio::test]
+async fn nobody_gets_anything_without_the_token() {
+    let server = Running::start(None);
+    let (_, run) = server.rest("POST /v1alpha1/runs", &body(PING));
+    assert_eq!(run["run"], "run-1");
+    let pool = DescriptorPool::decode(DEFINITION).unwrap();
+    let option = pool.get_extension_by_name("google.api.http").unwrap();
+    let service = pool.get_service_by_name(SERVICE).unwrap();
+    let mut client = server.channel().await;
+    let (wrong, longer) = (TOKEN.replace('a', "b"), format!("{TOKEN}x"));
+    let tokens = [
+        None,
+        Some(""),
+        Some(&*wrong),
+        Some(&TOKEN[1..]),
+        Some(&*longer),
+    ];
+    for method in service.methods() {
+        let options = method.options();
+        let rule = options.get_extension(&option);
+        let rule = rule.as_message().unwrap();
+        let line = ["get", "post", "delete"].into_iter().find_map(|verb| {
+            let path = rule.get_field_by_name(verb)?;
+            let path = path.as_str().filter(|path| !path.is_empty())?;
+            let path = path.replace("{run}", "run-1");
+            Some(format!("{} {path}", verb.to_uppercase()))
+        });
+        let line = line.unwrap();
+        for token in tokens {
+            let shown = token.map(|token| format!("Authorization: Bearer {token}"));
+            let mut headers = vec!["Host: localhost", "Content-Type: application/json"];
+            headers.extend(shown.as_deref());
+            let (status, answer) = server.send(&line, &headers, "");
+            assert_eq!(status, 401, "{line} {token:?}");
+            assert!(!answer.contains("run-1") && !answer.contains(TOKEN));
+
+            client.ready().await.unwrap();
+            let path = format!("/{SERVICE}/{}", method.name()).parse().unwrap();
+            let answer = client.unary(request(Vec::new(), token), path, Octets).await;
+            let status = answer.unwrap_err();
+            assert_eq!(status.code(), Code::Unauthenticated, "{line} {token:?}");
+        }
+    }
+    // Neither what does not exist nor another place for the token helps.
+    let in_query = format!("GET /v1alpha1/hello?access_token={TOKEN}");
+    for line in ["GET /", &in_query] {
+        assert_eq!(server.send(line, &["Host: localhost"], "").0, 401);
+    }
+    let right = format!("Authorization: Bearer {TOKEN}");
+    let basic = format!("Authorization: Basic {TOKEN}");
+    let digest = format!("Authorization: Digest {TOKEN}");
+    for headers in [
+        &["Host: localhost", &basic][..],
+        &["Host: localhost", &digest],
+        &["Host: localhost", &basic, &right],
+        &["Host: localhost", &right, &basic],
+    ] {
+        assert_eq!(server.send("GET /v1alpha1/hello", headers, "").0, 401);
+    }
+    // And none of that has changed anything.
+    let (_, runs) = server.rest("GET /v1alpha1/runs", "");
+    assert_eq!(runs, json!({ "runs": [run] }));
+}
+
+#[test]
+fn websites_cannot_call_even_with_the_token() {
+    let server = Running::start(None);
+    let token = format!("Authorization: Bearer {TOKEN}");
+    let own = format!("Host: {}", server.address);
+    let same = format!("Origin: http://{}", server.address);
+    for (headers, status) in [
+        (vec![&*own], 200),
+        (vec![&*own, &*same], 200),
+        (vec!["Host: core.example.org:80"], 200),
+        (
+            vec!["Host: CORE.example.org", "Origin: http://core.example.org"],
+            200,
+        ),
+        (vec![], 403),
+        (vec!["Host: evil.example"], 403),
+        (vec!["Host: localhost.evil.example"], 403),
+        (
+            vec!["Host: evil.example", "Origin: http://evil.example"],
+            403,
+        ),
+        (vec!["Host: localhost", "Host: localhost"], 403),
+        (vec![&*own, "Origin: http://evil.example"], 403),
+        (vec![&*own, "Origin: http://localhost"], 403),
+        (vec![&*own, "Origin: null"], 403),
+        (vec![&*own, &*same, "Origin: http://evil.example"], 403),
+    ] {
+        let all = [&*headers, &[&*token]].concat();
+        let (found, _) = server.send("GET /v1alpha1/hello", &all, "");
+        assert_eq!(found, status, "{headers:?}");
+    }
+    // A request can also name the core in its first line. HTTP/2 always does.
+    for (name, host, status) in [
+        ("localhost", "Host: localhost", 200),
+        ("localhost", "Host: evil.example", 403),
+        ("evil.example", "Host: localhost", 403),
+        ("evil.example", "Host: evil.example", 403),
+    ] {
+        let line = format!("GET http://{name}/v1alpha1/hello");
+        let (found, _) = server.send(&line, &[host, &token], "");
+        assert_eq!(found, status, "{name} {host}");
+    }
+}
+
+#[tokio::test]
+async fn grpc_plays_a_run_and_streams_its_events() {
+    let server = Running::start(None);
+    let mut client = server.channel().await;
+    let hello: HelloResponse = call(&mut client, "Hello", &HelloRequest {}).await.unwrap();
+    assert_ne!(hello.version, "");
+    let create = CreateRunRequest {
+        scenario: PING.to_owned(),
+    };
+    let run: Run = call(&mut client, "CreateRun", &create).await.unwrap();
+
+    // A stream waits while nothing happens, and others can call meanwhile on the same connection.
+    let all = StreamEventsRequest {
+        run: run.run.clone(),
+        ..StreamEventsRequest::default()
+    };
+    let mut answers = stream(&mut client, &all).await.unwrap();
+    let nothing = tokio::time::timeout(Duration::from_millis(100), answers.message()).await;
+    assert!(nothing.is_err());
+    let play = PlayRequest {
+        run: run.run.clone(),
+        ..PlayRequest::default()
+    };
+    let _: Run = call(&mut client, "Play", &play).await.unwrap();
+    let mut events = 0;
+    while let Some(answer) = answers.message().await.unwrap() {
+        events += StreamEventsResponse::decode(answer).unwrap().events.len();
+    }
+    assert_ne!(events, 0);
+    let run = server.wait_for_end(&run.run);
+    assert_eq!(run["events"], events.to_string());
+
+    let error = call::<Run>(&mut client, "CreateRun", &CreateRunRequest::default()).await;
+    assert_eq!(error.unwrap_err().code(), Code::InvalidArgument);
+    let long = CreateRunRequest {
+        scenario: "x".repeat(4 << 20),
+    };
+    let error = call::<Run>(&mut client, "CreateRun", &long).await;
+    assert_eq!(error.unwrap_err().code(), Code::OutOfRange);
+    let error = call::<Run>(&mut client, "Destroy", &play).await;
+    assert_eq!(error.unwrap_err().code(), Code::Unimplemented);
+    let wrong = StreamEventsRequest {
+        filter: Some(EventFilter {
+            kinds: vec!["nothing".to_owned()],
+            ..EventFilter::default()
+        }),
+        ..all
+    };
+    let error = stream(&mut client, &wrong).await;
+    assert_eq!(error.unwrap_err().code(), Code::InvalidArgument);
+}
+
+/// One reads nothing of a stream that is too long for all buffers, and one waits in vain.
+#[test]
+fn slow_clients_stop_nobody() {
+    let server = Running::start(None);
+    for run in ["run-1", "run-2"] {
+        assert_eq!(
+            server.rest("POST /v1alpha1/runs", &body(GROUPS)).1["run"],
+            run
+        );
+    }
+    let _silent = [server.stream("run-1"), server.stream("run-2")];
+    let (_, run) = server.rest("POST /v1alpha1/runs/run-1:play", "");
+    assert_eq!(run["state"], "RUN_STATE_PLAYING");
+    let run = server.wait_for_end("run-1");
+    assert_ne!(run["events"], "0");
+}
+
+#[test]
+fn there_is_a_limit_of_streams_and_each_ends_with_its_client() {
+    let server = Running::start(None);
+    server.rest("POST /v1alpha1/runs", &body(PING));
+    let mut streams: Vec<_> = (0..256).map(|_| server.stream("run-1")).collect();
+    assert!(streams.iter().all(|(_, status)| status == "HTTP/1.1 200"));
+    assert_eq!(server.stream("run-1").1, "HTTP/1.1 429");
+    streams.pop();
+    let start = Instant::now();
+    while server.stream("run-1").1 != "HTTP/1.1 200" {
+        assert!(start.elapsed() < Duration::from_secs(10));
+        thread::sleep(Duration::from_millis(10));
+    }
+}
+
+#[tokio::test]
+async fn encrypted_connections_need_the_right_certificate() {
+    let certified = rcgen::generate_simple_self_signed(["core.example.org".to_owned()]).unwrap();
+    let certificate = certified.cert.pem();
+    let key = certified.signing_key.serialize_pem();
+    let tls = Tls::new(certificate.as_bytes(), key.as_bytes()).unwrap();
+    let server = Running::start(Some(tls));
+
+    let endpoint = |trusted: &str| {
+        let tls = ClientTlsConfig::new()
+            .ca_certificate(Certificate::from_pem(trusted))
+            .domain_name("core.example.org");
+        let endpoint = Endpoint::from_shared(format!("https://{}", server.address)).unwrap();
+        endpoint.tls_config(tls).unwrap()
+    };
+    let mut client = Grpc::new(endpoint(&certificate).connect().await.unwrap());
+    let hello: HelloResponse = call(&mut client, "Hello", &HelloRequest {}).await.unwrap();
+    assert_ne!(hello.version, "");
+
+    let other = rcgen::generate_simple_self_signed(["core.example.org".to_owned()]).unwrap();
+    assert!(endpoint(&other.cert.pem()).connect().await.is_err());
+    // Whoever forgets the encryption gets nothing.
+    let mut plain = TcpStream::connect(server.address).unwrap();
+    let head = b"GET /v1alpha1/hello HTTP/1.1\r\nHost: localhost\r\n\r\n";
+    plain.write_all(head).unwrap();
+    let mut answer = Vec::new();
+    let read = plain.read_to_end(&mut answer);
+    assert!(read.is_err() || !answer.starts_with(b"HTTP"));
+
+    assert!(Tls::new(b"", key.as_bytes()).is_err());
+    assert!(Tls::new(certificate.as_bytes(), b"").is_err());
+    let foreign = other.signing_key.serialize_pem();
+    assert!(Tls::new(certificate.as_bytes(), foreign.as_bytes()).is_err());
+}
+
+#[test]
+fn other_machines_cannot_reach_it_without_encryption() {
+    for listen in ["0.0.0.0:0", "[::]:0", "192.0.2.1:0"] {
+        let refused = Server::open(Settings {
+            listen: listen.parse().unwrap(),
+            names: Vec::new(),
+            token: Token::new(TOKEN.to_owned()).unwrap(),
+            tls: None,
+        });
+        let error = refused.unwrap_err();
+        assert_eq!(error.kind(), std::io::ErrorKind::InvalidInput, "{listen}");
+    }
+}
+
+#[test]
+fn it_ends_although_clients_wait() {
+    let server = Running::start(None);
+    server.rest("POST /v1alpha1/runs", &body(PING));
+    let _waiting = server.stream("run-1");
+    let start = Instant::now();
+    drop(server);
+    assert!(start.elapsed() < Duration::from_secs(5));
+}

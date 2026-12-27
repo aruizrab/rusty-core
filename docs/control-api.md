@@ -1,0 +1,131 @@
+# The control API
+
+`rusty-core serve` offers simulated runs to programs: scripts, agents and, later, the web console. They create runs,
+let them play and pause, and read the state of each node and every event while it happens. The API is the same over gRPC and REST.
+
+**It can still change with every release.** So far, it plays, pauses and shows runs. Saving, forking and changing them
+[comes next](goals.md#a-live-core-runs-in-the-browser).
+
+## Try it
+
+```sh
+rusty-core serve
+```
+
+```text
+listening at http://127.0.0.1:5117
+token 0f1e...
+```
+
+It goes on until it is interrupted with Ctrl+C or gets the signal TERM. The runs are only in its memory, so they are gone then.
+
+Every call needs the token. In another terminal, with curl 7.82 or later and [jq](https://jqlang.org):
+
+```sh
+token=...    # From the output above.
+api=http://127.0.0.1:5117/v1alpha1
+call() { curl -sS -H "Authorization: Bearer $token" "$@"; }
+
+jq -Rs '{scenario: .}' scenarios/one-ping.yaml | call --json @- "$api/runs"    # It is run-1, and paused.
+call -X POST "$api/runs/run-1:play"
+call "$api/runs/run-1" | jq .state,.registered_phones
+call "$api/runs/run-1/nodes?kinds=NODE_KIND_PHONE" | jq .nodes
+call -N "$api/runs/run-1/events?filter.kinds=sent&filter.interfaces=n1" | jq -c '.result.events[] | [.time_ns, .node, .name]'
+call -X DELETE "$api/runs/run-1"
+```
+
+## Calls
+
+[`control.proto`](../crates/portable/control/proto/rusty_core/control/v1alpha1/control.proto) is the definition, with a
+comment for each call and field.
+
+| Call | REST | Does |
+|---|---|---|
+| `Hello` | `GET /v1alpha1/hello` | Says the version, what this core can do and its limits. Call it first |
+| `CreateRun` | `POST /v1alpha1/runs` | Makes a run from the text of a [scenario](scenarios.md). It starts paused |
+| `ListRuns` | `GET /v1alpha1/runs` | Lists the runs |
+| `GetRun` | `GET /v1alpha1/runs/{run}` | Shows one: its time, and how many phones are registered |
+| `DeleteRun` | `DELETE /v1alpha1/runs/{run}` | Ends a run and forgets it |
+| `Play` | `POST /v1alpha1/runs/{run}:play` | Lets it go on, at the `speed` that you want and until the time that you want |
+| `Pause` | `POST /v1alpha1/runs/{run}:pause` | Stops its time |
+| `ListNodes` | `GET /v1alpha1/runs/{run}/nodes` | Shows the state of its functions, gNBs and phones, page by page |
+| `StreamEvents` | `GET /v1alpha1/runs/{run}/events` | Streams what happens, from the start or from a cursor on |
+
+An event has the columns of the [event tables](datasets.md) of a recording, with the same content.
+
+**Streams.** The core keeps the newest events of each run, up to a limit of memory. A stream starts with the oldest, and each answer
+has a `cursor`. If the connection breaks, go on with `after=<cursor>`. A reader that is too slow misses events, and
+`dropped` says how many. An answer without events only says how far the stream is.
+
+### REST
+
+- With `GET` and `DELETE`, fields are in the query: `page_size=10`, `filter.kinds=sent`. Repeat a name for a list.
+- With `POST`, they are in a JSON object, sent with `Content-Type: application/json`.
+- Answers have the names of the definition. As in all JSON made from protobuf, numbers of 64 bits are text, and octets are Base64.
+- A stream has one JSON object per line: `{"result": ...}`, or `{"error": ...}` as the last one if it fails.
+- Errors have a status of HTTP and `{"error": {"code": 404, "status": "NOT_FOUND", "message": "..."}}`.
+
+### gRPC
+
+Make a client from the definition with the tools of your language. For Python:
+
+```sh
+pip install grpcio-tools
+proto=crates/portable/control/proto
+python3 -m grpc_tools.protoc -I "$proto" --python_out=. --grpc_python_out=. \
+  "$proto"/rusty_core/control/v1alpha1/control.proto "$proto"/google/api/*.proto
+```
+
+```python
+import sys
+
+import grpc
+from rusty_core.control.v1alpha1 import control_pb2 as api, control_pb2_grpc
+
+core = control_pb2_grpc.ControlServiceStub(grpc.insecure_channel("127.0.0.1:5117"))
+token = [("authorization", f"Bearer {sys.argv[1]}")]
+with open("scenarios/one-ping.yaml") as file:
+    run = core.CreateRun(api.CreateRunRequest(scenario=file.read()), metadata=token).run
+core.Play(api.PlayRequest(run=run), metadata=token)
+for answer in core.StreamEvents(api.StreamEventsRequest(run=run), metadata=token):
+    for event in answer.events:
+        print(event.time_ns, event.node, event.kind, event.name)
+```
+
+## Configuration
+
+`rusty-core serve server.yaml` reads this file. Only `format` has to be there:
+
+```yaml
+format: 1
+listen: 127.0.0.1:5117     # The address and the port. This is the default.
+names: [core.example.org]  # Names of the machine under which clients reach it, besides localhost.
+token_file: token          # A file with the token. By default, there is a new token for each start.
+tls:                       # Needed for every address that other machines can reach.
+  certificate: cert.pem    # The certificate, and those between it and one that clients trust.
+  key: key.pem             # Its private key, without a password.
+```
+
+Files are found from the directory of the configuration. Both kinds of files with secrets should be readable only for you:
+
+```sh
+(umask 077 && openssl rand -hex 32 >token)
+```
+
+## Who can use it
+
+**Whoever has the token can do everything that the API can do.** There are no roles yet
+([#195](https://github.com/aruizrab/rusty-core/issues/195)).
+
+- By default, only programs on the same machine reach it, and they need the token too, because others can use the same machine.
+- It refuses to listen where other machines could reach it without TLS, because they could read the token on its way. It speaks TLS 1.3.
+- A website could try to reach the core through your browser. So requests are refused if they come from a page of
+  another origin, or ask for a name that is not in `names`. If you see `403`, use the address or add the name.
+- No answer has a key of a phone. But the test keys of a simulation follow from its seed, which `GetRun` shows. So never use
+  them for anything else.
+
+The core refuses more than 8 runs, 256 streams or 512 connections at the same time, and scenarios with more than 10,000
+phones, 200 gNBs or 50 faults. A run in which more than 200,000 messages and timers wait fails, and `problem` says so.
+`Hello` lists all limits of runs.
+A client that has not shown the token 10 seconds after it connected is disconnected. Others on the network can still keep
+new clients out by opening connections all the time, so let only those reach the port who should.

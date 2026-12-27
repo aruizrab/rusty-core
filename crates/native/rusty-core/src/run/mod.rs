@@ -3,11 +3,8 @@
 //! One thread runs all functions (ADR 15). Others only read the sockets.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::fmt;
-use std::fs;
 use std::io::{self, Write};
 use std::net::IpAddr;
-use std::os::unix::fs::PermissionsExt as _;
 use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -17,7 +14,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use rusty_core_codec::traffic::{IpPacket, TunnelDatagram};
 use rusty_core_dataset::{CurrentMetrics, Recorder};
 use rusty_core_node::{EventKind, NodeId, Observer, RunEvent, Time};
-use rusty_core_scenario::{Access, Configuration, KeyFile, LiveCapture, Problem, SctpChoice};
+use rusty_core_scenario::{Access, Configuration, KeyFile, LiveCapture, SctpChoice};
 use rusty_core_sctp::Config;
 use rusty_core_setup::{
     AMF, AnyNode, Between, Event, INTERNET, LiveCore, Message, Timer, UPF, outside_address,
@@ -29,6 +26,7 @@ use signal_hook::consts::{SIGINT, SIGTERM};
 
 use crate::record::Recording;
 use crate::sim::Printer;
+use crate::{explain, read, warn, warn_if_others_can_read};
 use randomness::System;
 
 mod complaints;
@@ -64,13 +62,7 @@ pub(crate) fn run(
     let parsed = Configuration::parse(&yaml).map_err(|found| explain(configuration, &found))?;
     let secrets = read(keys)?;
     let secrets = KeyFile::parse(&secrets, &parsed).map_err(|found| explain(keys, &found))?;
-    if others_can_read(keys) {
-        warn(format_args!(
-            "other users of this machine can read {0}, which holds keys. \
-             To solve it, run chmod 600 {0}",
-            keys.display()
-        ));
-    }
+    warn_if_others_can_read(keys, "keys");
     if parsed.gnbs.is_none() && !is_local(&parsed) {
         warn(format_args!(
             "every machine that reaches this one can attach as a gNB. To solve it, list yours \
@@ -435,17 +427,6 @@ fn sctp_config() -> Config {
     }
 }
 
-fn read(path: &Path) -> Result<String, String> {
-    fs::read_to_string(path).map_err(|error| format!("{}: {error}", path.display()))
-}
-
-/// What is wrong with a file, one problem per line.
-fn explain(path: &Path, problems: &[Problem]) -> String {
-    let file = path.display();
-    let lines: Vec<_> = problems.iter().map(|it| format!("{file}:{it}")).collect();
-    lines.join("\n")
-}
-
 /// What a recording reveals about phones.
 const fn personal_data(capture: &LiveCapture) -> &'static str {
     match (capture.real_identities, capture.user_packets) {
@@ -464,18 +445,6 @@ const fn personal_data(capture: &LiveCapture) -> &'static str {
 fn is_local(configuration: &Configuration) -> bool {
     let n2 = &configuration.n2.addresses;
     configuration.n3_address.is_loopback() && n2.iter().all(IpAddr::is_loopback)
-}
-
-fn others_can_read(path: &Path) -> bool {
-    fs::metadata(path).is_ok_and(|data| data.permissions().mode() & 0o077 != 0)
-}
-
-fn warn(text: fmt::Arguments<'_>) {
-    #[expect(
-        clippy::let_underscore_must_use,
-        reason = "the core matters more than a warning that nobody can read"
-    )]
-    let _ = writeln!(io::stderr(), "warning: {text}");
 }
 
 #[cfg(test)]

@@ -589,6 +589,42 @@ fn a_filter_leaves_out_what_does_not_fit() {
     }
 }
 
+/// Otherwise, each step of a run would tell everybody that there was nothing for them.
+#[test]
+fn a_stream_without_events_that_fit_says_little() {
+    let mut control = Control::default();
+    let run = create(&mut control, PING).unwrap().run;
+    let request = StreamEventsRequest {
+        filter: Some(EventFilter {
+            nodes: vec!["nobody".to_owned()],
+            ..EventFilter::default()
+        }),
+        stop_at_newest: false,
+        ..all(&run)
+    };
+    let stream = control.subscribe("StreamEvents", &request.encode_to_vec());
+    let mut stream = stream.unwrap();
+    play(&mut control, &run, None, None).unwrap();
+    let mut answers = Vec::new();
+    loop {
+        control.advance(Duration::ZERO, 10);
+        match control.next(&mut stream).unwrap() {
+            Next::Answer(answer) => {
+                answers.push(StreamEventsResponse::decode(&*answer).unwrap());
+            }
+            Next::Wait => {}
+            Next::End => break,
+        }
+    }
+    // Only how far it came, to go on from there.
+    let events = get(&mut control, &run).unwrap().events;
+    let expected = StreamEventsResponse {
+        cursor: events,
+        ..StreamEventsResponse::default()
+    };
+    assert_eq!(answers, [expected]);
+}
+
 /// Every node or event is compared with it, while all others wait.
 #[test]
 fn long_lists_are_refused() {

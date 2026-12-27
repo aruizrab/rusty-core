@@ -100,6 +100,7 @@ The [documentation](docs/README.md) is in this repository, so each release has t
 | Try it | [Quick start](docs/quick-start.md) |
 | Write your own experiment | [Scenarios](docs/scenarios.md) |
 | Use the recorded data | [Datasets](docs/datasets.md) |
+| Control runs from your own programs | [Control API](docs/control-api.md) |
 | Know how it is built | [Architecture](docs/architecture.md) |
 | See where it goes | [Goals](docs/goals.md) and [roadmap](ROADMAP.md) |
 

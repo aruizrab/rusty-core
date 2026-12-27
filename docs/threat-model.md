@@ -38,8 +38,8 @@ what [#369](https://github.com/aruizrab/rusty-core/issues/369) lists is done. Lo
 | Another user or program on the same machine | Sends to the ports of `run`, also when only this machine reaches them. Reads recordings, if the user's system lets others read new files | No. `run` does not warn about it, except when others can read the file with keys ([#518](https://github.com/aruizrab/rusty-core/issues/518)) |
 | Another network (planned): another operator, 4G or voice | Serves our phones, or sends us theirs | No. It may act only for itself, after it proved who it is |
 | Core function | Serves the other functions | Yes in one process. Between processes only after it proved who it is (planned) |
-| Person or AI agent on the control API (planned) | Reads state, operates the core, changes the experiment | As far as their role goes |
-| Other websites in the user's browser (planned) | Try to reach a core on the same computer | No |
+| Person or AI agent on the control API | Reads state and plays runs. Later, changes the experiment | With the token, completely. Roles are planned |
+| Other websites in the user's browser | Try to reach a core on the same computer | No |
 | Maintainer | Directs, makes official releases | Yes |
 | AI agent that develops | Writes, reviews and merges with the maintainer's access | Within [GOVERNANCE.md](../GOVERNANCE.md). It can be deceived |
 | Contributor, and anyone who writes on GitHub | Proposes code and text | No, until it is reviewed |
@@ -61,6 +61,8 @@ what [#369](https://github.com/aruizrab/rusty-core/issues/369) lists is done. Lo
 | N2 (SCTP 38412) and N3 (UDP 2152) | Only in programs that were built with `run`. Whoever reaches the ports can send to them, or only the gNBs on a list. Without a configured address, that is only the same machine | [run.md](run.md) |
 | Configuration and keys of `run` | Two YAML files, read whole and checked before a socket opens. It warns if others can read the keys | [run.md](run.md#configuration) |
 | N6 to real networks | Only in programs that were built with `run`, and only if the configuration opens it. Pings, UDP and TCP of phones, from ordinary sockets of the program, or all their IPv4 packets through a TUN device that somebody made for it | [run.md](run.md#real-networks) |
+| Control API: gRPC and REST on one TCP port, 5117 by default | Only while `serve` runs. Calls to create, play and read simulated runs. Whoever reaches the port can send to it, but only holders of the token get an answer to a call. Without a configuration, only the same machine reaches it, and elsewhere it needs TLS | [control-api.md](control-api.md) |
+| Configuration, token and TLS key of `serve` | Files, read before a socket opens. It warns if others can read the token or the key | [control-api.md](control-api.md#configuration) |
 | Measurements for Prometheus (TCP 9464) | Only in programs that were built with `run`, and only if the configuration opens it. Whoever reaches the port can read them, by default only the same machine | [run.md](run.md#prometheus) |
 | Release files | Signed programs for Linux, published since v0.2.0 | [README.md](../README.md#download-and-verify) |
 | Container image | Only built by users themselves. It has no shell, runs as a normal user and can use only `NET_RAW`. The keys in `deploy` are public, for simulators on the same machine | [container.md](container.md) |
@@ -72,7 +74,6 @@ what [#369](https://github.com/aruizrab/rusty-core/issues/369) lists is done. Lo
 | N2 (SCTP 38412) and N3 (UDP 2152) in released programs | Outside simulators connect to the core | Whoever reaches the port, or whoever has an address on the list of gNBs | The network around it. Encryption is [left to the operator](run.md#who-may-attach) |
 | Recordings opened in the console | A saved run opens in the browser | Whoever made the recording | [#299](https://github.com/aruizrab/rusty-core/issues/299) |
 | Published container image | Outside simulators connect to the core | | Signed provenance ([#460](https://github.com/aruizrab/rusty-core/issues/460)) |
-| Control API: gRPC and REST | A live core runs in the browser | Whoever reaches the port, and websites in the user's browser | Local machine only, a token for every caller, TLS beyond that machine, checks of `Host` and `Origin` ([#52](https://github.com/aruizrab/rusty-core/issues/52), [#61](https://github.com/aruizrab/rusty-core/issues/61)) |
 | Core on the landing page | A live core runs in the browser | The visitor, for themselves | The browser's sandbox |
 | MCP, for AI agents | AI agents operate the core | Agents, and texts that they read | Roles, a policy and an audit log ([#194](https://github.com/aruizrab/rusty-core/issues/194), [#195](https://github.com/aruizrab/rusty-core/issues/195), [#196](https://github.com/aruizrab/rusty-core/issues/196)) |
 | Python package for reinforcement learning, and text exported for language models | AI agents operate the core | The user. The text holds what came from phones and gNBs | The same limits as for a scenario ([#300](https://github.com/aruizrab/rusty-core/issues/300)), and no keys in the text ([#198](https://github.com/aruizrab/rusty-core/issues/198)) |
@@ -139,8 +140,9 @@ missing.
 
 | Threat | Likely | Damage | What stands in the way | Missing |
 |---|---|---|---|---|
-| Someone on the network, or another user of the computer, reads identities and traffic or operates the core | High | **High** | Not built yet | **[#52](https://github.com/aruizrab/rusty-core/issues/52)** |
-| A website drives the core on the user's computer | Medium | **High** | Not built yet | **[#61](https://github.com/aruizrab/rusty-core/issues/61)**, **[#52](https://github.com/aruizrab/rusty-core/issues/52)** |
+| Someone on the network, or another user of the computer, reads identities and traffic or operates the core | High | **High** | [Every call needs a token](control-api.md#who-can-use-it), compared in constant time. By default it has 256 random bits, and is only in the output of the program. A test goes through all calls of the definition without it. Other machines reach the core only with TLS 1.3. Whoever sees the terminal or the memory of the user has the token | |
+| A website drives the core on the user's computer | Medium | **High** | It does not have the token. Even with it, requests from pages of other origins are refused, and those for a name that is not configured, which is how a website pretends that the core is a part of it | **[#61](https://github.com/aruizrab/rusty-core/issues/61)** for the console |
+| Someone uses up the core through the API | Medium | Medium | Without the token: 512 connections, each for 10 seconds. Whoever opens new ones all the time keeps clients out, but does not stop the runs. With it: limits of runs, phones, streams, the length of requests and the memory for events, and long work is cut into short pieces | [#300](https://github.com/aruizrab/rusty-core/issues/300) |
 | Someone does more than their role allows | Medium | **High** | Not built yet | **[#195](https://github.com/aruizrab/rusty-core/issues/195)** |
 | Text from the network, such as the name of a node, gives orders to an AI agent | High | **High** | Not built yet | **[#194](https://github.com/aruizrab/rusty-core/issues/194)**, **[#195](https://github.com/aruizrab/rusty-core/issues/195)** |
 | Someone hides what they did | Low | Medium | Not built yet | [#196](https://github.com/aruizrab/rusty-core/issues/196) |

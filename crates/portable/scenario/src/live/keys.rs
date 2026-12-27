@@ -12,8 +12,8 @@ use rusty_core_types::{Snssai, Supi};
 use serde::Deserialize;
 use serde_saphyr::{Location, Spanned};
 
-use super::{Configuration, check_format};
-use crate::file::{self, Problems};
+use super::Configuration;
+use crate::file::{self, Problems, check_format};
 use crate::{Authentication, Problem};
 
 /// The subscribers of a core in real time, and the keys that reveal concealed identities.

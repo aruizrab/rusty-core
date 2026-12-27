@@ -1,0 +1,407 @@
+//! REST, made from the options of each call in the definition.
+//!
+//! It works as `google.api.http` describes, with the parts of it that the definition uses. JSON
+//! has the names of fields as they are in the definition, which are also those of datasets.
+
+use std::borrow::Cow;
+
+use bytes::Bytes;
+use futures_util::StreamExt as _;
+use http::header::{ALLOW, CACHE_CONTROL, CONTENT_TYPE, WWW_AUTHENTICATE, X_CONTENT_TYPE_OPTIONS};
+use http::request::Parts;
+use http::{HeaderValue, Method, Response, StatusCode};
+use http_body::Frame;
+use http_body_util::{BodyExt as _, LengthLimitError, Limited, StreamBody};
+use hyper::body::Incoming;
+use percent_encoding::percent_decode_str;
+use prost_reflect::prost::Message as _;
+use prost_reflect::{
+    DescriptorPool, DeserializeOptions, DynamicMessage, Kind, MessageDescriptor, MethodDescriptor,
+    SerializeOptions, ServiceDescriptor,
+};
+use rusty_core_control::DEFINITION;
+use serde_json::{Map, Value, json};
+use tonic::body::Body;
+use tonic::{Code, Status};
+
+use crate::core::Core;
+use crate::listen::MAX_REQUEST;
+
+const SERVICE: &str = "rusty_core.control.v1alpha1.ControlService";
+const JSON: HeaderValue = HeaderValue::from_static("application/json");
+/// JSON with one value per line.
+const LINES: HeaderValue = HeaderValue::from_static("application/x-ndjson");
+
+/// All calls, and how they look in REST.
+pub(crate) struct Routes {
+    service: ServiceDescriptor,
+    routes: Vec<Route>,
+}
+
+struct Route {
+    verb: Method,
+    path: Vec<Segment>,
+    /// What follows the path after a colon.
+    action: Option<String>,
+    /// Whether the fields are in the body, and not in the query.
+    has_body: bool,
+    method: MethodDescriptor,
+}
+
+enum Segment {
+    Word(String),
+    Field(String),
+}
+
+impl Routes {
+    /// Reads the definition, which is a part of this program.
+    ///
+    /// # Panics
+    ///
+    /// If the definition has something that is not supported here. A test looks at all of it.
+    pub(crate) fn new() -> Self {
+        let pool = DescriptorPool::decode(DEFINITION).expect("the definition is complete");
+        let service = pool.get_service_by_name(SERVICE);
+        let service = service.expect("the definition has the service");
+        let option = pool.get_extension_by_name("google.api.http");
+        let option = option.expect("the definition imports the option");
+        let routes = service.methods().map(|method| {
+            let options = method.options();
+            let rule = options.get_extension(&option);
+            let rule = rule.as_message().expect("the option is a message");
+            let text = |field| match rule.get_field_by_name(field).as_deref() {
+                Some(prost_reflect::Value::String(text)) if !text.is_empty() => Some(text.clone()),
+                _ => None,
+            };
+            let verbs = [
+                ("get", Method::GET),
+                ("post", Method::POST),
+                ("delete", Method::DELETE),
+            ];
+            let mut verbs = verbs.into_iter();
+            let found = verbs.find_map(|(field, verb)| Some((verb, text(field)?)));
+            let (verb, template) = found.expect("each call has a path");
+            let body = text("body");
+            assert!(body.is_none() || body.as_deref() == Some("*"));
+            Route::new(verb, &template, body.is_some(), method)
+        });
+        Self {
+            routes: routes.collect(),
+            service,
+        }
+    }
+
+    pub(crate) const fn service(&self) -> &ServiceDescriptor {
+        &self.service
+    }
+
+    /// Finds the call for a path, with the fields that are in the path.
+    fn find(&self, verb: &Method, path: &str) -> Result<(&Route, Map<String, Value>), Failure> {
+        let fits = self.routes.iter().filter_map(|route| {
+            let fields = route.fields(path)?;
+            Some((route, fields))
+        });
+        let fits: Vec<_> = fits.collect();
+        if fits.is_empty() {
+            let message = format!("there is nothing at {path:?}");
+            return Err(Status::not_found(message).into());
+        }
+        let verbs = fits.iter().map(|(route, _)| route.verb.as_str());
+        let verbs = verbs.collect::<Vec<_>>().join(", ");
+        let mut fits = fits.into_iter();
+        fits.find(|(route, _)| route.verb == verb)
+            .ok_or(Failure::Verb(verbs))
+    }
+}
+
+impl Route {
+    fn new(verb: Method, template: &str, has_body: bool, method: MethodDescriptor) -> Self {
+        let (path, action) = match template.rsplit_once(':') {
+            Some((path, action)) => (path, Some(action.to_owned())),
+            None => (template, None),
+        };
+        let path = path.trim_start_matches('/').split('/').map(|segment| {
+            let field = segment
+                .strip_prefix('{')
+                .and_then(|it| it.strip_suffix('}'));
+            field.map_or_else(
+                || Segment::Word(segment.to_owned()),
+                |field| Segment::Field(field.to_owned()),
+            )
+        });
+        Self {
+            verb,
+            path: path.collect(),
+            action,
+            has_body,
+            method,
+        }
+    }
+
+    /// The fields in a path, or nothing if it is not for this call.
+    fn fields(&self, path: &str) -> Option<Map<String, Value>> {
+        let path = path.strip_prefix('/')?;
+        let path = match &self.action {
+            Some(action) => path.strip_suffix(action.as_str())?.strip_suffix(':')?,
+            // The other call that this path is for has an action.
+            None if path.contains(':') => return None,
+            None => path,
+        };
+        let mut fields = Map::new();
+        let mut segments = path.split('/');
+        for expected in &self.path {
+            let found = segments.next()?;
+            match expected {
+                Segment::Word(word) => {
+                    if word != found {
+                        return None;
+                    }
+                }
+                Segment::Field(field) => {
+                    let value = percent_decode_str(found).decode_utf8().ok()?;
+                    if value.is_empty() {
+                        return None;
+                    }
+                    fields.insert(field.clone(), Value::String(value.into_owned()));
+                }
+            }
+        }
+        segments.next().is_none().then_some(fields)
+    }
+}
+
+/// Why a request got no answer.
+enum Failure {
+    Status(Status),
+    /// The path exists, but only with these verbs.
+    Verb(String),
+}
+
+impl From<Status> for Failure {
+    fn from(status: Status) -> Self {
+        Self::Status(status)
+    }
+}
+
+/// Answers a request whose sender may call.
+pub(crate) async fn answer(
+    request: &Parts,
+    body: Incoming,
+    routes: &Routes,
+    core: Core,
+) -> Response<Body> {
+    match try_answer(request, body, routes, core).await {
+        Ok(response) => response,
+        Err(Failure::Status(status)) => failure(&status),
+        Err(Failure::Verb(verbs)) => {
+            let message = format!("this path only works with {verbs}");
+            let status = StatusCode::METHOD_NOT_ALLOWED;
+            let mut response = respond(
+                status,
+                JSON,
+                line(&error(status, "UNIMPLEMENTED", &message)),
+            );
+            if let Ok(verbs) = verbs.try_into() {
+                response.headers_mut().insert(ALLOW, verbs);
+            }
+            response
+        }
+    }
+}
+
+async fn try_answer(
+    request: &Parts,
+    body: Incoming,
+    routes: &Routes,
+    core: Core,
+) -> Result<Response<Body>, Failure> {
+    let (route, fields) = routes.find(&request.method, request.uri.path())?;
+    let mut message = if route.has_body {
+        read(request, body).await?
+    } else {
+        Map::new()
+    };
+    let input = route.method.input();
+    let query = request.uri.query().unwrap_or_default();
+    if route.has_body && !query.is_empty() {
+        let reason = "the fields of this call belong in the body, not in the query";
+        return Err(Status::invalid_argument(reason).into());
+    }
+    for (name, value) in form_urlencoded::parse(query.as_bytes()) {
+        add(&mut message, &input, &name, value)?;
+    }
+    for (field, value) in fields {
+        let both = message.insert(field.clone(), value.clone());
+        if both.is_some_and(|other| other != value) {
+            let reason = format!("{field} is not the same as in the path");
+            return Err(Status::invalid_argument(reason).into());
+        }
+    }
+    let options = DeserializeOptions::new().deny_unknown_fields(true);
+    let message = DynamicMessage::deserialize_with_options(input, Value::Object(message), &options)
+        .map_err(|error| Status::invalid_argument(format!("cannot read the request: {error}")))?;
+    let message = Bytes::from(message.encode_to_vec());
+
+    let (name, output) = (route.method.name(), route.method.output());
+    if !route.method.is_server_streaming() {
+        let answer = core.call(name, message).await?;
+        let mut answer = to_json(&output, &answer)?;
+        answer.push(b'\n');
+        return Ok(respond(StatusCode::OK, JSON, answer.into()));
+    }
+    let answers = core.stream(name, message).await?;
+    let lines = answers.map(move |answer| {
+        // The status of the response is long gone, so each line says whether it is an error.
+        let answer = answer.and_then(|answer| to_json(&output, &answer));
+        let line = match answer {
+            Ok(answer) => [b"{\"result\":", &*answer, b"}\n"].concat().into(),
+            Err(status) => line(&describe(&status)),
+        };
+        Ok::<_, Status>(Frame::data(line))
+    });
+    let body = Body::new(StreamBody::new(lines));
+    Ok(respond_with(StatusCode::OK, LINES, body))
+}
+
+/// Reads the fields in the body.
+async fn read(request: &Parts, body: Incoming) -> Result<Map<String, Value>, Status> {
+    let body = Limited::new(body, MAX_REQUEST).collect().await;
+    let body = body.map_err(|error| {
+        if error.is::<LengthLimitError>() {
+            let message = format!("a request can have {MAX_REQUEST} octets");
+            Status::resource_exhausted(message)
+        } else {
+            Status::invalid_argument("the request broke off")
+        }
+    })?;
+    let body = body.to_bytes();
+    if body.is_empty() {
+        return Ok(Map::new());
+    }
+    let content = request.headers.get(CONTENT_TYPE);
+    let content = content.and_then(|content| content.to_str().ok());
+    let content = content.and_then(|content| content.split(';').next());
+    if !content.is_some_and(|content| content.trim().eq_ignore_ascii_case("application/json")) {
+        let message = "the body has to be JSON, with `Content-Type: application/json`";
+        return Err(Status::invalid_argument(message));
+    }
+    serde_json::from_slice(&body)
+        .map_err(|error| Status::invalid_argument(format!("the body is no JSON object: {error}")))
+}
+
+/// Adds a field from the query, such as `filter.kinds=sent`.
+fn add(
+    message: &mut Map<String, Value>,
+    descriptor: &MessageDescriptor,
+    name: &str,
+    value: Cow<'_, str>,
+) -> Result<(), Status> {
+    let wrong = |problem| Status::invalid_argument(format!("{name:?} in the query {problem}"));
+    let (first, rest) = match name.split_once('.') {
+        Some((first, rest)) => (first, Some(rest)),
+        None => (name, None),
+    };
+    let field = descriptor
+        .get_field_by_name(first)
+        .ok_or_else(|| wrong("is not a field of this call"))?;
+    let kind = field.kind();
+    if let (Some(rest), Kind::Message(inner), false) = (rest, &kind, field.is_list()) {
+        let entry = message.entry(first).or_insert_with(|| json!({}));
+        let entry = entry.as_object_mut();
+        let entry = entry.ok_or_else(|| wrong("is there twice"))?;
+        return add(entry, inner, rest, value);
+    }
+    let value = match kind {
+        Kind::Message(_) => return Err(wrong("needs the name of a field in it, after a dot")),
+        _ if rest.is_some() => return Err(wrong("is not a field of this call")),
+        Kind::Bool => match &*value {
+            "true" => Value::Bool(true),
+            "false" => Value::Bool(false),
+            _ => return Err(wrong("has to be true or false")),
+        },
+        // JSON of protobuf also takes numbers as text.
+        _ => Value::String(value.into_owned()),
+    };
+    if field.is_list() {
+        let list = message.entry(first).or_insert_with(|| json!([]));
+        if let Some(list) = list.as_array_mut() {
+            list.push(value);
+        }
+    } else if message.insert(first.to_owned(), value).is_some() {
+        return Err(wrong("is there twice"));
+    }
+    Ok(())
+}
+
+fn to_json(descriptor: &MessageDescriptor, message: &[u8]) -> Result<Vec<u8>, Status> {
+    let internal = |error: &dyn std::fmt::Display| {
+        Status::internal(format!("the answer does not fit the definition: {error}"))
+    };
+    let message = DynamicMessage::decode(descriptor.clone(), message);
+    let message = message.map_err(|error| internal(&error))?;
+    // Fields that are zero are there too, so that nobody has to know what is missing.
+    let options = SerializeOptions::new()
+        .skip_default_fields(false)
+        .use_proto_field_name(true);
+    let mut json = Vec::new();
+    message
+        .serialize_with_options(&mut serde_json::Serializer::new(&mut json), &options)
+        .map_err(|error| internal(&error))?;
+    Ok(json)
+}
+
+/// The answer to a call that failed.
+pub(crate) fn failure(status: &Status) -> Response<Body> {
+    let mut response = respond(kind(status.code()).0, JSON, line(&describe(status)));
+    if status.code() == Code::Unauthenticated {
+        let how = HeaderValue::from_static("Bearer");
+        response.headers_mut().insert(WWW_AUTHENTICATE, how);
+    }
+    response
+}
+
+fn describe(status: &Status) -> Value {
+    let (code, name) = kind(status.code());
+    error(code, name, status.message())
+}
+
+/// In the form that APIs of Google use too.
+fn error(code: StatusCode, name: &str, message: &str) -> Value {
+    json!({ "error": { "code": code.as_u16(), "status": name, "message": message } })
+}
+
+/// The status of HTTP for one of gRPC, as `google.rpc.Code` says, and its name there.
+const fn kind(code: Code) -> (StatusCode, &'static str) {
+    match code {
+        Code::InvalidArgument => (StatusCode::BAD_REQUEST, "INVALID_ARGUMENT"),
+        Code::FailedPrecondition => (StatusCode::BAD_REQUEST, "FAILED_PRECONDITION"),
+        Code::OutOfRange => (StatusCode::BAD_REQUEST, "OUT_OF_RANGE"),
+        Code::Unauthenticated => (StatusCode::UNAUTHORIZED, "UNAUTHENTICATED"),
+        Code::PermissionDenied => (StatusCode::FORBIDDEN, "PERMISSION_DENIED"),
+        Code::NotFound => (StatusCode::NOT_FOUND, "NOT_FOUND"),
+        Code::ResourceExhausted => (StatusCode::TOO_MANY_REQUESTS, "RESOURCE_EXHAUSTED"),
+        Code::Unimplemented => (StatusCode::NOT_IMPLEMENTED, "UNIMPLEMENTED"),
+        Code::Unavailable => (StatusCode::SERVICE_UNAVAILABLE, "UNAVAILABLE"),
+        Code::DeadlineExceeded => (StatusCode::GATEWAY_TIMEOUT, "DEADLINE_EXCEEDED"),
+        _ => (StatusCode::INTERNAL_SERVER_ERROR, "INTERNAL"),
+    }
+}
+
+fn line(value: &Value) -> Bytes {
+    Bytes::from(format!("{value}\n"))
+}
+
+fn respond(status: StatusCode, content: HeaderValue, body: Bytes) -> Response<Body> {
+    respond_with(status, content, Body::new(http_body_util::Full::new(body)))
+}
+
+fn respond_with(status: StatusCode, content: HeaderValue, body: Body) -> Response<Body> {
+    let mut response = Response::new(body);
+    *response.status_mut() = status;
+    let headers = response.headers_mut();
+    headers.insert(CONTENT_TYPE, content);
+    // Browsers and proxies must not keep what only holders of the token may see.
+    headers.insert(CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    headers.insert(X_CONTENT_TYPE_OPTIONS, HeaderValue::from_static("nosniff"));
+    response
+}

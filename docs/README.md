@@ -6,6 +6,7 @@
 - [Scenarios](scenarios.md): the file that describes an experiment, and its [JSON Schema](scenario.schema.json).
 - [Playing](playing.md): pause, step, save and fork a run, or watch it in real time.
 - [Datasets](datasets.md): the files of a recorded run, every column and measurement, and what labels miss.
+- [Control API](control-api.md): create, play and watch runs from other programs, over gRPC or REST.
 - [Speed and memory](performance.md): how large a run can be, as measured.
 - [In a container](container.md): build the image, and start the core with UERANSIM next to it.
 - [SCTP](sctp.md): the transport between gNBs and the core, for connections to the outside.
