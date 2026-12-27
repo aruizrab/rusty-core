@@ -8,7 +8,7 @@ use rusty_core_codec::{
     gtpu::{Downlink, Message as TunnelMessage, Packet, PduSessionContainer},
     pfcp::{
         ApplyAction, CreatePdr, Direction, ForwardingParameters, LocalTunnel, NetworkInstance,
-        OuterHeaderCreation, Pdi, PhoneTraffic, Seid, SourceInterface,
+        OuterHeaderCreation, Pdi, PhoneTraffic, Seid, SourceInterface, Tunnel,
     },
     traffic::{Amount, IpPacket, Ipv4Header, TunnelDatagram},
 };
@@ -372,6 +372,23 @@ impl Upf {
             };
         ctx.send(to.ok_or(DropReason::NoRoute)?, message);
         Ok(())
+    }
+
+    /// Tells a gNB that nothing more comes in this tunnel (TS 23.501 §5.8.2.9.1). One is enough,
+    /// because it is not lost more easily than a packet.
+    pub(crate) fn send_end_marker(&self, tunnel: Tunnel, ctx: &mut Ctx<'_, Self>) {
+        let gnb = tunnel.addresses.v4();
+        // Without a way there, no packet went there either.
+        let Some(gnb) = gnb.and_then(|address| self.gnb_at(address)) else {
+            return;
+        };
+        let marker = Packet {
+            teid: tunnel.teid,
+            sequence: None,
+            container: None,
+            message: TunnelMessage::EndMarker,
+        };
+        send_about_tunnels(gnb, &marker, ctx);
     }
 
     /// The data network with this name, or the only one.

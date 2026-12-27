@@ -268,15 +268,22 @@ fn the_gnb_answers_what_is_not_about_a_phone() {
     let did = bench.upf(&about_nothing(lost));
     assert_eq!(did, [Did::Reported(Event::TunnelLost(TO_UPF))]);
 
+    let did = bench.upf(&about_nothing(gtpu::Message::EchoResponse));
+    assert_eq!(did, [Did::Reported(Event::Unexpected { from: UPF })]);
+}
+
+/// TS 29.281 §7.3.2.1.
+#[test]
+fn an_end_marker_only_counts_in_a_tunnel_that_exists() {
     let end = Packet {
-        sequence: None,
         teid: TO_GNB,
-        ..about_nothing(gtpu::Message::EndMarker)
+        sequence: None,
+        container: None,
+        message: gtpu::Message::EndMarker,
     };
-    for packet in [about_nothing(gtpu::Message::EchoResponse), end] {
-        let did = bench.upf(&packet);
-        assert_eq!(did, [Did::Reported(Event::Unexpected { from: UPF })]);
-    }
+    assert_eq!(Bench::ready().upf(&end), []);
+    let did = Bench::with_session().upf(&end);
+    assert_eq!(did, [Did::Reported(Event::TunnelEnded(TO_GNB))]);
 }
 
 /// An extension header that a receiver has to understand (TS 29.281 §5.2.1).

@@ -92,7 +92,7 @@ impl Bench {
     pub(crate) fn associate(&mut self, smf: NodeId, name: &str) {
         let response = self.ask_to_associate(smf, name);
         assert_eq!(response.cause, Cause::RequestAccepted);
-        assert_eq!(response.up_features, UpFeatures::FTUP);
+        assert_eq!(response.up_features, UpFeatures::FTUP | UpFeatures::EMPU);
     }
 
     pub(crate) fn ask_to_associate(&mut self, smf: NodeId, name: &str) -> AssociationSetupResponse {

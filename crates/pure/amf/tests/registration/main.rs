@@ -21,6 +21,7 @@ mod recovery;
 mod reset;
 mod service;
 mod sessions;
+mod slice_changes;
 mod slice_selection;
 mod update;
 

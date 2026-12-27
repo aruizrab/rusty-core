@@ -7,7 +7,7 @@ use std::net::Ipv4Addr;
 use rusty_core_codec::pfcp::{
     Addresses, ApplicationId, ApplyAction, AssociationReleaseRequest, BarId, Body, Cause,
     CreateBar, DestinationInterface, Direction, Dscp, FailedRuleId, Family, FarId,
-    ForwardingParameters, LocalTunnel, Message, ModificationFlags, NetworkInstance, NodeId as Name,
+    ForwardingParameters, LocalTunnel, Message, NetworkInstance, NodeId as Name,
     OuterHeaderCreation, OuterHeaderRemoval, PdnType, PdrId, PhoneAddress, PhoneTraffic,
     PredefinedRules, QerId, RemoveFar, RemovePdr, Seid, SessionDeletionRequest,
     SessionEstablishmentRequest, SessionModificationRequest, SourceInterface, Tunnel, UrrId,
@@ -359,20 +359,12 @@ fn a_change_that_fails_changes_nothing() {
         // Rules that exist already.
         (|r| r.create_fars = vec![far(1)], failed_far(1)),
         (|r| r.create_pdrs = vec![pdr(1, None)], failed_pdr(1)),
-        // Forwarding without a destination, and an end marker.
+        // Forwarding without a destination.
         (|r| r.update_fars = vec![update_far(1, None)], failed_far(1)),
         (
             |r| {
                 let mut new = new_forwarding();
                 new.destination = None;
-                r.update_fars = vec![update_far(1, Some(new))];
-            },
-            failed_far(1),
-        ),
-        (
-            |r| {
-                let mut new = new_forwarding();
-                new.flags = ModificationFlags::SNDEM;
                 r.update_fars = vec![update_far(1, Some(new))];
             },
             failed_far(1),

@@ -39,8 +39,8 @@
 //! - It keeps a session whose tunnel the UPF does not know, and only reports it
 //!   (issue #176).
 //! - It does not limit the rate of packets, and treats all flows alike.
-//! - In a handover, the packets that are still at the old gNB are dropped, not forwarded
-//!   (issue #433).
+//! - In a handover, the packets that are still at the old gNB are dropped, not forwarded.
+//!   So it only reports the end marker that comes after the last of them (issue #433).
 //! - The AMF does not hear of a NAS message that did not reach a phone because that has left
 //!   (issue #499).
 //! - Flows with a guaranteed rate, and changes of a session.
