@@ -106,8 +106,9 @@ three.
 | Another step | `undo`, with its name in `step` and without `who` |
 
 - **`for` undoes a step** after this time, for everyone from when they began: a gNB that failed starts again, a slice
-  comes back, a phone that vanished registers again if it was registered before. Without it, what the step did stays.
-  If another step has changed the same thing meanwhile, that one counts, and nothing is undone. It is for `vanish`,
+  comes back, a phone that vanished registers again if it was registered before. Things go back to what they would be
+  now without the step, which can differ from what they were before. If another step has changed the same thing
+  meanwhile, that one counts, and nothing is undone. Without `for`, what the step did stays. The key is for `vanish`,
   `change_traffic`, `switch_on`, `switch_off`, `fail`, `disconnect`, `weaken`, the words for links, `withdraw_slice`,
   `change_policy` and `keep_online`.
 - **`restart` and `disconnect` are over at once**, as today: a node that restarts is back at the same moment, and a
@@ -172,7 +173,8 @@ gNBs.
 
 `at`, `wait`, `for`, `average` and `by` can be a value or a range, `{from: 1m, to: 5m}`. The value is drawn once for
 the step and is the same for everybody in it. With `every`, each round draws anew, so `at: {from: 7h, to: 9h}, every:
-24h` is another time on each morning. What differs between members is `over`. More keys can take ranges later.
+24h` is another time on each morning. What differs between members is `over`. This is about ranges in steps.
+Elsewhere, whatever a range describes decides who shares its value.
 
 ### Repeating a run
 
@@ -181,9 +183,9 @@ the step and is the same for everybody in it. With `every`, each round draws ane
   it, and names of steps count for the hash of the scenario, as those of faults do today.
 - **Conditions see only the events of the simulation**, never the real clock. So the same scenario, seed and version
   still give the same bytes.
-- **What a member does on its own does not depend on how many others there are**, unless the file asks for something about
-  all of them: an average as a number, an exact `count`, or a queue with `gap`. What nodes do to each other through the
-  shared core can still change, as today.
+- **What a member does on its own does not depend on how many others there are**, unless the file asks for something
+  about all of them: an average as a number, an exact `count`, or a queue with `gap`. What nodes do to each other
+  through the shared core can still change, as today.
 
 ### What the recording says
 
@@ -360,6 +362,8 @@ timeline:
   there now. Only `expect` looks at states.
 - **Many different runs from one file.** The maintainer has not decided on that. It would be a new section that can
   use the names of steps, so nothing here has to change for it.
+- **Kinds of phones with habits of their own**, mixed in one group. They would say what phones are, so they belong to
+  `groups` and not to the timeline. `who` could then choose one kind by a further key.
 - **Shapes of `over`** other than an even chance, such as a wave with a peak. A later key can add them.
 
 ## Alternatives
