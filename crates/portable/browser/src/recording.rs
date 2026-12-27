@@ -6,7 +6,7 @@ use js_sys::{Function, Uint8Array};
 use rusty_core_control::Code;
 use rusty_core_dataset::Recorder;
 use rusty_core_node::Time;
-use rusty_core_playback::{Playback, Restored, Restoring, Snapshot, Until};
+use rusty_core_playback::{Playback, Restoring, Snapshot, Until};
 use wasm_bindgen::JsValue;
 use wasm_bindgen::prelude::wasm_bindgen;
 
@@ -53,14 +53,12 @@ pub fn record_snapshot(json: &str, take: &Function) -> Result<String, JsValue> {
     let restoring = restoring.map_err(wrong)?;
     record(&restoring.playback().clone(), take, |recorder, files| {
         let mut restoring = restoring;
-        loop {
-            let restored = restoring.advance(SLICE, recorder).map_err(wrong)?;
+        while !restoring.advance(SLICE, recorder).map_err(wrong)? {
             files.hand_over(PART)?;
-            match restored {
-                Restored::Done(playback) => return Ok(playback),
-                Restored::Unfinished(unfinished) => restoring = unfinished,
-            }
         }
+        files.hand_over(PART)?;
+        // It is there, so this makes no more steps.
+        restoring.finish(recorder).map_err(wrong)
     })
 }
 

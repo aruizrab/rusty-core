@@ -23,4 +23,4 @@ mod snapshot;
 
 pub use pace::{Pace, Speed};
 pub use playback::{Place, Playback, Progress, StartError, Until};
-pub use snapshot::{RestoreError, Restored, Restoring, SaveError, Snapshot};
+pub use snapshot::{RestoreError, Restoring, SaveError, Snapshot};

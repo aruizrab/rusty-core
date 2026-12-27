@@ -11,7 +11,7 @@ use std::time::Duration;
 use rusty_core_dataset::{Dataset, Recorder, VERSION};
 use rusty_core_node::{EventKind, Input, Observer, RunEvent, Time};
 use rusty_core_playback::{
-    Place, Playback, Progress, RestoreError, Restored, Restoring, Snapshot, StartError, Until,
+    Place, Playback, Progress, RestoreError, Restoring, Snapshot, StartError, Until,
 };
 use rusty_core_setup::{AnyNode, Event, Message, Timer};
 
@@ -116,6 +116,7 @@ fn a_restored_run_gives_the_same_dataset_as_one_that_never_stopped() {
             original.advance(Until::Steps(at), u64::MAX, &mut ());
             let snapshot = original.snapshot().unwrap();
             assert_eq!(snapshot.place().steps, at);
+            assert_eq!(snapshot.scenario(), yaml);
 
             let snapshot = Snapshot::from_json(snapshot.to_json().as_bytes()).unwrap();
             let restoring = Restoring::new(&snapshot).unwrap();
@@ -175,16 +176,14 @@ fn a_run_can_be_restored_in_slices() {
     let mut restoring = Restoring::new(&snapshot).unwrap();
     let mut log = Log::default();
     let mut slices = 0;
-    let restored = loop {
+    loop {
         slices += 1;
-        match restoring.advance(30, &mut log).unwrap() {
-            Restored::Done(playback) => break playback,
-            Restored::Unfinished(unfinished) => {
-                assert_eq!(unfinished.playback().place().steps, slices * 30);
-                restoring = unfinished;
-            }
+        if restoring.advance(30, &mut log).unwrap() {
+            break;
         }
-    };
+        assert_eq!(restoring.playback().place().steps, slices * 30);
+    }
+    let restored = restoring.playback().clone();
 
     assert_eq!(slices, 3);
     assert_eq!(restored.snapshot().unwrap(), snapshot);
@@ -307,11 +306,10 @@ fn a_long_time_in_which_nothing_happens_is_not_one_slice() {
     let mut restoring = Restoring::new(&whole.snapshot().unwrap()).unwrap();
     let restored = loop {
         let seen = log.events.len();
-        let next = restoring.advance(10, &mut log).unwrap();
+        let is_there = restoring.advance(10, &mut log).unwrap();
         assert!(log.events.len() - seen < 1000, "that is too much at once");
-        match next {
-            Restored::Done(playback) => break playback,
-            Restored::Unfinished(unfinished) => restoring = unfinished,
+        if is_there {
+            break restoring.playback();
         }
     };
     assert_eq!(log, expected);

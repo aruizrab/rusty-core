@@ -108,7 +108,13 @@ fn a_first_call_says_what_the_core_can_do() {
     assert_eq!(hello.mode(), Mode::Sim);
     assert_eq!(hello.role(), Role::Owner);
     let capabilities: Vec<_> = hello.capabilities().collect();
-    assert_eq!(capabilities, [Capability::CreateRuns, Capability::Play]);
+    let expected = [
+        Capability::CreateRuns,
+        Capability::Play,
+        Capability::Fork,
+        Capability::Save,
+    ];
+    assert_eq!(capabilities, expected);
     assert_eq!(hello.limits.unwrap().runs, Limits::default().runs);
 }
 
@@ -141,8 +147,10 @@ fn a_run_starts_paused_and_plays_to_its_end() {
     assert_eq!(state, [1, 1, 1]);
     assert!(run.events > 100, "{}", run.events);
 
-    let again = play(&mut control, "run-1", None, None);
-    assert_eq!(code(again), Code::FailedPrecondition);
+    for until in [None, Some(1)] {
+        let again = play(&mut control, "run-1", None, until);
+        assert_eq!(code(again), Code::FailedPrecondition);
+    }
 }
 
 /// The file `name` of the dataset of the same run.
@@ -498,6 +506,9 @@ fn a_run_with_too_much_under_way_fails() {
     let error = play(&mut control, "run-1", None, None).unwrap_err();
     assert_eq!(error.code, Code::FailedPrecondition);
     assert!(error.message.contains(&run.problem), "{error}");
+    // It stays where it is.
+    assert_eq!(control.advance(Duration::ZERO, 1000), None);
+    assert_eq!(get(&mut control, "run-1").unwrap(), run);
     // What happened until then is still there, and a stream ends.
     let request = StreamEventsRequest {
         stop_at_newest: false,
@@ -511,6 +522,29 @@ fn a_run_with_too_much_under_way_fails() {
     assert_eq!(control.next(&mut stream), Ok(Next::End));
 }
 
+#[test]
+fn as_much_as_the_limit_may_be_under_way() {
+    // How much waits when a run fails because of this limit.
+    let too_much = |waiting| {
+        let mut control = Control::new(Limits {
+            waiting,
+            ..Limits::default()
+        });
+        create(&mut control, PING).unwrap();
+        play(&mut control, "run-1", None, None).unwrap();
+        advance(&mut control, 100_000);
+        let run = get(&mut control, "run-1").unwrap();
+        let count = run.problem.split(' ').next()?.parse::<u32>().ok()?;
+        assert!(count > waiting, "{}", run.problem);
+        Some(count)
+    };
+    let mut limit = 1;
+    while let Some(count) = too_much(limit) {
+        limit = count;
+    }
+    assert!(limit > 1, "no limit was too low");
+}
+
 /// One input can lead to thousands of packets, so the number of inputs alone says little.
 #[test]
 fn a_burst_of_packets_does_not_keep_anybody_waiting() {
@@ -522,15 +556,19 @@ fn a_burst_of_packets_does_not_keep_anybody_waiting() {
     );
     create(&mut control, &format!("{PING}{groups}")).unwrap();
     play(&mut control, "run-1", None, Some(2 * SECOND)).unwrap();
-    let mut most = 0;
-    let mut before = 0;
+    let (mut most, mut steps) = (0, 0);
+    let mut before = get(&mut control, "run-1").unwrap();
     while control.advance(Duration::ZERO, 100).is_some() {
-        let events = get(&mut control, "run-1").unwrap().events;
-        most = most.max(events - before);
-        before = events;
+        let run = get(&mut control, "run-1").unwrap();
+        if run.events - before.events > most {
+            most = run.events - before.events;
+            steps = run.steps - before.steps;
+        }
+        before = run;
     }
     // The last input of a call may be such a burst.
     assert!((5000..7000).contains(&most), "{most}");
+    assert!(steps < 100, "it has enough after the burst");
 }
 
 #[test]
@@ -964,7 +1002,7 @@ fn every_call_of_the_definition_is_answered() {
     let files = prost_types::FileDescriptorSet::decode(DEFINITION).unwrap();
     let services = files.file.iter().flat_map(|file| &file.service);
     let methods: Vec<_> = services.flat_map(|service| &service.method).collect();
-    assert_eq!(methods.len(), 9);
+    assert_eq!(methods.len(), 13);
     let mut control = Control::default();
     for method in methods {
         assert!(!method.client_streaming());
@@ -1008,4 +1046,192 @@ fn runs_do_not_influence_each_other() {
     play(&mut control, "run-2", None, None).unwrap();
     advance(&mut control, 7);
     assert_eq!(events(&control, &all("run-2")), alone);
+}
+
+fn step(control: &mut Control, run: &str, to: Option<step_request::To>) -> Result<Run, Error> {
+    let run = run.to_owned();
+    call(control, "Step", &StepRequest { run, to })
+}
+
+fn save(control: &mut Control, run: &str) -> Result<String, Error> {
+    let run = run.to_owned();
+    let saved: SavedRun = call(control, "SaveRun", &SaveRunRequest { run })?;
+    Ok(saved.snapshot)
+}
+
+fn restore(control: &mut Control, snapshot: String) -> Result<Run, Error> {
+    call(control, "RestoreRun", &RestoreRunRequest { snapshot })
+}
+
+fn fork(control: &mut Control, run: &str) -> Result<Run, Error> {
+    let run = run.to_owned();
+    call(control, "ForkRun", &ForkRunRequest { run })
+}
+
+#[test]
+fn steps_go_as_far_as_somebody_wants() {
+    use step_request::To;
+    let mut control = Control::default();
+    let run = create(&mut control, GROUPS).unwrap().run;
+    assert_eq!(step(&mut control, &run, None).unwrap().steps, 1);
+    let to = Some(To::Steps(9));
+    assert_eq!(step(&mut control, &run, to).unwrap().steps, 10);
+
+    let before = step(&mut control, &run, Some(To::NextMessage(true))).unwrap();
+    let request = StreamEventsRequest {
+        after: before.events,
+        ..all(&run)
+    };
+    let after = step(&mut control, &run, Some(To::NextMessage(true))).unwrap();
+    assert_eq!(after.state(), RunState::Paused);
+    let new = events(&control, &request);
+    let arrived = |event: &&Event| event.kind == "received";
+    assert_eq!(new.iter().filter(arrived).count(), 1);
+
+    let event = new.last().unwrap().id + 100;
+    let there = step(&mut control, &run, Some(To::Event(event))).unwrap();
+    let ids = events(&control, &all(&run));
+    assert!(ids.last().unwrap().id >= event);
+    assert!(there.time_ns < there.end_ns);
+
+    // A long way does not keep others waiting, so it goes on after the answer.
+    let far = step(&mut control, &run, Some(To::Steps(1500))).unwrap();
+    assert_eq!(far.state(), RunState::Playing);
+    advance(&mut control, 7);
+    let far = get(&mut control, &run).unwrap();
+    assert_eq!(
+        (far.state(), far.steps),
+        (RunState::Paused, there.steps + 1500)
+    );
+
+    let newest = events(&control, &all(&run)).last().unwrap().id;
+    for (to, expected) in [
+        (To::Event(newest), Code::OutOfRange),
+        (To::Steps(0), Code::InvalidArgument),
+        (To::NextMessage(false), Code::InvalidArgument),
+    ] {
+        assert_eq!(code(step(&mut control, &run, Some(to))), expected);
+    }
+    // The very next one can be a goal.
+    step(&mut control, &run, Some(To::Event(newest + 1))).unwrap();
+    step(&mut control, &run, Some(To::Steps(u64::MAX))).unwrap();
+    advance(&mut control, 100_000);
+    assert_eq!(get(&mut control, &run).unwrap().state(), RunState::Ended);
+    let ended = step(&mut control, &run, None);
+    assert_eq!(code(ended), Code::FailedPrecondition);
+}
+
+/// However it was interrupted, copied and saved.
+#[test]
+fn forks_and_restored_runs_have_the_same_events() {
+    let mut control = Control::default();
+    let first = create(&mut control, FAULTS).unwrap().run;
+    step(&mut control, &first, Some(step_request::To::Steps(200))).unwrap();
+    let snapshot = save(&mut control, &first).unwrap();
+
+    let forked = fork(&mut control, &first).unwrap();
+    assert_eq!((&*forked.run, forked.state()), ("run-2", RunState::Paused));
+    let restoring = restore(&mut control, snapshot.clone()).unwrap();
+    assert_eq!(restoring.state(), RunState::Restoring);
+    // It is not where it should be yet, so only its state can be seen.
+    let run = &*restoring.run;
+    for refused in [
+        play(&mut control, run, None, None),
+        step(&mut control, run, None),
+        fork(&mut control, run),
+        save(&mut control, run).map(|_| Run::default()),
+        call(
+            &mut control,
+            "Pause",
+            &PauseRequest {
+                run: run.to_owned(),
+            },
+        ),
+    ] {
+        assert_eq!(code(refused), Code::FailedPrecondition);
+    }
+    control.advance(Duration::ZERO, 150);
+    // Each second that it measures counts too.
+    let steps = get(&mut control, run).unwrap().steps;
+    assert!((100..=150).contains(&steps), "{steps}");
+    advance(&mut control, 150);
+
+    let there = get(&mut control, &first).unwrap();
+    for other in ["run-2", "run-3"] {
+        let same = Run {
+            run: other.to_owned(),
+            ..there.clone()
+        };
+        assert_eq!(get(&mut control, other).unwrap(), same);
+    }
+    assert_eq!(save(&mut control, "run-3").unwrap(), snapshot);
+    // The fork says where it comes from, also in its file.
+    let saved = save(&mut control, "run-2").unwrap();
+    let saved: Value = serde_json::from_str(&saved).unwrap();
+    assert_eq!(saved["parent"]["until"]["time_ns"], json!(there.time_ns));
+    // What happens in one changes nothing in the others.
+    let mut expected = Vec::new();
+    for run in ["run-2", "run-1", "run-3"] {
+        assert_eq!(get(&mut control, run).unwrap().steps, 200);
+        play(&mut control, run, None, None).unwrap();
+        advance(&mut control, 1000);
+        let found = events(&control, &all(run));
+        if expected.is_empty() {
+            expected = found;
+        } else {
+            assert_eq!(found, expected, "{run}");
+        }
+    }
+    assert_ne!(expected.len(), 0);
+}
+
+#[test]
+fn a_snapshot_that_does_not_fit_is_refused_or_fails() {
+    let limits = Limits {
+        runs: 2,
+        phones: 1,
+        ..Limits::default()
+    };
+    let mut control = Control::new(limits);
+    let run = create(&mut control, PING).unwrap().run;
+    step(&mut control, &run, Some(step_request::To::Steps(50))).unwrap();
+    let snapshot = save(&mut control, &run).unwrap();
+
+    for wrong in ["", "{}", "x", &snapshot[1..]] {
+        let refused = restore(&mut control, wrong.to_owned());
+        assert_eq!(code(refused), Code::InvalidArgument, "{wrong}");
+    }
+    let mut changed: Value = serde_json::from_str(&snapshot).unwrap();
+    changed["scenario"] = json!(FAULTS);
+    let too_many = restore(&mut control, changed.to_string());
+    assert_eq!(code(too_many), Code::ResourceExhausted);
+
+    // Somebody changed it, which only shows at its place.
+    let mut changed: Value = serde_json::from_str(&snapshot).unwrap();
+    changed["check"] = json!("0".repeat(64));
+    let failed = restore(&mut control, changed.to_string()).unwrap().run;
+    advance(&mut control, 1000);
+    let shown = get(&mut control, &failed).unwrap();
+    assert_eq!(shown.state(), RunState::Failed);
+    assert!(shown.problem.contains("its checksum does not fit"));
+    assert_eq!(
+        code(play(&mut control, &failed, None, None)),
+        Code::FailedPrecondition
+    );
+    // Its streams end, because nothing else will happen.
+    let waiting = StreamEventsRequest {
+        stop_at_newest: false,
+        ..all(&failed)
+    };
+    let stream = control.subscribe("StreamEvents", &waiting.encode_to_vec());
+    let mut stream = stream.unwrap();
+    while let Next::Answer(_) = control.next(&mut stream).unwrap() {}
+    assert_eq!(control.next(&mut stream), Ok(Next::End));
+
+    // Every way to make a run counts.
+    assert_eq!(code(fork(&mut control, &run)), Code::ResourceExhausted);
+    assert_eq!(
+        code(restore(&mut control, snapshot)),
+        Code::ResourceExhausted
+    );
 }

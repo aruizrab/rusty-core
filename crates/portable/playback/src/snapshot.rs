@@ -102,6 +102,12 @@ impl Snapshot {
         self.place
     }
 
+    /// The text of the scenario.
+    #[must_use]
+    pub fn scenario(&self) -> &str {
+        &self.scenario
+    }
+
     /// The content of a file, which is JSON.
     ///
     /// # Panics
@@ -174,14 +180,6 @@ pub struct Restoring {
     snapshot: Snapshot,
 }
 
-/// What [`Restoring::advance`] leads to.
-pub enum Restored {
-    /// The run is where it was saved.
-    Done(Playback),
-    /// It is not there yet.
-    Unfinished(Restoring),
-}
-
 impl Restoring {
     /// Starts the run from its beginning.
     ///
@@ -197,7 +195,8 @@ impl Restoring {
         })
     }
 
-    /// The run as far as it is. A recorder needs its scenario and its names.
+    /// The run as far as it is. It is only sure to be the one that was saved once
+    /// [`Restoring::advance`] says so. A recorder needs its scenario and its names.
     #[must_use]
     pub const fn playback(&self) -> &Playback {
         &self.playback
@@ -209,29 +208,24 @@ impl Restoring {
     ///
     /// If the run never gets there, or is in another state there.
     pub fn finish(
-        self,
+        mut self,
         observer: &mut (impl Observer<AnyNode> + ?Sized),
     ) -> Result<Playback, RestoreError> {
-        let mut restoring = self;
-        loop {
-            match restoring.advance(u64::MAX, observer)? {
-                Restored::Done(playback) => return Ok(playback),
-                Restored::Unfinished(unfinished) => restoring = unfinished,
-            }
-        }
+        while !self.advance(u64::MAX, observer)? {}
+        Ok(self.playback)
     }
 
-    /// The same, but makes at most `most` steps, as in [`Playback::advance`].
+    /// The same, but makes at most `most` steps, as in [`Playback::advance`]. Returns whether the run is there now.
     ///
     /// # Errors
     ///
-    /// Those of [`Restoring::finish`].
+    /// Those of [`Restoring::finish`]. The run stays where it is then.
     pub fn advance(
-        mut self,
+        &mut self,
         most: u64,
         observer: &mut (impl Observer<AnyNode> + ?Sized),
-    ) -> Result<Restored, RestoreError> {
-        let Self { playback, snapshot } = &mut self;
+    ) -> Result<bool, RestoreError> {
+        let Self { playback, snapshot } = self;
         let place = snapshot.place;
         for _ in 0..most {
             let now = playback.place();
@@ -254,12 +248,12 @@ impl Restoring {
             }
         }
         if playback.place() != place {
-            return Ok(Restored::Unfinished(self));
+            return Ok(false);
         }
         if playback.snapshot().map_err(RestoreError::State)? != *snapshot {
             return Err(RestoreError::Changed);
         }
-        Ok(Restored::Done(self.playback))
+        Ok(true)
     }
 }
 

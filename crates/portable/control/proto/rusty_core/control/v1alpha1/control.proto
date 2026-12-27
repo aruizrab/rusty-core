@@ -45,6 +45,28 @@ service ControlService {
     option (google.api.http) = {post: "/v1alpha1/runs/{run}:pause" body: "*"};
   }
 
+  // Goes on by a little, as fast as possible, and pauses there. If that takes longer than a
+  // moment, the answer shows the run while it still plays.
+  rpc Step(StepRequest) returns (Run) {
+    option (google.api.http) = {post: "/v1alpha1/runs/{run}:step" body: "*"};
+  }
+
+  // Makes another run that is in the same place and has the same past. It is paused, and what
+  // happens in one changes nothing in the other.
+  rpc ForkRun(ForkRunRequest) returns (Run) {
+    option (google.api.http) = {post: "/v1alpha1/runs/{run}:fork" body: "*"};
+  }
+  // Saves where a run is, to go on from there later, also after the core ended. It has the
+  // scenario, and test keys follow from the seed in it.
+  rpc SaveRun(SaveRunRequest) returns (SavedRun) {
+    option (google.api.http) = {get: "/v1alpha1/runs/{run}/snapshot"};
+  }
+  // Makes a run from a snapshot. It plays the scenario again up to where it was saved, so it has
+  // all events from the start, and then it is paused. Only the version that saved it can do that.
+  rpc RestoreRun(RestoreRunRequest) returns (Run) {
+    option (google.api.http) = {post: "/v1alpha1/runs:restore" body: "*"};
+  }
+
   // The nodes of a run and their state at this moment, page by page.
   rpc ListNodes(ListNodesRequest) returns (ListNodesResponse) {
     option (google.api.http) = {get: "/v1alpha1/runs/{run}/nodes"};
@@ -88,8 +110,12 @@ enum Capability {
   CAPABILITY_UNSPECIFIED = 0;
   // CreateRun and DeleteRun.
   CAPABILITY_CREATE_RUNS = 1;
-  // Play and Pause.
+  // Play, Pause and Step.
   CAPABILITY_PLAY = 2;
+  // ForkRun.
+  CAPABILITY_FORK = 3;
+  // SaveRun and RestoreRun.
+  CAPABILITY_SAVE = 4;
 }
 
 // What the core refuses to go beyond, so that no caller can use up the machine.
@@ -147,6 +173,8 @@ message Run {
   uint32 data_sessions = 12;
   // Why it failed. Empty if it did not.
   string problem = 13;
+  // How many steps it has made. In each, one node handles one input, or a fault acts.
+  uint64 steps = 14;
 }
 
 enum RunState {
@@ -157,6 +185,8 @@ enum RunState {
   RUN_STATE_ENDED = 3;
   // It cannot go on, for the reason in `problem`. Its state and its events are still there.
   RUN_STATE_FAILED = 4;
+  // It is on its way to where it was saved. Until then, it can only be shown and deleted.
+  RUN_STATE_RESTORING = 5;
 }
 
 message ListRunsRequest {}
@@ -186,6 +216,37 @@ message PlayRequest {
 
 message PauseRequest {
   string run = 1;
+}
+
+message StepRequest {
+  string run = 1;
+  // Where to pause. If absent, after one step.
+  oneof to {
+    // After this many steps.
+    uint64 steps = 2;
+    // After the next message that arrives. What the timeline tells nodes to do counts too.
+    bool next_message = 3;
+    // After the step in which the event with this number happens.
+    uint64 event = 4;
+  }
+}
+
+message ForkRunRequest {
+  string run = 1;
+}
+
+message SaveRunRequest {
+  string run = 1;
+}
+
+message SavedRun {
+  // The content of a file. What is in it can change with every version.
+  string snapshot = 1;
+}
+
+message RestoreRunRequest {
+  // The content of the file.
+  string snapshot = 1;
 }
 
 message ListNodesRequest {
