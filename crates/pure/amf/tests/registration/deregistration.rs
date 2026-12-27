@@ -46,7 +46,7 @@ fn remove(network: &mut Network) -> Log {
 }
 
 /// What a registered phone says to leave.
-fn wish(network: &Network, switch_off: bool) -> DeregistrationRequest {
+pub(crate) fn wish(network: &Network, switch_off: bool) -> DeregistrationRequest {
     let guti = network.amf().registration(supi()).unwrap().guti;
     DeregistrationRequest {
         switch_off,

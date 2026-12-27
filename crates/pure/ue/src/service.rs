@@ -275,7 +275,7 @@ impl Phone {
         mut registered: Registered,
         ctx: &mut Ctx<'_>,
     ) -> State {
-        let wants_service = registered.wants_service() && !registered.is_updating();
+        let wants_service = registered.wants_service() && !registered.has_to_update_first();
         let Some(service) = registered.service.as_mut().filter(|_| wants_service) else {
             return self.update_if_needed(registered, ctx);
         };

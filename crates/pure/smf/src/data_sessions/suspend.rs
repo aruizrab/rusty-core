@@ -8,7 +8,9 @@ use rusty_core_codec::{
 };
 use rusty_core_node::Ctx;
 
-use super::{Asker, Stage, answer_update, handover::not_switched, open::GNB_TIMEOUT, update_error};
+use super::{
+    Asker, Stage, Way, answer_update, handover::not_switched, open::GNB_TIMEOUT, update_error,
+};
 use crate::{Smf, rules};
 
 impl Smf {
@@ -154,7 +156,7 @@ impl Smf {
                 }
                 if let Some((seid, switch)) = seid.zip(then_switch) {
                     let (update, tunnel) = *switch;
-                    self.connect(id, seid, tunnel, (update, true), ctx);
+                    self.connect(id, seid, tunnel, (update, Way::Switched), ctx);
                 }
             }
             // Step 7.

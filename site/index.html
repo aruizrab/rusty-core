@@ -1,0 +1,191 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<!-- Nothing comes from another server, and nothing in the page can be a script but these files. -->
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; worker-src 'self'; connect-src 'self'; style-src 'self'; img-src 'self'; font-src 'self'; base-uri 'none'; form-action 'none'">
+<title>Rusty Core: a 5G core for R&amp;D and machine learning</title>
+<meta name="description" content="A 3GPP 5G core, built in Rust for R&amp;D and machine learning. Run it in your browser.">
+<meta property="og:title" content="Rusty Core">
+<meta property="og:description" content="A 3GPP 5G core, built in Rust for R&amp;D and machine learning. Run it in your browser.">
+<meta property="og:type" content="website">
+<meta property="og:url" content="https://aruizrab.github.io/rusty-core/">
+<meta property="og:image" content="https://aruizrab.github.io/rusty-core/style/social-preview.jpg">
+<link rel="canonical" href="https://aruizrab.github.io/rusty-core/">
+<link rel="icon" href="style/mark.svg" type="image/svg+xml">
+<link rel="preload" href="style/fonts/archivo.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="style/tokens.css">
+<link rel="stylesheet" href="page.css">
+<script type="module" src="main.js"></script>
+</head>
+<body>
+<header>
+  <h1><picture>
+    <source media="(max-width: 700px)" srcset="style/head-narrow.webp" width="1080" height="720">
+    <img src="style/head-wide.webp" width="2880" height="760" alt="Rusty Core" fetchpriority="high">
+  </picture></h1>
+  <div class="hook">
+    <p class="line">A 3GPP 5G core, built in Rust for R&amp;D and machine learning.</p>
+    <p>Write a scenario, get a labeled dataset, and repeat it byte for byte.</p>
+    <p class="actions">
+      <a class="button main" id="try" href="#live">Try it in your browser</a>
+      <a class="button" href="https://github.com/aruizrab/rusty-core">Source on GitHub</a>
+    </p>
+  </div>
+</header>
+
+<main>
+<section id="live" aria-labelledby="live-title">
+  <h2 id="live-title">A 5G network, running in this page</h2>
+  <p class="lead">One phone, two base stations (gNBs) and a whole core. This is the real program, compiled for your browser.
+    Start it, and follow each message.</p>
+  <div class="plate">
+    <div class="stage">
+      <svg id="network" role="group" aria-label="The network"></svg>
+    </div>
+    <div class="controls">
+      <button id="play" class="main" type="button">Start the core</button>
+      <button id="back" type="button">Back</button>
+      <button id="step" type="button">Next</button>
+      <label>Speed <select id="speed"><option value="slow">Slow</option><option value="normal" selected>Normal</option><option value="fast">Fast</option></select></label>
+      <input id="position" type="range" min="0" max="0" value="0" aria-label="Position in the run">
+      <span id="clock" class="data">0.000 s</span>
+    </div>
+    <div class="now">
+      <p id="says" role="status">Press “Start the core”. It downloads a few megabytes.</p>
+      <p id="message"></p>
+      <p id="octets" class="data"></p>
+    </div>
+    <ol id="log" class="data" tabindex="0" aria-label="Messages so far"></ol>
+    <div class="break" id="break">
+      <h3>Break something</h3>
+      <p>Select a line or a function in the picture. The core then runs again with that fault. A function
+        restarts after the messages of the current moment. At the start and the end of the run it restarts at three
+        seconds, when the phone has its data session.</p>
+      <p id="next"></p>
+      <div class="buttons">
+        <button id="lose" type="button">Lose the next message</button>
+        <button id="restart" type="button">Restart</button>
+        <button id="repair" type="button" hidden>Repair everything</button>
+      </div>
+      <p id="faults" class="trouble"></p>
+    </div>
+    <div class="origin">
+      <p id="origin">The core has not started yet.</p>
+      <button id="give-up" type="button" hidden>Watch a recording instead</button>
+      <noscript><p>This part needs JavaScript. The rest of the page does not.</p></noscript>
+    </div>
+  </div>
+  <details>
+    <summary>The scenario file of this run</summary>
+    <p>This file is the whole experiment. What you break is added to it. <a id="save" href="#live">Save the file</a> and
+      run it on your own machine with <code>rusty-core sim network.yaml</code>.</p>
+    <pre id="scenario" class="data" tabindex="0" aria-label="Scenario file"></pre>
+  </details>
+  <div class="take" id="take">
+    <button id="record" type="button">Record this run as a dataset</button>
+    <p id="dataset" role="status"></p>
+  </div>
+</section>
+
+<section aria-labelledby="why-title">
+  <h2 id="why-title">Why another 5G core?</h2>
+  <p class="lead">A production core has to keep phones online. An experiment needs something else: to set the conditions, to
+    see everything that happens, and to do it again. Rusty Core is built for that.</p>
+
+  <div class="point">
+    <h3>Runs become datasets</h3>
+    <p>Every message, timer and state change is a row in a table. Faults and misbehaving phones are injected on purpose, so
+      the data says what caused what. <a href="https://github.com/aruizrab/rusty-core/blob/main/docs/datasets.md">What a dataset has</a></p>
+    <dl class="data">
+      <div><dt>events.parquet</dt><dd>everything that happened, with its cause and label</dd></div>
+      <div><dt>n1, n2, n3, n4, xn .pcapng</dt><dd>the bytes of each interface, for Wireshark</dd></div>
+      <div><dt>metrics.txt</dt><dd>measurements, for Prometheus</dd></div>
+      <div><dt>manifest.json</dt><dd>scenario, seed, version and checksums</dd></div>
+    </dl>
+  </div>
+
+  <div class="point">
+    <h3>The same run every time</h3>
+    <p>The same scenario, seed and version give the same bytes, on your machine and in a browser. A test compares both for every
+      change. <a href="https://github.com/aruizrab/rusty-core/blob/main/docs/datasets.md#repeat-a-run">How to repeat a run</a></p>
+  </div>
+
+  <div class="point numbers">
+    <h3>Large experiments on small machines</h3>
+    <dl>
+      <div><dt>Phones that register and open a data session</dt><dd>100,000</dd></div>
+      <div><dt>Time, on one processor core</dt><dd>19 to 31 s</dd></div>
+      <div><dt>Memory</dt><dd>0.88 GiB</dd></div>
+    </dl>
+    <p>Measured on 25 and 26 December 2026 on a shared cloud machine, without traffic and with nothing recorded. Recording
+      everything takes about twice as long. <a href="https://github.com/aruizrab/rusty-core/blob/main/docs/performance.md">How it was measured</a></p>
+  </div>
+
+  <div class="point">
+    <h3>Real protocols, checked by others</h3>
+    <p>The bytes are those that 3GPP specifies. Wireshark reads what the core records, and two simulators that others
+      wrote, UERANSIM and PacketRusher, connect to it in tests of every change.
+      <a href="https://github.com/aruizrab/rusty-core/blob/main/docs/run.md">Connect a simulator</a></p>
+  </div>
+
+  <div class="point">
+    <h3>A whole network in one program</h3>
+    <p>One command starts the core, the gNBs and the phones. There is no kernel module, no database and no cluster to
+      set up. <a href="https://github.com/aruizrab/rusty-core/blob/main/docs/architecture.md">How it is built</a></p>
+  </div>
+</section>
+
+<section aria-labelledby="today-title">
+  <h2 id="today-title">What works today</h2>
+  <p class="warning"><strong>Not for production.</strong> Rusty Core is pre-alpha and made for labs. Do not give it real
+    subscribers. File formats still change between versions.</p>
+  <div class="columns">
+    <div>
+      <h3>Works</h3>
+      <ul>
+        <li>AMF, SMF, UPF, AUSF, UDM and NSSF</li>
+        <li>Registration with 5G-AKA or EAP-AKA′, and encrypted identities</li>
+        <li>IPv4 data sessions with traffic</li>
+        <li>Phones that move, with handovers over Xn and N2</li>
+        <li>Faults and phones that misbehave</li>
+        <li>Outside simulators, if you build it yourself</li>
+      </ul>
+    </div>
+    <div>
+      <h3>Planned, not there yet</h3>
+      <ul>
+        <li>A web console for saved and live runs</li>
+        <li>AI agents that operate the core</li>
+        <li>Policies that change during a run</li>
+        <li>One container for each function, on Kubernetes</li>
+      </ul>
+      <p><a href="https://github.com/aruizrab/rusty-core/blob/main/docs/goals.md">All goals</a></p>
+    </div>
+  </div>
+</section>
+
+<section aria-labelledby="own-title">
+  <h2 id="own-title">Run it on your machine</h2>
+  <p>You need Git, <a href="https://rustup.rs">rustup</a> and a C linker.</p>
+  <pre class="data" tabindex="0" aria-label="Commands"><code>git clone https://github.com/aruizrab/rusty-core.git
+cd rusty-core
+cargo run -- sim scenarios/one-ping.yaml runs/first</code></pre>
+  <p>A phone registers, opens a data session and pings a host. The dataset is then in <code>runs/first</code>. The
+    <a href="https://github.com/aruizrab/rusty-core/blob/main/docs/quick-start.md">quick start</a> opens it in Wireshark and
+    queries it as a table.</p>
+</section>
+</main>
+
+<footer>
+  <p><a href="https://github.com/aruizrab/rusty-core/blob/main/docs/README.md">Documentation</a>
+    <a href="https://github.com/aruizrab/rusty-core/releases">Releases</a>
+    <a href="https://github.com/aruizrab/rusty-core/issues">Issues</a>
+    <a href="https://github.com/aruizrab/rusty-core/blob/main/LICENSE">Apache License 2.0</a></p>
+  <p>AI agents write most of the code, and <a href="https://github.com/aruizrab/rusty-core/blob/main/docs/review.md">another
+    agent reviews every change</a>. The fonts are Archivo and JetBrains Mono, under the
+    <a href="style/fonts/archivo-OFL.txt">SIL Open Font License</a>. This page sets no cookies and counts no visitors.</p>
+</footer>
+</body>
+</html>

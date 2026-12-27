@@ -67,4 +67,6 @@ button is `--edge`.
 | `mark.svg` | The mark, also as the icon of a page |
 | `banner.webp` | The top of the README |
 | `social-preview.jpg` | The picture that GitHub shows where someone shares a link. Only the maintainer can upload it, in the settings of the repository |
-| `render.py` | Makes both pictures. Its first lines say how |
+| `head-wide.webp`, `head-narrow.webp` | The top of the landing page, for wide windows and phones |
+| `fonts/` | Archivo and JetBrains Mono with the Latin letters only, and their licenses |
+| `render.py` | Makes the four pictures. Its first lines say how |

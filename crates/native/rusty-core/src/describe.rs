@@ -24,7 +24,7 @@ use rusty_core_node::{EventKind, FaultEffect, NodeId};
 use rusty_core_nssf as nssf;
 use rusty_core_setup::{Event, Message, Timer};
 use rusty_core_smf as smf;
-use rusty_core_types::{Tac, Teid};
+use rusty_core_types::{Snssai, Tac, Teid};
 use rusty_core_udm as udm;
 use rusty_core_ue as ue;
 use rusty_core_upf as upf;
@@ -353,6 +353,25 @@ const fn misbehavior(how: ue::Misbehavior) -> &'static str {
 #[expect(clippy::too_many_lines, reason = "a table with one entry per event")]
 fn amf_event(event: &amf::Event, names: &BTreeMap<NodeId, String>) -> String {
     match event {
+        amf::Event::SlicesChanged { phone, allowed } if allowed.is_empty() => {
+            format!(
+                "took all slices from phone {}, which registers again",
+                phone.get()
+            )
+        }
+        amf::Event::SlicesChanged { phone, allowed } => {
+            format!(
+                "lets phone {} use {} from now on",
+                phone.get(),
+                all_slices(allowed)
+            )
+        }
+        amf::Event::SlicesNotConfirmed(phone) => {
+            format!(
+                "got no answer from phone {} about its new slices",
+                phone.get()
+            )
+        }
         amf::Event::PhoneConnected { phone, gnb } => {
             format!(
                 "gave a phone at {} the number {}",
@@ -763,10 +782,32 @@ fn gnb_event(event: &gnb::Event, names: &BTreeMap<NodeId, String>) -> String {
         gnb::Event::UnreadableTunnelPacket(error) => {
             format!("got a tunnel packet it cannot read: {error}")
         }
+        gnb::Event::TunnelEnded(teid) => {
+            format!("learned that nothing more comes in {}", tunnel(*teid))
+        }
         gnb::Event::TunnelLost(teid) => {
             format!("learned that the UPF does not know {}", tunnel(*teid))
         }
     }
+}
+
+const fn encryption(algorithm: NasAlgorithm) -> &'static str {
+    match algorithm {
+        NasAlgorithm::Null => "without encryption",
+        NasAlgorithm::Aes => "with encryption",
+    }
+}
+
+fn changed_slices(slices: &[Snssai]) -> String {
+    if slices.is_empty() {
+        "lost all its slices, and has to register again".to_owned()
+    } else {
+        format!("may use {} from now on", all_slices(slices))
+    }
+}
+
+fn all_slices(slices: &[Snssai]) -> String {
+    list(slices.iter().map(|slice| format!("slice {slice}")))
 }
 
 fn refused_slices(slices: &[RefusedSlice]) -> String {
@@ -822,11 +863,10 @@ fn phone_event(event: &ue::Event, names: &BTreeMap<NodeId, String>) -> Option<St
         ue::Event::ChallengeRefused(cause) => refused_challenge(&format!("{cause:?}")),
         ue::Event::EapChallengeRefused(refusal) => refused_challenge(eap_refusal(*refusal)),
         ue::Event::Secured { ciphering } => {
-            let how = match ciphering {
-                NasAlgorithm::Null => "without encryption",
-                NasAlgorithm::Aes => "with encryption",
-            };
-            format!("protects its messages from now on, {how}")
+            format!(
+                "protects its messages from now on, {}",
+                encryption(*ciphering)
+            )
         }
         ue::Event::SecurityRefused(cause) => {
             format!("refuses to protect its messages in this way: {cause:?}")
@@ -834,6 +874,7 @@ fn phone_event(event: &ue::Event, names: &BTreeMap<NodeId, String>) -> Option<St
         ue::Event::Registered { guti: Some(guti) } => format!("is registered as {guti}"),
         ue::Event::Registered { guti: None } => "is registered".to_owned(),
         ue::Event::SlicesRefused(slices) => format!("may not use {}", refused_slices(slices)),
+        ue::Event::SlicesChanged(slices) => changed_slices(slices),
         ue::Event::RegistrationFailed(failure) => format!("could not register: {failure}"),
         ue::Event::WillRetry { after } => format!("will try to register again in {after:?}"),
         ue::Event::Disconnected(failure) => format!("dropped its connection: {failure}"),

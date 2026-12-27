@@ -196,13 +196,29 @@ network:
 Outages of one slice may overlap only if they are in different tracking areas. `nssf: {}` is an NSSF without outages.
 Phones then get the same slices as without one.
 
-An outage counts for phones that register or update their registration while it lasts. The core says that the slice is
-not available in their area, so they may ask again in another one. A phone that finds none of its slices is not
-registered, and does not try again by itself. **Phones that are registered already keep their slices for now**, with
-their data sessions, and can open new ones ([#205](https://github.com/aruizrab/rusty-core/issues/205)). A run does not
-fail because a phone is not registered, or has no data session, if the slices that it asks for and its default all have
-an outage.
-[`slice-outages.yaml`](../scenarios/slice-outages.yaml) shows phones that register before, during and after an outage.
+The core says that a slice with an outage is not available in the area of the phone, so the phone may ask again in
+another one. This is what happens to phones:
+
+- A phone that registers during an outage gets the slices that are left. If it finds none, it is not registered, and
+  does not try again by itself.
+- A registered phone with a connection learns at once that a slice goes away or comes back, and its data sessions in
+  a slice that goes away end. It does not open them again by itself. In the events of a run, this is `SlicesChanged`
+  of the phone and the AMF. A slice that comes back can also end sessions: a phone that asks only for slice 2 gets its
+  default slice while 2 is away, and loses that again when 2 is back.
+- One without a connection learns it when it connects again, and one that is being handed over learns it after that.
+  A handover into another tracking area can change its slices too.
+- A registered phone that loses all its slices also loses its connection. It registers again at once, and the core
+  rejects that as long as there is no slice for it. A phone with `requested_slices` tries again after 12 minutes, and
+  others wait until they are told to `register`. Meanwhile the core does not know the phone, but the phone counts as
+  registered at the end of the run, also with the data sessions that the core ended. The rejection does not tell it
+  more (TS 24.501 §5.5.1.3.5, cause 62).
+
+Each outage is a change of its own, also if two begin at the same moment. A phone can then learn of one after the other.
+
+A phone opens its data sessions in one slice: its default if it gets that one, or else the lowest one that it asks for.
+If this slice has an outage at any time, a run does not fail because the phone is not registered, has no data session,
+or gets no answer to a ping. [`slice-outages.yaml`](../scenarios/slice-outages.yaml) shows phones that register before,
+during and after an outage.
 
 ## Steps
 
@@ -541,6 +557,7 @@ too, which only the gNBs learn. The other four have these keys:
 | `to` | Only messages to this node | Any node |
 | `for` | How long it strikes messages | Until the end |
 | `chance` | The chance of each message, in whole percent | `"100%"` |
+| `skip` | How many messages that it would strike pass first | None |
 | `count` | The most messages that it strikes | All |
 | `by` | How much later the message of `delay` arrives, or the copy of `duplicate` | Required for `delay`. The copy arrives right after the original |
 
@@ -550,6 +567,8 @@ A few things to know:
 - A changed message is what the receiver would get if checksums of the network missed the
   change. It can have lasting effects, as on a real network. For example, the AMF can accept a gNB
   under a wrong identity, or refuse it for good.
+- Messages of a procedure often happen at the same time. To hit one of them, use `skip` and `count`. For
+  example, `skip: 2, count: 1` strikes only the third.
 - `drop` on `n2` or `xn` also drops what SCTP would send again, so it stands for a worse failure
   than a lost packet.
 - If several faults strike one message, they do so in alphabetical order of their names. What

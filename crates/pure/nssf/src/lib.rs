@@ -164,9 +164,10 @@ struct Withdrawal {
 }
 
 /// What the NSSF knows about an AMF.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 struct KnownAmf {
-    set: AmfSet,
+    /// `None` until it says what it supports.
+    set: Option<AmfSet>,
     /// What it supports in each area.
     supported: BTreeMap<Tac, BTreeSet<Snssai>>,
     /// The areas for which it wants to know when that changes.
@@ -200,7 +201,7 @@ impl Nssf {
             slices.filter(|slice| self.offers(*slice, area)).collect()
         };
         let there = |amf: &KnownAmf| amf.supported.get(&area).map_or_default(offered);
-        let asking = self.amfs.get(&from);
+        let asking = self.amfs.get(&from).filter(|amf| amf.set.is_some());
         // Nothing is known about an AMF that did not say anything, so it may support all.
         let own = asking.map_or_else(|| offered(&self.config.slices), there);
         let any = (self.amfs.values().map(there)).fold(own.clone(), |all, its| &all | &its);
@@ -214,8 +215,8 @@ impl Nssf {
         // The one that asks comes first, because then the phone need not change its AMF.
         let best = asking.into_iter().chain(self.amfs.values()).find(has_all);
         let (allowed, available, amf_set) = match best {
-            Some(amf) => (wanted, any, Some(amf.set)),
-            None => (select(&own), own, asking.map(|amf| amf.set)),
+            Some(amf) => (wanted, any, amf.set),
+            None => (select(&own), own, asking.and_then(|amf| amf.set)),
         };
         if allowed.is_empty() {
             return Err(Error::SnssaiNotSupported);
@@ -246,12 +247,12 @@ impl Nssf {
             let slices = supported.entry(self.area(area.area)?).or_default();
             slices.extend(area.slices.iter().copied());
         }
-        let known = self.amfs.entry(from).or_insert_with(|| KnownAmf {
-            set: update.amf_set,
-            supported: BTreeMap::new(),
-            subscribed: BTreeSet::new(),
-        });
-        known.set = update.amf_set;
+        // Table 6.2.3.2.3.1-2.
+        if !(supported.values()).all(|slices| slices.is_subset(&self.config.slices)) {
+            return Err(Error::SnssaiNotSupported);
+        }
+        let known = self.amfs.entry(from).or_default();
+        known.set = Some(update.amf_set);
         known.supported = supported;
         ctx.emit(|| Event::AvailabilityUpdated(update.amf_set));
         Ok((self.amfs.get(&from)).map_or_default(|amf| self.authorized(amf, |_| true)))
@@ -261,9 +262,8 @@ impl Nssf {
     fn subscribe(&mut self, from: NodeId, areas: &[Tai]) -> Result<Vec<AreaSlices>, Error> {
         let areas = areas.iter().map(|area| self.area(*area));
         let areas = areas.collect::<Result<BTreeSet<_>, _>>()?;
-        // It has to say first what it supports, or there is nothing to tell it.
-        let known = self.amfs.get_mut(&from).ok_or(Error::SnssaiNotSupported)?;
-        known.subscribed = areas;
+        // If it has not said yet what it supports, there is nothing to tell it before it does.
+        self.amfs.entry(from).or_default().subscribed = areas;
         Ok((self.amfs.get(&from))
             .map_or_default(|amf| self.authorized(amf, |area| amf.subscribed.contains(&area))))
     }
