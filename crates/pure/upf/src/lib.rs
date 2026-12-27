@@ -22,7 +22,7 @@
 //! # When it buffers
 //!
 //! If a rule says so, packets for a phone wait until the rule changes, up to 32 messages for
-//! each session. The first of each flow is reported to the SMF, if the rule asks for that. A
+//! each session and 64 MiB for all of them together. The first of each flow is reported to the SMF, if the rule asks for that. A
 //! buffering action rule (BAR) can only be empty, because the UPF announces none of the
 //! features that its parameters need.
 //!
@@ -173,6 +173,8 @@ pub struct Upf {
     /// The sessions that packets to each address of a phone may belong to.
     phones: BTreeSet<(Ipv4Addr, Seid)>,
     next_session: u64,
+    /// How many octets of memory the packets take that wait for phones.
+    waiting: u64,
     /// What came from gNBs that the SMF has not named yet.
     early: BTreeMap<Seid, Early>,
 }
@@ -192,6 +194,7 @@ impl Upf {
             tunnels: BTreeMap::new(),
             phones: BTreeSet::new(),
             next_session: 0,
+            waiting: 0,
             early: BTreeMap::new(),
         }
     }

@@ -94,6 +94,8 @@ pub enum DropReason {
     TooLong,
     /// Too many packets of the session wait already.
     BufferFull,
+    /// Too much waits already for the phones of all sessions together.
+    AllBuffersFull,
     /// They waited, but the SMF gave them up or ended the session.
     NotWanted,
 }
