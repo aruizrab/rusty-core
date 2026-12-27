@@ -127,8 +127,8 @@ mod waits;
 pub use data_session::DataSession;
 pub use identity::{ConcealmentKey, ReservedKeyId};
 pub use interface::{
-    Command, Departure, Downlink, Event, Failure, Message, Misbehavior, SendFailure, SessionEnd,
-    SessionFailure, Timer, Timing, Traffic, Uplink,
+    Command, Departure, Downlink, EapRefusal, Event, Failure, Message, Misbehavior, SendFailure,
+    SessionEnd, SessionFailure, Timer, Timing, Traffic, Uplink,
 };
 pub use movement::{Cells, Movement};
 pub use traffic::TrafficCounts;

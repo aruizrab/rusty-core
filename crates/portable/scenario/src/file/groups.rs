@@ -15,8 +15,8 @@ use super::{
     present, requested_slices, without_default, word,
 };
 use crate::{
-    Arrival, ArrivalPattern, Device, Group, GroupTraffic, Name, Subscription, Timing,
-    groups::LAST_ANSWERS,
+    Arrival, ArrivalPattern, Authentication, Device, Group, GroupTraffic, Name, Subscription,
+    Timing, groups::LAST_ANSWERS,
 };
 
 /// The most phones that all groups can have together. This is our choice: so many can have
@@ -43,6 +43,9 @@ pub(super) struct GroupFile {
     /// What the core knows about these phones.
     #[serde(default, deserialize_with = "word")]
     subscription: Subscription,
+    /// How these phones and the core authenticate each other.
+    #[serde(default, deserialize_with = "word")]
+    authentication: Authentication,
     /// The only slice in the subscription of these phones. If absent, they may use every
     /// slice of the network.
     #[serde(default, deserialize_with = "present")]
@@ -292,6 +295,7 @@ impl GroupFile {
             first_supi: self.first_supi.value,
             gnbs: (self.gnbs.value.into_iter()).map(|gnb| gnb.value).collect(),
             subscription: self.subscription,
+            authentication: self.authentication,
             slice: self.slice.map(|slice| slice.value),
             requested_slices: requested_slices(self.requested_slices),
             arrival: Arrival {

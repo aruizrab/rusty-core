@@ -6,6 +6,8 @@ use rusty_core_node::TimerId;
 use rusty_core_types::{ServingNetworkName, Supi};
 use serde::{Deserialize, Serialize};
 
+use crate::eap::Conversation;
+
 /// An authentication that waits for the answer of the phone.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct Context {
@@ -13,14 +15,40 @@ pub(crate) struct Context {
     pub serving_network: ServingNetworkName,
     /// Whether the AMF knows only the SUCI, so that it must learn the SUPI.
     pub reveal_supi: bool,
-    /// The right answer.
-    #[serde(with = "exposed")]
-    pub xres_star: ResStar,
+    /// What the phone has to answer.
+    pub expected: Expected,
     /// What the AMF gets for it.
     #[serde(with = "exposed")]
     pub k_seaf: KSeaf,
     /// Ends the authentication if nobody confirms it.
     pub timer: TimerId,
+}
+
+/// What decides whether a phone is genuine.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) enum Expected {
+    /// With 5G-AKA: this answer.
+    ResStar(#[serde(with = "exposed")] ResStar),
+    /// With EAP-AKA': the course of a conversation.
+    Eap(Conversation),
+}
+
+impl Context {
+    /// Whether the phone is known not to be genuine, and only has to confirm that it was told.
+    pub(crate) const fn has_failed(&self) -> bool {
+        match &self.expected {
+            Expected::Eap(conversation) => conversation.has_failed(),
+            Expected::ResStar(_) => false,
+        }
+    }
+
+    /// The conversation, if the method is EAP-AKA'.
+    pub(crate) const fn conversation(&mut self) -> Option<&mut Conversation> {
+        match &mut self.expected {
+            Expected::Eap(conversation) => Some(conversation),
+            Expected::ResStar(_) => None,
+        }
+    }
 }
 
 /// All authentications under way, at most one for each phone and serving network
@@ -47,6 +75,10 @@ impl Contexts {
         let old = of_phone.insert(context.serving_network, id);
         self.by_id.insert(id, context);
         old.and_then(|id| Some((id, self.by_id.remove(&id)?)))
+    }
+
+    pub(crate) fn get_mut(&mut self, id: AuthCtxId) -> Option<&mut Context> {
+        self.by_id.get_mut(&id)
     }
 
     pub(crate) fn remove(&mut self, id: AuthCtxId) -> Option<Context> {

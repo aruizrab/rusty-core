@@ -34,7 +34,7 @@ docker run --rm --user "$(id -u):$(id -g)" --volume "$PWD/runs:/runs" --volume "
 | Command | Starts |
 |---|---|
 | `docker compose --profile core up` | The core, which waits for radios at `10.200.53.10` |
-| `docker compose --profile ueransim up` | The core at `10.200.53.11`, and a radio with two phones of [UERANSIM](https://github.com/aligungr/UERANSIM), which is built from its source first |
+| `docker compose --profile ueransim up` | The core at `10.200.53.11`, and a radio with two phones of [UERANSIM](https://github.com/aligungr/UERANSIM), which is built from its source first. One phone uses 5G-AKA and the other EAP-AKA' |
 
 A phone of UERANSIM is a network device in its container. This one pings the simulated host through the core:
 

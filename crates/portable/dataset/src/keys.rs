@@ -8,10 +8,10 @@ use std::num::NonZeroU8;
 
 use rusty_core_codec::sbi::{
     RequestId, SupiOrSuci,
-    nudm::{self, GenerateAuthData},
+    nudm::{self, EapVector, GenerateAuthData, HomeVector, Vector},
 };
 use rusty_core_crypto::{
-    NasAlgorithm, Profile,
+    EapKeys, NasAlgorithm, Profile,
     key::{HomeNetworkPrivateKey, K, KAmf, KAusf, KNasEnc, KNasInt, KSeaf, Opc, exposed},
 };
 use rusty_core_node::{EventId, NodeId};
@@ -195,14 +195,27 @@ fn authentication(
         SupiOrSuci::Supi(supi) => supi,
         SupiOrSuci::Suci(_) => data.supi?,
     };
-    let k_ausf = data.vector.k_ausf.clone();
+    let (challenge, k_ausf) = match &data.vector {
+        Vector::FiveGAka(HomeVector {
+            challenge, k_ausf, ..
+        }) => (challenge, k_ausf.clone()),
+        Vector::EapAkaPrime(EapVector {
+            challenge,
+            ck_prime,
+            ik_prime,
+            ..
+        }) => {
+            let keys = EapKeys::derive(ck_prime, ik_prime, &supi.without_prefix());
+            (challenge, keys.k_ausf)
+        }
+    };
     let network = asked.serving_network.to_string();
     let k_seaf = KSeaf::derive(&k_ausf, &network).expect(FITS);
     let k_amf = KAmf::derive(&k_seaf, &supi.without_prefix(), &ABBA).expect(FITS);
     Some(Authentication {
         event,
         supi,
-        rand: data.vector.challenge.rand,
+        rand: challenge.rand,
         k_nas_enc: KNasEnc::derive(&k_amf, algorithm),
         k_nas_int: KNasInt::derive(&k_amf, NasAlgorithm::Aes),
         k_ausf,

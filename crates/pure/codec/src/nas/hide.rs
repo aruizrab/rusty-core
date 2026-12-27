@@ -5,6 +5,7 @@ use alloc::vec::Vec;
 use rusty_core_types::{Mcc, Mnc, Msin, Plmn};
 
 use super::envelope::MOBILITY_MANAGEMENT;
+use crate::eap;
 
 /// How often a message can be inside another. Usual are three: the envelope, a Security Mode
 /// Complete, and the first message that it repeats.
@@ -117,8 +118,10 @@ fn hide_in_elements(mut octets: &mut [u8], depth: u8, rename: &mut dyn FnMut(Plm
             0x77 => hide_identity(value, rename),
             // The first message of the phone, which can be encrypted (TS 24.501 §4.4.6).
             0x71 if starts_message(value) => hide_in_pdu(value, depth, rename),
+            // What a phone answers with EAP-AKA', in which it never names itself here.
+            0x78 if eap::is_supported(value) => {}
             // Messages of 4G, for drones and for others, and an identity that is no IMEISV or
-            // belongs to EAP.
+            // belongs to another kind of EAP.
             0x70 | 0x72 | 0x78 | 0x7B => value.fill(0),
             _ => {}
         }

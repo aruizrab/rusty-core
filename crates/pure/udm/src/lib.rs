@@ -45,7 +45,7 @@ pub use concealment::HomeNetworkKey;
 pub use rusty_core_codec::sbi::nudm::Message;
 pub use rusty_core_codec::sbi::nudm::{InvalidSlices, SubscribedSlices};
 pub use sequence::{InvalidSequenceNumber, SequenceNumber};
-pub use subscriber::{Authentication, Subscriber};
+pub use subscriber::{Authentication, Method, Subscriber};
 
 /// The state of a UDM.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -190,7 +190,7 @@ impl Udm {
         let sqn = authentication.sqn.next().ok_or(Error::SystemFailure)?;
         let mut rand = [0; 16];
         ctx.fill_random(&mut rand);
-        let vector = vector::home_vector(authentication, sqn, rand, request.serving_network)
+        let vector = vector::make(authentication, sqn, rand, request.serving_network)
             .map_err(|_| Error::SystemFailure)?;
         authentication.sqn = sqn;
 
