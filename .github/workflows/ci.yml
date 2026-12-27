@@ -40,6 +40,7 @@ jobs:
       - run: cargo run --locked -- sim scenarios/one-registration.yaml
       - run: cargo run --locked -- sim scenarios/one-ping.yaml
       - run: cargo run --locked -- sim scenarios/two-groups.yaml
+      - run: cargo run --locked -- sim scenarios/slices.yaml
       - run: cargo run --locked -- sim scenarios/traffic.yaml
       - run: cargo run --locked -- sim scenarios/moving-phones.yaml
       - run: cargo run --locked -- sim scenarios/faults.yaml

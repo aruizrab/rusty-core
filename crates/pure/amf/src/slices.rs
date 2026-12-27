@@ -2,7 +2,10 @@
 
 use alloc::{collections::BTreeSet, vec::Vec};
 
-use rusty_core_codec::sbi::nudm::SubscribedSlices;
+use rusty_core_codec::{
+    nas::{RefusedSlice, SliceRefusal},
+    sbi::nudm::SubscribedSlices,
+};
 use rusty_core_types::Snssai;
 
 /// The most slices that a phone can be allowed (TS 24.501 §9.11.3.37).
@@ -34,6 +37,30 @@ pub(crate) fn allowed(
     } else {
         asked_for
     }
+}
+
+/// The slices that a phone asked for and may not use (TS 24.501 §4.6.2.2). `in_network` are
+/// those that it may use somewhere in the network, and `available` those that there are where
+/// it is.
+///
+/// There are at most 8, because it cannot ask for more.
+pub(crate) fn refused(
+    requested: &[Snssai],
+    in_network: &BTreeSet<Snssai>,
+    available: &BTreeSet<Snssai>,
+) -> Vec<RefusedSlice> {
+    let requested: BTreeSet<_> = requested.iter().copied().collect();
+    let refused = requested.into_iter().filter_map(|slice| {
+        let reason = if !in_network.contains(&slice) {
+            SliceRefusal::NotInNetwork
+        } else if !available.contains(&slice) {
+            SliceRefusal::NotInArea
+        } else {
+            return None;
+        };
+        Some(RefusedSlice { slice, reason })
+    });
+    refused.collect()
 }
 
 /// The slice of a data session for which the phone names none (TS 24.501 §5.4.5.2.3 a).
@@ -79,6 +106,22 @@ mod tests {
             let result = allowed(&slices(requested), &subscribed, &available);
             assert_eq!(result, slices(expected));
         }
+    }
+
+    #[test]
+    fn says_why_a_slice_is_refused() {
+        let set = |types| slices(types).into_iter().collect();
+        let refused = refused(&slices([4, 2, 3, 1, 4]), &set([1, 2, 5]), &set([1, 3, 5]));
+        let expected = [
+            (2, SliceRefusal::NotInArea),
+            (3, SliceRefusal::NotInNetwork),
+            (4, SliceRefusal::NotInNetwork),
+        ];
+        let expected = expected.map(|(sst, reason)| RefusedSlice {
+            slice: Snssai::new(sst, None),
+            reason,
+        });
+        assert_eq!(refused, expected);
     }
 
     #[test]

@@ -25,6 +25,21 @@ fn tai(plmn: &str, code: u32) -> Tai {
     }
 }
 
+/// One for each reason.
+fn refused_slices() -> Vec<nas::RefusedSlice> {
+    let [first, second] = slices()[..] else {
+        panic!("there are two slices");
+    };
+    let refused = [
+        (first, nas::SliceRefusal::NotInNetwork),
+        (second, nas::SliceRefusal::NotInArea),
+        (Snssai::new(3, None), nas::SliceRefusal::NotAuthenticated),
+    ];
+    refused
+        .map(|(slice, reason)| nas::RefusedSlice { slice, reason })
+        .to_vec()
+}
+
 fn slices() -> Vec<Snssai> {
     let detailed = Snssai::new(2, Some(rusty_core_types::Sd::new(0x00_AB_CD).unwrap()));
     vec![Snssai::new(1, None), detailed]
@@ -788,6 +803,7 @@ pub(crate) fn nas() -> Vec<nas::Message> {
             guti: Some(guti),
             tracking_areas: Some(vec![tai("999-70", 1), tai("999-70", 0x01_0203)]),
             allowed_slices: Some(slices()),
+            refused_slices: refused_slices(),
             sessions: Some([5].map(session).into()),
             periodic_update_timer: Some(nas::Timer::Seconds(540)),
         }
@@ -797,13 +813,16 @@ pub(crate) fn nas() -> Vec<nas::Message> {
             guti: None,
             tracking_areas: Some(vec![tai("999-70", 1), tai("001-001", 2)]),
             allowed_slices: None,
+            refused_slices: vec![],
             sessions: None,
             periodic_update_timer: Some(nas::Timer::Deactivated),
         }
         .into(),
         nas::RegistrationComplete.into(),
+        nas::RegistrationReject::new(nas::GmmCause::PlmnNotAllowed).into(),
         nas::RegistrationReject {
-            cause: nas::GmmCause::PlmnNotAllowed,
+            cause: nas::GmmCause::NoNetworkSlicesAvailable,
+            refused_slices: refused_slices(),
         }
         .into(),
         nas::DeregistrationRequest {

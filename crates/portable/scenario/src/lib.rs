@@ -118,6 +118,10 @@ pub struct Phone {
     /// network.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub slice: Option<Snssai>,
+    /// The slices that it asks for, up to 8. If absent, it asks for none, and the core
+    /// gives it the default one.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub requested_slices: Vec<Snssai>,
     /// How it moves, if its group says so. This is not a part of the hash, because no listed
     /// phone has it.
     #[serde(skip)]

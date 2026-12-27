@@ -140,13 +140,13 @@ impl Phone {
             key_set: (security.as_ref()).and_then(|keys| KeySet::native(keys.key_set)),
             identity: self.identity(guti, ctx),
             security_capability: Some(CAPABILITY),
-            requested_slices: None,
+            requested_slices: self.slices.requested(),
             sessions: None,
             container: None,
         };
         let whole = Nas::from(request.clone())
             .encode()
-            .expect("a request without lists always fits");
+            .expect("a request for at most 8 slices always fits");
         let first = if let Some(security) = &mut security {
             let Ok(protected) = security.context.protect_initial(request) else {
                 // Every count is used up, so the keys are of no use any more (§4.4.3.5).
@@ -155,8 +155,10 @@ impl Phone {
             };
             protected
         } else {
-            // All that the phone has to say may be sent in the open.
-            whole.clone()
+            // The rest follows in the Security Mode Complete (§4.4.6).
+            Nas::from(request.cleartext())
+                .encode()
+                .expect("a part of what fits")
         };
         let connect = Uplink::Connect {
             cause: RrcEstablishmentCause::MoSignalling,
@@ -221,6 +223,10 @@ impl Phone {
                 self.fail(registration, Failure::AuthenticationRejected, ctx)
             }
             Nas::RegistrationReject(reject) => {
+                // Otherwise anyone could take slices from the phone.
+                if registration.session.is_protected() {
+                    self.slices.refused(&reject.refused_slices, ctx);
+                }
                 self.fail(registration, Failure::Rejected(reject.cause), ctx)
             }
             // Without protection, an accept does not get here.
@@ -257,6 +263,7 @@ impl Phone {
         } = registration;
         self.reset_attempts(ctx);
         self.refusals.accepted();
+        self.slices.accepted(accept, ctx);
         session.settle(ctx);
         let guti = accept.guti;
         if guti.is_some() {
@@ -300,6 +307,10 @@ impl Phone {
         };
         let known = registration.end(ctx);
         ctx.emit(|| Event::RegistrationFailed(failure));
+        if matches!(failure, Failure::Rejected(cause) if cause != GmmCause::NoNetworkSlicesAvailable)
+        {
+            self.slices.not_registered();
+        }
         let mut consequence = failure.consequence();
         if consequence == Consequence::TryAgain {
             self.attempts += 1;
