@@ -204,7 +204,14 @@ pub(crate) fn sent_away_from(mut bench: Bench) -> Bench {
     assert_eq!(
         done,
         [
-            Did::ToPhone(PHONE, Downlink::HandOver { to, identity }),
+            Did::ToPhone(
+                PHONE,
+                Downlink::HandOver {
+                    to,
+                    identity,
+                    without: vec![]
+                }
+            ),
             Did::Reported(Event::PhoneSentAway { phone, to }),
         ]
     );
