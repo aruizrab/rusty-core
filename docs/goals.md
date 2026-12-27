@@ -110,7 +110,7 @@ The core runs in a browser through WebAssembly. A landing page with high aesthet
 
 Procedures, mobility and faults are exercised on a core you can pause, step, snapshot and fork. Our own phones and gNBs can also play in real time, as in Cisco Packet Tracer: watch everything run, then pause and step message by message.
 
-The web console interacts with a live core, on the user's machine or in the browser as in the demo.
+The web console interacts with a live core, on the user's machine or in the browser as in the demo. A person can also build a network there from nothing: place gNBs and phones on the drawing, connect them, set them up with the mouse and press play. The result is a normal scenario file.
 
 - The core packaged for a browser. CI already runs it as wasm: [#50](https://github.com/aruizrab/rusty-core/issues/50)
 - Landing page with a live core: [#53](https://github.com/aruizrab/rusty-core/issues/53)
@@ -120,6 +120,7 @@ The web console interacts with a live core, on the user's machine or in the brow
 - gRPC and REST, and reading state: [#52](https://github.com/aruizrab/rusty-core/issues/52)
 - Scenario actions: inject fault, spawn UEs: [#182](https://github.com/aruizrab/rusty-core/issues/182)
 - Follow and act on a live core in the console, and see its network map: [#64](https://github.com/aruizrab/rusty-core/issues/64), [#65](https://github.com/aruizrab/rusty-core/issues/65), [#66](https://github.com/aruizrab/rusty-core/issues/66), [#67](https://github.com/aruizrab/rusty-core/issues/67), [#556](https://github.com/aruizrab/rusty-core/issues/556), [#557](https://github.com/aruizrab/rusty-core/issues/557), [#559](https://github.com/aruizrab/rusty-core/issues/559)
+- Build a network by hand in the console, without YAML, and save it as a scenario: [#555](https://github.com/aruizrab/rusty-core/issues/555)
 - A live session exports as a scenario: [#65](https://github.com/aruizrab/rusty-core/issues/65)
 - A core on the user's machine, with the command `serve`: [#61](https://github.com/aruizrab/rusty-core/issues/61)
 - A core in the browser: [#63](https://github.com/aruizrab/rusty-core/issues/63)
@@ -429,6 +430,17 @@ Every network function and simulated node is a pure, deterministic state machine
 - Machine checks keep I/O, async, clocks and global state out: [#10](https://github.com/aruizrab/rusty-core/issues/10), [#87](https://github.com/aruizrab/rusty-core/issues/87)
 - State that cannot be serialized does not compile: [#12](https://github.com/aruizrab/rusty-core/issues/12)
 - A saved run continues with the same bytes: [#51](https://github.com/aruizrab/rusty-core/issues/51)
+
+### Define every action once
+
+What acts on a live core is separate from what triggers it. Every action is defined once, in the control API, and answered in one place. The console, the command line, REST, gRPC and MCP only pass it on. So whatever can be done with a live core can be done by a person in the console, by a command, and by an agent, as far as their role allows it.
+
+- One definition, answered without a network: [#52](https://github.com/aruizrab/rusty-core/issues/52)
+- The console and MCP use it: [#64](https://github.com/aruizrab/rusty-core/issues/64), [#194](https://github.com/aruizrab/rusty-core/issues/194)
+- The command line can do everything too, on any live core: [#786](https://github.com/aruizrab/rusty-core/issues/786)
+- A core in `run` offers the same calls, except those that it cannot do, such as pause: [#559](https://github.com/aruizrab/rusty-core/issues/559)
+- Operator actions have one implementation, also for the timeline: [#184](https://github.com/aruizrab/rusty-core/issues/184)
+- CI finds an action that only one of the ways has: [#787](https://github.com/aruizrab/rusty-core/issues/787)
 
 ### Put real bytes on every interface
 
