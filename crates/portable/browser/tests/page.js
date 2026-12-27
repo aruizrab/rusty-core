@@ -68,19 +68,17 @@ async function fails(promise, code, words) {
 
 /**
  * How long the page could do nothing at most, while something else goes on. Also when that began,
- * and how long the longest task of the page itself took.
+ * and how long the longest task of the page itself took meanwhile.
  */
 async function longestFreeze(work) {
   let longest = 0;
   let start = 0;
-  let task = 0;
-  const observer = new PerformanceObserver((list) => {
-    for (const { duration } of list.getEntries()) task = Math.max(task, duration);
-  });
+  const tasks = [];
+  const observer = new PerformanceObserver((list) => tasks.push(...list.getEntries()));
   observer.observe({ type: "longtask" });
   let last = performance.now();
   const note = (now) => {
-    if (now - last > longest) [longest, start] = [now - last, performance.timeOrigin + last];
+    if (now - last > longest) [longest, start] = [now - last, last];
   };
   const timer = setInterval(() => {
     const now = performance.now();
@@ -93,10 +91,13 @@ async function longestFreeze(work) {
     clearInterval(timer);
   }
   note(performance.now());
-  // Long tasks are reported a little later.
-  await wait(50);
+  // A task is reported when it has ended, and this may be in it.
+  await wait(0);
+  tasks.push(...observer.takeRecords());
   observer.disconnect();
-  return { longest, start, task };
+  const meanwhile = tasks.filter((task) => task.startTime < start + longest && task.startTime + task.duration > start);
+  const task = Math.max(0, ...meanwhile.map(({ duration }) => duration));
+  return { longest, start: performance.timeOrigin + start, task };
 }
 
 async function create(core, scenario) {
