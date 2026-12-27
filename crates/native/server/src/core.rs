@@ -154,18 +154,14 @@ impl Core {
     }
 }
 
-/// Answers and lets the runs go on, until it is told to stop.
-pub(crate) fn run(control: Control, commands: &Commands) {
+/// Answers and lets the runs go on, until it is told to stop. After that, whoever waits for an
+/// answer or asks for one learns at once that there is none, because it keeps the receiver.
+pub(crate) fn run(control: Control, commands: Commands) {
     run_with(control, commands, SLICE, SLICE);
 }
 
 /// The runs and the streams take turns, which are this long.
-fn run_with(
-    mut control: Control,
-    Commands(commands): &Commands,
-    runs: Duration,
-    streams: Duration,
-) {
+fn run_with(mut control: Control, Commands(commands): Commands, runs: Duration, streams: Duration) {
     let start = Instant::now();
     let mut waiting: VecDeque<Waiting> = VecDeque::new();
     loop {
@@ -299,7 +295,7 @@ mod tests {
         let request = create(large.start(&connection, 0).unwrap());
         let gone = Command::Call("CreateRun".to_owned(), request, answer);
         core.commands.send(gone).unwrap();
-        let thread = std::thread::spawn(move || run(Control::new(Limits::default()), &commands));
+        let thread = std::thread::spawn(move || run(Control::new(Limits::default()), commands));
 
         let refused = core.call("CreateRun", create(small.start(&connection, 0).unwrap()));
         assert_eq!(refused.await.unwrap_err().code(), Code::ResourceExhausted);
@@ -386,7 +382,7 @@ mod tests {
         });
         // There is only time for one in each turn, and nothing else happens.
         let thread = std::thread::spawn(move || {
-            run_with(control, &commands, Duration::ZERO, Duration::ZERO);
+            run_with(control, commands, Duration::ZERO, Duration::ZERO);
         });
         for answered in answers {
             let answered = tokio::time::timeout(LONG, answered).await;
@@ -431,7 +427,7 @@ mod tests {
     ) {
         let (control, run) = (playing(), "run-1".to_owned());
         let (core, commands) = connect();
-        let thread = std::thread::spawn(move || run_with(control, &commands, Duration::ZERO, turn));
+        let thread = std::thread::spawn(move || run_with(control, commands, Duration::ZERO, turn));
         let events = v1alpha1::StreamEventsRequest {
             run,
             ..Default::default()
@@ -462,7 +458,7 @@ mod tests {
             answered
         });
         let thread = std::thread::spawn(move || {
-            run_with(control, &commands, Duration::ZERO, Duration::ZERO);
+            run_with(control, commands, Duration::ZERO, Duration::ZERO);
         });
         let mut runs = Vec::new();
         for answered in answers {
@@ -499,7 +495,7 @@ mod tests {
         let held = Budget::new(1 << 20).start(&Arc::default(), 0).unwrap();
         call(&mut control, "CreateRun", &create(held)).unwrap();
         let (core, commands) = connect();
-        let thread = std::thread::spawn(move || run_with(control, &commands, LONG, LONG));
+        let thread = std::thread::spawn(move || run_with(control, commands, LONG, LONG));
         let state = tokio::time::timeout(LONG / 2, state(&core)).await;
         assert_eq!(state.unwrap().state(), v1alpha1::RunState::Paused);
         core.stop();
@@ -514,7 +510,7 @@ mod tests {
         let get = request(&v1alpha1::GetRunRequest { run });
         let get = Command::Call("GetRun".to_owned(), get, answer);
         core.commands.send(get).unwrap();
-        let thread = std::thread::spawn(move || run_with(control, &commands, LONG, Duration::ZERO));
+        let thread = std::thread::spawn(move || run_with(control, commands, LONG, Duration::ZERO));
         let run = answered.await.unwrap().unwrap();
         let run = v1alpha1::Run::decode(&*run).unwrap();
         assert_eq!(run.state(), v1alpha1::RunState::Ended);
@@ -548,7 +544,7 @@ mod tests {
     #[tokio::test]
     async fn a_run_at_full_speed_waits_for_nobody_without_readers() {
         let (control, (core, commands)) = (playing(), connect());
-        let thread = std::thread::spawn(move || run_with(control, &commands, Duration::ZERO, LONG));
+        let thread = std::thread::spawn(move || run_with(control, commands, Duration::ZERO, LONG));
         let ends = async { while state(&core).await.state() != v1alpha1::RunState::Ended {} };
         let ends = tokio::time::timeout(LONG / 2, ends).await;
         ends.expect("nobody reads");
@@ -581,7 +577,7 @@ mod tests {
         core.commands.send(play).unwrap();
         let next = Command::Next(Waiting { stream, answer });
         core.commands.send(next).unwrap();
-        let thread = std::thread::spawn(move || run(control, &commands));
+        let thread = std::thread::spawn(move || run(control, commands));
         let answered = tokio::time::timeout(LONG, answered).await;
         let (_, next) = answered.expect("the run plays").unwrap();
         assert!(matches!(next, Ok(Next::Answer(_))));
@@ -604,7 +600,7 @@ mod tests {
     async fn a_stream_gives_back_what_its_request_took() {
         let connection = Arc::default();
         let (core, commands) = connect();
-        let thread = std::thread::spawn(move || run(Control::new(Limits::default()), &commands));
+        let thread = std::thread::spawn(move || run(Control::new(Limits::default()), commands));
         let budget = Budget::new(1 << 20);
         let run = core.call("CreateRun", create(budget.start(&connection, 0).unwrap()));
         run.await.unwrap();

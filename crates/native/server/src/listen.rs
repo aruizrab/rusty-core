@@ -300,7 +300,7 @@ mod tests {
         std::thread::spawn(move || {
             run(
                 Control::new(rusty_core_control::Limits::default()),
-                &commands,
+                commands,
             );
         });
         let (running, ended) = watch::channel(());
@@ -698,7 +698,7 @@ mod tests {
         std::thread::spawn(move || {
             run(
                 Control::new(rusty_core_control::Limits::default()),
-                &commands,
+                commands,
             );
         });
         let settings = Settings {

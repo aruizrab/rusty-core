@@ -106,9 +106,7 @@ impl Server {
             core,
             ended,
         ));
-        core::run(control, &commands);
-        // Whoever still waits for the core learns that it ends.
-        drop(commands);
+        core::run(control, commands);
         drop(running);
         #[expect(
             clippy::let_underscore_must_use,
