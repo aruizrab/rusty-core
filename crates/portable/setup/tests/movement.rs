@@ -397,6 +397,43 @@ fn a_phone_survives_what_is_lost_between_gnbs() {
     }
 }
 
+/// The new gNB tells the AMF that the phone moved, before the AMF hears from the old one that the
+/// session of the phone was set up.
+#[test]
+fn a_session_can_move_before_it_is_open() {
+    let yaml = r#"
+format: 1
+seed: 1
+network: {plmn: 999-70, slices: ["1"]}
+radio: {environment: urban_macro}
+gnbs:
+  west: {id: 000001/24, tracking_area: "000001", position: {x: 0, y: 0}}
+  east: {id: 000002/24, tracking_area: "000001", position: {x: 500, y: 0}}
+phones: {}
+groups:
+  bus:
+    count: 1
+    first_supi: imsi-999700000001001
+    gnbs: [west, east]
+    arrival: {start: 1s, pattern: together}
+    open_session_after: 10080ms
+    mobility: {model: path, points: [{x: 0, y: 30}, {x: 500, y: 30}], speed: 30m/s}
+faults:
+  slow: {at: 10s, for: 3s, do: delay, by: 100ms, interface: n2, from: west}
+timeline: []
+capture: {interfaces: []}
+stop: {at: 60s}
+"#;
+    let scenario = Scenario::parse(yaml).expect("a valid scenario");
+    let mut simulation = Simulation::new(&scenario).expect("a scenario that can run");
+    let [phone, east] = ["bus-1", "east"].map(|name| node(&simulation, name));
+    let mut log = Handovers::default();
+    ping_all_the_time(&mut simulation, phone, 13..15, &mut log);
+    assert_eq!(log.done, [(phone, east)]);
+    assert_eq!(log.lost, []);
+    assert_eq!(log.answers, 20);
+}
+
 /// The command to go, the arrival and the answer to that can get lost. The phone finds out, and
 /// comes back when it has something to send.
 #[test]
