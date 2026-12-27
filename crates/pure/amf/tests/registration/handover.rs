@@ -7,11 +7,12 @@ use rusty_core_amf::{Event, Message as Sent};
 use rusty_core_codec::{
     nas::{self, RegistrationComplete, SecurityContext, SecurityModeComplete},
     ngap::{
-        self, AmfUeNgapId, Cause, CauseRadioNetwork, CriticalityDiagnostics, ErrorIndication,
-        GlobalGnbId, HandoverCancel, HandoverFailure, HandoverNotify, HandoverRefusedTransfer,
-        HandoverRequest, HandoverRequestAcknowledge, HandoverRequired, HandoverTarget,
-        HandoverType, IeDiagnostics, IeError, RanUeNgapId, SessionItem, SessionToTakeOver,
-        Transfer, UeContextReleaseComplete, UeContextReleaseRequest, UeNgapIds,
+        self, AmfUeNgapId, BearerStatus, Cause, CauseRadioNetwork, CriticalityDiagnostics,
+        DownlinkRanStatusTransfer, ErrorIndication, GlobalGnbId, HandoverCancel, HandoverFailure,
+        HandoverNotify, HandoverRefusedTransfer, HandoverRequest, HandoverRequestAcknowledge,
+        HandoverRequired, HandoverTarget, HandoverType, IeDiagnostics, IeError, RanUeNgapId,
+        SessionItem, SessionToTakeOver, Transfer, UeContextReleaseComplete,
+        UeContextReleaseRequest, UeNgapIds, UplinkRanStatusTransfer,
     },
     sbi::{
         Request,
@@ -283,9 +284,14 @@ fn a_phone_moves_with_its_sessions() {
     assert_eq!(network.amf().connected_phones(), 1);
     let state = HandoverState::Completed;
     assert_eq!(told(&log.smf), [(1, state, None), (2, state, None)]);
+    // Steps 6a and 14a: the old gNB has a second for the last packets.
+    assert_eq!(log.n2, []);
+    network.wait(Duration::from_millis(999)).assert_silent();
+    let log = network.wait(Duration::from_millis(1));
     let successful = Cause::RadioNetwork(CauseRadioNetwork::SuccessfulHandover);
     assert_eq!(log.release_cause(), successful);
     network.leave();
+    network.wait(Duration::from_secs(60)).assert_silent();
     assert!(network.amf().registration(supi()).is_some());
     let message = ngap::UplinkNasTransport {
         amf_ue_id: new,
@@ -313,6 +319,73 @@ fn a_phone_moves_with_its_sessions() {
     assert_eq!(security.chaining_count.get(), 3);
     let next_hop = next_hop.next(&k_amf());
     assert_eq!(security.next_hop.as_bytes(), next_hop.as_bytes());
+}
+
+/// It does not have to wait for the time that it did not need, and is told again if it does not
+/// answer.
+#[test]
+fn the_old_gnb_can_forget_the_phone_earlier() {
+    let (mut network, _) = with_sessions();
+    let request = UeContextReleaseRequest {
+        amf_ue_id: network.id,
+        ran_ue_id: network.ran_id(),
+        sessions: None,
+        cause: Some(FAILED),
+    };
+    let new = commanded(&mut network);
+    let log = network.n2_from(OTHER_GNB, arrived(new));
+    assert_eq!(log.n2, []);
+    let successful = Cause::RadioNetwork(CauseRadioNetwork::SuccessfulHandover);
+    assert_eq!(network.n2(request.clone()).release_cause(), successful);
+    // The command is on its way.
+    network.n2(request).assert_silent();
+    network.wait(Duration::from_secs(1)).assert_silent();
+    let log = network.wait(Duration::from_secs(60));
+    assert_eq!(log.n2.len(), 3);
+    assert_eq!(network.amf().connected_phones(), 1);
+}
+
+/// TS 23.502 §4.9.1.3.3, step 2: only between the command to go and the arrival.
+#[test]
+fn the_new_gnb_learns_how_far_the_old_one_got() {
+    let (mut network, _) = with_sessions();
+    let old = network.id;
+    let status = BearerStatus(vec![3, 2, 1]);
+    let reached = UplinkRanStatusTransfer {
+        amf_ue_id: old,
+        ran_ue_id: network.ran_id(),
+        status: status.clone(),
+    };
+    let ignored = |log: &Log| {
+        assert_eq!(
+            (&log.n2[..], &log.reported[..]),
+            (&[][..], &[Event::Ignored][..])
+        );
+    };
+    ignored(&network.n2(reached.clone()));
+    let (mut early, _) = with_sessions();
+    let new = prepare(&mut early).amf_ue_id;
+    ignored(&early.n2(reached.clone()));
+    early.n2_from(OTHER_GNB, accepted(new, &[5, 6], &[]));
+    ignored(&early.n2(reached.clone()));
+    let new = commanded(&mut network);
+    let log = network.n2(reached.clone());
+    let passed_on = DownlinkRanStatusTransfer {
+        amf_ue_id: new,
+        ran_ue_id: NEW_RAN_ID,
+        status,
+    };
+    assert_eq!(log.n2, [passed_on.clone().into()]);
+    assert_eq!(log.reported, []);
+    // Only an AMF sends that.
+    let log = network.n2(passed_on);
+    let [ngap::Message::ErrorIndication(error)] = &log.n2[..] else {
+        panic!("unexpected {:?}", log.n2);
+    };
+    let diagnostics = error.diagnostics.as_ref().unwrap();
+    assert_eq!(diagnostics.procedure_code, Some(7));
+    network.n2_from(OTHER_GNB, arrived(new));
+    ignored(&network.n2(reached));
 }
 
 /// A request that comes twice, at any time, leaves the handover alone (TS 38.413 §8.4.1.1).

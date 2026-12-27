@@ -3,17 +3,18 @@ use alloc::{vec, vec::Vec};
 use rusty_core_types::{Msin, Plmn};
 
 use super::{
-    DownlinkNasTransport, ErrorIndication, HandoverCancel, HandoverCancelAcknowledge,
-    HandoverCommand, HandoverFailure, HandoverNotify, HandoverPreparationFailure, HandoverRequest,
-    HandoverRequestAcknowledge, HandoverRequired, InitialContextSetupFailure,
-    InitialContextSetupRequest, InitialContextSetupResponse, InitialUeMessage, KGnb, Message,
-    NasPdu, NgReset, NgResetAcknowledge, NgSetupFailure, NgSetupRequest, NgSetupResponse, Paging,
-    PathSwitchRequest, PathSwitchRequestAcknowledge, PathSwitchRequestFailure,
-    PduSessionResourceModifyRequest, PduSessionResourceModifyResponse,
+    DownlinkNasTransport, DownlinkRanStatusTransfer, ErrorIndication, HandoverCancel,
+    HandoverCancelAcknowledge, HandoverCommand, HandoverFailure, HandoverNotify,
+    HandoverPreparationFailure, HandoverRequest, HandoverRequestAcknowledge, HandoverRequired,
+    InitialContextSetupFailure, InitialContextSetupRequest, InitialContextSetupResponse,
+    InitialUeMessage, KGnb, Message, NasPdu, NgReset, NgResetAcknowledge, NgSetupFailure,
+    NgSetupRequest, NgSetupResponse, Paging, PathSwitchRequest, PathSwitchRequestAcknowledge,
+    PathSwitchRequestFailure, PduSessionResourceModifyRequest, PduSessionResourceModifyResponse,
     PduSessionResourceReleaseCommand, PduSessionResourceReleaseResponse,
     PduSessionResourceSetupRequest, PduSessionResourceSetupResponse, SecurityContext,
-    SessionToSetUp, SourceContainer, Transfer, UeContextReleaseCommand, UeContextReleaseComplete,
-    UeContextReleaseRequest, UplinkNasTransport, ies::with_value, modification::SessionToModify,
+    SourceContainer, Transfer, UeContextReleaseCommand, UeContextReleaseComplete,
+    UeContextReleaseRequest, UplinkNasTransport, UplinkRanStatusTransfer, ies::with_value,
+    modification::SessionToModify, session::SessionToSetUp,
 };
 use crate::nas;
 
@@ -377,6 +378,17 @@ fn parts(message: &Message) -> Parts<'_> {
             amf_ue_id: _,
             ran_ue_id: _,
             location: _,
+        })
+        // Only numbers of packets.
+        | Message::UplinkRanStatusTransfer(UplinkRanStatusTransfer {
+            amf_ue_id: _,
+            ran_ue_id: _,
+            status: _,
+        })
+        | Message::DownlinkRanStatusTransfer(DownlinkRanStatusTransfer {
+            amf_ue_id: _,
+            ran_ue_id: _,
+            status: _,
         })
         | Message::HandoverCancel(HandoverCancel {
             amf_ue_id: _,

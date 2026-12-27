@@ -8,7 +8,9 @@ use serde::{Deserialize, Serialize};
 
 use super::{
     Cause, CellIdentity, GlobalGnbId, KGnb, NasPdu, Transfer, Tunnel,
-    aper::{Aper, Decoder, Read, Unreadable, Write, begin_sequence, enumerated, write_list},
+    aper::{
+        Aper, Decoder, Read, Unreadable, Unwritable, Write, begin_sequence, enumerated, write_list,
+    },
     elements::{InvalidElement, message_list},
     session::{MAX_FLOWS, MAX_SESSIONS, read_failed_flows, write_failed_flows},
 };
@@ -231,6 +233,32 @@ impl Aper for FlowToMove {
         begin_sequence(to, [self.is_forwarded]);
         self.id.write(to)?;
         write_flag(self.is_forwarded, to);
+        Ok(())
+    }
+}
+
+/// Which packets the old gNB sent and got last on each radio bearer, for the new one
+/// (TS 38.413 §9.3.1.108). The AMF passes these octets on unread.
+///
+/// Unlike a [`Transfer`], they are not an octet string of their own in the message.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct BearerStatus(pub Vec<u8>);
+
+impl Aper for BearerStatus {
+    fn read(from: &mut Decoder<'_>) -> Read<Self> {
+        let octets = from.reader.octets(from.reader.rest().len())?;
+        // Every encoding has at least one octet (X.691 §11.1.3).
+        if octets.is_empty() {
+            return Err(Unreadable::Malformed);
+        }
+        Ok(Self(octets.to_vec()))
+    }
+
+    fn write(&self, to: &mut Writer<'_>) -> Write {
+        if self.0.is_empty() {
+            return Err(Unwritable);
+        }
+        to.octets(&self.0);
         Ok(())
     }
 }

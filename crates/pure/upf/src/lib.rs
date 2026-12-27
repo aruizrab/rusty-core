@@ -22,7 +22,7 @@
 //! # When it buffers
 //!
 //! If a rule says so, packets for a phone wait until the rule changes, up to 32 messages for
-//! each session. The first of each flow is reported to the SMF, if the rule asks for that. A
+//! each session and 64 MiB for all of them together. The first of each flow is reported to the SMF, if the rule asks for that. A
 //! buffering action rule (BAR) can only be empty, because the UPF announces none of the
 //! features that its parameters need.
 //!
@@ -31,15 +31,19 @@
 //! If the SMF asks for it with the new tunnel, the UPF tells the old gNB with an end marker that
 //! nothing more comes there (TS 23.501 §5.8.2.9.1).
 //!
+//! If the UPF checks who sends, packets from a gNB that the SMF has not named yet wait up to a
+//! second for that, at most 32 messages for each session and 1024 in total. A new gNB sends
+//! before the SMF hears of the handover, but a stranger could, too.
+//!
 //! # What it refuses
 //!
 //! A request with a rule that the UPF could not apply is refused as a whole and changes
 //! nothing (TS 29.244 §5.2.9). That includes a rule of which it does not understand a
 //! part, because without that part the rule would mean something else. It has no usage
 //! reports, predefined rules, detection of applications or of inactivity, no
-//! addresses for phones to choose from, no tunnels to other UPFs (N9), no forwarding
-//! from one gNB to another, no buffering of packets from phones, no marking of packets to data networks, no rules for packets
-//! that belong to no session, and only IPv4 sessions.
+//! addresses for phones to choose from, no tunnels to other UPFs (N9), no rules that buffer
+//! packets from phones, no marking of packets to data networks, no rules for packets that
+//! belong to no session, and only IPv4 sessions.
 //!
 //! # What it ignores
 //!
@@ -54,6 +58,7 @@ extern crate alloc;
 
 mod association;
 mod buffering;
+mod early;
 mod filter;
 mod forwarding;
 mod interface;
@@ -73,6 +78,7 @@ use serde::{Deserialize, Serialize};
 
 use association::Association;
 use buffering::DownlinkData;
+use early::Early;
 pub use interface::{DropReason, End, Event, Message, Timer};
 pub use rules::Rules;
 pub use sessions::{Session, Traffic};
@@ -93,8 +99,9 @@ pub struct Config {
     pub gnbs: Gnbs,
     /// Whether to drop what does not come from the gNB to which the packets for that phone go.
     /// This keeps strangers out, and only a gNB with a session is told that a tunnel does not
-    /// exist, so that others cannot find out which ones do. It also loses what a phone sends before the UPF knows its gNB,
-    /// so it is only for where strangers can be.
+    /// exist, so that others cannot find out which ones do. What a phone sends before the UPF knows
+    /// its gNB waits up to a second, but only a few packets, so this is only for where strangers can
+    /// be.
     pub checks_senders: bool,
     /// The data networks that it is connected to, by the name that rules use. A rule
     /// that names none means the only one, and sends nothing if there are several.
@@ -170,6 +177,10 @@ pub struct Upf {
     /// The sessions with a tunnel to each gNB.
     served: BTreeSet<(NodeId, Seid)>,
     next_session: u64,
+    /// How many octets of memory the packets take that wait for phones.
+    waiting: u64,
+    /// What came from gNBs that the SMF has not named yet.
+    early: BTreeMap<Seid, Early>,
 }
 
 impl Upf {
@@ -188,6 +199,8 @@ impl Upf {
             phones: BTreeSet::new(),
             served: BTreeSet::new(),
             next_session: 0,
+            waiting: 0,
+            early: BTreeMap::new(),
         }
     }
 
@@ -322,6 +335,7 @@ impl Node for Upf {
                     }
                 }
                 Timer::Heartbeat(smf) => self.send_heartbeat(smf, ctx),
+                Timer::Early(session) => self.give_up_early(session, ctx),
             },
         }
     }
