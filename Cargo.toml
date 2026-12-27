@@ -18,7 +18,7 @@ rusty-core-node = { path = "crates/pure/node" }
 serde = { version = "1.0.230", default-features = false, features = ["alloc", "derive"] }
 serde_json = "1.0.157"
 
-# After changing a profile, raise RUST_CACHE_GENERATION in .github/workflows/ci.yml.
+# After changing a profile, see `env` in .github/workflows/ci.yml about the cache.
 
 # Less to link, and `target` takes about half the disk once the tests are built.
 # Backtraces still name file and line. For a debugger that shows variables, set
