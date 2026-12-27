@@ -543,6 +543,52 @@ fn a_phone_that_the_core_does_not_reach_here_is_released() {
     assert_eq!(bench.amf(answer)[0], Did::Reported(gone));
 }
 
+/// The phone is gone before the AMF has answered. The old gNB hears of it at once.
+#[test]
+fn a_phone_that_is_lost_during_the_path_switch_is_forgotten_everywhere() {
+    let is_told = |done: &[Did]| {
+        let release = |did: &&Did| {
+            matches!(
+                did,
+                Did::ToGnb(OTHER_GNB, xnap::Message::UeContextRelease(_))
+            )
+        };
+        done.iter().filter(release).count()
+    };
+    let mut bench = arrived();
+    assert_eq!(is_told(&bench.phone(PHONE, Uplink::Release)), 1);
+    assert_eq!(bench.amf(switched()), [unexpected(AMF)]);
+    // It connects anew.
+    let mut bench = arrived();
+    assert_eq!(is_told(&bench.phone(PHONE, connect())), 1);
+    // Not if the AMF has answered.
+    let mut bench = arrived();
+    bench.amf(switched());
+    assert_eq!(is_told(&bench.phone(PHONE, Uplink::Release)), 0);
+}
+
+/// The AMF answers what nobody asked, because the phone is not here yet.
+#[test]
+fn an_answer_about_a_phone_that_has_not_arrived_changes_nothing() {
+    let cause = ngap::Cause::RadioNetwork(ngap::CauseRadioNetwork::Unspecified);
+    let not_switched = SessionItem {
+        session: session(5),
+        transfer: PathNotSwitchedTransfer { cause }.encode().unwrap(),
+    };
+    let failure = PathSwitchRequestFailure {
+        amf_ue_id: amf_id(7),
+        ran_ue_id: HERE,
+        released: Some(vec![not_switched]),
+        diagnostics: None,
+    };
+    let mut bench = connected();
+    let identity = accept(&mut bench);
+    assert_eq!(bench.amf(failure), [unexpected(AMF)]);
+    assert_eq!(bench.amf(switched()), [unexpected(AMF)]);
+    bench.phone(PHONE, arrive(identity));
+    assert_eq!(bench.amf(switched()), is_switched());
+}
+
 #[test]
 fn a_phone_that_does_not_come_is_forgotten() {
     let cancel = HandoverCancel {
