@@ -360,6 +360,7 @@ impl Phone {
     pub(crate) fn registers_anew(&mut self, registered: Registered, ctx: &mut Ctx<'_>) -> State {
         let guti = registered.guti;
         self.registers_instead(registered, ctx);
+        self.slices.left();
         ctx.emit(|| Event::Deregistered(Departure::ToRegisterAgain));
         let security = None;
         State::Registering(self.register(Known { guti, security }, ctx))

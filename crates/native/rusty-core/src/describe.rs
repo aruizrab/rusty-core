@@ -2,7 +2,7 @@
 //!
 //! Of a message, this shows only its name and length.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::net::Ipv6Addr;
 
@@ -13,7 +13,7 @@ use rusty_core_codec::{
     nas::{RefusedSlice, SliceRefusal, sm::PduAddress},
     ngap,
     pfcp::{self, delivery::Datagram},
-    sbi::{Response, namf, nausf, nsmf, nudm},
+    sbi::{Response, namf, nausf, nnssf, nsmf, nudm},
     traffic::{Amount, IpPacket},
     xnap,
 };
@@ -21,9 +21,10 @@ use rusty_core_crypto::NasAlgorithm;
 use rusty_core_data_network as data_network;
 use rusty_core_gnb as gnb;
 use rusty_core_node::{EventKind, FaultEffect, NodeId};
+use rusty_core_nssf as nssf;
 use rusty_core_setup::{Event, Message, Timer};
 use rusty_core_smf as smf;
-use rusty_core_types::Teid;
+use rusty_core_types::{Tac, Teid};
 use rusty_core_udm as udm;
 use rusty_core_ue as ue;
 use rusty_core_upf as upf;
@@ -48,6 +49,7 @@ pub(crate) fn describe(
         EventKind::Reported(Event::Amf(event)) => amf_event(event, names),
         EventKind::Reported(Event::Ausf(event)) => ausf_event(event),
         EventKind::Reported(Event::Udm(event)) => udm_event(event),
+        EventKind::Reported(Event::Nssf(event)) => nssf_event(event),
         EventKind::Reported(Event::Smf(event)) => smf_event(event, names),
         EventKind::Reported(Event::Upf(event)) => upf_event(event, names),
         EventKind::Reported(Event::DataNetwork(event)) => data_network_event(event, names),
@@ -125,29 +127,7 @@ fn message_name(message: &Message) -> String {
             }
         }
         .to_owned(),
-        Message::Nsmf(message) => match message {
-            nsmf::Message::CreateSmContext(_) => "session request",
-            nsmf::Message::CreateSmContextResponse(Response { result: Ok(_), .. }) => {
-                "session response"
-            }
-            nsmf::Message::CreateSmContextResponse(Response { result: Err(_), .. }) => {
-                "session error"
-            }
-            nsmf::Message::UpdateSmContext(_) => "session update request",
-            nsmf::Message::UpdateSmContextResponse(Response { result: Ok(_), .. }) => {
-                "session update response"
-            }
-            nsmf::Message::UpdateSmContextResponse(Response { result: Err(_), .. }) => {
-                "session update error"
-            }
-            nsmf::Message::ReleaseSmContext(_) => "session release request",
-            nsmf::Message::ReleaseSmContextResponse(_) => "session release response",
-            nsmf::Message::NotifySmContextStatus(_) => "notice that a session is gone",
-            nsmf::Message::NotifySmContextStatusResponse(_) => {
-                "answer to the notice that a session is gone"
-            }
-        }
-        .to_owned(),
+        Message::Nsmf(message) => nsmf_name(message).to_owned(),
         Message::Nausf(message) => match message {
             nausf::Message::Authenticate(_) => "authentication request",
             nausf::Message::AuthenticateResponse(Response { result: Ok(_), .. }) => {
@@ -173,6 +153,7 @@ fn message_name(message: &Message) -> String {
             },
         }
         .to_owned(),
+        Message::Nnssf(message) => nnssf_name(message).to_owned(),
         Message::Nudm(message) => nudm_name(message).to_owned(),
         Message::N4(Datagram(octets)) => {
             let name = match pfcp::Message::decode(octets) {
@@ -193,7 +174,74 @@ fn message_name(message: &Message) -> String {
         Message::SmfCommand(smf::Command::ReleaseSession { session, cause, .. }) => {
             format!("command to end session {session} of a phone: {cause:?}")
         }
+        Message::NssfCommand(nssf::Command::Withdraw { slice, areas }) => {
+            format!(
+                "command to take slice {slice} away {}",
+                places(areas.as_ref())
+            )
+        }
+        Message::NssfCommand(nssf::Command::Restore { slice, areas }) => {
+            format!(
+                "command to bring slice {slice} back {}",
+                places(areas.as_ref())
+            )
+        }
     }
+}
+
+const fn nsmf_name(message: &nsmf::Message) -> &'static str {
+    match message {
+        nsmf::Message::CreateSmContext(_) => "session request",
+        nsmf::Message::CreateSmContextResponse(Response { result: Ok(_), .. }) => {
+            "session response"
+        }
+        nsmf::Message::CreateSmContextResponse(Response { result: Err(_), .. }) => "session error",
+        nsmf::Message::UpdateSmContext(_) => "session update request",
+        nsmf::Message::UpdateSmContextResponse(Response { result: Ok(_), .. }) => {
+            "session update response"
+        }
+        nsmf::Message::UpdateSmContextResponse(Response { result: Err(_), .. }) => {
+            "session update error"
+        }
+        nsmf::Message::ReleaseSmContext(_) => "session release request",
+        nsmf::Message::ReleaseSmContextResponse(_) => "session release response",
+        nsmf::Message::NotifySmContextStatus(_) => "notice that a session is gone",
+        nsmf::Message::NotifySmContextStatusResponse(_) => {
+            "answer to the notice that a session is gone"
+        }
+    }
+}
+
+const fn nnssf_name(message: &nnssf::Message) -> &'static str {
+    match message {
+        nnssf::Message::SelectSlices(_) => "slice selection request",
+        nnssf::Message::SelectSlicesResponse(Response { result: Ok(_), .. }) => {
+            "slice selection response"
+        }
+        nnssf::Message::SelectSlicesResponse(Response { result: Err(_), .. }) => {
+            "slice selection error"
+        }
+        nnssf::Message::UpdateAvailability(_) => "report of supported slices",
+        nnssf::Message::UpdateAvailabilityResponse(_) => "answer to the supported slices",
+        nnssf::Message::Subscribe(_) => "subscription to changes of slices",
+        nnssf::Message::SubscribeResponse(_) => "answer to the subscription",
+        nnssf::Message::Notify(_) => "notice that slices changed",
+        nnssf::Message::NotifyResponse(_) => "answer to the notice that slices changed",
+    }
+}
+
+/// Where a slice goes away or comes back.
+fn places(areas: Option<&BTreeSet<Tac>>) -> String {
+    match areas {
+        Some(areas) => format!("in area {}", list(areas)),
+        None => "everywhere".to_owned(),
+    }
+}
+
+/// Things with commas in between.
+fn list(things: impl IntoIterator<Item = impl fmt::Display>) -> String {
+    let things: Vec<_> = things.into_iter().map(|it| it.to_string()).collect();
+    things.join(", ")
 }
 
 fn uplink_name(uplink: &gnb::Uplink) -> String {
@@ -327,6 +375,21 @@ fn amf_event(event: &amf::Event, names: &BTreeMap<NodeId, String>) -> String {
                 phone.get()
             )
         }
+        amf::Event::SlicesAvailable(areas) if areas.is_empty() => {
+            "learns that no slice is there any more".to_owned()
+        }
+        amf::Event::SlicesAvailable(areas) => {
+            let areas = areas.iter().map(|area| {
+                let slices = list(&area.slices);
+                format!("{slices} in area {}", area.area.tac)
+            });
+            let areas: Vec<_> = areas.collect();
+            format!("learns which slices there are: {}", areas.join("; "))
+        }
+        amf::Event::BetterServedBy { phone, set } => format!(
+            "cannot pass phone {} on to AMF set {set}, which has more of its slices",
+            phone.get()
+        ),
         amf::Event::RegistrationAccepted(phone) => format!("accepted phone {}", phone.get()),
         amf::Event::ServiceRequested { phone, kind } => {
             format!("got a service request of phone {}: {kind:?}", phone.get())
@@ -463,6 +526,21 @@ fn gnb_at_amf(event: &amf::Event, names: &BTreeMap<NodeId, String>) -> String {
         }
         // Events contain no keys, see `Node::Event`.
         other => format!("{other:?}"),
+    }
+}
+
+fn nssf_event(event: &nssf::Event) -> String {
+    match event {
+        nssf::Event::AvailabilityUpdated(set) => format!("knows what AMF set {set} supports"),
+        nssf::Event::SliceWithdrawn { slice, areas } => {
+            format!("took slice {slice} away {}", places(areas.as_ref()))
+        }
+        nssf::Event::SliceRestored { slice, areas } => {
+            format!("brought slice {slice} back {}", places(areas.as_ref()))
+        }
+        nssf::Event::Refused(error) => format!("refused a request: {error:?}"),
+        nssf::Event::Ignored => "ignored a message that it does not expect".to_owned(),
+        _ => format!("{event:?}"),
     }
 }
 
@@ -700,7 +778,7 @@ fn refused_slices(slices: &[RefusedSlice]) -> String {
         };
         format!("slice {} {reason}", refused.slice)
     });
-    slices.collect::<Vec<_>>().join(", ")
+    list(slices)
 }
 
 /// What a gNB reports about its connections to others.

@@ -13,7 +13,7 @@ use std::{
 };
 
 use crate::{
-    AmfId, ConcealedMsin, Dnn, GnbId, Guami, Guti, Imsi, InvalidIdentifier, Mcc, Mnc, Msin,
+    AmfId, AmfSet, ConcealedMsin, Dnn, GnbId, Guami, Guti, Imsi, InvalidIdentifier, Mcc, Mnc, Msin,
     PduSessionId, Plmn, ProtectionScheme, Qfi, RoutingIndicator, STmsi, SchemeOutput, Sd,
     ServingNetworkName, Snssai, Suci, Supi, Tac, Tai, Teid, Tmsi,
 };
@@ -216,6 +216,26 @@ fn guti() {
     ]);
     rejects::<STmsi>(&["", "00410000000", "0041000000010", "004é00000001"]);
     rejects::<Guami>(&["", "999-70", "010041", "999-70-01004", "999-70-01004G"]);
+}
+
+#[test]
+fn amf_set() {
+    let guami = |text| AmfSet::from(parse::<Guami>(text));
+    let set = parse::<AmfSet>("999-70-01-001");
+    assert_eq!(set.to_string(), "999-70-01-001");
+    // The pointer does not count.
+    assert_eq!(guami("999-70-010041"), set);
+    assert_eq!(guami("999-70-010042"), set);
+    assert_eq!(guami("999-70-FFFFC0"), parse("999-70-ff-3ff"));
+    rejects::<AmfSet>(&[
+        "",
+        "999-70-01",
+        "999-70-001",
+        "999-70-01-1",
+        "999-70-01-400",
+        "999-70-1-001",
+        "999-70-01-0001",
+    ]);
 }
 
 #[test]
@@ -457,7 +477,7 @@ proptest! {
                 }
             )+};
         }
-        check!(Plmn, Supi, Suci, AmfId, Guami, Guti, STmsi, Tac, Tai, Snssai, PduSessionId, GnbId, Teid, Qfi, Dnn);
+        check!(Plmn, Supi, Suci, AmfId, AmfSet, Guami, Guti, STmsi, Tac, Tai, Snssai, PduSessionId, GnbId, Teid, Qfi, Dnn);
     }
 }
 
