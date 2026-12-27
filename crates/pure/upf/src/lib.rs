@@ -165,8 +165,8 @@ impl Gnbs {
 enum Purpose {
     /// Whether it still works.
     Heartbeat,
-    /// To know that packets wait for the phone of a session.
-    Report(Seid, DownlinkData),
+    /// To know that packets wait for the phone of a session. With the number of the report.
+    Report(Seid, DownlinkData, u64),
     /// To know how much a session used, or that nothing happens there.
     Usage(Seid),
 }
@@ -194,6 +194,8 @@ pub struct Upf {
     next_session: u64,
     /// How many octets of memory the packets take that wait for phones.
     waiting: u64,
+    /// The number of the last report about them.
+    last_report: u64,
     /// What came from gNBs that the SMF has not named yet.
     early: BTreeMap<Seid, Early>,
 }
@@ -215,6 +217,7 @@ impl Upf {
             served: BTreeSet::new(),
             next_session: 0,
             waiting: 0,
+            last_report: 0,
             early: BTreeMap::new(),
         }
     }
@@ -276,7 +279,9 @@ impl Upf {
     ) {
         match purpose {
             Purpose::Heartbeat => self.heartbeat_answered(smf, result, ctx),
-            Purpose::Report(session, data) => self.report_answered(session, data, result, ctx),
+            Purpose::Report(session, data, number) => {
+                self.report_answered(session, (data, number), result, ctx);
+            }
             Purpose::Usage(session) => {
                 let is_accepted = matches!(result, Ok(Body::SessionReportResponse(response)) if response.cause.is_accepted());
                 if !is_accepted {
