@@ -9,6 +9,6 @@ RUN cmake -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTS=OFF -S /source -B /build \
 
 FROM ubuntu:24.04@sha256:541f4bc68ba6724c7bbf055e3f8e9fd1be134f690a5521a22e7904249ed82f09
 RUN apt-get update \
-  && apt-get install -y --no-install-recommends curl iproute2 iputils-ping libsctp1 \
+  && apt-get install -y --no-install-recommends curl iproute2 iputils-ping libsctp1 socat tcpdump \
   && rm -rf /var/lib/apt/lists/*
 COPY --from=build /build/nr-gnb /build/nr-ue /build/nr-cli /usr/local/bin/

@@ -1,10 +1,11 @@
 # A core for radios outside
 
 `sim` runs a whole network by itself. `run` runs only the core, in real time and with real sockets, for radios and phones
-outside, such as [UERANSIM](https://github.com/aligungr/UERANSIM).
+outside. [UERANSIM](https://github.com/aligungr/UERANSIM) and
+[PacketRusher](https://github.com/HewlettPackard/PacketRusher) use it on every pull request.
 
-**It is not in released programs yet** ([#369](https://github.com/aruizrab/rusty-core/issues/369)), because it is not complete:
-no outside simulator was tried. Until then, build it yourself, on Linux, and keep it on your own machine or in a network that only you use:
+**It is not in released programs yet** ([#369](https://github.com/aruizrab/rusty-core/issues/369)), because its
+security has to be read through once more as a whole. Until then, build it yourself, on Linux, and keep it on your own machine or in a network that only you use:
 
 ```sh
 cargo build --release --features run
@@ -12,7 +13,7 @@ sudo setcap cap_net_raw+p target/release/rusty-core    # Not needed as root, or 
 target/release/rusty-core run core.yaml keys.yaml runs/first
 ```
 
-It also runs [in a container](container.md), where one command starts it with UERANSIM.
+It also runs [in a container](container.md), where one command starts it with either of the two.
 
 It reads a [configuration](#configuration) and a file with [keys](#keys), prints what happens as `sim` does, and goes on
 until it is interrupted with Ctrl+C or gets the signal TERM. With a directory at the end, it also

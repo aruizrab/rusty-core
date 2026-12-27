@@ -29,29 +29,49 @@ docker run --rm --user "$(id -u):$(id -g)" --volume "$PWD/runs:/runs" --volume "
 
 ## Connect simulators
 
-[compose.yaml](../compose.yaml) has two profiles, for Docker Compose on Linux. Ctrl+C ends them. After an update of your clone, add `--build` once.
+[compose.yaml](../compose.yaml) has three profiles, for Docker Compose on Linux. Ctrl+C ends them. After an update of your clone, add `--build` once.
 
 | Command | Starts |
 |---|---|
 | `docker compose --profile core up` | The core, which waits for radios at `10.200.53.10` |
-| `docker compose --profile ueransim up` | The core at `10.200.53.11`, and a radio with two phones of [UERANSIM](https://github.com/aligungr/UERANSIM), which is built from its source first. One phone uses 5G-AKA and the other EAP-AKA' |
+| `docker compose --profile ueransim up` | The core at `10.200.53.11`, a radio with two phones of [UERANSIM](https://github.com/aligungr/UERANSIM), which is built from its source first, and a server. One phone uses 5G-AKA and the other EAP-AKA' |
+| `docker compose --profile packetrusher up` | The same with [PacketRusher](https://github.com/HewlettPackard/PacketRusher), which its authors publish as an image |
 
-A phone of UERANSIM is a network device in its container. This one pings the simulated host through the core:
+A phone of UERANSIM is a network device in its container. This one pings the server and gets a page from it, both through the core:
 
 ```sh
-docker compose --profile ueransim exec phones ping -I uesimtun0 198.51.100.1
+docker compose --profile ueransim exec phones ping -c 3 -I uesimtun0 10.200.53.30
+docker compose --profile ueransim exec phones curl --interface uesimtun0 --output /dev/null http://10.200.53.30/data
 ```
 
-The device `uesimtun0` is there once the log says that a phone has its data session.
+The device `uesimtun0` is there once the log says that a phone has its data session. Phones also reach public addresses
+through the core. `nr-cli` of UERANSIM controls them:
 
-- UERANSIM uses the SCTP of the kernel, so this profile needs a kernel that has it. Ubuntu's loads it when a program
+```sh
+docker compose --profile ueransim exec phones nr-cli imsi-999700000000001 -e "deregister disable-5g"
+```
+
+With PacketRusher, the container is `packetrusher` and the device of the first phone `gtp00000000003`. The second command
+lets that phone leave:
+
+```sh
+docker compose --profile packetrusher exec packetrusher ping -c 3 -I gtp00000000003 10.200.53.30
+docker compose --profile packetrusher exec packetrusher packetrusher control --socket /tmp/control --ue 1 --action deregister
+```
+
+`scripts/check-simulators.sh` does all this and more, and runs in CI for every pull request.
+
+- Both simulators use the SCTP of the kernel, so these profiles need a kernel that has it. Ubuntu's loads it when a program
   asks. Otherwise `sudo modprobe sctp` does. The core alone needs none.
+- If you restart the core, restart the simulated phones too, with `restart phones` or `restart packetrusher` in place of
+  `up`. Those of UERANSIM come back by themselves, but keep a data session that the core no longer knows. Those of
+  PacketRusher stay stopped.
 - The configurations are in [deploy](../deploy), and [run.md](run.md#configuration) describes that of the core. The keys
   there are known to everybody, so use them only on your own machine. Ignore the advice of the core to run `chmod 600`,
   because its user in the container could not read them any more.
 - The addresses are in the network `10.200.53.0/24`. If you use that already, change it in all of these files.
-- With the profile `core`, any container that you start in the network `rusty-core_radio` can attach. With `ueransim`,
-  only the radio of the profile can, because the configuration has a list.
+- With the profile `core`, any container that you start in the network `rusty-core_radio` can attach. With the others,
+  only their radios can, because the configuration has a list.
 
 ## Radios on other machines
 
