@@ -85,7 +85,7 @@ Real radio hardware and phones have an open issue ([#289](https://github.com/aru
 - PacketRusher: [#33](https://github.com/aruizrab/rusty-core/issues/33)
 - srsRAN, through its successor OCUDU: [#192](https://github.com/aruizrab/rusty-core/issues/192)
 - Phones reach real networks without privileges: [#29](https://github.com/aruizrab/rusty-core/issues/29)
-- Distroless image of at most 60 MB, and Compose profiles: [#181](https://github.com/aruizrab/rusty-core/issues/181)
+- Distroless image of at most 60 MB, and Compose profiles: [#181](https://github.com/aruizrab/rusty-core/issues/181), [#460](https://github.com/aruizrab/rusty-core/issues/460)
 - Prometheus can ask a live core: [#310](https://github.com/aruizrab/rusty-core/issues/310)
 - AUSF and UDM/UDR, with EAP-AKA': [#236](https://github.com/aruizrab/rusty-core/issues/236)
 - Strangers cannot harm it: own keys, a decision about who may attach, limits, and no real identities in recordings: [#295](https://github.com/aruizrab/rusty-core/issues/295), [#296](https://github.com/aruizrab/rusty-core/issues/296), [#297](https://github.com/aruizrab/rusty-core/issues/297), [#298](https://github.com/aruizrab/rusty-core/issues/298)
