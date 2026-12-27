@@ -361,6 +361,8 @@ n6: {{{access}, allow: [{host}]}}
         "to the phone: {down:.0} Mbit/s, processor {:.0}%",
         share(between, after)
     );
+    // It belongs to root, so `cargo clean` of the user could not remove it.
+    std::fs::remove_dir_all(directory).unwrap();
 }
 
 /// How long the core has used processors, of which there are more than one.

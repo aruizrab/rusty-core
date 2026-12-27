@@ -219,7 +219,7 @@ Measured on 27 December 2026 with a release build, with the radio, the phone and
 
 If a phone sends much at once, the kernel drops what the socket of N3 has no room for, and a connection can fall from Gbit/s to
 less than 10 Mbit/s. So the program asks for 4 MiB, and gets at most what `net.core.rmem_max` allows. The usual 208 KiB were enough on
-this machine, because Linux gives twice of what is asked for. With 64 KiB they were not. If a phone is far slower than you expect,
+this machine, because Linux gives twice of what is asked for. With 64 KiB they were not. `run` warns at the start if it gets less than usual. If a phone is far slower than you expect,
 allow more:
 
 ```sh

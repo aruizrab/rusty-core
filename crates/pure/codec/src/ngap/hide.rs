@@ -9,10 +9,11 @@ use super::{
     InitialContextSetupRequest, InitialContextSetupResponse, InitialUeMessage, KGnb, Message,
     NasPdu, NgReset, NgResetAcknowledge, NgSetupFailure, NgSetupRequest, NgSetupResponse, Paging,
     PathSwitchRequest, PathSwitchRequestAcknowledge, PathSwitchRequestFailure,
+    PduSessionResourceModifyRequest, PduSessionResourceModifyResponse,
     PduSessionResourceReleaseCommand, PduSessionResourceReleaseResponse,
     PduSessionResourceSetupRequest, PduSessionResourceSetupResponse, SecurityContext,
-    SourceContainer, Transfer, UeContextReleaseCommand, UeContextReleaseComplete,
-    UeContextReleaseRequest, UplinkNasTransport, ies::with_value, session::SessionToSetUp,
+    SessionToSetUp, SourceContainer, Transfer, UeContextReleaseCommand, UeContextReleaseComplete,
+    UeContextReleaseRequest, UplinkNasTransport, ies::with_value, modification::SessionToModify,
 };
 use crate::nas;
 
@@ -240,6 +241,22 @@ fn parts(message: &Message) -> Parts<'_> {
             }
             parts
         }
+        Message::PduSessionResourceModifyRequest(PduSessionResourceModifyRequest {
+            amf_ue_id: _,
+            ran_ue_id: _,
+            sessions,
+        }) => {
+            let mut parts = Parts::default();
+            for SessionToModify {
+                session: _,
+                nas,
+                transfer: _,
+            } in sessions
+            {
+                parts.nas.extend(nas);
+            }
+            parts
+        }
         Message::PduSessionResourceReleaseCommand(PduSessionResourceReleaseCommand {
             amf_ue_id: _,
             ran_ue_id: _,
@@ -301,6 +318,14 @@ fn parts(message: &Message) -> Parts<'_> {
             ran_ue_id: _,
             set_up: _,
             failed: _,
+            diagnostics: _,
+        })
+        | Message::PduSessionResourceModifyResponse(PduSessionResourceModifyResponse {
+            amf_ue_id: _,
+            ran_ue_id: _,
+            modified: _,
+            failed: _,
+            location: _,
             diagnostics: _,
         })
         | Message::PduSessionResourceReleaseResponse(PduSessionResourceReleaseResponse {

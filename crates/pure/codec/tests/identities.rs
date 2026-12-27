@@ -234,6 +234,11 @@ fn messages_inside_ngap_are_changed_in_their_place() {
                     let inside = sessions.filter_map(|session| session.nas.as_mut());
                     it.nas.iter_mut().chain(inside).for_each(put);
                 }
+                ngap::Message::PduSessionResourceModifyRequest(it) => {
+                    let sessions = it.sessions.iter_mut();
+                    let inside = sessions.filter_map(|session| session.nas.as_mut());
+                    inside.for_each(put);
+                }
                 ngap::Message::PduSessionResourceReleaseCommand(it) => {
                     it.nas.iter_mut().for_each(put);
                 }
@@ -246,7 +251,7 @@ fn messages_inside_ngap_are_changed_in_their_place() {
         assert_eq!(found, with(&expected).0);
         changed += count;
     }
-    assert!(changed >= 6, "{changed}");
+    assert!(changed >= 7, "{changed}");
 }
 
 #[test]

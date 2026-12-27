@@ -139,6 +139,10 @@ impl Smf {
                 // TS 24.501 §7.3.1 a.
                 SmCause::PtiMismatch
             }
+            // This SMF never starts to change a session (TS 24.501 §7.3.1 a).
+            sm::Body::ModificationComplete(_) | sm::Body::ModificationCommandReject(_) => {
+                SmCause::PtiMismatch
+            }
             sm::Body::Status(Status { cause }) => {
                 return self.phone_reported(id, update, transaction, cause, ctx);
             }
